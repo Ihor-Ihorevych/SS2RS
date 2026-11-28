@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use ss2_core::input::NavInput;
 use ss2_core::settings::Settings;
+use ss2_game::debug_viz;
 use ss2_game::play::{Mode, PlaySession};
 use ss2_game::weapon_data::WeaponDataCache;
 use ss2_game::weapon_state::WeaponEvent;
@@ -30,6 +31,7 @@ use ss2_platform_api::{
     LifecycleEvent, MouseButton, PlatformEvent, PlatformPaths,
 };
 use ss2_render::Renderer;
+use ss2_render_api::{DebugCategory, DebugColor, DebugDraw};
 use ss2_ui::data_wizard::WizardInput;
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
 use ss2_ui::{Canvas, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
@@ -81,6 +83,11 @@ struct Playing {
     /// `(weapon, renderer generation)` [`viewmodel`] was loaded for; a mismatch (a switch finished, or a device
     /// rebuild that dropped every GPU handle) means it must be loaded again.
     viewmodel_loaded_for: Option<(u16, u64)>,
+    /// Debug visuals for live shots (T09-039): a cross per live projectile and a fading mark per
+    /// hitscan/explosion impact, redrawn fresh from `session`'s own state every frame in
+    /// `App::redraw`. Kept here, not on `App`, so leaving the level drops it along with
+    /// everything else in `Playing` instead of needing an explicit clear.
+    debug_draw: DebugDraw,
 }
 
 struct App {
@@ -290,6 +297,11 @@ impl App {
                 vfs,
             )
         });
+        // T09-039: no console exists yet to drive `r_debug gameplay` (`docs/DEBUG_DRAW.md`'s own
+        // "not wired into ss2-app itself"), so this overlay is simply left on for the whole
+        // session — the only way to see the feature at all until that console lands.
+        let mut debug_draw = DebugDraw::new(4096, 0);
+        debug_draw.overlays_mut().set(DebugCategory::Gameplay, true);
         self.phase = Some(Phase::Playing(Box::new(Playing {
             session: PlaySession::new(scene, physics),
             name,
@@ -300,6 +312,7 @@ impl App {
             weapon_cache,
             viewmodel: None,
             viewmodel_loaded_for: None,
+            debug_draw,
         })));
         self.capture_cursor(true);
     }
@@ -621,6 +634,9 @@ impl App {
         let mut fog = None;
         // The blooms where the camera is (RFC 0013 amendment 6); none outside a level.
         let mut blooms = Vec::new();
+        // T09-039: this frame's debug lines (live-projectile crosses and fading impact marks);
+        // empty outside `Playing`, which also clears whatever the renderer drew last.
+        let mut debug_lines = Vec::new();
         let clear = match (self.state.scene, &mut self.phase) {
             _ if self.wizard.is_some() => {
                 if let Some(wizard) = &self.wizard {
@@ -707,6 +723,20 @@ impl App {
                     &playing.name,
                     playing.session.mode() == Mode::Fly,
                 );
+                // T09-039: a cross per live projectile (depth-tested) and a fading cross per
+                // hitscan/explosion impact (always on top), freshly drawn from the session's own
+                // state every frame.
+                playing.debug_draw.clear();
+                debug_viz::draw_projectiles(
+                    &mut playing.debug_draw,
+                    playing.session.projectiles(),
+                    DebugColor::YELLOW,
+                );
+                playing
+                    .session
+                    .impact_marks()
+                    .draw(&mut playing.debug_draw, DebugColor::RED);
+                debug_lines = playing.debug_draw.lines().to_vec();
                 // T09-008: the main view's own field of view (`docs/re/weapon-view.md` section
                 // summary point 5) needs the window's aspect ratio, widened and clamped there.
                 let aspect = self
@@ -737,6 +767,11 @@ impl App {
             && let Err(e) = renderer.set_blooms(&blooms)
         {
             tracing::warn!(error = %e, "blooms refused");
+        }
+        // T09-039: called every frame, even with an empty slice outside `Playing`, so leaving the
+        // level also clears whatever the renderer last drew (`docs/DEBUG_DRAW.md`).
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_debug_lines(&debug_lines);
         }
         let rendered = {
             profiling::profile_scope!("render");

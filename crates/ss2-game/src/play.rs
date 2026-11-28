@@ -21,6 +21,7 @@ use ss2_render_api::{Camera, Projection};
 use ss2_vfs::Vfs;
 use ss2_world::scene::LevelScene;
 
+use crate::debug_viz::ImpactMarks;
 use crate::freefly::{FreeFlyCamera, FreeFlyConfig, FreeFlyInput};
 use crate::hitscan::ScatterLcg;
 use crate::player_view::{PlayerView, PlayerViewInput, main_view_fov_y};
@@ -96,6 +97,10 @@ pub struct PlaySession {
     /// What [`PlaySession::update`]'s own [`ProjectileWorld::step`] call produced this frame
     /// (empty most frames); see [`PlaySession::last_explosions`].
     last_explosions: Vec<Explosion>,
+    /// Debug visuals for live shots (T09-039): a fading mark per hitscan pellet
+    /// [`PlaySession::fire_weapon_shot`] fires and per [`Explosion`] [`PlaySession::update`]
+    /// records, aged in sim seconds, not wall time; see [`PlaySession::impact_marks`].
+    impact_marks: ImpactMarks,
 }
 
 impl PlaySession {
@@ -119,6 +124,7 @@ impl PlaySession {
             projectiles: ProjectileWorld::new(),
             scatter_rng: ScatterLcg::new(SCATTER_SEED),
             last_explosions: Vec::new(),
+            impact_marks: ImpactMarks::new(),
         };
         session.respawn();
         session
@@ -129,6 +135,10 @@ impl PlaySession {
         if !dt.is_finite() || dt < 0.0 {
             return;
         }
+        // T09-039: age last frame's marks by this frame's own sim `dt` *before* this frame's own
+        // explosions (below) add fresh ones at age 0 — otherwise a mark recorded this frame would
+        // immediately lose part of its own first second.
+        self.impact_marks.advance(dt);
         // T09-035: every live projectile flies regardless of walk/fly mode; there are no puppets
         // yet, so `targets` is empty and an explosion can only ever have `direct_hit: None`.
         self.last_explosions = if dt > 0.0 {
@@ -137,6 +147,9 @@ impl PlaySession {
         } else {
             Vec::new()
         };
+        for explosion in &self.last_explosions {
+            self.impact_marks.record(explosion.position);
+        }
         if input.toggle_fly {
             self.mode = match self.mode {
                 Mode::Walk => Mode::Fly,
@@ -328,6 +341,12 @@ impl PlaySession {
         &self.last_explosions
     }
 
+    /// Every still-fading hitscan/explosion impact mark of this level (T09-039), for the caller to
+    /// draw on top of the world; see [`crate::debug_viz::ImpactMarks::draw`].
+    pub fn impact_marks(&self) -> &ImpactMarks {
+        &self.impact_marks
+    }
+
     /// Fire `weapon_index`'s shot (T09-035: `WeaponEvent::Fired`'s own `count`/`fire_power`,
     /// `crate::weapon_fire` module docs for the fire-power split) from the player's own eye
     /// ([`PlaySession::camera`]'s placement — [`crate::weapon_fire`] module docs on why this is
@@ -355,7 +374,7 @@ impl PlaySession {
             position: camera.position,
             orientation: camera.rotation,
         };
-        weapon_fire::fire_weapon(
+        let outcome = weapon_fire::fire_weapon(
             weapon_index,
             fire_power,
             count,
@@ -369,7 +388,15 @@ impl PlaySession {
             &self.physics,
             &mut self.projectiles,
             targets,
-        )
+        )?;
+        // T09-039: a fading mark at every hitscan pellet's own end point — the hit point, or the
+        // ray's full range when nothing was hit (`crate::hitscan::HitscanHit::point` docs); marking
+        // a miss's own end point too is a simplification (module docs), not a limitation of the
+        // marker itself.
+        for hit in &outcome.hitscan {
+            self.impact_marks.record(hit.point);
+        }
+        Ok(outcome)
     }
 }
 

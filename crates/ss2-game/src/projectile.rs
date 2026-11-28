@@ -500,6 +500,12 @@ impl ProjectileWorld {
         self.live.iter().find(|p| p.id == id).map(|p| p.position)
     }
 
+    /// Every still-flying projectile's current position, in no particular order (T09-039: for
+    /// drawing a marker per live one — `crate::debug_viz::draw_projectiles`).
+    pub fn positions(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.live.iter().map(|p| p.position)
+    }
+
     /// `id`'s current velocity, or `None` once it has exploded (or never existed).
     pub fn velocity(&self, id: ProjectileId) -> Option<Vec3> {
         self.live.iter().find(|p| p.id == id).map(|p| p.velocity)
