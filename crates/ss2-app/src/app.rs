@@ -16,6 +16,11 @@ use std::time::Duration;
 use ss2_core::input::NavInput;
 use ss2_core::settings::Settings;
 use ss2_game::play::{Mode, PlaySession};
+use ss2_game::weapon_data::WeaponDataCache;
+use ss2_game::weapon_state::WeaponEvent;
+use ss2_game::weapon_switch::{
+    AutoChangeWeapon, InventoryEvent, PlayerWeapons, SwitchRequest, starting_weapons,
+};
 use ss2_physics::query::QueryWorld;
 use ss2_platform::clipboard::SystemClipboard;
 use ss2_platform::nav::StickNavigator;
@@ -61,14 +66,19 @@ struct Playing {
     /// Seconds of play so far, summed from frame deltas while playing (not paused): the time of every animated
     /// placement's default animation (T04-044).
     animation_time: f64,
-    /// The weapon the view-model pass shows (T04-049): [`viewmodel::DEFAULT_WEAPON`] at first, or whichever
-    /// weapon a digit key last picked ([`App::play_input`]).
-    weapon: u16,
-    /// `weapon`'s view-model on the GPU, kept to re-pose it every frame without reloading; `None` while it has
-    /// not been loaded yet, could not be loaded (`viewmodel::load_weapon_viewmodel` logs why), or there is no
-    /// game data to read its files from (the test room).
+    /// The player's own weapon inventory, current weapon and pending switch (T09-036); `None`
+    /// when there is no game data to load weapon files from at all (the test room) — the frame
+    /// then simply shows no weapon, the same fallback [`viewmodel`] already had.
+    weapons: Option<PlayerWeapons>,
+    /// Backs `weapons`' own [`PlayerWeapons::step`]/`request_switch` calls: loading a weapon's
+    /// `.ep` files and model is too slow to repeat every frame, so each is kept once loaded
+    /// (`ss2_game::weapon_data::WeaponDataCache` module docs).
+    weapon_cache: WeaponDataCache,
+    /// `weapons`' current weapon's view-model on the GPU, kept to re-pose it every frame without reloading;
+    /// `None` while it has not been loaded yet, could not be loaded (`viewmodel::load_weapon_viewmodel` logs
+    /// why), or there is no current weapon at all.
     viewmodel: Option<WeaponViewModel>,
-    /// `(weapon, renderer generation)` [`viewmodel`] was loaded for; a mismatch (a digit key, or a device
+    /// `(weapon, renderer generation)` [`viewmodel`] was loaded for; a mismatch (a switch finished, or a device
     /// rebuild that dropped every GPU handle) means it must be loaded again.
     viewmodel_loaded_for: Option<(u16, u64)>,
 }
@@ -174,6 +184,22 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     }
 }
 
+/// The mouse wheel's own weapon-switch mapping while playing (T09-036): scrolling one way
+/// ([`SwitchRequest::Next`]) or the other ([`SwitchRequest::Previous`]); `None` for a literal
+/// `0.0` (no actual scroll, just in case a platform ever reports one). An arbitrary, undocumented
+/// choice of which direction means which — `ss2_game::weapon_switch` module docs: the cycle order
+/// underneath it is itself provisional (T01-114), so the wheel's own direction can hardly be
+/// anything but provisional too.
+fn scroll_switch_request(dy: f32) -> Option<SwitchRequest> {
+    if dy > 0.0 {
+        Some(SwitchRequest::Next)
+    } else if dy < 0.0 {
+        Some(SwitchRequest::Previous)
+    } else {
+        None
+    }
+}
+
 impl App {
     fn new(
         settings: Settings,
@@ -252,13 +278,26 @@ impl App {
 
     fn enter_play(&mut self, scene: Arc<LevelScene>, physics: QueryWorld, name: String) {
         self.controls.release_all();
+        // Deathmatch sessions are not modeled yet, so this is always the single-player table
+        // (`docs/re/weapon-pickups.md` section 2) — the saw, the zap gun and the Colt.
+        let mut weapon_cache = WeaponDataCache::new(false);
+        let weapons = self.levels.vfs().map(|vfs| {
+            PlayerWeapons::new(
+                starting_weapons(false),
+                AutoChangeWeapon::OnlyIfStronger,
+                viewmodel::DEFAULT_WEAPON,
+                &mut weapon_cache,
+                vfs,
+            )
+        });
         self.phase = Some(Phase::Playing(Box::new(Playing {
             session: PlaySession::new(scene, physics),
             name,
             uploaded: None,
             world: None,
             animation_time: 0.0,
-            weapon: viewmodel::DEFAULT_WEAPON,
+            weapons,
+            weapon_cache,
             viewmodel: None,
             viewmodel_loaded_for: None,
         })));
@@ -396,15 +435,47 @@ impl App {
             InputEvent::MouseButton {
                 button: MouseButton::Left,
                 pressed: true,
-            } => self.capture_cursor(true),
+            } => {
+                self.capture_cursor(true);
+                // Also the fire key (T09-036, `PlayControls::fire_held`): a click both recaptures
+                // a lost cursor and starts firing, exactly as if the two were unrelated — a
+                // player regaining focus with a held trigger does fire on the same click.
+                self.controls.on_event(&input);
+            }
             InputEvent::Key {
                 key, pressed: true, ..
             } if viewmodel::digit_weapon(key).is_some() => {
-                if let Some(Phase::Playing(playing)) = &mut self.phase {
-                    playing.weapon = viewmodel::digit_weapon(key).unwrap_or(playing.weapon);
+                self.request_weapon_switch(SwitchRequest::Index(
+                    viewmodel::digit_weapon(key).expect("guarded above"),
+                ));
+            }
+            InputEvent::Scroll { dy, .. } => {
+                // T09-036: the wheel already scrolls the level picker (`AppHandler::event`); here,
+                // `play_input` only runs while actually playing, so this is the one place it
+                // cycles weapons instead.
+                if let Some(req) = scroll_switch_request(dy) {
+                    self.request_weapon_switch(req);
                 }
             }
             other => self.controls.on_event(&other),
+        }
+    }
+
+    /// Ask the playing session's own [`PlayerWeapons`] to switch, logging why not when it is
+    /// denied (`SwitchDenied::NotOwned`/`Empty`) — a no-op outside [`Phase::Playing`] or without
+    /// a weapon inventory at all (no game data, module docs).
+    fn request_weapon_switch(&mut self, req: SwitchRequest) {
+        let Some(Phase::Playing(playing)) = &mut self.phase else {
+            return;
+        };
+        let Some(weapons) = playing.weapons.as_mut() else {
+            return;
+        };
+        let Some(vfs) = self.levels.vfs() else {
+            return;
+        };
+        if let Err(e) = weapons.request_switch(req, &mut playing.weapon_cache, vfs) {
+            tracing::debug!(request = ?req, reason = ?e, "weapon switch denied");
         }
     }
 
@@ -470,6 +541,30 @@ impl App {
                 let input = self.controls.frame(dt);
                 playing.session.update(&input, dt);
                 playing.animation_time += f64::from(dt);
+
+                // T09-036: step the current weapon's own machine — bring-up/put-down included,
+                // not just idle/firing — with this frame's held fire key. There is no
+                // projectile/hitscan yet (T09-035): a shot only logs and plays the view-model's
+                // own "Fire" animation (module docs, `crate::viewmodel`).
+                let fire_held = self.controls.fire_held();
+                if let Some(vfs) = self.levels.vfs()
+                    && let Some(weapons) = playing.weapons.as_mut()
+                {
+                    let events = weapons.step(dt, fire_held, &mut playing.weapon_cache, vfs);
+                    let time = playing.animation_time as f32;
+                    for event in events {
+                        if let InventoryEvent::Weapon {
+                            weapon,
+                            event: WeaponEvent::Fired { count, fire_power },
+                        } = event
+                        {
+                            tracing::info!(weapon, count, fire_power, "weapon fired");
+                            if let Some(vm) = playing.viewmodel.as_mut() {
+                                vm.note_fired(time);
+                            }
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -542,11 +637,18 @@ impl App {
                 }
                 if let Some(renderer) = self.renderer.as_mut() {
                     let generation = renderer.world_generation();
-                    if playing.viewmodel_loaded_for != Some((playing.weapon, generation)) {
-                        playing.viewmodel = self.levels.vfs().and_then(|vfs| {
-                            viewmodel::load_weapon_viewmodel(renderer, vfs, playing.weapon)
+                    let current = playing.weapons.as_ref().and_then(PlayerWeapons::current);
+                    let loaded_for = current.map(|w| (w, generation));
+                    if current.is_some() && playing.viewmodel_loaded_for != loaded_for {
+                        playing.viewmodel = current.and_then(|weapon| {
+                            self.levels.vfs().and_then(|vfs| {
+                                viewmodel::load_weapon_viewmodel(renderer, vfs, weapon)
+                            })
                         });
-                        playing.viewmodel_loaded_for = Some((playing.weapon, generation));
+                        playing.viewmodel_loaded_for = loaded_for;
+                    } else if current.is_none() {
+                        playing.viewmodel = None;
+                        playing.viewmodel_loaded_for = None;
                     }
                     let view = playing.session.view();
                     let vm = playing

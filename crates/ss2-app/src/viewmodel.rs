@@ -16,12 +16,22 @@
 //! animations into the weapon state machine's timing data) rather than kept as two copies: `ss2-app` already
 //! depends on `ss2-game`, and `ss2-game` depends on `ss2-format-ep`/`ss2-vfs` directly, so there is no cycle.
 //!
-//! **What is a fixed, simplified choice for now** (module docs of the roadmap task): which weapon is shown. A
-//! level starts with [`DEFAULT_WEAPON`] (the Colt, one of the three weapons `docs/re/weapon-pickups.md` section 2
-//! says a new player starts with); the digit keys 1 to 9 ([`digit_weapon`]) swap in another weapon's view-model
-//! to show that more than one loads, with **no claim** that this matches the original's own weapon-select
-//! bindings (`docs/re/weapon-pickups.md` open question 1, T01-114, left open). There is no inventory, no ammo and
-//! no firing: every weapon is always "held", whether or not a player could ever carry it.
+//! **Which weapon is shown** (T09-036 onward): [`ss2_game::weapon_switch::PlayerWeapons`] — the real
+//! owned-weapon set, current weapon and switch machinery, driven from `crate::app`'s own input (number keys and
+//! the mouse wheel, `docs/DEV_TOOLS.md`-style app wiring, not a game rule) and stepped every frame — decides the
+//! index; this module only turns *that* index into a GPU upload. [`digit_weapon`] is kept as the number-key-to-
+//! `WeaponIndex` mapping `crate::app` feeds `PlayerWeapons::request_switch`, with **no claim** that the mapping
+//! itself matches the original's own weapon-select bindings (`docs/re/weapon-pickups.md` open question 1,
+//! T01-114, left open — only the *selection* is provisional, not the inventory or the switch timing underneath
+//! it). [`DEFAULT_WEAPON`] is still the level's starting current weapon (the Colt, one of the three
+//! `docs/re/weapon-pickups.md` section 2 starting weapons).
+//!
+//! **The Fire animation** (T09-036, module docs: "if that is simple"): [`load_weapon_viewmodel`] also finds the
+//! first animation named "Fire..." (the same convention `ss2_game::weapon_data`'s own recoil-animation fallback
+//! already reads), and [`WeaponViewModel::note_fired`] starts it playing once from the shot's own time; [`pose`]
+//! falls back to the idle pose, with no stored mutation needed, once that one-shot animation's own length has
+//! elapsed (a purely time-based check: whether to render the fire pose or the idle one this frame, not a stored
+//! transition the caller must remember to make).
 //!
 //! **Walk bob, strafe lean and view damping (T09-008)** are applied here from
 //! [`ss2_game::play::PlaySession::view`] (a [`ss2_game::player_view::PlayerView`], itself driven from the
@@ -31,10 +41,8 @@
 //!
 //! **Still split off** (needs a firing/charging state that does not exist yet, T09-005): the charge/recoil
 //! displacement (`docs/re/weapon-view.md` section 3 point 4, section 2) — its formula is reproduced and tested
-//! in [`ss2_game::player_view::charge_recoil_offset`], but nothing calls it, since there is no weapon state
-//! machine to drive it from. Also still split off: a real inventory, weapon switching and firing
-//! (`docs/re/weapon-pickups.md`, `docs/re/hitscan-shot.md`) — the gap T04-030 and T04-046 already found in
-//! `ss2-world`/`ss2-app`.
+//! in [`ss2_game::player_view::charge_recoil_offset`], but nothing calls it yet. Hitscan/projectiles themselves
+//! (`docs/re/hitscan-shot.md`) stay T09-035: `crate::app` logs a line per shot instead.
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_ep::{EntityParams, ParamValue};
@@ -46,7 +54,7 @@ use ss2_render_api::Aabb;
 use ss2_render_api::scene_data::{MaterialData, TextureData};
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
-use ss2_world::scene::{AnimationPlayer, SkinnedModelData};
+use ss2_world::scene::{AnimationPlayer, PlayMode, SkinnedModelData};
 
 use crate::level_session::alpha_cutoff;
 
@@ -55,8 +63,11 @@ use crate::level_session::alpha_cutoff;
 /// that is a plain, one-handed, never-charging model.
 pub(crate) const DEFAULT_WEAPON: u16 = 12;
 
-/// The weapon a digit key swaps in (module docs: our own simplified cycle, 1 to 9, not a claim about the
-/// original's weapon-select bindings); `None` for any other key.
+/// The `WeaponIndex` digit key `key` requests (`crate::app`: fed to
+/// `ss2_game::weapon_switch::PlayerWeapons::request_switch` as `SwitchRequest::Index`, denied like
+/// any other request when it is not owned); `None` for any other key. Module docs: the mapping
+/// itself (digit 1 to 9 means `WeaponIndex` 1 to 9) is our own choice, not a claim about the
+/// original's weapon-select bindings.
 pub(crate) fn digit_weapon(key: KeyCode) -> Option<u16> {
     Some(match key {
         KeyCode::Digit1 => 1,
@@ -175,6 +186,21 @@ pub(crate) struct WeaponViewModel {
     materials: Vec<MaterialData>,
     view: WeaponView,
     player: AnimationPlayer,
+    /// The first animation named "Fire..." (`ss2_game::weapon_data`'s own recoil-animation
+    /// fallback convention), with its own length; `None` when the model names none (module docs:
+    /// [`note_fired`](WeaponViewModel::note_fired) is then a no-op and [`pose`] always shows the
+    /// idle pose).
+    fire: Option<(u32, f32)>,
+}
+
+impl WeaponViewModel {
+    /// A shot just fired (T09-036, `ss2_game::weapon_state::WeaponEvent::Fired`): start this
+    /// weapon's own "Fire" animation playing once from `time`, if it has one.
+    pub(crate) fn note_fired(&mut self, time: f32) {
+        if let Some((animation, _)) = self.fire {
+            self.player = AnimationPlayer::once(animation, time);
+        }
+    }
 }
 
 /// Load weapon `index`'s view-model from `vfs` and upload it to `renderer`. `None` (with a logged reason) when
@@ -248,6 +274,12 @@ pub(crate) fn load_weapon_viewmodel(
         }
     }
     let player = skinned.default_player();
+    let fire = skinned
+        .animations
+        .iter()
+        .enumerate()
+        .find(|(_, a)| a.name.to_ascii_lowercase().starts_with("fire"))
+        .map(|(i, a)| (i as u32, a.duration));
     Some(WeaponViewModel {
         skinned,
         meshes,
@@ -255,14 +287,32 @@ pub(crate) fn load_weapon_viewmodel(
         materials: built.materials,
         view,
         player,
+        fire,
     })
 }
 
-/// `upload`'s draws at `time` seconds, posed with its idle animation player, placed at the static placement plus
-/// `view`'s walk-bob/damping offset (T09-008: [`ss2_game::player_view::PlayerView::weapon_offset`], scaled by
-/// this weapon's own `bwrp_fBobbingMul`), and its [`ViewModel`] numbers, for [`Renderer::set_viewmodel`].
+/// `upload`'s draws at `time` seconds, posed with its idle animation player (or, for a shot's own
+/// `time` window, the "Fire" animation [`WeaponViewModel::note_fired`] last started — [`pose`]
+/// itself decides whether that one-shot animation has finished and falls back to the idle pose,
+/// a plain function of `time`, so nothing needs to actively switch it back), placed at the static
+/// placement plus `view`'s walk-bob/damping offset (T09-008:
+/// [`ss2_game::player_view::PlayerView::weapon_offset`], scaled by this weapon's own
+/// `bwrp_fBobbingMul`), and its [`ViewModel`] numbers, for [`Renderer::set_viewmodel`].
 pub(crate) fn pose(upload: &WeaponViewModel, time: f32, view: &PlayerView) -> ViewModel {
-    let palette = upload.skinned.palette_of(&upload.player, time);
+    let fire_finished = match upload.fire {
+        Some((animation, duration)) => {
+            upload.player.mode == PlayMode::Once
+                && upload.player.animation == animation
+                && time - upload.player.start >= duration
+        }
+        None => false,
+    };
+    let player = if fire_finished {
+        upload.skinned.default_player()
+    } else {
+        upload.player
+    };
+    let palette = upload.skinned.palette_of(&player, time);
     let transform = upload
         .view
         .transform(view.weapon_offset(upload.view.bobbing_mul));

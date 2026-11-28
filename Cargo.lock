@@ -2954,6 +2954,7 @@ dependencies = [
  "ss2-ui",
  "ss2-vfs",
  "ss2-world",
+ "tracing",
 ]
 
 [[package]]

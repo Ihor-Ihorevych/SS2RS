@@ -21,6 +21,7 @@ ss2-audio-api = { path = "../ss2-audio-api" }
 ss2-platform-api = { path = "../ss2-platform-api" }
 ss2-format-ep = { path = "../ss2-format-ep" }
 ss2-vfs = { path = "../ss2-vfs" }
+tracing = { workspace = true }
 
 [dev-dependencies]
 ss2-format-rsc = { path = "../ss2-format-rsc" }
