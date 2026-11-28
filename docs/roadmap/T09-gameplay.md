@@ -22,7 +22,7 @@ replication-aware (guide: T08-032). Mark which fields are predicted on the local
 
 ## Weapon framework & weapons
 - [ ] **T09-005** · Weapon framework: state machine (raise/idle/fire/reload/lower/switch), anim-event-driven timing, ammo, fire modes, dual-wield support, client-prediction hooks · `XL` → split into T09-033..T09-038 · `P0`
-- [ ] **T09-013** · Projectile framework: kinematic/physics projectiles, lifetimes, impact → explosion/area damage, homing, bounce; replication-friendly (spawn event + deterministic flight) · `L` · `P0`
+- [~] **T09-013** [INPRG @Ihor-Ihorevych/agent · branch `T09-013-projectile-framework-kinematic-physics` · 2026-11-28] · Projectile framework: kinematic/physics projectiles, lifetimes, impact → explosion/area damage, homing, bounce; replication-friendly (spawn event + deterministic flight) · `L` · `P0`
 - [ ] **T09-014** · Effects hooks: muzzle flash, tracers, shell eject, impact FX via `.pfx`/`.mat`, sounds via `.scs` · `M` · `P1`
 - [ ] **T09-015** · **Weapon tasks — one per weapon** from T01-028 (`T09-015a…`, each `L` · `P1`): start with a pistol-class and a shotgun-class weapon (`AutoShotgun` exists in the data), then automatic, explosive, energy, melee, heavy. Each: behavior reproduced, numbers validated vs oracle, animations/sounds/FX wired, replication + prediction done, scenario test.
 - [ ] **T09-016** · Pickups: ammo/health/armor/powerups/keys, respawn rules, magnetism, replication · `M` · `P0`
