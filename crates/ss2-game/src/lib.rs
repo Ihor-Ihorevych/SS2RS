@@ -10,6 +10,8 @@ pub mod level_progress;
 pub mod physics_debug;
 pub mod play;
 pub mod player_view;
+pub mod projectile;
+pub mod projectile_data;
 pub mod settings;
 pub mod spectate;
 pub mod weapon_data;

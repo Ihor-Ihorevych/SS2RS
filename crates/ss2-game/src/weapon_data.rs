@@ -109,8 +109,10 @@ pub fn weapon_paths(index: u16) -> Option<(VfsPath, VfsPath)> {
 }
 
 /// The database path of weapon `index`'s own parameters file, single-player or (`deathmatch`)
-/// deathmatch; `None` for an index with no files.
-fn weapon_params_path(index: u16, deathmatch: bool) -> Option<VfsPath> {
+/// deathmatch; `None` for an index with no files. `pub(crate)` so
+/// [`crate::projectile_data`] can read the same weapon file for its own
+/// `bwp_pgppProjectileParams` member, rather than duplicating the path-building logic.
+pub(crate) fn weapon_params_path(index: u16, deathmatch: bool) -> Option<VfsPath> {
     let (_, stem) = WEAPON_STEMS.iter().find(|(i, _)| *i == index)?;
     let suffix = if deathmatch { "_dm" } else { "" };
     VfsPath::new(&format!(

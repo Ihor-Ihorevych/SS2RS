@@ -1,0 +1,120 @@
+//! Loads a [`crate::projectile::ProjectileClass`] from the install's own `.ep` files (roadmap
+//! T09-013, the data half of the projectile framework — same split as
+//! [`crate::weapon_data`]/[`crate::weapon_state`]).
+//!
+//! **Scope: the four player weapons the roadmap line names** — the rocket launcher, the grenade
+//! launcher, the cannon and the plasma rifle ([`load_projectile_for_weapon`]'s own doc comment
+//! lists their weapon indices). A projectile file is found the way the real engine finds it: by
+//! reading the *weapon's* own parameters file first and following its own
+//! `bwp_pgppProjectileParams` member (`docs/re/weapon-classes.md` section 4.1, position 21 of
+//! `SBaseWeaponParams`) to the projectile's `.ep` path, exactly as
+//! `docs/re/projectile-launch.md` section 2.1 describes the owner puppet's launch functions doing
+//! — never a hand-written, hard-coded path (the data's own folder name is inconsistently spelled
+//! across versions, `docs/re/ep.md` section "Common_Projetctiles", so resolving it through the
+//! weapon's own reference instead of guessing a literal path is also the more robust choice, not
+//! just the clean-room one).
+//!
+//! [`load_projectile_class`] then reads [`crate::projectile::ProjectileClass`]'s fields by
+//! position from `SBaseProjectileParams` (`docs/re/projectile-classes.md` section 4's 48+2-member
+//! table; the same member-order rule `weapon_data.rs`'s own module docs already cite for the
+//! weapon side) — see [`crate::projectile`]'s own module docs for which binary member each
+//! position is and which numbers are provisional.
+
+use ss2_format_ep::{EntityParams, ParamValue};
+use ss2_vfs::{Vfs, VfsPath};
+
+use crate::projectile::{DamageType, Pair, ProjectileClass};
+use crate::weapon_data::{nth_member, weapon_params_path};
+
+const PARAMS_OWNER: &str = "SBaseProjectileParams";
+
+/// Position of `bwp_pgppProjectileParams` in `SBaseWeaponParams` (`docs/re/weapon-classes.md`
+/// section 4.1, row 21: "the projectile parameter file; null means a hitscan weapon").
+const WEAPON_PROJECTILE_MEMBER_POS: usize = 21;
+
+/// Read one [`ProjectileClass`] from the projectile parameters file at `path`.
+///
+/// # Errors
+/// The file cannot be read or parsed, or it is missing `bp_fLifeTime` (the one member this loader
+/// treats as required; every other member defaults the way `docs/re/projectile-classes.md` section
+/// 4's own data table shows it most commonly stored, so a short or unusual file still loads
+/// something usable rather than failing outright).
+pub fn load_projectile_class(vfs: &dyn Vfs, path: &VfsPath) -> Result<ProjectileClass, String> {
+    let bytes = vfs
+        .read(path)
+        .map_err(|e| format!("{}: {e}", path.as_str()))?;
+    let params = EntityParams::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.as_str()))?;
+    let num = |pos: usize| nth_member(&params.root, PARAMS_OWNER, pos).and_then(ParamValue::as_f64);
+    let int = |pos: usize| nth_member(&params.root, PARAMS_OWNER, pos).and_then(ParamValue::as_i64);
+    let pair = |lo: usize, hi: usize| Pair {
+        at_zero: num(lo).unwrap_or(0.0) as f32,
+        at_one: num(hi).unwrap_or(0.0) as f32,
+    };
+    // `bp_ulFlags` (position 1) is a discrete value, not a true bitmask: the data never has 3
+    // (docs/re/projectile-classes.md invariant 2), so a file is PF_NONE (0), PF_FALLING (1) xor
+    // PF_SEEK_TARGET (2), never both.
+    let flags = int(1).unwrap_or(0);
+    let life_time = num(24).ok_or_else(|| format!("{}: no bp_fLifeTime", path.as_str()))? as f32;
+    Ok(ProjectileClass {
+        falls_under_gravity: flags == 1,
+        homing: flags == 2,
+        add_shooter_velocity: int(3).unwrap_or(0) != 0,
+        flying_speed: num(2).unwrap_or(0.0) as f32,
+        life_time,
+        ignore_launcher_period: num(25).unwrap_or(0.0) as f32,
+        dont_explode_period: num(26).unwrap_or(0.0) as f32,
+        explodes_on_first_touch: int(27).unwrap_or(1) != 0,
+        direct_damage: pair(12, 13),
+        area_damage: pair(16, 17),
+        damage_hotspot: pair(20, 21),
+        damage_falloff: pair(22, 23),
+        damage_type: DamageType::from_raw(int(11).unwrap_or(-1)),
+        range_damage_owner_multiplier: num(46).unwrap_or(1.0) as f32,
+        direct_damage_owner_multiplier: num(47).unwrap_or(1.0) as f32,
+        stop_seeking_distance: num(35).unwrap_or(0.0) as f32,
+        seeking_angular_velocity_deg: num(36).unwrap_or(0.0) as f32,
+        min_power_seeking_ratio: num(40).unwrap_or(1.0) as f32,
+    })
+}
+
+/// Read the projectile class a player weapon launches: `weapon_index`'s own parameters file (single
+/// player, or `deathmatch`), followed to the projectile file its own `bwp_pgppProjectileParams`
+/// names. The roadmap line's four weapons: **6** (rocket launcher), **7** (grenade launcher), **8**
+/// (plasma rifle), **10** (cannon) — [`crate::weapon_data::WEAPON_STEMS`] has the full index table.
+///
+/// # Errors
+/// `weapon_index` has no parameter file, that file cannot be read or has no
+/// `bwp_pgppProjectileParams` member (a hitscan weapon, or one the roadmap line does not cover),
+/// or [`load_projectile_class`] fails on the file it names.
+pub fn load_projectile_for_weapon(
+    vfs: &dyn Vfs,
+    weapon_index: u16,
+    deathmatch: bool,
+) -> Result<ProjectileClass, String> {
+    let weapon_path = weapon_params_path(weapon_index, deathmatch)
+        .ok_or_else(|| format!("weapon index {weapon_index} has no parameter file"))?;
+    let bytes = vfs
+        .read(&weapon_path)
+        .map_err(|e| format!("{}: {e}", weapon_path.as_str()))?;
+    let weapon_params =
+        EntityParams::from_bytes(&bytes).map_err(|e| format!("{}: {e}", weapon_path.as_str()))?;
+    let projectile_path_str = nth_member(
+        &weapon_params.root,
+        "SBaseWeaponParams",
+        WEAPON_PROJECTILE_MEMBER_POS,
+    )
+    .and_then(ParamValue::as_file)
+    .ok_or_else(|| {
+        format!(
+            "{}: no bwp_pgppProjectileParams (not a projectile weapon?)",
+            weapon_path.as_str()
+        )
+    })?;
+    let projectile_path =
+        VfsPath::new(projectile_path_str).map_err(|e| format!("{projectile_path_str}: {e}"))?;
+    load_projectile_class(vfs, &projectile_path)
+}
+
+#[cfg(test)]
+#[path = "projectile_data_tests.rs"]
+mod tests;
