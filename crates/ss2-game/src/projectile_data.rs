@@ -19,6 +19,11 @@
 //! table; the same member-order rule `weapon_data.rs`'s own module docs already cite for the
 //! weapon side) — see [`crate::projectile`]'s own module docs for which binary member each
 //! position is and which numbers are provisional.
+//!
+//! [`load_launch_velocity`] (roadmap T09-035) reads the weapon's own `SBaseWeaponParams`
+//! positions 15/16 (`docs/re/weapon-classes.md` section 4.1): the launch-velocity pair this
+//! module's own docs originally left to T09-035, since it is a property of the **weapon**'s file,
+//! not the projectile's.
 
 use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_vfs::{Vfs, VfsPath};
@@ -113,6 +118,41 @@ pub fn load_projectile_for_weapon(
     let projectile_path =
         VfsPath::new(projectile_path_str).map_err(|e| format!("{projectile_path_str}: {e}"))?;
     load_projectile_class(vfs, &projectile_path)
+}
+
+/// Position of `bwp_fLaunchVelocityMin`/`Max` in `SBaseWeaponParams` (`docs/re/weapon-classes.md`
+/// section 4.1, rows 15/16: "speed of the launched projectile at no charge"/"at full charge").
+const WEAPON_LAUNCH_VELOCITY_MIN_POS: usize = 15;
+const WEAPON_LAUNCH_VELOCITY_MAX_POS: usize = 16;
+
+/// Read `weapon_index`'s own launch-velocity pair: `(0.0, 0.0)` for every weapon but the grenade
+/// launcher, the cannon and the zap gun (`docs/re/projectile-launch.md` invariant 1 — a weapon
+/// with both members 0 always launches at the projectile file's own `bp_fFlyingSpeed`, i.e.
+/// [`crate::projectile::ProjectileSpawn::launch_velocity`] of `None`).
+///
+/// # Errors
+/// `weapon_index` has no parameter file, or that file cannot be read or parsed.
+pub fn load_launch_velocity(
+    vfs: &dyn Vfs,
+    weapon_index: u16,
+    deathmatch: bool,
+) -> Result<(f32, f32), String> {
+    let weapon_path = weapon_params_path(weapon_index, deathmatch)
+        .ok_or_else(|| format!("weapon index {weapon_index} has no parameter file"))?;
+    let bytes = vfs
+        .read(&weapon_path)
+        .map_err(|e| format!("{}: {e}", weapon_path.as_str()))?;
+    let weapon_params =
+        EntityParams::from_bytes(&bytes).map_err(|e| format!("{}: {e}", weapon_path.as_str()))?;
+    let num = |pos: usize| {
+        nth_member(&weapon_params.root, "SBaseWeaponParams", pos)
+            .and_then(ParamValue::as_f64)
+            .unwrap_or(0.0) as f32
+    };
+    Ok((
+        num(WEAPON_LAUNCH_VELOCITY_MIN_POS),
+        num(WEAPON_LAUNCH_VELOCITY_MAX_POS),
+    ))
 }
 
 #[cfg(test)]

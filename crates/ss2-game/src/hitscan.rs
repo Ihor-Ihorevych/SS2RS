@@ -1,0 +1,249 @@
+//! Hitscan firing: the pellet pattern, the scatter ring, the ray cast and the damage it delivers
+//! (roadmap T09-035, half (c) of the original `XL` T09-005). Pure logic, like
+//! [`crate::projectile`]: given a already-resolved [`ScatterClass`] (the data half is
+//! [`crate::hitscan_data`]) and a source of uniform random pairs, [`fire_hitscan`] casts every
+//! pellet of one shot and returns what each one did; the same inputs (including the same
+//! sequence from the [`ScatterRng`]) always give the same [`HitscanHit`]s.
+//!
+//! Source: `docs/re/hitscan-shot.md`, sections 2 ("The owned shooter"), 2.4 ("The two pellet
+//! tables") and 4 ("Scatter and pattern"); section 5's own confidence is **medium** throughout,
+//! inherited here.
+//!
+//! ## What is simplified, by design
+//!
+//! - **The placement is the caller's**, typically the player's own eye
+//!   (`docs/re/weapon-view.md` section 3's full muzzle-attachment chain — the weapon-in-view
+//!   matrix, the bob/lag, the view-damping spring — is a rendering concern this module does not
+//!   model; the task's own brief allows "the player's eye or muzzle placement"). Because of that,
+//!   the muzzle-behind-a-wall test of `docs/re/hitscan-shot.md` section 5.1 point 2 has nothing to
+//!   test against (eye and muzzle coincide here) and is not implemented.
+//! - **The ray is a thin centre line only.** The original casts two categories at once — a thin
+//!   ray that collides with solids and a thick one (radius `en_fRayRadius`) that only collides
+//!   with entities, so a 0.5 m-wide shotgun blast still never clips a wall corner
+//!   (`docs/re/hitscan-shot.md` section 5.1, "The thick ray"). `ss2_physics::query::QueryWorld`
+//!   has no "ray with a radius that only hits some things" primitive, and the spec's own section 7
+//!   leaves the engine's geometric test for it as **still open**, so this module casts a single
+//!   zero-radius [`ss2_physics::geometry::Ray`] (hits the static world and any moving collider
+//!   alike) and does not model `en_fRayRadius` at all.
+//! - **No impulse, no trail, no bullet-type-0 flying bullet.** The impulse vector and its up
+//!   ratio (section 5.1 step 5) need a `ReceiveForceImpulse` hook no [`crate::projectile::DamageTarget`]
+//!   has yet; the trail (section 6) is a cosmetic entity, out of scope for a sim-safe module; and
+//!   `BT_PHYSICAL` (bullet type 0) is never used by a player weapon in the retail data (section
+//!   8), only by one enemy attack this module does not reach.
+//! - **The sniper's zoom damage switch** (`docs/re/hitscan-shot.md` section 2.5) is the caller's
+//!   business — [`ScatterClass::damage`] is always the one value [`crate::hitscan_data`] loads.
+//! - **The wall test's own ray** (section 5.1 step 2, cast from the owner's eye to the shot's
+//!   origin) is not modelled for the same reason as the muzzle-behind-a-wall test above.
+
+use std::f32::consts::TAU;
+
+use ss2_core::math::{Quat, Vec3};
+use ss2_physics::geometry::Ray;
+use ss2_physics::query::{ColliderId, QueryFilter, SpatialQuery};
+
+use crate::projectile::{DamageTarget, DamageType, TargetId};
+
+/// One hitscan weapon's own data (`docs/re/hitscan-shot.md` sections 1-2; loaded by
+/// [`crate::hitscan_data::load_hitscan_for_weapon`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScatterClass {
+    /// `en_ctBulletsToFire`: how many pellets one shot fires (1 for the Colt, Uzi, minigun and
+    /// sniper; 7 or 14 for the two shotguns).
+    pub pellets: u32,
+    /// The weapon's own per-pellet damage, before the owner's serious-damage multiplier (section
+    /// 5.3: `trunc(en_slBulletDamage * multiplier)` — the multiplier is the caller's job, like
+    /// [`crate::projectile::ProjectileSpawn::damage_multiplier`]).
+    pub damage: f32,
+    /// Shared by every pellet of this weapon (section 1's table; `en_dtDamageType`).
+    pub damage_type: DamageType,
+    /// `bswp_fScatterDistance` (`D`): the distance at which the two radii below apply.
+    pub scatter_distance: f32,
+    /// `bswp_fScatterRadiusMin`.
+    pub radius_min: f32,
+    /// `bswp_fScatterRadiusMax`.
+    pub radius_max: f32,
+    /// The pellet pattern (section 2.4): empty for the four weapons with no pattern (Colt, Uzi,
+    /// minigun, sniper), 7 or 14 entries for the two shotguns. Pellet `i` takes entry `i %
+    /// pattern.len()` — the retail data never has more pellets than entries, but the formula
+    /// still repeats the table if it ever did.
+    pub pattern: &'static [(f32, f32)],
+    /// `bswp_vPatternStretch`: scales each pattern entry per axis before the scatter ring is
+    /// added. `(1.0, 1.0)` when the weapon has no pattern (section 4 step 1: "zero when the
+    /// shooter has no pattern" — stretch plays no role there either way).
+    pub stretch: (f32, f32),
+    /// `bswp_fBulletRange` (`en_fBulletShootDistance`): how far the ray reaches when nothing is
+    /// hit.
+    pub range: f32,
+}
+
+/// A source of uniform random pairs in `[0, 1)` (`docs/re/hitscan-shot.md` section 4's own
+/// generator: "the sequence of a run cannot be reproduced, only its distribution" — so this
+/// module asks only for that distribution, through this trait, rather than reproducing the
+/// original's own two-state generator).
+pub trait ScatterRng {
+    /// `(u1, u2)` for one pellet (section 4 step 3): `u1` picks the ring radius, `u2` the angle
+    /// around it.
+    fn next_pair(&mut self) -> (f32, f32);
+}
+
+/// A small, deterministic, seedable [`ScatterRng`] (module docs: the original's own sequence is
+/// explicitly unreproducible, so any uniform generator satisfies the spec — this one exists so
+/// tests, and a caller that wants repeatable play, can fix a seed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScatterLcg(u64);
+
+impl ScatterLcg {
+    /// A generator starting from `seed` (any value; two different seeds give different
+    /// sequences, the same seed always gives the same one).
+    #[must_use]
+    pub fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    fn next_f32(&mut self) -> f32 {
+        // A standard 64-bit LCG (the constants of Knuth's MMIX); the top 31 bits, scaled to
+        // `[0, 1)`, give a well-distributed float.
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) as f32) / (1u64 << 31) as f32
+    }
+}
+
+impl ScatterRng for ScatterLcg {
+    fn next_pair(&mut self) -> (f32, f32) {
+        (self.next_f32(), self.next_f32())
+    }
+}
+
+/// Pellet `index`'s own offset direction in the shot's own local frame (`docs/re/hitscan-shot.md`
+/// section 4 steps 1 to 4): forward is `-Z`, up is `+Y`, matching this engine's own convention
+/// (`ss2_core::math` module docs) exactly, so no extra axis conversion is needed. `u1`/`u2` are
+/// one [`ScatterRng::next_pair`] call, each expected in `[0, 1)` (a value outside that range is
+/// not rejected, only clamped where the formula itself needs it, e.g. a negative `u1`).
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn pellet_local_direction(
+    pattern: &[(f32, f32)],
+    stretch: (f32, f32),
+    scatter_distance: f32,
+    radius_min: f32,
+    radius_max: f32,
+    u1: f32,
+    u2: f32,
+    index: u32,
+) -> Vec3 {
+    let (px, py) = if pattern.is_empty() {
+        (0.0, 0.0)
+    } else {
+        let entry = pattern[(index as usize) % pattern.len()];
+        (entry.0 * stretch.0, entry.1 * stretch.1)
+    };
+    let (r0, r1) = if scatter_distance > 0.001 {
+        (radius_min / scatter_distance, radius_max / scatter_distance)
+    } else {
+        (0.0, 0.0)
+    };
+    let r = r0 + (r1 - r0) * u1.max(0.0).sqrt();
+    let a = TAU * u2;
+    let x = px + r * a.cos();
+    let y = py + r * a.sin();
+    Vec3::new(x, y, -1.0).try_normalize().unwrap_or(Vec3::NEG_Z)
+}
+
+/// What one pellet did (`docs/re/hitscan-shot.md` section 5.1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HitscanHit {
+    /// Which pellet of the shot this is (0-based).
+    pub pellet: u32,
+    /// Where it started.
+    pub origin: Vec3,
+    /// Its own scattered direction (unit).
+    pub direction: Vec3,
+    /// Where it ended: the hit point, or `origin + direction * range` when nothing was hit
+    /// (section 5.1 step 6: "with no hit it is the full range" — the trail's own length, kept
+    /// here for a caller that wants to draw or log one).
+    pub point: Vec3,
+    /// Distance travelled to [`point`](Self::point).
+    pub distance: f32,
+    /// The [`TargetId`] actually touched and damaged, if the collider hit matched one of the
+    /// `targets` [`fire_hitscan`] was given.
+    pub target: Option<TargetId>,
+}
+
+/// Fire one shot of `class`: every pellet (module docs: a single centre-line ray each), scattered
+/// per `docs/re/hitscan-shot.md` section 4, damaging whichever [`DamageTarget`] in `targets` its
+/// ray's collider resolves to (section 5.1 step 5's damage record, `amount = trunc(class.damage *
+/// damage_multiplier)` — truncated toward zero, matching section 5.3's own rounding rule exactly;
+/// a pellet that hits nothing a [`DamageTarget`] owns does not call
+/// [`DamageTarget::receive_damage`] at all). `owner_exclude` is the shooter's own collider, if it
+/// has one in `world` (excluded from every pellet's ray, `QueryFilter::exclude`); `rng` supplies
+/// every pellet's own `(u1, u2)` pair, in pellet order.
+#[allow(clippy::too_many_arguments)]
+pub fn fire_hitscan(
+    class: &ScatterClass,
+    origin: Vec3,
+    orientation: Quat,
+    owner_exclude: Option<ColliderId>,
+    damage_multiplier: f32,
+    rng: &mut dyn ScatterRng,
+    world: &dyn SpatialQuery,
+    targets: &mut [&mut dyn DamageTarget],
+) -> Vec<HitscanHit> {
+    let filter = QueryFilter {
+        exclude: owner_exclude,
+        ..QueryFilter::default()
+    };
+    let mut hits = Vec::with_capacity(class.pellets as usize);
+    for index in 0..class.pellets {
+        let (u1, u2) = rng.next_pair();
+        let local = pellet_local_direction(
+            class.pattern,
+            class.stretch,
+            class.scatter_distance,
+            class.radius_min,
+            class.radius_max,
+            u1,
+            u2,
+            index,
+        );
+        let direction = (orientation * local).try_normalize().unwrap_or(Vec3::NEG_Z);
+        let range = class.range.max(0.0);
+        let Some(ray) = Ray::new(origin, direction) else {
+            continue;
+        };
+        let hit = world.raycast(&ray, range, &filter);
+        let (point, distance, collider) = match hit {
+            Some(h) => (h.point, h.distance, h.collider),
+            None => (origin + direction * range, range, None),
+        };
+        let target = collider.and_then(|c| {
+            targets
+                .iter()
+                .find(|t| t.collider_id() == c)
+                .map(|t| t.target_id())
+        });
+        if let Some(id) = target {
+            let amount = (class.damage * damage_multiplier).trunc();
+            if amount != 0.0
+                && let Some(t) = targets.iter_mut().find(|t| t.target_id() == id)
+            {
+                t.receive_damage(amount, class.damage_type);
+            }
+        }
+        hits.push(HitscanHit {
+            pellet: index,
+            origin,
+            direction,
+            point,
+            distance,
+            target,
+        });
+    }
+    hits
+}
+
+#[cfg(test)]
+#[path = "hitscan_tests.rs"]
+mod tests;

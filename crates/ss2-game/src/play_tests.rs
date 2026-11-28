@@ -298,3 +298,42 @@ fn bad_time_steps_change_nothing() {
     }
     assert_eq!(s.camera(), before);
 }
+
+/// T09-035: firing a hitscan weapon from a fresh session, through [`PlaySession::fire_weapon_shot`],
+/// hits the test room's own floor/walls and leaves no projectile behind; firing a projectile
+/// weapon instead adds one to [`PlaySession::projectiles`], which [`PlaySession::update`] then
+/// flies and (eventually) explodes.
+#[test]
+fn firing_a_weapon_casts_a_hitscan_ray_or_adds_a_projectile() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+
+    let mut s = session();
+    let mut no_targets: [&mut dyn DamageTarget; 0] = [];
+    let colt = s
+        .fire_weapon_shot(12, 0.0, 1, false, &vfs, &mut no_targets)
+        .expect("the Colt is a real hitscan weapon");
+    assert_eq!(colt.hitscan.len(), 1, "one pellet");
+    assert!(colt.spawned.is_empty());
+    assert_eq!(s.projectiles().len(), 0);
+
+    let mut no_targets: [&mut dyn DamageTarget; 0] = [];
+    let rocket = s
+        .fire_weapon_shot(6, 0.0, 1, false, &vfs, &mut no_targets)
+        .expect("the rocket launcher is a real projectile weapon");
+    assert!(rocket.hitscan.is_empty());
+    assert_eq!(rocket.spawned.len(), 1);
+    assert_eq!(s.projectiles().len(), 1, "the rocket is now flying");
+
+    // Flying it long enough makes it explode against the test room's own geometry.
+    let mut exploded = false;
+    for _ in 0..600 {
+        s.update(&PlayInput::default(), DT);
+        if !s.last_explosions().is_empty() {
+            exploded = true;
+            break;
+        }
+    }
+    assert!(exploded, "the rocket must eventually explode");
+    assert_eq!(s.projectiles().len(), 0, "consumed by the explosion");
+}

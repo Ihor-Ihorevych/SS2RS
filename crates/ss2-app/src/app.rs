@@ -542,10 +542,23 @@ impl App {
                 playing.session.update(&input, dt);
                 playing.animation_time += f64::from(dt);
 
+                // T09-035: every projectile `session.update` just stepped that exploded this
+                // frame (there are no puppets yet, so only against the level's own walls).
+                for explosion in playing.session.last_explosions() {
+                    tracing::info!(
+                        position = ?explosion.position,
+                        direct_damage = explosion.direct_damage,
+                        area_damage = explosion.area_damage,
+                        "projectile exploded"
+                    );
+                }
+
                 // T09-036: step the current weapon's own machine — bring-up/put-down included,
-                // not just idle/firing — with this frame's held fire key. There is no
-                // projectile/hitscan yet (T09-035): a shot only logs and plays the view-model's
-                // own "Fire" animation (module docs, `crate::viewmodel`).
+                // not just idle/firing — with this frame's held fire key. T09-035: a `Fired`
+                // event turns into real hitscan rays or a real projectile, through the session's
+                // own `fire_weapon_shot` (no rendering yet beyond logging, module docs of
+                // `ss2_game::weapon_fire` — there is no GPU debug-draw pass to put a marker on
+                // yet, `docs/DEBUG_DRAW.md`; see T09-035's own follow-up task for the visuals).
                 let fire_held = self.controls.fire_held();
                 if let Some(vfs) = self.levels.vfs()
                     && let Some(weapons) = playing.weapons.as_mut()
@@ -561,6 +574,36 @@ impl App {
                             tracing::info!(weapon, count, fire_power, "weapon fired");
                             if let Some(vm) = playing.viewmodel.as_mut() {
                                 vm.note_fired(time);
+                            }
+                            match playing.session.fire_weapon_shot(
+                                weapon,
+                                fire_power,
+                                count,
+                                false,
+                                vfs,
+                                &mut [],
+                            ) {
+                                Ok(outcome) => {
+                                    for hit in &outcome.hitscan {
+                                        tracing::debug!(
+                                            weapon,
+                                            pellet = hit.pellet,
+                                            point = ?hit.point,
+                                            hit_target = hit.target.is_some(),
+                                            "hitscan pellet"
+                                        );
+                                    }
+                                    if !outcome.spawned.is_empty() {
+                                        tracing::debug!(
+                                            weapon,
+                                            spawned = outcome.spawned.len(),
+                                            "projectile(s) launched"
+                                        );
+                                    }
+                                }
+                                Err(e) => {
+                                    tracing::warn!(weapon, error = %e, "weapon could not fire");
+                                }
                             }
                         }
                     }

@@ -18,10 +18,24 @@ use ss2_core::math::{Quat, Vec2, Vec3};
 use ss2_physics::controller::{WalkConfig, WalkInput, Walker};
 use ss2_physics::query::QueryWorld;
 use ss2_render_api::{Camera, Projection};
+use ss2_vfs::Vfs;
 use ss2_world::scene::LevelScene;
 
 use crate::freefly::{FreeFlyCamera, FreeFlyConfig, FreeFlyInput};
+use crate::hitscan::ScatterLcg;
 use crate::player_view::{PlayerView, PlayerViewInput, main_view_fov_y};
+use crate::projectile::{DamageTarget, Explosion, ProjectileWorld, TargetId};
+use crate::weapon_fire::{self, FireOutcome, Placement};
+
+/// The player's own [`TargetId`] (T09-035: there is only one puppet in the world right now, so
+/// this is the only value a shot's own `owner`/`damage_multiplier`-vs-owner comparison ever sees;
+/// a real puppet roster would hand out distinct ids instead).
+pub const PLAYER_TARGET: TargetId = TargetId(0);
+
+/// The scatter generator's own fixed seed (`crate::hitscan` module docs: the original's own
+/// sequence is unreproducible by design, so any seed satisfies the spec; a fixed one keeps a
+/// whole session's shots deterministic for tests and replays).
+const SCATTER_SEED: u64 = 0x5EED;
 
 /// How far below the level's lowest point a walker may fall before it is put back at the start, metres.
 pub const FALL_LIMIT: f32 = 100.0;
@@ -72,6 +86,16 @@ pub struct PlaySession {
     view: PlayerView,
     /// This frame's fall-damage hook result (T09-007; see [`PlaySession::last_fall_damage`]).
     last_fall_damage: Option<u32>,
+    /// Every hitscan ray or projectile a weapon has fired into this level (T09-035), stepped
+    /// every [`PlaySession::update`] against [`PlaySession::physics`] — there are no puppets yet,
+    /// so the only things a shot can hit are the level's own walls.
+    projectiles: ProjectileWorld,
+    /// This frame's own scatter sequence (`crate::hitscan` module docs); kept across shots so a
+    /// held trigger's own pellets do not all land in the same spot.
+    scatter_rng: ScatterLcg,
+    /// What [`PlaySession::update`]'s own [`ProjectileWorld::step`] call produced this frame
+    /// (empty most frames); see [`PlaySession::last_explosions`].
+    last_explosions: Vec<Explosion>,
 }
 
 impl PlaySession {
@@ -92,6 +116,9 @@ impl PlaySession {
             respawns: 0,
             view: PlayerView::new(),
             last_fall_damage: None,
+            projectiles: ProjectileWorld::new(),
+            scatter_rng: ScatterLcg::new(SCATTER_SEED),
+            last_explosions: Vec::new(),
         };
         session.respawn();
         session
@@ -102,6 +129,14 @@ impl PlaySession {
         if !dt.is_finite() || dt < 0.0 {
             return;
         }
+        // T09-035: every live projectile flies regardless of walk/fly mode; there are no puppets
+        // yet, so `targets` is empty and an explosion can only ever have `direct_hit: None`.
+        self.last_explosions = if dt > 0.0 {
+            self.projectiles
+                .step(dt, &self.physics, self.scene.gravity, &[])
+        } else {
+            Vec::new()
+        };
         if input.toggle_fly {
             self.mode = match self.mode {
                 Mode::Walk => Mode::Fly,
@@ -280,6 +315,61 @@ impl PlaySession {
     /// The level being played.
     pub fn scene(&self) -> &Arc<LevelScene> {
         &self.scene
+    }
+
+    /// Every projectile still flying (T09-035), for rendering a marker per live one.
+    pub fn projectiles(&self) -> &ProjectileWorld {
+        &self.projectiles
+    }
+
+    /// What this frame's own [`ProjectileWorld::step`] produced (T09-035): empty on every frame
+    /// nothing exploded.
+    pub fn last_explosions(&self) -> &[Explosion] {
+        &self.last_explosions
+    }
+
+    /// Fire `weapon_index`'s shot (T09-035: `WeaponEvent::Fired`'s own `count`/`fire_power`,
+    /// `crate::weapon_fire` module docs for the fire-power split) from the player's own eye
+    /// ([`PlaySession::camera`]'s placement — [`crate::weapon_fire`] module docs on why this is
+    /// not the muzzle), as [`PLAYER_TARGET`] with no serious-damage multiplier (`1.0`: the
+    /// power-up is not modelled yet) and no collider of its own to exclude (the player is not a
+    /// [`ss2_physics::query::DynamicCollider`] of this session's own collision world — there is
+    /// nothing to exclude). A hitscan weapon casts its rays and damages whatever `targets` its pellets hit;
+    /// a projectile weapon is added to [`PlaySession::projectiles`], stepped from the next
+    /// [`PlaySession::update`] on.
+    ///
+    /// # Errors
+    /// `weapon_index` is not a weapon [`crate::weapon_fire::fire_kind`] recognises, or its data
+    /// cannot be loaded from `vfs`.
+    pub fn fire_weapon_shot(
+        &mut self,
+        weapon_index: u16,
+        fire_power: f32,
+        count: u32,
+        deathmatch: bool,
+        vfs: &dyn Vfs,
+        targets: &mut [&mut dyn DamageTarget],
+    ) -> Result<FireOutcome, String> {
+        let camera = self.camera();
+        let placement = Placement {
+            position: camera.position,
+            orientation: camera.rotation,
+        };
+        weapon_fire::fire_weapon(
+            weapon_index,
+            fire_power,
+            count,
+            placement,
+            PLAYER_TARGET,
+            None,
+            1.0,
+            deathmatch,
+            &mut self.scatter_rng,
+            vfs,
+            &self.physics,
+            &mut self.projectiles,
+            targets,
+        )
     }
 }
 
