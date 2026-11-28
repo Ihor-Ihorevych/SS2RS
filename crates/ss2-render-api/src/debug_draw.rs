@@ -145,6 +145,10 @@ pub struct DebugLine {
     pub to: Vec3,
     /// Colour.
     pub color: DebugColor,
+    /// Whether the GPU pass (T04-018b) hides this line behind nearer world/skinned geometry
+    /// (`true`, every shape but [`DebugDraw::line_on_top`]/[`DebugDraw::line_on_top_for`]) or
+    /// always draws it on top (`false`).
+    pub depth_test: bool,
 }
 
 /// A piece of text anchored at a point in world space.
@@ -294,17 +298,23 @@ impl DebugDraw {
         }
     }
 
-    fn push_line(&mut self, from: Vec3, to: Vec3, color: DebugColor, ticks: u32) {
-        self.lines.push(DebugLine { from, to, color });
+    fn push_line(&mut self, from: Vec3, to: Vec3, color: DebugColor, ticks: u32, depth_test: bool) {
+        self.lines.push(DebugLine {
+            from,
+            to,
+            color,
+            depth_test,
+        });
         self.line_ticks.push(ticks.max(1));
     }
 
-    /// A line for this tick only.
+    /// A line for this tick only, hidden behind nearer geometry (the GPU pass depth-tests it); see
+    /// [`DebugDraw::line_on_top`] for a line that is never hidden.
     pub fn line(&mut self, category: DebugCategory, from: Vec3, to: Vec3, color: DebugColor) {
         self.line_for(category, from, to, color, 1);
     }
 
-    /// A line that stays for `ticks` ticks (0 is read as 1).
+    /// A depth-tested line that stays for `ticks` ticks (0 is read as 1).
     pub fn line_for(
         &mut self,
         category: DebugCategory,
@@ -313,11 +323,47 @@ impl DebugDraw {
         color: DebugColor,
         ticks: u32,
     ) {
+        self.line_impl(category, from, to, color, ticks, true);
+    }
+
+    /// A line for this tick only, always drawn on top of world geometry (not depth-tested): a mark
+    /// that must stay visible however it is occluded, e.g. a hitscan impact or an explosion.
+    pub fn line_on_top(
+        &mut self,
+        category: DebugCategory,
+        from: Vec3,
+        to: Vec3,
+        color: DebugColor,
+    ) {
+        self.line_on_top_for(category, from, to, color, 1);
+    }
+
+    /// Like [`DebugDraw::line_on_top`], staying for `ticks` ticks (0 is read as 1).
+    pub fn line_on_top_for(
+        &mut self,
+        category: DebugCategory,
+        from: Vec3,
+        to: Vec3,
+        color: DebugColor,
+        ticks: u32,
+    ) {
+        self.line_impl(category, from, to, color, ticks, false);
+    }
+
+    fn line_impl(
+        &mut self,
+        category: DebugCategory,
+        from: Vec3,
+        to: Vec3,
+        color: DebugColor,
+        ticks: u32,
+        depth_test: bool,
+    ) {
         if !self.overlays.is_enabled(category) || !from.is_finite() || !to.is_finite() {
             return;
         }
         if self.reserve_lines(1) {
-            self.push_line(from, to, color, ticks);
+            self.push_line(from, to, color, ticks, depth_test);
         }
     }
 
@@ -331,7 +377,7 @@ impl DebugDraw {
         for i in 0..8_usize {
             for bit in [1_usize, 2, 4] {
                 if i & bit == 0 {
-                    self.push_line(corners[i], corners[i | bit], color, 1);
+                    self.push_line(corners[i], corners[i | bit], color, 1, true);
                 }
             }
         }
@@ -379,7 +425,7 @@ impl DebugDraw {
             center + (u * angle.cos() + v * angle.sin()) * radius
         };
         for k in 0..n {
-            self.push_line(point(k), point(k + 1), color, 1);
+            self.push_line(point(k), point(k + 1), color, 1, true);
         }
     }
 
@@ -433,12 +479,18 @@ impl DebugDraw {
         if !self.reserve_lines(5) {
             return;
         }
-        self.push_line(from, to, color, 1);
+        self.push_line(from, to, color, 1, true);
         let direction = shaft / length;
         let head = length * 0.2;
         let (u, v) = direction.any_orthonormal_pair();
         for side in [u, -u, v, -v] {
-            self.push_line(to, to - direction * head + side * head * 0.5, color, 1);
+            self.push_line(
+                to,
+                to - direction * head + side * head * 0.5,
+                color,
+                1,
+                true,
+            );
         }
     }
 
@@ -543,6 +595,51 @@ mod tests {
         o.disable_all();
         assert!(DebugCategory::ALL.iter().all(|c| !o.is_enabled(*c)));
         assert_eq!(o.enabled().count(), 0);
+    }
+
+    #[test]
+    fn line_on_top_is_not_depth_tested_but_every_other_shape_is() {
+        let mut d = all_on();
+        d.line(DebugCategory::Misc, Vec3::ZERO, Vec3::X, DebugColor::RED);
+        d.line_on_top(DebugCategory::Misc, Vec3::ZERO, Vec3::Y, DebugColor::GREEN);
+        assert_eq!(d.line_count(), 2);
+        assert!(
+            d.lines()[0].depth_test,
+            "line() is hidden by nearer geometry"
+        );
+        assert!(!d.lines()[1].depth_test, "line_on_top() never is");
+        d.clear();
+        d.line_on_top_for(
+            DebugCategory::Misc,
+            Vec3::ZERO,
+            Vec3::Z,
+            DebugColor::BLUE,
+            3,
+        );
+        assert!(!d.lines()[0].depth_test);
+        d.advance_tick();
+        d.advance_tick();
+        assert_eq!(
+            d.line_count(),
+            1,
+            "line_on_top_for keeps its own lifetime too"
+        );
+        d.advance_tick();
+        assert_eq!(d.line_count(), 0);
+        // Every other shape stays depth-tested.
+        d.aabb(
+            DebugCategory::Misc,
+            Aabb::new(Vec3::ZERO, Vec3::ONE),
+            DebugColor::WHITE,
+        );
+        d.sphere(
+            DebugCategory::Misc,
+            Sphere::new(Vec3::ZERO, 1.0),
+            DebugColor::WHITE,
+        );
+        d.arrow(DebugCategory::Misc, Vec3::ZERO, Vec3::X, DebugColor::WHITE);
+        d.axes(DebugCategory::Misc, Mat4::IDENTITY, 1.0);
+        assert!(d.lines().iter().all(|l| l.depth_test));
     }
 
     #[test]

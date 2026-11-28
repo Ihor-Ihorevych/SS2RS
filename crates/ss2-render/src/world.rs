@@ -15,14 +15,15 @@ use std::ops::Range;
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_render_api::scene_data::{CubeFace, Fog, MeshData, MeshVertex, TexelFormat, TextureData};
 use ss2_render_api::skinning::{MAX_BONES, SkinnedMeshData, SkinnedVertex};
-use ss2_render_api::{Aabb, Camera, Frustum, Visibility};
+use ss2_render_api::{Aabb, Camera, DebugLine, Frustum, Visibility};
 use wgpu::util::DeviceExt;
 
 use crate::context::RenderError;
+use crate::debug_lines::DebugLinesGpu;
 use crate::viewmodel::ViewModel;
 
 /// The depth buffer's format.
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// A mesh uploaded with [`crate::Renderer::create_mesh`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -213,6 +214,9 @@ pub(crate) struct WorldGpu {
     generation: u64,
     srgb: bool,
     bc: bool,
+    /// The debug-line pass (T04-018b): drawn in this same render pass, after the world's own geometry, so
+    /// depth-tested lines are hidden behind whatever this frame drew.
+    debug_lines: DebugLinesGpu,
 }
 
 impl WorldGpu {
@@ -533,6 +537,7 @@ impl WorldGpu {
             bc: device
                 .features()
                 .contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+            debug_lines: DebugLinesGpu::new(device, format),
         }
     }
 
@@ -1081,6 +1086,11 @@ impl WorldGpu {
         self.sky_fog = on;
     }
 
+    /// Replace the lines the debug-line pass (T04-018b) draws from the next [`WorldGpu::encode`] on.
+    pub(crate) fn set_debug_lines(&mut self, device: &wgpu::Device, lines: &[DebugLine]) {
+        self.debug_lines.set_lines(device, lines);
+    }
+
     pub(crate) fn set_sky(
         &mut self,
         device: &wgpu::Device,
@@ -1190,6 +1200,8 @@ impl WorldGpu {
             uniform[30] = if self.sky_fog { 1.0 } else { 0.0 };
         }
         queue.write_buffer(&self.camera, 0, bytemuck::cast_slice(&uniform));
+        self.debug_lines
+            .update_camera(queue, camera.view_projection(aspect));
         if let Some(sky) = &self.sky {
             // Centred on the camera, except that the viewer sits `viewer_offset` above the cube's centre; turned by the
             // level's rotation; never closer whatever the camera does.
@@ -1259,24 +1271,26 @@ impl WorldGpu {
                 pass.draw_indexed(0..mesh.index_count, 0, b.instances.clone());
             }
         }
-        if self.skinned.is_empty() {
-            return;
-        }
-        pass.set_pipeline(&self.skinned_pipeline);
-        pass.set_bind_group(0, &self.camera_group, &[]);
-        for d in &self.skinned {
-            if !skinned_draw_visible(&frustum, d.bounds, d.transform) {
-                continue;
+        if !self.skinned.is_empty() {
+            pass.set_pipeline(&self.skinned_pipeline);
+            pass.set_bind_group(0, &self.camera_group, &[]);
+            for d in &self.skinned {
+                if !skinned_draw_visible(&frustum, d.bounds, d.transform) {
+                    continue;
+                }
+                let mesh = &self.skinned_meshes[d.mesh as usize];
+                pass.set_bind_group(1, &d.material, &[]);
+                pass.set_bind_group(2, &d.palette_group, &[]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_vertex_buffer(1, d.instance.slice(..));
+                pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
             }
-            let mesh = &self.skinned_meshes[d.mesh as usize];
-            pass.set_bind_group(1, &d.material, &[]);
-            pass.set_bind_group(2, &d.palette_group, &[]);
-            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-            pass.set_vertex_buffer(1, d.instance.slice(..));
-            pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
-            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.index_count, 0, 0..1);
         }
+        // After the world's own geometry (static and skinned), so depth-tested debug lines are hidden
+        // behind whatever this frame drew (T04-018b).
+        self.debug_lines.encode(&mut pass);
     }
 
     /// Draw the viewmodel pass (T04-030, `ss2_render::viewmodel`) into `view`, which already holds whatever the
