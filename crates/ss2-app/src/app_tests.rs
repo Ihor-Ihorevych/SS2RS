@@ -223,6 +223,100 @@ fn firing_a_weapon_creates_projectiles_and_eventually_explodes() {
     }
 }
 
+/// T09-039: the same rocket-launcher flow, but watching the debug visuals rather than the
+/// projectile itself — a flying rocket is never an impact mark, the explosion leaves one, and it
+/// is gone again about 1 s of *sim* time later, not any wall-clock measurement of this test.
+///
+/// Frames are run in batches of `FRAME_BATCH` rather than one `run_script` call per frame
+/// (unlike the sibling test above): `run_script`'s own `DELTA` only applies from the *second*
+/// frame of a given call on (its `report.frames == 0` guard, there to give the very first frame
+/// of a whole script a zero delta), so a call of one `ScriptStep::Frame` at a time never actually
+/// advances sim time at all — every batch here still wastes its own first frame the same way, but
+/// the other `FRAME_BATCH - 1` do not.
+#[test]
+fn firing_records_a_projectile_marker_and_its_impact_mark_fades_then_expires() {
+    const FRAME_BATCH: usize = 8;
+
+    let dir = ss2_testkit::require_game_data!();
+    let game = crate::level_session::GameData::open(&dir).expect("the real install mounts");
+    let mut a = App::new(
+        Settings::for_platform(ss2_core::settings::PlatformClass::current()),
+        None,
+        None,
+        None,
+        Levels::new(Some(game)),
+    );
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    if let Some(Phase::Playing(playing)) = &mut a.phase {
+        playing.weapons.as_mut().unwrap().receive_weapon(6);
+    }
+    let current = |a: &App| match &a.phase {
+        Some(Phase::Playing(p)) => p.weapons.as_ref().and_then(PlayerWeapons::current),
+        _ => None,
+    };
+    let until = Instant::now() + Duration::from_secs(20);
+    while current(&a) != Some(6) {
+        assert!(Instant::now() < until, "the rocket launcher never came up");
+        run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, FRAME_BATCH));
+    }
+    // `receive_weapon` only grants ownership (module docs of
+    // `ss2_game::weapon_switch::PlayerWeapons::receive_weapon`): without rockets of its own, the
+    // launcher is equipped but can never actually fire.
+    if let Some(Phase::Playing(playing)) = &mut a.phase {
+        playing
+            .weapons
+            .as_mut()
+            .unwrap()
+            .ammo_mut()
+            .add(ss2_game::weapon_data::AmmoKind::Rockets, 50);
+    }
+
+    run_script(
+        &mut a,
+        [InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed: true,
+        }
+        .into()],
+    );
+    let until = Instant::now() + Duration::from_secs(20);
+    while session(&a).projectiles().is_empty() {
+        assert!(Instant::now() < until, "the rocket launcher never fired");
+        run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, FRAME_BATCH));
+    }
+    assert!(
+        session(&a).impact_marks().is_empty(),
+        "a rocket still flying is not an impact"
+    );
+
+    run_script(
+        &mut a,
+        [InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed: false,
+        }
+        .into()],
+    );
+    let until = Instant::now() + Duration::from_secs(20);
+    while !session(&a).projectiles().is_empty() {
+        assert!(Instant::now() < until, "the rocket never exploded");
+        run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, FRAME_BATCH));
+    }
+    assert!(
+        !session(&a).impact_marks().is_empty(),
+        "the explosion itself left a mark"
+    );
+
+    // About 1 s of sim time later (60-odd frames of 1/60 s, batched the same way), the mark has
+    // faded away.
+    run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 70));
+    assert!(
+        session(&a).impact_marks().is_empty(),
+        "the mark expired after about 1 s of sim time"
+    );
+}
+
 #[test]
 fn escape_pauses_resume_continues_and_quit_to_menu_drops_the_level() {
     let mut a = app();
