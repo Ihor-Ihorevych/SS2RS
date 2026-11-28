@@ -7,7 +7,7 @@ framework (T09-001/005/010) plus their spec. Everything here runs in the server 
 replication-aware (guide: T08-032). Mark which fields are predicted on the local client.
 
 ## Framework (blocks everything else here)
-- [ ] **T09-001** · Gameplay framework: class registry, spawn from `.wld` records + `.ep` params, component set (Transform, Health, Team, Inventory, Weapon, AI…), lifecycle hooks · `L` · `P0` · Deps: T08-002
+- [~] **T09-001** [INPRG @Ihor-Ihorevych/agent · branch `T09-001-gameplay-framework-class-registry` · 2026-11-28] · Gameplay framework: class registry, spawn from `.wld` records + `.ep` params, component set (Transform, Health, Team, Inventory, Weapon, AI…), lifecycle hooks · `L` · `P0` · Deps: T08-002
 - [ ] **T09-002** · Game rules/mode manager: campaign (SP+co-op), difficulty, spawn rules, win/lose, level flow; mode trait for later survival/DM · `M` · `P1` · Deps: T01-037
 - [ ] **T09-003** · Damage system: damage types, resistances, armor absorption, hit zones, knockback, kill credit, events · `L` · `P0` · Deps: T07-010
 - [ ] **T09-004** · Hit reactions & death: pain/death animation selection, gibs, ragdoll handoff, corpse cleanup budgets · `M` · `P1`
