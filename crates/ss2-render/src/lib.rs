@@ -4,6 +4,9 @@
 mod batch;
 mod bloom;
 mod context;
+mod debug_lines;
+#[cfg(test)]
+mod debug_lines_gpu_tests;
 pub mod golden;
 pub mod gpu;
 mod image_diff;
@@ -26,6 +29,7 @@ mod world_gpu_tests;
 
 pub use batch::*;
 pub use context::*;
+pub use debug_lines::push_debug_labels;
 pub use image_diff::*;
 pub use nine_slice::*;
 pub use scissor::*;

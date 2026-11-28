@@ -40,6 +40,7 @@ pub mod anti_aliasing;
 pub mod batching;
 mod camera;
 mod culling;
+mod debug_console;
 mod debug_draw;
 pub mod frame_graph;
 pub mod frame_timing;
@@ -58,6 +59,7 @@ pub mod transparency;
 
 pub use camera::{Camera, Projection};
 pub use culling::{Aabb, Frustum, Plane, Sphere, Visibility, jitter_for_frame};
+pub use debug_console::DebugConsole;
 pub use debug_draw::{
     DebugCategory, DebugColor, DebugDraw, DebugLabel, DebugLine, DebugOverlays, ScreenLabel,
 };

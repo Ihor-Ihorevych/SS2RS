@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use ss2_core::math::Mat4;
-use ss2_render_api::Camera;
 use ss2_render_api::scene_data::{Bloom, Fog, MeshData, TexelFormat, TextureData};
 use ss2_render_api::skinning::SkinnedMeshData;
+use ss2_render_api::{Camera, DebugLine};
 
 use crate::bloom::BloomGpu;
 use ss2_ui::{Canvas, Color, DrawList, Vec2};
@@ -1099,6 +1099,17 @@ impl Renderer {
     /// survives [`Renderer::clear_world`] and is reset by a device rebuild.
     pub fn set_sky_fog(&mut self, on: bool) {
         self.world.set_sky_fog(on);
+    }
+
+    /// Draw `lines` (typically `DebugDraw::lines()`, roadmap T04-018b, `docs/DEBUG_DRAW.md`) from the next frame
+    /// on, in the debug-overlay stage after the world's own geometry: a depth-tested line
+    /// ([`ss2_render_api::DebugLine::depth_test`]) is hidden behind whatever the world and skinned draws put in
+    /// the depth buffer that frame, an always-on-top one never is. Call it every frame with the latest lines
+    /// (an empty slice draws none). Labels are not drawn here: project them with
+    /// [`ss2_render_api::DebugDraw::project_labels`] and add them to a [`crate::UiFrame`] with
+    /// [`crate::push_debug_labels`] instead.
+    pub fn set_debug_lines(&mut self, lines: &[DebugLine]) {
+        self.world.set_debug_lines(&self.device, lines);
     }
 
     /// Bloom the world from the next frame on, each of `blooms` in turn (empty: no bloom; RFC 0013 amendment 6). Call
