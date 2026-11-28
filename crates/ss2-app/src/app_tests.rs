@@ -162,6 +162,10 @@ fn digit_keys_and_the_wheel_route_to_weapon_switching_while_playing_without_a_cr
 /// explodes.
 #[test]
 fn firing_a_weapon_creates_projectiles_and_eventually_explodes() {
+    // Batches of frames: a `run_script` call's first frame has a zero delta, so one frame per
+    // call would never advance sim time (see the T09-039 test below).
+    const FRAME_BATCH: usize = 8;
+
     let dir = ss2_testkit::require_game_data!();
     let game = crate::level_session::GameData::open(&dir).expect("the real install mounts");
     let mut a = App::new(
@@ -190,7 +194,17 @@ fn firing_a_weapon_creates_projectiles_and_eventually_explodes() {
     let until = Instant::now() + Duration::from_secs(20);
     while current(&a) != Some(6) {
         assert!(Instant::now() < until, "the rocket launcher never came up");
-        run_script(&mut a, [ScriptStep::Frame]);
+        run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, FRAME_BATCH));
+    }
+
+    // `receive_weapon` grants ownership only: give the launcher rockets so it can fire.
+    if let Some(Phase::Playing(playing)) = &mut a.phase {
+        playing
+            .weapons
+            .as_mut()
+            .unwrap()
+            .ammo_mut()
+            .add(ss2_game::weapon_data::AmmoKind::Rockets, 50);
     }
 
     // Hold fire and watch for a projectile to appear, then for it to explode.
@@ -205,7 +219,7 @@ fn firing_a_weapon_creates_projectiles_and_eventually_explodes() {
     let until = Instant::now() + Duration::from_secs(20);
     while session(&a).projectiles().is_empty() {
         assert!(Instant::now() < until, "the rocket launcher never fired");
-        run_script(&mut a, [ScriptStep::Frame]);
+        run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, FRAME_BATCH));
     }
     run_script(
         &mut a,
@@ -219,7 +233,7 @@ fn firing_a_weapon_creates_projectiles_and_eventually_explodes() {
     let until = Instant::now() + Duration::from_secs(20);
     while !session(&a).projectiles().is_empty() {
         assert!(Instant::now() < until, "the rocket never exploded");
-        run_script(&mut a, [ScriptStep::Frame]);
+        run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, FRAME_BATCH));
     }
 }
 
@@ -228,7 +242,7 @@ fn firing_a_weapon_creates_projectiles_and_eventually_explodes() {
 /// is gone again about 1 s of *sim* time later, not any wall-clock measurement of this test.
 ///
 /// Frames are run in batches of `FRAME_BATCH` rather than one `run_script` call per frame
-/// (unlike the sibling test above): `run_script`'s own `DELTA` only applies from the *second*
+/// (as the sibling test above now does too): `run_script`'s own `DELTA` only applies from the *second*
 /// frame of a given call on (its `report.frames == 0` guard, there to give the very first frame
 /// of a whole script a zero delta), so a call of one `ScriptStep::Frame` at a time never actually
 /// advances sim time at all — every batch here still wastes its own first frame the same way, but
