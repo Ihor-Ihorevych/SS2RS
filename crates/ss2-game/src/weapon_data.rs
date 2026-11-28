@@ -237,6 +237,14 @@ impl Inventory {
         *c = c.saturating_add(amount).min(cap);
     }
 
+    /// Whether `data`'s own ammunition (kind and per-shot cost) is affordable right now — the
+    /// question [`AmmoSource::can_fire`] asks internally, exposed here so a caller comparing
+    /// several weapons that are not the one actually current (T09-036's best-weapon rule) can ask
+    /// it without building an [`InventoryAmmo`] for a weapon it is not making current.
+    pub fn can_use(&self, data: &WeaponData) -> bool {
+        self.can_afford(data.ammo_kind, data.ammo_cost)
+    }
+
     fn can_afford(&self, kind: Option<AmmoKind>, cost: u32) -> bool {
         match kind {
             None => true,
@@ -577,6 +585,72 @@ pub fn load_weapon(vfs: &dyn Vfs, index: u16, deathmatch: bool) -> Result<Weapon
         ammo_cap: fixed.cap,
         ammo_cost: fixed.cost,
     })
+}
+
+/// How many weapon indices [`WeaponDataCache`] keeps a slot for: 0 to 16 inclusive
+/// ([`WEAPON_STEMS`]'s own range, plus index 14 which never resolves but still gets a harmless
+/// slot rather than a bounds check everywhere).
+const WEAPON_SLOT_COUNT: usize = 17;
+
+/// A per-session, lazy cache of [`WeaponData`] by weapon index (T09-036): [`load_weapon`] reads
+/// the install's own `.ep` files and the weapon's model and its animations, too slow to repeat
+/// every simulation tick, so a weapon already loaded (for this cache's own single-player/
+/// deathmatch choice, fixed at construction — the same weapon entity never switches games mid
+/// session) is kept and handed out by reference. Built for
+/// [`crate::weapon_switch::PlayerWeapons`], which asks for the current and the candidate weapons'
+/// data every tick it steps.
+#[derive(Clone, Debug)]
+pub struct WeaponDataCache {
+    deathmatch: bool,
+    loaded: [Option<WeaponData>; WEAPON_SLOT_COUNT],
+}
+
+impl WeaponDataCache {
+    /// An empty cache for a single-player or (`deathmatch`) deathmatch session.
+    pub fn new(deathmatch: bool) -> Self {
+        Self {
+            deathmatch,
+            loaded: [None; WEAPON_SLOT_COUNT],
+        }
+    }
+
+    fn slot(index: u16) -> Option<usize> {
+        let i = usize::from(index);
+        (i < WEAPON_SLOT_COUNT).then_some(i)
+    }
+
+    /// `index`'s data: already cached, or loaded from `vfs` now and kept for next time. `None`
+    /// (logged) when `index` is out of range or `load_weapon` fails this time — a weapon whose
+    /// files or model cannot be read is simply not offered, not a panic; nothing is cached on
+    /// failure, so a later call (the install becoming readable, or a passing `vfs` that now has
+    /// the file) is free to try again.
+    pub fn get(&mut self, vfs: &dyn Vfs, index: u16) -> Option<&WeaponData> {
+        let slot = Self::slot(index)?;
+        if self.loaded[slot].is_none() {
+            match load_weapon(vfs, index, self.deathmatch) {
+                Ok(data) => self.loaded[slot] = Some(data),
+                Err(e) => {
+                    tracing::warn!(weapon = index, error = %e, "weapon data not loaded");
+                    return None;
+                }
+            }
+        }
+        self.loaded[slot].as_ref()
+    }
+
+    /// Seed `index`'s data directly, bypassing `vfs` entirely — for a test's own fixed
+    /// [`WeaponData`], or a caller that already loaded it some other way. Overwrites whatever was
+    /// cached for `index` before.
+    pub fn insert(&mut self, index: u16, data: WeaponData) {
+        if let Some(slot) = Self::slot(index) {
+            self.loaded[slot] = Some(data);
+        }
+    }
+
+    /// Whether `index` already has data cached, without touching `vfs`.
+    pub fn is_loaded(&self, index: u16) -> bool {
+        Self::slot(index).is_some_and(|slot| self.loaded[slot].is_some())
+    }
 }
 
 #[cfg(test)]

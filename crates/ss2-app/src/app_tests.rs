@@ -122,6 +122,42 @@ fn picking_the_test_room_loads_it_and_walking_moves_through_it() {
 }
 
 #[test]
+fn scroll_switch_request_maps_up_to_next_down_to_previous_and_zero_to_nothing() {
+    assert_eq!(scroll_switch_request(1.0), Some(SwitchRequest::Next));
+    assert_eq!(scroll_switch_request(-1.0), Some(SwitchRequest::Previous));
+    assert_eq!(scroll_switch_request(0.0), None);
+}
+
+/// T09-036: without game data (the test room) there is no weapon inventory (`Playing::weapons` is
+/// `None`, `crate::viewmodel` module docs' own documented fallback), so number keys and the wheel
+/// have nothing to switch — but [`App::play_input`] must still route them there (not leak into
+/// [`crate::play_input::PlayControls`] as if they were movement/look input, and not crash) while
+/// a level plays, exactly where the wheel stops being the level picker's own input.
+#[test]
+fn digit_keys_and_the_wheel_route_to_weapon_switching_while_playing_without_a_crash() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    assert!(
+        matches!(&a.phase, Some(Phase::Playing(p)) if p.weapons.is_none()),
+        "no game data: no weapon inventory"
+    );
+    let start = session(&a).feet();
+    run_script(
+        &mut a,
+        [
+            key(KeyCode::Digit1, true),
+            key(KeyCode::Digit1, false),
+            InputEvent::Scroll { dx: 0.0, dy: 1.0 }.into(),
+            InputEvent::Scroll { dx: 0.0, dy: -1.0 }.into(),
+            ScriptStep::Frame,
+        ],
+    );
+    assert!(a.is_playing(), "still playing: no panic");
+    assert_eq!(session(&a).feet(), start, "neither key moved the walker");
+}
+
+#[test]
 fn escape_pauses_resume_continues_and_quit_to_menu_drops_the_level() {
     let mut a = app();
     a.start_level = Some(TEST_ROOM_ID.to_string());

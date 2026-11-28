@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 
 use ss2_core::math::{Vec2, Vec3};
 use ss2_game::play::PlayInput;
-use ss2_platform_api::{GamepadAxis, GamepadButton, InputEvent, KeyCode};
+use ss2_platform_api::{GamepadAxis, GamepadButton, InputEvent, KeyCode, MouseButton};
 
 /// How fast a fully pushed right stick turns, in look units (mouse pixels) per second.
 pub(crate) const STICK_LOOK_SPEED: f32 = 1400.0;
@@ -29,6 +29,9 @@ pub(crate) struct PlayControls {
     /// Left Bumper: sprint while walking, faster flying (T09-007).
     pad_left_bumper: bool,
     toggle_fly: bool,
+    /// The left mouse button, held (T09-036: the weapon's own fire key; `crate::app::App::play_input`
+    /// also recaptures the cursor on the same press, independently of this).
+    fire_held: bool,
 }
 
 impl PlayControls {
@@ -84,8 +87,19 @@ impl PlayControls {
                 self.pad_east = false;
                 self.pad_left_bumper = false;
             }
+            InputEvent::MouseButton {
+                button: MouseButton::Left,
+                pressed,
+            } => {
+                self.fire_held = pressed;
+            }
             _ => {}
         }
+    }
+
+    /// The fire key, held (T09-036).
+    pub(crate) fn fire_held(&self) -> bool {
+        self.fire_held
     }
 
     /// Forget everything held (pausing, losing focus).
@@ -273,5 +287,40 @@ mod tests {
         c.on_event(&InputEvent::MouseMotion { dx: 9.0, dy: 9.0 });
         c.release_all();
         assert_eq!(c.frame(0.016), PlayInput::default());
+    }
+
+    #[test]
+    fn the_left_mouse_button_held_is_the_fire_key_and_other_buttons_are_ignored() {
+        let mut c = PlayControls::default();
+        assert!(!c.fire_held());
+        c.on_event(&InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed: true,
+        });
+        assert!(c.fire_held());
+        // Still held across frames (a level, not an edge-triggered one-shot like `toggle_fly`).
+        c.frame(0.016);
+        assert!(c.fire_held());
+        c.on_event(&InputEvent::MouseButton {
+            button: MouseButton::Right,
+            pressed: true,
+        });
+        assert!(c.fire_held(), "the right button is not the fire key");
+        c.on_event(&InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed: false,
+        });
+        assert!(!c.fire_held());
+    }
+
+    #[test]
+    fn release_all_also_releases_the_fire_key() {
+        let mut c = PlayControls::default();
+        c.on_event(&InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed: true,
+        });
+        c.release_all();
+        assert!(!c.fire_held());
     }
 }

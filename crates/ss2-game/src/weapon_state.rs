@@ -63,9 +63,10 @@
 //!   `CanBeUsedForFiring`/`OnFire`'s payment are read in the spec.
 //! - The owner-level "time since any weapon last fired" that really drives the boring threshold
 //!   (the threshold is the *owner's*, not this weapon entity's, per `docs/re/weapon-timing.md`
-//!   section 8) is approximated here by this weapon's own last-fire time, since a single
-//!   [`WeaponMachine`] models one weapon in isolation; true cross-weapon tracking is T09-036
-//!   (switching/inventory).
+//!   section 8) is, by default, approximated by this weapon's own last-fire time, since a single
+//!   [`WeaponMachine`] models one weapon in isolation; [`WeaponMachine::seed_boring_clock`] (added
+//!   for T09-036) lets a caller that *does* track the owner's own clock across every weapon it
+//!   holds (`ss2_game::weapon_switch::PlayerWeapons`) seed a freshly brought-up weapon with it.
 
 /// The weapon's current state (`docs/re/weapon-timing.md` section 1's ten-state enumeration,
 /// numbered there `WS_IDLE` 1 .. `WS_WAIT_FUSE_TO_BURN` 10; the numbers are not reproduced here,
@@ -304,6 +305,23 @@ impl WeaponMachine {
     /// The current state.
     pub fn state(&self) -> WeaponState {
         self.state
+    }
+
+    /// Seed the "time since any weapon last fired" clock right after construction
+    /// (`docs/re/weapon-timing.md` section 8: the boring threshold is really tracked by the
+    /// *owner*, across every weapon it ever holds, not by one weapon machine in isolation — the
+    /// gap this module's own docs left for T09-036). `elapsed_s` is how long it has been, in the
+    /// owner's own clock, since any weapon last fired; `None` (the default `new()` already gives)
+    /// leaves this a fresh weapon that has never fired and so cannot go `Boring` until it does.
+    ///
+    /// Only meaningful before the first [`step`](Self::step) call: `now` is always `0.0` then, so
+    /// this stores the seed as a `now - elapsed_s` timestamp, exactly as if this weapon's own
+    /// clock had been running the whole time; every later `step` reads it the same way regardless
+    /// of where it came from.
+    pub fn seed_boring_clock(&mut self, elapsed_s: Option<f32>) {
+        if let Some(e) = elapsed_s {
+            self.last_fire_time = Some(self.now - f64::from(e));
+        }
     }
 
     /// Whether `OnWeaponPutDown` has run: the caller should remove this weapon (and this

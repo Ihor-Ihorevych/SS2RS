@@ -14,3 +14,4 @@ pub mod settings;
 pub mod spectate;
 pub mod weapon_data;
 pub mod weapon_state;
+pub mod weapon_switch;
