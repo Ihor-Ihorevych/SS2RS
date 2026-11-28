@@ -157,6 +157,72 @@ fn digit_keys_and_the_wheel_route_to_weapon_switching_while_playing_without_a_cr
     assert_eq!(session(&a).feet(), start, "neither key moved the walker");
 }
 
+/// T09-035: holding fire after switching to the rocket launcher adds a real projectile to the
+/// session's own [`PlaySession::projectiles`], which then flies and (within the test room)
+/// explodes.
+#[test]
+fn firing_a_weapon_creates_projectiles_and_eventually_explodes() {
+    let dir = ss2_testkit::require_game_data!();
+    let game = crate::level_session::GameData::open(&dir).expect("the real install mounts");
+    let mut a = App::new(
+        Settings::for_platform(ss2_core::settings::PlatformClass::current()),
+        None,
+        None,
+        None,
+        Levels::new(Some(game)),
+    );
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    assert!(
+        matches!(&a.phase, Some(Phase::Playing(p)) if p.weapons.is_some()),
+        "game data is mounted: there is a weapon inventory"
+    );
+
+    // Grant the rocket launcher; `OnlyIfStronger` (the default) desires an immediate switch to
+    // it, since it outranks the starting Colt (`ss2_game::weapon_switch::STRENGTH_ORDER`).
+    if let Some(Phase::Playing(playing)) = &mut a.phase {
+        playing.weapons.as_mut().unwrap().receive_weapon(6);
+    }
+    let current = |a: &App| match &a.phase {
+        Some(Phase::Playing(p)) => p.weapons.as_ref().and_then(PlayerWeapons::current),
+        _ => None,
+    };
+    let until = Instant::now() + Duration::from_secs(20);
+    while current(&a) != Some(6) {
+        assert!(Instant::now() < until, "the rocket launcher never came up");
+        run_script(&mut a, [ScriptStep::Frame]);
+    }
+
+    // Hold fire and watch for a projectile to appear, then for it to explode.
+    run_script(
+        &mut a,
+        [InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed: true,
+        }
+        .into()],
+    );
+    let until = Instant::now() + Duration::from_secs(20);
+    while session(&a).projectiles().is_empty() {
+        assert!(Instant::now() < until, "the rocket launcher never fired");
+        run_script(&mut a, [ScriptStep::Frame]);
+    }
+    run_script(
+        &mut a,
+        [InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed: false,
+        }
+        .into()],
+    );
+
+    let until = Instant::now() + Duration::from_secs(20);
+    while !session(&a).projectiles().is_empty() {
+        assert!(Instant::now() < until, "the rocket never exploded");
+        run_script(&mut a, [ScriptStep::Frame]);
+    }
+}
+
 #[test]
 fn escape_pauses_resume_continues_and_quit_to_menu_drops_the_level() {
     let mut a = app();

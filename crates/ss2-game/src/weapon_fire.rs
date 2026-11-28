@@ -1,0 +1,235 @@
+//! Turns T09-033's `WeaponEvent::Fired { count, fire_power }` into real hitscan rays
+//! ([`crate::hitscan`]) or projectile launches ([`crate::projectile`]) (roadmap T09-035, half (c)
+//! of the original `XL` T09-005): [`fire_kind`] says which of the two `weapon_index` is, and
+//! [`fire_weapon`] loads that weapon's own data and casts/spawns `count` shots' worth.
+//!
+//! **Scope.** The six hitscan weapons [`crate::hitscan_data`] already loads (the Colt, the Uzi,
+//! the minigun, the auto shotgun, the double shotgun, the sniper) and the four projectile weapons
+//! [`crate::projectile_data`] already loads (the rocket launcher, the grenade launcher, the
+//! plasma rifle, the cannon). The Serious Bomb, the beam gun, the circular saw, the Klodovik gun
+//! and the flamer are not modelled by either loader yet (their own open items,
+//! `docs/re/weapon-runtime-behaviour.md` sections 6 and open question 2) and so are not fired by
+//! this module either — [`fire_kind`] returns `None` for them, same as for an index that is not a
+//! player weapon at all.
+//!
+//! ## The placement
+//!
+//! [`Placement`] is where a shot starts and which way it points
+//! (`docs/re/hitscan-shot.md` section 3; `docs/re/projectile-launch.md` section 2.2 says a
+//! projectile uses the very same placement). **Simplified by design**: this module takes whatever
+//! [`Placement`] the caller gives it — typically the player's own eye, with no muzzle-attachment
+//! offset, no walk-bob/view-damping sway (`docs/re/weapon-view.md` section 3, a rendering
+//! concern) and no auto-aim (`docs/re/hitscan-shot.md` section 3 point 4, which needs a puppet
+//! brain and an auto-aimed entity that do not exist yet). Because of that, neither the
+//! muzzle-behind-a-wall test of `docs/re/hitscan-shot.md` section 5.1 point 2 nor the one of
+//! `docs/re/projectile-launch.md` section 2.3 has anything to test against (eye and muzzle
+//! coincide here) and neither is implemented — see [`crate::hitscan`]'s own module docs for the
+//! first; the second would only ever move a projectile's spawn point by the distance between a
+//! muzzle and the eye, which this module's own placement does not have.
+//!
+//! ## The fire-power split (`docs/re/projectile-launch.md` section 1's table)
+//!
+//! `WeaponEvent::Fired`'s own `fire_power` is [`crate::weapon_state::WeaponMachine`]'s own charge
+//! (0 for a non-charging weapon; the built-up charge, 0 to 1, for the grenade launcher and the
+//! cannon — the zap gun's discrete 0/1 is not in this module's scope). The spec splits that one
+//! number two ways, and this module follows it exactly (`projectile_fire_power`,
+//! `launch_velocity_for`, both private below):
+//!
+//! - the **projectile's own** `fire_power` (what lerps its damage/hot-spot/fall-off pairs) is
+//!   **0 for every weapon in scope except the cannon**, which passes its charge through
+//!   unchanged (invariant 1: "every projectile weapon passes fire power 0 except the cannon …
+//!   and the zap gun");
+//! - the **launch velocity** passed to [`crate::projectile::ProjectileSpawn::launch_velocity`] is
+//!   `None` (the file's own `bp_fFlyingSpeed`) for the rocket launcher and the plasma rifle
+//!   (`docs/re/projectile_data::load_launch_velocity` gives `(0.0, 0.0)` for both), and
+//!   `Some(min + (max - min) * charge)` for the grenade launcher and the cannon (section 4).
+
+use ss2_core::math::{Quat, Vec3};
+use ss2_physics::query::{ColliderId, SpatialQuery};
+use ss2_vfs::Vfs;
+
+use crate::hitscan::{HitscanHit, ScatterRng, fire_hitscan};
+use crate::hitscan_data::load_hitscan_for_weapon;
+use crate::projectile::{DamageTarget, ProjectileId, ProjectileSpawn, ProjectileWorld, TargetId};
+use crate::projectile_data::{load_launch_velocity, load_projectile_for_weapon};
+
+/// The rocket launcher, grenade launcher, plasma rifle and cannon's own `WeaponIndex`
+/// (`crate::weapon_data::WEAPON_STEMS`), as already scoped by [`crate::projectile_data`].
+const ROCKET_LAUNCHER: u16 = 6;
+const GRENADE_LAUNCHER: u16 = 7;
+const PLASMA_RIFLE: u16 = 8;
+const CANNON: u16 = 10;
+
+/// Where a shot starts and which way it points (module docs: the caller's own placement,
+/// typically the player's eye).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    /// Where the shot (or the muzzle, for a more detailed caller) is.
+    pub position: Vec3,
+    /// Which way it points; only the rotation matters (`Vec3::NEG_Z` rotated by this is the aim
+    /// direction, this engine's own forward convention, `ss2_core::math` module docs).
+    pub orientation: Quat,
+}
+
+/// Which of the two ways `weapon_index` fires; `None` for a weapon neither loader covers yet
+/// (module docs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FireKind {
+    /// [`crate::hitscan_data::load_hitscan_for_weapon`] + [`crate::hitscan::fire_hitscan`].
+    Hitscan,
+    /// [`crate::projectile_data::load_projectile_for_weapon`] +
+    /// [`crate::projectile::ProjectileWorld::spawn`].
+    Projectile,
+}
+
+/// Which of the two ways `weapon_index` fires (module docs' own scope).
+#[must_use]
+pub fn fire_kind(weapon_index: u16) -> Option<FireKind> {
+    match weapon_index {
+        12 | 4 | 5 | 2 | 3 | 13 => Some(FireKind::Hitscan),
+        ROCKET_LAUNCHER | GRENADE_LAUNCHER | PLASMA_RIFLE | CANNON => Some(FireKind::Projectile),
+        _ => None,
+    }
+}
+
+/// `min + (max - min) * power`, `power` clamped to `0..=1`
+/// (`docs/re/projectile-launch.md` section 4's own formula, restated here rather than reusing
+/// [`crate::projectile::Pair::lerp`] — that type's `at_zero`/`at_one` naming is the projectile
+/// file's own damage pairs, not a weapon's launch-velocity members).
+#[must_use]
+pub fn launch_velocity_lerp(min: f32, max: f32, power: f32) -> f32 {
+    min + (max - min) * power.clamp(0.0, 1.0)
+}
+
+/// The fire power actually given to the projectile's own damage pairs (module docs' own
+/// fire-power split): 0 for every weapon in scope except the cannon.
+fn projectile_fire_power(weapon_index: u16, charge: f32) -> f32 {
+    if weapon_index == CANNON {
+        charge.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// The launch velocity to pass to [`crate::projectile::ProjectileSpawn::launch_velocity`]: `None`
+/// when both members of [`load_launch_velocity`]'s pair are 0 (invariant 1: every weapon but the
+/// three charging ones), `Some(lerp(min, max, charge))` otherwise.
+fn resolve_launch_velocity(min: f32, max: f32, charge: f32) -> Option<f32> {
+    if min == 0.0 && max == 0.0 {
+        None
+    } else {
+        Some(launch_velocity_lerp(min, max, charge))
+    }
+}
+
+/// A charging weapon's provisional bounce numbers for a projectile that does not explode on
+/// first touch (module docs of [`crate::projectile::ProjectileSpawn::bounce_factor`]/
+/// [`max_bounces`](crate::projectile::ProjectileSpawn::max_bounces): neither is in the data, so
+/// this task — the one actually launching the projectile — picks a provisional default, same as
+/// any other launcher would have to).
+const PROVISIONAL_BOUNCE_FACTOR: f32 = 0.5;
+const PROVISIONAL_MAX_BOUNCES: u32 = 8;
+
+/// What one [`fire_weapon`] call did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FireOutcome {
+    /// Every pellet of every hitscan shot fired this call (empty for a projectile weapon).
+    pub hitscan: Vec<HitscanHit>,
+    /// The id of every projectile spawned this call (empty for a hitscan weapon).
+    pub spawned: Vec<ProjectileId>,
+}
+
+/// Fire `count` shots of `weapon_index` at `fire_power` (`WeaponEvent::Fired`'s own fields,
+/// module docs' fire-power split) from `placement`, into `world`/`projectiles`, damaging whatever
+/// `targets` the shot's own collider resolves to.
+///
+/// `owner`/`owner_exclude` are the shooter's own [`TargetId`]/[`ColliderId`] (the latter excluded
+/// from every hitscan ray and the wall test a fuller implementation would run);
+/// `damage_multiplier` is the owner's own serious-damage multiplier
+/// (`docs/re/hitscan-shot.md` section 5.3; already resolved by the caller, like
+/// [`crate::projectile::ProjectileSpawn::damage_multiplier`]). `rng` supplies every hitscan
+/// pellet's own scatter pair, in order (ignored for a projectile weapon).
+///
+/// # Errors
+/// `weapon_index` is not a weapon [`fire_kind`] recognises, or its data cannot be loaded from
+/// `vfs` (a missing or unreadable `.ep` file).
+#[allow(clippy::too_many_arguments)]
+pub fn fire_weapon(
+    weapon_index: u16,
+    fire_power: f32,
+    count: u32,
+    placement: Placement,
+    owner: TargetId,
+    owner_exclude: Option<ColliderId>,
+    damage_multiplier: f32,
+    deathmatch: bool,
+    rng: &mut dyn ScatterRng,
+    vfs: &dyn Vfs,
+    world: &dyn SpatialQuery,
+    projectiles: &mut ProjectileWorld,
+    targets: &mut [&mut dyn DamageTarget],
+) -> Result<FireOutcome, String> {
+    let shots = count.max(1);
+    match fire_kind(weapon_index) {
+        Some(FireKind::Hitscan) => {
+            let class = load_hitscan_for_weapon(vfs, weapon_index, deathmatch)?;
+            let mut hitscan = Vec::new();
+            for _ in 0..shots {
+                hitscan.extend(fire_hitscan(
+                    &class,
+                    placement.position,
+                    placement.orientation,
+                    owner_exclude,
+                    damage_multiplier,
+                    rng,
+                    world,
+                    targets,
+                ));
+            }
+            Ok(FireOutcome {
+                hitscan,
+                spawned: Vec::new(),
+            })
+        }
+        Some(FireKind::Projectile) => {
+            let class = load_projectile_for_weapon(vfs, weapon_index, deathmatch)?;
+            let (min, max) = load_launch_velocity(vfs, weapon_index, deathmatch)?;
+            let launch_velocity = resolve_launch_velocity(min, max, fire_power);
+            let direction = placement.orientation * Vec3::NEG_Z;
+            let mut spawned = Vec::new();
+            for _ in 0..shots {
+                let id = projectiles.spawn(ProjectileSpawn {
+                    class,
+                    position: placement.position,
+                    direction,
+                    launch_velocity,
+                    // Not modelled: no weapon in this module's scope adds the shooter's own
+                    // velocity (`docs/re/projectile-launch.md` section 2.1,
+                    // `bp_bAddShooterVelocity`) — only the Klodovik gun and the flamer do, and
+                    // neither is loaded by `crate::projectile_data`.
+                    shooter_velocity: Vec3::ZERO,
+                    fire_power: projectile_fire_power(weapon_index, fire_power),
+                    owner,
+                    damage_multiplier,
+                    // Not modelled: target acquisition does not exist yet
+                    // (`crate::projectile` module docs).
+                    homing_target: None,
+                    bounce_factor: PROVISIONAL_BOUNCE_FACTOR,
+                    max_bounces: PROVISIONAL_MAX_BOUNCES,
+                });
+                spawned.push(id);
+            }
+            Ok(FireOutcome {
+                hitscan: Vec::new(),
+                spawned,
+            })
+        }
+        None => Err(format!(
+            "weapon index {weapon_index} is not fired by this module"
+        )),
+    }
+}
+
+#[cfg(test)]
+#[path = "weapon_fire_tests.rs"]
+mod tests;
