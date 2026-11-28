@@ -12,4 +12,5 @@ pub mod play;
 pub mod player_view;
 pub mod settings;
 pub mod spectate;
+pub mod weapon_data;
 pub mod weapon_state;

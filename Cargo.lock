@@ -2945,6 +2945,7 @@ version = "0.0.0"
 dependencies = [
  "ss2-audio-api",
  "ss2-core",
+ "ss2-format-ep",
  "ss2-format-rsc",
  "ss2-physics",
  "ss2-platform-api",
