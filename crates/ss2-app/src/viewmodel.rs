@@ -11,7 +11,10 @@
 //! `EntityParams/<Name>WeaponRendering.ep`, `docs/re/weapon-pickups.md` section 1), read with
 //! [`ss2_format_ep::EntityParams`] and picked out by position rather than by name
 //! (`docs/re/weapon-classes.md` section 4.0's member-order rule: most of these members have no real name in the
-//! data, only a position).
+//! data, only a position). The weapon index -> stem table, the path helper and the by-position reader are shared
+//! with [`ss2_game::weapon_data`] (T09-034, which reads the same files' numeric members and the model's own
+//! animations into the weapon state machine's timing data) rather than kept as two copies: `ss2-app` already
+//! depends on `ss2-game`, and `ss2-game` depends on `ss2-format-ep`/`ss2-vfs` directly, so there is no cycle.
 //!
 //! **What is a fixed, simplified choice for now** (module docs of the roadmap task): which weapon is shown. A
 //! level starts with [`DEFAULT_WEAPON`] (the Colt, one of the three weapons `docs/re/weapon-pickups.md` section 2
@@ -34,8 +37,9 @@
 //! `ss2-world`/`ss2-app`.
 
 use ss2_core::math::{Mat4, Quat, Vec3};
-use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
+use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_game::player_view::PlayerView;
+use ss2_game::weapon_data::{nth_member, weapon_paths};
 use ss2_platform_api::KeyCode;
 use ss2_render::{Renderer, SkinnedDraw, SkinnedMeshHandle, TextureHandle, ViewModel};
 use ss2_render_api::Aabb;
@@ -45,28 +49,6 @@ use ss2_world::load::{LoadOptions, load_standalone_model};
 use ss2_world::scene::{AnimationPlayer, SkinnedModelData};
 
 use crate::level_session::alpha_cutoff;
-
-/// `docs/re/weapon-pickups.md` section 1: `WeaponIndex` to the stem of its two `.ep` files
-/// (`EntityParams/<stem>Weapon.ep`, `EntityParams/<stem>WeaponRendering.ep`). Index 14 (combo weapons) and -1
-/// have no files and are left out, as the circular saw's blades are (no weapon index of their own).
-const WEAPON_STEMS: &[(u16, &str)] = &[
-    (0, "CircularSaw"),
-    (1, "ZapGun"),
-    (2, "AutoShotgun"),
-    (3, "DoubleShotgun"),
-    (4, "Uzi"),
-    (5, "MiniGun"),
-    (6, "RocketLauncher"),
-    (7, "GrenadeLauncher"),
-    (8, "PlasmaRifle"),
-    (9, "KlodovikGun"),
-    (10, "Cannon"),
-    (11, "SeriousBomb"),
-    (12, "Colt"),
-    (13, "Sniper"),
-    (15, "BeamGun"),
-    (16, "Flamer"),
-];
 
 /// The weapon a fresh level shows (module docs: a fixed, simplified choice): the Colt, one of the three default
 /// weapons (`docs/re/weapon-pickups.md` section 2: circular saw, zap gun, Colt) and the only one of the three
@@ -88,28 +70,6 @@ pub(crate) fn digit_weapon(key: KeyCode) -> Option<u16> {
         KeyCode::Digit9 => 9,
         _ => return None,
     })
-}
-
-/// The database path of weapon `index`'s own parameters file and of its rendering parameters file; `None` for an
-/// index with no files.
-fn weapon_paths(index: u16) -> Option<(VfsPath, VfsPath)> {
-    let (_, stem) = WEAPON_STEMS.iter().find(|(i, _)| *i == index)?;
-    let base = "Content/SeriousSam2/Databases/EntityParams";
-    Some((
-        VfsPath::new(&format!("{base}/{stem}Weapon.ep")).ok()?,
-        VfsPath::new(&format!("{base}/{stem}WeaponRendering.ep")).ok()?,
-    ))
-}
-
-/// The value at position `pos` among the members `owner` declares, base class first
-/// (`docs/re/weapon-classes.md` section 4.0's member-order rule: a member with no real name in the data is still
-/// at the position its binary declaration gives it, so position, not name, is how this module reads one).
-fn nth_member<'a>(obj: &'a ParamObject, owner: &str, pos: usize) -> Option<&'a ParamValue> {
-    obj.members
-        .iter()
-        .filter(|m| m.owner == owner)
-        .nth(pos)
-        .map(|m| &m.value)
 }
 
 /// A `Vector3f` member's three floats, in order (`docs/re/ep-schema.md` `Vector3f`: three `FLOAT` members, so it
