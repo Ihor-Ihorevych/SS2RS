@@ -10,3 +10,12 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+ss2-meta = { path = "../ss2-meta" }
+
+[dev-dependencies]
+ss2-format-ep = { path = "../ss2-format-ep" }
+ss2-format-wld = { path = "../ss2-format-wld" }
+ss2-testkit = { path = "../ss2-testkit" }
+ss2-vfs = { path = "../ss2-vfs" }

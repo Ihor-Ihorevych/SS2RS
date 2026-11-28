@@ -90,6 +90,7 @@
 - [Save files](SAVES.md)
 - [Simulation tick loop](SIMLOOP.md)
 - [Gameplay event bus](EVENTBUS.md)
+- [Entity model](ENTITIES.md)
 - [Geometry primitives](GEOMETRY.md)
 - [Free-fly debug camera](FREEFLY.md)
 - [Spatial acceleration (BVH)](SPATIAL.md)
@@ -153,6 +154,7 @@
 - [0011 Split-screen scheduling](rfcs/0011-split-screen.md)
 - [0012 Mod gameplay strategy](rfcs/0012-mod-gameplay-strategy.md)
 - [0013 Level scene boundary](rfcs/0013-level-scene-boundary.md)
+- [0014 Entity model](rfcs/0014-entity-model.md)
 
 # Reverse-engineering specs
 
