@@ -56,7 +56,8 @@
 //!   exists for a projectile here, since there is nothing yet to shoot one down with).
 
 use ss2_core::math::{Quat, Vec3};
-use ss2_physics::query::{ColliderId, QueryFilter, Shape, SpatialQuery};
+use ss2_physics::ballistics::{ignore_collider, sweep_hit};
+use ss2_physics::query::{ColliderId, SpatialQuery};
 
 /// The sphere this module casts each step to detect a touch against the world. **Provisional**
 /// (module docs): the real projectile's own collision radius is not a number the clean-room specs
@@ -597,20 +598,8 @@ impl ProjectileWorld {
             } else {
                 None
             };
-            let filter = QueryFilter {
-                exclude,
-                ..QueryFilter::default()
-            };
-            world
-                .shapecast(
-                    &Shape::Sphere {
-                        radius: PROBE_RADIUS,
-                    },
-                    p.position,
-                    delta,
-                    &filter,
-                )
-                .unwrap_or(None)
+            let filter = ignore_collider(exclude);
+            sweep_hit(world, PROBE_RADIUS, p.position, p.position + delta, &filter).unwrap_or(None)
         };
         if let Some(h) = hit
             && h.distance <= delta.length()

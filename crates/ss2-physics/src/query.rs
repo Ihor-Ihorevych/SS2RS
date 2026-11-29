@@ -302,6 +302,16 @@ impl QueryWorld {
         self.dynamics = colliders;
     }
 
+    /// `id`'s current position, if it is one of the colliders given to
+    /// [`QueryWorld::set_dynamic`] this tick (`crate::ballistics::splash_query`'s own distance
+    /// calculation; `None` is "not a moving collider", not an error).
+    pub fn dynamic_position(&self, id: ColliderId) -> Option<Vec3> {
+        self.dynamics
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.position)
+    }
+
     /// The answer for moving collider `index`.
     fn dynamic_hit(&self, cand: Candidate, index: usize) -> Hit {
         let c = &self.dynamics[index];
