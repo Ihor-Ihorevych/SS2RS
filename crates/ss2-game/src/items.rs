@@ -43,8 +43,11 @@
 //! extra-life-every-10,000-points threshold (`item-classes-vitals.md` section 4); an
 //! [`ItemEffect::Life`] pickup *also* grants a life directly there
 //! (`SinglePlayerCampaign::grant_life`), on top of its own fixed score. The "serious score"
-//! multiplier (`ggp_slSeriousScoreMultiplier`) stays an open follow-up: it needs the
-//! serious-damage power-up's own state (T09-049), not modelled yet.
+//! multiplier (`ggp_slSeriousScoreMultiplier`, T09-049, `crate::power_ups` module docs) now scales
+//! every score credit [`crate::play::PlaySession`] adds through `SinglePlayerCampaign::add_score`
+//! while [`crate::items::PowerUpIndex::Score`] is active — this module's own [`try_apply`] still
+//! returns the *unscaled* amount; the multiplying happens at the one place that actually calls
+//! `add_score`.
 //!
 //! **What this does not model yet** (split off, see the task's own PR body): the ammunition pack
 //! (`SAmmoPackItemEntity`, whose contents are a record-owned `CAmmoItemContainer` list this slice
@@ -52,9 +55,11 @@
 //! nothing in this codebase has yet) stay fully inert, exactly as before this task —
 //! [`effect_for_class`] returns `None` for both, so `crate::entities::GameplayWorld` never tracks
 //! them as a pickup at all. Power-up **effects** and **timing** (`item-classes-vitals.md` section
-//! 5) are T09-049's: [`PlayerPickups::has_powerup`] only remembers that one was taken at least
-//! once. Keys ([`ItemEffect::Key`], `CGenericItemEntity`) are likewise only counted — what a key
-//! unlocks is level-script territory, also T09-049.
+//! 5) are now `crate::power_ups` (T09-049): this module still only remembers that a power-up was
+//! taken at least once ([`PlayerPickups::has_powerup`]); [`crate::play::PlaySession`] is what
+//! starts its actual timer and applies its effect. Keys ([`ItemEffect::Key`],
+//! `CGenericItemEntity`) are likewise only counted — what a key unlocks is level-script
+//! territory, still open.
 
 use ss2_core::math::Vec3;
 
@@ -99,10 +104,13 @@ pub enum PowerUpIndex {
 }
 
 /// How many [`PowerUpIndex`] variants exist, for [`PlayerPickups`]'s fixed-size array.
-const POWERUP_COUNT: usize = 7;
+pub(crate) const POWERUP_COUNT: usize = 7;
 
 impl PowerUpIndex {
-    const ALL: [PowerUpIndex; POWERUP_COUNT] = [
+    /// Every variant, in `PowerUpIndex` order (`players-session-classes.md` section 7.1's own
+    /// table) — `pub(crate)` so `crate::power_ups` (T09-049) can enumerate them for the HUD and
+    /// for a timer array the same size as [`PlayerPickups::powerups_owned`].
+    pub(crate) const ALL: [PowerUpIndex; POWERUP_COUNT] = [
         PowerUpIndex::Strength,
         PowerUpIndex::Speed,
         PowerUpIndex::Jump,
@@ -112,11 +120,30 @@ impl PowerUpIndex {
         PowerUpIndex::Invisibility,
     ];
 
-    fn slot(self) -> usize {
+    /// This index's own array slot (`pub(crate)`, T09-049: shared with
+    /// [`crate::power_ups::PowerUpTimers`], which keys its own end-time array the same way).
+    pub(crate) fn slot(self) -> usize {
         Self::ALL
             .iter()
             .position(|&p| p == self)
             .expect("exhaustive")
+    }
+
+    /// The HUD's own short name for this power-up (`docs/re/hud-classes-simple.md`'s
+    /// `CPowerUpHudElement` family — `CSeriousStrengthHudElement`, `...SpeedHudElement`, etc. —
+    /// restated as plain text, the same convention [`crate::weapon_data`] already uses for a
+    /// weapon's own display name).
+    #[must_use]
+    pub const fn hud_name(self) -> &'static str {
+        match self {
+            PowerUpIndex::Strength => "STRENGTH",
+            PowerUpIndex::Speed => "SPEED",
+            PowerUpIndex::Jump => "JUMP",
+            PowerUpIndex::Damage => "DAMAGE",
+            PowerUpIndex::Score => "SCORE",
+            PowerUpIndex::Invulnerability => "INVULNERABILITY",
+            PowerUpIndex::Invisibility => "INVISIBILITY",
+        }
     }
 }
 

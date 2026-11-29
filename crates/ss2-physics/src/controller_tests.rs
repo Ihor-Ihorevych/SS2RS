@@ -62,6 +62,8 @@ fn forward() -> WalkInput {
         jump: false,
         crouch: false,
         sprint: false,
+        speed_multiplier: 1.0,
+        jump_multiplier: 1.0,
     }
 }
 
@@ -72,6 +74,8 @@ fn idle() -> WalkInput {
         jump: false,
         crouch: false,
         sprint: false,
+        speed_multiplier: 1.0,
+        jump_multiplier: 1.0,
     }
 }
 
@@ -272,6 +276,8 @@ fn the_same_inputs_give_the_same_trace_and_frame_splits_do_not_matter() {
         jump: true,
         crouch: false,
         sprint: false,
+        speed_multiplier: 1.0,
+        jump_multiplier: 1.0,
     };
     let mut a = Walker::new(Vec3::new(0.0, 1.0, 0.0));
     let mut b = Walker::new(Vec3::new(0.0, 1.0, 0.0));
@@ -347,6 +353,8 @@ fn the_capsule_walker_is_deterministic_across_runs_and_frame_splits() {
         jump: true,
         crouch: false,
         sprint: false,
+        speed_multiplier: 1.0,
+        jump_multiplier: 1.0,
     };
     let bits = |v: Vec3| v.to_array().map(f32::to_bits);
     let a = run(&w, &mut Walker::new(Vec3::new(0.0, 0.5, 0.0)), &input, 3.0);
@@ -503,6 +511,94 @@ fn sprinting_increases_ground_speed_and_crouching_cancels_it() {
 }
 
 #[test]
+fn a_power_up_speed_multiplier_stacks_on_top_of_sprint() {
+    // T09-049: `WalkInput::speed_multiplier` is `ss2_game::power_ups`'s own "serious speed"
+    // effect, resolved by the caller; the walker itself just multiplies by whatever it is given.
+    let w = world(&[floor()]);
+    let mut walking = Walker::new(Vec3::ZERO);
+    run(&w, &mut walking, &forward(), 0.6);
+    let normal = -walking.position.z;
+
+    let mut boosted = Walker::new(Vec3::ZERO);
+    run(
+        &w,
+        &mut boosted,
+        &WalkInput {
+            speed_multiplier: 2.0,
+            ..forward()
+        },
+        0.6,
+    );
+    let fast = -boosted.position.z;
+    assert!(fast > normal * 1.6, "{fast} vs {normal}");
+
+    // Stacks with sprint (not gated off while crouched, unlike sprint itself: module docs on
+    // `WalkInput::speed_multiplier`).
+    let mut sprint_and_boosted = Walker::new(Vec3::ZERO);
+    run(
+        &w,
+        &mut sprint_and_boosted,
+        &WalkInput {
+            sprint: true,
+            speed_multiplier: 2.0,
+            ..forward()
+        },
+        0.6,
+    );
+    let sprint_boosted = -sprint_and_boosted.position.z;
+    assert!(
+        sprint_boosted > fast * 1.2,
+        "{sprint_boosted} vs {fast} (sprint alone)"
+    );
+
+    // Non-finite/non-positive multipliers are a defensive no-op, not a divide-by-zero freeze.
+    let mut bad = Walker::new(Vec3::ZERO);
+    run(
+        &w,
+        &mut bad,
+        &WalkInput {
+            speed_multiplier: 0.0,
+            ..forward()
+        },
+        0.6,
+    );
+    assert!((-bad.position.z - normal).abs() < 0.3, "{}", bad.position);
+}
+
+#[test]
+fn a_power_up_jump_multiplier_scales_the_jump_apex() {
+    // T09-049: `WalkInput::jump_multiplier` is `ss2_game::power_ups::JUMP_SPEED_MULTIPLIER`'s own
+    // effect — only the jump speed, not the (unmodelled) air-control substitution.
+    let w = world(&[floor()]);
+    let cfg = WalkConfig::PROVISIONAL;
+
+    let mut normal = Walker::new(Vec3::ZERO);
+    let jump = WalkInput {
+        jump: true,
+        ..idle()
+    };
+    normal.step(&w, &cfg, GRAVITY, &jump, DT);
+    let normal_trace = run(&w, &mut normal, &idle(), 1.5);
+    let normal_apex = normal_trace.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+
+    let mut boosted = Walker::new(Vec3::ZERO);
+    let boosted_jump = WalkInput {
+        jump: true,
+        jump_multiplier: 2.0,
+        ..idle()
+    };
+    boosted.step(&w, &cfg, GRAVITY, &boosted_jump, DT);
+    let boosted_trace = run(&w, &mut boosted, &idle(), 1.5);
+    let boosted_apex = boosted_trace.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+
+    // Apex height scales with the square of the jump speed (v^2 / 2g): about 4x higher.
+    assert!(
+        boosted_apex > normal_apex * 3.0,
+        "{boosted_apex} vs {normal_apex}"
+    );
+}
+
+#[test]
 fn footsteps_fire_while_grounded_and_scale_with_speed_but_never_while_airborne() {
     let w = world(&[floor()]);
     let cfg = WalkConfig::PROVISIONAL;
@@ -626,6 +722,8 @@ fn crouch_sprint_and_footsteps_are_deterministic_across_runs_and_frame_splits() 
         jump: false,
         crouch: true,
         sprint: true,
+        speed_multiplier: 1.0,
+        jump_multiplier: 1.0,
     };
     let run_it = |dt: f32, frames: usize| {
         let mut p = Walker::new(Vec3::ZERO);
