@@ -80,6 +80,23 @@ pub fn draw_puppets(
     }
 }
 
+/// Half the size of an item pickup's debug box, metres (T09-016: smaller than a puppet's own —
+/// a pickup model is a hand-held-sized prop, not a character).
+const ITEM_BOX_HALF: f32 = 0.3;
+
+/// A debug box at every still-in-the-world item pickup's own position (T09-016,
+/// `crate::entities::GameplayWorld::item_positions`). Unconditional, unlike [`draw_puppets`]'s
+/// own `has_model` split: no item model is resolved and drawn anywhere yet (module docs of
+/// `crate::items`: "if that's simple; otherwise a debug marker" — a real per-class model would
+/// need the same GPU upload path `ss2-app`'s `puppet_render` builds for puppets, left as a
+/// follow-up), so this is every recognised item's only visual today.
+pub fn draw_items(debug: &mut DebugDraw, items: impl Iterator<Item = Vec3>, color: DebugColor) {
+    let half = Vec3::splat(ITEM_BOX_HALF);
+    for position in items {
+        debug.aabb(CATEGORY, Aabb::new(position - half, position + half), color);
+    }
+}
+
 /// One fading mark at an impact point (module docs).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ImpactMark {
@@ -340,6 +357,25 @@ mod tests {
             [(Vec3::ZERO, false)].into_iter(),
             DebugColor::GREEN,
         );
+        assert_eq!(
+            off.line_count(),
+            0,
+            "nothing drawn while the overlay is off"
+        );
+    }
+
+    #[test]
+    fn every_item_draws_a_box_unconditionally() {
+        let mut d = on();
+        draw_items(
+            &mut d,
+            [Vec3::new(1.0, 0.0, 0.0), Vec3::ZERO].into_iter(),
+            DebugColor::YELLOW,
+        );
+        assert_eq!(d.line_count(), 24, "two items, 12 edges each");
+
+        let mut off = DebugDraw::new(10_000, 16);
+        draw_items(&mut off, [Vec3::ZERO].into_iter(), DebugColor::YELLOW);
         assert_eq!(
             off.line_count(),
             0,

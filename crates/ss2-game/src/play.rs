@@ -27,10 +27,12 @@ use crate::difficulty::{Difficulty, DifficultyTable, Modifiers};
 use crate::entities::{GameplayError, GameplayWorld};
 use crate::freefly::{FreeFlyCamera, FreeFlyConfig, FreeFlyInput};
 use crate::hitscan::ScatterLcg;
+use crate::items::{PickedUp, PlayerPickups};
 use crate::player::{self, PlayerVitals};
 use crate::player_view::{PlayerView, PlayerViewInput, main_view_fov_y};
 use crate::projectile::{self, DamageTarget, Explosion, ProjectileWorld, TargetId};
 use crate::weapon_fire::{self, FireOutcome, Placement};
+use crate::weapon_switch::PlayerWeapons;
 
 /// The player's own [`TargetId`] (T09-035; T09-001 gives the spawned puppets their own distinct
 /// ids, derived from their [`ss2_sim::EntityId`], so `0` stays free for the player — nothing a
@@ -132,6 +134,10 @@ pub struct PlaySession {
     /// [`DEATH_MESSAGE_SECONDS`] on death, counted down by [`PlaySession::update`]'s own `dt`.
     /// Cosmetic only (module docs); does not delay the respawn itself.
     death_message: f32,
+    /// The player's own keys/power-ups/lives/score (T09-016, `crate::items` module docs): unlike
+    /// [`PlaySession::vitals`], this does **not** reset on [`PlaySession::respawn`] — a death does
+    /// not take back a key or a power-up already taken.
+    pickups: PlayerPickups,
 }
 
 impl PlaySession {
@@ -162,6 +168,7 @@ impl PlaySession {
             difficulty: *DifficultyTable::PC.get(Difficulty::Normal),
             deaths: 0,
             death_message: 0.0,
+            pickups: PlayerPickups::new(),
         };
         session.respawn();
         session
@@ -469,6 +476,32 @@ impl PlaySession {
     #[must_use]
     pub fn armor(&self) -> f32 {
         self.vitals.armor()
+    }
+
+    /// The player's own keys/power-ups/lives/score (T09-016).
+    #[must_use]
+    pub fn pickups(&self) -> &PlayerPickups {
+        &self.pickups
+    }
+
+    /// Touch every item pickup within reach of the player's own position
+    /// ([`PlaySession::camera`]'s placement, the same point `PlaySession::update`'s own AI
+    /// perception already uses as "where the player is"): grants health/armour/treasure/life/
+    /// power-up/key pickups on the spot (through [`Self::vitals`]/[`Self::pickups`]); an
+    /// ammunition or weapon pickup is only granted when `weapons` is `Some` (`crate::items`
+    /// module docs: this session does not own a [`PlayerWeapons`] itself, `crate::weapon_switch`
+    /// module docs — the caller that does, e.g. `ss2-app`, passes its own in here once per
+    /// frame). Call once per frame, any time after [`PlaySession::update`] (order with it does
+    /// not matter: nothing here reads this frame's own movement, only the camera's current
+    /// placement).
+    pub fn collect_pickups(&mut self, weapons: Option<&mut PlayerWeapons>) -> Vec<PickedUp> {
+        let player_position = self.camera.position();
+        self.gameplay.collect_pickups(
+            player_position,
+            &mut self.vitals,
+            &mut self.pickups,
+            weapons,
+        )
     }
 
     /// How many times the player has died and respawned (T09-006). Distinct from

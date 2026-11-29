@@ -663,6 +663,14 @@ impl App {
                         }
                     }
                 }
+
+                // T09-016: items touched this frame — health/armour/treasure/life/power-up/key
+                // grant on the spot; an ammunition or weapon pickup only once `playing.weapons`
+                // is `Some` (`ss2_game::items` module docs: a session has no `PlayerWeapons` of
+                // its own to grant those into).
+                for picked in playing.session.collect_pickups(playing.weapons.as_mut()) {
+                    tracing::info!(effect = ?picked.effect, score = picked.score, "item picked up");
+                }
             }
             _ => {}
         }
@@ -853,6 +861,14 @@ impl App {
                         .alive_puppets()
                         .map(|p| (p.position, playing.puppet_draws.has_model(p.entity))),
                     DebugColor::GREEN,
+                );
+                // T09-016: a debug box per item pickup still in the world — no per-class model is
+                // resolved and drawn yet (`ss2_game::items` module docs), so this is every
+                // recognised item's only visual today.
+                debug_viz::draw_items(
+                    &mut playing.debug_draw,
+                    playing.session.gameplay().item_positions(),
+                    DebugColor::YELLOW,
                 );
                 debug_lines = playing.debug_draw.lines().to_vec();
                 // T09-008: the main view's own field of view (`docs/re/weapon-view.md` section

@@ -67,7 +67,10 @@ use ss2_sim::{
 
 use crate::ai::{AiProfile, AiState, AttackEvent};
 use crate::difficulty::Modifiers;
+use crate::items::{self, ItemEffect, PickedUp, PlayerPickups};
+use crate::player::PlayerVitals;
 use crate::projectile::{DamageTarget, DamageType, TargetId};
+use crate::weapon_switch::PlayerWeapons;
 
 /// The puppet's own collision test shape, a sphere (**provisional**, like
 /// `crate::projectile::PROBE_RADIUS`): no puppet bounding-box or capsule data is read by this
@@ -232,6 +235,16 @@ pub struct PlayerStartInfo {
     pub start_health: f32,
     /// `en_slArmor`: the armour a respawn at this point grants.
     pub start_armor: f32,
+}
+
+/// One spawned item pickup (T09-016, `crate::items` module docs): its own placement and the
+/// effect its leaf class would grant. Dropped from [`GameplayWorld::items`] (and the entity model,
+/// deferred) the moment [`GameplayWorld::collect_pickups`] actually grants it — there is no
+/// hidden/respawn state to track beyond that in single player (`crate::items` module docs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ItemRuntime {
+    position: Vec3,
+    effect: ItemEffect,
 }
 
 /// The classes this module registers, by family (`docs/re/wld-entities.md`'s own families).
@@ -443,6 +456,10 @@ pub struct GameplayWorld {
     puppets: BTreeMap<EntityId, PuppetRuntime>,
     /// Every `CChapterInfoEntity` spawned so far (T09-006), in spawn order.
     player_starts: Vec<PlayerStartInfo>,
+    /// Every spawned item pickup not yet taken (T09-016, `crate::items` module docs); a class
+    /// [`items::effect_for_class`] does not recognise is never inserted here, so it stays exactly
+    /// as inert as it was before this task.
+    items: BTreeMap<EntityId, ItemRuntime>,
 }
 
 impl Default for GameplayWorld {
@@ -462,6 +479,7 @@ impl GameplayWorld {
             classes: game_classes,
             puppets: BTreeMap::new(),
             player_starts: Vec::new(),
+            items: BTreeMap::new(),
         }
     }
 
@@ -584,6 +602,34 @@ impl GameplayWorld {
                 start_armor: self.property_f32(id, "start_armor"),
             });
         }
+        // T09-016: collect every spawned item pickup whose leaf class `items::effect_for_class`
+        // recognises (module docs: a class it does not model yet, e.g. the ammo pack or the
+        // repair item, is left out exactly as before this task — not an error).
+        let item_class = self.classes.item;
+        for &(_, id) in &report.entities {
+            let Some(id) = id else { continue };
+            let class = self.model.world().class_of(id);
+            let Ok(class) = class else { continue };
+            if !registry.is_a(class, item_class) {
+                continue;
+            }
+            let Some(name) = registry.class_name(class) else {
+                continue;
+            };
+            let Some(effect) = items::effect_for_class(name) else {
+                continue;
+            };
+            let transform = self
+                .model
+                .world_transform(id)
+                .unwrap_or(Transform::IDENTITY);
+            let position = Vec3::new(
+                transform.translation[0],
+                transform.translation[1],
+                transform.translation[2],
+            );
+            self.items.insert(id, ItemRuntime { position, effect });
+        }
         report
     }
 
@@ -702,6 +748,66 @@ impl GameplayWorld {
             let db = (b.position - position).length_squared();
             da.total_cmp(&db)
         })
+    }
+
+    /// Every item pickup still in the world (T09-016, `crate::items` module docs): for a debug
+    /// marker per one (`crate::debug_viz::draw_items`) and the data-gated "counts per kind" test.
+    pub fn item_positions(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.items.values().map(|i| i.position)
+    }
+
+    /// Every item pickup still in the world, with the effect its own leaf class would grant
+    /// (T09-016) — for a caller counting placed items per family (e.g. the data-gated
+    /// Branchester test).
+    pub fn item_effects(&self) -> impl Iterator<Item = ItemEffect> + '_ {
+        self.items.values().map(|i| i.effect)
+    }
+
+    /// How many item pickups are still in the world (T09-016).
+    #[must_use]
+    pub fn item_count(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Touch every item pickup within [`items::ITEM_PICKUP_RADIUS`] of `player_position`
+    /// (`crate::items` module docs: a provisional sphere, not a real hull overlap) against
+    /// `vitals`/`pickups`/`weapons` (`items::try_apply`'s own pickup test and effect), destroying
+    /// (deferred, like [`Self::sync_deaths`]) and dropping from this world's own item roster exactly the ones
+    /// actually granted — the rest (refused at the cap, or an ammunition/weapon pickup with no
+    /// `weapons` supplied yet) are left untouched for a later call. Does nothing at all while
+    /// `vitals` is not alive (`item-classes.md` section 5 rule 1: only a living player puppet's
+    /// hull touches an item).
+    pub fn collect_pickups(
+        &mut self,
+        player_position: Vec3,
+        vitals: &mut PlayerVitals,
+        pickups: &mut PlayerPickups,
+        mut weapons: Option<&mut PlayerWeapons>,
+    ) -> Vec<PickedUp> {
+        let mut out = Vec::new();
+        if !vitals.is_alive() {
+            return out;
+        }
+        let mut granted = Vec::new();
+        for (&id, item) in &self.items {
+            if !items::within_pickup_radius(item.position, player_position) {
+                continue;
+            }
+            if let Some(picked) =
+                items::try_apply(item.effect, vitals, pickups, weapons.as_deref_mut())
+            {
+                granted.push(id);
+                out.push(picked);
+            }
+        }
+        if !granted.is_empty() {
+            for id in &granted {
+                self.items.remove(id);
+                let _ = self.model.destroy(*id);
+            }
+            self.model.flush_destroyed();
+        }
+        out
     }
 
     /// One AI tick (T09-041, `crate::ai` module docs): every living puppet perceives

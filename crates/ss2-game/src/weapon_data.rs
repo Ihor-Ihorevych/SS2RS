@@ -157,11 +157,16 @@ pub enum AmmoKind {
     SniperBullets,
     /// Flamer.
     Napalm,
+    /// The hand grenade (`AI_HAND_GRENADES`, `docs/re/players-session-classes.md` section 7.3):
+    /// thrown by the player puppet directly, not fired by any weapon (`projectile-launch.md`
+    /// section 7) — so no `WeaponFixed` entry ever names it, but a pickup still grants it
+    /// (T09-016, `docs/re/item-classes-ammo-weapons.md`'s `CHandGrenadesItemEntity`).
+    HandGrenades,
 }
 
 /// How many [`AmmoKind`] variants exist, for a fixed-size [`Inventory`] (no `HashMap`: the set is
 /// small and known at compile time).
-const AMMO_KIND_COUNT: usize = 10;
+const AMMO_KIND_COUNT: usize = 11;
 
 impl AmmoKind {
     const ALL: [AmmoKind; AMMO_KIND_COUNT] = [
@@ -175,6 +180,7 @@ impl AmmoKind {
         AmmoKind::SeriousBombs,
         AmmoKind::SniperBullets,
         AmmoKind::Napalm,
+        AmmoKind::HandGrenades,
     ];
 
     fn index(self) -> usize {
@@ -448,6 +454,30 @@ const WEAPON_FIXED: &[WeaponFixed] = &[
         cap: 500,
     },
 ];
+
+/// This kind's own cap (single player, enemy multiplier 1 — `docs/re/players-session-classes.md`
+/// section 7.3's own table, restated so `crate::items` (T09-016) can cap an ammunition or weapon
+/// pickup without needing the receiving weapon to already be equipped, which is when
+/// [`WeaponData::configure_inventory`] would otherwise set [`Inventory`]'s own cap for the kind.
+/// Every kind `WEAPON_FIXED` names agrees with this table (checked by
+/// `the_shared_cap_table_matches_every_weapon_s_own_cap` below); [`AmmoKind::HandGrenades`] is the
+/// one kind no weapon uses at all, so only this table carries its cap (30).
+#[must_use]
+pub fn ammo_cap(kind: AmmoKind) -> u32 {
+    match kind {
+        AmmoKind::Bullets => 1000,
+        AmmoKind::Shells => 200,
+        AmmoKind::Rockets => 50,
+        AmmoKind::Grenades => 50,
+        AmmoKind::HandGrenades => 30,
+        AmmoKind::Plasma => 500,
+        AmmoKind::Klodovik => 12,
+        AmmoKind::CannonBalls => 30,
+        AmmoKind::SeriousBombs => 3,
+        AmmoKind::SniperBullets => 50,
+        AmmoKind::Napalm => 500,
+    }
+}
 
 /// One weapon's fully loaded data: [`crate::weapon_state`]'s own timing numbers, plus the ammunition this
 /// module's data adds (kind, per-shot cost, cap — magazine size is
