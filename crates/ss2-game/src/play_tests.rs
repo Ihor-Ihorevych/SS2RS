@@ -568,6 +568,25 @@ fn chapter_info_at(s: &mut PlaySession, id: u32, at: Vec3, start_health: i64, st
     assert_eq!(report.unknown.len(), 0, "the class is registered");
 }
 
+/// T09-025b: a chapter info whose own `"4"` member (`en_strNextLevel`) names `next_level` — the
+/// level's own exit.
+fn chapter_info_with_exit_at(s: &mut PlaySession, id: u32, at: Vec3, next_level: &str) {
+    let record = Record {
+        placement: Some(Transform::from_translation([at.x, at.y, at.z])),
+        ..Record::new(id, "CChapterInfoEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("CChapterInfoEntity", "en_slHealth", RecordValue::Int(100))
+    .member("CChapterInfoEntity", "en_slArmor", RecordValue::Int(0))
+    .member(
+        "CChapterInfoEntity",
+        "4",
+        RecordValue::Text(next_level.into()),
+    );
+    let report = s.gameplay.spawn_records(&[record]);
+    assert_eq!(report.unknown.len(), 0, "the class is registered");
+}
+
 /// A single-player mode exactly like the default (T09-002's own spec defaults) except for
 /// `sgp_ctMaxLives` = 1, so the very first death already ends the game — for the two tests of the
 /// "no lives left" rule below.
@@ -789,6 +808,64 @@ fn a_chapters_start_values_are_clamped_to_the_caps_on_respawn() {
     assert_eq!(
         (s.health(), s.armor()),
         (crate::player::MAX_HEALTH, crate::player::MAX_ARMOR)
+    );
+}
+
+// ---- T09-025b: the level-change exit trigger and carry-over floor -------------------------
+
+#[test]
+fn level_exit_is_none_until_the_player_reaches_the_chapter_that_has_one() {
+    let mut s = session();
+    let start = s.scene().start().position;
+    chapter_info_with_exit_at(&mut s, 70, start + Vec3::new(50.0, 0.0, 0.0), "next.wld");
+    s.update(&PlayInput::default(), DT); // arms the exit: the player starts outside it.
+    assert_eq!(s.level_exit(), None, "not standing on the exit yet");
+    s.teleport(start + Vec3::new(50.0, 0.0, 0.0));
+    assert_eq!(s.level_exit(), Some("next.wld"));
+}
+
+#[test]
+fn a_spawn_inside_an_exit_does_not_end_the_level_until_the_player_leaves_and_returns() {
+    let mut s = session();
+    let start = s.scene().start().position;
+    chapter_info_with_exit_at(&mut s, 72, start, "next.wld");
+    s.respawn();
+    for _ in 0..10 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(
+        s.level_exit(),
+        None,
+        "spawned inside the exit: not armed yet"
+    );
+    s.teleport(start + Vec3::new(50.0, 0.0, 0.0));
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.level_exit(), None, "outside it now, which arms it");
+    s.teleport(start);
+    assert_eq!(
+        s.level_exit(),
+        Some("next.wld"),
+        "back inside: the level ends"
+    );
+}
+
+#[test]
+fn raise_vitals_floor_only_ever_raises_never_lowers() {
+    let mut s = session();
+    let start = s.scene().start().position;
+    chapter_info_at(&mut s, 71, start, 40, 10);
+    s.respawn(); // health 40, armor 10 (the chapter's own start values).
+    s.raise_vitals_floor(80.0, 5.0);
+    assert_eq!(
+        (s.health(), s.armor()),
+        (80.0, 10.0),
+        "health raised, armor kept (already higher)"
+    );
+    s.raise_vitals_floor(10.0, 10.0);
+    assert_eq!(
+        (s.health(), s.armor()),
+        (80.0, 10.0),
+        "a lower floor changes nothing"
     );
 }
 

@@ -355,6 +355,96 @@ fn without_a_chapter_info_entity_nearest_player_start_is_none() {
     assert_eq!(world.nearest_player_start(Vec3::ZERO), None);
 }
 
+// ---- level exit trigger (T09-025b) ---------------------------------------------------------
+
+/// A chapter info whose own `"4"` member (`docs/re/mechanism-classes-world-info.md` section 2:
+/// `en_strNextLevel`, "name not recovered" by the data's own naming pass) names a next level.
+fn chapter_info_with_next_level(id: u32, position: [f32; 3], next_level: &str) -> Record {
+    chapter_info_record(id, position, 100, 0).member(
+        "CChapterInfoEntity",
+        "4",
+        RecordValue::Text(next_level.into()),
+    )
+}
+
+#[test]
+fn spawning_a_chapter_with_a_next_level_member_collects_it() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[chapter_info_with_next_level(
+        1,
+        [0.0, 0.0, 0.0],
+        "Content/SeriousSam2/Levels/01_Mdigbo/1_2_ApproachingVillage/1_2_ApproachingVillage.wld",
+    )]);
+    assert_eq!(
+        world.player_starts()[0].next_level.as_deref(),
+        Some(
+            "Content/SeriousSam2/Levels/01_Mdigbo/1_2_ApproachingVillage/1_2_ApproachingVillage.wld"
+        )
+    );
+}
+
+#[test]
+fn an_ordinary_chapter_s_next_level_is_none() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[chapter_info_record(1, [0.0, 0.0, 0.0], 100, 0)]);
+    assert_eq!(world.player_starts()[0].next_level, None);
+}
+
+#[test]
+fn the_exit_trigger_fires_only_within_radius_of_a_chapter_that_has_a_next_level() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[
+        // An ordinary chapter (no next level): never an exit, however close.
+        chapter_info_record(1, [0.0, 0.0, 0.0], 100, 0),
+        // The level's own exit, named after the chapter the spec example names.
+        chapter_info_with_next_level(2, [50.0, 0.0, 0.0], "Levels/next/next.wld"),
+    ]);
+
+    assert_eq!(
+        world.level_exit_at(Vec3::new(0.0, 0.0, 0.0)),
+        None,
+        "standing at the ordinary chapter triggers nothing"
+    );
+    assert_eq!(
+        world.level_exit_at(Vec3::new(50.0, 0.0, 0.0)),
+        Some("Levels/next/next.wld"),
+        "standing right on the exit fires it"
+    );
+    let just_inside = LEVEL_EXIT_RADIUS * 0.99;
+    assert_eq!(
+        world.level_exit_at(Vec3::new(50.0 + just_inside, 0.0, 0.0)),
+        Some("Levels/next/next.wld"),
+        "just inside the radius still fires"
+    );
+    let just_outside = LEVEL_EXIT_RADIUS * 1.5;
+    assert_eq!(
+        world.level_exit_at(Vec3::new(50.0 + just_outside, 0.0, 0.0)),
+        None,
+        "well outside the radius does not"
+    );
+}
+
+#[test]
+fn level_id_from_next_level_path_takes_the_wld_s_own_parent_folder() {
+    assert_eq!(
+        level_id_from_next_level_path(
+            "Content/SeriousSam2/Levels/01_Mdigbo/1_2_ApproachingVillage/1_2_ApproachingVillage.wld"
+        ),
+        Some("1_2_approachingvillage".to_string())
+    );
+    // The one real level whose `.wld` file is not named like its own folder
+    // (`docs/re/mechanism-classes-world-info.md`, `ss2_vfs::levels::discover_levels`'s own doc
+    // comment): the folder's name is still the id, not the file's.
+    assert_eq!(
+        level_id_from_next_level_path(
+            "Content/SeriousSam2/Levels/01_Mdigbo/1_5_City_Suburbs/1_5_Mdigbo_CitySuburbs.wld"
+        ),
+        Some("1_5_city_suburbs".to_string())
+    );
+    assert_eq!(level_id_from_next_level_path(""), None);
+    assert_eq!(level_id_from_next_level_path("just_a_file.wld"), None);
+}
+
 // ---- determinism -------------------------------------------------------------------------
 
 #[test]
