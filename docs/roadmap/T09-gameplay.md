@@ -131,7 +131,7 @@ codebase does not have at all yet.
   `enemy-runtime-tables.md`'s own run-over rows (`cerberus`/`fido`/`footballer`/
   `neanderthal_noshield`/`rhino`/`kleerofski`) that this task's melee/shoot-only choice skips
   entirely today · `M` · `P2` · Deps: T09-048
-- [ ] **T09-058** · Knock-out triggering: a hit whose impulse vector is longer than the puppet's
+- [~] **T09-058** [INPRG @Ihor-Ihorevych/agent · branch `T09-058-knock-out-triggering-a` · 2026-11-29] · Knock-out triggering: a hit whose impulse vector is longer than the puppet's
   own `kop_fKOKickImpulse` (`SKnockOutParams`, `docs/re/puppet-legged-sequences.md`, already fully
   specified — the 0.25 s restart gate, the `kop_fKOSleep` minimum before the get-up sequence) sets
   a real knock-out state instead of nothing; `crate::damage::receive_damage`'s own knockback
