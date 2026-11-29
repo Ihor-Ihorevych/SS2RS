@@ -19,6 +19,7 @@ pub mod player;
 pub mod player_view;
 pub mod projectile;
 pub mod projectile_data;
+pub mod rules;
 pub mod settings;
 pub mod spectate;
 pub mod weapon_data;

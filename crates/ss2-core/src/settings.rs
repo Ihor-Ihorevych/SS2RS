@@ -56,16 +56,25 @@ impl PlatformClass {
     }
 }
 
-const OVERRIDE_KEYS: [&str; 6] = [
+const OVERRIDE_KEYS: [&str; 7] = [
     "vsync",
     "fullscreen",
     "master_volume",
     "music_volume",
     "sfx_volume",
     "sky_fog",
+    "difficulty",
 ];
 
-/// Video/audio settings.
+/// The five stable, lower-case difficulty names [`Settings::difficulty`] accepts (`ss2_game::difficulty::Difficulty::name`,
+/// duplicated here rather than taken by dependency: `ss2-core` sits below `ss2-game` in the crate graph, `docs/re/player-rules.md`).
+pub const DIFFICULTY_NAMES: [&str; 5] = ["tourist", "easy", "normal", "hard", "serious"];
+
+/// The default difficulty name ([`Difficulty::Normal`](../../ss2_game/difficulty/enum.Difficulty.html) — not in the data,
+/// **Chosen**, `ss2_game::difficulty` module docs).
+pub const DEFAULT_DIFFICULTY: &str = "normal";
+
+/// Video/audio/gameplay settings.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -82,6 +91,11 @@ pub struct Settings {
     /// Draw the sky as the flat fog colour while a haze is active, as the original does (`docs/re/environment.md`,
     /// T01-429); off keeps the sky visible in fog.
     pub sky_fog: bool,
+    /// The campaign difficulty, one of [`DIFFICULTY_NAMES`] (`ss2_game::difficulty::Difficulty::name`): the single-player
+    /// game-rules choice (T09-002, `docs/re/player-rules.md`). A name outside the five is replaced by
+    /// [`DEFAULT_DIFFICULTY`] on load/clamp, never rejected at parse time (the same "never fails" rule as the rest of
+    /// this type).
+    pub difficulty: String,
 }
 
 /// Free-function form of [`Settings::default_path`].
@@ -98,6 +112,7 @@ impl Default for Settings {
             music_volume: 0.6,
             sfx_volume: 0.8,
             sky_fog: false,
+            difficulty: DEFAULT_DIFFICULTY.to_owned(),
         }
     }
 }
@@ -152,6 +167,16 @@ impl Settings {
             "music_volume" => next.music_volume = parse_volume()?,
             "sfx_volume" => next.sfx_volume = parse_volume()?,
             "sky_fog" => next.sky_fog = parse_bool()?,
+            "difficulty" => {
+                let lower = value.to_ascii_lowercase();
+                if !DIFFICULTY_NAMES.contains(&lower.as_str()) {
+                    return Err(bad(format!(
+                        "difficulty: {value:?} is not one of {}",
+                        DIFFICULTY_NAMES.join(", ")
+                    )));
+                }
+                next.difficulty = lower;
+            }
             _ => {
                 return Err(bad(format!(
                     "unknown setting {key:?}; valid settings: {}",
@@ -246,7 +271,8 @@ impl Settings {
         })
     }
 
-    /// Clamp volumes into `0.0..=1.0`; `NaN` volumes fall back to their default.
+    /// Clamp volumes into `0.0..=1.0` (`NaN` volumes fall back to their default) and replace an unknown difficulty
+    /// name with [`DEFAULT_DIFFICULTY`] (a hand-edited or future-build file is never rejected, only normalized).
     pub fn clamped(self) -> Settings {
         let d = Settings::default();
         let fix = |v: f32, default: f32| {
@@ -256,10 +282,17 @@ impl Settings {
                 v.clamp(0.0, 1.0)
             }
         };
+        let lower = self.difficulty.to_ascii_lowercase();
+        let difficulty = if DIFFICULTY_NAMES.contains(&lower.as_str()) {
+            lower
+        } else {
+            DEFAULT_DIFFICULTY.to_owned()
+        };
         Settings {
             master_volume: fix(self.master_volume, d.master_volume),
             music_volume: fix(self.music_volume, d.music_volume),
             sfx_volume: fix(self.sfx_volume, d.sfx_volume),
+            difficulty,
             ..self
         }
     }
@@ -291,5 +324,37 @@ mod tests {
         assert_eq!(s.master_volume, 1.0);
         assert_eq!(s.music_volume, 0.0);
         assert_eq!(s.sfx_volume, Settings::default().sfx_volume);
+    }
+
+    #[test]
+    fn clamped_normalizes_case_and_replaces_an_unknown_difficulty() {
+        let mixed_case = Settings {
+            difficulty: "SeRiOuS".to_owned(),
+            ..Settings::default()
+        }
+        .clamped();
+        assert_eq!(mixed_case.difficulty, "serious");
+        let unknown = Settings {
+            difficulty: "nightmare".to_owned(),
+            ..Settings::default()
+        }
+        .clamped();
+        assert_eq!(unknown.difficulty, DEFAULT_DIFFICULTY);
+    }
+
+    #[test]
+    fn difficulty_override_accepts_a_known_name_and_refuses_the_rest() {
+        let mut s = Settings::default();
+        s.apply_override("difficulty=Hard").unwrap();
+        assert_eq!(s.difficulty, "hard");
+        let err = s
+            .apply_override("difficulty=nightmare")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("nightmare") && err.contains("tourist"),
+            "{err}"
+        );
+        assert_eq!(s.difficulty, "hard", "a refused override changes nothing");
     }
 }

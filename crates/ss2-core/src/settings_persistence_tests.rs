@@ -17,6 +17,7 @@ fn roundtrip_preserves_values() {
         music_volume: 0.1,
         sfx_volume: 0.9,
         sky_fog: true,
+        difficulty: "easy".to_owned(),
     };
     s.save_to(&path).unwrap();
     assert_eq!(Settings::load_from(&path), s);

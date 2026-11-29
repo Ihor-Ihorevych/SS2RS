@@ -6,8 +6,9 @@
 //! `QualitySettings`) depends on `ss2-ui`, so `ss2-ui` cannot name it; `ss2-game` already depends on the render API and sits at the top of the dependency graph with the audio,
 //! platform and UI contracts below it. (`ss2-app` is a binary crate: it has no library target to test, and an unused public API in a binary is dead code.)
 //!
-//! Four tabs: **Video** (window mode, resolution, vsync, field of view, UI aspect and scale), **Graphics** (every `QualitySettings` option), **Audio** (one volume per
-//! `ss2_audio_api::Bus`) and **Accessibility** (every `AccessibilitySettings` option). Row names are the option names the console and files already use.
+//! Five tabs: **Video** (window mode, resolution, vsync, field of view, UI aspect and scale), **Graphics** (every `QualitySettings` option), **Audio** (one volume per
+//! `ss2_audio_api::Bus`), **Gameplay** (the campaign difficulty, T09-002) and **Accessibility** (every `AccessibilitySettings` option). Row names are the option names
+//! the console and files already use ("difficulty" is `sgp_gdGameDifficulty`'s own name, `docs/re/helper-classes-params.md` §4).
 //!
 //! ```
 //! use ss2_game::settings::{GameSettings, applied_settings, build_screen};
@@ -22,6 +23,8 @@
 
 use ss2_audio_api::{Audio, Bus};
 use ss2_core::settings::Settings;
+
+use crate::difficulty::Difficulty;
 use ss2_platform_api::{DisplayRequest, WindowMode};
 use ss2_render_api::quality::{OptionDesc, OptionKind, QualitySettings, QualityTier};
 use ss2_ui::accessibility::{AccessibilitySettings, OPTION_NAMES};
@@ -44,6 +47,8 @@ pub enum Section {
     Graphics,
     /// Bus volumes: the mixer.
     Audio,
+    /// The campaign difficulty (T09-002, [`GameplaySettings`]).
+    Gameplay,
     /// `AccessibilitySettings`: the HUD, subtitles, effects and input.
     Accessibility,
 }
@@ -55,6 +60,7 @@ impl Section {
             Self::Video => "Video",
             Self::Graphics => "Graphics",
             Self::Audio => "Audio",
+            Self::Gameplay => "Gameplay",
             Self::Accessibility => "Accessibility",
         }
     }
@@ -162,6 +168,15 @@ impl AudioSettings {
     }
 }
 
+/// The campaign difficulty (T09-002): the one `sgp_*` field of `CSamProjectParams`
+/// (`docs/re/helper-classes-params.md` §4) exposed on this screen today — the rest of the
+/// session options (`crate::rules::GameRules`) have no settings-screen row yet (follow-up).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GameplaySettings {
+    /// `sgp_gdGameDifficulty`: **Spec** default Normal (`docs/re/helper-classes-params.md` §4).
+    pub difficulty: Difficulty,
+}
+
 /// Everything the settings screen edits.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GameSettings {
@@ -171,12 +186,16 @@ pub struct GameSettings {
     pub quality: QualitySettings,
     /// Bus volumes.
     pub audio: AudioSettings,
+    /// The campaign difficulty (T09-002).
+    pub gameplay: GameplaySettings,
     /// Accessibility options.
     pub accessibility: AccessibilitySettings,
 }
 
 impl GameSettings {
-    /// The settings of the existing settings file (`vsync`, `fullscreen` as borderless, the master, music and effects volumes) on top of the defaults.
+    /// The settings of the existing settings file (`vsync`, `fullscreen` as borderless, the master, music and effects volumes, the difficulty) on top of the
+    /// defaults. An unrecognised `core.difficulty` name (should not happen: `Settings::clamped` already normalizes it) falls back to the default difficulty rather
+    /// than refusing the whole file.
     pub fn from_core(core: &Settings) -> Self {
         let mut s = Self::default();
         s.video.vsync = core.vsync;
@@ -188,16 +207,18 @@ impl GameSettings {
         s.audio.master = core.master_volume;
         s.audio.music = core.music_volume;
         s.audio.sfx = core.sfx_volume;
+        s.gameplay.difficulty = Difficulty::from_name(&core.difficulty).unwrap_or_default();
         s
     }
 
-    /// Write the five values the settings file has into `core` (fullscreen is true for borderless and exclusive); everything else in `core` is left alone.
+    /// Write the six values the settings file has into `core` (fullscreen is true for borderless and exclusive); everything else in `core` is left alone.
     pub fn write_core(&self, core: &mut Settings) {
         core.vsync = self.video.vsync;
         core.fullscreen = self.video.window_mode != WindowMode::Windowed;
         core.master_volume = self.audio.master;
         core.music_volume = self.audio.music;
         core.sfx_volume = self.audio.sfx;
+        core.difficulty = self.gameplay.difficulty.name().to_owned();
     }
 }
 
@@ -235,6 +256,9 @@ pub const AUDIO_ROWS: [&str; 5] = [
     "ui_volume",
 ];
 
+/// The names of the rows of the Gameplay tab (T09-002).
+pub const GAMEPLAY_ROWS: [&str; 1] = ["difficulty"];
+
 fn on_off(b: bool) -> &'static str {
     if b { "on" } else { "off" }
 }
@@ -258,6 +282,8 @@ pub fn section_of(id: &str) -> Option<Section> {
         Some(Section::Video)
     } else if AUDIO_ROWS.contains(&id) {
         Some(Section::Audio)
+    } else if GAMEPLAY_ROWS.contains(&id) {
+        Some(Section::Gameplay)
     } else if OPTION_NAMES.contains(&id) {
         Some(Section::Accessibility)
     } else if QualitySettings::options().iter().any(|o| o.name == id) {
@@ -498,6 +524,20 @@ fn audio_rows() -> Vec<RowSpec> {
         .collect()
 }
 
+fn difficulty_row() -> RowSpec {
+    RowSpec::new(
+        "difficulty",
+        "Difficulty",
+        RowKind::Choice(
+            Difficulty::ALL
+                .iter()
+                .map(|d| d.name().to_owned())
+                .collect(),
+        ),
+        GameplaySettings::default().difficulty.name(),
+    )
+}
+
 /// The current values as text, in the spelling the rows use.
 fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
     let v = &settings.video;
@@ -527,6 +567,10 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
             settings.audio.volume(bus).unwrap_or(1.0).to_string(),
         ));
     }
+    out.push((
+        "difficulty".to_owned(),
+        settings.gameplay.difficulty.name().to_owned(),
+    ));
     for id in OPTION_NAMES {
         out.push((
             id.to_owned(),
@@ -558,6 +602,7 @@ pub fn build_screen(
             QualitySettings::options().iter().map(quality_row).collect(),
         ),
         TabSpec::new(Section::Audio.title(), audio_rows()),
+        TabSpec::new(Section::Gameplay.title(), vec![difficulty_row()]),
         TabSpec::new(
             Section::Accessibility.title(),
             OPTION_NAMES
@@ -614,6 +659,9 @@ fn read_back(
     s.audio.sfx = number(AUDIO_ROWS[2])?;
     s.audio.voice = number(AUDIO_ROWS[3])?;
     s.audio.ui = number(AUDIO_ROWS[4])?;
+    let difficulty = get("difficulty")?;
+    s.gameplay.difficulty = Difficulty::from_name(&difficulty)
+        .ok_or_else(|| format!("difficulty {difficulty:?} is not a difficulty level"))?;
     for id in OPTION_NAMES {
         s.accessibility
             .set(id, &get(id)?)
