@@ -595,6 +595,15 @@ impl App {
             Some(Phase::Playing(playing)) if self.state.scene == Scene::Playing => {
                 let input = self.controls.frame(dt);
                 playing.session.update(&input, dt);
+                // Stopgap until the game-over screen exists (T09-054): with lives on by default,
+                // a game over would otherwise leave the player dead with no way out. Start a
+                // fresh set of lives at once instead.
+                if playing.session.game_over() {
+                    tracing::info!(
+                        "game over: no lives left; continuing (no game-over screen yet)"
+                    );
+                    playing.session.continue_after_game_over();
+                }
                 playing.animation_time += f64::from(dt);
 
                 // T09-035: every projectile `session.update` just stepped that exploded this
