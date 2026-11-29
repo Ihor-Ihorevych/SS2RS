@@ -235,6 +235,17 @@ impl PlaySession {
         self.ai_profile = profile;
     }
 
+    /// Give every spawned puppet its own attacks from its `.ep` file (T09-048,
+    /// [`crate::entities::GameplayWorld::resolve_enemy_attacks`]), falling back to the shared
+    /// [`ai_profile`](Self::ai_profile) for one whose records do not resolve. Call once after
+    /// [`spawn_gameplay_entities`](Self::spawn_gameplay_entities).
+    pub fn resolve_enemy_attacks(
+        &mut self,
+        vfs: &dyn ss2_vfs::Vfs,
+    ) -> crate::enemy_attacks::EnemyAttackCounts {
+        self.gameplay.resolve_enemy_attacks(vfs, &self.ai_profile)
+    }
+
     /// Advance by `dt` seconds.
     pub fn update(&mut self, input: &PlayInput, dt: f32) {
         if !dt.is_finite() || dt < 0.0 {
