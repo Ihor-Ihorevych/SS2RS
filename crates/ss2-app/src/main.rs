@@ -7,6 +7,7 @@ mod data_location;
 mod data_location_tests;
 mod diagnostics;
 mod input;
+mod item_render;
 mod level_session;
 mod play;
 mod play_input;

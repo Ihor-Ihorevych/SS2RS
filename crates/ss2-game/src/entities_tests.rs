@@ -570,6 +570,35 @@ fn branchester_s_items_are_spawned_and_counted_per_kind() {
     );
 }
 
+/// Data-gated: every one of Branchester's 21 recognised items resolves a model path straight off
+/// its own record (T09-061, `ItemRuntime::model_path`: `en_strBodyPath` is set in all 2,730
+/// placed items of the retail data, `docs/re/wld-entity-schema.md`).
+#[test]
+fn branchester_s_recognised_items_resolve_a_model_path() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();
+    let level = levels
+        .iter()
+        .find(|l| l.id == "2_3_branchester")
+        .expect("2_3_branchester is in the retail install");
+    let wld_bytes = vfs.read(&level.wld).unwrap();
+    let mut world = GameplayWorld::new();
+    world.spawn_level(&wld_bytes).unwrap();
+
+    let total = world.item_count();
+    let resolved = world
+        .alive_items()
+        .filter(|i| i.model_path.is_some())
+        .count();
+    eprintln!("2_3_branchester: {resolved}/{total} recognised items resolve a model path");
+    assert!(total > 0, "the level has no recognised items at all");
+    assert_eq!(
+        resolved, total,
+        "every recognised item's own record should name a model path"
+    );
+}
+
 // ---- T09-048: per-enemy attack richness -------------------------------------------------------
 
 use crate::ai::AttackKind;
