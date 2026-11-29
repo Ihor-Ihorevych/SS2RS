@@ -601,6 +601,11 @@ pub struct GameplayWorld {
     /// [`Self::think_ai`] call, never wall-clock time, so [`Blackboard::mover_started`]/
     /// [`Blackboard::should_forget`] stay deterministic and replay-stable.
     ai_time: f32,
+    /// The level's own authored navigation mesh (T07-051, [`Self::set_nav_graph`]), `None`
+    /// without one (no reader has filled it yet, or the level has none, T07-050's own "at least
+    /// one node" rule). [`Self::think_ai`] falls back to the straight line it always used when
+    /// this is `None` (module docs on `crate::movers`: "no navmesh").
+    nav: Option<ss2_world::nav::NavGraph>,
 }
 
 impl Default for GameplayWorld {
@@ -622,7 +627,15 @@ impl GameplayWorld {
             player_starts: Vec::new(),
             items: BTreeMap::new(),
             ai_time: 0.0,
+            nav: None,
         }
+    }
+
+    /// Set the level's own navigation mesh (T07-051): `None` clears it, so [`Self::think_ai`]
+    /// falls back to the straight line every mover already walked. Does not change the spawned
+    /// entities or any puppet's own live state.
+    pub fn set_nav_graph(&mut self, nav: Option<ss2_world::nav::NavGraph>) {
+        self.nav = nav;
     }
 
     /// The registered classes.
@@ -1093,6 +1106,7 @@ impl GameplayWorld {
         self.ai_time += dt;
         let now = self.ai_time;
         let perception = profile.perception();
+        let nav = self.nav.as_ref();
         for puppet in self.puppets.values_mut().filter(|p| p.alive) {
             let eye = puppet.position + Vec3::Y * profile.eye_height;
             let seen = crate::ai::choose_target_indexed(
@@ -1184,6 +1198,19 @@ impl GameplayWorld {
                 now,
                 puppet_rnd,
             );
+            // T07-051: the one mover that ever walks straight at the foe (`CMCTowardsFoe`) is
+            // rerouted onto the nav mesh's next waypoint when that straight line is blocked and
+            // a usable mesh exists; every other mover keeps aiming at its own band-relative
+            // point (circling, standing in area, ...), unaffected — those are not "walk straight
+            // at the foe" in the first place (module docs on `crate::movers`).
+            let movement_goal_override =
+                if puppet.blackboard.mover == crate::movers::MoverKind::TowardsFoe {
+                    target.and_then(|t| {
+                        nav_movement_target(nav, physics, puppet.position, t, puppet.collider_id())
+                    })
+                } else {
+                    None
+                };
             let steering = crate::ai::Steering {
                 mover: puppet.blackboard.mover,
                 foe_seen_on_last_test: puppet.blackboard.foe_seen_on_last_test,
@@ -1192,6 +1219,7 @@ impl GameplayWorld {
                 area_ratio: puppet.blackboard.area_ratio,
                 puppet_rnd,
                 time_since_start: now - puppet.blackboard.mover_started,
+                movement_goal_override,
             };
             let (new_position, fired) = crate::ai::step(
                 &mut puppet.ai,
@@ -1240,6 +1268,43 @@ impl GameplayWorld {
         }
         events
     }
+}
+
+/// T07-051: the nav-mesh waypoint to walk towards instead of `to`, when the straight line from
+/// `from` to `to` is blocked (`ss2_physics::ballistics::ray_hit`) and `nav` has a usable mesh;
+/// `None` otherwise (no mesh, the line is already clear, or the mesh has no route — the caller
+/// then falls back to the straight line exactly as before, module docs on `crate::movers`: "no
+/// navmesh"). `own_collider` is excluded from the ray so a puppet never blocks its own path.
+fn nav_movement_target<S: SpatialQuery>(
+    nav: Option<&ss2_world::nav::NavGraph>,
+    physics: &S,
+    from: Vec3,
+    to: Vec3,
+    own_collider: ColliderId,
+) -> Option<Vec3> {
+    let nav = nav?;
+    let delta = to - from;
+    let distance = delta.length();
+    if distance <= 1e-3 {
+        return None;
+    }
+    let blocked = ss2_physics::ballistics::ray_hit(
+        physics,
+        from,
+        delta / distance,
+        distance,
+        &ss2_physics::ballistics::ignore_collider(Some(own_collider)),
+    )
+    .is_some();
+    if !blocked {
+        return None;
+    }
+    let path = nav.find_path(from, to)?;
+    // Waypoint 0 is `from` itself (`behavior-navigation-mover.md` section 2.2: "W := waypoint
+    // 1"); fall back to the last waypoint (`to`) for a 1-waypoint path, which `NavGraph::find_path`
+    // never actually returns (its shortest result is the 2-waypoint straight line), kept only so
+    // this never panics on an unexpected path shape.
+    path.get(1).or_else(|| path.last()).copied()
 }
 
 #[cfg(test)]

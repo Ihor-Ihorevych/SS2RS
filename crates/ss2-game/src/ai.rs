@@ -482,6 +482,14 @@ pub struct Steering {
     pub puppet_rnd: f32,
     /// `now - Blackboard::mover_started`.
     pub time_since_start: f32,
+    /// T07-051: the caller's own nav-mesh waypoint, when the straight line to the real target is
+    /// blocked and a usable nav mesh exists (`ss2_world::nav::NavGraph::find_path`) — `step`
+    /// feeds this to [`crate::movers::MoverContext::destination`] in place of the real target,
+    /// so the mover walks around the obstacle; the engage-range/attack-phase distance (`step`'s
+    /// own `target_position`) is **not** affected, since a blocked line and "close enough to
+    /// attack" are independent questions. `None` falls back to the straight line exactly as
+    /// before (module docs on `crate::movers`: "no navmesh").
+    pub movement_goal_override: Option<Vec3>,
 }
 
 impl Default for Steering {
@@ -495,6 +503,7 @@ impl Default for Steering {
             band_end: 0.0,
             area_ratio: -1.0,
             puppet_rnd: 0.0,
+            movement_goal_override: None,
             time_since_start: 0.0,
         }
     }
@@ -606,7 +615,7 @@ pub fn step(
 
     let mover_ctx = crate::movers::MoverContext {
         position,
-        destination: target_position,
+        destination: steering.movement_goal_override.unwrap_or(target_position),
         foe_seen_on_last_test: steering.foe_seen_on_last_test,
         band_start: steering.band_start,
         band_end: steering.band_end,
@@ -889,6 +898,7 @@ mod tests {
                 area_ratio: bb.area_ratio,
                 puppet_rnd: 0.0,
                 time_since_start: now - bb.mover_started,
+                movement_goal_override: None,
             };
             let (new_position, _) = step(
                 &mut state,
