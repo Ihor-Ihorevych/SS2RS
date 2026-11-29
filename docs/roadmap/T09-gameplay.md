@@ -153,3 +153,7 @@ codebase does not have at all yet.
   (`ss2-ui`/`ss2-render`'s existing quad/texture drawing, no new format work), which is why this
   was left as text in T09-049's own slice (budget, no icon pipeline wired into the gameplay HUD
   yet to reuse) · `S` · `P2` · Deps: T09-049
+- [ ] **T09-061** · Draw item pickups with their real models (follow-up to T09-016/T09-040):
+  resolve each recognised item's model from its class's `.ep`/model data, upload and draw it at
+  the item's placement (spinning/bobbing only if the spec says so), remove it on pickup; fallback
+  debug box when unresolved · `S` · `P1` · Deps: T09-016, T09-040
