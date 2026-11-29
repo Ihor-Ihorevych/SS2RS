@@ -1,0 +1,354 @@
+use super::*;
+use crate::weapon_switch::{AutoChangeWeapon, OwnedWeapons};
+use ss2_vfs::MemoryVfs;
+
+fn vitals(health: f32, armor: f32) -> PlayerVitals {
+    PlayerVitals::spawn(health, armor)
+}
+
+// ---- health and armour (`item-classes-vitals.md` section 2-3) -------------------------------
+
+#[test]
+fn health_items_heal_by_their_own_class_amount() {
+    for (name, amount) in [
+        ("SHealthItemXSEntity", 5.0),
+        ("SHealthItemSEntity", 10.0),
+        ("SHealthItemMEntity", 25.0),
+        ("SHealthItemLEntity", 50.0),
+        ("SHealthItemXLEntity", 100.0),
+    ] {
+        let effect = effect_for_class(name).unwrap();
+        let mut v = vitals(50.0, 0.0);
+        let mut pickups = PlayerPickups::new();
+        let picked = try_apply(effect, &mut v, &mut pickups, None).unwrap();
+        assert_eq!(v.health(), 50.0 + amount, "{name}");
+        assert_eq!(
+            picked.score, amount as u32,
+            "{name}'s score is its own amount"
+        );
+    }
+}
+
+#[test]
+fn armor_items_add_by_their_own_class_amount() {
+    for (name, amount) in [
+        ("SArmorItemXSEntity", 5.0_f32),
+        ("SArmorItemSEntity", 10.0),
+        ("SArmorItemMEntity", 25.0),
+        ("SArmorItemLEntity", 50.0),
+        ("SArmorItemXLEntity", 100.0),
+        ("CArmorItemXXLEntity", 200.0),
+    ] {
+        let effect = effect_for_class(name).unwrap();
+        let mut v = vitals(100.0, 0.0);
+        let mut pickups = PlayerPickups::new();
+        let picked = try_apply(effect, &mut v, &mut pickups, None).unwrap();
+        assert_eq!(v.armor(), amount.min(MAX_ARMOR), "{name}");
+        assert_eq!(picked.score, amount as u32, "{name}");
+    }
+}
+
+#[test]
+fn health_and_armor_are_refused_at_the_cap_and_the_item_stays() {
+    let mut v = vitals(MAX_HEALTH, MAX_ARMOR);
+    let mut pickups = PlayerPickups::new();
+    let health = effect_for_class("SHealthItemLEntity").unwrap();
+    let armor = effect_for_class("SArmorItemLEntity").unwrap();
+    assert_eq!(
+        try_apply(health, &mut v, &mut pickups, None),
+        None,
+        "already at the health cap"
+    );
+    assert_eq!(
+        try_apply(armor, &mut v, &mut pickups, None),
+        None,
+        "already at the armor cap"
+    );
+    assert_eq!((v.health(), v.armor()), (MAX_HEALTH, MAX_ARMOR));
+    assert_eq!(pickups.score(), 0, "a refused pickup adds no score");
+}
+
+#[test]
+fn single_player_s_own_test_vectors_from_item_classes_vitals_md() {
+    // "the same pickup at health 30 gives 55 (no half rule); at 95 gives 100 (clamp); at 100
+    // IsNeeded is false and the player does not take it" — using a health M (25) pickup.
+    let m = effect_for_class("SHealthItemMEntity").unwrap();
+    let mut pickups = PlayerPickups::new();
+
+    let mut v = vitals(30.0, 0.0);
+    try_apply(m, &mut v, &mut pickups, None).unwrap();
+    assert_eq!(v.health(), 55.0);
+
+    // This slice's own ceiling is 200 (`crate::player` module docs' own `MAX_HEALTH`, not the
+    // spec page's illustrative 100), so 95 + 25 is not clamped.
+    let mut v = vitals(95.0, 0.0);
+    try_apply(m, &mut v, &mut pickups, None).unwrap();
+    assert_eq!(v.health(), 120.0);
+
+    let mut v = vitals(MAX_HEALTH, 0.0);
+    assert_eq!(
+        try_apply(m, &mut v, &mut pickups, None),
+        None,
+        "not needed at the cap"
+    );
+}
+
+// ---- treasure, life, power-ups, keys (`item-classes-vitals.md` sections 4-5) -----------------
+
+#[test]
+fn treasure_scores_its_own_amount_and_has_no_vitals_effect() {
+    for (name, score) in [
+        ("STreasureItemSEntity", 100),
+        ("STreasureItemMEntity", 1_000),
+        ("STreasureItemLEntity", 5_000),
+    ] {
+        let effect = effect_for_class(name).unwrap();
+        let mut v = vitals(100.0, 50.0);
+        let mut pickups = PlayerPickups::new();
+        let picked = try_apply(effect, &mut v, &mut pickups, None).unwrap();
+        assert_eq!(picked.score, score, "{name}");
+        assert_eq!(
+            (v.health(), v.armor()),
+            (100.0, 50.0),
+            "{name}: no vitals effect"
+        );
+        assert_eq!(pickups.score(), score);
+    }
+}
+
+#[test]
+fn treasure_is_always_needed_even_at_full_health() {
+    // Unlike health/armour, a treasure pickup has no `IsNeeded` override at all.
+    let t = effect_for_class("STreasureItemSEntity").unwrap();
+    let mut v = vitals(MAX_HEALTH, MAX_ARMOR);
+    let mut pickups = PlayerPickups::new();
+    assert!(try_apply(t, &mut v, &mut pickups, None).is_some());
+}
+
+#[test]
+fn an_extra_life_adds_one_life_and_scores_1000() {
+    let life = effect_for_class("SLifeItemEntity").unwrap();
+    let mut v = vitals(100.0, 0.0);
+    let mut pickups = PlayerPickups::new();
+    let picked = try_apply(life, &mut v, &mut pickups, None).unwrap();
+    assert_eq!(picked.score, 1_000);
+    assert_eq!(pickups.lives(), 1);
+    let _ = try_apply(life, &mut v, &mut pickups, None).unwrap();
+    assert_eq!(pickups.lives(), 2, "always needed, like treasure");
+}
+
+#[test]
+fn every_power_up_is_remembered_and_scores_50() {
+    for (name, index) in [
+        ("CPowerUpItemEntity", PowerUpIndex::Strength),
+        ("CSpeedPowerUpItemEntity", PowerUpIndex::Speed),
+        ("CSeriousJumpItemEntity", PowerUpIndex::Jump),
+        ("CSeriousDamageItemEntity", PowerUpIndex::Damage),
+        ("CSeriousScoreItemEntity", PowerUpIndex::Score),
+        (
+            "CInvulnerabilityPowerUpItemEntity",
+            PowerUpIndex::Invulnerability,
+        ),
+        ("CInvisibilityPowerUpItemEntity", PowerUpIndex::Invisibility),
+    ] {
+        let effect = effect_for_class(name).unwrap();
+        let mut v = vitals(100.0, 0.0);
+        let mut pickups = PlayerPickups::new();
+        assert!(!pickups.has_powerup(index), "{name}: not owned yet");
+        let picked = try_apply(effect, &mut v, &mut pickups, None).unwrap();
+        assert_eq!(picked.score, 50, "{name}");
+        assert!(pickups.has_powerup(index), "{name}: now owned");
+    }
+}
+
+#[test]
+fn a_power_up_can_always_be_taken_again_even_while_already_owned() {
+    let jump = effect_for_class("CSeriousJumpItemEntity").unwrap();
+    let mut v = vitals(100.0, 0.0);
+    let mut pickups = PlayerPickups::new();
+    try_apply(jump, &mut v, &mut pickups, None).unwrap();
+    assert!(try_apply(jump, &mut v, &mut pickups, None).is_some());
+    assert_eq!(pickups.score(), 100);
+}
+
+#[test]
+fn the_generic_item_key_is_counted_and_scores_nothing() {
+    let key = effect_for_class("CGenericItemEntity").unwrap();
+    let mut v = vitals(100.0, 0.0);
+    let mut pickups = PlayerPickups::new();
+    let picked = try_apply(key, &mut v, &mut pickups, None).unwrap();
+    assert_eq!(picked.score, 0);
+    assert_eq!(pickups.keys(), 1);
+    assert_eq!(pickups.score(), 0);
+}
+
+// ---- ammunition (`item-classes-ammo-weapons.md` section 2) -----------------------------------
+
+fn empty_weapons() -> PlayerWeapons {
+    let vfs = MemoryVfs::from_files([]).unwrap();
+    let mut cache = crate::weapon_data::WeaponDataCache::new(false);
+    // Index 999: no weapon loads, so construction leaves nothing held — fine, this helper only
+    // wants the `ammo_mut()` inventory, not a working held weapon.
+    PlayerWeapons::new(
+        OwnedWeapons::EMPTY,
+        AutoChangeWeapon::Off,
+        999,
+        &mut cache,
+        &vfs,
+    )
+}
+
+#[test]
+fn ammo_items_grant_their_own_kind_and_amount_capped() {
+    for (name, kind, amount) in [
+        ("SShellsItemEntity", AmmoKind::Shells, 20),
+        ("SRocketsItemEntity", AmmoKind::Rockets, 8),
+        ("SGrenadesItemEntity", AmmoKind::Grenades, 10),
+        ("SHandGrenadesItemEntity", AmmoKind::HandGrenades, 6),
+        ("SSniperBulletsItemEntity", AmmoKind::SniperBullets, 5),
+        ("SPlasmaItemEntity", AmmoKind::Plasma, 50),
+        ("SKlodovikItemEntity", AmmoKind::Klodovik, 1),
+    ] {
+        let effect = effect_for_class(name).unwrap();
+        let mut v = vitals(100.0, 0.0);
+        let mut pickups = PlayerPickups::new();
+        let mut weapons = empty_weapons();
+        let picked = try_apply(effect, &mut v, &mut pickups, Some(&mut weapons)).unwrap();
+        assert_eq!(weapons.ammo().count(kind), amount, "{name}");
+        assert_eq!(picked.score, 5, "{name}: ammunition scores 5");
+    }
+}
+
+#[test]
+fn an_ammo_pickup_is_left_in_the_world_with_no_weapons_supplied() {
+    let effect = effect_for_class("SRocketsItemEntity").unwrap();
+    let mut v = vitals(100.0, 0.0);
+    let mut pickups = PlayerPickups::new();
+    assert_eq!(try_apply(effect, &mut v, &mut pickups, None), None);
+}
+
+#[test]
+fn ammo_is_refused_once_at_the_cap() {
+    let effect = effect_for_class("SRocketsItemEntity").unwrap(); // cap 50
+    let mut v = vitals(100.0, 0.0);
+    let mut pickups = PlayerPickups::new();
+    let mut weapons = empty_weapons();
+    weapons
+        .ammo_mut()
+        .set_cap(AmmoKind::Rockets, ammo_cap(AmmoKind::Rockets));
+    weapons.ammo_mut().add(AmmoKind::Rockets, 50);
+    assert_eq!(
+        try_apply(effect, &mut v, &mut pickups, Some(&mut weapons)),
+        None,
+        "49 rockets is needed, 50 (the cap) is not"
+    );
+    assert_eq!(weapons.ammo().count(AmmoKind::Rockets), 50);
+}
+
+// ---- weapon pickups (`weapon-pickups.md` sections 3-4) ---------------------------------------
+
+#[test]
+fn a_weapon_pickup_grants_the_weapon_and_its_own_ammo() {
+    let uzi = effect_for_class("SUziItemEntity").unwrap();
+    let mut v = vitals(100.0, 0.0);
+    let mut pickups = PlayerPickups::new();
+    let mut weapons = empty_weapons();
+    assert!(!weapons.owned().contains(4));
+    let picked = try_apply(uzi, &mut v, &mut pickups, Some(&mut weapons)).unwrap();
+    assert!(weapons.owned().contains(4));
+    assert_eq!(weapons.ammo().count(AmmoKind::Bullets), 100);
+    assert_eq!(picked.score, 100);
+}
+
+#[test]
+fn a_weapon_already_owned_is_needed_only_while_its_ammo_is_below_the_cap() {
+    let uzi = effect_for_class("SUziItemEntity").unwrap(); // index 4, Bullets, cap 1000
+    let mut v = vitals(100.0, 0.0);
+    let mut pickups = PlayerPickups::new();
+    let mut weapons = empty_weapons();
+    weapons.receive_weapon(4);
+    weapons
+        .ammo_mut()
+        .set_cap(AmmoKind::Bullets, ammo_cap(AmmoKind::Bullets));
+    weapons.ammo_mut().add(AmmoKind::Bullets, 1000); // already at the cap
+    assert_eq!(
+        try_apply(uzi, &mut v, &mut pickups, Some(&mut weapons)),
+        None,
+        "owned, ammo already at the cap: not needed"
+    );
+    // Below the cap, then it is needed again.
+    *weapons.ammo_mut() = {
+        let mut inv = crate::weapon_data::Inventory::new();
+        inv.set_cap(AmmoKind::Bullets, 1000);
+        inv.add(AmmoKind::Bullets, 999);
+        inv
+    };
+    assert!(try_apply(uzi, &mut v, &mut pickups, Some(&mut weapons)).is_some());
+    assert_eq!(weapons.ammo().count(AmmoKind::Bullets), 1000);
+}
+
+#[test]
+fn a_weapon_pickup_with_no_weapons_supplied_is_left_in_the_world() {
+    let uzi = effect_for_class("SUziItemEntity").unwrap();
+    let mut v = vitals(100.0, 0.0);
+    let mut pickups = PlayerPickups::new();
+    assert_eq!(try_apply(uzi, &mut v, &mut pickups, None), None);
+}
+
+// ---- unrecognised / not-modelled-yet classes --------------------------------------------------
+
+#[test]
+fn classes_not_modelled_yet_resolve_to_no_effect() {
+    assert_eq!(effect_for_class("CRepairItemEntity"), None);
+    assert_eq!(effect_for_class("SAmmoPackItemEntity"), None);
+    assert_eq!(effect_for_class("NotAClassAtAll"), None);
+}
+
+// ---- determinism ------------------------------------------------------------------------------
+
+#[test]
+fn applying_the_same_sequence_of_effects_is_deterministic() {
+    let run = || {
+        let mut v = vitals(50.0, 20.0);
+        let mut pickups = PlayerPickups::new();
+        let mut weapons = empty_weapons();
+        let mut trace = Vec::new();
+        for name in [
+            "SHealthItemMEntity",
+            "SArmorItemSEntity",
+            "STreasureItemMEntity",
+            "SRocketsItemEntity",
+            "SUziItemEntity",
+            "CSeriousJumpItemEntity",
+            "CGenericItemEntity",
+            "SLifeItemEntity",
+        ] {
+            let effect = effect_for_class(name).unwrap();
+            let picked = try_apply(effect, &mut v, &mut pickups, Some(&mut weapons));
+            trace.push(picked.map(|p| p.score));
+        }
+        (
+            trace,
+            v.health(),
+            v.armor(),
+            pickups.score(),
+            pickups.keys(),
+            pickups.lives(),
+            weapons.ammo().count(AmmoKind::Rockets),
+            weapons.owned().contains(4),
+        )
+    };
+    assert_eq!(run(), run());
+}
+
+// ---- touch radius -------------------------------------------------------------------------
+
+#[test]
+fn the_touch_radius_is_a_flat_sphere_around_the_player() {
+    assert!(within_pickup_radius(Vec3::ZERO, Vec3::new(0.5, 0.0, 0.0)));
+    assert!(!within_pickup_radius(Vec3::ZERO, Vec3::new(5.0, 0.0, 0.0)));
+    assert!(!within_pickup_radius(
+        Vec3::new(f32::NAN, 0.0, 0.0),
+        Vec3::ZERO
+    ));
+}

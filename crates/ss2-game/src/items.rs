@@ -1,0 +1,486 @@
+//! Pickups: ammo, health, armour, power-ups and keys (roadmap T09-016), on top of T09-001's
+//! inert `SBaseItemEntity` leaves (`crate::entities::GameplayWorld`) and T09-006/T09-036's own
+//! receivers ([`crate::player::PlayerVitals`], [`crate::weapon_switch::PlayerWeapons`]).
+//!
+//! **Scope.** `docs/re/item-classes.md` section 5 (the pickup protocol), `item-classes-vitals.md`
+//! (health, armour, treasure, life, repair, power-ups) and `item-classes-ammo-weapons.md` plus
+//! `weapon-pickups.md` (ammunition and weapon pickups): [`effect_for_class`] turns a spawned
+//! item's own leaf class name into the [`ItemEffect`] its constructor would have set (module docs
+//! of `crate::entities`: "size classes carry a constant", not a record member — the amount, kind,
+//! weapon index and power-up index are this module's own hard-coded restatement of the specs'
+//! tables, the same convention `crate::weapon_data::WEAPON_FIXED` already uses for a weapon's own
+//! fixed facts). [`try_apply`] is the pickup test and effect in one (`IsNeeded` then `OnPicked`,
+//! `item-classes.md` section 5 rules 1 and 3): `None` means the item is left in the world exactly
+//! as `IsNeeded` false does; `Some(score)` means it was granted and the item is gone for good.
+//!
+//! **Single player only** (the task's own priority slice): `item-classes.md` section 5 rule 4
+//! says a taken item never respawns by itself outside a deathmatch, so there is no `Unhide`/
+//! respawn timer here at all — [`crate::entities::GameplayWorld::collect_pickups`] destroys the
+//! entity outright, the same deferred-destroy path `sync_deaths` already uses for a dead puppet.
+//! The deathmatch half rule (health/armour below half the maximum without
+//! `en_bFillsAboveHalf`), the co-op "stays" options and per-player hiding are out of scope for the
+//! same reason (no deathmatch/co-op session exists in this codebase yet) — [`ItemEffect::Health`]/
+//! [`ItemEffect::Armor`] still carry `fills_above_half` for whichever follow-up adds it, but
+//! nothing reads it today.
+//!
+//! **Rule 1 of the pickup protocol** ("the touching hull must belong to a player puppet that is
+//! alive"): [`crate::entities::GameplayWorld::collect_pickups`] refuses every pickup while
+//! [`crate::player::PlayerVitals::is_alive`] is false, matching this exactly (**high**: a direct
+//! reading, not an inference).
+//!
+//! **Touch radius** ([`ITEM_PICKUP_RADIUS`]): the original tests a real hull-vs-hull overlap
+//! (`OnHullTouched`), which this slice does not reproduce (no item collision hull is read from any
+//! model). **Provisional**, like `crate::entities::PUPPET_COLLIDER_RADIUS`: a flat sphere around
+//! the player's own position, generous enough to cover a walking player's collision radius plus a
+//! small item model, not a measured number.
+//!
+//! **Score** ([`try_apply`]'s own return): `item-classes.md` section 5 rule 7's table (ammunition
+//! 5, power-up 50, weapon pickup 100, extra life 1,000, health/armour/treasure their own amount,
+//! the generic item/key 0) — kept as a plain running total on [`PlayerPickups`], not wired to the
+//! "serious score" multiplier or the extra-life-every-10,000-points threshold
+//! (`item-classes-vitals.md` section 4), both open follow-ups.
+//!
+//! **What this does not model yet** (split off, see the task's own PR body): the ammunition pack
+//! (`SAmmoPackItemEntity`, whose contents are a record-owned `CAmmoItemContainer` list this slice
+//! does not bind) and the repair item (`CRepairItemEntity`, which needs a "ride" vehicle concept
+//! nothing in this codebase has yet) stay fully inert, exactly as before this task —
+//! [`effect_for_class`] returns `None` for both, so `crate::entities::GameplayWorld` never tracks
+//! them as a pickup at all. Power-up **effects** and **timing** (`item-classes-vitals.md` section
+//! 5) are T09-049's: [`PlayerPickups::has_powerup`] only remembers that one was taken at least
+//! once. Keys ([`ItemEffect::Key`], `CGenericItemEntity`) are likewise only counted — what a key
+//! unlocks is level-script territory, also T09-049.
+
+use ss2_core::math::Vec3;
+
+use crate::player::{MAX_ARMOR, MAX_HEALTH, PlayerVitals};
+use crate::weapon_data::{AmmoKind, ammo_cap};
+use crate::weapon_switch::PlayerWeapons;
+
+/// Provisional (module docs): the player is close enough to touch an item within this radius of
+/// its own placement.
+pub const ITEM_PICKUP_RADIUS: f32 = 1.0;
+
+/// `item-classes.md` section 5 rule 7: an ammunition pickup's own score.
+const AMMO_SCORE: u32 = 5;
+/// Rule 7: a power-up's own score.
+const POWERUP_SCORE: u32 = 50;
+/// Rule 7: a weapon pickup's own score.
+const WEAPON_SCORE: u32 = 100;
+/// Rule 7: the extra life's own score.
+const LIFE_SCORE: u32 = 1_000;
+
+/// `PowerUpIndex` (`item-classes-vitals.md` section 5): which power-up a `CPowerUpItemEntity`
+/// child grants. `Strength` is kept for completeness even though no world places one
+/// (`CStrengthItemEntity` is "not saved": [`effect_for_class`] never actually returns it from real
+/// data, the same way `crate::entities`'s own `CPowerUpItemEntity` leaf never spawns from a
+/// retail `.wld`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PowerUpIndex {
+    /// 0, never placed.
+    Strength,
+    /// 1.
+    Speed,
+    /// 2.
+    Jump,
+    /// 3.
+    Damage,
+    /// 4.
+    Score,
+    /// 5.
+    Invulnerability,
+    /// 6.
+    Invisibility,
+}
+
+/// How many [`PowerUpIndex`] variants exist, for [`PlayerPickups`]'s fixed-size array.
+const POWERUP_COUNT: usize = 7;
+
+impl PowerUpIndex {
+    const ALL: [PowerUpIndex; POWERUP_COUNT] = [
+        PowerUpIndex::Strength,
+        PowerUpIndex::Speed,
+        PowerUpIndex::Jump,
+        PowerUpIndex::Damage,
+        PowerUpIndex::Score,
+        PowerUpIndex::Invulnerability,
+        PowerUpIndex::Invisibility,
+    ];
+
+    fn slot(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|&p| p == self)
+            .expect("exhaustive")
+    }
+}
+
+/// What a touched item's own leaf class would do (module docs): the class constructor's constant
+/// facts, restated — never a record member for the size/ammo/weapon/power-up families (`size
+/// classes carry a constant`, `crate::entities` module docs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ItemEffect {
+    /// A health item: heals by `amount` (`item-classes-vitals.md` section 2's own table).
+    Health {
+        /// `en_slHealAmmount`.
+        amount: f32,
+        /// `en_bFillsAboveHalf` (module docs: read, not yet acted on — no deathmatch exists).
+        fills_above_half: bool,
+    },
+    /// An armour item: adds `amount` (section 2's own table).
+    Armor {
+        /// `en_slShieldAmmount`.
+        amount: f32,
+        /// `en_bFillsAboveHalf`.
+        fills_above_half: bool,
+    },
+    /// A treasure item: score only, no vitals effect (section 4).
+    Treasure {
+        /// `en_slMoney`.
+        score: u32,
+    },
+    /// The extra life (section 4): one more life, plus a fixed score of 1,000.
+    Life,
+    /// A power-up (section 5): remembered on [`PlayerPickups`], timing/effects T09-049.
+    PowerUp(PowerUpIndex),
+    /// The generic story item/key (`item-classes.md` section 7): counted only, T09-049.
+    Key,
+    /// An ammunition item (`item-classes-ammo-weapons.md` section 2): grants `amount` of `kind`,
+    /// capped at [`ammo_cap`].
+    Ammo {
+        /// The ammunition kind.
+        kind: AmmoKind,
+        /// `GetPickupAmount`'s own constant.
+        amount: u32,
+    },
+    /// A weapon pickup (`weapon-pickups.md` sections 3-4): grants the weapon, then `ammo_amount`
+    /// of `ammo_kind` (`None` for a weapon with no ammunition kind — none of the classes this
+    /// module recognises today has one, but the shape allows it).
+    Weapon {
+        /// `WeaponIndex`.
+        index: u16,
+        /// The ammunition the pickup also grants, if any.
+        ammo_kind: Option<AmmoKind>,
+        /// `en_slAmmoQuantity`.
+        ammo_amount: u32,
+    },
+}
+
+/// The [`ItemEffect`] a spawned item's own leaf class name would have (module docs' own
+/// restatement of the specs' per-class tables). `None` for a class this slice does not recognise
+/// at all, or recognises but does not model yet (`CRepairItemEntity`, `SAmmoPackItemEntity`,
+/// module docs) — `crate::entities::GameplayWorld` then never tracks that entity as a pickup,
+/// exactly as before this task.
+#[must_use]
+pub fn effect_for_class(name: &str) -> Option<ItemEffect> {
+    use AmmoKind::{
+        Bullets, Grenades, HandGrenades, Klodovik, Plasma, Rockets, Shells, SniperBullets,
+    };
+    use ItemEffect::{Ammo, Armor, Health, Key, Life, PowerUp, Treasure, Weapon};
+    use PowerUpIndex::{Damage, Invisibility, Invulnerability, Jump, Score, Speed, Strength};
+
+    Some(match name {
+        // Health (`item-classes-vitals.md` section 2).
+        "SHealthItemXSEntity" => Health {
+            amount: 5.0,
+            fills_above_half: true,
+        },
+        "SHealthItemSEntity" => Health {
+            amount: 10.0,
+            fills_above_half: false,
+        },
+        "SHealthItemMEntity" => Health {
+            amount: 25.0,
+            fills_above_half: false,
+        },
+        "SHealthItemLEntity" => Health {
+            amount: 50.0,
+            fills_above_half: false,
+        },
+        "SHealthItemXLEntity" => Health {
+            amount: 100.0,
+            fills_above_half: true,
+        },
+        // Armor.
+        "SArmorItemXSEntity" => Armor {
+            amount: 5.0,
+            fills_above_half: true,
+        },
+        "SArmorItemSEntity" => Armor {
+            amount: 10.0,
+            fills_above_half: false,
+        },
+        "SArmorItemMEntity" => Armor {
+            amount: 25.0,
+            fills_above_half: false,
+        },
+        "SArmorItemLEntity" => Armor {
+            amount: 50.0,
+            fills_above_half: false,
+        },
+        "SArmorItemXLEntity" => Armor {
+            amount: 100.0,
+            fills_above_half: false,
+        },
+        "CArmorItemXXLEntity" => Armor {
+            amount: 200.0,
+            fills_above_half: true,
+        },
+        // Treasure.
+        "STreasureItemSEntity" => Treasure { score: 100 },
+        "STreasureItemMEntity" => Treasure { score: 1_000 },
+        "STreasureItemLEntity" => Treasure { score: 5_000 },
+        // Extra life.
+        "SLifeItemEntity" => Life,
+        // The generic story item/key (`item-classes.md` section 7).
+        "CGenericItemEntity" => Key,
+        // Power-ups (`item-classes-vitals.md` section 5).
+        "CPowerUpItemEntity" => PowerUp(Strength),
+        "CSpeedPowerUpItemEntity" => PowerUp(Speed),
+        "CSeriousJumpItemEntity" => PowerUp(Jump),
+        "CSeriousDamageItemEntity" => PowerUp(Damage),
+        "CSeriousScoreItemEntity" => PowerUp(Score),
+        "CInvulnerabilityPowerUpItemEntity" => PowerUp(Invulnerability),
+        "CInvisibilityPowerUpItemEntity" => PowerUp(Invisibility),
+        // Ammunition (`item-classes-ammo-weapons.md` section 2).
+        "SShellsItemEntity" => Ammo {
+            kind: Shells,
+            amount: 20,
+        },
+        "SRocketsItemEntity" => Ammo {
+            kind: Rockets,
+            amount: 8,
+        },
+        "SGrenadesItemEntity" => Ammo {
+            kind: Grenades,
+            amount: 10,
+        },
+        "SHandGrenadesItemEntity" => Ammo {
+            kind: HandGrenades,
+            amount: 6,
+        },
+        "SSniperBulletsItemEntity" => Ammo {
+            kind: SniperBullets,
+            amount: 5,
+        },
+        "SPlasmaItemEntity" => Ammo {
+            kind: Plasma,
+            amount: 50,
+        },
+        "SKlodovikItemEntity" => Ammo {
+            kind: Klodovik,
+            amount: 1,
+        },
+        // Weapon pickups (`item-classes-ammo-weapons.md` section 4 / `weapon-pickups.md`).
+        "SAutoShotgunItemEntity" => Weapon {
+            index: 2,
+            ammo_kind: Some(Shells),
+            ammo_amount: 10,
+        },
+        "SDoubleShotgunItemEntity" => Weapon {
+            index: 3,
+            ammo_kind: Some(Shells),
+            ammo_amount: 20,
+        },
+        "SUziItemEntity" => Weapon {
+            index: 4,
+            ammo_kind: Some(Bullets),
+            ammo_amount: 100,
+        },
+        "SMiniGunItemEntity" => Weapon {
+            index: 5,
+            ammo_kind: Some(Bullets),
+            ammo_amount: 200,
+        },
+        "SRocketLauncherItemEntity" => Weapon {
+            index: 6,
+            ammo_kind: Some(Rockets),
+            ammo_amount: 8,
+        },
+        "SGrenadeLauncherItemEntity" => Weapon {
+            index: 7,
+            ammo_kind: Some(Grenades),
+            ammo_amount: 10,
+        },
+        "SPlasmaRifleItemEntity" => Weapon {
+            index: 8,
+            ammo_kind: Some(Plasma),
+            ammo_amount: 50,
+        },
+        "SKlodovikGunItemEntity" => Weapon {
+            index: 9,
+            ammo_kind: Some(Klodovik),
+            ammo_amount: 1,
+        },
+        "SSniperItemEntity" => Weapon {
+            index: 13,
+            ammo_kind: Some(SniperBullets),
+            ammo_amount: 5,
+        },
+        "SBeamGunItemEntity" => Weapon {
+            index: 15,
+            ammo_kind: Some(Plasma),
+            ammo_amount: 50,
+        },
+        // Not modelled yet (module docs): left inert.
+        "CRepairItemEntity" | "SAmmoPackItemEntity" => return None,
+        _ => return None,
+    })
+}
+
+/// The player's own record of pickups that are not health/armour/ammunition/weapons (module
+/// docs): keys, which power-ups have been taken at least once, extra lives and the running
+/// pickup score. Persists across a death/respawn within one play session (unlike
+/// [`PlayerVitals`], which [`crate::play::PlaySession::respawn`] replaces) — nothing here is
+/// vitals, so nothing here resets when the player dies.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlayerPickups {
+    keys: u32,
+    powerups_owned: [bool; POWERUP_COUNT],
+    lives: u32,
+    score: u32,
+}
+
+impl PlayerPickups {
+    /// Nothing picked up yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// How many generic/key items have been taken.
+    #[must_use]
+    pub const fn keys(&self) -> u32 {
+        self.keys
+    }
+
+    /// How many extra lives have been taken (`item-classes-vitals.md` section 4: this slice adds
+    /// one life to this one tracked player only, not every one of "17 player slots" — there is
+    /// only ever one here).
+    #[must_use]
+    pub const fn lives(&self) -> u32 {
+        self.lives
+    }
+
+    /// Whether `index` has been taken at least once (no timing: T09-049).
+    #[must_use]
+    pub fn has_powerup(&self, index: PowerUpIndex) -> bool {
+        self.powerups_owned[index.slot()]
+    }
+
+    /// The running pickup score (module docs: not the "serious score"/extra-life-threshold
+    /// system, item-classes-vitals.md section 4, which stays open).
+    #[must_use]
+    pub const fn score(&self) -> u32 {
+        self.score
+    }
+}
+
+/// What [`try_apply`] granted for one touched item, for a caller to log or show on the HUD.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PickedUp {
+    /// The effect that was applied.
+    pub effect: ItemEffect,
+    /// The score it added (`item-classes.md` section 5 rule 7).
+    pub score: u32,
+}
+
+/// The pickup test and effect in one (module docs): `None` leaves the item in the world exactly
+/// as the original's `IsNeeded` false does (section 5 rule 1); `Some` grants the effect and adds
+/// its own score to `pickups` — the caller (`crate::entities::GameplayWorld::collect_pickups`) is
+/// then the one that actually removes the entity, once it knows every touched item's own outcome.
+///
+/// `weapons` is `None` exactly when the caller has no [`PlayerWeapons`] to grant an ammunition or
+/// weapon pickup into yet (`crate::play::PlaySession` does not own one, module docs of
+/// `crate::weapon_switch`): an [`ItemEffect::Ammo`]/[`ItemEffect::Weapon`] is then left untouched
+/// for a later tick that does supply one, not refused — the two are different outcomes a caller
+/// that only cares about "was it removed" cannot tell apart from the return value alone, but both
+/// correctly leave the item right where it was.
+#[must_use]
+pub fn try_apply(
+    effect: ItemEffect,
+    vitals: &mut PlayerVitals,
+    pickups: &mut PlayerPickups,
+    weapons: Option<&mut PlayerWeapons>,
+) -> Option<PickedUp> {
+    let score = match effect {
+        ItemEffect::Health { amount, .. } => {
+            if vitals.health() >= MAX_HEALTH {
+                return None;
+            }
+            vitals.heal(amount);
+            amount.max(0.0).round() as u32
+        }
+        ItemEffect::Armor { amount, .. } => {
+            if vitals.armor() >= MAX_ARMOR {
+                return None;
+            }
+            vitals.add_armor(amount);
+            amount.max(0.0).round() as u32
+        }
+        ItemEffect::Treasure { score } => score,
+        ItemEffect::Life => {
+            pickups.lives += 1;
+            LIFE_SCORE
+        }
+        ItemEffect::PowerUp(index) => {
+            pickups.powerups_owned[index.slot()] = true;
+            POWERUP_SCORE
+        }
+        ItemEffect::Key => {
+            pickups.keys += 1;
+            0
+        }
+        ItemEffect::Ammo { kind, amount } => {
+            let weapons = weapons?;
+            let inventory = weapons.ammo_mut();
+            let cap = ammo_cap(kind);
+            inventory.set_cap(kind, cap);
+            if inventory.count(kind) >= cap {
+                return None;
+            }
+            inventory.add(kind, amount);
+            AMMO_SCORE
+        }
+        ItemEffect::Weapon {
+            index,
+            ammo_kind,
+            ammo_amount,
+        } => {
+            let weapons = weapons?;
+            if weapons.owned().contains(index) {
+                // `IsNeeded` once already owned: only while its own ammunition is below the cap
+                // (`weapon-pickups.md` section 4); a weapon with no ammunition kind is then never
+                // needed a second time.
+                let kind = ammo_kind?;
+                let cap = ammo_cap(kind);
+                let inventory = weapons.ammo_mut();
+                inventory.set_cap(kind, cap);
+                if inventory.count(kind) >= cap {
+                    return None;
+                }
+            }
+            weapons.receive_weapon(index);
+            if let Some(kind) = ammo_kind {
+                let inventory = weapons.ammo_mut();
+                inventory.set_cap(kind, ammo_cap(kind));
+                inventory.add(kind, ammo_amount);
+            }
+            WEAPON_SCORE
+        }
+    };
+    pickups.score += score;
+    Some(PickedUp { effect, score })
+}
+
+/// Squared-distance touch test (module docs: a provisional sphere, not a real hull overlap).
+#[must_use]
+pub(crate) fn within_pickup_radius(item_position: Vec3, player_position: Vec3) -> bool {
+    if !item_position.is_finite() || !player_position.is_finite() {
+        return false;
+    }
+    (item_position - player_position).length_squared() <= ITEM_PICKUP_RADIUS * ITEM_PICKUP_RADIUS
+}
+
+#[cfg(test)]
+#[path = "items_tests.rs"]
+mod tests;

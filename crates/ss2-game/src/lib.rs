@@ -11,6 +11,7 @@ pub mod fall_damage;
 pub mod freefly;
 pub mod hitscan;
 pub mod hitscan_data;
+pub mod items;
 pub mod level_progress;
 pub mod physics_debug;
 pub mod play;

@@ -90,6 +90,27 @@ fn configure_inventory_sets_the_weapon_s_own_cap_and_is_a_no_op_for_no_ammo_kind
 }
 
 #[test]
+fn the_shared_cap_table_matches_every_weapon_s_own_cap() {
+    // `ammo_cap` (T09-016) restates `docs/re/players-session-classes.md` section 7.3's table;
+    // every `WEAPON_FIXED` entry that names a kind must agree with it (the two sources describe
+    // the same numbers, `docs/re/item-classes-ammo-weapons.md`'s own cross-check).
+    for fixed in WEAPON_FIXED {
+        if let Some(kind) = fixed.ammo {
+            assert_eq!(
+                ammo_cap(kind),
+                fixed.cap,
+                "weapon index {} ({:?})",
+                fixed.index,
+                kind
+            );
+        }
+    }
+    // `AmmoKind::HandGrenades` has no weapon at all (module docs): only the shared table carries
+    // its cap.
+    assert_eq!(ammo_cap(AmmoKind::HandGrenades), 30);
+}
+
+#[test]
 fn weapon_params_path_names_the_single_player_and_deathmatch_files() {
     assert_eq!(
         weapon_params_path(12, false).unwrap().as_str(),

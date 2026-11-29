@@ -29,6 +29,15 @@ fn chapter_info_record(id: u32, position: [f32; 3], start_health: i64, start_arm
     )
 }
 
+fn item_record(id: u32, class: &str, position: [f32; 3]) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(position)),
+        ..Record::new(id, class)
+    }
+    .member("CEntityProperties", "4", RecordValue::Text(class.into()))
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+}
+
 fn puppet_record(id: u32, health: i64, health_max: i64, armor: i64, armor_max: i64) -> Record {
     Record {
         placement: Some(Transform::from_translation([1.0, 2.0, 3.0])),
@@ -329,4 +338,199 @@ fn spawning_the_same_records_twice_gives_the_same_roster() {
     cb.sort_by_key(|c| c.id.0);
     assert_eq!(ca.len(), 2);
     assert_eq!(ca, cb);
+}
+
+// ---- item pickups (T09-016) -----------------------------------------------------------------
+
+use crate::items::PlayerPickups;
+use crate::player::PlayerVitals;
+use crate::weapon_data::AmmoKind;
+use crate::weapon_switch::{AutoChangeWeapon, OwnedWeapons, PlayerWeapons};
+use ss2_vfs::Vfs as _;
+
+fn no_weapons_player() -> PlayerWeapons {
+    let vfs = ss2_vfs::MemoryVfs::from_files([]).unwrap();
+    let mut cache = crate::weapon_data::WeaponDataCache::new(false);
+    PlayerWeapons::new(
+        OwnedWeapons::EMPTY,
+        AutoChangeWeapon::Off,
+        999,
+        &mut cache,
+        &vfs,
+    )
+}
+
+#[test]
+fn a_recognised_item_class_is_tracked_touched_and_removed_on_pickup() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[item_record(1, "SHealthItemMEntity", [0.0, 0.0, 0.0])]);
+    assert_eq!(report.unknown.len(), 0);
+    assert_eq!(world.item_count(), 1);
+
+    let mut vitals = PlayerVitals::spawn(50.0, 0.0);
+    let mut pickups = PlayerPickups::new();
+    let picked = world.collect_pickups(Vec3::new(0.2, 0.0, 0.0), &mut vitals, &mut pickups, None);
+    assert_eq!(picked.len(), 1);
+    assert_eq!(vitals.health(), 75.0, "health M heals 25");
+    assert_eq!(world.item_count(), 0, "the item is gone once granted");
+}
+
+#[test]
+fn an_unrecognised_item_class_is_never_tracked_as_a_pickup() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[item_record(1, "CRepairItemEntity", [0.0, 0.0, 0.0])]);
+    assert_eq!(
+        report.unknown.len(),
+        0,
+        "the class is still registered, just not a pickup yet"
+    );
+    assert_eq!(world.item_count(), 0);
+}
+
+#[test]
+fn an_item_out_of_touch_range_is_left_alone() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[item_record(1, "SHealthItemMEntity", [0.0, 0.0, 0.0])]);
+    let mut vitals = PlayerVitals::spawn(50.0, 0.0);
+    let mut pickups = PlayerPickups::new();
+    let picked = world.collect_pickups(Vec3::new(10.0, 0.0, 0.0), &mut vitals, &mut pickups, None);
+    assert!(picked.is_empty());
+    assert_eq!(world.item_count(), 1);
+    assert_eq!(vitals.health(), 50.0);
+}
+
+#[test]
+fn touching_an_item_refused_at_the_cap_leaves_it_in_place() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[item_record(1, "SHealthItemMEntity", [0.0, 0.0, 0.0])]);
+    let mut vitals = PlayerVitals::spawn(crate::player::MAX_HEALTH, 0.0);
+    let mut pickups = PlayerPickups::new();
+    let picked = world.collect_pickups(Vec3::ZERO, &mut vitals, &mut pickups, None);
+    assert!(picked.is_empty(), "already at the health cap");
+    assert_eq!(world.item_count(), 1, "refused, not removed");
+}
+
+#[test]
+fn collect_pickups_does_nothing_while_the_player_is_dead() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[item_record(1, "STreasureItemSEntity", [0.0, 0.0, 0.0])]);
+    let mut vitals = PlayerVitals::spawn(10.0, 0.0);
+    let dead = vitals.apply_damage(DifficultyTable::PC.get(Difficulty::Normal), 999.0);
+    assert!(dead);
+    let mut pickups = PlayerPickups::new();
+    let picked = world.collect_pickups(Vec3::ZERO, &mut vitals, &mut pickups, None);
+    assert!(
+        picked.is_empty(),
+        "a dead player's hull touches nothing (rule 1)"
+    );
+    assert_eq!(world.item_count(), 1);
+}
+
+#[test]
+fn an_ammo_pickup_waits_for_a_weapons_argument_then_applies() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[item_record(1, "SRocketsItemEntity", [0.0, 0.0, 0.0])]);
+    let mut vitals = PlayerVitals::spawn(100.0, 0.0);
+    let mut pickups = PlayerPickups::new();
+
+    let picked = world.collect_pickups(Vec3::ZERO, &mut vitals, &mut pickups, None);
+    assert!(picked.is_empty(), "no PlayerWeapons supplied yet");
+    assert_eq!(world.item_count(), 1, "left in the world, not refused");
+
+    let mut weapons = no_weapons_player();
+    let picked = world.collect_pickups(Vec3::ZERO, &mut vitals, &mut pickups, Some(&mut weapons));
+    assert_eq!(picked.len(), 1);
+    assert_eq!(weapons.ammo().count(AmmoKind::Rockets), 8);
+    assert_eq!(world.item_count(), 0);
+}
+
+#[test]
+fn a_weapon_pickup_grants_the_weapon_and_removes_the_item() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[item_record(1, "SUziItemEntity", [0.0, 0.0, 0.0])]);
+    let mut vitals = PlayerVitals::spawn(100.0, 0.0);
+    let mut pickups = PlayerPickups::new();
+    let mut weapons = no_weapons_player();
+    let picked = world.collect_pickups(Vec3::ZERO, &mut vitals, &mut pickups, Some(&mut weapons));
+    assert_eq!(picked.len(), 1);
+    assert!(weapons.owned().contains(4));
+    assert_eq!(weapons.ammo().count(AmmoKind::Bullets), 100);
+    assert_eq!(world.item_count(), 0);
+}
+
+#[test]
+fn collecting_pickups_from_the_same_spawn_twice_is_deterministic() {
+    let records = [
+        item_record(1, "SHealthItemMEntity", [0.0, 0.0, 0.0]),
+        item_record(2, "SArmorItemSEntity", [0.0, 0.0, 0.0]),
+        item_record(3, "SRocketsItemEntity", [0.0, 0.0, 0.0]),
+        item_record(4, "SUziItemEntity", [0.0, 0.0, 0.0]),
+    ];
+    let run = || {
+        let mut world = GameplayWorld::new();
+        world.spawn_records(&records);
+        let mut vitals = PlayerVitals::spawn(50.0, 10.0);
+        let mut pickups = PlayerPickups::new();
+        let mut weapons = no_weapons_player();
+        let picked =
+            world.collect_pickups(Vec3::ZERO, &mut vitals, &mut pickups, Some(&mut weapons));
+        (
+            picked.len(),
+            vitals.health(),
+            vitals.armor(),
+            pickups.score(),
+            weapons.ammo().count(AmmoKind::Rockets),
+            weapons.owned().contains(4),
+            world.item_count(),
+        )
+    };
+    assert_eq!(run(), run());
+}
+
+/// Data-gated (`ss2_testkit::require_game_data!()`, skips cleanly without `SS2_DATA_DIR`):
+/// counts how many of Branchester's placed items this slice recognises, per family, and prints
+/// them for a human to compare against `docs/re/item-classes-vitals.md`/
+/// `item-classes-ammo-weapons.md`'s own per-class tables.
+#[test]
+fn branchester_s_items_are_spawned_and_counted_per_kind() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();
+    let level = levels
+        .iter()
+        .find(|l| l.id == "2_3_branchester")
+        .expect("2_3_branchester is in the retail install");
+    let wld_bytes = vfs.read(&level.wld).unwrap();
+    let mut world = GameplayWorld::new();
+    world.spawn_level(&wld_bytes).unwrap();
+
+    let mut health = 0u32;
+    let mut armor = 0u32;
+    let mut treasure = 0u32;
+    let mut life = 0u32;
+    let mut powerup = 0u32;
+    let mut key = 0u32;
+    let mut ammo = 0u32;
+    let mut weapon = 0u32;
+    for effect in world.item_effects() {
+        match effect {
+            crate::items::ItemEffect::Health { .. } => health += 1,
+            crate::items::ItemEffect::Armor { .. } => armor += 1,
+            crate::items::ItemEffect::Treasure { .. } => treasure += 1,
+            crate::items::ItemEffect::Life => life += 1,
+            crate::items::ItemEffect::PowerUp(_) => powerup += 1,
+            crate::items::ItemEffect::Key => key += 1,
+            crate::items::ItemEffect::Ammo { .. } => ammo += 1,
+            crate::items::ItemEffect::Weapon { .. } => weapon += 1,
+        }
+    }
+    eprintln!(
+        "2_3_branchester items: health={health} armor={armor} treasure={treasure} life={life} \
+         powerup={powerup} key={key} ammo={ammo} weapon={weapon} total={}",
+        world.item_count()
+    );
+    assert!(
+        world.item_count() > 0,
+        "the level has no recognised items at all"
+    );
 }
