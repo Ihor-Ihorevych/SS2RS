@@ -174,6 +174,37 @@ pub fn apply_damage_to_player(
     apply_armor_split(scaled, health, armor)
 }
 
+/// `CLeggedPuppetEntity::en_lpsState`'s knock-out half (roadmap T09-058,
+/// `docs/re/puppet-legged-sequences.md` section 1): this engine's puppets have no ragdoll/get-up
+/// animation to time the real `LPS_KNOCK_OUT` state machine against, so the whole sequence (steps
+/// 1-5 of the spec) is folded into one countdown (module docs on [`PuppetRuntime::ko`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum KnockOutState {
+    /// Not knocked out (the common case, and `LPS_NONE` after `OnKOFinished`/`SetState`).
+    #[default]
+    None,
+    /// Down: `remaining` counts down to 0 in [`GameplayWorld::think_ai`]'s own `dt` (section 1's
+    /// "sleep ... then the get-up"); while positive, `think_ai` skips this puppet's steering and
+    /// attack entirely (roadmap line: "doesn't move or attack").
+    Down {
+        /// Seconds left before `OnKOFinished` (`SetState(PS_DEFAULT)`): resumes normal AI.
+        remaining: f32,
+    },
+}
+
+/// `StartKO`'s own 0.25 s restart gate (`docs/re/puppet-legged-sequences.md` section 1:
+/// "ignored when less than 0.25 s have passed since the last knock-out start") — `2^32 x 0.25`
+/// ticks in the original's fixed-point clock, read here simply as seconds.
+pub const KO_RESTART_GATE_SECONDS: f32 = 0.25;
+
+/// The get-up wait this engine uses for every knock-out (`docs/re/puppet-legged-sequences.md`
+/// section 1 step 5: "think `OnKOFinished` after `max(1.0, length of that animation - 0.2)`
+/// seconds (**1.0 s without an animation**)") — **provisional**: this engine plays no get-up
+/// animation yet at the `ss2-game` layer (`crate::enemy_attacks` module docs' own pattern for an
+/// unmodelled animation length), so the spec's own "without an animation" number is used outright
+/// rather than guessed.
+pub const KNOCK_OUT_GET_UP_SECONDS: f32 = 1.0;
+
 /// One spawned puppet's live damage state: `docs/ENTITIES.md`'s "Health, Armour... link to the
 /// model" component, held outside the entity model's own property store (module docs) so several
 /// puppets can be handed out as `&mut dyn DamageTarget` at once.
@@ -240,6 +271,37 @@ pub struct PuppetRuntime {
     /// as `None`, module docs there) — a caller that never calls it credits every kill at `0`,
     /// not a guessed number.
     pub kill_score: i64,
+    /// `en_lpsState`'s knock-out half (roadmap T09-058, module docs on [`KnockOutState`]):
+    /// `None`/[`KnockOutState::None`] unless this puppet's own `try_start_knock_out` (called from
+    /// [`DamageTarget::receive_damage`]) put it down.
+    pub ko: KnockOutState,
+    /// `en_tmLastKO`'s own 0.25 s restart gate (module docs on [`KO_RESTART_GATE_SECONDS`]),
+    /// counted down by [`GameplayWorld::think_ai`]'s own `dt` exactly like [`KnockOutState::Down`]
+    /// itself.
+    pub ko_restart_gate: f32,
+}
+
+impl PuppetRuntime {
+    /// `CheckImpulseForKnockOut`/`StartKO` (`docs/re/puppet-legged-sequences.md` section 1): a
+    /// knock-out starts when `impulse` (`crate::damage::knockback_impulse_magnitude`'s own units)
+    /// is strictly greater than this puppet's own `kop_fKOKickImpulse`, the puppet is not already
+    /// down, and the 0.25 s restart gate has elapsed. A no-op for a puppet with no resolved
+    /// [`EnemyAttackProfile::knockout`] (never attempted `resolve_enemy_attacks`, or its own file
+    /// has `kop_bCanBeInKO` unset — 72 of 82 legged files, module docs).
+    fn try_start_knock_out(&mut self, impulse: f32) {
+        if matches!(self.ko, KnockOutState::Down { .. }) || self.ko_restart_gate > 0.0 {
+            return;
+        }
+        let Some(ko) = self.attack.as_ref().and_then(|a| a.knockout) else {
+            return;
+        };
+        if impulse > ko.kick_impulse {
+            self.ko = KnockOutState::Down {
+                remaining: ko.sleep + KNOCK_OUT_GET_UP_SECONDS,
+            };
+            self.ko_restart_gate = KO_RESTART_GATE_SECONDS;
+        }
+    }
 }
 
 impl DamageReceiver for PuppetRuntime {
@@ -322,6 +384,11 @@ impl DamageTarget for PuppetRuntime {
         let outcome = damage::receive_damage(&damage, Some(Alignment::Good), self, &ctx);
         if let Some(knockback) = outcome.knockback {
             self.position += knockback;
+            // `CheckImpulseForKnockOut` (module docs on `KnockOutState`): `receive_damage` only
+            // ever hands back a knockback vector for a hit that just landed on a still-alive
+            // puppet (`crate::damage` module docs' own step ordering), so `outcome.died` need not
+            // be checked again here.
+            self.try_start_knock_out(damage::knockback_impulse_magnitude(knockback));
         }
         outcome.died
     }
@@ -731,6 +798,8 @@ impl GameplayWorld {
                     attack: None,
                     sniper_multiplier: 1.0,
                     kill_score: 0,
+                    ko: KnockOutState::None,
+                    ko_restart_gate: 0.0,
                 },
             );
         }
@@ -1108,6 +1177,21 @@ impl GameplayWorld {
         let perception = profile.perception();
         let nav = self.nav.as_ref();
         for puppet in self.puppets.values_mut().filter(|p| p.alive) {
+            if puppet.ko_restart_gate > 0.0 {
+                puppet.ko_restart_gate = (puppet.ko_restart_gate - dt).max(0.0);
+            }
+            // Roadmap T09-058 ("Wire it into `think_ai`"): a knocked-out puppet skips steering
+            // and attacking entirely for the rest of `KnockOutState::Down`'s own countdown
+            // (`docs/re/puppet-legged-sequences.md` section 1: "it doesn't move or attack") —
+            // `OnKOFinished` (`remaining` reaching 0) falls straight through to resume AI the
+            // same tick it gets up, rather than waiting one more tick idle.
+            if let KnockOutState::Down { remaining } = &mut puppet.ko {
+                *remaining -= dt;
+                if *remaining > 0.0 {
+                    continue;
+                }
+                puppet.ko = KnockOutState::None;
+            }
             let eye = puppet.position + Vec3::Y * profile.eye_height;
             let seen = crate::ai::choose_target_indexed(
                 &perception,

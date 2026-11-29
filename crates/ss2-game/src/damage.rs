@@ -237,6 +237,20 @@ const SOFT_IMPACT_SCALE: f32 = 0.25;
 /// metres.
 const KNOCKBACK_METRES_PER_IMPULSE: f32 = 1.0 / 500.0;
 
+/// Recovers the raw, pre-metres impulse magnitude a [`ReceiveOutcome::knockback`] vector was
+/// built from (the inverse of this module's own metres-per-impulse conversion) — the same units
+/// `kop_fKOKickImpulse` is stored in (`docs/re/puppet-legged-sequences.md` section 1,
+/// `SKnockOutParams`). This engine models no real physics impulse for `CheckImpulseForKnockOut`
+/// to read directly (module docs: "an instant position offset, not a real impulse on a body"),
+/// so [`receive_damage`]'s own knockback vector — the roadmap line for the knock-out task names it
+/// "the natural source of the vector to gate on" — is reused here, unscaled back to impulse units.
+/// A zero vector (no knockback this hit: an exempt type, deathmatch, a fatal hit, or a zero
+/// direction) gives `0.0`, which never exceeds a positive `kop_fKOKickImpulse`.
+#[must_use]
+pub fn knockback_impulse_magnitude(knockback: Vec3) -> f32 {
+    knockback.length() / KNOCKBACK_METRES_PER_IMPULSE
+}
+
 /// The impulse magnitude of `d` (already the post-multiplier, pre-armour-split amount) for
 /// `damage_type`: clamped to 0..=5,000, then scaled per `docs/re/puppet-damage.md` section 4.
 fn impulse_magnitude(d: f32, damage_type: DamageType) -> f32 {

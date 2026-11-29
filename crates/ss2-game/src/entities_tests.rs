@@ -647,6 +647,7 @@ fn melee_and_shoot_profile() -> EnemyAttackProfile {
             blast_count: 1,
             projectile: Some(no_gravity_projectile(40.0)),
         }),
+        knockout: None,
     }
 }
 
@@ -1078,4 +1079,231 @@ fn a_puppet_behind_a_low_wall_reaches_the_player_via_the_nav_mesh() {
         max_abs_x_in_the_gap_band > 5.0,
         "never detoured outside the wall's own x range while crossing: {max_abs_x_in_the_gap_band}"
     );
+}
+
+// ---- T09-058: knock-out triggering ------------------------------------------------------------
+
+/// A resolved profile with a knock-out record (the chicken's own numbers,
+/// `docs/re/puppet-legged-sequences.md` section 1: `kop_fKOKickImpulse` 800, `kop_fKOSleep` 1.0)
+/// and a melee attack to prove it stops firing while down.
+fn knockout_profile(kick_impulse: f32, sleep: f32) -> EnemyAttackProfile {
+    EnemyAttackProfile {
+        chase_speed: 0.0,
+        melee: Some(MeleeAttack {
+            range: 3.0,
+            damage: 15.0,
+        }),
+        shoot: None,
+        knockout: Some(crate::enemy_attacks::KnockOutParams {
+            kick_impulse,
+            sleep,
+        }),
+    }
+}
+
+/// `PuppetRuntime::receive_damage` of a punch-type hit whose amount (and so, undoing the
+/// knockback-to-metres conversion, `crate::damage::knockback_impulse_magnitude`'s own impulse
+/// magnitude) equals `amount`, in a direction that is never zero (so a knockback always exists to
+/// gate on).
+fn punch_hit(amount: f32) -> crate::projectile::DamageHit {
+    crate::projectile::DamageHit {
+        amount,
+        damage_type: DamageType::Punch,
+        dealer: TargetId(0),
+        direction: Vec3::new(0.0, 0.0, -1.0),
+        point: Vec3::ZERO,
+    }
+}
+
+/// The spec's own test vector (`docs/re/puppet-legged-sequences.md` section 1 "Knock-out gate"):
+/// "a kick impulse vector of length 799 -> nothing; 801 -> `StartKO`" for `kop_fKOKickImpulse`
+/// 800.
+#[test]
+fn an_impulse_just_below_the_threshold_does_not_knock_out_and_just_above_does() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(300, 1_000_000, 1_000_000, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().attack = Some(knockout_profile(800.0, 1.0));
+
+    {
+        let mut targets = world.damage_targets_mut();
+        assert!(!targets[0].receive_damage(punch_hit(799.0)));
+    }
+    assert_eq!(
+        world.puppet(id).unwrap().ko,
+        KnockOutState::None,
+        "799 is below the 800 threshold: nothing"
+    );
+
+    {
+        let mut targets = world.damage_targets_mut();
+        targets[0].receive_damage(punch_hit(801.0));
+    }
+    assert!(
+        matches!(world.puppet(id).unwrap().ko, KnockOutState::Down { .. }),
+        "801 is above the 800 threshold: StartKO"
+    );
+}
+
+/// A puppet with no resolved [`EnemyAttackProfile::knockout`] (the common case: 72 of 82 legged
+/// files have `kop_bCanBeInKO` unset, and every unresolved/fallback puppet) is never knocked out,
+/// however large the impulse.
+#[test]
+fn a_puppet_with_no_knockout_record_is_never_knocked_out() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(301, 10_000_000, 10_000_000, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    assert!(world.puppet(id).unwrap().attack.is_none());
+    {
+        let mut targets = world.damage_targets_mut();
+        targets[0].receive_damage(punch_hit(1_000_000.0));
+    }
+    assert_eq!(world.puppet(id).unwrap().ko, KnockOutState::None);
+}
+
+/// The 0.25 s restart gate (`docs/re/puppet-legged-sequences.md` section 1: "`StartKO` ... ignored
+/// when less than 0.25 s have passed since the last knock-out start"): a second knock-out-worthy
+/// hit landing on an already-down puppet changes nothing (the "already in KO" guard — the gate
+/// itself cannot be observed independently of it with no wall clock on `receive_damage`, module
+/// docs on `PuppetRuntime::try_start_knock_out`).
+#[test]
+fn a_second_hit_while_already_down_does_not_restart_or_extend_the_knock_out() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(302, 1_000_000, 1_000_000, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().attack = Some(knockout_profile(800.0, 2.0));
+    {
+        let mut targets = world.damage_targets_mut();
+        targets[0].receive_damage(punch_hit(900.0));
+    }
+    let remaining_after_first = match world.puppet(id).unwrap().ko {
+        KnockOutState::Down { remaining } => remaining,
+        KnockOutState::None => panic!("the first hit should have started a knock-out"),
+    };
+    {
+        let mut targets = world.damage_targets_mut();
+        targets[0].receive_damage(punch_hit(900.0));
+    }
+    assert_eq!(
+        world.puppet(id).unwrap().ko,
+        KnockOutState::Down {
+            remaining: remaining_after_first
+        },
+        "a second hit while already down must not restart the countdown"
+    );
+}
+
+/// The duration (module docs on `KNOCK_OUT_GET_UP_SECONDS`: `kop_fKOSleep` plus the spec's own
+/// "1.0 s without an animation" get-up) and getting up: the puppet stays `Down` for the whole
+/// `sleep + 1.0` window and is back to `KnockOutState::None` (and able to attack again) the tick
+/// after.
+#[test]
+fn the_knock_out_lasts_sleep_plus_the_get_up_wait_then_the_puppet_gets_up() {
+    let physics = ss2_physics::query::QueryWorld::new();
+    let profile = AiProfile::default();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(303, 1_000_000, 1_000_000, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
+    world.puppet_mut(id).unwrap().attack = Some(knockout_profile(800.0, 2.0)); // sleep 2.0
+    {
+        let mut targets = world.damage_targets_mut();
+        targets[0].receive_damage(punch_hit(900.0));
+    }
+    assert!(matches!(
+        world.puppet(id).unwrap().ko,
+        KnockOutState::Down { .. }
+    ));
+
+    let dt = 1.0 / 60.0;
+    let target = [Vec3::new(1.0, 0.0, 0.0)]; // well inside melee range the whole time
+    let total_wait = 2.0 + crate::entities::KNOCK_OUT_GET_UP_SECONDS; // 3.0 s
+    // Comfortably short of the window: must still be down (a little slack either side of exact
+    // float accumulation, since `dt` does not divide `total_wait` evenly).
+    let safely_before = ((total_wait - 2.0 * dt) / dt).floor() as u32;
+    let mut attacks_before_up = 0;
+    for _ in 0..safely_before {
+        attacks_before_up += world.think_ai(&physics, &target, &profile, dt).len();
+        assert!(
+            matches!(world.puppet(id).unwrap().ko, KnockOutState::Down { .. }),
+            "still within the {total_wait} s window"
+        );
+    }
+    assert_eq!(attacks_before_up, 0, "no attack while still down");
+
+    // Keep ticking until it gets up (within a couple of ticks of the exact window).
+    let mut attacks_on_getting_up = 0;
+    for _ in 0..4 {
+        attacks_on_getting_up = world.think_ai(&physics, &target, &profile, dt).len();
+        if world.puppet(id).unwrap().ko == KnockOutState::None {
+            break;
+        }
+    }
+    assert_eq!(
+        world.puppet(id).unwrap().ko,
+        KnockOutState::None,
+        "the full sleep + get-up window has elapsed"
+    );
+    assert_eq!(
+        attacks_on_getting_up, 1,
+        "back up and in melee range: it attacks again the very tick it gets up"
+    );
+}
+
+/// "No attack while knocked out" (roadmap line item 2): a knocked-out puppet standing well inside
+/// its own melee range fires nothing, tick after tick, until it gets up.
+#[test]
+fn a_knocked_out_puppet_never_attacks_while_down() {
+    let physics = ss2_physics::query::QueryWorld::new();
+    let profile = AiProfile::default();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(304, 1_000_000, 1_000_000, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
+    world.puppet_mut(id).unwrap().attack = Some(knockout_profile(800.0, 1.0)); // sleep 1.0
+    {
+        let mut targets = world.damage_targets_mut();
+        targets[0].receive_damage(punch_hit(900.0));
+    }
+
+    let dt = 1.0 / 60.0;
+    let target = [Vec3::new(1.0, 0.0, 0.0)];
+    let mut total_attacks = 0;
+    // 1.0 s sleep + 1.0 s get-up = 2.0 s; stop just short of it.
+    for _ in 0..((2.0_f32 / dt) as u32 - 1) {
+        total_attacks += world.think_ai(&physics, &target, &profile, dt).len();
+    }
+    assert_eq!(total_attacks, 0, "no attack fired while knocked out");
+    assert!(matches!(
+        world.puppet(id).unwrap().ko,
+        KnockOutState::Down { .. }
+    ));
+}
+
+/// Determinism: an identical hit-then-chase-then-attack trace (knock-out start, the `Down`
+/// countdown, the get-up tick, and every attack fired after) is identical on every run.
+#[test]
+fn knock_out_triggering_is_deterministic() {
+    let run = || {
+        let physics = ss2_physics::query::QueryWorld::new();
+        let profile = AiProfile::default();
+        let mut world = GameplayWorld::new();
+        let report = world.spawn_records(&[puppet_record(305, 1_000_000, 1_000_000, 0, 0)]);
+        let id = report.entities[0].1.unwrap();
+        world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
+        world.puppet_mut(id).unwrap().attack = Some(knockout_profile(800.0, 1.0));
+        {
+            let mut targets = world.damage_targets_mut();
+            targets[0].receive_damage(punch_hit(900.0));
+        }
+        let dt = 1.0 / 60.0;
+        let target = [Vec3::new(1.0, 0.0, 0.0)];
+        let mut trace = Vec::new();
+        for _ in 0..180 {
+            let attacks = world.think_ai(&physics, &target, &profile, dt);
+            trace.push((world.puppet(id).unwrap().ko, attacks.len()));
+        }
+        trace
+    };
+    assert_eq!(run(), run(), "identical input must give an identical trace");
 }
