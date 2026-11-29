@@ -32,6 +32,7 @@ use ss2_platform_api::{
     LifecycleEvent, MouseButton, PlatformEvent, PlatformPaths,
 };
 use ss2_render::{Renderer, WorldBatch};
+use ss2_render_api::quality::{DynamicResolution, DynamicResolutionConfig, QualitySettings};
 use ss2_render_api::{DebugCategory, DebugColor, DebugDraw};
 use ss2_ui::data_wizard::WizardInput;
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
@@ -163,6 +164,13 @@ struct App {
     choose_folder: Option<SceneMaker>,
     /// The wizard showing was opened from the menu: quitting it goes back there instead of leaving.
     wizard_from_menu: bool,
+    /// Graphics quality (roadmap T04-020b, T04-020): nothing persists or edits this yet (no settings screen
+    /// is wired into the app — follow-up), so it starts at a tier picked from the adapter in `window_ready`
+    /// (`ss2_render::gpu::DeviceReport::default_quality_tier`) and never changes afterwards.
+    quality: QualitySettings,
+    /// Lowers `quality.render_scale` when frames run long, fed one real frame time per frame
+    /// (`FrameInfo::delta`) below; rebuilt in `window_ready` once `quality`'s ceiling is known.
+    dynres: DynamicResolution,
 }
 
 /// The settings for this run: the saved file (or the platform defaults when there is none), then
@@ -281,6 +289,9 @@ impl App {
             wizard_keys: WizardKeys::new(Box::new(SystemClipboard)),
             choose_folder: None,
             wizard_from_menu: false,
+            quality: QualitySettings::default(),
+            dynres: DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
+                .expect("the default dynamic-resolution config and ceiling are valid"),
         }
     }
 
@@ -1179,6 +1190,17 @@ impl AppHandler for App {
         }
         let dt = frame.delta.as_secs_f32();
         self.clock += frame.delta;
+        // T04-020b: feed this frame's real wall-clock time (not a fixed-step or simulation time) into the
+        // dynamic-resolution controller and apply whatever render scale it (or the quality setting, when
+        // dynamic resolution is off) decides on, before `self.redraw()` below draws this frame.
+        if let Some(renderer) = &mut self.renderer {
+            let scale = if self.quality.dynamic_resolution {
+                self.dynres.frame(dt * 1000.0)
+            } else {
+                self.quality.render_scale
+            };
+            renderer.set_render_scale(scale);
+        }
         let now_ms = u64::try_from(self.clock.as_millis()).unwrap_or(u64::MAX);
         if !self.is_playing()
             && let Some(nav) = self.stick.update(self.stick_xy.0, self.stick_xy.1, now_ms)
@@ -1209,6 +1231,23 @@ impl PlatformApp for App {
             .map_err(|e| format!("cannot start the renderer: {e}"))?;
             let mut renderer = renderer;
             renderer.set_sky_fog(self.state.settings.sky_fog);
+            // T04-020b: with no settings screen wired in yet to say otherwise, start from the tier the
+            // adapter suggests (software or a weak device gets Low, an integrated GPU Medium, a discrete
+            // one High) and feed it into the render scale and the dynamic-resolution ceiling right away.
+            self.quality = QualitySettings::preset(renderer.report().default_quality_tier());
+            self.dynres = DynamicResolution::new(
+                DynamicResolutionConfig::default(),
+                self.quality.render_scale,
+            )
+            .unwrap_or_else(|_| {
+                DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
+                    .expect("the default config and a ceiling of 1.0 are always valid")
+            });
+            renderer.set_render_scale(if self.quality.dynamic_resolution {
+                self.dynres.scale()
+            } else {
+                self.quality.render_scale
+            });
             self.renderer = Some(renderer);
         }
         self.window = Some(window.clone());

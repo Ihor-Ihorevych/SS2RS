@@ -939,3 +939,104 @@ fn ctrl_v_pastes_the_clipboard_into_the_path_field_at_the_cursor_without_new_lin
         "inserted at the cursor, the new line left out, the cursor after it"
     );
 }
+
+// ---- render scale / dynamic resolution (roadmap T04-020b) ------------------------------------------------
+
+#[test]
+fn a_default_tier_is_picked_from_the_adapter_and_fed_to_the_renderer_as_the_render_scale() {
+    let mut a = app();
+    let renderer = match ss2_render::Renderer::new_offscreen((64, 64)) {
+        Ok(r) => r,
+        Err(ss2_render::RenderError::NoAdapter(reason)) => {
+            eprintln!("SKIPPED (no GPU adapter): {reason}");
+            return;
+        }
+        Err(e) => panic!("renderer creation failed: {e}"),
+    };
+    // `window_ready` is what would normally do this (a real window is needed to call it, so this test does
+    // the same two steps by hand): pick a tier from the adapter the renderer turned out to use, and apply its
+    // render scale to the renderer right away.
+    a.quality = QualitySettings::preset(renderer.report().default_quality_tier());
+    a.renderer = Some(renderer);
+    a.renderer
+        .as_mut()
+        .unwrap()
+        .set_render_scale(a.quality.render_scale);
+    assert_eq!(
+        a.renderer.as_ref().unwrap().render_scale(),
+        a.quality.render_scale,
+        "the renderer starts at the chosen tier's render scale"
+    );
+}
+
+#[test]
+fn a_long_real_frame_lowers_the_renderer_s_render_scale_through_dynamic_resolution() {
+    let mut a = app();
+    let renderer = match ss2_render::Renderer::new_offscreen((64, 64)) {
+        Ok(r) => r,
+        Err(ss2_render::RenderError::NoAdapter(reason)) => {
+            eprintln!("SKIPPED (no GPU adapter): {reason}");
+            return;
+        }
+        Err(e) => panic!("renderer creation failed: {e}"),
+    };
+    a.renderer = Some(renderer);
+    a.quality = QualitySettings {
+        dynamic_resolution: true,
+        render_scale: 1.0,
+        ..QualitySettings::default()
+    };
+    // One frame is enough to decide with a window of 1 and a low target: `App::frame` must feed it the real
+    // `FrameInfo::delta` below, not a fixed step, for this to see the 50 ms frame at all.
+    a.dynres = DynamicResolution::new(
+        DynamicResolutionConfig {
+            target_ms: 10.0,
+            window: 1,
+            up_after: 1,
+            down_threshold: 1.0,
+            up_threshold: 0.5,
+            ..DynamicResolutionConfig::default()
+        },
+        1.0,
+    )
+    .unwrap();
+    assert_eq!(a.renderer.as_ref().unwrap().render_scale(), 1.0);
+    // The render itself (there is no window, so it has nowhere to draw) may fail after this and set
+    // `a.exit`/`a.failure`; this test only cares what happened to the render scale before that.
+    let _ = a.frame(&FrameInfo {
+        index: 0,
+        delta: Duration::from_millis(50),
+    });
+    assert!(
+        a.renderer.as_ref().unwrap().render_scale() < 1.0,
+        "a 50 ms frame against a 10 ms target steps the scale down"
+    );
+}
+
+#[test]
+fn with_dynamic_resolution_off_the_renderer_follows_the_quality_setting_s_render_scale_exactly() {
+    let mut a = app();
+    let renderer = match ss2_render::Renderer::new_offscreen((64, 64)) {
+        Ok(r) => r,
+        Err(ss2_render::RenderError::NoAdapter(reason)) => {
+            eprintln!("SKIPPED (no GPU adapter): {reason}");
+            return;
+        }
+        Err(e) => panic!("renderer creation failed: {e}"),
+    };
+    a.renderer = Some(renderer);
+    a.quality = QualitySettings {
+        dynamic_resolution: false,
+        render_scale: 0.75,
+        ..QualitySettings::default()
+    };
+    let _ = a.frame(&FrameInfo {
+        index: 0,
+        delta: Duration::from_millis(50),
+    });
+    assert_eq!(
+        a.renderer.as_ref().unwrap().render_scale(),
+        0.75,
+        "no dynamic resolution: the setting's own render scale is used, whatever the frame time"
+    );
+}

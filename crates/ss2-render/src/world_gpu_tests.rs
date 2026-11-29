@@ -920,3 +920,91 @@ fn with_the_sky_fog_option_the_sky_takes_the_flat_fog_colour_only_while_there_is
         clear.pixels
     );
 }
+
+// ---- render scale (roadmap T04-020b) ---------------------------------------------------------------------
+
+#[test]
+fn render_scale_is_clamped_and_ignores_non_finite_values() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    assert_eq!(r.render_scale(), 1.0, "1.0 by default");
+    r.set_render_scale(0.1);
+    assert_eq!(r.render_scale(), 0.5, "clamped to the minimum");
+    r.set_render_scale(2.0);
+    assert_eq!(r.render_scale(), 1.0, "clamped to the maximum");
+    r.set_render_scale(0.75);
+    assert_eq!(r.render_scale(), 0.75);
+    r.set_render_scale(f32::NAN);
+    assert_eq!(r.render_scale(), 0.75, "a non-finite value is ignored");
+}
+
+#[test]
+fn a_render_at_half_scale_uses_a_half_size_intermediate_and_a_full_size_final_image() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    r.set_world(vec![batch(mesh, RED, -3.0)]).unwrap();
+    r.set_render_scale(0.5);
+    let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    assert_eq!(
+        (img.width, img.height),
+        (64, 64),
+        "the final image is always full size"
+    );
+    assert_eq!(
+        r.scaled_target_size_for_tests(),
+        Some((32, 32)),
+        "the world was rendered into a half-size intermediate"
+    );
+    // The square still shows, upscaled (bilinearly, so a looser tolerance than the full-scale pixel checks
+    // elsewhere in this file).
+    assert!(
+        close(px(&img, 32, 32), [255, 0, 0, 255], 60),
+        "{:?}",
+        px(&img, 32, 32)
+    );
+    assert_eq!(
+        px(&img, 0, 0),
+        SKY_PX,
+        "the clear colour around the square, still full size"
+    );
+}
+
+#[test]
+fn render_scale_at_1_0_renders_straight_into_the_target_with_no_intermediate() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    r.set_world(vec![batch(mesh, RED, -3.0)]).unwrap();
+    assert_eq!(r.scaled_target_size_for_tests(), None, "none made yet");
+    let _ = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    assert_eq!(
+        r.scaled_target_size_for_tests(),
+        None,
+        "the default scale never allocates an intermediate target"
+    );
+}
+
+#[test]
+fn render_scale_golden_images_are_unchanged_at_scale_1_0() {
+    // render_scale defaults to 1.0, so every golden image elsewhere in this file already covers this; this
+    // test only pins down that turning the scale down and back up again changes nothing at 1.0.
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    r.set_world(vec![batch(mesh, RED, -3.0)]).unwrap();
+    let before = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    r.set_render_scale(0.5);
+    let _ = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    r.set_render_scale(1.0);
+    let after = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    assert_eq!(before.pixels, after.pixels, "1.0 is pixel-identical again");
+}

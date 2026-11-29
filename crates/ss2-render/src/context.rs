@@ -108,6 +108,21 @@ pub struct Renderer {
     /// The bloom chain and the blooms of the next frames ([`Renderer::set_blooms`]).
     bloom: BloomGpu,
     blooms: Vec<Bloom>,
+    /// The share of the window the world (and bloom) are rendered at before being upscaled to it (roadmap
+    /// T04-020b, [`Renderer::set_render_scale`]); the UI is always drawn at the window's own resolution. 1.0
+    /// draws the world straight into the window (no offscreen target, no upscale pass).
+    render_scale: f32,
+    /// The offscreen target the world (and bloom) are drawn into when `render_scale < 1.0`, its bind group (for
+    /// the upscale pass) and the size it was made at; remade when that size changes.
+    scaled_target: Option<(
+        wgpu::Texture,
+        wgpu::TextureView,
+        wgpu::BindGroup,
+        (u32, u32),
+    )>,
+    /// The six vertices of the full-window quad the render-scale upscale pass draws, rewritten every frame it
+    /// runs. Kept separate from `vertices` (the UI's own buffer) so the two writes never race for one frame.
+    blit_vertices: wgpu::Buffer,
     instance: wgpu::Instance,
     config: GpuConfig,
     lost: LostSignal,
@@ -115,6 +130,14 @@ pub struct Renderer {
     tracker: RecoveryTracker,
     stats: RenderStats,
     started: Instant,
+}
+
+/// `size` scaled by `scale` and rounded, never below 1x1 (roadmap T04-020b).
+fn scaled_size(size: (u32, u32), scale: f32) -> (u32, u32) {
+    (
+        ((size.0 as f32 * scale).round() as u32).max(1),
+        ((size.1 as f32 * scale).round() as u32).max(1),
+    )
 }
 
 fn to_wgpu_color(c: Color) -> wgpu::Color {
@@ -332,6 +355,12 @@ impl Renderer {
         let text = TextPainter::new(&device, &queue, format);
         let world = WorldGpu::new(&device, &queue, format, 0);
         let bloom = BloomGpu::new(&device, format);
+        let blit_vertices = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("render-scale upscale quad"),
+            size: 6 * std::mem::size_of::<Vertex>() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Renderer {
             device,
             queue,
@@ -352,6 +381,9 @@ impl Renderer {
             world,
             bloom,
             blooms: Vec::new(),
+            render_scale: 1.0,
+            scaled_target: None,
+            blit_vertices,
             instance,
             config,
             lost,
@@ -496,6 +528,29 @@ impl Renderer {
             config.height = height;
             surface.configure(&self.device, config);
         }
+    }
+
+    /// The share of the window the world (and bloom) are rendered at, 0.5 to 1.0 (roadmap T04-020b,
+    /// `ss2_render_api::quality::QualitySettings::render_scale` and `DynamicResolution::scale`); the UI is
+    /// always drawn at the window's own resolution. A value outside that range is clamped; a non-finite one is
+    /// ignored. 1.0 (the default) draws the world straight into the window, with no offscreen target or
+    /// upscale pass.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        if scale.is_finite() {
+            self.render_scale = scale.clamp(0.5, 1.0);
+        }
+    }
+
+    /// The render scale set by [`Renderer::set_render_scale`] (1.0 until changed).
+    pub fn render_scale(&self) -> f32 {
+        self.render_scale
+    }
+
+    /// The size of the offscreen render-scale target made by the last render with `render_scale < 1.0`, or
+    /// `None` when no such render has happened since the renderer (or its size) last changed (test only).
+    #[cfg(test)]
+    pub(crate) fn scaled_target_size_for_tests(&self) -> Option<(u32, u32)> {
+        self.scaled_target.as_ref().map(|(_, _, _, s)| *s)
     }
 
     /// Switch vsync on or off (windowed only).
@@ -849,6 +904,41 @@ impl Renderer {
         let Some(camera) = camera else {
             return Some(clear);
         };
+        // Render scale (roadmap T04-020b): below 1.0 the world (and bloom) are drawn into an offscreen target
+        // at the scaled size and then upscaled into `view` with linear filtering; at 1.0 (the default) they go
+        // straight into `view`, exactly as before the setting existed.
+        if self.render_scale < 0.999 && size.0 > 0 && size.1 > 0 {
+            let world_size = scaled_size(size, self.render_scale);
+            self.ensure_scaled_target(world_size);
+            let target_view = self
+                .scaled_target
+                .as_ref()
+                .expect("made just above")
+                .1
+                .clone();
+            self.encode_world_pass(encoder, &target_view, world_size, camera, clear);
+            self.blit_scaled_target(encoder, view, size);
+        } else {
+            self.encode_world_pass(encoder, view, size, camera, clear);
+        }
+        // The viewmodel pass (T04-030) lands on top of the world (and bloom) result in `view`, before the 2D
+        // pass draws over everything. It is always drawn at the window's own resolution, not the render scale:
+        // `view` and `size` here are the real window, never the scaled offscreen target above.
+        self.world
+            .encode_viewmodel(&self.device, &self.queue, encoder, view, size);
+        None
+    }
+
+    /// The world (and bloom, if any) into `view` at `size`, with no render-scale upscale: either straight into
+    /// `view`, or into the bloom's own scene texture with the bloom result copied to `view`.
+    fn encode_world_pass(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        size: (u32, u32),
+        camera: &Camera,
+        clear: wgpu::Color,
+    ) {
         if self.blooms.is_empty() {
             self.world.encode(
                 &self.device,
@@ -874,11 +964,118 @@ impl Renderer {
             self.bloom
                 .encode(&self.device, encoder, view, size, &self.blooms);
         }
-        // The viewmodel pass (T04-030) lands on top of the world (and bloom) result in `view`, before the 2D
-        // pass draws over everything.
-        self.world
-            .encode_viewmodel(&self.device, &self.queue, encoder, view, size);
-        None
+    }
+
+    /// Make (or remake, if `size` changed) the offscreen target the world is rendered into at less than full
+    /// resolution.
+    fn ensure_scaled_target(&mut self, size: (u32, u32)) {
+        if self
+            .scaled_target
+            .as_ref()
+            .is_none_or(|(_, _, _, s)| *s != size)
+        {
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("render-scale target"),
+                size: wgpu::Extent3d {
+                    width: size.0,
+                    height: size.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind_group = texture_group(
+                &self.device,
+                &self.texture_layout,
+                &texture,
+                "render-scale target",
+            );
+            self.scaled_target = Some((texture, view, bind_group, size));
+        }
+    }
+
+    /// Draw the offscreen render-scale target (made by [`Renderer::ensure_scaled_target`]) into `dst`
+    /// (`dst_size` pixels) as one linear-filtered full-window quad.
+    fn blit_scaled_target(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        dst: &wgpu::TextureView,
+        dst_size: (u32, u32),
+    ) {
+        let Some((_, _, bind_group, _)) = &self.scaled_target else {
+            return;
+        };
+        let (w, h) = (dst_size.0 as f32, dst_size.1 as f32);
+        const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+        let quad = [
+            Vertex {
+                pos: [0.0, 0.0],
+                uv: [0.0, 0.0],
+                color: WHITE,
+            },
+            Vertex {
+                pos: [w, 0.0],
+                uv: [1.0, 0.0],
+                color: WHITE,
+            },
+            Vertex {
+                pos: [0.0, h],
+                uv: [0.0, 1.0],
+                color: WHITE,
+            },
+            Vertex {
+                pos: [w, 0.0],
+                uv: [1.0, 0.0],
+                color: WHITE,
+            },
+            Vertex {
+                pos: [w, h],
+                uv: [1.0, 1.0],
+                color: WHITE,
+            },
+            Vertex {
+                pos: [0.0, h],
+                uv: [0.0, 1.0],
+                color: WHITE,
+            },
+        ];
+        self.queue
+            .write_buffer(&self.blit_vertices, 0, bytemuck::cast_slice(&quad));
+        self.queue
+            .write_buffer(&self.uniform, 0, bytemuck::cast_slice(&[w, h, 0.0, 0.0]));
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("render-scale upscale"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: dst,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_bind_group(1, bind_group, &[]);
+        pass.set_bind_group(
+            2,
+            &self.samplers[crate::ui_frame::Filter::Linear as usize],
+            &[],
+        );
+        pass.set_scissor_rect(0, 0, dst_size.0.max(1), dst_size.1.max(1));
+        pass.set_vertex_buffer(0, self.blit_vertices.slice(..));
+        pass.draw(0..6, 0..1);
     }
 
     /// Draw `scene` into `view` (a texture of `size` pixels): plan the batches, upload the vertices and prepare
