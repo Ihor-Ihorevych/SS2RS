@@ -157,6 +157,38 @@ fn the_hud_shows_health_and_armor_numbers_while_playing() {
         texts.iter().any(|t| t.contains("LIVES") && t.contains('3')),
         "{texts:?}"
     );
+    // T09-050: the score line, from `PlaySession::game_mode().score()` (0 for a fresh session).
+    assert!(
+        texts.iter().any(|t| t.contains("SCORE") && t.contains('0')),
+        "{texts:?}"
+    );
+}
+
+/// T09-050: a session's own score (`PlaySession::game_mode().add_score`, already wired and
+/// tested end to end at `ss2-game`'s own level — a real kill/pickup crediting it — the test
+/// room has neither) reaches the HUD text `App::redraw` actually draws, through the real
+/// `draw_hud` call.
+#[test]
+fn the_hud_s_score_line_follows_the_session_s_real_score() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    if let Some(Phase::Playing(playing)) = &mut a.phase {
+        playing.session.game_mode_mut().add_score(1_234);
+    }
+    run_script(&mut a, [ScriptStep::Frame]);
+    let texts: Vec<String> = a
+        .draw_list
+        .texts
+        .iter()
+        .map(|t| t.text.to_string())
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("SCORE") && t.contains("1234")),
+        "{texts:?}"
+    );
 }
 
 #[test]

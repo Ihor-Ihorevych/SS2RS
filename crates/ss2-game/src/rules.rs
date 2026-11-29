@@ -267,17 +267,24 @@ pub trait GameMode {
     fn is_game_over(&self) -> bool;
 }
 
-/// The single-player campaign mode (roadmap T09-002): [`GameRules`] plus the one piece of state
-/// the original's boot-type table needs that is not a rule — the lives actually left.
+/// `ggp_slExtraLifeScore` (T09-050, `docs/re/helper-classes-params.md`'s global game params
+/// table: "score for an extra life", 10,000; `docs/re/item-classes-vitals.md` section 4): a
+/// single-player extra life every this many points of [`SinglePlayerCampaign::score`].
+pub const EXTRA_LIFE_SCORE: i64 = 10_000;
+
+/// The single-player campaign mode (roadmap T09-002): [`GameRules`] plus the two pieces of state
+/// the original's boot-type table needs that are not rules — the lives actually left (T09-002)
+/// and the running score (T09-050, `CGameStats.gs_slScore`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SinglePlayerCampaign {
     rules: GameRules,
     lives_left: u32,
     game_over: bool,
+    score: i64,
 }
 
 impl SinglePlayerCampaign {
-    /// A fresh campaign under `rules`, with a full set of lives and no game over.
+    /// A fresh campaign under `rules`, with a full set of lives, no game over and a score of 0.
     #[must_use]
     pub const fn new(rules: GameRules) -> Self {
         let lives_left = rules.max_lives();
@@ -285,6 +292,7 @@ impl SinglePlayerCampaign {
             rules,
             lives_left,
             game_over: false,
+            score: 0,
         }
     }
 
@@ -295,10 +303,42 @@ impl SinglePlayerCampaign {
 
     /// Boot type 4, `CBT_GAME_OVER_MENU_CONTINUE_PLAYING` (`docs/re/chapter-restore-players.md`
     /// §2.2, column B cell 4): lives reset to [`GameRules::max_lives`], game over cleared. Calling
-    /// it without a game over in progress is harmless (lives are simply topped back up).
+    /// it without a game over in progress is harmless (lives are simply topped back up). The
+    /// score is **not** touched (column B cell 4 is "nothing is set" for every one of lives,
+    /// score and secrets — only cell 3, a level restart, zeroes score and secrets).
     pub fn continue_after_game_over(&mut self) {
         self.lives_left = self.rules.max_lives();
         self.game_over = false;
+    }
+
+    /// The running score so far (`CGameStats.gs_slScore`, T09-050); `0` for a fresh campaign.
+    #[must_use]
+    pub const fn score(&self) -> i64 {
+        self.score
+    }
+
+    /// Add `delta` to the running score (a kill's own [`crate::kill_score`] or a pickup's
+    /// [`crate::items::PickedUp::score`], both non-negative in every call site today) and grant
+    /// one extra life for every multiple of [`EXTRA_LIFE_SCORE`] just crossed
+    /// (`item-classes-vitals.md` section 4) — returns how many were granted (0 most of the
+    /// time), for a caller that wants to log or announce it. A `delta` that somehow took the
+    /// score back down past a threshold never *takes back* a life (`.max(0)` on the crossing
+    /// count): the rule only ever grants.
+    pub fn add_score(&mut self, delta: i64) -> u32 {
+        let before = self.score.max(0) / EXTRA_LIFE_SCORE;
+        self.score += delta;
+        let after = self.score.max(0) / EXTRA_LIFE_SCORE;
+        let granted = (after - before).max(0) as u32;
+        self.lives_left += granted;
+        granted
+    }
+
+    /// Grant `n` extra lives directly, with no score attached (the extra-life pickup item itself,
+    /// `item-classes-vitals.md` section 4's `ItemEffect::Life` — distinct from the
+    /// score-threshold rule [`Self::add_score`] also grants; a pickup's own fixed score still
+    /// goes through `add_score` separately, so the two can both fire on the same pickup).
+    pub fn grant_life(&mut self, n: u32) {
+        self.lives_left += n;
     }
 }
 

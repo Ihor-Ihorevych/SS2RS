@@ -354,6 +354,10 @@ impl App {
                     fallback = counts.fallback,
                     "enemy attacks resolved"
                 );
+                // T09-050: each puppet's own `GetKillScore`, so a kill credits its real score
+                // instead of 0 (`PlaySession::resolve_kill_scores` module docs).
+                let scored = session.resolve_kill_scores(vfs);
+                tracing::info!(scored, "kill scores resolved");
             }
         }
         self.phase = Some(Phase::Playing(Box::new(Playing {
@@ -654,7 +658,16 @@ impl App {
                 // (`App::continue_after_game_over`/`App::restart_level`, `MenuCommand`
                 // dispatch below) — the session itself is left exactly as `update` left it.
                 if playing.session.game_over() {
-                    tracing::info!("game over: no lives left; showing the game-over screen");
+                    // T09-050: the running stats (kills, play time, score) at the moment the
+                    // game ended — reachable today only through this log line, the stats
+                    // record's own documented purpose (`PlaySession::stats` module docs).
+                    let stats = playing.session.stats();
+                    tracing::info!(
+                        kills = stats.kills,
+                        score = stats.score,
+                        time = stats.time,
+                        "game over: no lives left; showing the game-over screen"
+                    );
                     self.controls.release_all();
                     self.capture_cursor(false);
                     self.state.scene = Scene::Menu;
@@ -901,6 +914,7 @@ impl App {
                     playing.session.health(),
                     playing.session.armor(),
                     ammo_label.as_ref().map(|(k, c)| (k.as_str(), *c)),
+                    playing.session.game_mode().score(),
                     playing.session.game_mode().lives_left(),
                     playing.session.just_died(),
                 );

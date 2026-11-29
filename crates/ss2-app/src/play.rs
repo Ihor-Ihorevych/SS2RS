@@ -268,9 +268,10 @@ const HINT: Color = Color([0.85, 0.85, 0.9, 1.0]);
 
 /// The line of help over the game (the level, the mode and the keys), plus a minimal gameplay
 /// HUD (T09-006): the player's current health and armour, the current weapon's ammunition count
-/// when `ammo` names one, a lives counter (T09-054, `ss2_game::play::PlaySession::game_mode`'s
-/// own `lives_left()`; `None` while the mode plays without lives), and a "YOU DIED" line while
-/// `just_died` (cosmetic only — the respawn has already happened by the time this is drawn,
+/// when `ammo` names one, a score line (T09-050, `ss2_game::play::PlaySession::game_mode`'s own
+/// `score()`) and a lives counter (T09-054, the same `game_mode`'s `lives_left()`; `None` while
+/// the mode plays without lives), and a "YOU DIED" line while `just_died` (cosmetic only — the
+/// respawn has already happened by the time this is drawn,
 /// `ss2_game::play::PlaySession::just_died`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_hud(
@@ -280,6 +281,7 @@ pub(crate) fn draw_hud(
     health: f32,
     armor: f32,
     ammo: Option<(&str, u32)>,
+    score: i64,
     lives: Option<u32>,
     just_died: bool,
 ) {
@@ -301,6 +303,7 @@ pub(crate) fn draw_hud(
         Some((kind, count)) => format!("HEALTH {health:.0}   ARMOR {armor:.0}   {kind} {count}"),
         None => format!("HEALTH {health:.0}   ARMOR {armor:.0}"),
     };
+    vitals.push_str(&format!("   SCORE {score}"));
     if let Some(lives) = lives {
         vitals.push_str(&format!("   LIVES {lives}"));
     }
@@ -408,9 +411,9 @@ mod tests {
     #[test]
     fn the_hud_names_the_level_and_the_mode() {
         let mut list = DrawList::default();
-        draw_hud(&mut list, "Jungle", true, 100.0, 0.0, None, None, false);
+        draw_hud(&mut list, "Jungle", true, 100.0, 0.0, None, 0, None, false);
         assert!(list.texts[0].text.contains("Jungle") && list.texts[0].text.contains("FLY"));
-        draw_hud(&mut list, "Jungle", false, 100.0, 0.0, None, None, false);
+        draw_hud(&mut list, "Jungle", false, 100.0, 0.0, None, 0, None, false);
         assert_eq!(list.texts.len(), 2, "cleared first, plus the vitals line");
         assert!(list.texts[0].text.contains("WALK"));
     }
@@ -425,6 +428,7 @@ mod tests {
             83.0,
             17.0,
             Some(("ROCKETS", 12)),
+            0,
             None,
             false,
         );
@@ -437,7 +441,7 @@ mod tests {
         );
         assert_eq!(list.texts.len(), 2, "no death message yet");
 
-        draw_hud(&mut list, "Jungle", false, 0.0, 0.0, None, None, true);
+        draw_hud(&mut list, "Jungle", false, 0.0, 0.0, None, 0, None, true);
         assert!(
             list.texts.iter().any(|t| t.text == "YOU DIED"),
             "a death message is drawn while just_died"
@@ -448,15 +452,39 @@ mod tests {
     #[test]
     fn the_hud_shows_a_lives_count_when_the_mode_tracks_one() {
         let mut list = DrawList::default();
-        draw_hud(&mut list, "Jungle", false, 100.0, 0.0, None, Some(2), false);
+        draw_hud(
+            &mut list,
+            "Jungle",
+            false,
+            100.0,
+            0.0,
+            None,
+            0,
+            Some(2),
+            false,
+        );
         let vitals = &list.texts[1].text;
         assert!(vitals.contains("LIVES") && vitals.contains('2'), "{vitals}");
 
-        draw_hud(&mut list, "Jungle", false, 100.0, 0.0, None, None, false);
+        draw_hud(&mut list, "Jungle", false, 100.0, 0.0, None, 0, None, false);
         let vitals = &list.texts[1].text;
         assert!(
             !vitals.contains("LIVES"),
             "no lives line without a count: {vitals}"
+        );
+    }
+
+    /// T09-050: the HUD's score line, from `PlaySession::game_mode().score()`.
+    #[test]
+    fn the_hud_shows_the_score() {
+        let mut list = DrawList::default();
+        draw_hud(
+            &mut list, "Jungle", false, 100.0, 0.0, None, 12_345, None, false,
+        );
+        let vitals = &list.texts[1].text;
+        assert!(
+            vitals.contains("SCORE") && vitals.contains("12345"),
+            "{vitals}"
         );
     }
 }

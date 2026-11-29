@@ -135,3 +135,98 @@ fn death_handling_is_deterministic() {
     };
     assert_eq!(run(), run());
 }
+
+// ---- T09-050: score and the extra-life-every-10,000-points rule -------------------------------
+
+#[test]
+fn a_fresh_campaign_has_no_score() {
+    assert_eq!(SinglePlayerCampaign::default().score(), 0);
+}
+
+#[test]
+fn add_score_accumulates_and_grants_no_life_below_the_threshold() {
+    let mut mode = SinglePlayerCampaign::default();
+    assert_eq!(mode.add_score(100), 0);
+    assert_eq!(mode.score(), 100);
+    assert_eq!(mode.add_score(9_899), 0);
+    assert_eq!(mode.score(), 9_999);
+    assert_eq!(mode.lives_left(), Some(3), "still under 10,000");
+}
+
+#[test]
+fn crossing_exactly_ten_thousand_grants_one_life() {
+    let mut mode = SinglePlayerCampaign::default();
+    assert_eq!(mode.add_score(9_999), 0);
+    assert_eq!(
+        mode.add_score(1),
+        1,
+        "9,999 -> 10,000 crosses one threshold"
+    );
+    assert_eq!(mode.score(), EXTRA_LIFE_SCORE);
+    assert_eq!(mode.lives_left(), Some(4));
+}
+
+#[test]
+fn a_single_delta_spanning_several_thresholds_grants_one_life_each() {
+    let mut mode = SinglePlayerCampaign::default();
+    assert_eq!(
+        mode.add_score(25_000),
+        2,
+        "0 -> 25,000 crosses two thresholds"
+    );
+    assert_eq!(mode.lives_left(), Some(5));
+    // A third threshold crossed by a later, smaller delta still counts.
+    assert_eq!(mode.add_score(5_001), 1);
+    assert_eq!(mode.score(), 30_001);
+    assert_eq!(mode.lives_left(), Some(6));
+}
+
+#[test]
+fn a_zero_delta_grants_nothing_and_changes_nothing() {
+    let mut mode = SinglePlayerCampaign::default();
+    mode.add_score(9_999);
+    assert_eq!(mode.add_score(0), 0);
+    assert_eq!(mode.score(), 9_999);
+    assert_eq!(mode.lives_left(), Some(3));
+}
+
+#[test]
+fn continue_after_game_over_does_not_touch_the_score() {
+    let mut mode = SinglePlayerCampaign::new(GameRules::new(
+        Difficulty::Normal,
+        &DifficultyTable::PC,
+        GameRuleToggles {
+            max_lives: 1,
+            ..GameRuleToggles::SINGLE_PLAYER
+        },
+    ));
+    mode.add_score(500);
+    assert_eq!(mode.on_player_death(), DeathOutcome::GameOver);
+    mode.continue_after_game_over();
+    assert_eq!(
+        mode.score(),
+        500,
+        "boot type 4, column B cell 4: score is left exactly as it is"
+    );
+}
+
+#[test]
+fn grant_life_adds_lives_with_no_score_attached() {
+    let mut mode = SinglePlayerCampaign::default();
+    mode.grant_life(1);
+    assert_eq!(mode.lives_left(), Some(4));
+    assert_eq!(mode.score(), 0, "grant_life carries no score of its own");
+}
+
+#[test]
+fn score_accounting_is_deterministic() {
+    let run = || {
+        let mut mode = SinglePlayerCampaign::default();
+        let mut trace = Vec::new();
+        for delta in [100, 9_899, 1, 15_000] {
+            trace.push((mode.add_score(delta), mode.score(), mode.lives_left()));
+        }
+        trace
+    };
+    assert_eq!(run(), run());
+}

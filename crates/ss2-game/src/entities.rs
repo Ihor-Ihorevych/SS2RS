@@ -72,6 +72,7 @@ use crate::damage::{self, DamageReceiver, Dealer};
 use crate::difficulty::Modifiers;
 use crate::enemy_attacks::{self, EnemyAttackCounts, EnemyAttackProfile};
 use crate::items::{self, ItemEffect, PickedUp, PlayerPickups};
+use crate::kill_score;
 use crate::player::PlayerVitals;
 use crate::projectile::{DamageHit, DamageTarget, TargetId};
 use crate::weapon_switch::PlayerWeapons;
@@ -218,6 +219,12 @@ pub struct PuppetRuntime {
     /// ([`PuppetRuntime::params_path`] is a raw string this crate has no `.ep`/`CMiscPupeptParams`
     /// reader for yet) — a follow-up, not a guess. [`DamageReceiver::sniper_multiplier`].
     pub sniper_multiplier: f32,
+    /// `GetKillScore` (T09-050, `crate::kill_score` module docs): `0` until
+    /// [`GameplayWorld::resolve_kill_scores`] resolves it from this puppet's own `params_path`
+    /// (it needs a [`Vfs`] this struct does not carry — the same reason [`Self::attack`] starts
+    /// as `None`, module docs there) — a caller that never calls it credits every kill at `0`,
+    /// not a guessed number.
+    pub kill_score: i64,
 }
 
 impl DamageReceiver for PuppetRuntime {
@@ -656,6 +663,7 @@ impl GameplayWorld {
                     ai: AiState::default(),
                     attack: None,
                     sniper_multiplier: 1.0,
+                    kill_score: 0,
                 },
             );
         }
@@ -935,6 +943,38 @@ impl GameplayWorld {
             }
         }
         counts
+    }
+
+    /// Resolve every living puppet's own [`PuppetRuntime::kill_score`] from its own
+    /// `params_path` through `vfs` (T09-050, `crate::kill_score` module docs) — mirrors
+    /// [`Self::resolve_enemy_attacks`]'s own separate pass, and for the same reason (no [`Vfs`]
+    /// at spawn time). Returns how many puppets resolved a non-zero score (informational only:
+    /// `0` is itself the documented "no parameter file" answer, not a sign of failure). Calling
+    /// this at all is optional, like [`Self::resolve_enemy_attacks`]: a puppet whose score is
+    /// never resolved this way is credited `0` on a kill, not a guessed number.
+    pub fn resolve_kill_scores(&mut self, vfs: &dyn Vfs) -> usize {
+        let mut resolved = 0;
+        for puppet in self.puppets.values_mut() {
+            puppet.kill_score = kill_score::resolve_one(vfs, puppet.params_path.as_deref());
+            if puppet.kill_score != 0 {
+                resolved += 1;
+            }
+        }
+        resolved
+    }
+
+    /// The kill score of the living puppet whose own [`DamageTarget::target_id`] is `target`
+    /// (T09-050) — `0` for a target that is not a living puppet at all (the player, or one
+    /// already destroyed by [`Self::sync_deaths`]) or whose score was never resolved
+    /// ([`Self::resolve_kill_scores`]). Called *before* [`Self::sync_deaths`] runs for the tick's
+    /// own fatal hits (`crate::play::PlaySession::update`/`fire_weapon_shot` module docs), so the
+    /// puppet is still here to look up.
+    #[must_use]
+    pub fn kill_score_of(&self, target: TargetId) -> i64 {
+        self.puppets
+            .values()
+            .find(|p| p.alive && p.target_id == target)
+            .map_or(0, |p| p.kill_score)
     }
 
     /// One AI tick (T09-041's state machine, T09-048's own per-puppet attack richness,

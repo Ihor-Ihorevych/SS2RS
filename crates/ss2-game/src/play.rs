@@ -29,7 +29,7 @@ use crate::difficulty::{Difficulty, DifficultyTable, Modifiers};
 use crate::entities::{GameplayError, GameplayWorld};
 use crate::freefly::{FreeFlyCamera, FreeFlyConfig, FreeFlyInput};
 use crate::hitscan::ScatterLcg;
-use crate::items::{PickedUp, PlayerPickups};
+use crate::items::{ItemEffect, PickedUp, PlayerPickups};
 use crate::player::{self, PlayerVitals};
 use crate::player_view::{PlayerView, PlayerViewInput, main_view_fov_y};
 use crate::projectile::{
@@ -102,6 +102,23 @@ pub enum Mode {
     Fly,
 }
 
+/// A session's running stats (T09-050, [`PlaySession::stats`]): kills, play time and score —
+/// `docs/re/players-session-classes.md`'s `CGameStats` minus the secrets this codebase does not
+/// model yet (module docs on [`PlaySession::stats`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stats {
+    /// Puppets killed this session so far.
+    pub kills: u32,
+    /// (found, total) secrets, when this level has any at all — always `None` today (module
+    /// docs on [`PlaySession::stats`]).
+    pub secrets: Option<(u32, u32)>,
+    /// Sim seconds played so far (not wall-clock time).
+    pub time: f32,
+    /// The running score (`CGameStats.gs_slScore`,
+    /// [`crate::rules::SinglePlayerCampaign::score`]).
+    pub score: i64,
+}
+
 /// One level being played.
 pub struct PlaySession {
     scene: Arc<LevelScene>,
@@ -163,6 +180,14 @@ pub struct PlaySession {
     /// [`PlaySession::vitals`], this does **not** reset on [`PlaySession::respawn`] — a death does
     /// not take back a key or a power-up already taken.
     pickups: PlayerPickups,
+    /// Puppets killed this session so far (T09-050, [`Self::stats`]): counted as each kill is
+    /// credited (`Self::update`'s own explosion kills, `Self::fire_weapon_shot`'s hitscan/
+    /// projectile-launch kills) — unlike [`Self::vitals`], never reset by [`Self::respawn`].
+    kills: u32,
+    /// Sim seconds played so far (T09-050, [`Self::stats`]), summed from every
+    /// [`Self::update`]'s own `dt` — not wall-clock time, so it only grows while something
+    /// actually calls `update`, exactly matching the HUD's/caller's own notion of "played".
+    play_time: f32,
 }
 
 impl PlaySession {
@@ -195,6 +220,8 @@ impl PlaySession {
             deaths: 0,
             death_message: 0.0,
             pickups: PlayerPickups::new(),
+            kills: 0,
+            play_time: 0.0,
         };
         session.respawn();
         session
@@ -246,11 +273,22 @@ impl PlaySession {
         self.gameplay.resolve_enemy_attacks(vfs, &self.ai_profile)
     }
 
+    /// Give every spawned puppet its own kill score from its `.ep` file (T09-050,
+    /// [`crate::entities::GameplayWorld::resolve_kill_scores`], `crate::kill_score` module
+    /// docs) — a puppet never resolved this way is credited `0` on a kill, not a guessed number.
+    /// Call once after [`spawn_gameplay_entities`](Self::spawn_gameplay_entities), same as
+    /// [`Self::resolve_enemy_attacks`].
+    pub fn resolve_kill_scores(&mut self, vfs: &dyn ss2_vfs::Vfs) -> usize {
+        self.gameplay.resolve_kill_scores(vfs)
+    }
+
     /// Advance by `dt` seconds.
     pub fn update(&mut self, input: &PlayInput, dt: f32) {
         if !dt.is_finite() || dt < 0.0 {
             return;
         }
+        // T09-050: sim seconds played so far (`Self::stats`) — not wall-clock time.
+        self.play_time += dt;
         // T09-039: age last frame's marks by this frame's own sim `dt` *before* this frame's own
         // explosions (below) add fresh ones at age 0 — otherwise a mark recorded this frame would
         // immediately lose part of its own first second.
@@ -279,6 +317,14 @@ impl PlaySession {
                     .extend(projectile::apply_explosion(explosion, &mut targets));
             }
             drop(targets);
+            // T09-050: credit each kill's own `GetKillScore` (`crate::kill_score` module docs)
+            // *before* `sync_deaths` destroys the puppet below — `kill_score_of` needs it still
+            // here to look up.
+            for kill in &self.last_kills {
+                let score = self.gameplay.kill_score_of(kill.victim);
+                self.game_mode.add_score(score);
+                self.kills += 1;
+            }
             if self.gameplay.sync_deaths() > 0 {
                 self.physics.set_dynamic(self.gameplay.colliders());
             }
@@ -663,14 +709,30 @@ impl PlaySession {
     /// frame). Call once per frame, any time after [`PlaySession::update`] (order with it does
     /// not matter: nothing here reads this frame's own movement, only the camera's current
     /// placement).
+    ///
+    /// T09-050: each granted pickup's own score (`items::PickedUp::score`,
+    /// `item-classes.md` section 5 rule 7) is credited through
+    /// [`crate::rules::SinglePlayerCampaign::add_score`] — on top of [`Self::pickups`]'s own
+    /// running total ([`PlayerPickups::score`], unchanged, module docs there), which is a plain
+    /// tally, not the session's real score; an [`ItemEffect::Life`] pickup *also* grants one life
+    /// directly ([`crate::rules::SinglePlayerCampaign::grant_life`]) — [`PlayerPickups::lives`]
+    /// (incremented inside [`crate::items::try_apply`]) stays its own separate counter, same as
+    /// before this task.
     pub fn collect_pickups(&mut self, weapons: Option<&mut PlayerWeapons>) -> Vec<PickedUp> {
         let player_position = self.camera.position();
-        self.gameplay.collect_pickups(
+        let picked = self.gameplay.collect_pickups(
             player_position,
             &mut self.vitals,
             &mut self.pickups,
             weapons,
-        )
+        );
+        for p in &picked {
+            self.game_mode.add_score(i64::from(p.score));
+            if p.effect == ItemEffect::Life {
+                self.game_mode.grant_life(1);
+            }
+        }
+        picked
     }
 
     /// How many times the player has died and respawned (T09-006). Distinct from
@@ -761,6 +823,22 @@ impl PlaySession {
         &self.last_kills
     }
 
+    /// A snapshot of this session's own running stats (T09-050, `docs/re/players-session-
+    /// classes.md`'s `CGameStats`): kills, play time and the score [`Self::game_mode`] already
+    /// tracks. Secrets are not modelled anywhere in this codebase yet (no secret entity or
+    /// counter exists — `docs/re/chapter-restore-players.md` section 3.1's own
+    /// `scs_asedSecretEntities` has nothing to read from here), so [`Stats::secrets`] is always
+    /// `None`: a documented gap, not a guessed total.
+    #[must_use]
+    pub fn stats(&self) -> Stats {
+        Stats {
+            kills: self.kills,
+            secrets: None,
+            time: self.play_time,
+            score: self.game_mode.score(),
+        }
+    }
+
     /// Every still-fading hitscan/explosion impact mark of this level (T09-039), for the caller to
     /// draw on top of the world; see [`crate::debug_viz::ImpactMarks::draw`].
     pub fn impact_marks(&self) -> &ImpactMarks {
@@ -820,6 +898,14 @@ impl PlaySession {
             &mut all_targets,
         )?;
         drop(all_targets);
+        // T09-050: credit each hitscan/projectile-launch kill's own `GetKillScore` *before*
+        // `sync_deaths` destroys the puppet below (`Self::update`'s own module comment, same
+        // reason: `kill_score_of` needs the puppet still here).
+        for kill in &outcome.kills {
+            let score = self.gameplay.kill_score_of(kill.victim);
+            self.game_mode.add_score(score);
+            self.kills += 1;
+        }
         if self.gameplay.sync_deaths() > 0 {
             self.physics.set_dynamic(self.gameplay.colliders());
         }
