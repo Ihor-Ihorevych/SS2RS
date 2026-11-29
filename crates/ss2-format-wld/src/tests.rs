@@ -29,6 +29,24 @@ struct Variant {
     haze: HazeKind,
     /// Whether and how the world has a bloom entity.
     bloom: BloomKind,
+    /// Whether and how the world has an authored navigation mesh (object 95).
+    nav: NavKind,
+}
+
+/// The navigation mesh of the synthetic world (object 95; T07-050).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NavKind {
+    /// No `CNavMesh` object at all.
+    Absent,
+    /// A `CNavMesh` object with 0 nodes and 0 links.
+    Empty,
+    /// Three 10x10 nodes in a row along +x (0..10, 10..20, 20..30, all z 0..10, flat), linked
+    /// both ways at each shared edge: node 0 reaches node 2 only through node 1.
+    Line,
+    /// [`NavKind::Line`], but link 0's own direction member is `4`, not 0..3.
+    BadDirection,
+    /// A second `CNavMesh` object (96), to test the "more than one" error.
+    TwoMeshes,
 }
 
 /// The bloom entity of the synthetic world (entity 26, renderable 27, record 65).
@@ -112,6 +130,7 @@ const NORMAL: Variant = Variant {
     chain: ChainKind::Absent,
     haze: HazeKind::Absent,
     bloom: BloomKind::Absent,
+    nav: NavKind::Absent,
 };
 
 /// The lightmap pixels: 4 x 4 BGR (format code 0), so a test can check each texel.
@@ -137,6 +156,90 @@ const CEILING_TEX: &str = "Content/Test/Sky/Night_0004.tex";
 /// 90 degrees about +y, as stored (x, y, z, w).
 const ROT_Y90: [f32; 4] = [0.0, FRAC_1_SQRT_2, 0.0, FRAC_1_SQRT_2];
 const IDENTITY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// One `CNMNode`'s bytes, member order `1, 2, 4, 5, 6, 7, 8, 9, 10, 11` (`.2`, `.9`, `.10`, `.11`
+/// are not read by this crate; written as the retail data's own common case: self-index for `.2`,
+/// -1/0/0 for `.9`/`.10`/`.11`).
+fn nm_node(first_link: i32, x: i16, z: i16, width: u16, depth: u16) -> ObjectBytes {
+    ObjectBytes::new()
+        .i32(first_link)
+        .i32(0)
+        .f32(0.0)
+        .f32(0.0)
+        .f32(0.0)
+        .u16(x as u16)
+        .u16(z as u16)
+        .u16(width)
+        .u16(depth)
+        .u16(0xFFFF)
+        .u8(0)
+        .u8(0)
+}
+
+/// One `CNMLink`'s bytes, member order `4, 5, 7, 8, 9, 6, 3, 10` (`.5`, `.7`, `.8`, `.3` are not
+/// read by this crate: 0 cells, length 1, slope 0).
+fn nm_link(direction: i32, reverse: i32, height: f32, point: [f32; 3]) -> ObjectBytes {
+    ObjectBytes::new()
+        .i32(direction)
+        .i32(0)
+        .i32(0)
+        .i32(1)
+        .i32(reverse)
+        .f32(height)
+        .f32(0.0)
+        .f32(point[0])
+        .f32(point[1])
+        .f32(point[2])
+}
+
+/// One `CNMLinkSearch`'s bytes, member order `1, 2`.
+fn nm_link_search(target: i32, next: i32) -> ObjectBytes {
+    ObjectBytes::new().i32(target).i32(next)
+}
+
+/// A navigation mesh of three 10x10 nodes in a row along +x (`NavKind::Line`/`BadDirection`):
+/// node 0 (0..10, 0..10) -> node 1 (10..20, 0..10) -> node 2 (20..30, 0..10), flat (plane all
+/// zero), linked both ways at each shared edge (`x = 10` and `x = 20`, `z` centred at 5); node 0
+/// reaches node 2 only through node 1. `bad_direction` corrupts link 0's own direction member.
+fn nav_mesh_line_bytes(bad_direction: bool) -> Vec<u8> {
+    let nodes = ObjectBytes::new()
+        .array_header(b"SSAR", 3)
+        .raw(&nm_node(0, 0, 0, 10, 10).finish())
+        .raw(&nm_node(1, 10, 0, 10, 10).finish())
+        .raw(&nm_node(3, 20, 0, 10, 10).finish());
+    let link_search = ObjectBytes::new()
+        .array_header(b"SSAR", 4)
+        .raw(&nm_link_search(1, -1).finish())
+        .raw(&nm_link_search(0, 2).finish())
+        .raw(&nm_link_search(2, -1).finish())
+        .raw(&nm_link_search(1, -1).finish());
+    let dir0 = if bad_direction { 4 } else { 1 };
+    let links = ObjectBytes::new()
+        .array_header(b"SSAR", 4)
+        .raw(&nm_link(dir0, 1, 0.0, [10.0, 0.0, 5.0]).finish())
+        .raw(&nm_link(3, 0, 0.0, [10.0, 0.0, 5.0]).finish())
+        .raw(&nm_link(1, 3, 0.0, [20.0, 0.0, 5.0]).finish())
+        .raw(&nm_link(3, 2, 0.0, [20.0, 0.0, 5.0]).finish());
+    // `CNavMesh` derives `CResource`: its own `.1` (`SLONG`, always -1 in the retail data) comes
+    // first in the flattened member order.
+    ObjectBytes::new()
+        .i32(-1)
+        .raw(&nodes.finish())
+        .raw(&link_search.finish())
+        .raw(&links.finish())
+        .finish()
+}
+
+/// An empty navigation mesh (0 nodes, 0 links): `CanUseNavigation`'s own "at least one node"
+/// rule, `NavKind::TwoMeshes`'s second object.
+fn nav_mesh_empty_bytes() -> Vec<u8> {
+    ObjectBytes::new()
+        .i32(-1)
+        .array_header(b"SSAR", 0)
+        .raw(&ObjectBytes::new().array_header(b"SSAR", 0).finish())
+        .raw(&ObjectBytes::new().array_header(b"SSAR", 0).finish())
+        .finish()
+}
 
 fn quat_vect(b: ObjectBytes, rotation: [f32; 4], translation: [f32; 3]) -> ObjectBytes {
     let mut b = b;
@@ -629,6 +732,72 @@ fn world_file(v: Variant) -> Vec<u8> {
         Some(10),
         bloom_record_members,
     ));
+    // The navigation mesh classes (`wld-navigation.md`, `wld-navigation-schema.md`).
+    b.type_block(TypeBlock::primitive(83, "INDEX", 4, 4));
+    b.type_block(TypeBlock::primitive(84, "SWORD", 2, 2));
+    b.type_block(TypeBlock::primitive(85, "UWORD", 2, 2));
+    b.type_block(TypeBlock::fixed_array(86, "FLOAT[3]", 1));
+    b.type_block(TypeBlock::class(
+        87,
+        "CNMNode",
+        0,
+        5,
+        None,
+        &[
+            ("1", 83),
+            ("2", 83),
+            ("4", 86),
+            ("5", 84),
+            ("6", 84),
+            ("7", 85),
+            ("8", 85),
+            ("9", 84),
+            ("10", 63),
+            ("11", 63),
+        ],
+    ));
+    b.type_block(TypeBlock::class(
+        88,
+        "CNMLink",
+        0,
+        5,
+        None,
+        &[
+            ("4", 83),
+            ("5", 83),
+            ("7", 83),
+            ("8", 83),
+            ("9", 83),
+            ("6", 1),
+            ("3", 1),
+            ("10", 4),
+        ],
+    ));
+    b.type_block(TypeBlock::class(
+        89,
+        "CNMLinkSearch",
+        0,
+        5,
+        None,
+        &[("1", 83), ("2", 83)],
+    ));
+    b.type_block(TypeBlock::short(90, "CStaticStackArray<CNMNode>", 0, 7, 87));
+    b.type_block(TypeBlock::short(
+        91,
+        "CStaticStackArray<CNMLinkSearch>",
+        0,
+        7,
+        89,
+    ));
+    b.type_block(TypeBlock::short(92, "CStaticStackArray<CNMLink>", 0, 7, 88));
+    b.type_block(TypeBlock::class(
+        93,
+        "CNavMesh",
+        4,
+        5,
+        Some(68),
+        &[("26", 90), ("28", 91), ("29", 92)],
+    ));
     let texture_ident = b.identifier("3 texture");
     let uv_ident = b.identifier("3 uvmap");
     let shadow_ident = b.identifier("Shadow");
@@ -1114,6 +1283,22 @@ fn world_file(v: Variant) -> Vec<u8> {
         };
         extra.extend(r.finish());
     }
+    match v.nav {
+        NavKind::Absent => {}
+        NavKind::Empty => {
+            b.object(95, 93, nav_mesh_empty_bytes());
+        }
+        NavKind::Line => {
+            b.object(95, 93, nav_mesh_line_bytes(false));
+        }
+        NavKind::BadDirection => {
+            b.object(95, 93, nav_mesh_line_bytes(true));
+        }
+        NavKind::TwoMeshes => {
+            b.object(95, 93, nav_mesh_line_bytes(false));
+            b.object(96, 93, nav_mesh_empty_bytes());
+        }
+    }
     b.after_edob(records.len() as u32, &extra);
     b.build().unwrap()
 }
@@ -1562,6 +1747,79 @@ fn a_dangling_entity_or_a_model_that_is_not_an_mdl_is_an_error() {
     .to_string();
     assert!(err.contains("Box.tex"), "{err}");
     assert!(World::from_bytes(b"junk").is_err());
+}
+
+#[test]
+fn a_world_without_a_nav_mesh_object_has_no_nav_mesh() {
+    assert_eq!(
+        World::from_bytes(&world_file(NORMAL)).unwrap().nav_mesh,
+        None
+    );
+}
+
+#[test]
+fn an_empty_nav_mesh_is_also_no_nav_mesh() {
+    let world = World::from_bytes(&world_file(Variant {
+        nav: NavKind::Empty,
+        ..NORMAL
+    }))
+    .unwrap();
+    assert_eq!(world.nav_mesh, None);
+}
+
+#[test]
+fn two_nav_mesh_objects_is_an_error() {
+    let err = World::from_bytes(&world_file(Variant {
+        nav: NavKind::TwoMeshes,
+        ..NORMAL
+    }))
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("more than one"), "{err}");
+}
+
+#[test]
+fn a_three_node_line_reads_its_nodes_and_their_own_link_chains() {
+    let world = World::from_bytes(&world_file(Variant {
+        nav: NavKind::Line,
+        ..NORMAL
+    }))
+    .unwrap();
+    let mesh = world.nav_mesh.expect("a nav mesh");
+    assert_eq!(mesh.nodes.len(), 3);
+    let n0 = &mesh.nodes[0];
+    assert_eq!((n0.x, n0.z, n0.width, n0.depth), (0, 0, 10, 10));
+    assert_eq!(n0.plane, [0.0, 0.0, 0.0]);
+    assert!(n0.contains_xz(5.0, 5.0) && !n0.contains_xz(10.0, 5.0));
+    assert_eq!(n0.center_xz(), (5.0, 5.0));
+    assert_eq!(n0.links.len(), 1);
+    assert_eq!(n0.links[0].target, 1);
+    assert_eq!(n0.links[0].direction, NavDirection::PlusX);
+    assert_eq!(n0.links[0].height, 0.0);
+    assert_vec(n0.links[0].point, [10.0, 0.0, 5.0]);
+    // Node 1 owns two links (to node 0 and to node 2), via its own `.1`/`CNMLinkSearch.2` chain.
+    let n1 = &mesh.nodes[1];
+    let targets: Vec<u32> = n1.links.iter().map(|l| l.target).collect();
+    assert_eq!(targets, [0, 2]);
+    assert_eq!(n1.links[0].direction, NavDirection::MinusX);
+    assert_eq!(n1.links[1].direction, NavDirection::PlusX);
+    assert_eq!(mesh.nodes[2].links.len(), 1);
+    assert_eq!(mesh.nodes[2].links[0].target, 1);
+    // `node_at`: a point inside node 0's rectangle finds it; one outside every node finds none.
+    assert_eq!(mesh.node_at(5.0, 0.0, 5.0), Some(0));
+    assert_eq!(mesh.node_at(15.0, 0.0, 5.0), Some(1));
+    assert_eq!(mesh.node_at(5.0, 0.0, 50.0), None);
+}
+
+#[test]
+fn a_bad_link_direction_is_refused() {
+    let err = World::from_bytes(&world_file(Variant {
+        nav: NavKind::BadDirection,
+        ..NORMAL
+    }))
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("direction"), "{err}");
 }
 
 #[test]

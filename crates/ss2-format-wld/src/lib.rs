@@ -33,6 +33,9 @@
 //!   "Bloom"): colour, box size, edge fade and the bloom chain's numbers from the property
 //!   record, read by position where the record declares a member named `21` twice, and the world
 //!   placement of the bloom renderable ([`Bloom`]).
+//! - the **authored navigation mesh** (`CNavMesh`, T07-050; spec `docs/re/wld-navigation.md`,
+//!   `wld-navigation-leftovers.md`): every node's rectangle, height plane and own outgoing
+//!   links, each with its direction, height and shared-edge centre point ([`NavMesh`]).
 //!
 //! Everything else (lights, the grids, the physics bodies, scripts, the other entity classes) is
 //! left out; [`World::entity_count`] says how many entities the file has in all.
@@ -390,6 +393,147 @@ impl Sky {
     }
 }
 
+/// A `CNMLink`'s direction (`.4`): which side of the owner node's rectangle the link crosses, and
+/// so the direction of travel from the owner to the target (`wld-navigation.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavDirection {
+    /// `+z`.
+    PlusZ,
+    /// `+x`.
+    PlusX,
+    /// `-z`.
+    MinusZ,
+    /// `-x`.
+    MinusX,
+}
+
+impl NavDirection {
+    fn from_stored(v: i32) -> Result<Self> {
+        match v {
+            0 => Ok(Self::PlusZ),
+            1 => Ok(Self::PlusX),
+            2 => Ok(Self::MinusZ),
+            3 => Ok(Self::MinusX),
+            other => Err(bad(format!(
+                "a nav link direction of {other}, not 0..3 (wld-navigation.md)"
+            ))),
+        }
+    }
+
+    /// The waypoint push for this direction of travel: 0.01 m across the crossing, into the node
+    /// nearer the end point (`behavior-navigation-mover.md` section 3.4).
+    #[must_use]
+    pub fn push(self) -> Vec3 {
+        match self {
+            Self::PlusZ => Vec3::new(0.0, 0.0, 0.01),
+            Self::PlusX => Vec3::new(0.01, 0.0, 0.0),
+            Self::MinusZ => Vec3::new(0.0, 0.0, -0.01),
+            Self::MinusX => Vec3::new(-0.01, 0.0, 0.0),
+        }
+    }
+}
+
+/// One outgoing link of a [`NavNode`] (`CNMLink`/`CNMLinkSearch`): a directed edge to a
+/// neighbouring node across their shared rectangle edge.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NavLink {
+    /// The neighbour this link leads to, an index into [`NavMesh::nodes`].
+    pub target: u32,
+    /// The direction of travel (`.4`).
+    pub direction: NavDirection,
+    /// The height at the crossing (`.6`; always the `y` of [`NavLink::point`]).
+    pub height: f32,
+    /// The centre of the shared edge segment (`.10`).
+    pub point: Vec3,
+}
+
+/// One node of the authored navigation mesh (`CNMNode`): an axis-aligned rectangle of the ground
+/// plane, in integer world units, with a height plane and its own outgoing links.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NavNode {
+    /// The rectangle's minimum corner, x (`.5`).
+    pub x: i32,
+    /// The rectangle's minimum corner, z (`.6`).
+    pub z: i32,
+    /// The rectangle's width along x (`.7`, 1 or more).
+    pub width: u16,
+    /// The rectangle's depth along z (`.8`, 1 or more).
+    pub depth: u16,
+    /// The height plane `height = plane[0] + plane[1] * x + plane[2] * z` in world coordinates
+    /// (`.4`, `wld-navigation.md`: "medium", `behavior-navigation-mover.md` section 3.2).
+    pub plane: [f32; 3],
+    /// This node's own outgoing links, in `CNMLinkSearch` chain order (the chain from `.1`
+    /// through `CNMLinkSearch.2`; `wld-navigation.md` reader invariant 1).
+    pub links: Vec<NavLink>,
+}
+
+impl NavNode {
+    /// Whether the point `(x, z)` lies in this node's rectangle (`[x, x + width) × [z, z +
+    /// depth)`, `behavior-navigation-mover.md` section 3.2).
+    #[must_use]
+    pub fn contains_xz(&self, x: f32, z: f32) -> bool {
+        let (x0, z0) = (self.x as f32, self.z as f32);
+        let (x1, z1) = (x0 + self.width as f32, z0 + self.depth as f32);
+        x >= x0 && x < x1 && z >= z0 && z < z1
+    }
+
+    /// The rectangle's centre, x and z.
+    #[must_use]
+    pub fn center_xz(&self) -> (f32, f32) {
+        (
+            self.x as f32 + self.width as f32 / 2.0,
+            self.z as f32 + self.depth as f32 / 2.0,
+        )
+    }
+
+    /// The height plane at `(x, z)` (`behavior-navigation-mover.md` section 3.2).
+    #[must_use]
+    pub fn height_at(&self, x: f32, z: f32) -> f32 {
+        self.plane[0] + self.plane[1] * x + self.plane[2] * z
+    }
+
+    /// The rectangle's centre, at its own plane height.
+    #[must_use]
+    pub fn center(&self) -> Vec3 {
+        let (x, z) = self.center_xz();
+        Vec3::new(x, self.height_at(x, z), z)
+    }
+}
+
+/// The authored navigation mesh of a world (`CNavMesh`, `wld-navigation.md`): a set of ground
+/// rectangles joined by directed links on their shared edges.
+///
+/// The quadtree node-lookup grid (`CNavigationGrid`, `.30`) is not read: [`NavMesh::node_at`]
+/// scans every node instead (`wld-navigation.md` reader invariant 2 already forbids assuming a
+/// faster index lines up one to one with the nodes, so a linear scan is always correct, just not
+/// the fast path the real engine takes — a documented follow-up, T07-052/T07-054's own
+/// performance budget, not this task's).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NavMesh {
+    /// Every node, in file order; a link's `target` indexes this list.
+    pub nodes: Vec<NavNode>,
+}
+
+impl NavMesh {
+    /// The node under the point `(x, z)` (`behavior-navigation-mover.md` section 3.2): no
+    /// containing node is `None`; one is that node; several (stacked levels) is the one whose
+    /// plane height at `(x, z)` is nearest `y`, the first of equal distance winning.
+    #[must_use]
+    pub fn node_at(&self, x: f32, y: f32, z: f32) -> Option<u32> {
+        let mut best: Option<(u32, f32)> = None;
+        for (i, node) in self.nodes.iter().enumerate() {
+            if !node.contains_xz(x, z) {
+                continue;
+            }
+            let dy = (node.height_at(x, z) - y).abs();
+            if best.is_none_or(|(_, best_dy)| dy < best_dy) {
+                best = Some((i as u32, dy));
+            }
+        }
+        best.map(|(i, _)| i)
+    }
+}
+
 /// The parts of a `.wld` world this crate reads.
 #[derive(Clone, Debug, PartialEq)]
 pub struct World {
@@ -425,13 +569,18 @@ pub struct World {
     pub hazes: Vec<Haze>,
     /// Every `CBloomEntity`, in entity-list order.
     pub blooms: Vec<Bloom>,
+    /// The authored navigation mesh (`CNavMesh`, T07-050; `docs/re/wld-navigation.md`), `None`
+    /// when the world has no `CNavMesh` object or its node list is empty (6 and 5 of the 59
+    /// retail worlds respectively; `CanUseNavigation`'s own rule, `behavior-navigation-mover.md`
+    /// section 3.1: "true when ... its mesh has at least one node").
+    pub nav_mesh: Option<NavMesh>,
 }
 
 // ---------------------------------------------------------------------------------------------
 // The typed views of the classes read (member names from `wld-entity-schema.md`).
 // ---------------------------------------------------------------------------------------------
 
-#[derive(MetaDeserialize)]
+#[derive(Clone, Copy, MetaDeserialize)]
 struct Vector3f {
     #[meta(owner = "Vector3f", name = "1")]
     x: f32,
@@ -754,6 +903,124 @@ struct TextureArg {
     texture: ObjectRef,
 }
 
+#[derive(MetaDeserialize)]
+struct NMNode {
+    #[meta(owner = "CNMNode", name = "1")]
+    first_link: i32,
+    #[meta(owner = "CNMNode", name = "4")]
+    plane: [f32; 3],
+    #[meta(owner = "CNMNode", name = "5")]
+    x: i16,
+    #[meta(owner = "CNMNode", name = "6")]
+    z: i16,
+    #[meta(owner = "CNMNode", name = "7")]
+    width: u16,
+    #[meta(owner = "CNMNode", name = "8")]
+    depth: u16,
+}
+
+#[derive(MetaDeserialize)]
+struct NMLinkSearch {
+    #[meta(owner = "CNMLinkSearch", name = "1")]
+    target: i32,
+    #[meta(owner = "CNMLinkSearch", name = "2")]
+    next: i32,
+}
+
+#[derive(MetaDeserialize)]
+struct NMLink {
+    #[meta(owner = "CNMLink", name = "4")]
+    direction: i32,
+    #[meta(owner = "CNMLink", name = "6")]
+    height: f32,
+    #[meta(owner = "CNMLink", name = "10")]
+    point: Vector3f,
+}
+
+#[derive(MetaDeserialize)]
+struct NavMeshRoot {
+    #[meta(owner = "CNavMesh", name = "26")]
+    nodes: Vec<NMNode>,
+    #[meta(owner = "CNavMesh", name = "28")]
+    link_search: Vec<NMLinkSearch>,
+    #[meta(owner = "CNavMesh", name = "29")]
+    links: Vec<NMLink>,
+}
+
+/// Read a `CNavMesh` object: every node's own link chain, walked from `CNMNode.1` through
+/// `CNMLinkSearch.2` (`wld-navigation.md` reader invariant 1), each link's target node
+/// (`CNMLinkSearch.1`) and its own direction/height/centre point.
+///
+/// # Errors
+/// [`Error::Invalid`] if the link and link-search lists have different lengths, a node's own
+/// chain does not end (cycles back through links already walked: a corrupt mesh,
+/// `wld-navigation.md` reader invariant 3), a link's own direction is not 0..3, or a link or
+/// link-search index is out of range.
+fn nav_mesh(g: &Graph<'_>, o: &Object) -> Result<NavMesh> {
+    let what = format!("the nav mesh {}", o.id);
+    let root: NavMeshRoot = g.typed(o, &what)?;
+    let link_count = root.links.len();
+    if root.link_search.len() != link_count {
+        return Err(bad(format!(
+            "{what}: {} links but {} link-search entries",
+            link_count,
+            root.link_search.len()
+        )));
+    }
+    let node_count = root.nodes.len();
+    let mut nodes = Vec::with_capacity(node_count);
+    for (ni, n) in root.nodes.iter().enumerate() {
+        let mut links = Vec::new();
+        let mut cur = n.first_link;
+        let mut steps = 0usize;
+        while cur != -1 {
+            if steps > link_count {
+                return Err(bad(format!("{what}: node {ni}'s own link chain cycles")));
+            }
+            steps += 1;
+            let idx = usize::try_from(cur).map_err(|_| {
+                bad(format!(
+                    "{what}: node {ni} names a negative link index {cur}"
+                ))
+            })?;
+            let link = root.links.get(idx).ok_or_else(|| {
+                bad(format!(
+                    "{what}: node {ni} names link {idx}, out of range ({link_count} links)"
+                ))
+            })?;
+            let search = &root.link_search[idx];
+            let direction = NavDirection::from_stored(link.direction)?;
+            let target = u32::try_from(search.target).map_err(|_| {
+                bad(format!(
+                    "{what}: link {idx} targets a negative node index {}",
+                    search.target
+                ))
+            })?;
+            if target as usize >= node_count {
+                return Err(bad(format!(
+                    "{what}: link {idx} targets node {target}, out of range ({node_count} nodes)"
+                )));
+            }
+            links.push(NavLink {
+                target,
+                direction,
+                height: link.height,
+                point: link.point.into(),
+            });
+            cur = search.next;
+        }
+        nodes.push(NavNode {
+            x: i32::from(n.x),
+            z: i32::from(n.z),
+            width: n.width,
+            depth: n.depth,
+            plane: n.plane,
+            links,
+        });
+    }
+    Ok(NavMesh { nodes })
+}
+
 const OVEN_MODIFIER: &str = "CTextureOvenShaderModifier";
 
 /// The decoded file with an id index over the main objects and the extra records.
@@ -911,9 +1178,11 @@ impl World {
     ///
     /// # Errors
     /// [`Error::Invalid`] if the file is not a format-8 CTSEMETA container, does not have
-    /// exactly one `CWorld`, a reference the reader follows is null where it must not be or names
-    /// an object that is not in the file, a member it reads is missing or has the wrong shape, or
-    /// a static model names an external file that is not an `.mdl`.
+    /// exactly one `CWorld` or more than one `CNavMesh`, a reference the reader follows is null
+    /// where it must not be or names an object that is not in the file, a member it reads is
+    /// missing or has the wrong shape, a static model names an external file that is not an
+    /// `.mdl`, or the navigation mesh's own link data is corrupt (invariant 1/3 of
+    /// `wld-navigation.md`).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let container = Container::parse(bytes)?;
         if container.header.format_version != 8 {
@@ -932,6 +1201,19 @@ impl World {
             (Some(_), Some(_)) => return Err(bad("the file has more than one CWorld")),
         };
         let root: WorldRoot = g.typed(root, "the CWorld")?;
+
+        let mut nav_roots = decoded
+            .objects
+            .iter()
+            .filter(|o| g.class_of(o) == "CNavMesh");
+        let nav_mesh = match (nav_roots.next(), nav_roots.next()) {
+            (Some(root), None) => {
+                let mesh = nav_mesh(&g, root)?;
+                (!mesh.nodes.is_empty()).then_some(mesh)
+            }
+            (None, _) => None,
+            (Some(_), Some(_)) => return Err(bad("the file has more than one CNavMesh")),
+        };
 
         // Editor names and the records themselves, by entity id, from the property records
         // (`CWorld.5`).
@@ -969,6 +1251,7 @@ impl World {
             embedded_models: Vec::new(),
             hazes: Vec::new(),
             blooms: Vec::new(),
+            nav_mesh,
         };
         for o in &decoded.objects {
             if g.class_of(o) != "CModelInstance" {

@@ -2217,6 +2217,7 @@ fn chain_world(spawn_markers: Vec<Marker>, first_chapter: Option<usize>) -> Worl
         embedded_models: Vec::new(),
         hazes: Vec::new(),
         blooms: Vec::new(),
+        nav_mesh: None,
     }
 }
 
