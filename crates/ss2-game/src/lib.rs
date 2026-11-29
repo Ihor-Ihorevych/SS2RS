@@ -16,6 +16,7 @@ pub mod hitscan_data;
 pub mod items;
 pub mod kill_score;
 pub mod level_progress;
+pub mod movers;
 pub mod physics_debug;
 pub mod play;
 pub mod player;

@@ -473,8 +473,12 @@ fn spawn_test_puppet(s: &mut PlaySession, id: u32, at: Vec3) -> ss2_sim::EntityI
 
 /// T09-041 end to end: a puppet placed a few metres down the corridor the player starts facing
 /// sees the player (nothing is in the way, and both are well inside the test room's own walls),
-/// walks straight toward them, and stops exactly at the shared AI profile's attack range instead
-/// of walking into them.
+/// walks straight toward them, and stops close to the shared AI profile's attack range instead
+/// of walking into them — T09-043: `crate::movers::MoverKind::TowardsFoe` aims at the player
+/// directly (not at the attack range), so the one tick that first crosses into the melee band
+/// can overshoot by at most that tick's own step before `MoverKind::DontMove` freezes it there
+/// (`crate::ai::step` module docs); this no longer converges to an exact clamp the way T09-041's
+/// old hard-coded chase did.
 #[test]
 fn a_visible_puppet_chases_the_player_and_stops_at_attack_range() {
     let mut s = session();
@@ -495,9 +499,10 @@ fn a_visible_puppet_chases_the_player_and_stops_at_attack_range() {
         "6 m at 8.5 m/s must be well within 600 ticks (10 s)"
     );
     let distance = (puppet.position - s.camera().position).length();
+    let max_overshoot = s.ai_profile().chase_speed * DT + 0.05;
     assert!(
-        (distance - s.ai_profile().attack_range).abs() < 0.1,
-        "stopped at the attack range, not short or overshooting into the player: {distance}"
+        (distance - s.ai_profile().attack_range).abs() < max_overshoot,
+        "stopped at the attack range, not short or far overshooting into the player: {distance}"
     );
 }
 
