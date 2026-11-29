@@ -1,0 +1,228 @@
+use super::*;
+
+// ---- the deterministic nominal speed ---------------------------------------------------------
+
+#[test]
+fn nominal_speed_is_in_range_and_deterministic_per_puppet() {
+    let a = EntityId::new(7, 0);
+    let b = EntityId::new(8, 0);
+    let speed_a = nominal_speed(8.5, 9.5, a);
+    let speed_b = nominal_speed(8.5, 9.5, b);
+    assert!((8.5..9.5).contains(&speed_a), "{speed_a} in [min, max)");
+    assert!((8.5..9.5).contains(&speed_b));
+    assert_eq!(
+        nominal_speed(8.5, 9.5, a),
+        speed_a,
+        "the same puppet always draws the same speed"
+    );
+    assert_ne!(
+        speed_a, speed_b,
+        "two different puppets are not forced to the same draw \
+         (not a proof of distinctness in general, just this pair)"
+    );
+}
+
+#[test]
+fn nominal_speed_tolerates_a_swapped_min_and_max() {
+    let id = EntityId::new(1, 0);
+    let a = nominal_speed(9.5, 8.5, id);
+    let b = nominal_speed(8.5, 9.5, id);
+    assert_eq!(a, b, "min above max is read the same as max above min");
+}
+
+#[test]
+fn a_degenerate_zero_width_range_always_gives_that_one_speed() {
+    let id = EntityId::new(42, 3);
+    assert_eq!(nominal_speed(6.0, 6.0, id), 6.0);
+}
+
+// ---- ShootAttack::cooldown / in_range ----------------------------------------------------------
+
+fn shoot(start_distance: f32, wait_before: f32, aim_time: f32, wait_after: f32) -> ShootAttack {
+    ShootAttack {
+        start_distance,
+        wait_before,
+        aim_time,
+        wait_after,
+        blast_count: 1,
+        projectile: None,
+    }
+}
+
+#[test]
+fn an_all_zero_pacing_process_still_floors_at_the_minimum_cooldown() {
+    // Kleer's own `Chainballs` (enemy-runtime-behavior.md section 1): wait 0 / aim 0 / after 0.
+    let s = shoot(-1.0, 0.0, 0.0, 0.0);
+    assert_eq!(s.cooldown(), MIN_SHOOT_COOLDOWN);
+}
+
+#[test]
+fn pacing_sums_the_three_waits() {
+    // SciFi_Grunt's own `Shoot` (enemy-runtime-behavior.md section 1): wait 0 / aim 0.5 / after 0.1.
+    let s = shoot(-1.0, 0.0, 0.5, 0.1);
+    assert!((s.cooldown() - 0.6).abs() < 1e-6);
+}
+
+#[test]
+fn a_disabled_wait_of_minus_one_does_not_subtract() {
+    let s = shoot(-1.0, -1.0, 0.0, 0.5);
+    assert!((s.cooldown() - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn a_negative_or_zero_start_distance_always_passes_the_gate() {
+    let s = shoot(-1.0, 0.0, 0.0, 0.0);
+    assert!(s.in_range(0.1));
+    assert!(s.in_range(1_000.0));
+}
+
+#[test]
+fn a_positive_start_distance_gates_by_horizontal_distance() {
+    // Prince Chan's own `Breath` (enemy-runtime-behavior.md section 1 table): start 300.
+    let s = shoot(300.0, 0.5, 0.0, 0.5);
+    assert!(s.in_range(299.9));
+    assert!(!s.in_range(300.1));
+}
+
+// ---- EnemyAttackProfile::engage_range / fallback -----------------------------------------------
+
+#[test]
+fn engage_range_prefers_melee_over_shoot_when_both_are_resolved() {
+    let profile = EnemyAttackProfile {
+        chase_speed: 8.5,
+        melee: Some(MeleeAttack {
+            range: 3.0,
+            damage: 15.0,
+        }),
+        shoot: Some(shoot(-1.0, 0.0, 0.0, 0.0)),
+    };
+    assert_eq!(profile.engage_range(), 3.0, "bands are tried nearest-first");
+}
+
+#[test]
+fn a_shoot_only_profile_with_no_gate_uses_the_default_ranged_engage_distance() {
+    let profile = EnemyAttackProfile {
+        chase_speed: 6.0,
+        melee: None,
+        shoot: Some(shoot(-1.0, 0.0, 0.0, 0.0)),
+    };
+    assert_eq!(profile.engage_range(), DEFAULT_RANGED_ENGAGE_DISTANCE);
+}
+
+#[test]
+fn a_shoot_only_profile_with_a_positive_gate_uses_it() {
+    let profile = EnemyAttackProfile {
+        chase_speed: 6.0,
+        melee: None,
+        shoot: Some(shoot(300.0, 0.5, 0.0, 0.5)),
+    };
+    assert_eq!(profile.engage_range(), 300.0);
+}
+
+#[test]
+fn the_fallback_profile_is_kleer_s_old_shared_numbers_as_melee_only() {
+    let ai = AiProfile::default();
+    let fallback = EnemyAttackProfile::fallback(&ai);
+    assert_eq!(fallback.chase_speed, ai.chase_speed);
+    assert_eq!(
+        fallback.melee,
+        Some(MeleeAttack {
+            range: ai.attack_range,
+            damage: ai.attack_damage,
+        })
+    );
+    assert!(fallback.shoot.is_none());
+}
+
+// ---- Data-gated: real `.ep` files of the retail install (skips without SS2_DATA_DIR) ----------
+
+/// Finds the first `.ep` file under `Content/SeriousSam2/Databases/Puppets` whose file stem
+/// equals `stem`, ignoring case (the install's own casing is not assumed, unlike
+/// `crate::entities_tests`'s synthetic fixture paths).
+fn find_ep_by_stem(vfs: &dyn ss2_vfs::Vfs, stem: &str) -> VfsPath {
+    use ss2_vfs::EntryKind;
+    let mut stack = vec![VfsPath::new("Content/SeriousSam2/Databases/Puppets").unwrap()];
+    while let Some(dir) = stack.pop() {
+        for entry in vfs.list(&dir).unwrap() {
+            let path = dir.join(&entry.name).unwrap();
+            if entry.kind == EntryKind::Dir {
+                stack.push(path);
+                continue;
+            }
+            if path.extension() == Some("ep")
+                && path
+                    .as_str()
+                    .rsplit('/')
+                    .next()
+                    .and_then(|f| f.strip_suffix(".ep").or_else(|| f.strip_suffix(".EP")))
+                    .is_some_and(|f| f.eq_ignore_ascii_case(stem))
+            {
+                return path;
+            }
+        }
+    }
+    panic!("no {stem}.ep found under Databases/Puppets");
+}
+
+/// `enemy-runtime-behavior.md`'s own worked examples (section 1, test vectors): Kleer, Albino,
+/// SciFi_Grunt each resolve their own melee range/damage, speed range and shoot pacing straight
+/// from their own `.ep` file, not T09-041's shared Kleer-shaped `AiProfile`.
+#[test]
+fn kleer_albino_and_scifi_grunt_resolve_their_own_worked_example_numbers() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let id = EntityId::new(0, 0); // rnd = deterministic_unit(id); only the range is asserted below.
+
+    let kleer_path = find_ep_by_stem(&vfs, "kleer");
+    let kleer = resolve_one(&vfs, kleer_path.as_str(), id).expect("Kleer resolves");
+    let kleer_melee = kleer.melee.expect("Kleer has a melee record (Slash)");
+    assert_eq!(kleer_melee.range, 3.0, "Slash blast radius");
+    assert_eq!(kleer_melee.damage, 15.0);
+    assert!(
+        (8.5..9.5).contains(&kleer.chase_speed),
+        "Kleer's own speed range 8.5/9.5: {}",
+        kleer.chase_speed
+    );
+    let kleer_shoot = kleer
+        .shoot
+        .expect("Kleer has a shooting process (Chainballs)");
+    assert_eq!(kleer_shoot.start_distance, -1.0, "always available");
+    assert_eq!(kleer_shoot.blast_count, 2, "Chainballs fires two blasts");
+
+    let albino_path = find_ep_by_stem(&vfs, "albino");
+    let albino = resolve_one(&vfs, albino_path.as_str(), id).expect("Albino resolves");
+    let albino_melee = albino.melee.expect("Albino has a melee record (Slap)");
+    assert_eq!(albino_melee.range, 8.0);
+    assert_eq!(albino_melee.damage, 25.0);
+    assert_eq!(
+        albino.chase_speed, 6.0,
+        "Albino's speed range is 6/6 (constant)"
+    );
+    let albino_shoot = albino.shoot.expect("Albino has a shooting process (Shoot)");
+    assert!((albino_shoot.wait_before - 0.5).abs() < 1e-6);
+    assert!((albino_shoot.wait_after - 0.5).abs() < 1e-6);
+
+    let grunt_path = find_ep_by_stem(&vfs, "scifi_grunt");
+    let grunt = resolve_one(&vfs, grunt_path.as_str(), id).expect("SciFi_Grunt resolves");
+    let grunt_melee = grunt.melee.expect("SciFi_Grunt has a melee record (Kick)");
+    assert_eq!(grunt_melee.damage, 20.0);
+    assert_eq!(grunt.chase_speed, 6.0);
+    let grunt_shoot = grunt
+        .shoot
+        .expect("SciFi_Grunt has a shooting process (Shoot)");
+    assert!(
+        (grunt_shoot.aim_time - 0.5).abs() < 1e-6,
+        "aims half a second"
+    );
+    assert!((grunt_shoot.wait_after - 0.1).abs() < 1e-6);
+
+    println!(
+        "Kleer: melee {:?} shoot-start {} blasts {}; Albino: melee {:?}; SciFi_Grunt: melee {:?} aim {}",
+        kleer_melee,
+        kleer_shoot.start_distance,
+        kleer_shoot.blast_count,
+        albino_melee,
+        grunt_melee,
+        grunt_shoot.aim_time
+    );
+}

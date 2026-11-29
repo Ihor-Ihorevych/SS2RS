@@ -67,13 +67,15 @@ use ss2_sim::{
     PropertyDesc, PropertyType, PropertyValue, Record, SimpleWorld, SpawnReport, Transform, World,
 };
 
-use crate::ai::{AiProfile, AiState, AttackEvent};
+use crate::ai::{AiProfile, AiState, AttackEvent, AttackKind, Engagement};
 use crate::damage::{self, DamageReceiver, Dealer};
 use crate::difficulty::Modifiers;
+use crate::enemy_attacks::{self, EnemyAttackCounts, EnemyAttackProfile};
 use crate::items::{self, ItemEffect, PickedUp, PlayerPickups};
 use crate::player::PlayerVitals;
 use crate::projectile::{DamageHit, DamageTarget, TargetId};
 use crate::weapon_switch::PlayerWeapons;
+use ss2_vfs::Vfs;
 
 /// The puppet's own collision test shape, a sphere (**provisional**, like
 /// `crate::projectile::PROBE_RADIUS`): no puppet bounding-box or capsule data is read by this
@@ -202,6 +204,15 @@ pub struct PuppetRuntime {
     pub alive: bool,
     /// This puppet's own AI state (T09-041: perception, target choice, idle/chase/attack).
     pub ai: AiState,
+    /// This puppet's own resolved attack numbers (T09-048, `crate::enemy_attacks` module docs):
+    /// speed, melee, shoot. `None` (every puppet, until [`GameplayWorld::resolve_enemy_attacks`]
+    /// is called — it needs a [`Vfs`] this struct does not carry, so a fresh spawn cannot resolve
+    /// it on its own) means [`GameplayWorld::think_ai`] keeps using the one shared, provisional
+    /// [`AiProfile`] exactly as T09-041 left it (so a caller that never calls
+    /// `resolve_enemy_attacks` — including every test written before this task — sees no
+    /// behaviour change at all); `Some` is this puppet's own record, or
+    /// [`EnemyAttackProfile::fallback`]'s numbers for one whose file did not resolve.
+    pub attack: Option<EnemyAttackProfile>,
     /// `CMiscPupeptParams.mpp_fSniperDamageMultiplier` (`docs/re/puppet-record-members.md`
     /// section 7): default 1.0; **not yet read from the puppet's own `.ep` params file**
     /// ([`PuppetRuntime::params_path`] is a raw string this crate has no `.ep`/`CMiscPupeptParams`
@@ -242,6 +253,16 @@ impl DamageReceiver for PuppetRuntime {
     fn sniper_multiplier(&self) -> f32 {
         self.sniper_multiplier
     }
+}
+
+/// Which attack [`GameplayWorld::think_ai`] is about to fire, worked out *before* calling
+/// [`crate::ai::step`] (private: `think_ai`'s own bookkeeping, not part of the module's API).
+enum PendingAttack {
+    /// The resolved melee damage.
+    Melee(f32),
+    /// The first blast's own resolved projectile class (`None` for a bullets-only blast, not
+    /// modelled, module docs on `crate::enemy_attacks`) and the blast count.
+    Shoot(Option<crate::projectile::ProjectileClass>, u32),
 }
 
 impl DamageTarget for PuppetRuntime {
@@ -633,6 +654,7 @@ impl GameplayWorld {
                     alignment,
                     alive: health > 0.0,
                     ai: AiState::default(),
+                    attack: None,
                     sniper_multiplier: 1.0,
                 },
             );
@@ -794,6 +816,14 @@ impl GameplayWorld {
         self.puppets.get(&id).filter(|p| p.alive)
     }
 
+    /// The same puppet, mutably (e.g. to set [`PuppetRuntime::attack`] directly, without going
+    /// through [`GameplayWorld::resolve_enemy_attacks`]'s own `.ep` read — a caller with its own
+    /// source of per-enemy numbers, or a test).
+    #[must_use]
+    pub fn puppet_mut(&mut self, id: EntityId) -> Option<&mut PuppetRuntime> {
+        self.puppets.get_mut(&id).filter(|p| p.alive)
+    }
+
     /// Every `CChapterInfoEntity` spawned so far (T09-006), in spawn order.
     #[must_use]
     pub fn player_starts(&self) -> &[PlayerStartInfo] {
@@ -873,14 +903,54 @@ impl GameplayWorld {
         out
     }
 
-    /// One AI tick (T09-041, `crate::ai` module docs): every living puppet perceives
-    /// `player_positions`, chases the nearest one it sees, and attacks once in range, moving its
-    /// own entity model transform (so hitscans/explosions and any future renderer agree) and its
-    /// own [`PuppetRuntime::position`]/[`PuppetRuntime::model_transform`]/[`PuppetRuntime::ai`] in
-    /// lock step. A puppet's own rotation is kept as-is (T09-041 has no steering/facing yet).
-    /// Returns every attack that fired this tick, for the caller to log or apply
-    /// (`crate::ai` module docs: logged only for now). Does nothing (and returns no attacks) if
-    /// `dt` is not finite and positive.
+    /// Resolve every living puppet's own [`PuppetRuntime::attack`] from its own `params_path`
+    /// through `vfs` (T09-048, `crate::enemy_attacks` module docs). A puppet whose path is
+    /// missing, does not parse, is not a legged puppet, or has neither a melee nor a shoot
+    /// record is given [`EnemyAttackProfile::fallback`] of `fallback` instead (still `Some`, so
+    /// it is *this* snapshot of `fallback` from now on, not a live read of whatever
+    /// [`GameplayWorld::think_ai`] is later called with) — [`EnemyAttackCounts`] reports how many
+    /// of each. Calling this at all is optional: a puppet whose [`PuppetRuntime::attack`] is
+    /// still `None` (never resolved) keeps T09-041's exact old behaviour in `think_ai` — the one
+    /// shared profile `think_ai` is called with, read live, every tick.
+    pub fn resolve_enemy_attacks(
+        &mut self,
+        vfs: &dyn Vfs,
+        fallback: &AiProfile,
+    ) -> EnemyAttackCounts {
+        let mut counts = EnemyAttackCounts::default();
+        for puppet in self.puppets.values_mut() {
+            let resolved = puppet
+                .params_path
+                .as_deref()
+                .and_then(|path| enemy_attacks::resolve_one(vfs, path, puppet.entity).ok());
+            match resolved {
+                Some(profile) => {
+                    puppet.attack = Some(profile);
+                    counts.resolved += 1;
+                }
+                None => {
+                    puppet.attack = Some(EnemyAttackProfile::fallback(fallback));
+                    counts.fallback += 1;
+                }
+            }
+        }
+        counts
+    }
+
+    /// One AI tick (T09-041's state machine, T09-048's own per-puppet attack richness,
+    /// `crate::ai`/`crate::enemy_attacks` module docs): every living puppet perceives
+    /// `player_positions` (shared [`AiProfile`] sight range/field of view/eye height), chases the
+    /// nearest one it sees at its own [`PuppetRuntime::attack`]'s chase speed, and — once within
+    /// that profile's own engage range — attacks: melee whenever the current horizontal distance
+    /// is within the melee record's own radius (bands tried nearest-first, T09-041's own choice),
+    /// else a shot when the shooting process's own gate allows it
+    /// (`crate::enemy_attacks` module docs: "Chosen band/selection rule") — never both the same
+    /// tick. Moves its own entity model transform (so hitscans/explosions and any future renderer
+    /// agree) and its own [`PuppetRuntime::position`]/[`PuppetRuntime::model_transform`]/
+    /// [`PuppetRuntime::ai`] in lock step; a puppet's own rotation is kept as-is (no
+    /// steering/facing yet). Returns every attack that fired this tick, for the caller to apply
+    /// (`crate::ai` module docs: "Damage"). Does nothing (and returns no attacks) if `dt` is not
+    /// finite and positive.
     pub fn think_ai<S: SpatialQuery>(
         &mut self,
         physics: &S,
@@ -903,13 +973,79 @@ impl GameplayWorld {
                 physics,
                 player_positions,
             );
+            let horizontal_distance = target
+                .map(|t| Vec3::new(t.x - puppet.position.x, 0.0, t.z - puppet.position.z).length());
+            // T09-048: which attack *would* fire right now, and its own pacing — melee first
+            // (nearest-first bands), else a shot within its own gate (module docs on `think_ai`)
+            // — only for a puppet whose own record resolved ([`PuppetRuntime::attack`]'s own
+            // docs); one that never did (`None`) keeps T09-041's exact old behaviour: the one
+            // shared `profile`'s numbers, always a melee hit once in its `attack_range`.
+            let (engagement, pending) = match &puppet.attack {
+                Some(attack) => match horizontal_distance {
+                    Some(d) if attack.melee.is_some_and(|m| d <= m.range) => (
+                        Engagement {
+                            chase_speed: attack.chase_speed,
+                            engage_range: attack.engage_range(),
+                            attack_cooldown: profile.attack_cooldown,
+                        },
+                        PendingAttack::Melee(attack.melee.expect("melee resolved above").damage),
+                    ),
+                    Some(d) if attack.shoot.as_ref().is_some_and(|s| s.in_range(d)) => {
+                        let shoot = attack.shoot.as_ref().expect("shoot resolved above");
+                        (
+                            Engagement {
+                                chase_speed: attack.chase_speed,
+                                engage_range: attack.engage_range(),
+                                attack_cooldown: shoot.cooldown(),
+                            },
+                            PendingAttack::Shoot(shoot.projectile, shoot.blast_count),
+                        )
+                    }
+                    // Defensive: `step` only ever fires inside `engage_range`, which is derived
+                    // from exactly the same melee/shoot test above, so this arm should not be
+                    // reached with `fired == true`; kept total rather than panicking.
+                    _ => (
+                        Engagement {
+                            chase_speed: attack.chase_speed,
+                            engage_range: attack.engage_range(),
+                            attack_cooldown: profile.attack_cooldown,
+                        },
+                        PendingAttack::Melee(0.0),
+                    ),
+                },
+                None => (
+                    Engagement {
+                        chase_speed: profile.chase_speed,
+                        engage_range: profile.attack_range,
+                        attack_cooldown: profile.attack_cooldown,
+                    },
+                    PendingAttack::Melee(profile.attack_damage),
+                ),
+            };
             let (new_position, fired) =
-                crate::ai::step(&mut puppet.ai, puppet.position, target, profile, dt);
+                crate::ai::step(&mut puppet.ai, puppet.position, target, &engagement, dt);
             if fired {
-                events.push(AttackEvent {
-                    attacker: puppet.entity,
-                    damage: profile.attack_damage,
-                });
+                match pending {
+                    PendingAttack::Melee(damage) => {
+                        events.push(AttackEvent {
+                            attacker: puppet.entity,
+                            kind: AttackKind::Melee { damage },
+                        });
+                    }
+                    // A shoot process whose first blast has no resolved projectile (a
+                    // bullets-only blast, not modelled here) paces itself but fires nothing
+                    // visible — left to a follow-up (module docs on `crate::enemy_attacks`).
+                    PendingAttack::Shoot(Some(projectile), blast_count) => {
+                        events.push(AttackEvent {
+                            attacker: puppet.entity,
+                            kind: AttackKind::Shoot {
+                                projectile,
+                                blast_count,
+                            },
+                        });
+                    }
+                    PendingAttack::Shoot(None, _) => {}
+                }
             }
             if new_position != puppet.position {
                 let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();

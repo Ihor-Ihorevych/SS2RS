@@ -725,6 +725,43 @@ impl ProjectileWorld {
         }
         explosions
     }
+
+    /// Forcibly ends the first live projectile found within `radius` of `point` that is not
+    /// owned by `exclude_owner`, as if it had just struck something exactly at `point` (T09-048,
+    /// `crate::play` module docs: this engine's player has no registered
+    /// [`ss2_physics::query::DynamicCollider`], so a puppet's own shot can never be the kind of
+    /// swept touch [`ProjectileWorld::step`] already detects against a [`DamageTarget`] —
+    /// resolving that properly, by giving the player a real collider, is a follow-up, not this
+    /// task's scope). The returned [`Explosion`]'s own `position` is `point` (so
+    /// `area_damage_at(0.0, ..)` at the same point gives the full area-damage value too) and
+    /// `direct_hit` is always `None` (there is no [`DamageTarget`] here to name) — a caller that
+    /// wants the direct-hit amount reads `direct_damage` itself, exactly as it would combine both
+    /// for an ordinary touch at distance zero. Returns `None` when nothing matched (no projectile
+    /// that close, or the only one close enough is `exclude_owner`'s own).
+    pub fn detonate_near(
+        &mut self,
+        point: Vec3,
+        radius: f32,
+        exclude_owner: TargetId,
+    ) -> Option<Explosion> {
+        let index = self
+            .live
+            .iter()
+            .position(|p| p.owner != exclude_owner && (p.position - point).length() <= radius)?;
+        let p = self.live.swap_remove(index);
+        Some(Explosion {
+            position: point,
+            owner: p.owner,
+            direct_hit: None,
+            direct_damage: p.class.direct_damage.lerp(p.fire_power) * p.damage_multiplier,
+            area_damage: p.class.area_damage.lerp(p.fire_power) * p.damage_multiplier,
+            damage_hotspot: p.class.damage_hotspot.lerp(p.fire_power),
+            damage_falloff: p.class.damage_falloff.lerp(p.fire_power),
+            damage_type: p.class.damage_type,
+            range_damage_owner_multiplier: p.class.range_damage_owner_multiplier,
+            direct_damage_owner_multiplier: p.class.direct_damage_owner_multiplier,
+        })
+    }
 }
 
 #[cfg(test)]

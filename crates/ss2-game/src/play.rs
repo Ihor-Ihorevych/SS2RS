@@ -22,6 +22,7 @@ use ss2_sim::SpawnReport;
 use ss2_vfs::Vfs;
 use ss2_world::scene::LevelScene;
 
+use crate::ai::AttackKind;
 use crate::damage::{Damage, Dealer, KillCredit};
 use crate::debug_viz::ImpactMarks;
 use crate::difficulty::{Difficulty, DifficultyTable, Modifiers};
@@ -31,7 +32,9 @@ use crate::hitscan::ScatterLcg;
 use crate::items::{PickedUp, PlayerPickups};
 use crate::player::{self, PlayerVitals};
 use crate::player_view::{PlayerView, PlayerViewInput, main_view_fov_y};
-use crate::projectile::{self, DamageTarget, DamageType, Explosion, ProjectileWorld, TargetId};
+use crate::projectile::{
+    self, DamageTarget, DamageType, Explosion, ProjectileSpawn, ProjectileWorld, TargetId,
+};
 use crate::rules::{DeathOutcome, GameMode, SinglePlayerCampaign};
 use crate::weapon_fire::{self, FireOutcome, Placement};
 use crate::weapon_switch::PlayerWeapons;
@@ -40,6 +43,20 @@ use crate::weapon_switch::PlayerWeapons;
 /// ids, derived from their [`ss2_sim::EntityId`], so `0` stays free for the player — nothing a
 /// level spawns can ever collide with it).
 pub const PLAYER_TARGET: TargetId = TargetId(0);
+
+/// How close a puppet-owned projectile must come to the player's own (camera) position before
+/// [`PlaySession::update`] treats it as a hit (T09-048, `crate::projectile::ProjectileWorld::detonate_near`'s
+/// own module docs on why this is a proximity check rather than a swept touch — the player is not
+/// a [`ss2_physics::query::DynamicCollider`] of this session's own collision world at all, exactly
+/// as [`PlaySession::fire_weapon_shot`]'s own docs already say of the player's own shots). Matches
+/// `crate::entities::PUPPET_COLLIDER_RADIUS`, not a reading.
+pub const ENEMY_SHOT_HIT_RADIUS: f32 = 0.6;
+
+/// Reused from `crate::weapon_fire`'s own provisional bounce numbers (module docs there: neither
+/// is in the data) — an AI shot that does not explode on first touch still needs *some* bounce
+/// behaviour, and there is no reason to invent a second pair of guesses.
+const ENEMY_SHOT_BOUNCE_FACTOR: f32 = 0.5;
+const ENEMY_SHOT_MAX_BOUNCES: u32 = 8;
 
 /// The scatter generator's own fixed seed (`crate::hitscan` module docs: the original's own
 /// sequence is unreproducible by design, so any seed satisfies the spec; a fixed one keeps a
@@ -255,11 +272,50 @@ impl PlaySession {
                 self.physics.set_dynamic(self.gameplay.colliders());
             }
         }
-        // T09-041: a minimal AI tick — perceive the player, chase, and attack at range. Runs
-        // before this tick's own camera/walker update below, so a puppet reacts to where the
-        // player was at the *start* of the tick (`brain-movement.md`'s own "foe's last seen
-        // position" model, not a same-tick lookahead). The player's own position is the camera's
-        // (the eye, in both walk and fly mode), not the walker's feet.
+        // T09-048: a puppet-owned projectile (an AI's own ranged shot, spawned into
+        // `self.projectiles` below on some earlier tick) that has now arrived at the player.
+        // `ProjectileWorld::step` above already swept it against every `DamageTarget` it knows
+        // (every puppet) — but the player is not one (`PlaySession::fire_weapon_shot`'s own
+        // docs: "the player is not a `DynamicCollider` of this session's own collision world"),
+        // so arrival here is a proximity check instead (`ProjectileWorld::detonate_near`'s own
+        // module docs), not a second physics sweep.
+        while let Some(explosion) = self.projectiles.detonate_near(
+            self.camera.position(),
+            ENEMY_SHOT_HIT_RADIUS,
+            PLAYER_TARGET,
+        ) {
+            self.impact_marks.record(explosion.position);
+            // The explosion's own `position` is the player's position (by construction, module
+            // docs on `detonate_near`), so the area-damage term at distance 0 is just its own
+            // full value: this is "both the direct hit and the area damage at the same point",
+            // the same sum `projectile::apply_explosion` would give a `DamageTarget` standing
+            // exactly where it was touched.
+            let amount = explosion.direct_damage
+                + projectile::area_damage_at(
+                    0.0,
+                    explosion.damage_hotspot,
+                    explosion.damage_falloff,
+                    explosion.area_damage,
+                );
+            if amount > 0.0 {
+                // Not modelled: the projectile's own travel direction at impact (module docs on
+                // `detonate_near`: it does not hand that back) — so, unlike a melee hit, this
+                // knockback direction is zero (no push) rather than guessed.
+                self.apply_damage_to_player(Damage {
+                    amount,
+                    damage_type: explosion.damage_type,
+                    dealer: Dealer::Puppet(explosion.owner),
+                    direction: Vec3::ZERO,
+                    point: explosion.position,
+                });
+            }
+        }
+        // T09-041/T09-048: a minimal AI tick — perceive the player, chase, and attack at range
+        // (T09-041), each puppet's own melee/shoot record (T09-048, `crate::enemy_attacks`
+        // module docs). Runs before this tick's own camera/walker update below, so a puppet
+        // reacts to where the player was at the *start* of the tick (`brain-movement.md`'s own
+        // "foe's last seen position" model, not a same-tick lookahead). The player's own
+        // position is the camera's (the eye, in both walk and fly mode), not the walker's feet.
         if self.gameplay.puppet_count() > 0 {
             let player_positions = [self.camera.position()];
             let attacks =
@@ -270,48 +326,73 @@ impl PlaySession {
             // lands on that fresh, already-alive player — the spec gives no rule for "two hits in
             // one tick, one of them fatal", so this is a **Chosen** simplification, not a reading.
             for attack in &attacks {
-                tracing::debug!(
-                    attacker = ?attack.attacker,
-                    damage = attack.damage,
-                    "T09-041/T09-006: enemy attack"
-                );
-                // T09-003: the knockback direction is away from the attacker, towards the
-                // player's own eye; `crate::ai` has no damage type yet for an enemy attack
-                // (module docs), so this is `DamageType::Unset` — never one of
-                // `crate::damage::is_impact_exempt`'s four types, so the player still gets pushed.
-                let direction = self
-                    .gameplay
-                    .puppet(attack.attacker)
-                    .map_or(Vec3::ZERO, |p| self.camera.position() - p.position);
-                let damage = Damage {
-                    amount: attack.damage,
-                    damage_type: DamageType::Unset,
-                    dealer: Dealer::World,
-                    direction,
-                    point: self.camera.position(),
-                };
-                let outcome = self
-                    .vitals
-                    .receive(self.game_mode.rules().modifiers(), &damage);
-                if let Some(knockback) = outcome.knockback {
-                    // T09-003: `crate::damage::receive_damage` resolves knockback as a position
-                    // offset in metres (`crate::damage` module docs: a puppet has no velocity to
-                    // push); the walker's own `velocity` field is public, so the **chosen**,
-                    // simplest wiring for "if that's simple" is to add the same vector to it as a
-                    // speed kick, consumed by the walker's usual drag/ground friction over the
-                    // next few steps rather than as an instant displacement like a puppet's own.
-                    self.walker.velocity += knockback;
-                }
-                if outcome.died {
-                    self.deaths += 1;
-                    self.death_message = DEATH_MESSAGE_SECONDS;
-                    match self.game_mode.on_player_death() {
-                        DeathOutcome::Respawn => {
-                            tracing::info!(attacker = ?attack.attacker, "T09-006/T09-002: the player died; respawning");
-                            self.respawn();
-                        }
-                        DeathOutcome::GameOver => {
-                            tracing::info!(attacker = ?attack.attacker, "T09-002: the player died with no lives left; game over");
+                match attack.kind {
+                    AttackKind::Melee { damage } => {
+                        tracing::debug!(
+                            attacker = ?attack.attacker,
+                            damage,
+                            "T09-041/T09-006: enemy melee attack"
+                        );
+                        // T09-003: the knockback direction is away from the attacker, towards
+                        // the player's own eye; `crate::ai` has no damage type for a melee hit
+                        // beyond `DamageType::Unset` either (module docs: T09-048 did not read a
+                        // *player*-facing damage-type reader, only the puppet-vs-puppet one of
+                        // `puppet-attacks.md` section 7, `DMT_PUNCH`) — kept exactly as T09-041
+                        // left it, never one of `crate::damage::is_impact_exempt`'s four types,
+                        // so the player still gets pushed.
+                        let direction = self
+                            .gameplay
+                            .puppet(attack.attacker)
+                            .map_or(Vec3::ZERO, |p| self.camera.position() - p.position);
+                        self.apply_damage_to_player(Damage {
+                            amount: damage,
+                            damage_type: DamageType::Unset,
+                            dealer: Dealer::World,
+                            direction,
+                            point: self.camera.position(),
+                        });
+                    }
+                    AttackKind::Shoot {
+                        projectile,
+                        blast_count,
+                    } => {
+                        tracing::debug!(
+                            attacker = ?attack.attacker,
+                            ?projectile,
+                            blast_count,
+                            "T09-048: enemy ranged attack"
+                        );
+                        // `enemy-runtime-behavior.md` section 5: a puppet's own shooting chain
+                        // always launches at fire power 0. `CGenericProjectileProperties`'s own
+                        // owner is the puppet (`puppet-attacks.md` section 5.3) — its `TargetId`,
+                        // not the player's — so a kill through this path (T09-003's own path via
+                        // `detonate_near`, above) can name the real attacker.
+                        let Some(attacker) = self.gameplay.puppet(attack.attacker) else {
+                            continue;
+                        };
+                        let owner = attacker.target_id();
+                        let origin = attacker.position;
+                        let direction = (self.camera.position() - origin)
+                            .try_normalize()
+                            .unwrap_or(Vec3::NEG_Z);
+                        for _ in 0..blast_count.max(1) {
+                            self.projectiles.spawn(ProjectileSpawn {
+                                class: projectile,
+                                position: origin,
+                                direction,
+                                launch_velocity: None,
+                                shooter_velocity: Vec3::ZERO,
+                                fire_power: 0.0,
+                                owner,
+                                damage_multiplier: 1.0,
+                                homing_target: if projectile.homing {
+                                    Some(PLAYER_TARGET)
+                                } else {
+                                    None
+                                },
+                                bounce_factor: ENEMY_SHOT_BOUNCE_FACTOR,
+                                max_bounces: ENEMY_SHOT_MAX_BOUNCES,
+                            });
                         }
                     }
                 }
@@ -394,6 +475,35 @@ impl PlaySession {
                     },
                     dt,
                 );
+            }
+        }
+    }
+
+    /// Run one already-addressed [`Damage`] through T09-003's unified pipeline
+    /// ([`PlayerVitals::receive`]) and apply its outcome exactly as [`PlaySession::update`]'s own
+    /// AI-attack handling always has (T09-041/T09-006): add any knockback to the walker's own
+    /// velocity (module docs there on why a speed kick, not an instant displacement) and, on a
+    /// fatal hit, count the death and either respawn at once or end the game
+    /// ([`crate::rules::GameMode::on_player_death`]). Shared by a melee hit and a ranged shot's
+    /// own arrival (T09-048) so the two paths cannot drift apart.
+    fn apply_damage_to_player(&mut self, damage: Damage) {
+        let outcome = self
+            .vitals
+            .receive(self.game_mode.rules().modifiers(), &damage);
+        if let Some(knockback) = outcome.knockback {
+            self.walker.velocity += knockback;
+        }
+        if outcome.died {
+            self.deaths += 1;
+            self.death_message = DEATH_MESSAGE_SECONDS;
+            match self.game_mode.on_player_death() {
+                DeathOutcome::Respawn => {
+                    tracing::info!(dealer = ?damage.dealer, "T09-006/T09-002: the player died; respawning");
+                    self.respawn();
+                }
+                DeathOutcome::GameOver => {
+                    tracing::info!(dealer = ?damage.dealer, "T09-002: the player died with no lives left; game over");
+                }
             }
         }
     }

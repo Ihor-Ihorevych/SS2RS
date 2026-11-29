@@ -1,0 +1,330 @@
+//! Per-enemy attack richness (roadmap T09-048): each puppet's own `.ep` attack record — speed
+//! range, melee range/damage, a shooting process's own pacing and projectile class — in place of
+//! T09-041's one shared, provisional [`crate::ai::AiProfile`] (Kleer's own numbers for every
+//! puppet).
+//!
+//! Specs: `docs/re/enemy-runtime-behavior.md`, `docs/re/enemy-runtime-tables.md`,
+//! `docs/re/puppet-attacks.md`, `docs/re/puppet-record-members.md` section 8.
+//!
+//! ## Scope: the `.ep` side only, not the full `.cb` band/weighted-selection model
+//!
+//! `enemy-runtime-behavior.md` section 1 is explicit that the real action-selection formula
+//! (weights, validity terms, the frequency-over-position graph) is **still open** — T01-126,
+//! closed by the oracle capture T01-434 — and the roadmap line for this task says to use "the
+//! simplest rule the spec supports" and label it. **No `.cb` behavior-file reader exists in this
+//! codebase** (one is a sizeable new format crate on its own, out of this task's budget), so this
+//! module reads only the `.ep` side of the join `enemy-runtime-behavior.md` already did by hand:
+//! a puppet's own `CPuppetAttack` record (`pp_paPuppetAttack`: `pa_cmaMelee`'s first attack's
+//! first blast, `pa_aspShoot`'s first process and its first blast's projectile). The **band
+//! distances** `.cb` would otherwise supply (`enemy-runtime-tables.md`'s "Dist" column) are
+//! approximated from numbers already in the `.ep` file: a melee attack's own blast radius
+//! (`mb_fDamageRadius`) stands in for the band's own outer distance — true in every worked
+//! example `enemy-runtime-behavior.md` section 1 gives except SciFi_Grunt's `Kick` (band 2 m,
+//! radius 3 m; kept as the data's own number, not forced to the band's) — and a shooting
+//! process's own `sp_fStartAttackDistance` gates the shot exactly as the real engine's
+//! `WaitStartAttackDistance` does (`puppet-attacks.md` section 4 step 2).
+//!
+//! **Chosen band/selection rule** (labelled, not a reading): melee whenever the horizontal
+//! distance is within the melee blast's own radius (closing the distance first is still `ai.md`'s
+//! own inferred nearest-first order, already T09-041's choice); otherwise shoot whenever the
+//! shooting process's own gate allows it (`sp_fStartAttackDistance` `-1`/non-positive means
+//! "always available", the common case: 106 of 123 processes, `puppet-attacks.md` section 1). The
+//! two are never both tried in the same tick, and a puppet with neither simply does not attack
+//! (falls back, below). **Left to a follow-up** (split off, not attempted here): a real `.cb`
+//! reader, multiple states/bands/movers per character, and the weighted selection formula
+//! (T01-126/T01-434 already own the formula itself; a new task would own just the reader).
+//!
+//! **A real limitation this simplification accepts**: [`EnemyAttackProfile::engage_range`]
+//! (what `crate::entities::GameplayWorld::think_ai` stops the chase at) is the melee range
+//! whenever the puppet has a melee record at all, so a puppet with *both* a melee and a shooting
+//! record (Kleer's own `Slash` band plus its behavior-wide `Chainballs`, the common shape in
+//! `enemy-runtime-tables.md`) only ever melees in this slice — the original can shoot *while
+//! still approaching*, since a behavior-wide shot has no band and is evaluated independently of
+//! the mover/band state, but this engine's state machine is a single Idle/Chase/Attack phase
+//! with one stop distance, not several concurrent evaluations. A shoot-only enemy (no melee
+//! record at all — a flyer like `harpy`/`kungfumaster`, or a turret) still gets a real ranged
+//! attack: its [`EnemyAttackProfile::engage_range`] is the shoot's own distance. Letting a
+//! dual-capable enemy shoot too is exactly the weighted/concurrent selection formula's job
+//! (T01-126/T01-434), already out of scope above.
+//!
+//! ## Fallback
+//!
+//! [`EnemyAttackProfile::fallback`] is T09-041's old shared [`crate::ai::AiProfile`] numbers read
+//! as a melee-only profile — used whenever a puppet has no `params_path`, the file does not
+//! parse, it is not a legged puppet (no three-environment-record land speed range), or it has
+//! neither a melee nor a shooting record at all. [`EnemyAttackCounts`] (returned by
+//! [`crate::entities::GameplayWorld::resolve_enemy_attacks`]) reports how many of each.
+//!
+//! ## The per-puppet nominal speed
+//!
+//! `puppet-record-members.md` section 8: `GetDeclaredNominalVelocity = SpeedMin + (SpeedMax -
+//! SpeedMin) x rnd`, where `rnd` is the puppet's own `en_fRnd`, drawn once at creation (uniform in
+//! `[0, 1)`) and fixed for its life — so two placed copies of the same enemy walk at two
+//! different, but each individually constant, speeds. This engine does not yet store a per-puppet
+//! random seed at creation (no such field exists on [`crate::entities::PuppetRuntime`] today), so
+//! [`nominal_speed`] draws a **deterministic stand-in** instead: a fixed hash of the puppet's own
+//! [`EntityId`] into `[0, 1)`. This keeps the one property the formula and this task's own
+//! determinism test actually need — the *same* puppet always gets the *same* nominal speed, every
+//! run — without claiming to reproduce the original's true random draw.
+
+use ss2_vfs::{Vfs, VfsPath};
+
+use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
+use ss2_sim::EntityId;
+
+use crate::ai::AiProfile;
+use crate::projectile::ProjectileClass;
+use crate::projectile_data::load_projectile_class;
+use crate::weapon_data::nth_member;
+
+/// `puppet-attacks.md` section 4 step 4's own "as fast as the animation allows" case (every
+/// pacing number 0) has no animation length in this clean-room's data; a small, labelled floor so
+/// such a process still paces at a bounded rate rather than firing every tick.
+pub const MIN_SHOOT_COOLDOWN: f32 = 0.2;
+
+/// A default engagement distance for a shoot-only enemy (no melee record) whose process has no
+/// start-distance gate (`-1`, the common case). **Chosen**, like `AiProfile::attack_cooldown`,
+/// not read from data: close enough that the puppet still has to approach, far enough that it is
+/// not melee range.
+pub const DEFAULT_RANGED_ENGAGE_DISTANCE: f32 = 20.0;
+
+/// One resolved melee attack: `CMeleeBlast`'s own radius and damage (`puppet-attacks.md` section
+/// 1 / `enemy-runtime-tables.md`'s "melee: damage x radius" column).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeleeAttack {
+    /// `mb_fDamageRadius`, metres — this profile's own stand-in for the `.cb` band's outer
+    /// distance (module docs).
+    pub range: f32,
+    /// `mb_slDamage`.
+    pub damage: f32,
+}
+
+/// One resolved shooting process: its own gate distance and CGS pacing (`puppet-attacks.md`
+/// section 4), the blast count, and the first blast's own projectile class when it has one
+/// (`sb_pgppProjectileParams`, resolved eagerly here so firing it later needs no further I/O).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShootAttack {
+    /// `sp_fStartAttackDistance`: `-1` (or any non-positive value) means "always available".
+    pub start_distance: f32,
+    /// `sp_fWaitBeforeShooting`.
+    pub wait_before: f32,
+    /// `sp_fAimTime`.
+    pub aim_time: f32,
+    /// `sp_fWaitAfterShooting`.
+    pub wait_after: f32,
+    /// How many blasts `sp_csbBlasts` lists (at least 1).
+    pub blast_count: u32,
+    /// The first blast's own projectile class, already loaded (`None` for a bullets-only blast —
+    /// not modelled here, a follow-up).
+    pub projectile: Option<ProjectileClass>,
+}
+
+impl ShootAttack {
+    /// `wait_before + aim_time + wait_after` (each clamped to `0` first: `-1` means "disabled" in
+    /// the data, not "negative wait"), floored at [`MIN_SHOOT_COOLDOWN`] (module docs).
+    #[must_use]
+    pub fn cooldown(&self) -> f32 {
+        let sum = self.wait_before.max(0.0) + self.aim_time.max(0.0) + self.wait_after.max(0.0);
+        sum.max(MIN_SHOOT_COOLDOWN)
+    }
+
+    /// Whether `horizontal_distance` passes this process's own gate (module docs: "Chosen
+    /// band/selection rule").
+    #[must_use]
+    pub fn in_range(&self, horizontal_distance: f32) -> bool {
+        self.start_distance <= 0.0 || horizontal_distance <= self.start_distance
+    }
+}
+
+/// One puppet's own resolved attack numbers (module docs), covering this task's priority slice:
+/// speed, melee, shoot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnemyAttackProfile {
+    /// [`nominal_speed`]'s own draw, metres/second.
+    pub chase_speed: f32,
+    /// `None` when the puppet's file has no melee attack at all (e.g. a pure shooter).
+    pub melee: Option<MeleeAttack>,
+    /// `None` when the puppet's file has no shooting process at all (e.g. a pure melee fighter).
+    pub shoot: Option<ShootAttack>,
+}
+
+impl EnemyAttackProfile {
+    /// T09-041's old shared profile, read as a melee-only [`EnemyAttackProfile`] (module docs:
+    /// "Fallback").
+    #[must_use]
+    pub fn fallback(profile: &AiProfile) -> Self {
+        Self {
+            chase_speed: profile.chase_speed,
+            melee: Some(MeleeAttack {
+                range: profile.attack_range,
+                damage: profile.attack_damage,
+            }),
+            shoot: None,
+        }
+    }
+
+    /// The distance at which the puppet should stop chasing and start trying to attack: the
+    /// melee range when it has one (bands are tried nearest-first, T09-041's own module docs),
+    /// else the shoot process's own gate distance when positive, else
+    /// [`DEFAULT_RANGED_ENGAGE_DISTANCE`], else `0.0` for a puppet with neither (should not
+    /// happen: [`resolve_one`] refuses such a file, and [`Self::fallback`] always has a melee).
+    #[must_use]
+    pub fn engage_range(&self) -> f32 {
+        if let Some(melee) = &self.melee {
+            return melee.range;
+        }
+        match &self.shoot {
+            Some(shoot) if shoot.start_distance > 0.0 => shoot.start_distance,
+            Some(_) => DEFAULT_RANGED_ENGAGE_DISTANCE,
+            None => 0.0,
+        }
+    }
+}
+
+/// How many puppets resolved their own attack record versus fell back to
+/// [`EnemyAttackProfile::fallback`] (`crate::entities::GameplayWorld::resolve_enemy_attacks`'s own
+/// report).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EnemyAttackCounts {
+    /// Resolved its own melee/shoot record from its own `.ep` file.
+    pub resolved: usize,
+    /// Fell back to [`EnemyAttackProfile::fallback`] (no path, a parse failure, not a legged
+    /// puppet, or neither a melee nor a shoot record).
+    pub fallback: usize,
+}
+
+/// A fixed hash of `id` into `[0, 1)` (module docs: "The per-puppet nominal speed") — splitmix64's
+/// own finalizer mix, chosen only for being a simple, well-mixed, allocation-free integer hash,
+/// not for any property the original's own random generator has.
+fn deterministic_unit(id: EntityId) -> f32 {
+    let mut x = id.to_u64().wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    ((x >> 40) as f32) / (1u64 << 24) as f32
+}
+
+/// `SpeedMin + (SpeedMax - SpeedMin) x rnd` (`puppet-record-members.md` section 8), `rnd` the
+/// deterministic stand-in (module docs). `min` above `max` swaps them first (defensive: the
+/// install never stores this, `puppet-record-members.md` invariant 5).
+#[must_use]
+pub fn nominal_speed(min: f32, max: f32, id: EntityId) -> f32 {
+    let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+    lo + (hi - lo) * deterministic_unit(id)
+}
+
+/// The land environment record's own speed range (`SLeggedPuppetParams.1`, the first of the
+/// three environment records — land/air/water, `puppet-record-members.md` section 8 — positions
+/// `.3`/`.4` within it, zero-indexed as [`nth_member`] takes them).
+fn land_speed_range(root: &ParamObject) -> Option<(f32, f32)> {
+    let env = nth_member(root, "SLeggedPuppetParams", 0)?.as_object()?;
+    let min = nth_member(env, "SPuppetEnvironmentParams", 2)?.as_f64()? as f32;
+    let max = nth_member(env, "SPuppetEnvironmentParams", 3)?.as_f64()? as f32;
+    Some((min, max))
+}
+
+fn as_f32(obj: &ParamObject, name: &str) -> Option<f32> {
+    obj.find(name)
+        .and_then(ParamValue::as_f64)
+        .map(|v| v as f32)
+}
+
+/// `CPuppetAttack.pa_cmaMelee`'s first attack's first blast (module docs: "Chosen band/selection
+/// rule").
+fn first_melee_attack(attack: &ParamObject) -> Option<MeleeAttack> {
+    let first = attack
+        .find("pa_cmaMelee")?
+        .as_list()?
+        .first()?
+        .as_object()?;
+    // `ep-schema.md`'s own (unusual) stored name for `CMeleeAttack`'s own blast list.
+    let blast = first
+        .find("sp_cmbMeleeBlasts")?
+        .as_list()?
+        .first()?
+        .as_object()?;
+    Some(MeleeAttack {
+        range: as_f32(blast, "mb_fDamageRadius")?,
+        damage: as_f32(blast, "mb_slDamage")?,
+    })
+}
+
+/// `CPuppetAttack.pa_aspShoot`'s first process (module docs).
+fn first_shoot_process(attack: &ParamObject, vfs: &dyn Vfs) -> Option<ShootAttack> {
+    let sp = attack
+        .find("pa_aspShoot")?
+        .as_list()?
+        .first()?
+        .as_object()?;
+    let start_distance = as_f32(sp, "sp_fStartAttackDistance").unwrap_or(-1.0);
+    let wait_before = as_f32(sp, "sp_fWaitBeforeShooting").unwrap_or(0.0);
+    let aim_time = as_f32(sp, "sp_fAimTime").unwrap_or(0.0);
+    let wait_after = as_f32(sp, "sp_fWaitAfterShooting").unwrap_or(0.0);
+    let blasts = sp
+        .find("sp_csbBlasts")
+        .and_then(ParamValue::as_list)
+        .unwrap_or(&[]);
+    let blast_count = (blasts.len() as u32).max(1);
+    let projectile = blasts
+        .first()
+        .and_then(ParamValue::as_object)
+        .and_then(|b| b.find("sb_pgppProjectileParams"))
+        .and_then(ParamValue::as_file)
+        .and_then(|p| VfsPath::new(p).ok())
+        .and_then(|path| load_projectile_class(vfs, &path).ok());
+    Some(ShootAttack {
+        start_distance,
+        wait_before,
+        aim_time,
+        wait_after,
+        blast_count,
+        projectile,
+    })
+}
+
+/// Read one puppet's own [`EnemyAttackProfile`] from its `.ep` file at `params_path`.
+///
+/// # Errors
+/// The path does not parse, the file cannot be read or decoded, it is not a legged puppet (no
+/// three-environment-record land speed range, module docs: "Fallback"), or it has neither a
+/// melee nor a shooting record at all.
+pub fn resolve_one(
+    vfs: &dyn Vfs,
+    params_path: &str,
+    id: EntityId,
+) -> Result<EnemyAttackProfile, String> {
+    let path = VfsPath::new(params_path).map_err(|e| format!("{params_path}: {e}"))?;
+    let bytes = vfs
+        .read(&path)
+        .map_err(|e| format!("{}: {e}", path.as_str()))?;
+    let ep = EntityParams::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.as_str()))?;
+    let root = &ep.root;
+    let (speed_min, speed_max) = land_speed_range(root).ok_or_else(|| {
+        format!(
+            "{}: not a legged puppet (no land speed range)",
+            path.as_str()
+        )
+    })?;
+    let attack = root
+        .find("pp_paPuppetAttack")
+        .and_then(ParamValue::as_object);
+    let melee = attack.and_then(first_melee_attack);
+    let shoot = attack.and_then(|a| first_shoot_process(a, vfs));
+    if melee.is_none() && shoot.is_none() {
+        return Err(format!(
+            "{}: no melee or shoot attack record",
+            path.as_str()
+        ));
+    }
+    Ok(EnemyAttackProfile {
+        chase_speed: nominal_speed(speed_min, speed_max, id),
+        melee,
+        shoot,
+    })
+}
+
+#[cfg(test)]
+#[path = "enemy_attacks_tests.rs"]
+mod tests;
