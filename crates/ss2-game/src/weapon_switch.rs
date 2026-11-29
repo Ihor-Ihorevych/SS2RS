@@ -144,8 +144,13 @@ pub enum SwitchDenied {
 /// A switch request (module docs: by slot/number key, next, previous or "best").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwitchRequest {
-    /// A specific `WeaponIndex` (a number key or an inventory slot maps straight to one).
+    /// A specific `WeaponIndex`.
     Index(u16),
+    /// The `n`th owned weapon (1-based) in ascending `WeaponIndex` order: what a number key asks
+    /// for (provisional, module docs). With the starting weapons, 1 is the saw, 2 the zap gun and
+    /// 3 the Colt; a `WeaponIndex` itself could never be reached from the keys 1 to 9 (the Colt is
+    /// index 12).
+    Slot(u8),
     /// The next owned weapon, ascending `WeaponIndex`, wrapping (provisional, module docs).
     Next,
     /// The previous owned weapon, descending `WeaponIndex`, wrapping (provisional, module docs).
@@ -317,10 +322,19 @@ impl PlayerWeapons {
         vfs: &dyn Vfs,
     ) -> Result<u16, SwitchDenied> {
         let to = self.resolve(req, cache, vfs)?;
-        if Some(to) != self.current {
+        // Compare with where the inventory is already headed, not with the weapon still in hand
+        // while a put-down runs: asking for the held weapon again mid-switch must turn back, and
+        // asking for the in-flight target again changes nothing.
+        if Some(to) != self.heading() {
             self.desired = Some(to);
         }
         Ok(to)
+    }
+
+    /// The weapon the inventory will end up holding once every request so far is carried out:
+    /// the newest request, else the weapon being switched to, else the one held.
+    fn heading(&self) -> Option<u16> {
+        self.desired.or(self.pending_to).or(self.current)
     }
 
     fn resolve(
@@ -337,11 +351,17 @@ impl PlayerWeapons {
                     Err(SwitchDenied::NotOwned)
                 }
             }
+            SwitchRequest::Slot(n) => usize::from(n)
+                .checked_sub(1)
+                .and_then(|i| self.owned.iter().nth(i))
+                .ok_or(SwitchDenied::NotOwned),
+            // Relative to where the inventory is headed, so two wheel notches during one put-down
+            // step two weapons rather than asking for the same one twice.
             SwitchRequest::Next => {
-                next_owned(self.owned, self.current.unwrap_or(0)).ok_or(SwitchDenied::Empty)
+                next_owned(self.owned, self.heading().unwrap_or(0)).ok_or(SwitchDenied::Empty)
             }
             SwitchRequest::Previous => {
-                previous_owned(self.owned, self.current.unwrap_or(0)).ok_or(SwitchDenied::Empty)
+                previous_owned(self.owned, self.heading().unwrap_or(0)).ok_or(SwitchDenied::Empty)
             }
             SwitchRequest::Best => {
                 best_usable(self.owned, cache, vfs, &self.ammo).ok_or(SwitchDenied::Empty)
