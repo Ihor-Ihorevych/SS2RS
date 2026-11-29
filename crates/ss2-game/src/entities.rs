@@ -50,10 +50,9 @@
 //! [`apply_damage_to_player`] is the other side of the same formula: `docs/re/puppet-damage.md`
 //! reads `dif_fPlayerDamageMultiplier` as the damage **the player takes**, already implemented as
 //! [`crate::difficulty::Modifiers::scale_damage_to_player`] — this function scales the raw hit by
-//! that multiplier first, then runs the same armour split. Nothing in this slice calls it yet (no
-//! enemy attack or fall-damage formula exists to deal the player damage), but it is unit-tested
-//! directly against the spec's own numbers so a future attack has a correct, ready-made landing
-//! spot.
+//! that multiplier first, then runs the same armour split. **T09-006** (`crate::player`) is the
+//! player's own vitals this function mutates, called from an enemy's attack in
+//! [`crate::play::PlaySession::update`].
 
 use std::collections::BTreeMap;
 
@@ -218,6 +217,21 @@ impl DamageTarget for PuppetRuntime {
             self.alive = false;
         }
     }
+}
+
+/// One spawned `CChapterInfoEntity` (module docs: "player start/respawn markers"): its own world
+/// placement plus the start health/armour `docs/re/player-rules.md` says a chapter grants
+/// (`en_slHealth`/`en_slArmor`), collected at spawn time (T09-006) so
+/// [`crate::play::PlaySession::respawn`] can read them without reaching into the entity model
+/// itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerStartInfo {
+    /// This chapter info's own world placement.
+    pub position: Vec3,
+    /// `en_slHealth`: the health a respawn at this point grants.
+    pub start_health: f32,
+    /// `en_slArmor`: the armour a respawn at this point grants.
+    pub start_armor: f32,
 }
 
 /// The classes this module registers, by family (`docs/re/wld-entities.md`'s own families).
@@ -427,6 +441,8 @@ pub struct GameplayWorld {
     model: EntityModel<SimpleWorld>,
     classes: GameClasses,
     puppets: BTreeMap<EntityId, PuppetRuntime>,
+    /// Every `CChapterInfoEntity` spawned so far (T09-006), in spawn order.
+    player_starts: Vec<PlayerStartInfo>,
 }
 
 impl Default for GameplayWorld {
@@ -445,6 +461,7 @@ impl GameplayWorld {
             model: EntityModel::simple(classes, 60),
             classes: game_classes,
             puppets: BTreeMap::new(),
+            player_starts: Vec::new(),
         }
     }
 
@@ -538,6 +555,34 @@ impl GameplayWorld {
                     ai: AiState::default(),
                 },
             );
+        }
+        // T09-006: collect every spawned `CChapterInfoEntity` (module docs: player start/respawn
+        // markers) so `PlaySession::respawn` can read a chapter's own start health/armour.
+        let player_start_class = self.classes.player_start;
+        for &(_, id) in &report.entities {
+            let Some(id) = id else { continue };
+            let is_start = self
+                .model
+                .world()
+                .class_of(id)
+                .is_ok_and(|c| registry.is_a(c, player_start_class));
+            if !is_start {
+                continue;
+            }
+            let transform = self
+                .model
+                .world_transform(id)
+                .unwrap_or(Transform::IDENTITY);
+            let position = Vec3::new(
+                transform.translation[0],
+                transform.translation[1],
+                transform.translation[2],
+            );
+            self.player_starts.push(PlayerStartInfo {
+                position,
+                start_health: self.property_f32(id, "start_health"),
+                start_armor: self.property_f32(id, "start_armor"),
+            });
         }
         report
     }
@@ -638,6 +683,25 @@ impl GameplayWorld {
     #[must_use]
     pub fn puppet(&self, id: EntityId) -> Option<&PuppetRuntime> {
         self.puppets.get(&id).filter(|p| p.alive)
+    }
+
+    /// Every `CChapterInfoEntity` spawned so far (T09-006), in spawn order.
+    #[must_use]
+    pub fn player_starts(&self) -> &[PlayerStartInfo] {
+        &self.player_starts
+    }
+
+    /// The chapter info nearest to `position` (straight-line distance), if any were spawned.
+    /// [`crate::play::PlaySession::respawn`] uses this to find the start health/armour a respawn
+    /// at the level's own start point should grant (`docs/re/player-rules.md`: "chapter info
+    /// entities are the respawn points").
+    #[must_use]
+    pub fn nearest_player_start(&self, position: Vec3) -> Option<&PlayerStartInfo> {
+        self.player_starts.iter().min_by(|a, b| {
+            let da = (a.position - position).length_squared();
+            let db = (b.position - position).length_squared();
+            da.total_cmp(&db)
+        })
     }
 
     /// One AI tick (T09-041, `crate::ai` module docs): every living puppet perceives

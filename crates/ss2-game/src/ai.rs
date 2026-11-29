@@ -56,10 +56,10 @@
 //!
 //! ## Damage
 //!
-//! An attack only **logs** its damage (`crate::play::PlaySession::update`, `tracing::info!`)
-//! today: no task yet gives a [`crate::play::PlaySession`] a player health/armour component to
-//! call [`crate::entities::apply_damage_to_player`] against (that function already exists,
-//! already unit-tested, T09-001) — wiring it up is T09-002/T09-003's job, not this one's.
+//! An attack now actually hurts the player (T09-006): `crate::play::PlaySession::update` feeds
+//! each [`AttackEvent`] into `crate::player::PlayerVitals::apply_damage`, which runs
+//! [`crate::entities::apply_damage_to_player`] (the difficulty-scaled armour split, T09-001) and
+//! respawns the player at once on a fatal hit.
 
 use ss2_core::math::Vec3;
 use ss2_physics::query::{ColliderId, SpatialQuery};

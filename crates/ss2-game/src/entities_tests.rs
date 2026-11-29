@@ -6,6 +6,29 @@ use crate::projectile::{DamageTarget, DamageType};
 
 use super::*;
 
+fn chapter_info_record(id: u32, position: [f32; 3], start_health: i64, start_armor: i64) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(position)),
+        ..Record::new(id, "CChapterInfoEntity")
+    }
+    .member(
+        "CEntityProperties",
+        "4",
+        RecordValue::Text("Chapter001".into()),
+    )
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member(
+        "CChapterInfoEntity",
+        "en_slHealth",
+        RecordValue::Int(start_health),
+    )
+    .member(
+        "CChapterInfoEntity",
+        "en_slArmor",
+        RecordValue::Int(start_armor),
+    )
+}
+
 fn puppet_record(id: u32, health: i64, health_max: i64, armor: i64, armor_max: i64) -> Record {
     Record {
         placement: Some(Transform::from_translation([1.0, 2.0, 3.0])),
@@ -243,6 +266,48 @@ fn the_first_ever_spawned_puppets_own_target_id_never_collides_with_the_player_s
     );
     let puppet = world.puppet(id).unwrap();
     assert_ne!(puppet.target_id(), crate::play::PLAYER_TARGET);
+}
+
+// ---- chapter info / player starts (T09-006) ------------------------------------------------
+
+#[test]
+fn spawning_a_chapter_info_record_collects_its_start_health_and_armor() {
+    let mut world = GameplayWorld::new();
+    let records = [chapter_info_record(1, [10.0, 0.0, -5.0], 80, 25)];
+    let report = world.spawn_records(&records);
+    assert_eq!(report.unknown.len(), 0, "the class is registered");
+    assert_eq!(world.puppet_count(), 0, "a chapter info is not a puppet");
+
+    let starts = world.player_starts();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].position, Vec3::new(10.0, 0.0, -5.0));
+    assert_eq!(starts[0].start_health, 80.0);
+    assert_eq!(starts[0].start_armor, 25.0);
+}
+
+#[test]
+fn nearest_player_start_picks_the_closest_one() {
+    let mut world = GameplayWorld::new();
+    let records = [
+        chapter_info_record(1, [0.0, 0.0, 0.0], 100, 0),
+        chapter_info_record(2, [100.0, 0.0, 0.0], 50, 50),
+    ];
+    world.spawn_records(&records);
+    let nearest = world
+        .nearest_player_start(Vec3::new(90.0, 0.0, 0.0))
+        .expect("two starts were spawned");
+    assert_eq!((nearest.start_health, nearest.start_armor), (50.0, 50.0));
+
+    let nearest = world
+        .nearest_player_start(Vec3::new(1.0, 0.0, 0.0))
+        .unwrap();
+    assert_eq!((nearest.start_health, nearest.start_armor), (100.0, 0.0));
+}
+
+#[test]
+fn without_a_chapter_info_entity_nearest_player_start_is_none() {
+    let world = GameplayWorld::new();
+    assert_eq!(world.nearest_player_start(Vec3::ZERO), None);
 }
 
 // ---- determinism -------------------------------------------------------------------------
