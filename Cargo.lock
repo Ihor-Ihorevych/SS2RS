@@ -2703,6 +2703,7 @@ dependencies = [
  "ss2-platform-api",
  "ss2-render",
  "ss2-render-api",
+ "ss2-sim",
  "ss2-testkit",
  "ss2-ui",
  "ss2-vfs",

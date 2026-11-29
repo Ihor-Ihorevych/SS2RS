@@ -24,3 +24,4 @@ mod author.
 - Effect file loaders (`ss2-format-fx`, T02-024): `.pfx` particle effects, `.lfx` lens flares, `.tfx` text effects and `.vfx` vibration effects as typed data.
 - Animation sets (`.ans`) load, with pose sampling (interpolation, looping), animation events and root-motion deltas (T02-016).
 - Levels now spawn their own enemies, item pickups, respawn points and world info as real gameplay entities; enemies have health and armour and can be shot dead (T09-001).
+- Enemies now draw with their own real model and idle animation instead of a placeholder box, and stop drawing once killed (T09-040).

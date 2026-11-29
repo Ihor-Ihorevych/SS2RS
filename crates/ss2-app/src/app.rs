@@ -41,6 +41,7 @@ use crate::input::{WizardKeys, nav_for_button, nav_for_key};
 use crate::level_session::{SKY, WorldUpload, pose_attachments, pose_skinned, upload};
 use crate::play::{Levels, Loading, draw_hud};
 use crate::play_input::PlayControls;
+use crate::puppet_render::{self, PuppetDraws, PuppetModelCache};
 use crate::state::{AppState, Effects, Scene};
 use crate::viewmodel::{self, WeaponViewModel};
 use crate::wizard_scene::{Outcome, SceneMaker, WizardScene};
@@ -88,6 +89,20 @@ struct Playing {
     /// `App::redraw`. Kept here, not on `App`, so leaving the level drops it along with
     /// everything else in `Playing` instead of needing an explicit clear.
     debug_draw: DebugDraw,
+    /// Puppet models resolved and uploaded so far (T09-040), keyed by their own `.ep` path; reset
+    /// (along with `puppet_draws` and `puppet_alive_at_build`) whenever the level (re-)uploads, since a GPU
+    /// device rebuild drops every handle it holds.
+    puppet_cache: PuppetModelCache,
+    /// Which living puppet draws with a real model right now (T09-040), and where in the
+    /// renderer's one skinned pool, appended after `world`'s own [`WorldUpload::base_skinned`];
+    /// `crate::debug_viz::draw_puppets` falls back to the debug box for every other living puppet.
+    puppet_draws: PuppetDraws,
+    /// How many puppets were alive the last time [`puppet_render::rebuild`] ran; `None` forces a
+    /// rebuild (a fresh upload, or the very first frame). Puppets never spawn mid-level in this
+    /// slice (`ss2_game::entities` module docs), only die, so a changed count always means fewer —
+    /// `puppet_render::rebuild` is cheap to call again (its own cache hits avoid re-reading or
+    /// re-uploading anything already resolved).
+    puppet_alive_at_build: Option<usize>,
 }
 
 struct App {
@@ -335,6 +350,9 @@ impl App {
             viewmodel: None,
             viewmodel_loaded_for: None,
             debug_draw,
+            puppet_cache: PuppetModelCache::new(),
+            puppet_draws: PuppetDraws::default(),
+            puppet_alive_at_build: None,
         })));
         self.capture_cursor(true);
     }
@@ -690,12 +708,52 @@ impl App {
                             tracing::info!(level = %playing.name, report = ?uploaded.report, "level on the GPU");
                             playing.uploaded = Some(renderer.world_generation());
                             playing.world = Some(uploaded);
+                            // T09-040: a device rebuild (or the first upload) drops every mesh/texture
+                            // handle `puppet_cache` and `puppet_draws` hold too, and `base_skinned` just
+                            // changed, so puppets must be resolved and drawn again from scratch.
+                            playing.puppet_cache = PuppetModelCache::new();
+                            playing.puppet_draws = PuppetDraws::default();
+                            playing.puppet_alive_at_build = None;
                         }
                         Err(e) => {
                             self.failure = Some(format!("cannot upload {}: {e}", playing.name));
                             self.exit = true;
                             return;
                         }
+                    }
+                }
+                // T09-040: resolve and draw every living puppet's own model, falling back to
+                // `debug_viz::draw_puppets`'s box for any left unresolved. Puppets only spawn once
+                // (at the upload above); a changed alive count after that means one died, so the
+                // whole puppet part of the pool is rebuilt (dropping its draws) — never on an
+                // unchanged frame, since the renderer's one skinned pool would otherwise be resent
+                // for nothing every frame.
+                if let Some(renderer) = self.renderer.as_mut()
+                    && let Some(world) = &playing.world
+                {
+                    let alive = playing.session.gameplay().puppet_count();
+                    if playing.puppet_alive_at_build != Some(alive) {
+                        if let Some(vfs) = self.levels.vfs() {
+                            let (draws, puppet_draws, report) = puppet_render::rebuild(
+                                renderer,
+                                vfs,
+                                playing.session.gameplay(),
+                                &mut playing.puppet_cache,
+                                &world.base_skinned,
+                            );
+                            match renderer.set_skinned(draws) {
+                                Ok(()) => {
+                                    tracing::info!(
+                                        total = report.total,
+                                        resolved = report.resolved,
+                                        "puppet models bound"
+                                    );
+                                    playing.puppet_draws = puppet_draws;
+                                }
+                                Err(e) => tracing::warn!(error = %e, "puppet models not drawn"),
+                            }
+                        }
+                        playing.puppet_alive_at_build = Some(alive);
                     }
                 }
                 if let Some(renderer) = self.renderer.as_mut()
@@ -717,6 +775,16 @@ impl App {
                     )
                 {
                     tracing::warn!(error = %e, "attachments not posed");
+                }
+                if let Some(renderer) = self.renderer.as_mut()
+                    && let Err(e) = puppet_render::pose(
+                        renderer,
+                        &playing.puppet_draws,
+                        &playing.puppet_cache,
+                        playing.animation_time as f32,
+                    )
+                {
+                    tracing::warn!(error = %e, "puppet models not posed");
                 }
                 if let Some(renderer) = self.renderer.as_mut() {
                     let generation = renderer.world_generation();
@@ -760,12 +828,16 @@ impl App {
                     .session
                     .impact_marks()
                     .draw(&mut playing.debug_draw, DebugColor::RED);
-                // T09-001: a debug box per spawned puppet still alive (no real model is bound to
-                // one yet, `ss2_game::entities` module docs, so `draw_puppets` always falls back
-                // to the box today).
+                // T09-040: a debug box per spawned puppet still alive whose model
+                // `puppet_render::rebuild` could not resolve or load; the rest draw their own
+                // model instead (appended to the renderer's skinned pool above).
                 debug_viz::draw_puppets(
                     &mut playing.debug_draw,
-                    playing.session.gameplay().puppet_markers(),
+                    playing
+                        .session
+                        .gameplay()
+                        .alive_puppets()
+                        .map(|p| (p.position, playing.puppet_draws.has_model(p.entity))),
                     DebugColor::GREEN,
                 );
                 debug_lines = playing.debug_draw.lines().to_vec();
