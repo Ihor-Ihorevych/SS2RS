@@ -383,3 +383,90 @@ fn shooting_a_placed_enemy_reduces_its_health_and_kills_it() {
         "one point of health does not survive a Colt hit"
     );
 }
+
+// ---- T09-041: a minimal AI (perception, target choice, idle/chase/attack) ------------------
+
+use crate::ai::AiPhase;
+
+fn spawn_test_puppet(s: &mut PlaySession, id: u32, at: Vec3) -> ss2_sim::EntityId {
+    let record = Record {
+        placement: Some(Transform::from_translation([at.x, at.y, at.z])),
+        ..Record::new(id, "SLeggedCharacterEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text("Target".into()))
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slArmor", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_slArmorMax", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1));
+    let report = s.gameplay.spawn_records(&[record]);
+    assert_eq!(report.unknown.len(), 0, "the class is registered");
+    s.physics.set_dynamic(s.gameplay.colliders());
+    report.entities[0].1.expect("the puppet spawned")
+}
+
+/// T09-041 end to end: a puppet placed a few metres down the corridor the player starts facing
+/// sees the player (nothing is in the way, and both are well inside the test room's own walls),
+/// walks straight toward them, and stops exactly at the shared AI profile's attack range instead
+/// of walking into them.
+#[test]
+fn a_visible_puppet_chases_the_player_and_stops_at_attack_range() {
+    let mut s = session();
+    let cam = s.camera();
+    let ahead = cam.position + cam.forward() * 6.0;
+    let id = spawn_test_puppet(&mut s, 1, ahead);
+
+    for _ in 0..600 {
+        s.update(&PlayInput::default(), DT);
+        if s.gameplay().puppet(id).unwrap().ai.phase == AiPhase::Attack {
+            break;
+        }
+    }
+    let puppet = s.gameplay().puppet(id).expect("still alive");
+    assert_eq!(
+        puppet.ai.phase,
+        AiPhase::Attack,
+        "6 m at 8.5 m/s must be well within 600 ticks (10 s)"
+    );
+    let distance = (puppet.position - s.camera().position).length();
+    assert!(
+        (distance - s.ai_profile().attack_range).abs() < 0.1,
+        "stopped at the attack range, not short or overshooting into the player: {distance}"
+    );
+}
+
+/// A puppet placed just behind the test room's own north wall (z = 10) never sees the player on
+/// the other side of it, and stays idle at its spawn point.
+#[test]
+fn a_puppet_with_no_line_of_sight_stays_idle() {
+    let mut s = session();
+    let behind_the_wall = Vec3::new(0.0, 1.0, 15.0);
+    let id = spawn_test_puppet(&mut s, 2, behind_the_wall);
+
+    run(&mut s, &PlayInput::default(), 2.0);
+
+    let puppet = s.gameplay().puppet(id).expect("still alive");
+    assert_eq!(puppet.ai.phase, AiPhase::Idle);
+    assert_eq!(
+        puppet.position, behind_the_wall,
+        "an idle puppet with no visible foe never moves"
+    );
+}
+
+/// Two identical sessions, stepped the same way, must end with bit-identical puppet state: no
+/// wall-clock time, no hashing order, same result every run.
+#[test]
+fn the_ai_tick_is_deterministic() {
+    let build_and_run = || {
+        let mut s = session();
+        let cam = s.camera();
+        let ahead = cam.position + cam.forward() * 6.0;
+        let id = spawn_test_puppet(&mut s, 3, ahead);
+        run(&mut s, &PlayInput::default(), 3.0);
+        s.gameplay().puppet(id).expect("still alive").clone()
+    };
+    let a = build_and_run();
+    let b = build_and_run();
+    assert_eq!(a, b, "identical input must give an identical trace");
+}

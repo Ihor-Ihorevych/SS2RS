@@ -58,7 +58,7 @@
 use std::collections::BTreeMap;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
-use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, Shape};
+use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, Shape, SpatialQuery};
 use ss2_physics::spatial::Layers;
 use ss2_sim::wld_records::{WldRecordError, world_records};
 use ss2_sim::{
@@ -66,6 +66,7 @@ use ss2_sim::{
     PropertyDesc, PropertyType, PropertyValue, Record, SimpleWorld, SpawnReport, Transform, World,
 };
 
+use crate::ai::{AiProfile, AiState, AttackEvent};
 use crate::difficulty::Modifiers;
 use crate::projectile::{DamageTarget, DamageType, TargetId};
 
@@ -192,6 +193,8 @@ pub struct PuppetRuntime {
     /// Whether the puppet is still alive (false once health has reached zero, until
     /// [`GameplayWorld::sync_deaths`] removes it).
     pub alive: bool,
+    /// This puppet's own AI state (T09-041: perception, target choice, idle/chase/attack).
+    pub ai: AiState,
 }
 
 impl DamageTarget for PuppetRuntime {
@@ -532,6 +535,7 @@ impl GameplayWorld {
                     armor,
                     alignment,
                     alive: health > 0.0,
+                    ai: AiState::default(),
                 },
             );
         }
@@ -634,6 +638,61 @@ impl GameplayWorld {
     #[must_use]
     pub fn puppet(&self, id: EntityId) -> Option<&PuppetRuntime> {
         self.puppets.get(&id).filter(|p| p.alive)
+    }
+
+    /// One AI tick (T09-041, `crate::ai` module docs): every living puppet perceives
+    /// `player_positions`, chases the nearest one it sees, and attacks once in range, moving its
+    /// own entity model transform (so hitscans/explosions and any future renderer agree) and its
+    /// own [`PuppetRuntime::position`]/[`PuppetRuntime::model_transform`]/[`PuppetRuntime::ai`] in
+    /// lock step. A puppet's own rotation is kept as-is (T09-041 has no steering/facing yet).
+    /// Returns every attack that fired this tick, for the caller to log or apply
+    /// (`crate::ai` module docs: logged only for now). Does nothing (and returns no attacks) if
+    /// `dt` is not finite and positive.
+    pub fn think_ai<S: SpatialQuery>(
+        &mut self,
+        physics: &S,
+        player_positions: &[Vec3],
+        profile: &AiProfile,
+        dt: f32,
+    ) -> Vec<AttackEvent> {
+        let mut events = Vec::new();
+        if !dt.is_finite() || dt <= 0.0 {
+            return events;
+        }
+        let perception = profile.perception();
+        for puppet in self.puppets.values_mut().filter(|p| p.alive) {
+            let eye = puppet.position + Vec3::Y * profile.eye_height;
+            let target = crate::ai::choose_target(
+                &perception,
+                eye,
+                Vec3::NEG_Z,
+                puppet.collider_id(),
+                physics,
+                player_positions,
+            );
+            let (new_position, fired) =
+                crate::ai::step(&mut puppet.ai, puppet.position, target, profile, dt);
+            if fired {
+                events.push(AttackEvent {
+                    attacker: puppet.entity,
+                    damage: profile.attack_damage,
+                });
+            }
+            if new_position != puppet.position {
+                let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+                let transform = Transform::new(rotation.to_array(), new_position.to_array());
+                if self
+                    .model
+                    .set_world_transform(puppet.entity, transform)
+                    .is_ok()
+                {
+                    puppet.position = new_position;
+                    puppet.model_transform =
+                        Mat4::from_rotation_translation(rotation, new_position);
+                }
+            }
+        }
+        events
     }
 }
 

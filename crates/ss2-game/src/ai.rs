@@ -1,0 +1,475 @@
+//! AI framework (a) — roadmap T09-041 ("T09-010 split" in `docs/roadmap/T09-gameplay.md`):
+//! sight perception, nearest-visible-player target choice and a minimal idle/chase/attack state
+//! machine, with **no navmesh, no bands, no movers, no tactics**. The later slices
+//! (T09-042..T09-048) add the blackboard and distance-band lookup, the real mover catalogue,
+//! weighted action selection, navmesh steering, patrol/tactics, aggro/leash across co-op players
+//! and per-enemy attack richness; this module is deliberately the smallest thing that makes an
+//! enemy walk up to the player and hit them.
+//!
+//! Runs once per tick from [`crate::play::PlaySession::update`], the `main-loop.md` think
+//! queue's `Phase::Ai` slot mapped onto this crate's own flat, hand-sequenced update (there is no
+//! `ss2_sim::Schedule` in play sessions yet; T09-017's `ai_budget` scheduler is for when there
+//! are enough enemies to need staggering, T09-017b).
+//!
+//! ## Perception (`docs/re/brain-senses.md`)
+//!
+//! [`AiProfile::default`] uses the data's own **global** numbers: a 100 m standard see distance
+//! and a 360 degree field of view (`min_cos = -1.0`: "360 degrees ... rejects nothing", section
+//! 4) — through [`ss2_physics::visibility::Perception`], a ray cast that excludes the looker's
+//! own collider and treats a clear hit on the target itself as seeing it. A puppet's forward
+//! facing is not tracked yet (no steering exists before T09-043), so
+//! [`GameplayWorld::think_ai`](crate::entities::GameplayWorld::think_ai) passes a fixed forward
+//! vector; it has no effect at `min_cos = -1.0` (every direction is inside the cone), and a
+//! future slice that narrows the field of view for a specific sensitivity must also add real
+//! facing.
+//!
+//! ## Target choice
+//!
+//! The nearest player (by straight-line distance) seen in full (`Seen::Full`) by the puppet's
+//! own [`Perception::look`]; a player not seen at all is skipped; ties keep the earlier index.
+//! "Across co-op players" (T09-010's own line) here just means *try every position handed in and
+//! keep the nearest visible one* — ranking foes by hostility and reassigning when one is lost is
+//! T09-047's job.
+//!
+//! ## The state machine
+//!
+//! [`AiPhase::Idle`] (no visible foe) · [`AiPhase::Chase`] (visible, farther than
+//! [`AiProfile::attack_range`]: step straight toward the foe in the horizontal (X/Z) plane only
+//! — `brain-movement.md` section 2.1's own "horizontal distance to the foe, the vertical axis
+//! ignored"; no ground-following, no gravity, that is T07-013/T09-045's navmesh job — by at most
+//! `chase_speed * dt`, clamped so the puppet stops exactly at the attack range rather than
+//! overshooting and jittering) · [`AiPhase::Attack`] (visible, within range: stand still, pace
+//! one attack per [`AiProfile::attack_cooldown`]).
+//!
+//! ## Provisional numbers (labelled — none of this is measured, `enemy-runtime-behavior.md`'s
+//! own open questions)
+//!
+//! [`AiProfile::chase_speed`] (8.5) is **Kleer's own** `pep_fSpeedMin`
+//! (`enemy-runtime-behavior.md` section 3's worked table; `GetDeclaredNominalVelocity` draws a
+//! random point in `[SpeedMin, SpeedMax)` per puppet for its life — using the low end for every
+//! puppet here is a simplification, not the real per-puppet draw). [`AiProfile::attack_range`]
+//! and [`AiProfile::attack_damage`] (3 m / 15) are Kleer's own `Slash` melee band (`ai.md`'s
+//! worked example, section "Worked example: Kleer"). **Every puppet uses this one shared
+//! profile today** — reading each enemy's own `.cb`/`.ep` attack record is T09-048's job.
+//! [`AiProfile::attack_cooldown`] (1 s) and [`AiProfile::eye_height`] (1 m) have no source at
+//! all: a placeholder pace and a person-sized guess, like `crate::entities::PUPPET_COLLIDER_RADIUS`.
+//!
+//! ## Damage
+//!
+//! An attack only **logs** its damage (`crate::play::PlaySession::update`, `tracing::info!`)
+//! today: no task yet gives a [`crate::play::PlaySession`] a player health/armour component to
+//! call [`crate::entities::apply_damage_to_player`] against (that function already exists,
+//! already unit-tested, T09-001) — wiring it up is T09-002/T09-003's job, not this one's.
+
+use ss2_core::math::Vec3;
+use ss2_physics::query::{ColliderId, SpatialQuery};
+use ss2_physics::visibility::{Perception, Seen, SightParams};
+use ss2_sim::EntityId;
+
+/// A puppet's minimal behaviour state (module docs). `Default` is a freshly spawned puppet:
+/// idle, with no attack pacing debt (so its first attack, once in range, fires at once).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AiState {
+    /// The current phase.
+    pub phase: AiPhase,
+    /// Seconds until the next attack may fire.
+    pub attack_cooldown: f32,
+}
+
+/// The minimal state machine (module docs): no bands, no movers, no tactics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AiPhase {
+    /// No visible foe.
+    #[default]
+    Idle,
+    /// Walking straight toward a visible foe, outside attack range.
+    Chase,
+    /// Within attack range of a visible foe.
+    Attack,
+}
+
+/// The shared, provisional numbers every puppet uses today (module docs: "Provisional
+/// numbers").
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AiProfile {
+    /// How far a puppet sees, metres (`brain-senses.md` section 3's global standard distance).
+    pub sight_range: f32,
+    /// The cosine of half the field of view (`ss2_physics::visibility::in_cone`); `-1.0` is the
+    /// data's own global 360 degree default ("rejects nothing").
+    pub min_cos: f32,
+    /// Eye height above the puppet's own placement, metres (not read from data).
+    pub eye_height: f32,
+    /// Straight-line chase speed, metres/second (module docs: Kleer's own `pep_fSpeedMin`).
+    pub chase_speed: f32,
+    /// How close counts as "in range" to attack, metres (module docs: Kleer's `Slash` band).
+    pub attack_range: f32,
+    /// Damage logged per attack (module docs: Kleer's `Slash` melee blast).
+    pub attack_damage: f32,
+    /// Seconds between attacks (module docs: a placeholder pace, not a reading).
+    pub attack_cooldown: f32,
+}
+
+impl Default for AiProfile {
+    fn default() -> Self {
+        Self {
+            sight_range: 100.0,
+            min_cos: -1.0,
+            eye_height: 1.0,
+            chase_speed: 8.5,
+            attack_range: 3.0,
+            attack_damage: 15.0,
+            attack_cooldown: 1.0,
+        }
+    }
+}
+
+impl AiProfile {
+    /// The [`Perception`] this profile looks with.
+    #[must_use]
+    pub fn perception(&self) -> Perception {
+        Perception {
+            min_cos: self.min_cos,
+            sight: SightParams {
+                max_distance: self.sight_range,
+                ..SightParams::default()
+            },
+        }
+    }
+}
+
+/// One puppet's attack this tick (module docs: logged, not yet applied to the player).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttackEvent {
+    /// The attacking puppet.
+    pub attacker: EntityId,
+    /// The raw damage (before any difficulty/armour split; module docs).
+    pub damage: f32,
+}
+
+/// The nearest visible player's position, if any of `player_positions` is seen in full from
+/// `eye` (module docs: "Target choice"), by straight-line distance (a full 3-D sight test:
+/// range, cone and line of sight all apply as they really are). `own_collider` is excluded from
+/// the line of sight so a puppet never blocks its own view of a player.
+#[must_use]
+pub fn choose_target<S: SpatialQuery>(
+    perception: &Perception,
+    eye: Vec3,
+    forward: Vec3,
+    own_collider: ColliderId,
+    physics: &S,
+    player_positions: &[Vec3],
+) -> Option<Vec3> {
+    let mut best: Option<(Vec3, f32)> = None;
+    for &pos in player_positions {
+        if !pos.is_finite() {
+            continue;
+        }
+        if perception.look(physics, eye, forward, &[pos], Some(own_collider)) != Seen::Full {
+            continue;
+        }
+        let distance = (pos - eye).length();
+        if best.is_none_or(|(_, best_distance)| distance < best_distance) {
+            best = Some((pos, distance));
+        }
+    }
+    best.map(|(pos, _)| pos)
+}
+
+/// Advance one puppet's [`AiState`] by `dt` seconds given its current `position` and the
+/// `target` position [`choose_target`] found. The state machine's own distance is the
+/// **horizontal** (X/Z) distance between the two, `brain-movement.md` section 2.1's own rule
+/// ("the horizontal distance to the foe ... the vertical axis is ignored") — so a puppet
+/// converges to exactly [`AiProfile::attack_range`] on the ground and stays at its own height,
+/// whatever its eye height or the foe's. Returns the puppet's new position and whether an attack
+/// fired this tick. `dt` must be finite and positive, or nothing changes and no attack fires.
+#[must_use]
+pub fn step(
+    state: &mut AiState,
+    position: Vec3,
+    target: Option<Vec3>,
+    profile: &AiProfile,
+    dt: f32,
+) -> (Vec3, bool) {
+    if !dt.is_finite() || dt <= 0.0 || !position.is_finite() {
+        return (position, false);
+    }
+    let Some(target_position) = target else {
+        state.phase = AiPhase::Idle;
+        return (position, false);
+    };
+    let delta = Vec3::new(
+        target_position.x - position.x,
+        0.0,
+        target_position.z - position.z,
+    );
+    let distance = delta.length();
+    if distance <= profile.attack_range {
+        state.phase = AiPhase::Attack;
+        state.attack_cooldown -= dt;
+        if state.attack_cooldown <= 0.0 {
+            state.attack_cooldown = profile.attack_cooldown;
+            return (position, true);
+        }
+        return (position, false);
+    }
+    state.phase = AiPhase::Chase;
+    let remaining = (distance - profile.attack_range).max(0.0);
+    let step_len = (profile.chase_speed * dt).min(remaining);
+    if step_len <= 0.0 || distance <= 1e-6 {
+        return (position, false);
+    }
+    let new_position = position + delta * (step_len / distance);
+    (new_position, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ss2_physics::query::{DynamicCollider, PhysMaterialId, QueryWorld, Shape};
+    use ss2_physics::spatial::{Layers, TriMesh};
+
+    fn wall_at(z: f32) -> QueryWorld {
+        let v = [
+            Vec3::new(-50.0, -50.0, z),
+            Vec3::new(50.0, -50.0, z),
+            Vec3::new(50.0, 50.0, z),
+            Vec3::new(-50.0, 50.0, z),
+        ];
+        let mut w = QueryWorld::new();
+        w.set_static(
+            TriMesh::new(&v, &[0, 1, 2, 0, 2, 3]).unwrap(),
+            vec![PhysMaterialId(0); 2],
+        )
+        .unwrap();
+        w
+    }
+
+    fn own_body(id: u64, at: Vec3) -> DynamicCollider {
+        DynamicCollider {
+            id: ColliderId(id),
+            layers: Layers::ALL,
+            shape: Shape::Sphere { radius: 0.6 },
+            position: at,
+            material: PhysMaterialId(0),
+        }
+    }
+
+    // ---- perception ------------------------------------------------------------------------
+
+    #[test]
+    fn a_wide_field_of_view_sees_in_every_direction_but_a_narrow_one_does_not() {
+        let empty = QueryWorld::new();
+        let eye = Vec3::new(0.0, 1.0, 0.0);
+        let behind = Vec3::new(0.0, 1.0, 10.0); // forward is -Z, so +Z is behind
+        let wide = Perception {
+            min_cos: -1.0,
+            sight: SightParams::default(),
+        };
+        assert_eq!(
+            choose_target(&wide, eye, Vec3::NEG_Z, ColliderId(0), &empty, &[behind]),
+            Some(behind),
+            "a 360-degree field of view sees behind too"
+        );
+        let narrow = Perception {
+            min_cos: 0.9, // a tight forward cone
+            sight: SightParams::default(),
+        };
+        assert_eq!(
+            choose_target(&narrow, eye, Vec3::NEG_Z, ColliderId(0), &empty, &[behind]),
+            None,
+            "outside a narrow cone is not seen"
+        );
+        let ahead = Vec3::new(0.0, 1.0, -10.0);
+        assert_eq!(
+            choose_target(&narrow, eye, Vec3::NEG_Z, ColliderId(0), &empty, &[ahead]),
+            Some(ahead),
+            "inside the same cone, straight ahead, is seen"
+        );
+    }
+
+    #[test]
+    fn a_wall_blocks_line_of_sight_even_inside_range_and_cone() {
+        let wall = wall_at(-5.0);
+        let perception = Perception {
+            min_cos: -1.0,
+            sight: SightParams::default(),
+        };
+        let eye = Vec3::new(0.0, 1.0, 0.0);
+        let behind_wall = Vec3::new(0.0, 1.0, -10.0);
+        assert_eq!(
+            choose_target(
+                &perception,
+                eye,
+                Vec3::NEG_Z,
+                ColliderId(0),
+                &wall,
+                &[behind_wall]
+            ),
+            None,
+            "the wall at z=-5 blocks a target at z=-10"
+        );
+        let in_front_of_wall = Vec3::new(0.0, 1.0, -4.0);
+        assert_eq!(
+            choose_target(
+                &perception,
+                eye,
+                Vec3::NEG_Z,
+                ColliderId(0),
+                &wall,
+                &[in_front_of_wall]
+            ),
+            Some(in_front_of_wall),
+            "a target in front of the wall is still visible"
+        );
+    }
+
+    #[test]
+    fn out_of_range_is_not_seen_and_the_nearest_of_several_wins_ties_to_the_earlier_index() {
+        let empty = QueryWorld::new();
+        let perception = Perception {
+            min_cos: -1.0,
+            sight: SightParams {
+                max_distance: 20.0,
+                ..SightParams::default()
+            },
+        };
+        let eye = Vec3::ZERO;
+        let far = Vec3::new(0.0, 0.0, -30.0);
+        assert_eq!(
+            choose_target(&perception, eye, Vec3::NEG_Z, ColliderId(0), &empty, &[far]),
+            None
+        );
+        let near = Vec3::new(0.0, 0.0, -5.0);
+        let nearer = Vec3::new(0.0, 0.0, -2.0);
+        assert_eq!(
+            choose_target(
+                &perception,
+                eye,
+                Vec3::NEG_Z,
+                ColliderId(0),
+                &empty,
+                &[near, nearer, far]
+            ),
+            Some(nearer),
+            "the nearest visible one wins, regardless of its position in the slice"
+        );
+    }
+
+    #[test]
+    fn the_puppet_s_own_collider_never_blocks_its_own_sight() {
+        let mut w = QueryWorld::new();
+        w.set_dynamic(vec![own_body(7, Vec3::new(0.0, 1.0, -1.0))]);
+        let perception = Perception {
+            min_cos: -1.0,
+            sight: SightParams::default(),
+        };
+        let target = Vec3::new(0.0, 1.0, -20.0);
+        assert_eq!(
+            choose_target(
+                &perception,
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::NEG_Z,
+                ColliderId(7),
+                &w,
+                &[target]
+            ),
+            Some(target)
+        );
+    }
+
+    // ---- the state machine ------------------------------------------------------------------
+
+    fn profile() -> AiProfile {
+        AiProfile {
+            chase_speed: 10.0,
+            attack_range: 3.0,
+            attack_damage: 15.0,
+            attack_cooldown: 1.0,
+            ..AiProfile::default()
+        }
+    }
+
+    #[test]
+    fn idle_with_no_target_never_moves_or_attacks() {
+        let mut state = AiState::default();
+        let (pos, fired) = step(&mut state, Vec3::ZERO, None, &profile(), 1.0 / 60.0);
+        assert_eq!(pos, Vec3::ZERO);
+        assert!(!fired);
+        assert_eq!(state.phase, AiPhase::Idle);
+    }
+
+    #[test]
+    fn chase_converges_on_the_target_and_stops_exactly_at_attack_range() {
+        let p = profile();
+        let mut state = AiState::default();
+        let mut position = Vec3::ZERO;
+        let target = Vec3::new(0.0, 0.0, -20.0);
+        let dt = 1.0 / 60.0;
+        for _ in 0..600 {
+            let (new_position, fired) = step(&mut state, position, Some(target), &p, dt);
+            position = new_position;
+            if state.phase == AiPhase::Attack {
+                break;
+            }
+            assert!(!fired, "still chasing: too far to attack yet");
+        }
+        assert_eq!(state.phase, AiPhase::Attack, "the puppet must reach range");
+        let final_distance = (target - position).length();
+        assert!(
+            (final_distance - p.attack_range).abs() < 1e-3,
+            "stopped exactly at the attack range, not short or overshooting: {final_distance}"
+        );
+    }
+
+    #[test]
+    fn attack_paces_itself_on_the_cooldown_and_does_not_move() {
+        let p = profile();
+        let mut state = AiState::default();
+        let position = Vec3::ZERO;
+        let target = Vec3::new(0.0, 0.0, -2.0); // already inside the 3 m attack range
+        let dt = 0.5;
+        let (pos1, fired1) = step(&mut state, position, Some(target), &p, dt);
+        assert_eq!(pos1, position, "an attacking puppet does not move");
+        assert!(fired1, "the first attack fires immediately (fresh state)");
+        let (_, fired2) = step(&mut state, position, Some(target), &p, dt);
+        assert!(!fired2, "half the cooldown has not fired a second attack");
+        let (_, fired3) = step(&mut state, position, Some(target), &p, dt);
+        assert!(fired3, "the cooldown (1 s) has now elapsed");
+        assert_eq!(state.phase, AiPhase::Attack);
+    }
+
+    #[test]
+    fn an_invalid_dt_changes_nothing() {
+        let p = profile();
+        let mut state = AiState::default();
+        let target = Vec3::new(0.0, 0.0, -10.0);
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            let (pos, fired) = step(&mut state, Vec3::ZERO, Some(target), &p, bad);
+            assert_eq!(pos, Vec3::ZERO);
+            assert!(!fired);
+        }
+    }
+
+    #[test]
+    fn stepping_is_deterministic() {
+        let p = profile();
+        let target = Vec3::new(1.0, 0.0, -17.0);
+        let run = || {
+            let mut state = AiState::default();
+            let mut position = Vec3::new(-3.0, 0.0, 2.0);
+            let mut fired_ticks = Vec::new();
+            for i in 0..300 {
+                let (new_position, fired) =
+                    step(&mut state, position, Some(target), &p, 1.0 / 60.0);
+                position = new_position;
+                if fired {
+                    fired_ticks.push(i);
+                }
+            }
+            (position, fired_ticks, state)
+        };
+        let a = run();
+        let b = run();
+        assert_eq!(a, b, "identical input must give an identical trace");
+    }
+}
