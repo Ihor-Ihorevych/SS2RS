@@ -23,9 +23,11 @@ use ss2_vfs::Vfs;
 use ss2_world::scene::LevelScene;
 
 use crate::debug_viz::ImpactMarks;
+use crate::difficulty::{Difficulty, DifficultyTable, Modifiers};
 use crate::entities::{GameplayError, GameplayWorld};
 use crate::freefly::{FreeFlyCamera, FreeFlyConfig, FreeFlyInput};
 use crate::hitscan::ScatterLcg;
+use crate::player::{self, PlayerVitals};
 use crate::player_view::{PlayerView, PlayerViewInput, main_view_fov_y};
 use crate::projectile::{self, DamageTarget, Explosion, ProjectileWorld, TargetId};
 use crate::weapon_fire::{self, FireOutcome, Placement};
@@ -42,6 +44,11 @@ const SCATTER_SEED: u64 = 0x5EED;
 
 /// How far below the level's lowest point a walker may fall before it is put back at the start, metres.
 pub const FALL_LIMIT: f32 = 100.0;
+
+/// Chosen: how long [`PlaySession::just_died`] reports `true` after the player dies — purely
+/// cosmetic (a "YOU DIED" HUD state), not a gate on the respawn itself (`crate::player` module
+/// docs: the respawn happens at once, in the same tick).
+pub const DEATH_MESSAGE_SECONDS: f32 = 2.0;
 
 /// What the player does this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -109,6 +116,22 @@ pub struct PlaySession {
     gameplay: GameplayWorld,
     /// The shared, provisional AI numbers every puppet uses (T09-041, `crate::ai` module docs).
     ai_profile: crate::ai::AiProfile,
+    /// The player's own health and armour (T09-006, `crate::player` module docs): reset by
+    /// [`PlaySession::respawn`] from the level's nearest `CChapterInfoEntity`, or the module's
+    /// own defaults without one.
+    vitals: PlayerVitals,
+    /// The difficulty's own modifiers (T09-031's [`Modifiers`]): only `player_damage` is read by
+    /// this slice, through [`PlayerVitals::apply_damage`]. **Chosen** default of
+    /// [`Difficulty::Normal`] — no caller wires a campaign's own difficulty into a play session
+    /// yet; see [`PlaySession::set_difficulty`].
+    difficulty: Modifiers,
+    /// How many times the player has died and respawned (T09-006) — distinct from
+    /// [`PlaySession::respawns`], which counts falling out of the level, not a kill.
+    deaths: u32,
+    /// Seconds left to report [`PlaySession::just_died`] (T09-006): set to
+    /// [`DEATH_MESSAGE_SECONDS`] on death, counted down by [`PlaySession::update`]'s own `dt`.
+    /// Cosmetic only (module docs); does not delay the respawn itself.
+    death_message: f32,
 }
 
 impl PlaySession {
@@ -135,6 +158,10 @@ impl PlaySession {
             impact_marks: ImpactMarks::new(),
             gameplay: GameplayWorld::new(),
             ai_profile: crate::ai::AiProfile::default(),
+            vitals: PlayerVitals::spawn(player::NOMINAL_HEALTH, player::DEFAULT_START_ARMOR),
+            difficulty: *DifficultyTable::PC.get(Difficulty::Normal),
+            deaths: 0,
+            death_message: 0.0,
         };
         session.respawn();
         session
@@ -184,6 +211,8 @@ impl PlaySession {
         // explosions (below) add fresh ones at age 0 — otherwise a mark recorded this frame would
         // immediately lose part of its own first second.
         self.impact_marks.advance(dt);
+        // T09-006: count down the cosmetic "you died" state.
+        self.death_message = (self.death_message - dt).max(0.0);
         // T09-035/T09-001: every live projectile flies regardless of walk/fly mode, reading the
         // level's own puppets (if any have been spawned, `spawn_gameplay_entities`) for homing
         // and the owner's own collider; the explosions it returns are then applied to those same
@@ -218,14 +247,22 @@ impl PlaySession {
             let attacks =
                 self.gameplay
                     .think_ai(&self.physics, &player_positions, &self.ai_profile, dt);
+            // T09-006: an attack that kills the player respawns them at once, with fresh start
+            // values (`PlaySession::respawn`); any attack later in the same tick's `attacks` then
+            // lands on that fresh, already-alive player — the spec gives no rule for "two hits in
+            // one tick, one of them fatal", so this is a **Chosen** simplification, not a reading.
             for attack in &attacks {
-                // crate::ai module docs: logged only — no task yet gives this session a player
-                // health/armour component to call `entities::apply_damage_to_player` against.
-                tracing::info!(
+                tracing::debug!(
                     attacker = ?attack.attacker,
                     damage = attack.damage,
-                    "T09-041: enemy attack (logged only, no player health tracked yet)"
+                    "T09-041/T09-006: enemy attack"
                 );
+                if self.vitals.apply_damage(&self.difficulty, attack.damage) {
+                    tracing::info!(attacker = ?attack.attacker, "T09-006: the player died; respawning");
+                    self.deaths += 1;
+                    self.death_message = DEATH_MESSAGE_SECONDS;
+                    self.respawn();
+                }
             }
             self.physics.set_dynamic(self.gameplay.colliders());
         }
@@ -306,7 +343,12 @@ impl PlaySession {
         }
     }
 
-    /// Put the walker back at the level's start, walking, facing the start's heading.
+    /// Put the walker back at the level's start, walking, facing the start's heading, and give
+    /// the player a fresh [`PlayerVitals::spawn`] (T09-006): the start health/armour of the
+    /// `CChapterInfoEntity` nearest the level's own start point
+    /// ([`crate::entities::GameplayWorld::nearest_player_start`]), or
+    /// [`player::NOMINAL_HEALTH`]/[`player::DEFAULT_START_ARMOR`] without one (the procedural
+    /// test room, or a level this slice could not find a chapter info in).
     pub fn respawn(&mut self) {
         let start = self.scene.start();
         self.mode = Mode::Walk;
@@ -317,6 +359,13 @@ impl PlaySession {
         self.camera.look_at(eye + Vec3::new(-sin, 0.0, -cos));
         self.view = PlayerView::new();
         self.last_fall_damage = None;
+        let (start_health, start_armor) = self
+            .gameplay
+            .nearest_player_start(start.position)
+            .map_or((player::NOMINAL_HEALTH, player::DEFAULT_START_ARMOR), |p| {
+                (p.start_health, p.start_armor)
+            });
+        self.vitals = PlayerVitals::spawn(start_health, start_armor);
     }
 
     /// Move the walker's feet (or, flying, the camera's eyes) to `feet` at once.
@@ -402,6 +451,51 @@ impl PlaySession {
     /// How many times the walker was put back at the start after falling out.
     pub fn respawns(&self) -> u32 {
         self.respawns
+    }
+
+    /// The player's own health and armour (T09-006).
+    #[must_use]
+    pub fn vitals(&self) -> PlayerVitals {
+        self.vitals
+    }
+
+    /// Current health (T09-006): [`PlayerVitals::health`].
+    #[must_use]
+    pub fn health(&self) -> f32 {
+        self.vitals.health()
+    }
+
+    /// Current armour (T09-006): [`PlayerVitals::armor`].
+    #[must_use]
+    pub fn armor(&self) -> f32 {
+        self.vitals.armor()
+    }
+
+    /// How many times the player has died and respawned (T09-006). Distinct from
+    /// [`Self::respawns`] (falling out of the level).
+    #[must_use]
+    pub fn deaths(&self) -> u32 {
+        self.deaths
+    }
+
+    /// Whether to show a "you died" state right now (T09-006), for the HUD — cosmetic only; the
+    /// respawn itself already happened.
+    #[must_use]
+    pub fn just_died(&self) -> bool {
+        self.death_message > 0.0
+    }
+
+    /// The difficulty's own modifiers this session scales the player's incoming damage by
+    /// (T09-006, [`Self::set_difficulty`]).
+    #[must_use]
+    pub fn difficulty(&self) -> &Modifiers {
+        &self.difficulty
+    }
+
+    /// Replace the difficulty (e.g. from a campaign's own choice, or a test wanting a different
+    /// level's numbers). Does not itself change the player's current health/armour.
+    pub fn set_difficulty(&mut self, modifiers: Modifiers) {
+        self.difficulty = modifiers;
     }
 
     /// The level being played.

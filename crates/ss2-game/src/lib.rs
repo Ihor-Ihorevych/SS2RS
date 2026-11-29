@@ -14,6 +14,7 @@ pub mod hitscan_data;
 pub mod level_progress;
 pub mod physics_debug;
 pub mod play;
+pub mod player;
 pub mod player_view;
 pub mod projectile;
 pub mod projectile_data;

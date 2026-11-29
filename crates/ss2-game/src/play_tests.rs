@@ -470,3 +470,145 @@ fn the_ai_tick_is_deterministic() {
     let b = build_and_run();
     assert_eq!(a, b, "identical input must give an identical trace");
 }
+
+// ---- T09-006: player health/armour, death and respawn --------------------------------------
+
+fn chapter_info_at(s: &mut PlaySession, id: u32, at: Vec3, start_health: i64, start_armor: i64) {
+    let record = Record {
+        placement: Some(Transform::from_translation([at.x, at.y, at.z])),
+        ..Record::new(id, "CChapterInfoEntity")
+    }
+    .member(
+        "CEntityProperties",
+        "4",
+        RecordValue::Text("Chapter001".into()),
+    )
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member(
+        "CChapterInfoEntity",
+        "en_slHealth",
+        RecordValue::Int(start_health),
+    )
+    .member(
+        "CChapterInfoEntity",
+        "en_slArmor",
+        RecordValue::Int(start_armor),
+    );
+    let report = s.gameplay.spawn_records(&[record]);
+    assert_eq!(report.unknown.len(), 0, "the class is registered");
+}
+
+/// A puppet placed inside the shared AI profile's own attack range (module docs: no attack
+/// pacing debt on a fresh [`crate::ai::AiState`]) fires on the very first tick
+/// (`crate::ai::step`), and again only once the 1-second cooldown has fully elapsed — never in
+/// between — applying the spec's own armour-absorption split
+/// (`docs/re/puppet-damage.md`) to the player's health each time.
+#[test]
+fn enemy_attacks_reduce_player_health_at_the_attack_cadence() {
+    let mut s = session();
+    let cam = s.camera();
+    let close = cam.position + cam.forward() * 1.0; // well inside the 3 m attack range
+    spawn_test_puppet(&mut s, 20, close);
+
+    assert_eq!(s.health(), crate::player::NOMINAL_HEALTH);
+    assert_eq!(s.armor(), 0.0);
+
+    // First tick: the puppet is already in range and fires at once. 15 raw damage, Normal
+    // difficulty (x1), 0 armour: armourShare = floor(15*2/3) = 10 > armour(0), so all 15 come off
+    // health (`puppet-damage.md` section 2's "armour cannot cover its own share" branch).
+    s.update(&PlayInput::default(), DT);
+    assert_eq!((s.health(), s.armor()), (85.0, 0.0));
+
+    // Well under the 1 s cooldown (50 of the ~60 ticks it takes): no second attack yet.
+    for _ in 0..50 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(
+        (s.health(), s.armor()),
+        (85.0, 0.0),
+        "the cooldown has not elapsed yet"
+    );
+
+    // The cooldown elapses within the next couple of dozen ticks (float rounding near exactly
+    // 1 s means the exact tick is not worth pinning down).
+    let mut fired_again = false;
+    for _ in 0..20 {
+        s.update(&PlayInput::default(), DT);
+        if s.health() < 85.0 {
+            fired_again = true;
+            break;
+        }
+    }
+    assert!(
+        fired_again,
+        "the second attack must fire once the cooldown elapses"
+    );
+    assert_eq!((s.health(), s.armor()), (70.0, 0.0));
+    assert_eq!(s.deaths(), 0, "85 then 70 health: nowhere near dead");
+}
+
+/// A one-hit kill respawns the player at once, with the start health/armour of the
+/// `CChapterInfoEntity` nearest the level's own start point (`docs/re/player-rules.md`).
+#[test]
+fn death_from_an_enemy_attack_respawns_with_the_chapters_start_values() {
+    let mut s = session();
+    let start = s.scene().start().position;
+    chapter_info_at(&mut s, 30, start, 60, 20);
+
+    s.set_ai_profile(crate::ai::AiProfile {
+        attack_damage: 1.0e6,
+        ..crate::ai::AiProfile::default()
+    });
+    let cam = s.camera();
+    let close = cam.position + cam.forward() * 1.0;
+    spawn_test_puppet(&mut s, 31, close);
+
+    assert_eq!(s.deaths(), 0);
+    assert!(!s.just_died());
+    s.update(&PlayInput::default(), DT);
+
+    assert_eq!(
+        s.deaths(),
+        1,
+        "the massive hit must have killed and respawned the player"
+    );
+    assert!(s.vitals().is_alive(), "respawn makes them alive again");
+    assert_eq!((s.health(), s.armor()), (60.0, 20.0));
+    assert!(
+        s.just_died(),
+        "a cosmetic 'you died' state starts right away"
+    );
+    assert_eq!(s.feet(), start, "put back at the level's own start point");
+}
+
+/// A chapter info's own numbers never break the health/armour ceiling, even when the level data
+/// says otherwise (`crate::player` module docs: [`crate::player::MAX_HEALTH`]/
+/// [`crate::player::MAX_ARMOR`]).
+#[test]
+fn a_chapters_start_values_are_clamped_to_the_caps_on_respawn() {
+    let mut s = session();
+    let start = s.scene().start().position;
+    chapter_info_at(&mut s, 40, start, 9_999, 9_999);
+    s.respawn();
+    assert_eq!(
+        (s.health(), s.armor()),
+        (crate::player::MAX_HEALTH, crate::player::MAX_ARMOR)
+    );
+}
+
+/// Two identical sessions, stepped the same way through the same lethal attack, must end with
+/// bit-identical player state (no wall-clock time, no hashing order).
+#[test]
+fn enemy_attacks_on_the_player_are_deterministic() {
+    let build_and_run = || {
+        let mut s = session();
+        let cam = s.camera();
+        let close = cam.position + cam.forward() * 1.0;
+        spawn_test_puppet(&mut s, 50, close);
+        run(&mut s, &PlayInput::default(), 3.0);
+        (s.vitals(), s.deaths(), s.feet())
+    };
+    let a = build_and_run();
+    let b = build_and_run();
+    assert_eq!(a, b, "identical input must give an identical trace");
+}

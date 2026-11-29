@@ -121,6 +121,38 @@ fn picking_the_test_room_loads_it_and_walking_moves_through_it() {
     assert!(session(&a).grounded());
 }
 
+/// T09-006: the HUD shows the player's own health and armour numbers while playing, even
+/// headless (no window, no renderer) — `App::redraw`'s own `draw_hud` call does not depend on
+/// `self.renderer`.
+#[test]
+fn the_hud_shows_health_and_armor_numbers_while_playing() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    run_script(&mut a, [ScriptStep::Frame]);
+    assert_eq!(
+        session(&a).health(),
+        100.0,
+        "the test room grants no chapter info"
+    );
+    let texts: Vec<String> = a
+        .draw_list
+        .texts
+        .iter()
+        .map(|t| t.text.to_string())
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("HEALTH") && t.contains("100")),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("ARMOR") && t.contains('0')),
+        "{texts:?}"
+    );
+}
+
 #[test]
 fn scroll_switch_request_maps_up_to_next_down_to_previous_and_zero_to_nothing() {
     assert_eq!(scroll_switch_request(1.0), Some(SwitchRequest::Next));

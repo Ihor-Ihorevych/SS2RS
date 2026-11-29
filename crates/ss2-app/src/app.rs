@@ -810,10 +810,24 @@ impl App {
                         tracing::warn!(error = %e, "viewmodel weapon not drawn");
                     }
                 }
+                // T09-006: the current weapon's own ammunition kind and count, when there is a
+                // weapon inventory and `vfs` to look its ammo kind up from (`WeaponData::
+                // ammo_kind`); `None` for the Colt/saw (no ammo kind) and without game data.
+                let current_weapon = playing.weapons.as_ref().and_then(PlayerWeapons::current);
+                let ammo_label = current_weapon.and_then(|index| {
+                    let vfs = self.levels.vfs()?;
+                    let kind = playing.weapon_cache.get(vfs, index)?.ammo_kind?;
+                    let count = playing.weapons.as_ref()?.ammo().count(kind);
+                    Some((format!("{kind:?}").to_uppercase(), count))
+                });
                 draw_hud(
                     &mut self.draw_list,
                     &playing.name,
                     playing.session.mode() == Mode::Fly,
+                    playing.session.health(),
+                    playing.session.armor(),
+                    ammo_label.as_ref().map(|(k, c)| (k.as_str(), *c)),
+                    playing.session.just_died(),
                 );
                 // T09-039: a cross per live projectile (depth-tested) and a fading cross per
                 // hitscan/explosion impact (always on top), freshly drawn from the session's own
