@@ -270,9 +270,11 @@ const HINT: Color = Color([0.85, 0.85, 0.9, 1.0]);
 /// HUD (T09-006): the player's current health and armour, the current weapon's ammunition count
 /// when `ammo` names one, a score line (T09-050, `ss2_game::play::PlaySession::game_mode`'s own
 /// `score()`) and a lives counter (T09-054, the same `game_mode`'s `lives_left()`; `None` while
-/// the mode plays without lives), and a "YOU DIED" line while `just_died` (cosmetic only — the
-/// respawn has already happened by the time this is drawn,
-/// `ss2_game::play::PlaySession::just_died`).
+/// the mode plays without lives), a power-ups line (T09-049, `ss2_game::play::PlaySession::
+/// active_power_ups`: one `NAME Ns` entry per active power-up, empty line when none are active —
+/// `power_ups` is already that call's own result, this function draws it and does not touch the
+/// session), and a "YOU DIED" line while `just_died` (cosmetic only — the respawn has already
+/// happened by the time this is drawn, `ss2_game::play::PlaySession::just_died`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_hud(
     out: &mut DrawList,
@@ -283,6 +285,7 @@ pub(crate) fn draw_hud(
     ammo: Option<(&str, u32)>,
     score: i64,
     lives: Option<u32>,
+    power_ups: &[(&str, f32)],
     just_died: bool,
 ) {
     out.clear();
@@ -317,6 +320,26 @@ pub(crate) fn draw_hud(
         color: theme::TEXT,
         align: TextAlign::Left,
     });
+    // T09-049: one "NAME Ns" entry per active power-up (`docs/re/hud-classes-simple.md`'s own
+    // `CPowerUpHudElement`: "the remaining seconds as text") — nothing drawn while none are
+    // active, same convention as the lives counter above.
+    if !power_ups.is_empty() {
+        let line = power_ups
+            .iter()
+            .map(|(name, seconds_left)| format!("{name} {seconds_left:.0}s"))
+            .collect::<Vec<_>>()
+            .join("   ");
+        out.texts.push(TextRun {
+            pos: Vec2 {
+                x: 24.0,
+                y: CANVAS_H - 128.0,
+            },
+            text: Cow::Owned(line),
+            size: 26.0,
+            color: theme::FOCUSED,
+            align: TextAlign::Left,
+        });
+    }
     if just_died {
         out.texts.push(TextRun {
             pos: Vec2 {
@@ -411,9 +434,31 @@ mod tests {
     #[test]
     fn the_hud_names_the_level_and_the_mode() {
         let mut list = DrawList::default();
-        draw_hud(&mut list, "Jungle", true, 100.0, 0.0, None, 0, None, false);
+        draw_hud(
+            &mut list,
+            "Jungle",
+            true,
+            100.0,
+            0.0,
+            None,
+            0,
+            None,
+            &[],
+            false,
+        );
         assert!(list.texts[0].text.contains("Jungle") && list.texts[0].text.contains("FLY"));
-        draw_hud(&mut list, "Jungle", false, 100.0, 0.0, None, 0, None, false);
+        draw_hud(
+            &mut list,
+            "Jungle",
+            false,
+            100.0,
+            0.0,
+            None,
+            0,
+            None,
+            &[],
+            false,
+        );
         assert_eq!(list.texts.len(), 2, "cleared first, plus the vitals line");
         assert!(list.texts[0].text.contains("WALK"));
     }
@@ -430,6 +475,7 @@ mod tests {
             Some(("ROCKETS", 12)),
             0,
             None,
+            &[],
             false,
         );
         let vitals = &list.texts[1].text;
@@ -441,7 +487,18 @@ mod tests {
         );
         assert_eq!(list.texts.len(), 2, "no death message yet");
 
-        draw_hud(&mut list, "Jungle", false, 0.0, 0.0, None, 0, None, true);
+        draw_hud(
+            &mut list,
+            "Jungle",
+            false,
+            0.0,
+            0.0,
+            None,
+            0,
+            None,
+            &[],
+            true,
+        );
         assert!(
             list.texts.iter().any(|t| t.text == "YOU DIED"),
             "a death message is drawn while just_died"
@@ -461,12 +518,24 @@ mod tests {
             None,
             0,
             Some(2),
+            &[],
             false,
         );
         let vitals = &list.texts[1].text;
         assert!(vitals.contains("LIVES") && vitals.contains('2'), "{vitals}");
 
-        draw_hud(&mut list, "Jungle", false, 100.0, 0.0, None, 0, None, false);
+        draw_hud(
+            &mut list,
+            "Jungle",
+            false,
+            100.0,
+            0.0,
+            None,
+            0,
+            None,
+            &[],
+            false,
+        );
         let vitals = &list.texts[1].text;
         assert!(
             !vitals.contains("LIVES"),
@@ -479,12 +548,62 @@ mod tests {
     fn the_hud_shows_the_score() {
         let mut list = DrawList::default();
         draw_hud(
-            &mut list, "Jungle", false, 100.0, 0.0, None, 12_345, None, false,
+            &mut list,
+            "Jungle",
+            false,
+            100.0,
+            0.0,
+            None,
+            12_345,
+            None,
+            &[],
+            false,
         );
         let vitals = &list.texts[1].text;
         assert!(
             vitals.contains("SCORE") && vitals.contains("12345"),
             "{vitals}"
+        );
+    }
+
+    /// T09-049: the HUD's power-up line, from `PlaySession::active_power_ups`.
+    #[test]
+    fn the_hud_shows_active_power_ups_with_seconds_left() {
+        let mut list = DrawList::default();
+        draw_hud(
+            &mut list,
+            "Jungle",
+            false,
+            100.0,
+            0.0,
+            None,
+            0,
+            None,
+            &[("SPEED", 42.4), ("INVULNERABILITY", 7.9)],
+            false,
+        );
+        let line = &list.texts[2].text;
+        assert!(
+            line.contains("SPEED") && line.contains("42s") && line.contains("INVULNERABILITY"),
+            "{line}"
+        );
+
+        draw_hud(
+            &mut list,
+            "Jungle",
+            false,
+            100.0,
+            0.0,
+            None,
+            0,
+            None,
+            &[],
+            false,
+        );
+        assert_eq!(
+            list.texts.len(),
+            2,
+            "no power-up line at all when none are active"
         );
     }
 }

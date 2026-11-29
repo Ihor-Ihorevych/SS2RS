@@ -907,6 +907,14 @@ impl App {
                     let count = playing.weapons.as_ref()?.ammo().count(kind);
                     Some((format!("{kind:?}").to_uppercase(), count))
                 });
+                // T09-049: one (name, seconds-left) pair per active power-up
+                // (`ss2_game::play::PlaySession::active_power_ups`), for the HUD's own line.
+                let power_ups: Vec<(&str, f32)> = playing
+                    .session
+                    .active_power_ups()
+                    .into_iter()
+                    .map(|(index, left)| (index.hud_name(), left))
+                    .collect();
                 draw_hud(
                     &mut self.draw_list,
                     &playing.name,
@@ -916,6 +924,7 @@ impl App {
                     ammo_label.as_ref().map(|(k, c)| (k.as_str(), *c)),
                     playing.session.game_mode().score(),
                     playing.session.game_mode().lives_left(),
+                    &power_ups,
                     playing.session.just_died(),
                 );
                 // T09-039: a cross per live projectile (depth-tested) and a fading cross per

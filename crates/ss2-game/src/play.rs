@@ -11,6 +11,14 @@
 //!   is. Crouch and sprint have no effect while flying (`boost` already covers "faster flying").
 //!
 //! A walker that falls far below the level is put back at the start.
+//!
+//! **Power-ups** (T09-049, `crate::power_ups` module docs): a pickup starts/extends one of the
+//! seven timers; speed and jump feed [`WalkInput::speed_multiplier`]/`jump_multiplier` above,
+//! serious damage scales [`PlaySession::fire_weapon_shot`]'s own `damage_multiplier`, serious
+//! score scales every `PlaySession::scored` credit, invulnerability short-circuits
+//! `PlaySession::apply_damage_to_player` entirely, and invisibility empties the position list
+//! [`PlaySession::update`] hands the AI each tick. [`PlaySession::active_power_ups`] is the HUD's
+//! own read.
 
 use std::sync::Arc;
 
@@ -29,9 +37,10 @@ use crate::difficulty::{Difficulty, DifficultyTable, Modifiers};
 use crate::entities::{GameplayError, GameplayWorld};
 use crate::freefly::{FreeFlyCamera, FreeFlyConfig, FreeFlyInput};
 use crate::hitscan::ScatterLcg;
-use crate::items::{ItemEffect, PickedUp, PlayerPickups};
+use crate::items::{ItemEffect, PickedUp, PlayerPickups, PowerUpIndex};
 use crate::player::{self, PlayerVitals};
 use crate::player_view::{PlayerView, PlayerViewInput, main_view_fov_y};
+use crate::power_ups::{self, PowerUpTimers};
 use crate::projectile::{
     self, DamageTarget, DamageType, Explosion, ProjectileSpawn, ProjectileWorld, TargetId,
 };
@@ -188,6 +197,14 @@ pub struct PlaySession {
     /// [`Self::update`]'s own `dt` — not wall-clock time, so it only grows while something
     /// actually calls `update`, exactly matching the HUD's/caller's own notion of "played".
     play_time: f32,
+    /// The seven power-up timers (T09-049, `crate::power_ups` module docs): each pickup
+    /// ([`Self::collect_pickups`]) calls [`PowerUpTimers::receive`] at [`Self::play_time`]; every
+    /// effect below reads [`PowerUpTimers::is_active`] at the same clock. Like
+    /// [`Self::pickups`], this does **not** reset on [`Self::respawn`] — a death does not cancel
+    /// a running power-up (no spec rule says otherwise; `DropActivePowerUps` is the original's
+    /// own on-death rule, not modelled, module docs of `crate::power_ups`: no drop mechanic
+    /// exists here at all).
+    power_ups: PowerUpTimers,
 }
 
 impl PlaySession {
@@ -222,6 +239,7 @@ impl PlaySession {
             pickups: PlayerPickups::new(),
             kills: 0,
             play_time: 0.0,
+            power_ups: PowerUpTimers::new(),
         };
         session.respawn();
         session
@@ -319,10 +337,10 @@ impl PlaySession {
             drop(targets);
             // T09-050: credit each kill's own `GetKillScore` (`crate::kill_score` module docs)
             // *before* `sync_deaths` destroys the puppet below — `kill_score_of` needs it still
-            // here to look up.
+            // here to look up. T09-049: `Self::scored` applies "serious score" on top.
             for kill in &self.last_kills {
                 let score = self.gameplay.kill_score_of(kill.victim);
-                self.game_mode.add_score(score);
+                self.game_mode.add_score(self.scored(score));
                 self.kills += 1;
             }
             if self.gameplay.sync_deaths() > 0 {
@@ -374,7 +392,17 @@ impl PlaySession {
         // "foe's last seen position" model, not a same-tick lookahead). The player's own
         // position is the camera's (the eye, in both walk and fly mode), not the walker's feet.
         if self.gameplay.puppet_count() > 0 {
-            let player_positions = [self.camera.position()];
+            // T09-049: "invisibility" (`crate::power_ups` module docs' own "inferred mechanism" —
+            // `foe-manager-numbers.md`'s cheat of the same name refuses the player as a target
+            // entirely) — no position at all is handed to `think_ai`, so no puppet can ever
+            // choose the player this tick, not even one already in `AiPhase::Chase`/`Attack`
+            // from an earlier tick (its own target position is simply not refreshed).
+            let player_positions: Vec<Vec3> = if self.is_power_up_active(PowerUpIndex::Invisibility)
+            {
+                Vec::new()
+            } else {
+                vec![self.camera.position()]
+            };
             let attacks =
                 self.gameplay
                     .think_ai(&self.physics, &player_positions, &self.ai_profile, dt);
@@ -504,6 +532,19 @@ impl PlaySession {
                     // (`crate::rules` module docs); gate the input on it here so the walker
                     // itself (T09-007) never has to know about game rules.
                     sprint: input.sprint && self.game_mode.rules().sprint_enabled(),
+                    // T09-049: "serious speed"/"serious jump" (`crate::power_ups` module docs) —
+                    // resolved here, once per tick, so the walker itself never has to know about
+                    // power-ups either, same convention as sprint just above.
+                    speed_multiplier: if self.is_power_up_active(PowerUpIndex::Speed) {
+                        power_ups::SPEED_MULTIPLIER
+                    } else {
+                        1.0
+                    },
+                    jump_multiplier: if self.is_power_up_active(PowerUpIndex::Jump) {
+                        power_ups::JUMP_SPEED_MULTIPLIER
+                    } else {
+                        1.0
+                    },
                 };
                 let gravity = self.scene.gravity;
                 self.walker
@@ -543,7 +584,16 @@ impl PlaySession {
     /// fatal hit, count the death and either respawn at once or end the game
     /// ([`crate::rules::GameMode::on_player_death`]). Shared by a melee hit and a ranged shot's
     /// own arrival (T09-048) so the two paths cannot drift apart.
+    ///
+    /// **T09-049: invulnerability.** `docs/re/players-session-classes.md` section 7.2's own
+    /// `IsInvulnerable`: active while [`PowerUpIndex::Invulnerability`] is, or for a short grace
+    /// period after leaving a ride (no vehicles exist in this engine, so that second half never
+    /// applies here) — while it is, this whole call is a complete no-op: no health/armour
+    /// change, no knockback, no death, exactly as if `damage` had never arrived.
     fn apply_damage_to_player(&mut self, damage: Damage) {
+        if self.is_power_up_active(PowerUpIndex::Invulnerability) {
+            return;
+        }
         let outcome = self
             .vitals
             .receive(self.game_mode.rules().modifiers(), &damage);
@@ -699,6 +749,33 @@ impl PlaySession {
         &self.pickups
     }
 
+    /// Whether power-up `index` is active right now (T09-049, `crate::power_ups` module docs);
+    /// every effect below ([`Self::update`], [`Self::fire_weapon_shot`],
+    /// `Self::apply_damage_to_player`, `Self::scored`) reads this same clock.
+    #[must_use]
+    pub fn is_power_up_active(&self, index: PowerUpIndex) -> bool {
+        self.power_ups.is_active(index, self.play_time)
+    }
+
+    /// Every active power-up with its own seconds left (T09-049), in `PowerUpIndex::ALL` order,
+    /// for a HUD (`docs/re/hud-classes-simple.md`'s own `CPowerUpHudElement` family).
+    #[must_use]
+    pub fn active_power_ups(&self) -> Vec<(PowerUpIndex, f32)> {
+        self.power_ups.active(self.play_time)
+    }
+
+    /// `delta` scaled by [`power_ups::SCORE_MULTIPLIER`] while [`PowerUpIndex::Score`] is active
+    /// (T09-049: `ggp_slSeriousScoreMultiplier`, `crate::power_ups` module docs) — every score
+    /// credit this session hands to [`Self::game_mode`]'s own `add_score` goes through this
+    /// first, so a kill or a pickup made during "serious score" is worth five times as much.
+    fn scored(&self, delta: i64) -> i64 {
+        if self.is_power_up_active(PowerUpIndex::Score) {
+            delta.saturating_mul(power_ups::SCORE_MULTIPLIER)
+        } else {
+            delta
+        }
+    }
+
     /// Touch every item pickup within reach of the player's own position
     /// ([`PlaySession::camera`]'s placement, the same point `PlaySession::update`'s own AI
     /// perception already uses as "where the player is"): grants health/armour/treasure/life/
@@ -727,7 +804,14 @@ impl PlaySession {
             weapons,
         );
         for p in &picked {
-            self.game_mode.add_score(i64::from(p.score));
+            self.game_mode.add_score(self.scored(i64::from(p.score)));
+            if let ItemEffect::PowerUp(index) = p.effect {
+                // T09-049: start/extend this power-up's own timer ("later end time wins",
+                // `crate::power_ups` module docs) — no deathmatch mode exists yet
+                // (`crate::rules` module docs), so this is always the single-player duration,
+                // same convention as `crate::damage::ReceiveContext::single_player`.
+                self.power_ups.receive(index, self.play_time, false);
+            }
             if p.effect == ItemEffect::Life {
                 self.game_mode.grant_life(1);
             }
@@ -848,8 +932,9 @@ impl PlaySession {
     /// Fire `weapon_index`'s shot (T09-035: `WeaponEvent::Fired`'s own `count`/`fire_power`,
     /// `crate::weapon_fire` module docs for the fire-power split) from the player's own eye
     /// ([`PlaySession::camera`]'s placement — [`crate::weapon_fire`] module docs on why this is
-    /// not the muzzle), as [`PLAYER_TARGET`] with no serious-damage multiplier (`1.0`: the
-    /// power-up is not modelled yet) and no collider of its own to exclude (the player is not a
+    /// not the muzzle), as [`PLAYER_TARGET`] with the "serious damage" power-up's own multiplier
+    /// (T09-049, `crate::power_ups::damage_multiplier`; `1.0` while it is not active) and no
+    /// collider of its own to exclude (the player is not a
     /// [`ss2_physics::query::DynamicCollider`] of this session's own collision world — there is
     /// nothing to exclude). A hitscan weapon casts its rays and damages whatever `targets` its
     /// pellets hit, plus (T09-001) every living puppet this session's own
@@ -875,6 +960,13 @@ impl PlaySession {
             position: camera.position,
             orientation: camera.rotation,
         };
+        // T09-049: the player's own outgoing-damage multiplier while "serious damage" is active
+        // (`crate::power_ups::damage_multiplier`'s own single-player/deathmatch split).
+        let damage_multiplier = if self.is_power_up_active(PowerUpIndex::Damage) {
+            power_ups::damage_multiplier(deathmatch)
+        } else {
+            1.0
+        };
         // T09-001: the session's own puppets are always in the fight, on top of whatever
         // `targets` the caller tracks itself (disjoint fields of `self`, borrowed separately so
         // this does not conflict with `&self.physics`/`&mut self.projectiles` below).
@@ -889,7 +981,7 @@ impl PlaySession {
             placement,
             PLAYER_TARGET,
             None,
-            1.0,
+            damage_multiplier,
             deathmatch,
             &mut self.scatter_rng,
             vfs,
@@ -903,7 +995,7 @@ impl PlaySession {
         // reason: `kill_score_of` needs the puppet still here).
         for kill in &outcome.kills {
             let score = self.gameplay.kill_score_of(kill.victim);
-            self.game_mode.add_score(score);
+            self.game_mode.add_score(self.scored(score));
             self.kills += 1;
         }
         if self.gameplay.sync_deaths() > 0 {

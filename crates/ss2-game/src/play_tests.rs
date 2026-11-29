@@ -1076,3 +1076,362 @@ fn score_and_stats_are_deterministic() {
     };
     assert_eq!(run(), run());
 }
+
+// ---- T09-049: power-ups, end to end ------------------------------------------------------------
+
+/// A power-up item record of `class` at `position` (`item-classes-vitals.md` section 5's own
+/// class names, `crate::items::effect_for_class`'s own mapping — same shape as
+/// [`life_item_record`]).
+fn power_up_item_record(id: u32, class: &str, position: Vec3) -> Record {
+    Record {
+        placement: Some(Transform::from_translation([
+            position.x, position.y, position.z,
+        ])),
+        ..Record::new(id, class)
+    }
+    .member("CEntityProperties", "4", RecordValue::Text(class.into()))
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+}
+
+/// The deliverable the task names explicitly: a real pickup, through the real
+/// [`PlaySession::collect_pickups`] call site, measurably speeds up the walker — not just the
+/// `ss2-physics`-level unit test of `WalkInput::speed_multiplier` in isolation.
+#[test]
+fn picking_up_the_speed_power_up_speeds_up_the_walker() {
+    let mut baseline = session();
+    run(&mut baseline, &forward(), 0.6);
+    let normal = forward_distance(&baseline);
+
+    let mut s = session();
+    let at = s.camera().position;
+    let report =
+        s.gameplay
+            .spawn_records(&[power_up_item_record(1, "CSpeedPowerUpItemEntity", at)]);
+    assert_eq!(report.unknown.len(), 0, "the class is registered");
+    let picked = s.collect_pickups(None);
+    assert_eq!(picked.len(), 1);
+    assert!(s.is_power_up_active(PowerUpIndex::Speed));
+
+    run(&mut s, &forward(), 0.6);
+    let fast = forward_distance(&s);
+    // Not quite the full ×2.0 over a short 0.6 s window (the acceleration ramp to the doubled
+    // target speed itself takes longer in absolute terms — `WalkConfig::PROVISIONAL`'s own
+    // `accel` is not scaled by the power-up) — clearly faster is enough to prove the wiring.
+    assert!(
+        fast > normal * 1.5,
+        "fast {fast} vs normal {normal} (×{} expected at full speed)",
+        power_ups::SPEED_MULTIPLIER
+    );
+}
+
+/// Jump height at the session level (the physics-level `a_power_up_jump_multiplier_...` test in
+/// `ss2_physics::controller` already covers the walker's own arithmetic in isolation; this is the
+/// same effect reached through a real pickup).
+#[test]
+fn picking_up_the_jump_power_up_raises_the_jump_apex() {
+    let mut normal = session();
+    run(&mut normal, &PlayInput::default(), 0.2);
+    normal.update(
+        &PlayInput {
+            jump: true,
+            ..PlayInput::default()
+        },
+        DT,
+    );
+    let mut normal_apex: f32 = 0.0;
+    for _ in 0..90 {
+        normal.update(&PlayInput::default(), DT);
+        normal_apex = normal_apex.max(normal.feet().y);
+    }
+
+    let mut s = session();
+    let at = s.camera().position;
+    let report = s
+        .gameplay
+        .spawn_records(&[power_up_item_record(1, "CSeriousJumpItemEntity", at)]);
+    assert_eq!(report.unknown.len(), 0);
+    s.collect_pickups(None);
+    assert!(s.is_power_up_active(PowerUpIndex::Jump));
+
+    run(&mut s, &PlayInput::default(), 0.2);
+    s.update(
+        &PlayInput {
+            jump: true,
+            ..PlayInput::default()
+        },
+        DT,
+    );
+    let mut boosted_apex: f32 = 0.0;
+    for _ in 0..90 {
+        s.update(&PlayInput::default(), DT);
+        boosted_apex = boosted_apex.max(s.feet().y);
+    }
+    assert!(
+        boosted_apex > normal_apex * 1.5,
+        "boosted {boosted_apex} vs normal {normal_apex}"
+    );
+}
+
+/// "Serious damage" (`crate::power_ups::damage_multiplier`): the exact same Colt shot, through the
+/// exact same [`PlaySession::fire_weapon_shot`] call site, costs a puppet roughly four times the
+/// health while the power-up is active (single player: `damage_multiplier(false) == 4.0`).
+#[test]
+fn a_serious_damage_pickup_multiplies_the_players_own_outgoing_damage() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+
+    let shoot_once = |powered: bool| {
+        let mut s = session();
+        let cam = s.camera();
+        let ahead = cam.position + cam.forward() * 2.0;
+        let id = spawn_test_puppet(&mut s, 1, ahead);
+        s.gameplay.puppet_mut(id).unwrap().health = 1_000.0;
+        if powered {
+            let report = s.gameplay.spawn_records(&[power_up_item_record(
+                2,
+                "CSeriousDamageItemEntity",
+                cam.position,
+            )]);
+            assert_eq!(report.unknown.len(), 0);
+            s.collect_pickups(None);
+            assert!(s.is_power_up_active(PowerUpIndex::Damage));
+        }
+        let mut no_targets: [&mut dyn DamageTarget; 0] = [];
+        s.fire_weapon_shot(12, 0.0, 1, false, &vfs, &mut no_targets)
+            .expect("the Colt is a real hitscan weapon");
+        1_000.0 - s.gameplay.puppet(id).expect("still alive").health
+    };
+
+    let normal_loss = shoot_once(false);
+    let powered_loss = shoot_once(true);
+    assert!(normal_loss > 0.0, "the Colt must deal some damage at all");
+    assert!(
+        (powered_loss / normal_loss - 4.0).abs() < 0.5,
+        "powered {powered_loss} vs normal {normal_loss} (×4 expected in single player)"
+    );
+}
+
+/// "Serious score" (`ggp_slSeriousScoreMultiplier` = 5, `crate::power_ups` module docs): the
+/// power-up's own pickup score is credited unmultiplied (it is what *starts* the multiplier, not
+/// a beneficiary of it — same order the original's `OnPicked` then `ReceivePowerUp` implies), but
+/// a second pickup collected afterwards, while the power-up is active, scores five times its own
+/// fixed amount.
+#[test]
+fn a_serious_score_pickup_multiplies_later_score_but_not_its_own() {
+    let mut s = session();
+    let at = s.camera().position;
+    let report =
+        s.gameplay
+            .spawn_records(&[power_up_item_record(1, "CSeriousScoreItemEntity", at)]);
+    assert_eq!(report.unknown.len(), 0);
+    let picked = s.collect_pickups(None);
+    assert_eq!(picked.len(), 1);
+    assert_eq!(
+        s.game_mode().score(),
+        50,
+        "the power-up's own fixed pickup score (item-classes.md rule 7), unmultiplied"
+    );
+    assert!(s.is_power_up_active(PowerUpIndex::Score));
+
+    let report = s.gameplay.spawn_records(&[Record {
+        placement: Some(Transform::from_translation([at.x, at.y, at.z])),
+        ..Record::new(2, "STreasureItemSEntity")
+    }
+    .member(
+        "CEntityProperties",
+        "4",
+        RecordValue::Text("STreasureItemSEntity".into()),
+    )
+    .member("CEntity", "1", RecordValue::Int(2))]);
+    assert_eq!(report.unknown.len(), 0);
+    let picked = s.collect_pickups(None);
+    assert_eq!(picked.len(), 1);
+    assert_eq!(
+        s.game_mode().score(),
+        50 + 100 * power_ups::SCORE_MULTIPLIER,
+        "the treasure's own 100 points, times 5, on top of the power-up's own unmultiplied 50"
+    );
+}
+
+/// Invulnerability (`docs/re/players-session-classes.md` section 7.2's own `IsInvulnerable`):
+/// while active, a hit that would otherwise be fatal changes nothing at all.
+#[test]
+fn invulnerability_blocks_even_a_fatal_hit() {
+    let mut s = session();
+    s.power_ups
+        .receive(PowerUpIndex::Invulnerability, s.stats().time, false);
+    assert!(s.is_power_up_active(PowerUpIndex::Invulnerability));
+    let before = s.vitals();
+
+    s.apply_damage_to_player(Damage {
+        amount: 10_000.0,
+        damage_type: DamageType::Unset,
+        dealer: Dealer::World,
+        direction: Vec3::NEG_Z,
+        point: Vec3::ZERO,
+    });
+
+    assert_eq!(s.vitals(), before, "no health/armour change at all");
+    assert!(s.vitals().is_alive());
+    assert_eq!(s.deaths(), 0);
+}
+
+/// Invisibility (`crate::power_ups` module docs' own "inferred mechanism"): a puppet placed well
+/// within both sight and attack range, which would otherwise attack on the very first tick
+/// (`a_visible_puppet_chases_the_player_and_stops_at_attack_range`'s own baseline), never even
+/// notices the player while the power-up is active.
+#[test]
+fn invisibility_hides_the_player_from_every_puppets_ai() {
+    let mut s = session();
+    let cam = s.camera();
+    let close = cam.position + cam.forward() * 1.0;
+    let id = spawn_test_puppet(&mut s, 1, close);
+    s.power_ups
+        .receive(PowerUpIndex::Invisibility, s.stats().time, false);
+    assert!(s.is_power_up_active(PowerUpIndex::Invisibility));
+
+    run(&mut s, &PlayInput::default(), 1.0);
+
+    let puppet = s.gameplay().puppet(id).expect("still alive");
+    assert_eq!(
+        puppet.ai.phase,
+        AiPhase::Idle,
+        "a puppet this close would otherwise attack at once"
+    );
+    assert_eq!(
+        s.health(),
+        crate::player::NOMINAL_HEALTH,
+        "never attacked, so never damaged"
+    );
+}
+
+/// Strength (`crate::power_ups` module docs: "open — labelled, not guessed"): the timer still
+/// starts and counts down like every other power-up, but no known gameplay effect is applied —
+/// this test is the label, not a guess at what the effect should be.
+#[test]
+fn strength_starts_its_timer_but_has_no_modelled_gameplay_effect() {
+    let mut s = session();
+    let at = s.camera().position;
+    let report = s
+        .gameplay
+        .spawn_records(&[power_up_item_record(1, "CPowerUpItemEntity", at)]);
+    assert_eq!(report.unknown.len(), 0);
+    s.collect_pickups(None);
+    assert!(s.is_power_up_active(PowerUpIndex::Strength));
+    let active = s.active_power_ups();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].0, PowerUpIndex::Strength);
+    assert!((active[0].1 - 60.0).abs() < 0.1);
+
+    // No speed/jump/damage-multiplier change: walking forward covers the plain, unboosted
+    // distance, same as a fresh session with nothing picked up at all.
+    let mut baseline = session();
+    run(&mut baseline, &forward(), 0.6);
+    run(&mut s, &forward(), 0.6);
+    assert!(
+        (forward_distance(&s) - forward_distance(&baseline)).abs() < 0.2,
+        "{} vs {}",
+        forward_distance(&s),
+        forward_distance(&baseline)
+    );
+}
+
+/// The "later end time wins" rule (`crate::power_ups` module docs), reached through the real
+/// pickup call site rather than `power_ups::PowerUpTimers` directly: picking up the same power-up
+/// again while it is already running extends the timer instead of restarting or shortening it.
+#[test]
+fn a_second_pickup_of_the_same_power_up_extends_rather_than_restarts() {
+    let mut s = session();
+    let at = s.camera().position;
+    let report = s.gameplay.spawn_records(&[power_up_item_record(
+        1,
+        "CInvulnerabilityPowerUpItemEntity",
+        at,
+    )]);
+    assert_eq!(report.unknown.len(), 0);
+    s.collect_pickups(None);
+    let first_left = s
+        .active_power_ups()
+        .into_iter()
+        .find(|(i, _)| *i == PowerUpIndex::Invulnerability)
+        .map(|(_, left)| left)
+        .expect("active right after the pickup");
+    assert!((first_left - 60.0).abs() < 0.1);
+
+    // Run the clock forward, then pick up a second one of the same class.
+    run(&mut s, &PlayInput::default(), 10.0);
+    let report = s.gameplay.spawn_records(&[power_up_item_record(
+        2,
+        "CInvulnerabilityPowerUpItemEntity",
+        at,
+    )]);
+    assert_eq!(report.unknown.len(), 0);
+    s.collect_pickups(None);
+    let second_left = s
+        .active_power_ups()
+        .into_iter()
+        .find(|(i, _)| *i == PowerUpIndex::Invulnerability)
+        .map(|(_, left)| left)
+        .expect("still active");
+    assert!(
+        (second_left - 60.0).abs() < 0.2,
+        "extended back to a fresh 60 s, not left at ~50 s: {second_left}"
+    );
+}
+
+/// A timer actually expires: once its own duration has passed with no further pickup, the
+/// power-up stops applying its effect (here: the walker's own speed drops back to normal).
+#[test]
+fn a_power_up_timer_expires_and_the_effect_stops() {
+    let mut s = session();
+    let at = s.camera().position;
+    let report =
+        s.gameplay
+            .spawn_records(&[power_up_item_record(1, "CSpeedPowerUpItemEntity", at)]);
+    assert_eq!(report.unknown.len(), 0);
+    s.collect_pickups(None);
+    assert!(s.is_power_up_active(PowerUpIndex::Speed));
+
+    // Single player duration is 60 s (`crate::power_ups::duration_seconds`); run well past it.
+    run(&mut s, &PlayInput::default(), 61.0);
+    assert!(
+        !s.is_power_up_active(PowerUpIndex::Speed),
+        "expired after its own 60 s duration"
+    );
+    assert!(s.active_power_ups().is_empty());
+}
+
+/// The same pickup-and-play sequence (speed pickup, walk, jump, a Colt shot) run twice from a
+/// fresh session gives exactly the same walker trace, health and power-up state both times.
+#[test]
+fn power_up_effects_are_deterministic() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+
+    let run_once = || {
+        let mut s = session();
+        let at = s.camera().position;
+        let _ = s
+            .gameplay
+            .spawn_records(&[power_up_item_record(1, "CSpeedPowerUpItemEntity", at)]);
+        s.collect_pickups(None);
+        run(&mut s, &forward(), 0.3);
+        s.update(
+            &PlayInput {
+                jump: true,
+                ..PlayInput::default()
+            },
+            DT,
+        );
+        run(&mut s, &PlayInput::default(), 0.3);
+        let mut no_targets: [&mut dyn DamageTarget; 0] = [];
+        let _ = s.fire_weapon_shot(12, 0.0, 1, false, &vfs, &mut no_targets);
+        (
+            s.feet(),
+            s.vitals(),
+            s.active_power_ups(),
+            s.game_mode().score(),
+        )
+    };
+    assert_eq!(run_once(), run_once());
+}

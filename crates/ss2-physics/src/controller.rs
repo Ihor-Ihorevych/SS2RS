@@ -153,7 +153,12 @@ impl WalkConfig {
 }
 
 /// What the player asks for this frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+///
+/// [`Self::default`] is a hand-written `impl`, not derived: `speed_multiplier`/`jump_multiplier`
+/// (T09-049) default to **1.0**, not `f32`'s own zero, so every existing caller that builds a
+/// `WalkInput` with `..WalkInput::default()` (this crate's own tests, this module's own doctest)
+/// keeps moving/jumping at its usual rate without naming either field.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WalkInput {
     /// Wished direction relative to the heading: `x` right, `y` forward; longer than 1 is cut.
     pub wish: Vec2,
@@ -167,6 +172,33 @@ pub struct WalkInput {
     /// Sprint (T09-007): `×`[`WalkConfig::sprint_multiplier`] on the ground speed, ignored while
     /// crouched (`docs/re/player-movement-constants.md`'s `GetSpeedMultiplier` reading).
     pub sprint: bool,
+    /// Extra ground-speed multiplier on top of sprint (T09-049, `ss2_game::power_ups`'s own
+    /// "serious speed" `SPEED_MULTIPLIER`): the caller resolves whether the power-up is active
+    /// and for how much longer; this field is just the resulting number, 1.0 doing nothing. Not
+    /// gated off while crouched (no spec rule says the power-up should be, unlike sprint).
+    pub speed_multiplier: f32,
+    /// Extra multiplier on [`WalkConfig::jump_speed`] (T09-049, `ss2_game::power_ups`'s own
+    /// "serious jump" `JUMP_SPEED_MULTIPLIER`), 1.0 doing nothing. The original's own "serious
+    /// jump" power-up also substitutes the short air-control window's three numbers
+    /// (module docs, "Air control"), which this controller does not model at all, power-up or
+    /// not — only the jump speed itself is applied here.
+    pub jump_multiplier: f32,
+}
+
+impl Default for WalkInput {
+    /// Module docs: every field zero/false/no-op except the two multipliers, which default to
+    /// 1.0.
+    fn default() -> Self {
+        Self {
+            wish: Vec2::ZERO,
+            yaw: 0.0,
+            jump: false,
+            crouch: false,
+            sprint: false,
+            speed_multiplier: 1.0,
+            jump_multiplier: 1.0,
+        }
+    }
 }
 
 /// A footstep that happened during one [`Walker::step`] call (T09-007), for audio later — no
@@ -326,10 +358,18 @@ impl Walker {
         } else {
             1.0
         };
+        // T09-049: the "serious speed" power-up multiplier, on top of sprint (module docs on
+        // `WalkInput::speed_multiplier`: not gated off while crouched, unlike sprint).
+        let power_up_speed = if input.speed_multiplier.is_finite() && input.speed_multiplier > 0.0 {
+            input.speed_multiplier
+        } else {
+            1.0
+        };
         let (sin, cos) = input.yaw.sin_cos();
         let forward = Vec3::new(-sin, 0.0, -cos);
         let right = Vec3::new(cos, 0.0, -sin);
-        let target = (right * wish.x + forward * wish.y) * cfg.speed * sprint_factor;
+        let target =
+            (right * wish.x + forward * wish.y) * cfg.speed * sprint_factor * power_up_speed;
         let horizontal = Vec3::new(self.velocity.x, 0.0, self.velocity.z);
         let horizontal = if self.grounded {
             let rate = if wish == Vec2::ZERO {
@@ -348,7 +388,15 @@ impl Walker {
 
         let mut jumped = false;
         if self.grounded && *jump {
-            self.velocity.y = cfg.jump_speed;
+            // T09-049: the "serious jump" power-up multiplier on the jump-up speed only (module
+            // docs on `WalkInput::jump_multiplier`: the air-control substitution is not modelled).
+            let power_up_jump = if input.jump_multiplier.is_finite() && input.jump_multiplier > 0.0
+            {
+                input.jump_multiplier
+            } else {
+                1.0
+            };
+            self.velocity.y = cfg.jump_speed * power_up_jump;
             self.grounded = false;
             *jump = false;
             jumped = true;

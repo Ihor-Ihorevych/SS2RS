@@ -20,6 +20,7 @@ pub mod physics_debug;
 pub mod play;
 pub mod player;
 pub mod player_view;
+pub mod power_ups;
 pub mod projectile;
 pub mod projectile_data;
 pub mod rules;
