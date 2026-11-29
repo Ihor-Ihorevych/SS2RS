@@ -1,0 +1,515 @@
+//! Interpreter tests on hand-built trees: `main-loop.md` test vectors 25-28 (boot once, `Sleep_t`
+//! timing, `EnterLatent_t`/`Yield_t`, FIFO ties), handlers on named events, control flow,
+//! unsupported-command counting and determinism.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use ss2_sim::wld_macro::{
+    BoolExpr, CompareOp, EventKind, MacroBlock, MacroFunction, MacroHandler, MacroProgram,
+    MacroStatement, MacroVariant, ObjExpr,
+};
+
+use super::*;
+
+fn eid(i: u32) -> EntityId {
+    EntityId::new(i, 1)
+}
+
+/// Records every host call as text, in order; actions named `Latent*` yield, `Known*` and
+/// `Recharge` are done, everything else is unsupported.
+#[derive(Default)]
+struct Log {
+    lines: Vec<String>,
+}
+
+impl MacroHost for Log {
+    fn action(&mut self, target: &MacroValue, name: &str, _args: &[MacroValue]) -> ActionOutcome {
+        self.lines.push(format!("action {name} {target:?}"));
+        if name.starts_with("Latent") {
+            ActionOutcome::Yield
+        } else if name.starts_with("Known") || name == "Recharge" {
+            ActionOutcome::Done
+        } else {
+            ActionOutcome::Unsupported
+        }
+    }
+
+    fn send_event(&mut self, object: Option<EntityId>, name: &str) {
+        self.lines.push(format!("event {name} {object:?}"));
+    }
+
+    fn call(&mut self, _t: &MacroValue, name: &str, _a: &[MacroValue]) -> Option<MacroValue> {
+        (name == "KnownOne").then_some(MacroValue::Int(1))
+    }
+}
+
+fn block(statements: Vec<MacroStatement>) -> MacroBlock {
+    MacroBlock { id: 0, statements }
+}
+
+fn main_fn(statements: Vec<MacroStatement>, handlers: Vec<MacroHandler>) -> Arc<MacroProgram> {
+    Arc::new(MacroProgram {
+        functions: vec![MacroFunction {
+            name: "Main".into(),
+            class: String::new(),
+            body: block(statements),
+            handlers,
+        }],
+    })
+}
+
+fn send(event: &str) -> MacroStatement {
+    MacroStatement::SendEvent {
+        object: ObjExpr::This,
+        event: event.into(),
+    }
+}
+
+fn wait_secs(s: f64) -> MacroStatement {
+    MacroStatement::Wait(BoolExpr::Time(ObjExpr::Float(s)))
+}
+
+fn action(object: ObjExpr, name: &str, is_async: bool) -> MacroStatement {
+    MacroStatement::Action {
+        object,
+        name: name.into(),
+        args: vec![],
+        is_async,
+    }
+}
+
+fn var(name: &str) -> ObjExpr {
+    ObjExpr::Var(name.into())
+}
+
+fn event_on(object: &str, name: &str) -> BoolExpr {
+    BoolExpr::Event {
+        kind: EventKind::Single,
+        events: vec![(var(object), name.into())],
+    }
+}
+
+fn vars(pairs: &[(&str, MacroValue)]) -> BTreeMap<String, MacroValue> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), v.clone()))
+        .collect()
+}
+
+const HZ: u32 = 60;
+const DT: f32 = 1.0 / 60.0;
+
+/// Vector 25: a chapter boot runs each of 10 macro entities' `Main` once, to its first block, in
+/// entity order — and nothing ever runs them again on its own.
+#[test]
+fn boot_runs_every_instance_once_to_its_first_block() {
+    let program = main_fn(
+        vec![
+            send("Started"),
+            MacroStatement::Wait(BoolExpr::False),
+            send("Never"),
+        ],
+        vec![],
+    );
+    let mut rt = MacroRuntime::new(HZ);
+    for i in 0..10 {
+        rt.add_instance(eid(i), Arc::clone(&program), "Main", BTreeMap::new());
+    }
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    let expected: Vec<String> = (0..10)
+        .map(|i| format!("event Started {:?}", Some(eid(i))))
+        .collect();
+    assert_eq!(log.lines, expected);
+    rt.boot(&mut log); // a second boot does nothing
+    for _ in 0..600 {
+        rt.think(DT, &mut log);
+    }
+    assert_eq!(log.lines.len(), 10, "no per-frame sweep ever re-runs them");
+    assert_eq!(rt.thread_count(), 10, "all parked on Wait (False)");
+    assert_eq!(rt.queued(), 0, "a parked thread has no think-queue entry");
+}
+
+/// Vector 26: `Wait 3 sec` at `Now` = 10 s is due at exactly 13 s (tick 600 + 180 at 60 Hz) and
+/// resumes in the first drain at or after it, never earlier.
+#[test]
+fn a_timed_wait_resumes_exactly_on_its_due_tick() {
+    let program = main_fn(vec![wait_secs(3.0), send("Done")], vec![]);
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(eid(1), program, "Main", BTreeMap::new());
+    let mut log = Log::default();
+    for _ in 0..600 {
+        rt.think(DT, &mut log);
+    }
+    assert_eq!(rt.tick(), 600, "Now = 10 s");
+    rt.boot(&mut log);
+    assert_eq!(rt.queued(), 1, "Sleep_t re-armed through the think queue");
+    while rt.tick() < 779 {
+        rt.think(DT, &mut log);
+        assert!(log.lines.is_empty(), "early at tick {}", rt.tick());
+    }
+    rt.think(DT, &mut log);
+    assert_eq!(rt.tick(), 780);
+    assert_eq!(log.lines, vec![format!("event Done {:?}", Some(eid(1)))]);
+}
+
+/// Vector 27: a latent `Action` runs inline (`EnterLatent_t`: no queue entry, the next statement
+/// runs in the same call); one that must suspend yields to the **next** tick (`Yield_t`), never
+/// the current one; `ActionAsync` never waits.
+#[test]
+fn latent_actions_run_inline_and_a_suspending_one_yields_one_tick() {
+    let program = main_fn(
+        vec![
+            action(ObjExpr::This, "KnownInline", false),
+            send("AfterInline"),
+            action(ObjExpr::This, "LatentAsync", true),
+            send("AfterAsync"),
+            action(ObjExpr::This, "LatentWait", false),
+            send("AfterLatent"),
+        ],
+        vec![],
+    );
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(eid(1), program, "Main", BTreeMap::new());
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    assert_eq!(log.lines.len(), 5, "{:?}", log.lines);
+    assert!(log.lines[1].starts_with("event AfterInline"));
+    assert!(log.lines[3].starts_with("event AfterAsync"));
+    assert_eq!(rt.queued(), 1, "only the suspending call made an entry");
+    // Draining again at the same tick does not resume it (due = now + 1 tick).
+    rt.think(0.0, &mut log);
+    assert_eq!(log.lines.len(), 5);
+    rt.think(DT, &mut log);
+    assert!(log.lines[5].starts_with("event AfterLatent"));
+}
+
+/// Vector 28: two threads due at the same tick, one by a timed `Wait` and one by a `Yield_t`
+/// scheduled later, resume in scheduling order — not instance order.
+#[test]
+fn entries_due_at_the_same_tick_resume_in_scheduling_order() {
+    // Instance 0 (B): sleeps 59 ticks, then a suspending action yields to tick 60.
+    let b = main_fn(
+        vec![
+            wait_secs(59.0 / 60.0),
+            action(ObjExpr::This, "LatentStep", false),
+            send("B"),
+        ],
+        vec![],
+    );
+    // Instance 1 (A): sleeps to tick 60, scheduled at boot (before B's yield at tick 59).
+    let a = main_fn(vec![wait_secs(1.0), send("A")], vec![]);
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(eid(0), b, "Main", BTreeMap::new());
+    rt.add_instance(eid(1), a, "Main", BTreeMap::new());
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    for _ in 0..60 {
+        rt.think(DT, &mut log);
+    }
+    let events: Vec<&String> = log
+        .lines
+        .iter()
+        .filter(|l| l.starts_with("event"))
+        .collect();
+    assert_eq!(events.len(), 2);
+    assert!(events[0].starts_with("event A"), "{events:?}");
+    assert!(events[1].starts_with("event B"), "{events:?}");
+}
+
+/// The spec's own test vector program (`wld-macro.md`, `PlatformControl.mac`): an `every` handler
+/// on the detector's `Activated` event plays the mover and recharges the detector, every time;
+/// an event on another object does nothing.
+#[test]
+fn an_every_handler_fires_on_each_matching_event() {
+    let detector = eid(7);
+    let mover = eid(8);
+    let program = main_fn(
+        vec![MacroStatement::Wait(BoolExpr::False)],
+        vec![MacroHandler {
+            id: 65,
+            condition: BoolExpr::Every(Box::new(event_on("PlatformDetector", "Activated"))),
+            body: block(vec![
+                MacroStatement::Action {
+                    object: var("PlatformMover"),
+                    name: "PlayAnimWait".into(),
+                    args: vec![MacroVariant::Str("Default".into())],
+                    is_async: false,
+                },
+                action(var("PlatformDetector"), "Recharge", false),
+            ]),
+        }],
+    );
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        program,
+        "Main",
+        vars(&[
+            ("PlatformDetector", MacroValue::Entity(detector)),
+            ("PlatformMover", MacroValue::Entity(mover)),
+        ]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    assert!(log.lines.is_empty());
+    rt.deliver_event("Activated", Some(eid(99)), &mut log);
+    assert!(log.lines.is_empty(), "another object's event");
+    for _ in 0..2 {
+        rt.deliver_event("Activated", Some(detector), &mut log);
+    }
+    assert_eq!(
+        log.lines,
+        vec![
+            format!("action PlayAnimWait {:?}", MacroValue::Entity(mover)),
+            format!("action Recharge {:?}", MacroValue::Entity(detector)),
+            format!("action PlayAnimWait {:?}", MacroValue::Entity(mover)),
+            format!("action Recharge {:?}", MacroValue::Entity(detector)),
+        ]
+    );
+    assert_eq!(rt.unsupported().get("Action PlayAnimWait"), Some(&2));
+    assert_eq!(
+        rt.thread_count(),
+        1,
+        "handler threads finish; Main stays parked"
+    );
+}
+
+#[test]
+fn a_handler_without_every_fires_once_and_a_condition_wait_wakes_on_its_event() {
+    let program = main_fn(
+        vec![
+            MacroStatement::Wait(event_on("Door", "Opened")),
+            send("DoorSeen"),
+        ],
+        vec![MacroHandler {
+            id: 1,
+            condition: event_on("Door", "Opened"),
+            body: block(vec![send("Handler")]),
+        }],
+    );
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        program,
+        "Main",
+        vars(&[("Door", MacroValue::Entity(eid(5)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    rt.deliver_event("Opened", Some(eid(5)), &mut log);
+    rt.deliver_event("Opened", Some(eid(5)), &mut log);
+    let names: Vec<&str> = log
+        .lines
+        .iter()
+        .map(|l| l.split(' ').nth(1).unwrap())
+        .collect();
+    assert_eq!(names, vec!["DoorSeen", "Handler"]);
+    assert_eq!(rt.thread_count(), 0);
+}
+
+#[test]
+fn foreach_if_for_and_variables_run() {
+    let program = main_fn(
+        vec![
+            MacroStatement::Foreach {
+                var: "M".into(),
+                collection: "Group".into(),
+                body: block(vec![action(var("M"), "Recharge", false)]),
+            },
+            MacroStatement::Assign {
+                var: "x".into(),
+                value: ObjExpr::Call {
+                    object: None,
+                    name: "KnownOne".into(),
+                    args: vec![],
+                },
+            },
+            MacroStatement::If {
+                clauses: vec![(
+                    BoolExpr::Compare {
+                        op: CompareOp::Eq,
+                        left: var("x"),
+                        right: ObjExpr::Int(2),
+                    },
+                    block(vec![send("Two")]),
+                )],
+                otherwise: Some(block(vec![send("NotTwo")])),
+            },
+            MacroStatement::For {
+                init: ObjExpr::Assign {
+                    var: "i".into(),
+                    value: Box::new(ObjExpr::Int(0)),
+                },
+                condition: BoolExpr::Compare {
+                    op: CompareOp::Lt,
+                    left: var("i"),
+                    right: ObjExpr::Int(3),
+                },
+                step: ObjExpr::Assign {
+                    var: "i".into(),
+                    value: Box::new(ObjExpr::Arith {
+                        op: ArithOp::Add,
+                        left: Box::new(var("i")),
+                        right: Box::new(ObjExpr::Int(1)),
+                    }),
+                },
+                body: block(vec![send("Loop")]),
+            },
+            action(ObjExpr::This, "SpawnSimple", false),
+            MacroStatement::Assign {
+                var: "y".into(),
+                value: ObjExpr::Call {
+                    object: None,
+                    name: "GetLastSpawned".into(),
+                    args: vec![],
+                },
+            },
+            send("End"),
+        ],
+        vec![],
+    );
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        program,
+        "Main",
+        vars(&[("Group", MacroValue::Entities(vec![eid(2), eid(3)]))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    let names: Vec<String> = log
+        .lines
+        .iter()
+        .map(|l| l.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "action Recharge",
+            "action Recharge",
+            "event NotTwo",
+            "event Loop",
+            "event Loop",
+            "event Loop",
+            "action SpawnSimple",
+            "event End"
+        ]
+    );
+    assert_eq!(rt.variable(0, "i"), Some(&MacroValue::Int(3)));
+    assert_eq!(rt.variable(0, "y"), Some(&MacroValue::Null));
+    assert_eq!(rt.unsupported().get("Action SpawnSimple"), Some(&1));
+    assert_eq!(rt.unsupported().get("Call GetLastSpawned"), Some(&1));
+    assert_eq!(rt.thread_count(), 0, "Main ran to its end");
+}
+
+#[test]
+fn run_async_starts_a_function_and_run_waits_for_it() {
+    let program = Arc::new(MacroProgram {
+        functions: vec![
+            MacroFunction {
+                name: "Main".into(),
+                class: String::new(),
+                body: block(vec![
+                    MacroStatement::Run {
+                        object: ObjExpr::This,
+                        function: "Sub".into(),
+                        is_async: false,
+                    },
+                    send("AfterRun"),
+                    MacroStatement::Run {
+                        object: ObjExpr::This,
+                        function: "Missing".into(),
+                        is_async: true,
+                    },
+                ]),
+                handlers: vec![],
+            },
+            MacroFunction {
+                name: "Sub".into(),
+                class: String::new(),
+                body: block(vec![wait_secs(0.5), send("SubDone")]),
+                handlers: vec![],
+            },
+        ],
+    });
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(eid(1), program, "Main", BTreeMap::new());
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    assert!(log.lines.is_empty());
+    for _ in 0..30 {
+        rt.think(DT, &mut log);
+    }
+    let names: Vec<&str> = log
+        .lines
+        .iter()
+        .map(|l| l.split(' ').nth(1).unwrap())
+        .collect();
+    assert_eq!(names, vec!["SubDone", "AfterRun"]);
+    assert_eq!(
+        rt.unsupported()
+            .get("RunAsync Missing (no such macro function)"),
+        Some(&1)
+    );
+}
+
+#[test]
+fn a_loop_without_a_wait_yields_instead_of_hanging() {
+    let program = main_fn(
+        vec![MacroStatement::For {
+            init: ObjExpr::Int(0),
+            condition: BoolExpr::True,
+            step: ObjExpr::Int(0),
+            body: block(vec![]),
+        }],
+        vec![],
+    );
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(eid(1), program, "Main", BTreeMap::new());
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    assert_eq!(rt.queued(), 1);
+    assert!(
+        rt.unsupported()
+            .contains_key("Loop without a wait (yielded)")
+    );
+}
+
+#[test]
+fn the_same_calls_always_give_the_same_host_calls() {
+    fn run() -> (Vec<String>, BTreeMap<String, usize>) {
+        let program = main_fn(
+            vec![
+                send("Start"),
+                wait_secs(0.25),
+                action(ObjExpr::This, "LatentA", false),
+                send("Mid"),
+                MacroStatement::Wait(BoolExpr::Counter {
+                    count: 3,
+                    inner: Box::new(BoolExpr::Time(ObjExpr::Float(0.1))),
+                }),
+                send("End"),
+            ],
+            vec![MacroHandler {
+                id: 1,
+                condition: BoolExpr::Every(Box::new(BoolExpr::Time(ObjExpr::Float(0.2)))),
+                body: block(vec![send("Tick"), action(ObjExpr::This, "Unknown", true)]),
+            }],
+        );
+        let mut rt = MacroRuntime::new(HZ);
+        for i in 0..3 {
+            rt.add_instance(eid(i), Arc::clone(&program), "Main", BTreeMap::new());
+        }
+        let mut log = Log::default();
+        rt.boot(&mut log);
+        for i in 0..120 {
+            rt.think(if i % 7 == 0 { 0.05 } else { DT }, &mut log);
+        }
+        (log.lines, rt.unsupported().clone())
+    }
+    let first = run();
+    assert!(first.0.iter().any(|l| l.starts_with("event End")));
+    assert_eq!(first, run());
+}

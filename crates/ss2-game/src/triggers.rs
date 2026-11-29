@@ -35,8 +35,8 @@
 //! so every entry call in this slice is implicitly a player entry and `players_only` does not yet
 //! change what happens; it becomes observable once a non-player entity (a puppet) can also touch a
 //! trigger area, left to a follow-up. No other **condition** (the macro boolean expressions —
-//! `every`, `times`, comparisons, `wld-macro.md`) is evaluated here: those need the macro
-//! interpreter, split off (see the crate root docs / the roadmap line this task adds).
+//! `every`, `times`, comparisons, `wld-macro.md`) is evaluated here: the macro interpreter does
+//! that (`crate::macros`, T09-070), fed this module's named events.
 //!
 //! **Targets**: [`GameEvent::Trigger`] is the generic "call this entity's `OnTrigger`" delivery —
 //! real and generic (any class could listen) — but no entity class in this engine yet reacts to
@@ -64,9 +64,9 @@ pub enum GameEvent {
         /// Who caused it, when known (`None`: the player — module docs — or not tracked).
         source: Option<EntityId>,
     },
-    /// A named macro-vocabulary event (`Send event Obj.Name`, `docs/re/wld-macro.md`): raised for
-    /// a future `On (event(...))` handler to match. Not consumed by anything in this slice (the
-    /// macro interpreter is split off); kept and counted so the plumbing is exercised and ready.
+    /// A named macro-vocabulary event (`Send event Obj.Name`, `docs/re/wld-macro.md`): matched by
+    /// the macro interpreter's `On (event(...))` handlers and condition `Wait`s
+    /// (`crate::macros`, T09-070) by name and by the object it is on.
     Named {
         /// The event's name (`"Activated"`, `"CustomDetection"`, …).
         name: String,
@@ -330,9 +330,10 @@ impl TriggerRouter {
             .is_some_and(|a| touch_custom(a, toucher));
         if fired {
             self.bus.emit(
+                // T09-070: on the detector (`event(Detector.CustomDetection)`), like `Activated`.
                 GameEvent::Named {
                     name: "CustomDetection".to_string(),
-                    object: Some(toucher),
+                    object: Some(id),
                 },
                 Audience::Local,
             );
@@ -373,7 +374,7 @@ impl TriggerRouter {
     pub fn think(&mut self, dt: f32, tick_hz: u32, player_point: Vec3) -> TriggerTickReport {
         self.tick = due_tick_after(self.tick, dt.max(0.0), tick_hz.max(1));
         let mut newly_activated = 0;
-        for area in self.areas.values_mut() {
+        for (&id, area) in &mut self.areas {
             if enter_point(area, player_point, None) {
                 newly_activated += 1;
                 if let Some(target) = area.target {
@@ -385,10 +386,11 @@ impl TriggerRouter {
                         Audience::Local,
                     );
                 }
+                // T09-070: the event is on the detector itself (`event(Detector.Activated)`).
                 self.bus.emit(
                     GameEvent::Named {
                         name: "Activated".to_string(),
-                        object: None,
+                        object: Some(id),
                     },
                     Audience::Local,
                 );
@@ -486,7 +488,7 @@ mod tests {
                 },
                 GameEvent::Named {
                     name: "Activated".to_string(),
-                    object: None
+                    object: Some(eid(1))
                 },
             ]
         );

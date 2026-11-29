@@ -368,6 +368,11 @@ pub fn format_mtr(data: &[u8]) {
 
 /// `ss2-format-wld`: a world that reads has finite-sized lists and every model transform can be built.
 pub fn format_wld(data: &[u8]) {
+    // T09-070: the macro tree reader over the same bytes (its own error path, never a panic).
+    if let Ok(macros) = ss2_sim::wld_macro::macro_world(cap(data)) {
+        assert!(macros.programs.len() <= macros.entities.len());
+    }
+    let _ = ss2_sim::wld_macro::macro_program_file(cap(data));
     let Ok(world) = ss2_format_wld::World::from_bytes(cap(data)) else {
         return;
     };

@@ -1776,9 +1776,8 @@ fn hit_reaction_and_death_animation_intent_is_deterministic() {
 
 // ---- T09-021: data-gated counts over real levels ------------------------------------------
 //
-// The macro interpreter itself is split off (`crate::triggers` module docs, the PR this task
-// shipped): there is no reader yet for a `CMacroProgram`'s own statement tree
-// (`docs/re/wld-macro.md`), so this does **not** count macro commands by kind — only how many
+// Kept as T09-021 shipped it (T09-070's campaign-wide command count is further below): written
+// before any reader of a `CMacroProgram`'s own statement tree existed, so this does **not** count macro commands by kind — only how many
 // `CMacroEntity` records each level places and which function each runs, both read straight off
 // the record `ss2_sim::wld_records::world_records` already produces (a macro entity is a plain
 // placed entity of the world, `wld-macro.md`'s own "1,094 in 50 worlds"; its *program*, by
@@ -1836,8 +1835,314 @@ fn trigger_area_and_macro_entity_counts_over_a_few_real_levels() {
         "T09-021 data-gated count over {levels_checked} levels: trigger areas={total_triggers} \
          (with target={total_with_target}, custom={total_custom}); macro entities=\
          {total_macro_entities}, distinct function names={}; the macro interpreter itself (and so \
-         any per-command-kind count) is split off — see the PR body",
+         any per-command-kind count) is T09-070's test below",
         macro_function_names.len()
     );
     assert!(levels_checked > 0, "at least one level's bytes were read");
+}
+
+// ---- T09-070: macro scripts driven by trigger areas ------------------------------------------
+
+/// `wld-macro.md`'s own test vector program (`PlatformControl.mac`) wired end to end: the player
+/// entering a detector raises its `Activated` event, the script's `every` handler runs and its
+/// `Recharge` re-arms the detector, so the next entry fires again without anyone recharging it by
+/// hand. A script's own `Send event` comes back through the router to another script's handler
+/// within the same tick.
+#[test]
+fn a_detector_drives_a_macro_handler_end_to_end() {
+    use std::sync::Arc;
+
+    use ss2_sim::wld_macro::{
+        BoolExpr, EventKind, MacroBlock, MacroFunction, MacroHandler, MacroProgram, MacroStatement,
+        ObjExpr,
+    };
+
+    use crate::macros::MacroValue;
+
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        detector_record(1, [0.0, 0.0, 0.0], None, false, false, 2.0),
+        Record::new(2, "CMacroEntity"),
+        Record::new(3, "CMacroEntity"),
+    ]);
+    let detector = report.entities[0].1.unwrap();
+    let (script, listener) = (report.entities[1].1.unwrap(), report.entities[2].1.unwrap());
+    let block = |statements| MacroBlock { id: 0, statements };
+    let on = |object: &str, event: &str| BoolExpr::Event {
+        kind: EventKind::Single,
+        events: vec![(ObjExpr::Var(object.into()), event.into())],
+    };
+    let platform = Arc::new(MacroProgram {
+        functions: vec![MacroFunction {
+            name: "Main".into(),
+            class: String::new(),
+            body: block(vec![MacroStatement::Wait(BoolExpr::False)]),
+            handlers: vec![MacroHandler {
+                id: 65,
+                condition: BoolExpr::Every(Box::new(on("PlatformDetector", "Activated"))),
+                body: block(vec![
+                    MacroStatement::Action {
+                        object: ObjExpr::Var("PlatformDetector".into()),
+                        name: "Recharge".into(),
+                        args: vec![],
+                        is_async: false,
+                    },
+                    MacroStatement::SendEvent {
+                        object: ObjExpr::This,
+                        event: "Moved".into(),
+                    },
+                ]),
+            }],
+        }],
+    });
+    let listener_program = Arc::new(MacroProgram {
+        functions: vec![MacroFunction {
+            name: "Main".into(),
+            class: String::new(),
+            body: block(vec![]),
+            handlers: vec![MacroHandler {
+                id: 1,
+                condition: BoolExpr::Every(Box::new(on("Platform", "Moved"))),
+                body: block(vec![MacroStatement::Action {
+                    object: ObjExpr::This,
+                    name: "SayNetricsa".into(),
+                    args: vec![],
+                    is_async: true,
+                }]),
+            }],
+        }],
+    });
+    world.add_macro_instance(
+        script,
+        platform,
+        "Main",
+        [("PlatformDetector".to_string(), MacroValue::Entity(detector))].into(),
+    );
+    world.add_macro_instance(
+        listener,
+        listener_program,
+        "Main",
+        [("Platform".to_string(), MacroValue::Entity(script))].into(),
+    );
+
+    assert_eq!(world.think_triggers(0.016, Vec3::new(50.0, 0.0, 0.0)), 0);
+    assert!(world.macros().booted());
+    for _ in 0..3 {
+        // Each entry fires: the script recharged the detector after the previous one.
+        assert_eq!(world.think_triggers(0.016, Vec3::ZERO), 1);
+        assert_eq!(world.think_triggers(0.016, Vec3::new(50.0, 0.0, 0.0)), 0);
+    }
+    assert_eq!(world.named_event_counts().get("Activated"), Some(&3));
+    assert_eq!(world.named_event_counts().get("Moved"), Some(&3));
+    assert_eq!(
+        world.macros().unsupported().get("Action SayNetricsa"),
+        Some(&3),
+        "the listener's handler ran each time, its unknown action counted"
+    );
+}
+
+/// Names of the statically unsupported commands (T09-070 data-gated table below).
+mod macro_census {
+    use std::collections::BTreeMap;
+
+    use ss2_sim::wld_macro::{BoolExpr, MacroBlock, MacroProgram, MacroStatement, ObjExpr};
+
+    const SUPPORTED_ACTIONS: [&str; 4] = [
+        "Recharge",
+        "Deactivate",
+        "RegisterCustomDetection",
+        "UnregisterCustomDetection",
+    ];
+    const SUPPORTED_CALLS: [&str; 1] = ["GetLastActivator"];
+
+    #[derive(Default)]
+    pub(super) struct Census {
+        pub(super) unsupported: BTreeMap<String, usize>,
+        pub(super) statements: usize,
+    }
+
+    impl Census {
+        fn add(&mut self, what: String) {
+            *self.unsupported.entry(what).or_insert(0) += 1;
+        }
+
+        fn obj(&mut self, e: &ObjExpr) {
+            match e {
+                ObjExpr::Call { object, name, .. } => {
+                    if !SUPPORTED_CALLS.contains(&name.as_str()) {
+                        self.add(format!("Call {name}"));
+                    }
+                    if let Some(o) = object {
+                        self.obj(o);
+                    }
+                }
+                ObjExpr::Assign { value, .. } | ObjExpr::Neg(value) => self.obj(value),
+                ObjExpr::Arith { left, right, .. } => {
+                    self.obj(left);
+                    self.obj(right);
+                }
+                _ => {}
+            }
+        }
+
+        fn cond(&mut self, c: &BoolExpr) {
+            match c {
+                BoolExpr::Event { events, .. } => events.iter().for_each(|(o, _)| self.obj(o)),
+                BoolExpr::Time(e) | BoolExpr::Object(e) => self.obj(e),
+                BoolExpr::Every(a) | BoolExpr::Not(a) | BoolExpr::Counter { inner: a, .. } => {
+                    self.cond(a);
+                }
+                BoolExpr::Or(a, b) | BoolExpr::And(a, b) | BoolExpr::AndThen(a, b) => {
+                    self.cond(a);
+                    self.cond(b);
+                }
+                BoolExpr::Compare { left, right, .. } => {
+                    self.obj(left);
+                    self.obj(right);
+                }
+                BoolExpr::True | BoolExpr::False => {}
+            }
+        }
+
+        fn block(&mut self, b: &MacroBlock) {
+            for s in &b.statements {
+                self.statements += 1;
+                match s {
+                    MacroStatement::Action { object, name, .. } => {
+                        if !SUPPORTED_ACTIONS.contains(&name.as_str()) {
+                            self.add(format!("Action {name}"));
+                        }
+                        self.obj(object);
+                    }
+                    MacroStatement::Wait(c) => self.cond(c),
+                    MacroStatement::Assign { value, .. } => self.obj(value),
+                    MacroStatement::SendEvent { object, .. }
+                    | MacroStatement::Run { object, .. } => self.obj(object),
+                    MacroStatement::If { clauses, otherwise } => {
+                        for (c, b) in clauses {
+                            self.cond(c);
+                            self.block(b);
+                        }
+                        if let Some(b) = otherwise {
+                            self.block(b);
+                        }
+                    }
+                    MacroStatement::Foreach { body, .. } | MacroStatement::Block(body) => {
+                        self.block(body);
+                    }
+                    MacroStatement::For {
+                        init,
+                        condition,
+                        step,
+                        body,
+                    } => {
+                        self.obj(init);
+                        self.cond(condition);
+                        self.obj(step);
+                        self.block(body);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        pub(super) fn program(&mut self, p: &MacroProgram) {
+            for f in &p.functions {
+                self.block(&f.body);
+                for h in &f.handlers {
+                    self.cond(&h.condition);
+                    self.block(&h.body);
+                }
+            }
+        }
+    }
+}
+
+/// Data-gated (T09-070): every level of the install loaded and booted through the real
+/// `GameplayWorld` path, then five seconds of script time with the player out of the way. The
+/// table of the commonest unsupported commands — met at run time, and present anywhere in the
+/// programs (static) — is what the next interpreter tasks should take on first.
+#[test]
+fn macro_scripts_over_the_campaign_load_boot_and_count_unsupported_commands() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use ss2_sim::wld_macro::{ProgramRef, macro_program_file, macro_world};
+
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();
+    assert!(!levels.is_empty(), "the retail install has levels");
+
+    let mut runtime: BTreeMap<String, usize> = BTreeMap::new();
+    let mut census = macro_census::Census::default();
+    let (mut levels_run, mut entities, mut instances, mut parsed, mut failed, mut executed) =
+        (0, 0, 0, 0, 0, 0);
+    let mut seen_mac: BTreeSet<String> = BTreeSet::new();
+    for level in &levels {
+        let Ok(wld_bytes) = vfs.read(&level.wld) else {
+            continue;
+        };
+        let mut world = GameplayWorld::new();
+        if world.spawn_level(&wld_bytes).is_err() {
+            continue;
+        }
+        world.resolve_macro_files(&vfs);
+        let load = world.macro_load_report().clone();
+        entities += load.entities;
+        parsed += load.programs_parsed + load.files_loaded;
+        failed += load.programs_failed + load.files_failed;
+        for _ in 0..300 {
+            world.think_triggers(1.0 / 60.0, Vec3::new(1.0e6, 1.0e6, 1.0e6));
+        }
+        levels_run += 1;
+        instances += world.macros().instance_count();
+        executed += world.macros().executed();
+        for (k, v) in world.macros().unsupported() {
+            *runtime.entry(k.clone()).or_insert(0) += v;
+        }
+        let Ok(mw) = macro_world(&wld_bytes) else {
+            continue;
+        };
+        for p in mw.programs.values().flatten() {
+            census.program(p);
+        }
+        for e in &mw.entities {
+            let ProgramRef::File(path) = &e.program else {
+                continue;
+            };
+            if !seen_mac.insert(path.clone()) {
+                continue;
+            }
+            let bytes = ss2_vfs::VfsPath::new(path)
+                .ok()
+                .and_then(|vp| vfs.read(&vp).ok());
+            if let Some(Ok(p)) = bytes.map(|b| macro_program_file(&b)) {
+                census.program(&p);
+            }
+        }
+    }
+    let top = |m: &BTreeMap<String, usize>| {
+        let mut v: Vec<(&String, &usize)> = m.iter().collect();
+        v.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+        v.into_iter()
+            .take(25)
+            .map(|(k, n)| format!("  {n:>5}  {k}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let static_total: usize = census.unsupported.values().sum();
+    eprintln!(
+        "T09-070 macro scripts over {levels_run} levels: {entities} macro entities, {instances} \
+         booted instances, programs parsed {parsed} (failed {failed}); {executed} statements \
+         executed in 5 s of script time.\nRuntime unsupported (top 25 of {} kinds):\n{}\n\
+         Static: {static_total} unsupported command uses among {} statements (top 25 of {} \
+         kinds):\n{}",
+        runtime.len(),
+        top(&runtime),
+        census.statements,
+        census.unsupported.len(),
+        top(&census.unsupported),
+    );
+    assert!(levels_run > 0, "at least one level ran");
+    assert_eq!(failed, 0, "every macro program parses");
 }

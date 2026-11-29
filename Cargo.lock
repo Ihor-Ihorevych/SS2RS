@@ -2937,6 +2937,7 @@ dependencies = [
  "ss2-game",
  "ss2-meta",
  "ss2-net",
+ "ss2-sim",
  "ss2-testkit",
  "ss2-ui",
  "ss2-vfs",
