@@ -268,7 +268,7 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
         }
     }
     let attachments = prepare_attachments(renderer, scene, &textures, &mut report)?;
-    set_world_with_attachments(renderer, scene, &batches, &attachments, 0.0)?;
+    set_world_with_attachments(renderer, scene, &batches, &attachments, &[], 0.0)?;
     let base_skinned = upload_skinned(renderer, scene, &textures, &mut report)?;
     renderer
         .set_skinned(base_skinned.clone())
@@ -353,7 +353,8 @@ fn prepare_attachments(
 }
 
 /// Rebuild every attachment's current instance matrix at `time` and send the whole world: the static batches
-/// unchanged, plus one extra batch per attached model part at its freshly posed place
+/// unchanged, `extra` (T09-061: a still-in-the-world item's own static batches, `crate::item_render::rebuild`)
+/// unchanged too, plus one extra batch per attached model part at its freshly posed place
 /// ([`ss2_render_api::skinning::attachment_transform`] on the placement's own palette). [`Renderer::set_world`]
 /// replaces the whole draw list, so the static batches are re-sent even though they do not move; there are no
 /// attachments to re-send in most levels, and model meshes are not recreated, only the matrices. Returns how many
@@ -366,15 +367,17 @@ fn set_world_with_attachments(
     scene: &LevelScene,
     static_batches: &[WorldBatch],
     attachments: &[AttachmentDraw],
+    extra: &[WorldBatch],
     time: f32,
 ) -> Result<usize, String> {
     if attachments.is_empty() {
-        renderer
-            .set_world(static_batches.to_vec())
-            .map_err(|e| e.to_string())?;
+        let mut batches = static_batches.to_vec();
+        batches.extend_from_slice(extra);
+        renderer.set_world(batches).map_err(|e| e.to_string())?;
         return Ok(0);
     }
     let mut batches = static_batches.to_vec();
+    batches.extend_from_slice(extra);
     let mut posed = 0;
     for a in attachments {
         let inst = &scene.skinned_instances[a.skinned_instance];
@@ -401,8 +404,11 @@ fn set_world_with_attachments(
 }
 
 /// Re-pose every attachment of `scene`'s animated placements at `time` seconds and resend the world
-/// ([`set_world_with_attachments`]); called every frame alongside [`pose_skinned`]. Returns how many attachment
-/// parts were drawn (0 when `upload`'s batches are not the renderer's current ones).
+/// ([`set_world_with_attachments`]), including `extra`'s own batches (T09-061: a still-in-the-world item's own
+/// static batches, unchanged since the last `crate::item_render::rebuild` — items never move, so they need no
+/// re-posing of their own, only to stay included in every resend an attachment forces); called every frame
+/// alongside [`pose_skinned`]. Returns how many attachment parts were drawn (0 when `upload`'s batches are not
+/// the renderer's current ones, or there are none and `extra` is empty too — nothing to resend).
 ///
 /// # Errors
 /// As [`set_world_with_attachments`].
@@ -410,9 +416,10 @@ pub(crate) fn pose_attachments(
     renderer: &mut Renderer,
     scene: &LevelScene,
     upload: &WorldUpload,
+    extra: &[WorldBatch],
     time: f32,
 ) -> Result<usize, String> {
-    if upload.attachments.is_empty() {
+    if upload.attachments.is_empty() && extra.is_empty() {
         return Ok(0);
     }
     set_world_with_attachments(
@@ -420,6 +427,7 @@ pub(crate) fn pose_attachments(
         scene,
         &upload.static_batches,
         &upload.attachments,
+        extra,
         time,
     )
 }
@@ -572,6 +580,8 @@ pub(crate) fn take_level_screenshot(
     let mut gameplay = ss2_game::entities::GameplayWorld::new();
     let mut puppets_total = 0;
     let mut puppets_resolved = 0;
+    let mut items_total = 0;
+    let mut items_resolved = 0;
     if !wld_bytes.is_empty() {
         match gameplay.spawn_level(&wld_bytes) {
             Ok(spawn_report) => {
@@ -585,10 +595,27 @@ pub(crate) fn take_level_screenshot(
                 renderer.set_skinned(draws).map_err(|e| e.to_string())?;
                 puppets_total = puppet_report.total;
                 puppets_resolved = puppet_report.resolved;
+                // T09-061: the same per-item model resolution the interactive app runs, so a
+                // screenshot actually shows the level's item pickups too, not only its enemies.
+                let (item_batches, _item_draws, item_report) = crate::item_render::rebuild(
+                    &mut renderer,
+                    game.vfs(),
+                    &gameplay,
+                    &mut crate::item_render::ItemModelCache::new(),
+                );
+                let mut world_batches = uploaded.static_batches.clone();
+                world_batches.extend(item_batches);
+                renderer
+                    .set_world(world_batches)
+                    .map_err(|e| e.to_string())?;
+                items_total = item_report.total;
+                items_resolved = item_report.resolved;
                 tracing::info!(
                     entities = spawn_report.entities.len(),
                     puppets = puppets_total,
                     puppet_models = puppets_resolved,
+                    items = items_total,
+                    item_models = items_resolved,
                     "gameplay entities spawned"
                 );
             }
@@ -628,6 +655,8 @@ pub(crate) fn take_level_screenshot(
         blooms = ?blooms,
         puppets = puppets_total,
         puppet_models = puppets_resolved,
+        items = items_total,
+        item_models = items_resolved,
         out = %out.display(),
         "level screenshot saved"
     );
@@ -913,6 +942,84 @@ mod tests {
             "fewer draws once the dead puppet's own model draws are gone"
         );
         renderer.set_skinned(draws2).unwrap();
+    }
+
+    /// Data-gated, headless (an offscreen renderer, no window): the real `2_3_branchester`'s own
+    /// item pickups draw with a real model (T09-061), appended after the level's own and every
+    /// resolved puppet's own skinned draws, and picking one whose model was resolved removes its
+    /// draw the next time `item_render::rebuild` runs. Skips without `SS2_DATA_DIR` or a GPU
+    /// adapter.
+    #[test]
+    fn items_are_drawn_and_a_picked_up_one_s_model_is_removed() {
+        use ss2_game::entities::GameplayWorld;
+        use ss2_game::items::PlayerPickups;
+        use ss2_game::player::PlayerVitals;
+
+        let dir = ss2_testkit::require_game_data!();
+        let game = GameData::open(&dir).unwrap();
+        let info = game.find("2_3_branchester").unwrap();
+        let scene = game.load(info, &mut |_| {}).unwrap();
+        let mut renderer = match Renderer::new_offscreen((160, 90)) {
+            Ok(r) => r,
+            Err(RenderError::NoAdapter(reason)) => {
+                eprintln!("SKIPPED (no GPU adapter): {reason}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let uploaded = upload(&mut renderer, &scene).unwrap();
+        let wld_bytes = game.vfs().read(&info.wld).unwrap();
+        let mut world = GameplayWorld::new();
+        world.spawn_level(&wld_bytes).unwrap();
+        assert!(world.item_count() > 0, "the level has recognised items");
+
+        let mut cache = crate::item_render::ItemModelCache::new();
+        let (batches, item_draws, report) =
+            crate::item_render::rebuild(&mut renderer, game.vfs(), &world, &mut cache);
+        assert!(
+            report.resolved > 0,
+            "at least one of Branchester's items should draw with a real model"
+        );
+        assert!(!batches.is_empty(), "at least one item batch was built");
+        let mut world_batches = uploaded.static_batches.clone();
+        world_batches.extend(batches.clone());
+        renderer.set_world(world_batches).unwrap();
+
+        // Pick up one item whose model was resolved; its draw must be gone the next rebuild.
+        let drawn_id = world
+            .alive_items()
+            .find(|i| item_draws.has_model(i.entity))
+            .expect("at least one resolved item to pick up")
+            .entity;
+        let drawn_position = world
+            .alive_items()
+            .find(|i| i.entity == drawn_id)
+            .unwrap()
+            .position;
+        let mut vitals = PlayerVitals::spawn(1.0, 0.0);
+        let mut pickups = PlayerPickups::new();
+        world.collect_pickups(drawn_position, &mut vitals, &mut pickups, None);
+        assert!(
+            world.alive_items().all(|i| i.entity != drawn_id),
+            "the picked-up item is no longer in the world"
+        );
+
+        let (batches2, item_draws2, report2) =
+            crate::item_render::rebuild(&mut renderer, game.vfs(), &world, &mut cache);
+        assert!(
+            !item_draws2.has_model(drawn_id),
+            "the picked-up item's draw is removed"
+        );
+        assert_eq!(report2.total, report.total - 1);
+        let total_instances: usize = batches.iter().map(|b| b.instances.len()).sum();
+        let total_instances2: usize = batches2.iter().map(|b| b.instances.len()).sum();
+        assert!(
+            total_instances2 < total_instances,
+            "fewer item instances once the picked-up item's own model draws are gone"
+        );
+        let mut world_batches2 = uploaded.static_batches.clone();
+        world_batches2.extend(batches2);
+        renderer.set_world(world_batches2).unwrap();
     }
 
     #[test]

@@ -2697,6 +2697,8 @@ dependencies = [
  "puffin_http",
  "ss2-core",
  "ss2-format-ep",
+ "ss2-format-mdl",
+ "ss2-format-skl",
  "ss2-game",
  "ss2-physics",
  "ss2-platform",

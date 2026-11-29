@@ -153,7 +153,49 @@ codebase does not have at all yet.
   (`ss2-ui`/`ss2-render`'s existing quad/texture drawing, no new format work), which is why this
   was left as text in T09-049's own slice (budget, no icon pipeline wired into the gameplay HUD
   yet to reuse) · `S` · `P2` · Deps: T09-049
-- [~] **T09-061** [INPRG @Ihor-Ihorevych/agent · branch `T09-061-draw-item-pickups-with` · 2026-11-29] · Draw item pickups with their real models (follow-up to T09-016/T09-040):
+- [x] **T09-061** · Draw item pickups with their real models (follow-up to T09-016/T09-040):
   resolve each recognised item's model from its class's `.ep`/model data, upload and draw it at
   the item's placement (spinning/bobbing only if the spec says so), remove it on pickup; fallback
-  debug box when unresolved · `S` · `P1` · Deps: T09-016, T09-040
+  debug box when unresolved · `S` · `P1` · Deps: T09-016, T09-040 *Delivered: a new
+  `ss2-app::item_render` (`crates/ss2-app/src/item_render.rs`) resolves and draws a real model for
+  every item `ss2_game::entities::GameplayWorld` still tracks. **Model source** (checked against
+  the real `2_3_branchester` data, not assumed): an item's own `.wld` record already names its
+  model path directly (`SBaseItemEntity.en_strBodyPath`, `docs/re/item-classes.md` section 3 —
+  "the class constructor sets a per-class path; the generic item takes it from its record"), bound
+  on the entity model the same way T09-040 bound a puppet's `.ep` path
+  (`ss2_game::entities::ItemRuntime::model_path`, a new field alongside a new `alive_items()`
+  iterator). **The wrapper and its attachment child**: that record path names a thin `.mdl` with
+  no mesh of its own, only a one-bone skeleton and one visible attachment child naming the real
+  prop `.mdl` (`docs/re/mdl.md`'s "Attachment children") — `item_render::resolve_prop_model` reads
+  the wrapper, finds that child, and loads *it* instead (`ss2_world::load::
+  load_standalone_model`), composing the wrapper's own bone transform with the child's own slot
+  offset into a per-model `local_offset` applied on top of the item's own placement. **Static, not
+  skinned**: every one of Branchester's 21 recognised items' real prop model loads with no
+  skeleton or animation at all (checked directly) — items draw as plain `ss2_render::WorldBatch`
+  static batches (the same "one mesh, one batch, many instances" convention
+  `crate::level_session::upload` already uses for the level's own static models), appended after
+  the level's own static batches via `pose_attachments`'s own new `extra` parameter, not the
+  skinned pool puppets use. **No bobbing/spinning**: the spec's own "MediumOscilation" idle
+  animation names a *skeletal* animation the actual prop models do not carry, so none is added —
+  a deliberate, checked-against-the-data choice. **Removed on pickup**:
+  `ss2_game::entities::GameplayWorld::collect_pickups` already destroys the entity; `ss2-app`
+  notices `item_count()` changing (mirroring T09-040's own puppet-death signal) and calls
+  `item_render::rebuild` again, which replaces the whole item batch set. **Fallback debug box**:
+  `ss2_game::debug_viz::draw_items` now takes a `has_model` flag per item, the same split
+  `draw_puppets` already had — an item whose wrapper, prop or upload could not be resolved (one of
+  Branchester's 21, an armour XXL prop with no PC level of detail) keeps the box. **Wired into
+  `ss2-app`**: both the interactive app (`App::redraw`) and the `--level NAME --screenshot OUT`
+  CLI path resolve and draw items the same way puppets already do; a real screenshot of
+  `2_3_branchester` shows the resolved item props in the scene. **Counts**: 21/21 of Branchester's
+  recognised items resolve a model path from their own record; 20/21 resolve an actual prop model
+  (one armour XXL prop fails to load for an unrelated reason, "no level of detail is for the PC",
+  falling back to the debug box, not a bug in this task). **Checked**: a data-gated test that
+  every recognised item resolves a model path (`ss2_game::entities::tests::
+  branchester_s_recognised_items_resolve_a_model_path`); a data-gated test that every item wrapper
+  resolves a prop model (`ss2_app::item_render::tests::
+  branchester_s_item_wrappers_resolve_a_prop_model`); a data-gated, headless (offscreen renderer)
+  smoke test that Branchester's own items draw with a real model and a picked-up one's draw is
+  removed on the next rebuild (`ss2_app::level_session::tests::
+  items_are_drawn_and_a_picked_up_one_s_model_is_removed`, mirroring T09-040's own enemy test).
+  fmt, clippy `-D warnings` (workspace, all targets), rustdoc `-D warnings` (workspace) and the
+  `ss2-game`/`ss2-app` test suites (real install data included) all pass.*

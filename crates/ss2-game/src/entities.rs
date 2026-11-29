@@ -327,13 +327,32 @@ pub struct PlayerStartInfo {
     pub start_armor: f32,
 }
 
-/// One spawned item pickup (T09-016, `crate::items` module docs): its own placement and the
-/// effect its leaf class would grant. Dropped from [`GameplayWorld::items`] (and the entity model,
-/// deferred) the moment [`GameplayWorld::collect_pickups`] actually grants it — there is no
-/// hidden/respawn state to track beyond that in single player (`crate::items` module docs).
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct ItemRuntime {
-    position: Vec3,
+/// One spawned item pickup (T09-016, `crate::items` module docs; model path T09-061): its own
+/// placement, the effect its leaf class would grant, and the `.mdl` its own record names. Dropped
+/// from [`GameplayWorld`]'s own item roster (and the entity model, deferred) the moment
+/// [`GameplayWorld::collect_pickups`] actually grants it — there is no hidden/respawn state to
+/// track beyond that in single player (`crate::items` module docs).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ItemRuntime {
+    /// The spawned entity (T09-061: `ss2-app`'s own key into its per-item draw slot, the same
+    /// role [`PuppetRuntime::entity`] plays for a puppet).
+    pub entity: EntityId,
+    /// Where the item is (world placement at spawn; items never move).
+    pub position: Vec3,
+    /// The same spawn placement as [`Self::position`], as a model-to-world matrix (T09-061, same
+    /// convention as [`PuppetRuntime::model_transform`]).
+    pub model_transform: Mat4,
+    /// `SBaseItemEntity.en_strBodyPath` (T09-061, `docs/re/item-classes.md` section 3: "the model
+    /// path... the class constructor sets a per-class path; the generic item takes it from its
+    /// record"), read straight off the record — unlike a puppet's own `.ep`-indirected model, an
+    /// item's model path is already a plain `.mdl` file reference on the item's own record, true
+    /// for every recognised leaf (`item-classes.md`/`item-classes-vitals.md`/
+    /// `item-classes-ammo-weapons.md`'s own per-class model tables; checked against 2,730 placed
+    /// items, **high**), not only the generic story item. `None` when the record stores no path
+    /// (not expected of the retail data) — resolving/loading/drawing it is `ss2-app`'s job (this
+    /// crate has no VFS or GPU): [`crate::debug_viz::draw_items`] keeps the debug box for whatever
+    /// that fails to resolve or load.
+    pub model_path: Option<String>,
     effect: ItemEffect,
 }
 
@@ -506,7 +525,19 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
         leaf(classes, name, puppet)?;
     }
 
-    let item = classes.register(bind_common(ClassSpec::new(base_desc("SBaseItemEntity"))))?;
+    let item = {
+        // T09-061: `en_strBodyPath` (`docs/re/wld-entity-schema.md`'s `SBaseItemEntity.
+        // en_strBodyPath`, a `CString` set in all 2,730 placed items of both schema variants) —
+        // the item's own model path, already resolved to a plain file reference by
+        // `ss2_sim::record::to_property` the same way `params_path` reads a puppet's `.ep` link.
+        let desc = base_desc("SBaseItemEntity")
+            .property(PropertyDesc::new("model_path", PropertyType::Text));
+        let spec = bind_common(ClassSpec::new(desc)).bind(
+            "model_path",
+            MemberKey::named("SBaseItemEntity", "en_strBodyPath"),
+        );
+        classes.register(spec)?
+    };
     for name in ITEM_LEAVES {
         leaf(classes, name, item)?;
     }
@@ -721,7 +752,18 @@ impl GameplayWorld {
                 transform.translation[1],
                 transform.translation[2],
             );
-            self.items.insert(id, ItemRuntime { position, effect });
+            let model_transform = transform_matrix(&transform);
+            let model_path = self.property_text(id, "model_path");
+            self.items.insert(
+                id,
+                ItemRuntime {
+                    entity: id,
+                    position,
+                    model_transform,
+                    model_path,
+                    effect,
+                },
+            );
         }
         report
     }
@@ -855,6 +897,15 @@ impl GameplayWorld {
     /// marker per one (`crate::debug_viz::draw_items`) and the data-gated "counts per kind" test.
     pub fn item_positions(&self) -> impl Iterator<Item = Vec3> + '_ {
         self.items.values().map(|i| i.position)
+    }
+
+    /// Every item pickup still in the world (T09-061): position, world transform and model path,
+    /// for `ss2-app` to resolve and draw a real model with (it has the VFS and the GPU this crate
+    /// does not), falling back to [`crate::debug_viz::draw_items`]'s debug box for any it could
+    /// not resolve or load — the same split [`GameplayWorld::alive_puppets`] already offers for
+    /// puppets.
+    pub fn alive_items(&self) -> impl Iterator<Item = &ItemRuntime> + '_ {
+        self.items.values()
     }
 
     /// Every item pickup still in the world, with the effect its own leaf class would grant

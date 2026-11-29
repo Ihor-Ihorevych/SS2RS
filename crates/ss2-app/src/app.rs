@@ -31,7 +31,7 @@ use ss2_platform_api::{
     AppControl, AppHandler, FrameInfo, GamepadAxis, GamepadButton, InputEvent, KeyCode,
     LifecycleEvent, MouseButton, PlatformEvent, PlatformPaths,
 };
-use ss2_render::Renderer;
+use ss2_render::{Renderer, WorldBatch};
 use ss2_render_api::{DebugCategory, DebugColor, DebugDraw};
 use ss2_ui::data_wizard::WizardInput;
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
@@ -40,6 +40,7 @@ use ss2_world::collision::build_static;
 use ss2_world::scene::LevelScene;
 
 use crate::input::{WizardKeys, nav_for_button, nav_for_key};
+use crate::item_render::{self, ItemDraws, ItemModelCache};
 use crate::level_session::{SKY, WorldUpload, pose_attachments, pose_skinned, upload};
 use crate::play::{Levels, Loading, draw_hud};
 use crate::play_input::PlayControls;
@@ -110,6 +111,25 @@ struct Playing {
     /// `puppet_render::rebuild` is cheap to call again (its own cache hits avoid re-reading or
     /// re-uploading anything already resolved).
     puppet_alive_at_build: Option<usize>,
+    /// Item models resolved and uploaded so far (T09-061), keyed by their own model path; reset
+    /// (along with `item_draws` and `item_count_at_build`) whenever the level (re-)uploads, since
+    /// a GPU device rebuild drops every handle it holds — the same convention `puppet_cache`
+    /// already uses.
+    item_cache: ItemModelCache,
+    /// The still-in-the-world items' own static batches (T09-061, `item_render::rebuild`), one
+    /// per resolved model's own part, each instanced once per item placement that shares it;
+    /// resent every frame `crate::level_session::pose_attachments` resends the world (its own
+    /// `extra` batches), unchanged until the next rebuild.
+    item_batches: Vec<WorldBatch>,
+    /// Which still-in-the-world item draws with a real model right now (T09-061);
+    /// `crate::debug_viz::draw_items` falls back to the debug box for every other item.
+    item_draws: ItemDraws,
+    /// How many items were still in the world the last time [`item_render::rebuild`] ran; `None`
+    /// forces a rebuild (a fresh upload, or the very first frame). Items never spawn mid-level
+    /// (`ss2_game::entities` module docs), only get picked up, so a changed count always means
+    /// fewer — `item_render::rebuild` is cheap to call again (its own cache hits avoid re-reading
+    /// or re-uploading anything already resolved).
+    item_count_at_build: Option<usize>,
 }
 
 struct App {
@@ -375,6 +395,10 @@ impl App {
             puppet_cache: PuppetModelCache::new(),
             puppet_draws: PuppetDraws::default(),
             puppet_alive_at_build: None,
+            item_cache: ItemModelCache::new(),
+            item_batches: Vec::new(),
+            item_draws: ItemDraws::default(),
+            item_count_at_build: None,
         })));
         self.capture_cursor(true);
     }
@@ -801,6 +825,12 @@ impl App {
                             playing.puppet_cache = PuppetModelCache::new();
                             playing.puppet_draws = PuppetDraws::default();
                             playing.puppet_alive_at_build = None;
+                            // T09-061: a device rebuild drops every item mesh/texture handle
+                            // `item_cache` holds too, same reasoning as the puppet reset above.
+                            playing.item_cache = ItemModelCache::new();
+                            playing.item_batches = Vec::new();
+                            playing.item_draws = ItemDraws::default();
+                            playing.item_count_at_build = None;
                         }
                         Err(e) => {
                             self.failure = Some(format!("cannot upload {}: {e}", playing.name));
@@ -809,12 +839,14 @@ impl App {
                         }
                     }
                 }
-                // T09-040: resolve and draw every living puppet's own model, falling back to
-                // `debug_viz::draw_puppets`'s box for any left unresolved. Puppets only spawn once
-                // (at the upload above); a changed alive count after that means one died, so the
-                // whole puppet part of the pool is rebuilt (dropping its draws) — never on an
-                // unchanged frame, since the renderer's one skinned pool would otherwise be resent
-                // for nothing every frame.
+                // T09-040/T09-061: resolve and draw every living puppet's and still-in-the-world
+                // item's own model, falling back to `debug_viz::draw_puppets`/`draw_items`'s box
+                // for any left unresolved. Puppets only spawn once (at the upload above) and
+                // items never spawn mid-level either, both only ever losing members (a death, a
+                // pickup), so a changed alive count after that means one died, so the whole
+                // puppet part of the skinned pool is rebuilt (dropping its draws) — never on an
+                // unchanged frame, since the renderer's one skinned pool would otherwise be
+                // resent for nothing every frame.
                 if let Some(renderer) = self.renderer.as_mut()
                     && let Some(world) = &playing.world
                 {
@@ -843,6 +875,33 @@ impl App {
                         playing.puppet_alive_at_build = Some(alive);
                     }
                 }
+                // T09-061: resolve every still-in-the-world item's own static model, falling back
+                // to `debug_viz::draw_items`'s box for any left unresolved. Items never spawn
+                // mid-level either, only get picked up, so a changed count means fewer — rebuilt
+                // into `item_batches`, which `pose_attachments` below resends as its own `extra`
+                // batches every frame it resends the world at all (items never move, so they need
+                // no re-posing of their own).
+                if let Some(renderer) = self.renderer.as_mut() {
+                    let items_left = playing.session.gameplay().item_count();
+                    if playing.item_count_at_build != Some(items_left) {
+                        if let Some(vfs) = self.levels.vfs() {
+                            let (batches, item_draws, report) = item_render::rebuild(
+                                renderer,
+                                vfs,
+                                playing.session.gameplay(),
+                                &mut playing.item_cache,
+                            );
+                            tracing::info!(
+                                total = report.total,
+                                resolved = report.resolved,
+                                "item models bound"
+                            );
+                            playing.item_batches = batches;
+                            playing.item_draws = item_draws;
+                        }
+                        playing.item_count_at_build = Some(items_left);
+                    }
+                }
                 if let Some(renderer) = self.renderer.as_mut()
                     && let Err(e) = pose_skinned(
                         renderer,
@@ -858,6 +917,7 @@ impl App {
                         renderer,
                         playing.session.scene(),
                         world,
+                        &playing.item_batches,
                         playing.animation_time as f32,
                     )
                 {
@@ -952,12 +1012,16 @@ impl App {
                         .map(|p| (p.position, playing.puppet_draws.has_model(p.entity))),
                     DebugColor::GREEN,
                 );
-                // T09-016: a debug box per item pickup still in the world — no per-class model is
-                // resolved and drawn yet (`ss2_game::items` module docs), so this is every
-                // recognised item's only visual today.
+                // T09-016/T09-061: a debug box per still-in-the-world item whose model
+                // `item_render::rebuild` could not resolve or load; the rest draw their own model
+                // instead (appended to the renderer's skinned pool above).
                 debug_viz::draw_items(
                     &mut playing.debug_draw,
-                    playing.session.gameplay().item_positions(),
+                    playing
+                        .session
+                        .gameplay()
+                        .alive_items()
+                        .map(|i| (i.position, playing.item_draws.has_model(i.entity))),
                     DebugColor::YELLOW,
                 );
                 debug_lines = playing.debug_draw.lines().to_vec();
