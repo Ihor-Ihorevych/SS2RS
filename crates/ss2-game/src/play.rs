@@ -319,6 +319,18 @@ impl PlaySession {
         self.gameplay.resolve_kill_scores(vfs)
     }
 
+    /// Load the external `.mac` programs the level's macro entities run (T09-070,
+    /// [`crate::entities::GameplayWorld::resolve_macro_files`]); the embedded ones were already
+    /// read by [`Self::spawn_gameplay_entities`]. Call once after it, before the first
+    /// [`Self::update`] (the scripts' chapter boot); returns what was loaded.
+    pub fn resolve_macro_files(
+        &mut self,
+        vfs: &dyn ss2_vfs::Vfs,
+    ) -> crate::macros::MacroLoadReport {
+        self.gameplay.resolve_macro_files(vfs);
+        self.gameplay.macro_load_report().clone()
+    }
+
     /// Advance by `dt` seconds.
     pub fn update(&mut self, input: &PlayInput, dt: f32) {
         if !dt.is_finite() || dt < 0.0 {
@@ -332,7 +344,8 @@ impl PlaySession {
         }
         // T09-021: the level's own trigger areas and delayed event sends (`crate::triggers`
         // module docs) — the player's feet are the only activator this engine can offer them
-        // today, same as the level-exit check just above.
+        // today, same as the level-exit check just above. T09-070: this also boots (first call)
+        // and ticks the level's macro scripts (`crate::macros` module docs).
         self.gameplay.think_triggers(dt, self.feet());
         // T09-039: age last frame's marks by this frame's own sim `dt` *before* this frame's own
         // explosions (below) add fresh ones at age 0 — otherwise a mark recorded this frame would

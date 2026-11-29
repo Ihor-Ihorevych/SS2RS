@@ -10,6 +10,7 @@ pub mod scenario;
 pub mod schedule;
 pub mod think;
 pub mod tick;
+pub mod wld_macro;
 pub mod wld_records;
 pub mod world;
 

@@ -474,6 +474,16 @@ impl App {
                 // instead of 0 (`PlaySession::resolve_kill_scores` module docs).
                 let scored = session.resolve_kill_scores(vfs);
                 tracing::info!(scored, "kill scores resolved");
+                // T09-070: the external `.mac` programs some macro entities run; the scripts boot
+                // on the session's first update.
+                let macros = session.resolve_macro_files(vfs);
+                tracing::info!(
+                    entities = macros.entities,
+                    programs = macros.programs_parsed,
+                    failed = macros.programs_failed + macros.files_failed,
+                    mac_files = macros.files_loaded,
+                    "level scripts loaded"
+                );
             }
             // T09-025b: `PlaySession::new` already called `respawn()` once, before any
             // `CChapterInfoEntity` existed to read from (`gameplay` was still empty) — so without

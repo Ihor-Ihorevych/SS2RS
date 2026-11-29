@@ -76,12 +76,17 @@ use crate::difficulty::Modifiers;
 use crate::enemy_attacks::{self, EnemyAttackCounts, EnemyAttackProfile};
 use crate::items::{self, ItemEffect, PickedUp, PlayerPickups};
 use crate::kill_score;
+use crate::macros::{MacroLoadReport, MacroRuntime};
 use crate::player::PlayerVitals;
 use crate::projectile::{DamageHit, DamageTarget, TargetId};
 use crate::puppet_anim::{self, AnimIntent, AttackFireKind};
 use crate::triggers::{GameEvent, TriggerArea, TriggerRouter};
 use crate::weapon_switch::PlayerWeapons;
 use ss2_vfs::Vfs;
+
+#[path = "entities_macros.rs"]
+mod macro_glue;
+pub use macro_glue::MAX_EVENT_ROUNDS;
 
 /// The puppet's own collision test shape, a sphere (**provisional**, like
 /// `crate::projectile::PROBE_RADIUS`): no puppet bounding-box or capsule data is read by this
@@ -842,9 +847,14 @@ pub struct GameplayWorld {
     /// yet (`Self::think_triggers`).
     trigger_unsupported_targets: BTreeMap<String, usize>,
     /// A [`GameEvent::Named`] event, counted by its own name (`"Activated"`, `"CustomDetection"`,
-    /// …) — nothing in this slice consumes one (the macro interpreter that would is split off),
-    /// so this is purely a diagnostic/test count.
+    /// …): a diagnostic/test count; the events themselves go on to the macro scripts.
     named_event_counts: BTreeMap<String, usize>,
+    /// The level's macro interpreter (T09-070, `crate::macros` module docs).
+    macros: MacroRuntime,
+    /// Macro entities read at spawn, waiting for the chapter boot (`macro_glue`).
+    macro_pending: Vec<macro_glue::PendingMacro>,
+    /// What loading the macro entities found.
+    macro_load: MacroLoadReport,
 }
 
 /// The fixed tick rate [`TriggerRouter::think`]/[`TriggerRouter::send_after`] convert a delay's
@@ -879,6 +889,9 @@ impl GameplayWorld {
             triggers: TriggerRouter::new(),
             trigger_unsupported_targets: BTreeMap::new(),
             named_event_counts: BTreeMap::new(),
+            macros: MacroRuntime::new(TRIGGER_TICK_HZ),
+            macro_pending: Vec::new(),
+            macro_load: MacroLoadReport::default(),
         }
     }
 
@@ -1107,7 +1120,10 @@ impl GameplayWorld {
     /// The bytes could not be read into records ([`GameplayError::Record`]).
     pub fn spawn_level(&mut self, wld_bytes: &[u8]) -> Result<SpawnReport, GameplayError> {
         let records = world_records(wld_bytes).map_err(GameplayError::Record)?;
-        Ok(self.spawn_records(&records))
+        let report = self.spawn_records(&records);
+        // T09-070: the level's macro entities and programs, booted on the first think.
+        self.load_macros(wld_bytes, &report);
+        Ok(report)
     }
 
     /// Every living puppet, as mutable [`DamageTarget`]s — for
@@ -1293,15 +1309,20 @@ impl GameplayWorld {
     /// due (including any earlier [`Self::send_event_after`]), classifying each delivered
     /// [`GameEvent::Trigger`]'s target by class name into
     /// [`Self::trigger_unsupported_targets`] and each [`GameEvent::Named`] by its own name into
-    /// [`Self::named_event_counts`] (module docs: nothing in this slice *acts* on either yet).
-    /// Returns how many areas newly activated this call. Does nothing for a non-finite or
-    /// negative `dt`.
+    /// [`Self::named_event_counts`]. T09-070: the first call is the chapter boot of the level's
+    /// macro scripts ([`Self::boot_macros`]); every call then hands each named event to them and
+    /// advances them by `dt` (`crate::macros` module docs), settling the events they send within
+    /// the same call. Returns how many areas newly activated this call. Does nothing for a
+    /// non-finite or negative `dt`.
     pub fn think_triggers(&mut self, dt: f32, player_position: Vec3) -> usize {
         if !dt.is_finite() || dt < 0.0 {
             return 0;
         }
+        // T09-070: the chapter boot runs every macro entity once, before the first trigger test.
+        self.boot_macros();
         let report = self.triggers.think(dt, TRIGGER_TICK_HZ, player_position);
         self.classify_delivered(&report.delivered);
+        self.think_macros(dt);
         report.newly_activated
     }
 
@@ -1319,8 +1340,9 @@ impl GameplayWorld {
                         .to_string();
                     *self.trigger_unsupported_targets.entry(name).or_insert(0) += 1;
                 }
-                GameEvent::Named { name, .. } => {
+                GameEvent::Named { name, object } => {
                     *self.named_event_counts.entry(name.clone()).or_insert(0) += 1;
+                    self.deliver_macro_event(name, *object);
                 }
             }
         }

@@ -1,0 +1,1084 @@
+//! The level-script (macro) interpreter, minimal slice (roadmap T09-070).
+//!
+//! Specs: `docs/re/wld-macro.md` (the tree, the binding rules, the help text's "a handler runs as
+//! a new thread whenever its condition fires"), `docs/re/main-loop.md` sections 5.1 and 7 with
+//! test vectors 25-28 (when a macro runs at all), `docs/re/trigger-area-rules.md` (the detector
+//! commands this slice actually performs). The tree comes from [`ss2_sim::wld_macro`].
+//!
+//! ## Design
+//!
+//! * **Instances.** One [`MacroRuntime`] instance per `CMacroEntity`: its program, the function it
+//!   runs, its variables (the entity's bindings, then whatever the script assigns) and `This`.
+//! * **Boot once.** [`MacroRuntime::boot`] starts every instance's function exactly once, in the
+//!   order the instances were added (the world's entity order), and runs each thread until it
+//!   blocks (`main-loop.md` 5.1, vector 25: `CExecuteMacrosIterator` from
+//!   `ResetWorldToChapter_internal`). Nothing ever sweeps the instances per frame afterwards.
+//! * **Threads and the think queue.** Every thread is resumed only through one
+//!   [`ss2_sim::ThinkQueue`] (the engine-generic think queue, `main-loop.md` 7), keyed by a
+//!   per-thread id: `Wait N sec` is `Sleep_t` (due = now + round(N × tick rate), vector 26), a
+//!   latent action that has to suspend is `Yield_t` (due = now + 1 tick: never this step, always
+//!   the next, vector 27), and anything that wakes a thread (a matching event, a condition, a
+//!   finished `Run`) schedules it at the current tick. Ties run in scheduling order (FIFO,
+//!   vector 28) because that is the queue's own rule. A non-`Async` `Action` runs inline
+//!   (`EnterLatent_t`): it creates no queue entry unless the host says it must suspend.
+//! * **Conditions** (`On (…)` handlers and condition `Wait`s) are small state machines fed two
+//!   kinds of input: a delivered named event (`GameEvent::Named` from `crate::triggers`, matched
+//!   by event name and by the object the event is on) and a per-tick poll. `every (c)` makes a
+//!   handler repeat; a handler without it fires once (help text, **low** confidence:
+//!   `wld-macro.md` lists the handler semantics as open). `n times (c)` fires on the n-th firing
+//!   of `c`, `(a) and then (b)` on `b` after `a`, `event all(…)` once every listed event has been
+//!   seen; comparisons and `True` are level conditions, true on whatever input sees them true.
+//! * **The host** ([`MacroHost`]) performs everything outside the interpreter: actions on world
+//!   objects, `Send event`, calls. It answers [`ActionOutcome::Unsupported`]/`None` for what it
+//!   does not know, and the interpreter **counts** that by kind ([`MacroRuntime::unsupported`])
+//!   and carries on (an unsupported action finishes at once; an unsupported call yields `NULL`;
+//!   an unsupported condition never fires) instead of failing.
+//!
+//! Sim-safe: ordered maps only, no clock of its own (the caller passes `dt` and a fixed tick rate),
+//! so the same calls always give the same host calls in the same order.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use ss2_sim::wld_macro::{
+    ArithOp, BoolExpr, CompareOp, EventKind, MacroBlock, MacroProgram, MacroStatement,
+    MacroVariant, ObjExpr,
+};
+use ss2_sim::{EntityId, ThinkQueue, due_tick_after};
+
+/// Statements one thread may run in one resumption before it is made to yield to the next tick
+/// (a script loop without a `Wait` must not hang the game).
+pub const MAX_STEPS_PER_RUN: usize = 10_000;
+/// Live threads per runtime; a `Run` past it is counted as unsupported instead of started.
+pub const MAX_THREADS: usize = 4_096;
+
+/// A value as a script sees it.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum MacroValue {
+    /// `NULL`, an unbound name, or an unsupported call's result.
+    #[default]
+    Null,
+    /// One entity.
+    Entity(EntityId),
+    /// A group of entities.
+    Entities(Vec<EntityId>),
+    /// An integer.
+    Int(i64),
+    /// A float.
+    Float(f64),
+    /// A boolean.
+    Bool(bool),
+    /// A string (or a resource path).
+    Str(String),
+}
+
+impl MacroValue {
+    fn number(&self) -> Option<f64> {
+        match self {
+            Self::Int(i) => Some(*i as f64),
+            Self::Float(f) => Some(*f),
+            Self::Bool(b) => Some(f64::from(u8::from(*b))),
+            _ => None,
+        }
+    }
+
+    fn truthy(&self) -> bool {
+        match self {
+            Self::Null => false,
+            Self::Entity(e) => !e.is_null(),
+            Self::Entities(v) => !v.is_empty(),
+            Self::Int(i) => *i != 0,
+            Self::Float(f) => *f != 0.0,
+            Self::Bool(b) => *b,
+            Self::Str(s) => !s.is_empty(),
+        }
+    }
+
+    /// Every entity this value names (one, a group, or none).
+    #[must_use]
+    pub fn entities(&self) -> Vec<EntityId> {
+        match self {
+            Self::Entity(e) if !e.is_null() => vec![*e],
+            Self::Entities(v) => v.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The single entity this value names, if it names exactly one.
+    #[must_use]
+    pub fn entity(&self) -> Option<EntityId> {
+        match self {
+            Self::Entity(e) if !e.is_null() => Some(*e),
+            _ => None,
+        }
+    }
+}
+
+/// What the host did with an action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionOutcome {
+    /// Done at once.
+    Done,
+    /// A latent action that cannot finish now: a non-`Async` caller yields to the next tick
+    /// (`Yield_t`, `main-loop.md` vector 27).
+    Yield,
+    /// Not known to the host: counted, then treated as done.
+    Unsupported,
+}
+
+/// Everything a script does to the world outside the interpreter (module docs).
+pub trait MacroHost {
+    /// `Action target.name(args)`.
+    fn action(&mut self, target: &MacroValue, name: &str, args: &[MacroValue]) -> ActionOutcome;
+    /// `Send event object.name`.
+    fn send_event(&mut self, object: Option<EntityId>, name: &str);
+    /// `target.name(args)` as a value; `None` when the host does not know the call.
+    fn call(&mut self, target: &MacroValue, name: &str, args: &[MacroValue]) -> Option<MacroValue>;
+}
+
+/// Where a thread's code starts: a function body or one of its handlers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Root {
+    function: usize,
+    handler: Option<usize>,
+}
+
+/// How to get from a block to one of its statement's nested blocks: the statement index and which
+/// nested block (an `If` clause index, [`ELSE`] for the bare else, `0` for loop/plain bodies).
+type Step = (usize, usize);
+const ELSE: usize = usize::MAX;
+
+#[derive(Clone, Debug)]
+enum FrameKind {
+    Plain,
+    Foreach {
+        var: String,
+        items: Vec<EntityId>,
+        next: usize,
+    },
+    For,
+}
+
+#[derive(Clone, Debug)]
+struct Frame {
+    step: Option<Step>,
+    pc: usize,
+    kind: FrameKind,
+}
+
+#[derive(Clone, Debug)]
+enum ThreadState {
+    /// In the think queue (or running).
+    Scheduled,
+    /// Waiting for a condition.
+    Waiting(BoolExpr, Arm),
+    /// Waiting for a `Run` child to finish.
+    Joined(u32),
+    /// `Wait (False)` or an unsupported wait: never resumes.
+    Parked,
+}
+
+#[derive(Clone, Debug)]
+struct Thread {
+    instance: usize,
+    root: Root,
+    frames: Vec<Frame>,
+    state: ThreadState,
+}
+
+/// The state of one condition node (mirrors the [`BoolExpr`] tree).
+#[derive(Clone, Debug, Default)]
+struct Arm {
+    start: u64,
+    count: i64,
+    phase: bool,
+    seen: Vec<bool>,
+    children: Vec<Arm>,
+}
+
+impl Arm {
+    fn new(expr: &BoolExpr, now: u64) -> Self {
+        let children = match expr {
+            BoolExpr::Every(a) | BoolExpr::Not(a) => vec![Self::new(a, now)],
+            BoolExpr::Counter { inner, .. } => vec![Self::new(inner, now)],
+            BoolExpr::Or(a, b) | BoolExpr::And(a, b) | BoolExpr::AndThen(a, b) => {
+                vec![Self::new(a, now), Self::new(b, now)]
+            }
+            _ => Vec::new(),
+        };
+        let seen = match expr {
+            BoolExpr::Event { events, .. } => vec![false; events.len()],
+            _ => Vec::new(),
+        };
+        Self {
+            start: now,
+            count: 0,
+            phase: false,
+            seen,
+            children,
+        }
+    }
+}
+
+/// An input a condition is fed.
+#[derive(Clone, Copy, Debug)]
+enum Input<'e> {
+    Event {
+        name: &'e str,
+        object: Option<EntityId>,
+    },
+    Tick,
+}
+
+#[derive(Clone, Debug)]
+struct HandlerSlot {
+    instance: usize,
+    function: usize,
+    handler: usize,
+    /// The condition with a top-level `every` stripped.
+    condition: BoolExpr,
+    repeat: bool,
+    arm: Arm,
+    active: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Instance {
+    entity: EntityId,
+    program: Arc<MacroProgram>,
+    function: String,
+    vars: BTreeMap<String, MacroValue>,
+}
+
+/// The macro interpreter of one level (module docs).
+#[derive(Debug)]
+pub struct MacroRuntime {
+    tick_hz: u32,
+    tick: u64,
+    instances: Vec<Instance>,
+    threads: BTreeMap<u32, Thread>,
+    next_thread: u32,
+    handlers: Vec<HandlerSlot>,
+    queue: ThinkQueue,
+    booted: bool,
+    unsupported: BTreeMap<String, usize>,
+    executed: usize,
+}
+
+fn key(thread: u32) -> EntityId {
+    EntityId::new(thread, 0)
+}
+
+/// The block reached from `root` by `steps`.
+fn resolve<'p>(program: &'p MacroProgram, root: Root, steps: &[Step]) -> Option<&'p MacroBlock> {
+    let function = program.functions.get(root.function)?;
+    let mut block = match root.handler {
+        None => &function.body,
+        Some(h) => &function.handlers.get(h)?.body,
+    };
+    for &(index, which) in steps {
+        block = match block.statements.get(index)? {
+            MacroStatement::If { clauses, otherwise } => {
+                if which == ELSE {
+                    otherwise.as_ref()?
+                } else {
+                    &clauses.get(which)?.1
+                }
+            }
+            MacroStatement::Foreach { body, .. } | MacroStatement::For { body, .. } => body,
+            MacroStatement::Block(b) => b,
+            _ => return None,
+        };
+    }
+    Some(block)
+}
+
+fn kind_name(expr: &BoolExpr) -> &'static str {
+    match expr {
+        BoolExpr::Event { .. } => "event",
+        BoolExpr::Time(_) => "time",
+        BoolExpr::Every(_) => "every",
+        BoolExpr::Counter { .. } => "times",
+        BoolExpr::True => "True",
+        BoolExpr::False => "False",
+        BoolExpr::Compare { .. } => "comparison",
+        BoolExpr::Or(..) => "or",
+        BoolExpr::And(..) => "and",
+        BoolExpr::AndThen(..) => "and then",
+        BoolExpr::Not(_) => "not",
+        BoolExpr::Object(_) => "object",
+    }
+}
+
+impl MacroRuntime {
+    /// An empty runtime at tick 0, converting delays at `tick_hz` ticks per second.
+    #[must_use]
+    pub fn new(tick_hz: u32) -> Self {
+        Self {
+            tick_hz: tick_hz.max(1),
+            tick: 0,
+            instances: Vec::new(),
+            threads: BTreeMap::new(),
+            next_thread: 0,
+            handlers: Vec::new(),
+            queue: ThinkQueue::new(),
+            booted: false,
+            unsupported: BTreeMap::new(),
+            executed: 0,
+        }
+    }
+
+    /// Add one macro entity: `entity` is `This`, `function` the function it runs (a name its
+    /// program does not have makes the instance inert, `wld-macro.md`'s 23 such entities), and
+    /// `vars` its bindings.
+    pub fn add_instance(
+        &mut self,
+        entity: EntityId,
+        program: Arc<MacroProgram>,
+        function: &str,
+        vars: BTreeMap<String, MacroValue>,
+    ) {
+        self.instances.push(Instance {
+            entity,
+            program,
+            function: function.to_string(),
+            vars,
+        });
+    }
+
+    /// How many instances were added.
+    #[must_use]
+    pub fn instance_count(&self) -> usize {
+        self.instances.len()
+    }
+
+    /// The current tick.
+    #[must_use]
+    pub const fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    /// Live threads (running, sleeping or waiting).
+    #[must_use]
+    pub fn thread_count(&self) -> usize {
+        self.threads.len()
+    }
+
+    /// Pending think-queue entries (sleeping or yielded threads).
+    #[must_use]
+    pub fn queued(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// Statements executed so far.
+    #[must_use]
+    pub const fn executed(&self) -> usize {
+        self.executed
+    }
+
+    /// Whether [`Self::boot`] has run.
+    #[must_use]
+    pub const fn booted(&self) -> bool {
+        self.booted
+    }
+
+    /// Every unsupported command met so far, by kind (`"Action SpawnSimple"`, `"Call macRnd"`,
+    /// `"Condition every"`, …), with how often (module docs).
+    #[must_use]
+    pub fn unsupported(&self) -> &BTreeMap<String, usize> {
+        &self.unsupported
+    }
+
+    /// A variable of instance `index` (tests and diagnostics).
+    #[must_use]
+    pub fn variable(&self, index: usize, name: &str) -> Option<&MacroValue> {
+        self.instances.get(index)?.vars.get(name)
+    }
+
+    fn count(&mut self, what: String) {
+        *self.unsupported.entry(what).or_insert(0) += 1;
+    }
+
+    /// Chapter boot (module docs): start every instance's function once, in order, and run each
+    /// until it blocks. A second call does nothing.
+    pub fn boot(&mut self, host: &mut dyn MacroHost) {
+        if self.booted {
+            return;
+        }
+        self.booted = true;
+        for i in 0..self.instances.len() {
+            let name = self.instances[i].function.clone();
+            if self.start_function(i, &name).is_none() {
+                self.count(format!("Function {name} (not in the program)"));
+            }
+        }
+        self.run_due(host);
+    }
+
+    /// Start `function` of instance `index` as a new thread (arming its handlers); `None` if the
+    /// program has no such function or the thread limit is reached.
+    fn start_function(&mut self, index: usize, function: &str) -> Option<u32> {
+        let program = Arc::clone(&self.instances.get(index)?.program);
+        let f = program.functions.iter().position(|f| f.name == function)?;
+        if self.threads.len() >= MAX_THREADS {
+            self.count("Run (thread limit)".to_string());
+            return None;
+        }
+        for (h, handler) in program.functions[f].handlers.iter().enumerate() {
+            let (condition, repeat) = match &handler.condition {
+                BoolExpr::Every(inner) => ((**inner).clone(), true),
+                other => (other.clone(), false),
+            };
+            let arm = Arm::new(&condition, self.tick);
+            self.handlers.push(HandlerSlot {
+                instance: index,
+                function: f,
+                handler: h,
+                condition,
+                repeat,
+                arm,
+                active: true,
+            });
+        }
+        Some(self.spawn(
+            index,
+            Root {
+                function: f,
+                handler: None,
+            },
+        ))
+    }
+
+    fn spawn(&mut self, instance: usize, root: Root) -> u32 {
+        let id = self.next_thread;
+        self.next_thread = self.next_thread.wrapping_add(1);
+        self.threads.insert(
+            id,
+            Thread {
+                instance,
+                root,
+                frames: vec![Frame {
+                    step: None,
+                    pc: 0,
+                    kind: FrameKind::Plain,
+                }],
+                state: ThreadState::Scheduled,
+            },
+        );
+        self.queue.set(key(id), self.tick, 0);
+        id
+    }
+
+    /// Advance the clock by `dt` seconds (`ss2_sim::due_tick_after`, the same conversion
+    /// `crate::triggers::TriggerRouter::think` uses), poll every waiting condition once, then run
+    /// every thread that is due, earliest first, FIFO on ties.
+    pub fn think(&mut self, dt: f32, host: &mut dyn MacroHost) {
+        if dt.is_finite() && dt > 0.0 {
+            self.tick = due_tick_after(self.tick, dt, self.tick_hz);
+        }
+        self.feed(Input::Tick, host);
+        self.run_due(host);
+    }
+
+    /// A named event was delivered (`crate::triggers::GameEvent::Named`): feed it to every armed
+    /// handler and waiting condition, then run whatever it woke.
+    pub fn deliver_event(
+        &mut self,
+        name: &str,
+        object: Option<EntityId>,
+        host: &mut dyn MacroHost,
+    ) {
+        self.feed(Input::Event { name, object }, host);
+        self.run_due(host);
+    }
+
+    fn feed(&mut self, input: Input<'_>, host: &mut dyn MacroHost) {
+        // Waiting threads first (in thread order), then handlers (in arming order).
+        let waiting: Vec<u32> = self
+            .threads
+            .iter()
+            .filter(|(_, t)| matches!(t.state, ThreadState::Waiting(..)))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in waiting {
+            let Some(thread) = self.threads.get_mut(&id) else {
+                continue;
+            };
+            let instance = thread.instance;
+            let ThreadState::Waiting(expr, mut arm) =
+                std::mem::replace(&mut thread.state, ThreadState::Scheduled)
+            else {
+                continue;
+            };
+            let fired = self.fire(&expr, &mut arm, input, instance, host);
+            if fired {
+                self.queue.set(key(id), self.tick, 0);
+            } else if let Some(thread) = self.threads.get_mut(&id) {
+                thread.state = ThreadState::Waiting(expr, arm);
+            }
+        }
+        for i in 0..self.handlers.len() {
+            if !self.handlers[i].active {
+                continue;
+            }
+            let condition = self.handlers[i].condition.clone();
+            let mut arm = std::mem::take(&mut self.handlers[i].arm);
+            let instance = self.handlers[i].instance;
+            let fired = self.fire(&condition, &mut arm, input, instance, host);
+            let slot = &mut self.handlers[i];
+            slot.arm = arm;
+            if fired {
+                if !slot.repeat {
+                    slot.active = false;
+                }
+                let root = Root {
+                    function: slot.function,
+                    handler: Some(slot.handler),
+                };
+                if self.threads.len() < MAX_THREADS {
+                    self.spawn(instance, root);
+                } else {
+                    self.count("Handler (thread limit)".to_string());
+                }
+            }
+        }
+    }
+
+    /// Whether `expr` fires on `input` (module docs on the condition rules).
+    fn fire(
+        &mut self,
+        expr: &BoolExpr,
+        arm: &mut Arm,
+        input: Input<'_>,
+        instance: usize,
+        host: &mut dyn MacroHost,
+    ) -> bool {
+        match expr {
+            BoolExpr::Event { kind, events } => {
+                let Input::Event { name, object } = input else {
+                    return false;
+                };
+                let mut any = false;
+                for (i, (obj, event)) in events.iter().enumerate() {
+                    if event != name {
+                        continue;
+                    }
+                    let source = self.eval(obj, instance, host);
+                    let matches = match object {
+                        Some(o) => source.entities().contains(&o),
+                        None => false,
+                    };
+                    if matches {
+                        any = true;
+                        if let Some(s) = arm.seen.get_mut(i) {
+                            *s = true;
+                        }
+                    }
+                }
+                if *kind == EventKind::All {
+                    if arm.seen.iter().all(|&s| s) && !arm.seen.is_empty() {
+                        arm.seen.iter_mut().for_each(|s| *s = false);
+                        return true;
+                    }
+                    return false;
+                }
+                any
+            }
+            BoolExpr::Time(e) => {
+                if !matches!(input, Input::Tick) {
+                    return false;
+                }
+                let secs = self.eval(e, instance, host).number().unwrap_or(0.0) as f32;
+                let due = due_tick_after(arm.start, secs, self.tick_hz);
+                if self.tick >= due {
+                    arm.start = self.tick;
+                    return true;
+                }
+                false
+            }
+            BoolExpr::Every(a) => self.fire(a, &mut arm.children[0], input, instance, host),
+            BoolExpr::Counter { count, inner } => {
+                if self.fire(inner, &mut arm.children[0], input, instance, host) {
+                    arm.count += 1;
+                    if arm.count >= (*count).max(1) {
+                        arm.count = 0;
+                        return true;
+                    }
+                }
+                false
+            }
+            BoolExpr::True => true,
+            BoolExpr::False => false,
+            BoolExpr::Or(a, b) => {
+                let (left, right) = arm.children.split_at_mut(1);
+                let x = self.fire(a, &mut left[0], input, instance, host);
+                let y = self.fire(b, &mut right[0], input, instance, host);
+                x || y
+            }
+            BoolExpr::And(a, b) => {
+                let (left, right) = arm.children.split_at_mut(1);
+                let x = self.fire(a, &mut left[0], input, instance, host);
+                let y = self.fire(b, &mut right[0], input, instance, host);
+                x && y
+            }
+            BoolExpr::AndThen(a, b) => {
+                let (left, right) = arm.children.split_at_mut(1);
+                if arm.phase {
+                    if self.fire(b, &mut right[0], input, instance, host) {
+                        arm.phase = false;
+                        return true;
+                    }
+                } else if self.fire(a, &mut left[0], input, instance, host) {
+                    arm.phase = true;
+                }
+                false
+            }
+            BoolExpr::Not(a) => !self.fire(a, &mut arm.children[0], input, instance, host),
+            BoolExpr::Compare { .. } | BoolExpr::Object(_) => self.level(expr, instance, host),
+        }
+    }
+
+    /// A condition as a plain truth value (`If`, `for`): event and time conditions have no level
+    /// and count as unsupported there.
+    fn level(&mut self, expr: &BoolExpr, instance: usize, host: &mut dyn MacroHost) -> bool {
+        match expr {
+            BoolExpr::True => true,
+            BoolExpr::False => false,
+            BoolExpr::Not(a) => !self.level(a, instance, host),
+            BoolExpr::And(a, b) => self.level(a, instance, host) && self.level(b, instance, host),
+            BoolExpr::Or(a, b) => self.level(a, instance, host) || self.level(b, instance, host),
+            BoolExpr::Object(e) => self.eval(e, instance, host).truthy(),
+            BoolExpr::Compare { op, left, right } => {
+                let l = self.eval(left, instance, host);
+                let r = self.eval(right, instance, host);
+                compare(*op, &l, &r)
+            }
+            other => {
+                self.count(format!("Condition {} as a value", kind_name(other)));
+                false
+            }
+        }
+    }
+
+    fn variant(&mut self, v: &MacroVariant, instance: usize) -> MacroValue {
+        match v {
+            MacroVariant::Str(s) => MacroValue::Str(s.clone()),
+            MacroVariant::Var(name) => self.instances[instance]
+                .vars
+                .get(name)
+                .cloned()
+                .unwrap_or_default(),
+            MacroVariant::Int(i) => MacroValue::Int(*i),
+            MacroVariant::Float(f) => MacroValue::Float(*f),
+            MacroVariant::Bool(b) => MacroValue::Bool(*b),
+            MacroVariant::This => MacroValue::Entity(self.instances[instance].entity),
+            MacroVariant::Null => MacroValue::Null,
+        }
+    }
+
+    fn eval(&mut self, e: &ObjExpr, instance: usize, host: &mut dyn MacroHost) -> MacroValue {
+        match e {
+            ObjExpr::Var(name) => self.instances[instance]
+                .vars
+                .get(name)
+                .cloned()
+                .unwrap_or_default(),
+            ObjExpr::This => MacroValue::Entity(self.instances[instance].entity),
+            ObjExpr::Null => MacroValue::Null,
+            ObjExpr::Float(f) => MacroValue::Float(*f),
+            ObjExpr::Int(i) => MacroValue::Int(*i),
+            ObjExpr::Str(s) => MacroValue::Str(s.clone()),
+            ObjExpr::Call { object, name, args } => {
+                let target = match object {
+                    Some(o) => self.eval(o, instance, host),
+                    None => MacroValue::Null,
+                };
+                let args: Vec<MacroValue> =
+                    args.iter().map(|a| self.variant(a, instance)).collect();
+                match host.call(&target, name, &args) {
+                    Some(v) => v,
+                    None => {
+                        self.count(format!("Call {name}"));
+                        MacroValue::Null
+                    }
+                }
+            }
+            ObjExpr::Assign { var, value } => {
+                let v = self.eval(value, instance, host);
+                self.instances[instance].vars.insert(var.clone(), v.clone());
+                v
+            }
+            ObjExpr::Arith { op, left, right } => {
+                let l = self.eval(left, instance, host);
+                let r = self.eval(right, instance, host);
+                arith(*op, &l, &r)
+            }
+            ObjExpr::Neg(a) => match self.eval(a, instance, host) {
+                MacroValue::Int(i) => MacroValue::Int(i.wrapping_neg()),
+                MacroValue::Float(f) => MacroValue::Float(-f),
+                _ => MacroValue::Null,
+            },
+        }
+    }
+
+    /// Drain the think queue: run every thread due at or before the current tick.
+    fn run_due(&mut self, host: &mut dyn MacroHost) {
+        while let Some(think) = self.queue.pop_due(self.tick) {
+            self.run_thread(think.entity.index(), host);
+        }
+    }
+
+    fn finish(&mut self, id: u32) {
+        self.threads.remove(&id);
+        self.queue.clear(key(id));
+        let joiners: Vec<u32> = self
+            .threads
+            .iter()
+            .filter(|(_, t)| matches!(t.state, ThreadState::Joined(c) if c == id))
+            .map(|(&j, _)| j)
+            .collect();
+        for j in joiners {
+            if let Some(t) = self.threads.get_mut(&j) {
+                t.state = ThreadState::Scheduled;
+            }
+            self.queue.set(key(j), self.tick, 0);
+        }
+    }
+
+    /// Run thread `id` until it blocks, finishes or uses up [`MAX_STEPS_PER_RUN`].
+    #[allow(clippy::too_many_lines)]
+    fn run_thread(&mut self, id: u32, host: &mut dyn MacroHost) {
+        let Some(thread) = self.threads.get_mut(&id) else {
+            return;
+        };
+        thread.state = ThreadState::Scheduled;
+        let instance = thread.instance;
+        let root = thread.root;
+        let program = Arc::clone(&self.instances[instance].program);
+        for _ in 0..MAX_STEPS_PER_RUN {
+            let Some(thread) = self.threads.get_mut(&id) else {
+                return;
+            };
+            let steps: Vec<Step> = thread.frames.iter().filter_map(|f| f.step).collect();
+            let Some(block) = resolve(&program, root, &steps) else {
+                self.finish(id);
+                return;
+            };
+            let Some(frame) = thread.frames.last_mut() else {
+                self.finish(id);
+                return;
+            };
+            if frame.pc >= block.statements.len() {
+                self.end_of_block(id, &program, root, host);
+                continue;
+            }
+            let index = frame.pc;
+            frame.pc += 1;
+            let statement = &block.statements[index];
+            self.executed += 1;
+            match statement {
+                MacroStatement::Action {
+                    object,
+                    name,
+                    args,
+                    is_async,
+                } => {
+                    let target = self.eval(object, instance, host);
+                    let args: Vec<MacroValue> =
+                        args.iter().map(|a| self.variant(a, instance)).collect();
+                    match host.action(&target, name, &args) {
+                        ActionOutcome::Done => {}
+                        ActionOutcome::Unsupported => self.count(format!("Action {name}")),
+                        ActionOutcome::Yield if !*is_async => {
+                            // Yield_t: due one tick ahead, so never this step.
+                            self.queue.set(key(id), self.tick + 1, 0);
+                            return;
+                        }
+                        ActionOutcome::Yield => {}
+                    }
+                }
+                MacroStatement::Wait(cond) => match cond {
+                    BoolExpr::True => {}
+                    BoolExpr::Time(e) => {
+                        let secs = self.eval(e, instance, host).number().unwrap_or(0.0) as f32;
+                        let due = due_tick_after(self.tick, secs, self.tick_hz);
+                        self.queue.set(key(id), due, 0);
+                        return;
+                    }
+                    BoolExpr::False => {
+                        if let Some(t) = self.threads.get_mut(&id) {
+                            t.state = ThreadState::Parked;
+                        }
+                        return;
+                    }
+                    other => {
+                        let arm = Arm::new(other, self.tick);
+                        if let Some(t) = self.threads.get_mut(&id) {
+                            t.state = ThreadState::Waiting(other.clone(), arm);
+                        }
+                        return;
+                    }
+                },
+                MacroStatement::Assign { var, value } => {
+                    let v = self.eval(value, instance, host);
+                    self.instances[instance].vars.insert(var.clone(), v);
+                }
+                MacroStatement::SendEvent { object, event } => {
+                    let target = self.eval(object, instance, host);
+                    host.send_event(target.entity(), event);
+                }
+                MacroStatement::If { clauses, otherwise } => {
+                    let mut chosen = None;
+                    for (k, (c, _)) in clauses.iter().enumerate() {
+                        if self.level(c, instance, host) {
+                            chosen = Some(k);
+                            break;
+                        }
+                    }
+                    let which = chosen.or(otherwise.as_ref().map(|_| ELSE));
+                    if let Some(which) = which {
+                        self.push(id, (index, which), FrameKind::Plain);
+                    }
+                }
+                MacroStatement::VarHint { .. } | MacroStatement::Error => {}
+                MacroStatement::Print { .. } => {}
+                MacroStatement::Run {
+                    object,
+                    function,
+                    is_async,
+                } => {
+                    let target = self.eval(object, instance, host);
+                    let target_instance = target
+                        .entity()
+                        .and_then(|e| self.instances.iter().position(|i| i.entity == e));
+                    let child = match target_instance {
+                        Some(t) => self.start_function(t, function),
+                        None => None,
+                    };
+                    match child {
+                        Some(child) if !*is_async => {
+                            if let Some(t) = self.threads.get_mut(&id) {
+                                t.state = ThreadState::Joined(child);
+                            }
+                            return;
+                        }
+                        Some(_) => {}
+                        None => self.count(format!(
+                            "{} {function} (no such macro function)",
+                            if *is_async { "RunAsync" } else { "Run" }
+                        )),
+                    }
+                }
+                MacroStatement::Foreach {
+                    var, collection, ..
+                } => {
+                    let items = self.instances[instance]
+                        .vars
+                        .get(collection)
+                        .map(MacroValue::entities)
+                        .unwrap_or_default();
+                    if let Some(&first) = items.first() {
+                        self.instances[instance]
+                            .vars
+                            .insert(var.clone(), MacroValue::Entity(first));
+                        self.push(
+                            id,
+                            (index, 0),
+                            FrameKind::Foreach {
+                                var: var.clone(),
+                                items,
+                                next: 1,
+                            },
+                        );
+                    }
+                }
+                MacroStatement::For {
+                    init, condition, ..
+                } => {
+                    self.eval(init, instance, host);
+                    if self.level(condition, instance, host) {
+                        self.push(id, (index, 0), FrameKind::For);
+                    }
+                }
+                MacroStatement::Break => {
+                    let Some(t) = self.threads.get_mut(&id) else {
+                        return;
+                    };
+                    while let Some(f) = t.frames.pop() {
+                        if matches!(f.kind, FrameKind::Foreach { .. } | FrameKind::For) {
+                            break;
+                        }
+                    }
+                    if t.frames.is_empty() {
+                        self.finish(id);
+                        return;
+                    }
+                }
+                MacroStatement::ExitThread => {
+                    self.finish(id);
+                    return;
+                }
+                MacroStatement::ExitAllThreads => {
+                    let mine: Vec<u32> = self
+                        .threads
+                        .iter()
+                        .filter(|(_, t)| t.instance == instance)
+                        .map(|(&t, _)| t)
+                        .collect();
+                    for t in mine {
+                        self.finish(t);
+                    }
+                    return;
+                }
+                MacroStatement::Block(_) => self.push(id, (index, 0), FrameKind::Plain),
+            }
+        }
+        // Out of steps: resume next tick (a loop without a Wait must not hang the game).
+        self.count("Loop without a wait (yielded)".to_string());
+        self.queue.set(key(id), self.tick + 1, 0);
+    }
+
+    fn push(&mut self, id: u32, step: Step, kind: FrameKind) {
+        if let Some(t) = self.threads.get_mut(&id) {
+            t.frames.push(Frame {
+                step: Some(step),
+                pc: 0,
+                kind,
+            });
+        }
+    }
+
+    /// The current frame ran off its block's end: loop again or pop it.
+    fn end_of_block(
+        &mut self,
+        id: u32,
+        program: &MacroProgram,
+        root: Root,
+        host: &mut dyn MacroHost,
+    ) {
+        let Some(thread) = self.threads.get_mut(&id) else {
+            return;
+        };
+        let instance = thread.instance;
+        let Some(frame) = thread.frames.last_mut() else {
+            return;
+        };
+        match &mut frame.kind {
+            FrameKind::Plain => {}
+            FrameKind::Foreach { var, items, next } => {
+                if let Some(&item) = items.get(*next) {
+                    *next += 1;
+                    frame.pc = 0;
+                    let var = var.clone();
+                    self.instances[instance]
+                        .vars
+                        .insert(var, MacroValue::Entity(item));
+                    return;
+                }
+            }
+            FrameKind::For => {
+                // Re-read the `for` statement from the parent block.
+                let steps: Vec<Step> = thread.frames.iter().filter_map(|f| f.step).collect();
+                let (parent_steps, last) = steps.split_at(steps.len().saturating_sub(1));
+                let stmt = resolve(program, root, parent_steps)
+                    .zip(last.first())
+                    .and_then(|(b, &(i, _))| b.statements.get(i));
+                if let Some(MacroStatement::For {
+                    condition, step, ..
+                }) = stmt
+                {
+                    let (condition, step) = (condition.clone(), step.clone());
+                    self.eval(&step, instance, host);
+                    if self.level(&condition, instance, host) {
+                        if let Some(f) = self.threads.get_mut(&id).and_then(|t| t.frames.last_mut())
+                        {
+                            f.pc = 0;
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        let Some(thread) = self.threads.get_mut(&id) else {
+            return;
+        };
+        thread.frames.pop();
+        if thread.frames.is_empty() {
+            self.finish(id);
+        }
+    }
+}
+
+fn compare(op: CompareOp, l: &MacroValue, r: &MacroValue) -> bool {
+    if let (Some(a), Some(b)) = (l.number(), r.number()) {
+        return match op {
+            CompareOp::Eq => a == b,
+            CompareOp::Ne => a != b,
+            CompareOp::Lt => a < b,
+            CompareOp::Le => a <= b,
+            CompareOp::Gt => a > b,
+            CompareOp::Ge => a >= b,
+        };
+    }
+    // Entities, strings and NULL: only equality is meaningful.
+    // A null entity handle equals NULL.
+    let null_like = |v: &MacroValue| match v {
+        MacroValue::Null => true,
+        MacroValue::Entity(e) => e.is_null(),
+        _ => false,
+    };
+    let equal = l == r || (null_like(l) && null_like(r));
+    match op {
+        CompareOp::Eq => equal,
+        CompareOp::Ne => !equal,
+        _ => false,
+    }
+}
+
+fn arith(op: ArithOp, l: &MacroValue, r: &MacroValue) -> MacroValue {
+    match (l, r) {
+        (MacroValue::Int(a), MacroValue::Int(b)) => match op {
+            ArithOp::Add => MacroValue::Int(a.wrapping_add(*b)),
+            ArithOp::Sub => MacroValue::Int(a.wrapping_sub(*b)),
+            ArithOp::Mul => MacroValue::Int(a.wrapping_mul(*b)),
+            ArithOp::Div => a.checked_div(*b).map_or(MacroValue::Null, MacroValue::Int),
+        },
+        _ => match (l.number(), r.number()) {
+            (Some(a), Some(b)) => MacroValue::Float(match op {
+                ArithOp::Add => a + b,
+                ArithOp::Sub => a - b,
+                ArithOp::Mul => a * b,
+                ArithOp::Div => {
+                    if b == 0.0 {
+                        return MacroValue::Null;
+                    }
+                    a / b
+                }
+            }),
+            _ => MacroValue::Null,
+        },
+    }
+}
+
+/// What loading one level's macro entities found (`crate::entities::GameplayWorld::load_macros`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MacroLoadReport {
+    /// `CMacroEntity` placements read.
+    pub entities: usize,
+    /// Embedded programs that parsed fully.
+    pub programs_parsed: usize,
+    /// Embedded programs that did not parse (their entities stay inert).
+    pub programs_failed: usize,
+    /// Entities whose program is an external `.mac` file not provided yet.
+    pub files_pending: usize,
+    /// `.mac` files provided and parsed.
+    pub files_loaded: usize,
+    /// `.mac` files that could not be read or parsed.
+    pub files_failed: usize,
+    /// Why the world's macro graph could not be read at all, if it could not.
+    pub error: Option<String>,
+}
+
+#[cfg(test)]
+#[path = "macros_tests.rs"]
+mod tests;

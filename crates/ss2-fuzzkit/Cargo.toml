@@ -32,5 +32,6 @@ ss2-audio-api = { path = "../ss2-audio-api" }
 ss2-game = { path = "../ss2-game" }
 ss2-ui = { path = "../ss2-ui" }
 ss2-net = { path = "../ss2-net" }
+ss2-sim = { path = "../ss2-sim" }
 arbitrary = "1"
 flate2.workspace = true

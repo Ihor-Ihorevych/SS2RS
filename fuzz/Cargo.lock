@@ -575,8 +575,10 @@ version = "0.0.0"
 dependencies = [
  "ss2-assets",
  "ss2-core",
+ "ss2-format-ans",
  "ss2-format-bmf",
  "ss2-format-mtr",
+ "ss2-format-skl",
  "ss2-meta",
 ]
 
@@ -623,6 +625,8 @@ version = "0.0.0"
 dependencies = [
  "ss2-assets",
  "ss2-core",
+ "ss2-format-mdl",
+ "ss2-format-tex",
  "ss2-meta",
 ]
 
@@ -664,6 +668,7 @@ dependencies = [
  "ss2-game",
  "ss2-meta",
  "ss2-net",
+ "ss2-sim",
  "ss2-testkit",
  "ss2-ui",
  "ss2-vfs",
@@ -675,11 +680,15 @@ version = "0.0.0"
 dependencies = [
  "ss2-audio-api",
  "ss2-core",
+ "ss2-format-ep",
  "ss2-physics",
  "ss2-platform-api",
  "ss2-render-api",
+ "ss2-sim",
  "ss2-ui",
+ "ss2-vfs",
  "ss2-world",
+ "tracing",
 ]
 
 [[package]]
@@ -732,6 +741,9 @@ dependencies = [
 [[package]]
 name = "ss2-sim"
 version = "0.0.0"
+dependencies = [
+ "ss2-meta",
+]
 
 [[package]]
 name = "ss2-testkit"
@@ -765,8 +777,17 @@ name = "ss2-world"
 version = "0.0.0"
 dependencies = [
  "ss2-core",
+ "ss2-format-ans",
+ "ss2-format-bmf",
+ "ss2-format-mdl",
+ "ss2-format-mtr",
+ "ss2-format-skl",
+ "ss2-format-tex",
+ "ss2-format-wld",
+ "ss2-meta",
  "ss2-physics",
  "ss2-render-api",
+ "ss2-vfs",
 ]
 
 [[package]]
