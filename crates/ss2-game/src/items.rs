@@ -36,9 +36,15 @@
 //!
 //! **Score** ([`try_apply`]'s own return): `item-classes.md` section 5 rule 7's table (ammunition
 //! 5, power-up 50, weapon pickup 100, extra life 1,000, health/armour/treasure their own amount,
-//! the generic item/key 0) — kept as a plain running total on [`PlayerPickups`], not wired to the
-//! "serious score" multiplier or the extra-life-every-10,000-points threshold
-//! (`item-classes-vitals.md` section 4), both open follow-ups.
+//! the generic item/key 0) — kept as a plain running total on [`PlayerPickups`] (its own
+//! `score()`/`lives()`, unchanged), *and*, as of T09-050, also credited through
+//! `crate::rules::SinglePlayerCampaign::add_score` by `crate::play::PlaySession::
+//! collect_pickups` — the session's real score, which is what actually crosses the
+//! extra-life-every-10,000-points threshold (`item-classes-vitals.md` section 4); an
+//! [`ItemEffect::Life`] pickup *also* grants a life directly there
+//! (`SinglePlayerCampaign::grant_life`), on top of its own fixed score. The "serious score"
+//! multiplier (`ggp_slSeriousScoreMultiplier`) stays an open follow-up: it needs the
+//! serious-damage power-up's own state (T09-049), not modelled yet.
 //!
 //! **What this does not model yet** (split off, see the task's own PR body): the ammunition pack
 //! (`SAmmoPackItemEntity`, whose contents are a record-owned `CAmmoItemContainer` list this slice

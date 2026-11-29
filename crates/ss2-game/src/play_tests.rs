@@ -920,3 +920,159 @@ fn a_resolved_melee_record_s_own_damage_reaches_the_player() {
         "the puppet's own resolved melee damage (42), not the shared profile's 15"
     );
 }
+
+// ---- T09-050: score and stats ------------------------------------------------------------------
+
+/// A hitscan kill (the exact path `shooting_a_placed_enemy_reduces_its_health_and_kills_it`
+/// above already proves end to end) credits the puppet's own resolved
+/// [`crate::entities::PuppetRuntime::kill_score`] — set directly here, the same shortcut
+/// `a_resolved_melee_record_s_own_damage_reaches_the_player` above takes for its own attack
+/// record, since [`crate::entities::GameplayWorld::resolve_kill_scores`] itself is
+/// [`crate::kill_score`]'s own job, already tested there against real `.ep` files — and counts
+/// it in [`PlaySession::stats`].
+#[test]
+fn a_hitscan_kill_credits_its_own_kill_score_and_counts_it() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+
+    let mut s = session();
+    let cam = s.camera();
+    let ahead = cam.position + cam.forward() * 2.0;
+    let record = Record {
+        placement: Some(Transform::from_translation([ahead.x, ahead.y, ahead.z])),
+        ..Record::new(1, "SLeggedCharacterEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text("Target".into()))
+    .member("CEntity", "1", RecordValue::Int(1))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(1))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(1))
+    .member("SPuppetEntity", "en_slArmor", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_slArmorMax", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1));
+    let report = s.gameplay.spawn_records(&[record]);
+    let id = report.entities[0].1.expect("the puppet spawned");
+    s.physics.set_dynamic(s.gameplay.colliders());
+    s.gameplay.puppet_mut(id).unwrap().kill_score = 250;
+
+    assert_eq!(s.game_mode().score(), 0);
+    assert_eq!(s.stats().kills, 0);
+    let mut no_targets: [&mut dyn DamageTarget; 0] = [];
+    let outcome = s
+        .fire_weapon_shot(12, 0.0, 1, false, &vfs, &mut no_targets)
+        .expect("the Colt is a real hitscan weapon");
+    assert!(outcome.hitscan[0].killed, "one point of health dies");
+    assert_eq!(s.game_mode().score(), 250, "the puppet's own kill score");
+    let stats = s.stats();
+    assert_eq!(stats.kills, 1);
+    assert_eq!(stats.score, 250);
+    assert_eq!(stats.secrets, None, "not modelled yet, module docs");
+}
+
+fn life_item_record(id: u32, position: Vec3) -> Record {
+    Record {
+        placement: Some(Transform::from_translation([
+            position.x, position.y, position.z,
+        ])),
+        ..Record::new(id, "SLifeItemEntity")
+    }
+    .member(
+        "CEntityProperties",
+        "4",
+        RecordValue::Text("SLifeItemEntity".into()),
+    )
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+}
+
+/// A picked-up extra-life item (`item-classes-vitals.md` section 4): its own fixed score (1,000)
+/// is credited through [`crate::rules::SinglePlayerCampaign::add_score`], *and* it grants one
+/// life directly (`grant_life`) on top — two separate effects of the same pickup, module docs on
+/// [`PlaySession::collect_pickups`].
+#[test]
+fn an_extra_life_pickup_adds_its_score_and_grants_a_life_directly() {
+    let mut s = session();
+    let at = s.camera().position;
+    let report = s.gameplay.spawn_records(&[life_item_record(1, at)]);
+    assert_eq!(report.unknown.len(), 0, "the item class is registered");
+    assert_eq!(s.gameplay().item_count(), 1);
+
+    let picked = s.collect_pickups(None);
+    assert_eq!(picked.len(), 1);
+    assert_eq!(picked[0].score, 1_000);
+    assert_eq!(s.game_mode().score(), 1_000, "the pickup's own fixed score");
+    assert_eq!(
+        s.game_mode().lives_left(),
+        Some(4),
+        "3 default lives + 1 from the item itself"
+    );
+    assert_eq!(s.gameplay().item_count(), 0, "the item is gone for good");
+}
+
+/// A run of pickups that crosses the 10,000-point extra-life threshold (`rules::rules_tests`'s
+/// own unit tests already check the arithmetic in isolation; this is the same rule reached
+/// through `PlaySession::collect_pickups`, the real call site).
+#[test]
+fn pickup_score_also_crosses_the_extra_life_threshold() {
+    let mut s = session();
+    let at = s.camera().position;
+    // Ten treasure-L items (5,000 each, `item-classes.md` section 4) sum to 50,000: five
+    // thresholds, five extra lives, on top of the one `SLifeItemEntity` grants directly.
+    let records: Vec<Record> = (1..=10)
+        .map(|id| {
+            Record {
+                placement: Some(Transform::from_translation([at.x, at.y, at.z])),
+                ..Record::new(id, "STreasureItemLEntity")
+            }
+            .member(
+                "CEntityProperties",
+                "4",
+                RecordValue::Text("STreasureItemLEntity".into()),
+            )
+            .member("CEntity", "1", RecordValue::Int(id.into()))
+        })
+        .collect();
+    let report = s.gameplay.spawn_records(&records);
+    assert_eq!(report.unknown.len(), 0);
+
+    let picked = s.collect_pickups(None);
+    assert_eq!(picked.len(), 10);
+    assert_eq!(s.game_mode().score(), 50_000);
+    assert_eq!(s.game_mode().lives_left(), Some(3 + 5));
+}
+
+/// The same scoring sequence (a kill, two pickups) run twice from a fresh session gives exactly
+/// the same score, kill count and lives left both times.
+#[test]
+fn score_and_stats_are_deterministic() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+
+    let run = || {
+        let mut s = session();
+        let cam = s.camera();
+        let ahead = cam.position + cam.forward() * 2.0;
+        let record = Record {
+            placement: Some(Transform::from_translation([ahead.x, ahead.y, ahead.z])),
+            ..Record::new(1, "SLeggedCharacterEntity")
+        }
+        .member("CEntityProperties", "4", RecordValue::Text("Target".into()))
+        .member("CEntity", "1", RecordValue::Int(1))
+        .member("SPuppetEntity", "en_slHealth", RecordValue::Int(1))
+        .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(1))
+        .member("SPuppetEntity", "en_slArmor", RecordValue::Int(0))
+        .member("SPuppetEntity", "en_slArmorMax", RecordValue::Int(0))
+        .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1));
+        let report = s.gameplay.spawn_records(&[record]);
+        let id = report.entities[0].1.expect("the puppet spawned");
+        s.physics.set_dynamic(s.gameplay.colliders());
+        s.gameplay.puppet_mut(id).unwrap().kill_score = 75;
+        let mut no_targets: [&mut dyn DamageTarget; 0] = [];
+        s.fire_weapon_shot(12, 0.0, 1, false, &vfs, &mut no_targets)
+            .unwrap();
+
+        let at = s.camera().position;
+        let _ = s.gameplay.spawn_records(&[life_item_record(2, at)]);
+        s.collect_pickups(None);
+        (s.stats().kills, s.stats().score, s.game_mode().lives_left())
+    };
+    assert_eq!(run(), run());
+}
