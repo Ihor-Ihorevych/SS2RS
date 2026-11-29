@@ -38,8 +38,8 @@
 use std::f32::consts::TAU;
 
 use ss2_core::math::{Quat, Vec3};
-use ss2_physics::geometry::Ray;
-use ss2_physics::query::{ColliderId, QueryFilter, SpatialQuery};
+use ss2_physics::ballistics::{ignore_collider, ray_hit};
+use ss2_physics::query::{ColliderId, SpatialQuery};
 
 use crate::projectile::{DamageTarget, DamageType, TargetId};
 
@@ -191,10 +191,7 @@ pub fn fire_hitscan(
     world: &dyn SpatialQuery,
     targets: &mut [&mut dyn DamageTarget],
 ) -> Vec<HitscanHit> {
-    let filter = QueryFilter {
-        exclude: owner_exclude,
-        ..QueryFilter::default()
-    };
+    let filter = ignore_collider(owner_exclude);
     let mut hits = Vec::with_capacity(class.pellets as usize);
     for index in 0..class.pellets {
         let (u1, u2) = rng.next_pair();
@@ -210,10 +207,7 @@ pub fn fire_hitscan(
         );
         let direction = (orientation * local).try_normalize().unwrap_or(Vec3::NEG_Z);
         let range = class.range.max(0.0);
-        let Some(ray) = Ray::new(origin, direction) else {
-            continue;
-        };
-        let hit = world.raycast(&ray, range, &filter);
+        let hit = ray_hit(world, origin, direction, range, &filter);
         let (point, distance, collider) = match hit {
             Some(h) => (h.point, h.distance, h.collider),
             None => (origin + direction * range, range, None),
