@@ -25,7 +25,7 @@ the server can reconcile (T08-009).
 - [ ] **T07-007** · Rigid bodies for props/debris/gibs; sleeping; configurable budget caps (so a low tier is possible later) · `L` · `P1`
 - [ ] **T07-008** · Ragdolls from skeleton + death impulse, settle → freeze/cleanup · `L` · `P2`
 - [ ] **T07-009** · Physical materials (`.mat`): friction/restitution/sound/effect tables hooked to hits · `S` · `P1` · Deps: T02-019
-- [ ] **T07-010** · Hitscan & projectile ballistics: ray/sweep hits, penetration, ricochet (if present), hit zones (head/limbs), splash damage queries · `L` · `P1`
+- [~] **T07-010** [INPRG @Ihor-Ihorevych/agent · branch `T07-010-hitscan-projectile-ballistics-ray` · 2026-11-29] · Hitscan & projectile ballistics: ray/sweep hits, penetration, ricochet (if present), hit zones (head/limbs), splash damage queries · `L` · `P1`
 - [ ] **T07-011** · Volumes: triggers, damage zones, water, kill, push/jump pads, music/reverb zones · `M` · `P1` · Deps: T02-020d
 - [ ] **T07-012** · Mechanisms: doors, elevators, rotators, movers w/ riders & crush rules, event I/O · `L` · `P1` · Deps: T01-030
 - [ ] **T07-021** · Destructibles (`EditKit_Destruction` hint): fracture/replace-with-debris, state sync hooks · `L` · `P2` · Deps: T01-046
