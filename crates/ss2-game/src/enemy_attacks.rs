@@ -34,18 +34,29 @@
 //! reader, multiple states/bands/movers per character, and the weighted selection formula
 //! (T01-126/T01-434 already own the formula itself; a new task would own just the reader).
 //!
-//! **A real limitation this simplification accepts**: [`EnemyAttackProfile::engage_range`]
-//! (what `crate::entities::GameplayWorld::think_ai` stops the chase at) is the melee range
-//! whenever the puppet has a melee record at all, so a puppet with *both* a melee and a shooting
-//! record (Kleer's own `Slash` band plus its behavior-wide `Chainballs`, the common shape in
-//! `enemy-runtime-tables.md`) only ever melees in this slice — the original can shoot *while
-//! still approaching*, since a behavior-wide shot has no band and is evaluated independently of
-//! the mover/band state, but this engine's state machine is a single Idle/Chase/Attack phase
-//! with one stop distance, not several concurrent evaluations. A shoot-only enemy (no melee
-//! record at all — a flyer like `harpy`/`kungfumaster`, or a turret) still gets a real ranged
-//! attack: its [`EnemyAttackProfile::engage_range`] is the shoot's own distance. Letting a
-//! dual-capable enemy shoot too is exactly the weighted/concurrent selection formula's job
-//! (T01-126/T01-434), already out of scope above.
+//! **T09-042 update**: the old rule here ("melee whenever in radius, else shoot whenever its own
+//! gate allows") is now [`EnemyAttackProfile::bands`] fed through `crate::ai::band_lookup`
+//! (`brain-movement.md` section 2's own lookup, unsimplified), rather than a hand-rolled
+//! if/else — melee no longer wins just because it is tried first in code: whichever of the two
+//! bands is *narrower* (ascending by distance, as the data's own `.cb` lists always are) wins at
+//! a given distance, matching the spec's own "the narrowest band that still contains the foe"
+//! rule even when a shoot gate happens to be smaller than a melee radius.
+//! [`EnemyAttackProfile::engage_range`] is now the **farther** of the two band distances, not
+//! always the melee one, so
+//! `crate::entities::GameplayWorld::think_ai` stops the chase once the puppet is inside *either*
+//! band and then re-runs the band lookup each tick (while stationary, in `AiPhase::Attack`) to
+//! decide which of the two actually fires at the frozen distance — closer to the spec's "the
+//! band changes as the distance changes" than the old single static range.
+//!
+//! **A real limitation this still accepts**: a puppet with *both* a melee and a shooting record
+//! (Kleer's own `Slash` band plus its behavior-wide `Chainballs`, the common shape in
+//! `enemy-runtime-tables.md`) still only ever fires the one the band lookup currently resolves to
+//! at its *stopped* distance — the original can shoot *while still approaching*, since a
+//! behavior-wide shot has no band and is evaluated independently of the mover/band state, but
+//! this engine's state machine is a single Idle/Chase/Attack phase with one stop distance, not
+//! several concurrent evaluations running every tick while still moving. Letting a dual-capable
+//! enemy shoot while approaching too is exactly the weighted/concurrent selection formula's job
+//! (T01-126/T01-434), still out of scope.
 //!
 //! ## Fallback
 //!
@@ -163,21 +174,67 @@ impl EnemyAttackProfile {
         }
     }
 
-    /// The distance at which the puppet should stop chasing and start trying to attack: the
-    /// melee range when it has one (bands are tried nearest-first, T09-041's own module docs),
-    /// else the shoot process's own gate distance when positive, else
-    /// [`DEFAULT_RANGED_ENGAGE_DISTANCE`], else `0.0` for a puppet with neither (should not
-    /// happen: [`resolve_one`] refuses such a file, and [`Self::fallback`] always has a melee).
+    /// This profile's own band list (module docs: "T09-042 update"), fed to
+    /// `crate::ai::band_lookup` in ascending-distance order (`brain-movement.md` section 2's own
+    /// invariant): [`crate::ai::BandId::Melee`]'s distance is the melee blast's own radius
+    /// (`mb_fDamageRadius`, the enclosing module's own band-distance stand-in);
+    /// [`crate::ai::BandId::Shoot`]'s is the shooting process's own gate distance
+    /// (`sp_fStartAttackDistance`) when positive, else [`DEFAULT_RANGED_ENGAGE_DISTANCE`] (the
+    /// same stand-in [`Self::engage_range`] already used before this task). At most two entries
+    /// (no `.cb` reader exists, module docs), so a fixed-size array, never a `Vec`: the second
+    /// return value is how many of the two slots are populated.
+    #[must_use]
+    pub fn bands(&self) -> ([crate::ai::Band<crate::ai::BandId>; 2], usize) {
+        let mut bands = [
+            crate::ai::Band {
+                id: crate::ai::BandId::Melee,
+                distance: 0.0,
+            },
+            crate::ai::Band {
+                id: crate::ai::BandId::Shoot,
+                distance: 0.0,
+            },
+        ];
+        let mut len = 0;
+        if let Some(melee) = &self.melee {
+            bands[len] = crate::ai::Band {
+                id: crate::ai::BandId::Melee,
+                distance: melee.range,
+            };
+            len += 1;
+        }
+        if let Some(shoot) = &self.shoot {
+            let distance = if shoot.start_distance > 0.0 {
+                shoot.start_distance
+            } else {
+                DEFAULT_RANGED_ENGAGE_DISTANCE
+            };
+            bands[len] = crate::ai::Band {
+                id: crate::ai::BandId::Shoot,
+                distance,
+            };
+            len += 1;
+        }
+        // The data's own bands are always ascending (`brain-movement.md` section 2.4); this
+        // crate builds the two from independent `.ep` numbers, so enforce it defensively rather
+        // than assume a melee radius is always the smaller of the two.
+        if len == 2 && bands[0].distance > bands[1].distance {
+            bands.swap(0, 1);
+        }
+        (bands, len)
+    }
+
+    /// The distance at which the puppet should stop chasing and start running the band lookup
+    /// each tick (module docs: "T09-042 update"): the farther of [`Self::bands`]' own distances,
+    /// or `0.0` for a puppet with neither (should not happen: [`resolve_one`] refuses such a
+    /// file, and [`Self::fallback`] always has a melee).
     #[must_use]
     pub fn engage_range(&self) -> f32 {
-        if let Some(melee) = &self.melee {
-            return melee.range;
-        }
-        match &self.shoot {
-            Some(shoot) if shoot.start_distance > 0.0 => shoot.start_distance,
-            Some(_) => DEFAULT_RANGED_ENGAGE_DISTANCE,
-            None => 0.0,
-        }
+        let (bands, len) = self.bands();
+        bands[..len]
+            .iter()
+            .map(|b| b.distance)
+            .fold(0.0_f32, f32::max)
     }
 }
 

@@ -659,9 +659,9 @@ fn melee_fires_for_a_melee_capable_enemy_and_shoot_for_a_shoot_only_one() {
     let physics = QueryWorld::new();
     let profile = AiProfile::default();
 
-    // A melee-capable enemy (module docs on `crate::enemy_attacks`: `engage_range` is the melee
-    // range whenever a melee record exists at all, so this one always melees in this slice, even
-    // though it also has a shooting process — a documented limitation, not a bug).
+    // A melee-capable enemy that is also within its own melee radius (`crate::ai::band_lookup`
+    // resolves the narrower, melee, band at this distance — module docs on `crate::enemy_attacks`
+    // "T09-042 update").
     let mut world = GameplayWorld::new();
     let report = world.spawn_records(&[puppet_record(200, 100, 100, 0, 0)]);
     let id = report.entities[0].1.unwrap();
@@ -741,6 +741,163 @@ fn attack_kind_selection_is_deterministic() {
         let target = [Vec3::new(0.0, 0.0, 0.0)];
         let mut kinds = Vec::new();
         for _ in 0..180 {
+            let attacks = world.think_ai(&physics, &target, &profile, 1.0 / 60.0);
+            kinds.extend(attacks.iter().map(|a| a.kind));
+        }
+        kinds
+    };
+    assert_eq!(run(), run(), "identical input must give an identical trace");
+}
+
+// ---- T09-042: blackboard & band lookup, through `think_ai` ------------------------------------
+
+fn wall_at(z: f32) -> QueryWorld {
+    use ss2_physics::query::PhysMaterialId;
+    use ss2_physics::spatial::TriMesh;
+    let v = [
+        Vec3::new(-50.0, -50.0, z),
+        Vec3::new(50.0, -50.0, z),
+        Vec3::new(50.0, 50.0, z),
+        Vec3::new(-50.0, 50.0, z),
+    ];
+    let mut w = QueryWorld::new();
+    w.set_static(
+        TriMesh::new(&v, &[0, 1, 2, 0, 2, 3]).unwrap(),
+        vec![PhysMaterialId(0); 2],
+    )
+    .unwrap();
+    w
+}
+
+/// The blackboard itself updates on sight and on losing sight (module docs: "the blackboard and
+/// band lookup"), driven end-to-end through [`GameplayWorld::think_ai`] rather than
+/// [`crate::ai::Blackboard`] directly (that is `ai.rs`'s own unit tests' job).
+#[test]
+fn the_blackboard_updates_on_sight_and_on_losing_sight_through_think_ai() {
+    let open = QueryWorld::new();
+    let blocked = wall_at(-5.0); // between the puppet (z=0) and the target (z=-20)
+    let profile = AiProfile::default();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(210, 100, 100, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
+    let target = [Vec3::new(0.0, 0.0, -20.0)];
+
+    world.think_ai(&open, &target, &profile, 1.0 / 60.0);
+    let bb = world.puppet(id).unwrap().blackboard;
+    assert_eq!(bb.foe, Some(0), "seen: the foe handle is recorded");
+    assert!(bb.foe_seen_on_last_test);
+    assert_eq!(bb.foe_last_seen, target[0]);
+
+    world.think_ai(&blocked, &target, &profile, 1.0 / 60.0);
+    let bb = world.puppet(id).unwrap().blackboard;
+    assert_eq!(
+        bb.foe,
+        Some(0),
+        "losing sight does not drop the foe at once"
+    );
+    assert!(
+        !bb.foe_seen_on_last_test,
+        "the wall blocks this tick's line of sight"
+    );
+    assert_eq!(
+        bb.foe_last_seen, target[0],
+        "the last-seen position is kept, not cleared"
+    );
+}
+
+/// Once the foe drops out of sight the puppet keeps walking towards its last-seen position
+/// instead of freezing in place (module docs: "the move to the last-seen position").
+#[test]
+fn losing_sight_moves_the_puppet_toward_the_last_seen_position_instead_of_freezing() {
+    let open = QueryWorld::new();
+    let blocked = wall_at(-5.0);
+    let profile = AiProfile::default();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(211, 100, 100, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
+    let target = [Vec3::new(0.0, 0.0, -20.0)];
+    let dt = 1.0 / 60.0;
+
+    world.think_ai(&open, &target, &profile, dt); // first tick: seen, starts chasing
+    let after_seen = world.puppet(id).unwrap().position;
+    assert!(
+        after_seen.z < 0.0,
+        "the first tick already started closing the distance"
+    );
+
+    // Every following tick is blocked: the puppet must keep approaching the *last-seen* point
+    // (z = -20), never freezing at `after_seen`.
+    for _ in 0..30 {
+        world.think_ai(&blocked, &target, &profile, dt);
+    }
+    let later = world.puppet(id).unwrap().position;
+    assert!(
+        later.z < after_seen.z,
+        "still closing in on the last-seen position while out of sight: {after_seen:?} -> {later:?}"
+    );
+    assert_eq!(
+        world.puppet(id).unwrap().ai.phase,
+        crate::ai::AiPhase::Chase,
+        "not yet forgotten: still chasing the last-seen point"
+    );
+}
+
+/// `crate::ai::FOE_FORGET_TIME` (60 s) after the foe was last seen, the puppet gives it up and
+/// returns to idle (module docs: "... then returns to idle after the spec's time").
+#[test]
+fn the_puppet_forgets_the_foe_and_returns_to_idle_after_the_60_second_timeout() {
+    let open = QueryWorld::new();
+    // Just short of the target (z = -20), not short of the puppet's own stopping point (3 m
+    // short of the target, module docs): the puppet must never walk past this plane, or the
+    // wall would stop blocking line of sight to a target now on the *near* side of it.
+    let blocked = wall_at(-19.5);
+    let profile = AiProfile::default();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(212, 100, 100, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
+    let target = [Vec3::new(0.0, 0.0, -20.0)];
+
+    world.think_ai(&open, &target, &profile, 1.0); // seen at AI time t = 1.0
+    assert_eq!(world.puppet(id).unwrap().blackboard.foe, Some(0));
+
+    // 60 more one-second ticks, all blocked: well past the melee range (so the puppet stops and
+    // "waits" at the last-seen spot) and well past the 60 s timeout.
+    for _ in 0..60 {
+        world.think_ai(&blocked, &target, &profile, 1.0);
+    }
+    let bb = world.puppet(id).unwrap().blackboard;
+    assert_eq!(bb.foe, None, "forgotten after the timeout");
+    assert_eq!(bb.band, None);
+    assert_eq!(bb.mover_reason, crate::ai::MoverReason::None);
+    assert_eq!(
+        world.puppet(id).unwrap().ai.phase,
+        crate::ai::AiPhase::Idle,
+        "no foe at all now: back to idle"
+    );
+}
+
+/// The two-band melee/shoot lookup (`crate::ai::band_lookup`, module docs: "T09-042 update")
+/// drives the attack choice deterministically, end to end, across a chase that starts beyond
+/// both bands and ends inside the narrower one.
+#[test]
+fn band_lookup_driven_attack_selection_is_deterministic_through_think_ai() {
+    let run = || {
+        let physics = QueryWorld::new();
+        let profile = AiProfile::default();
+        let mut world = GameplayWorld::new();
+        let report = world.spawn_records(&[puppet_record(213, 100, 100, 0, 0)]);
+        let id = report.entities[0].1.unwrap();
+        world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, -30.0);
+        world.puppet_mut(id).unwrap().attack = Some(EnemyAttackProfile {
+            chase_speed: 8.0,
+            ..melee_and_shoot_profile()
+        });
+        let target = [Vec3::new(0.0, 0.0, 0.0)];
+        let mut kinds = Vec::new();
+        for _ in 0..240 {
             let attacks = world.think_ai(&physics, &target, &profile, 1.0 / 60.0);
             kinds.extend(attacks.iter().map(|a| a.kind));
         }

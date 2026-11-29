@@ -84,10 +84,13 @@ fn a_positive_start_distance_gates_by_horizontal_distance() {
     assert!(!s.in_range(300.1));
 }
 
-// ---- EnemyAttackProfile::engage_range / fallback -----------------------------------------------
+// ---- EnemyAttackProfile::engage_range / bands / fallback ---------------------------------------
 
 #[test]
-fn engage_range_prefers_melee_over_shoot_when_both_are_resolved() {
+fn engage_range_is_the_farther_of_the_two_bands_when_both_are_resolved() {
+    // T09-042: the chase now stops at the outer edge of whichever band is farther, not always
+    // the melee one (module docs: "T09-042 update") — here the shoot band (no gate: the
+    // `DEFAULT_RANGED_ENGAGE_DISTANCE` stand-in, 20.0) is farther than the 3 m melee radius.
     let profile = EnemyAttackProfile {
         chase_speed: 8.5,
         melee: Some(MeleeAttack {
@@ -96,7 +99,57 @@ fn engage_range_prefers_melee_over_shoot_when_both_are_resolved() {
         }),
         shoot: Some(shoot(-1.0, 0.0, 0.0, 0.0)),
     };
-    assert_eq!(profile.engage_range(), 3.0, "bands are tried nearest-first");
+    assert_eq!(profile.engage_range(), DEFAULT_RANGED_ENGAGE_DISTANCE);
+}
+
+#[test]
+fn bands_are_sorted_ascending_even_when_the_shoot_gate_is_closer_than_the_melee_radius() {
+    let profile = EnemyAttackProfile {
+        chase_speed: 8.5,
+        melee: Some(MeleeAttack {
+            range: 10.0,
+            damage: 15.0,
+        }),
+        shoot: Some(shoot(4.0, 0.0, 0.0, 0.0)),
+    };
+    let (bands, len) = profile.bands();
+    assert_eq!(len, 2);
+    assert_eq!(
+        bands[0].id,
+        crate::ai::BandId::Shoot,
+        "4 m is narrower than 10 m"
+    );
+    assert_eq!(bands[0].distance, 4.0);
+    assert_eq!(bands[1].id, crate::ai::BandId::Melee);
+    assert_eq!(bands[1].distance, 10.0);
+    assert_eq!(profile.engage_range(), 10.0, "still the farther of the two");
+}
+
+#[test]
+fn band_lookup_on_a_dual_capable_profile_picks_the_narrowest_band_for_the_distance() {
+    let profile = EnemyAttackProfile {
+        chase_speed: 8.5,
+        melee: Some(MeleeAttack {
+            range: 3.0,
+            damage: 15.0,
+        }),
+        shoot: Some(shoot(-1.0, 0.0, 0.0, 0.0)), // -> DEFAULT_RANGED_ENGAGE_DISTANCE = 20.0
+    };
+    let (bands, len) = profile.bands();
+    assert_eq!(
+        crate::ai::band_lookup(&bands[..len], 1.0).map(|m| m.id),
+        Some(crate::ai::BandId::Melee)
+    );
+    assert_eq!(
+        crate::ai::band_lookup(&bands[..len], 10.0).map(|m| m.id),
+        Some(crate::ai::BandId::Shoot),
+        "outside the melee radius but still inside the shoot band"
+    );
+    assert_eq!(
+        crate::ai::band_lookup(&bands[..len], 30.0),
+        None,
+        "beyond both bands: no band"
+    );
 }
 
 #[test]

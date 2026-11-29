@@ -67,7 +67,9 @@ use ss2_sim::{
     PropertyDesc, PropertyType, PropertyValue, Record, SimpleWorld, SpawnReport, Transform, World,
 };
 
-use crate::ai::{AiProfile, AiState, AttackEvent, AttackKind, Engagement};
+use crate::ai::{
+    AiProfile, AiState, AttackEvent, AttackKind, Band, BandId, Blackboard, Engagement,
+};
 use crate::damage::{self, DamageReceiver, Dealer};
 use crate::difficulty::Modifiers;
 use crate::enemy_attacks::{self, EnemyAttackCounts, EnemyAttackProfile};
@@ -196,6 +198,13 @@ pub struct PuppetRuntime {
     pub params_path: Option<String>,
     /// Current health.
     pub health: f32,
+    /// This puppet's own health at spawn (T09-042, `crate::ai::Blackboard::health_ratio` module
+    /// docs): a **provisional** stand-in for `php_slMaxHealth`/`GetMaxHealth`, since this crate
+    /// has no `.ep` health-record reader yet (`puppet-record-members.md` section 2's own
+    /// member, not resolved by `crate::enemy_attacks`) — justified by that same spec's "at boot
+    /// the puppet's maximum health and its health are both set to the nominal health", the
+    /// common case for a puppet that has not already taken damage before the world loads it.
+    pub max_health: f32,
     /// Current armour.
     pub armor: f32,
     /// The Team component.
@@ -205,6 +214,12 @@ pub struct PuppetRuntime {
     pub alive: bool,
     /// This puppet's own AI state (T09-041: perception, target choice, idle/chase/attack).
     pub ai: AiState,
+    /// This puppet's own AI blackboard (T09-042, `crate::ai::Blackboard` module docs): the foe
+    /// handle, its last-seen position, the current band and the mover bookkeeping — kept
+    /// separate from [`Self::ai`] rather than folded into it, since [`AiState`] is T09-041's own
+    /// minimal state and this is the later slice's own addition, both read by
+    /// [`GameplayWorld::think_ai`] every tick.
+    pub blackboard: Blackboard,
     /// This puppet's own resolved attack numbers (T09-048, `crate::enemy_attacks` module docs):
     /// speed, melee, shoot. `None` (every puppet, until [`GameplayWorld::resolve_enemy_attacks`]
     /// is called — it needs a [`Vfs`] this struct does not carry, so a fresh spawn cannot resolve
@@ -581,6 +596,11 @@ pub struct GameplayWorld {
     /// [`items::effect_for_class`] does not recognise is never inserted here, so it stays exactly
     /// as inert as it was before this task.
     items: BTreeMap<EntityId, ItemRuntime>,
+    /// This world's own AI clock (T09-042, `crate::ai::Blackboard` module docs: "every time field
+    /// is the caller's own running AI clock"): accumulated `dt` across every
+    /// [`Self::think_ai`] call, never wall-clock time, so [`Blackboard::mover_started`]/
+    /// [`Blackboard::should_forget`] stay deterministic and replay-stable.
+    ai_time: f32,
 }
 
 impl Default for GameplayWorld {
@@ -601,6 +621,7 @@ impl GameplayWorld {
             puppets: BTreeMap::new(),
             player_starts: Vec::new(),
             items: BTreeMap::new(),
+            ai_time: 0.0,
         }
     }
 
@@ -688,10 +709,12 @@ impl GameplayWorld {
                     model_transform,
                     params_path,
                     health,
+                    max_health: health,
                     armor,
                     alignment,
                     alive: health > 0.0,
                     ai: AiState::default(),
+                    blackboard: Blackboard::default(),
                     attack: None,
                     sniper_multiplier: 1.0,
                     kill_score: 0,
@@ -1029,20 +1052,27 @@ impl GameplayWorld {
             .map_or(0, |p| p.kill_score)
     }
 
-    /// One AI tick (T09-041's state machine, T09-048's own per-puppet attack richness,
-    /// `crate::ai`/`crate::enemy_attacks` module docs): every living puppet perceives
-    /// `player_positions` (shared [`AiProfile`] sight range/field of view/eye height), chases the
-    /// nearest one it sees at its own [`PuppetRuntime::attack`]'s chase speed, and — once within
-    /// that profile's own engage range — attacks: melee whenever the current horizontal distance
-    /// is within the melee record's own radius (bands tried nearest-first, T09-041's own choice),
-    /// else a shot when the shooting process's own gate allows it
-    /// (`crate::enemy_attacks` module docs: "Chosen band/selection rule") — never both the same
-    /// tick. Moves its own entity model transform (so hitscans/explosions and any future renderer
-    /// agree) and its own [`PuppetRuntime::position`]/[`PuppetRuntime::model_transform`]/
-    /// [`PuppetRuntime::ai`] in lock step; a puppet's own rotation is kept as-is (no
-    /// steering/facing yet). Returns every attack that fired this tick, for the caller to apply
-    /// (`crate::ai` module docs: "Damage"). Does nothing (and returns no attacks) if `dt` is not
-    /// finite and positive.
+    /// One AI tick (T09-041's state machine, T09-048's own per-puppet attack richness, T09-042's
+    /// blackboard and band lookup, `crate::ai`/`crate::enemy_attacks` module docs): every living
+    /// puppet perceives `player_positions` (shared [`AiProfile`] sight range/field of view/eye
+    /// height) and records the result in its own [`PuppetRuntime::blackboard`]
+    /// (`crate::ai::Blackboard::observe_sight`); it then steers towards the foe's **live**
+    /// position while seen, or its **last-seen** one once it drops out of sight
+    /// (`crate::ai::Blackboard::steer_target`, `brain-movement.md` section 1.1) — never freezing
+    /// in place — until `crate::ai::FOE_FORGET_TIME` passes with it still unseen
+    /// (`crate::ai::Blackboard::should_forget`), at which point the foe is forgotten and the
+    /// puppet returns to [`crate::ai::AiPhase::Idle`]. Once within that steering target's own
+    /// engage range (the farther of [`PuppetRuntime::attack`]'s own band distances,
+    /// `crate::enemy_attacks::EnemyAttackProfile::engage_range`), it attacks: whichever of melee
+    /// or shoot `crate::ai::band_lookup` resolves to at the current horizontal distance
+    /// (`crate::enemy_attacks` module docs: "T09-042 update") — never both the same tick. Moves
+    /// its own entity model transform (so hitscans/explosions and any future renderer agree) and
+    /// its own [`PuppetRuntime::position`]/[`PuppetRuntime::model_transform`]/
+    /// [`PuppetRuntime::ai`]/[`PuppetRuntime::blackboard`] in lock step; a puppet's own rotation
+    /// is kept as-is (no steering/facing yet). Returns every attack that fired this tick, for the
+    /// caller to apply (`crate::ai` module docs: "Damage"). Does nothing (and returns no
+    /// attacks, and does not advance this world's own AI clock) if `dt` is not finite and
+    /// positive.
     pub fn think_ai<S: SpatialQuery>(
         &mut self,
         physics: &S,
@@ -1054,10 +1084,12 @@ impl GameplayWorld {
         if !dt.is_finite() || dt <= 0.0 {
             return events;
         }
+        self.ai_time += dt;
+        let now = self.ai_time;
         let perception = profile.perception();
         for puppet in self.puppets.values_mut().filter(|p| p.alive) {
             let eye = puppet.position + Vec3::Y * profile.eye_height;
-            let target = crate::ai::choose_target(
+            let seen = crate::ai::choose_target_indexed(
                 &perception,
                 eye,
                 Vec3::NEG_Z,
@@ -1065,55 +1097,80 @@ impl GameplayWorld {
                 physics,
                 player_positions,
             );
+            let health_ratio = if puppet.max_health > 0.0 {
+                (puppet.health / puppet.max_health).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            puppet.blackboard.observe_sight(seen, health_ratio, now);
+            if puppet.blackboard.should_forget(now) {
+                puppet.blackboard.forget();
+            }
+            let target = puppet.blackboard.steer_target(player_positions);
             let horizontal_distance = target
                 .map(|t| Vec3::new(t.x - puppet.position.x, 0.0, t.z - puppet.position.z).length());
-            // T09-048: which attack *would* fire right now, and its own pacing — melee first
-            // (nearest-first bands), else a shot within its own gate (module docs on `think_ai`)
-            // — only for a puppet whose own record resolved ([`PuppetRuntime::attack`]'s own
-            // docs); one that never did (`None`) keeps T09-041's exact old behaviour: the one
-            // shared `profile`'s numbers, always a melee hit once in its `attack_range`.
-            let (engagement, pending) = match &puppet.attack {
-                Some(attack) => match horizontal_distance {
-                    Some(d) if attack.melee.is_some_and(|m| d <= m.range) => (
+            // T09-042: the band lookup (`brain-movement.md` section 2) replaces T09-048's old
+            // hand-rolled "melee if in radius, else shoot if gated" chain — only for a puppet
+            // whose own record resolved ([`PuppetRuntime::attack`]'s own docs); one that never
+            // did (`None`) keeps a single-band melee-only list built from the one shared
+            // `profile`'s numbers.
+            let (engagement, pending, matched) = match &puppet.attack {
+                Some(attack) => {
+                    let (bands, len) = attack.bands();
+                    let matched =
+                        horizontal_distance.and_then(|d| crate::ai::band_lookup(&bands[..len], d));
+                    let (pending, attack_cooldown) = match matched.map(|m| m.id) {
+                        Some(BandId::Melee) => (
+                            PendingAttack::Melee(attack.melee.map_or(0.0, |m| m.damage)),
+                            profile.attack_cooldown,
+                        ),
+                        Some(BandId::Shoot) => {
+                            let shoot = attack.shoot.as_ref();
+                            (
+                                PendingAttack::Shoot(
+                                    shoot.and_then(|s| s.projectile),
+                                    shoot.map_or(1, |s| s.blast_count),
+                                ),
+                                shoot.map_or(profile.attack_cooldown, |s| s.cooldown()),
+                            )
+                        }
+                        // Beyond every band: `step` only fires inside `engage_range`, which is
+                        // derived from the same two band distances (`engage_range` is their
+                        // farther one), so this arm should not be reached with `fired == true`;
+                        // kept total rather than panicking.
+                        None => (PendingAttack::Melee(0.0), profile.attack_cooldown),
+                    };
+                    (
                         Engagement {
                             chase_speed: attack.chase_speed,
                             engage_range: attack.engage_range(),
-                            attack_cooldown: profile.attack_cooldown,
+                            attack_cooldown,
                         },
-                        PendingAttack::Melee(attack.melee.expect("melee resolved above").damage),
-                    ),
-                    Some(d) if attack.shoot.as_ref().is_some_and(|s| s.in_range(d)) => {
-                        let shoot = attack.shoot.as_ref().expect("shoot resolved above");
-                        (
-                            Engagement {
-                                chase_speed: attack.chase_speed,
-                                engage_range: attack.engage_range(),
-                                attack_cooldown: shoot.cooldown(),
-                            },
-                            PendingAttack::Shoot(shoot.projectile, shoot.blast_count),
-                        )
-                    }
-                    // Defensive: `step` only ever fires inside `engage_range`, which is derived
-                    // from exactly the same melee/shoot test above, so this arm should not be
-                    // reached with `fired == true`; kept total rather than panicking.
-                    _ => (
+                        pending,
+                        matched,
+                    )
+                }
+                None => {
+                    let bands = [Band {
+                        id: BandId::Melee,
+                        distance: profile.attack_range,
+                    }];
+                    let matched =
+                        horizontal_distance.and_then(|d| crate::ai::band_lookup(&bands, d));
+                    (
                         Engagement {
-                            chase_speed: attack.chase_speed,
-                            engage_range: attack.engage_range(),
+                            chase_speed: profile.chase_speed,
+                            engage_range: profile.attack_range,
                             attack_cooldown: profile.attack_cooldown,
                         },
-                        PendingAttack::Melee(0.0),
-                    ),
-                },
-                None => (
-                    Engagement {
-                        chase_speed: profile.chase_speed,
-                        engage_range: profile.attack_range,
-                        attack_cooldown: profile.attack_cooldown,
-                    },
-                    PendingAttack::Melee(profile.attack_damage),
-                ),
+                        PendingAttack::Melee(profile.attack_damage),
+                        matched,
+                    )
+                }
             };
+            puppet
+                .blackboard
+                .observe_band(matched, horizontal_distance.unwrap_or(-1.0), now);
             let (new_position, fired) =
                 crate::ai::step(&mut puppet.ai, puppet.position, target, &engagement, dt);
             if fired {
