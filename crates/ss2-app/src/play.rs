@@ -18,6 +18,10 @@ use crate::level_session::GameData;
 /// The id of the procedural room that is always listed (useful without game data and for tests).
 pub(crate) const TEST_ROOM_ID: &str = "test_room";
 
+/// A loaded level: its scene, its collision world, and (T09-001) its raw `.wld` bytes for
+/// `PlaySession::spawn_gameplay_entities` — empty for the procedural test room, which has none.
+type LoadResult = Result<(Arc<LevelScene>, QueryWorld, Vec<u8>), String>;
+
 /// The levels the picker offers: the install's, if there is one, and the test room.
 pub(crate) struct Levels {
     game: Option<GameData>,
@@ -45,13 +49,12 @@ impl Levels {
     ///
     /// # Errors
     /// An unknown id, a world file that cannot be read, or broken collision data.
-    pub(crate) fn load(
-        &self,
-        id: &str,
-        progress: &mut dyn FnMut(LoadProgress),
-    ) -> Result<(Arc<LevelScene>, QueryWorld), String> {
-        let scene = if id == TEST_ROOM_ID {
-            Arc::new(LevelScene::test_room())
+    pub(crate) fn load(&self, id: &str, progress: &mut dyn FnMut(LoadProgress)) -> LoadResult {
+        // T09-001: the level's own raw `.wld` bytes, re-read alongside the already-parsed scene,
+        // so the caller can spawn the level's gameplay entities (`PlaySession::spawn_gameplay_entities`)
+        // on top of it. The procedural test room has no `.wld` file, hence no bytes.
+        let (scene, wld_bytes) = if id == TEST_ROOM_ID {
+            (Arc::new(LevelScene::test_room()), Vec::new())
         } else {
             let game = self
                 .game
@@ -60,7 +63,9 @@ impl Levels {
             let level = game
                 .find(id)
                 .ok_or_else(|| format!("no level named '{id}'"))?;
-            game.load(level, progress)?
+            let scene = game.load(level, progress)?;
+            let bytes = game.vfs().read(&level.wld).unwrap_or_default();
+            (scene, bytes)
         };
         progress(LoadProgress {
             stage: LoadStage::Collision,
@@ -73,7 +78,7 @@ impl Levels {
             done: 1,
             total: 1,
         });
-        Ok((scene, physics))
+        Ok((scene, physics, wld_bytes))
     }
 
     /// The mounted install, when there is game data (T04-049: the player's view-model weapon reads its `.ep`
@@ -107,7 +112,7 @@ pub(crate) fn display_name(name: &str) -> &str {
 
 enum Message {
     Progress(LoadProgress),
-    Done(Box<Result<(Arc<LevelScene>, QueryWorld), String>>),
+    Done(Box<LoadResult>),
 }
 
 /// A level being loaded on a worker thread.
@@ -169,10 +174,7 @@ impl Loading {
     }
 
     /// Take what the worker reported, advance the bar by `dt` seconds, and return the result once it is done.
-    pub(crate) fn poll(
-        &mut self,
-        dt: f32,
-    ) -> Option<Result<(Arc<LevelScene>, QueryWorld), String>> {
+    pub(crate) fn poll(&mut self, dt: f32) -> Option<LoadResult> {
         let mut done = None;
         loop {
             match self.rx.try_recv() {
@@ -287,7 +289,7 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
-    fn wait(loading: &mut Loading) -> Result<(Arc<LevelScene>, QueryWorld), String> {
+    fn wait(loading: &mut Loading) -> LoadResult {
         let until = Instant::now() + Duration::from_secs(20);
         loop {
             if let Some(result) = loading.poll(0.016) {
@@ -307,8 +309,12 @@ mod tests {
         assert_eq!(levels.name_of(TEST_ROOM_ID), "Test room");
         let mut loading = Loading::start(levels.clone(), TEST_ROOM_ID);
         assert_eq!(loading.name, "Test room");
-        let (scene, _physics) = wait(&mut loading).unwrap();
+        let (scene, _physics, wld_bytes) = wait(&mut loading).unwrap();
         assert_eq!(scene.name, "test room");
+        assert!(
+            wld_bytes.is_empty(),
+            "the procedural test room has no .wld file"
+        );
         for _ in 0..200 {
             loading.poll(0.05);
         }
@@ -337,8 +343,9 @@ mod tests {
         assert_eq!(entries.len(), 58 + 1);
         assert_eq!(entries.last().map(|e| e.id.as_str()), Some(TEST_ROOM_ID));
         let mut loading = Loading::start(levels, "dm_dockingbay");
-        let (scene, _physics) = wait(&mut loading).unwrap();
+        let (scene, _physics, wld_bytes) = wait(&mut loading).unwrap();
         assert!(!scene.instances.is_empty());
+        assert!(!wld_bytes.is_empty(), "the real level's own .wld bytes");
     }
 
     #[test]

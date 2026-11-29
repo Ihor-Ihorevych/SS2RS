@@ -1,0 +1,597 @@
+//! The gameplay class registry (roadmap T09-001): registers the game's own classes on top of
+//! T08-002's engine-generic entity model ([`ss2_sim`]), spawns a level's `.wld` records through
+//! it, and gives the resulting puppets a [`crate::projectile::DamageTarget`] body so T09-035's
+//! hitscan and explosions can hurt them.
+//!
+//! **Scope of this slice** (`docs/re/wld-entities.md`, `docs/re/puppet-entity-classes.md`,
+//! `docs/re/item-classes.md`, `docs/re/mechanism-classes-world-info.md`,
+//! `docs/re/puppet-damage.md`): player start/respawn markers (`CChapterInfoEntity` — the data has
+//! no dedicated "player start" class; `player-rules.md` says the chapter info entities are the
+//! respawn points and carry the player's starting health/armour), static models
+//! (`CStaticModelEntity`), the world info entity (`CWorldInfoEntity`), puppets/enemies as
+//! health-and-team bodies with placement (`SPuppetEntity` and its five concrete movement kinds:
+//! `SLeggedCharacterEntity`, `SAircraftCharacterEntity`, `STurretCharacterEntity`,
+//! `SRollingBallCharacterEntity`, `SHovercraftCharacterEntity`), and a representative set of item
+//! pickups (`SBaseItemEntity` and its common health/armour/treasure/ammunition/weapon/power-up
+//! leaves) recognised and placed but inert — **no AI, no model/mesh binding, no item pickup
+//! effects**: those are explicitly out of scope and left for follow-up tasks.
+//!
+//! **Not bound from the record** (left at the property's default, honestly, rather than guessed):
+//! a static model's or puppet's actual mesh — the `.wld` only stores a handle to an internal model
+//! configuration object, not a file path, and a puppet's visual model lives in its `.ep` params
+//! file, neither of which this slice resolves. [`GameplayWorld::colliders`] and the debug-draw
+//! wiring (`crate::debug_viz::draw_puppets`) therefore always fall back to a debug box for a
+//! puppet today; the "already has the model" branch is implemented (and tested) but never fires
+//! until a follow-up binds a real model path.
+//!
+//! ## Damage
+//!
+//! [`PuppetRuntime`] implements [`DamageTarget`]: health and
+//! armour live here, not in the entity model's own property store, because
+//! [`GameplayWorld::damage_targets_mut`] must hand out several simultaneous `&mut dyn
+//! DamageTarget` (one per puppet) to [`crate::weapon_fire::fire_weapon`]/
+//! [`crate::projectile::apply_explosion`], which a single `&mut EntityModel` cannot do (every
+//! property write goes through one `&mut self.world`). The entity model's `health`/`armor`
+//! properties (bound from the record) are the puppet's **starting** values only, copied into the
+//! roster once at spawn (in the behaviour-less `init` sense: there is no `Behavior` here at all,
+//! since a class with no constructor is inert data, `docs/ENTITIES.md`).
+//!
+//! The armour-absorption split ([`apply_armor_split`]) is `docs/re/puppet-damage.md`'s formula:
+//! armour absorbs `floor(D * 2/3)` of a hit, the rest goes to health; when armour cannot cover its
+//! share the shortfall comes out of health too, so health+armour together always lose exactly
+//! `D`. The kill sentinel (`2_147_483_647`) zeroes both directly, bypassing the split. Death
+//! destroys the entity, **deferred**: [`GameplayWorld::sync_deaths`] calls
+//! [`EntityModel::destroy`] (which only takes effect at the end of the tick,
+//! `docs/ENTITIES.md`) and then flushes.
+//!
+//! [`apply_damage_to_player`] is the other side of the same formula: `docs/re/puppet-damage.md`
+//! reads `dif_fPlayerDamageMultiplier` as the damage **the player takes**, already implemented as
+//! [`crate::difficulty::Modifiers::scale_damage_to_player`] — this function scales the raw hit by
+//! that multiplier first, then runs the same armour split. Nothing in this slice calls it yet (no
+//! enemy attack or fall-damage formula exists to deal the player damage), but it is unit-tested
+//! directly against the spec's own numbers so a future attack has a correct, ready-made landing
+//! spot.
+
+use std::collections::BTreeMap;
+
+use ss2_core::math::Vec3;
+use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, Shape};
+use ss2_physics::spatial::Layers;
+use ss2_sim::wld_records::{WldRecordError, world_records};
+use ss2_sim::{
+    ClassDesc, ClassError, ClassId, ClassSpec, Classes, EntityId, EntityModel, MemberKey,
+    PropertyDesc, PropertyType, PropertyValue, Record, SimpleWorld, SpawnReport, World,
+};
+
+use crate::difficulty::Modifiers;
+use crate::projectile::{DamageTarget, DamageType, TargetId};
+
+/// The puppet's own collision test shape, a sphere (**provisional**, like
+/// `crate::projectile::PROBE_RADIUS`): no puppet bounding-box or capsule data is read by this
+/// slice (no AI, no mechanism), so a fixed radius stands in for "can a shot touch this puppet".
+pub const PUPPET_COLLIDER_RADIUS: f32 = 0.6;
+
+/// `docs/re/puppet-entity-classes.md` section 7: the kill-all/Serious-Bomb sentinel that bypasses
+/// the armour split and zeroes health and armour directly.
+const KILL_SENTINEL: f32 = 2_147_483_647.0;
+
+/// `en_baAlignment`/`ep_baAlignment` (`docs/re/puppet-entity-classes.md` section 3, group
+/// "Identity..."): the Team component. `Other` keeps a raw value the four named ones do not cover
+/// (none should occur in the retail data).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Alignment {
+    /// `BA_GOOD` (0).
+    Good,
+    /// `BA_EVIL` (1).
+    Evil,
+    /// `BA_NEUTRAL` (2).
+    Neutral,
+    /// `BA_SEMI_NEUTRAL` (3).
+    SemiNeutral,
+    /// A raw value none of the above names.
+    Other(i32),
+}
+
+impl Alignment {
+    /// From the raw stored `en_baAlignment` value.
+    #[must_use]
+    pub fn from_raw(value: i32) -> Self {
+        match value {
+            0 => Self::Good,
+            1 => Self::Evil,
+            2 => Self::Neutral,
+            3 => Self::SemiNeutral,
+            other => Self::Other(other),
+        }
+    }
+}
+
+/// The armour-absorption split (`docs/re/puppet-damage.md`, module docs): mutates `health` and
+/// `armor` in place, returns whether the target is now dead (health at or below zero). `amount`
+/// at or below zero does nothing (no healing modelled here) and returns whether the target was
+/// already dead.
+#[must_use]
+pub fn apply_armor_split(amount: f32, health: &mut f32, armor: &mut f32) -> bool {
+    if amount <= 0.0 {
+        return *health <= 0.0;
+    }
+    if amount >= KILL_SENTINEL {
+        *health = 0.0;
+        *armor = 0.0;
+        return true;
+    }
+    let armor_share = (amount * 2.0 / 3.0).floor().max(0.0);
+    let health_share = amount - armor_share;
+    if *armor >= armor_share {
+        *armor -= armor_share;
+        *health -= health_share;
+    } else {
+        let shortfall = armor_share - *armor;
+        *armor = 0.0;
+        *health -= health_share + shortfall;
+    }
+    if *health <= 0.0 {
+        *health = 0.0;
+        true
+    } else {
+        false
+    }
+}
+
+/// The damage the player actually takes from a raw hit of `raw_damage`, given the difficulty's
+/// own `dif_fPlayerDamageMultiplier` ([`Modifiers::scale_damage_to_player`]), then the same
+/// armour-absorption split as [`apply_armor_split`] (module docs). Returns whether the hit was
+/// fatal.
+#[must_use]
+pub fn apply_damage_to_player(
+    modifiers: &Modifiers,
+    raw_damage: f32,
+    health: &mut f32,
+    armor: &mut f32,
+) -> bool {
+    let raw = if raw_damage.is_finite() && raw_damage > 0.0 {
+        raw_damage.round() as u32
+    } else {
+        0
+    };
+    let scaled = modifiers.scale_damage_to_player(raw) as f32;
+    apply_armor_split(scaled, health, armor)
+}
+
+/// One spawned puppet's live damage state: `docs/ENTITIES.md`'s "Health, Armour... link to the
+/// model" component, held outside the entity model's own property store (module docs) so several
+/// puppets can be handed out as `&mut dyn DamageTarget` at once.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PuppetRuntime {
+    /// The spawned entity.
+    pub entity: EntityId,
+    target_id: TargetId,
+    collider_id: ColliderId,
+    /// Where the puppet is (world placement at spawn; this slice has no AI to move it).
+    pub position: Vec3,
+    /// Current health.
+    pub health: f32,
+    /// Current armour.
+    pub armor: f32,
+    /// The Team component.
+    pub alignment: Alignment,
+    /// Whether the puppet is still alive (false once health has reached zero, until
+    /// [`GameplayWorld::sync_deaths`] removes it).
+    pub alive: bool,
+}
+
+impl DamageTarget for PuppetRuntime {
+    fn target_id(&self) -> TargetId {
+        self.target_id
+    }
+
+    fn collider_id(&self) -> ColliderId {
+        self.collider_id
+    }
+
+    fn position(&self) -> Vec3 {
+        self.position
+    }
+
+    fn receive_damage(&mut self, amount: f32, _damage_type: DamageType) {
+        if !self.alive {
+            return;
+        }
+        if apply_armor_split(amount, &mut self.health, &mut self.armor) {
+            self.alive = false;
+        }
+    }
+}
+
+/// The classes this module registers, by family (`docs/re/wld-entities.md`'s own families).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GameClasses {
+    /// `CWorldInfoEntity`.
+    pub world_info: ClassId,
+    /// `CChapterInfoEntity`: the data's own respawn point (module docs).
+    pub player_start: ClassId,
+    /// `CStaticModelEntity`.
+    pub static_model: ClassId,
+    /// `SPuppetEntity`: every concrete character class (`SLeggedCharacterEntity`, …) extends
+    /// this, so `registry.is_a(class, puppet)` recognises all of them.
+    pub puppet: ClassId,
+    /// `SBaseItemEntity`: every registered pickup extends this.
+    pub item: ClassId,
+}
+
+fn base_desc(name: &str) -> ClassDesc {
+    ClassDesc::new(name)
+        .property(PropertyDesc::new("name", PropertyType::Text))
+        .property(PropertyDesc::new("serial", PropertyType::U32))
+}
+
+fn bind_common(spec: ClassSpec) -> ClassSpec {
+    spec.bind("name", MemberKey::named("CEntityProperties", "4"))
+        .bind("serial", MemberKey::named("CEntity", "1"))
+}
+
+fn leaf(classes: &mut Classes, name: &str, parent: ClassId) -> Result<ClassId, ClassError> {
+    classes.register(ClassSpec::new(ClassDesc::new(name).extends(parent)))
+}
+
+/// The five concrete puppet movement classes placed in the retail data
+/// (`docs/re/wld-entities.md`: "Characters (puppets)", 2,328 entities).
+const PUPPET_LEAVES: &[&str] = &[
+    "SLeggedCharacterEntity",
+    "SAircraftCharacterEntity",
+    "STurretCharacterEntity",
+    "SRollingBallCharacterEntity",
+    "SHovercraftCharacterEntity",
+];
+
+/// A representative set of the retail item-pickup leaves (`docs/re/item-classes.md`,
+/// `item-classes-vitals.md`, `item-classes-ammo-weapons.md`): health, armour (five sizes each
+/// plus the `XXL` armour that keeps the exported `C` name), three treasure sizes, life, repair,
+/// the generic story item, the seven power-ups (all under their exported `C` name, like armour
+/// `XXL` — `item-classes.md`'s own "21 under the exported C name" list), and the common
+/// ammunition and weapon pickups. **Not exhaustive**: the obsolete and never-placed classes
+/// (blades, circular saw, Serious Bomb pickup entity, Colt/flamer/zap-gun/napalm/strength pickups)
+/// and a few less common ammunition kinds (bullets, cannon balls) are left unregistered on
+/// purpose — they become placeholders, counted in [`SpawnReport::unknown`], not an error.
+const ITEM_LEAVES: &[&str] = &[
+    "SHealthItemXSEntity",
+    "SHealthItemSEntity",
+    "SHealthItemMEntity",
+    "SHealthItemLEntity",
+    "SHealthItemXLEntity",
+    "SArmorItemXSEntity",
+    "SArmorItemSEntity",
+    "SArmorItemMEntity",
+    "SArmorItemLEntity",
+    "SArmorItemXLEntity",
+    "CArmorItemXXLEntity",
+    "STreasureItemSEntity",
+    "STreasureItemMEntity",
+    "STreasureItemLEntity",
+    "SLifeItemEntity",
+    "CRepairItemEntity",
+    "CGenericItemEntity",
+    "CPowerUpItemEntity",
+    "CInvisibilityPowerUpItemEntity",
+    "CInvulnerabilityPowerUpItemEntity",
+    "CSeriousDamageItemEntity",
+    "CSeriousJumpItemEntity",
+    "CSeriousScoreItemEntity",
+    "CSpeedPowerUpItemEntity",
+    "SAmmoPackItemEntity",
+    "SShellsItemEntity",
+    "SRocketsItemEntity",
+    "SGrenadesItemEntity",
+    "SHandGrenadesItemEntity",
+    "SSniperBulletsItemEntity",
+    "SPlasmaItemEntity",
+    "SKlodovikItemEntity",
+    "SAutoShotgunItemEntity",
+    "SBeamGunItemEntity",
+    "SDoubleShotgunItemEntity",
+    "SGrenadeLauncherItemEntity",
+    "SKlodovikGunItemEntity",
+    "SMiniGunItemEntity",
+    "SPlasmaRifleItemEntity",
+    "SRocketLauncherItemEntity",
+    "SSniperItemEntity",
+    "SUziItemEntity",
+];
+
+/// Register every class this module knows (module docs' own scope) on a fresh [`Classes`]
+/// registry.
+///
+/// # Errors
+/// Only if a class description above is itself invalid (a bug here, not a data problem — the
+/// bindings are checked against hand-written schemas, not the data).
+pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
+    let world_info =
+        classes.register(bind_common(ClassSpec::new(base_desc("CWorldInfoEntity"))))?;
+
+    let player_start = {
+        let desc = base_desc("CChapterInfoEntity")
+            .property(PropertyDesc::new("start_health", PropertyType::F32))
+            .property(PropertyDesc::new("start_armor", PropertyType::F32));
+        let spec = bind_common(ClassSpec::new(desc))
+            .bind(
+                "start_health",
+                MemberKey::named("CChapterInfoEntity", "en_slHealth"),
+            )
+            .bind(
+                "start_armor",
+                MemberKey::named("CChapterInfoEntity", "en_slArmor"),
+            );
+        classes.register(spec)?
+    };
+
+    let static_model =
+        classes.register(bind_common(ClassSpec::new(base_desc("CStaticModelEntity"))))?;
+
+    let puppet = {
+        let desc = base_desc("SPuppetEntity")
+            .property(PropertyDesc::new("health", PropertyType::F32))
+            .property(PropertyDesc::new("health_max", PropertyType::F32))
+            .property(PropertyDesc::new("armor", PropertyType::F32))
+            .property(PropertyDesc::new("armor_max", PropertyType::F32))
+            .property(PropertyDesc::new("alignment", PropertyType::I32));
+        let spec = bind_common(ClassSpec::new(desc))
+            .bind("health", MemberKey::named("SPuppetEntity", "en_slHealth"))
+            .bind(
+                "health_max",
+                MemberKey::named("SPuppetEntity", "en_slHealthMax"),
+            )
+            .bind("armor", MemberKey::named("SPuppetEntity", "en_slArmor"))
+            .bind(
+                "armor_max",
+                MemberKey::named("SPuppetEntity", "en_slArmorMax"),
+            )
+            .bind(
+                "alignment",
+                MemberKey::named("SPuppetEntity", "en_baAlignment"),
+            );
+        classes.register(spec)?
+    };
+    for name in PUPPET_LEAVES {
+        leaf(classes, name, puppet)?;
+    }
+
+    let item = classes.register(bind_common(ClassSpec::new(base_desc("SBaseItemEntity"))))?;
+    for name in ITEM_LEAVES {
+        leaf(classes, name, item)?;
+    }
+
+    Ok(GameClasses {
+        world_info,
+        player_start,
+        static_model,
+        puppet,
+        item,
+    })
+}
+
+/// Why a level's gameplay entities could not be spawned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GameplayError {
+    /// The `.wld` bytes could not be read into records.
+    Record(WldRecordError),
+}
+
+impl std::fmt::Display for GameplayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Record(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for GameplayError {}
+
+/// The game's own class registry plus the spawned entities of one level: the class registration
+/// (module docs' scope), the puppet damage roster ([`PuppetRuntime`]) and the physics colliders
+/// that stand in for them.
+pub struct GameplayWorld {
+    model: EntityModel<SimpleWorld>,
+    classes: GameClasses,
+    puppets: BTreeMap<EntityId, PuppetRuntime>,
+}
+
+impl Default for GameplayWorld {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GameplayWorld {
+    /// A fresh world with this module's classes registered and nothing spawned yet.
+    #[must_use]
+    pub fn new() -> Self {
+        let mut classes = Classes::new();
+        let game_classes = register(&mut classes).expect("the gameplay classes are valid");
+        Self {
+            model: EntityModel::simple(classes, 60),
+            classes: game_classes,
+            puppets: BTreeMap::new(),
+        }
+    }
+
+    /// The registered classes.
+    #[must_use]
+    pub const fn classes(&self) -> &GameClasses {
+        &self.classes
+    }
+
+    /// The underlying entity model (read-only: inspect properties, transforms and counts).
+    #[must_use]
+    pub const fn model(&self) -> &EntityModel<SimpleWorld> {
+        &self.model
+    }
+
+    fn property_f32(&self, id: EntityId, name: &str) -> f32 {
+        match self.model.get(id, name) {
+            Ok(PropertyValue::F32(v)) => v,
+            _ => 0.0,
+        }
+    }
+
+    fn property_i32(&self, id: EntityId, name: &str) -> i32 {
+        match self.model.get(id, name) {
+            Ok(PropertyValue::I32(v)) => v,
+            _ => 0,
+        }
+    }
+
+    /// Spawn one entity per `records` (`EntityModel::spawn_records`'s own order and rules), then
+    /// build the puppet damage roster from whatever spawned as a [`GameClasses::puppet`]
+    /// (`registry.is_a`, so every concrete movement leaf counts). Existing puppets are kept;
+    /// spawning twice adds a second roster's worth (callers that reload a level should start a
+    /// fresh [`GameplayWorld`]).
+    pub fn spawn_records(&mut self, records: &[Record]) -> SpawnReport {
+        let report = self.model.spawn_records(records);
+        let registry = self.model.world().registry();
+        let puppet_class = self.classes.puppet;
+        let puppet_ids: Vec<EntityId> = report
+            .entities
+            .iter()
+            .filter_map(|&(_, id)| id)
+            .filter(|&id| {
+                self.model
+                    .world()
+                    .class_of(id)
+                    .is_ok_and(|c| registry.is_a(c, puppet_class))
+            })
+            .collect();
+        for id in puppet_ids {
+            let position = self
+                .model
+                .world_transform(id)
+                .map(|t| Vec3::new(t.translation[0], t.translation[1], t.translation[2]))
+                .unwrap_or(Vec3::ZERO);
+            let health = self.property_f32(id, "health");
+            let armor = self.property_f32(id, "armor");
+            let alignment = Alignment::from_raw(self.property_i32(id, "alignment"));
+            self.puppets.insert(
+                id,
+                PuppetRuntime {
+                    entity: id,
+                    // `+ 1`: `TargetId(0)` is reserved for `crate::play::PLAYER_TARGET`, and a
+                    // puppet's own `EntityId` can be `0` (the very first entity a fresh
+                    // `EntityModel` ever spawns is index 0, generation 0) — without the offset
+                    // that puppet's target id would collide with the player's own.
+                    target_id: TargetId(id.to_u64() + 1),
+                    collider_id: ColliderId(id.to_u64()),
+                    position,
+                    health,
+                    armor,
+                    alignment,
+                    alive: health > 0.0,
+                },
+            );
+        }
+        report
+    }
+
+    /// [`Self::spawn_records`] from a level's raw `.wld` bytes.
+    ///
+    /// # Errors
+    /// The bytes could not be read into records ([`GameplayError::Record`]).
+    pub fn spawn_level(&mut self, wld_bytes: &[u8]) -> Result<SpawnReport, GameplayError> {
+        let records = world_records(wld_bytes).map_err(GameplayError::Record)?;
+        Ok(self.spawn_records(&records))
+    }
+
+    /// Every living puppet, as mutable [`DamageTarget`]s — for
+    /// [`crate::weapon_fire::fire_weapon`] and [`crate::projectile::apply_explosion`] (module
+    /// docs on why this is a side roster, not the entity model's own properties).
+    pub fn damage_targets_mut(&mut self) -> Vec<&mut dyn DamageTarget> {
+        self.puppets
+            .values_mut()
+            .filter(|p| p.alive)
+            .map(|p| p as &mut dyn DamageTarget)
+            .collect()
+    }
+
+    /// Every living puppet, as read-only [`DamageTarget`]s (for
+    /// [`crate::projectile::ProjectileWorld::step`]'s own homing/collider lookup, which only
+    /// reads).
+    #[must_use]
+    pub fn damage_target_refs(&self) -> Vec<&dyn DamageTarget> {
+        self.puppets
+            .values()
+            .filter(|p| p.alive)
+            .map(|p| p as &dyn DamageTarget)
+            .collect()
+    }
+
+    /// Destroy (deferred, module docs) every puppet whose health has reached zero, and flush the
+    /// entity model so the destroy actually happens now. Returns how many entities were removed
+    /// (the puppet and any children it had).
+    pub fn sync_deaths(&mut self) -> usize {
+        let dead: Vec<EntityId> = self
+            .puppets
+            .iter()
+            .filter(|(_, p)| !p.alive)
+            .map(|(&id, _)| id)
+            .collect();
+        for id in &dead {
+            let _ = self.model.destroy(*id);
+        }
+        let gone = self.model.flush_destroyed();
+        self.puppets.retain(|_, p| p.alive);
+        gone
+    }
+
+    /// Every living puppet's own physics stand-in (module docs: a sphere,
+    /// [`PUPPET_COLLIDER_RADIUS`]), for `QueryWorld::set_dynamic` so a hitscan ray or a
+    /// projectile's shape-cast can actually touch one.
+    #[must_use]
+    pub fn colliders(&self) -> Vec<DynamicCollider> {
+        self.puppets
+            .values()
+            .filter(|p| p.alive)
+            .map(|p| DynamicCollider {
+                id: p.collider_id,
+                layers: Layers::ALL,
+                shape: Shape::Sphere {
+                    radius: PUPPET_COLLIDER_RADIUS,
+                },
+                position: p.position,
+                material: PhysMaterialId::default(),
+            })
+            .collect()
+    }
+
+    /// How many puppets are currently alive.
+    #[must_use]
+    pub fn puppet_count(&self) -> usize {
+        self.puppets.values().filter(|p| p.alive).count()
+    }
+
+    /// Every living puppet's own world position (for drawing: `crate::debug_viz::draw_puppets`).
+    pub fn puppet_positions(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.puppets
+            .values()
+            .filter(|p| p.alive)
+            .map(|p| p.position)
+    }
+
+    /// Every living puppet's position, paired with whether it already has a real model to draw
+    /// (always `false` in this slice — `crate::debug_viz::draw_puppets`'s own docs on why — kept
+    /// as a pair rather than a bare position so a follow-up that binds a real model only needs to
+    /// change what this method computes, not its callers).
+    pub fn puppet_markers(&self) -> impl Iterator<Item = (Vec3, bool)> + '_ {
+        self.puppets
+            .values()
+            .filter(|p| p.alive)
+            .map(|p| (p.position, false))
+    }
+
+    /// The puppet spawned from record/entity `id`, if it is still alive.
+    #[must_use]
+    pub fn puppet(&self, id: EntityId) -> Option<&PuppetRuntime> {
+        self.puppets.get(&id).filter(|p| p.alive)
+    }
+}
+
+#[cfg(test)]
+#[path = "entities_tests.rs"]
+mod tests;

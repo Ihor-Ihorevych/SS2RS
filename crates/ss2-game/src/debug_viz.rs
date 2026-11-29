@@ -20,7 +20,7 @@
 //! whole session, marks included — there is no explicit clear beyond that.
 
 use ss2_core::math::Vec3;
-use ss2_render_api::{DebugCategory, DebugColor, DebugDraw};
+use ss2_render_api::{Aabb, DebugCategory, DebugColor, DebugDraw};
 
 use crate::projectile::ProjectileWorld;
 
@@ -55,6 +55,30 @@ fn draw_cross(debug: &mut DebugDraw, center: Vec3, half: f32, color: DebugColor,
 pub fn draw_projectiles(debug: &mut DebugDraw, projectiles: &ProjectileWorld, color: DebugColor) {
     for position in projectiles.positions() {
         draw_cross(debug, position, PROJECTILE_MARKER_HALF, color, false);
+    }
+}
+
+/// Half the size of a puppet's debug box, metres (roadmap T09-001: a stand-in for a real model,
+/// matching [`crate::entities::PUPPET_COLLIDER_RADIUS`]'s own provisional size).
+const PUPPET_BOX_HALF: f32 = crate::entities::PUPPET_COLLIDER_RADIUS;
+
+/// A debug box at every spawned puppet's own position (roadmap T09-001): the task asks to draw a
+/// spawned puppet with its real model when the level scene already has one, otherwise this debug
+/// box. No puppet's model is bound to a level-scene mesh yet (`crate::entities` module docs: a
+/// puppet's visual model lives in its `.ep` params file, not resolved by this slice), so every
+/// puppet draws as a box today; `has_model` is `false` for all of them, kept as a parameter
+/// rather than hard-coded so a future binding only has to change its own call site, not this
+/// drawing code.
+pub fn draw_puppets(
+    debug: &mut DebugDraw,
+    puppets: impl Iterator<Item = (Vec3, bool)>,
+    color: DebugColor,
+) {
+    for (position, has_model) in puppets {
+        if !has_model {
+            let half = Vec3::splat(PUPPET_BOX_HALF);
+            debug.aabb(CATEGORY, Aabb::new(position - half, position + half), color);
+        }
     }
 }
 
@@ -299,5 +323,29 @@ mod tests {
         marks.record(Vec3::X);
         marks.clear();
         assert!(marks.is_empty());
+    }
+
+    #[test]
+    fn a_puppet_without_a_model_draws_a_box_one_with_a_model_draws_nothing() {
+        let mut d = on();
+        draw_puppets(
+            &mut d,
+            [(Vec3::new(1.0, 2.0, 3.0), false), (Vec3::ZERO, true)].into_iter(),
+            DebugColor::GREEN,
+        );
+        // `aabb` draws 12 edges; the puppet with a model (nothing to draw yet, module docs)
+        // contributes none.
+        assert_eq!(d.line_count(), 12);
+        let mut off = DebugDraw::new(10_000, 16);
+        draw_puppets(
+            &mut off,
+            [(Vec3::ZERO, false)].into_iter(),
+            DebugColor::GREEN,
+        );
+        assert_eq!(
+            off.line_count(),
+            0,
+            "nothing drawn while the overlay is off"
+        );
     }
 }
