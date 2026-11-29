@@ -253,6 +253,13 @@ impl PlaySession {
     /// before the first [`PlaySession::update`]; calling it again adds a second roster on top of
     /// the first (reload with a fresh [`PlaySession`] instead).
     ///
+    /// Also loads the level's own authored navigation mesh (T07-051,
+    /// `ss2_world::nav::NavGraph::from_wld_bytes`), if it has one, so `think_ai` can route a
+    /// puppet around an obstacle instead of walking straight into it; a `.wld` that does not
+    /// parse as a full world (never happens for a real level — the leaner
+    /// `ss2_sim::wld_records` reader above already accepted it) only costs the mesh, logged, not
+    /// the whole spawn.
+    ///
     /// # Errors
     /// The bytes could not be read into records ([`crate::entities::GameplayError`]).
     pub fn spawn_gameplay_entities(
@@ -261,6 +268,13 @@ impl PlaySession {
     ) -> Result<SpawnReport, GameplayError> {
         let report = self.gameplay.spawn_level(wld_bytes)?;
         self.physics.set_dynamic(self.gameplay.colliders());
+        match ss2_world::nav::NavGraph::from_wld_bytes(wld_bytes) {
+            Ok(nav) => self.gameplay.set_nav_graph(nav),
+            Err(e) => tracing::warn!(
+                error = %e,
+                "T07-051: the level's navigation mesh could not be read; AI falls back to the straight line"
+            ),
+        }
         Ok(report)
     }
 

@@ -913,3 +913,169 @@ fn band_lookup_driven_attack_selection_is_deterministic_through_think_ai() {
     };
     assert_eq!(run(), run(), "identical input must give an identical trace");
 }
+
+// ---- T07-051: nav-mesh routing through `think_ai` ---------------------------------------------
+
+/// A short wall (`behind a wall`, module docs on `crate::entities::nav_movement_target`): a quad
+/// spanning `x` in `[-5, 5]` at `z`, from `y = -0.1` to `y = 0.3` — low enough that the sight ray
+/// (cast from the puppet's raised eye down to the target's ground position) clears over it, but
+/// square in the puppet's own ground-level straight walking line, so [`ray_hit`] still calls it
+/// blocked. A real low wall/railing is exactly this shape.
+fn short_wall_at(z: f32) -> QueryWorld {
+    use ss2_physics::query::PhysMaterialId;
+    use ss2_physics::spatial::TriMesh;
+    let v = [
+        Vec3::new(-5.0, -0.1, z),
+        Vec3::new(5.0, -0.1, z),
+        Vec3::new(5.0, 0.3, z),
+        Vec3::new(-5.0, 0.3, z),
+    ];
+    let mut w = QueryWorld::new();
+    w.set_static(
+        TriMesh::new(&v, &[0, 1, 2, 0, 2, 3]).unwrap(),
+        vec![PhysMaterialId(0); 2],
+    )
+    .unwrap();
+    w
+}
+
+/// A nav mesh around the wall's own footprint (`x` in `[-5, 5)`, `z` in `[-1, 0)`, matching
+/// [`short_wall_at`]): two side nodes (`west`/`east`, the full `z` range, `x` outside `[-5, 5)`)
+/// flank a `north` node (the puppet's own side, `z >= 0`) and a `south` node (the target's side,
+/// `z < -1`) — the only way from north to south goes sideways through west or east, around the
+/// wall, never straight through its gap.
+fn nav_mesh_around_a_wall() -> ss2_world::nav::NavMesh {
+    use ss2_world::nav::{NavDirection, NavLink, NavMesh, NavNode};
+    let link = |target: u32, direction: NavDirection, x: f32, z: f32| NavLink {
+        target,
+        direction,
+        height: 0.0,
+        point: Vec3::new(x, 0.0, z),
+    };
+    let flat = |x: i32, z: i32, width: u16, depth: u16, links: Vec<NavLink>| NavNode {
+        x,
+        z,
+        width,
+        depth,
+        plane: [0.0, 0.0, 0.0],
+        links,
+    };
+    // Node indices: 0 = west, 1 = east, 2 = south (target's side), 3 = north (puppet's side).
+    NavMesh {
+        nodes: vec![
+            flat(
+                -50,
+                -50,
+                45,
+                100,
+                vec![
+                    link(2, NavDirection::PlusX, -5.0, -25.5),
+                    link(3, NavDirection::PlusX, -5.0, 25.0),
+                ],
+            ),
+            flat(
+                5,
+                -50,
+                45,
+                100,
+                vec![
+                    link(2, NavDirection::MinusX, 5.0, -25.5),
+                    link(3, NavDirection::MinusX, 5.0, 25.0),
+                ],
+            ),
+            flat(
+                -5,
+                -50,
+                10,
+                49,
+                vec![
+                    link(0, NavDirection::MinusX, -5.0, -25.5),
+                    link(1, NavDirection::PlusX, 5.0, -25.5),
+                ],
+            ),
+            flat(
+                -5,
+                0,
+                10,
+                50,
+                vec![
+                    link(0, NavDirection::MinusX, -5.0, 25.0),
+                    link(1, NavDirection::PlusX, 5.0, 25.0),
+                ],
+            ),
+        ],
+    }
+}
+
+/// With no nav mesh, `crate::entities::nav_movement_target` never overrides the mover's goal
+/// (module docs: "falls back to the straight line exactly as before") — this AI layer has no
+/// collision response of its own (`crate::movers` module docs: "a blocked line is simply walked
+/// into"), so a puppet with no nav mesh walks straight through the wall's own footprint
+/// (`x` close to `0`) rather than detouring around it.
+#[test]
+fn without_a_nav_mesh_a_puppet_walks_straight_through_the_walls_own_footprint() {
+    let physics = short_wall_at(-0.5);
+    let profile = AiProfile::default();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(220, 100, 100, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 1.0);
+    let target = [Vec3::new(0.0, 0.0, -20.0)];
+    let dt = 1.0 / 60.0;
+    let mut min_abs_x_in_the_gap_band: f32 = f32::MAX;
+    for _ in 0..600 {
+        world.think_ai(&physics, &target, &profile, dt);
+        let pos = world.puppet(id).unwrap().position;
+        if (-3.0..2.0).contains(&pos.z) {
+            min_abs_x_in_the_gap_band = min_abs_x_in_the_gap_band.min(pos.x.abs());
+        }
+    }
+    assert!(
+        min_abs_x_in_the_gap_band < 0.5,
+        "never walked through the wall's own x range near the gap: {min_abs_x_in_the_gap_band}"
+    );
+}
+
+/// With a usable nav mesh around the wall (T07-051), the same puppet detours sideways through
+/// the open flanking nodes while crossing the wall's own `z` band, then reaches the target on
+/// the far side — even though the straight line (and so the old, pre-T07-051 behaviour) stays
+/// blocked the whole way.
+#[test]
+fn a_puppet_behind_a_low_wall_reaches_the_player_via_the_nav_mesh() {
+    let physics = short_wall_at(-0.5);
+    let profile = AiProfile::default();
+    let mut world = GameplayWorld::new();
+    world.set_nav_graph(Some(
+        ss2_world::nav::NavGraph::new(nav_mesh_around_a_wall()),
+    ));
+    let report = world.spawn_records(&[puppet_record(221, 100, 100, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 1.0);
+    let target = [Vec3::new(0.0, 0.0, -20.0)];
+    let dt = 1.0 / 60.0;
+    let mut reached = false;
+    let mut max_abs_x_in_the_gap_band: f32 = 0.0;
+    for _ in 0..1200 {
+        world.think_ai(&physics, &target, &profile, dt);
+        let pos = world.puppet(id).unwrap().position;
+        if (-3.0..2.0).contains(&pos.z) {
+            max_abs_x_in_the_gap_band = max_abs_x_in_the_gap_band.max(pos.x.abs());
+        }
+        let horizontal = Vec3::new(pos.x - target[0].x, 0.0, pos.z - target[0].z).length();
+        if horizontal <= profile.attack_range + 0.5 {
+            reached = true;
+            break;
+        }
+    }
+    assert!(
+        reached,
+        "never got close to the target: {:?}",
+        world.puppet(id).unwrap().position
+    );
+    // It really left the wall's own x range ([-5, 5]) while crossing its z band, rather than
+    // walking straight through the gap at x = 0 as the no-nav-mesh test above does.
+    assert!(
+        max_abs_x_in_the_gap_band > 5.0,
+        "never detoured outside the wall's own x range while crossing: {max_abs_x_in_the_gap_band}"
+    );
+}

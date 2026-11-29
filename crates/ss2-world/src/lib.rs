@@ -2,8 +2,10 @@
 //!
 //! - [`collision`]: the static collision world of a level.
 //! - [`load`]: loading a level's files into a [`scene::LevelScene`] ([`load::load_level`]).
+//! - [`nav`]: pathfinding over a level's authored navigation mesh ([`nav::NavGraph`], T07-051).
 //! - [`scene`]: one loaded level as plain data ([`scene::LevelScene`], RFC 0013).
 
 pub mod collision;
 pub mod load;
+pub mod nav;
 pub mod scene;
