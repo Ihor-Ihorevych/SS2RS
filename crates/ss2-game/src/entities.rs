@@ -963,17 +963,18 @@ impl GameplayWorld {
         resolved
     }
 
-    /// The kill score of the living puppet whose own [`DamageTarget::target_id`] is `target`
-    /// (T09-050) — `0` for a target that is not a living puppet at all (the player, or one
-    /// already destroyed by [`Self::sync_deaths`]) or whose score was never resolved
-    /// ([`Self::resolve_kill_scores`]). Called *before* [`Self::sync_deaths`] runs for the tick's
-    /// own fatal hits (`crate::play::PlaySession::update`/`fire_weapon_shot` module docs), so the
-    /// puppet is still here to look up.
+    /// The kill score of the puppet whose own [`DamageTarget::target_id`] is `target` (T09-050)
+    /// — `0` for a target that is not a puppet at all (the player, or one already destroyed by
+    /// [`Self::sync_deaths`]) or whose score was never resolved ([`Self::resolve_kill_scores`]).
+    /// Called *before* [`Self::sync_deaths`] runs for the tick's own fatal hits
+    /// (`crate::play::PlaySession::update`/`fire_weapon_shot` module docs), so the puppet is still
+    /// here to look up — already marked dead by the very hit being credited, which is why this
+    /// must not require it to be alive.
     #[must_use]
     pub fn kill_score_of(&self, target: TargetId) -> i64 {
         self.puppets
             .values()
-            .find(|p| p.alive && p.target_id == target)
+            .find(|p| p.target_id == target)
             .map_or(0, |p| p.kill_score)
     }
 
