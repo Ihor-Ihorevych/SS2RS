@@ -5,7 +5,7 @@ use std::f32::consts::FRAC_1_SQRT_2;
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_format_tex::PixelFormat;
-use ss2_format_wld::{ModelRef, SkyFace, World};
+use ss2_format_wld::{ModelRef, NavDirection, SkyFace, World};
 use ss2_vfs::{EntryKind, Vfs, VfsPath};
 
 /// Every file of the install with extension `ext`, sorted by path.
@@ -705,4 +705,76 @@ fn every_bloom_of_the_install() {
     // The ramp selector's 4 values and the blur balance's 3 (`environment.md`, T01-424).
     assert_eq!(ramps, BTreeSet::from([500, 846, 1500, 2000]));
     assert_eq!(balances, BTreeSet::from([657, 1000, 1500]));
+}
+
+/// The navigation mesh test vector of `wld-navigation.md`: `1_3_Village`, 791 nodes, 3,328 links;
+/// node 0's corner (192, -226), size 30 x 24, whose first link is link 0 (direction +z, cell
+/// (192, -203), length 14, height 6.8835, point (199, 6.88, -202)).
+#[test]
+fn the_village_nav_mesh() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let path =
+        VfsPath::new("Content/SeriousSam2/Levels/01_MDigBo/1_3_Village/1_3_Village.wld").unwrap();
+    let world = World::from_bytes(&vfs.read(&path).unwrap()).unwrap();
+    let mesh = world.nav_mesh.expect("1_3_village has a nav mesh");
+    assert_eq!(mesh.nodes.len(), 791);
+    let links: usize = mesh.nodes.iter().map(|n| n.links.len()).sum();
+    assert_eq!(links, 3_328);
+    let n0 = &mesh.nodes[0];
+    assert_eq!((n0.x, n0.z, n0.width, n0.depth), (192, -226, 30, 24));
+    let l0 = n0
+        .links
+        .iter()
+        .find(|l| l.direction == NavDirection::PlusZ)
+        .expect("node 0's first link, direction +z");
+    assert!((l0.height - 6.8835).abs() < 1e-3, "{}", l0.height);
+    assert!(
+        l0.point.abs_diff_eq(Vec3::new(199.0, 6.88, -202.0), 1e-2),
+        "{:?}",
+        l0.point
+    );
+}
+
+/// Every navigation mesh of the install (`wld-navigation.md`): 53 `CNavMesh` objects in 53
+/// worlds, 5 of them empty (so 48 worlds can use navigation, `CanUseNavigation`'s own "at least
+/// one node" rule), 80,695 nodes and 335,264 links over the 48 non-empty meshes; every node's own
+/// centre finds *some* node of its own mesh (never `None`: `node_at` can land on a different,
+/// overlapping node of a stacked pair at a closer plane height, `wld-navigation-leftovers.md`
+/// section 2's own "`CNMNode.9`" finding — not a bug, so this only checks "not none").
+#[test]
+fn every_nav_mesh_of_the_install() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let mut seen = HashSet::new();
+    let (mut worlds, mut usable, mut nodes, mut links) = (0, 0, 0, 0);
+    let mut center_not_on_mesh = Vec::new();
+    for path in files_with_extension(&vfs, "wld") {
+        let bytes = vfs.read(&path).unwrap();
+        if !seen.insert(bytes.clone()) {
+            continue;
+        }
+        worlds += 1;
+        let world = World::from_bytes(&bytes).unwrap();
+        let Some(mesh) = world.nav_mesh else { continue };
+        usable += 1;
+        nodes += mesh.nodes.len();
+        for (i, n) in mesh.nodes.iter().enumerate() {
+            links += n.links.len();
+            let c = n.center();
+            if mesh.node_at(c.x, c.y, c.z).is_none() {
+                center_not_on_mesh.push(format!("{}: node {i}", path.as_str()));
+            }
+        }
+    }
+    eprintln!("{worlds} worlds, {usable} usable nav meshes, {nodes} nodes, {links} links");
+    assert_eq!(worlds, 59);
+    // wld-navigation.md: 53 of 59 worlds have a `CNavMesh`, 5 of those empty: 48 usable.
+    assert_eq!(usable, 48);
+    assert_eq!((nodes, links), (80_695, 335_264));
+    assert!(
+        center_not_on_mesh.is_empty(),
+        "{:?}",
+        &center_not_on_mesh[..center_not_on_mesh.len().min(20)]
+    );
 }
