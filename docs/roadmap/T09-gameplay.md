@@ -144,3 +144,12 @@ codebase does not have at all yet.
   simplification, so a dual-capable enemy (Kleer's `Slash` band plus its behavior-wide
   `Chainballs`, the common shape of `enemy-runtime-tables.md`) can shoot while still approaching,
   not only melee once in range · `L` · `P2` · Deps: T09-048, T01-126
+- [ ] **T09-060** · Power-up HUD icons: replace T09-049's plain `NAME Ns` text line with the real
+  per-index icon and bar (`docs/re/hud-classes-simple.md`'s `CPowerUpHudElement`: bar maximum the
+  power-up's own duration, bar value duration-minus-elapsed, remaining seconds as text over the
+  icon; `docs/re/hud-classes-params.md`'s own 7-entry position/icon table, one `CSeriousStrength/
+  Speed/Jump/Damage/ScoreHudElementParams`/`CInvulnerabilityHudElementParams`/
+  `CInvisibilityHudElementParams` per index) — needs an icon asset actually loaded and drawn
+  (`ss2-ui`/`ss2-render`'s existing quad/texture drawing, no new format work), which is why this
+  was left as text in T09-049's own slice (budget, no icon pipeline wired into the gameplay HUD
+  yet to reuse) · `S` · `P2` · Deps: T09-049
