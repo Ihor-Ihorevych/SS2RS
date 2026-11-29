@@ -28,6 +28,7 @@ pub mod puppet_anim;
 pub mod rules;
 pub mod settings;
 pub mod spectate;
+pub mod triggers;
 pub mod weapon_data;
 pub mod weapon_fire;
 pub mod weapon_state;

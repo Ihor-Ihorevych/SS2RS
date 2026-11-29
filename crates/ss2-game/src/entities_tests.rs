@@ -1,5 +1,5 @@
 use ss2_core::math::{Mat4, Vec3};
-use ss2_sim::{Record, RecordValue, Transform, World};
+use ss2_sim::{Record, RecordMember, RecordValue, Transform, World};
 
 use crate::difficulty::{Difficulty, DifficultyTable};
 use crate::projectile::{DamageTarget, DamageType, TargetId};
@@ -443,6 +443,212 @@ fn level_id_from_next_level_path_takes_the_wld_s_own_parent_folder() {
     );
     assert_eq!(level_id_from_next_level_path(""), None);
     assert_eq!(level_id_from_next_level_path("just_a_file.wld"), None);
+}
+
+// ---- T09-021: trigger areas and the gameplay event system --------------------------------
+
+/// A `CDetectorAreaEntity` record (`crate::triggers` module docs): `target` is another record's
+/// own `id` in the same spawn batch, resolved by the entity model like any other entity
+/// reference; the primitive (`CDetectorAreaEntity.9`) carries `radius` at its own `"2"` member,
+/// exactly as `GameplayWorld::spawn_records`'s own `detector_radius_from_record` helper reads it.
+fn detector_record(
+    id: u32,
+    position: [f32; 3],
+    target: Option<u32>,
+    players_only: bool,
+    custom: bool,
+    radius: f32,
+) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(position)),
+        ..Record::new(id, "CDetectorAreaEntity")
+    }
+    .member(
+        "CEntityProperties",
+        "4",
+        RecordValue::Text("Detector".into()),
+    )
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("CDetectorAreaProperties", "2", RecordValue::Ref(target))
+    .member(
+        "CDetectorAreaProperties",
+        "3",
+        RecordValue::Int(i64::from(players_only)),
+    )
+    .member(
+        "CDetectorAreaProperties",
+        "ep_bCustomEventDetectorArea",
+        RecordValue::Int(i64::from(custom)),
+    )
+    .member(
+        "CDetectorAreaEntity",
+        "9",
+        RecordValue::Struct(vec![
+            RecordMember::new("CPrimitiveDesc", "1", RecordValue::Int(1)),
+            RecordMember::new("CPrimitiveDesc", "2", RecordValue::Float(radius.into())),
+            RecordMember::new("CPrimitiveDesc", "3", RecordValue::Float(0.0)),
+            RecordMember::new("CPrimitiveDesc", "4", RecordValue::Float(0.0)),
+        ]),
+    )
+}
+
+#[test]
+fn spawning_a_detector_record_builds_a_trigger_area_at_its_placement_and_recorded_radius() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[detector_record(1, [10.0, 0.0, 0.0], None, true, false, 3.5)]);
+    assert_eq!(world.trigger_area_count(), 1);
+    let (_, area) = world.trigger_areas().next().unwrap();
+    assert_eq!(area.position, Vec3::new(10.0, 0.0, 0.0));
+    assert_eq!(area.radius, 3.5);
+    assert!(area.players_only);
+    assert!(!area.custom);
+    assert_eq!(area.target, None);
+}
+
+#[test]
+fn a_trigger_area_fires_on_player_entry_only() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[detector_record(
+        1,
+        [10.0, 0.0, 0.0],
+        None,
+        false,
+        false,
+        2.0,
+    )]);
+    assert_eq!(
+        world.think_triggers(0.016, Vec3::new(0.0, 0.0, 0.0)),
+        0,
+        "far away: no entry"
+    );
+    assert_eq!(
+        *world.named_event_counts().get("Activated").unwrap_or(&0),
+        0
+    );
+    assert_eq!(
+        world.think_triggers(0.016, Vec3::new(10.0, 0.0, 0.0)),
+        1,
+        "standing inside the volume fires it"
+    );
+    assert_eq!(*world.named_event_counts().get("Activated").unwrap(), 1);
+}
+
+#[test]
+fn a_normal_mode_area_is_once_until_recharged() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[detector_record(1, [0.0, 0.0, 0.0], None, false, false, 2.0)]);
+    let id = world.trigger_areas().next().unwrap().0;
+    assert_eq!(world.think_triggers(0.016, Vec3::ZERO), 1);
+    // Staying inside never fires again until recharged.
+    assert_eq!(world.think_triggers(0.016, Vec3::ZERO), 0);
+    assert_eq!(world.think_triggers(0.016, Vec3::ZERO), 0);
+    assert!(world.recharge_trigger(id));
+    assert_eq!(
+        world.think_triggers(0.016, Vec3::ZERO),
+        1,
+        "multi via recharge"
+    );
+    assert_eq!(*world.named_event_counts().get("Activated").unwrap(), 2);
+}
+
+#[test]
+fn a_custom_mode_area_fires_once_per_registered_entity_not_on_plain_entry() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[detector_record(1, [0.0, 0.0, 0.0], None, false, true, 2.0)]);
+    let area = world.trigger_areas().next().unwrap().0;
+    // Standing right on top of a custom-mode area never fires it (a different protocol).
+    assert_eq!(world.think_triggers(0.016, Vec3::ZERO), 0);
+    assert_eq!(
+        *world
+            .named_event_counts()
+            .get("CustomDetection")
+            .unwrap_or(&0),
+        0
+    );
+
+    let toucher_a = ss2_sim::EntityId::new(100, 0);
+    let toucher_b = ss2_sim::EntityId::new(101, 0);
+    assert!(
+        !world.touch_custom_detection(area, toucher_a),
+        "not registered yet"
+    );
+    assert!(world.register_custom_detection(area, toucher_a));
+    assert!(world.register_custom_detection(area, toucher_b));
+    assert!(world.touch_custom_detection(area, toucher_a));
+    assert!(
+        !world.touch_custom_detection(area, toucher_a),
+        "removed after its own first touch"
+    );
+    assert!(
+        world.touch_custom_detection(area, toucher_b),
+        "a second entity still fires"
+    );
+    assert_eq!(
+        *world.named_event_counts().get("CustomDetection").unwrap(),
+        2
+    );
+}
+
+#[test]
+fn a_detector_s_target_is_delivered_and_counted_by_its_own_class_not_yet_acted_on() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[
+        chapter_info_record(1, [10.0, 0.0, 0.0], 100, 0),
+        detector_record(2, [10.0, 0.0, 0.0], Some(1), false, false, 2.0),
+    ]);
+    assert_eq!(world.think_triggers(0.016, Vec3::new(10.0, 0.0, 0.0)), 1);
+    assert_eq!(
+        *world
+            .trigger_unsupported_targets()
+            .get("CChapterInfoEntity")
+            .unwrap(),
+        1,
+        "recognised by class, not yet wired to a level change (module docs)"
+    );
+}
+
+#[test]
+fn a_delayed_send_is_drained_by_a_later_think_triggers_call_not_before() {
+    let mut world = GameplayWorld::new();
+    world.send_event_after(
+        GameEvent::Named {
+            name: "Later".to_string(),
+            object: None,
+        },
+        0.5,
+    );
+    // Far away so no area activates; only the delayed send's own clock matters.
+    let far = Vec3::new(10_000.0, 0.0, 0.0);
+    for _ in 0..8 {
+        world.think_triggers(0.05, far); // 8 * 0.05 = 0.4 s < 0.5 s
+    }
+    assert_eq!(*world.named_event_counts().get("Later").unwrap_or(&0), 0);
+    world.think_triggers(0.2, far); // crosses 0.5 s
+    assert_eq!(*world.named_event_counts().get("Later").unwrap(), 1);
+}
+
+#[test]
+fn trigger_and_event_handling_is_deterministic() {
+    fn run() -> (usize, std::collections::BTreeMap<String, usize>) {
+        let mut world = GameplayWorld::new();
+        world.spawn_records(&[
+            chapter_info_record(1, [0.0, 0.0, 0.0], 100, 0),
+            detector_record(2, [0.0, 0.0, 0.0], Some(1), false, false, 2.0),
+        ]);
+        world.send_event_after(
+            GameEvent::Named {
+                name: "Later".to_string(),
+                object: None,
+            },
+            0.1,
+        );
+        let mut activations = 0;
+        for _ in 0..10 {
+            activations += world.think_triggers(1.0 / 60.0, Vec3::ZERO);
+        }
+        (activations, world.named_event_counts().clone())
+    }
+    assert_eq!(run(), run());
 }
 
 // ---- determinism -------------------------------------------------------------------------
@@ -1566,4 +1772,72 @@ fn hit_reaction_and_death_animation_intent_is_deterministic() {
         (trace, cleaned, world.corpses().count())
     };
     assert_eq!(run(), run(), "identical input must give an identical trace");
+}
+
+// ---- T09-021: data-gated counts over real levels ------------------------------------------
+//
+// The macro interpreter itself is split off (`crate::triggers` module docs, the PR this task
+// shipped): there is no reader yet for a `CMacroProgram`'s own statement tree
+// (`docs/re/wld-macro.md`), so this does **not** count macro commands by kind — only how many
+// `CMacroEntity` records each level places and which function each runs, both read straight off
+// the record `ss2_sim::wld_records::world_records` already produces (a macro entity is a plain
+// placed entity of the world, `wld-macro.md`'s own "1,094 in 50 worlds"; its *program*, by
+// contrast, is a `rf_crsShared` resource, not a placed entity, which is why this is cheap and a
+// full tree walk is not). Trigger areas are the real count: every one
+// `GameplayWorld::spawn_level` recognises and roosters (T09-021 above).
+
+#[test]
+fn trigger_area_and_macro_entity_counts_over_a_few_real_levels() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();
+    assert!(!levels.is_empty(), "the retail install has levels");
+
+    let mut total_triggers = 0usize;
+    let mut total_with_target = 0usize;
+    let mut total_custom = 0usize;
+    let mut total_macro_entities = 0usize;
+    let mut macro_function_names: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    let mut levels_checked = 0usize;
+
+    for level in levels.iter().take(8) {
+        let Ok(wld_bytes) = vfs.read(&level.wld) else {
+            continue;
+        };
+        levels_checked += 1;
+
+        let mut world = GameplayWorld::new();
+        if world.spawn_level(&wld_bytes).is_ok() {
+            total_triggers += world.trigger_area_count();
+            total_with_target += world
+                .trigger_areas()
+                .filter(|(_, a)| a.target.is_some())
+                .count();
+            total_custom += world.trigger_areas().filter(|(_, a)| a.custom).count();
+        }
+
+        if let Ok(records) = ss2_sim::wld_records::world_records(&wld_bytes) {
+            for record in &records {
+                if record.class != "CMacroEntity" {
+                    continue;
+                }
+                total_macro_entities += 1;
+                let function = match record.find(&ss2_sim::MemberKey::named("CMacroEntity", "11")) {
+                    Some(RecordValue::Text(name)) if !name.is_empty() => name.clone(),
+                    _ => "<unnamed>".to_string(),
+                };
+                *macro_function_names.entry(function).or_insert(0) += 1;
+            }
+        }
+    }
+
+    eprintln!(
+        "T09-021 data-gated count over {levels_checked} levels: trigger areas={total_triggers} \
+         (with target={total_with_target}, custom={total_custom}); macro entities=\
+         {total_macro_entities}, distinct function names={}; the macro interpreter itself (and so \
+         any per-command-kind count) is split off — see the PR body",
+        macro_function_names.len()
+    );
+    assert!(levels_checked > 0, "at least one level's bytes were read");
 }
