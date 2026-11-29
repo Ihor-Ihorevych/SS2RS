@@ -591,6 +591,7 @@ pub(crate) fn take_level_screenshot(
                     &gameplay,
                     &mut crate::puppet_render::PuppetModelCache::new(),
                     &uploaded.base_skinned,
+                    0.0,
                 );
                 renderer.set_skinned(draws).map_err(|e| e.to_string())?;
                 puppets_total = puppet_report.total;
@@ -857,11 +858,13 @@ mod tests {
     }
 
     /// Data-gated, headless (an offscreen renderer, no window): the real `2_3_branchester`'s own
-    /// enemies draw with a real model (T09-040), appended after the level's own skinned draws,
-    /// and killing one whose model was resolved removes its draw the next time
-    /// `puppet_render::rebuild` runs. Skips without `SS2_DATA_DIR` or a GPU adapter.
+    /// enemies draw with a real model (T09-040), appended after the level's own skinned draws.
+    /// Killing one whose model was resolved **no longer removes its draw at once** (roadmap
+    /// T09-004: "that replaces the instant removal") — its corpse keeps drawing, in the very same
+    /// part count, until `GameplayWorld::tick_corpses` spends its own cleanup budget, and only
+    /// *that* rebuild drops it. Skips without `SS2_DATA_DIR` or a GPU adapter.
     #[test]
-    fn enemies_are_drawn_and_a_dead_one_s_model_is_removed() {
+    fn enemies_are_drawn_and_a_dead_one_s_corpse_outlives_it_then_is_cleaned_up() {
         use ss2_game::entities::GameplayWorld;
         use ss2_game::projectile::{DamageHit, DamageTarget, DamageType, TargetId};
 
@@ -890,6 +893,7 @@ mod tests {
             &world,
             &mut cache,
             &uploaded.base_skinned,
+            0.0,
         );
         assert!(
             report.resolved > 0,
@@ -902,7 +906,7 @@ mod tests {
         renderer.set_skinned(draws.clone()).unwrap();
         assert_eq!(renderer.skinned_count(), draws.len());
 
-        // Kill one puppet whose model was resolved; its draw must be gone the next rebuild.
+        // Kill one puppet whose model was resolved.
         let drawn = world
             .alive_puppets()
             .find(|p| puppet_draws.has_model(p.entity))
@@ -924,24 +928,46 @@ mod tests {
         }
         world.sync_deaths();
         assert!(world.puppet(drawn_id).is_none(), "the puppet is now dead");
+        assert_eq!(world.corpses().count(), 1, "a corpse took its place");
 
+        // Right away: no longer a living puppet, but its corpse draws the very same part count.
         let (draws2, puppet_draws2, report2) = crate::puppet_render::rebuild(
             &mut renderer,
             game.vfs(),
             &world,
             &mut cache,
             &uploaded.base_skinned,
+            0.0,
         );
         assert!(
             !puppet_draws2.has_model(drawn_id),
-            "the dead puppet's draw is removed"
+            "no longer a *living* puppet draw"
         );
         assert_eq!(report2.total, report.total - 1);
-        assert!(
-            draws2.len() < draws.len(),
-            "fewer draws once the dead puppet's own model draws are gone"
+        assert_eq!(
+            draws2.len(),
+            draws.len(),
+            "the corpse's own draws replace the living puppet's, part for part"
         );
-        renderer.set_skinned(draws2).unwrap();
+        renderer.set_skinned(draws2.clone()).unwrap();
+
+        // Past the corpse's own cleanup budget: the next rebuild finally drops its draw too.
+        let cleaned = world.tick_corpses(ss2_game::entities::CORPSE_CLEANUP_SECONDS + 0.1);
+        assert_eq!(cleaned, 1);
+        assert_eq!(world.corpses().count(), 0);
+        let (draws3, _puppet_draws3, _report3) = crate::puppet_render::rebuild(
+            &mut renderer,
+            game.vfs(),
+            &world,
+            &mut cache,
+            &uploaded.base_skinned,
+            ss2_game::entities::CORPSE_CLEANUP_SECONDS + 0.1,
+        );
+        assert!(
+            draws3.len() < draws2.len(),
+            "fewer draws once the corpse's own cleanup budget is spent"
+        );
+        renderer.set_skinned(draws3).unwrap();
     }
 
     /// Data-gated, headless (an offscreen renderer, no window): the real `2_3_branchester`'s own

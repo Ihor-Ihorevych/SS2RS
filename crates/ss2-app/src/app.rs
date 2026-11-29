@@ -106,12 +106,13 @@ struct Playing {
     /// renderer's one skinned pool, appended after `world`'s own [`WorldUpload::base_skinned`];
     /// `crate::debug_viz::draw_puppets` falls back to the debug box for every other living puppet.
     puppet_draws: PuppetDraws,
-    /// How many puppets were alive the last time [`puppet_render::rebuild`] ran; `None` forces a
-    /// rebuild (a fresh upload, or the very first frame). Puppets never spawn mid-level in this
-    /// slice (`ss2_game::entities` module docs), only die, so a changed count always means fewer —
-    /// `puppet_render::rebuild` is cheap to call again (its own cache hits avoid re-reading or
-    /// re-uploading anything already resolved).
-    puppet_alive_at_build: Option<usize>,
+    /// `(alive, corpses)` the last time [`puppet_render::rebuild`] ran; `None` forces a rebuild (a
+    /// fresh upload, or the very first frame). Puppets never spawn mid-level in this slice
+    /// (`ss2_game::entities` module docs), only die, and a death moves one from the first count to
+    /// the second in the same tick (roadmap T09-004: a corpse now lingers, module docs on
+    /// `puppet_render::rebuild`) — `puppet_render::rebuild` is cheap to call again either way (its
+    /// own cache hits avoid re-reading or re-uploading anything already resolved).
+    puppet_alive_at_build: Option<(usize, usize)>,
     /// Item models resolved and uploaded so far (T09-061), keyed by their own model path; reset
     /// (along with `item_draws` and `item_count_at_build`) whenever the level (re-)uploads, since
     /// a GPU device rebuild drops every handle it holds — the same convention `puppet_cache`
@@ -861,8 +862,14 @@ impl App {
                 if let Some(renderer) = self.renderer.as_mut()
                     && let Some(world) = &playing.world
                 {
+                    // T09-004: the rebuild trigger is now `(alive, corpses)`, not `alive` alone —
+                    // a death moves a puppet from the first count to the second in the very same
+                    // tick (so the corpse's own draw appears at once, module docs on
+                    // `puppet_render::rebuild`), and `GameplayWorld::tick_corpses` dropping an
+                    // expired corpse only ever changes the second.
                     let alive = playing.session.gameplay().puppet_count();
-                    if playing.puppet_alive_at_build != Some(alive) {
+                    let corpses = playing.session.gameplay().corpses().count();
+                    if playing.puppet_alive_at_build != Some((alive, corpses)) {
                         if let Some(vfs) = self.levels.vfs() {
                             let (draws, puppet_draws, report) = puppet_render::rebuild(
                                 renderer,
@@ -870,6 +877,7 @@ impl App {
                                 playing.session.gameplay(),
                                 &mut playing.puppet_cache,
                                 &world.base_skinned,
+                                playing.animation_time as f32,
                             );
                             match renderer.set_skinned(draws) {
                                 Ok(()) => {
@@ -883,7 +891,7 @@ impl App {
                                 Err(e) => tracing::warn!(error = %e, "puppet models not drawn"),
                             }
                         }
-                        playing.puppet_alive_at_build = Some(alive);
+                        playing.puppet_alive_at_build = Some((alive, corpses));
                     }
                 }
                 // T09-061: resolve every still-in-the-world item's own static model, falling back
@@ -937,8 +945,9 @@ impl App {
                 if let Some(renderer) = self.renderer.as_mut()
                     && let Err(e) = puppet_render::pose(
                         renderer,
-                        &playing.puppet_draws,
+                        &mut playing.puppet_draws,
                         &playing.puppet_cache,
+                        playing.session.gameplay(),
                         playing.animation_time as f32,
                     )
                 {

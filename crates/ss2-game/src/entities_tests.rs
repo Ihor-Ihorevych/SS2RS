@@ -1307,3 +1307,173 @@ fn knock_out_triggering_is_deterministic() {
     };
     assert_eq!(run(), run(), "identical input must give an identical trace");
 }
+
+// ---- T09-004: hit reactions & death (animation intent, corpse cleanup) ------------------------
+
+/// Idle with no foe in sight; [`AnimIntent::Run`] while actually chasing one (`crate::puppet_anim`
+/// module docs: a puppet moves at exactly its own chase speed while chasing, well above
+/// [`puppet_anim::WALK_RUN_SPEED_SPLIT`] of it, so a single chasing tick is enough to tell the two
+/// apart — the walk/run split itself is `puppet_anim`'s own unit tests' job).
+#[test]
+fn think_ai_sets_idle_with_no_foe_and_run_while_actually_chasing() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(400, 100, 100, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
+    world.puppet_mut(id).unwrap().attack = Some(EnemyAttackProfile {
+        chase_speed: 8.0,
+        melee: None,
+        shoot: None,
+        knockout: None,
+    });
+
+    world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+    assert_eq!(world.puppet(id).unwrap().anim, AnimIntent::Idle);
+
+    // Far outside melee/shoot range (no attack record at all), so this tick only chases.
+    let target = [Vec3::new(0.0, 0.0, -50.0)];
+    world.think_ai(&physics, &target, &profile, 1.0 / 60.0);
+    assert_eq!(world.puppet(id).unwrap().anim, AnimIntent::Run);
+}
+
+/// The tick an attack actually fires gets the matching attack intent (module docs on
+/// [`puppet_anim::resolve_intent`]'s priority): melee for a melee-capable enemy in its own range,
+/// shoot for a shoot-only one.
+#[test]
+fn think_ai_sets_the_matching_attack_intent_on_the_firing_tick() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(401, 100, 100, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
+    world.puppet_mut(id).unwrap().attack = Some(melee_and_shoot_profile());
+    let close = [Vec3::new(2.0, 0.0, 0.0)];
+    world.think_ai(&physics, &close, &profile, 1.0 / 60.0);
+    assert_eq!(world.puppet(id).unwrap().anim, AnimIntent::AttackMelee);
+
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(402, 100, 100, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
+    world.puppet_mut(id).unwrap().attack = Some(EnemyAttackProfile {
+        melee: None,
+        ..melee_and_shoot_profile()
+    });
+    let far = [Vec3::new(15.0, 0.0, 0.0)];
+    world.think_ai(&physics, &far, &profile, 1.0 / 60.0);
+    assert_eq!(world.puppet(id).unwrap().anim, AnimIntent::AttackShoot);
+}
+
+/// A non-fatal hit plays the pain clip once (module docs on `PuppetRuntime::pain_pulse`): the
+/// very next `think_ai` tick shows [`AnimIntent::Pain`], and the one after that has already
+/// reverted (no cooldown is documented, so nothing keeps it showing past that one tick).
+#[test]
+fn a_non_fatal_hit_sets_pain_for_exactly_the_next_tick() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(403, 1_000_000, 1_000_000, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
+    {
+        let mut targets = world.damage_targets_mut();
+        targets[0].receive_damage(punch_hit(10.0));
+    }
+    assert!(
+        world.puppet(id).unwrap().alive,
+        "10 of a million is non-fatal"
+    );
+
+    world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+    assert_eq!(world.puppet(id).unwrap().anim, AnimIntent::Pain);
+
+    world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+    assert_eq!(
+        world.puppet(id).unwrap().anim,
+        AnimIntent::Idle,
+        "the pulse is consumed, not re-latched"
+    );
+}
+
+/// A fatal hit still removes the puppet from the AI/damage rosters at once (`sync_deaths`'s own
+/// docs: "gameplay death stays immediate") but leaves a [`Corpse`] behind with the puppet's own
+/// last placement and `.ep` path, counted down by `tick_corpses` and dropped once its
+/// [`CORPSE_CLEANUP_SECONDS`] budget is spent — not before.
+#[test]
+fn a_fatal_hit_leaves_a_corpse_that_is_cleaned_up_after_its_own_budget() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(404, 10, 10, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().position = Vec3::new(5.0, 0.0, 7.0);
+    world.puppet_mut(id).unwrap().params_path = Some("content/puppets/beheader.ep".into());
+    let position = world.puppet(id).unwrap().position;
+    let model_transform = world.puppet(id).unwrap().model_transform;
+
+    {
+        let mut targets = world.damage_targets_mut();
+        targets[0].receive_damage(punch_hit(10.0));
+    }
+    assert_eq!(world.corpses().count(), 0, "not a corpse until synced");
+    world.sync_deaths();
+
+    let corpses: Vec<&Corpse> = world.corpses().collect();
+    assert_eq!(corpses.len(), 1);
+    assert_eq!(corpses[0].entity, id);
+    assert_eq!(corpses[0].position, position);
+    assert_eq!(corpses[0].model_transform, model_transform);
+    assert_eq!(
+        corpses[0].params_path.as_deref(),
+        Some("content/puppets/beheader.ep")
+    );
+    assert!((corpses[0].remaining() - CORPSE_CLEANUP_SECONDS).abs() < 1e-6);
+
+    // Non-finite/non-positive `dt` is a no-op (module docs).
+    assert_eq!(world.tick_corpses(f32::NAN), 0);
+    assert_eq!(world.tick_corpses(0.0), 0);
+    assert_eq!(world.corpses().count(), 1);
+
+    // Short of the budget: still drawn.
+    assert_eq!(world.tick_corpses(CORPSE_CLEANUP_SECONDS - 0.01), 0);
+    assert_eq!(world.corpses().count(), 1);
+
+    // Past it: dropped.
+    assert_eq!(world.tick_corpses(0.02), 1);
+    assert_eq!(world.corpses().count(), 0);
+}
+
+/// Determinism: an identical trace of hit/chase/attack ticks gives an identical [`AnimIntent`]
+/// history and an identical corpse-cleanup outcome on every run.
+#[test]
+fn hit_reaction_and_death_animation_intent_is_deterministic() {
+    let run = || {
+        let physics = QueryWorld::new();
+        let profile = AiProfile::default();
+        let mut world = GameplayWorld::new();
+        let report = world.spawn_records(&[puppet_record(405, 40, 40, 0, 0)]);
+        let id = report.entities[0].1.unwrap();
+        world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, -10.0);
+        world.puppet_mut(id).unwrap().attack = Some(EnemyAttackProfile {
+            chase_speed: 8.0,
+            ..melee_and_shoot_profile()
+        });
+        let target = [Vec3::new(0.0, 0.0, 0.0)];
+        let dt = 1.0 / 60.0;
+        let mut trace = Vec::new();
+        for tick in 0..60 {
+            if tick == 20 {
+                let mut targets = world.damage_targets_mut();
+                targets[0].receive_damage(punch_hit(5.0));
+            }
+            world.think_ai(&physics, &target, &profile, dt);
+            trace.push(world.puppet(id).map(|p| p.anim));
+        }
+        world.sync_deaths();
+        let cleaned = world.tick_corpses(CORPSE_CLEANUP_SECONDS + 0.1);
+        (trace, cleaned, world.corpses().count())
+    };
+    assert_eq!(run(), run(), "identical input must give an identical trace");
+}
