@@ -33,7 +33,7 @@ use ss2_world::scene::LevelScene;
 use crate::ai::AttackKind;
 use crate::damage::{Damage, Dealer, KillCredit};
 use crate::debug_viz::ImpactMarks;
-use crate::difficulty::{Difficulty, DifficultyTable, Modifiers};
+use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
 use crate::entities::{GameplayError, GameplayWorld};
 use crate::freefly::{FreeFlyCamera, FreeFlyConfig, FreeFlyInput};
 use crate::hitscan::ScatterLcg;
@@ -209,6 +209,16 @@ pub struct PlaySession {
     /// own on-death rule, not modelled, module docs of `crate::power_ups`: no drop mechanic
     /// exists here at all).
     power_ups: PowerUpTimers,
+    /// How many players this session's spawners scale their count for (T09-018,
+    /// [`crate::difficulty::Effective::spawn_count`]); **Chosen** default `1` (single player) —
+    /// no caller wires a real co-op player count into a play session yet (there is no net layer
+    /// here that would supply one), same status as [`Self::set_coop_scaling`]'s own field below.
+    player_count: u8,
+    /// The co-op spawn-count/health scaling table (T09-018, `crate::difficulty::CoopScaling`
+    /// module docs) this session's spawners and [`Self::effective_difficulty`] use. **Chosen**
+    /// default [`CoopScaling::NONE`] — "what the original's data says" (module docs on
+    /// `CoopScaling::NONE`), unchanged until a real co-op session supplies its own table.
+    coop_scaling: CoopScaling,
 }
 
 impl PlaySession {
@@ -245,6 +255,8 @@ impl PlaySession {
             kills: 0,
             play_time: 0.0,
             power_ups: PowerUpTimers::new(),
+            player_count: 1,
+            coop_scaling: CoopScaling::NONE,
         };
         session.respawn();
         session
@@ -280,7 +292,66 @@ impl PlaySession {
                 "T07-051: the level's navigation mesh could not be read; AI falls back to the straight line"
             ),
         }
+        // T09-018: every recognised spawner is idle until a level script's own `SpawnSimple`
+        // triggers it (`docs/re/spawner-state-machine.md` section 4) — T09-072 is what reads that
+        // script and calls `GameplayWorld::trigger_spawner_simple` by name. Until it is wired,
+        // this engine has no script interpreter hooked to the spawner at all, so every spawner
+        // starts its Simple procedure right away instead, as if its own `SpawnSimple` had run at
+        // level load (**Chosen**, a bridging default so spawners are reachable and testable in the
+        // running app now; T09-072 should replace this with the real script-triggered start, not
+        // duplicate it — the trigger call itself is already the one T09-072 needs).
+        let effective = self.effective_difficulty();
+        let spawner_ids: Vec<_> = self.gameplay.spawner_ids().collect();
+        for id in spawner_ids {
+            self.gameplay.trigger_spawner_simple(id, &effective);
+        }
         Ok(report)
+    }
+
+    /// This session's own [`Effective`] (difficulty modifiers, the co-op scaling table
+    /// [`Self::set_coop_scaling`] replaces and [`Self::player_count`] combined, T09-018): what
+    /// [`crate::entities::GameplayWorld`]'s
+    /// spawners scale their counts by. Built fresh each call so a later
+    /// [`Self::set_difficulty`]/[`Self::set_player_count`]/[`Self::set_coop_scaling`] is always
+    /// reflected, not cached from whenever the session started.
+    #[must_use]
+    pub fn effective_difficulty(&self) -> Effective {
+        Effective::new(
+            self.game_mode.rules().modifiers(),
+            &self.coop_scaling,
+            self.player_count,
+        )
+        .unwrap_or_else(|_| {
+            // `player_count` is only ever set through `Self::set_player_count`, which refuses an
+            // out-of-range count (module docs there) — this branch is unreachable in practice;
+            // falling back to a single player keeps this method infallible rather than panicking
+            // on a value that could, in principle, still reach here from a future caller.
+            Effective::new(self.game_mode.rules().modifiers(), &self.coop_scaling, 1)
+                .expect("1 player is always valid")
+        })
+    }
+
+    /// How many players this session's spawners scale their count for (T09-018, module docs on
+    /// [`Self::player_count`]).
+    #[must_use]
+    pub const fn player_count(&self) -> u8 {
+        self.player_count
+    }
+
+    /// Set how many players this session's spawners scale their count for. `count` of `0` or
+    /// above [`crate::level_progress::MAX_PLAYERS`] is ignored (module docs: never produced by
+    /// anything in this crate yet, so refusing it keeps [`Self::effective_difficulty`] always
+    /// valid rather than silently clamping a caller's mistake).
+    pub fn set_player_count(&mut self, count: u8) {
+        if (1..=crate::level_progress::MAX_PLAYERS).contains(&count) {
+            self.player_count = count;
+        }
+    }
+
+    /// Replace this session's own co-op scaling table (T09-018, `crate::difficulty::CoopScaling`
+    /// module docs, [`Self::effective_difficulty`]).
+    pub fn set_coop_scaling(&mut self, coop: CoopScaling) {
+        self.coop_scaling = coop;
     }
 
     /// The level's own gameplay entities (T09-001): puppet roster, counts, colliders.
@@ -347,6 +418,13 @@ impl PlaySession {
         // today, same as the level-exit check just above. T09-070: this also boots (first call)
         // and ticks the level's macro scripts (`crate::macros` module docs).
         self.gameplay.think_triggers(dt, self.feet());
+        // T09-018: advance every running spawner's Simple procedure and register any new
+        // puppet's collider at once — otherwise a spawnee made mid-tick would miss this frame's
+        // own hitscan/explosion sweep (`Self::fire_weapon_shot`/the explosion step just below
+        // both read `self.physics`'s dynamic colliders, rebuilt from the whole roster here).
+        if !self.gameplay.think_spawners(dt).is_empty() {
+            self.physics.set_dynamic(self.gameplay.colliders());
+        }
         // T09-039: age last frame's marks by this frame's own sim `dt` *before* this frame's own
         // explosions (below) add fresh ones at age 0 — otherwise a mark recorded this frame would
         // immediately lose part of its own first second.
