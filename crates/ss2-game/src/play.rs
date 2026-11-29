@@ -330,6 +330,10 @@ impl PlaySession {
         if !self.exit_armed && self.gameplay.level_exit_at(self.feet()).is_none() {
             self.exit_armed = true;
         }
+        // T09-021: the level's own trigger areas and delayed event sends (`crate::triggers`
+        // module docs) — the player's feet are the only activator this engine can offer them
+        // today, same as the level-exit check just above.
+        self.gameplay.think_triggers(dt, self.feet());
         // T09-039: age last frame's marks by this frame's own sim `dt` *before* this frame's own
         // explosions (below) add fresh ones at age 0 — otherwise a mark recorded this frame would
         // immediately lose part of its own first second.

@@ -64,7 +64,8 @@ use ss2_physics::spatial::Layers;
 use ss2_sim::wld_records::{WldRecordError, world_records};
 use ss2_sim::{
     ClassDesc, ClassError, ClassId, ClassSpec, Classes, EntityId, EntityModel, MemberKey,
-    PropertyDesc, PropertyType, PropertyValue, Record, SimpleWorld, SpawnReport, Transform, World,
+    PropertyDesc, PropertyType, PropertyValue, Record, RecordValue, SimpleWorld, SpawnReport,
+    Transform, World,
 };
 
 use crate::ai::{
@@ -78,6 +79,7 @@ use crate::kill_score;
 use crate::player::PlayerVitals;
 use crate::projectile::{DamageHit, DamageTarget, TargetId};
 use crate::puppet_anim::{self, AnimIntent, AttackFireKind};
+use crate::triggers::{GameEvent, TriggerArea, TriggerRouter};
 use crate::weapon_switch::PlayerWeapons;
 use ss2_vfs::Vfs;
 
@@ -546,6 +548,8 @@ pub struct GameClasses {
     pub puppet: ClassId,
     /// `SBaseItemEntity`: every registered pickup extends this.
     pub item: ClassId,
+    /// `CDetectorAreaEntity` (T09-021, `crate::triggers` module docs): the level's trigger areas.
+    pub detector: ClassId,
 }
 
 fn base_desc(name: &str) -> ClassDesc {
@@ -731,13 +735,59 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
         leaf(classes, name, item)?;
     }
 
+    // T09-021 (`crate::triggers` module docs): `ep_hepTarget`/`ep_bPlayersOnly`/
+    // `ep_bCustomEventDetectorArea` are plain scalar members the generic binding machinery reads
+    // straight off the record; the primitive's own shape/size (`CDetectorAreaEntity.9`, a
+    // `CPrimitiveDesc`) is read directly from the raw record in `spawn_records` below instead
+    // (it is a nested structure the property system has no `Vec3`-of-4 shape for).
+    let detector = {
+        let desc = base_desc("CDetectorAreaEntity")
+            .property(PropertyDesc::new("target", PropertyType::Entity))
+            .property(PropertyDesc::new("players_only", PropertyType::Bool))
+            .property(PropertyDesc::new("custom", PropertyType::Bool));
+        let spec = bind_common(ClassSpec::new(desc))
+            .bind("target", MemberKey::named("CDetectorAreaProperties", "2"))
+            .bind(
+                "players_only",
+                MemberKey::named("CDetectorAreaProperties", "3"),
+            )
+            .bind(
+                "custom",
+                MemberKey::named("CDetectorAreaProperties", "ep_bCustomEventDetectorArea"),
+            );
+        classes.register(spec)?
+    };
+
     Ok(GameClasses {
         world_info,
         player_start,
         static_model,
         puppet,
         item,
+        detector,
     })
+}
+
+/// `CDetectorAreaEntity.9`/`CDetectorAreaProperties.1` (`CPrimitiveDesc`, `docs/re/misc-schema.md`):
+/// its own `.2` member, read as a sphere radius (module docs on [`TriggerArea::radius`]) — `None`
+/// when the record has no primitive or it does not parse as expected, so the caller falls back to
+/// [`crate::triggers::DEFAULT_TRIGGER_RADIUS`].
+fn detector_radius_from_record(record: &Record) -> Option<f32> {
+    let value = record
+        .find(&MemberKey::named("CDetectorAreaEntity", "9"))
+        .or_else(|| record.find(&MemberKey::named("CDetectorAreaProperties", "1")))?;
+    let RecordValue::Struct(members) = value else {
+        return None;
+    };
+    members
+        .iter()
+        .find(|m| m.name == "2")
+        .and_then(|m| match &m.value {
+            RecordValue::Float(f) => Some(*f as f32),
+            RecordValue::Int(i) => Some(*i as f32),
+            _ => None,
+        })
+        .filter(|r| r.is_finite() && *r > 0.0)
 }
 
 /// Why a level's gameplay entities could not be spawned.
@@ -784,7 +834,26 @@ pub struct GameplayWorld {
     /// (roadmap T09-004, module docs on [`Corpse`]); [`Self::sync_deaths`] appends to this the
     /// instant a puppet dies, [`Self::tick_corpses`] counts it down and drops it once spent.
     corpses: Vec<Corpse>,
+    /// The level's own trigger areas and the event bus they (and any future sender) use
+    /// (T09-021, `crate::triggers` module docs).
+    triggers: TriggerRouter,
+    /// A [`GameEvent::Trigger`]'s target entity, counted by its own class name — `"recognised,
+    /// not yet wired"`, module docs on `crate::triggers`: no class in this engine reacts to one
+    /// yet (`Self::think_triggers`).
+    trigger_unsupported_targets: BTreeMap<String, usize>,
+    /// A [`GameEvent::Named`] event, counted by its own name (`"Activated"`, `"CustomDetection"`,
+    /// …) — nothing in this slice consumes one (the macro interpreter that would is split off),
+    /// so this is purely a diagnostic/test count.
+    named_event_counts: BTreeMap<String, usize>,
 }
+
+/// The fixed tick rate [`TriggerRouter::think`]/[`TriggerRouter::send_after`] convert a delay's
+/// seconds into ticks at (`main-loop.md` section 7's own conversion rule,
+/// `ss2_sim::due_tick_after`) — matches [`EntityModel::simple`]'s own choice below, not a
+/// reading: the original has no fixed tick at all (`main-loop.md` section 2's own "no tick rate"
+/// summary), so some rate has to be chosen to turn a delay in seconds into a comparable,
+/// deterministic integer for the FIFO tie-break.
+const TRIGGER_TICK_HZ: u32 = 60;
 
 impl Default for GameplayWorld {
     fn default() -> Self {
@@ -807,6 +876,9 @@ impl GameplayWorld {
             ai_time: 0.0,
             nav: None,
             corpses: Vec::new(),
+            triggers: TriggerRouter::new(),
+            trigger_unsupported_targets: BTreeMap::new(),
+            named_event_counts: BTreeMap::new(),
         }
     }
 
@@ -984,6 +1056,47 @@ impl GameplayWorld {
                     effect,
                 },
             );
+        }
+        // T09-021: collect every spawned `CDetectorAreaEntity` into the trigger router
+        // (`crate::triggers` module docs). `records` is zipped with `report.entities` directly
+        // (both are in the same record order) so the raw record is still at hand for the
+        // primitive's own shape/size, which the generic property bindings above do not read.
+        let detector_class = self.classes.detector;
+        for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
+            let Some(id) = id else { continue };
+            let is_detector = self
+                .model
+                .world()
+                .class_of(id)
+                .is_ok_and(|c| registry.is_a(c, detector_class));
+            if !is_detector {
+                continue;
+            }
+            let transform = self
+                .model
+                .world_transform(id)
+                .unwrap_or(Transform::IDENTITY);
+            let position = Vec3::new(
+                transform.translation[0],
+                transform.translation[1],
+                transform.translation[2],
+            );
+            let target = match self.model.get(id, "target") {
+                Ok(PropertyValue::Entity(e)) if !e.is_null() => Some(e),
+                _ => None,
+            };
+            let players_only = matches!(
+                self.model.get(id, "players_only"),
+                Ok(PropertyValue::Bool(true))
+            );
+            let custom = matches!(self.model.get(id, "custom"), Ok(PropertyValue::Bool(true)));
+            let radius = detector_radius_from_record(record)
+                .unwrap_or(crate::triggers::DEFAULT_TRIGGER_RADIUS);
+            let mut area = TriggerArea::new(position, radius);
+            area.target = target;
+            area.players_only = players_only;
+            area.custom = custom;
+            self.triggers.add_area(id, area);
         }
         report
     }
@@ -1170,6 +1283,108 @@ impl GameplayWorld {
                 da.total_cmp(&db)
             })
             .and_then(|p| p.next_level.as_deref())
+    }
+
+    // ---- T09-021: trigger areas and the gameplay event system ---------------------------------
+    // `crate::triggers` module docs: design, scope, the once/multi and activator-filter rules.
+
+    /// One tick of the trigger/event system (`crate::triggers::TriggerRouter::think`): tests
+    /// every normal-mode trigger area's entry against `player_position` and delivers whatever is
+    /// due (including any earlier [`Self::send_event_after`]), classifying each delivered
+    /// [`GameEvent::Trigger`]'s target by class name into
+    /// [`Self::trigger_unsupported_targets`] and each [`GameEvent::Named`] by its own name into
+    /// [`Self::named_event_counts`] (module docs: nothing in this slice *acts* on either yet).
+    /// Returns how many areas newly activated this call. Does nothing for a non-finite or
+    /// negative `dt`.
+    pub fn think_triggers(&mut self, dt: f32, player_position: Vec3) -> usize {
+        if !dt.is_finite() || dt < 0.0 {
+            return 0;
+        }
+        let report = self.triggers.think(dt, TRIGGER_TICK_HZ, player_position);
+        self.classify_delivered(&report.delivered);
+        report.newly_activated
+    }
+
+    fn classify_delivered(&mut self, delivered: &[GameEvent]) {
+        for event in delivered {
+            match event {
+                GameEvent::Trigger { target, .. } => {
+                    let name = self
+                        .model
+                        .world()
+                        .class_of(*target)
+                        .ok()
+                        .and_then(|c| self.model.world().registry().class_name(c))
+                        .unwrap_or("<unknown>")
+                        .to_string();
+                    *self.trigger_unsupported_targets.entry(name).or_insert(0) += 1;
+                }
+                GameEvent::Named { name, .. } => {
+                    *self.named_event_counts.entry(name.clone()).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+
+    /// Schedule `event` for delivery `seconds` from now (`0.0`: as soon as the next
+    /// [`Self::think_triggers`] call drains it), the general delayed-send entry point
+    /// (`crate::triggers::TriggerRouter::send_after`) independent of any trigger area.
+    pub fn send_event_after(&mut self, event: GameEvent, seconds: f32) {
+        self.triggers.send_after(event, seconds, TRIGGER_TICK_HZ);
+    }
+
+    /// Every spawned trigger area, by entity (T09-021).
+    pub fn trigger_areas(&self) -> impl Iterator<Item = (EntityId, &TriggerArea)> + '_ {
+        self.triggers.areas()
+    }
+
+    /// How many trigger areas were spawned (T09-021).
+    #[must_use]
+    pub fn trigger_area_count(&self) -> usize {
+        self.triggers.len()
+    }
+
+    /// `Recharge` on the trigger area spawned as `id` (T09-021, `crate::triggers::recharge`):
+    /// re-arms a normal-mode area so its next entry fires again.
+    pub fn recharge_trigger(&mut self, id: EntityId) -> bool {
+        self.triggers.recharge(id)
+    }
+
+    /// `RegisterCustomDetection`/`UnregisterCustomDetection` (T09-021,
+    /// `crate::triggers::register_custom`/`unregister_custom`) on the trigger area spawned as
+    /// `id`.
+    pub fn register_custom_detection(&mut self, area: EntityId, entity: EntityId) -> bool {
+        self.triggers.register_custom(area, entity)
+    }
+
+    /// See [`Self::register_custom_detection`].
+    pub fn unregister_custom_detection(&mut self, area: EntityId, entity: EntityId) -> bool {
+        self.triggers.unregister_custom(area, entity)
+    }
+
+    /// `entity` touching the custom-mode trigger area spawned as `id`
+    /// (`crate::triggers::TriggerRouter::touch_custom`): `true` exactly when `entity` was
+    /// registered (and so just fired and was removed); delivers the resulting
+    /// `"CustomDetection"` event (and classifies it) at once.
+    pub fn touch_custom_detection(&mut self, area: EntityId, entity: EntityId) -> bool {
+        let report = self.triggers.touch_custom(area, entity);
+        let fired = !report.delivered.is_empty();
+        self.classify_delivered(&report.delivered);
+        fired
+    }
+
+    /// A [`GameEvent::Trigger`]'s target, counted by its own class name (T09-021, module docs on
+    /// [`Self::think_triggers`]): for the data-gated "how many are supported" count and for
+    /// tests.
+    #[must_use]
+    pub fn trigger_unsupported_targets(&self) -> &BTreeMap<String, usize> {
+        &self.trigger_unsupported_targets
+    }
+
+    /// A [`GameEvent::Named`] event, counted by its own name (T09-021, module docs).
+    #[must_use]
+    pub fn named_event_counts(&self) -> &BTreeMap<String, usize> {
+        &self.named_event_counts
     }
 
     /// Every item pickup still in the world (T09-016, `crate::items` module docs): for a debug

@@ -36,7 +36,7 @@ replication-aware (guide: T08-032). Mark which fields are predicted on the local
 - [ ] **T09-020** · **Boss tasks — one per boss** (`XL` · `P2`): phases, scripted arenas, special mechanics (from T01-048)
 
 ## Level logic
-- [~] **T09-021** [INPRG @Ihor-Ihorevych/agent · branch `T09-021-trigger-event-i-o` · 2026-11-29] · Trigger/event I/O system: outputs → inputs, delays, once/multi, activators, conditions · `L` · `P0` · Deps: T01-030
+- [x] **T09-021** · Trigger/event I/O system: outputs → inputs, delays, once/multi, activators, conditions · `L` · `P0` · Deps: T01-030 · *Delivered: a sim-safe event system in `ss2-game` (`crate::triggers`, built on `ss2_sim::EventBus`'s existing T08-028 delayed/FIFO delivery rather than a second copy of it): a generic `GameEvent::Trigger`/`Named` send to a target entity, delayed sends drained in due-tick-then-sequence order exactly like `main-loop.md`'s own think queue. Trigger areas (`CDetectorAreaEntity`, spawned from their own placement and recorded `CPrimitiveDesc` radius, a provisional sphere when none parses): normal mode is "once" (latched until `Recharge`), custom mode is "multi" (`RegisterCustomDetection`/`UnregisterCustomDetection`/a per-entity `touch_custom`); `ep_bPlayersOnly` is read and stored as the activator filter, though with the player as this engine's only possible activator it is not yet behaviourally distinct (module docs). Wired into the running app every frame through `PlaySession::update` -> `GameplayWorld::think_triggers`. A delivered trigger's target is classified by class and counted (`trigger_unsupported_targets`), not yet acted on — no entity class in this engine reacts to one yet (`CChapterInfoEntity`'s level-change path is T09-025b's separate, already-shipped mechanism; animated movers are not modelled by any crate). Tests: delayed-fire timing and FIFO ties, once vs multi, player-entry-only, determinism, and a data-gated count over 8 real levels (253 trigger areas, 7 custom, 0 with a target in that sample; 227 `CMacroEntity` placements, 30 distinct function names). **Split off → T09-070**: the macro interpreter itself, since no reader anywhere in this codebase resolves a `.wld`'s nested macro-program object graph (`ss2_sim::wld_records::world_records` only resolves a `Ref` to a placed *entity*, never to a non-entity object's own struct such as `CMacroProgram`/`CMacroFunction`/a statement) — a command-level "how many are supported" count needs that reader first.*
 - [ ] **T09-022** · Mechanism gameplay (doors, lifts, switches, locks/keys) on top of T07-012 · `M` · `P1`
 - [x] **T09-023** · Checkpoints, secrets, level stats, kill/secret counters, end-of-level summary: `ss2_game::level_progress` (`docs/LEVEL_PROGRESS.md`): kill counters with per-player credit and a registered total, secrets found once, a tick clock, in-order checkpoints with an opaque size-limited versioned payload, restore semantics (counters revert to the checkpoint, the clock keeps running), the `LevelSummary` (kills, secrets, time, par, score) and a checksummed byte format; **it is a model only: no world snapshot is taken or restored, nothing in the game calls it, no save file, no UI, and the retry rules are my choices because the data does not state them** (T09-023b) · `M` · `P1`
 - [ ] **T09-023b** · Use the level progress model: take and restore a world snapshot as the checkpoint payload (T08), register enemies from spawners (T09-018), record kills and secrets from the entities (`CSecretEntity` `MarkFulfilled`, T09-021), reach checkpoints from chapter entities, advance the clock from the sim loop, write the summary into the UI's `LevelStats` (T10-020), embed it in saves (T08-022b) and check the retry rules against the original · `M` · `P1` · Deps: T09-023, T09-021, T09-018
@@ -299,3 +299,20 @@ codebase does not have at all yet.
   `CampaignNote`/`state::Campaign` machinery is driven by anything yet; T09-025b's own level
   change is the app's own simplified "exit trigger -> carry health/armour/weapons/ammo -> load"
   path, not this state machine · `M` · `P1` · Deps: T09-025b, T09-012, T09-023b, T08-022b, T10
+- [ ] **T09-070** · The macro interpreter (split off T09-021): a reader for a `.wld`'s own
+  `CMacroProgram`/`CMacroFunction`/statement/boolean-expression/object-expression tree
+  (`docs/re/wld-macro.md`'s class list, `wld-macro-schema.md`), since nothing in this codebase
+  resolves a `Ref` to a non-entity object's own struct today (`ss2_sim::wld_records::world_records`
+  only turns a `Ref` into a placed *entity*'s id — a `CMacroProgram` is a `rf_crsShared` resource,
+  not a placed entity, so a new reader belongs in `ss2-sim` or a dedicated module, not a tweak to
+  that function); then a minimal interpreter run once per `CMacroEntity` at chapter boot
+  (`CWorldInfoEntity::ResetWorldToChapter_internal`/`CExecuteMacrosIterator`, `main-loop.md`
+  sections 5.1/7) supporting at least `Send event`, `Wait`/`wait N sec` (through T09-021's own
+  `crate::triggers::TriggerRouter`'s delayed-send clock, not a second think queue), `Action`/
+  `ActionAsync` for the commonest target methods (`Recharge`, `RegisterCustomDetection`, a world
+  info `Enable`/`Disable`-shaped command) and `On (event(...)) do {...}` handlers, logging every
+  other statement/expression/action kind by name with a count rather than failing; wire its
+  `"Activated"`/`"CustomDetection"` events (already raised by T09-021's trigger areas) to an
+  `On (event(...))` handler so a detector can finally drive a macro script end to end; replace
+  this task's own `trigger_unsupported_targets`/`named_event_counts` diagnostic counts with real
+  per-command-kind ones once the tree is readable · `L` · `P1` · Deps: T09-021
