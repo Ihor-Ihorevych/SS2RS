@@ -107,6 +107,8 @@ pub struct PlaySession {
     /// damage roster and their stand-in physics colliders. Empty until
     /// [`PlaySession::spawn_gameplay_entities`] is called.
     gameplay: GameplayWorld,
+    /// The shared, provisional AI numbers every puppet uses (T09-041, `crate::ai` module docs).
+    ai_profile: crate::ai::AiProfile,
 }
 
 impl PlaySession {
@@ -132,6 +134,7 @@ impl PlaySession {
             last_explosions: Vec::new(),
             impact_marks: ImpactMarks::new(),
             gameplay: GameplayWorld::new(),
+            ai_profile: crate::ai::AiProfile::default(),
         };
         session.respawn();
         session
@@ -159,6 +162,17 @@ impl PlaySession {
     /// The level's own gameplay entities (T09-001): puppet roster, counts, colliders.
     pub fn gameplay(&self) -> &GameplayWorld {
         &self.gameplay
+    }
+
+    /// The shared AI numbers every puppet uses (T09-041). Replace it (e.g. in a test, for a
+    /// faster attack cadence) with [`PlaySession::set_ai_profile`].
+    pub fn ai_profile(&self) -> &crate::ai::AiProfile {
+        &self.ai_profile
+    }
+
+    /// Replace the shared AI profile (T09-041, `crate::ai` module docs).
+    pub fn set_ai_profile(&mut self, profile: crate::ai::AiProfile) {
+        self.ai_profile = profile;
     }
 
     /// Advance by `dt` seconds.
@@ -193,6 +207,27 @@ impl PlaySession {
             if self.gameplay.sync_deaths() > 0 {
                 self.physics.set_dynamic(self.gameplay.colliders());
             }
+        }
+        // T09-041: a minimal AI tick — perceive the player, chase, and attack at range. Runs
+        // before this tick's own camera/walker update below, so a puppet reacts to where the
+        // player was at the *start* of the tick (`brain-movement.md`'s own "foe's last seen
+        // position" model, not a same-tick lookahead). The player's own position is the camera's
+        // (the eye, in both walk and fly mode), not the walker's feet.
+        if self.gameplay.puppet_count() > 0 {
+            let player_positions = [self.camera.position()];
+            let attacks =
+                self.gameplay
+                    .think_ai(&self.physics, &player_positions, &self.ai_profile, dt);
+            for attack in &attacks {
+                // crate::ai module docs: logged only — no task yet gives this session a player
+                // health/armour component to call `entities::apply_damage_to_player` against.
+                tracing::info!(
+                    attacker = ?attack.attacker,
+                    damage = attack.damage,
+                    "T09-041: enemy attack (logged only, no player health tracked yet)"
+                );
+            }
+            self.physics.set_dynamic(self.gameplay.colliders());
         }
         if input.toggle_fly {
             self.mode = match self.mode {
