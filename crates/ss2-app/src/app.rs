@@ -480,7 +480,7 @@ impl App {
             InputEvent::Key {
                 key, pressed: true, ..
             } if viewmodel::digit_weapon(key).is_some() => {
-                self.request_weapon_switch(SwitchRequest::Index(
+                self.request_weapon_switch(SwitchRequest::Slot(
                     viewmodel::digit_weapon(key).expect("guarded above"),
                 ));
             }

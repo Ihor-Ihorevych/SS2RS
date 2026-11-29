@@ -163,6 +163,92 @@ fn next_and_previous_cycle_through_owned_weapons_by_index_ascending() {
 }
 
 #[test]
+fn number_key_slots_pick_the_nth_owned_weapon_so_the_colt_is_reachable() {
+    let d = data(0.0, 0.05, None, 0, 0);
+    let mut cache = cache_with(&[(0, d), (1, d), (12, d)]);
+    let vfs = MemoryVfs::new();
+    let mut pw = PlayerWeapons::new(
+        starting_weapons(false),
+        AutoChangeWeapon::Off,
+        0,
+        &mut cache,
+        &vfs,
+    );
+
+    assert_eq!(
+        pw.request_switch(SwitchRequest::Slot(3), &mut cache, &vfs),
+        Ok(12),
+        "the Colt"
+    );
+    assert_eq!(
+        pw.request_switch(SwitchRequest::Slot(2), &mut cache, &vfs),
+        Ok(1),
+        "the zap gun"
+    );
+    assert_eq!(
+        pw.request_switch(SwitchRequest::Slot(1), &mut cache, &vfs),
+        Ok(0),
+        "the saw"
+    );
+    assert_eq!(
+        pw.request_switch(SwitchRequest::Slot(4), &mut cache, &vfs),
+        Err(SwitchDenied::NotOwned),
+        "only three weapons are owned"
+    );
+    assert_eq!(
+        pw.request_switch(SwitchRequest::Slot(0), &mut cache, &vfs),
+        Err(SwitchDenied::NotOwned)
+    );
+}
+
+#[test]
+fn wheel_notches_during_a_put_down_step_from_the_target_and_can_turn_back() {
+    // A slow put-down, so every request below lands while the first switch is still in flight.
+    let d = data(0.5, 0.05, None, 0, 0);
+    let mut cache = cache_with(&[(0, d), (1, d), (12, d)]);
+    let vfs = MemoryVfs::new();
+    let mut pw = PlayerWeapons::new(
+        starting_weapons(false),
+        AutoChangeWeapon::Off,
+        0,
+        &mut cache,
+        &vfs,
+    );
+    let run = |pw: &mut PlayerWeapons, cache: &mut WeaponDataCache, seconds: f32| {
+        for _ in 0..(seconds / 0.01) as usize {
+            pw.step(0.01, false, cache, &vfs);
+        }
+    };
+
+    // Two notches before the first put-down ends: saw -> zap gun -> Colt, not zap gun twice.
+    assert_eq!(
+        pw.request_switch(SwitchRequest::Next, &mut cache, &vfs),
+        Ok(1)
+    );
+    run(&mut pw, &mut cache, 0.1);
+    assert_eq!(pw.current(), Some(0), "still putting the saw down");
+    assert_eq!(
+        pw.request_switch(SwitchRequest::Next, &mut cache, &vfs),
+        Ok(12)
+    );
+    run(&mut pw, &mut cache, 3.0);
+    assert_eq!(pw.current(), Some(12), "both notches counted");
+
+    // Asking for the held weapon again mid-switch turns back instead of being ignored.
+    assert_eq!(
+        pw.request_switch(SwitchRequest::Slot(1), &mut cache, &vfs),
+        Ok(0)
+    );
+    run(&mut pw, &mut cache, 0.1);
+    assert_eq!(
+        pw.request_switch(SwitchRequest::Slot(3), &mut cache, &vfs),
+        Ok(12)
+    );
+    run(&mut pw, &mut cache, 3.0);
+    assert_eq!(pw.current(), Some(12), "ends on the last weapon asked for");
+}
+
+#[test]
 fn cannot_switch_to_an_unowned_weapon() {
     let mut owned = OwnedWeapons::EMPTY;
     owned.insert(12);

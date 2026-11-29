@@ -63,12 +63,11 @@ use crate::level_session::alpha_cutoff;
 /// that is a plain, one-handed, never-charging model.
 pub(crate) const DEFAULT_WEAPON: u16 = 12;
 
-/// The `WeaponIndex` digit key `key` requests (`crate::app`: fed to
-/// `ss2_game::weapon_switch::PlayerWeapons::request_switch` as `SwitchRequest::Index`, denied like
-/// any other request when it is not owned); `None` for any other key. Module docs: the mapping
-/// itself (digit 1 to 9 means `WeaponIndex` 1 to 9) is our own choice, not a claim about the
-/// original's weapon-select bindings.
-pub(crate) fn digit_weapon(key: KeyCode) -> Option<u16> {
+/// The weapon slot digit key `key` requests (`crate::app`: fed to
+/// `ss2_game::weapon_switch::PlayerWeapons::request_switch` as `SwitchRequest::Slot`, the `n`th
+/// owned weapon, denied when fewer are owned); `None` for any other key. Module docs: the mapping
+/// is our own choice, not a claim about the original's weapon-select bindings.
+pub(crate) fn digit_weapon(key: KeyCode) -> Option<u8> {
     Some(match key {
         KeyCode::Digit1 => 1,
         KeyCode::Digit2 => 2,
