@@ -47,7 +47,10 @@ impl AppState {
     pub fn apply(&mut self, cmd: MenuCommand) -> Effects {
         let mut fx = Effects::default();
         match cmd {
-            MenuCommand::StartGame | MenuCommand::Resume => self.scene = Scene::Playing,
+            MenuCommand::StartGame
+            | MenuCommand::Resume
+            | MenuCommand::ContinuePlaying
+            | MenuCommand::RestartLevel => self.scene = Scene::Playing,
             // The menu stays the scene: the wizard shows over it until it closes (`app`).
             MenuCommand::QuitToMenu | MenuCommand::ChooseGameFolder => self.scene = Scene::Menu,
             MenuCommand::Quit => fx.exit = true,
@@ -89,6 +92,18 @@ mod tests {
         s.scene = Scene::Menu;
         s.apply(MenuCommand::Resume);
         assert_eq!(s.scene, Scene::Playing);
+    }
+
+    /// T09-054: both game-over choices return the scene to `Playing` (the app itself decides
+    /// what to do with the session: reset lives and respawn, or build a fresh one).
+    #[test]
+    fn continue_playing_and_restart_level_enter_playing() {
+        for cmd in [MenuCommand::ContinuePlaying, MenuCommand::RestartLevel] {
+            let mut s = state();
+            s.scene = Scene::Menu;
+            assert_eq!(s.apply(cmd), Effects::default());
+            assert_eq!(s.scene, Scene::Playing);
+        }
     }
 
     #[test]

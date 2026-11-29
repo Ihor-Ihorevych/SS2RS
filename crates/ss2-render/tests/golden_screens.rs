@@ -139,6 +139,7 @@ fn word(shot: Shot) -> &'static str {
         Shot::Menu(ScreenId::Options) => "options",
         Shot::Menu(ScreenId::Pause) => "pause",
         Shot::Menu(ScreenId::About) => "about",
+        Shot::Menu(ScreenId::GameOver) => "game_over",
         Shot::Console => "console",
         Shot::Overlay => "overlay",
         Shot::DeathSolo => "death_solo",
@@ -183,6 +184,7 @@ fn menu_at(screen: ScreenId) -> Menu {
             press(&mut menu, NavInput::Activate);
         }
         ScreenId::Pause => menu.open_pause(),
+        ScreenId::GameOver => menu.open_game_over(),
     }
     assert_eq!(
         menu.screen(),

@@ -28,6 +28,7 @@ pub fn take(screen: ScreenId, out: &Path, size: (u32, u32)) -> Result<(), String
             menu.handle(UiInput::Nav(NavInput::Down));
             menu.handle(UiInput::Nav(NavInput::Activate));
         }
+        ScreenId::GameOver => menu.open_game_over(),
     }
     let image = renderer
         .render_to_image(&menu.draw(), theme::BACKGROUND)
