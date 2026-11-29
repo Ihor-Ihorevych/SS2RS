@@ -59,6 +59,8 @@ use ss2_core::math::{Quat, Vec3};
 use ss2_physics::ballistics::{ignore_collider, sweep_hit};
 use ss2_physics::query::{ColliderId, SpatialQuery};
 
+use crate::damage::{Dealer, KillCredit};
+
 /// The sphere this module casts each step to detect a touch against the world. **Provisional**
 /// (module docs): the real projectile's own collision radius is not a number the clean-room specs
 /// give.
@@ -334,10 +336,32 @@ pub struct Explosion {
     pub direct_damage_owner_multiplier: f32,
 }
 
+/// A fully-addressed hit for [`DamageTarget::receive_damage`] (`crate::damage` module docs):
+/// everything [`crate::damage::receive_damage`] needs beyond the target's own state. `amount`/
+/// `damage_type` are already resolved the way they always were here (fire power, the owner
+/// multiplier and the launch's own damage multiplier all applied before this is built); `dealer`/
+/// `direction`/`point` are new with T09-003, for kill credit and the knockback impulse.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DamageHit {
+    /// The resolved amount (`crate::damage::Damage::amount`'s own "raw, pre-multiplier" meaning:
+    /// pre-[`crate::damage::receive_damage`]'s own co-op/difficulty/sniper multipliers, but
+    /// already past this weapon's own fire-power/owner scaling).
+    pub amount: f32,
+    /// Shared by the direct hit and area damage (`docs/re/weapon-runtime-behaviour.md` section
+    /// 3).
+    pub damage_type: DamageType,
+    /// Who dealt it (the shooter's own [`TargetId`]; for kill credit).
+    pub dealer: TargetId,
+    /// The force direction for the knockback impulse.
+    pub direction: Vec3,
+    /// Where the hit happened.
+    pub point: Vec3,
+}
+
 /// A thing [`apply_explosion`] can hit — the "small trait" the module docs promise, standing in
-/// for a puppet until one exists (`docs/re/puppet-damage.md`'s armour-absorption formula and the
-/// rest of the health pipeline are that future implementer's job, not this module's: all this trait
-/// does is hand over a resolved amount and a [`DamageType`]).
+/// for a puppet until one exists (`crate::damage::receive_damage` and the rest of the health
+/// pipeline are that future implementer's job, not this module's: all this trait does is hand
+/// over a resolved [`DamageHit`]).
 pub trait DamageTarget {
     /// This target's stable identity.
     fn target_id(&self) -> TargetId;
@@ -348,11 +372,11 @@ pub trait DamageTarget {
     /// Where the target is right now (area-damage distance, and the point a homing projectile
     /// steers towards).
     fn position(&self) -> Vec3;
-    /// Receive `amount` of `damage_type` (already resolved: fire power, owner multiplier and the
-    /// launch's own damage multiplier are all applied before this is called). A simplification of
-    /// the original, which calls `InflictDamage` twice for a hit that is both the direct hit and
-    /// within area-damage range — [`apply_explosion`] instead sums the two into one call.
-    fn receive_damage(&mut self, amount: f32, damage_type: DamageType);
+    /// Apply `hit`. A simplification of the original, which calls `InflictDamage` twice for a hit
+    /// that is both the direct hit and within area-damage range — [`apply_explosion`] instead sums
+    /// the two into one call. Returns whether this hit was fatal, for a caller that wants kill
+    /// credit (e.g. [`apply_explosion`]'s own [`KillCredit`]s).
+    fn receive_damage(&mut self, hit: DamageHit) -> bool;
 }
 
 /// The area damage at `distance` from the blast centre, given the resolved hot-spot radius,
@@ -380,8 +404,17 @@ pub fn area_damage_at(distance: f32, hotspot: f32, falloff: f32, area_damage: f3
 /// multiplier when that target *is* the explosion's own owner
 /// (`docs/re/projectile-classes.md` section 5.1: "when that entity is the owner the amount ... is
 /// scaled by `bp_fDirectDamageOwnerMultiplier`" / `bp_fRangeDamageOwnerMultiplier`). A target that
-/// ends up owed nothing (no direct hit, out of area range) is not called at all.
-pub fn apply_explosion(explosion: &Explosion, targets: &mut [&mut dyn DamageTarget]) {
+/// ends up owed nothing (no direct hit, out of area range) is not called at all. The knockback
+/// direction (`crate::damage` module docs) is outward from the blast centre, falling back to no
+/// knockback at all for a target standing exactly at the centre (a zero direction).
+///
+/// Returns a [`KillCredit`] for every target this explosion actually killed (T09-003, for the
+/// score work, T09-050).
+pub fn apply_explosion(
+    explosion: &Explosion,
+    targets: &mut [&mut dyn DamageTarget],
+) -> Vec<KillCredit> {
+    let mut kills = Vec::new();
     for t in targets.iter_mut() {
         let is_owner = t.target_id() == explosion.owner;
         let mut amount = 0.0f32;
@@ -412,9 +445,27 @@ pub fn apply_explosion(explosion: &Explosion, targets: &mut [&mut dyn DamageTarg
             amount += area * mult;
         }
         if amount != 0.0 {
-            t.receive_damage(amount, explosion.damage_type);
+            let direction = (t.position() - explosion.position)
+                .try_normalize()
+                .unwrap_or(Vec3::ZERO);
+            let hit = DamageHit {
+                amount,
+                damage_type: explosion.damage_type,
+                dealer: explosion.owner,
+                direction,
+                point: explosion.position,
+            };
+            let target_id = t.target_id();
+            if t.receive_damage(hit) {
+                kills.push(KillCredit {
+                    victim: target_id,
+                    dealer: Dealer::Puppet(explosion.owner),
+                    damage_type: explosion.damage_type,
+                });
+            }
         }
     }
+    kills
 }
 
 /// One live projectile's mutable state. Not public: callers only ever see a [`ProjectileId`] plus

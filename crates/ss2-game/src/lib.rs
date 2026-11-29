@@ -4,6 +4,7 @@ pub mod ai;
 pub mod ai_budget;
 pub mod campaign;
 pub mod cheats;
+pub mod damage;
 pub mod debug_viz;
 pub mod difficulty;
 pub mod entities;

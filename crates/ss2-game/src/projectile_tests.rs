@@ -289,8 +289,9 @@ impl DamageTarget for TestTarget {
     fn position(&self) -> Vec3 {
         self.pos
     }
-    fn receive_damage(&mut self, amount: f32, damage_type: DamageType) {
-        self.received = Some((amount, damage_type));
+    fn receive_damage(&mut self, hit: DamageHit) -> bool {
+        self.received = Some((hit.amount, hit.damage_type));
+        false
     }
 }
 

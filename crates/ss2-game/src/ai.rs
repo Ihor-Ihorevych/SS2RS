@@ -57,9 +57,9 @@
 //! ## Damage
 //!
 //! An attack now actually hurts the player (T09-006): `crate::play::PlaySession::update` feeds
-//! each [`AttackEvent`] into `crate::player::PlayerVitals::apply_damage`, which runs
-//! [`crate::entities::apply_damage_to_player`] (the difficulty-scaled armour split, T09-001) and
-//! respawns the player at once on a fatal hit.
+//! each [`AttackEvent`] into `crate::player::PlayerVitals::receive` (T09-003: the unified
+//! [`crate::damage::receive_damage`] pipeline — the difficulty-scaled armour split and the
+//! knockback impulse) and respawns the player at once on a fatal hit.
 
 use ss2_core::math::Vec3;
 use ss2_physics::query::{ColliderId, SpatialQuery};

@@ -48,6 +48,7 @@ use ss2_core::math::{Quat, Vec3};
 use ss2_physics::query::{ColliderId, SpatialQuery};
 use ss2_vfs::Vfs;
 
+use crate::damage::{Dealer, KillCredit};
 use crate::hitscan::{HitscanHit, ScatterRng, fire_hitscan};
 use crate::hitscan_data::load_hitscan_for_weapon;
 use crate::projectile::{DamageTarget, ProjectileId, ProjectileSpawn, ProjectileWorld, TargetId};
@@ -137,6 +138,11 @@ pub struct FireOutcome {
     pub hitscan: Vec<HitscanHit>,
     /// The id of every projectile spawned this call (empty for a hitscan weapon).
     pub spawned: Vec<ProjectileId>,
+    /// Every puppet a hitscan pellet of this call killed (T09-003; always empty for a projectile
+    /// weapon — a projectile's own kills, if any, only happen later, when
+    /// [`crate::projectile::ProjectileWorld::step`]/[`crate::projectile::apply_explosion`]
+    /// actually detonates it).
+    pub kills: Vec<KillCredit>,
 }
 
 /// Fire `count` shots of `weapon_index` at `fire_power` (`WeaponEvent::Fired`'s own fields,
@@ -179,6 +185,7 @@ pub fn fire_weapon(
                     &class,
                     placement.position,
                     placement.orientation,
+                    owner,
                     owner_exclude,
                     damage_multiplier,
                     rng,
@@ -186,9 +193,23 @@ pub fn fire_weapon(
                     targets,
                 ));
             }
+            // T09-003: every pellet that killed its own target, as kill credit for the score work
+            // (T09-050) — `hit.target` is only `None` for a pellet that hit nothing a
+            // `DamageTarget` owns, which `killed` is already `false` for.
+            let kills = hitscan
+                .iter()
+                .filter(|h| h.killed)
+                .filter_map(|h| h.target)
+                .map(|victim| KillCredit {
+                    victim,
+                    dealer: Dealer::Puppet(owner),
+                    damage_type: class.damage_type,
+                })
+                .collect();
             Ok(FireOutcome {
                 hitscan,
                 spawned: Vec::new(),
+                kills,
             })
         }
         Some(FireKind::Projectile) => {
@@ -222,6 +243,7 @@ pub fn fire_weapon(
             Ok(FireOutcome {
                 hitscan: Vec::new(),
                 spawned,
+                kills: Vec::new(),
             })
         }
         None => Err(format!(

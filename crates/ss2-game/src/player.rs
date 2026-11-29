@@ -1,8 +1,9 @@
 //! The player's own vitals (roadmap T09-006): health and armour, death, and respawn with a
-//! chapter's start values. `crate::entities::apply_armor_split`/[`crate::entities::
-//! apply_damage_to_player`] (T09-001) already implement the armour-absorption split and the
-//! difficulty-scaled player-damage path; this module is the state those functions mutate for a
-//! live [`crate::play::PlaySession`], plus the caps a pickup or a heal must respect.
+//! chapter's start values. [`crate::damage::receive_damage`] (T09-003) is the one damage pipeline
+//! this module's own [`DamageReceiver`] implementation runs every hit through — the
+//! difficulty-scaled multiplier, the armour-absorption split and the knockback impulse; this
+//! module is the state that pipeline mutates for a live [`crate::play::PlaySession`], plus the
+//! caps a pickup or a heal must respect.
 //!
 //! ## Numbers, by source
 //!
@@ -22,15 +23,20 @@
 //!
 //! ## Death and respawn
 //!
-//! [`PlayerVitals::apply_damage`] marks the player dead once health reaches zero, mirroring
-//! `docs/re/puppet-damage.md` section 1 invariant 4: a second hit on an already-dead player
-//! changes nothing further. [`crate::play::PlaySession::respawn`] is what actually gives the
+//! [`PlayerVitals::receive`]/[`PlayerVitals::apply_damage`] mark the player dead once health
+//! reaches zero, mirroring `docs/re/puppet-damage.md` section 1 invariant 4: a second hit on an
+//! already-dead player changes nothing further. [`crate::play::PlaySession::respawn`] is what
+//! actually gives the
 //! player a fresh [`PlayerVitals::spawn`] at the level's nearest `CChapterInfoEntity`
 //! (`crate::entities::GameplayWorld::nearest_player_start`) — this module only holds the numbers,
 //! not the level lookup.
 
+use ss2_core::math::Vec3;
+
+use crate::damage::{self, DamageReceiver, Dealer};
 use crate::difficulty::Modifiers;
-use crate::entities::apply_damage_to_player;
+use crate::entities::Alignment;
+use crate::projectile::DamageType;
 
 /// Spec: the nominal player health (module docs).
 pub const NOMINAL_HEALTH: f32 = 100.0;
@@ -95,19 +101,53 @@ impl PlayerVitals {
         self.alive
     }
 
-    /// Apply one hit of `raw_damage` through [`apply_damage_to_player`] (module docs): does
-    /// nothing and returns `false` once already dead — a second hit on a corpse cannot lower
-    /// health/armour further, `docs/re/puppet-damage.md` section 1 invariant 4. Returns whether
-    /// this hit was fatal.
-    pub fn apply_damage(&mut self, modifiers: &Modifiers, raw_damage: f32) -> bool {
+    /// Run `damage` through [`crate::damage::receive_damage`] (module docs), scaled by
+    /// `modifiers`' own difficulty multiplier: does nothing and reports no knockback/death once
+    /// already dead — a second hit on a corpse cannot lower health/armour further,
+    /// `docs/re/puppet-damage.md` section 1 invariant 4. Returns the full outcome so a caller
+    /// (`crate::play::PlaySession`) can apply the knockback impulse to its own walker.
+    pub fn receive(
+        &mut self,
+        modifiers: &Modifiers,
+        damage: &damage::Damage,
+    ) -> damage::ReceiveOutcome {
         if !self.alive {
-            return false;
+            return damage::ReceiveOutcome {
+                scaled_amount: 0.0,
+                died: false,
+                knockback: None,
+            };
         }
-        let dead = apply_damage_to_player(modifiers, raw_damage, &mut self.health, &mut self.armor);
-        if dead {
+        let player_damage_multiplier = modifiers.player_damage().thousandths() as f32 / 1000.0;
+        let ctx = damage::ReceiveContext::single_player(player_damage_multiplier);
+        // The player's own incoming damage never depends on the dealer's alignment
+        // (`docs/re/puppet-damage.md` section 1 step 1: the player's override ignores the
+        // enemy-vs-enemy branch entirely), so the exact dealer alignment does not matter here.
+        let outcome = damage::receive_damage(damage, None, self, &ctx);
+        if outcome.died {
             self.alive = false;
         }
-        dead
+        outcome
+    }
+
+    /// [`Self::receive`] for a raw hit with no particular direction, dealer or damage type
+    /// (module docs): the simple form [`crate::ai`]'s own attack events used before T09-003 added
+    /// the fuller [`Self::receive`]. A non-finite or non-positive `raw_damage` is a complete
+    /// no-op (module docs: this is not a real `CDamage` record, just "nothing happened" — unlike
+    /// [`crate::damage::receive_damage`]'s own floor to a minimum of 1 for a *resolved* amount of
+    /// zero, which only applies to a real hit). Returns whether this hit was fatal.
+    pub fn apply_damage(&mut self, modifiers: &Modifiers, raw_damage: f32) -> bool {
+        if !raw_damage.is_finite() || raw_damage <= 0.0 {
+            return false;
+        }
+        let damage = damage::Damage {
+            amount: raw_damage,
+            damage_type: DamageType::Unset,
+            dealer: Dealer::World,
+            direction: Vec3::ZERO,
+            point: Vec3::ZERO,
+        };
+        self.receive(modifiers, &damage).died
     }
 
     /// Heal by `amount`, clamped at [`MAX_HEALTH`]. Does nothing to a dead player, and `amount`
@@ -126,6 +166,50 @@ impl PlayerVitals {
             return;
         }
         self.armor = (self.armor + amount).min(MAX_ARMOR);
+    }
+}
+
+impl DamageReceiver for PlayerVitals {
+    fn health(&self) -> f32 {
+        self.health
+    }
+
+    fn armor(&self) -> f32 {
+        self.armor
+    }
+
+    /// Clamped at [`MAX_HEALTH`]/[`MAX_ARMOR`] (module docs), the same caps [`Self::heal`]/
+    /// [`Self::add_armor`] already enforce — a healing [`crate::damage::Damage`] (a negative
+    /// amount, `docs/re/puppet-damage.md` test vector F) goes through this same setter, so it
+    /// needs the same ceiling [`Self::heal`] has always had.
+    fn set_health_armor(&mut self, health: f32, armor: f32) {
+        self.health = health.clamp(0.0, MAX_HEALTH);
+        self.armor = armor.clamp(0.0, MAX_ARMOR);
+    }
+
+    fn is_alive(&self) -> bool {
+        self.alive
+    }
+
+    fn set_alive(&mut self, alive: bool) {
+        self.alive = alive;
+    }
+
+    /// The player is never evil (`crate::damage` module docs): this only matters for the
+    /// enemy-vs-enemy gate, which [`Self::receive`] already short-circuits by alignment anyway.
+    fn alignment(&self) -> Alignment {
+        Alignment::Good
+    }
+
+    fn is_player(&self) -> bool {
+        true
+    }
+
+    /// Not modelled for the player (`docs/re/puppet-record-members.md` section 7: the sniper
+    /// multiplier is a puppet's own `CMiscPupeptParams` entry; no reading gives one for the
+    /// player specifically) — the spec's own default.
+    fn sniper_multiplier(&self) -> f32 {
+        1.0
     }
 }
 

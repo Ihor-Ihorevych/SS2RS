@@ -2,7 +2,7 @@ use ss2_core::math::{Mat4, Vec3};
 use ss2_sim::{Record, RecordValue, Transform, World};
 
 use crate::difficulty::{Difficulty, DifficultyTable};
-use crate::projectile::{DamageTarget, DamageType};
+use crate::projectile::{DamageTarget, DamageType, TargetId};
 
 use super::*;
 
@@ -245,7 +245,13 @@ fn death_destroys_the_entity_once_synced_not_before() {
     {
         let mut targets = world.damage_targets_mut();
         assert_eq!(targets.len(), 1);
-        targets[0].receive_damage(10.0, DamageType::from_raw(19));
+        targets[0].receive_damage(crate::projectile::DamageHit {
+            amount: 10.0,
+            damage_type: DamageType::from_raw(19),
+            dealer: TargetId(0),
+            direction: Vec3::ZERO,
+            point: Vec3::ZERO,
+        });
     }
     assert_eq!(world.puppet_count(), 0, "dead, but not yet removed");
     assert_eq!(

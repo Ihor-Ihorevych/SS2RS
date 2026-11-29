@@ -22,6 +22,7 @@ use ss2_sim::SpawnReport;
 use ss2_vfs::Vfs;
 use ss2_world::scene::LevelScene;
 
+use crate::damage::{Damage, Dealer, KillCredit};
 use crate::debug_viz::ImpactMarks;
 use crate::difficulty::{Difficulty, DifficultyTable, Modifiers};
 use crate::entities::{GameplayError, GameplayWorld};
@@ -30,7 +31,7 @@ use crate::hitscan::ScatterLcg;
 use crate::items::{PickedUp, PlayerPickups};
 use crate::player::{self, PlayerVitals};
 use crate::player_view::{PlayerView, PlayerViewInput, main_view_fov_y};
-use crate::projectile::{self, DamageTarget, Explosion, ProjectileWorld, TargetId};
+use crate::projectile::{self, DamageTarget, DamageType, Explosion, ProjectileWorld, TargetId};
 use crate::rules::{DeathOutcome, GameMode, SinglePlayerCampaign};
 use crate::weapon_fire::{self, FireOutcome, Placement};
 use crate::weapon_switch::PlayerWeapons;
@@ -109,6 +110,11 @@ pub struct PlaySession {
     /// What [`PlaySession::update`]'s own [`ProjectileWorld::step`] call produced this frame
     /// (empty most frames); see [`PlaySession::last_explosions`].
     last_explosions: Vec<Explosion>,
+    /// Every puppet an explosion killed this frame (T09-003, for the score work and a future
+    /// kill-feed HUD); see [`PlaySession::last_kills`]. Hitscan kills are reported directly
+    /// through [`PlaySession::fire_weapon_shot`]'s own `FireOutcome::kills` instead, since firing
+    /// is not a per-tick event.
+    last_kills: Vec<KillCredit>,
     /// Debug visuals for live shots (T09-039): a fading mark per hitscan pellet
     /// [`PlaySession::fire_weapon_shot`] fires and per [`Explosion`] [`PlaySession::update`]
     /// records, aged in sim seconds, not wall time; see [`PlaySession::impact_marks`].
@@ -163,6 +169,7 @@ impl PlaySession {
             projectiles: ProjectileWorld::new(),
             scatter_rng: ScatterLcg::new(SCATTER_SEED),
             last_explosions: Vec::new(),
+            last_kills: Vec::new(),
             impact_marks: ImpactMarks::new(),
             gameplay: GameplayWorld::new(),
             ai_profile: crate::ai::AiProfile::default(),
@@ -236,10 +243,12 @@ impl PlaySession {
         for explosion in &self.last_explosions {
             self.impact_marks.record(explosion.position);
         }
+        self.last_kills.clear();
         if !self.last_explosions.is_empty() {
             let mut targets = self.gameplay.damage_targets_mut();
             for explosion in &self.last_explosions {
-                projectile::apply_explosion(explosion, &mut targets);
+                self.last_kills
+                    .extend(projectile::apply_explosion(explosion, &mut targets));
             }
             drop(targets);
             if self.gameplay.sync_deaths() > 0 {
@@ -266,10 +275,34 @@ impl PlaySession {
                     damage = attack.damage,
                     "T09-041/T09-006: enemy attack"
                 );
-                if self
+                // T09-003: the knockback direction is away from the attacker, towards the
+                // player's own eye; `crate::ai` has no damage type yet for an enemy attack
+                // (module docs), so this is `DamageType::Unset` — never one of
+                // `crate::damage::is_impact_exempt`'s four types, so the player still gets pushed.
+                let direction = self
+                    .gameplay
+                    .puppet(attack.attacker)
+                    .map_or(Vec3::ZERO, |p| self.camera.position() - p.position);
+                let damage = Damage {
+                    amount: attack.damage,
+                    damage_type: DamageType::Unset,
+                    dealer: Dealer::World,
+                    direction,
+                    point: self.camera.position(),
+                };
+                let outcome = self
                     .vitals
-                    .apply_damage(self.game_mode.rules().modifiers(), attack.damage)
-                {
+                    .receive(self.game_mode.rules().modifiers(), &damage);
+                if let Some(knockback) = outcome.knockback {
+                    // T09-003: `crate::damage::receive_damage` resolves knockback as a position
+                    // offset in metres (`crate::damage` module docs: a puppet has no velocity to
+                    // push); the walker's own `velocity` field is public, so the **chosen**,
+                    // simplest wiring for "if that's simple" is to add the same vector to it as a
+                    // speed kick, consumed by the walker's usual drag/ground friction over the
+                    // next few steps rather than as an instant displacement like a puppet's own.
+                    self.walker.velocity += knockback;
+                }
+                if outcome.died {
                     self.deaths += 1;
                     self.death_message = DEATH_MESSAGE_SECONDS;
                     match self.game_mode.on_player_death() {
@@ -598,6 +631,13 @@ impl PlaySession {
     /// nothing exploded.
     pub fn last_explosions(&self) -> &[Explosion] {
         &self.last_explosions
+    }
+
+    /// Every puppet an explosion killed this frame (T09-003, module docs): empty on every frame
+    /// nothing died to one. A hitscan kill is reported through
+    /// [`PlaySession::fire_weapon_shot`]'s own `FireOutcome::kills` instead.
+    pub fn last_kills(&self) -> &[KillCredit] {
+        &self.last_kills
     }
 
     /// Every still-fading hitscan/explosion impact mark of this level (T09-039), for the caller to
