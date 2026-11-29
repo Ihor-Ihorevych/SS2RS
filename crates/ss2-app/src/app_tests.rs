@@ -1084,6 +1084,9 @@ fn reaching_the_exit_trigger_loads_the_next_level_and_carries_the_weapon() {
         .iter()
         .find_map(|p| p.next_level.as_ref().map(|_| p.position))
         .expect("1_1_jungle has a chapter with a next-level link");
+    // A few frames at the level's start first: the exit only arms once the player has stood
+    // outside it (`PlaySession::level_exit`).
+    run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 4));
     if let Some(Phase::Playing(playing)) = &mut a.phase {
         playing.session.teleport(exit_position);
     }

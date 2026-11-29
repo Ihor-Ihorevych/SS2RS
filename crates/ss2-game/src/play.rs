@@ -138,6 +138,10 @@ pub struct PlaySession {
     mode: Mode,
     floor_limit: f32,
     respawns: u32,
+    /// T09-025b: whether the level exit may fire. Cleared on every respawn and set again once
+    /// the player's feet are outside every exit trigger, so a spawn point that happens to sit
+    /// inside an exit's radius never ends the level the moment it loads.
+    exit_armed: bool,
     /// The camera's sway/damping and the weapon's walk-bob state (T09-008), updated from the
     /// walker's own movement each tick.
     view: PlayerView,
@@ -223,6 +227,7 @@ impl PlaySession {
             mode: Mode::Walk,
             floor_limit,
             respawns: 0,
+            exit_armed: false,
             view: PlayerView::new(),
             last_fall_damage: None,
             projectiles: ProjectileWorld::new(),
@@ -321,6 +326,10 @@ impl PlaySession {
         }
         // T09-050: sim seconds played so far (`Self::stats`) — not wall-clock time.
         self.play_time += dt;
+        // T09-025b: arm the level exit once the player stands outside every exit trigger.
+        if !self.exit_armed && self.gameplay.level_exit_at(self.feet()).is_none() {
+            self.exit_armed = true;
+        }
         // T09-039: age last frame's marks by this frame's own sim `dt` *before* this frame's own
         // explosions (below) add fresh ones at age 0 — otherwise a mark recorded this frame would
         // immediately lose part of its own first second.
@@ -656,6 +665,7 @@ impl PlaySession {
                 (p.start_health, p.start_armor)
             });
         self.vitals = PlayerVitals::spawn(start_health, start_armor);
+        self.exit_armed = false;
     }
 
     /// **T09-025b**: the next level's own path
@@ -663,8 +673,13 @@ impl PlaySession {
     /// level-change trigger ([`crate::entities::GameplayWorld::level_exit_at`],
     /// [`crate::entities::LEVEL_EXIT_RADIUS`]) — the app's own cue to end this level and start
     /// loading the one this path names.
+    /// `None` until the player has stood outside every exit trigger once since the last
+    /// respawn, so a spawn inside an exit's radius cannot end the level at once.
     #[must_use]
     pub fn level_exit(&self) -> Option<&str> {
+        if !self.exit_armed {
+            return None;
+        }
         self.gameplay.level_exit_at(self.feet())
     }
 
