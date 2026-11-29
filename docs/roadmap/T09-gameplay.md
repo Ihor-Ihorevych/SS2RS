@@ -299,7 +299,7 @@ codebase does not have at all yet.
   `CampaignNote`/`state::Campaign` machinery is driven by anything yet; T09-025b's own level
   change is the app's own simplified "exit trigger -> carry health/armour/weapons/ammo -> load"
   path, not this state machine · `M` · `P1` · Deps: T09-025b, T09-012, T09-023b, T08-022b, T10
-- [ ] **T09-070** · The macro interpreter (split off T09-021): a reader for a `.wld`'s own
+- [~] **T09-070** [INPRG @Ihor-Ihorevych/agent · branch `T09-070-the-macro-interpreter-split` · 2026-11-29] · The macro interpreter (split off T09-021): a reader for a `.wld`'s own
   `CMacroProgram`/`CMacroFunction`/statement/boolean-expression/object-expression tree
   (`docs/re/wld-macro.md`'s class list, `wld-macro-schema.md`), since nothing in this codebase
   resolves a `Ref` to a non-entity object's own struct today (`ss2_sim::wld_records::world_records`
