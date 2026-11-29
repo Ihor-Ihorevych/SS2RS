@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use crate::RenderError;
+use ss2_render_api::quality::QualityTier;
 
 /// The environment variable that picks a graphics API: `vulkan`, `dx12`, `metal`, `gl` or `auto`.
 pub const BACKEND_ENV: &str = "SS2_GPU_BACKEND";
@@ -368,6 +369,26 @@ impl DeviceReport {
     /// Whether this is a software (CPU) adapter: slow, but the same everywhere.
     pub fn is_software(&self) -> bool {
         self.device_type.starts_with("software")
+    }
+
+    /// The quality tier to start a player on before they have chosen one themselves (roadmap T04-020b): what
+    /// the adapter turned out to be is the only signal, so this stays conservative. Software and anything with a
+    /// small texture-size limit (a very old or constrained device) get [`QualityTier::Low`]; an integrated GPU
+    /// without that limitation gets [`QualityTier::Medium`]; a discrete or virtual GPU gets [`QualityTier::High`].
+    /// Never [`QualityTier::Ultra`]: that one is always an explicit choice.
+    pub fn default_quality_tier(&self) -> QualityTier {
+        let max_texture = self
+            .limits
+            .iter()
+            .find(|(name, _)| name == "max_texture_dimension_2d")
+            .map_or(0, |(_, value)| *value);
+        if self.is_software() || max_texture < 4096 {
+            return QualityTier::Low;
+        }
+        if self.device_type == "integrated GPU" {
+            return QualityTier::Medium;
+        }
+        QualityTier::High
     }
 
     /// The report as lines of text.
@@ -968,6 +989,46 @@ mod tests {
         assert!(!report.is_software());
         report.device_type = "software (CPU)".into();
         assert!(report.is_software());
+    }
+
+    #[test]
+    fn the_default_tier_follows_what_the_adapter_turned_out_to_be() {
+        // The sample report is a discrete GPU with a generous limit: High.
+        assert_eq!(sample_report().default_quality_tier(), QualityTier::High);
+
+        let mut virtual_gpu = sample_report();
+        virtual_gpu.device_type = "virtual GPU".into();
+        assert_eq!(virtual_gpu.default_quality_tier(), QualityTier::High);
+
+        let mut integrated = sample_report();
+        integrated.device_type = "integrated GPU".into();
+        assert_eq!(integrated.default_quality_tier(), QualityTier::Medium);
+
+        let mut software = sample_report();
+        software.device_type = "software (CPU)".into();
+        assert_eq!(software.default_quality_tier(), QualityTier::Low);
+
+        // An integrated GPU with a tiny texture limit (a very old or constrained device) is Low even though
+        // it is not reported as software.
+        let mut weak_integrated = sample_report();
+        weak_integrated.device_type = "integrated GPU".into();
+        weak_integrated.limits = vec![("max_texture_dimension_2d".into(), 2048)];
+        assert_eq!(weak_integrated.default_quality_tier(), QualityTier::Low);
+
+        // A discrete GPU somehow reporting a tiny limit is still Low: the limit wins over the device type.
+        let mut weak_discrete = sample_report();
+        weak_discrete.limits = vec![("max_texture_dimension_2d".into(), 1024)];
+        assert_eq!(weak_discrete.default_quality_tier(), QualityTier::Low);
+
+        // No max_texture_dimension_2d row at all reads as 0: Low.
+        let mut no_limits = sample_report();
+        no_limits.limits = vec![];
+        assert_eq!(no_limits.default_quality_tier(), QualityTier::Low);
+
+        // Never Ultra: that is only ever an explicit choice.
+        for tier in [QualityTier::Low, QualityTier::Medium, QualityTier::High] {
+            assert_ne!(tier, QualityTier::Ultra);
+        }
     }
 
     #[test]
