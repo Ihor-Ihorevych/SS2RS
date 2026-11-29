@@ -96,6 +96,256 @@ pub enum AiPhase {
     Attack,
 }
 
+// ---- T09-042: blackboard & distance-band lookup --------------------------------------------
+//
+// `brain-movement.md` section 2's own band lookup, and a per-puppet blackboard mirroring
+// `brain-classes.md`'s `SBrainEntity`/`brain-movement.md`'s `en_mcd` (the movement record) and
+// `en_asd` (the action-selection record `CacheAreaData` fills). **Scope**: this crate has no
+// `.cb` behavior-file reader (`crate::enemy_attacks` module docs: "Scope"), so there is no real
+// band *list* to walk — only the two attack kinds `crate::enemy_attacks::EnemyAttackProfile`
+// already resolves (melee, shoot) stand in for bands, as [`BandId::Melee`]/[`BandId::Shoot`].
+// [`band_lookup`] itself is written generically against the spec's own rule (section 2.2) and is
+// exercised directly by this module's tests against `brain-movement.md`'s own Kleer worked
+// example (5 real bands), so the lookup rule itself is not simplified — only the band *list* an
+// enemy without a `.cb` reader can supply is.
+
+/// One distance band (`brain-movement.md` section 2.2): `distance` is `cba_fDistance`, the band's
+/// own outer edge. A band list must be in strictly ascending `distance` order (the data's own
+/// invariant, section 2.4: "132 of 132 non-empty lists ascending") — [`band_lookup`] does not sort
+/// or validate this; an unsorted list just gives a wrong (not panicking) answer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Band<Id> {
+    /// The band's own identifier (`cba_idArea`; section 2.5: compared by identity, not object).
+    pub id: Id,
+    /// `cba_fDistance`, metres.
+    pub distance: f32,
+}
+
+/// A successful [`band_lookup`] (`brain-movement.md` section 2.2 steps 4-5).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BandMatch<Id> {
+    /// The matched band's own identifier.
+    pub id: Id,
+    /// The band's inner edge (the previous band's distance, or `0.0` for the first band).
+    pub start: f32,
+    /// The band's outer edge (`cba_fDistance`).
+    pub end: f32,
+    /// `1 - (d - start) / (end - start)`: `1.0` at the inner edge, `0.0` at the outer edge
+    /// (section 2.2 step 5).
+    pub area_ratio: f32,
+}
+
+/// The two attack kinds this crate can resolve without a `.cb` reader (module docs), standing in
+/// for a real band's own identifier (`cba_idArea`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BandId {
+    /// The melee blast's own band (`crate::enemy_attacks::MeleeAttack`).
+    Melee,
+    /// The shooting process's own band (`crate::enemy_attacks::ShootAttack`).
+    Shoot,
+}
+
+/// `MoveCharacter`'s own `MoverReason` (`brain-movement.md` section 1/3.1). Only
+/// [`MoverReason::None`] and [`MoverReason::Area`] are ever set by this crate today — no
+/// movers/tactics/navigation exist yet (T09-043's own job) — the rest are named here so that
+/// slice can reuse [`Blackboard::mover_reason`] without a breaking change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MoverReason {
+    /// `MR_NONE` (0): no mover, or no foe at all.
+    #[default]
+    None,
+    /// `MR_AREA` (1): the band's own mover (or the default "towards the foe" with no band,
+    /// section 3.2) — the only reason this crate's puppets ever have while chasing a foe.
+    Area,
+    /// `MR_FORCED` (2): not produced here (no `CBAForceMovingType`-equivalent).
+    Forced,
+    /// `MR_TACTIC` (3): not produced here (no tactics, T09-043+).
+    Tactic,
+    /// `MR_NAVIGATION` (4): not produced here (no navmesh, T07-013/T09-045).
+    Navigation,
+    /// `MR_NAVIGATION_FAILED` (5): not produced here.
+    NavigationFailed,
+}
+
+/// `behavior-entity-classes.md` section 7.3's own "60 s" rule ("tracking state, hostility 2, foe
+/// not seen for 60 s: `FoeLost`"), cited by `brain-senses.md` section 5.5 as the rule that
+/// "applies when the foe is not seen". It is the foe *manager's* own number, not
+/// `brain-movement.md`'s (which only says the movement record keeps the foe's last-seen position
+/// and a seen flag, not a timeout) — used here anyway, labelled, since it is the only timed
+/// number either spec gives for "how long before a puppet gives up on a foe it can no longer
+/// see", and [`Blackboard::should_forget`]'s own doc names the source precisely.
+pub const FOE_FORGET_TIME: f32 = 60.0;
+
+/// Walk `bands` in file order and return the first whose [`Band::distance`] is **greater than**
+/// `horizontal_distance` (`brain-movement.md` section 2.2 step 4: "a distance exactly equal to a
+/// band's distance belongs to the next band"), or `None` with a negative distance (step 2: "no
+/// foe"), an empty list, or a distance beyond every band (step 4). `bands` must already be sorted
+/// ascending by distance (module docs).
+#[must_use]
+pub fn band_lookup<Id: Copy>(
+    bands: &[Band<Id>],
+    horizontal_distance: f32,
+) -> Option<BandMatch<Id>> {
+    if horizontal_distance < 0.0 {
+        return None;
+    }
+    let mut start = 0.0;
+    for band in bands {
+        if horizontal_distance < band.distance {
+            let end = band.distance;
+            let area_ratio = if horizontal_distance <= start {
+                1.0
+            } else {
+                1.0 - (horizontal_distance - start) / (end - start)
+            };
+            return Some(BandMatch {
+                id: band.id,
+                start,
+                end,
+                area_ratio,
+            });
+        }
+        start = band.distance;
+    }
+    None
+}
+
+/// A per-puppet AI blackboard (module docs), mirroring `brain-classes.md`'s `SBrainEntity` and
+/// `brain-movement.md`'s `en_mcd`/`en_asd`. Sim-safe: a flat struct of primitives, no
+/// `HashMap`/`HashSet`, no wall-clock time — every time field is the caller's own running AI
+/// clock (accumulated `dt`, `crate::entities::GameplayWorld::think_ai` module docs), never
+/// `Instant`/`SystemTime`, so replay is deterministic.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Blackboard {
+    /// The foe's own handle (`en_henFoe`/the brain's foe manager): an index into whatever
+    /// `player_positions` slice `think_ai` was called with this tick, since this engine has no
+    /// per-player `EntityId` yet (`crate::play` module docs: single player, co-op aspirational)
+    /// — `None` when there is no foe at all (never acquired, or forgotten,
+    /// [`Self::forget`]).
+    pub foe: Option<usize>,
+    /// `en_vFoeLastSeenPos` (`brain-movement.md` section 1.1): the foe's last-seen position, zero
+    /// when there has never been a foe.
+    pub foe_last_seen: Vec3,
+    /// `en_bFoeSeenOnLastTest` (section 1.1).
+    pub foe_seen_on_last_test: bool,
+    /// The current band's own identifier (`en_asd`'s area id, section 2.2 step 5), or `None` with
+    /// no band (no foe, or the foe beyond every band).
+    pub band: Option<BandId>,
+    /// `en_mrMoverReason` (section 1/3.1).
+    pub mover_reason: MoverReason,
+    /// `en_tmMoverStarted`: this puppet's own AI-clock time the current mover (reason + band)
+    /// started (section 3.4: "a mover that is re-chosen ... starts over"; [`Self::observe_band`]
+    /// resets it exactly on a band-identifier change, section 3.1's own "kept" rule).
+    pub mover_started: f32,
+    /// The AI-clock time the foe was last seen (not itself a `brain-movement.md` member: that
+    /// spec's own movement record keeps only the last-seen *position*, module docs' "Two
+    /// corrections" — this is closer to the foe *manager's* own `en_tmFoeLastSeenTime`,
+    /// `brain-senses.md` section 7's neighbour, kept here as a separate clock from
+    /// [`Self::mover_started`] precisely so a band change while the foe is lost cannot disturb
+    /// [`Self::should_forget`]'s own timing). Reset every tick the foe is seen; frozen the
+    /// instant it is lost.
+    pub last_seen_at: f32,
+    /// `GetHealth / GetMaxHealth` (section 2.1), updated every tick regardless of whether there
+    /// is a foe (unlike the band-derived ratios below).
+    pub health_ratio: f32,
+    /// The horizontal distance to the foe divided by the active band's own outer edge (section
+    /// 2.2 step 5's "divided by one of the behavior's ranges", **medium-low** even in the spec
+    /// itself about which range; this crate has no `cb_fActiveRange` to read, so the matched
+    /// band's own outer edge stands in, labelled) — `-1.0` with no band (section 2.2 step 2).
+    pub distance_ratio: f32,
+    /// [`BandMatch::area_ratio`] of the current band, or `-1.0` with no band (section 2.2 step
+    /// 2: "the five ratio members are set to -1").
+    pub area_ratio: f32,
+}
+
+impl Blackboard {
+    /// Record this tick's sight-perception result (module docs: "the movement record"). `foe` is
+    /// `Some((index, live_position))` only when [`choose_target_indexed`] actually saw a player
+    /// this tick; `None` otherwise (out of sight this tick — not necessarily forgotten,
+    /// [`Self::should_forget`]). `now` is the puppet's own AI clock.
+    pub fn observe_sight(&mut self, foe: Option<(usize, Vec3)>, health_ratio: f32, now: f32) {
+        self.health_ratio = health_ratio;
+        match foe {
+            Some((index, position)) => {
+                let reacquired = self.foe != Some(index);
+                self.foe = Some(index);
+                self.foe_last_seen = position;
+                self.foe_seen_on_last_test = true;
+                self.last_seen_at = now;
+                if reacquired {
+                    self.mover_started = now;
+                }
+            }
+            None => self.foe_seen_on_last_test = false,
+        }
+    }
+
+    /// The position a mover should steer towards this tick (`brain-movement.md` section 1.1,
+    /// corrected by that section: "a mover steers towards where the foe was last seen when the
+    /// foe was not seen on the last line-of-sight test, and towards the foe's live position when
+    /// it was"). `live_positions` is the same slice `think_ai` perceived from; `None` with no foe
+    /// at all.
+    #[must_use]
+    pub fn steer_target(&self, live_positions: &[Vec3]) -> Option<Vec3> {
+        let index = self.foe?;
+        if self.foe_seen_on_last_test {
+            live_positions.get(index).copied()
+        } else {
+            Some(self.foe_last_seen)
+        }
+    }
+
+    /// Whether the foe should now be forgotten: it exists, was not seen on the last test, and
+    /// [`FOE_FORGET_TIME`] has elapsed since [`Self::last_seen_at`] (module docs on
+    /// [`FOE_FORGET_TIME`] for why that number, not a real `brain-movement.md` one, is used
+    /// here).
+    #[must_use]
+    pub fn should_forget(&self, now: f32) -> bool {
+        self.foe.is_some()
+            && !self.foe_seen_on_last_test
+            && (now - self.last_seen_at) >= FOE_FORGET_TIME
+    }
+
+    /// Give the foe up (module docs: "returns to idle"): clears the foe, its last-seen position
+    /// and band, and resets the mover bookkeeping to [`MoverReason::None`], as if this puppet had
+    /// never had a foe.
+    pub fn forget(&mut self) {
+        self.foe = None;
+        self.foe_last_seen = Vec3::ZERO;
+        self.foe_seen_on_last_test = false;
+        self.band = None;
+        self.mover_reason = MoverReason::None;
+    }
+
+    /// Record this tick's [`band_lookup`] result (`en_asd`, section 2.2/3.1). `distance` is the
+    /// horizontal distance [`Self::steer_target`] was tested at (`-1.0` with no foe, matching
+    /// section 2.1's own "no foe" sentinel). The mover's own start time ([`Self::mover_started`])
+    /// is reset only when the band **identifier** changes (section 3.1's "kept ... while the
+    /// reason is `MR_AREA` and the area id has not changed"); a kept band leaves it alone.
+    pub fn observe_band(&mut self, matched: Option<BandMatch<BandId>>, distance: f32, now: f32) {
+        let new_id = matched.map(|m| m.id);
+        if new_id != self.band {
+            self.band = new_id;
+            self.mover_reason = if self.foe.is_some() {
+                MoverReason::Area
+            } else {
+                MoverReason::None
+            };
+            self.mover_started = now;
+        }
+        match matched {
+            Some(m) if distance >= 0.0 => {
+                self.area_ratio = m.area_ratio;
+                self.distance_ratio = if m.end > 0.0 { distance / m.end } else { -1.0 };
+            }
+            _ => {
+                self.area_ratio = -1.0;
+                self.distance_ratio = -1.0;
+            }
+        }
+    }
+}
+
 /// The shared, provisional numbers every puppet uses today (module docs: "Provisional
 /// numbers").
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -201,8 +451,32 @@ pub fn choose_target<S: SpatialQuery>(
     physics: &S,
     player_positions: &[Vec3],
 ) -> Option<Vec3> {
-    let mut best: Option<(Vec3, f32)> = None;
-    for &pos in player_positions {
+    choose_target_indexed(
+        perception,
+        eye,
+        forward,
+        own_collider,
+        physics,
+        player_positions,
+    )
+    .map(|(_, pos)| pos)
+}
+
+/// Like [`choose_target`], but also returns the winning position's own index into
+/// `player_positions` (T09-042: [`Blackboard::foe`]'s own handle, a position-array index standing
+/// in for a real per-player entity id — this engine has no co-op player id yet, `crate::play`
+/// module docs).
+#[must_use]
+pub fn choose_target_indexed<S: SpatialQuery>(
+    perception: &Perception,
+    eye: Vec3,
+    forward: Vec3,
+    own_collider: ColliderId,
+    physics: &S,
+    player_positions: &[Vec3],
+) -> Option<(usize, Vec3)> {
+    let mut best: Option<(usize, Vec3, f32)> = None;
+    for (index, &pos) in player_positions.iter().enumerate() {
         if !pos.is_finite() {
             continue;
         }
@@ -210,11 +484,11 @@ pub fn choose_target<S: SpatialQuery>(
             continue;
         }
         let distance = (pos - eye).length();
-        if best.is_none_or(|(_, best_distance)| distance < best_distance) {
-            best = Some((pos, distance));
+        if best.is_none_or(|(_, _, best_distance)| distance < best_distance) {
+            best = Some((index, pos, distance));
         }
     }
-    best.map(|(pos, _)| pos)
+    best.map(|(index, pos, _)| (index, pos))
 }
 
 /// Advance one puppet's [`AiState`] by `dt` seconds given its current `position` and the
@@ -513,5 +787,240 @@ mod tests {
         let a = run();
         let b = run();
         assert_eq!(a, b, "identical input must give an identical trace");
+    }
+
+    // ---- T09-042: band lookup ----------------------------------------------------------------
+
+    /// `brain-movement.md`'s own worked example (test vectors): `Kleer.cb`, state `Default`,
+    /// land bands (distance, id) = (3, `Slash`), (6, `Jump`), (25, `Close`), (70, `Middle`), (500,
+    /// `Far`).
+    fn kleer_bands() -> [Band<&'static str>; 5] {
+        [
+            Band {
+                id: "Slash",
+                distance: 3.0,
+            },
+            Band {
+                id: "Jump",
+                distance: 6.0,
+            },
+            Band {
+                id: "Close",
+                distance: 25.0,
+            },
+            Band {
+                id: "Middle",
+                distance: 70.0,
+            },
+            Band {
+                id: "Far",
+                distance: 500.0,
+            },
+        ]
+    }
+
+    #[test]
+    fn band_lookup_matches_the_spec_s_kleer_worked_example() {
+        let bands = kleer_bands();
+        assert_eq!(band_lookup(&bands, -1.0), None, "no foe: no band");
+        assert_eq!(band_lookup(&bands, 0.0).map(|m| m.id), Some("Slash"));
+        assert_eq!(band_lookup(&bands, 2.99).map(|m| m.id), Some("Slash"));
+        assert_eq!(
+            band_lookup(&bands, 3.0).map(|m| m.id),
+            Some("Jump"),
+            "exactly equal to a band's distance belongs to the next band"
+        );
+        assert_eq!(band_lookup(&bands, 3.01).map(|m| m.id), Some("Jump"));
+        assert_eq!(band_lookup(&bands, 499.0).map(|m| m.id), Some("Far"));
+        assert_eq!(
+            band_lookup(&bands, 500.0),
+            None,
+            "beyond the last band: no band"
+        );
+        assert_eq!(band_lookup(&bands, 600.0), None);
+    }
+
+    #[test]
+    fn band_lookup_s_area_ratio_matches_the_spec_s_worked_example() {
+        let bands = kleer_bands();
+        // "Area ratio at d = 4.5 in `Jump`: start 3, end 6: `1 - (4.5-3)/(6-3)` = 0.5."
+        let m = band_lookup(&bands, 4.5).expect("4.5 is inside Jump");
+        assert_eq!(m.id, "Jump");
+        assert_eq!(m.start, 3.0);
+        assert_eq!(m.end, 6.0);
+        assert!((m.area_ratio - 0.5).abs() < 1e-6);
+        // Right at the inner edge: ratio 1.0.
+        let inner = band_lookup(&bands, 3.0).expect("3.0 is inside Jump");
+        assert_eq!(inner.area_ratio, 1.0);
+    }
+
+    #[test]
+    fn band_lookup_is_deterministic() {
+        let bands = kleer_bands();
+        let run = |d: f32| band_lookup(&bands, d);
+        for d in [-1.0, 0.0, 3.0, 4.5, 70.0, 499.0, 500.0] {
+            assert_eq!(
+                run(d),
+                run(d),
+                "identical input must give an identical answer"
+            );
+        }
+    }
+
+    // ---- T09-042: blackboard ------------------------------------------------------------------
+
+    #[test]
+    fn the_blackboard_updates_on_sight_and_records_the_live_position() {
+        let mut bb = Blackboard::default();
+        assert_eq!(bb.foe, None);
+        bb.observe_sight(Some((0, Vec3::new(1.0, 0.0, 2.0))), 1.0, 0.0);
+        assert_eq!(bb.foe, Some(0));
+        assert_eq!(bb.foe_last_seen, Vec3::new(1.0, 0.0, 2.0));
+        assert!(bb.foe_seen_on_last_test);
+        assert_eq!(
+            bb.mover_started, 0.0,
+            "freshly acquired: the mover starts now"
+        );
+        // Still seen next tick, at a new position: last-seen tracks the live one, no new start.
+        bb.observe_sight(Some((0, Vec3::new(5.0, 0.0, 2.0))), 1.0, 1.0 / 60.0);
+        assert_eq!(bb.foe_last_seen, Vec3::new(5.0, 0.0, 2.0));
+        assert!(bb.foe_seen_on_last_test);
+        assert_eq!(bb.mover_started, 0.0, "the same foe: the mover is kept");
+    }
+
+    #[test]
+    fn the_blackboard_updates_on_losing_sight_and_keeps_the_last_seen_position() {
+        let mut bb = Blackboard::default();
+        bb.observe_sight(Some((2, Vec3::new(10.0, 0.0, 0.0))), 1.0, 0.0);
+        bb.observe_sight(None, 1.0, 1.0 / 60.0);
+        assert_eq!(
+            bb.foe,
+            Some(2),
+            "the foe is not cleared just because it is out of sight"
+        );
+        assert_eq!(
+            bb.foe_last_seen,
+            Vec3::new(10.0, 0.0, 0.0),
+            "the last-seen position is kept"
+        );
+        assert!(!bb.foe_seen_on_last_test);
+    }
+
+    #[test]
+    fn the_puppet_steers_towards_the_last_seen_position_once_out_of_sight() {
+        let mut bb = Blackboard::default();
+        let live = [Vec3::new(10.0, 0.0, 0.0)];
+        bb.observe_sight(Some((0, live[0])), 1.0, 0.0);
+        assert_eq!(
+            bb.steer_target(&live),
+            Some(live[0]),
+            "seen: steers to the live position"
+        );
+        bb.observe_sight(None, 1.0, 1.0);
+        assert_eq!(
+            bb.steer_target(&[Vec3::new(999.0, 0.0, 0.0)]),
+            Some(Vec3::new(10.0, 0.0, 0.0)),
+            "lost: steers to the last-seen position, not wherever the live slice now says"
+        );
+    }
+
+    #[test]
+    fn the_foe_is_forgotten_only_after_the_spec_s_60_second_timeout() {
+        let mut bb = Blackboard::default();
+        bb.observe_sight(Some((0, Vec3::new(10.0, 0.0, 0.0))), 1.0, 0.0);
+        bb.observe_sight(None, 1.0, 0.0); // lost at t = 0
+        assert!(
+            !bb.should_forget(59.9),
+            "not yet: under 60 s since it was lost"
+        );
+        assert!(bb.should_forget(60.0), "the spec's own 60 s rule");
+        bb.forget();
+        assert_eq!(bb.foe, None);
+        assert_eq!(bb.steer_target(&[Vec3::new(10.0, 0.0, 0.0)]), None);
+        assert_eq!(bb.band, None);
+        assert_eq!(bb.mover_reason, MoverReason::None);
+    }
+
+    #[test]
+    fn re_seeing_the_foe_before_the_timeout_cancels_the_forget() {
+        let mut bb = Blackboard::default();
+        bb.observe_sight(Some((0, Vec3::new(10.0, 0.0, 0.0))), 1.0, 0.0);
+        // Seen continuously up to t = 10 (`last_seen_at` tracks the live tick, not the
+        // acquisition tick), then lost.
+        bb.observe_sight(Some((0, Vec3::new(10.0, 0.0, 0.0))), 1.0, 10.0);
+        bb.observe_sight(None, 1.0, 10.0 + 1.0 / 60.0);
+        assert!(
+            !bb.should_forget(69.9),
+            "under 60 s since it was last seen (t = 10)"
+        );
+        bb.observe_sight(Some((0, Vec3::new(11.0, 0.0, 0.0))), 1.0, 70.0);
+        assert!(
+            !bb.should_forget(200.0),
+            "seen again: never forgotten while still seen"
+        );
+    }
+
+    #[test]
+    fn the_blackboard_s_band_observation_matches_the_spec_s_kept_rule() {
+        let mut bb = Blackboard::default();
+        bb.observe_sight(Some((0, Vec3::new(5.0, 0.0, 0.0))), 0.5, 0.0);
+        let bands = [
+            Band {
+                id: BandId::Melee,
+                distance: 3.0,
+            },
+            Band {
+                id: BandId::Shoot,
+                distance: 20.0,
+            },
+        ];
+        let m1 = band_lookup(&bands, 5.0);
+        bb.observe_band(m1, 5.0, 0.0);
+        assert_eq!(bb.band, Some(BandId::Shoot));
+        assert_eq!(bb.mover_reason, MoverReason::Area);
+        assert_eq!(bb.mover_started, 0.0);
+        assert!(bb.area_ratio > 0.0 && bb.area_ratio <= 1.0);
+        assert_eq!(bb.health_ratio, 0.5);
+
+        // Same band (area id unchanged) at a later tick: the mover is kept, start time untouched.
+        let m2 = band_lookup(&bands, 6.0);
+        bb.observe_band(m2, 6.0, 1.0);
+        assert_eq!(bb.band, Some(BandId::Shoot));
+        assert_eq!(bb.mover_started, 0.0, "kept: the area id did not change");
+
+        // The band changes (Shoot -> Melee): the mover is re-chosen, start time resets.
+        let m3 = band_lookup(&bands, 2.0);
+        bb.observe_band(m3, 2.0, 2.0);
+        assert_eq!(bb.band, Some(BandId::Melee));
+        assert_eq!(bb.mover_started, 2.0, "re-chosen: the area id changed");
+
+        // No band (beyond every one, or no foe): the ratios are the spec's own -1 sentinel.
+        bb.observe_band(None, -1.0, 3.0);
+        assert_eq!(bb.area_ratio, -1.0);
+        assert_eq!(bb.distance_ratio, -1.0);
+    }
+
+    #[test]
+    fn choose_target_indexed_reports_the_winning_index() {
+        let empty = QueryWorld::new();
+        let perception = Perception {
+            min_cos: -1.0,
+            sight: SightParams::default(),
+        };
+        let eye = Vec3::ZERO;
+        let near = Vec3::new(0.0, 0.0, -2.0);
+        let far = Vec3::new(0.0, 0.0, -10.0);
+        assert_eq!(
+            choose_target_indexed(
+                &perception,
+                eye,
+                Vec3::NEG_Z,
+                ColliderId(0),
+                &empty,
+                &[far, near]
+            ),
+            Some((1, near)),
+            "the nearer one wins, and its own index (not the nearer-first slice position) is reported"
+        );
     }
 }
