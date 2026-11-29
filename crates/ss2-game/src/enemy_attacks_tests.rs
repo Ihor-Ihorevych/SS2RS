@@ -98,6 +98,7 @@ fn engage_range_is_the_farther_of_the_two_bands_when_both_are_resolved() {
             damage: 15.0,
         }),
         shoot: Some(shoot(-1.0, 0.0, 0.0, 0.0)),
+        knockout: None,
     };
     assert_eq!(profile.engage_range(), DEFAULT_RANGED_ENGAGE_DISTANCE);
 }
@@ -111,6 +112,7 @@ fn bands_are_sorted_ascending_even_when_the_shoot_gate_is_closer_than_the_melee_
             damage: 15.0,
         }),
         shoot: Some(shoot(4.0, 0.0, 0.0, 0.0)),
+        knockout: None,
     };
     let (bands, len) = profile.bands();
     assert_eq!(len, 2);
@@ -134,6 +136,7 @@ fn band_lookup_on_a_dual_capable_profile_picks_the_narrowest_band_for_the_distan
             damage: 15.0,
         }),
         shoot: Some(shoot(-1.0, 0.0, 0.0, 0.0)), // -> DEFAULT_RANGED_ENGAGE_DISTANCE = 20.0
+        knockout: None,
     };
     let (bands, len) = profile.bands();
     assert_eq!(
@@ -158,6 +161,7 @@ fn a_shoot_only_profile_with_no_gate_uses_the_default_ranged_engage_distance() {
         chase_speed: 6.0,
         melee: None,
         shoot: Some(shoot(-1.0, 0.0, 0.0, 0.0)),
+        knockout: None,
     };
     assert_eq!(profile.engage_range(), DEFAULT_RANGED_ENGAGE_DISTANCE);
 }
@@ -168,6 +172,7 @@ fn a_shoot_only_profile_with_a_positive_gate_uses_it() {
         chase_speed: 6.0,
         melee: None,
         shoot: Some(shoot(300.0, 0.5, 0.0, 0.5)),
+        knockout: None,
     };
     assert_eq!(profile.engage_range(), 300.0);
 }

@@ -131,12 +131,47 @@ codebase does not have at all yet.
   `enemy-runtime-tables.md`'s own run-over rows (`cerberus`/`fido`/`footballer`/
   `neanderthal_noshield`/`rhino`/`kleerofski`) that this task's melee/shoot-only choice skips
   entirely today · `M` · `P2` · Deps: T09-048
-- [~] **T09-058** [INPRG @Ihor-Ihorevych/agent · branch `T09-058-knock-out-triggering-a` · 2026-11-29] · Knock-out triggering: a hit whose impulse vector is longer than the puppet's
+- [x] **T09-058** · Knock-out triggering: a hit whose impulse vector is longer than the puppet's
   own `kop_fKOKickImpulse` (`SKnockOutParams`, `docs/re/puppet-legged-sequences.md`, already fully
   specified — the 0.25 s restart gate, the `kop_fKOSleep` minimum before the get-up sequence) sets
   a real knock-out state instead of nothing; `crate::damage::receive_damage`'s own knockback
   impulse (T09-003) is the natural source of the vector to gate on · `S` · `P2` · Deps: T09-048,
-  T09-003
+  T09-003 *Delivered: `PuppetRuntime::ko`/`KnockOutState` (`crates/ss2-game/src/entities.rs`):
+  `try_start_knock_out` is `CheckImpulseForKnockOut`/`StartKO` (`puppet-legged-sequences.md`
+  section 1) — a knock-out starts when `crate::damage::knockback_impulse_magnitude` of
+  `receive_damage`'s own knockback vector (the roadmap line's own "natural source") exceeds the
+  puppet's own resolved `kop_fKOKickImpulse`, gated by the 0.25 s restart gate
+  (`KO_RESTART_GATE_SECONDS`) and "already down". The threshold and `kop_fKOSleep` come straight
+  off the puppet's own `.ep` file: `crate::enemy_attacks::resolve_one` now also reads
+  `SLeggedPuppetParams.lpp_kopKnockOutParams` (`kop_bCanBeInKO`/`kop_fKOKickImpulse`/
+  `kop_fKOSleep`) alongside the melee/shoot record it already read, giving `EnemyAttackProfile` a
+  new `knockout: Option<KnockOutParams>` — `None` for the 72 of 82 legged files (and every
+  unresolved/fallback puppet) with `kop_bCanBeInKO` unset, exactly `puppet-legged-sequences.md`'s
+  own invariant 2. **Duration** (labelled provisional, `KNOCK_OUT_GET_UP_SECONDS`): `kop_fKOSleep`
+  plus the spec's own "1.0 s without an animation" get-up wait (section 1 step 5) — this engine
+  has no transition/get-up animation length to take the spec's own `max(transition, sleep)` with,
+  so the data's own sleep number (which the spec's own test vector already shows usually
+  dominates that `max`) stands in for the whole knock-down, and the spec's own explicit
+  no-animation fallback stands in for the get-up. **Wired into `think_ai`**
+  (`GameplayWorld::think_ai`): a `Down` puppet's per-tick countdown runs before anything else and
+  `continue`s past steering/perception/attack entirely for the rest of the window; `OnKOFinished`
+  (remaining reaching 0) resumes AI the same tick. **Checked**: the spec's own knock-out-gate test
+  vector (800 impulse threshold, 799 -> nothing, 801 -> `StartKO`); a puppet with no resolved
+  knock-out record (or none at all) never knocks out, however large the impulse; a second
+  knock-out-worthy hit on an already-down puppet neither restarts nor extends the countdown; the
+  full `sleep + get-up` duration and getting up, resuming AI (and attacking again) the very tick
+  it does; no attack fires at any point while down, even standing inside melee range the whole
+  time; determinism of the whole hit-then-down-then-up-then-attack trace; a data-gated check that
+  3 of Branchester's 64 real puppets' own resolved record carries a knock-out threshold (a small
+  minority, as the spec's own 10/82 predicts) and that reading it never panics. fmt, clippy
+  `-D warnings` (workspace, all targets), rustdoc `-D warnings`, `cargo deny check` and the
+  `ss2-game`/`ss2-app` test suites (including the real install data above) all pass. **Split off**:
+  the knock-out animation (item 3) — `ss2-app`'s `puppet_render` has no per-puppet state-driven
+  animation selection yet (every puppet samples one fixed idle pose, module docs there), so
+  switching it to a knock-out clip while `ko` is `Down` is not the simple add the task brief asks
+  for; it needs its own small task once a puppet's render state can read `PuppetRuntime::ko` (the
+  animation name itself, the model scheme's "Any-To-Knock Out"/`PP_KO` transition and the get-up
+  clip, is already in `puppet-legged-sequences.md` section 1 steps 3 and 5).*
 - [ ] **T09-059** · A `.cb` behavior-file reader (states, land/air/water bands by outer distance,
   movers, the `Action` moment's weighted/validity-term/frequency-over-position selection formula —
   `ai.md`, closed by T01-126/the oracle capture T01-434) plus the real **concurrent** evaluation it

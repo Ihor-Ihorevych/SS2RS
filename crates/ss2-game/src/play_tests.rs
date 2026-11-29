@@ -868,6 +868,7 @@ fn a_ranged_enemy_launches_a_real_projectile_that_damages_the_player_on_arrival(
             blast_count: 1,
             projectile: Some(test_projectile(40.0, 180.0)),
         }),
+        knockout: None,
     });
 
     assert_eq!(s.health(), crate::player::NOMINAL_HEALTH);
@@ -916,6 +917,7 @@ fn a_resolved_melee_record_s_own_damage_reaches_the_player() {
             damage: 42.0,
         }),
         shoot: None,
+        knockout: None,
     });
 
     s.update(&PlayInput::default(), DT);

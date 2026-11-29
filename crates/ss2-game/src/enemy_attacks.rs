@@ -153,8 +153,25 @@ impl ShootAttack {
     }
 }
 
+/// `SKnockOutParams` (roadmap T09-058, `docs/re/puppet-legged-sequences.md` section 1): the two
+/// numbers `CheckImpulseForKnockOut`/`StartKO` need once `kop_bCanBeInKO` is set — the reader
+/// below only ever builds one when it is, so there is no separate flag to carry.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KnockOutParams {
+    /// `kop_fKOKickImpulse`: the impulse-vector-length threshold `CheckImpulseForKnockOut` gates
+    /// on (`crate::damage::knockback_impulse_magnitude`'s own units).
+    pub kick_impulse: f32,
+    /// `kop_fKOSleep`: the minimum knock-down time for a living puppet (section 1 step 3's own
+    /// "the wait is ... `max(d, kop_fKOSleep)`"), used here as the whole knock-down wait itself —
+    /// **provisional** (`crate::entities` module docs on `PuppetRuntime::ko`): this engine has no
+    /// transition-animation length to take the other side of that `max` with, so the data's own
+    /// sleep number stands in for the full "down" duration the spec's own test vector already
+    /// shows it usually dominates (0.8 s transition, 2.0 s sleep -> 2.0 s wait).
+    pub sleep: f32,
+}
+
 /// One puppet's own resolved attack numbers (module docs), covering this task's priority slice:
-/// speed, melee, shoot.
+/// speed, melee, shoot, knock-out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EnemyAttackProfile {
     /// [`nominal_speed`]'s own draw, metres/second.
@@ -163,6 +180,10 @@ pub struct EnemyAttackProfile {
     pub melee: Option<MeleeAttack>,
     /// `None` when the puppet's file has no shooting process at all (e.g. a pure melee fighter).
     pub shoot: Option<ShootAttack>,
+    /// `None` when `kop_bCanBeInKO` is unset (72 of 82 legged parameter files,
+    /// `docs/re/puppet-legged-sequences.md` section 1's invariant 2) or no knock-out record at
+    /// all exists (every non-legged/fallback profile): this puppet can never be knocked out.
+    pub knockout: Option<KnockOutParams>,
 }
 
 impl EnemyAttackProfile {
@@ -177,6 +198,7 @@ impl EnemyAttackProfile {
                 damage: profile.attack_damage,
             }),
             shoot: None,
+            knockout: None,
         }
     }
 
@@ -347,6 +369,28 @@ fn first_shoot_process(attack: &ParamObject, vfs: &dyn Vfs) -> Option<ShootAttac
     })
 }
 
+/// `SLeggedPuppetParams.lpp_kopKnockOutParams` (`ep-schema.md`, a direct, uniquely-named member —
+/// unlike [`land_speed_range`]'s positional environment record, [`ParamObject::find`] alone
+/// reaches it). `None` when the member is missing (not a legged puppet, already excluded by
+/// [`resolve_one`]'s own land-speed-range gate) or `kop_bCanBeInKO` is unset/absent (72 of 82
+/// legged files — `docs/re/puppet-legged-sequences.md` section 1): this puppet simply cannot be
+/// knocked out, not a parse failure.
+fn knockout_params(root: &ParamObject) -> Option<KnockOutParams> {
+    let kop = root.find("lpp_kopKnockOutParams")?.as_object()?;
+    let can_be_ko = kop
+        .find("kop_bCanBeInKO")
+        .and_then(ParamValue::as_i64)
+        .unwrap_or(0)
+        != 0;
+    if !can_be_ko {
+        return None;
+    }
+    Some(KnockOutParams {
+        kick_impulse: as_f32(kop, "kop_fKOKickImpulse")?,
+        sleep: as_f32(kop, "kop_fKOSleep")?,
+    })
+}
+
 /// Read one puppet's own [`EnemyAttackProfile`] from its `.ep` file at `params_path`.
 ///
 /// # Errors
@@ -385,6 +429,7 @@ pub fn resolve_one(
         chase_speed: nominal_speed(speed_min, speed_max, id),
         melee,
         shoot,
+        knockout: knockout_params(root),
     })
 }
 

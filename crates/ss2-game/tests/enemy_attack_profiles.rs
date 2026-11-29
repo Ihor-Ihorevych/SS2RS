@@ -37,3 +37,37 @@ fn branchesters_puppets_resolve_their_own_attacks() {
     // panics and never double-counts or drops a puppet.
     assert!(counts.resolved > 0, "at least one legged enemy resolves");
 }
+
+/// Data-gated: roadmap T09-058 — of Branchester's real, resolved puppets, count how many carry
+/// their own knock-out record (`kop_bCanBeInKO` set, `docs/re/puppet-legged-sequences.md` section
+/// 1: "10 of 82 legged parameter files can be knocked out"). Not pinned to an exact number (which
+/// enemies Branchester places is the level's own data), but a sanity check that resolution finds
+/// *some* knock-out-capable puppets without panicking, and that the common case (no knock-out
+/// record) is still the overwhelming majority, matching the spec's own 10/82 split.
+#[test]
+fn some_of_branchesters_resolved_puppets_carry_a_knock_out_record() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let bytes = vfs.read(&VfsPath::new(BRANCHESTER).unwrap()).unwrap();
+
+    let mut world = GameplayWorld::new();
+    world.spawn_level(&bytes).unwrap();
+    world.resolve_enemy_attacks(&vfs, &AiProfile::default());
+
+    let resolved: Vec<_> = world
+        .alive_puppets()
+        .filter_map(|p| p.attack.as_ref())
+        .collect();
+    assert!(!resolved.is_empty());
+    let can_be_ko = resolved.iter().filter(|a| a.knockout.is_some()).count();
+    println!(
+        "{BRANCHESTER}: {can_be_ko}/{} resolved puppets can be knocked out",
+        resolved.len()
+    );
+    // The spec's own ratio (10/82 legged files, about 12%) is a small minority; this is a loose
+    // sanity bound, not a reproduction of Branchester's exact enemy mix.
+    assert!(
+        can_be_ko * 2 < resolved.len(),
+        "knock-out-capable puppets should still be a small minority"
+    );
+}
