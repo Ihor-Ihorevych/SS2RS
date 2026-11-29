@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use super::*;
+use ss2_sim::{Record, RecordValue, Transform};
 use ss2_world::collision::build_static;
 use ss2_world::scene::LevelScene;
 
@@ -336,4 +337,49 @@ fn firing_a_weapon_casts_a_hitscan_ray_or_adds_a_projectile() {
     }
     assert!(exploded, "the rocket must eventually explode");
     assert_eq!(s.projectiles().len(), 0, "consumed by the explosion");
+}
+
+/// T09-001 end to end: a puppet placed directly in front of the player's eye, with 1 point of
+/// health and no armour, is spawned onto the session's own gameplay world (bypassing
+/// `spawn_gameplay_entities`'s `.wld` parsing — a synthetic record is enough here), registered as
+/// a physics collider, then killed by a single Colt pellet fired through the same
+/// [`PlaySession::fire_weapon_shot`] every other shot goes through.
+#[test]
+fn shooting_a_placed_enemy_reduces_its_health_and_kills_it() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+
+    let mut s = session();
+    let cam = s.camera();
+    let ahead = cam.position + cam.forward() * 2.0;
+    let record = Record {
+        placement: Some(Transform::from_translation([ahead.x, ahead.y, ahead.z])),
+        ..Record::new(1, "SLeggedCharacterEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text("Target".into()))
+    .member("CEntity", "1", RecordValue::Int(1))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(1))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(1))
+    .member("SPuppetEntity", "en_slArmor", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_slArmorMax", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1));
+    let report = s.gameplay.spawn_records(&[record]);
+    assert_eq!(report.unknown.len(), 0, "the class is registered");
+    s.physics.set_dynamic(s.gameplay.colliders());
+    assert_eq!(s.gameplay.puppet_count(), 1);
+
+    let mut no_targets: [&mut dyn DamageTarget; 0] = [];
+    let outcome = s
+        .fire_weapon_shot(12, 0.0, 1, false, &vfs, &mut no_targets)
+        .expect("the Colt is a real hitscan weapon");
+    assert_eq!(outcome.hitscan.len(), 1);
+    assert!(
+        outcome.hitscan[0].target.is_some(),
+        "the pellet hit the puppet, not the test room's own geometry"
+    );
+    assert_eq!(
+        s.gameplay.puppet_count(),
+        0,
+        "one point of health does not survive a Colt hit"
+    );
 }

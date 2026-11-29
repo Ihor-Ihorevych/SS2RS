@@ -283,7 +283,13 @@ impl App {
         self.phase = Some(Phase::Loading(Loading::start(self.levels.clone(), id)));
     }
 
-    fn enter_play(&mut self, scene: Arc<LevelScene>, physics: QueryWorld, name: String) {
+    fn enter_play(
+        &mut self,
+        scene: Arc<LevelScene>,
+        physics: QueryWorld,
+        wld_bytes: Vec<u8>,
+        name: String,
+    ) {
         self.controls.release_all();
         // Deathmatch sessions are not modeled yet, so this is always the single-player table
         // (`docs/re/weapon-pickups.md` section 2) — the saw, the zap gun and the Colt.
@@ -302,8 +308,24 @@ impl App {
         // session — the only way to see the feature at all until that console lands.
         let mut debug_draw = DebugDraw::new(4096, 0);
         debug_draw.overlays_mut().set(DebugCategory::Gameplay, true);
+        let mut session = PlaySession::new(scene, physics);
+        // T09-001: the level's own gameplay entities (player start markers, static models, the
+        // world info entity, puppets and item pickups), spawned on load; the procedural test
+        // room has no `.wld` bytes, so there is nothing to spawn for it.
+        if !wld_bytes.is_empty() {
+            match session.spawn_gameplay_entities(&wld_bytes) {
+                Ok(report) => tracing::info!(
+                    entities = report.entities.len(),
+                    unknown_classes = report.unknown.len(),
+                    unknown_records = report.unknown.values().sum::<usize>(),
+                    puppets = session.gameplay().puppet_count(),
+                    "gameplay entities spawned"
+                ),
+                Err(e) => tracing::warn!(error = %e, "gameplay entities not spawned"),
+            }
+        }
         self.phase = Some(Phase::Playing(Box::new(Playing {
-            session: PlaySession::new(scene, physics),
+            session,
             name,
             uploaded: None,
             world: None,
@@ -542,7 +564,9 @@ impl App {
                 if let Some(result) = loading.poll(dt) {
                     let name = loading.name.clone();
                     match result {
-                        Ok((scene, physics)) => self.enter_play(scene, physics, name),
+                        Ok((scene, physics, wld_bytes)) => {
+                            self.enter_play(scene, physics, wld_bytes, name);
+                        }
                         Err(e) => {
                             tracing::warn!("cannot load {name}: {e}");
                             self.phase = Some(Phase::Picking(self.new_picker()));
@@ -736,6 +760,14 @@ impl App {
                     .session
                     .impact_marks()
                     .draw(&mut playing.debug_draw, DebugColor::RED);
+                // T09-001: a debug box per spawned puppet still alive (no real model is bound to
+                // one yet, `ss2_game::entities` module docs, so `draw_puppets` always falls back
+                // to the box today).
+                debug_viz::draw_puppets(
+                    &mut playing.debug_draw,
+                    playing.session.gameplay().puppet_markers(),
+                    DebugColor::GREEN,
+                );
                 debug_lines = playing.debug_draw.lines().to_vec();
                 // T09-008: the main view's own field of view (`docs/re/weapon-view.md` section
                 // summary point 5) needs the window's aspect ratio, widened and clamped there.

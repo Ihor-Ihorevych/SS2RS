@@ -18,19 +18,21 @@ use ss2_core::math::{Quat, Vec2, Vec3};
 use ss2_physics::controller::{WalkConfig, WalkInput, Walker};
 use ss2_physics::query::QueryWorld;
 use ss2_render_api::{Camera, Projection};
+use ss2_sim::SpawnReport;
 use ss2_vfs::Vfs;
 use ss2_world::scene::LevelScene;
 
 use crate::debug_viz::ImpactMarks;
+use crate::entities::{GameplayError, GameplayWorld};
 use crate::freefly::{FreeFlyCamera, FreeFlyConfig, FreeFlyInput};
 use crate::hitscan::ScatterLcg;
 use crate::player_view::{PlayerView, PlayerViewInput, main_view_fov_y};
-use crate::projectile::{DamageTarget, Explosion, ProjectileWorld, TargetId};
+use crate::projectile::{self, DamageTarget, Explosion, ProjectileWorld, TargetId};
 use crate::weapon_fire::{self, FireOutcome, Placement};
 
-/// The player's own [`TargetId`] (T09-035: there is only one puppet in the world right now, so
-/// this is the only value a shot's own `owner`/`damage_multiplier`-vs-owner comparison ever sees;
-/// a real puppet roster would hand out distinct ids instead).
+/// The player's own [`TargetId`] (T09-035; T09-001 gives the spawned puppets their own distinct
+/// ids, derived from their [`ss2_sim::EntityId`], so `0` stays free for the player — nothing a
+/// level spawns can ever collide with it).
 pub const PLAYER_TARGET: TargetId = TargetId(0);
 
 /// The scatter generator's own fixed seed (`crate::hitscan` module docs: the original's own
@@ -101,6 +103,10 @@ pub struct PlaySession {
     /// [`PlaySession::fire_weapon_shot`] fires and per [`Explosion`] [`PlaySession::update`]
     /// records, aged in sim seconds, not wall time; see [`PlaySession::impact_marks`].
     impact_marks: ImpactMarks,
+    /// The level's own gameplay entities (T09-001): the class registry, the spawned puppets'
+    /// damage roster and their stand-in physics colliders. Empty until
+    /// [`PlaySession::spawn_gameplay_entities`] is called.
+    gameplay: GameplayWorld,
 }
 
 impl PlaySession {
@@ -125,9 +131,34 @@ impl PlaySession {
             scatter_rng: ScatterLcg::new(SCATTER_SEED),
             last_explosions: Vec::new(),
             impact_marks: ImpactMarks::new(),
+            gameplay: GameplayWorld::new(),
         };
         session.respawn();
         session
+    }
+
+    /// Spawn the level's own gameplay entities (T09-001: player start markers, static models,
+    /// the world info entity, puppets/enemies as health-and-team bodies, item pickups) from the
+    /// level's raw `.wld` bytes, and register the spawned puppets' colliders with this session's
+    /// own [`PlaySession::fire_weapon_shot`]/[`PlaySession::update`] physics world so a hitscan
+    /// ray or an explosion can actually touch them. Call once, right after [`PlaySession::new`],
+    /// before the first [`PlaySession::update`]; calling it again adds a second roster on top of
+    /// the first (reload with a fresh [`PlaySession`] instead).
+    ///
+    /// # Errors
+    /// The bytes could not be read into records ([`crate::entities::GameplayError`]).
+    pub fn spawn_gameplay_entities(
+        &mut self,
+        wld_bytes: &[u8],
+    ) -> Result<SpawnReport, GameplayError> {
+        let report = self.gameplay.spawn_level(wld_bytes)?;
+        self.physics.set_dynamic(self.gameplay.colliders());
+        Ok(report)
+    }
+
+    /// The level's own gameplay entities (T09-001): puppet roster, counts, colliders.
+    pub fn gameplay(&self) -> &GameplayWorld {
+        &self.gameplay
     }
 
     /// Advance by `dt` seconds.
@@ -139,16 +170,29 @@ impl PlaySession {
         // explosions (below) add fresh ones at age 0 — otherwise a mark recorded this frame would
         // immediately lose part of its own first second.
         self.impact_marks.advance(dt);
-        // T09-035: every live projectile flies regardless of walk/fly mode; there are no puppets
-        // yet, so `targets` is empty and an explosion can only ever have `direct_hit: None`.
+        // T09-035/T09-001: every live projectile flies regardless of walk/fly mode, reading the
+        // level's own puppets (if any have been spawned, `spawn_gameplay_entities`) for homing
+        // and the owner's own collider; the explosions it returns are then applied to those same
+        // puppets (`projectile::apply_explosion`) once the read-only borrow above has ended.
         self.last_explosions = if dt > 0.0 {
+            let targets = self.gameplay.damage_target_refs();
             self.projectiles
-                .step(dt, &self.physics, self.scene.gravity, &[])
+                .step(dt, &self.physics, self.scene.gravity, &targets)
         } else {
             Vec::new()
         };
         for explosion in &self.last_explosions {
             self.impact_marks.record(explosion.position);
+        }
+        if !self.last_explosions.is_empty() {
+            let mut targets = self.gameplay.damage_targets_mut();
+            for explosion in &self.last_explosions {
+                projectile::apply_explosion(explosion, &mut targets);
+            }
+            drop(targets);
+            if self.gameplay.sync_deaths() > 0 {
+                self.physics.set_dynamic(self.gameplay.colliders());
+            }
         }
         if input.toggle_fly {
             self.mode = match self.mode {
@@ -353,9 +397,12 @@ impl PlaySession {
     /// not the muzzle), as [`PLAYER_TARGET`] with no serious-damage multiplier (`1.0`: the
     /// power-up is not modelled yet) and no collider of its own to exclude (the player is not a
     /// [`ss2_physics::query::DynamicCollider`] of this session's own collision world — there is
-    /// nothing to exclude). A hitscan weapon casts its rays and damages whatever `targets` its pellets hit;
-    /// a projectile weapon is added to [`PlaySession::projectiles`], stepped from the next
-    /// [`PlaySession::update`] on.
+    /// nothing to exclude). A hitscan weapon casts its rays and damages whatever `targets` its
+    /// pellets hit, plus (T09-001) every living puppet this session's own
+    /// [`PlaySession::spawn_gameplay_entities`] spawned — `targets` is for a caller that tracks
+    /// further damageables of its own; a dead puppet is destroyed (deferred) and its collider
+    /// dropped before this call returns. A projectile weapon is added to
+    /// [`PlaySession::projectiles`], stepped from the next [`PlaySession::update`] on.
     ///
     /// # Errors
     /// `weapon_index` is not a weapon [`crate::weapon_fire::fire_kind`] recognises, or its data
@@ -374,6 +421,13 @@ impl PlaySession {
             position: camera.position,
             orientation: camera.rotation,
         };
+        // T09-001: the session's own puppets are always in the fight, on top of whatever
+        // `targets` the caller tracks itself (disjoint fields of `self`, borrowed separately so
+        // this does not conflict with `&self.physics`/`&mut self.projectiles` below).
+        let mut all_targets = self.gameplay.damage_targets_mut();
+        for t in targets.iter_mut() {
+            all_targets.push(&mut **t);
+        }
         let outcome = weapon_fire::fire_weapon(
             weapon_index,
             fire_power,
@@ -387,8 +441,12 @@ impl PlaySession {
             vfs,
             &self.physics,
             &mut self.projectiles,
-            targets,
+            &mut all_targets,
         )?;
+        drop(all_targets);
+        if self.gameplay.sync_deaths() > 0 {
+            self.physics.set_dynamic(self.gameplay.colliders());
+        }
         // T09-039: a fading mark at every hitscan pellet's own end point — the hit point, or the
         // ray's full range when nothing was hit (`crate::hitscan::HitscanHit::point` docs); marking
         // a miss's own end point too is a simplification (module docs), not a limitation of the

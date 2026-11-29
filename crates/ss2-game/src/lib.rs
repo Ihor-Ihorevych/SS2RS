@@ -5,6 +5,7 @@ pub mod campaign;
 pub mod cheats;
 pub mod debug_viz;
 pub mod difficulty;
+pub mod entities;
 pub mod fall_damage;
 pub mod freefly;
 pub mod hitscan;
