@@ -803,3 +803,120 @@ fn enemy_attacks_on_the_player_are_deterministic() {
     let b = build_and_run();
     assert_eq!(a, b, "identical input must give an identical trace");
 }
+
+// ---- T09-048: per-enemy attack richness --------------------------------------------------------
+
+use crate::enemy_attacks::{EnemyAttackProfile, ShootAttack};
+use crate::projectile::{Pair, ProjectileClass};
+
+/// A straight-flying, non-homing projectile class with only a direct-hit amount (module docs on
+/// `crate::projectile`: not loaded from any real file here — a small, deliberately simple test
+/// fixture).
+fn test_projectile(direct_damage: f32, flying_speed: f32) -> ProjectileClass {
+    ProjectileClass {
+        falls_under_gravity: false,
+        homing: false,
+        add_shooter_velocity: false,
+        flying_speed,
+        life_time: 5.0,
+        // Long enough to cover this test's own short flight: otherwise the sweep test would
+        // touch the shooting puppet's own collider (the launch position starts exactly there)
+        // on the very first step, exploding harmlessly next to the shooter instead of ever
+        // reaching the player.
+        ignore_launcher_period: 1.0,
+        dont_explode_period: 0.0,
+        explodes_on_first_touch: true,
+        direct_damage: Pair::flat(direct_damage),
+        area_damage: Pair::flat(0.0),
+        damage_hotspot: Pair::flat(0.0),
+        damage_falloff: Pair::flat(0.0),
+        damage_type: DamageType::Unset,
+        range_damage_owner_multiplier: 1.0,
+        direct_damage_owner_multiplier: 1.0,
+        stop_seeking_distance: 0.0,
+        seeking_angular_velocity_deg: 0.0,
+        min_power_seeking_ratio: 0.0,
+    }
+}
+
+/// End to end (T09-048, priority slice item 2): a shoot-only enemy's own `AttackKind::Shoot`
+/// spawns a real [`crate::projectile::ProjectileSpawn`] into [`PlaySession::projectiles`], which
+/// then flies and, once it arrives at the player, damages them through T09-003's own
+/// [`crate::player::PlayerVitals::receive`] path (`PlaySession::apply_damage_to_player`, shared
+/// with a melee hit) — not a direct, same-tick damage application the way a melee hit is.
+#[test]
+fn a_ranged_enemy_launches_a_real_projectile_that_damages_the_player_on_arrival() {
+    let mut s = session();
+    let cam = s.camera();
+    // 3 m straight ahead; flying at 180 m/s, one projectile step (1/60 s) covers exactly that
+    // gap, so the hit is not a question of a lucky radius: it lands essentially on the player.
+    let origin = cam.position + cam.forward() * 3.0;
+    let id = spawn_test_puppet(&mut s, 80, origin);
+    s.gameplay.puppet_mut(id).unwrap().attack = Some(EnemyAttackProfile {
+        chase_speed: 0.0,
+        melee: None,
+        shoot: Some(ShootAttack {
+            start_distance: -1.0,
+            wait_before: 0.0,
+            aim_time: 0.0,
+            wait_after: 0.0,
+            blast_count: 1,
+            projectile: Some(test_projectile(40.0, 180.0)),
+        }),
+    });
+
+    assert_eq!(s.health(), crate::player::NOMINAL_HEALTH);
+    assert_eq!(s.projectiles().len(), 0);
+
+    // Tick 1: the shot fires (fresh `AiState`, the shoot's own gate is always open) and a real
+    // projectile is launched — no damage yet, it has not flown anywhere.
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.projectiles().len(), 1, "a real projectile was launched");
+    assert_eq!(
+        s.health(),
+        crate::player::NOMINAL_HEALTH,
+        "still travelling"
+    );
+
+    // Tick 2: `ProjectileWorld::step` moves it the full 3 m gap in one step and
+    // `PlaySession::update`'s own proximity check (`ProjectileWorld::detonate_near`) then finds
+    // it within `ENEMY_SHOT_HIT_RADIUS` of the player and applies its damage.
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(
+        s.projectiles().len(),
+        0,
+        "it arrived and was consumed, not left flying"
+    );
+    assert_eq!(
+        (s.health(), s.armor()),
+        (crate::player::NOMINAL_HEALTH - 40.0, 0.0),
+        "the full direct-damage amount, no armour to split it with"
+    );
+    assert_eq!(s.deaths(), 0);
+}
+
+/// A melee-capable enemy's own resolved record (not the shared `AiProfile`) sets the damage a
+/// melee hit actually deals (`AttackKind::Melee`'s own path, still the direct, same-tick
+/// application T09-041 already had).
+#[test]
+fn a_resolved_melee_record_s_own_damage_reaches_the_player() {
+    let mut s = session();
+    let cam = s.camera();
+    let close = cam.position + cam.forward() * 1.0;
+    let id = spawn_test_puppet(&mut s, 81, close);
+    s.gameplay.puppet_mut(id).unwrap().attack = Some(EnemyAttackProfile {
+        chase_speed: 0.0,
+        melee: Some(crate::enemy_attacks::MeleeAttack {
+            range: 3.0,
+            damage: 42.0,
+        }),
+        shoot: None,
+    });
+
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(
+        (s.health(), s.armor()),
+        (crate::player::NOMINAL_HEALTH - 42.0, 0.0),
+        "the puppet's own resolved melee damage (42), not the shared profile's 15"
+    );
+}

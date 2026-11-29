@@ -34,32 +34,40 @@
 //! ## The state machine
 //!
 //! [`AiPhase::Idle`] (no visible foe) · [`AiPhase::Chase`] (visible, farther than
-//! [`AiProfile::attack_range`]: step straight toward the foe in the horizontal (X/Z) plane only
+//! [`Engagement::engage_range`]: step straight toward the foe in the horizontal (X/Z) plane only
 //! — `brain-movement.md` section 2.1's own "horizontal distance to the foe, the vertical axis
 //! ignored"; no ground-following, no gravity, that is T07-013/T09-045's navmesh job — by at most
-//! `chase_speed * dt`, clamped so the puppet stops exactly at the attack range rather than
+//! `chase_speed * dt`, clamped so the puppet stops exactly at the engage range rather than
 //! overshooting and jittering) · [`AiPhase::Attack`] (visible, within range: stand still, pace
-//! one attack per [`AiProfile::attack_cooldown`]).
+//! one attack per [`Engagement::attack_cooldown`]). [`step`] itself only ever moves the puppet and
+//! paces a generic "may it attack now" signal — **which** attack fires (melee or a ranged shot,
+//! T09-048's own per-enemy numbers, `crate::enemy_attacks`) is decided by the caller
+//! ([`crate::entities::GameplayWorld::think_ai`]) from the current distance, just before and just
+//! after calling [`step`], since that decision needs the puppet's own resolved attack record,
+//! which this module does not depend on (`crate::enemy_attacks` depends on this module's
+//! [`AiProfile`] for its own fallback, so the dependency cannot run the other way).
 //!
-//! ## Provisional numbers (labelled — none of this is measured, `enemy-runtime-behavior.md`'s
-//! own open questions)
+//! ## Perception stays shared; speed/range/damage no longer do
 //!
-//! [`AiProfile::chase_speed`] (8.5) is **Kleer's own** `pep_fSpeedMin`
-//! (`enemy-runtime-behavior.md` section 3's worked table; `GetDeclaredNominalVelocity` draws a
-//! random point in `[SpeedMin, SpeedMax)` per puppet for its life — using the low end for every
-//! puppet here is a simplification, not the real per-puppet draw). [`AiProfile::attack_range`]
-//! and [`AiProfile::attack_damage`] (3 m / 15) are Kleer's own `Slash` melee band (`ai.md`'s
-//! worked example, section "Worked example: Kleer"). **Every puppet uses this one shared
-//! profile today** — reading each enemy's own `.cb`/`.ep` attack record is T09-048's job.
-//! [`AiProfile::attack_cooldown`] (1 s) and [`AiProfile::eye_height`] (1 m) have no source at
-//! all: a placeholder pace and a person-sized guess, like `crate::entities::PUPPET_COLLIDER_RADIUS`.
+//! [`AiProfile`] (sight range, field of view, eye height, and — **provisional**, labelled, none
+//! of it measured — a fallback chase speed/attack range/damage/cooldown) is still the one shared
+//! profile for **perception**, and the **fallback** attack numbers for a puppet whose own `.ep`
+//! record does not resolve (`crate::enemy_attacks::EnemyAttackProfile::fallback`). A puppet that
+//! *does* resolve its own record no longer uses [`AiProfile::chase_speed`]/`attack_range`/
+//! `attack_damage` at all — [`Engagement`] carries whichever numbers actually apply to it this
+//! tick (T09-048). [`AiProfile::attack_cooldown`] (1 s) and [`AiProfile::eye_height`] (1 m) have
+//! no source at all: a placeholder pace and a person-sized guess, like
+//! `crate::entities::PUPPET_COLLIDER_RADIUS`.
 //!
 //! ## Damage
 //!
-//! An attack now actually hurts the player (T09-006): `crate::play::PlaySession::update` feeds
-//! each [`AttackEvent`] into `crate::player::PlayerVitals::receive` (T09-003: the unified
-//! [`crate::damage::receive_damage`] pipeline — the difficulty-scaled armour split and the
-//! knockback impulse) and respawns the player at once on a fatal hit.
+//! An attack now actually hurts the player (T09-006): `crate::play::PlaySession::update` reads
+//! each [`AttackEvent`]'s [`AttackKind`] — a melee hit goes through
+//! `crate::player::PlayerVitals::receive` (T09-003's unified [`crate::damage::receive_damage`]
+//! pipeline, exactly as T09-041 left it) directly; a ranged shot (T09-048) spawns a real
+//! projectile into `crate::projectile::ProjectileWorld` instead, which then damages the player
+//! once it arrives (`crate::play` module docs on why that is not a sweep-based touch like a
+//! puppet's own).
 
 use ss2_core::math::Vec3;
 use ss2_physics::query::{ColliderId, SpatialQuery};
@@ -137,13 +145,47 @@ impl AiProfile {
     }
 }
 
-/// One puppet's attack this tick (module docs: logged, not yet applied to the player).
+/// One puppet's attack this tick (module docs: "Damage").
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AttackEvent {
     /// The attacking puppet.
     pub attacker: EntityId,
-    /// The raw damage (before any difficulty/armour split; module docs).
-    pub damage: f32,
+    /// What kind of attack it is, and the data that kind needs.
+    pub kind: AttackKind,
+}
+
+/// Which attack fired (module docs: "Damage"; `crate::enemy_attacks` is where each kind's own
+/// numbers are resolved from the puppet's `.ep` file, or from the fallback profile).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AttackKind {
+    /// A melee blast: `mb_slDamage`, already resolved (T09-041's old shared number, or T09-048's
+    /// own per-enemy `CMeleeBlast`).
+    Melee {
+        /// The raw damage (before any difficulty/armour split; module docs).
+        damage: f32,
+    },
+    /// A shooting process's own blast(s) (T09-048): the projectile class to launch, at fire power
+    /// 0 (`enemy-runtime-behavior.md` section 5), and how many blasts to launch at once (the CGS
+    /// chain's own per-shot animation timing between them is not modelled, module docs).
+    Shoot {
+        /// The first blast's own projectile class (already resolved;
+        /// `crate::enemy_attacks::ShootAttack::projectile`).
+        projectile: crate::projectile::ProjectileClass,
+        /// `crate::enemy_attacks::ShootAttack::blast_count`.
+        blast_count: u32,
+    },
+}
+
+/// What [`step`] needs to move and pace one puppet this tick, resolved by the caller from either
+/// its own `.ep` attack record or the fallback profile (module docs: "Perception stays shared").
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Engagement {
+    /// Straight-line chase speed, metres/second.
+    pub chase_speed: f32,
+    /// How close counts as "in range" to stop and attack, metres.
+    pub engage_range: f32,
+    /// Seconds between attacks, for whichever kind the caller is about to fire.
+    pub attack_cooldown: f32,
 }
 
 /// The nearest visible player's position, if any of `player_positions` is seen in full from
@@ -179,15 +221,17 @@ pub fn choose_target<S: SpatialQuery>(
 /// `target` position [`choose_target`] found. The state machine's own distance is the
 /// **horizontal** (X/Z) distance between the two, `brain-movement.md` section 2.1's own rule
 /// ("the horizontal distance to the foe ... the vertical axis is ignored") — so a puppet
-/// converges to exactly [`AiProfile::attack_range`] on the ground and stays at its own height,
+/// converges to exactly [`Engagement::engage_range`] on the ground and stays at its own height,
 /// whatever its eye height or the foe's. Returns the puppet's new position and whether an attack
-/// fired this tick. `dt` must be finite and positive, or nothing changes and no attack fires.
+/// fired this tick — **which** attack is the caller's own job (module docs), since this function
+/// only ever sees the one [`Engagement`] already chosen for the current distance. `dt` must be
+/// finite and positive, or nothing changes and no attack fires.
 #[must_use]
 pub fn step(
     state: &mut AiState,
     position: Vec3,
     target: Option<Vec3>,
-    profile: &AiProfile,
+    engagement: &Engagement,
     dt: f32,
 ) -> (Vec3, bool) {
     if !dt.is_finite() || dt <= 0.0 || !position.is_finite() {
@@ -203,18 +247,18 @@ pub fn step(
         target_position.z - position.z,
     );
     let distance = delta.length();
-    if distance <= profile.attack_range {
+    if distance <= engagement.engage_range {
         state.phase = AiPhase::Attack;
         state.attack_cooldown -= dt;
         if state.attack_cooldown <= 0.0 {
-            state.attack_cooldown = profile.attack_cooldown;
+            state.attack_cooldown = engagement.attack_cooldown;
             return (position, true);
         }
         return (position, false);
     }
     state.phase = AiPhase::Chase;
-    let remaining = (distance - profile.attack_range).max(0.0);
-    let step_len = (profile.chase_speed * dt).min(remaining);
+    let remaining = (distance - engagement.engage_range).max(0.0);
+    let step_len = (engagement.chase_speed * dt).min(remaining);
     if step_len <= 0.0 || distance <= 1e-6 {
         return (position, false);
     }
@@ -379,13 +423,11 @@ mod tests {
 
     // ---- the state machine ------------------------------------------------------------------
 
-    fn profile() -> AiProfile {
-        AiProfile {
+    fn profile() -> Engagement {
+        Engagement {
             chase_speed: 10.0,
-            attack_range: 3.0,
-            attack_damage: 15.0,
+            engage_range: 3.0,
             attack_cooldown: 1.0,
-            ..AiProfile::default()
         }
     }
 
@@ -416,7 +458,7 @@ mod tests {
         assert_eq!(state.phase, AiPhase::Attack, "the puppet must reach range");
         let final_distance = (target - position).length();
         assert!(
-            (final_distance - p.attack_range).abs() < 1e-3,
+            (final_distance - p.engage_range).abs() < 1e-3,
             "stopped exactly at the attack range, not short or overshooting: {final_distance}"
         );
     }

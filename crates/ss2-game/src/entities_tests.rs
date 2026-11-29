@@ -352,7 +352,6 @@ use crate::items::PlayerPickups;
 use crate::player::PlayerVitals;
 use crate::weapon_data::AmmoKind;
 use crate::weapon_switch::{AutoChangeWeapon, OwnedWeapons, PlayerWeapons};
-use ss2_vfs::Vfs as _;
 
 fn no_weapons_player() -> PlayerWeapons {
     let vfs = ss2_vfs::MemoryVfs::from_files([]).unwrap();
@@ -539,4 +538,154 @@ fn branchester_s_items_are_spawned_and_counted_per_kind() {
         world.item_count() > 0,
         "the level has no recognised items at all"
     );
+}
+
+// ---- T09-048: per-enemy attack richness -------------------------------------------------------
+
+use crate::ai::AttackKind;
+use crate::enemy_attacks::{EnemyAttackProfile, MeleeAttack, ShootAttack};
+use crate::projectile::{Pair, ProjectileClass};
+use ss2_physics::query::QueryWorld;
+
+fn no_gravity_projectile(direct_damage: f32) -> ProjectileClass {
+    ProjectileClass {
+        falls_under_gravity: false,
+        homing: false,
+        add_shooter_velocity: false,
+        flying_speed: 50.0,
+        life_time: 5.0,
+        ignore_launcher_period: 0.0,
+        dont_explode_period: 0.0,
+        explodes_on_first_touch: true,
+        direct_damage: Pair::flat(direct_damage),
+        area_damage: Pair::flat(0.0),
+        damage_hotspot: Pair::flat(0.0),
+        damage_falloff: Pair::flat(0.0),
+        damage_type: DamageType::Unset,
+        range_damage_owner_multiplier: 1.0,
+        direct_damage_owner_multiplier: 1.0,
+        stop_seeking_distance: 0.0,
+        seeking_angular_velocity_deg: 0.0,
+        min_power_seeking_ratio: 0.0,
+    }
+}
+
+/// A resolved profile with both a melee record (range 3) and a shoot record (always available,
+/// `MIN_SHOOT_COOLDOWN`'s own floor pacing) — `enemy-runtime-behavior.md` section 1's own worked
+/// examples all have exactly this shape (a melee band plus a behavior-wide shot).
+fn melee_and_shoot_profile() -> EnemyAttackProfile {
+    EnemyAttackProfile {
+        chase_speed: 0.0,
+        melee: Some(MeleeAttack {
+            range: 3.0,
+            damage: 15.0,
+        }),
+        shoot: Some(ShootAttack {
+            start_distance: -1.0,
+            wait_before: 0.0,
+            aim_time: 0.0,
+            wait_after: 0.0,
+            blast_count: 1,
+            projectile: Some(no_gravity_projectile(40.0)),
+        }),
+    }
+}
+
+/// T09-048's own "chosen band/selection rule" (`crate::enemy_attacks` module docs): melee inside
+/// its own range for a melee-capable enemy; a shoot-only enemy (no melee record at all) gets a
+/// real ranged attack instead, within its own process's gate — the fresh `AiState` fires at once
+/// (no cooldown debt), so each case is checked on the very first `think_ai` call.
+#[test]
+fn melee_fires_for_a_melee_capable_enemy_and_shoot_for_a_shoot_only_one() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+
+    // A melee-capable enemy (module docs on `crate::enemy_attacks`: `engage_range` is the melee
+    // range whenever a melee record exists at all, so this one always melees in this slice, even
+    // though it also has a shooting process — a documented limitation, not a bug).
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(200, 100, 100, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
+    world.puppet_mut(id).unwrap().attack = Some(melee_and_shoot_profile());
+    let close = [Vec3::new(2.0, 0.0, 0.0)]; // inside the 3 m melee range
+    let attacks = world.think_ai(&physics, &close, &profile, 1.0 / 60.0);
+    assert_eq!(attacks.len(), 1);
+    assert_eq!(
+        attacks[0].kind,
+        AttackKind::Melee { damage: 15.0 },
+        "2 m is inside the melee blast's own radius"
+    );
+
+    // A shoot-only enemy (no melee record: a flyer or a turret, `enemy-runtime-tables.md`'s
+    // `harpy`/`kungfumaster`): its own `engage_range` is the shoot process's own gate distance.
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(201, 100, 100, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
+    world.puppet_mut(id).unwrap().attack = Some(EnemyAttackProfile {
+        melee: None,
+        ..melee_and_shoot_profile()
+    });
+    let far = [Vec3::new(15.0, 0.0, 0.0)]; // well past where any melee range would be
+    let attacks = world.think_ai(&physics, &far, &profile, 1.0 / 60.0);
+    assert_eq!(attacks.len(), 1);
+    match attacks[0].kind {
+        AttackKind::Shoot {
+            blast_count,
+            projectile,
+        } => {
+            assert_eq!(blast_count, 1);
+            assert_eq!(projectile.direct_damage.at_zero, 40.0);
+        }
+        other => panic!("expected a shot from a shoot-only enemy, got {other:?}"),
+    }
+}
+
+/// A puppet whose own record never resolved (`PuppetRuntime::attack` stays `None`) keeps
+/// T09-041's exact old behaviour: always the one shared profile's melee numbers.
+#[test]
+fn an_unresolved_puppet_keeps_the_shared_fallback_profile() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile {
+        attack_damage: 99.0,
+        ..AiProfile::default()
+    };
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(201, 100, 100, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
+    assert!(world.puppet(id).unwrap().attack.is_none());
+
+    let close = [Vec3::new(1.0, 0.0, 0.0)];
+    let attacks = world.think_ai(&physics, &close, &profile, 1.0 / 60.0);
+    assert_eq!(attacks.len(), 1);
+    assert_eq!(attacks[0].kind, AttackKind::Melee { damage: 99.0 });
+}
+
+/// Determinism (module docs on `crate::enemy_attacks`): a resolved melee+shoot profile run
+/// through several ticks of chasing and attacking gives an identical trace of attack kinds every
+/// time.
+#[test]
+fn attack_kind_selection_is_deterministic() {
+    let run = || {
+        let physics = QueryWorld::new();
+        let profile = AiProfile::default();
+        let mut world = GameplayWorld::new();
+        let report = world.spawn_records(&[puppet_record(202, 100, 100, 0, 0)]);
+        let id = report.entities[0].1.unwrap();
+        world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, -10.0);
+        world.puppet_mut(id).unwrap().attack = Some(EnemyAttackProfile {
+            chase_speed: 8.0,
+            ..melee_and_shoot_profile()
+        });
+        let target = [Vec3::new(0.0, 0.0, 0.0)];
+        let mut kinds = Vec::new();
+        for _ in 0..180 {
+            let attacks = world.think_ai(&physics, &target, &profile, 1.0 / 60.0);
+            kinds.extend(attacks.iter().map(|a| a.kind));
+        }
+        kinds
+    };
+    assert_eq!(run(), run(), "identical input must give an identical trace");
 }

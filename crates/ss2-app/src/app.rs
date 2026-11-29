@@ -338,6 +338,16 @@ impl App {
                 ),
                 Err(e) => tracing::warn!(error = %e, "gameplay entities not spawned"),
             }
+            // T09-048: each puppet's own attacks from its `.ep` file, instead of the one shared
+            // profile every enemy used before.
+            if let Some(vfs) = self.levels.vfs() {
+                let counts = session.resolve_enemy_attacks(vfs);
+                tracing::info!(
+                    resolved = counts.resolved,
+                    fallback = counts.fallback,
+                    "enemy attacks resolved"
+                );
+            }
         }
         self.phase = Some(Phase::Playing(Box::new(Playing {
             session,
