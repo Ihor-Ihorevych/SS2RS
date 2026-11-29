@@ -41,7 +41,7 @@ use ss2_core::math::{Quat, Vec3};
 use ss2_physics::ballistics::{ignore_collider, ray_hit};
 use ss2_physics::query::{ColliderId, SpatialQuery};
 
-use crate::projectile::{DamageTarget, DamageType, TargetId};
+use crate::projectile::{DamageHit, DamageTarget, DamageType, TargetId};
 
 /// One hitscan weapon's own data (`docs/re/hitscan-shot.md` sections 1-2; loaded by
 /// [`crate::hitscan_data::load_hitscan_for_weapon`]).
@@ -170,6 +170,11 @@ pub struct HitscanHit {
     /// The [`TargetId`] actually touched and damaged, if the collider hit matched one of the
     /// `targets` [`fire_hitscan`] was given.
     pub target: Option<TargetId>,
+    /// Whether this pellet's own hit was fatal (T09-003; `false` for a pellet that hit nothing a
+    /// [`DamageTarget`] owns, or that dealt 0 resolved damage) — a caller builds a
+    /// `crate::damage::KillCredit` from this plus [`Self::target`] and its own knowledge of the
+    /// weapon's damage type and the shooter's own [`TargetId`].
+    pub killed: bool,
 }
 
 /// Fire one shot of `class`: every pellet (module docs: a single centre-line ray each), scattered
@@ -177,14 +182,17 @@ pub struct HitscanHit {
 /// ray's collider resolves to (section 5.1 step 5's damage record, `amount = trunc(class.damage *
 /// damage_multiplier)` — truncated toward zero, matching section 5.3's own rounding rule exactly;
 /// a pellet that hits nothing a [`DamageTarget`] owns does not call
-/// [`DamageTarget::receive_damage`] at all). `owner_exclude` is the shooter's own collider, if it
-/// has one in `world` (excluded from every pellet's ray, `QueryFilter::exclude`); `rng` supplies
-/// every pellet's own `(u1, u2)` pair, in pellet order.
+/// [`DamageTarget::receive_damage`] at all). `owner` is the shooter's own [`TargetId`] (T09-003:
+/// the hit's own dealer, for kill credit and the knockback direction, which is this pellet's own
+/// travel direction); `owner_exclude` is the shooter's own collider, if it has one in `world`
+/// (excluded from every pellet's ray, `QueryFilter::exclude`); `rng` supplies every pellet's own
+/// `(u1, u2)` pair, in pellet order.
 #[allow(clippy::too_many_arguments)]
 pub fn fire_hitscan(
     class: &ScatterClass,
     origin: Vec3,
     orientation: Quat,
+    owner: TargetId,
     owner_exclude: Option<ColliderId>,
     damage_multiplier: f32,
     rng: &mut dyn ScatterRng,
@@ -218,12 +226,20 @@ pub fn fire_hitscan(
                 .find(|t| t.collider_id() == c)
                 .map(|t| t.target_id())
         });
+        let mut killed = false;
         if let Some(id) = target {
             let amount = (class.damage * damage_multiplier).trunc();
             if amount != 0.0
                 && let Some(t) = targets.iter_mut().find(|t| t.target_id() == id)
             {
-                t.receive_damage(amount, class.damage_type);
+                let hit = DamageHit {
+                    amount,
+                    damage_type: class.damage_type,
+                    dealer: owner,
+                    direction,
+                    point,
+                };
+                killed = t.receive_damage(hit);
             }
         }
         hits.push(HitscanHit {
@@ -233,6 +249,7 @@ pub fn fire_hitscan(
             point,
             distance,
             target,
+            killed,
         });
     }
     hits

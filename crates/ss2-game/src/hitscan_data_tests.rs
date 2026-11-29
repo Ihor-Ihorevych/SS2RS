@@ -142,7 +142,7 @@ fn a_loaded_auto_shotgun_fires_its_own_pellet_count() {
     let class = load_hitscan_for_weapon(&vfs, AUTO_SHOTGUN, false).unwrap();
 
     use crate::hitscan::{ScatterLcg, fire_hitscan};
-    use crate::projectile::DamageTarget;
+    use crate::projectile::{DamageTarget, TargetId};
     use ss2_core::math::{Quat, Vec3};
     use ss2_physics::query::{PhysMaterialId, QueryWorld};
     use ss2_physics::spatial::TriMesh;
@@ -164,6 +164,7 @@ fn a_loaded_auto_shotgun_fires_its_own_pellet_count() {
         &class,
         Vec3::ZERO,
         Quat::IDENTITY,
+        TargetId(0),
         None,
         1.0,
         &mut rng,

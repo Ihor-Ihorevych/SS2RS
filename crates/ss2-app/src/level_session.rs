@@ -834,7 +834,7 @@ mod tests {
     #[test]
     fn enemies_are_drawn_and_a_dead_one_s_model_is_removed() {
         use ss2_game::entities::GameplayWorld;
-        use ss2_game::projectile::{DamageTarget, DamageType};
+        use ss2_game::projectile::{DamageHit, DamageTarget, DamageType, TargetId};
 
         let dir = ss2_testkit::require_game_data!();
         let game = GameData::open(&dir).unwrap();
@@ -885,7 +885,13 @@ mod tests {
                 .iter_mut()
                 .find(|t| t.target_id() == drawn_target_id)
                 .expect("the puppet's own damage target");
-            target.receive_damage(2_147_483_647.0, DamageType::from_raw(11));
+            target.receive_damage(DamageHit {
+                amount: 2_147_483_647.0,
+                damage_type: DamageType::from_raw(11),
+                dealer: TargetId(0),
+                direction: Vec3::ZERO,
+                point: Vec3::ZERO,
+            });
         }
         world.sync_deaths();
         assert!(world.puppet(drawn_id).is_none(), "the puppet is now dead");

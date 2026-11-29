@@ -29,8 +29,10 @@
 //!
 //! ## Damage
 //!
-//! [`PuppetRuntime`] implements [`DamageTarget`]: health and
-//! armour live here, not in the entity model's own property store, because
+//! [`PuppetRuntime`] implements [`DamageTarget`] (the hitscan/explosion entry point,
+//! `crate::hitscan`/`crate::projectile`) and [`crate::damage::DamageReceiver`] (what
+//! [`crate::damage::receive_damage`], T09-003's own unified pipeline, reads and writes): health
+//! and armour live here, not in the entity model's own property store, because
 //! [`GameplayWorld::damage_targets_mut`] must hand out several simultaneous `&mut dyn
 //! DamageTarget` (one per puppet) to [`crate::weapon_fire::fire_weapon`]/
 //! [`crate::projectile::apply_explosion`], which a single `&mut EntityModel` cannot do (every
@@ -39,20 +41,20 @@
 //! roster once at spawn (in the behaviour-less `init` sense: there is no `Behavior` here at all,
 //! since a class with no constructor is inert data, `docs/ENTITIES.md`).
 //!
-//! The armour-absorption split ([`apply_armor_split`]) is `docs/re/puppet-damage.md`'s formula:
-//! armour absorbs `floor(D * 2/3)` of a hit, the rest goes to health; when armour cannot cover its
-//! share the shortfall comes out of health too, so health+armour together always lose exactly
-//! `D`. The kill sentinel (`2_147_483_647`) zeroes both directly, bypassing the split. Death
-//! destroys the entity, **deferred**: [`GameplayWorld::sync_deaths`] calls
-//! [`EntityModel::destroy`] (which only takes effect at the end of the tick,
-//! `docs/ENTITIES.md`) and then flushes.
-//!
-//! [`apply_damage_to_player`] is the other side of the same formula: `docs/re/puppet-damage.md`
-//! reads `dif_fPlayerDamageMultiplier` as the damage **the player takes**, already implemented as
-//! [`crate::difficulty::Modifiers::scale_damage_to_player`] — this function scales the raw hit by
-//! that multiplier first, then runs the same armour split. **T09-006** (`crate::player`) is the
-//! player's own vitals this function mutates, called from an enemy's attack in
-//! [`crate::play::PlaySession::update`].
+//! The armour-absorption split ([`apply_armor_split`]) is `docs/re/puppet-damage.md` section 2's
+//! formula: armour absorbs `floor(D * 2/3)` of a hit, the rest goes to health; when armour cannot
+//! cover its share the shortfall comes out of health too, so health+armour together always lose
+//! exactly `D`. The kill sentinel (`2_147_483_647`) zeroes both directly, bypassing the split.
+//! This is still the one place that formula is written, but it is no longer called directly: both
+//! [`PuppetRuntime`]'s own `receive_damage` and [`crate::player::PlayerVitals`]'s now go through
+//! [`crate::damage::receive_damage`] (T09-003), which runs the rest of section 1's order of
+//! operations around it — the enemy-vs-enemy multiplier, `GetReceiveDamageMultiplier`, the floor
+//! to a minimum of 1, the sniper multiplier, knockback and the fatal-hit signal a caller turns
+//! into kill credit — before calling this split exactly once. [`apply_damage_to_player`] is kept
+//! as the T09-001-era standalone helper (still tested on its own) but is no longer the player's
+//! own live path; see `crate::damage`/`crate::player` module docs. Death destroys the entity,
+//! **deferred**: [`GameplayWorld::sync_deaths`] calls [`EntityModel::destroy`] (which only takes
+//! effect at the end of the tick, `docs/ENTITIES.md`) and then flushes.
 
 use std::collections::BTreeMap;
 
@@ -66,10 +68,11 @@ use ss2_sim::{
 };
 
 use crate::ai::{AiProfile, AiState, AttackEvent};
+use crate::damage::{self, DamageReceiver, Dealer};
 use crate::difficulty::Modifiers;
 use crate::items::{self, ItemEffect, PickedUp, PlayerPickups};
 use crate::player::PlayerVitals;
-use crate::projectile::{DamageTarget, DamageType, TargetId};
+use crate::projectile::{DamageHit, DamageTarget, TargetId};
 use crate::weapon_switch::PlayerWeapons;
 
 /// The puppet's own collision test shape, a sphere (**provisional**, like
@@ -78,8 +81,10 @@ use crate::weapon_switch::PlayerWeapons;
 pub const PUPPET_COLLIDER_RADIUS: f32 = 0.6;
 
 /// `docs/re/puppet-entity-classes.md` section 7: the kill-all/Serious-Bomb sentinel that bypasses
-/// the armour split and zeroes health and armour directly.
-const KILL_SENTINEL: f32 = 2_147_483_647.0;
+/// the armour split and zeroes health and armour directly. `pub(crate)` so
+/// [`crate::damage`] can re-export the same constant for a caller building a
+/// [`crate::damage::Damage`], rather than defining a second copy of the same spec'd number.
+pub(crate) const KILL_SENTINEL: f32 = 2_147_483_647.0;
 
 /// `en_baAlignment`/`ep_baAlignment` (`docs/re/puppet-entity-classes.md` section 3, group
 /// "Identity..."): the Team component. `Other` keeps a raw value the four named ones do not cover
@@ -197,6 +202,46 @@ pub struct PuppetRuntime {
     pub alive: bool,
     /// This puppet's own AI state (T09-041: perception, target choice, idle/chase/attack).
     pub ai: AiState,
+    /// `CMiscPupeptParams.mpp_fSniperDamageMultiplier` (`docs/re/puppet-record-members.md`
+    /// section 7): default 1.0; **not yet read from the puppet's own `.ep` params file**
+    /// ([`PuppetRuntime::params_path`] is a raw string this crate has no `.ep`/`CMiscPupeptParams`
+    /// reader for yet) — a follow-up, not a guess. [`DamageReceiver::sniper_multiplier`].
+    pub sniper_multiplier: f32,
+}
+
+impl DamageReceiver for PuppetRuntime {
+    fn health(&self) -> f32 {
+        self.health
+    }
+
+    fn armor(&self) -> f32 {
+        self.armor
+    }
+
+    fn set_health_armor(&mut self, health: f32, armor: f32) {
+        self.health = health.max(0.0);
+        self.armor = armor.max(0.0);
+    }
+
+    fn is_alive(&self) -> bool {
+        self.alive
+    }
+
+    fn set_alive(&mut self, alive: bool) {
+        self.alive = alive;
+    }
+
+    fn alignment(&self) -> Alignment {
+        self.alignment
+    }
+
+    fn is_player(&self) -> bool {
+        false
+    }
+
+    fn sniper_multiplier(&self) -> f32 {
+        self.sniper_multiplier
+    }
 }
 
 impl DamageTarget for PuppetRuntime {
@@ -212,13 +257,30 @@ impl DamageTarget for PuppetRuntime {
         self.position
     }
 
-    fn receive_damage(&mut self, amount: f32, _damage_type: DamageType) {
+    /// Runs `hit` through [`crate::damage::receive_damage`] (module docs on the armour split,
+    /// `crate::damage` module docs on the pipeline itself) and applies any resulting knockback to
+    /// [`Self::position`] directly, since this engine's puppets have no velocity to apply a real
+    /// impulse to. **Chosen**: the only dealer a live hit can name today is the player
+    /// ([`crate::play::PLAYER_TARGET`]), who is never [`Alignment::Evil`], so the enemy-vs-enemy
+    /// branch and the co-op divisor are exercised by `crate::damage`'s own unit tests, not through
+    /// this call site, until a real AI-vs-AI dealer or a co-op session exists.
+    fn receive_damage(&mut self, hit: DamageHit) -> bool {
         if !self.alive {
-            return;
+            return false;
         }
-        if apply_armor_split(amount, &mut self.health, &mut self.armor) {
-            self.alive = false;
+        let damage = damage::Damage {
+            amount: hit.amount,
+            damage_type: hit.damage_type,
+            dealer: Dealer::Puppet(hit.dealer),
+            direction: hit.direction,
+            point: hit.point,
+        };
+        let ctx = damage::ReceiveContext::single_player(1.0);
+        let outcome = damage::receive_damage(&damage, Some(Alignment::Good), self, &ctx);
+        if let Some(knockback) = outcome.knockback {
+            self.position += knockback;
         }
+        outcome.died
     }
 }
 
@@ -571,6 +633,7 @@ impl GameplayWorld {
                     alignment,
                     alive: health > 0.0,
                     ai: AiState::default(),
+                    sniper_multiplier: 1.0,
                 },
             );
         }

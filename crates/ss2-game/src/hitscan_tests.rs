@@ -130,6 +130,7 @@ fn the_auto_shotgun_fires_seven_pellets_spread_within_its_own_cone() {
         &AUTO_SHOTGUN,
         Vec3::new(0.0, 0.0, 10.0),
         Quat::IDENTITY,
+        TargetId(0),
         None,
         1.0,
         &mut rng,
@@ -152,12 +153,14 @@ fn the_auto_shotgun_fires_seven_pellets_spread_within_its_own_cone() {
     assert!(hits[0].point != hits[1].point || hits[0].direction != hits[1].direction);
 }
 
-/// A target standing right in front of the ray.
+/// A target standing right in front of the ray. `dies` (T09-003) configures what
+/// [`DamageTarget::receive_damage`] reports back, for the kill-credit tests below.
 struct Dummy {
     id: TargetId,
     collider: ColliderId,
     position: Vec3,
-    received: Vec<(f32, DamageType)>,
+    received: Vec<(f32, DamageType, TargetId, Vec3)>,
+    dies: bool,
 }
 impl DamageTarget for Dummy {
     fn target_id(&self) -> TargetId {
@@ -169,8 +172,10 @@ impl DamageTarget for Dummy {
     fn position(&self) -> Vec3 {
         self.position
     }
-    fn receive_damage(&mut self, amount: f32, damage_type: DamageType) {
-        self.received.push((amount, damage_type));
+    fn receive_damage(&mut self, hit: DamageHit) -> bool {
+        self.received
+            .push((hit.amount, hit.damage_type, hit.dealer, hit.direction));
+        self.dies
     }
 }
 
@@ -184,6 +189,7 @@ fn the_colt_hits_a_wall_at_the_right_point_and_deals_no_damage_with_no_target() 
         &COLT,
         origin,
         Quat::IDENTITY,
+        TargetId(0),
         None,
         1.0,
         &mut rng,
@@ -220,6 +226,7 @@ fn a_hitscan_pellet_damages_the_target_it_hits_truncated_toward_zero() {
         collider: target_collider,
         position: Vec3::new(0.0, 0.0, -5.0),
         received: Vec::new(),
+        dies: false,
     };
     let mut rng = ScatterLcg::new(7);
     // damage 10.5, multiplier 2.5 -> 26.25, truncated toward zero -> 26.
@@ -232,6 +239,7 @@ fn a_hitscan_pellet_damages_the_target_it_hits_truncated_toward_zero() {
         &class,
         Vec3::ZERO,
         Quat::IDENTITY,
+        TargetId(0),
         None,
         2.5,
         &mut rng,
@@ -239,7 +247,53 @@ fn a_hitscan_pellet_damages_the_target_it_hits_truncated_toward_zero() {
         &mut targets,
     );
     assert_eq!(hits[0].target, Some(TargetId(1)));
-    assert_eq!(dummy.received, vec![(26.0, DamageType::Bullet)]);
+    assert_eq!(
+        dummy.received,
+        vec![(26.0, DamageType::Bullet, TargetId(0), Vec3::NEG_Z)]
+    );
+    assert!(!hits[0].killed, "the dummy answered false");
+}
+
+/// T09-003: a pellet that hits a target reporting back `true` from `receive_damage` sets the
+/// returned `HitscanHit::killed`, so a caller (`crate::weapon_fire::fire_weapon`) can build kill
+/// credit from it.
+#[test]
+fn a_fatal_pellet_sets_the_hitscan_hit_s_own_killed_flag() {
+    use ss2_physics::query::DynamicCollider;
+    use ss2_physics::spatial::Layers;
+
+    let mut world = QueryWorld::new();
+    let target_collider = ColliderId(5);
+    world.set_dynamic(vec![DynamicCollider {
+        id: target_collider,
+        layers: Layers::ALL,
+        shape: ss2_physics::query::Shape::Sphere { radius: 1.0 },
+        position: Vec3::new(0.0, 0.0, -5.0),
+        material: PhysMaterialId(0),
+    }]);
+    let mut dummy = Dummy {
+        id: TargetId(1),
+        collider: target_collider,
+        position: Vec3::new(0.0, 0.0, -5.0),
+        received: Vec::new(),
+        dies: true,
+    };
+    let mut rng = ScatterLcg::new(7);
+    let mut targets: [&mut dyn DamageTarget; 1] = [&mut dummy];
+    let hits = fire_hitscan(
+        &COLT,
+        Vec3::ZERO,
+        Quat::IDENTITY,
+        TargetId(42),
+        None,
+        1.0,
+        &mut rng,
+        &world,
+        &mut targets,
+    );
+    assert_eq!(hits[0].target, Some(TargetId(1)));
+    assert!(hits[0].killed);
+    assert_eq!(dummy.received[0].2, TargetId(42), "the shooter's own id");
 }
 
 #[test]
@@ -263,6 +317,7 @@ fn the_excluded_collider_is_never_hit() {
         &COLT,
         Vec3::ZERO,
         Quat::IDENTITY,
+        TargetId(0),
         Some(shooter),
         1.0,
         &mut rng,
@@ -282,6 +337,7 @@ fn firing_the_same_shot_twice_with_the_same_seed_gives_the_same_result() {
         &AUTO_SHOTGUN,
         Vec3::new(1.0, 0.0, 5.0),
         Quat::IDENTITY,
+        TargetId(0),
         None,
         1.0,
         &mut rng_a,
@@ -294,6 +350,7 @@ fn firing_the_same_shot_twice_with_the_same_seed_gives_the_same_result() {
         &AUTO_SHOTGUN,
         Vec3::new(1.0, 0.0, 5.0),
         Quat::IDENTITY,
+        TargetId(0),
         None,
         1.0,
         &mut rng_b,
@@ -313,6 +370,7 @@ fn a_miss_reaches_the_full_range() {
         &COLT,
         Vec3::ZERO,
         Quat::IDENTITY,
+        TargetId(0),
         None,
         1.0,
         &mut rng,
