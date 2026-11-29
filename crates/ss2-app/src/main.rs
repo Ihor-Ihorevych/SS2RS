@@ -11,6 +11,7 @@ mod level_session;
 mod play;
 mod play_input;
 mod profiling;
+mod puppet_render;
 mod screenshot;
 mod state;
 mod viewmodel;

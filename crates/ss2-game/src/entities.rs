@@ -16,13 +16,16 @@
 //! leaves) recognised and placed but inert — **no AI, no model/mesh binding, no item pickup
 //! effects**: those are explicitly out of scope and left for follow-up tasks.
 //!
-//! **Not bound from the record** (left at the property's default, honestly, rather than guessed):
-//! a static model's or puppet's actual mesh — the `.wld` only stores a handle to an internal model
-//! configuration object, not a file path, and a puppet's visual model lives in its `.ep` params
-//! file, neither of which this slice resolves. [`GameplayWorld::colliders`] and the debug-draw
-//! wiring (`crate::debug_viz::draw_puppets`) therefore always fall back to a debug box for a
-//! puppet today; the "already has the model" branch is implemented (and tested) but never fires
-//! until a follow-up binds a real model path.
+//! **Not bound from the record**: a static model's actual mesh — the `.wld` only stores a handle
+//! to an internal model configuration object, not a file path (`CStaticModelEntity.6`), which this
+//! slice does not resolve; a static model is already drawn by the level loader's own static
+//! batches (T04-049, `ss2_world::load`), so no debug box ever stood in for one anyway. **A
+//! puppet's own visual model is bound as of T09-040**: [`PuppetRuntime::params_path`] is the raw
+//! `en_pppPuppetParams`/`ep_pppPuppetParams` string this module reads straight off the record
+//! (pure data, no I/O here); `ss2-app` (which has the VFS and the GPU this crate does not) follows
+//! it to the puppet's own `.ep` file, resolves `SPuppetBodyParams.pbp_pmcModel` and draws it at
+//! [`PuppetRuntime::model_transform`], falling back to [`crate::debug_viz::draw_puppets`]'s debug
+//! box only for a puppet whose model could not be resolved or loaded.
 //!
 //! ## Damage
 //!
@@ -54,13 +57,13 @@
 
 use std::collections::BTreeMap;
 
-use ss2_core::math::Vec3;
+use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, Shape};
 use ss2_physics::spatial::Layers;
 use ss2_sim::wld_records::{WldRecordError, world_records};
 use ss2_sim::{
     ClassDesc, ClassError, ClassId, ClassSpec, Classes, EntityId, EntityModel, MemberKey,
-    PropertyDesc, PropertyType, PropertyValue, Record, SimpleWorld, SpawnReport, World,
+    PropertyDesc, PropertyType, PropertyValue, Record, SimpleWorld, SpawnReport, Transform, World,
 };
 
 use crate::difficulty::Modifiers;
@@ -161,7 +164,7 @@ pub fn apply_damage_to_player(
 /// One spawned puppet's live damage state: `docs/ENTITIES.md`'s "Health, Armour... link to the
 /// model" component, held outside the entity model's own property store (module docs) so several
 /// puppets can be handed out as `&mut dyn DamageTarget` at once.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PuppetRuntime {
     /// The spawned entity.
     pub entity: EntityId,
@@ -169,6 +172,17 @@ pub struct PuppetRuntime {
     collider_id: ColliderId,
     /// Where the puppet is (world placement at spawn; this slice has no AI to move it).
     pub position: Vec3,
+    /// The same spawn placement as [`Self::position`], as a model-to-world matrix (T09-040): a
+    /// model draw needs the rotation too, which a bare point does not carry.
+    pub model_transform: Mat4,
+    /// The puppet's own `.ep` parameters file (`en_pppPuppetParams`/`ep_pppPuppetParams`,
+    /// `docs/re/ep.md`, `docs/re/puppet-record-members.md`), read straight off the record
+    /// (T09-040): `None` when the record stores no path (not expected of the retail data,
+    /// `docs/re/wld-entities.md`'s "11,420 links, all resolve", but a synthetic/test record may
+    /// have none). Resolving it to a model and drawing it is `ss2-app`'s job (this crate has no
+    /// VFS or GPU): `crate::debug_viz::draw_puppets` keeps the debug box for whatever that fails
+    /// to resolve or load.
+    pub params_path: Option<String>,
     /// Current health.
     pub health: f32,
     /// Current armour.
@@ -232,6 +246,14 @@ fn bind_common(spec: ClassSpec) -> ClassSpec {
 
 fn leaf(classes: &mut Classes, name: &str, parent: ClassId) -> Result<ClassId, ClassError> {
     classes.register(ClassSpec::new(ClassDesc::new(name).extends(parent)))
+}
+
+/// `t` as a model-to-world matrix (T09-040): the same `(rotation, translation)` pair
+/// [`PuppetRuntime::position`] already reads the translation from, kept separate because a model
+/// draw needs the rotation too and every existing reader of `position` only wants the point.
+fn transform_matrix(t: &Transform) -> Mat4 {
+    let [x, y, z, w] = t.rotation;
+    Mat4::from_rotation_translation(Quat::from_xyzw(x, y, z, w), Vec3::from_array(t.translation))
 }
 
 /// The five concrete puppet movement classes placed in the retail data
@@ -333,7 +355,12 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
             .property(PropertyDesc::new("health_max", PropertyType::F32))
             .property(PropertyDesc::new("armor", PropertyType::F32))
             .property(PropertyDesc::new("armor_max", PropertyType::F32))
-            .property(PropertyDesc::new("alignment", PropertyType::I32));
+            .property(PropertyDesc::new("alignment", PropertyType::I32))
+            // T09-040: the puppet's own `.ep` parameters file, an external reference
+            // (`docs/re/ep.md`, `docs/re/wld-entities.md`) that `ss2_sim::record::to_property`
+            // already converts to plain text for a `Text` property, the same way a `Text`
+            // property reads any other file reference.
+            .property(PropertyDesc::new("params_path", PropertyType::Text));
         let spec = bind_common(ClassSpec::new(desc))
             .bind("health", MemberKey::named("SPuppetEntity", "en_slHealth"))
             .bind(
@@ -348,6 +375,10 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
             .bind(
                 "alignment",
                 MemberKey::named("SPuppetEntity", "en_baAlignment"),
+            )
+            .bind(
+                "params_path",
+                MemberKey::named("SPuppetEntity", "en_pppPuppetParams"),
             );
         classes.register(spec)?
     };
@@ -440,6 +471,15 @@ impl GameplayWorld {
         }
     }
 
+    /// `None` when the property is missing, not text, or stores an empty string (T09-040: a
+    /// puppet's own `.ep` path, or no path at all).
+    fn property_text(&self, id: EntityId, name: &str) -> Option<String> {
+        match self.model.get(id, name) {
+            Ok(PropertyValue::Text(v)) if !v.is_empty() => Some(v),
+            _ => None,
+        }
+    }
+
     /// Spawn one entity per `records` (`EntityModel::spawn_records`'s own order and rules), then
     /// build the puppet damage roster from whatever spawned as a [`GameClasses::puppet`]
     /// (`registry.is_a`, so every concrete movement leaf counts). Existing puppets are kept;
@@ -461,11 +501,17 @@ impl GameplayWorld {
             })
             .collect();
         for id in puppet_ids {
-            let position = self
+            let transform = self
                 .model
                 .world_transform(id)
-                .map(|t| Vec3::new(t.translation[0], t.translation[1], t.translation[2]))
-                .unwrap_or(Vec3::ZERO);
+                .unwrap_or(Transform::IDENTITY);
+            let position = Vec3::new(
+                transform.translation[0],
+                transform.translation[1],
+                transform.translation[2],
+            );
+            let model_transform = transform_matrix(&transform);
+            let params_path = self.property_text(id, "params_path");
             let health = self.property_f32(id, "health");
             let armor = self.property_f32(id, "armor");
             let alignment = Alignment::from_raw(self.property_i32(id, "alignment"));
@@ -480,6 +526,8 @@ impl GameplayWorld {
                     target_id: TargetId(id.to_u64() + 1),
                     collider_id: ColliderId(id.to_u64()),
                     position,
+                    model_transform,
+                    params_path,
                     health,
                     armor,
                     alignment,
@@ -574,15 +622,12 @@ impl GameplayWorld {
             .map(|p| p.position)
     }
 
-    /// Every living puppet's position, paired with whether it already has a real model to draw
-    /// (always `false` in this slice — `crate::debug_viz::draw_puppets`'s own docs on why — kept
-    /// as a pair rather than a bare position so a follow-up that binds a real model only needs to
-    /// change what this method computes, not its callers).
-    pub fn puppet_markers(&self) -> impl Iterator<Item = (Vec3, bool)> + '_ {
-        self.puppets
-            .values()
-            .filter(|p| p.alive)
-            .map(|p| (p.position, false))
+    /// Every living puppet (T09-040): position, world transform and `.ep` path, for `ss2-app` to
+    /// resolve and draw a real model with (it has the VFS and the GPU this crate does not),
+    /// falling back to `crate::debug_viz::draw_puppets`'s debug box for any it could not resolve
+    /// or load.
+    pub fn alive_puppets(&self) -> impl Iterator<Item = &PuppetRuntime> + '_ {
+        self.puppets.values().filter(|p| p.alive)
     }
 
     /// The puppet spawned from record/entity `id`, if it is still alive.

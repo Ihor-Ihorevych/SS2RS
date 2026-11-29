@@ -62,13 +62,11 @@ pub fn draw_projectiles(debug: &mut DebugDraw, projectiles: &ProjectileWorld, co
 /// matching [`crate::entities::PUPPET_COLLIDER_RADIUS`]'s own provisional size).
 const PUPPET_BOX_HALF: f32 = crate::entities::PUPPET_COLLIDER_RADIUS;
 
-/// A debug box at every spawned puppet's own position (roadmap T09-001): the task asks to draw a
-/// spawned puppet with its real model when the level scene already has one, otherwise this debug
-/// box. No puppet's model is bound to a level-scene mesh yet (`crate::entities` module docs: a
-/// puppet's visual model lives in its `.ep` params file, not resolved by this slice), so every
-/// puppet draws as a box today; `has_model` is `false` for all of them, kept as a parameter
-/// rather than hard-coded so a future binding only has to change its own call site, not this
-/// drawing code.
+/// A debug box at every spawned puppet's own position, for whichever puppet `has_model` is
+/// `false` for: `ss2-app` (T09-040) resolves and draws a real model for a puppet whose own `.ep`
+/// file (`crate::entities::PuppetRuntime::params_path`) names one it can load, and passes `true`
+/// for exactly those; this box is the fallback for the rest (no path at all, or a model this
+/// crate could not resolve or upload) — never both for the same puppet.
 pub fn draw_puppets(
     debug: &mut DebugDraw,
     puppets: impl Iterator<Item = (Vec3, bool)>,
@@ -333,8 +331,8 @@ mod tests {
             [(Vec3::new(1.0, 2.0, 3.0), false), (Vec3::ZERO, true)].into_iter(),
             DebugColor::GREEN,
         );
-        // `aabb` draws 12 edges; the puppet with a model (nothing to draw yet, module docs)
-        // contributes none.
+        // `aabb` draws 12 edges; the puppet with a model (drawn by `ss2-app` instead, module
+        // docs) contributes none to this debug-only draw list.
         assert_eq!(d.line_count(), 12);
         let mut off = DebugDraw::new(10_000, 16);
         draw_puppets(

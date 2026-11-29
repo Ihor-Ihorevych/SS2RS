@@ -1,4 +1,4 @@
-use ss2_core::math::Vec3;
+use ss2_core::math::{Mat4, Vec3};
 use ss2_sim::{Record, RecordValue, Transform, World};
 
 use crate::difficulty::{Difficulty, DifficultyTable};
@@ -157,6 +157,36 @@ fn spawning_a_puppet_record_builds_its_damage_roster_entry_at_its_world_placemen
     let colliders = world.colliders();
     assert_eq!(colliders.len(), 1);
     assert_eq!(colliders[0].position, puppet.position);
+}
+
+#[test]
+fn a_puppet_s_params_path_and_model_transform_are_read_from_the_record() {
+    let mut world = GameplayWorld::new();
+    let record = puppet_record(9, 100, 100, 0, 0).member(
+        "SPuppetEntity",
+        "en_pppPuppetParams",
+        RecordValue::File("Content/SeriousSam2/Databases/Puppets/Enemies/Kleer.ep".into()),
+    );
+    let report = world.spawn_records(&[record]);
+    let id = report.entities[0].1.unwrap();
+    let puppet = world.puppet(id).unwrap();
+    assert_eq!(
+        puppet.params_path.as_deref(),
+        Some("Content/SeriousSam2/Databases/Puppets/Enemies/Kleer.ep")
+    );
+    assert_eq!(
+        puppet.model_transform,
+        Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0)),
+        "no rotation in this record, so the matrix is a plain translation"
+    );
+    assert_eq!(world.alive_puppets().count(), 1);
+
+    // A record with no parameter file at all (should not happen in the retail data,
+    // `docs/re/wld-entities.md`) reads as `None`, not an empty string.
+    let bare = puppet_record(10, 100, 100, 0, 0);
+    let report = world.spawn_records(&[bare]);
+    let id = report.entities[0].1.unwrap();
+    assert_eq!(world.puppet(id).unwrap().params_path, None);
 }
 
 #[test]

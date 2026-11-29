@@ -175,6 +175,11 @@ pub(crate) struct WorldUpload {
     pub(crate) report: UploadReport,
     static_batches: Vec<WorldBatch>,
     attachments: Vec<AttachmentDraw>,
+    /// The level's own animated placements, posed at time 0 (T04-048, same draws [`upload_skinned`]
+    /// built): [`Renderer::set_skinned`] replaces the whole skinned pool too, so T09-040's puppet
+    /// models (drawn in the same pool, appended after these) are resent together with these every
+    /// time the puppet roster changes, without rebuilding the level's own part from scratch.
+    pub(crate) base_skinned: Vec<SkinnedDraw>,
 }
 
 /// How a material's alpha is drawn: blending is drawn as a cutout until the renderer sorts transparent surfaces.
@@ -264,7 +269,10 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
     }
     let attachments = prepare_attachments(renderer, scene, &textures, &mut report)?;
     set_world_with_attachments(renderer, scene, &batches, &attachments, 0.0)?;
-    upload_skinned(renderer, scene, &textures, &mut report)?;
+    let base_skinned = upload_skinned(renderer, scene, &textures, &mut report)?;
+    renderer
+        .set_skinned(base_skinned.clone())
+        .map_err(|e| e.to_string())?;
     // The sky's faces are textures of the scene like any other (stand-ins included).
     let sky = scene.sky.map(|sky| SkyBatch {
         faces: sky.faces.map(|f| f.map(|t| textures[t as usize])),
@@ -279,6 +287,7 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
         report,
         static_batches: batches,
         attachments,
+        base_skinned,
     })
 }
 
@@ -424,18 +433,21 @@ fn culling_bounds(model: &ss2_world::scene::SkinnedModelData) -> Aabb {
         .unwrap_or_else(|| Aabb::new(Vec3::ZERO, Vec3::ZERO))
 }
 
-/// Put the animated placements on the GPU (RFC 0013 amendment 8): one skinned mesh per part of each animated model,
-/// and one skinned draw per part of each placement, in placement order, then part order (the order [`pose_skinned`]
-/// relies on), each posed by its own placement's player ([`ss2_world::scene::SkinnedInstance::animation`]) at time
-/// 0 (RFC 0013 amendment 9, T04-048). A lit placement's own lightmap goes on every one of its draws whose part has
-/// lightmap UVs, drawn full bright like a lightmapped static batch (RFC 0013 amendment 10, T04-047); a part
-/// without them (its model has none at all) is drawn by the flat light, as before.
+/// Build (and upload the meshes of) the level's own animated placements (RFC 0013 amendment 8): one skinned mesh
+/// per part of each animated model, and one skinned draw per part of each placement, in placement order, then part
+/// order (the order [`pose_skinned`] relies on), each posed by its own placement's player
+/// ([`ss2_world::scene::SkinnedInstance::animation`]) at time 0 (RFC 0013 amendment 9, T04-048). A lit placement's
+/// own lightmap goes on every one of its draws whose part has lightmap UVs, drawn full bright like a lightmapped
+/// static batch (RFC 0013 amendment 10, T04-047); a part without them (its model has none at all) is drawn by the
+/// flat light, as before. Returns the draws without putting them on the GPU: [`upload`] does that (T09-040: so a
+/// caller can append more skinned draws — a level's puppets — to the same list before the one [`Renderer::set_skinned`]
+/// call the renderer allows).
 fn upload_skinned(
     renderer: &mut Renderer,
     scene: &LevelScene,
     textures: &[TextureHandle],
     report: &mut UploadReport,
-) -> Result<(), String> {
+) -> Result<Vec<SkinnedDraw>, String> {
     let mut meshes = Vec::with_capacity(scene.skinned_models.len());
     for model in &scene.skinned_models {
         let handles = model
@@ -476,7 +488,7 @@ fn upload_skinned(
     }
     report.skinned_instances = scene.skinned_instances.len();
     report.skinned_draws = draws.len();
-    renderer.set_skinned(draws).map_err(|e| e.to_string())
+    Ok(draws)
 }
 
 /// Pose every animated placement `time` seconds into its own player ([`ss2_world::scene::SkinnedInstance::animation`],
@@ -484,7 +496,7 @@ fn upload_skinned(
 /// with `Renderer::set_bone_palette`, so two placements of the same model started at different times (or one held
 /// at its first frame, [`ss2_world::scene::AnimationPlayer::held`]) show different moments — unlike before T04-048,
 /// when every placement of a model shared the model's one default-animation clock. Returns how many draws were
-/// posed; none if the renderer's skinned draws are not the ones [`upload`] made for `scene`.
+/// posed; none if the renderer's skinned draws are not (at least) the ones [`upload`] made for `scene`.
 ///
 /// # Errors
 /// When the renderer refuses a palette (the scene was validated, so this means a GPU-side mismatch).
@@ -498,7 +510,10 @@ pub(crate) fn pose_skinned(
         .iter()
         .map(|i| scene.skinned_models[i.model as usize].parts.len())
         .sum();
-    if expected == 0 || renderer.skinned_count() != expected {
+    // `<`, not `!=`: T09-040 may have appended more skinned draws after this scene's own (a
+    // level's puppets, in the same one-pool `Renderer::set_skinned`), which this function never
+    // touches — it only poses indices `0..expected`, this scene's own, exactly as before.
+    if expected == 0 || renderer.skinned_count() < expected {
         return Ok(0);
     }
     let mut draw = 0;
@@ -550,6 +565,36 @@ pub(crate) fn take_level_screenshot(
     let mut renderer = Renderer::new_offscreen(size).map_err(|e| e.to_string())?;
     let uploaded = upload(&mut renderer, &scene)?;
     let report = &uploaded.report;
+    // T09-040: spawn the level's gameplay entities (puppets among them, T09-001) and bind each
+    // puppet's own model, the same as the interactive app's `enter_play`/`App::redraw`, so a
+    // screenshot actually shows the level's enemies instead of only its static geometry.
+    let wld_bytes = game.vfs().read(&info.wld).unwrap_or_default();
+    let mut gameplay = ss2_game::entities::GameplayWorld::new();
+    let mut puppets_total = 0;
+    let mut puppets_resolved = 0;
+    if !wld_bytes.is_empty() {
+        match gameplay.spawn_level(&wld_bytes) {
+            Ok(spawn_report) => {
+                let (draws, _puppet_draws, puppet_report) = crate::puppet_render::rebuild(
+                    &mut renderer,
+                    game.vfs(),
+                    &gameplay,
+                    &mut crate::puppet_render::PuppetModelCache::new(),
+                    &uploaded.base_skinned,
+                );
+                renderer.set_skinned(draws).map_err(|e| e.to_string())?;
+                puppets_total = puppet_report.total;
+                puppets_resolved = puppet_report.resolved;
+                tracing::info!(
+                    entities = spawn_report.entities.len(),
+                    puppets = puppets_total,
+                    puppet_models = puppets_resolved,
+                    "gameplay entities spawned"
+                );
+            }
+            Err(e) => tracing::warn!(error = %e, "gameplay entities not spawned"),
+        }
+    }
     let camera = start_camera(&scene);
     let fog = scene.fog_at(camera.position);
     renderer.set_fog(fog).map_err(|e| e.to_string())?;
@@ -581,6 +626,8 @@ pub(crate) fn take_level_screenshot(
         hazes = scene.hazes.len(),
         fog = ?fog,
         blooms = ?blooms,
+        puppets = puppets_total,
+        puppet_models = puppets_resolved,
         out = %out.display(),
         "level screenshot saved"
     );
@@ -778,6 +825,88 @@ mod tests {
         assert_eq!(pose_skinned(&mut renderer, &plain, 1.0).unwrap(), 0);
         upload(&mut renderer, &plain).unwrap();
         assert_eq!(pose_skinned(&mut renderer, &room, 1.0).unwrap(), 0);
+    }
+
+    /// Data-gated, headless (an offscreen renderer, no window): the real `2_3_branchester`'s own
+    /// enemies draw with a real model (T09-040), appended after the level's own skinned draws,
+    /// and killing one whose model was resolved removes its draw the next time
+    /// `puppet_render::rebuild` runs. Skips without `SS2_DATA_DIR` or a GPU adapter.
+    #[test]
+    fn enemies_are_drawn_and_a_dead_one_s_model_is_removed() {
+        use ss2_game::entities::GameplayWorld;
+        use ss2_game::projectile::{DamageTarget, DamageType};
+
+        let dir = ss2_testkit::require_game_data!();
+        let game = GameData::open(&dir).unwrap();
+        let info = game.find("2_3_branchester").unwrap();
+        let scene = game.load(info, &mut |_| {}).unwrap();
+        let mut renderer = match Renderer::new_offscreen((160, 90)) {
+            Ok(r) => r,
+            Err(RenderError::NoAdapter(reason)) => {
+                eprintln!("SKIPPED (no GPU adapter): {reason}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let uploaded = upload(&mut renderer, &scene).unwrap();
+        let wld_bytes = game.vfs().read(&info.wld).unwrap();
+        let mut world = GameplayWorld::new();
+        world.spawn_level(&wld_bytes).unwrap();
+        assert!(world.puppet_count() > 0, "the level has puppets");
+
+        let mut cache = crate::puppet_render::PuppetModelCache::new();
+        let (draws, puppet_draws, report) = crate::puppet_render::rebuild(
+            &mut renderer,
+            game.vfs(),
+            &world,
+            &mut cache,
+            &uploaded.base_skinned,
+        );
+        assert!(
+            report.resolved > 0,
+            "at least one of Branchester's enemies should draw with a real model"
+        );
+        assert!(
+            draws.len() > uploaded.base_skinned.len(),
+            "the puppets' own draws are appended after the level's own"
+        );
+        renderer.set_skinned(draws.clone()).unwrap();
+        assert_eq!(renderer.skinned_count(), draws.len());
+
+        // Kill one puppet whose model was resolved; its draw must be gone the next rebuild.
+        let drawn = world
+            .alive_puppets()
+            .find(|p| puppet_draws.has_model(p.entity))
+            .expect("at least one resolved puppet to kill");
+        let (drawn_id, drawn_target_id) = (drawn.entity, drawn.target_id());
+        {
+            let mut targets = world.damage_targets_mut();
+            let target = targets
+                .iter_mut()
+                .find(|t| t.target_id() == drawn_target_id)
+                .expect("the puppet's own damage target");
+            target.receive_damage(2_147_483_647.0, DamageType::from_raw(11));
+        }
+        world.sync_deaths();
+        assert!(world.puppet(drawn_id).is_none(), "the puppet is now dead");
+
+        let (draws2, puppet_draws2, report2) = crate::puppet_render::rebuild(
+            &mut renderer,
+            game.vfs(),
+            &world,
+            &mut cache,
+            &uploaded.base_skinned,
+        );
+        assert!(
+            !puppet_draws2.has_model(drawn_id),
+            "the dead puppet's draw is removed"
+        );
+        assert_eq!(report2.total, report.total - 1);
+        assert!(
+            draws2.len() < draws.len(),
+            "fewer draws once the dead puppet's own model draws are gone"
+        );
+        renderer.set_skinned(draws2).unwrap();
     }
 
     #[test]
