@@ -287,6 +287,7 @@ pub(crate) fn draw_hud(
     lives: Option<u32>,
     power_ups: &[(&str, f32)],
     just_died: bool,
+    level_complete: bool,
 ) {
     out.clear();
     let mode = if flying { "FLY" } else { "WALK" };
@@ -349,6 +350,21 @@ pub(crate) fn draw_hud(
             text: Cow::Borrowed("YOU DIED"),
             size: 64.0,
             color: Color([0.85, 0.15, 0.15, 1.0]),
+            align: TextAlign::Center,
+        });
+    }
+    // T09-025b: the exit-trigger hold (`App::advance`'s own `exit_hold`), drawn while it counts
+    // down to the actual transition — the "Level complete" hook's HUD half (the log line is the
+    // other half, `App::advance`).
+    if level_complete {
+        out.texts.push(TextRun {
+            pos: Vec2 {
+                x: CANVAS_W / 2.0,
+                y: CANVAS_H * 0.4,
+            },
+            text: Cow::Borrowed("LEVEL COMPLETE"),
+            size: 64.0,
+            color: Color([0.25, 0.85, 0.35, 1.0]),
             align: TextAlign::Center,
         });
     }
@@ -445,6 +461,7 @@ mod tests {
             None,
             &[],
             false,
+            false,
         );
         assert!(list.texts[0].text.contains("Jungle") && list.texts[0].text.contains("FLY"));
         draw_hud(
@@ -457,6 +474,7 @@ mod tests {
             0,
             None,
             &[],
+            false,
             false,
         );
         assert_eq!(list.texts.len(), 2, "cleared first, plus the vitals line");
@@ -476,6 +494,7 @@ mod tests {
             0,
             None,
             &[],
+            false,
             false,
         );
         let vitals = &list.texts[1].text;
@@ -498,6 +517,7 @@ mod tests {
             None,
             &[],
             true,
+            false,
         );
         assert!(
             list.texts.iter().any(|t| t.text == "YOU DIED"),
@@ -520,6 +540,7 @@ mod tests {
             Some(2),
             &[],
             false,
+            false,
         );
         let vitals = &list.texts[1].text;
         assert!(vitals.contains("LIVES") && vitals.contains('2'), "{vitals}");
@@ -534,6 +555,7 @@ mod tests {
             0,
             None,
             &[],
+            false,
             false,
         );
         let vitals = &list.texts[1].text;
@@ -558,6 +580,7 @@ mod tests {
             None,
             &[],
             false,
+            false,
         );
         let vitals = &list.texts[1].text;
         assert!(
@@ -581,6 +604,7 @@ mod tests {
             None,
             &[("SPEED", 42.4), ("INVULNERABILITY", 7.9)],
             false,
+            false,
         );
         let line = &list.texts[2].text;
         assert!(
@@ -599,11 +623,52 @@ mod tests {
             None,
             &[],
             false,
+            false,
         );
         assert_eq!(
             list.texts.len(),
             2,
             "no power-up line at all when none are active"
+        );
+    }
+
+    /// T09-025b: the "LEVEL COMPLETE" message while the exit-trigger hold runs.
+    #[test]
+    fn the_hud_shows_a_level_complete_message_when_asked() {
+        let mut list = DrawList::default();
+        draw_hud(
+            &mut list,
+            "Jungle",
+            false,
+            100.0,
+            0.0,
+            None,
+            0,
+            None,
+            &[],
+            false,
+            true,
+        );
+        assert!(
+            list.texts.iter().any(|t| t.text == "LEVEL COMPLETE"),
+            "a level-complete message is drawn while level_complete"
+        );
+        draw_hud(
+            &mut list,
+            "Jungle",
+            false,
+            100.0,
+            0.0,
+            None,
+            0,
+            None,
+            &[],
+            false,
+            false,
+        );
+        assert!(
+            !list.texts.iter().any(|t| t.text == "LEVEL COMPLETE"),
+            "no level-complete message without it"
         );
     }
 }

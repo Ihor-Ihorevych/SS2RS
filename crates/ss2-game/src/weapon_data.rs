@@ -169,7 +169,9 @@ pub enum AmmoKind {
 const AMMO_KIND_COUNT: usize = 11;
 
 impl AmmoKind {
-    const ALL: [AmmoKind; AMMO_KIND_COUNT] = [
+    /// Every kind, for a caller that must enumerate them all (T09-025b carry-over; the existing
+    /// cap-table tests of this module).
+    pub const ALL: [AmmoKind; AMMO_KIND_COUNT] = [
         AmmoKind::Bullets,
         AmmoKind::Shells,
         AmmoKind::Rockets,
@@ -188,6 +190,15 @@ impl AmmoKind {
             .iter()
             .position(|k| *k == self)
             .expect("exhaustive")
+    }
+
+    /// The kind named `name` (its own [`Debug`] spelling, e.g. `"Bullets"`), the reverse of
+    /// `format!("{kind:?}")` — T09-025b's carry-over key for `campaign::carry::PlayerCarry`'s
+    /// ammo map, which this crate does not know the meaning of, so the caller must round-trip
+    /// through a stable text key rather than an index of its own choosing.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| format!("{k:?}") == name)
     }
 }
 

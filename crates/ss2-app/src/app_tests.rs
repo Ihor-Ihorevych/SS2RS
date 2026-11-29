@@ -1040,3 +1040,80 @@ fn with_dynamic_resolution_off_the_renderer_follows_the_quality_setting_s_render
         "no dynamic resolution: the setting's own render scale is used, whatever the frame time"
     );
 }
+
+/// T09-025b: reaching the level's own exit trigger (the "Next Level Link" chapter,
+/// `docs/re/mechanism-classes-world-info.md` section 2) ends `1_1_jungle` and loads the level its
+/// `en_strNextLevel` names, through the same loading flow a picked level uses; the weapon granted
+/// before the exit is still owned once the next level is playing (`App::apply_carry`,
+/// `docs/re/chapter-restore-players.md`'s boot type `CBT_LEVEL_CHANGED`).
+#[test]
+fn reaching_the_exit_trigger_loads_the_next_level_and_carries_the_weapon() {
+    const FRAME_BATCH: usize = 8;
+    const JUNGLE: &str = "1_1_jungle";
+
+    let dir = ss2_testkit::require_game_data!();
+    let game = crate::level_session::GameData::open(&dir).expect("the real install mounts");
+    let mut a = App::new(
+        Settings::for_platform(ss2_core::settings::PlatformClass::current()),
+        None,
+        None,
+        None,
+        Levels::new(Some(game)),
+    );
+    a.start_level = Some(JUNGLE.to_string());
+    until_playing(&mut a);
+    let name_before = match &a.phase {
+        Some(Phase::Playing(p)) => p.name.clone(),
+        _ => panic!("not playing"),
+    };
+
+    // The rocket launcher outranks the starting Colt, so `OnlyIfStronger` switches to it at once
+    // (same grant the firing test above uses) — carried across the level change if `apply_carry`
+    // is wired correctly.
+    if let Some(Phase::Playing(playing)) = &mut a.phase {
+        playing.weapons.as_mut().unwrap().receive_weapon(6);
+    }
+
+    // The chapter with a next-level path (module docs on `PlayerStartInfo::next_level`):
+    // `1_1_jungle`'s own chain ends "NextLevelLink" (`docs/re/mechanism-classes-world-info.md`
+    // section 2.9's worked example). Teleport the player's feet onto it: well inside
+    // `ss2_game::entities::LEVEL_EXIT_RADIUS`.
+    let exit_position = session(&a)
+        .gameplay()
+        .player_starts()
+        .iter()
+        .find_map(|p| p.next_level.as_ref().map(|_| p.position))
+        .expect("1_1_jungle has a chapter with a next-level link");
+    if let Some(Phase::Playing(playing)) = &mut a.phase {
+        playing.session.teleport(exit_position);
+    }
+    run_script(&mut a, [ScriptStep::Frame]);
+    assert!(
+        matches!(&a.phase, Some(Phase::Playing(p)) if p.exit_hold.is_some()),
+        "standing on the exit arms the level-complete hold"
+    );
+
+    // Run through the hold (`LEVEL_COMPLETE_HOLD_SECONDS`): the transition starts loading the
+    // next level once it elapses.
+    let until = Instant::now() + Duration::from_secs(20);
+    while matches!(&a.phase, Some(Phase::Playing(_))) {
+        assert!(Instant::now() < until, "the exit hold never elapsed");
+        run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, FRAME_BATCH));
+    }
+    until_playing(&mut a);
+    let next_name = match &a.phase {
+        Some(Phase::Playing(p)) => p.name.clone(),
+        _ => panic!("not playing"),
+    };
+    assert_ne!(next_name, name_before, "a different level loaded");
+
+    // The carried-over rocket launcher is still owned (`App::apply_carry`); the new level's own
+    // chapter start is what actually granted health/armour here, raised by `raise_vitals_floor`
+    // where the player's own carried value was higher — covered in `ss2-game`'s own unit tests,
+    // not re-asserted here.
+    assert!(
+        matches!(&a.phase, Some(Phase::Playing(p))
+            if p.weapons.as_ref().is_some_and(|w| w.owned().contains(6))),
+        "the rocket launcher granted before the exit is still owned"
+    );
+}

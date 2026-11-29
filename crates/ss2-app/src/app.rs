@@ -15,10 +15,12 @@ use std::time::Duration;
 
 use ss2_core::input::NavInput;
 use ss2_core::settings::Settings;
+use ss2_game::campaign::PlayerCarry;
 use ss2_game::debug_viz;
+use ss2_game::entities::level_id_from_next_level_path;
 use ss2_game::play::{Mode, PlaySession};
 use ss2_game::rules::GameMode;
-use ss2_game::weapon_data::WeaponDataCache;
+use ss2_game::weapon_data::{self, AmmoKind, WeaponDataCache};
 use ss2_game::weapon_state::WeaponEvent;
 use ss2_game::weapon_switch::{
     AutoChangeWeapon, InventoryEvent, PlayerWeapons, SwitchRequest, starting_weapons,
@@ -132,6 +134,81 @@ struct Playing {
     /// fewer — `item_render::rebuild` is cheap to call again (its own cache hits avoid re-reading
     /// or re-uploading anything already resolved).
     item_count_at_build: Option<usize>,
+    /// **T09-025b**: the next level's own id, once `App::advance` has resolved
+    /// [`PlaySession::level_exit`] and the hold ([`LEVEL_COMPLETE_HOLD_SECONDS`]) remaining before
+    /// the transition actually starts; `None` while the player has not reached the exit (or the
+    /// exit was already handled this session: this only ever starts once). A `None` next-level id
+    /// inside `Some` means the chapter's own next-level path did not resolve to a known level
+    /// (the campaign's last level, or data this slice could not match) — the hold still plays out
+    /// and is logged, but no load starts.
+    exit_hold: Option<(Option<String>, f32)>,
+}
+
+/// **T09-025b, Chosen**: how long the "LEVEL COMPLETE" HUD message (and the log line) show
+/// before the actual transition starts loading the next level — `chapter-restore-players.md`
+/// section 6's own end sequence plays outro movies and a statistics screen first (T06, split
+/// off); this is a short, silent stand-in for that pause, not a reading.
+const LEVEL_COMPLETE_HOLD_SECONDS: f32 = 1.5;
+
+/// **T09-025b**: `playing`'s own state as a [`PlayerCarry`] (`docs/re/chapter-restore-players.md`
+/// §3.1's `CPlayerSave`, restated through the shape `ss2_game::campaign::carry` already has): a
+/// weapon's own index and an ammunition kind's own [`AmmoKind`] [`Debug`] name are this slice's
+/// keys — this crate has the concrete weapon/ammo types the campaign module itself does not
+/// (`docs/CAMPAIGN.md` "Not covered"), so round-tripping through plain text keys is how the two
+/// meet without `ss2-game` learning either type. `None` weapons (the procedural test room, or no
+/// game data) carries nothing but vitals.
+fn carry_from_playing(playing: &Playing) -> PlayerCarry {
+    let vitals = playing.session.vitals();
+    let mut weapons = std::collections::BTreeMap::new();
+    let mut ammo = std::collections::BTreeMap::new();
+    let mut preferred_weapon = None;
+    if let Some(w) = &playing.weapons {
+        for index in w.owned().iter() {
+            weapons.insert(index.to_string(), 1);
+        }
+        for kind in AmmoKind::ALL {
+            let count = w.ammo().count(kind);
+            if count > 0 {
+                ammo.insert(format!("{kind:?}"), count);
+            }
+        }
+        preferred_weapon = w.current().map(|i| i.to_string());
+    }
+    PlayerCarry {
+        health: vitals.health().round() as u32,
+        armor: vitals.armor().round() as u32,
+        preferred_weapon,
+        weapons,
+        ammo,
+        items: std::collections::BTreeMap::new(),
+    }
+}
+
+/// **T09-025b**: apply `carry`, already raised to the new level's own chapter start
+/// ([`PlayerCarry::merged_with_floor`], boot type `CBT_LEVEL_CHANGED` column A cell 2), onto a
+/// freshly entered `playing` — [`App::enter_play`] has already called
+/// [`PlaySession::respawn`]/built `playing.weapons` from the chapter/defaults by the time this
+/// runs, so every value here only ever raises what is already there, never lowers it.
+fn apply_carry(playing: &mut Playing, carry: &PlayerCarry) {
+    playing
+        .session
+        .raise_vitals_floor(carry.health as f32, carry.armor as f32);
+    let Some(weapons) = &mut playing.weapons else {
+        return;
+    };
+    for key in carry.weapons.keys() {
+        if let Ok(index) = key.parse::<u16>() {
+            weapons.receive_weapon(index);
+        }
+    }
+    for (key, &count) in &carry.ammo {
+        if let Some(kind) = AmmoKind::named(key) {
+            weapons
+                .ammo_mut()
+                .set_cap(kind, weapon_data::ammo_cap(kind));
+            weapons.ammo_mut().add(kind, count);
+        }
+    }
 }
 
 struct App {
@@ -172,6 +249,12 @@ struct App {
     /// Lowers `quality.render_scale` when frames run long, fed one real frame time per frame
     /// (`FrameInfo::delta`) below; rebuilt in `window_ready` once `quality`'s ceiling is known.
     dynres: DynamicResolution,
+    /// **T09-025b**: the outgoing level's carried-over player state
+    /// ([`ss2_game::campaign::PlayerCarry`]), set by `App::advance` right before the
+    /// `Playing` phase it was read from is dropped for a `Loading` one, and applied by
+    /// [`App::enter_play`] once the next level's own `Playing` exists. `None` for every load that
+    /// is not a level change (a fresh pick, "Restart Level").
+    pending_carry: Option<PlayerCarry>,
 }
 
 /// The settings for this run: the saved file (or the platform defaults when there is none), then
@@ -293,6 +376,7 @@ impl App {
             quality: QualitySettings::default(),
             dynres: DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
                 .expect("the default dynamic-resolution config and ceiling are valid"),
+            pending_carry: None,
         }
     }
 
@@ -391,6 +475,16 @@ impl App {
                 let scored = session.resolve_kill_scores(vfs);
                 tracing::info!(scored, "kill scores resolved");
             }
+            // T09-025b: `PlaySession::new` already called `respawn()` once, before any
+            // `CChapterInfoEntity` existed to read from (`gameplay` was still empty) — so without
+            // this second call every level, not only one reached through a level change, would
+            // start the player at the module's own nominal/no-armour fallback instead of the
+            // level's actual chapter start (`docs/re/player-rules.md`: "a chapter sets the
+            // player's start inventory"). Harmless for a fresh pick or "Restart Level" (the
+            // fallback and the real chapter values only ever differ, never conflict); required
+            // for a level reached through the exit trigger, whose carried-over health/armour
+            // (`App::apply_carry`) must raise a *real* chapter value, not the fallback.
+            session.respawn();
         }
         self.phase = Some(Phase::Playing(Box::new(Playing {
             session,
@@ -411,7 +505,18 @@ impl App {
             item_batches: Vec::new(),
             item_draws: ItemDraws::default(),
             item_count_at_build: None,
+            exit_hold: None,
         })));
+        // T09-025b: a level reached through the exit trigger carries over the player's state
+        // (`docs/re/chapter-restore-players.md` boot type `CBT_LEVEL_CHANGED`, column A cell 2 —
+        // health/armour the larger of the chapter's and what the player had; weapons/ammo kept).
+        // `None` for a fresh pick or "Restart Level" (`App::start_loading`/`App::restart_level`
+        // never set `pending_carry`).
+        if let Some(carry) = self.pending_carry.take()
+            && let Some(Phase::Playing(playing)) = &mut self.phase
+        {
+            apply_carry(playing, &carry);
+        }
         self.capture_cursor(true);
     }
 
@@ -712,6 +817,44 @@ impl App {
                 }
                 playing.animation_time += f64::from(dt);
 
+                // T09-025b: the level-change exit trigger (`PlaySession::level_exit`,
+                // `docs/re/mechanism-classes-world-info.md`'s `CChapterInfoEntity::OnTrigger`) —
+                // armed once per `Playing` (`exit_hold` parks after the first detection, whether
+                // or not it resolves to a known level), held for `LEVEL_COMPLETE_HOLD_SECONDS`
+                // (the "LEVEL COMPLETE" HUD message above) before the actual transition starts
+                // loading the level the chapter's own `en_strNextLevel` names.
+                if playing.exit_hold.is_none()
+                    && let Some(path) = playing.session.level_exit()
+                {
+                    let next_id = level_id_from_next_level_path(path)
+                        .filter(|id| self.levels.entries().iter().any(|e| e.id == *id));
+                    let stats = playing.session.stats();
+                    tracing::info!(
+                        level = %playing.name,
+                        next_level = ?next_id,
+                        score = stats.score,
+                        kills = stats.kills,
+                        time = stats.time,
+                        "level complete"
+                    );
+                    playing.exit_hold = Some((next_id, LEVEL_COMPLETE_HOLD_SECONDS));
+                }
+                let mut start_next = None;
+                if let Some((next_id, remaining)) = &mut playing.exit_hold {
+                    *remaining -= dt;
+                    if *remaining <= 0.0 {
+                        // Park: once handled, `exit_hold` never counts down again (`remaining`
+                        // pinned at `f32::INFINITY`), whether or not there was a level to load.
+                        start_next = next_id.take();
+                        *remaining = f32::INFINITY;
+                    }
+                }
+                if let Some(id) = start_next {
+                    self.pending_carry = Some(carry_from_playing(playing));
+                    self.start_loading(&id);
+                    return;
+                }
+
                 // T09-035: every projectile `session.update` just stepped that exploded this
                 // frame (there are no puppets yet, so only against the level's own walls).
                 for explosion in playing.session.last_explosions() {
@@ -1006,6 +1149,7 @@ impl App {
                     playing.session.game_mode().lives_left(),
                     &power_ups,
                     playing.session.just_died(),
+                    playing.exit_hold.is_some(),
                 );
                 // T09-039: a cross per live projectile (depth-tested) and a fading cross per
                 // hitscan/explosion impact (always on top), freshly drawn from the session's own

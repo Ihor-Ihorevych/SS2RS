@@ -658,6 +658,28 @@ impl PlaySession {
         self.vitals = PlayerVitals::spawn(start_health, start_armor);
     }
 
+    /// **T09-025b**: the next level's own path
+    /// ([`crate::entities::PlayerStartInfo::next_level`]) when the player's feet are inside the
+    /// level-change trigger ([`crate::entities::GameplayWorld::level_exit_at`],
+    /// [`crate::entities::LEVEL_EXIT_RADIUS`]) — the app's own cue to end this level and start
+    /// loading the one this path names.
+    #[must_use]
+    pub fn level_exit(&self) -> Option<&str> {
+        self.gameplay.level_exit_at(self.feet())
+    }
+
+    /// **T09-025b**: raise health/armour to at least `health`/`armor`, clamped exactly as
+    /// [`PlayerVitals::spawn`] clamps a fresh one — never lower than what [`Self::respawn`] (or
+    /// the level's own chapter start) already set. This is boot type `CBT_LEVEL_CHANGED` column A
+    /// cell 2 (`docs/re/chapter-restore-players.md` section 2.1): "health := the larger of the
+    /// chapter's and the puppet's current health; armour likewise" — called once, right after
+    /// entering the next level, with the carried-over values of the level just left.
+    pub fn raise_vitals_floor(&mut self, health: f32, armor: f32) {
+        let health = self.vitals.health().max(health);
+        let armor = self.vitals.armor().max(armor);
+        self.vitals = PlayerVitals::spawn(health, armor);
+    }
+
     /// Move the walker's feet (or, flying, the camera's eyes) to `feet` at once.
     pub fn teleport(&mut self, feet: Vec3) {
         if !feet.is_finite() {

@@ -86,6 +86,13 @@ use ss2_vfs::Vfs;
 /// slice (no AI, no mechanism), so a fixed radius stands in for "can a shot touch this puppet".
 pub const PUPPET_COLLIDER_RADIUS: f32 = 0.6;
 
+/// **T09-025b, Chosen** (like [`PUPPET_COLLIDER_RADIUS`] and `items::ITEM_PICKUP_RADIUS`): the
+/// original tests a real hull/trigger-volume overlap for a level-change chapter's `OnTrigger`
+/// (`docs/re/mechanism-classes-world-info.md` section 2's `CChapterInfoEntity::OnTrigger`); no
+/// trigger-volume shape is read by this slice, so a flat sphere around the chapter's own
+/// placement stands in for "the player has reached the exit".
+pub const LEVEL_EXIT_RADIUS: f32 = 2.0;
+
 /// `docs/re/puppet-entity-classes.md` section 7: the kill-all/Serious-Bomb sentinel that bypasses
 /// the armour split and zeroes health and armour directly. `pub(crate)` so
 /// [`crate::damage`] can re-export the same constant for a caller building a
@@ -462,7 +469,7 @@ impl DamageTarget for PuppetRuntime {
 /// (`en_slHealth`/`en_slArmor`), collected at spawn time (T09-006) so
 /// [`crate::play::PlaySession::respawn`] can read them without reaching into the entity model
 /// itself.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PlayerStartInfo {
     /// This chapter info's own world placement.
     pub position: Vec3,
@@ -470,6 +477,30 @@ pub struct PlayerStartInfo {
     pub start_health: f32,
     /// `en_slArmor`: the armour a respawn at this point grants.
     pub start_armor: f32,
+    /// **T09-025b**: `en_strNextLevel` (`docs/re/mechanism-classes-world-info.md` section 2,
+    /// `.4`): the next level's file path, e.g.
+    /// `"Content/SeriousSam2/Levels/02_Magnor/2_4_Woodstock/2_4_Woodstock"`, when this chapter is
+    /// the level's own "Next Level Link" (set in 41 of 307 chapter info entities of the retail
+    /// install); `None` on every other chapter (the data's own empty case, 266 of 307).
+    pub next_level: Option<String>,
+}
+
+/// **T09-025b**: `PlayerStartInfo::next_level`'s own path (checked against the real install:
+/// `"Content/SeriousSam2/Levels/01_Mdigbo/1_2_ApproachingVillage/1_2_ApproachingVillage.wld"`,
+/// the file itself, not the extension-less form `docs/re/mechanism-classes-world-info.md`
+/// illustrates) to the level id `ss2_vfs::levels::discover_levels`/`ss2-app`'s `Levels` picker use
+/// — the `.wld` file's own **parent folder** name, lower case, not the file's own stem: one real
+/// level (`Content/.../01_Mdigbo/1_5_City_Suburbs/1_5_Mdigbo_CitySuburbs.wld`) has a `.wld` file
+/// whose name does not match its folder (the exact quirk `discover_levels`' own doc comment
+/// already names, "the world named like the folder wins, otherwise the first by name" — the id a
+/// loader keys levels by is always the folder's, never the file's). `None` for an empty path (a
+/// chapter with no next level) or a path with no folder segment to take (malformed data).
+#[must_use]
+pub fn level_id_from_next_level_path(path: &str) -> Option<String> {
+    let mut segments = path.rsplit(['/', '\\']).filter(|s| !s.is_empty());
+    segments.next()?; // the `.wld` file name itself, discarded.
+    let folder = segments.next()?;
+    Some(folder.to_ascii_lowercase())
 }
 
 /// One spawned item pickup (T09-016, `crate::items` module docs; model path T09-061): its own
@@ -617,7 +648,10 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
     let player_start = {
         let desc = base_desc("CChapterInfoEntity")
             .property(PropertyDesc::new("start_health", PropertyType::F32))
-            .property(PropertyDesc::new("start_armor", PropertyType::F32));
+            .property(PropertyDesc::new("start_armor", PropertyType::F32))
+            // T09-025b: the next-level path (module docs on `PlayerStartInfo::next_level`), the
+            // level-change link `CChapterInfoEntity::OnTrigger` reads.
+            .property(PropertyDesc::new("next_level", PropertyType::Text));
         let spec = bind_common(ClassSpec::new(desc))
             .bind(
                 "start_health",
@@ -626,6 +660,16 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
             .bind(
                 "start_armor",
                 MemberKey::named("CChapterInfoEntity", "en_slArmor"),
+            )
+            .bind(
+                "next_level",
+                // T09-025b: the data's own naming pass never resolved this member to
+                // `en_strNextLevel` (`docs/re/mechanism-classes-world-info.md` section 2 marks it
+                // "name not recovered"): the record itself carries it only under its plain
+                // position, `"4"` (checked directly against `1_1_jungle`'s real `.wld`: every
+                // chapter but its own "NextLevelLink" reads `Text("")` there, which is exactly
+                // the "empty in 266" the spec counts).
+                MemberKey::named("CChapterInfoEntity", "4"),
             );
         classes.register(spec)?
     };
@@ -899,6 +943,7 @@ impl GameplayWorld {
                 position,
                 start_health: self.property_f32(id, "start_health"),
                 start_armor: self.property_f32(id, "start_armor"),
+                next_level: self.property_text(id, "next_level"),
             });
         }
         // T09-016: collect every spawned item pickup whose leaf class `items::effect_for_class`
@@ -1103,6 +1148,28 @@ impl GameplayWorld {
             let db = (b.position - position).length_squared();
             da.total_cmp(&db)
         })
+    }
+
+    /// **T09-025b**: the next level's own path (`PlayerStartInfo::next_level`) when `position` is
+    /// within [`LEVEL_EXIT_RADIUS`] of a chapter info that has one — the stand-in trigger volume
+    /// for `CChapterInfoEntity::OnTrigger`'s level change (module docs). When more than one
+    /// qualifies (not expected of the retail data: at most one "Next Level Link" chapter per
+    /// level), the nearest wins, the same tie-break [`Self::nearest_player_start`] uses.
+    #[must_use]
+    pub fn level_exit_at(&self, position: Vec3) -> Option<&str> {
+        self.player_starts
+            .iter()
+            .filter(|p| {
+                p.next_level.is_some()
+                    && (p.position - position).length_squared()
+                        <= LEVEL_EXIT_RADIUS * LEVEL_EXIT_RADIUS
+            })
+            .min_by(|a, b| {
+                let da = (a.position - position).length_squared();
+                let db = (b.position - position).length_squared();
+                da.total_cmp(&db)
+            })
+            .and_then(|p| p.next_level.as_deref())
     }
 
     /// Every item pickup still in the world (T09-016, `crate::items` module docs): for a debug
