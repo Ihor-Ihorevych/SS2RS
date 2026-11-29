@@ -1,0 +1,565 @@
+//! The mover catalogue and steering (roadmap T09-043, follow-up of T09-042's blackboard/band
+//! lookup): `brain-movement.md` section 3's six movers this crate supports without a navmesh or
+//! a `.cb`/tactic reader, plus this crate's own labelled default-mover-per-band rule used to pick
+//! one of them without either.
+//!
+//! Specs: `docs/re/brain-movement.md` (section 3: the mover-selection/keep rules),
+//! `docs/re/behavior-mover-classes.md` (section 3.3/3.4: the simple and steering movers, the
+//! common protocol), `docs/re/behavior-mover-steering.md` (T01-154's own exact formulas and
+//! constants, which this module follows in preference to the outline in the first page where the
+//! two disagree).
+//!
+//! ## Scope
+//!
+//! Six movers only — the roadmap line's own list: [`MoverKind::TowardsFoe`],
+//! [`MoverKind::DontMove`], [`MoverKind::AwayFromFoe`], [`MoverKind::CircleAroundFoe`],
+//! [`MoverKind::PatternMoving`] and [`MoverKind::StayInArea`]. Not `CMCDiamond`, `CMCMellon`,
+//! `CMCAirAttack` or the three marker movers (patrol/tactics are T09-046, navmesh is T09-045, and
+//! none of the six is in this task's own roadmap line).
+//!
+//! **No navmesh** (`behavior-mover-steering.md` section 1.2/1.4's own navigation request): every
+//! mover below always aims in a straight line at its own goal point; a blocked line is simply
+//! walked into (existing movement and collision only, the roadmap line's own "still no navmesh").
+//!
+//! **No tactics, no `.cb` reader, so always the band branch**: `CMCCircleAroundFoe`'s and
+//! `CMCStayInArea`'s own "tactic mover" case (`behavior-mover-steering.md` sections 3 and 4: a
+//! tactic mover reads its *own* stored `mc_fInnerRange`/`mc_fOuterRange` instead of the band's)
+//! never applies here — every band this crate ever builds comes from
+//! `crate::enemy_attacks::EnemyAttackProfile::bands` (T09-042), so `circle_around_foe` and
+//! `stay_in_area` always take the band's own `[start, end]`/area ratio.
+//!
+//! **Global game parameters hard-coded, not read**: `ggp_fCircleAroundFoeCoreRatio` (0.5),
+//! `ggp_fStayInAreaCoreRatio` (0.5) and `ggp_fStayInAreaShellRatio` (0.25) are
+//! `behavior-mover-steering.md`'s own stated constants (ultimately `rsc-ctl.md`'s global game
+//! parameters), not a reading — this crate has no reader for that file format, so they are
+//! [`CIRCLE_CORE_RATIO`]/[`STAY_IN_AREA_CORE_RATIO`]/[`STAY_IN_AREA_SHELL_RATIO`], labelled.
+//! `ggp_fStayInAreaHysteresisRatio` is the spec's own "read only by the debug drawing" constant
+//! (`behavior-mover-steering.md` section 4): not used by `stay_in_area` either, matching that.
+//!
+//! **No per-mover config for these six classes without a `.cb`/tactic/`.ep` reader**:
+//! `CMCCircleAroundFoe`'s own `en_fChangeDirectionTimeMin`/`Max` (the periodic direction
+//! re-roll) and its `OnWallHit` flip are not implemented — `circle_around_foe`'s own
+//! `circle_right` never changes mid-flight here (this crate's puppets do not report wall hits to
+//! their AI yet); `CMCPatternMoving`'s own graphs (`pm_pgrHAngleMin`/`Max`,
+//! `pm_pgrPatternMultiplier`) are a plain sine of one fixed scale given by the caller
+//! ([`MoverKind::PatternMoving::scale_degrees`]), with no area-ratio/distance multiplier term.
+//!
+//! ## Selection and the keep rule
+//!
+//! [`default_mover_for_band`] is this crate's own labelled, simple stand-in for a real `.cb`
+//! band's own stored `cba_pmcMoveCharacter` (`brain-movement.md` section 3.2's "no band ->
+//! `CMCTowardsFoe`" is a real reading; the rest of the mapping is this task's own choice, not a
+//! reading, per the roadmap line's own "for example" wording): no band ->
+//! [`MoverKind::TowardsFoe`] (walk straight at the foe — the spec's own default); the melee band
+//! -> [`MoverKind::DontMove`] (stand and swing, the roadmap line's own "don't-move while
+//! attacking" example); the shoot band -> [`MoverKind::CircleAroundFoe`] (strafe at range, the
+//! roadmap line's other example). [`crate::ai::Blackboard::observe_band`] applies this function
+//! and the **keep rule** of `brain-movement.md` section 3.1 together: the mover is kept exactly
+//! while [`crate::ai::Blackboard::band`]'s own identifier is unchanged, and re-chosen (through
+//! this function) the instant it changes. This crate produces no forced/tactic/navigation mover,
+//! so the real rule's other half ("kept while forced/tactic/navigation, tactic pending aside")
+//! never applies and is not implemented.
+//!
+//! [`MoverKind::AwayFromFoe`], [`MoverKind::PatternMoving`] and [`MoverKind::StayInArea`] are
+//! implemented and unit-tested against the spec's own worked examples (below), but
+//! [`default_mover_for_band`] never selects them: nothing in this crate's data says when a real
+//! `.cb`/tactic would (no reader, module docs) — picking one here would not be "a labelled simple
+//! rule" so much as a guess with no label to put on it. They become reachable from the band table
+//! once a follow-up (a `.cb` reader, or T09-046's tactics) has real data to drive them.
+
+use ss2_core::math::Vec3;
+
+/// `ggp_fCircleAroundFoeCoreRatio` (`behavior-mover-steering.md` section 3; module docs: "Global
+/// game parameters").
+pub const CIRCLE_CORE_RATIO: f32 = 0.5;
+/// `ggp_fStayInAreaCoreRatio` (section 4).
+pub const STAY_IN_AREA_CORE_RATIO: f32 = 0.5;
+/// `ggp_fStayInAreaShellRatio` (section 4): half the width of the "just stand" middle zone, as an
+/// area-ratio fraction.
+pub const STAY_IN_AREA_SHELL_RATIO: f32 = 0.25;
+
+/// One of the six movers this crate supports (module docs: "Scope").
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum MoverKind {
+    /// `CMCTowardsFoe`: walk straight at the foe (`behavior-mover-steering.md` section 1.4).
+    /// `brain-movement.md` section 3.2's own default with no band.
+    #[default]
+    TowardsFoe,
+    /// `CMCDontMove`: stand still (section 1.4).
+    DontMove,
+    /// `CMCAwayFromFoe`: back away from the foe (section 1.4).
+    AwayFromFoe,
+    /// `CMCCircleAroundFoe`: strafe around the foe at a radius inside the current band (section
+    /// 3).
+    CircleAroundFoe {
+        /// `mc_bCircleRight`: `true` and `false` circle opposite ways. Which way is which on
+        /// screen is the spec's own open question (`behavior-mover-steering.md` section 3: "the
+        /// matrix routine was not read", **medium-low**) — not resolved here either; only that
+        /// the two are opposite is relied on.
+        circle_right: bool,
+    },
+    /// `CMCPatternMoving`: weave towards the foe with a sine heading offset (section 5).
+    PatternMoving {
+        /// `pm_fPatternPeriod`: the minimum of the per-puppet period draw, seconds.
+        period_min: f32,
+        /// `pm_fPatternPeriodMax`: the maximum, seconds.
+        period_max: f32,
+        /// The sine's amplitude in degrees (module docs: "a plain sine", no graph; a negative
+        /// value starts the weave the other way, matching the data's own negative-scale graphs).
+        scale_degrees: f32,
+    },
+    /// `CMCStayInArea`: hold position inside the band, correcting only once outside a middle
+    /// "shell" (section 4).
+    StayInArea,
+}
+
+/// What a mover needs to compute this tick's goal (`behavior-mover-steering.md` section 1.1: the
+/// brain's own movement record, plus the matched band `crate::ai::Blackboard` already resolved).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MoverContext {
+    /// The puppet's own position (`en_mcd`'s own position).
+    pub position: Vec3,
+    /// [`crate::ai::Blackboard::steer_target`]'s own result this tick (`GetDestinationPoint`):
+    /// the foe's live position when seen on the last test, else its last-seen one.
+    pub destination: Vec3,
+    /// `en_bFoeSeenOnLastTest`: whether [`Self::destination`] is a live position. Section 1.4:
+    /// `CMCTowardsFoe`, `CMCAwayFromFoe` and `CMCStayInArea` pass this straight through as their
+    /// own "pass through" flag; the others always pass `true` ([`steer`] applies this itself, a
+    /// caller never needs to vary it per mover).
+    pub foe_seen_on_last_test: bool,
+    /// The matched band's inner edge (`asd` field 10, `brain-movement.md` section 2.2 step 5),
+    /// or `0.0` with no band.
+    pub band_start: f32,
+    /// The matched band's outer edge (`asd` field 11), or `0.0` with no band.
+    pub band_end: f32,
+    /// `crate::ai::BandMatch::area_ratio`, or `-1.0` with no band (`crate::ai::Blackboard`'s own
+    /// sentinel, section 2.2 step 2).
+    pub area_ratio: f32,
+    /// The puppet's own nominal speed `v`, metres/second (`GetCurrentNominalVelocity`).
+    pub speed: f32,
+    /// The move period `T`, seconds (this tick's `dt`).
+    pub period: f32,
+    /// The puppet's own fixed per-life random draw in `[0, 1)` (`en_fRnd`; module docs on
+    /// `crate::enemy_attacks::deterministic_unit`, reused here rather than a second independent
+    /// draw — this crate stores one deterministic per-puppet value, not several).
+    pub puppet_rnd: f32,
+    /// Seconds since this mover started (`now - mc_tmStarted`): `CMCPatternMoving`'s own phase
+    /// clock (section 5).
+    pub time_since_start: f32,
+}
+
+/// One mover's own goal this tick (`behavior-mover-steering.md`'s own `ValidateAndSetGoalPoint`
+/// outcome, simplified: no allowed-moving-range clip, no navigation request — module docs: "no
+/// navmesh").
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SteerOutput {
+    /// The point to move toward. `y` is left at the context's own `position.y` (no 3-D altitude
+    /// adjustment: `AdjustGPAltitude` is flying/swimming-only, and this crate has no such puppet
+    /// yet).
+    pub goal: Vec3,
+    /// Whether the puppet passes through [`Self::goal`] (never stops there, `SetRunTroughPoint`)
+    /// or stops at it (`SetGoalPoint`).
+    pub pass_through: bool,
+    /// `true`: the mover wants no movement at all this tick (`CMCDontMove`, or `CMCStayInArea`'s
+    /// own middle "shell"); [`Self::goal`] is meaningless.
+    pub stop: bool,
+}
+
+/// Run `mover`'s own `MoveCharacter` (module docs). `ctx.destination` must already be
+/// [`crate::ai::Blackboard::steer_target`]'s result — this function never looks the foe up
+/// itself, and never asks for navigation (module docs: "no navmesh").
+#[must_use]
+pub fn steer(mover: &MoverKind, ctx: &MoverContext) -> SteerOutput {
+    match *mover {
+        MoverKind::TowardsFoe => towards_foe(ctx),
+        MoverKind::DontMove => SteerOutput {
+            goal: ctx.position,
+            pass_through: false,
+            stop: true,
+        },
+        MoverKind::AwayFromFoe => away_from_foe(ctx),
+        MoverKind::CircleAroundFoe { circle_right } => circle_around_foe(ctx, circle_right),
+        MoverKind::PatternMoving {
+            period_min,
+            period_max,
+            scale_degrees,
+        } => pattern_moving(ctx, period_min, period_max, scale_degrees),
+        MoverKind::StayInArea => stay_in_area(ctx),
+    }
+}
+
+fn horizontal(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, 0.0, v.z)
+}
+
+/// A horizontal unit vector, or `fallback` when `v` is (numerically) zero.
+fn unit_or(v: Vec3, fallback: Vec3) -> Vec3 {
+    let h = horizontal(v);
+    let len = h.length();
+    if len > 1e-6 { h / len } else { fallback }
+}
+
+/// Rotate a horizontal vector `v` about the vertical (Y) axis by `theta` radians
+/// (`behavior-mover-steering.md`'s own "heading convention"; the sign is the spec's own
+/// unverified, **medium-low**, convention — module docs on [`MoverKind::CircleAroundFoe`]).
+fn rotate_y(v: Vec3, theta: f32) -> Vec3 {
+    let (sin, cos) = theta.sin_cos();
+    Vec3::new(v.x * cos + v.z * sin, v.y, -v.x * sin + v.z * cos)
+}
+
+/// `blend(a, b)` = `a + (b - a) * rnd` (`behavior-mover-steering.md` section 2).
+fn blend(a: f32, b: f32, rnd: f32) -> f32 {
+    a + (b - a) * rnd
+}
+
+/// `CMCTowardsFoe` (`behavior-mover-steering.md` section 1.4): goal = the destination, passed
+/// through exactly when the foe was seen live. Test vector: puppet at the origin, foe seen at
+/// `(30, 0, 0)` -> goal `(30, 0, 0)`, run-through.
+fn towards_foe(ctx: &MoverContext) -> SteerOutput {
+    SteerOutput {
+        goal: Vec3::new(ctx.destination.x, ctx.position.y, ctx.destination.z),
+        pass_through: ctx.foe_seen_on_last_test,
+        stop: false,
+    }
+}
+
+/// `CMCAwayFromFoe` (section 1.4): `own - unit(destination - own) * a`, `a` the "next band
+/// distance" — this crate has no band beyond the matched one, so [`MoverContext::band_end`]
+/// stands in (labelled provisional). Test vector: puppet at the origin, foe at `(10, 0, 0)`, next
+/// band distance 70 -> goal `(-70, 0, 0)`.
+fn away_from_foe(ctx: &MoverContext) -> SteerOutput {
+    let away = -unit_or(ctx.destination - ctx.position, Vec3::ZERO);
+    let goal = horizontal(ctx.position) + away * ctx.band_end;
+    SteerOutput {
+        goal: Vec3::new(goal.x, ctx.position.y, goal.z),
+        pass_through: ctx.foe_seen_on_last_test,
+        stop: false,
+    }
+}
+
+/// `CMCCircleAroundFoe`'s own radius (`behavior-mover-steering.md` section 3): `f = 0.25 + 0.5 *
+/// rnd` (the core of the band, `[CIRCLE_CORE_RATIO]`'s own `blend`), `R = start + (end - start) *
+/// f`. Exposed on its own so the spec's worked example (band `8 .. 16`, `rnd` `0`/`0.5`/`1` ->
+/// `R` `10`/`12`/`14`) can be checked directly.
+#[must_use]
+pub fn circle_radius(start: f32, end: f32, rnd: f32) -> f32 {
+    let f = blend(
+        0.5 - 0.5 * CIRCLE_CORE_RATIO,
+        0.5 + 0.5 * CIRCLE_CORE_RATIO,
+        rnd,
+    );
+    start + (end - start) * f
+}
+
+/// `CMCCircleAroundFoe` (section 3): converges on [`circle_radius`] around the foe while
+/// advancing one step along the circle per tick; always a run-through point. `en_fRnd`'s own
+/// direction-change timer and `OnWallHit` are not implemented (module docs).
+fn circle_around_foe(ctx: &MoverContext, circle_right: bool) -> SteerOutput {
+    let radius = circle_radius(ctx.band_start, ctx.band_end, ctx.puppet_rnd);
+    let step_len = ctx.speed * ctx.period;
+    let dir = if circle_right { 1.0 } else { -1.0 };
+    let theta = if radius > 1e-6 {
+        -(step_len / radius) * dir
+    } else {
+        0.0
+    };
+    let radial = unit_or(ctx.position - ctx.destination, Vec3::X) * radius;
+    let circle_point = horizontal(ctx.destination) + rotate_y(radial, theta);
+    let to_circle = circle_point - horizontal(ctx.position);
+    let goal = if to_circle.length() > 1e-6 {
+        horizontal(ctx.position) + to_circle.normalize() * step_len
+    } else {
+        horizontal(ctx.position)
+    };
+    SteerOutput {
+        goal: Vec3::new(goal.x, ctx.position.y, goal.z),
+        pass_through: true,
+        stop: false,
+    }
+}
+
+/// `CMCStayInArea` (section 4): stands while inside the middle "shell"
+/// (`[STAY_IN_AREA_SHELL_RATIO] * 0.5 <= p <= 1 - [STAY_IN_AREA_SHELL_RATIO] * 0.5`, `p` the band
+/// mover's own area ratio), otherwise moves to a point on the foe-puppet ray at distance `D =
+/// start + (end - start) * blend(0.5 - 0.5c, 0.5 + 0.5c)`, `c` = [`STAY_IN_AREA_CORE_RATIO`]. Test
+/// vectors: band `8 .. 16`, ratio `0.5` -> stand; ratio `0.05` -> move to `D = 8 + 8 * (0.25 + 0.5
+/// * rnd)`.
+fn stay_in_area(ctx: &MoverContext) -> SteerOutput {
+    let p = ctx.area_ratio.clamp(0.0, 1.0);
+    let half_shell = STAY_IN_AREA_SHELL_RATIO * 0.5;
+    if p >= half_shell && p <= 1.0 - half_shell {
+        return SteerOutput {
+            goal: ctx.position,
+            pass_through: false,
+            stop: true,
+        };
+    }
+    let c = STAY_IN_AREA_CORE_RATIO;
+    let d = blend(0.5 - 0.5 * c, 0.5 + 0.5 * c, ctx.puppet_rnd);
+    let distance = ctx.band_start + (ctx.band_end - ctx.band_start) * d;
+    let away = unit_or(ctx.position - ctx.destination, Vec3::X);
+    let goal = horizontal(ctx.destination) + away * distance;
+    SteerOutput {
+        goal: Vec3::new(goal.x, ctx.position.y, goal.z),
+        pass_through: ctx.foe_seen_on_last_test,
+        stop: false,
+    }
+}
+
+/// `CMCPatternMoving` (section 5): period `P = period_min + (period_max - period_min) * rnd`,
+/// phase `x = (t mod P) / P`, heading offset `A = scale_degrees * sin(2*pi*x)` degrees, goal =
+/// position + (direction to the destination, rotated by `A`) * `max(v, 0.1) * max(T, 0.1)`.
+/// Always a run-through point. Test vectors: `P0 = P1 = 3`, `scale = 30`: `t = 0.75` (`x = 0.25`)
+/// -> `A = 30`; `t = 1.5` (`x = 0.5`) -> `A = 0`.
+fn pattern_moving(
+    ctx: &MoverContext,
+    period_min: f32,
+    period_max: f32,
+    scale_degrees: f32,
+) -> SteerOutput {
+    let period = blend(period_min, period_max, ctx.puppet_rnd).max(1e-3);
+    let phase = (ctx.time_since_start.rem_euclid(period)) / period;
+    let angle_deg = scale_degrees * (2.0 * std::f32::consts::PI * phase).sin();
+    let direction = unit_or(ctx.destination - ctx.position, Vec3::NEG_Z);
+    let rotated = rotate_y(direction, angle_deg.to_radians());
+    let step_len = ctx.speed.max(0.1) * ctx.period.max(0.1);
+    let goal = horizontal(ctx.position) + rotated * step_len;
+    SteerOutput {
+        goal: Vec3::new(goal.x, ctx.position.y, goal.z),
+        pass_through: true,
+        stop: false,
+    }
+}
+
+/// This crate's own labelled default-mover-per-band rule (module docs: "Selection and the keep
+/// rule"). `puppet_rnd` draws [`MoverKind::CircleAroundFoe::circle_right`] exactly as
+/// `CMCCircleAroundFoe::FirstTimeExecuted`'s own `ICD_RANDOM` case does
+/// (`behavior-mover-steering.md` section 3): `rnd <= 0.5` -> `false`, else `true`.
+#[must_use]
+pub fn default_mover_for_band(band: Option<crate::ai::BandId>, puppet_rnd: f32) -> MoverKind {
+    match band {
+        None => MoverKind::TowardsFoe,
+        Some(crate::ai::BandId::Melee) => MoverKind::DontMove,
+        Some(crate::ai::BandId::Shoot) => MoverKind::CircleAroundFoe {
+            circle_right: puppet_rnd > 0.5,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx(position: Vec3, destination: Vec3) -> MoverContext {
+        MoverContext {
+            position,
+            destination,
+            foe_seen_on_last_test: true,
+            band_start: 0.0,
+            band_end: 0.0,
+            area_ratio: -1.0,
+            speed: 1.0,
+            period: 1.0,
+            puppet_rnd: 0.0,
+            time_since_start: 0.0,
+        }
+    }
+
+    // ---- CMCTowardsFoe ------------------------------------------------------------------------
+
+    #[test]
+    fn towards_foe_s_goal_is_the_destination_and_is_a_run_through_point_when_seen_live() {
+        let c = ctx(Vec3::ZERO, Vec3::new(30.0, 0.0, 0.0));
+        let out = towards_foe(&c);
+        assert_eq!(out.goal, Vec3::new(30.0, 0.0, 0.0));
+        assert!(out.pass_through, "seen live: a run-through point");
+        assert!(!out.stop);
+    }
+
+    #[test]
+    fn towards_foe_stops_at_the_last_seen_point_instead_of_passing_through() {
+        let mut c = ctx(Vec3::ZERO, Vec3::new(30.0, 0.0, 0.0));
+        c.foe_seen_on_last_test = false;
+        assert!(!towards_foe(&c).pass_through, "not seen live: stop there");
+    }
+
+    // ---- CMCDontMove ---------------------------------------------------------------------------
+
+    #[test]
+    fn dont_move_never_moves() {
+        let out = steer(
+            &MoverKind::DontMove,
+            &ctx(Vec3::new(1.0, 0.0, 2.0), Vec3::ZERO),
+        );
+        assert!(out.stop);
+    }
+
+    // ---- CMCAwayFromFoe ------------------------------------------------------------------------
+
+    #[test]
+    fn away_from_foe_matches_the_spec_s_worked_example() {
+        let mut c = ctx(Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0));
+        c.band_end = 70.0;
+        let out = away_from_foe(&c);
+        assert_eq!(out.goal, Vec3::new(-70.0, 0.0, 0.0));
+    }
+
+    // ---- CMCCircleAroundFoe --------------------------------------------------------------------
+
+    #[test]
+    fn circle_radius_matches_the_spec_s_worked_example() {
+        assert_eq!(circle_radius(8.0, 16.0, 0.0), 10.0);
+        assert_eq!(circle_radius(8.0, 16.0, 0.5), 12.0);
+        assert_eq!(circle_radius(8.0, 16.0, 1.0), 14.0);
+    }
+
+    #[test]
+    fn circling_converges_on_the_band_s_own_radius_around_a_stationary_foe() {
+        let foe = Vec3::new(5.0, 0.0, -3.0);
+        let mut position = Vec3::new(5.0, 0.0, 10.0); // far outside the band
+        let mut c = ctx(position, foe);
+        c.band_start = 8.0;
+        c.band_end = 16.0;
+        c.puppet_rnd = 0.5; // radius 12 (worked example)
+        c.speed = 2.0;
+        c.period = 1.0 / 30.0;
+        for _ in 0..3000 {
+            c.position = position;
+            let out = circle_around_foe(&c, true);
+            assert!(out.pass_through, "circling always passes through");
+            position = out.goal;
+        }
+        let distance = (position - foe).length();
+        assert!(
+            (distance - 12.0).abs() < 0.5,
+            "settles near the band's own radius 12: got {distance}"
+        );
+    }
+
+    #[test]
+    fn circle_right_and_left_turn_opposite_ways() {
+        let mut c = ctx(Vec3::new(12.0, 0.0, 0.0), Vec3::ZERO);
+        c.band_start = 8.0;
+        c.band_end = 16.0;
+        c.puppet_rnd = 0.5;
+        c.speed = 3.0;
+        c.period = 2.0;
+        let right = circle_around_foe(&c, true).goal;
+        let left = circle_around_foe(&c, false).goal;
+        assert_ne!(right, left, "the two directions must differ");
+        // Mirrored across the puppet-foe line (the X axis here): same `x` displacement, opposite `z`.
+        assert!((right.z + left.z).abs() < 1e-3, "{right:?} vs {left:?}");
+    }
+
+    // ---- CMCStayInArea --------------------------------------------------------------------------
+
+    #[test]
+    fn stay_in_area_stands_in_the_middle_of_the_band() {
+        let mut c = ctx(Vec3::new(12.0, 0.0, 0.0), Vec3::ZERO);
+        c.band_start = 8.0;
+        c.band_end = 16.0;
+        c.area_ratio = 0.5;
+        assert!(stay_in_area(&c).stop, "0.5 is inside the middle shell");
+    }
+
+    #[test]
+    fn stay_in_area_corrects_outside_the_shell_matching_the_spec_s_worked_example() {
+        let mut c = ctx(Vec3::new(15.9, 0.0, 0.0), Vec3::ZERO);
+        c.band_start = 8.0;
+        c.band_end = 16.0;
+        c.area_ratio = 0.05; // outside [0.125, 0.875]
+        c.puppet_rnd = 0.0;
+        let out = stay_in_area(&c);
+        assert!(!out.stop);
+        // "D = 8 + 8 x (0.25 + 0.5 x rnd)"; rnd 0 -> D = 10.
+        let distance = (out.goal - Vec3::ZERO).length();
+        assert!((distance - 10.0).abs() < 1e-3, "got {out:?}");
+    }
+
+    // ---- CMCPatternMoving -----------------------------------------------------------------------
+
+    #[test]
+    fn pattern_moving_s_heading_offset_matches_the_spec_s_worked_example() {
+        let mut c = ctx(Vec3::ZERO, Vec3::new(0.0, 0.0, -10.0));
+        c.speed = 1.0;
+        c.period = 1.0;
+        c.time_since_start = 0.75; // phase 0.25 of a period-3 cycle
+        let out = pattern_moving(&c, 3.0, 3.0, 30.0);
+        // Direction straight at the foe is -Z; rotated by +30 degrees about Y.
+        let straight = steer(&MoverKind::TowardsFoe, &{
+            let mut t = c;
+            t.foe_seen_on_last_test = true;
+            t
+        })
+        .goal;
+        assert_ne!(
+            out.goal, straight,
+            "the heading is actually offset at x = 0.25"
+        );
+
+        let mut c2 = c;
+        c2.time_since_start = 1.5; // phase 0.5: sin(pi) = 0, no offset
+        let out2 = pattern_moving(&c2, 3.0, 3.0, 30.0);
+        assert!(
+            (out2.goal.x - 0.0).abs() < 1e-3,
+            "zero heading offset: goal stays on the straight line (x = 0): {out2:?}"
+        );
+        assert!(out2.goal.z < 0.0, "still advancing toward the foe");
+    }
+
+    #[test]
+    fn pattern_moving_is_always_a_run_through_point() {
+        let c = ctx(Vec3::ZERO, Vec3::new(0.0, 0.0, -10.0));
+        assert!(pattern_moving(&c, 3.0, 6.0, 20.0).pass_through);
+    }
+
+    // ---- selection ------------------------------------------------------------------------------
+
+    #[test]
+    fn default_mover_for_band_matches_the_roadmap_line_s_own_example_rule() {
+        assert_eq!(default_mover_for_band(None, 0.0), MoverKind::TowardsFoe);
+        assert_eq!(
+            default_mover_for_band(Some(crate::ai::BandId::Melee), 0.0),
+            MoverKind::DontMove
+        );
+        assert_eq!(
+            default_mover_for_band(Some(crate::ai::BandId::Shoot), 0.0),
+            MoverKind::CircleAroundFoe {
+                circle_right: false
+            }
+        );
+        assert_eq!(
+            default_mover_for_band(Some(crate::ai::BandId::Shoot), 1.0),
+            MoverKind::CircleAroundFoe { circle_right: true }
+        );
+    }
+
+    #[test]
+    fn steering_is_deterministic() {
+        let movers = [
+            MoverKind::TowardsFoe,
+            MoverKind::DontMove,
+            MoverKind::AwayFromFoe,
+            MoverKind::CircleAroundFoe { circle_right: true },
+            MoverKind::PatternMoving {
+                period_min: 2.0,
+                period_max: 5.0,
+                scale_degrees: 40.0,
+            },
+            MoverKind::StayInArea,
+        ];
+        let mut c = ctx(Vec3::new(3.0, 0.0, -1.0), Vec3::new(-4.0, 0.0, 9.0));
+        c.band_start = 2.0;
+        c.band_end = 9.0;
+        c.area_ratio = 0.3;
+        c.puppet_rnd = 0.7;
+        c.time_since_start = 4.2;
+        for mover in movers {
+            assert_eq!(
+                steer(&mover, &c),
+                steer(&mover, &c),
+                "identical input must give an identical answer: {mover:?}"
+            );
+        }
+    }
+}

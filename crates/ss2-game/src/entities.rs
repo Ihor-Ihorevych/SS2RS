@@ -1053,26 +1053,32 @@ impl GameplayWorld {
     }
 
     /// One AI tick (T09-041's state machine, T09-048's own per-puppet attack richness, T09-042's
-    /// blackboard and band lookup, `crate::ai`/`crate::enemy_attacks` module docs): every living
-    /// puppet perceives `player_positions` (shared [`AiProfile`] sight range/field of view/eye
-    /// height) and records the result in its own [`PuppetRuntime::blackboard`]
-    /// (`crate::ai::Blackboard::observe_sight`); it then steers towards the foe's **live**
+    /// blackboard and band lookup, T09-043's own mover catalogue, `crate::ai`/
+    /// `crate::enemy_attacks`/`crate::movers` module docs): every living puppet perceives
+    /// `player_positions` (shared [`AiProfile`] sight range/field of view/eye height) and records
+    /// the result in its own [`PuppetRuntime::blackboard`] (`crate::ai::Blackboard::observe_sight`)
+    /// — then the band lookup ([`crate::ai::Blackboard::observe_band`]) re-chooses
+    /// [`crate::ai::Blackboard::mover`] the instant the band's own identifier changes
+    /// (`brain-movement.md` section 3.1's keep rule), and that mover (`crate::movers::steer`) —
+    /// not a hard-coded chase — is what actually moves the puppet towards the foe's **live**
     /// position while seen, or its **last-seen** one once it drops out of sight
     /// (`crate::ai::Blackboard::steer_target`, `brain-movement.md` section 1.1) — never freezing
-    /// in place — until `crate::ai::FOE_FORGET_TIME` passes with it still unseen
-    /// (`crate::ai::Blackboard::should_forget`), at which point the foe is forgotten and the
-    /// puppet returns to [`crate::ai::AiPhase::Idle`]. Once within that steering target's own
+    /// in place while still chasing — until `crate::ai::FOE_FORGET_TIME` passes with it still
+    /// unseen (`crate::ai::Blackboard::should_forget`), at which point the foe is forgotten and
+    /// the puppet returns to [`crate::ai::AiPhase::Idle`]. Once within that steering target's own
     /// engage range (the farther of [`PuppetRuntime::attack`]'s own band distances,
     /// `crate::enemy_attacks::EnemyAttackProfile::engage_range`), it attacks: whichever of melee
     /// or shoot `crate::ai::band_lookup` resolves to at the current horizontal distance
-    /// (`crate::enemy_attacks` module docs: "T09-042 update") — never both the same tick. Moves
-    /// its own entity model transform (so hitscans/explosions and any future renderer agree) and
-    /// its own [`PuppetRuntime::position`]/[`PuppetRuntime::model_transform`]/
-    /// [`PuppetRuntime::ai`]/[`PuppetRuntime::blackboard`] in lock step; a puppet's own rotation
-    /// is kept as-is (no steering/facing yet). Returns every attack that fired this tick, for the
-    /// caller to apply (`crate::ai` module docs: "Damage"). Does nothing (and returns no
-    /// attacks, and does not advance this world's own AI clock) if `dt` is not finite and
-    /// positive.
+    /// (`crate::enemy_attacks` module docs: "T09-042 update") — never both the same tick; being
+    /// "in range" no longer freezes the puppet by itself (`crate::ai::step`'s own module docs) —
+    /// whether it actually stands still now depends on which mover the melee/shoot band itself
+    /// selected (`crate::movers::default_mover_for_band`). Moves its own entity model transform
+    /// (so hitscans/explosions and any future renderer agree) and its own
+    /// [`PuppetRuntime::position`]/[`PuppetRuntime::model_transform`]/[`PuppetRuntime::ai`]/
+    /// [`PuppetRuntime::blackboard`] in lock step; a puppet's own rotation is kept as-is (no
+    /// facing yet). Returns every attack that fired this tick, for the caller to apply
+    /// (`crate::ai` module docs: "Damage"). Does nothing (and returns no attacks, and does not
+    /// advance this world's own AI clock) if `dt` is not finite and positive.
     pub fn think_ai<S: SpatialQuery>(
         &mut self,
         physics: &S,
@@ -1168,11 +1174,33 @@ impl GameplayWorld {
                     )
                 }
             };
-            puppet
-                .blackboard
-                .observe_band(matched, horizontal_distance.unwrap_or(-1.0), now);
-            let (new_position, fired) =
-                crate::ai::step(&mut puppet.ai, puppet.position, target, &engagement, dt);
+            // T09-043: `en_fRnd`'s own stand-in (`crate::enemy_attacks` module docs), shared with
+            // `nominal_speed` rather than drawn again — feeds the melee/shoot band's own default
+            // mover (`crate::movers::default_mover_for_band`'s `circle_right` draw).
+            let puppet_rnd = enemy_attacks::deterministic_unit(puppet.entity);
+            puppet.blackboard.observe_band(
+                matched,
+                horizontal_distance.unwrap_or(-1.0),
+                now,
+                puppet_rnd,
+            );
+            let steering = crate::ai::Steering {
+                mover: puppet.blackboard.mover,
+                foe_seen_on_last_test: puppet.blackboard.foe_seen_on_last_test,
+                band_start: matched.map(|m| m.start).unwrap_or(0.0),
+                band_end: matched.map(|m| m.end).unwrap_or(0.0),
+                area_ratio: puppet.blackboard.area_ratio,
+                puppet_rnd,
+                time_since_start: now - puppet.blackboard.mover_started,
+            };
+            let (new_position, fired) = crate::ai::step(
+                &mut puppet.ai,
+                puppet.position,
+                target,
+                &steering,
+                &engagement,
+                dt,
+            );
             if fired {
                 match pending {
                     PendingAttack::Melee(damage) => {

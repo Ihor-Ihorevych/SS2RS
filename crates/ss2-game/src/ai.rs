@@ -1,10 +1,11 @@
 //! AI framework (a) — roadmap T09-041 ("T09-010 split" in `docs/roadmap/T09-gameplay.md`):
 //! sight perception, nearest-visible-player target choice and a minimal idle/chase/attack state
-//! machine, with **no navmesh, no bands, no movers, no tactics**. The later slices
-//! (T09-042..T09-048) add the blackboard and distance-band lookup, the real mover catalogue,
-//! weighted action selection, navmesh steering, patrol/tactics, aggro/leash across co-op players
-//! and per-enemy attack richness; this module is deliberately the smallest thing that makes an
-//! enemy walk up to the player and hit them.
+//! machine. T09-041 itself had **no navmesh, no bands, no movers, no tactics**; T09-042 added the
+//! blackboard and distance-band lookup; **T09-043 adds the real mover catalogue
+//! (`crate::movers`) and the mover-selection/keep rules**, replacing the original slice's
+//! hard-coded straight-line chase. Still missing: the weighted action-selection formula, navmesh
+//! steering, patrol/tactics and aggro/leash across co-op players (T09-045/046/047); still **no
+//! navmesh**, so every mover below walks straight at its own goal point regardless of obstacles.
 //!
 //! Runs once per tick from [`crate::play::PlaySession::update`], the `main-loop.md` think
 //! queue's `Phase::Ai` slot mapped onto this crate's own flat, hand-sequenced update (there is no
@@ -34,14 +35,17 @@
 //! ## The state machine
 //!
 //! [`AiPhase::Idle`] (no visible foe) · [`AiPhase::Chase`] (visible, farther than
-//! [`Engagement::engage_range`]: step straight toward the foe in the horizontal (X/Z) plane only
-//! — `brain-movement.md` section 2.1's own "horizontal distance to the foe, the vertical axis
-//! ignored"; no ground-following, no gravity, that is T07-013/T09-045's navmesh job — by at most
-//! `chase_speed * dt`, clamped so the puppet stops exactly at the engage range rather than
-//! overshooting and jittering) · [`AiPhase::Attack`] (visible, within range: stand still, pace
-//! one attack per [`Engagement::attack_cooldown`]). [`step`] itself only ever moves the puppet and
-//! paces a generic "may it attack now" signal — **which** attack fires (melee or a ranged shot,
-//! T09-048's own per-enemy numbers, `crate::enemy_attacks`) is decided by the caller
+//! [`Engagement::engage_range`], the horizontal (X/Z) distance, `brain-movement.md` section
+//! 2.1's own "horizontal distance to the foe, the vertical axis ignored"; no ground-following,
+//! no gravity, that is T07-013/T09-045's navmesh job) · [`AiPhase::Attack`] (visible, within
+//! range: pace one attack per [`Engagement::attack_cooldown`]). This phase split only paces
+//! **attacks** now (T09-043): **movement** is [`crate::movers`]'s own job, selected and kept per
+//! `brain-movement.md` section 3 ([`Blackboard::mover`]/[`Blackboard::observe_band`]) and run by
+//! [`step`] every tick regardless of phase — a puppet in [`AiPhase::Attack`] still moves exactly
+//! as much as its own mover (`DontMove`, `CircleAroundFoe`, ...) says, which is usually "not at
+//! all", but is no longer hard-coded into `step` the way T09-041's straight-line chase was.
+//! **Which** attack fires (melee or a ranged shot, T09-048's own per-enemy numbers,
+//! `crate::enemy_attacks`) is decided by the caller
 //! ([`crate::entities::GameplayWorld::think_ai`]) from the current distance, just before and just
 //! after calling [`step`], since that decision needs the puppet's own resolved attack record,
 //! which this module does not depend on (`crate::enemy_attacks` depends on this module's
@@ -256,6 +260,13 @@ pub struct Blackboard {
     /// [`BandMatch::area_ratio`] of the current band, or `-1.0` with no band (section 2.2 step
     /// 2: "the five ratio members are set to -1").
     pub area_ratio: f32,
+    /// The currently selected mover (`en_hmcCharacterMover`'s own kind, T09-043:
+    /// `crate::movers` module docs "Selection and the keep rule"). Kept exactly while
+    /// [`Self::band`] is unchanged (section 3.1); re-chosen by
+    /// `crate::movers::default_mover_for_band` the instant it changes
+    /// ([`Self::observe_band`]). Defaults to [`crate::movers::MoverKind::TowardsFoe`], matching
+    /// the spec's own "no band" case.
+    pub mover: crate::movers::MoverKind,
 }
 
 impl Blackboard {
@@ -315,14 +326,25 @@ impl Blackboard {
         self.foe_seen_on_last_test = false;
         self.band = None;
         self.mover_reason = MoverReason::None;
+        self.mover = crate::movers::MoverKind::default();
     }
 
     /// Record this tick's [`band_lookup`] result (`en_asd`, section 2.2/3.1). `distance` is the
     /// horizontal distance [`Self::steer_target`] was tested at (`-1.0` with no foe, matching
-    /// section 2.1's own "no foe" sentinel). The mover's own start time ([`Self::mover_started`])
-    /// is reset only when the band **identifier** changes (section 3.1's "kept ... while the
-    /// reason is `MR_AREA` and the area id has not changed"); a kept band leaves it alone.
-    pub fn observe_band(&mut self, matched: Option<BandMatch<BandId>>, distance: f32, now: f32) {
+    /// section 2.1's own "no foe" sentinel). `puppet_rnd` is the puppet's own fixed per-life
+    /// random draw (`crate::movers::default_mover_for_band`'s own `ICD_RANDOM` draw for a fresh
+    /// [`crate::movers::MoverKind::CircleAroundFoe`]). The mover's own start time
+    /// ([`Self::mover_started`]) and [`Self::mover`] itself are reset/re-chosen only when the
+    /// band **identifier** changes (section 3.1's "kept ... while the reason is `MR_AREA` and the
+    /// area id has not changed"; T09-043: `crate::movers` module docs "Selection and the keep
+    /// rule"); a kept band leaves both alone.
+    pub fn observe_band(
+        &mut self,
+        matched: Option<BandMatch<BandId>>,
+        distance: f32,
+        now: f32,
+        puppet_rnd: f32,
+    ) {
         let new_id = matched.map(|m| m.id);
         if new_id != self.band {
             self.band = new_id;
@@ -332,6 +354,7 @@ impl Blackboard {
                 MoverReason::None
             };
             self.mover_started = now;
+            self.mover = crate::movers::default_mover_for_band(new_id, puppet_rnd);
         }
         match matched {
             Some(m) if distance >= 0.0 => {
@@ -438,6 +461,45 @@ pub struct Engagement {
     pub attack_cooldown: f32,
 }
 
+/// Everything [`step`] needs to run `crate::movers::steer` this tick (T09-043, bundled so
+/// [`step`]'s own signature does not grow a parameter per [`crate::movers::MoverContext`] field):
+/// the caller's own [`Blackboard`] already carries all of it except [`Self::time_since_start`]
+/// (`now - Blackboard::mover_started`, the caller's own AI clock subtraction) and
+/// [`Self::puppet_rnd`] (`crate::enemy_attacks::deterministic_unit`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Steering {
+    /// [`Blackboard::mover`].
+    pub mover: crate::movers::MoverKind,
+    /// [`Blackboard::foe_seen_on_last_test`].
+    pub foe_seen_on_last_test: bool,
+    /// The matched band's own inner edge, or `0.0` with no band.
+    pub band_start: f32,
+    /// The matched band's own outer edge, or `0.0` with no band.
+    pub band_end: f32,
+    /// [`Blackboard::area_ratio`].
+    pub area_ratio: f32,
+    /// The puppet's own fixed per-life random draw in `[0, 1)`.
+    pub puppet_rnd: f32,
+    /// `now - Blackboard::mover_started`.
+    pub time_since_start: f32,
+}
+
+impl Default for Steering {
+    /// [`crate::movers::MoverKind::TowardsFoe`], seen live, no band — a puppet with no blackboard
+    /// at all behaves exactly as T09-041's old hard-coded chase did.
+    fn default() -> Self {
+        Self {
+            mover: crate::movers::MoverKind::TowardsFoe,
+            foe_seen_on_last_test: true,
+            band_start: 0.0,
+            band_end: 0.0,
+            area_ratio: -1.0,
+            puppet_rnd: 0.0,
+            time_since_start: 0.0,
+        }
+    }
+}
+
 /// The nearest visible player's position, if any of `player_positions` is seen in full from
 /// `eye` (module docs: "Target choice"), by straight-line distance (a full 3-D sight test:
 /// range, cone and line of sight all apply as they really are). `own_collider` is excluded from
@@ -491,20 +553,29 @@ pub fn choose_target_indexed<S: SpatialQuery>(
     best.map(|(index, pos, _)| (index, pos))
 }
 
-/// Advance one puppet's [`AiState`] by `dt` seconds given its current `position` and the
-/// `target` position [`choose_target`] found. The state machine's own distance is the
-/// **horizontal** (X/Z) distance between the two, `brain-movement.md` section 2.1's own rule
-/// ("the horizontal distance to the foe ... the vertical axis is ignored") — so a puppet
-/// converges to exactly [`Engagement::engage_range`] on the ground and stays at its own height,
-/// whatever its eye height or the foe's. Returns the puppet's new position and whether an attack
-/// fired this tick — **which** attack is the caller's own job (module docs), since this function
-/// only ever sees the one [`Engagement`] already chosen for the current distance. `dt` must be
-/// finite and positive, or nothing changes and no attack fires.
+/// Advance one puppet's [`AiState`] by `dt` seconds given its current `position`, the `target`
+/// position [`choose_target`] found, and `steering` (the mover and band context, T09-043). The
+/// **phase/attack-pacing** test is still the **horizontal** (X/Z) distance to `target`,
+/// `brain-movement.md` section 2.1's own rule ("the horizontal distance to the foe ... the
+/// vertical axis is ignored"): [`AiPhase::Attack`] once it is at most [`Engagement::engage_range`]
+/// (paces one attack per [`Engagement::attack_cooldown`]), [`AiPhase::Chase`] otherwise. Movement
+/// itself no longer stops at `engage_range` on its own (T09-041's old hard-coded chase): it is
+/// whatever `steering.mover` (`crate::movers::steer`) says this tick, always clamped to at most
+/// one `chase_speed * dt` step toward its own goal point so the puppet never overshoots in a
+/// single tick — the real engine's movement step (T01-141, not modelled as a separate stage
+/// here) does the equivalent bounding. A puppet only visibly "stops at range" because its own
+/// mover is re-chosen to [`crate::movers::MoverKind::DontMove`]/`CircleAroundFoe` the moment its
+/// band changes ([`Blackboard::observe_band`]), exactly mirroring the real brain: `step` itself
+/// has no notion of bands. Returns the puppet's new position and whether an attack fired this
+/// tick — **which** attack is the caller's own job (module docs), since this function only ever
+/// sees the one [`Engagement`] already chosen for the current distance. `dt` must be finite and
+/// positive, or nothing changes and no attack fires.
 #[must_use]
 pub fn step(
     state: &mut AiState,
     position: Vec3,
     target: Option<Vec3>,
+    steering: &Steering,
     engagement: &Engagement,
     dt: f32,
 ) -> (Vec3, bool) {
@@ -521,28 +592,50 @@ pub fn step(
         target_position.z - position.z,
     );
     let distance = delta.length();
+    let mut fired = false;
     if distance <= engagement.engage_range {
         state.phase = AiPhase::Attack;
         state.attack_cooldown -= dt;
         if state.attack_cooldown <= 0.0 {
             state.attack_cooldown = engagement.attack_cooldown;
-            return (position, true);
+            fired = true;
         }
-        return (position, false);
+    } else {
+        state.phase = AiPhase::Chase;
     }
-    state.phase = AiPhase::Chase;
-    let remaining = (distance - engagement.engage_range).max(0.0);
-    let step_len = (engagement.chase_speed * dt).min(remaining);
-    if step_len <= 0.0 || distance <= 1e-6 {
-        return (position, false);
-    }
-    let new_position = position + delta * (step_len / distance);
-    (new_position, false)
+
+    let mover_ctx = crate::movers::MoverContext {
+        position,
+        destination: target_position,
+        foe_seen_on_last_test: steering.foe_seen_on_last_test,
+        band_start: steering.band_start,
+        band_end: steering.band_end,
+        area_ratio: steering.area_ratio,
+        speed: engagement.chase_speed,
+        period: dt,
+        puppet_rnd: steering.puppet_rnd,
+        time_since_start: steering.time_since_start,
+    };
+    let out = crate::movers::steer(&steering.mover, &mover_ctx);
+    let new_position = if out.stop {
+        position
+    } else {
+        let to_goal = Vec3::new(out.goal.x - position.x, 0.0, out.goal.z - position.z);
+        let to_goal_distance = to_goal.length();
+        if to_goal_distance <= 1e-6 {
+            position
+        } else {
+            let step_len = (engagement.chase_speed * dt).min(to_goal_distance);
+            position + to_goal * (step_len / to_goal_distance)
+        }
+    };
+    (new_position, fired)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::movers::MoverKind;
     use ss2_physics::query::{DynamicCollider, PhysMaterialId, QueryWorld, Shape};
     use ss2_physics::spatial::{Layers, TriMesh};
 
@@ -708,48 +801,158 @@ mod tests {
     #[test]
     fn idle_with_no_target_never_moves_or_attacks() {
         let mut state = AiState::default();
-        let (pos, fired) = step(&mut state, Vec3::ZERO, None, &profile(), 1.0 / 60.0);
+        let (pos, fired) = step(
+            &mut state,
+            Vec3::ZERO,
+            None,
+            &Steering::default(),
+            &profile(),
+            1.0 / 60.0,
+        );
         assert_eq!(pos, Vec3::ZERO);
         assert!(!fired);
         assert_eq!(state.phase, AiPhase::Idle);
     }
 
+    /// T09-043: `step` itself no longer clamps movement to [`Engagement::engage_range`] (module
+    /// docs on `step`) — that clamp was T09-041's own hard-coded chase, which this task replaces.
+    /// With [`MoverKind::TowardsFoe`] the puppet instead walks straight at the live target every
+    /// tick, same as before, confirmed here over a span that stays in [`AiPhase::Chase`]
+    /// throughout.
     #[test]
-    fn chase_converges_on_the_target_and_stops_exactly_at_attack_range() {
-        let p = profile();
+    fn chase_with_towards_foe_walks_straight_at_the_target_every_tick() {
+        let p = Engagement {
+            chase_speed: 10.0,
+            engage_range: 3.0,
+            attack_cooldown: 1.0,
+        };
         let mut state = AiState::default();
         let mut position = Vec3::ZERO;
         let target = Vec3::new(0.0, 0.0, -20.0);
         let dt = 1.0 / 60.0;
-        for _ in 0..600 {
-            let (new_position, fired) = step(&mut state, position, Some(target), &p, dt);
+        for _ in 0..60 {
+            let (new_position, fired) = step(
+                &mut state,
+                position,
+                Some(target),
+                &Steering::default(),
+                &p,
+                dt,
+            );
+            assert!(!fired, "still well outside engage range");
+            assert_eq!(state.phase, AiPhase::Chase);
+            let before = (target - position).length();
+            let after = (target - new_position).length();
+            assert!(after < before, "every tick must close the distance");
             position = new_position;
-            if state.phase == AiPhase::Attack {
-                break;
-            }
-            assert!(!fired, "still chasing: too far to attack yet");
         }
-        assert_eq!(state.phase, AiPhase::Attack, "the puppet must reach range");
-        let final_distance = (target - position).length();
-        assert!(
-            (final_distance - p.engage_range).abs() < 1e-3,
-            "stopped exactly at the attack range, not short or overshooting: {final_distance}"
-        );
     }
 
+    /// `brain-movement.md` section 3's own mover-selection/keep rule, run through `step` exactly
+    /// as `crate::entities::GameplayWorld::think_ai` does: the band lookup re-chooses the mover
+    /// (`crate::movers::default_mover_for_band`) every tick the band's own identifier changes,
+    /// and [`MoverKind::DontMove`] — not an `engage_range` clamp inside `step` — is what actually
+    /// stops the chase once the puppet enters the band (T09-043; replaces the old direct-`step`
+    /// "stops exactly at the attack range" test, which asserted a clamp this task removes from
+    /// `step` itself).
     #[test]
-    fn attack_paces_itself_on_the_cooldown_and_does_not_move() {
+    fn mover_selection_and_the_keep_rule_stop_a_towards_foe_chase_once_a_band_is_entered() {
+        let bands = [Band {
+            id: BandId::Melee,
+            distance: 3.0,
+        }];
+        let engagement = Engagement {
+            chase_speed: 10.0,
+            engage_range: 3.0,
+            attack_cooldown: 1.0,
+        };
+        let mut state = AiState::default();
+        let mut bb = Blackboard::default();
+        let target = Vec3::new(0.0, 0.0, -20.0);
+        let mut position = Vec3::ZERO;
+        let dt = 1.0 / 60.0;
+        let mut saw_towards_foe = false;
+        for i in 0..1200 {
+            let now = i as f32 * dt;
+            bb.observe_sight(Some((0, target)), 1.0, now);
+            let horizontal_distance = (target - position).length();
+            let matched = band_lookup(&bands, horizontal_distance);
+            bb.observe_band(matched, horizontal_distance, now, 0.0);
+            if bb.mover == MoverKind::TowardsFoe {
+                saw_towards_foe = true;
+            }
+            let steering = Steering {
+                mover: bb.mover,
+                foe_seen_on_last_test: bb.foe_seen_on_last_test,
+                band_start: matched.map(|m| m.start).unwrap_or(0.0),
+                band_end: matched.map(|m| m.end).unwrap_or(0.0),
+                area_ratio: bb.area_ratio,
+                puppet_rnd: 0.0,
+                time_since_start: now - bb.mover_started,
+            };
+            let (new_position, _) = step(
+                &mut state,
+                position,
+                Some(target),
+                &steering,
+                &engagement,
+                dt,
+            );
+            position = new_position;
+        }
+        assert!(saw_towards_foe, "started the chase with no band at all");
+        assert_eq!(
+            bb.mover,
+            MoverKind::DontMove,
+            "re-chosen to the melee band's own default mover (section 3.2)"
+        );
+        let final_distance = (target - position).length();
+        assert!(
+            final_distance <= 3.0 + 1e-3,
+            "stopped inside the band: {final_distance}"
+        );
+        assert!(
+            final_distance >= 3.0 - engagement.chase_speed * dt - 1e-3,
+            "froze at most one tick's step past the band edge: {final_distance}"
+        );
+
+        // The keep rule (section 3.1): run a few more ticks at a frozen position; the band
+        // identifier never changes, so the mover must stay exactly `DontMove`, never recomputed.
+        let kept_mover = bb.mover;
+        for _ in 0..10 {
+            let now = bb.mover_started; // irrelevant to the keep rule itself
+            let horizontal_distance = (target - position).length();
+            let matched = band_lookup(&bands, horizontal_distance);
+            bb.observe_band(matched, horizontal_distance, now, 0.0);
+            assert_eq!(
+                bb.mover, kept_mover,
+                "kept: the band identifier did not change"
+            );
+        }
+    }
+
+    /// Once the puppet's own band is `Melee`, [`default_mover_for_band`] gives
+    /// [`MoverKind::DontMove`] (the roadmap line's own "don't-move while attacking" example) —
+    /// this is what actually keeps an attacking puppet still now, not a `step`-level clamp
+    /// (module docs on `step`; T09-043 replaces the old test of the same name, which asserted
+    /// that clamp directly).
+    #[test]
+    fn attack_paces_itself_on_the_cooldown_and_does_not_move_with_the_dont_move_mover() {
         let p = profile();
         let mut state = AiState::default();
         let position = Vec3::ZERO;
         let target = Vec3::new(0.0, 0.0, -2.0); // already inside the 3 m attack range
+        let steering = Steering {
+            mover: MoverKind::DontMove,
+            ..Steering::default()
+        };
         let dt = 0.5;
-        let (pos1, fired1) = step(&mut state, position, Some(target), &p, dt);
-        assert_eq!(pos1, position, "an attacking puppet does not move");
+        let (pos1, fired1) = step(&mut state, position, Some(target), &steering, &p, dt);
+        assert_eq!(pos1, position, "`DontMove` never moves the puppet");
         assert!(fired1, "the first attack fires immediately (fresh state)");
-        let (_, fired2) = step(&mut state, position, Some(target), &p, dt);
+        let (_, fired2) = step(&mut state, position, Some(target), &steering, &p, dt);
         assert!(!fired2, "half the cooldown has not fired a second attack");
-        let (_, fired3) = step(&mut state, position, Some(target), &p, dt);
+        let (_, fired3) = step(&mut state, position, Some(target), &steering, &p, dt);
         assert!(fired3, "the cooldown (1 s) has now elapsed");
         assert_eq!(state.phase, AiPhase::Attack);
     }
@@ -760,7 +963,14 @@ mod tests {
         let mut state = AiState::default();
         let target = Vec3::new(0.0, 0.0, -10.0);
         for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-            let (pos, fired) = step(&mut state, Vec3::ZERO, Some(target), &p, bad);
+            let (pos, fired) = step(
+                &mut state,
+                Vec3::ZERO,
+                Some(target),
+                &Steering::default(),
+                &p,
+                bad,
+            );
             assert_eq!(pos, Vec3::ZERO);
             assert!(!fired);
         }
@@ -775,8 +985,14 @@ mod tests {
             let mut position = Vec3::new(-3.0, 0.0, 2.0);
             let mut fired_ticks = Vec::new();
             for i in 0..300 {
-                let (new_position, fired) =
-                    step(&mut state, position, Some(target), &p, 1.0 / 60.0);
+                let (new_position, fired) = step(
+                    &mut state,
+                    position,
+                    Some(target),
+                    &Steering::default(),
+                    &p,
+                    1.0 / 60.0,
+                );
                 position = new_position;
                 if fired {
                     fired_ticks.push(i);
@@ -975,29 +1191,52 @@ mod tests {
             },
         ];
         let m1 = band_lookup(&bands, 5.0);
-        bb.observe_band(m1, 5.0, 0.0);
+        bb.observe_band(m1, 5.0, 0.0, 0.0);
         assert_eq!(bb.band, Some(BandId::Shoot));
         assert_eq!(bb.mover_reason, MoverReason::Area);
         assert_eq!(bb.mover_started, 0.0);
         assert!(bb.area_ratio > 0.0 && bb.area_ratio <= 1.0);
         assert_eq!(bb.health_ratio, 0.5);
+        assert_eq!(
+            bb.mover,
+            MoverKind::CircleAroundFoe {
+                circle_right: false
+            },
+            "T09-043: the shoot band's own default mover (`puppet_rnd` 0.0 -> `circle_right` false)"
+        );
 
-        // Same band (area id unchanged) at a later tick: the mover is kept, start time untouched.
+        // Same band (area id unchanged) at a later tick: the mover is kept, start time untouched
+        // (section 3.1's keep rule) even though `puppet_rnd` now differs — a changed `puppet_rnd`
+        // must not itself re-choose the mover.
         let m2 = band_lookup(&bands, 6.0);
-        bb.observe_band(m2, 6.0, 1.0);
+        bb.observe_band(m2, 6.0, 1.0, 1.0);
         assert_eq!(bb.band, Some(BandId::Shoot));
         assert_eq!(bb.mover_started, 0.0, "kept: the area id did not change");
+        assert_eq!(
+            bb.mover,
+            MoverKind::CircleAroundFoe {
+                circle_right: false
+            },
+            "kept: still `circle_right: false` from the first draw, not re-rolled"
+        );
 
         // The band changes (Shoot -> Melee): the mover is re-chosen, start time resets.
         let m3 = band_lookup(&bands, 2.0);
-        bb.observe_band(m3, 2.0, 2.0);
+        bb.observe_band(m3, 2.0, 2.0, 1.0);
         assert_eq!(bb.band, Some(BandId::Melee));
         assert_eq!(bb.mover_started, 2.0, "re-chosen: the area id changed");
+        assert_eq!(
+            bb.mover,
+            MoverKind::DontMove,
+            "T09-043: the melee band's own default mover"
+        );
 
-        // No band (beyond every one, or no foe): the ratios are the spec's own -1 sentinel.
-        bb.observe_band(None, -1.0, 3.0);
+        // No band (beyond every one, or no foe): the ratios are the spec's own -1 sentinel, and
+        // the mover reverts to `CMCTowardsFoe` (section 3.2's own default).
+        bb.observe_band(None, -1.0, 3.0, 1.0);
         assert_eq!(bb.area_ratio, -1.0);
         assert_eq!(bb.distance_ratio, -1.0);
+        assert_eq!(bb.mover, MoverKind::TowardsFoe);
     }
 
     #[test]

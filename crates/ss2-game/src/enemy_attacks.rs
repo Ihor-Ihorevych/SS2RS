@@ -77,6 +77,12 @@
 //! [`EntityId`] into `[0, 1)`. This keeps the one property the formula and this task's own
 //! determinism test actually need — the *same* puppet always gets the *same* nominal speed, every
 //! run — without claiming to reproduce the original's true random draw.
+//!
+//! `deterministic_unit` is also handed to `crate::movers`/`crate::ai::Blackboard::observe_band`
+//! as the puppet's own `en_fRnd` stand-in for mover selection (`CMCCircleAroundFoe`'s own
+//! `circle_right` draw, `CMCStayInArea`/`CMCCircleAroundFoe`'s own radius `blend`, T09-043's own
+//! module docs): one deterministic per-puppet value standing in for what the original draws
+//! independently per mover/member.
 
 use ss2_vfs::{Vfs, VfsPath};
 
@@ -253,7 +259,7 @@ pub struct EnemyAttackCounts {
 /// A fixed hash of `id` into `[0, 1)` (module docs: "The per-puppet nominal speed") — splitmix64's
 /// own finalizer mix, chosen only for being a simple, well-mixed, allocation-free integer hash,
 /// not for any property the original's own random generator has.
-fn deterministic_unit(id: EntityId) -> f32 {
+pub(crate) fn deterministic_unit(id: EntityId) -> f32 {
     let mut x = id.to_u64().wrapping_add(0x9E37_79B9_7F4A_7C15);
     x ^= x >> 30;
     x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);

@@ -849,9 +849,10 @@ fn losing_sight_moves_the_puppet_toward_the_last_seen_position_instead_of_freezi
 #[test]
 fn the_puppet_forgets_the_foe_and_returns_to_idle_after_the_60_second_timeout() {
     let open = QueryWorld::new();
-    // Just short of the target (z = -20), not short of the puppet's own stopping point (3 m
-    // short of the target, module docs): the puppet must never walk past this plane, or the
-    // wall would stop blocking line of sight to a target now on the *near* side of it.
+    // Just short of the target (z = -20), not short of the puppet's own stopping point (T09-043:
+    // once within the melee band, `crate::movers::MoverKind::DontMove` freezes it a tick's own
+    // step or so short of 3 m — the puppet must never walk past this plane, or the wall would
+    // stop blocking line of sight to a target now on the *near* side of it).
     let blocked = wall_at(-19.5);
     let profile = AiProfile::default();
     let mut world = GameplayWorld::new();
@@ -859,14 +860,21 @@ fn the_puppet_forgets_the_foe_and_returns_to_idle_after_the_60_second_timeout() 
     let id = report.entities[0].1.unwrap();
     world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
     let target = [Vec3::new(0.0, 0.0, -20.0)];
+    // T09-043: a 1 s `dt` (the old hard-coded chase's own test value) made `CMCTowardsFoe` (which
+    // aims at the foe's own position, not at `engage_range`, module docs on `crate::ai::step`)
+    // overshoot clean through the melee band and the wall in a single tick; a realistic, smaller
+    // `dt` keeps each tick's own overshoot past the band edge well under 1 m, same as a real
+    // move period would.
+    let dt = 0.1;
 
-    world.think_ai(&open, &target, &profile, 1.0); // seen at AI time t = 1.0
+    world.think_ai(&open, &target, &profile, dt); // seen once, fixes `last_seen_at`
     assert_eq!(world.puppet(id).unwrap().blackboard.foe, Some(0));
 
-    // 60 more one-second ticks, all blocked: well past the melee range (so the puppet stops and
-    // "waits" at the last-seen spot) and well past the 60 s timeout.
-    for _ in 0..60 {
-        world.think_ai(&blocked, &target, &profile, 1.0);
+    // Further blocked ticks: enough to (a) close in on the melee band and freeze there well
+    // short of the wall, and (b) accumulate past `crate::ai::FOE_FORGET_TIME` (60 s) since it
+    // was last seen.
+    for _ in 0..610 {
+        world.think_ai(&blocked, &target, &profile, dt);
     }
     let bb = world.puppet(id).unwrap().blackboard;
     assert_eq!(bb.foe, None, "forgotten after the timeout");
