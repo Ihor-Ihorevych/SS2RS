@@ -185,13 +185,22 @@ fn crouching_lowers_the_eye() {
     );
 }
 
+/// How far the walker travelled forward (yaw 0 looks down -Z, `LevelScene::test_room` starts at
+/// z = 6, `a_session_starts_walking_at_the_spawn_with_the_eye_above_it`): a positive distance.
+fn forward_distance(s: &PlaySession) -> f32 {
+    LevelScene::test_room().start().position.z - s.feet().z
+}
+
 #[test]
 fn sprinting_speeds_up_walking_and_crouching_cancels_it() {
+    // T09-002: `sgp_bEnableSprinting` is off by default (`sprint_is_off_by_default_...` below),
+    // so this test of the walker's own sprint *physics* (T09-007) turns the rule on first.
     let mut walk = session();
     run(&mut walk, &forward(), 0.6);
-    let normal = -walk.feet().z;
+    let normal = forward_distance(&walk);
 
     let mut sprint = session();
+    sprint.game_mode_mut().rules_mut().set_sprint_enabled(true);
     run(
         &mut sprint,
         &PlayInput {
@@ -200,10 +209,14 @@ fn sprinting_speeds_up_walking_and_crouching_cancels_it() {
         },
         0.6,
     );
-    let fast = -sprint.feet().z;
+    let fast = forward_distance(&sprint);
     assert!(fast > normal * 1.2, "{fast} vs {normal}");
 
     let mut crouch_sprint = session();
+    crouch_sprint
+        .game_mode_mut()
+        .rules_mut()
+        .set_sprint_enabled(true);
     run(
         &mut crouch_sprint,
         &PlayInput {
@@ -213,11 +226,63 @@ fn sprinting_speeds_up_walking_and_crouching_cancels_it() {
         },
         0.6,
     );
-    let crouched = -crouch_sprint.feet().z;
+    let crouched = forward_distance(&crouch_sprint);
     assert!(
         (crouched - normal).abs() < 0.3,
         "crouching cancels the sprint bonus: {crouched} vs {normal}"
     );
+}
+
+/// T09-002: `sgp_bEnableSprinting` defaults to off in single player
+/// (`docs/re/helper-classes-params.md` §4, `docs/re/console-config.md`) — holding sprint does
+/// nothing to the walker until the rule is turned on.
+#[test]
+fn sprint_is_off_by_default_even_when_the_input_asks_for_it() {
+    let mut walk = session();
+    run(&mut walk, &forward(), 0.6);
+    let normal = forward_distance(&walk);
+    assert!(!walk.game_mode().rules().sprint_enabled());
+
+    let mut asking = session();
+    assert!(!asking.game_mode().rules().sprint_enabled());
+    run(
+        &mut asking,
+        &PlayInput {
+            sprint: true,
+            ..forward()
+        },
+        0.6,
+    );
+    let with_sprint_input_but_rule_off = forward_distance(&asking);
+    assert!(
+        (with_sprint_input_but_rule_off - normal).abs() < 1e-3,
+        "{with_sprint_input_but_rule_off} vs {normal}: sprinting should do nothing while the rule is off"
+    );
+}
+
+/// T09-002: turning `sgp_bEnableSprinting` on mid-session lets the very next frame's sprint input
+/// speed the walker up (no session restart needed).
+#[test]
+fn sprint_speeds_up_once_the_rule_is_turned_on() {
+    let mut s = session();
+    assert!(!s.game_mode().rules().sprint_enabled());
+    s.game_mode_mut().rules_mut().set_sprint_enabled(true);
+    assert!(s.game_mode().rules().sprint_enabled());
+
+    let mut baseline = session();
+    run(&mut baseline, &forward(), 0.6);
+    let normal = forward_distance(&baseline);
+
+    run(
+        &mut s,
+        &PlayInput {
+            sprint: true,
+            ..forward()
+        },
+        0.6,
+    );
+    let fast = forward_distance(&s);
+    assert!(fast > normal * 1.2, "{fast} vs {normal}");
 }
 
 #[test]
@@ -498,6 +563,20 @@ fn chapter_info_at(s: &mut PlaySession, id: u32, at: Vec3, start_health: i64, st
     assert_eq!(report.unknown.len(), 0, "the class is registered");
 }
 
+/// A single-player mode exactly like the default (T09-002's own spec defaults) except for
+/// `sgp_ctMaxLives` = 1, so the very first death already ends the game — for the two tests of the
+/// "no lives left" rule below.
+fn one_life_mode() -> crate::rules::SinglePlayerCampaign {
+    crate::rules::SinglePlayerCampaign::new(crate::rules::GameRules::new(
+        crate::difficulty::Difficulty::Normal,
+        &DifficultyTable::PC,
+        crate::rules::GameRuleToggles {
+            max_lives: 1,
+            ..crate::rules::GameRuleToggles::SINGLE_PLAYER
+        },
+    ))
+}
+
 /// A puppet placed inside the shared AI profile's own attack range (module docs: no attack
 /// pacing debt on a fresh [`crate::ai::AiState`]) fires on the very first tick
 /// (`crate::ai::step`), and again only once the 1-second cooldown has fully elapsed — never in
@@ -547,6 +626,32 @@ fn enemy_attacks_reduce_player_health_at_the_attack_cadence() {
     assert_eq!(s.deaths(), 0, "85 then 70 health: nowhere near dead");
 }
 
+/// T09-002: [`PlaySession::set_difficulty`] reaches the damage the player actually takes —
+/// `dif_fPlayerDamageMultiplier` (`docs/re/player-rules.md`'s own difficulty table: Tourist 0.2,
+/// Serious 2) — through [`PlaySession::difficulty`] and `crate::player::PlayerVitals::apply_damage`.
+#[test]
+fn set_difficulty_reaches_the_damage_the_player_takes() {
+    let mut s = session();
+    let cam = s.camera();
+    let close = cam.position + cam.forward() * 1.0;
+    spawn_test_puppet(&mut s, 25, close);
+    s.set_ai_profile(crate::ai::AiProfile {
+        attack_damage: 15.0,
+        ..crate::ai::AiProfile::default()
+    });
+
+    s.set_difficulty(crate::difficulty::Difficulty::Serious);
+    assert_eq!(
+        s.difficulty().player_damage(),
+        DifficultyTable::PC
+            .get(crate::difficulty::Difficulty::Serious)
+            .player_damage()
+    );
+    // 15 raw damage x2 (Serious) = 30, no armour: all 30 comes off health.
+    s.update(&PlayInput::default(), DT);
+    assert_eq!((s.health(), s.armor()), (70.0, 0.0));
+}
+
 /// A one-hit kill respawns the player at once, with the start health/armour of the
 /// `CChapterInfoEntity` nearest the level's own start point (`docs/re/player-rules.md`).
 #[test]
@@ -579,6 +684,92 @@ fn death_from_an_enemy_attack_respawns_with_the_chapters_start_values() {
         "a cosmetic 'you died' state starts right away"
     );
     assert_eq!(s.feet(), start, "put back at the level's own start point");
+}
+
+/// T09-002: with only one life, a fatal hit is a game over, not a respawn — the player stays dead
+/// and put where they died (`crate::rules::SinglePlayerCampaign::on_player_death`,
+/// `docs/re/chapter-restore-players.md` §2.2's "no lives left" reading) until
+/// [`PlaySession::continue_after_game_over`] (boot type 4) gives a fresh set of lives and respawns
+/// at the chapter's start values.
+#[test]
+fn running_out_of_lives_is_a_game_over_not_a_respawn_and_continuing_recovers() {
+    let mut s = session();
+    let start = s.scene().start().position;
+    chapter_info_at(&mut s, 50, start, 60, 20);
+    // One life only: the very first death is already the last one.
+    *s.game_mode_mut() = one_life_mode();
+
+    s.set_ai_profile(crate::ai::AiProfile {
+        attack_damage: 1.0e6,
+        ..crate::ai::AiProfile::default()
+    });
+    let cam = s.camera();
+    let close = cam.position + cam.forward() * 1.0;
+    spawn_test_puppet(&mut s, 51, close);
+
+    assert!(!s.game_over());
+    assert_eq!(s.game_mode().lives_left(), Some(1));
+    let died_at = s.feet();
+    s.update(&PlayInput::default(), DT);
+
+    assert_eq!(s.deaths(), 1);
+    assert!(
+        s.game_over(),
+        "no lives left: the level stops, not respawns"
+    );
+    assert_eq!(s.game_mode().lives_left(), Some(0));
+    assert!(!s.vitals().is_alive(), "the player stays dead");
+    assert_eq!(
+        s.feet(),
+        died_at,
+        "no respawn happens while the game is over"
+    );
+
+    // Further ticks (and a further "death", harmless on an already-dead player) change nothing:
+    // still game over, still at the same spot.
+    for _ in 0..5 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert!(s.game_over());
+    assert_eq!(s.feet(), died_at);
+
+    s.continue_after_game_over();
+    assert!(!s.game_over());
+    assert_eq!(
+        s.game_mode().lives_left(),
+        Some(1),
+        "boot type 4: back to the cap"
+    );
+    assert!(s.vitals().is_alive());
+    assert_eq!((s.health(), s.armor()), (60.0, 20.0));
+    assert_eq!(s.feet(), start);
+}
+
+/// Two identical sessions run through the same lethal, lives-exhausting sequence must end in the
+/// same game-over state, byte for byte (no wall-clock time, no hashing order).
+#[test]
+fn running_out_of_lives_is_deterministic() {
+    let build_and_run = || {
+        let mut s = session();
+        let start = s.scene().start().position;
+        chapter_info_at(&mut s, 60, start, 60, 20);
+        *s.game_mode_mut() = one_life_mode();
+        s.set_ai_profile(crate::ai::AiProfile {
+            attack_damage: 1.0e6,
+            ..crate::ai::AiProfile::default()
+        });
+        let cam = s.camera();
+        let close = cam.position + cam.forward() * 1.0;
+        spawn_test_puppet(&mut s, 61, close);
+        s.update(&PlayInput::default(), DT);
+        (
+            s.game_over(),
+            s.game_mode().lives_left(),
+            s.feet(),
+            s.vitals(),
+        )
+    };
+    assert_eq!(build_and_run(), build_and_run());
 }
 
 /// A chapter info's own numbers never break the health/armour ceiling, even when the level data

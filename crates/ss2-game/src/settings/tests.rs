@@ -13,7 +13,7 @@ fn default_screen() -> SettingsScreen {
 }
 
 fn all_ids(screen: &SettingsScreen) -> Vec<String> {
-    (0..4)
+    (0..5)
         .flat_map(|t| screen.rows_in(t).iter().map(|r| r.id.clone()))
         .collect()
 }
@@ -55,19 +55,25 @@ fn everything_different() -> GameSettings {
 }
 
 #[test]
-fn the_screen_has_four_tabs_and_a_row_for_every_option_the_game_has() {
+fn the_screen_has_five_tabs_and_a_row_for_every_option_the_game_has() {
     let screen = default_screen();
     assert_eq!(
         screen.tab_names(),
-        ["Video", "Graphics", "Audio", "Accessibility"]
+        ["Video", "Graphics", "Audio", "Gameplay", "Accessibility"]
     );
     assert_eq!(screen.rows_in(0).len(), 6);
     assert_eq!(screen.rows_in(1).len(), QualitySettings::options().len());
     assert_eq!(screen.rows_in(1).len(), 11);
     assert_eq!(screen.rows_in(2).len(), 5);
-    assert_eq!(screen.rows_in(3).len(), OPTION_NAMES.len());
+    assert_eq!(screen.rows_in(3).len(), GAMEPLAY_ROWS.len());
+    assert_eq!(screen.rows_in(4).len(), OPTION_NAMES.len());
     let ids = all_ids(&screen);
-    for id in VIDEO_ROWS.iter().chain(&AUDIO_ROWS).chain(&OPTION_NAMES) {
+    for id in VIDEO_ROWS
+        .iter()
+        .chain(&AUDIO_ROWS)
+        .chain(&GAMEPLAY_ROWS)
+        .chain(&OPTION_NAMES)
+    {
         assert!(ids.iter().any(|i| i == id), "no row {id}");
     }
     for desc in QualitySettings::options() {
@@ -80,6 +86,7 @@ fn the_screen_has_four_tabs_and_a_row_for_every_option_the_game_has() {
         Section::Video,
         Section::Graphics,
         Section::Audio,
+        Section::Gameplay,
         Section::Accessibility,
     ]
     .into_iter()
@@ -703,6 +710,7 @@ fn the_settings_file_values_go_in_and_out() {
         music_volume: 0.5,
         sfx_volume: 0.75,
         sky_fog: false,
+        difficulty: "hard".to_owned(),
     };
     let s = GameSettings::from_core(&core);
     // Values the settings screen does not edit survive writing it back.
@@ -718,6 +726,7 @@ fn the_settings_file_values_go_in_and_out() {
         (s.audio.master, s.audio.music, s.audio.sfx),
         (0.25, 0.5, 0.75)
     );
+    assert_eq!(s.gameplay.difficulty, Difficulty::Hard);
     // the rest is the defaults
     assert_eq!(s.quality, QualitySettings::default());
     assert_eq!(s.audio.voice, 1.0);

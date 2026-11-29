@@ -31,6 +31,7 @@ use crate::items::{PickedUp, PlayerPickups};
 use crate::player::{self, PlayerVitals};
 use crate::player_view::{PlayerView, PlayerViewInput, main_view_fov_y};
 use crate::projectile::{self, DamageTarget, Explosion, ProjectileWorld, TargetId};
+use crate::rules::{DeathOutcome, GameMode, SinglePlayerCampaign};
 use crate::weapon_fire::{self, FireOutcome, Placement};
 use crate::weapon_switch::PlayerWeapons;
 
@@ -122,11 +123,12 @@ pub struct PlaySession {
     /// [`PlaySession::respawn`] from the level's nearest `CChapterInfoEntity`, or the module's
     /// own defaults without one.
     vitals: PlayerVitals,
-    /// The difficulty's own modifiers (T09-031's [`Modifiers`]): only `player_damage` is read by
-    /// this slice, through [`PlayerVitals::apply_damage`]. **Chosen** default of
-    /// [`Difficulty::Normal`] — no caller wires a campaign's own difficulty into a play session
-    /// yet; see [`PlaySession::set_difficulty`].
-    difficulty: Modifiers,
+    /// The game rules / mode manager (T09-002, `crate::rules` module docs): difficulty, the
+    /// single-player `sgp_*` toggles (starting with sprint) and the lives/game-over rule a fatal
+    /// hit goes through. **Chosen** default of [`crate::rules::GameRules::default`] (single player,
+    /// Normal) — no caller wires a campaign's own difficulty or rules into a play session yet; see
+    /// [`PlaySession::set_difficulty`]/[`PlaySession::game_mode_mut`].
+    game_mode: SinglePlayerCampaign,
     /// How many times the player has died and respawned (T09-006) — distinct from
     /// [`PlaySession::respawns`], which counts falling out of the level, not a kill.
     deaths: u32,
@@ -165,7 +167,7 @@ impl PlaySession {
             gameplay: GameplayWorld::new(),
             ai_profile: crate::ai::AiProfile::default(),
             vitals: PlayerVitals::spawn(player::NOMINAL_HEALTH, player::DEFAULT_START_ARMOR),
-            difficulty: *DifficultyTable::PC.get(Difficulty::Normal),
+            game_mode: SinglePlayerCampaign::default(),
             deaths: 0,
             death_message: 0.0,
             pickups: PlayerPickups::new(),
@@ -264,11 +266,21 @@ impl PlaySession {
                     damage = attack.damage,
                     "T09-041/T09-006: enemy attack"
                 );
-                if self.vitals.apply_damage(&self.difficulty, attack.damage) {
-                    tracing::info!(attacker = ?attack.attacker, "T09-006: the player died; respawning");
+                if self
+                    .vitals
+                    .apply_damage(self.game_mode.rules().modifiers(), attack.damage)
+                {
                     self.deaths += 1;
                     self.death_message = DEATH_MESSAGE_SECONDS;
-                    self.respawn();
+                    match self.game_mode.on_player_death() {
+                        DeathOutcome::Respawn => {
+                            tracing::info!(attacker = ?attack.attacker, "T09-006/T09-002: the player died; respawning");
+                            self.respawn();
+                        }
+                        DeathOutcome::GameOver => {
+                            tracing::info!(attacker = ?attack.attacker, "T09-002: the player died with no lives left; game over");
+                        }
+                    }
                 }
             }
             self.physics.set_dynamic(self.gameplay.colliders());
@@ -317,7 +329,10 @@ impl PlaySession {
                     yaw: self.camera.yaw(),
                     jump: input.jump,
                     crouch: input.crouch,
-                    sprint: input.sprint,
+                    // T09-002: `sgp_bEnableSprinting` is off by default in single player
+                    // (`crate::rules` module docs); gate the input on it here so the walker
+                    // itself (T09-007) never has to know about game rules.
+                    sprint: input.sprint && self.game_mode.rules().sprint_enabled(),
                 };
                 let gravity = self.scene.gravity;
                 self.walker
@@ -522,13 +537,51 @@ impl PlaySession {
     /// (T09-006, [`Self::set_difficulty`]).
     #[must_use]
     pub fn difficulty(&self) -> &Modifiers {
-        &self.difficulty
+        self.game_mode.rules().modifiers()
     }
 
-    /// Replace the difficulty (e.g. from a campaign's own choice, or a test wanting a different
-    /// level's numbers). Does not itself change the player's current health/armour.
-    pub fn set_difficulty(&mut self, modifiers: Modifiers) {
-        self.difficulty = modifiers;
+    /// Change the difficulty, re-resolved against [`DifficultyTable::PC`] (e.g. from a campaign's
+    /// own choice, or a test wanting a different level's numbers). Does not itself change the
+    /// player's current health/armour. T09-002: use [`Self::game_mode_mut`] for every other rule
+    /// (sprint, lives, ...).
+    pub fn set_difficulty(&mut self, difficulty: Difficulty) {
+        self.game_mode
+            .rules_mut()
+            .set_difficulty(difficulty, &DifficultyTable::PC);
+    }
+
+    /// The game rules / mode manager this session is playing under (T09-002): difficulty, the
+    /// single-player toggles, lives and the game-over state.
+    #[must_use]
+    pub fn game_mode(&self) -> &SinglePlayerCampaign {
+        &self.game_mode
+    }
+
+    /// The game rules / mode manager, mutably — flip a toggle (`set_sprint_enabled`, ...), change
+    /// the difficulty, or call `continue_after_game_over` after [`Self::game_over`].
+    pub fn game_mode_mut(&mut self) -> &mut SinglePlayerCampaign {
+        &mut self.game_mode
+    }
+
+    /// Whether the mode has run out of lives (T09-002, [`crate::rules::GameMode::is_game_over`]):
+    /// the player stays dead until a caller calls [`Self::continue_after_game_over`] (boot type 4,
+    /// `docs/re/chapter-restore-players.md` §2.2) — [`Self::update`] never respawns on its own
+    /// once this is true.
+    #[must_use]
+    pub fn game_over(&self) -> bool {
+        self.game_mode.is_game_over()
+    }
+
+    /// "Continue Playing" from the game-over screen (boot type 4,
+    /// `docs/re/chapter-restore-players.md` §2.2): lives reset to
+    /// [`crate::rules::GameRules::max_lives`] and the player respawns at the level's start values,
+    /// exactly as [`Self::respawn`] does after an ordinary death. Calling it without a game over in
+    /// progress is harmless (an extra respawn). A caller that wants a full "new game" instead
+    /// (lives, score, weapons and kills all from the chapter, boot type 0) builds a fresh
+    /// [`PlaySession`].
+    pub fn continue_after_game_over(&mut self) {
+        self.game_mode.continue_after_game_over();
+        self.respawn();
     }
 
     /// The level being played.
