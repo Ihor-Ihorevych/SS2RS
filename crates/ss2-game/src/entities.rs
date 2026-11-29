@@ -77,6 +77,7 @@ use crate::items::{self, ItemEffect, PickedUp, PlayerPickups};
 use crate::kill_score;
 use crate::player::PlayerVitals;
 use crate::projectile::{DamageHit, DamageTarget, TargetId};
+use crate::puppet_anim::{self, AnimIntent, AttackFireKind};
 use crate::weapon_switch::PlayerWeapons;
 use ss2_vfs::Vfs;
 
@@ -205,6 +206,49 @@ pub const KO_RESTART_GATE_SECONDS: f32 = 0.25;
 /// rather than guessed.
 pub const KNOCK_OUT_GET_UP_SECONDS: f32 = 1.0;
 
+/// How long a dead puppet's corpse stays drawn before its draw is removed (roadmap T09-004,
+/// `docs/re/puppet-entity-classes.md` section 8, "Death and the corpse"; `docs/re/
+/// effects-pipeline.md` "Corpse sink"): the documented default `CCorpseSinkConfig` — a 1.0 s
+/// "steady" period, then a 0.1 s sink delay, then a 0.45 s sink — added together, since nothing
+/// in this engine yet draws the separate sink-into-the-ground effect those last two numbers
+/// animate ([`GameplayWorld::tick_corpses`] just drops the draw once the whole budget is spent,
+/// `puppet-entity-classes.md`'s own "`StartCorpseSinking`... deletes the puppet when done"). A
+/// documented spec value, not a guess — unlike [`KNOCK_OUT_GET_UP_SECONDS`] above, which *is* a
+/// guess for a number the spec itself does not give.
+pub const CORPSE_CLEANUP_SECONDS: f32 = 1.55;
+
+/// One dead puppet's corpse (roadmap T09-004, module docs on [`CORPSE_CLEANUP_SECONDS`]): just
+/// enough of its own [`PuppetRuntime`] to keep drawing it — position, model transform and `.ep`
+/// path — plus its own remaining cleanup budget, counted down by [`GameplayWorld::tick_corpses`]
+/// and never by the AI clock (`GameplayWorld`'s own `ai_time`: a puppet-less world stops calling
+/// [`GameplayWorld::think_ai`] at all, so a clock that only moved there would leave the very last
+/// corpse stuck forever).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Corpse {
+    /// The entity that died (the same id its own [`PuppetRuntime::entity`] had).
+    pub entity: EntityId,
+    /// Its placement at the moment of death (frozen: a corpse never moves).
+    pub position: Vec3,
+    /// The same placement as [`Self::position`], as a model-to-world matrix (`ss2-app`'s own
+    /// draw convention, `crate::entities::PuppetRuntime::model_transform`'s module docs).
+    pub model_transform: Mat4,
+    /// Its own `.ep` path (`crate::entities::PuppetRuntime::params_path`'s module docs): `ss2-app`
+    /// resolves the same model from it a corpse draws with, one `PuppetModelCache` entry shared
+    /// with every living puppet (and every other corpse) that names the same file.
+    pub params_path: Option<String>,
+    remaining: f32,
+}
+
+impl Corpse {
+    /// Seconds left of [`CORPSE_CLEANUP_SECONDS`] before this corpse's draw is dropped
+    /// (`ss2-app`'s own death-clip start time, `puppet_render::rebuild`, anchors itself on
+    /// `CORPSE_CLEANUP_SECONDS - remaining()`: how long ago this corpse actually died).
+    #[must_use]
+    pub fn remaining(&self) -> f32 {
+        self.remaining
+    }
+}
+
 /// One spawned puppet's live damage state: `docs/ENTITIES.md`'s "Health, Armour... link to the
 /// model" component, held outside the entity model's own property store (module docs) so several
 /// puppets can be handed out as `&mut dyn DamageTarget` at once.
@@ -279,6 +323,15 @@ pub struct PuppetRuntime {
     /// counted down by [`GameplayWorld::think_ai`]'s own `dt` exactly like [`KnockOutState::Down`]
     /// itself.
     pub ko_restart_gate: f32,
+    /// This puppet's own live animation intent (roadmap T09-004, `crate::puppet_anim` module
+    /// docs): recomputed every [`GameplayWorld::think_ai`] tick by [`puppet_anim::resolve_intent`]
+    /// — `ss2-app` (`puppet_render.rs`) is the one that turns it into an actual clip and plays it.
+    pub anim: AnimIntent,
+    /// Set by [`DamageTarget::receive_damage`] on a non-fatal hit that actually took something
+    /// off (module docs on [`Self::anim`]); consumed and cleared by the very next
+    /// [`GameplayWorld::think_ai`] call, which folds it into that tick's own [`Self::anim`]
+    /// ([`AnimIntent::Pain`]) and never looks at it again until another hit sets it afresh.
+    pain_pulse: bool,
 }
 
 impl PuppetRuntime {
@@ -341,6 +394,9 @@ impl DamageReceiver for PuppetRuntime {
 
 /// Which attack [`GameplayWorld::think_ai`] is about to fire, worked out *before* calling
 /// [`crate::ai::step`] (private: `think_ai`'s own bookkeeping, not part of the module's API).
+/// `Copy` (both payloads are) so `think_ai` can both match it for the attack event and read it
+/// again afterwards for [`puppet_anim::AttackFireKind`] without fighting the borrow checker.
+#[derive(Clone, Copy)]
 enum PendingAttack {
     /// The resolved melee damage.
     Melee(f32),
@@ -382,6 +438,13 @@ impl DamageTarget for PuppetRuntime {
         };
         let ctx = damage::ReceiveContext::single_player(1.0);
         let outcome = damage::receive_damage(&damage, Some(Alignment::Good), self, &ctx);
+        // T09-004: a non-fatal hit that actually took something off (not a heal, not a graze the
+        // armour split rounded to nothing) plays the pain clip once (module docs: no documented
+        // threshold or cooldown, unlike the knock-out gate below) — consumed and cleared the next
+        // `GameplayWorld::think_ai` tick, module docs on `PuppetRuntime::pain_pulse`.
+        if !outcome.died && outcome.scaled_amount > 0.0 {
+            self.pain_pulse = true;
+        }
         if let Some(knockback) = outcome.knockback {
             self.position += knockback;
             // `CheckImpulseForKnockOut` (module docs on `KnockOutState`): `receive_damage` only
@@ -673,6 +736,10 @@ pub struct GameplayWorld {
     /// one node" rule). [`Self::think_ai`] falls back to the straight line it always used when
     /// this is `None` (module docs on `crate::movers`: "no navmesh").
     nav: Option<ss2_world::nav::NavGraph>,
+    /// Every dead puppet still drawn, counting down its own [`CORPSE_CLEANUP_SECONDS`] budget
+    /// (roadmap T09-004, module docs on [`Corpse`]); [`Self::sync_deaths`] appends to this the
+    /// instant a puppet dies, [`Self::tick_corpses`] counts it down and drops it once spent.
+    corpses: Vec<Corpse>,
 }
 
 impl Default for GameplayWorld {
@@ -695,6 +762,7 @@ impl GameplayWorld {
             items: BTreeMap::new(),
             ai_time: 0.0,
             nav: None,
+            corpses: Vec::new(),
         }
     }
 
@@ -800,6 +868,8 @@ impl GameplayWorld {
                     kill_score: 0,
                     ko: KnockOutState::None,
                     ko_restart_gate: 0.0,
+                    anim: AnimIntent::default(),
+                    pain_pulse: false,
                 },
             );
         }
@@ -907,7 +977,10 @@ impl GameplayWorld {
 
     /// Destroy (deferred, module docs) every puppet whose health has reached zero, and flush the
     /// entity model so the destroy actually happens now. Returns how many entities were removed
-    /// (the puppet and any children it had).
+    /// (the puppet and any children it had). **Gameplay death stays immediate** (roadmap T09-004:
+    /// the puppet leaves the AI/damage rosters this same call, exactly as before this task) —
+    /// only its *draw* lingers, as the [`Corpse`] this pushes onto [`Self::corpses`] just before
+    /// destroying it (module docs on [`CORPSE_CLEANUP_SECONDS`]).
     pub fn sync_deaths(&mut self) -> usize {
         let dead: Vec<EntityId> = self
             .puppets
@@ -916,11 +989,45 @@ impl GameplayWorld {
             .map(|(&id, _)| id)
             .collect();
         for id in &dead {
+            if let Some(p) = self.puppets.get(id) {
+                self.corpses.push(Corpse {
+                    entity: *id,
+                    position: p.position,
+                    model_transform: p.model_transform,
+                    params_path: p.params_path.clone(),
+                    remaining: CORPSE_CLEANUP_SECONDS,
+                });
+            }
             let _ = self.model.destroy(*id);
         }
         let gone = self.model.flush_destroyed();
         self.puppets.retain(|_, p| p.alive);
         gone
+    }
+
+    /// Every corpse still drawn (module docs on [`Corpse`]), for `ss2-app` to draw alongside
+    /// [`Self::alive_puppets`] — falling back to nothing (not a debug box: module docs' own scope
+    /// cut) for one whose model it cannot resolve or load.
+    pub fn corpses(&self) -> impl Iterator<Item = &Corpse> + '_ {
+        self.corpses.iter()
+    }
+
+    /// Age every corpse's own [`CORPSE_CLEANUP_SECONDS`] budget by `dt` seconds and drop the ones
+    /// that reach zero (module docs on [`Corpse`]): the app's own per-frame clock, deliberately
+    /// **not** `ai_time` ([`Self::think_ai`]'s own clock, which stops advancing the moment the
+    /// last puppet dies, module docs on [`Self::corpses`]) — call this every frame regardless of
+    /// whether any puppet is still alive, so the last corpse is cleaned up too. Returns how many
+    /// were dropped. Does nothing for a non-finite or non-positive `dt`.
+    pub fn tick_corpses(&mut self, dt: f32) -> usize {
+        if !dt.is_finite() || dt <= 0.0 {
+            return 0;
+        }
+        let before = self.corpses.len();
+        for corpse in &mut self.corpses {
+            corpse.remaining -= dt;
+        }
+        self.corpses.retain(|c| c.remaining > 0.0);
+        before - self.corpses.len()
     }
 
     /// Every living puppet's own physics stand-in (module docs: a sphere,
@@ -1188,6 +1295,12 @@ impl GameplayWorld {
             if let KnockOutState::Down { remaining } = &mut puppet.ko {
                 *remaining -= dt;
                 if *remaining > 0.0 {
+                    // T09-004: outranks every other intent (module docs on `puppet_anim::
+                    // resolve_intent`'s priority) — a pain pulse that landed mid-knockout is
+                    // simply dropped rather than queued, since there is no later tick this one
+                    // tick's hit could still be shown on once the puppet gets back up.
+                    puppet.anim = AnimIntent::KnockedOut;
+                    puppet.pain_pulse = false;
                     continue;
                 }
                 puppet.ko = KnockOutState::None;
@@ -1336,6 +1449,23 @@ impl GameplayWorld {
                     PendingAttack::Shoot(None, _) => {}
                 }
             }
+            // T09-004: this tick's own live animation intent (`crate::puppet_anim` module docs'
+            // own priority order) — knock-out was already handled above (an early `continue`), so
+            // only pain, a freshly fired attack and this tick's own locomotion speed are left.
+            // `std::mem::take` both consumes and clears the pulse in one read: the very next tick
+            // starts fresh, module docs on `PuppetRuntime::pain_pulse`.
+            let pain = std::mem::take(&mut puppet.pain_pulse);
+            let fire_kind = fired.then_some(match pending {
+                PendingAttack::Melee(_) => AttackFireKind::Melee,
+                PendingAttack::Shoot(..) => AttackFireKind::Shoot,
+            });
+            let speed = if dt > 0.0 {
+                (new_position - puppet.position).length() / dt
+            } else {
+                0.0
+            };
+            let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
+            puppet.anim = puppet_anim::resolve_intent(false, pain, fire_kind, speed, run_threshold);
             if new_position != puppet.position {
                 let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
                 let transform = Transform::new(rotation.to_array(), new_position.to_array());

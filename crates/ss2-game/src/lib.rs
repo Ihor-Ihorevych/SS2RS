@@ -24,6 +24,7 @@ pub mod player_view;
 pub mod power_ups;
 pub mod projectile;
 pub mod projectile_data;
+pub mod puppet_anim;
 pub mod rules;
 pub mod settings;
 pub mod spectate;

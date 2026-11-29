@@ -31,18 +31,46 @@
 //! `None` too, so it is not retried every rebuild — [`ss2_game::debug_viz::draw_puppets`] keeps
 //! drawing its debug box for exactly those.
 //!
-//! **No AI exists yet** (`ss2_game::entities` module docs): a puppet's `model_transform` is fixed
-//! at spawn, so this module never re-poses it; only the idle animation still plays, sampled fresh
-//! every frame ([`pose`]) the same way a weapon's own view-model idle plays
-//! (`crate::viewmodel::pose`). A puppet's death removes its draws the next time [`rebuild`] runs
-//! (`ss2_game::entities::GameplayWorld::sync_deaths` already destroys the entity; this module only
-//! has to notice it is no longer among [`ss2_game::entities::GameplayWorld::alive_puppets`]).
+//! **State-driven animation, hit reactions and death (roadmap T09-004)**: a puppet no longer
+//! always shows the one fixed idle animation T09-040 left it with. Every living puppet carries
+//! its own live [`AnimIntent`] (`ss2_game::entities::PuppetRuntime::anim`, recomputed every
+//! `GameplayWorld::think_ai` tick — idle, walk/run by speed, a melee or shoot attack the tick it
+//! fires, pain on a non-fatal hit, knocked out while down); [`pose`] re-checks it every frame and,
+//! on a change, starts a fresh [`AnimationPlayer`] on the best-matching clip [`resolve_clip`]
+//! finds by name on the puppet's own model — looping for idle/walk/run, played once (then held at
+//! its last frame) for an attack, pain or knock-out, [`play_mode`]'s own split — falling back to
+//! the model's own idle when no clip matches at all (module docs' own "fall back to idle", same
+//! convention [`SkinnedModelData::default_player`] already uses for a plain placement). **Clip
+//! names are read from the actual retail models** (a throwaway data probe over `2_3_branchester`'s
+//! own puppets, not committed): `Walk`/`Run`, `Melee`, `Fire` (shoot), `Wound*` (pain),
+//! `Knockdown*` (knock-out) and, rarely, `Death` — [`candidates`] is that table.
+//!
+//! **Death and the corpse**: a dead puppet is destroyed and dropped from the AI/damage rosters at
+//! once (`ss2_game::entities::GameplayWorld::sync_deaths`'s own docs: "gameplay death stays
+//! immediate"), but its draw does not vanish with it — [`rebuild`] also draws every
+//! `ss2_game::entities::GameplayWorld::corpses` entry, each playing the death clip once (anchored
+//! so it starts exactly at the puppet's own moment of death, however many frames ago `rebuild`
+//! itself runs) and then holding its last frame for the rest of `GameplayWorld::tick_corpses`'s
+//! own cleanup budget. A corpse whose model does not resolve simply is not drawn (not even the
+//! debug box a living, unresolved puppet still gets: scope cut, module docs).
+//!
+//! **A known limitation, inherited from T09-040's own "the whole pool is rebuilt on any death"
+//! design** (module docs, further down): [`rebuild`] recreates every living puppet's `Slot` from
+//! scratch, so a puppet mid-way through an attack/pain "once" clip restarts its *current* intent's
+//! clip from `time` the instant any other puppet dies or any corpse's cleanup budget runs out —
+//! a brief, cosmetic restart, not a replayed hit or attack, and not worth a bigger redesign at
+//! this slice's own budget.
+//!
+//! **No AI exists yet** (`ss2_game::entities` module docs, superseded by T09-004 above for
+//! animation; AI itself is T09-041+): a puppet's own `model_transform` is fixed at spawn, so this
+//! module never re-poses *position* — only the animation clip.
 
 use std::collections::BTreeMap;
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_game::entities::GameplayWorld;
+use ss2_game::puppet_anim::AnimIntent;
 use ss2_game::weapon_data::nth_member;
 use ss2_render::{Renderer, SkinnedDraw, SkinnedMeshHandle, TextureHandle};
 use ss2_render_api::Aabb;
@@ -50,7 +78,7 @@ use ss2_render_api::scene_data::{MaterialData, TextureData};
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
-use ss2_world::scene::SkinnedModelData;
+use ss2_world::scene::{AnimationPlayer, PlayMode, SkinnedModelData};
 
 use crate::level_session::alpha_cutoff;
 
@@ -76,6 +104,81 @@ pub(crate) fn resolve_model_path(vfs: &dyn Vfs, path: &VfsPath) -> Option<String
     nth_member(body, "SPuppetBodyParams", MODEL_POS)
         .and_then(ParamValue::as_file)
         .map(str::to_string)
+}
+
+/// Candidate clip names for one [`AnimIntent`] (module docs' own "Clip names are read from the
+/// actual retail models"), in preference order: [`resolve_clip`] tries every name here as an
+/// exact, case-insensitive match first, then as a case-insensitive substring — so a model that
+/// names its pain clip `Wound01` or `Fly_WoundHard` still matches `"wound"` on the substring pass
+/// even though neither is an exact `"wound"`.
+fn candidates(intent: AnimIntent) -> &'static [&'static str] {
+    match intent {
+        AnimIntent::Idle => &["idle", "default"],
+        AnimIntent::Walk => &["walk"],
+        AnimIntent::Run => &["run"],
+        AnimIntent::AttackMelee => &["melee"],
+        AnimIntent::AttackShoot => &["fire", "shoot"],
+        AnimIntent::Pain => &["wound", "pain"],
+        AnimIntent::KnockedOut => &["knockdown", "knockout", "ko"],
+        AnimIntent::Death => &["death", "die"],
+    }
+}
+
+/// The index of `skinned`'s own clip that best matches `intent` ([`candidates`]'s own order): an
+/// exact, case-insensitive name match to one of them first, then any name that merely contains
+/// one (same order again) — `None` when nothing matches at all (module docs' own "fall back to
+/// idle", which the caller, not this function, applies).
+pub(crate) fn resolve_clip(skinned: &SkinnedModelData, intent: AnimIntent) -> Option<u32> {
+    let names = candidates(intent);
+    for name in names {
+        if let Some(i) = skinned
+            .animations
+            .iter()
+            .position(|a| a.name.eq_ignore_ascii_case(name))
+        {
+            return Some(i as u32);
+        }
+    }
+    for name in names {
+        if let Some(i) = skinned
+            .animations
+            .iter()
+            .position(|a| a.name.to_ascii_lowercase().contains(name))
+        {
+            return Some(i as u32);
+        }
+    }
+    None
+}
+
+/// Loop for a continuous locomotion state, play once (then hold the last frame,
+/// `AnimationPlayer::once`'s own docs) for a momentary one (module docs' own "loop for idle and
+/// walk, once for attack, pain and death" — [`AnimIntent::Run`] joins the loop side as the same
+/// kind of continuous state as walk, and [`AnimIntent::KnockedOut`] the once side, as a transition
+/// held until the puppet gets back up).
+fn play_mode(intent: AnimIntent) -> PlayMode {
+    match intent {
+        AnimIntent::Idle | AnimIntent::Walk | AnimIntent::Run => PlayMode::Loop,
+        AnimIntent::AttackMelee
+        | AnimIntent::AttackShoot
+        | AnimIntent::Pain
+        | AnimIntent::KnockedOut
+        | AnimIntent::Death => PlayMode::Once,
+    }
+}
+
+/// A fresh [`AnimationPlayer`] for `intent`, starting now (`time`): [`resolve_clip`]'s own match
+/// played with [`play_mode`]'s mode, or `skinned`'s own idle ([`SkinnedModelData::default_player`])
+/// when `intent`'s clip is missing from this model altogether (module docs' own "fall back to
+/// idle").
+fn start_player(skinned: &SkinnedModelData, intent: AnimIntent, time: f32) -> AnimationPlayer {
+    match resolve_clip(skinned, intent) {
+        Some(clip) => match play_mode(intent) {
+            PlayMode::Loop => AnimationPlayer::looping(clip, time),
+            PlayMode::Once => AnimationPlayer::once(clip, time),
+        },
+        None => skinned.default_player(),
+    }
 }
 
 /// One puppet model, uploaded once and shared by every puppet whose `.ep` file names it (module
@@ -195,28 +298,40 @@ impl PuppetModelCache {
     }
 }
 
-/// Where one puppet's own skinned draws sit in the renderer's one skinned pool (module docs):
-/// appended after the level's own [`crate::level_session::WorldUpload::base_skinned`].
+/// Where one puppet's (or corpse's) own skinned draws sit in the renderer's one skinned pool
+/// (module docs): appended after the level's own [`crate::level_session::WorldUpload::
+/// base_skinned`]. Carries its own [`AnimationPlayer`], started by [`start_player`] at creation
+/// ([`rebuild`]) and re-started on an intent change (`living_intent`'s own docs, [`pose`]).
 struct Slot {
     first: usize,
     parts: usize,
     ep_path: String,
+    player: AnimationPlayer,
+    /// The [`AnimIntent`] `player` was last started for, re-checked every [`pose`] call against
+    /// the puppet's own live `ss2_game::entities::PuppetRuntime::anim` — `None` for a corpse slot
+    /// (module docs on [`rebuild`]'s own corpse pass): its player is fixed once at creation and
+    /// never revisited, since a corpse has only ever the one, permanent, death intent.
+    living_intent: Option<AnimIntent>,
 }
 
 /// What is drawn for every spawned puppet with a resolved model, this build (module docs):
-/// [`rebuild`] replaces the whole set (there is no later spawn to add to, only death to drop);
-/// [`pose`] re-poses every slot's idle animation every frame without re-uploading anything.
+/// [`rebuild`] replaces the whole set (a puppet only ever loses its living slot to death, gaining
+/// a corpse one in the same rebuild, module docs on T09-004); [`pose`] re-poses every slot's own
+/// current clip every frame without re-uploading anything.
 #[derive(Default)]
 pub(crate) struct PuppetDraws {
     slots: BTreeMap<EntityId, Slot>,
 }
 
 impl PuppetDraws {
-    /// Whether `id` is one of the puppets this build drew with a real model — for
+    /// Whether `id` is one of the **living** puppets this build drew with a real model — for
     /// `ss2_game::debug_viz::draw_puppets`'s own `has_model` argument, so its debug box is the
-    /// fallback for exactly the rest.
+    /// fallback for exactly the rest. `false` for a corpse's own entity id (module docs: a corpse
+    /// never gets the debug-box fallback either way, so it does not need to answer yes here).
     pub(crate) fn has_model(&self, id: EntityId) -> bool {
-        self.slots.contains_key(&id)
+        self.slots
+            .get(&id)
+            .is_some_and(|s| s.living_intent.is_some())
     }
 }
 
@@ -257,23 +372,30 @@ fn push_draws(draws: &mut Vec<SkinnedDraw>, model: &PuppetModel, transform: Mat4
     pushed
 }
 
-/// Resolve and draw every living puppet's own model (module docs): `base_skinned` (the level's own
-/// animated placements, [`crate::level_session::WorldUpload::base_skinned`]) plus one skinned
-/// draw per part of every puppet [`PuppetModelCache::get_or_load`] resolves a model for, in
-/// `world`'s own puppet order. Called once right after a level (or a GPU device rebuild) comes up,
-/// and again every time a puppet with a resolved model dies (the caller notices by
-/// `GameplayWorld::puppet_count()` changing) — never on a frame where nothing changed, since the
-/// whole pool would otherwise be resent for nothing.
+/// Resolve and draw every living puppet's own model, plus every still-drawn
+/// `ss2_game::entities::Corpse`'s (module
+/// docs): `base_skinned` (the level's own animated placements, [`crate::level_session::
+/// WorldUpload::base_skinned`]) plus one skinned draw per part of every puppet or corpse
+/// [`PuppetModelCache::get_or_load`] resolves a model for, living puppets first in `world`'s own
+/// order and then its corpses. Called once right after a level (or a GPU device rebuild) comes
+/// up, and again every time the living count or the corpse count changes (a death moves a puppet
+/// from the first to the second in the very same call; `GameplayWorld::tick_corpses` dropping an
+/// expired one changes only the second) — never on a frame where neither changed, since the whole
+/// pool would otherwise be resent for nothing. `time` seeds every fresh slot's own
+/// [`AnimationPlayer`] ([`start_player`] for a living puppet, its own death clip anchored to its
+/// actual moment of death for a corpse, module docs).
 ///
 /// # Errors
-/// Never: a model this module cannot resolve or load just falls back to the debug box (module
-/// docs); the draws are still returned so the caller can `Renderer::set_skinned` them.
+/// Never: a model this module cannot resolve or load just falls back to the debug box for a
+/// living puppet, or to nothing at all for a corpse (module docs); the draws are still returned
+/// so the caller can `Renderer::set_skinned` them.
 pub(crate) fn rebuild(
     renderer: &mut Renderer,
     vfs: &dyn Vfs,
     world: &GameplayWorld,
     cache: &mut PuppetModelCache,
     base_skinned: &[SkinnedDraw],
+    time: f32,
 ) -> (Vec<SkinnedDraw>, PuppetDraws, PuppetModelReport) {
     let mut draws = base_skinned.to_vec();
     let mut slots = BTreeMap::new();
@@ -288,40 +410,85 @@ pub(crate) fn rebuild(
         };
         let first = draws.len();
         let parts = push_draws(&mut draws, model, puppet.model_transform);
+        let player = start_player(&model.skinned, puppet.anim, time);
         slots.insert(
             puppet.entity,
             Slot {
                 first,
                 parts,
                 ep_path: ep_path.clone(),
+                player,
+                living_intent: Some(puppet.anim),
             },
         );
         report.resolved += 1;
     }
+    for corpse in world.corpses() {
+        let Some(ep_path) = &corpse.params_path else {
+            continue;
+        };
+        let Some(model) = cache.get_or_load(renderer, vfs, ep_path) else {
+            continue;
+        };
+        let first = draws.len();
+        let parts = push_draws(&mut draws, model, corpse.model_transform);
+        // The death clip's own `start` is anchored on how long ago this corpse actually died
+        // (`Corpse::remaining`'s own docs), not on `time` itself — `rebuild` may run a frame or
+        // two after the death tick that created it (the same tuple-changed trigger that brings a
+        // corpse into this loop in the first place), and a death clip that started late would
+        // visibly jump instead of playing from its own beginning.
+        let elapsed_since_death =
+            (ss2_game::entities::CORPSE_CLEANUP_SECONDS - corpse.remaining()).max(0.0);
+        let player = match resolve_clip(&model.skinned, AnimIntent::Death) {
+            Some(clip) => AnimationPlayer::once(clip, time - elapsed_since_death),
+            None => model.skinned.default_player(),
+        };
+        slots.insert(
+            corpse.entity,
+            Slot {
+                first,
+                parts,
+                ep_path: ep_path.clone(),
+                player,
+                living_intent: None,
+            },
+        );
+    }
     (draws, PuppetDraws { slots }, report)
 }
 
-/// Re-pose every puppet draw's idle animation at `time` seconds (module docs: the same per-
-/// instance `Renderer::set_bone_palette` pattern `crate::level_session::pose_skinned` uses for the
-/// level's own animated placements). Nothing happens for a slot whose model fell out of `cache`
-/// (should not happen: `cache` is never cleared without also rebuilding `draws`).
+/// Re-pose every puppet/corpse draw's own current clip at `time` seconds (module docs: the same
+/// per-instance `Renderer::set_bone_palette` pattern `crate::level_session::pose_skinned` uses for
+/// the level's own animated placements). A living slot whose puppet's own
+/// `ss2_game::entities::PuppetRuntime::anim` has changed since the last call starts a fresh
+/// [`AnimationPlayer`] on the new intent's own clip ([`start_player`]); a corpse slot's player is
+/// never touched here (module docs on [`Slot::living_intent`]). Nothing happens for a slot whose
+/// model fell out of `cache` (should not happen: `cache` is never cleared without also rebuilding
+/// `draws`), or whose own puppet is no longer alive by the time this runs (a one-tick race between
+/// a death and the next `rebuild`: the slot just keeps playing whatever it was already showing).
 ///
 /// # Errors
 /// When the renderer refuses a palette (an instance index `rebuild` itself just set up, so this
 /// would mean a GPU-side mismatch).
 pub(crate) fn pose(
     renderer: &mut Renderer,
-    draws: &PuppetDraws,
+    draws: &mut PuppetDraws,
     cache: &PuppetModelCache,
+    world: &GameplayWorld,
     time: f32,
 ) -> Result<(), String> {
-    for slot in draws.slots.values() {
+    for (&id, slot) in &mut draws.slots {
         let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
             continue;
         };
-        let palette = model
-            .skinned
-            .palette_of(&model.skinned.default_player(), time);
+        if let Some(last_intent) = slot.living_intent {
+            let intent = world.puppet(id).map_or(AnimIntent::Idle, |p| p.anim);
+            if intent != last_intent {
+                slot.player = start_player(&model.skinned, intent, time);
+                slot.living_intent = Some(intent);
+            }
+        }
+        let palette = model.skinned.palette_of(&slot.player, time);
         for i in 0..slot.parts {
             renderer
                 .set_bone_palette(slot.first + i, &palette)
@@ -456,6 +623,151 @@ mod tests {
         assert!(
             resolved * 2 >= total,
             "most of {total} puppets should resolve a model path, only {resolved} did"
+        );
+    }
+
+    // ---- T09-004: clip-name resolution, with fallback ------------------------------------------
+
+    /// A model naming exactly `names`, built on [`ss2_world::scene::test_skinned_bar`]'s own
+    /// skeleton/mesh (irrelevant to [`resolve_clip`], which only ever reads `.animations`).
+    fn model_with_clips(names: &[&str]) -> SkinnedModelData {
+        let mut model = ss2_world::scene::test_skinned_bar();
+        model.animations = names
+            .iter()
+            .map(|n| ss2_world::scene::SkeletalAnimation {
+                name: n.to_string(),
+                duration: 1.0,
+                tracks: Vec::new(),
+            })
+            .collect();
+        model.default_animation = 0;
+        model
+    }
+
+    #[test]
+    fn an_exact_case_insensitive_name_wins_over_a_mere_substring() {
+        // "WoundHard" contains "wound" too, but "Wound" is an exact match and comes first in
+        // `candidates(Pain)`'s own two-pass search.
+        let model = model_with_clips(&["WoundHard", "wound"]);
+        assert_eq!(resolve_clip(&model, AnimIntent::Pain), Some(1));
+    }
+
+    #[test]
+    fn a_substring_match_is_used_when_no_exact_name_exists() {
+        // The real retail convention (module docs' own data-probe table): `Wound01`/`WoundHard`
+        // for pain, `Knockdown_Front` for knock-out, never the bare word alone.
+        let model = model_with_clips(&["Idle", "WoundHard", "Knockdown_Front"]);
+        assert_eq!(resolve_clip(&model, AnimIntent::Pain), Some(1));
+        assert_eq!(resolve_clip(&model, AnimIntent::KnockedOut), Some(2));
+    }
+
+    #[test]
+    fn a_missing_clip_resolves_to_none_so_the_caller_can_fall_back_to_idle() {
+        let model = model_with_clips(&["Idle", "Walk"]);
+        assert_eq!(resolve_clip(&model, AnimIntent::AttackMelee), None);
+        assert_eq!(resolve_clip(&model, AnimIntent::Death), None);
+    }
+
+    #[test]
+    fn start_player_falls_back_to_the_model_s_own_idle_when_the_intent_s_clip_is_missing() {
+        let model = model_with_clips(&["Idle"]);
+        assert_eq!(
+            start_player(&model, AnimIntent::AttackMelee, 5.0),
+            model.default_player(),
+            "no 'melee'-ish clip exists, so this is just the model's own idle player"
+        );
+    }
+
+    #[test]
+    fn start_player_loops_locomotion_and_plays_everything_else_once() {
+        let model = model_with_clips(&[
+            "Idle",
+            "Walk",
+            "Run",
+            "Melee",
+            "Fire",
+            "Wound",
+            "Knockdown",
+            "Death",
+        ]);
+        for looping in [AnimIntent::Idle, AnimIntent::Walk, AnimIntent::Run] {
+            assert_eq!(start_player(&model, looping, 3.0).mode, PlayMode::Loop);
+        }
+        for once in [
+            AnimIntent::AttackMelee,
+            AnimIntent::AttackShoot,
+            AnimIntent::Pain,
+            AnimIntent::KnockedOut,
+            AnimIntent::Death,
+        ] {
+            assert_eq!(start_player(&model, once, 3.0).mode, PlayMode::Once);
+        }
+    }
+
+    /// Data-gated: how many of `2_3_branchester`'s distinct puppet models name a clip
+    /// [`resolve_clip`] matches for walking, an attack (melee or shoot) and death (module docs'
+    /// own data probe: death is rarely a literally-named clip in this data, so that count is only
+    /// reported, never asserted against). No GPU needed: `resolve_model_path` plus
+    /// `load_standalone_model` alone, the same VFS-only path `most_of_branchester_s_puppets_
+    /// resolve_a_model_path` already uses. Skips cleanly without `SS2_DATA_DIR`.
+    #[test]
+    fn branchester_s_puppet_models_clip_coverage() {
+        let dir = ss2_testkit::require_game_data!();
+        let vfs = ss2_vfs::mount_install(&dir).unwrap();
+        let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();
+        let level = levels
+            .iter()
+            .find(|l| l.id == "2_3_branchester")
+            .expect("2_3_branchester is in the retail install");
+        let wld_bytes = vfs.read(&level.wld).unwrap();
+        let mut world = ss2_game::entities::GameplayWorld::new();
+        world.spawn_level(&wld_bytes).unwrap();
+
+        let mut models = std::collections::BTreeSet::new();
+        let (mut walk, mut attack, mut death) = (0, 0, 0);
+        for puppet in world.alive_puppets() {
+            let Some(ep) = puppet.params_path.as_deref() else {
+                continue;
+            };
+            let Some(model_path) = VfsPath::new(ep)
+                .ok()
+                .and_then(|p| resolve_model_path(&vfs, &p))
+            else {
+                continue;
+            };
+            if !models.insert(model_path.clone()) {
+                continue; // already counted this one (many puppets share a model).
+            }
+            let Some(mp) = VfsPath::new(&model_path).ok() else {
+                continue;
+            };
+            let Ok(built) = load_standalone_model(&vfs, &mp, &LoadOptions::default()) else {
+                continue;
+            };
+            let Some(skinned) = built.skinned else {
+                continue;
+            };
+            if resolve_clip(&skinned, AnimIntent::Walk).is_some() {
+                walk += 1;
+            }
+            if resolve_clip(&skinned, AnimIntent::AttackMelee).is_some()
+                || resolve_clip(&skinned, AnimIntent::AttackShoot).is_some()
+            {
+                attack += 1;
+            }
+            if resolve_clip(&skinned, AnimIntent::Death).is_some() {
+                death += 1;
+            }
+        }
+        let total = models.len();
+        eprintln!(
+            "2_3_branchester: {total} distinct puppet models, {walk} with a walk clip, \
+             {attack} with an attack clip, {death} with a death clip"
+        );
+        assert!(total > 0, "no puppet model resolved at all");
+        assert!(
+            walk > 0 && attack > 0,
+            "expected at least one of {total} models to name a walk and an attack clip"
         );
     }
 }
