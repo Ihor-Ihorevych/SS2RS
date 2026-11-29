@@ -267,6 +267,36 @@ fn death_destroys_the_entity_once_synced_not_before() {
 }
 
 #[test]
+fn a_puppet_killed_this_tick_still_reports_its_kill_score_until_synced() {
+    // The kill is credited after the fatal hit marks the puppet dead but before `sync_deaths`
+    // removes it; the lookup must still find it then, or every kill scores 0.
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(1, 10, 10, 0, 0)]);
+    let id = report.entities[0].1.expect("the puppet spawned");
+    world.puppet_mut(id).unwrap().kill_score = 250;
+    let target = {
+        let mut targets = world.damage_targets_mut();
+        let target = targets[0].target_id();
+        targets[0].receive_damage(crate::projectile::DamageHit {
+            amount: 10.0,
+            damage_type: DamageType::from_raw(19),
+            dealer: TargetId(0),
+            direction: Vec3::ZERO,
+            point: Vec3::ZERO,
+        });
+        target
+    };
+    assert_eq!(world.puppet_count(), 0, "dead");
+    assert_eq!(
+        world.kill_score_of(target),
+        250,
+        "still credited before the sync"
+    );
+    world.sync_deaths();
+    assert_eq!(world.kill_score_of(target), 0, "gone once synced");
+}
+
+#[test]
 fn the_first_ever_spawned_puppets_own_target_id_never_collides_with_the_player_s() {
     // The very first entity a fresh `EntityModel` spawns is index 0, generation 0, whose
     // `to_u64()` is exactly 0 — the same raw value as `PLAYER_TARGET` ([`crate::play`]). The `+
