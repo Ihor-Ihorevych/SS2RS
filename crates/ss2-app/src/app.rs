@@ -17,6 +17,7 @@ use ss2_core::input::NavInput;
 use ss2_core::settings::Settings;
 use ss2_game::debug_viz;
 use ss2_game::play::{Mode, PlaySession};
+use ss2_game::rules::GameMode;
 use ss2_game::weapon_data::WeaponDataCache;
 use ss2_game::weapon_state::WeaponEvent;
 use ss2_game::weapon_switch::{
@@ -35,6 +36,7 @@ use ss2_render_api::{DebugCategory, DebugColor, DebugDraw};
 use ss2_ui::data_wizard::WizardInput;
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
 use ss2_ui::{Canvas, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
+use ss2_world::collision::build_static;
 use ss2_world::scene::LevelScene;
 
 use crate::input::{WizardKeys, nav_for_button, nav_for_key};
@@ -60,6 +62,11 @@ enum Phase {
 struct Playing {
     session: PlaySession,
     name: String,
+    /// The level's own raw `.wld` bytes (T09-001), kept so "Restart Level" (T09-054, boot type
+    /// 5, `docs/re/chapter-restore-players.md` §1) can spawn a fresh session's gameplay entities
+    /// again without reloading the level from disk. Empty for the procedural test room, which has
+    /// none (`crate::play::Levels::load`).
+    wld_bytes: Vec<u8>,
     /// The renderer's world generation right after this level was uploaded; another value means it must be
     /// uploaded again (a GPU device rebuild dropped it).
     uploaded: Option<u64>,
@@ -352,6 +359,7 @@ impl App {
         self.phase = Some(Phase::Playing(Box::new(Playing {
             session,
             name,
+            wld_bytes,
             uploaded: None,
             world: None,
             animation_time: 0.0,
@@ -423,6 +431,8 @@ impl App {
                         }
                         MenuCommand::QuitToMenu => self.leave_game(),
                         MenuCommand::ChooseGameFolder => self.choose_game_folder(),
+                        MenuCommand::ContinuePlaying => self.continue_after_game_over(),
+                        MenuCommand::RestartLevel => self.restart_level(),
                         _ => {}
                     }
                     self.run_effects(effects);
@@ -443,6 +453,40 @@ impl App {
         self.leave_game();
         self.wizard = Some(wizard);
         self.wizard_from_menu = true;
+    }
+
+    /// "Continue Playing" from the game-over screen (T09-054, boot type 4,
+    /// `docs/re/chapter-restore-players.md` §2.2): reset lives and respawn at the level's start
+    /// values (`PlaySession::continue_after_game_over`), then recapture the mouse — the scene is
+    /// already back to `Playing` by the time this runs (`AppState::apply`).
+    fn continue_after_game_over(&mut self) {
+        let Some(Phase::Playing(playing)) = &mut self.phase else {
+            return;
+        };
+        playing.session.continue_after_game_over();
+        if self.is_playing() {
+            self.capture_cursor(true);
+        }
+    }
+
+    /// "Restart Level" from the game-over screen (T09-054, boot type 5,
+    /// `docs/re/chapter-restore-players.md` §2.2): a fresh [`PlaySession`] of the same level —
+    /// the level's own scene and `.wld` bytes, kept by the outgoing [`Playing`], and a freshly
+    /// built collision world (`ss2_world::collision::build_static`, the same call
+    /// [`crate::play::Levels::load`] makes for a level picked for the first time). Goes through
+    /// [`App::enter_play`] exactly as a fresh pick would, so every reset (health, armour,
+    /// ammunition, weapons, lives, kills) is the same one a new session already gets.
+    fn restart_level(&mut self) {
+        let Some(Phase::Playing(playing)) = &self.phase else {
+            return;
+        };
+        let scene = playing.session.scene().clone();
+        let wld_bytes = playing.wld_bytes.clone();
+        let name = playing.name.clone();
+        match build_static(&scene) {
+            Ok(physics) => self.enter_play(scene, physics, wld_bytes, name),
+            Err(e) => tracing::warn!(error = %e, "cannot restart level: collision rebuild failed"),
+        }
     }
 
     fn run_effects(&mut self, fx: Effects) {
@@ -605,14 +649,17 @@ impl App {
             Some(Phase::Playing(playing)) if self.state.scene == Scene::Playing => {
                 let input = self.controls.frame(dt);
                 playing.session.update(&input, dt);
-                // Stopgap until the game-over screen exists (T09-054): with lives on by default,
-                // a game over would otherwise leave the player dead with no way out. Start a
-                // fresh set of lives at once instead.
+                // T09-054: with lives on by default, a game over leaves the player dead with no
+                // way to act until one of the game-over screen's own choices is picked
+                // (`App::continue_after_game_over`/`App::restart_level`, `MenuCommand`
+                // dispatch below) — the session itself is left exactly as `update` left it.
                 if playing.session.game_over() {
-                    tracing::info!(
-                        "game over: no lives left; continuing (no game-over screen yet)"
-                    );
-                    playing.session.continue_after_game_over();
+                    tracing::info!("game over: no lives left; showing the game-over screen");
+                    self.controls.release_all();
+                    self.capture_cursor(false);
+                    self.state.scene = Scene::Menu;
+                    self.menu.open_game_over();
+                    return;
                 }
                 playing.animation_time += f64::from(dt);
 
@@ -854,6 +901,7 @@ impl App {
                     playing.session.health(),
                     playing.session.armor(),
                     ammo_label.as_ref().map(|(k, c)| (k.as_str(), *c)),
+                    playing.session.game_mode().lives_left(),
                     playing.session.just_died(),
                 );
                 // T09-039: a cross per live projectile (depth-tested) and a fading cross per

@@ -111,6 +111,7 @@ fn pointer_and_nav_fuzz_never_panics_and_keeps_focus_valid() {
         ScreenId::Options,
         ScreenId::Pause,
         ScreenId::About,
+        ScreenId::GameOver,
     ] {
         let mut m = Menu::new(Settings::default());
         match screen {
@@ -123,6 +124,7 @@ fn pointer_and_nav_fuzz_never_panics_and_keeps_focus_valid() {
                 m.handle(UiInput::Nav(NavInput::Activate));
                 assert_eq!(m.screen(), ScreenId::About);
             }
+            ScreenId::GameOver => m.open_game_over(),
             ScreenId::Main => {}
         }
         for _ in 0..200 {

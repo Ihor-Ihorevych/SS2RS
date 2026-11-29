@@ -4,7 +4,7 @@ use ss2_core::cli::{LaunchOptions, Parsed, Role, parse_launch_options};
 use ss2_ui::ScreenId;
 use std::path::PathBuf;
 
-const USAGE: &str = "usage:\n  ss2-app [launch options] [--forget-data]   (see --help)\n  ss2-app --screenshot <main|options|pause|about> <out.png> [--size WxH]\n  ss2-app --level <name> --screenshot <out.png> [--size WxH] [--data <folder>]\n  ss2-app --smoke-frames <N>";
+const USAGE: &str = "usage:\n  ss2-app [launch options] [--forget-data]   (see --help)\n  ss2-app --screenshot <main|options|pause|about|game_over> <out.png> [--size WxH]\n  ss2-app --level <name> --screenshot <out.png> [--size WxH] [--data <folder>]\n  ss2-app --smoke-frames <N>";
 
 /// What `ss2-app` was asked to do.
 #[derive(Debug, PartialEq)]
@@ -102,9 +102,10 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Mode, Strin
                 "options" => ScreenId::Options,
                 "pause" => ScreenId::Pause,
                 "about" => ScreenId::About,
+                "game_over" => ScreenId::GameOver,
                 other => {
                     return Err(format!(
-                        "unknown screen '{other}' (expected main, options, pause or about)"
+                        "unknown screen '{other}' (expected main, options, pause, about or game_over)"
                     ));
                 }
             };

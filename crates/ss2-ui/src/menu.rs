@@ -19,6 +19,10 @@ pub enum ScreenId {
     Pause,
     /// The unofficial-fan-engine notice, the licence and the third-party credits.
     About,
+    /// Shown once the app is told the session has run out of lives (T09-054,
+    /// `ss2_game::play::PlaySession::game_over`): "Continue Playing" / "Restart Level"
+    /// (`docs/re/chapter-restore-players.md` §1, boot types 4/5).
+    GameOver,
 }
 
 /// Input events the menu understands.
@@ -47,6 +51,11 @@ pub enum MenuCommand {
     Quit,
     /// Show the first-run wizard again to choose another game folder (T10-035).
     ChooseGameFolder,
+    /// "Continue Playing" on the game-over screen: boot type 4, reset lives and respawn
+    /// (`PlaySession::continue_after_game_over`).
+    ContinuePlaying,
+    /// "Restart Level" on the game-over screen: boot type 5, a fresh session of the same level.
+    RestartLevel,
     /// A setting changed; carries the full new settings.
     SettingsChanged(Settings),
 }
@@ -71,6 +80,8 @@ pub(crate) enum Action {
     QuitToMenu,
     Quit,
     ChooseGameFolder,
+    ContinuePlaying,
+    RestartLevel,
     Open(ScreenId),
     Back,
 }
@@ -102,6 +113,7 @@ pub(crate) fn title(screen: ScreenId) -> &'static str {
         ScreenId::Options => "Options",
         ScreenId::Pause => "Paused",
         ScreenId::About => "About",
+        ScreenId::GameOver => "Game Over",
     }
 }
 
@@ -199,6 +211,16 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
                 action: QuitToMenu,
             },
         ],
+        ScreenId::GameOver => &[
+            Item::Button {
+                label: "Continue Playing",
+                action: ContinuePlaying,
+            },
+            Item::Button {
+                label: "Restart Level",
+                action: RestartLevel,
+            },
+        ],
     }
 }
 
@@ -247,6 +269,14 @@ impl Menu {
     /// Show the pause screen (used when the player presses Escape in game).
     pub fn open_pause(&mut self) {
         self.stack = vec![ScreenId::Pause];
+        self.reset_focus();
+    }
+
+    /// Show the game-over screen (T09-054, used once the session's own `game_over()` is true).
+    /// A single top-level screen like [`ScreenId::Main`]/[`ScreenId::About`]: `Back` does
+    /// nothing — the player must pick one of its two buttons.
+    pub fn open_game_over(&mut self) {
+        self.stack = vec![ScreenId::GameOver];
         self.reset_focus();
     }
 
@@ -350,6 +380,8 @@ impl Menu {
             Action::Resume => vec![MenuCommand::Resume],
             Action::Quit => vec![MenuCommand::Quit],
             Action::ChooseGameFolder => vec![MenuCommand::ChooseGameFolder],
+            Action::ContinuePlaying => vec![MenuCommand::ContinuePlaying],
+            Action::RestartLevel => vec![MenuCommand::RestartLevel],
             Action::QuitToMenu => {
                 self.open_main();
                 vec![MenuCommand::QuitToMenu]
@@ -545,5 +577,59 @@ mod tests {
         assert_eq!(m.screen(), ScreenId::Options);
         nav(&mut m, NavInput::Back);
         assert_eq!(m.screen(), ScreenId::Pause);
+    }
+
+    // T09-054: the game-over screen.
+
+    #[test]
+    fn open_game_over_shows_the_screen_with_continue_playing_focused() {
+        let mut m = Menu::new(Settings::default());
+        m.open_pause(); // any prior screen; open_game_over must replace the whole stack.
+        m.open_game_over();
+        assert_eq!(m.screen(), ScreenId::GameOver);
+        assert_eq!(m.focused(), Some(0));
+        assert!(matches!(
+            items(ScreenId::GameOver)[0],
+            Item::Button {
+                label: "Continue Playing",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn continue_playing_emits_its_command() {
+        let mut m = Menu::new(Settings::default());
+        m.open_game_over();
+        assert_eq!(
+            nav(&mut m, NavInput::Activate),
+            vec![MenuCommand::ContinuePlaying]
+        );
+    }
+
+    #[test]
+    fn restart_level_emits_its_command() {
+        let mut m = Menu::new(Settings::default());
+        m.open_game_over();
+        nav(&mut m, NavInput::Down); // Continue Playing -> Restart Level
+        assert!(matches!(
+            items(ScreenId::GameOver)[1],
+            Item::Button {
+                label: "Restart Level",
+                ..
+            }
+        ));
+        assert_eq!(
+            nav(&mut m, NavInput::Activate),
+            vec![MenuCommand::RestartLevel]
+        );
+    }
+
+    #[test]
+    fn back_on_game_over_emits_nothing_and_stays() {
+        let mut m = Menu::new(Settings::default());
+        m.open_game_over();
+        assert!(nav(&mut m, NavInput::Back).is_empty());
+        assert_eq!(m.screen(), ScreenId::GameOver);
     }
 }

@@ -151,6 +151,12 @@ fn the_hud_shows_health_and_armor_numbers_while_playing() {
         texts.iter().any(|t| t.contains("ARMOR") && t.contains('0')),
         "{texts:?}"
     );
+    // T09-054: the lives counter, from `PlaySession::game_mode().lives_left()` (the
+    // single-player default, `sgp_ctMaxLives`, is 3 — `ss2_game::rules` module docs).
+    assert!(
+        texts.iter().any(|t| t.contains("LIVES") && t.contains('3')),
+        "{texts:?}"
+    );
 }
 
 #[test]
@@ -395,6 +401,101 @@ fn escape_pauses_resume_continues_and_quit_to_menu_drops_the_level() {
     );
     assert_eq!(a.state.scene, Scene::Menu);
     assert!(a.phase.is_none());
+}
+
+/// Spend every life the session starts with through the real rules
+/// (`SinglePlayerCampaign::on_player_death`, `ss2_game::rules::GameMode`) — the same path a fatal
+/// hit takes (`ss2_game::play::PlaySession::update`) — without needing a real enemy attack, and
+/// returns the number of lives that were spent.
+fn force_game_over(a: &mut App) -> u32 {
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("not playing");
+    };
+    let max_lives = playing.session.game_mode().rules().max_lives();
+    for _ in 0..max_lives {
+        playing.session.game_mode_mut().on_player_death();
+    }
+    assert!(
+        playing.session.game_over(),
+        "every life spent is a game over"
+    );
+    max_lives
+}
+
+/// T09-054: once `PlaySession::game_over()` is true, the next frame shows the game-over screen
+/// instead of auto-continuing (the old stopgap), and the scene stops advancing the session.
+#[test]
+fn game_over_shows_its_screen_instead_of_auto_continuing() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    force_game_over(&mut a);
+
+    run_script(&mut a, [ScriptStep::Frame]);
+    assert_eq!(
+        a.state.scene,
+        Scene::Menu,
+        "the game-over screen takes over the scene"
+    );
+    assert_eq!(a.menu.screen(), ScreenId::GameOver);
+    assert!(!a.is_playing());
+    assert!(session(&a).game_over(), "still over: not auto-continued");
+
+    // Frames no longer advance the session (same as while paused): it stays over.
+    run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 5));
+    assert!(session(&a).game_over());
+}
+
+/// T09-054: "Continue Playing" (the game-over screen's first item) resets lives and respawns the
+/// very same session (`PlaySession::continue_after_game_over`, boot type 4).
+#[test]
+fn continue_playing_resets_lives_and_resumes_the_same_session() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    let max_lives = force_game_over(&mut a);
+    run_script(&mut a, [ScriptStep::Frame]);
+    assert_eq!(a.menu.screen(), ScreenId::GameOver);
+
+    run_script(&mut a, tap(KeyCode::Enter)); // "Continue Playing"
+    assert!(a.is_playing());
+    assert_eq!(a.state.scene, Scene::Playing);
+    assert!(!session(&a).game_over());
+    assert_eq!(session(&a).game_mode().lives_left(), Some(max_lives));
+    assert_eq!(session(&a).health(), 100.0, "respawned at the start values");
+}
+
+/// T09-054: "Restart Level" (the game-over screen's second item) builds a fresh `PlaySession` of
+/// the same level (boot type 5): full health and lives, and the old session's game-over state is
+/// gone, not merely cleared on the same session.
+#[test]
+fn restart_level_builds_a_fresh_session() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    let name_before = match &a.phase {
+        Some(Phase::Playing(p)) => p.name.clone(),
+        _ => panic!("not playing"),
+    };
+    let max_lives = force_game_over(&mut a);
+    run_script(&mut a, [ScriptStep::Frame]);
+    assert_eq!(a.menu.screen(), ScreenId::GameOver);
+
+    run_script(
+        &mut a,
+        [tap(KeyCode::ArrowDown), tap(KeyCode::Enter)]
+            .into_iter()
+            .flatten(),
+    ); // "Restart Level"
+    assert!(a.is_playing());
+    assert_eq!(a.state.scene, Scene::Playing);
+    assert!(!session(&a).game_over(), "a fresh session is never over");
+    assert_eq!(session(&a).game_mode().lives_left(), Some(max_lives));
+    assert_eq!(session(&a).health(), 100.0);
+    match &a.phase {
+        Some(Phase::Playing(p)) => assert_eq!(p.name, name_before, "the same level"),
+        _ => panic!("not playing"),
+    }
 }
 
 #[test]
