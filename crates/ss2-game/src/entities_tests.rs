@@ -1,7 +1,7 @@
 use ss2_core::math::{Mat4, Vec3};
 use ss2_sim::{Record, RecordMember, RecordValue, Transform, World};
 
-use crate::difficulty::{Difficulty, DifficultyTable};
+use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Milli};
 use crate::projectile::{DamageTarget, DamageType, TargetId};
 
 use super::*;
@@ -219,6 +219,288 @@ fn a_puppet_s_params_path_and_model_transform_are_read_from_the_record() {
     let report = world.spawn_records(&[bare]);
     let id = report.entities[0].1.unwrap();
     assert_eq!(world.puppet(id).unwrap().params_path, None);
+}
+
+// ---- spawners (T09-018, `docs/re/mechanism-classes-spawners.md`/`spawner-state-machine.md`) ---
+
+/// The counts and delays a [`spawner_record`] needs (grouped, like `PuppetRuntime`'s own
+/// constructor elsewhere, so the builder below does not take nine positional arguments).
+struct SpawnerSpec {
+    ct_total: i64,
+    ct_group: i64,
+    delay_initial: f64,
+    delay_single: f64,
+    delay_group: f64,
+    limit_type: i64,
+}
+
+fn spawner_record(id: u32, position: [f32; 3], owner_id: u32, spec: SpawnerSpec) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(position)),
+        ..Record::new(id, "SSpawnerEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text(String::new()))
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("SSpawnerEntity", "1", RecordValue::Int(spec.ct_group))
+    .member("SSpawnerEntity", "2", RecordValue::Int(spec.ct_total))
+    .member(
+        "SSpawnerEntity",
+        "3",
+        RecordValue::Float(spec.delay_initial),
+    )
+    .member("SSpawnerEntity", "4", RecordValue::Float(spec.delay_single))
+    .member("SSpawnerEntity", "5", RecordValue::Float(spec.delay_group))
+    .member("SSpawnerEntity", "120", RecordValue::Ref(Some(owner_id)))
+    .member("SSpawnerEntity", "200", RecordValue::Int(spec.limit_type))
+}
+
+#[test]
+fn a_spawner_is_recognised_with_its_owner_as_the_template() {
+    let mut world = GameplayWorld::new();
+    let spawner = spawner_record(
+        100,
+        [5.0, 0.0, 0.0],
+        200,
+        SpawnerSpec {
+            ct_total: 4,
+            ct_group: 2,
+            delay_initial: 1.0,
+            delay_single: 0.5,
+            delay_group: 2.0,
+            limit_type: 3,
+        },
+    );
+    let template = puppet_record(200, 100, 100, 0, 0);
+    let report = world.spawn_records(&[spawner, template]);
+    assert_eq!(report.refused, 0);
+    assert_eq!(world.spawner_count(), 1);
+    // The owner record is itself a real placed puppet too (the retail data's own template
+    // entity, checked against `2_3_Branchester`'s own `SLeggedCharacterEntity` record: a
+    // spawner's spawnee template is a genuine world entity, not a hidden/inline one).
+    assert_eq!(world.puppet_count(), 1);
+}
+
+#[test]
+fn trigger_spawner_simple_refuses_an_unknown_or_already_running_spawner() {
+    let mut world = GameplayWorld::new();
+    let spawner = spawner_record(
+        100,
+        [5.0, 0.0, 0.0],
+        200,
+        SpawnerSpec {
+            ct_total: 4,
+            ct_group: 2,
+            delay_initial: 1.0,
+            delay_single: 0.5,
+            delay_group: 2.0,
+            limit_type: 3,
+        },
+    );
+    let template = puppet_record(200, 100, 100, 0, 0);
+    let report = world.spawn_records(&[spawner, template]);
+    let spawner_id = report.entities[0].1.unwrap();
+    let template_id = report.entities[1].1.unwrap();
+    let effective = Effective::new(
+        DifficultyTable::PC.get(Difficulty::Normal),
+        &CoopScaling::NONE,
+        1,
+    )
+    .unwrap();
+
+    assert!(
+        !world.trigger_spawner_simple(template_id, &effective),
+        "the template entity is a puppet, not a spawner"
+    );
+    assert!(world.trigger_spawner_simple(spawner_id, &effective));
+    assert!(
+        !world.trigger_spawner_simple(spawner_id, &effective),
+        "already running"
+    );
+}
+
+#[test]
+fn the_simple_procedure_matches_the_specs_own_test_vector() {
+    // `spawner-state-machine.md` section 7 test vector 1: total 4, group 2, delays initial 1,
+    // single 0.5, group 2 -> spawnees at 1.0, 1.5, 3.5, 4.0 s.
+    let mut world = GameplayWorld::new();
+    let spawner = spawner_record(
+        100,
+        [5.0, 1.0, -2.0],
+        200,
+        SpawnerSpec {
+            ct_total: 4,
+            ct_group: 2,
+            delay_initial: 1.0,
+            delay_single: 0.5,
+            delay_group: 2.0,
+            limit_type: 3,
+        },
+    );
+    let template = puppet_record(200, 100, 100, 0, 0);
+    let report = world.spawn_records(&[spawner, template]);
+    let spawner_id = report.entities[0].1.unwrap();
+    let before = world.puppet_count();
+
+    let effective = Effective::new(
+        DifficultyTable::PC.get(Difficulty::Normal),
+        &CoopScaling::NONE,
+        1,
+    )
+    .unwrap();
+    assert!(world.trigger_spawner_simple(spawner_id, &effective));
+    assert_eq!(world.running_spawner_count(), 1);
+
+    let mut spawn_times = Vec::new();
+    let mut elapsed = 0.0_f32;
+    for _ in 0..8 {
+        elapsed += 0.5;
+        let spawned = world.think_spawners(0.5);
+        for id in spawned {
+            spawn_times.push(elapsed);
+            // Placement (module docs on `SpawnerSetup`): every copy appears at the spawner's own
+            // position, not the template's own stored one.
+            let puppet = world.puppet(id).expect("spawned as a puppet");
+            assert_eq!(puppet.position, Vec3::new(5.0, 1.0, -2.0));
+            assert_eq!(
+                puppet.health, 100.0,
+                "health carried over from the template"
+            );
+        }
+    }
+    assert_eq!(spawn_times, vec![1.0, 1.5, 3.5, 4.0]);
+    assert_eq!(
+        world.running_spawner_count(),
+        0,
+        "done after the 4th spawnee"
+    );
+    assert_eq!(world.puppet_count(), before + 4);
+    assert_eq!(
+        world.named_event_counts().get("SpawneeAvailable"),
+        Some(&4),
+        "the teleport-in effect, as a log (module docs on `think_spawners`)"
+    );
+}
+
+/// Trigger a single spawner and run it to completion (at most `max_ticks` of `0.25` s each),
+/// returning how many entities it made.
+fn run_spawner_to_completion(
+    world: &mut GameplayWorld,
+    spawner: EntityId,
+    effective: &Effective,
+) -> usize {
+    assert!(world.trigger_spawner_simple(spawner, effective));
+    let mut spawned = 0;
+    for _ in 0..200 {
+        spawned += world.think_spawners(0.25).len();
+        if world.running_spawner_count() == 0 {
+            break;
+        }
+    }
+    assert_eq!(
+        world.running_spawner_count(),
+        0,
+        "finished within the budget"
+    );
+    spawned
+}
+
+#[test]
+fn spawn_count_scales_by_difficulty_and_player_count_except_for_misc() {
+    // Matches `difficulty_tests.rs`'s own `spawn_counts_scale_with_players_and_never_vanish`:
+    // a count step of 500 (x1.5) per extra player, 2 players -> `spawn_count(4) == 6`.
+    let coop = CoopScaling::new(Milli::ZERO, Milli::from_thousandths(500)).unwrap();
+    let effective = Effective::new(DifficultyTable::PC.get(Difficulty::Normal), &coop, 2).unwrap();
+
+    // "evil" (limit type 3): scaled, 4 -> 6.
+    let mut evil_world = GameplayWorld::new();
+    let evil = spawner_record(
+        100,
+        [0.0, 0.0, 0.0],
+        200,
+        SpawnerSpec {
+            ct_total: 4,
+            ct_group: 2,
+            delay_initial: 0.0,
+            delay_single: 0.1,
+            delay_group: 0.0,
+            limit_type: 3,
+        },
+    );
+    let evil_template = puppet_record(200, 100, 100, 0, 0);
+    let report = evil_world.spawn_records(&[evil, evil_template]);
+    let evil_id = report.entities[0].1.unwrap();
+    let before = evil_world.puppet_count();
+    let spawned = run_spawner_to_completion(&mut evil_world, evil_id, &effective);
+    assert_eq!(spawned, 6);
+    assert_eq!(evil_world.puppet_count(), before + 6);
+
+    // "misc" (limit type 4): `GetMultiplier` never scales it (`mechanism-classes-spawners.md`
+    // section 6) — stays 4 regardless of the same co-op table and player count.
+    let mut misc_world = GameplayWorld::new();
+    let misc = spawner_record(
+        101,
+        [0.0, 0.0, 0.0],
+        201,
+        SpawnerSpec {
+            ct_total: 4,
+            ct_group: 2,
+            delay_initial: 0.0,
+            delay_single: 0.1,
+            delay_group: 0.0,
+            limit_type: 4,
+        },
+    );
+    let misc_template = puppet_record(201, 100, 100, 0, 0);
+    let report = misc_world.spawn_records(&[misc, misc_template]);
+    let misc_id = report.entities[0].1.unwrap();
+    let before = misc_world.puppet_count();
+    let spawned = run_spawner_to_completion(&mut misc_world, misc_id, &effective);
+    assert_eq!(spawned, 4, "misc is never scaled by the co-op multiplier");
+    assert_eq!(misc_world.puppet_count(), before + 4);
+}
+
+#[test]
+fn two_identical_spawners_produce_identical_spawn_sequences() {
+    let effective = Effective::new(
+        DifficultyTable::PC.get(Difficulty::Normal),
+        &CoopScaling::NONE,
+        1,
+    )
+    .unwrap();
+    let run = || {
+        let mut world = GameplayWorld::new();
+        let spawner = spawner_record(
+            100,
+            [3.0, 0.0, -1.0],
+            200,
+            SpawnerSpec {
+                ct_total: 5,
+                ct_group: 1,
+                delay_initial: 0.2,
+                delay_single: 0.1,
+                delay_group: 0.3,
+                limit_type: 3,
+            },
+        );
+        let template = puppet_record(200, 80, 80, 0, 0);
+        let report = world.spawn_records(&[spawner, template]);
+        let spawner_id = report.entities[0].1.unwrap();
+        assert!(world.trigger_spawner_simple(spawner_id, &effective));
+        let mut positions = Vec::new();
+        for _ in 0..200 {
+            for id in world.think_spawners(0.1) {
+                positions.push(world.puppet(id).unwrap().position);
+            }
+            if world.running_spawner_count() == 0 {
+                break;
+            }
+        }
+        positions
+    };
+    let a = run();
+    let b = run();
+    assert_eq!(a.len(), 5);
+    assert_eq!(a, b, "two fresh runs with the same setup spawn identically");
 }
 
 #[test]

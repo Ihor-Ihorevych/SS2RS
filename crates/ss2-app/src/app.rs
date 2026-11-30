@@ -1006,12 +1006,14 @@ impl App {
                 }
                 // T09-040/T09-061: resolve and draw every living puppet's and still-in-the-world
                 // item's own model, falling back to `debug_viz::draw_puppets`/`draw_items`'s box
-                // for any left unresolved. Puppets only spawn once (at the upload above) and
-                // items never spawn mid-level either, both only ever losing members (a death, a
-                // pickup), so a changed alive count after that means one died, so the whole
-                // puppet part of the skinned pool is rebuilt (dropping its draws) — never on an
-                // unchanged frame, since the renderer's one skinned pool would otherwise be
-                // resent for nothing every frame.
+                // for any left unresolved. Items never spawn mid-level (only ever lose members,
+                // a pickup) and puppets placed at level load only ever lose members too (a
+                // death) — but a spawner (T09-018, `GameplayWorld::think_spawners`) can also
+                // *add* one mid-level, so "the alive count changed" below covers a birth exactly
+                // the same way it already covered a death: either way the whole puppet part of
+                // the skinned pool is rebuilt (dropping its draws) — never on an unchanged frame,
+                // since the renderer's one skinned pool would otherwise be resent for nothing
+                // every frame.
                 if let Some(renderer) = self.renderer.as_mut()
                     && let Some(world) = &playing.world
                 {

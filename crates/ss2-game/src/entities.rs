@@ -72,7 +72,7 @@ use crate::ai::{
     AiProfile, AiState, AttackEvent, AttackKind, Band, BandId, Blackboard, Engagement,
 };
 use crate::damage::{self, DamageReceiver, Dealer};
-use crate::difficulty::Modifiers;
+use crate::difficulty::{Effective, Modifiers};
 use crate::enemy_attacks::{self, EnemyAttackCounts, EnemyAttackProfile};
 use crate::items::{self, ItemEffect, PickedUp, PlayerPickups};
 use crate::kill_score;
@@ -92,6 +92,13 @@ pub use macro_glue::MAX_EVENT_ROUNDS;
 /// `crate::projectile::PROBE_RADIUS`): no puppet bounding-box or capsule data is read by this
 /// slice (no AI, no mechanism), so a fixed radius stands in for "can a shot touch this puppet".
 pub const PUPPET_COLLIDER_RADIUS: f32 = 0.6;
+
+/// How many spawnees [`GameplayWorld::think_spawners`] will make in a single call before
+/// spreading the rest over the next one (module docs there, T09-018) — **Chosen**, not a
+/// reading: large enough that no ordinary level (section 2's modal spawner totals are 1 to a
+/// dozen) ever notices it, small enough that one of the rare, deliberately near-endless "misc"
+/// ambient spawners cannot stall a single frame.
+pub const MAX_SPAWNS_PER_THINK: usize = 64;
 
 /// **T09-025b, Chosen** (like [`PUPPET_COLLIDER_RADIUS`] and `items::ITEM_PICKUP_RADIUS`): the
 /// original tests a real hull/trigger-volume overlap for a level-change chapter's `OnTrigger`
@@ -539,6 +546,63 @@ pub struct ItemRuntime {
     effect: ItemEffect,
 }
 
+/// One spawner recognised in the level (roadmap T09-018, `docs/re/mechanism-classes-spawners.md`,
+/// `docs/re/spawner-spawn-side.md`, `docs/re/spawner-state-machine.md`): the design numbers read
+/// straight off its own `SSpawnerEntity` record (module docs on [`register`]), plus a full copy
+/// of the spawnee's own record (`en_henOwner`, `.120`, "the spawnee entity of the level") kept as
+/// the template every copy this spawner makes is cloned from — **Chosen**: simpler and more
+/// faithful than parsing the inline `en_hepSpawnProperties` copy at `.21` by hand (a nested
+/// structure the generic property machinery has no shape for), since the owner record already
+/// carries every member the spawnee's own class needs, exactly as the level's author placed it.
+///
+/// **Scope of this slice**: only the **Simple** procedure is modelled
+/// (`spawner-state-machine.md` section 7, states 6/7, script `SpawnSimple`) —
+/// `SpawnGroup`/`SpawnMaintainGroup`/`RespawnByGroup`/`SpawnOne`, multi-spawners
+/// (`CMultiSpawnerEntity`), formations, launchers, spawn effects/sources and death spawners are
+/// **not**: T09-072 wires the script commands that would select a procedure at all; formations/
+/// launchers/effects are a follow-up (module docs on [`GameplayWorld::spawn_one_from_template`]).
+/// Placement also skips `spawner-spawn-side.md` section 9's "upright" pitch/roll strip — **Chosen**:
+/// this engine's AI re-orients a puppet at its very next think, so the spawner's own stored
+/// orientation is used directly rather than re-deriving Euler angles for a cosmetic first frame.
+#[derive(Clone, Debug, PartialEq)]
+struct SpawnerSetup {
+    entity: EntityId,
+    position: Vec3,
+    rotation: [f32; 4],
+    ct_group: i32,
+    ct_total: i32,
+    delay_initial: f32,
+    delay_single: f32,
+    delay_group: f32,
+    /// `en_scltSpawneeCountLimitType` (`mechanism-classes-spawners.md` section 3): 2 good, 3
+    /// evil, 4 misc — misc is never scaled by [`difficulty::Effective::spawn_count`]
+    /// (`GetMultiplier`'s own short-circuit, section 6).
+    limit_type: i32,
+    template: Record,
+}
+
+/// One spawner's own **Simple**-procedure timer (module docs on [`SpawnerSetup`]), advanced by
+/// [`GameplayWorld::think_spawners`] once [`GameplayWorld::trigger_spawner_simple`] starts it.
+#[derive(Clone, Debug, PartialEq)]
+struct SpawnerRuntime {
+    entity: EntityId,
+    template: Record,
+    position: Vec3,
+    rotation: [f32; 4],
+    /// `en_ctInitialTotal * multiplier` (`mechanism-classes-spawners.md` section 6): the
+    /// difficulty/player-count-scaled count, resolved once at trigger time.
+    total: u32,
+    /// `en_ctInitialGroup`, **not** scaled (module docs on [`SpawnerSetup`]): only the cadence
+    /// that picks [`Self::delay_single`] vs [`Self::delay_group`] between spawnees.
+    group: u32,
+    delay_single: f32,
+    delay_group: f32,
+    spawned: u32,
+    /// Seconds until the next spawn attempt; starts at the setup's own `delay_initial`.
+    timer: f32,
+    done: bool,
+}
+
 /// The classes this module registers, by family (`docs/re/wld-entities.md`'s own families).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GameClasses {
@@ -555,6 +619,8 @@ pub struct GameClasses {
     pub item: ClassId,
     /// `CDetectorAreaEntity` (T09-021, `crate::triggers` module docs): the level's trigger areas.
     pub detector: ClassId,
+    /// `SSpawnerEntity` (T09-018, `docs/re/mechanism-classes-spawners.md`): the level's spawners.
+    pub spawner: ClassId,
 }
 
 fn base_desc(name: &str) -> ClassDesc {
@@ -763,6 +829,33 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
         classes.register(spec)?
     };
 
+    // T09-018 (`docs/re/mechanism-classes-spawners.md` section 2): `SSpawnerEntity` has no
+    // editor property record of its own (`wld_records` module docs: "spawners ... have only
+    // [the entity object's members]") — the design numbers below are the entity's own runtime
+    // copies, read directly off the `en_` members (checked against a real spawner record,
+    // `2_3_Branchester`: `en_ctGroup`/`en_ctTotal`/`en_fDelayInitial`/`en_fDelaySingle`/
+    // `en_fDelayGroup` at positions "1".."5", `en_scltSpawneeCountLimitType` at "200"). The
+    // spawnee template itself (`en_henOwner`, "120") is read straight off the raw record in
+    // `spawn_records` below, like [`detector_radius_from_record`], because it is a full copy of
+    // another entity's record, not a scalar the generic property machinery has a shape for.
+    let spawner = {
+        let desc = base_desc("SSpawnerEntity")
+            .property(PropertyDesc::new("ct_group", PropertyType::I32))
+            .property(PropertyDesc::new("ct_total", PropertyType::I32))
+            .property(PropertyDesc::new("delay_initial", PropertyType::F32))
+            .property(PropertyDesc::new("delay_single", PropertyType::F32))
+            .property(PropertyDesc::new("delay_group", PropertyType::F32))
+            .property(PropertyDesc::new("limit_type", PropertyType::I32));
+        let spec = bind_common(ClassSpec::new(desc))
+            .bind("ct_group", MemberKey::named("SSpawnerEntity", "1"))
+            .bind("ct_total", MemberKey::named("SSpawnerEntity", "2"))
+            .bind("delay_initial", MemberKey::named("SSpawnerEntity", "3"))
+            .bind("delay_single", MemberKey::named("SSpawnerEntity", "4"))
+            .bind("delay_group", MemberKey::named("SSpawnerEntity", "5"))
+            .bind("limit_type", MemberKey::named("SSpawnerEntity", "200"));
+        classes.register(spec)?
+    };
+
     Ok(GameClasses {
         world_info,
         player_start,
@@ -770,6 +863,7 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
         puppet,
         item,
         detector,
+        spawner,
     })
 }
 
@@ -855,6 +949,13 @@ pub struct GameplayWorld {
     macro_pending: Vec<macro_glue::PendingMacro>,
     /// What loading the macro entities found.
     macro_load: MacroLoadReport,
+    /// Every spawner recognised at spawn time (T09-018), keyed by its own entity id, idle until
+    /// [`Self::trigger_spawner_simple`] (T09-072's own entry point for the script command
+    /// `SpawnSimple`) starts it.
+    spawner_setups: BTreeMap<EntityId, SpawnerSetup>,
+    /// Every spawner currently running its **Simple** procedure (module docs on
+    /// [`SpawnerRuntime`]), advanced by [`Self::think_spawners`].
+    spawners: Vec<SpawnerRuntime>,
 }
 
 /// The fixed tick rate [`TriggerRouter::think`]/[`TriggerRouter::send_after`] convert a delay's
@@ -892,6 +993,8 @@ impl GameplayWorld {
             macros: MacroRuntime::new(TRIGGER_TICK_HZ),
             macro_pending: Vec::new(),
             macro_load: MacroLoadReport::default(),
+            spawner_setups: BTreeMap::new(),
+            spawners: Vec::new(),
         }
     }
 
@@ -937,6 +1040,86 @@ impl GameplayWorld {
         }
     }
 
+    /// Build a [`PuppetRuntime`] for an already-spawned entity `id` of a [`GameClasses::puppet`]
+    /// leaf (module docs on [`Self::spawn_records`]): shared by the level's own placed puppets
+    /// and by [`Self::spawn_one_from_template`] (T09-018), so a spawner's copy gets exactly the
+    /// same health/armour/alignment/AI wiring a placed puppet does. Does not check the class
+    /// itself — callers only call this once they already know `id` is a puppet.
+    fn build_puppet_runtime(&self, id: EntityId) -> PuppetRuntime {
+        let transform = self
+            .model
+            .world_transform(id)
+            .unwrap_or(Transform::IDENTITY);
+        let position = Vec3::new(
+            transform.translation[0],
+            transform.translation[1],
+            transform.translation[2],
+        );
+        let model_transform = transform_matrix(&transform);
+        let params_path = self.property_text(id, "params_path");
+        let health = self.property_f32(id, "health");
+        let armor = self.property_f32(id, "armor");
+        let alignment = Alignment::from_raw(self.property_i32(id, "alignment"));
+        PuppetRuntime {
+            entity: id,
+            // `+ 1`: `TargetId(0)` is reserved for `crate::play::PLAYER_TARGET`, and a puppet's
+            // own `EntityId` can be `0` (the very first entity a fresh `EntityModel` ever spawns
+            // is index 0, generation 0) — without the offset that puppet's target id would
+            // collide with the player's own.
+            target_id: TargetId(id.to_u64() + 1),
+            collider_id: ColliderId(id.to_u64()),
+            position,
+            model_transform,
+            params_path,
+            health,
+            max_health: health,
+            armor,
+            alignment,
+            alive: health > 0.0,
+            ai: AiState::default(),
+            blackboard: Blackboard::default(),
+            attack: None,
+            sniper_multiplier: 1.0,
+            kill_score: 0,
+            ko: KnockOutState::None,
+            ko_restart_gate: 0.0,
+            anim: AnimIntent::default(),
+            pain_pulse: false,
+        }
+    }
+
+    /// Build an [`ItemRuntime`] for an already-spawned entity `id`, `None` for a class
+    /// [`GameClasses::item`] does not recognise or `items::effect_for_class` does not model
+    /// (module docs on [`Self::build_puppet_runtime`]: the same share between placed items and
+    /// [`Self::spawn_one_from_template`]'s own item spawnees, T09-018).
+    fn build_item_runtime(&self, id: EntityId) -> Option<ItemRuntime> {
+        let registry = self.model.world().registry();
+        let class = self.model.world().class_of(id).ok()?;
+        if !registry.is_a(class, self.classes.item) {
+            return None;
+        }
+        let name = registry.class_name(class)?;
+        let effect = items::effect_for_class(name)?;
+        let transform = self
+            .model
+            .world_transform(id)
+            .unwrap_or(Transform::IDENTITY);
+        let position = Vec3::new(
+            transform.translation[0],
+            transform.translation[1],
+            transform.translation[2],
+        );
+        let model_transform = transform_matrix(&transform);
+        let model_path = self.property_text(id, "model_path");
+        Some(ItemRuntime {
+            entity: id,
+            position,
+            model_transform,
+            model_path,
+            effect,
+        })
+    }
+
     /// Spawn one entity per `records` (`EntityModel::spawn_records`'s own order and rules), then
     /// build the puppet damage roster from whatever spawned as a [`GameClasses::puppet`]
     /// (`registry.is_a`, so every concrete movement leaf counts). Existing puppets are kept;
@@ -958,49 +1141,8 @@ impl GameplayWorld {
             })
             .collect();
         for id in puppet_ids {
-            let transform = self
-                .model
-                .world_transform(id)
-                .unwrap_or(Transform::IDENTITY);
-            let position = Vec3::new(
-                transform.translation[0],
-                transform.translation[1],
-                transform.translation[2],
-            );
-            let model_transform = transform_matrix(&transform);
-            let params_path = self.property_text(id, "params_path");
-            let health = self.property_f32(id, "health");
-            let armor = self.property_f32(id, "armor");
-            let alignment = Alignment::from_raw(self.property_i32(id, "alignment"));
-            self.puppets.insert(
-                id,
-                PuppetRuntime {
-                    entity: id,
-                    // `+ 1`: `TargetId(0)` is reserved for `crate::play::PLAYER_TARGET`, and a
-                    // puppet's own `EntityId` can be `0` (the very first entity a fresh
-                    // `EntityModel` ever spawns is index 0, generation 0) — without the offset
-                    // that puppet's target id would collide with the player's own.
-                    target_id: TargetId(id.to_u64() + 1),
-                    collider_id: ColliderId(id.to_u64()),
-                    position,
-                    model_transform,
-                    params_path,
-                    health,
-                    max_health: health,
-                    armor,
-                    alignment,
-                    alive: health > 0.0,
-                    ai: AiState::default(),
-                    blackboard: Blackboard::default(),
-                    attack: None,
-                    sniper_multiplier: 1.0,
-                    kill_score: 0,
-                    ko: KnockOutState::None,
-                    ko_restart_gate: 0.0,
-                    anim: AnimIntent::default(),
-                    pain_pulse: false,
-                },
-            );
+            let runtime = self.build_puppet_runtime(id);
+            self.puppets.insert(id, runtime);
         }
         // T09-006: collect every spawned `CChapterInfoEntity` (module docs: player start/respawn
         // markers) so `PlaySession::respawn` can read a chapter's own start health/armour.
@@ -1034,41 +1176,11 @@ impl GameplayWorld {
         // T09-016: collect every spawned item pickup whose leaf class `items::effect_for_class`
         // recognises (module docs: a class it does not model yet, e.g. the ammo pack or the
         // repair item, is left out exactly as before this task — not an error).
-        let item_class = self.classes.item;
         for &(_, id) in &report.entities {
             let Some(id) = id else { continue };
-            let class = self.model.world().class_of(id);
-            let Ok(class) = class else { continue };
-            if !registry.is_a(class, item_class) {
-                continue;
+            if let Some(item) = self.build_item_runtime(id) {
+                self.items.insert(id, item);
             }
-            let Some(name) = registry.class_name(class) else {
-                continue;
-            };
-            let Some(effect) = items::effect_for_class(name) else {
-                continue;
-            };
-            let transform = self
-                .model
-                .world_transform(id)
-                .unwrap_or(Transform::IDENTITY);
-            let position = Vec3::new(
-                transform.translation[0],
-                transform.translation[1],
-                transform.translation[2],
-            );
-            let model_transform = transform_matrix(&transform);
-            let model_path = self.property_text(id, "model_path");
-            self.items.insert(
-                id,
-                ItemRuntime {
-                    entity: id,
-                    position,
-                    model_transform,
-                    model_path,
-                    effect,
-                },
-            );
         }
         // T09-021: collect every spawned `CDetectorAreaEntity` into the trigger router
         // (`crate::triggers` module docs). `records` is zipped with `report.entities` directly
@@ -1111,6 +1223,56 @@ impl GameplayWorld {
             area.custom = custom;
             self.triggers.add_area(id, area);
         }
+        // T09-018 (`docs/re/mechanism-classes-spawners.md`): collect every spawned `SSpawnerEntity`
+        // into its own setup, ready for a script's `SpawnSimple` (`Self::trigger_spawner_simple`,
+        // T09-072's own entry point). The spawnee template is the raw record `en_henOwner` ("120")
+        // points at — looked up by id in `records` directly (module docs on
+        // [`Self::spawn_one_from_template`]), not through the generic `PropertyType::Entity`
+        // machinery: it is a full record to copy, not a scalar.
+        let spawner_class = self.classes.spawner;
+        for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
+            let Some(id) = id else { continue };
+            let is_spawner = self
+                .model
+                .world()
+                .class_of(id)
+                .is_ok_and(|c| registry.is_a(c, spawner_class));
+            if !is_spawner {
+                continue;
+            }
+            let Some(RecordValue::Ref(Some(owner_id))) =
+                record.find(&MemberKey::named("SSpawnerEntity", "120"))
+            else {
+                continue;
+            };
+            let Some(template) = records.iter().find(|r| r.id == *owner_id) else {
+                continue;
+            };
+            let transform = self
+                .model
+                .world_transform(id)
+                .unwrap_or(Transform::IDENTITY);
+            let position = Vec3::new(
+                transform.translation[0],
+                transform.translation[1],
+                transform.translation[2],
+            );
+            self.spawner_setups.insert(
+                id,
+                SpawnerSetup {
+                    entity: id,
+                    position,
+                    rotation: transform.rotation,
+                    ct_group: self.property_i32(id, "ct_group"),
+                    ct_total: self.property_i32(id, "ct_total"),
+                    delay_initial: self.property_f32(id, "delay_initial"),
+                    delay_single: self.property_f32(id, "delay_single"),
+                    delay_group: self.property_f32(id, "delay_group"),
+                    limit_type: self.property_i32(id, "limit_type"),
+                    template: template.clone(),
+                },
+            );
+        }
         report
     }
 
@@ -1124,6 +1286,164 @@ impl GameplayWorld {
         // T09-070: the level's macro entities and programs, booted on the first think.
         self.load_macros(wld_bytes, &report);
         Ok(report)
+    }
+
+    /// Every recognised spawner, idle until [`Self::trigger_spawner_simple`] (T09-018's own
+    /// diagnostic/test surface, and the data-gated "spawners per level" count).
+    #[must_use]
+    pub fn spawner_count(&self) -> usize {
+        self.spawner_setups.len()
+    }
+
+    /// Every spawner id [`Self::spawn_records`] recognised, in no particular order (T09-072's own
+    /// entry point to find them: it reads the level's macro script, not this list, to know
+    /// *which* spawner a `SpawnSimple` command names — this is for tests and diagnostics).
+    pub fn spawner_ids(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.spawner_setups.keys().copied()
+    }
+
+    /// How many spawners are currently running their **Simple** procedure (not yet `done`).
+    #[must_use]
+    pub fn running_spawner_count(&self) -> usize {
+        self.spawners.iter().filter(|s| !s.done).count()
+    }
+
+    /// `SpawnSimple` (`docs/re/spawner-state-machine.md` sections 4 and 7): start `spawner`'s
+    /// **Simple** procedure if it is a recognised, idle spawner. `effective` scales the design
+    /// total by [`Effective::spawn_count`] (count/difficulty/player-count scaling,
+    /// `mechanism-classes-spawners.md` section 6) — **except** for a "misc"-limited spawner
+    /// (`en_scltSpawneeCountLimitType` 4), which the original's own `GetMultiplier` never scales.
+    /// Returns `false` for an id this world never recognised as a spawner, one already running
+    /// or finished, or a scaled total of `0`; otherwise the spawner is queued and `true`.
+    pub fn trigger_spawner_simple(&mut self, spawner: EntityId, effective: &Effective) -> bool {
+        if self.spawners.iter().any(|s| s.entity == spawner) {
+            return false;
+        }
+        let Some(setup) = self.spawner_setups.get(&spawner) else {
+            return false;
+        };
+        let base_total = setup.ct_total.max(0) as u32;
+        let total = if setup.limit_type == 4 {
+            base_total
+        } else {
+            effective.spawn_count(base_total)
+        };
+        if total == 0 {
+            return false;
+        }
+        self.spawners.push(SpawnerRuntime {
+            entity: setup.entity,
+            template: setup.template.clone(),
+            position: setup.position,
+            rotation: setup.rotation,
+            total,
+            group: setup.ct_group.max(1) as u32,
+            delay_single: setup.delay_single.max(0.0),
+            delay_group: setup.delay_group.max(0.0),
+            spawned: 0,
+            timer: setup.delay_initial.max(0.0),
+            done: false,
+        });
+        true
+    }
+
+    /// Clone `runtime`'s own template record, place the copy at the spawner's own position
+    /// (`spawner-spawn-side.md` section 1: "the spawner has its origin in `en_qvSpawnOrigin`",
+    /// here the spawner's own stored placement, module docs on [`SpawnerSetup`] for the "no
+    /// formation/launcher" simplification), spawn it and register it exactly as a placed entity
+    /// of the same class would be ([`Self::build_puppet_runtime`]/[`Self::build_item_runtime`]:
+    /// health, AI, kill score, the item/model draw — whatever that class already gets). `None`
+    /// when [`EntityModel::spawn_records`] itself refuses the copy (module docs on
+    /// [`SpawnReport::refused`]: a bug in the template's own class, not expected of the retail
+    /// data).
+    fn spawn_one_from_template(&mut self, runtime: &SpawnerRuntime) -> Option<EntityId> {
+        let mut record = runtime.template.clone();
+        record.id = 0;
+        record.parent = None;
+        record.placement = Some(Transform {
+            rotation: runtime.rotation,
+            translation: runtime.position.to_array(),
+        });
+        let report = self.model.spawn_records(std::slice::from_ref(&record));
+        let id = report.entities.first().copied().and_then(|(_, id)| id)?;
+        let is_puppet = self
+            .model
+            .world()
+            .class_of(id)
+            .is_ok_and(|c| self.model.world().registry().is_a(c, self.classes.puppet));
+        if is_puppet {
+            let puppet = self.build_puppet_runtime(id);
+            self.puppets.insert(id, puppet);
+        } else if let Some(item) = self.build_item_runtime(id) {
+            self.items.insert(id, item);
+        }
+        Some(id)
+    }
+
+    /// Advance every running spawner's **Simple** procedure by `dt` seconds
+    /// (`spawner-state-machine.md` section 7's own delay table: the initial delay once, then the
+    /// single delay inside a group and the group delay between groups), spawning as many as are
+    /// due this tick (never more than one think's worth of real time short-changes a long `dt`:
+    /// a spawner whose whole remaining run fits inside `dt` makes every one of them, exactly as
+    /// the original's own back-to-back 0.00001 s state hops would). Raises
+    /// `"SpawneeAvailable"` on [`Self::named_event_counts`] once per spawn (module docs: the
+    /// teleport-in effect, as a log — the actual visual effect, `spawner-spawn-side.md` section
+    /// 6, is not drawn by this slice). Returns every entity spawned this call, in spawn order,
+    /// for a caller that wants to resolve their AI/kill-score profile or draw them at once. Does
+    /// nothing for a non-finite or non-positive `dt`.
+    pub fn think_spawners(&mut self, dt: f32) -> Vec<EntityId> {
+        let mut spawned_ids = Vec::new();
+        if !dt.is_finite() || dt <= 0.0 {
+            return spawned_ids;
+        }
+        let mut runtimes = std::mem::take(&mut self.spawners);
+        'spawners: for runtime in &mut runtimes {
+            if runtime.done {
+                continue;
+            }
+            runtime.timer -= dt;
+            while !runtime.done && runtime.timer <= 0.0 {
+                let Some(id) = self.spawn_one_from_template(runtime) else {
+                    // The original retries at the next step of the procedure
+                    // (`CancelSpawningInProgress`, section 5) rather than abandoning the run; this
+                    // engine does the same by simply trying again next tick, not marking it done.
+                    break;
+                };
+                spawned_ids.push(id);
+                *self
+                    .named_event_counts
+                    .entry("SpawneeAvailable".to_string())
+                    .or_insert(0) += 1;
+                runtime.spawned += 1;
+                if runtime.spawned >= runtime.total {
+                    runtime.done = true;
+                    break;
+                }
+                let next_delay = if runtime.spawned % runtime.group.max(1) == 0 {
+                    runtime.delay_group
+                } else {
+                    runtime.delay_single
+                };
+                runtime.timer += next_delay.max(0.0);
+                // **Chosen**, not a reading: a handful of real "misc" ambient spawners store a
+                // design total in the tens or hundreds of thousands at a near-zero delay
+                // (`docs/re/mechanism-classes-spawners.md` section 2's own "misc" examples) — the
+                // original would spread that many 0.00001 s state hops over real wall-clock time
+                // too (module docs on the spawner's own "next think" scheduler), just not all
+                // inside one simulation step. This engine has no such sub-step scheduler, so a
+                // per-call budget stands in for it: once this call has made
+                // `MAX_SPAWNS_PER_THINK` spawnees across every spawner, the rest resume on the
+                // very next call (the timer already accounts for every delay paid so far, so
+                // nothing is skipped or double-counted) — this bounds one frame's own work
+                // without changing *when* (in simulation seconds) any spawnee appears.
+                if spawned_ids.len() >= MAX_SPAWNS_PER_THINK {
+                    break 'spawners;
+                }
+            }
+        }
+        runtimes.retain(|r| !r.done);
+        self.spawners = runtimes;
+        spawned_ids
     }
 
     /// Every living puppet, as mutable [`DamageTarget`]s — for
