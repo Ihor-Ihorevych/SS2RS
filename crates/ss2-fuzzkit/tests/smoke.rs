@@ -301,6 +301,10 @@ fn the_format_seeds_are_valid_files() {
         );
     }
     ok(
+        "cb",
+        ss2_format_cb::CharacterBehavior::from_bytes(&seed("format_cb", "behavior")).map(drop),
+    );
+    ok(
         "wld",
         ss2_format_wld::World::from_bytes(&seed("format_wld", "world")).map(drop),
     );

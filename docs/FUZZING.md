@@ -28,6 +28,7 @@ because it needs nightly Rust). Each target is one file in `fuzz/fuzz_targets/` 
 | `format_tex` | `ss2_format_tex::Texture::from_bytes` | read or refused; the levels of what reads add up to the pixel buffer exactly |
 | `format_bmf` | `ss2_format_bmf::Mesh::from_bytes` | read or refused; every stream has one entry per vertex and every index is inside the vertices |
 | `format_ans` | `ss2_format_ans::AnimSet::from_bytes`, then sampling, events and deltas at edge times (NaN, infinity, negative, huge) | read or refused; every pose is parallel to its tracks |
+| `format_cb` | `ss2_format_cb::CharacterBehavior::from_bytes`, then a walk over every action, term and band | read or refused |
 | `format_ep` | `ss2_format_ep::ParamTree::from_bytes`, `EntityParams::from_bytes` | read or refused; an entity parameter file derives from `CEntityParams` |
 | `format_fnt` | `ss2_format_fnt::Font::from_bytes`, then glyph lookup and text layout | read or refused; every code finds a glyph inside the table |
 | `format_fx` | `ss2_format_fx` `pfx::Effect`, `lfx::FlareConfiguration`, `tfx::TextEffectConfiguration`, `vfx::VibrationEffect` on the same bytes | read or refused |

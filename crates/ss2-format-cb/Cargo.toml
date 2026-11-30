@@ -1,0 +1,21 @@
+[package]
+name = "ss2-format-cb"
+description = ".cb character behaviour loader: states, per-medium distance bands, movers, action lists and validity terms (track T09)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ss2-core = { path = "../ss2-core" }
+ss2-assets = { path = "../ss2-assets" }
+ss2-format-ep = { path = "../ss2-format-ep" }
+
+[dev-dependencies]
+ss2-testkit = { path = "../ss2-testkit" }
+ss2-vfs = { path = "../ss2-vfs" }

@@ -2942,6 +2942,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ss2-format-cb"
+version = "0.0.0"
+dependencies = [
+ "ss2-assets",
+ "ss2-core",
+ "ss2-format-ep",
+ "ss2-testkit",
+ "ss2-vfs",
+]
+
+[[package]]
 name = "ss2-format-dem"
 version = "0.0.0"
 dependencies = [
@@ -3081,6 +3092,7 @@ dependencies = [
  "ss2-core",
  "ss2-format-ans",
  "ss2-format-bmf",
+ "ss2-format-cb",
  "ss2-format-ep",
  "ss2-format-fnt",
  "ss2-format-fx",
@@ -3106,6 +3118,7 @@ dependencies = [
  "ss2-audio-api",
  "ss2-core",
  "ss2-format-ans",
+ "ss2-format-cb",
  "ss2-format-ep",
  "ss2-format-rsc",
  "ss2-physics",

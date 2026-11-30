@@ -486,6 +486,8 @@ impl App {
                 tracing::info!(
                     resolved = counts.resolved,
                     fallback = counts.fallback,
+                    behaviors = counts.behaviors,
+                    behaviors_missing = counts.behaviors_missing,
                     "enemy attacks resolved"
                 );
                 // T09-050: each puppet's own `GetKillScore`, so a kill credits its real score

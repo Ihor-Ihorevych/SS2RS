@@ -282,6 +282,14 @@ impl Mixer {
         }
     }
 
+    /// Stop every voice, each fading out over `fade_ms` milliseconds (at least the declick time): a level ends.
+    pub fn stop_all(&mut self, fade_ms: f32) {
+        let ids: Vec<VoiceId> = self.voices.keys().copied().collect();
+        for id in ids {
+            self.stop(id, fade_ms);
+        }
+    }
+
     /// Whether the voice is playing (including virtualized or fading out).
     pub fn is_playing(&self, voice: VoiceId) -> bool {
         self.voices.contains_key(&voice)

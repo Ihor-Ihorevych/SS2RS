@@ -4738,6 +4738,78 @@ fn start_function_with_an_object_and_run_on_a_puppet_set_this_to_that_object() {
     assert_eq!(found("Marked"), vec![MacroValue::Entity(puppet)]);
 }
 
+/// T09-063: a puppet made after `resolve_enemy_attacks` ran (a spawner's copy goes through the
+/// same `build_puppet_runtime`) gets what that call resolved for its files: an own nominal speed
+/// from the same range, the same attack profile, and the same `.cb` brain in its default state.
+#[test]
+fn a_puppet_made_later_is_equipped_from_the_resolution_cache() {
+    use crate::behavior::tests::sample_behavior;
+    let record = puppet_record(41, 100, 100, 0, 0)
+        .member(
+            "SPuppetEntity",
+            "en_pppPuppetParams",
+            RecordValue::File("content/test/kleer.ep".into()),
+        )
+        .member(
+            "SPuppetEntity",
+            "en_pcbCharacterBehavior",
+            RecordValue::File("content/test/kleer.cb".into()),
+        )
+        .member(
+            "SPuppetEntity",
+            "en_idDefaultState",
+            RecordValue::Text("Shooter".into()),
+        );
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(std::slice::from_ref(&record));
+    let id = report.entities[0].1.unwrap();
+    assert!(
+        world.puppet(id).unwrap().attack.is_none(),
+        "nothing resolved yet"
+    );
+
+    let brain = PuppetBrain {
+        def: std::sync::Arc::new(
+            crate::behavior::CompiledBehavior::compile(&sample_behavior()).unwrap(),
+        ),
+        attacks: crate::enemy_attacks::AttackTables::default(),
+    };
+    world.resolved_cache.insert(
+        (
+            "content/test/kleer.ep".to_string(),
+            Some("content/test/kleer.cb".to_string()),
+        ),
+        ResolvedPuppet {
+            attack: EnemyAttackProfile {
+                chase_speed: 0.0,
+                melee: Some(MeleeAttack {
+                    range: 3.0,
+                    damage: 9.0,
+                }),
+                shoot: None,
+                knockout: None,
+            },
+            speed_range: Some((2.0, 4.0)),
+            brain: Some(brain),
+            behavior_failed: false,
+        },
+    );
+    let mut copy = world.build_puppet_runtime(id);
+    world.attach_behavior(&mut copy, &record);
+    let attack = copy.attack.as_ref().expect("equipped");
+    assert_eq!(attack.melee.map(|m| m.damage), Some(9.0));
+    assert!(
+        (2.0..=4.0).contains(&attack.chase_speed),
+        "{}",
+        attack.chase_speed
+    );
+    assert!(copy.brain.is_some());
+    assert_eq!(
+        copy.blackboard.state, 1,
+        "the placed record's own start state"
+    );
+}
+
 // ---- the boot rule of a chapter that is not the first (`docs/re/chapter-restore.md` 3.3) --------
 
 /// The record with its chapter link (`SBaseEntity.1`) pointing at the chapter record `chapter`.

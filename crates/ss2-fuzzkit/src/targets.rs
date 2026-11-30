@@ -384,6 +384,33 @@ pub fn format_wld(data: &[u8]) {
     }
 }
 
+/// `ss2-format-cb`: character behaviour files (`.cb`). What reads has every band list in the order of
+/// the file and walks without panicking.
+pub fn format_cb(data: &[u8]) {
+    let Ok(cb) = ss2_format_cb::CharacterBehavior::from_bytes(cap(data)) else {
+        return;
+    };
+    let mut actions = 0usize;
+    cb.visit_actions(&mut |a| {
+        actions += 1;
+        if let Some(t) = &a.term {
+            t.visit(&mut |t| {
+                let _ = t.kind.class_name();
+            });
+        }
+        let _ = a.kind.class_name();
+    });
+    for state in &cb.states {
+        for medium in ss2_format_cb::Medium::ALL {
+            for band in state.bands(medium) {
+                let _ = band.period.as_ref().and_then(|g| g.value(0.5));
+            }
+        }
+    }
+    let _ = actions;
+    let _ = cb.state_named("Default");
+}
+
 /// `ss2-format-rsc`: resource databases (`.rsc`) and character tools (`.ctl`).
 pub fn format_rsc(data: &[u8]) {
     let data = cap(data);

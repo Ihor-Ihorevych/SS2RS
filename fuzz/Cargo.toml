@@ -179,6 +179,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "format_cb"
+path = "fuzz_targets/format_cb.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "format_rsc"
 path = "fuzz_targets/format_rsc.rs"
 test = false
