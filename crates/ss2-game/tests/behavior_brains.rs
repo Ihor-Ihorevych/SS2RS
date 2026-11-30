@@ -50,11 +50,8 @@ fn branchesters_placed_and_spawned_puppets_run_their_own_behavior() {
     }
     let total = world.puppet_count();
     let spawned = total - placed;
-    let spawned_with_brain = world
-        .alive_puppets()
-        .filter(|p| p.brain.is_some())
-        .count()
-        - with_file;
+    let spawned_with_brain =
+        world.alive_puppets().filter(|p| p.brain.is_some()).count() - with_file;
     eprintln!("spawned {spawned}, of which {spawned_with_brain} run a brain");
     assert!(spawned > 0, "Branchester's spawners make enemies");
     assert!(
@@ -62,7 +59,9 @@ fn branchesters_placed_and_spawned_puppets_run_their_own_behavior() {
         "the spawners' copies are equipped from the templates' resolution: {spawned_with_brain} of {spawned}"
     );
     assert!(
-        world.alive_puppets().all(|p| p.attack.is_some() || p.brain.is_none()),
+        world
+            .alive_puppets()
+            .all(|p| p.attack.is_some() || p.brain.is_none()),
         "a copy that runs a brain also has its own attack profile"
     );
 }

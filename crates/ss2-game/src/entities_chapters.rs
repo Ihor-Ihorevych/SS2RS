@@ -22,7 +22,17 @@
 //!   nothing (only a reset goes back). A chapter with a next level path asks for the level
 //!   change ([`GameplayWorld::activated_level_exit`]).
 //!
-//! Not modelled: the world reset itself (shutting down and re-booting entities), the chapter
+//! * **The boot rule** (section 3.3, `COnBootIterator`): an entity that carries a chapter link
+//!   (`SBaseEntity.1`) to a chapter **before** the one being booted is left shut down, and is
+//!   booted later only on demand. A level that starts at a later chapter (a developer start, a
+//!   saved chapter, the demo comparison) therefore does not have the earlier chapters' placed
+//!   enemies, pickups and detector areas: [`GameplayWorld::set_start_chapter`] and the boot of a
+//!   first chapter go through the same rule, and for the first chapter nothing is before it.
+//!   Modelled for what a player meets: placed puppets (removed), item pickups (removed) and
+//!   detector areas (dead until a script recharges them). Doors, portals and the other classes
+//!   that carry a link keep their state.
+//!
+//! Not modelled: the world reset itself (shutting down and re-booting every entity), the chapter
 //! save and the profile bookkeeping of `MarkStarted`, the boot type.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,6 +64,10 @@ pub(super) struct Chapters {
     finished: BTreeSet<EntityId>,
     /// The next level path of the last activated chapter that has one.
     level_exit: Option<String>,
+    /// `SBaseEntity.1` of every placed entity that names a chapter.
+    linked: BTreeMap<EntityId, EntityId>,
+    /// How many entities the boot rule left shut down.
+    shut_down: usize,
 }
 
 impl Chapters {
@@ -88,6 +102,10 @@ impl GameplayWorld {
         let chapter_class = self.classes.player_start;
         for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
             let Some(id) = id else { continue };
+            if let Some(chapter) = linked(record, &MemberKey::named("SBaseEntity", "1"), &entity_of)
+            {
+                self.chapters.linked.insert(id, chapter);
+            }
             if record.class == "CWorldInfoEntity" {
                 if let Some(first) = linked(
                     record,
@@ -128,6 +146,7 @@ impl GameplayWorld {
         let Some(target) = self.chapters.start.or(self.chapters.first) else {
             return;
         };
+        self.shut_down_before(target);
         for chapter in self.chapter_chain() {
             if chapter == target {
                 break;
@@ -145,7 +164,7 @@ impl GameplayWorld {
     /// start chapter name, `chapter-restore.md` section 2.3: the developer's or a custom start).
     /// Only before the scripts boot (the first [`Self::think_triggers`]) and only for a chapter
     /// on the level's chain; returns whether it was taken. The entities of the chapters before it
-    /// are not shut down (section 3.3's boot rule is not modelled).
+    /// stay shut down at the boot (module docs: the boot rule).
     pub fn set_start_chapter(&mut self, chapter: EntityId) -> bool {
         if self.macros.booted() || !self.chapter_chain().contains(&chapter) {
             return false;
@@ -204,6 +223,48 @@ impl GameplayWorld {
             self.chapters.level_exit = Some(path.clone());
         }
         true
+    }
+
+    /// The boot rule (module docs): shut down every placed entity whose chapter link points at a
+    /// chapter before `target` on the chain. A chapter that is not on the chain is not before
+    /// anything (`IsChapterBefore` gives no for it), so its entities boot as usual.
+    fn shut_down_before(&mut self, target: EntityId) {
+        let chain = self.chapter_chain();
+        let Some(cut) = chain.iter().position(|&c| c == target) else {
+            return;
+        };
+        let earlier: BTreeSet<EntityId> = chain[..cut].iter().copied().collect();
+        if earlier.is_empty() {
+            return;
+        }
+        let shut: Vec<EntityId> = self
+            .chapters
+            .linked
+            .iter()
+            .filter(|&(entity, chapter)| earlier.contains(chapter) && !earlier.contains(entity))
+            .map(|(&entity, _)| entity)
+            .collect();
+        let mut puppets_gone = false;
+        for entity in shut {
+            if self.puppets.remove(&entity).is_some() {
+                let _ = self.model.destroy(entity);
+                puppets_gone = true;
+            } else if self.items.remove(&entity).is_none() && !self.triggers.deactivate(entity) {
+                continue;
+            }
+            self.chapters.shut_down += 1;
+        }
+        if puppets_gone {
+            self.model.flush_destroyed();
+            self.roster_serial += 1;
+        }
+    }
+
+    /// How many placed puppets, pickups and detector areas the boot rule left shut down
+    /// ([`Self::set_start_chapter`]; module docs).
+    #[must_use]
+    pub fn chapter_shut_down_count(&self) -> usize {
+        self.chapters.shut_down
     }
 
     fn send_chapter_event(&mut self, name: &str, chapter: EntityId) {
