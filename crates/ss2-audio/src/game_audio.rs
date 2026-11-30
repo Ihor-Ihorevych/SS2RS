@@ -117,6 +117,12 @@ impl GameAudio {
         self.music = None;
     }
 
+    /// Load sounds from `vfs` from now on (another game folder was chosen); the sounds and voices of the old one are dropped.
+    pub fn set_vfs(&mut self, vfs: Arc<dyn Vfs>) {
+        self.end_level(Duration::ZERO);
+        self.bank.set_vfs(vfs);
+    }
+
     fn refused_voice(&mut self) -> VoiceId {
         self.refused += 1;
         VoiceId(REFUSED_VOICE_BASE + self.refused)

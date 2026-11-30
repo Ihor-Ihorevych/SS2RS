@@ -39,10 +39,13 @@
 //! objectives and secrets, and the actual HUD/audio presentation of messages, effects and
 //! sounds: this module keeps their state ([`GameplayWorld::script_messages`],
 //! [`GameplayWorld::effect_state`], [`GameplayWorld::static_sound_mode`]) for the layer that
-//! draws and plays them.
+//! draws and plays them. A static sound's placement ([`GameplayWorld::static_sounds`]) and the
+//! commands scripts gave it ([`GameplayWorld::take_static_sound_commands`], a queue like the
+//! script messages) are what the app's audio layer plays (T06-024).
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use ss2_core::math::Vec3;
 use ss2_sim::{EntityId, Record, RecordValue, SpawnReport, ThinkQueue, World, due_tick_after};
 
 use super::{GameplayWorld, MemberKey, TRIGGER_TICK_HZ};
@@ -120,6 +123,55 @@ pub enum StaticSoundMode {
     Looping,
 }
 
+/// One static sound entity as the level placed it, for the layer that plays it (`SStaticSoundEntity`'s members, `docs/re/worldcontent-sound-media.md`
+/// section 1; the hot spot is the properties record's).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StaticSoundSetup {
+    /// The entity the script commands name.
+    pub entity: EntityId,
+    /// The sound's game-data path (`en_pbs`).
+    pub sound: String,
+    /// `en_ulSoundFlags`: bit 0 means looping.
+    pub flags: u32,
+    /// `en_bAutoPlay`: starts by itself at boot (the script commands are refused for it).
+    pub autoplay: bool,
+    /// `en_fDelayPlay`: an autoplay sound starts at a random time within this many seconds of the boot.
+    pub delay: f32,
+    /// `en_fVolume`, clamped to 0 to 1 like the original's creation does.
+    pub volume: f32,
+    /// `en_fPitch`.
+    pub pitch: f32,
+    /// `en_fPitchRnd`.
+    pub pitch_random: f32,
+    /// The distance up to which it is heard at full volume (the properties' hot spot).
+    pub hot_spot: f32,
+    /// The distance beyond which it is silent (`en_fFallOff`).
+    pub fall_off: f32,
+    /// Where it is, in the world.
+    pub position: Vec3,
+}
+
+impl StaticSoundSetup {
+    /// Whether the entity's own flags make its sound loop (bit 0 of `en_ulSoundFlags`).
+    #[must_use]
+    pub fn loops(&self) -> bool {
+        self.flags & 1 != 0
+    }
+}
+
+/// A script command to a static sound entity that is accepted (an autoplay one refuses them all), in the order the scripts gave them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StaticSoundCommand {
+    /// `PlayOnce`: play the sound once, from the start (again if it already plays).
+    PlayOnce(EntityId),
+    /// `PlayLooping`: play it in a loop.
+    PlayLooping(EntityId),
+    /// `Stop`: stop it at once.
+    Stop(EntityId),
+    /// `StopLooping`: let the loop that is playing finish, then stop.
+    StopLooping(EntityId),
+}
+
 /// Who a [`ScriptMessage`] is spoken by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Speaker {
@@ -169,6 +221,10 @@ pub(super) struct LevelFlow {
     /// The autoplay flag of each static sound; one with it set refuses every sound command.
     sound_auto: BTreeMap<EntityId, bool>,
     sounds: BTreeMap<EntityId, StaticSoundMode>,
+    /// Each static sound entity as placed, in record order.
+    sound_setups: Vec<StaticSoundSetup>,
+    /// Accepted sound commands the audio layer has not taken yet.
+    sound_commands: Vec<StaticSoundCommand>,
     /// Entities `EnableUsage` switched on (door `DF_CAN_BE_USED`, static model and puppet flags).
     usage: BTreeSet<EntityId>,
     messages: Vec<ScriptMessage>,
@@ -224,6 +280,35 @@ impl GameplayWorld {
                     );
                     flow.sound_auto.insert(id, auto);
                     flow.sounds.insert(id, StaticSoundMode::Stopped);
+                    let number = |owner: &str, name: &str| match record
+                        .find(&MemberKey::named(owner, name))
+                    {
+                        Some(RecordValue::Float(v)) => Some(*v as f32),
+                        Some(RecordValue::Int(v)) => Some(*v as f32),
+                        _ => None,
+                    };
+                    let entity = "SStaticSoundEntity";
+                    if let Some(RecordValue::File(sound)) =
+                        record.find(&MemberKey::named(entity, "3"))
+                        && let Some(transform) = self.model.world_transform(id).ok()
+                    {
+                        let t = transform.translation;
+                        flow.sound_setups.push(StaticSoundSetup {
+                            entity: id,
+                            sound: sound.clone(),
+                            flags: number(entity, "4").map_or(0, |v| v as u32),
+                            autoplay: auto,
+                            delay: number(entity, "17").unwrap_or(0.0).max(0.0),
+                            volume: number(entity, "22").unwrap_or(1.0).clamp(0.0, 1.0),
+                            pitch: number(entity, "20").unwrap_or(1.0),
+                            pitch_random: number(entity, "21").unwrap_or(0.0).clamp(0.0, 1.0),
+                            hot_spot: number("SStaticSoundProperties", "5")
+                                .unwrap_or(0.0)
+                                .max(0.0),
+                            fall_off: number(entity, "23").unwrap_or(0.0).max(0.0),
+                            position: Vec3::new(t[0], t[1], t[2]),
+                        });
+                    }
                 }
                 Kind::Portal => {}
             }
@@ -490,16 +575,27 @@ impl GameplayWorld {
                 continue;
             }
             let mode = self.flow.sounds.entry(t).or_default();
-            match name {
-                "PlayOnce" => *mode = StaticSoundMode::Once,
-                "PlayLooping" => *mode = StaticSoundMode::Looping,
-                "Stop" => *mode = StaticSoundMode::Stopped,
+            let command = match name {
+                "PlayOnce" => {
+                    *mode = StaticSoundMode::Once;
+                    StaticSoundCommand::PlayOnce(t)
+                }
+                "PlayLooping" => {
+                    *mode = StaticSoundMode::Looping;
+                    StaticSoundCommand::PlayLooping(t)
+                }
+                "Stop" => {
+                    *mode = StaticSoundMode::Stopped;
+                    StaticSoundCommand::Stop(t)
+                }
                 _ => {
                     if *mode == StaticSoundMode::Looping {
                         *mode = StaticSoundMode::Stopped;
                     }
+                    StaticSoundCommand::StopLooping(t)
                 }
-            }
+            };
+            self.flow.sound_commands.push(command);
         }
         Some(ActionOutcome::Done)
     }
@@ -613,6 +709,17 @@ impl GameplayWorld {
     #[must_use]
     pub fn static_sound_mode(&self, id: EntityId) -> Option<StaticSoundMode> {
         self.flow.sounds.get(&id).copied()
+    }
+
+    /// Every static sound entity of the level as placed (record order), for the layer that plays them.
+    #[must_use]
+    pub fn static_sounds(&self) -> &[StaticSoundSetup] {
+        &self.flow.sound_setups
+    }
+
+    /// Take the accepted `PlayOnce`/`PlayLooping`/`Stop`/`StopLooping` commands since the last call, in order (the audio layer plays them).
+    pub fn take_static_sound_commands(&mut self) -> Vec<StaticSoundCommand> {
+        std::mem::take(&mut self.flow.sound_commands)
     }
 
     /// Whether `EnableUsage` switched usage on for `id` (and `DisableUsage` has not since).

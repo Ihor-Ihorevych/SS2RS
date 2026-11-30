@@ -305,6 +305,64 @@ fn effects_and_static_sounds_switch_unless_autostarted() {
         world.static_sound_mode(ids[3]),
         Some(StaticSoundMode::Stopped)
     );
+    // The accepted commands, in order, for the audio layer; the autoplay sound's refused one is not among them.
+    use StaticSoundCommand::{PlayLooping, PlayOnce, Stop, StopLooping};
+    let s = ids[2];
+    assert_eq!(
+        world.take_static_sound_commands(),
+        [
+            PlayLooping(s),
+            StopLooping(s),
+            PlayOnce(s),
+            StopLooping(s),
+            Stop(s)
+        ]
+    );
+    assert!(world.take_static_sound_commands().is_empty(), "taken");
+}
+
+/// The static sounds as the level placed them, for the audio layer (members as the `.wld` stores them,
+/// `docs/re/worldcontent-sound-media.md` section 1).
+#[test]
+fn static_sounds_carry_their_placement_and_numbers() {
+    let entity = "SStaticSoundEntity";
+    let sound = plain(7, entity)
+        .member(
+            entity,
+            "3",
+            RecordValue::File("Sounds/Ambient/Wind01.wav".into()),
+        )
+        .member(entity, "4", RecordValue::Int(7))
+        .member(entity, "5", RecordValue::Int(1))
+        .member(entity, "20", RecordValue::Float(1.25))
+        .member(entity, "21", RecordValue::Float(0.05))
+        .member(entity, "22", RecordValue::Float(2.0))
+        .member(entity, "23", RecordValue::Float(150.0))
+        .member(entity, "17", RecordValue::Float(2.0))
+        .member("SStaticSoundProperties", "5", RecordValue::Float(30.0));
+    let mut placed = sound.clone();
+    placed.id = 8;
+    placed.placement = Some(Transform::from_translation([1.0, 2.0, 3.0]));
+    let (world, ids) = spawn(&[sound, placed]);
+    let sounds = world.static_sounds();
+    assert_eq!(sounds.len(), 2);
+    let a = &sounds[1];
+    assert_eq!(a.entity, ids[1]);
+    assert_eq!(a.sound, "Sounds/Ambient/Wind01.wav");
+    assert!(a.loops() && a.autoplay);
+    assert_eq!(
+        (a.pitch, a.delay, a.fall_off, a.hot_spot),
+        (1.25, 2.0, 150.0, 30.0)
+    );
+    assert_eq!(
+        a.volume, 1.0,
+        "the volume is clamped to 0..1 like the original's creation"
+    );
+    assert!((a.pitch_random - 0.05).abs() < 1e-6);
+    assert_eq!(a.position, Vec3::new(1.0, 2.0, 3.0));
+    // A static sound with no sound file is not listed.
+    let (world, _) = spawn(&[plain(1, entity)]);
+    assert!(world.static_sounds().is_empty());
 }
 
 #[test]

@@ -13,9 +13,11 @@ mod demo_view_sim;
 mod demo_view_stage;
 mod diagnostics;
 mod door_render;
+mod game_sound;
 mod input;
 mod item_render;
 mod level_session;
+mod model_sounds;
 mod mover_render;
 mod play;
 mod play_input;
@@ -75,8 +77,8 @@ fn main() -> ExitCode {
         } => launch(&options, forget_data, paths.as_ref()),
         cli::Mode::Smoke { frames } => {
             // The engine runs on the headless device, so the smoke run covers the mixer thread too.
-            let audio = audio_out::start_headless();
-            let result = app::run(app::RunOptions {
+            let audio = audio_out::start_headless(None);
+            app::run(app::RunOptions {
                 smoke_frames: Some(frames),
                 overrides: &[],
                 paths: None,
@@ -84,9 +86,8 @@ fn main() -> ExitCode {
                 start_level: None,
                 wizard: None,
                 data_store: None,
-            });
-            drop(audio);
-            result
+                audio,
+            })
         }
         cli::Mode::PlaySound(request) => {
             audio_out::play_sound(&request).map(|report| print!("{report}"))
@@ -175,9 +176,10 @@ fn launch(
             None,
         ),
     };
-    // The sound device opens before the window and closes (fading out) after it; nothing plays through it yet.
-    let audio = audio_out::start_interactive();
-    let result = app::run(app::RunOptions {
+    // The sound device opens before the window and closes (fading out) after it, with the app (`crate::game_sound`).
+    let audio =
+        audio_out::start_interactive(game.as_ref().map(level_session::GameData::shared_vfs));
+    app::run(app::RunOptions {
         smoke_frames: None,
         overrides: &options.set,
         paths,
@@ -185,7 +187,6 @@ fn launch(
         start_level: options.level.clone(),
         wizard,
         data_store: store,
-    });
-    drop(audio);
-    result
+        audio,
+    })
 }
