@@ -320,3 +320,27 @@ fn every_wav_of_the_install_loads_or_is_streamed() {
     assert_eq!(stats.ready + stats.streamed, wavs.len());
     assert_eq!(sink.added.lock().unwrap().len(), stats.ready);
 }
+
+#[test]
+fn another_vfs_replaces_the_files_and_drops_the_old_sounds() {
+    let (mut bank, sink) = bank_with(&[("a.wav", tone(22_050, 1, 100))], BankConfig::default());
+    let old = bank.sound("a.wav");
+    assert!(bank.wait_idle(WAIT));
+    assert!(matches!(
+        bank.status(old),
+        Some(SoundStatus::Ready { frames: 100, .. })
+    ));
+    let other = MemoryVfs::from_files([("a.wav", &tone(22_050, 1, 300)[..])]).unwrap();
+    bank.set_vfs(Arc::new(other));
+    assert_eq!(bank.status(old), None);
+    assert_eq!(*sink.removed.lock().unwrap(), vec![old]);
+    let new = bank.sound("a.wav");
+    assert!(bank.wait_idle(WAIT));
+    assert!(
+        matches!(
+            bank.status(new),
+            Some(SoundStatus::Ready { frames: 300, .. })
+        ),
+        "read from the new file system"
+    );
+}

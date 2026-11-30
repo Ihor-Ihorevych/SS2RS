@@ -101,7 +101,8 @@ mod chapters;
 #[path = "entities_level_flow.rs"]
 mod level_flow;
 pub use level_flow::{
-    EffectState, Objective, ObjectiveState, ScriptMessage, Speaker, StaticSoundMode,
+    EffectState, Objective, ObjectiveState, ScriptMessage, Speaker, StaticSoundCommand,
+    StaticSoundMode, StaticSoundSetup,
 };
 pub use macro_glue::MAX_EVENT_ROUNDS;
 
