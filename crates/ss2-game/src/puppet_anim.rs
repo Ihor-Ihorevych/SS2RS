@@ -50,6 +50,12 @@ pub enum AnimIntent {
     Walk,
     /// Moving at or above that split.
     Run,
+    /// Standing and turning the body to the left (T09-097: the moving-animation selector's
+    /// `MAD_TURNLEFT`, `docs/re/puppet-moving-anim.md` section 6: a standing puppet whose body
+    /// turned more than 0.001 rad this step).
+    TurnLeft,
+    /// Standing and turning the body to the right (`MAD_TURNRIGHT`).
+    TurnRight,
     /// A melee blast fired this tick (`crate::ai::AttackKind::Melee`).
     AttackMelee,
     /// A shooting blast fired this tick (`crate::ai::AttackKind::Shoot`).
@@ -125,6 +131,22 @@ pub fn resolve_intent(
     }
 }
 
+/// A turn of the body below this many radians in one step is no turn (the selector's 0.001).
+pub const TURN_EPSILON: f32 = 0.001;
+
+/// `intent` with the standing turn folded in (T09-097): an idle puppet whose body turned by
+/// `turned` radians this step (positive is to the left) shows the turn animation instead
+/// (`puppet-moving-anim.md` section 6: the direction of a standing puppet is chosen by the body's
+/// turn angle). Anything but [`AnimIntent::Idle`] (moving, attacking, hurt) stays as it is.
+#[must_use]
+pub fn with_turn(intent: AnimIntent, turned: f32) -> AnimIntent {
+    match intent {
+        AnimIntent::Idle if turned > TURN_EPSILON => AnimIntent::TurnLeft,
+        AnimIntent::Idle if turned < -TURN_EPSILON => AnimIntent::TurnRight,
+        other => other,
+    }
+}
+
 /// [`resolve_intent`]'s own `run_threshold` argument for `puppet` (module docs): half of its own
 /// resolved [`crate::enemy_attacks::EnemyAttackProfile::chase_speed`], or `fallback_chase_speed`
 /// (the shared [`crate::ai::AiProfile::chase_speed`] `crate::entities::GameplayWorld::think_ai` is
@@ -142,6 +164,24 @@ pub fn run_threshold_of(puppet: &PuppetRuntime, fallback_chase_speed: f32) -> f3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_idle_puppet_that_turned_this_step_shows_the_turn_animation() {
+        assert_eq!(with_turn(AnimIntent::Idle, 0.01), AnimIntent::TurnLeft);
+        assert_eq!(with_turn(AnimIntent::Idle, -0.01), AnimIntent::TurnRight);
+        assert_eq!(with_turn(AnimIntent::Idle, 0.0005), AnimIntent::Idle);
+        assert_eq!(with_turn(AnimIntent::Idle, -0.0005), AnimIntent::Idle);
+        // Moving, attacking and hurt puppets keep their own animation.
+        for other in [
+            AnimIntent::Walk,
+            AnimIntent::Run,
+            AnimIntent::AttackMelee,
+            AnimIntent::Pain,
+            AnimIntent::Scripted,
+        ] {
+            assert_eq!(with_turn(other, 0.5), other);
+        }
+    }
 
     #[test]
     fn knocked_out_outranks_everything_else() {

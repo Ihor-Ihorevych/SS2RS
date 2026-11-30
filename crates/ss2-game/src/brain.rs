@@ -231,8 +231,10 @@ pub struct BrainPlan {
     pub timing: Option<BandTiming>,
     /// The puppet's `en_ava` while this plan holds: the matched band's velocity adjuster, all
     /// ones with no band (`brain-movement.md` section 2.3). Its speed is already in
-    /// [`Self::engagement`]; the rotation multipliers are the turn rates' (T09-097).
+    /// [`Self::engagement`]; the rotation multipliers scale the turn rates ([`crate::facing`]).
     pub velocity: VelocityAdjuster,
+    /// The matched band's mover's `mc_bLookAtFoe` (set with no band: the default mover's).
+    pub look_at_foe: bool,
 }
 
 /// The band lookup of `brain`'s current state (`brain-movement.md` section 2.2) for a foe at
@@ -280,6 +282,7 @@ pub fn plan(
         medium,
         timing: band.map(|b| b.timing.clone()),
         velocity: band.map_or_else(VelocityAdjuster::default, |b| b.velocity),
+        look_at_foe: band.is_none_or(CompiledBand::look_at_foe),
     }
 }
 

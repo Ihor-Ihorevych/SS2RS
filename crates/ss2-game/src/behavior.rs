@@ -115,6 +115,14 @@ impl CompiledBand {
         self.mover.as_ref().map_or(1.0, |m| m.speed_multiplier)
     }
 
+    /// `mc_bLookAtFoe` of the band's mover: whether the puppet faces the foe while this band
+    /// applies (else it faces where it walks). A band without a mover gets a default
+    /// `CMCTowardsFoe`, whose flag is set.
+    #[must_use]
+    pub fn look_at_foe(&self) -> bool {
+        self.mover.as_ref().is_none_or(|m| m.look_at_foe)
+    }
+
     /// The band's share of `GetCurrentVelocityMultiplier`: its velocity adjuster's speed times
     /// the mover's ([`crate::motion::band_speed_multiplier`]; the puppet's own factors are the
     /// caller's).

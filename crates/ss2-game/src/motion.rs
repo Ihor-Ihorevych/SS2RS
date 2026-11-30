@@ -39,7 +39,7 @@
 //! the motion joint's force (`GetCurrentAcceleration`/`Deceleration` = `en_ava` x the puppet's own
 //! multiplier x the record's number); this engine moves puppets kinematically at the wanted speed
 //! and has no joint, so they have no consumer (all 381 bands carry 1 for both, and for the two
-//! rotation multipliers). The rotation multipliers scale the turn rates (T09-097).
+//! rotation multipliers). The rotation multipliers scale the turn rates ([`crate::facing`]).
 
 use ss2_format_cb::{Medium, VelocityAdjuster};
 use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
@@ -74,6 +74,23 @@ impl Range {
     }
 }
 
+impl Environment {
+    /// The turn rate in radians per second ([`crate::facing`]): the record's rotation range
+    /// blended by the puppet's `en_fRnd` `rnd`, times the band's rotation multiplier from
+    /// `en_ava` (moving or standing as `thrusting` says); the puppet's own
+    /// `en_fTurningVelocityMultiplier` is 1 (only a patrol sets it). 3e38 in the data (4
+    /// records) means no limit.
+    #[must_use]
+    pub fn turn_rate(&self, thrusting: bool, rnd: f32, ava: &VelocityAdjuster) -> f32 {
+        let (range, multiplier) = if thrusting {
+            (self.moving_rotation, ava.moving_rotation)
+        } else {
+            (self.standing_rotation, ava.standing_rotation)
+        };
+        (range.blend(rnd) * multiplier).to_radians()
+    }
+}
+
 /// One of a legged puppet's three environment records (`SPuppetEnvironmentParams`): land, air,
 /// water, or the aircraft's single flight record.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,7 +102,7 @@ pub struct Environment {
     /// `pep_fSpeedMin`/`pep_fSpeedMax`: the per-puppet range of the nominal speed.
     pub speed: Range,
     /// `pep_fMovingRotationMin`/`Max`: turn rate in degrees per second while the puppet pushes
-    /// forward (T09-097).
+    /// forward ([`crate::facing`]).
     pub moving_rotation: Range,
     /// `pep_fStandingRotationMin`/`Max`: the same while it does not.
     pub standing_rotation: Range,
@@ -111,10 +128,13 @@ pub struct Motion {
     /// `ma_maMovingAbilities` as the file stores it.
     pub abilities: u32,
     /// `ma_fAllowedHorAngleForMovingForward`, degrees: how far from its wanted direction a puppet
-    /// may face and still walk (T09-097).
+    /// may face and still walk ([`crate::facing`]).
     pub allowed_angle: f32,
     /// `ma_bSameVelocityAllDifficulties`.
     pub same_velocity_all_difficulties: bool,
+    /// `lpbp_fMaxLookAroundAngleH`, degrees: how far the foe may be from the body's heading
+    /// before a standing puppet turns its body ([`crate::facing`]); 0 for an aircraft.
+    pub look_cone: f32,
 }
 
 fn slot(medium: Medium) -> usize {
@@ -209,12 +229,20 @@ impl Motion {
             }
             _ => return None,
         };
+        let look_cone = root
+            .members
+            .iter()
+            .filter_map(|m| m.value.as_object())
+            .find(|o| o.class == "SLeggedPuppetBodyParams")
+            .and_then(|b| float(b, "SLeggedPuppetBodyParams", "lpbp_fMaxLookAroundAngleH"))
+            .unwrap_or(0.0);
         Some(Self {
             model,
             environments,
             abilities,
             allowed_angle,
             same_velocity_all_difficulties: same,
+            look_cone,
         })
     }
 
@@ -272,4 +300,4 @@ pub fn band_speed_multiplier(ava: &VelocityAdjuster, mover: f32) -> f32 {
 
 #[cfg(test)]
 #[path = "motion_tests.rs"]
-mod tests;
+pub(crate) mod tests;
