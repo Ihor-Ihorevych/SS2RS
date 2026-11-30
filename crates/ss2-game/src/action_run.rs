@@ -39,9 +39,13 @@
 //! behaviour lets it move, and when it ends the action timer restarts ([`Tick::finished`]: the
 //! caller draws the next think delay, `behavior-generic-puppet.md` section 1 "End").
 //!
-//! * **Animation**: stops the puppet for the clip's length. **Provisional**: the model's clip
-//!   length is not known to this crate, so [`ANIMATION_STAND_IN_SECONDS`] stands in; the id is
-//!   kept ([`ActionRunner::animation`]) for the app to pose.
+//! * **Animation**: stops the puppet for the clip's length. The `.cb` id is a term of the model's
+//!   animation scheme ([`crate::model_clips`], T09-090): the runner's [`crate::model_clips::ClipTable`]
+//!   ([`ActionRunner::set_clips`], resolved at level load) draws the clip by weight and gives its
+//!   real length, and [`ActionRunner::animation`] is that clip's name for the app to pose. A
+//!   clip the model lacks is refused (the original reports "Can't find animation" and does not
+//!   start). A runner with no table (the model could not be read, or a hand-built puppet) keeps
+//!   the old stand-in: [`ANIMATION_STAND_IN_SECONDS`] and the id as it is.
 //! * **Wait**: a time drawn uniformly in `[min, max]`; the puppet may move during it when
 //!   `baw_bMoveDuringWait` is set.
 //! * **Local move**: a fixed step at a heading and a forward ratio for `balm_fAutoOffTime`
@@ -70,10 +74,11 @@ use crate::ai::AttackEvent;
 use crate::ai::AttackKind;
 use crate::brain::{self, ExecContext, Executed, PuppetBrain};
 use crate::entities::PuppetRuntime;
+use crate::model_clips::SharedClips;
 
-/// **Provisional** length of a scripted animation, seconds: the clip's real length lives in the
-/// model, which this crate does not read (the same stand-in as
-/// [`crate::entities::KNOCK_OUT_GET_UP_SECONDS`], the spec's own "without an animation" number).
+/// Length of a scripted animation of a puppet whose model was not read (no [`crate::model_clips::ClipTable`]), seconds:
+/// a stand-in (the same as [`crate::entities::KNOCK_OUT_GET_UP_SECONDS`], the spec's own "without
+/// an animation" number). A puppet with a table plays the clip's real length.
 pub const ANIMATION_STAND_IN_SECONDS: f32 = 1.0;
 
 /// **Provisional** delay before a puppet that was told to lose its foe may acquire one again,
@@ -318,6 +323,8 @@ pub struct ActionRunner {
     pub foe: FoePolicy,
     latent: Option<Latent>,
     rng: ActionRng,
+    /// The behaviour's animation ids resolved for the puppet's model (module docs).
+    clips: Option<SharedClips>,
     halt_now: bool,
     started: Vec<Executed>,
     effects: Vec<WorldEffect>,
@@ -339,11 +346,17 @@ impl ActionRunner {
             foe: FoePolicy::default(),
             latent: None,
             rng: ActionRng::for_key(key ^ 0x7F4A_7C15_B5AD_4ECE),
+            clips: None,
             halt_now: false,
             started: Vec::new(),
             effects: Vec::new(),
             sounds: Vec::new(),
         }
+    }
+
+    /// Give the runner the behaviour's animation ids resolved for the puppet's model.
+    pub fn set_clips(&mut self, clips: Option<SharedClips>) {
+        self.clips = clips;
     }
 
     /// Whether a generic behaviour is running.
@@ -502,10 +515,22 @@ impl ActionRunner {
                 if id.is_empty() {
                     return Started::Refused;
                 }
-                Started::Latent(Latent::Animation {
-                    id: id.clone(),
-                    remaining: ANIMATION_STAND_IN_SECONDS,
-                })
+                match &self.clips {
+                    None => Started::Latent(Latent::Animation {
+                        id: id.clone(),
+                        remaining: ANIMATION_STAND_IN_SECONDS,
+                    }),
+                    Some(table) => {
+                        let rng = &mut self.rng;
+                        match table.pick(id, || rng.next_unit()) {
+                            Some(picked) => Started::Latent(Latent::Animation {
+                                id: picked.clip,
+                                remaining: picked.seconds,
+                            }),
+                            None => Started::Refused,
+                        }
+                    }
+                }
             }
             ActionKind::Wait {
                 move_during,

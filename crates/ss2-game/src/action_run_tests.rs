@@ -311,6 +311,61 @@ fn run_over_and_leap_stay_refused() {
 
 // ---- latent behaviours --------------------------------------------------------------------------
 
+/// A model with the clips `Wound1` (0.5 s) and `Wound2` (1.5 s) and a scheme that maps `Wound` to
+/// both (weights 1 and 3); a term the model lacks is `Gone`.
+fn wound_table() -> SharedClips {
+    use crate::model_clips::{ClipAlternative, ClipTable};
+    let alt = |weight, clip: &str, seconds| ClipAlternative {
+        weight,
+        clip: clip.into(),
+        seconds,
+    };
+    Arc::new(ClipTable::from_resolved([
+        (
+            "Wound".to_string(),
+            vec![alt(1, "Wound1", Some(0.5)), alt(3, "Wound2", Some(1.5))],
+        ),
+        ("Gone".to_string(), vec![alt(1, "Gone", None)]),
+    ]))
+}
+
+#[test]
+fn a_scripted_animation_lasts_its_real_length_and_plays_the_drawn_clip() {
+    let (brain, i) = brain_with(animation("Wound"));
+    let mut seen = std::collections::BTreeMap::new();
+    for key in 0..40_u64 {
+        let mut r = ActionRunner::for_key(key);
+        r.set_clips(Some(wound_table()));
+        assert!(start(&mut r, &brain, i, &ctx()).is_some());
+        let clip = r.animation().unwrap().to_string();
+        let expected = if clip == "Wound1" { 0.5 } else { 1.5 };
+        let ticks = run_for(&mut r, &brain, &ctx(), 2.0);
+        let blocked = ticks.iter().take_while(|t| t.blocking).count();
+        let frames = expected * 60.0;
+        assert!(
+            (blocked as f32 - frames).abs() <= 2.0,
+            "{clip}: {blocked} blocked ticks, expected about {frames}"
+        );
+        *seen.entry(clip).or_insert(0) += 1;
+    }
+    // Weights 1 : 3 over 40 puppets: both clips come up, the heavier one more often.
+    assert!(
+        seen["Wound1"] > 0 && seen["Wound2"] > seen["Wound1"],
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn a_clip_the_model_lacks_or_an_id_it_did_not_resolve_is_refused() {
+    for id in ["Gone", "Never resolved"] {
+        let (brain, i) = brain_with(animation(id));
+        let mut r = runner();
+        r.set_clips(Some(wound_table()));
+        assert_eq!(start(&mut r, &brain, i, &ctx()), None, "{id}");
+        assert!(!r.is_busy());
+    }
+}
+
 #[test]
 fn an_animation_blocks_thinking_and_stops_the_puppet_for_its_length() {
     let (brain, i) = brain_with(animation("Sight"));

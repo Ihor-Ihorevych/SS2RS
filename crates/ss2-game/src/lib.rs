@@ -24,6 +24,7 @@ pub mod kill_score;
 pub mod level_progress;
 pub mod macros;
 pub mod mechanisms;
+pub mod model_clips;
 pub mod motion;
 pub mod movers;
 pub mod physics_debug;
