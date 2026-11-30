@@ -111,7 +111,7 @@ An id with the **term flag** (or any scheme animation name used by script, melee
 
 ## Open questions
 
-1. **The movement step's own rules** (the direction and speed value, pose-change special cases, buoyancy multipliers, jump, air control): T01-141.
+1. **The movement step's own rules** (the direction and speed value, pose-change special cases, buoyancy multipliers, jump, air control): T01-141. *The heading part is answered by T09-097 (implementation notes in the `ss2_game::facing` module docs, read in the decompiled game code, not a spec): the direction word of a walking puppet is the quadrant of the angle from the walking direction to the look direction (forward inside 60 degrees, backward beyond 120 if it can walk backward, left or right if it can strafe, a 10 degree hysteresis), and the body turns to the walking direction plus that quadrant times 90 degrees; a standing puppet turns only beyond its look cone.*
 2. **The meaning of the play modes** other than 0, 1, 4 (the melee value 2) and of the strength argument: **T01-265**.
 3. **The `.sca` scheme contents** (11 term names, the weighted lists per model) and the draw's scaling: **T01-265**.
 4. **Run-time check** of the hysteresis constants (0.25, 0.01), the 0.2 s and 0.1 s of the pose-change duration, and the "first best wins / last wins" tie rules on a real puppet: **T01-266** (with T01-146).

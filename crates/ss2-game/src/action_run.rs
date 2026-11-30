@@ -247,7 +247,12 @@ pub enum Movement {
     /// The puppet stands still.
     Halt,
     /// The puppet moves by this much this tick, whatever the mover wants.
-    Step(Vec3),
+    Step {
+        /// The step's displacement.
+        by: Vec3,
+        /// The action's `balm_bLookAhead`: face the way it steps, else look at the foe.
+        look_ahead: bool,
+    },
 }
 
 /// The generic behaviour that is running.
@@ -289,6 +294,8 @@ struct LocalMove {
     walk: f32,
     wait_after: f32,
     saved_abilities: Option<AbilityMask>,
+    /// `balm_bLookAhead`.
+    look_ahead: bool,
 }
 
 /// How a started action ended up.
@@ -666,6 +673,7 @@ impl ActionRunner {
             walk: m.auto_off_time.max(0.0),
             wait_after: m.wait_after_move.max(0.0),
             saved_abilities,
+            look_ahead: m.look_ahead,
         })))
     }
 
@@ -753,7 +761,10 @@ impl ActionRunner {
                 } else if m.walk > 0.0 {
                     let spent = dt.min(m.walk);
                     m.walk -= dt;
-                    Movement::Step(m.direction * (m.speed * spent))
+                    Movement::Step {
+                        by: m.direction * (m.speed * spent),
+                        look_ahead: m.look_ahead,
+                    }
                 } else {
                     m.wait_after -= dt;
                     Movement::Halt

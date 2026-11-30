@@ -82,7 +82,7 @@ The 121 methods are in the table at the end of this page (`Basis`: `R` read, `P`
 
 ## Open questions
 
-1. **The movement step** `LerpToDesiredVelocityAndLook` (14 KB): blending, cones, pose choice, air control, jump and fall: T01-141.
+1. **The movement step** `LerpToDesiredVelocityAndLook` (14 KB): blending, cones, pose choice, air control, jump and fall: T01-141. *The pose choice (air exactly when `MA_FLY` is set) is T09-088 and the heading, cone and thrust rules are T09-097, both as implementation notes in the `ss2_game::motion` and `ss2_game::facing` module docs (read in the decompiled game code); velocity blending, jump, fall and air control remain.*
 2. **The moving-animation chooser** (`PlayMoveAnim`, `PlayPoseChangedAnim`, `PrepareMovingAnimData`, how `CMovingAnimData` selects a `CAllMovingAnimation` of the model's scheme): **specified in [`puppet-moving-anim.md`](puppet-moving-anim.md)** (T01-148; follow-ups T01-265, T01-266).
 3. **Knock-out, leap and ride sequences**: **specified in [`puppet-legged-sequences.md`](puppet-legged-sequences.md)** (T01-147); the numbers of the unnamed `SPuppetEnvironmentParams` members: T01-214 (the slow limit and the move-speed pair are in `puppet-moving-anim.md`).
 4. **Diving and drowning**: **specified in [`puppet-legged-diving.md`](puppet-legged-diving.md)** (T01-149; follow-ups T01-269, T01-270).

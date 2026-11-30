@@ -125,6 +125,8 @@ fn candidates(intent: AnimIntent) -> &'static [&'static str] {
         AnimIntent::Idle => &["idle", "default"],
         AnimIntent::Walk => &["walk"],
         AnimIntent::Run => &["run"],
+        AnimIntent::TurnLeft => &["turnleft", "turn_left", "turn left"],
+        AnimIntent::TurnRight => &["turnright", "turn_right", "turn right"],
         AnimIntent::AttackMelee => &["melee"],
         AnimIntent::AttackShoot => &["fire", "shoot"],
         AnimIntent::Pain => &["wound", "pain"],
@@ -169,7 +171,11 @@ pub(crate) fn resolve_clip(skinned: &SkinnedModelData, intent: AnimIntent) -> Op
 /// held until the puppet gets back up).
 fn play_mode(intent: AnimIntent) -> PlayMode {
     match intent {
-        AnimIntent::Idle | AnimIntent::Walk | AnimIntent::Run => PlayMode::Loop,
+        AnimIntent::Idle
+        | AnimIntent::Walk
+        | AnimIntent::Run
+        | AnimIntent::TurnLeft
+        | AnimIntent::TurnRight => PlayMode::Loop,
         AnimIntent::AttackMelee
         | AnimIntent::AttackShoot
         | AnimIntent::Pain
@@ -903,6 +909,14 @@ mod tests {
         assert_eq!(moved_transform(&slot(true), world.puppet(id)), Some(moved));
         assert_eq!(moved_transform(&slot(false), world.puppet(id)), None);
         assert_eq!(moved_transform(&slot(true), None), None);
+        // A puppet that only turned on the spot (T09-097) is redrawn with its live rotation too.
+        let (_, rotation, position) = placed.to_scale_rotation_translation();
+        let turned = Mat4::from_rotation_translation(
+            ss2_core::math::Quat::from_rotation_y(0.5) * rotation,
+            position,
+        );
+        world.puppet_mut(id).unwrap().model_transform = turned;
+        assert_eq!(moved_transform(&slot(true), world.puppet(id)), Some(turned));
     }
 
     #[test]
@@ -921,15 +935,28 @@ mod tests {
             "Idle",
             "Walk",
             "Run",
+            "TurnLeft",
+            "TurnRight",
             "Melee",
             "Fire",
             "Wound",
             "Knockdown",
             "Death",
         ]);
-        for looping in [AnimIntent::Idle, AnimIntent::Walk, AnimIntent::Run] {
+        for looping in [
+            AnimIntent::Idle,
+            AnimIntent::Walk,
+            AnimIntent::Run,
+            AnimIntent::TurnLeft,
+            AnimIntent::TurnRight,
+        ] {
             assert_eq!(start_player(&model, looping, 3.0).mode, PlayMode::Loop);
         }
+        // The standing turn (T09-097) plays the model's own turn clip, else its idle.
+        assert_eq!(resolve_clip(&model, AnimIntent::TurnLeft), Some(3));
+        assert_eq!(resolve_clip(&model, AnimIntent::TurnRight), Some(4));
+        let without = model_with_clips(&["Idle", "Walk"]);
+        assert_eq!(resolve_clip(&without, AnimIntent::TurnLeft), None);
         for once in [
             AnimIntent::AttackMelee,
             AnimIntent::AttackShoot,
@@ -976,7 +1003,7 @@ mod tests {
         }
 
         let mut models = std::collections::BTreeSet::new();
-        let (mut walk, mut attack, mut death) = (0, 0, 0);
+        let (mut walk, mut attack, mut death, mut turn) = (0, 0, 0, 0);
         for puppet in world.alive_puppets() {
             let Some(ep) = puppet.params_path.as_deref() else {
                 continue;
@@ -1010,11 +1037,16 @@ mod tests {
             if resolve_clip(&skinned, AnimIntent::Death).is_some() {
                 death += 1;
             }
+            if resolve_clip(&skinned, AnimIntent::TurnLeft).is_some()
+                && resolve_clip(&skinned, AnimIntent::TurnRight).is_some()
+            {
+                turn += 1;
+            }
         }
         let total = models.len();
         eprintln!(
             "2_3_branchester: {total} distinct puppet models, {walk} with a walk clip, \
-             {attack} with an attack clip, {death} with a death clip"
+             {attack} with an attack clip, {death} with a death clip, {turn} with turn clips"
         );
         assert!(total > 0, "no puppet model resolved at all");
         assert!(

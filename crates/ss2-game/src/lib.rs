@@ -14,6 +14,7 @@ pub mod debug_viz;
 pub mod difficulty;
 pub mod enemy_attacks;
 pub mod entities;
+pub mod facing;
 pub mod fall_damage;
 pub mod freefly;
 pub mod hitscan;
