@@ -36,6 +36,11 @@
 //!   (`mtr.md`, reader rule 4), else the first stream. Coordinates are kept as authored: `bmf.md`
 //!   leaves the orientation of `v` untested, and `tex.md` stores rows top to bottom, which is the
 //!   convention of the renderer too, so no flip is applied.
+//! - **Which material**: a surface's own (`bmf.md`, `.16`), else the model's mesh modifier for the
+//!   surface's name and LOD (`mdl.md`, "Mesh modifiers": how an external `.bmf`'s surfaces, which
+//!   carry none, get theirs), else its master surface's ([`ss2_format_mdl::Model::surface_material`]).
+//!   A surface with none of these is drawn with the grey material. Static and animated models
+//!   use the same rule.
 //! - **Materials** (`mtr.md`): the base colour texture ([`ss2_format_mtr::Material::base_color_texture`]);
 //!   the alpha mode from the common parameters of the config that supplies it: blend type above
 //!   `0x1F4` blends, `0x1F4` with the alpha test switch (`.5`) set masks at `.6` (0.5 by
@@ -244,6 +249,7 @@ use ss2_format_ans::AnimSet;
 use ss2_format_bmf::{CollisionMesh, Lod, MaterialRef, Mesh, Surface};
 use ss2_format_mdl::{
     AnimSetSource, AttachedModel, AttachmentChild, MeshSource, Model, SkeletonSource,
+    SurfaceMaterial,
 };
 use ss2_format_mtr::{Material, MaterialFile, Param, ShaderConfig, TextureRef};
 use ss2_format_skl::Skeleton;
@@ -1071,7 +1077,7 @@ impl Loader<'_> {
         match model.mesh() {
             MeshSource::Embedded(mesh) => {
                 let lookup = |id| model.material(id);
-                let mut built = self.build(name, mesh, collide, lit, &lookup)?;
+                let mut built = self.build(name, model, mesh, collide, lit, &lookup)?;
                 if animate {
                     built.skinned = self.skinned(
                         name,
@@ -1105,7 +1111,7 @@ impl Loader<'_> {
                         .ok()
                         .map(|i| &materials[i])
                 };
-                let mut built = self.build(name, &mesh, collide, lit, &lookup)?;
+                let mut built = self.build(name, model, &mesh, collide, lit, &lookup)?;
                 if animate {
                     built.skinned = self.skinned(
                         name,
@@ -1123,11 +1129,13 @@ impl Loader<'_> {
         }
     }
 
-    /// The parts (and collision) of `mesh`; `embedded` finds the presets stored with the mesh.
-    /// With `lit` placements, the parts get lightmap UVs from the stream `lightmap::choose` picks.
+    /// The parts (and collision) of `mesh`, the first mesh instance of `model`; `embedded` finds
+    /// the presets stored with the mesh. With `lit` placements, the parts get lightmap UVs from the
+    /// stream `lightmap::choose` picks.
     fn build<'m>(
         &mut self,
         name: &str,
+        model: &Model,
         mesh: &Mesh,
         collide: bool,
         lit: usize,
@@ -1138,15 +1146,7 @@ impl Loader<'_> {
             .iter()
             .find(|l| l.is_for_pc())
             .ok_or("no level of detail is for the PC")?;
-        let materials: Vec<Option<Material>> = lod
-            .surfaces
-            .iter()
-            .map(|surface| match &surface.material {
-                MaterialRef::None => None,
-                MaterialRef::Embedded(id) => embedded(*id).cloned(),
-                MaterialRef::External(raw) => self.mtr(raw, name),
-            })
-            .collect();
+        let materials = self.surface_materials(name, model, lod, embedded);
         let lightmap_choice = (lit > 0).then(|| {
             let uv_ids: Vec<Vec<u32>> = materials
                 .iter()
@@ -1281,15 +1281,7 @@ impl Loader<'_> {
             ));
             return None;
         }
-        let materials: Vec<Option<Material>> = lod
-            .surfaces
-            .iter()
-            .map(|surface| match &surface.material {
-                MaterialRef::None => None,
-                MaterialRef::Embedded(id) => embedded(*id).cloned(),
-                MaterialRef::External(raw) => self.mtr(raw, name),
-            })
-            .collect();
+        let materials = self.surface_materials(name, model, lod, embedded);
         let (parts, left_out, dropped) =
             skin::skinned_parts(&lod.surfaces, &skeleton, idents, lightmap_stream, |i| {
                 self.material(materials[i].as_ref())
@@ -1319,6 +1311,32 @@ impl Loader<'_> {
             collision: stat.collision.clone(),
             attachments,
         })
+    }
+
+    /// The material of each surface of `lod`, a LOD of `model`'s first mesh instance, in the order
+    /// of [`Model::surface_material`]: the surface's own, else the model's mesh modifier for its
+    /// name and LOD, else its master surface's (module docs, "Materials"). `embedded` finds the
+    /// presets stored with the mesh; a modifier's embedded preset is the model's.
+    fn surface_materials<'m>(
+        &mut self,
+        name: &str,
+        model: &Model,
+        lod: &Lod,
+        embedded: &dyn Fn(u32) -> Option<&'m Material>,
+    ) -> Vec<Option<Material>> {
+        let mut materials = Vec::with_capacity(lod.surfaces.len());
+        for i in 0..lod.surfaces.len() {
+            materials.push(match model.surface_material(0, lod, i) {
+                SurfaceMaterial::None => None,
+                SurfaceMaterial::Mesh(MaterialRef::Embedded(id)) => embedded(*id).cloned(),
+                SurfaceMaterial::Model(MaterialRef::Embedded(id)) => model.material(*id).cloned(),
+                SurfaceMaterial::Mesh(MaterialRef::External(raw))
+                | SurfaceMaterial::Model(MaterialRef::External(raw)) => self.mtr(raw, name),
+                SurfaceMaterial::Mesh(MaterialRef::None)
+                | SurfaceMaterial::Model(MaterialRef::None) => None,
+            });
+        }
+        materials
     }
 
     /// `children`'s attachment slots (`docs/re/mdl.md`, "Attachment children"), each bound to its bone in

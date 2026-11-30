@@ -12,7 +12,9 @@
 //! the animation host (`CModelConfiguration.9`, `CAnimHost.1`: embedded, read by
 //! [`ss2_format_ans::AnimSet::from_object`], or external `.ans` files). A skeleton or animation
 //! set that cannot be read does not fail the model ([`SkeletonSource::Unreadable`],
-//! [`AnimSetSource::Unreadable`]). Attachment children, physics, destruction, custom data and the
+//! [`AnimSetSource::Unreadable`]). Each mesh instance's **mesh modifiers** (`CMeshInstance.2`,
+//! [`MeshModifier`]) are read too: they give the surfaces of the mesh, by name, the material an
+//! external `.bmf` does not carry ([`Model::modifier_for`]). Attachment children, physics, destruction, custom data and the
 //! editor records after `EDOB` are not read.
 //!
 //! ```ignore
@@ -33,7 +35,7 @@ use ss2_assets::{AssetLoader, LoadContext};
 use ss2_core::math::{Quat, Vec3};
 use ss2_core::{Error, Result};
 use ss2_format_ans::AnimSet;
-use ss2_format_bmf::{Aabb, MaterialRef, Mesh, Surface};
+use ss2_format_bmf::{Aabb, Lod, MaterialRef, Mesh, PLATFORM_PC, Surface};
 use ss2_format_mtr::Material;
 use ss2_format_skl::Skeleton;
 use ss2_meta::{Container, Decoded, FromValue, MetaDeserialize, ObjectRef, Value};
@@ -122,6 +124,46 @@ pub struct AttachmentChild {
     pub hidden: bool,
 }
 
+/// One entry of a mesh instance's modifier list (`CMeshInstance.2` → `CMeshModifierList.1`, a
+/// list of `CMeshModifier`; `docs/re/mdl.md`, "Mesh modifiers"): the material of the surfaces of
+/// one name, optionally only in one LOD and on some platforms.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MeshModifier {
+    /// The name of the surfaces it applies to (`.1`, an `IDENT` of the model file), compared with
+    /// [`ss2_format_bmf::Surface::name`].
+    pub surface: String,
+    /// The name of the LOD it is limited to (`.4`, an `IDENT`), compared with
+    /// [`ss2_format_bmf::Lod::name`]; empty for every LOD.
+    pub lod: String,
+    /// The `EPlatform` mask (`.5`): bit 0 PC, bit 1 Xbox, as for a LOD.
+    pub platform_mask: u32,
+    /// The material (`.3`, a `CShaderPreset`): an external `.mtr` (the retail data's case), or a
+    /// preset of the model file, whose object id addresses [`Model::materials`] like an embedded
+    /// mesh's. [`MaterialRef::None`] for a null or unresolvable reference.
+    pub material: MaterialRef,
+}
+
+impl MeshModifier {
+    /// `true` if a PC uses this modifier (bit 0 of its platform mask).
+    pub fn is_for_pc(&self) -> bool {
+        self.platform_mask & PLATFORM_PC != 0
+    }
+}
+
+/// Where the material of one surface of a model's mesh comes from ([`Model::surface_material`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SurfaceMaterial<'a> {
+    /// A reference of the file the mesh was read from (the surface's own `.16`, or its master
+    /// surface's): an [`MaterialRef::Embedded`] id is an object of that file (the `.bmf` of an
+    /// external mesh, the model for an embedded one).
+    Mesh(&'a MaterialRef),
+    /// A mesh modifier's reference: an [`MaterialRef::Embedded`] id is an object of the model
+    /// file ([`Model::material`]).
+    Model(&'a MaterialRef),
+    /// No material: the engine draws such a surface with its default shader.
+    None,
+}
+
 /// A decoded `.mdl` file, reduced to its meshes, materials, skeleton and animation sets.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
@@ -134,7 +176,12 @@ pub struct Model {
     /// One entry per mesh instance (`CModelConfiguration.3`), in file order. Most models have
     /// one, 69 have none and 7 have two; how the engine uses a second instance is not specified.
     pub meshes: Vec<MeshSource>,
-    /// The `CShaderPreset`s that the surfaces of the embedded meshes refer to, each once, sorted
+    /// The mesh modifiers of each mesh instance (`CMeshInstance.2`), parallel to
+    /// [`Model::meshes`]; empty for an instance without a modifier list (most of them). Pick one
+    /// for a surface with [`Model::modifier_for`].
+    pub modifiers: Vec<Vec<MeshModifier>>,
+    /// The `CShaderPreset`s that the surfaces of the embedded meshes (and the mesh modifiers that
+    /// name a preset of the model file) refer to, each once, sorted
     /// by object id ([`Material::id`], the id in [`MaterialRef::Embedded`]). Look one up with
     /// [`Model::material`] or [`Model::material_of`].
     pub materials: Vec<Material>,
@@ -172,6 +219,43 @@ struct RawConfiguration {
 struct RawInstance {
     #[meta(name = "1")]
     mesh: ObjectRef,
+    #[meta(name = "2", default)]
+    modifiers: ObjectRef,
+}
+
+#[derive(MetaDeserialize)]
+#[meta(class = "CMeshModifierList")]
+struct RawModifierList {
+    #[meta(name = "1", default)]
+    modifiers: Vec<RawModifier>,
+}
+
+#[derive(MetaDeserialize)]
+#[meta(class = "CMeshModifier")]
+struct RawModifier {
+    #[meta(name = "1", default)]
+    surface: u32,
+    #[meta(name = "3", default)]
+    material: ObjectRef,
+    #[meta(name = "4", default)]
+    lod: u32,
+    #[meta(name = "5", default)]
+    platform_mask: Platforms,
+}
+
+/// `CMeshModifier.5`, an `EPlatform` mask; all platforms when absent.
+struct Platforms(u32);
+
+impl Default for Platforms {
+    fn default() -> Self {
+        Self(u32::MAX)
+    }
+}
+
+impl FromValue for Platforms {
+    fn from_value(value: &Value, types: &ss2_meta::TypeSystem) -> Result<Self> {
+        u32::from_value(value, types).map(Self)
+    }
 }
 
 #[derive(MetaDeserialize)]
@@ -332,6 +416,12 @@ impl Model {
             });
         }
 
+        let modifiers: Vec<Vec<MeshModifier>> = raw
+            .instances
+            .iter()
+            .map(|instance| Self::modifiers(container, decoded, instance.modifiers.0))
+            .collect();
+
         let mut ids: Vec<u32> = meshes
             .iter()
             .filter_map(|m| match m {
@@ -347,10 +437,29 @@ impl Model {
             .collect();
         ids.sort_unstable();
         ids.dedup();
-        let materials = ids
-            .into_iter()
-            .map(|id| Material::from_preset(container, decoded, id))
+        let mut materials = ids
+            .iter()
+            .map(|&id| Material::from_preset(container, decoded, id))
             .collect::<Result<Vec<_>>>()?;
+        // A preset a modifier names inside the file joins them; one that cannot be read is left
+        // out (the modifier then finds no material) rather than failing the model.
+        let mut extra: Vec<u32> = modifiers
+            .iter()
+            .flatten()
+            .filter_map(|m| match m.material {
+                MaterialRef::Embedded(id) => Some(id),
+                _ => None,
+            })
+            .filter(|id| ids.binary_search(id).is_err())
+            .collect();
+        extra.sort_unstable();
+        extra.dedup();
+        materials.extend(
+            extra
+                .into_iter()
+                .filter_map(|id| Material::from_preset(container, decoded, id).ok()),
+        );
+        materials.sort_by_key(|m| m.id);
 
         let skeleton = match raw.skeleton.0 {
             None => SkeletonSource::None,
@@ -378,6 +487,7 @@ impl Model {
             },
             distances: [raw.d6, raw.d7, raw.d12],
             meshes,
+            modifiers,
             materials,
             skeleton,
             anim_sets,
@@ -451,6 +561,33 @@ impl Model {
             .collect()
     }
 
+    /// The mesh modifiers of the modifier list object `list` (none for a null reference, a
+    /// reference that is not an object of the file, or a list that cannot be read: the retail data
+    /// has none of the latter two, and a reader must not fail the model over them).
+    fn modifiers(
+        container: &Container<'_>,
+        decoded: &Decoded,
+        list: Option<u32>,
+    ) -> Vec<MeshModifier> {
+        let Some(raw) = list.and_then(|id| decoded.typed::<RawModifierList>(id).ok()) else {
+            return Vec::new();
+        };
+        raw.modifiers
+            .iter()
+            .map(|m| MeshModifier {
+                surface: container.ident(m.surface).unwrap_or_default().to_owned(),
+                lod: container.ident(m.lod).unwrap_or_default().to_owned(),
+                platform_mask: m.platform_mask.0,
+                material: match m.material.0 {
+                    None => MaterialRef::None,
+                    Some(id) if decoded.object(id).is_some() => MaterialRef::Embedded(id),
+                    Some(id) => external_path(container, id)
+                        .map_or(MaterialRef::None, MaterialRef::External),
+                },
+            })
+            .collect()
+    }
+
     /// The animation sets of the host object `host` (none without one; a host that cannot be
     /// read gives one [`AnimSetSource::Unreadable`]).
     fn anim_sets(
@@ -512,6 +649,63 @@ impl Model {
     /// [`Model::meshes`] for the rare models with two.
     pub fn mesh(&self) -> &MeshSource {
         self.meshes.first().unwrap_or(&NO_MESH)
+    }
+
+    /// The mesh modifier that gives a material to a surface named `surface` in the LOD named `lod`
+    /// of mesh instance `instance` (`docs/re/mdl.md`, "Mesh modifiers"): of the modifiers of that
+    /// instance that a PC uses and that name the surface, the first limited to exactly this LOD,
+    /// else the first not limited to a LOD. `None` for a surface without a name, or none matching.
+    pub fn modifier_for(&self, instance: usize, surface: &str, lod: &str) -> Option<&MeshModifier> {
+        if surface.is_empty() {
+            return None;
+        }
+        let candidates = || {
+            self.modifiers
+                .get(instance)
+                .into_iter()
+                .flatten()
+                .filter(move |m| m.surface == surface && m.is_for_pc())
+        };
+        candidates()
+            .find(|m| !lod.is_empty() && m.lod == lod)
+            .or_else(|| candidates().find(|m| m.lod.is_empty()))
+    }
+
+    /// The material of surface `index` of `lod`, a LOD of mesh instance `instance`'s mesh, in
+    /// this order (`docs/re/mdl.md`, "Mesh modifiers"; `bmf.md`, "Materials"):
+    ///
+    /// 1. the surface's own material (`.16`);
+    /// 2. else the mesh modifier for the surface's name and the LOD's ([`Model::modifier_for`]);
+    /// 3. else the same two for the surface's master surface ([`Surface::master`]), one step only.
+    ///
+    /// A modifier with a null preset counts as none. [`SurfaceMaterial::None`] when nothing
+    /// gives one, or `index` is no surface of `lod`.
+    pub fn surface_material<'a>(
+        &'a self,
+        instance: usize,
+        lod: &'a Lod,
+        index: usize,
+    ) -> SurfaceMaterial<'a> {
+        let own = |i: usize| -> SurfaceMaterial<'a> {
+            let Some(surface) = lod.surfaces.get(i) else {
+                return SurfaceMaterial::None;
+            };
+            if surface.material != MaterialRef::None {
+                return SurfaceMaterial::Mesh(&surface.material);
+            }
+            match self.modifier_for(instance, &surface.name, &lod.name) {
+                Some(m) if m.material != MaterialRef::None => SurfaceMaterial::Model(&m.material),
+                _ => SurfaceMaterial::None,
+            }
+        };
+        match own(index) {
+            SurfaceMaterial::None => lod
+                .surfaces
+                .get(index)
+                .and_then(|s| s.master)
+                .map_or(SurfaceMaterial::None, own),
+            found => found,
+        }
     }
 
     /// The embedded material preset with object id `id`.

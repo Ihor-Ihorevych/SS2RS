@@ -87,8 +87,19 @@ pub struct Surface {
     /// Empty for static surfaces, and for a few skinned surfaces of models, whose bone indices
     /// then address no bone.
     pub bone_palette: Vec<i64>,
-    /// The material.
+    /// The material (`.16`). [`MaterialRef::None`] for most surfaces of an external `.bmf`, whose
+    /// model assigns their material by [`Surface::name`] instead (`mdl.md`, "Mesh modifiers"), and
+    /// for some surfaces that take their master's ([`Surface::master`]).
     pub material: MaterialRef,
+    /// The surface's name (`.23`, an `IDENT` of the file the mesh was read from), for example
+    /// `Skin`: a model's mesh modifiers name the surfaces they give a material to by it. Empty when
+    /// the file's identifier table has no entry there.
+    pub name: String,
+    /// The surface's **master surface** (`.20`), as an index into the same LOD's
+    /// [`Lod::surfaces`]: a surface without a material of its own uses its master's (`bmf.md`,
+    /// "Materials"). `None` for no master (−1), and for a stored index that is outside the
+    /// surface's section or names the surface itself.
+    pub master: Option<usize>,
 }
 
 impl Surface {
@@ -114,6 +125,10 @@ pub struct Lod {
     pub platform_mask: u32,
     /// The surfaces (the files have one section per LOD, so these are its surfaces).
     pub surfaces: Vec<Surface>,
+    /// The LOD's name (`CRenderMeshLOD.8`, an `IDENT`), for example `Rendering 1`: a model's mesh
+    /// modifier can be limited to the LOD of this name (`mdl.md`, "Mesh modifiers"). Empty when
+    /// the LOD has none.
+    pub name: String,
 }
 
 impl Lod {
@@ -209,6 +224,8 @@ struct RawLod {
     switch_distance: f32,
     #[meta(name = "7")]
     platform_mask: u32,
+    #[meta(name = "8", default)]
+    name: u32,
 }
 
 #[derive(MetaDeserialize)]
@@ -258,6 +275,25 @@ struct RawSurface {
     material: ObjectRef,
     #[meta(name = "18")]
     bone_palette: Vec<i64>,
+    #[meta(name = "20", default)]
+    master: MasterIndex,
+    #[meta(name = "23", default)]
+    name: u32,
+}
+
+/// `CRenderMeshSurface.20`: a section-local surface index, −1 (also when absent) for none.
+struct MasterIndex(i64);
+
+impl Default for MasterIndex {
+    fn default() -> Self {
+        Self(-1)
+    }
+}
+
+impl ss2_meta::FromValue for MasterIndex {
+    fn from_value(value: &ss2_meta::Value, types: &ss2_meta::TypeSystem) -> Result<Self> {
+        i64::from_value(value, types).map(Self)
+    }
 }
 
 fn bad(detail: impl Into<String>) -> Error {
@@ -342,6 +378,11 @@ fn material_ref(container: &Container<'_>, decoded: &Decoded, r: ObjectRef) -> M
     }
 }
 
+/// The text of identifier `id` of the file (empty for 0 or an id outside its table).
+fn ident(container: &Container<'_>, id: u32) -> String {
+    container.ident(id).unwrap_or_default().to_owned()
+}
+
 fn bytes4(bytes: &[u8]) -> Vec<[u8; 4]> {
     bytes.as_chunks::<4>().0.to_vec()
 }
@@ -402,16 +443,19 @@ impl Mesh {
 
         let mut lods = Vec::with_capacity(render.lods.len());
         for raw_lod in &render.lods {
-            let mut surfaces = Vec::new();
+            let mut surfaces: Vec<Surface> = Vec::new();
             for section in &raw_lod.sections {
-                for s in &section.surfaces {
-                    surfaces.push(Self::surface(
-                        container,
-                        decoded,
-                        &index_buffers,
-                        &vertex_buffers,
-                        s,
-                    )?);
+                let first = surfaces.len();
+                for (i, s) in section.surfaces.iter().enumerate() {
+                    let mut surface =
+                        Self::surface(container, decoded, &index_buffers, &vertex_buffers, s)?;
+                    // The master index is local to the section; one outside it, or the surface
+                    // itself, is no master.
+                    surface.master = usize::try_from(s.master.0)
+                        .ok()
+                        .filter(|&m| m < section.surfaces.len() && m != i)
+                        .map(|m| first + m);
+                    surfaces.push(surface);
                 }
             }
             let b = &raw_lod.bounds;
@@ -423,6 +467,7 @@ impl Mesh {
                 switch_distance: raw_lod.switch_distance,
                 platform_mask: raw_lod.platform_mask,
                 surfaces,
+                name: ident(container, raw_lod.name),
             });
         }
         let collision = match raw_mesh.collision.0 {
@@ -542,6 +587,8 @@ impl Mesh {
             bone_indices,
             bone_palette: s.bone_palette.clone(),
             material,
+            name: ident(container, s.name),
+            master: None,
         })
     }
 }
@@ -583,6 +630,9 @@ mod tests {
         tangent_offset: Option<u32>,
         skin: Option<(u32, u32, Vec<i32>)>,
         material: Option<u32>,
+        /// One surface per entry, all on the same streams, with this master index (`.20`); the
+        /// surfaces are named `Surface0`, `Surface1`, ... (`.23`).
+        masters: Vec<i32>,
     }
 
     fn path(code: u32, buffer: u32, offset: u32) -> Vec<u8> {
@@ -672,6 +722,7 @@ mod tests {
         b.type_block(TypeBlock::short(16, "CRenderMeshElementPath[8]", 0, 4, 14));
         b.type_block(TypeBlock::short(17, "CStaticArray<INDEX>", 0, 6, 1));
         b.type_block(TypeBlock::pointer(19, "CResource*", 9));
+        b.type_block(TypeBlock::primitive(43, "IDENT", 4, 4));
         b.type_block(TypeBlock::class(
             18,
             "CRenderMeshSurface",
@@ -692,6 +743,8 @@ mod tests {
                 ("14", 16),
                 ("16", 19),
                 ("18", 17),
+                ("20", 1),
+                ("23", 43),
             ],
         ));
         b.type_block(TypeBlock::short(
@@ -722,7 +775,7 @@ mod tests {
             1,
             5,
             None,
-            &[("3", 13), ("5", 22), ("6", 3), ("7", 2)],
+            &[("3", 13), ("5", 22), ("6", 3), ("7", 2), ("8", 43)],
         ));
         b.type_block(TypeBlock::short(
             24,
@@ -803,6 +856,13 @@ mod tests {
         for p in palette {
             surface = surface.i32(*p);
         }
+        let surface = surface.finish();
+        let lod_name = b.identifier("Rendering 1");
+        let mut surfaces = ObjectBytes::new().array_header(b"STAR", spec.masters.len() as u32);
+        for (i, master) in spec.masters.iter().enumerate() {
+            let name = b.identifier(&format!("Surface{i}"));
+            surfaces = surfaces.raw(&surface).i32(*master).u32(name);
+        }
         let lod = ObjectBytes::new()
             .f32(-1.0)
             .f32(-1.0)
@@ -811,10 +871,10 @@ mod tests {
             .f32(1.0)
             .f32(1.0)
             .array_header(b"STAR", 1)
-            .array_header(b"STAR", 1)
-            .raw(&surface.finish())
+            .raw(&surfaces.finish())
             .f32(150.0)
-            .u32(platform);
+            .u32(platform)
+            .u32(lod_name);
         let holder = |id: u32| ObjectBytes::new().object_ref(Some(id)).finish();
         b.object(
             2,
@@ -1203,6 +1263,7 @@ mod tests {
                 tangent_offset: None,
                 skin: None,
                 material: Some(5),
+                masters: vec![-1],
             },
             idx,
             vtx,
@@ -1236,6 +1297,24 @@ mod tests {
         assert_eq!(s.uv_map_ids, [3]);
         assert!(s.tangents.is_none() && !s.is_skinned());
         assert_eq!(s.material, MaterialRef::Embedded(5));
+        assert_eq!((s.name.as_str(), s.master), ("Surface0", None));
+        assert_eq!(lod.name, "Rendering 1");
+    }
+
+    #[test]
+    fn surface_names_and_master_links_are_read() {
+        let (mut spec, idx, vtx) = quad();
+        // Surface 1 names surface 0; 2 names itself; 3 is outside the section; 4 has none.
+        spec.masters = vec![-1, 0, 2, 9, -1];
+        let mesh = Mesh::from_bytes(&mesh_file(&spec, 0xFFFF_FFFF, &idx, &vtx)).unwrap();
+        let lod = &mesh.lods[0];
+        let names: Vec<&str> = lod.surfaces.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Surface0", "Surface1", "Surface2", "Surface3", "Surface4"]
+        );
+        let masters: Vec<Option<usize>> = lod.surfaces.iter().map(|s| s.master).collect();
+        assert_eq!(masters, [None, Some(0), None, None, None]);
     }
 
     #[test]

@@ -119,7 +119,7 @@ bounds unmeasured. Preserve the signed stored values.
 
 ## Relation to meshes
 
-Skinned `.bmf` surfaces refer to bones through a per-surface **bone palette** (`bmf.md`): small positive ints, never 0. For the 44 skinned meshes that have a skeleton in the same model folder (heuristic pairing by the folder above `Sources/`; 15 more meshes have none), the palette entries are directly bone ids of LOD 0 in 15 cases; in 14 more they are shifted by a constant (by 1 in 6 meshes, by 2 in 1, by 3 in 7); in 15 they fit no shift in −6..9 (mostly weapon models). So the palette is **not** simply "bone id" everywhere; a model (`.mdl`, T01-008) probably supplies the mapping. Open.
+Skinned `.bmf` surfaces refer to bones through a per-surface **bone palette** (`bmf.md`): small positive ints, never 0. For the 44 skinned meshes that have a skeleton in the same model folder (heuristic pairing by the folder above `Sources/`; 15 more meshes have none), the palette entries are directly bone ids of LOD 0 in 15 cases; in 14 more they are shifted by a constant (by 1 in 6 meshes, by 2 in 1, by 3 in 7); in 15 they fit no shift in −6..9 (mostly weapon models). So the palette is **not** simply "bone id" everywhere. **Answered** (`mdl.md`, "Bone palettes in models"): a palette entry is an `IDENT` of the mesh's own file and names its bone by text. A standalone `.bmf` numbers its identifiers alphabetically, and a `.skl` numbers them in its own order, so the same bone name gets different numbers in the two files. That difference is the source of the shifts. Look a bone up by the entry's name, not by its number.
 
 ## Invariants for a reader
 
@@ -143,7 +143,7 @@ Skinned `.bmf` surfaces refer to bones through a per-surface **bone palette** (`
 ## Open questions
 
 - Verify the skin palette and tighter IK limits at runtime using the oracle and instrumentation work in T01-038 and T01-039.
-- The model spec (`mdl.md`) resolves most embedded mesh palettes. The remaining palette IDs
-  and standalone mesh pairings need the model follow-up T01-057.
+- The model spec (`mdl.md`) resolves the embedded mesh palettes and, by name lookup, the standalone
+  mesh pairings. The 250 embedded palettes whose entries name no bone are still open.
 - Which LOD the engine selects, and whether the skeleton LOD distances relate to the mesh LOD distances (T01-008).
 - The one skeleton with extra records after `EDOB` carries editor data (`CEditSkeleton`, `CEditSkeletonLOD`; see `ctsemeta-objects.md`), which a loader can ignore.

@@ -110,15 +110,22 @@ pub(super) fn bind_animations<'a>(
     (animations, u32::try_from(default).unwrap_or(0))
 }
 
-/// The animation a placement plays, of animations named `names` in order: the first whose name contains `idle`
-/// (ignoring case), else the first named `default` (ignoring case), else the first. The specs do not say what the
+/// The animation a placement plays, of animations named `names` in order: the first named exactly `idle`, else the
+/// first whose name contains `idle`, else the first named `default` (all ignoring case), else the first. The exact
+/// match comes first, as in `ss2-app`'s `puppet_render::resolve_clip`, so a model with both `CrouchIdle` and `Idle`
+/// stands rather than crouches. The specs do not say what the
 /// original plays on a placed model, so this is a choice: idle loops are what a level shows at rest; mechanisms
 /// (doors, lifts) whose only animations are actions fall back to the first one, and the placement's player holds
 /// its first frame rather than looping it (`crate::scene::SkinnedModelData::default_player`, T04-048).
 pub(super) fn default_animation<'a>(names: impl Iterator<Item = &'a str> + Clone) -> usize {
     names
         .clone()
-        .position(|n| n.to_ascii_lowercase().contains("idle"))
+        .position(|n| n.eq_ignore_ascii_case("idle"))
+        .or_else(|| {
+            names
+                .clone()
+                .position(|n| n.to_ascii_lowercase().contains("idle"))
+        })
         .or_else(|| {
             names
                 .clone()
@@ -396,6 +403,11 @@ mod tests {
         );
         assert_eq!(default_animation(["Open", "DEFAULT"].into_iter()), 1);
         assert_eq!(default_animation(["Run", "crouchidle"].into_iter()), 1);
+        // An exact `Idle` wins over an earlier name that only contains it.
+        assert_eq!(
+            default_animation(["Run", "CrouchIdle", "Idle", "Idle01"].into_iter()),
+            2
+        );
         let sets = [AnimSet {
             name: "Animations".to_string(),
             animations: vec![
@@ -421,6 +433,8 @@ mod tests {
             bone_indices: Some(vec![[0, 0, 0, 0], [0, 1, 0, 0], [1, 0, 0, 0]]),
             bone_palette: palette,
             material: MaterialRef::None,
+            name: String::new(),
+            master: None,
         }
     }
 
