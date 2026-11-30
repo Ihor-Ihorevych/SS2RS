@@ -46,6 +46,7 @@ use crate::door_render::{self, DoorDraws, DoorModelCache};
 use crate::input::{WizardKeys, nav_for_button, nav_for_key};
 use crate::item_render::{self, ItemDraws, ItemModelCache};
 use crate::level_session::{SKY, WorldUpload, pose_attachments, pose_skinned, upload};
+use crate::mover_render;
 use crate::play::{Levels, Loading, draw_hud};
 use crate::play_input::PlayControls;
 use crate::puppet_render::{self, PuppetDraws, PuppetModelCache};
@@ -1154,6 +1155,19 @@ impl App {
                     )
                 {
                     tracing::warn!(error = %e, "animated placements not posed");
+                }
+                // T07-059: the placements a mover carries follow it (`mover_render` module docs).
+                if let Some(renderer) = self.renderer.as_mut()
+                    && let Some(world) = playing.world.as_mut()
+                    && let Err(e) = mover_render::pose(
+                        renderer,
+                        &mut world.movers,
+                        playing.session.scene(),
+                        playing.session.gameplay(),
+                        playing.animation_time as f32,
+                    )
+                {
+                    tracing::warn!(error = %e, "carried placements not posed");
                 }
                 // The puppets' held models (their weapons) go with the items as `extra` world
                 // batches, posed on their bones every frame (`puppet_render::attachment_batches`).

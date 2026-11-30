@@ -56,6 +56,7 @@ use ss2_core::math::{Vec2, Vec3};
 
 use crate::geometry::Ray;
 use crate::query::{Hit, PhysMaterialId, QueryFilter, Shape, SpatialQuery};
+use crate::spatial::Layers;
 
 /// Length of one internal step, seconds.
 pub const SUBSTEP: f32 = 1.0 / 120.0;
@@ -563,6 +564,15 @@ impl Walker {
     }
 }
 
+/// What the walking body collides with: the static world and the moving platforms
+/// ([`Layers::PLATFORM`], roadmap T07-059), not the other moving colliders (living bodies, doors).
+fn walk_filter() -> QueryFilter {
+    QueryFilter {
+        mask: Layers::PLATFORM,
+        ..QueryFilter::default()
+    }
+}
+
 /// The body: a capsule standing along +Y from `radius` to `height - radius` above the feet
 /// (never shorter than a sphere), and how far above the feet its middle is. `height` is the
 /// effective body height for this call (standing or crouched, T09-007).
@@ -596,10 +606,7 @@ fn cast_body(
     let (shape, middle) = body(cfg, height);
     let r = cfg.radius;
     let top = (height - r).max(r);
-    let filter = QueryFilter {
-        dynamics: false,
-        ..QueryFilter::default()
-    };
+    let filter = walk_filter();
     for _ in 0..MAX_SLIDES {
         let mut hit = world
             .shapecast(&shape, *feet + Vec3::Y * middle, delta, &filter)
@@ -630,10 +637,7 @@ fn cast_body(
 /// rejected query counts as no hit, and so does a surface the sphere already touches but moves
 /// away from or along.
 fn cast_sphere(world: &dyn SpatialQuery, center: Vec3, radius: f32, delta: Vec3) -> Option<Hit> {
-    let filter = QueryFilter {
-        dynamics: false,
-        ..QueryFilter::default()
-    };
+    let filter = walk_filter();
     world
         .shapecast(&Shape::Sphere { radius }, center, delta, &filter)
         .ok()
@@ -655,10 +659,7 @@ fn walkable(world: &dyn SpatialQuery, cfg: &WalkConfig, hit: &Hit) -> bool {
     let Some(ray) = Ray::new(hit.point + inward * 0.02 + Vec3::Y * 0.05, Vec3::NEG_Y) else {
         return false;
     };
-    let filter = QueryFilter {
-        dynamics: false,
-        ..QueryFilter::default()
-    };
+    let filter = walk_filter();
     world
         .raycast(&ray, 0.1, &filter)
         .is_some_and(|h| h.normal.y >= cfg.max_slope_cos)

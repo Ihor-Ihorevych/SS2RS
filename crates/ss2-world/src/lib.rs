@@ -9,3 +9,4 @@ pub mod collision;
 pub mod load;
 pub mod nav;
 pub mod scene;
+pub mod solid_boxes;

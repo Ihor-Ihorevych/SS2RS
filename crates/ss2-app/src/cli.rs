@@ -4,6 +4,28 @@ use ss2_core::cli::{LaunchOptions, Parsed, Role, parse_launch_options};
 use ss2_ui::ScreenId;
 use std::path::PathBuf;
 
+/// `--at S`, `--eye X,Y,Z`, `--look X,Y,Z` of a level screenshot (T07-059): a diagnostic to see a mover's children at
+/// two moments, not part of play.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LevelView {
+    /// Seconds every mover plays its animation (looping) before the shot; 0 shoots the level as spawned.
+    pub at: f32,
+    /// The camera position; `None` stands at the level's start.
+    pub eye: Option<[f32; 3]>,
+    /// The point the camera looks at (needs `eye`); `None` keeps the start's heading.
+    pub look: Option<[f32; 3]>,
+}
+
+fn parse_vec3(name: &str, text: &str) -> Result<[f32; 3], String> {
+    let bad = || format!("invalid {name} '{text}': expected X,Y,Z, e.g. 10,2.5,-4");
+    let parts: Vec<f32> = text
+        .split(',')
+        .map(|p| p.trim().parse::<f32>().ok().filter(|v| v.is_finite()))
+        .collect::<Option<_>>()
+        .ok_or_else(bad)?;
+    <[f32; 3]>::try_from(parts).map_err(|_| bad())
+}
+
 const USAGE: &str = "usage:\n  ss2-app [launch options] [--forget-data]   (see --help)\n  ss2-app --screenshot <main|options|pause|about|game_over> <out.png> [--size WxH]\n  ss2-app --level <name> --screenshot <out.png> [--size WxH] [--data <folder>]\n  ss2-app --smoke-frames <N>
   ss2-app --demo-compare <file.dem> [--out <folder>] [--data <folder>]
   ss2-app --demo-view <file.dem> [--at <s>[,<s>...]] [--screenshot <out.png>] [--size WxH] [--chase <units>] [--data <folder>]";
@@ -36,6 +58,8 @@ pub enum Mode {
         out: PathBuf,
         size: (u32, u32),
         data: Option<PathBuf>,
+        /// Where and when to look (T07-059), default: the level's start, time 0.
+        view: LevelView,
     },
     /// Watch an original demo's recorded entities beside our own in the window, or render moments of it
     /// offscreen (T11-019).
@@ -161,6 +185,7 @@ fn parse_demo_view(mut it: impl Iterator<Item = String>) -> Result<Mode, String>
 /// `--level NAME --screenshot OUT [--size WxH] [--data DIR | --data=DIR]`, in any order.
 fn parse_level_screenshot(args: Vec<String>) -> Result<Mode, String> {
     let (mut level, mut out, mut size, mut data) = (None, None, (1280, 720), None);
+    let mut view = LevelView::default();
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         let mut value = |name: &str| {
@@ -172,11 +197,26 @@ fn parse_level_screenshot(args: Vec<String>) -> Result<Mode, String> {
             "--screenshot" => out = Some(PathBuf::from(value("--screenshot")?)),
             "--size" => size = parse_size(&value("--size")?)?,
             "--data" => data = Some(PathBuf::from(value("--data")?)),
+            "--at" => {
+                let text = value("--at")?;
+                view.at = text
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .ok_or_else(|| {
+                        format!("invalid time '{text}' in --at: expected seconds, e.g. 12.5")
+                    })?;
+            }
+            "--eye" => view.eye = Some(parse_vec3("--eye", &value("--eye")?)?),
+            "--look" => view.look = Some(parse_vec3("--look", &value("--look")?)?),
             other => match other.strip_prefix("--data=") {
                 Some(dir) => data = Some(PathBuf::from(dir)),
                 None => return Err(format!("unknown argument '{other}'\n{USAGE}")),
             },
         }
+    }
+    if view.look.is_some() && view.eye.is_none() {
+        return Err(format!("--look needs --eye\n{USAGE}"));
     }
     Ok(Mode::LevelScreenshot {
         level: level
@@ -184,6 +224,7 @@ fn parse_level_screenshot(args: Vec<String>) -> Result<Mode, String> {
         out: out.ok_or_else(|| format!("--screenshot needs an output path\n{USAGE}"))?,
         size,
         data,
+        view,
     })
 }
 
@@ -352,6 +393,7 @@ mod tests {
                 out: PathBuf::from("out/d.png"),
                 size: (1280, 720),
                 data: None,
+                view: LevelView::default(),
             })
         );
         assert_eq!(
@@ -369,8 +411,37 @@ mod tests {
                 out: PathBuf::from("a.png"),
                 size: (640, 360),
                 data: Some(PathBuf::from("C:/SS2")),
+                view: LevelView::default(),
             })
         );
+        assert_eq!(
+            parse(&[
+                "--level",
+                "2_4_woodstock",
+                "--screenshot",
+                "w.png",
+                "--at",
+                "2.5",
+                "--eye",
+                "1,2,3",
+                "--look",
+                "4,5,6"
+            ]),
+            Ok(Mode::LevelScreenshot {
+                level: "2_4_woodstock".into(),
+                out: PathBuf::from("w.png"),
+                size: (1280, 720),
+                data: None,
+                view: LevelView {
+                    at: 2.5,
+                    eye: Some([1.0, 2.0, 3.0]),
+                    look: Some([4.0, 5.0, 6.0]),
+                },
+            })
+        );
+        assert!(parse(&["--level", "x", "--screenshot", "a.png", "--look", "1,2,3"]).is_err());
+        assert!(parse(&["--level", "x", "--screenshot", "a.png", "--at", "-1"]).is_err());
+        assert!(parse(&["--level", "x", "--screenshot", "a.png", "--eye", "1,2"]).is_err());
         assert!(parse(&["--level", "x", "--screenshot"]).is_err(), "no path");
         assert!(
             parse(&["--data", "C:/x", "--screenshot", "a.png"]).is_err(),
