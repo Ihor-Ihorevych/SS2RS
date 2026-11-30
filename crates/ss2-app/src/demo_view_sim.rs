@@ -61,6 +61,8 @@ pub(crate) fn load(demo_path: &Path, data: &Path) -> Result<Loaded, String> {
         world,
         mut session,
         chapter_name,
+        nearest_chapters: _,
+        reconciled: _,
         events: _,
         pre_roll,
     } = demo_compare::prepare(&demo, &mut tl, data)?;
@@ -70,6 +72,7 @@ pub(crate) fn load(demo_path: &Path, data: &Path) -> Result<Loaded, String> {
         "demo viewer: our level started"
     );
     let player = tl.player().ok_or("the demo has no player puppet")?;
+    let deaths = demo_compare::recorded_deaths(&tl);
 
     let mut ghosts = originals(&tl);
     let mut ours: Vec<Ghost> = Vec::new();
@@ -94,7 +97,7 @@ pub(crate) fn load(demo_path: &Path, data: &Path) -> Result<Loaded, String> {
         if let Some(p) = player.position_at(t) {
             session.teleport(Vec3::from(p));
         }
-        demo_compare::mirror_deaths(&mut session, &tl, since, t);
+        demo_compare::mirror_deaths(&mut session, &deaths, since, t);
         let mut seen = vec![false; ours.len()];
         for p in session.gameplay().alive_puppets() {
             let i = *index.entry(p.entity).or_insert_with(|| {
