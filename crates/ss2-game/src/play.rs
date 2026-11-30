@@ -642,6 +642,9 @@ impl PlaySession {
             let _ = self.gameplay.sync_deaths();
             self.physics.set_dynamic(self.gameplay.colliders());
         }
+        // T09-087: what the puppets that died by now blow up in (a Kamikaze that reached the
+        // player, or any enemy a weapon just killed).
+        self.apply_death_explosions();
         if input.toggle_fly {
             self.mode = match self.mode {
                 Mode::Walk => Mode::Fly,
@@ -757,6 +760,100 @@ impl PlaySession {
     /// period after leaving a ride (no vehicles exist in this engine, so that second half never
     /// applies here) — while it is, this whole call is a complete no-op: no health/armour
     /// change, no knockback, no death, exactly as if `damage` had never arrived.
+    /// Apply every death explosion the world noticed (`GameplayWorld::take_death_explosions`,
+    /// T09-087; `enemy_attacks::DeathExplosion`'s docs).
+    ///
+    /// The radius damage of the original (the damage service `ExplodeState` calls): everything
+    /// with a hull within the fall-off distance of the exploding puppet, but the puppet itself,
+    /// that a ray from the puppet reaches at one of three points of its hull (the middle and the
+    /// two ends of its longest axis; a body in the way blocks it). Of those points the nearest
+    /// reached sets the damage: the full amount inside the hot spot, falling linearly to nothing
+    /// at the fall-off distance, truncated to a whole number. The record is a `DMT_EXPLOSION` hit
+    /// dealt by the puppet. The impulse of the record is not applied (no bodies to push).
+    ///
+    /// **Stand-ins**: the player is the three points of a vertical line from the eye to the feet
+    /// (no hull is modelled); a puppet is its one position; the rays start 0.2 m above the
+    /// puppet's feet (the original starts at its placement, whose origin is on the ground here).
+    fn apply_death_explosions(&mut self) {
+        /// Where the casts start above the exploding puppet's own origin, metres.
+        const LIFT: f32 = 0.2;
+        let blasts = self.gameplay.take_death_explosions();
+        if blasts.is_empty() {
+            return;
+        }
+        for blast in blasts {
+            let e = blast.explosion;
+            let centre = blast.position + Vec3::Y * LIFT;
+            let reaches =
+                |physics: &QueryWorld, to: Vec3, victim: Option<ss2_physics::query::ColliderId>| {
+                    let delta = to - centre;
+                    let distance = delta.length();
+                    if distance <= 1e-3 {
+                        return true;
+                    }
+                    match ss2_physics::ballistics::ray_hit(
+                        physics,
+                        centre,
+                        delta / distance,
+                        distance,
+                        &ss2_physics::ballistics::ignore_collider(Some(blast.collider)),
+                    ) {
+                        None => true,
+                        Some(hit) => victim.is_some() && hit.collider == victim,
+                    }
+                };
+            // The player: the nearest of its three points that the blast reaches.
+            let eye = self.camera.position();
+            let height = self.walk.eye_height;
+            let nearest = [0.0, 0.5, 1.0]
+                .into_iter()
+                .map(|f| eye - Vec3::Y * (height * f))
+                .filter(|p| (*p - centre).length() <= e.falloff)
+                .filter(|p| reaches(&self.physics, *p, None))
+                .map(|p| ((p - centre).length(), p))
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((distance, point)) = nearest {
+                let amount = (e.damage * e.scale_at(distance)).trunc();
+                if amount >= 1.0 {
+                    self.apply_damage_to_player(Damage {
+                        amount,
+                        damage_type: DamageType::Explosion,
+                        dealer: Dealer::Puppet(blast.dealer),
+                        direction: (point - centre).try_normalize().unwrap_or(Vec3::ZERO),
+                        point: centre,
+                    });
+                }
+            }
+            // The other puppets in range.
+            let physics = &self.physics;
+            let mut targets = self.gameplay.damage_targets_mut();
+            for target in &mut targets {
+                if target.target_id() == blast.dealer {
+                    continue;
+                }
+                let at = target.position();
+                let distance = (at - centre).length();
+                if distance > e.falloff || !reaches(physics, at, Some(target.collider_id())) {
+                    continue;
+                }
+                let amount = (e.damage * e.scale_at(distance)).trunc();
+                if amount >= 1.0 {
+                    target.receive_damage(projectile::DamageHit {
+                        amount,
+                        damage_type: DamageType::Explosion,
+                        dealer: blast.dealer,
+                        direction: (at - centre).try_normalize().unwrap_or(Vec3::ZERO),
+                        point: centre,
+                    });
+                }
+            }
+            drop(targets);
+        }
+        if self.gameplay.sync_deaths() > 0 {
+            self.physics.set_dynamic(self.gameplay.colliders());
+        }
+    }
+
     fn apply_damage_to_player(&mut self, damage: Damage) {
         if self.is_power_up_active(PowerUpIndex::Invulnerability) {
             return;

@@ -4882,6 +4882,7 @@ fn a_puppet_made_later_is_equipped_from_the_resolution_cache() {
             behavior_failed: false,
             motion: None,
             clips: None,
+            death: None,
         },
     );
     let mut copy = world.build_puppet_runtime(id);
@@ -5103,4 +5104,85 @@ fn a_spawner_copy_of_a_behaviorless_puppet_is_passive_too() {
         RecordValue::File("Content/SeriousSam2/Databases/Behaviors/Enemies/Lizard.cb".into()),
     );
     assert!(!has_no_behavior(&linked));
+}
+
+// ---- T09-087: the damage that decides whether a death explodes --------------------------------
+
+fn puppet_with_death(threshold: i32, ignore_bullets: bool) -> (GameplayWorld, EntityId) {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(1, 1000, 1000, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    let p = world.puppet_mut(id).unwrap();
+    p.health = 1000.0;
+    p.max_health = 1000.0;
+    p.death = Some(crate::enemy_attacks::DeathExplosion {
+        threshold,
+        ignore_bullets,
+        damage: 30.0,
+        falloff: 6.0,
+        hotspot: 2.5,
+        impulse: 0.0,
+        up_ratio: 0.0,
+    });
+    (world, id)
+}
+
+fn hit_of(world: &mut GameplayWorld, id: EntityId, amount: f32, damage_type: DamageType) {
+    use crate::projectile::{DamageHit, DamageTarget, TargetId};
+    world.puppet_mut(id).unwrap().receive_damage(DamageHit {
+        amount,
+        damage_type,
+        dealer: TargetId(0),
+        direction: Vec3::ZERO,
+        point: Vec3::ZERO,
+    });
+}
+
+#[test]
+fn the_original_amounts_add_up_and_a_death_explodes_only_past_the_threshold() {
+    let (mut world, id) = puppet_with_death(100, false);
+    hit_of(&mut world, id, 60.0, DamageType::Explosion);
+    hit_of(&mut world, id, 30.0, DamageType::Impact);
+    assert_eq!(world.puppet(id).unwrap().accumulated_damage, 90);
+    // Dies below the threshold: no explosion.
+    world.puppet_mut(id).unwrap().set_alive(false);
+    assert!(world.take_death_explosions().is_empty());
+    // A fresh one that reaches it.
+    let (mut world, id) = puppet_with_death(100, false);
+    hit_of(&mut world, id, 60.0, DamageType::Explosion);
+    hit_of(&mut world, id, 60.0, DamageType::Impact);
+    world.puppet_mut(id).unwrap().set_alive(false);
+    let blasts = world.take_death_explosions();
+    assert_eq!(blasts.len(), 1);
+    assert_eq!(blasts[0].entity, id);
+    assert!(world.take_death_explosions().is_empty(), "each death once");
+}
+
+#[test]
+fn a_kill_amount_counts_as_a_million_and_bullets_may_not_count_at_all() {
+    let (mut world, id) = puppet_with_death(5000, false);
+    hit_of(&mut world, id, i32::MAX as f32, DamageType::Unset);
+    // It died of the kill amount: far past a threshold of 5000.
+    assert_eq!(world.take_death_explosions().len(), 1);
+    let (mut world, id) = puppet_with_death(50, true);
+    hit_of(&mut world, id, 200.0, DamageType::Bullet);
+    hit_of(&mut world, id, 200.0, DamageType::Slug);
+    assert_eq!(world.puppet(id).unwrap().accumulated_damage, 0);
+    hit_of(&mut world, id, 20.0, DamageType::Cut);
+    assert_eq!(world.puppet(id).unwrap().accumulated_damage, 20);
+    // A heal is not damage.
+    hit_of(&mut world, id, -30.0, DamageType::Unset);
+    assert_eq!(world.puppet(id).unwrap().accumulated_damage, 20);
+}
+
+#[test]
+fn a_death_noticed_by_sync_deaths_is_not_lost() {
+    let (mut world, id) = puppet_with_death(0, false);
+    world.puppet_mut(id).unwrap().set_alive(false);
+    world.sync_deaths();
+    assert_eq!(
+        world.take_death_explosions().len(),
+        1,
+        "kept for the session"
+    );
 }

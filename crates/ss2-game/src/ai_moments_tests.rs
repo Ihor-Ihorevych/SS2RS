@@ -10,7 +10,7 @@ use ss2_physics::query::QueryWorld;
 use ss2_sim::{EntityId, Record, RecordValue, Transform};
 
 use super::*;
-use crate::ai::AiProfile;
+use crate::ai::{AiProfile, AttackKind};
 use crate::behavior::CompiledBehavior;
 use crate::behavior::tests::{action, sample_behavior};
 use crate::brain::PuppetBrain;
@@ -297,23 +297,22 @@ fn a_moment_that_starts_an_action_restarts_the_think_timer() {
         puppet_rnd: 0.5,
         ..env_for(&exec, &players)
     };
-    let mut events = Vec::new();
     let puppet = world.puppet_mut(id).unwrap();
     puppet.ai.attack_cooldown = 9.0;
     puppet.blackboard.foe = Some(0);
-    raise_events(puppet, &env, &mut events);
+    raise_events(puppet, &env);
     // The first foe of its life: the next think point is immediate.
     assert_eq!(puppet.ai.attack_cooldown, 0.0);
     // A later foe: the reset leaves one think period of the `Middle` band (3 s) behind.
     puppet.blackboard.foe = None;
-    raise_events(puppet, &env, &mut events);
+    raise_events(puppet, &env);
     puppet.blackboard.foe = Some(0);
-    raise_events(puppet, &env, &mut events);
+    raise_events(puppet, &env);
     assert!((puppet.ai.attack_cooldown - 3.0).abs() < 1e-4);
     // A moment that starts nothing leaves the timer alone.
     puppet.ai.attack_cooldown = 1.5;
     puppet.blackboard.foe = None;
-    raise_events(puppet, &env, &mut events);
+    raise_events(puppet, &env);
     assert_eq!(puppet.ai.attack_cooldown, 1.5);
 }
 
@@ -439,12 +438,20 @@ fn a_moment_from_an_event_can_fire_a_blow() {
             },
         )],
         shoot: Vec::new(),
+        ..AttackTables::default()
     };
     let near = Vec3::new(2.0, 0.0, 0.0);
     tick(&mut world, &[near], 0.1);
     hit(&mut world, 5.0);
     let physics = QueryWorld::new();
-    let events = world.think_ai(&physics, &[near], &AiProfile::default(), 1.0 / 60.0);
+    // T09-087: the blow is the swing's, it lands when the (stand-in) swing is half over, not at
+    // the moment that started it.
+    let first = world.think_ai(&physics, &[near], &AiProfile::default(), 1.0 / 60.0);
+    assert!(first.is_empty(), "{first:?}");
+    let mut events = Vec::new();
+    for _ in 0..90 {
+        events.extend(world.think_ai(&physics, &[near], &AiProfile::default(), 1.0 / 60.0));
+    }
     assert!(
         events
             .iter()
@@ -611,6 +618,10 @@ fn every_real_event_moment_runs_on_every_real_behavior() {
         foe_direction: Some(Vec3::NEG_Z),
         nominal_speed: 4.0,
         melee_busy: 1.0,
+        foe_visible: true,
+        foe_distance: Some(20.0),
+        turn_time: 0.0,
+        foe_angle_deg: Some(0.0),
     };
     let players = [Vec3::new(0.0, 0.0, -20.0)];
     let env = MomentEnv {
@@ -663,8 +674,7 @@ fn every_real_event_moment_runs_on_every_real_behavior() {
                             accumulated: 40,
                             hit_this_instant: true,
                         };
-                        let mut events = Vec::new();
-                        let ok = raise(puppet, moment, Some(record), &env, &mut events);
+                        let ok = raise(puppet, moment, Some(record), &env);
                         raised += 1;
                         if ok {
                             *started.entry(format!("{moment:?}")).or_default() += 1;

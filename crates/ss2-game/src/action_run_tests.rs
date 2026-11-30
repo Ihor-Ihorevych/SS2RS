@@ -27,6 +27,7 @@ fn tables() -> AttackTables {
             },
         )],
         shoot: Vec::new(),
+        ..AttackTables::default()
     }
 }
 
@@ -73,6 +74,10 @@ fn ctx() -> ExecContext {
         foe_direction: Some(Vec3::NEG_Z),
         nominal_speed: 4.0,
         melee_busy: 1.0,
+        foe_visible: true,
+        foe_distance: Some(2.0),
+        turn_time: 0.0,
+        foe_angle_deg: Some(0.0),
     }
 }
 
@@ -319,6 +324,7 @@ fn wound_table() -> SharedClips {
         weight,
         clip: clip.into(),
         seconds,
+        blasts: Vec::new(),
     };
     Arc::new(ClipTable::from_resolved([
         (
@@ -494,7 +500,7 @@ fn a_list_skips_a_member_whose_term_fails_and_one_that_is_refused() {
 }
 
 #[test]
-fn a_melee_member_fires_at_once_and_keeps_the_list_waiting() {
+fn a_melee_member_swings_and_keeps_the_list_waiting_until_the_swing_ends() {
     let members = vec![
         action(CbAction::Melee { id: "Slash".into() }, 1.0),
         action(CbAction::Crouch, 1.0),
@@ -502,19 +508,37 @@ fn a_melee_member_fires_at_once_and_keeps_the_list_waiting() {
     let (brain, i) = brain_with(list_of(members));
     let mut r = runner();
     assert!(start(&mut r, &brain, i, &ctx()).is_some());
-    assert_eq!(r.take_started(), [Executed::Melee { damage: 15.0 }]);
+    // Nothing hurts when the swing starts (T09-087): the blow is the animation's.
+    assert!(r.take_started().is_empty());
     assert!(r.status.desired_tempo.is_none(), "not yet");
-    let ticks = run_for(&mut r, &brain, &ctx(), 1.2);
+    // The stand-in swing (no clips): `melee_busy` seconds, the blow in the middle.
+    let ticks = run_for(&mut r, &brain, &ctx(), 0.45);
+    assert!(ticks.iter().all(|t| t.movement == Movement::Halt));
+    assert!(r.take_started().is_empty(), "before the blow");
+    run_for(&mut r, &brain, &ctx(), 0.1);
+    assert_eq!(r.take_started(), [Executed::Melee { damage: 15.0 }]);
+    assert!(r.status.desired_tempo.is_none(), "the swing goes on");
+    let ticks = run_for(&mut r, &brain, &ctx(), 0.6);
     assert!(ticks.iter().any(|t| t.finished));
     assert!(r.status.desired_tempo.is_some());
-    // A foe out of reach: the member is refused, the list goes on at once.
+    // A foe out of reach when the blow lands: it misses, the swing is not refused.
     let far = ExecContext {
-        reach_distance: Some(30.0),
+        foe_distance: Some(30.0),
         ..ctx()
     };
     let mut r = runner();
     assert!(start(&mut r, &brain, i, &far).is_some());
-    assert!(r.take_started().is_empty());
+    run_for(&mut r, &brain, &far, 1.2);
+    assert!(r.take_started().is_empty(), "missed");
+    assert!(r.status.desired_tempo.is_some(), "the list went on");
+    assert!(!r.is_busy());
+    // A foe that cannot be seen: refused at the start, the list goes on at once.
+    let hidden = ExecContext {
+        foe_visible: false,
+        ..ctx()
+    };
+    let mut r = runner();
+    assert!(start(&mut r, &brain, i, &hidden).is_some());
     assert!(r.status.desired_tempo.is_some());
     assert!(!r.is_busy());
 }
@@ -726,6 +750,12 @@ fn a_list_of_an_animation_and_a_blow_swings_after_the_animation() {
     let foe = Vec3::new(2.0, 0.0, 0.0);
     let early = step(&mut world, foe, 0.9);
     assert!(early.is_empty(), "still in the animation: {early:?}");
+    // The swing starts when the animation ends and its blow lands in the middle of it.
+    let swinging = step(&mut world, foe, 0.3);
+    assert!(
+        swinging.is_empty(),
+        "the swing began, no blow yet: {swinging:?}"
+    );
     let later = step(&mut world, foe, 0.5);
     assert_eq!(later, [AttackKind::Melee { damage: 15.0 }]);
 }

@@ -167,6 +167,98 @@ impl ShootAttack {
     }
 }
 
+/// An animation, wait or flag of a shooting process that names nothing: the data's `empty`
+/// identifier or no text at all.
+#[must_use]
+pub fn is_unset_id(id: &str) -> bool {
+    id.is_empty() || id.eq_ignore_ascii_case("empty")
+}
+
+/// One blast of a melee attack (`CMeleeBlast`): the attack lands when the swing's animation
+/// reaches the `Melee blast` event that names it (`docs/re/puppet-attacks.md` section 7).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeleeBlast {
+    /// `mb_idBlast`.
+    pub id: String,
+    /// `mb_fDamageRadius`, metres.
+    pub radius: f32,
+    /// `mb_slDamage`.
+    pub damage: f32,
+}
+
+/// What a melee attack plays and which blasts it has (`CMeleeAttack`, beside the first blast's own
+/// numbers in [`MeleeAttack`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MeleeSwing {
+    /// `ma_idAnimation`: a term of the model's animation scheme (empty: none).
+    pub animation: String,
+    /// `sp_cmbMeleeBlasts` (the stored name of the melee attack's blast list), in order.
+    pub blasts: Vec<MeleeBlast>,
+}
+
+/// One shoot animation of a shooting process (`CShootAnimation`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShootAnim {
+    /// `sa_idShootAnimation`: the clip's own name (`sa_bTerm` is 0 in all 137 stored records, so
+    /// it is not a scheme term; a record that sets it is read the same).
+    pub id: String,
+    /// `sa_bLoopShootAnimation`.
+    pub looping: bool,
+    /// `sa_fShootPeriod`: the time one shot takes when above 0, else the clip's length.
+    pub period: f32,
+    /// `sa_bScaleAnimationSpeed`: play the clip faster or slower so that it fits the period.
+    pub scale_speed: bool,
+}
+
+/// One blast of a shooting process (`CSingleBlast`): what an `Shoot blast` event of that id fires.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShootBlast {
+    /// `sb_idBlast`.
+    pub id: String,
+    /// `sb_pgppProjectileParams` loaded (`None`: a bullets-only blast, not modelled).
+    pub projectile: Option<ProjectileClass>,
+}
+
+/// The whole of a shooting process (`CShootingProcess`) that its series of shots needs: the gates,
+/// the pauses, the animations and the blasts (`docs/re/puppet-attacks.md` section 4). Beside the
+/// pacing summary in [`ShootAttack`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShootSeries {
+    /// `sp_fStartAttackDistance`: wait until the foe is nearer than this when above 0.
+    pub start_distance: f32,
+    /// `sp_fMaxWaitStartAttackPeriod`: give up waiting after this long.
+    pub max_wait: f32,
+    /// `sp_bAttackTargetIfCantBeSeen`: shoot at a foe that cannot be seen.
+    pub shoot_unseen: bool,
+    /// `sp_fStopAttackAngle`: a shot ends the series when the foe is further than this off the
+    /// puppet's front, degrees; 0 or less never.
+    pub stop_angle: f32,
+    /// `sp_bMustStopToShoot`.
+    pub must_stop: bool,
+    /// `sp_bSkipLookMatchPause`.
+    pub skip_look_pause: bool,
+    /// `sp_fWaitBeforeShooting`.
+    pub wait_before: f32,
+    /// `sp_idPrepareAnimation` (empty: none).
+    pub prepare: String,
+    /// `sp_idAimAnimation` (empty: none).
+    pub aim_animation: String,
+    /// `sp_fAimTime`.
+    pub aim_time: f32,
+    /// `sp_asaShootAnimations`.
+    pub animations: Vec<ShootAnim>,
+    /// `sp_idConsecutiveShootReloadAnimation` (empty: none).
+    pub consecutive_reload: String,
+    /// `sp_bUnprepareAsInvertedPrepare`.
+    pub unprepare_inverted: bool,
+    /// `sp_idReloadAnimation`, the one played at the end (empty: none).
+    pub reload: String,
+    /// `sp_fWaitAfterShooting`.
+    pub wait_after: f32,
+    /// `sp_csbBlasts`.
+    pub blasts: Vec<ShootBlast>,
+}
+
 /// `SKnockOutParams` (roadmap T09-058, `docs/re/puppet-legged-sequences.md` section 1): the two
 /// numbers `CheckImpulseForKnockOut`/`StartKO` need once `kop_bCanBeInKO` is set — the reader
 /// below only ever builds one when it is, so there is no separate flag to carry.
@@ -328,6 +420,12 @@ pub struct AttackTables {
     pub melee: Vec<(String, MeleeAttack)>,
     /// `CShootingProcess`'s `sp_idName` and the process.
     pub shoot: Vec<(String, ShootAttack)>,
+    /// The same melee attacks' animation and all their blasts ([`MeleeSwing`]); a table built
+    /// without them (by hand) swings with a stand-in.
+    pub swings: Vec<(String, MeleeSwing)>,
+    /// The same shooting processes' whole record ([`ShootSeries`]); a table built without them
+    /// shoots with a stand-in.
+    pub series: Vec<(String, ShootSeries)>,
 }
 
 impl AttackTables {
@@ -341,6 +439,124 @@ impl AttackTables {
     #[must_use]
     pub fn shoot_named(&self, id: &str) -> Option<&ShootAttack> {
         self.shoot.iter().find(|(n, _)| n == id).map(|(_, a)| a)
+    }
+
+    /// The animation and blasts of the melee attack called `id`.
+    #[must_use]
+    pub fn swing_named(&self, id: &str) -> Option<&MeleeSwing> {
+        self.swings.iter().find(|(n, _)| n == id).map(|(_, a)| a)
+    }
+
+    /// The whole record of the shooting process called `id`.
+    #[must_use]
+    pub fn series_named(&self, id: &str) -> Option<&ShootSeries> {
+        self.series.iter().find(|(n, _)| n == id).map(|(_, a)| a)
+    }
+
+    /// Every animation the attacks play, for the clips to be resolved once at level load:
+    /// `(scheme terms, plain clip names)`, each once. A melee attack's animation is a scheme
+    /// term; a shooting process's own animations are clip names.
+    #[must_use]
+    pub fn animation_ids(&self) -> (Vec<String>, Vec<String>) {
+        let mut terms = std::collections::BTreeSet::new();
+        let mut plain = std::collections::BTreeSet::new();
+        for (_, w) in &self.swings {
+            if !is_unset_id(&w.animation) {
+                terms.insert(w.animation.clone());
+            }
+        }
+        for (_, sr) in &self.series {
+            for id in [
+                &sr.prepare,
+                &sr.aim_animation,
+                &sr.consecutive_reload,
+                &sr.reload,
+            ] {
+                if !is_unset_id(id) {
+                    plain.insert(id.clone());
+                }
+            }
+            for a in &sr.animations {
+                if !is_unset_id(&a.id) {
+                    plain.insert(a.id.clone());
+                }
+            }
+        }
+        (terms.into_iter().collect(), plain.into_iter().collect())
+    }
+}
+
+fn ident_of(obj: &ParamObject, name: &str) -> String {
+    match obj.find(name) {
+        Some(ParamValue::Ident(s) | ParamValue::Text(s)) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+fn flag_of(obj: &ParamObject, name: &str) -> bool {
+    obj.find(name)
+        .and_then(ParamValue::as_i64)
+        .is_some_and(|v| v != 0)
+}
+
+fn objects_of<'a>(obj: &'a ParamObject, name: &str) -> impl Iterator<Item = &'a ParamObject> {
+    obj.find(name)
+        .and_then(ParamValue::as_list)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(ParamValue::as_object)
+}
+
+/// The animation and every blast of one `CMeleeAttack`.
+fn melee_swing_of(ma: &ParamObject) -> MeleeSwing {
+    MeleeSwing {
+        animation: ident_of(ma, "ma_idAnimation"),
+        blasts: objects_of(ma, "sp_cmbMeleeBlasts")
+            .map(|b| MeleeBlast {
+                id: ident_of(b, "mb_idBlast"),
+                radius: as_f32(b, "mb_fDamageRadius").unwrap_or(0.0),
+                damage: as_f32(b, "mb_slDamage").unwrap_or(0.0),
+            })
+            .collect(),
+    }
+}
+
+/// The whole record of one `CShootingProcess`.
+fn shoot_series_of(sp: &ParamObject, vfs: &dyn Vfs) -> ShootSeries {
+    let f = |name: &str, default: f32| as_f32(sp, name).unwrap_or(default);
+    ShootSeries {
+        start_distance: f("sp_fStartAttackDistance", -1.0),
+        max_wait: f("sp_fMaxWaitStartAttackPeriod", 10.0),
+        shoot_unseen: flag_of(sp, "sp_bAttackTargetIfCantBeSeen"),
+        stop_angle: f("sp_fStopAttackAngle", -1.0),
+        must_stop: flag_of(sp, "sp_bMustStopToShoot"),
+        skip_look_pause: flag_of(sp, "sp_bSkipLookMatchPause"),
+        wait_before: f("sp_fWaitBeforeShooting", 0.0),
+        prepare: ident_of(sp, "sp_idPrepareAnimation"),
+        aim_animation: ident_of(sp, "sp_idAimAnimation"),
+        aim_time: f("sp_fAimTime", 0.0),
+        animations: objects_of(sp, "sp_asaShootAnimations")
+            .map(|a| ShootAnim {
+                id: ident_of(a, "sa_idShootAnimation"),
+                looping: flag_of(a, "sa_bLoopShootAnimation"),
+                period: as_f32(a, "sa_fShootPeriod").unwrap_or(-1.0),
+                scale_speed: flag_of(a, "sa_bScaleAnimationSpeed"),
+            })
+            .collect(),
+        consecutive_reload: ident_of(sp, "sp_idConsecutiveShootReloadAnimation"),
+        unprepare_inverted: flag_of(sp, "sp_bUnprepareAsInvertedPrepare"),
+        reload: ident_of(sp, "sp_idReloadAnimation"),
+        wait_after: f("sp_fWaitAfterShooting", 0.0),
+        blasts: objects_of(sp, "sp_csbBlasts")
+            .map(|b| ShootBlast {
+                id: ident_of(b, "sb_idBlast"),
+                projectile: b
+                    .find("sb_pgppProjectileParams")
+                    .and_then(ParamValue::as_file)
+                    .and_then(|p| VfsPath::new(p).ok())
+                    .and_then(|path| load_projectile_class(vfs, &path).ok()),
+            })
+            .collect(),
     }
 }
 
@@ -478,14 +694,103 @@ fn attack_tables(attack: &ParamObject, vfs: &dyn Vfs) -> AttackTables {
         if let (Some(ParamValue::Ident(id)), Some(a)) = (ma.find("ma_idName"), melee_attack_of(ma))
         {
             tables.melee.push((id.clone(), a));
+            tables.swings.push((id.clone(), melee_swing_of(ma)));
         }
     }
     for sp in objects("pa_aspShoot") {
         if let Some(ParamValue::Ident(id)) = sp.find("sp_idName") {
             tables.shoot.push((id.clone(), shoot_process_of(sp, vfs)));
+            tables.series.push((id.clone(), shoot_series_of(sp, vfs)));
         }
     }
     tables
+}
+
+/// What a puppet does when it dies with `pdp_bExplodes` set (`SPuppetDeathParams`,
+/// `docs/re/puppet-record-members.md` section 5; the decompiled death routine, explosion state
+/// and radius-damage service were re-read for T09-087).
+///
+/// * The puppet explodes (instead of just dying) when its health is 0 or less and the damage it
+///   took, counted by [`Self::counts`], reaches [`Self::threshold`] (0: always).
+/// * The explosion hurts everything with a collision hull within [`Self::falloff`] of the puppet
+///   that has a clear line from the puppet to one of three points on its hull, except the puppet
+///   itself: full damage inside [`Self::hotspot`], falling linearly to nothing at the fall-off
+///   distance (see [`crate::play::PlaySession`]'s application).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeathExplosion {
+    /// `pdp_slExplodingDamage`: the accumulated damage a death needs to explode (0: always).
+    pub threshold: i32,
+    /// `pdp_bDisableBulletDamageAccumulation`: bullet, sniper-bullet and slug hits do not count.
+    pub ignore_bullets: bool,
+    /// `pdp_fExplosionDamage` (an explosion damage record, type `DMT_EXPLOSION`).
+    pub damage: f32,
+    /// `pdp_fExplosionFallOff`, metres: the radius where the damage reaches 0.
+    pub falloff: f32,
+    /// `pdp_fExplosionHotSpot`, metres: full damage up to here.
+    pub hotspot: f32,
+    /// `pdp_fExplosionForceImpulse`.
+    pub impulse: f32,
+    /// `pdp_fExplosionForceImpulseUpRatio`.
+    pub up_ratio: f32,
+}
+
+impl DeathExplosion {
+    /// The share of [`Self::damage`] a victim `distance` metres away takes: all of it up to the
+    /// hot spot, then falling linearly to nothing at the fall-off distance (the radius-damage
+    /// service's own scale).
+    #[must_use]
+    pub fn scale_at(&self, distance: f32) -> f32 {
+        if distance <= self.hotspot {
+            1.0
+        } else if distance < self.falloff {
+            (self.falloff - distance) / (self.falloff - self.hotspot)
+        } else {
+            0.0
+        }
+    }
+
+    /// Whether a hit of `amount` and `damage_type` adds to the accumulated damage that decides
+    /// the explosion (`OnReceiveDamage`: not a heal, and not a bullet kind when the record says so).
+    #[must_use]
+    pub fn counts(&self, damage_type: crate::projectile::DamageType) -> bool {
+        use crate::projectile::DamageType;
+        !(self.ignore_bullets
+            && matches!(
+                damage_type,
+                DamageType::Bullet | DamageType::SniperBullet | DamageType::Slug
+            ))
+    }
+}
+
+/// `SPuppetParams.pp_pdpDeathParams` of the parameter file at `params_path`, `None` when the
+/// puppet does not explode (`pdp_bExplodes` 0: 12 of 126 files) or the file cannot be read.
+#[must_use]
+pub fn resolve_death(vfs: &dyn Vfs, params_path: &str) -> Option<DeathExplosion> {
+    /// Position of `SPuppetDeathParams` among `SPuppetParams`'s own members (`ep-schema.md`).
+    const DEATH_POS: usize = 9;
+    let bytes = vfs.read(&VfsPath::new(params_path).ok()?).ok()?;
+    let ep = EntityParams::from_bytes(&bytes).ok()?;
+    let death = nth_member(&ep.root, "SPuppetParams", DEATH_POS)?.as_object()?;
+    let member = |pos: usize| nth_member(death, "SPuppetDeathParams", pos);
+    let float = |pos: usize, default: f32| {
+        member(pos)
+            .and_then(ParamValue::as_f64)
+            .map_or(default, |v| v as f32)
+    };
+    // `.1` is `pdp_bExplodes`, `.2` the damage, `.3` the fall-off, `.4` the hot spot; the
+    // other members have names (`puppet-record-members.md` section 5).
+    if member(0).and_then(ParamValue::as_i64).unwrap_or(0) == 0 {
+        return None;
+    }
+    Some(DeathExplosion {
+        threshold: as_f32(death, "pdp_slExplodingDamage").unwrap_or(0.0) as i32,
+        ignore_bullets: flag_of(death, "pdp_bDisableBulletDamageAccumulation"),
+        damage: float(3, 25.0),
+        falloff: float(4, 10.0),
+        hotspot: float(5, 5.0),
+        impulse: as_f32(death, "pdp_fExplosionForceImpulse").unwrap_or(2000.0),
+        up_ratio: as_f32(death, "pdp_fExplosionForceImpulseUpRatio").unwrap_or(0.5),
+    })
 }
 
 /// `SLeggedPuppetParams.lpp_kopKnockOutParams` (`ep-schema.md`, a direct, uniquely-named member —

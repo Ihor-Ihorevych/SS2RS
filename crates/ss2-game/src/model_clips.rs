@@ -74,8 +74,55 @@ pub fn puppet_model_path(vfs: &dyn Vfs, params_path: &str) -> Option<String> {
     puppet_model(vfs, params_path).map(|m| m.path)
 }
 
-/// One clip a term may resolve to.
+/// Which attack event a clip carries: `Melee blast (<id>)` (`SMeleeDamageAnimEvent.mdae_idBlast`)
+/// or `Shoot blast (<id>)` (`SPuppetFireAnimEvent.pfae_idBlast`), `docs/re/helper-classes-events.md`
+/// section 2. The attack lands at this moment of the animation, not at a fixed time
+/// (`docs/re/puppet-attacks.md` sections 4 and 7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlastKind {
+    /// `Melee blast`.
+    Melee,
+    /// `Shoot blast`.
+    Shoot,
+}
+
+/// One attack event of a clip.
 #[derive(Clone, Debug, PartialEq)]
+pub struct BlastEvent {
+    /// Which kind of attack event.
+    pub kind: BlastKind,
+    /// The blast the event names (`mb_idBlast` of a melee attack's blast, `sb_idBlast` of a
+    /// shooting process's blast).
+    pub id: String,
+    /// Seconds from the start of the clip at playing speed 1 (`(frame - first frame) / fps`).
+    pub seconds: f32,
+}
+
+/// One clip of a model: its name, its length and its attack events.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clip {
+    /// The clip's name as the model spells it.
+    pub name: String,
+    /// Its length, seconds.
+    pub seconds: f32,
+    /// The attack events, sorted by time.
+    pub blasts: Vec<BlastEvent>,
+}
+
+impl Clip {
+    /// A clip with no attack events.
+    #[must_use]
+    pub fn plain(name: impl Into<String>, seconds: f32) -> Self {
+        Self {
+            name: name.into(),
+            seconds,
+            blasts: Vec::new(),
+        }
+    }
+}
+
+/// One clip a term may resolve to.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClipAlternative {
     /// Relative probability (1 in every retail alternative).
     pub weight: u32,
@@ -84,6 +131,8 @@ pub struct ClipAlternative {
     /// The clip's length in seconds; `None` when the model has no such clip (the original refuses
     /// to play it).
     pub seconds: Option<f32>,
+    /// The clip's attack events (empty without the clip).
+    pub blasts: Vec<BlastEvent>,
 }
 
 /// What one term resolves to ([`ModelClips::resolve`]).
@@ -104,27 +153,61 @@ pub struct PickedClip {
     pub clip: String,
     /// Its length, seconds.
     pub seconds: f32,
+    /// Its attack events.
+    pub blasts: Vec<BlastEvent>,
 }
 
 /// A model's clips and animation scheme, read once.
 #[derive(Clone, Debug, Default)]
 pub struct ModelClips {
-    /// Every clip of the animation host in the host's order (the first of a name wins), with its
-    /// length.
-    clips: Vec<(String, f32)>,
+    /// Every clip of the animation host in the host's order (the first of a name wins).
+    clips: Vec<Clip>,
     /// The scheme chain, the model's own scheme first, then its bases.
     schemes: Vec<AnimationScheme>,
 }
 
 /// External animation sets already read, by path: each one's clip names and lengths.
 #[derive(Debug, Default)]
-pub struct SetCache(BTreeMap<String, Option<Vec<(String, f32)>>>);
+pub struct SetCache(BTreeMap<String, Option<Vec<Clip>>>);
 
-fn set_lengths(set: &AnimSet) -> Vec<(String, f32)> {
+fn set_lengths(set: &AnimSet) -> Vec<Clip> {
     set.animations
         .iter()
-        .map(|a| (a.name.clone(), clip_length(a)))
+        .map(|a| Clip {
+            name: a.name.clone(),
+            seconds: clip_length(a),
+            blasts: blast_events(a),
+        })
         .collect()
+}
+
+/// The `Melee blast` and `Shoot blast` events of an animation, by time. An event flagged "only
+/// when the animation wraps" (`AnimEventFlags` bit 1, `docs/re/helper-classes-events.md` section
+/// 1) never fires in a clip that plays once, which is how both attacks play it, so it is left out.
+fn blast_events(a: &ss2_format_ans::Animation) -> Vec<BlastEvent> {
+    let mut out: Vec<BlastEvent> = a
+        .events
+        .iter()
+        .filter(|e| e.flags & 1 == 0)
+        .filter_map(|e| {
+            let (kind, member) = match e.class.as_str() {
+                "SMeleeDamageAnimEvent" | "CMeleeDamageAnimEvent" => {
+                    (BlastKind::Melee, "mdae_idBlast")
+                }
+                "SPuppetFireAnimEvent" | "CPuppetFireAnimEvent" => {
+                    (BlastKind::Shoot, "pfae_idBlast")
+                }
+                _ => return None,
+            };
+            Some(BlastEvent {
+                kind,
+                id: e.name_param(member)?.to_string(),
+                seconds: ((e.frame - a.first_frame as f32) * a.seconds_per_frame).max(0.0),
+            })
+        })
+        .collect();
+    out.sort_by(|x, y| x.seconds.total_cmp(&y.seconds));
+    out
 }
 
 /// The length of an animation of the model: its frame count (both ends) at its own frame rate.
@@ -194,15 +277,23 @@ impl ModelClips {
     /// spelling.
     #[must_use]
     pub fn clip(&self, name: &str) -> Option<(&str, f32, bool)> {
+        self.clip_info(name)
+            .map(|(c, folded)| (c.name.as_str(), c.seconds, folded))
+    }
+
+    /// The clip called `name` (exact, else ignoring ASCII case; the flag says the second was
+    /// needed).
+    #[must_use]
+    pub fn clip_info(&self, name: &str) -> Option<(&Clip, bool)> {
         self.clips
             .iter()
-            .find(|(n, _)| n == name)
-            .map(|(n, s)| (n.as_str(), *s, false))
+            .find(|c| c.name == name)
+            .map(|c| (c, false))
             .or_else(|| {
                 self.clips
                     .iter()
-                    .find(|(n, _)| n.eq_ignore_ascii_case(name))
-                    .map(|(n, s)| (n.as_str(), *s, true))
+                    .find(|c| c.name.eq_ignore_ascii_case(name))
+                    .map(|c| (c, true))
             })
     }
 
@@ -210,6 +301,18 @@ impl ModelClips {
     /// already, and for tests.
     #[must_use]
     pub fn with_clips(clips: impl IntoIterator<Item = (String, f32)>) -> Self {
+        Self {
+            clips: clips
+                .into_iter()
+                .map(|(name, seconds)| Clip::plain(name, seconds))
+                .collect(),
+            schemes: Vec::new(),
+        }
+    }
+
+    /// A model with these clips (attack events included) and no scheme.
+    #[must_use]
+    pub fn with_full_clips(clips: impl IntoIterator<Item = Clip>) -> Self {
         Self {
             clips: clips.into_iter().collect(),
             schemes: Vec::new(),
@@ -268,13 +371,22 @@ impl ModelClips {
         }
     }
 
+    /// The clip called `name`, used as it is (no scheme term): what an animation id that is not a
+    /// term names, like a shooting process's shoot, prepare or aim animation
+    /// (`docs/re/puppet-attacks.md` section 4).
+    #[must_use]
+    pub fn resolve_plain(&self, name: &str) -> ClipAlternative {
+        self.alternative(name, 1, &mut false)
+    }
+
     fn alternative(&self, name: &str, weight: i64, case_folded: &mut bool) -> ClipAlternative {
-        let found = self.clip(name);
-        *case_folded |= found.is_some_and(|(_, _, folded)| folded);
+        let found = self.clip_info(name);
+        *case_folded |= found.is_some_and(|(_, folded)| folded);
         ClipAlternative {
             weight: u32::try_from(weight.max(0)).unwrap_or(u32::MAX),
-            clip: found.map_or_else(|| name.to_string(), |(n, _, _)| n.to_string()),
-            seconds: found.map(|(_, s, _)| s),
+            clip: found.map_or_else(|| name.to_string(), |(c, _)| c.name.clone()),
+            seconds: found.map(|(c, _)| c.seconds),
+            blasts: found.map_or_else(Vec::new, |(c, _)| c.blasts.clone()),
         }
     }
 }
@@ -337,7 +449,15 @@ pub fn pick(
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClipTable {
     entries: BTreeMap<String, Vec<ClipAlternative>>,
+    /// Clips named by their own name, not as scheme terms ([`ModelClips::resolve_plain`]).
+    plain: BTreeMap<String, ClipAlternative>,
+    /// The model's default blend time, seconds ([`ClipTable::lerp`]).
+    lerp: f32,
 }
+
+/// `en_fAnimLerpTime` of a puppet whose parameter file gives none (`pbp_fDefaultAnimationLerpTime`
+/// negative), seconds (`docs/re/puppet-record-members.md` section 4).
+pub const DEFAULT_ANIMATION_LERP: f32 = 0.2;
 
 impl ClipTable {
     /// Resolve every id of `ids` against `model`.
@@ -347,7 +467,44 @@ impl ClipTable {
                 .into_iter()
                 .map(|id| (id.to_string(), model.resolve(id).alternatives))
                 .collect(),
+            plain: BTreeMap::new(),
+            lerp: DEFAULT_ANIMATION_LERP,
         }
+    }
+
+    /// Add clips used by their own name ([`ModelClips::resolve_plain`]) and the model's default
+    /// blend time (`pbp_fDefaultAnimationLerpTime`; negative keeps [`DEFAULT_ANIMATION_LERP`]).
+    #[must_use]
+    pub fn with_plain<'a>(
+        mut self,
+        model: &ModelClips,
+        names: impl IntoIterator<Item = &'a str>,
+        lerp: f32,
+    ) -> Self {
+        for n in names {
+            self.plain.insert(n.to_string(), model.resolve_plain(n));
+        }
+        if lerp >= 0.0 {
+            self.lerp = lerp;
+        }
+        self
+    }
+
+    /// The model's default animation blend time, seconds (`en_fAnimLerpTime`).
+    #[must_use]
+    pub fn lerp(&self) -> f32 {
+        self.lerp
+    }
+
+    /// The clip called `name` as it is, `None` when it was not added or the model lacks it.
+    #[must_use]
+    pub fn plain(&self, name: &str) -> Option<PickedClip> {
+        let a = self.plain.get(name)?;
+        Some(PickedClip {
+            clip: a.clip.clone(),
+            seconds: a.seconds?,
+            blasts: a.blasts.clone(),
+        })
     }
 
     /// A table from already resolved ids (for tests and for callers that resolve themselves).
@@ -356,6 +513,8 @@ impl ClipTable {
     ) -> Self {
         Self {
             entries: entries.into_iter().collect(),
+            plain: BTreeMap::new(),
+            lerp: DEFAULT_ANIMATION_LERP,
         }
     }
 
@@ -366,6 +525,7 @@ impl ClipTable {
         Some(PickedClip {
             clip: alternative.clip.clone(),
             seconds: alternative.seconds?,
+            blasts: alternative.blasts.clone(),
         })
     }
 
@@ -408,12 +568,13 @@ mod tests {
             weight,
             clip: clip.into(),
             seconds,
+            blasts: Vec::new(),
         }
     }
 
     fn model(clips: &[(&str, f32)], schemes: Vec<AnimationScheme>) -> ModelClips {
         ModelClips {
-            clips: clips.iter().map(|(n, s)| ((*n).into(), *s)).collect(),
+            clips: clips.iter().map(|(n, s)| Clip::plain(*n, *s)).collect(),
             schemes,
         }
     }
@@ -522,7 +683,8 @@ mod tests {
             t.pick("Wound", || 0.0),
             Some(PickedClip {
                 clip: "Wound".into(),
-                seconds: 0.75
+                seconds: 0.75,
+                blasts: Vec::new()
             })
         );
         assert_eq!(t.pick("Gone", || 0.0), None);

@@ -1,0 +1,763 @@
+//! The melee swing and the series of shots as latent behaviours (roadmap T09-087).
+//!
+//! The original does not hurt or shoot at the think point. A `.cb` `SBAMelee` or `SBAShoot`
+//! spawns a *generic behaviour* that asks the puppet to run an attack; the brain stops thinking
+//! until the puppet reports the attack finished, and the world is touched only where the
+//! animation says so (`docs/re/puppet-attacks.md` sections 3, 4 and 7, `behavior-generic-puppet.md`
+//! sections 1 and 2; the decompiled `CBAMelee`/`CBAShoot` actions, their behaviour entities and the
+//! puppet's melee and shooting states were re-read for this port). [`MeleeRun`] and [`ShootRun`]
+//! are those two behaviours; [`crate::action_run::ActionRunner`] holds the one that runs.
+//!
+//! ## The melee swing ([`MeleeRun`])
+//!
+//! * **Start**: refused unless the puppet can see the foe (`CanSeeFoe`, [`ExecContext::foe_visible`]).
+//!   There is no reach test at the start: a band whose edge is farther than the blast radius
+//!   swings and misses, as in the original (the old stand-in refused such a swing).
+//! * The puppet stops for the whole swing and plays `ma_idAnimation`, a term of the model's
+//!   animation scheme; the swing ends after `max(clip length - blend time, 1e-5)`.
+//! * **The blow lands at the animation's `Melee blast (<id>)` event**, once per event, in the
+//!   blast of that id: the foe is hit when it is inside `mb_fDamageRadius` of the puppet at that
+//!   moment (the original measures from the blast's attachment on the model; this engine has no
+//!   skeleton attachments, so the existing eye-to-foe reach plus [`ExecContext::melee_slack`]
+//!   stands in, **labelled**). A clip with no such event hurts nobody, as in the original.
+//! * No clips read (a puppet whose model could not be read, a hand-built puppet): a **stand-in**
+//!   swing of [`ExecContext::melee_busy`] with the first blast landing in the middle.
+//!
+//! ## The series of shots ([`ShootRun`], the "consecutive generic shooting" chain)
+//!
+//! Start: the process must exist, the foe must be visible unless `sp_bAttackTargetIfCantBeSeen`,
+//! and `CBAShoot`'s two draws are made: the **shot count** (`sp_ctMinShoots` to `sp_ctMaxShoots`,
+//! scaled by the two count graphs when set, at least 1) and the **stop flag**: the puppet stops
+//! for the whole series with probability `1 - p`, `p` the "shoot while moving" graph over the
+//! distance ratio (else over the area ratio) clamped to `[0, 1]`, 0 without a graph.
+//!
+//! Then, in order, each phase taking the time the original schedules:
+//!
+//! 1. **Wait for the distance** (only when `sp_fStartAttackDistance` is above 0): a poll after
+//!    1e-5 s and then every 0.1 s; the series goes on when the foe's horizontal distance is below
+//!    the start distance or the puppet has no foe, and **gives up** when more than
+//!    `sp_fMaxWaitStartAttackPeriod` seconds passed since the order. The puppet walks (or not)
+//!    meanwhile as the stop flag says.
+//! 2. **Pose**: `sp_bMustStopToShoot` stops the puppet for the rest of the series; the pause to
+//!    turn towards the foe ([`ExecContext::turn_time`], 1e-5 s with `sp_bSkipLookMatchPause`).
+//! 3. `sp_fWaitBeforeShooting`; the prepare animation (its length); the aim animation for
+//!    `sp_fAimTime` (not its length; no aim animation, no aim phase).
+//! 4. **Each shot**: the series ends when `sp_fStopAttackAngle` is above 0 and the foe is
+//!    further than that off the puppet's front; the shoot animation is
+//!    `sp_asaShootAnimations[blast events fired so far mod count]`; a shot lasts
+//!    `sa_fShootPeriod` when above 0, else the clip's length, never less than the time since the
+//!    last shot started; the clip plays at `length / period` times its speed when the period is set
+//!    and `sa_bScaleAnimationSpeed`. **The shot leaves at the clip's `Shoot blast (<id>)` events**
+//!    (scaled by that speed), firing the blast of that id; a clip with no such event fires
+//!    nothing. A looping clip starts once and its events recur every pass. After each shot the
+//!    consecutive-reload animation plays when the process has one; the series ends after exactly
+//!    the drawn number of shots.
+//! 5. The leave animation (the prepare clip backwards when `sp_bUnprepareAsInvertedPrepare`, else
+//!    `sp_idReloadAnimation`), `sp_fWaitAfterShooting`, and the puppet is back in its default
+//!    state a tick later: the generic behaviour has finished.
+//!
+//! Not modelled: the character mover a process may force for its duration (`sp_pmcCharacterMover`,
+//! 17 of 123 processes), the pitch adjustment for lobbed projectiles, the look time back to the
+//! default pose after the series, the ammunition counter (placed puppets have unlimited ammunition)
+//! and the aiming itself (a projectile is aimed at the foe by `crate::play`).
+
+use crate::action_select::UnitRng;
+use crate::brain::ExecContext;
+use crate::enemy_attacks::{
+    MIN_SHOOT_COOLDOWN, MeleeAttack, MeleeSwing, ShootAnim, ShootAttack, ShootBlast, ShootSeries,
+    is_unset_id,
+};
+use crate::model_clips::{BlastKind, PickedClip, SharedClips};
+use crate::projectile::ProjectileClass;
+
+/// The scheduler's smallest delay: what a "call at once" or a zero wait costs (`main-loop.md`).
+pub const MIN_DELAY: f32 = 1e-5;
+
+/// How often a series that waits for the foe to come near checks (`puppet-attacks.md` section 4,
+/// step 2).
+pub const DISTANCE_POLL: f32 = 0.1;
+
+/// Most phase changes one tick may pass through (a guard: every phase but a zero wait costs time).
+const MAX_PHASES_PER_TICK: usize = 64;
+
+/// What a swing or a series did to the world this tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fire {
+    /// A melee blast hit the foe.
+    Melee {
+        /// `mb_slDamage`.
+        damage: f32,
+    },
+    /// A shooting blast left the puppet.
+    Shoot {
+        /// The blast's projectile.
+        projectile: ProjectileClass,
+        /// How many to launch (1 for a blast of a real clip; the stand-in series launches all the
+        /// process's blasts at once).
+        blast_count: u32,
+    },
+}
+
+/// One tick of a swing or a series.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Step {
+    /// What happened to the world, in order.
+    pub fires: Vec<Fire>,
+    /// The puppet stands still this tick (else its mover steers as usual).
+    pub halt: bool,
+    /// The behaviour ended this tick.
+    pub done: bool,
+}
+
+// ---- the swing -----------------------------------------------------------------------------------
+
+/// A melee swing in progress (module docs).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeleeRun {
+    clip: Option<String>,
+    elapsed: f32,
+    length: f32,
+    /// `(time, radius, damage)` of every blow still to land, by time.
+    hits: Vec<(f32, f32, f32)>,
+    next: usize,
+}
+
+impl MeleeRun {
+    /// Start the swing of `attack`; `None` when it is refused (the foe cannot be seen).
+    /// `swing` is the attack's animation and blasts, `clips` the puppet's resolved clips.
+    pub fn start(
+        attack: &MeleeAttack,
+        swing: Option<&MeleeSwing>,
+        clips: Option<&SharedClips>,
+        rng: &mut dyn UnitRng,
+        ctx: &ExecContext,
+    ) -> Option<Self> {
+        if !ctx.foe_visible {
+            return None;
+        }
+        let real = match (clips, swing) {
+            (Some(table), Some(sw)) if !is_unset_id(&sw.animation) => Some((table, sw)),
+            _ => None,
+        };
+        let Some((table, sw)) = real else {
+            // The stand-in swing (module docs).
+            let length = ctx.melee_busy.max(MIN_DELAY);
+            return Some(Self {
+                clip: None,
+                elapsed: 0.0,
+                length,
+                hits: vec![(length * 0.5, attack.range, attack.damage)],
+                next: 0,
+            });
+        };
+        let Some(picked) = table.pick(&sw.animation, || rng.next_unit()) else {
+            // The model lacks the clip: nothing plays and nothing lands.
+            return Some(Self {
+                clip: None,
+                elapsed: 0.0,
+                length: MIN_DELAY,
+                hits: Vec::new(),
+                next: 0,
+            });
+        };
+        let length = (picked.seconds - table.lerp()).max(MIN_DELAY);
+        let hits = picked
+            .blasts
+            .iter()
+            .filter(|e| e.kind == BlastKind::Melee)
+            .filter_map(|e| {
+                let blast = sw.blasts.iter().find(|b| b.id == e.id)?;
+                Some((e.seconds.min(length), blast.radius, blast.damage))
+            })
+            .collect();
+        Some(Self {
+            clip: Some(picked.clip),
+            elapsed: 0.0,
+            length,
+            hits,
+            next: 0,
+        })
+    }
+
+    /// The clip the swing plays, `None` for the stand-in.
+    #[must_use]
+    pub fn clip(&self) -> Option<&str> {
+        self.clip.as_deref()
+    }
+
+    /// Advance the swing by `dt`.
+    pub fn advance(&mut self, dt: f32, ctx: &ExecContext) -> Step {
+        self.elapsed += dt;
+        let mut fires = Vec::new();
+        while let Some(&(at, radius, damage)) = self.hits.get(self.next)
+            && at <= self.elapsed
+        {
+            self.next += 1;
+            if ctx
+                .foe_distance
+                .is_some_and(|d| d <= radius + ctx.melee_slack)
+            {
+                fires.push(Fire::Melee { damage });
+            }
+        }
+        Step {
+            fires,
+            halt: true,
+            done: self.elapsed >= self.length,
+        }
+    }
+}
+
+// ---- the series ----------------------------------------------------------------------------------
+
+/// What a puppet-side `SBAShoot` drew (`CBAShoot::Execute`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShootDraw {
+    /// The number of shots, at least 1.
+    pub count: i32,
+    /// The puppet stops for the whole series.
+    pub stop: bool,
+}
+
+/// The two draws of `CBAShoot::Execute`: the number of shots and whether the puppet stops
+/// (module docs). `distance_ratio` and `area_ratio` are the situation's.
+pub fn draw_shoot(
+    action: &ss2_format_cb::ShootAction,
+    distance_ratio: f32,
+    area_ratio: f32,
+    rng: &mut dyn UnitRng,
+) -> ShootDraw {
+    let (lo, hi) = (action.min_shoots, action.max_shoots.max(action.min_shoots));
+    let span = (hi - lo + 1).max(1);
+    let mut count = lo + ((rng.next_unit() * span as f32) as i32).min(span - 1);
+    let factor = action
+        .count_over_distance
+        .as_ref()
+        .map(|g| g.value(distance_ratio))
+        .or_else(|| action.count_over_area.as_ref().map(|g| g.value(area_ratio)));
+    if let Some(Some(f)) = factor {
+        count = (count as f32 * f) as i32;
+    }
+    let p = action
+        .while_moving_over_distance
+        .as_ref()
+        .map(|g| g.value(distance_ratio))
+        .or_else(|| {
+            action
+                .while_moving_over_area
+                .as_ref()
+                .map(|g| g.value(area_ratio))
+        })
+        .flatten()
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
+    ShootDraw {
+        count: count.max(1),
+        stop: rng.next_unit() <= 1.0 - p,
+    }
+}
+
+/// A shooting process the process table has no full record for (a hand-built table): its pacing
+/// summary read as a series with the stand-in timings (no clips are read for it either).
+fn stand_in_series(s: &ShootAttack) -> ShootSeries {
+    ShootSeries {
+        start_distance: s.start_distance,
+        max_wait: 10.0,
+        wait_before: s.wait_before.max(0.0) + s.aim_time.max(0.0),
+        wait_after: s.wait_after.max(0.0),
+        animations: vec![ShootAnim {
+            id: String::new(),
+            looping: false,
+            period: 0.0,
+            scale_speed: false,
+        }],
+        blasts: (0..s.blast_count.max(1))
+            .map(|_| ShootBlast {
+                id: String::new(),
+                projectile: s.projectile,
+            })
+            .collect(),
+        ..ShootSeries::default()
+    }
+}
+
+/// Where the series is.
+#[derive(Clone, Debug, PartialEq)]
+enum Phase {
+    /// Waiting for the foe to come near: time to the next poll.
+    Distance { next_poll: f32 },
+    /// A plain timer; `then` says what comes after.
+    Timer { left: f32, then: After },
+    /// The shot's animation plays: `t` seconds in, a shot lasts `length`.
+    Shot { t: f32, length: f32 },
+    /// The behaviour ended.
+    Done,
+}
+
+/// What follows a [`Phase::Timer`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum After {
+    /// The pose pause is over: wait before shooting.
+    Pose,
+    /// `sp_fWaitBeforeShooting` is over: prepare.
+    WaitBefore,
+    /// The prepare animation is over: aim.
+    Prepare,
+    /// The aim time is over: the first shot.
+    Aim,
+    /// The gap that keeps two shots a period apart: play the shot.
+    ShotGap,
+    /// The consecutive-reload animation is over.
+    Reload,
+    /// The leave animation is over: the wait after shooting.
+    Unprepare,
+    /// The wait after shooting is over: the behaviour ends.
+    LeaveWait,
+}
+
+/// One blast event of a playing shot clip: the time in the clip's own (scaled) timeline and the
+/// blast it fires.
+#[derive(Clone, Debug, PartialEq)]
+struct Event {
+    at: f32,
+    blast: String,
+}
+
+/// A clip that loops through the series: its events recur every pass.
+#[derive(Clone, Debug, PartialEq)]
+struct LoopClip {
+    clock: f32,
+    pass: f32,
+    events: Vec<Event>,
+}
+
+/// A series of shots in progress (module docs).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShootRun {
+    series: ShootSeries,
+    clips: Option<SharedClips>,
+    /// No clip data: lengths are 0, a shot lasts its period (or [`MIN_SHOOT_COOLDOWN`]) and fires
+    /// every blast when it starts.
+    blind: bool,
+    count: i32,
+    /// `en_iCurrentConsecutiveShooting`: finished shots (a looping clip counts at its start).
+    index: i32,
+    /// Blast events fired, which picks the next shoot animation.
+    blasts_fired: usize,
+    halt: bool,
+    phase: Phase,
+    /// Seconds since the order (the wait for the distance gives up on it).
+    since_order: f32,
+    /// Seconds since the last shoot animation started, `None` before the first.
+    since_shot: Option<f32>,
+    /// The playing shot's events not fired yet.
+    events: Vec<Event>,
+    next_event: usize,
+    /// The playing shot's animation loops.
+    shot_looping: bool,
+    looping: Option<LoopClip>,
+    clip: Option<String>,
+}
+
+impl ShootRun {
+    /// Start the series of `process` with the drawn `draw`; `None` when it is refused (the foe
+    /// cannot be seen and the process does not shoot unseen foes).
+    #[must_use]
+    pub fn start(
+        process: &ShootAttack,
+        series: Option<&ShootSeries>,
+        clips: Option<&SharedClips>,
+        draw: ShootDraw,
+        ctx: &ExecContext,
+    ) -> Option<Self> {
+        let series = series.cloned().unwrap_or_else(|| stand_in_series(process));
+        if !series.shoot_unseen && !ctx.foe_visible {
+            return None;
+        }
+        let mut run = Self {
+            series,
+            clips: clips.cloned(),
+            blind: clips.is_none(),
+            count: draw.count,
+            index: 0,
+            blasts_fired: 0,
+            halt: draw.stop,
+            phase: Phase::Done,
+            since_order: 0.0,
+            since_shot: None,
+            events: Vec::new(),
+            next_event: 0,
+            shot_looping: false,
+            looping: None,
+            clip: None,
+        };
+        run.phase = if run.series.start_distance > 0.0 {
+            Phase::Distance {
+                next_poll: MIN_DELAY,
+            }
+        } else {
+            run.enter_pose(ctx)
+        };
+        Some(run)
+    }
+
+    /// The number of shots this series makes.
+    #[must_use]
+    pub fn shots(&self) -> i32 {
+        self.count
+    }
+
+    /// The clip the series plays now, if one is.
+    #[must_use]
+    pub fn clip(&self) -> Option<&str> {
+        self.clip.as_deref()
+    }
+
+    /// Advance the series by `dt`.
+    pub fn advance(&mut self, dt: f32, ctx: &ExecContext) -> Step {
+        let mut budget = dt.max(0.0);
+        let mut fires = Vec::new();
+        for _ in 0..MAX_PHASES_PER_TICK {
+            let (used, ended) = self.run_phase(budget, ctx, &mut fires);
+            budget -= used;
+            if !ended || matches!(self.phase, Phase::Done) {
+                break;
+            }
+        }
+        Step {
+            fires,
+            halt: self.halt,
+            done: matches!(self.phase, Phase::Done),
+        }
+    }
+
+    /// Spend up to `budget` seconds in the current phase: how much was used and whether the
+    /// phase ended (so the next one starts with what is left).
+    fn run_phase(&mut self, budget: f32, ctx: &ExecContext, fires: &mut Vec<Fire>) -> (f32, bool) {
+        match self.phase.clone() {
+            Phase::Done => (0.0, false),
+            Phase::Distance { next_poll } => {
+                let used = next_poll.min(budget);
+                self.clock(used, fires);
+                if next_poll > budget {
+                    self.phase = Phase::Distance {
+                        next_poll: next_poll - budget,
+                    };
+                    return (used, false);
+                }
+                self.phase = match ctx.horizontal_distance {
+                    None => self.enter_pose(ctx),
+                    Some(_) if self.since_order > self.series.max_wait => Phase::Done,
+                    Some(d) if d < self.series.start_distance => self.enter_pose(ctx),
+                    Some(_) => Phase::Distance {
+                        next_poll: DISTANCE_POLL,
+                    },
+                };
+                (used, true)
+            }
+            Phase::Timer { left, then } => {
+                let used = left.min(budget);
+                self.clock(used, fires);
+                if left > budget {
+                    self.phase = Phase::Timer {
+                        left: left - budget,
+                        then,
+                    };
+                    return (used, false);
+                }
+                self.phase = self.after_timer(then, ctx);
+                (used, true)
+            }
+            Phase::Shot { t, length } => {
+                let used = (length - t).min(budget);
+                self.clock(used, fires);
+                self.fire_events(t + used, fires);
+                if length - t > budget {
+                    self.phase = Phase::Shot {
+                        t: t + budget,
+                        length,
+                    };
+                    return (used, false);
+                }
+                self.phase = self.shot_finished(ctx);
+                (used, true)
+            }
+        }
+    }
+
+    /// Time passes beside the phases: since the order, since the last shot started, and a looping
+    /// clip's events.
+    fn clock(&mut self, used: f32, fires: &mut Vec<Fire>) {
+        if used <= 0.0 {
+            return;
+        }
+        self.since_order += used;
+        if let Some(since) = &mut self.since_shot {
+            *since += used;
+        }
+        let Some(l) = &mut self.looping else {
+            return;
+        };
+        let (from, to, pass) = (l.clock, l.clock + used, l.pass);
+        l.clock = to;
+        let events = l.events.clone();
+        let (first, last) = ((from / pass).floor() as i64, (to / pass).floor() as i64);
+        for k in first..=last {
+            for e in &events {
+                let at = k as f32 * pass + e.at;
+                if at >= from && at < to {
+                    self.fire_blast(&e.blast, fires);
+                }
+            }
+        }
+    }
+
+    // ---- phase entry points ---------------------------------------------------------------------
+
+    fn timer(left: f32, then: After) -> Phase {
+        Phase::Timer { left, then }
+    }
+
+    /// `AdjustPoseForCGS`.
+    fn enter_pose(&mut self, ctx: &ExecContext) -> Phase {
+        if self.series.must_stop {
+            self.halt = true;
+        }
+        let pause = if self.series.skip_look_pause {
+            MIN_DELAY
+        } else {
+            ctx.turn_time.max(MIN_DELAY)
+        };
+        Self::timer(pause, After::Pose)
+    }
+
+    fn after_timer(&mut self, then: After, ctx: &ExecContext) -> Phase {
+        match then {
+            After::Pose => {
+                if self.series.wait_before > 0.0 {
+                    Self::timer(self.series.wait_before, After::WaitBefore)
+                } else {
+                    self.after_timer(After::WaitBefore, ctx)
+                }
+            }
+            After::WaitBefore => {
+                if is_unset_id(&self.series.prepare) {
+                    self.after_timer(After::Prepare, ctx)
+                } else {
+                    let name = self.series.prepare.clone();
+                    let len = self.plain_length(&name);
+                    self.clip = Some(name);
+                    Self::timer(len.max(MIN_DELAY), After::Prepare)
+                }
+            }
+            After::Prepare => {
+                self.clip = None;
+                if self.series.aim_time > 0.0 && !is_unset_id(&self.series.aim_animation) {
+                    self.clip = Some(self.series.aim_animation.clone());
+                    Self::timer(self.series.aim_time, After::Aim)
+                } else {
+                    self.after_timer(After::Aim, ctx)
+                }
+            }
+            After::Aim => {
+                self.clip = None;
+                self.enter_shot(ctx)
+            }
+            After::ShotGap => self.play_shot(),
+            After::Reload => {
+                self.clip = None;
+                self.single_shot_finished(ctx)
+            }
+            After::Unprepare => {
+                self.clip = None;
+                self.enter_wait_after()
+            }
+            After::LeaveWait => Phase::Done,
+        }
+    }
+
+    /// `DoConsecutiveGenericShooting`.
+    fn enter_shot(&mut self, ctx: &ExecContext) -> Phase {
+        let angle = self.series.stop_angle;
+        if angle > 0.0 && ctx.foe_angle_deg.is_some_and(|a| a > angle) {
+            return self.enter_unprepare();
+        }
+        let Some(anim) = self.current_animation() else {
+            // "Shoot animation is not defined": the series ends.
+            return self.enter_unprepare();
+        };
+        let (length, _) = self.shot_timing(&anim);
+        match self.since_shot {
+            Some(since) if length > since => Self::timer(length - since, After::ShotGap),
+            _ => self.play_shot(),
+        }
+    }
+
+    fn current_animation(&self) -> Option<ShootAnim> {
+        let anims = &self.series.animations;
+        if anims.is_empty() {
+            return None;
+        }
+        let a = &anims[self.blasts_fired % anims.len()];
+        (self.blind || !is_unset_id(&a.id)).then(|| a.clone())
+    }
+
+    /// `(length of a shot, playing speed)` of `anim`.
+    fn shot_timing(&self, anim: &ShootAnim) -> (f32, f32) {
+        let clip_len = self.plain_length(&anim.id);
+        let length = if anim.period > 0.0 {
+            anim.period
+        } else if self.blind {
+            MIN_SHOOT_COOLDOWN
+        } else {
+            clip_len
+        };
+        let speed = if anim.period > 0.0 && anim.scale_speed && clip_len > 0.0 {
+            clip_len / anim.period
+        } else {
+            1.0
+        };
+        (length.max(MIN_DELAY), speed)
+    }
+
+    /// `PlayCGSAnim`: the shot's animation starts now.
+    fn play_shot(&mut self) -> Phase {
+        let Some(anim) = self.current_animation() else {
+            return self.enter_unprepare();
+        };
+        let (length, speed) = self.shot_timing(&anim);
+        self.since_shot = Some(0.0);
+        let picked: Option<PickedClip> = self.clips.as_ref().and_then(|t| t.plain(&anim.id));
+        self.clip = picked.as_ref().map(|p| p.clip.clone());
+        let events: Vec<Event> = if self.blind {
+            // No clip data: every blast leaves when the shot starts.
+            self.series
+                .blasts
+                .iter()
+                .map(|b| Event {
+                    at: 0.0,
+                    blast: b.id.clone(),
+                })
+                .collect()
+        } else {
+            picked
+                .iter()
+                .flat_map(|p| p.blasts.iter())
+                .filter(|e| e.kind == BlastKind::Shoot)
+                .map(|e| Event {
+                    at: e.seconds / speed,
+                    blast: e.id.clone(),
+                })
+                .collect()
+        };
+        self.shot_looping = anim.looping && !self.blind;
+        if self.shot_looping {
+            // A looping clip starts with the first shot and its events recur each pass.
+            if self.index == 0 {
+                let pass = picked.as_ref().map_or(length, |p| p.seconds / speed);
+                self.looping = Some(LoopClip {
+                    clock: 0.0,
+                    pass: pass.max(MIN_DELAY),
+                    events,
+                });
+            }
+            self.events = Vec::new();
+            self.index += 1;
+        } else {
+            self.events = events;
+        }
+        self.next_event = 0;
+        Phase::Shot { t: 0.0, length }
+    }
+
+    fn fire_events(&mut self, until: f32, fires: &mut Vec<Fire>) {
+        while let Some(e) = self.events.get(self.next_event)
+            && e.at <= until
+        {
+            let blast = e.blast.clone();
+            self.next_event += 1;
+            self.fire_blast(&blast, fires);
+        }
+    }
+
+    /// `OnAnimEventShootingBlast`: fire the blast named `id` (an unknown id does nothing).
+    fn fire_blast(&mut self, id: &str, fires: &mut Vec<Fire>) {
+        let Some(blast) = self.series.blasts.iter().find(|b| b.id == id) else {
+            return;
+        };
+        self.blasts_fired += 1;
+        if let Some(projectile) = blast.projectile {
+            fires.push(Fire::Shoot {
+                projectile,
+                blast_count: 1,
+            });
+        }
+    }
+
+    /// The shot's time is up (`OnCGSAnimFinished`, or the looping clip's tick).
+    fn shot_finished(&mut self, ctx: &ExecContext) -> Phase {
+        if !self.shot_looping {
+            self.index += 1;
+            if !is_unset_id(&self.series.consecutive_reload) {
+                let name = self.series.consecutive_reload.clone();
+                let len = self.plain_length(&name);
+                self.clip = Some(name);
+                return Self::timer(len.max(MIN_DELAY), After::Reload);
+            }
+        }
+        self.single_shot_finished(ctx)
+    }
+
+    /// `OnSingleShootFinished`.
+    fn single_shot_finished(&mut self, ctx: &ExecContext) -> Phase {
+        if self.index >= self.count {
+            self.enter_unprepare()
+        } else {
+            self.enter_shot(ctx)
+        }
+    }
+
+    /// `UnprepareCGS`.
+    fn enter_unprepare(&mut self) -> Phase {
+        self.looping = None;
+        self.events.clear();
+        self.clip = None;
+        let lerp = self.clips.as_ref().map_or(0.0, |t| t.lerp());
+        let leave = if !is_unset_id(&self.series.prepare) && self.series.unprepare_inverted {
+            Some(self.series.prepare.clone())
+        } else if !is_unset_id(&self.series.reload) {
+            Some(self.series.reload.clone())
+        } else {
+            None
+        };
+        match leave {
+            Some(name) => {
+                let len = self.plain_length(&name);
+                self.clip = Some(name);
+                Self::timer((len - lerp).max(MIN_DELAY), After::Unprepare)
+            }
+            None => self.enter_wait_after(),
+        }
+    }
+
+    /// `OnCGSFinished`: `sp_fWaitAfterShooting`, then the behaviour is over.
+    fn enter_wait_after(&mut self) -> Phase {
+        if self.series.wait_after > 0.0 {
+            Self::timer(self.series.wait_after, After::LeaveWait)
+        } else {
+            Phase::Done
+        }
+    }
+
+    /// The length of the clip called `name`, 0 when the model lacks it or has not been read.
+    fn plain_length(&self, name: &str) -> f32 {
+        self.clips
+            .as_ref()
+            .and_then(|t| t.plain(name))
+            .map_or(0.0, |p| p.seconds)
+    }
+}
+
+#[cfg(test)]
+#[path = "attack_run_tests.rs"]
+mod tests;
