@@ -18,7 +18,7 @@
 //!   execution reports failure. The instance handler uses the random number drawn when the
 //!   situation was built; the behaviour search uses a **second, fresh** draw (the brain draws one
 //!   in the situation cache and again when it starts the character action).
-//! * **One list** ([`select_in_handler`]): every action is evaluated, none skipped after a
+//! * **One list** (`select_in_handler`): every action is evaluated, none skipped after a
 //!   success. An action drops out when its validity term fails (`IsValid XOR vt_bNotTrue`) or when
 //!   its weight is not above zero after the weight is multiplied by its optional health, distance
 //!   and area-ratio graphs. A matching list that is empty, or whose survivors weigh nothing, ends
