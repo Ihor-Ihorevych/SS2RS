@@ -271,7 +271,7 @@ impl GameplayWorld {
     }
 
     /// Read the model clips of every static model some script starts an animation on (the static
-    /// walk of the scripts' own programs, [`Self::animation_targets`]) through `vfs`, so that
+    /// walk of the scripts' own programs, `animation_targets`) through `vfs`, so that
     /// `PlayAnimWait` and `PlayAnimNLoops` last the clip's real time. Call it **after**
     /// [`Self::resolve_macro_files`] and before the scripts boot (the first update); characters'
     /// models are read by [`Self::resolve_enemy_attacks`].
