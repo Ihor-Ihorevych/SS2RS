@@ -64,6 +64,8 @@ struct Ours {
     first_pos: Vec3,
     last_pos: Vec3,
     seen: bool,
+    /// It ran a real `.cb` behaviour (T09-063), not the two-band stand-in.
+    brain: bool,
 }
 
 /// Runs the comparison and returns the report's text. `data` is the game folder (`--data`, else
@@ -146,6 +148,7 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
                     first_pos: p.position,
                     last_pos: p.position,
                     seen: false,
+                    brain: p.brain.is_some(),
                 });
                 ours.len() - 1
             });
@@ -253,6 +256,16 @@ Our level was started at chapter `{chapter}` (the chapter nearest the original p
             session.gameplay().chapter_shut_down_count()
         );
     }
+    let enemies = ours
+        .iter()
+        .filter(|e| role_of(e.params.as_deref()) == Role::Enemy);
+    let _ = writeln!(
+        report,
+        "
+Of the {} enemies we saw alive, {} ran their real `.cb` behaviour (bands, weighted actions, the band's own think period) and the rest the two-band melee/shoot stand-in.",
+        enemies.clone().count(),
+        enemies.filter(|e| e.brain).count()
+    );
     report.push_str(&scripts_section(session.gameplay()));
     for (file, text) in [
         ("steps.csv", &steps),

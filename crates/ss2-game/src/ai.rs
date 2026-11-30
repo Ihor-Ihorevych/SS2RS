@@ -5,7 +5,11 @@
 //! (`crate::movers`) and the mover-selection/keep rules**, replacing the original slice's
 //! hard-coded straight-line chase; **T09-044 adds the real action selection**
 //! (`crate::action_select`: weighted draw, validity terms, the three handler levels, the think
-//! period), called from [`step_gated`] at every attack think point. Still missing: navmesh
+//! period), called from [`step_gated`] at every attack think point; **T09-063 feeds it the real
+//! `.cb` behaviour** (`crate::behavior`, `crate::brain`): the per-state, per-medium band lists
+//! for [`band_lookup`], the real handlers, and the band's own think period through
+//! [`step_thinking`]; the two-band melee/shoot list built from the `.ep` record is only the
+//! fallback for a puppet without a loadable `.cb`. Still missing: navmesh
 //! steering, patrol/tactics and aggro/leash across co-op players (T09-045/046/047); still **no
 //! navmesh**, so every mover below walks straight at its own goal point regardless of obstacles.
 //!
@@ -149,6 +153,25 @@ pub enum BandId {
     Melee,
     /// The shooting process's own band (`crate::enemy_attacks::ShootAttack`).
     Shoot,
+    /// A band of a real `.cb` behaviour (T09-063): the index of its `cba_idArea` identifier in
+    /// the behaviour's own interned name table (`crate::behavior::CompiledBehavior::area_name`),
+    /// so two bands of different states or media with the same name are the **same area**
+    /// (`brain-movement.md` section 2.5: the identifier is compared, not the band).
+    Area(u16),
+}
+
+impl BandId {
+    /// A stable number for the action-selection record's area id
+    /// (`crate::action_select::Situation::area`): `0` and `1` for the two stand-in bands,
+    /// `2 + index` for a real one.
+    #[must_use]
+    pub fn raw(self) -> u32 {
+        match self {
+            Self::Melee => 0,
+            Self::Shoot => 1,
+            Self::Area(i) => 2 + u32::from(i),
+        }
+    }
 }
 
 /// `MoveCharacter`'s own `MoverReason` (`brain-movement.md` section 1/3.1). Only
@@ -273,6 +296,14 @@ pub struct Blackboard {
     /// `crate::action_select::ActionRng`), created from its entity id on the first think point so a
     /// replay draws the same numbers however many other puppets think.
     pub action_rng: Option<crate::action_select::ActionRng>,
+    /// The index of the puppet's current `.cb` state in its behaviour's state list
+    /// (`en_idState`; T09-063, `crate::behavior`); `0` for a puppet with no behaviour. Set from
+    /// the placed puppet's default state when the behaviour is attached and changed by a
+    /// `SBAChangeState` action.
+    pub state: u16,
+    /// The AI-clock time the current `.cb` state began (`en_tmAIStateStarted`): what the
+    /// `CBAVTCurrentStateDuration` term measures.
+    pub state_started: f32,
 }
 
 impl Blackboard {
@@ -351,6 +382,22 @@ impl Blackboard {
         now: f32,
         puppet_rnd: f32,
     ) {
+        self.observe_band_with(matched, distance, now, puppet_rnd, None);
+    }
+
+    /// [`Self::observe_band`] with the mover supplied by a real behaviour (T09-063): `mover` is
+    /// what the new band's own `cba_pmcMoveCharacter` maps to (`TowardsFoe` for a band without
+    /// one or for no band, `brain-movement.md` section 3.2), used instead of
+    /// [`crate::movers::default_mover_for_band`]'s stand-in rule exactly when the band
+    /// identifier changes.
+    pub fn observe_band_with(
+        &mut self,
+        matched: Option<BandMatch<BandId>>,
+        distance: f32,
+        now: f32,
+        puppet_rnd: f32,
+        mover: Option<crate::movers::MoverKind>,
+    ) {
         let new_id = matched.map(|m| m.id);
         if new_id != self.band {
             self.band = new_id;
@@ -360,7 +407,8 @@ impl Blackboard {
                 MoverReason::None
             };
             self.mover_started = now;
-            self.mover = crate::movers::default_mover_for_band(new_id, puppet_rnd);
+            self.mover =
+                mover.unwrap_or_else(|| crate::movers::default_mover_for_band(new_id, puppet_rnd));
         }
         match matched {
             Some(m) if distance >= 0.0 => {
@@ -626,8 +674,9 @@ pub fn step(
 /// *started*. `true` fires the attack; `false` (nothing chosen, "do nothing", a pass-on that found
 /// nothing, a refusal) fires nothing. Either way the pacing timer restarts, as in the original,
 /// where a failed search only restarts the action timer (`behavior-action-choice.md` section 2).
-/// The restart uses [`Engagement::attack_cooldown`] as the think period: **provisional**, since the
-/// real period is the band's own graph, which needs the `.cb` reader (T09-063).
+/// The restart uses [`Engagement::attack_cooldown`] as the think period: **provisional** for the
+/// stand-in bands; a puppet with a real `.cb` behaviour paces itself with the band's own period
+/// graph through [`step_thinking`] (T09-063).
 #[must_use]
 pub fn step_gated(
     state: &mut AiState,
@@ -637,6 +686,43 @@ pub fn step_gated(
     engagement: &Engagement,
     dt: f32,
     think: &mut dyn FnMut() -> bool,
+) -> (Vec3, bool) {
+    step_thinking(
+        state,
+        position,
+        target,
+        steering,
+        engagement,
+        dt,
+        &mut || ThinkResult {
+            started: think(),
+            next_think: None,
+        },
+    )
+}
+
+/// What a think point answers to [`step_thinking`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThinkResult {
+    /// An action started (`HandleAIMoment`'s answer): the attack fires.
+    pub started: bool,
+    /// Seconds until the next think point, when the caller knows better than
+    /// [`Engagement::attack_cooldown`] (T09-063: the band's own think period, or a started
+    /// action's duration). `None` keeps the engagement's provisional cooldown.
+    pub next_think: Option<f32>,
+}
+
+/// [`step_gated`] whose think point also says when the next one is due (T09-063; the band's
+/// real period graph, `behavior-action-choice.md` section 7).
+#[must_use]
+pub fn step_thinking(
+    state: &mut AiState,
+    position: Vec3,
+    target: Option<Vec3>,
+    steering: &Steering,
+    engagement: &Engagement,
+    dt: f32,
+    think: &mut dyn FnMut() -> ThinkResult,
 ) -> (Vec3, bool) {
     if !dt.is_finite() || dt <= 0.0 || !position.is_finite() {
         return (position, false);
@@ -657,7 +743,11 @@ pub fn step_gated(
         state.attack_cooldown -= dt;
         if state.attack_cooldown <= 0.0 {
             state.attack_cooldown = engagement.attack_cooldown;
-            fired = think();
+            let result = think();
+            if let Some(next) = result.next_think {
+                state.attack_cooldown = next;
+            }
+            fired = result.started;
         }
     } else {
         state.phase = AiPhase::Chase;

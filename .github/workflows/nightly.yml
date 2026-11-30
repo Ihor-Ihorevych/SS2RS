@@ -51,6 +51,7 @@ jobs:
           - format_tex
           - format_bmf
           - format_ans
+          - format_cb
           - format_ep
           - format_fnt
           - format_fx
