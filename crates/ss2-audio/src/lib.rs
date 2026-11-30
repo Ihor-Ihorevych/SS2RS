@@ -2,17 +2,30 @@
 //!
 //! Today this crate holds the **mixer core** (`mixer`: voices, buses, ducking, voice management, an offline renderer), WAV writing for it
 //! (`wav`), a tolerance for golden-audio tests (`compare`) and the **decoders** (`decode`: WAV and Ogg Vorbis, T06-002, `docs/AUDIO_DECODERS.md`). See
-//! `docs/MIXER.md`. The output device (T06-001) and the rest of the track are not built.
+//! `docs/MIXER.md`. The **output device and the mixer thread** (`device`, `engine`, `resample`, `ring`: T06-001, `docs/AUDIO_DEVICE.md`)
+//! drive the mixer from a `cpal` stream, or from a headless null device. The rest of the track is not built.
 
 pub mod compare;
 pub mod decode;
+pub mod device;
+pub mod engine;
 pub mod mixer;
+pub mod resample;
+pub mod ring;
 pub mod wav;
 
 #[cfg(test)]
 mod decode_tests;
 
 pub use compare::{AudioDiff, AudioTolerance, compare};
+pub use device::{
+    CpalBackend, DeviceCounters, DeviceError, DeviceHealth, DeviceRequest, NullBackend, NullDevice,
+    OpenedDevice, OutputBackend,
+};
+pub use engine::{
+    AudioEngine, DeviceState, EngineConfig, EngineStatus, ORIGINAL_MAX_SOUNDS, ORIGINAL_MIX_RATE,
+};
 pub use mixer::{
     Ducking, Mixer, MixerConfig, MixerStats, SampleBuffer, VoiceState, render_offline,
 };
+pub use resample::Resampler;

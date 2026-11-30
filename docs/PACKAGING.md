@@ -71,8 +71,9 @@ only sees git paths, so this needs either a temporary git index holding the pack
 
 ### 2.1 Linux containers: design points (PROPOSED, nothing built)
 
-- **AppImage:** the Linux build links `gilrs` (gamepad), and `release.yml` installs `libudev-dev` to
-  build. Whether the binary needs `libudev` at run time, and whether to bundle it, is not checked.
+- **AppImage:** the Linux build links `gilrs` (gamepad) and, through `cpal`, ALSA (audio output), and `release.yml` installs
+  `libudev-dev` and `libasound2-dev` to build. Whether the binary needs `libudev` and `libasound` at run time, and whether to bundle
+  them, is not checked.
   Test on a clean system.
 - **Flatpak:** the sandbox denies arbitrary folder access. The engine must read a folder the player
   picks. Use the file-chooser portal (access only to the picked folder, fits T10-019) or an explicit

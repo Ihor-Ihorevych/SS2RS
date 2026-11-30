@@ -1076,3 +1076,25 @@ fn a_golden_scene_matches_what_the_arithmetic_predicts() {
     let diff = compare(&out[2 * skip..], &expected).unwrap();
     assert!(AudioTolerance::default().accepts(&diff), "{diff:?}");
 }
+
+#[test]
+fn a_voice_can_be_started_under_an_id_the_caller_chose() {
+    let mut m = mixer_with(8);
+    m.add_sound(id(1), constant(0.5, 4_800));
+    let chosen = m.play_as(VoiceId(40), id(1), &PlayParams::sfx()).unwrap();
+    assert_eq!(chosen, VoiceId(40));
+    assert!(m.is_playing(VoiceId(40)));
+    // Ids from `play` stay above it, so the two ways of starting a voice never collide.
+    let next = m.play(id(1), &PlayParams::sfx()).unwrap();
+    assert!(next.0 > 40, "{next:?}");
+    // An id in use, and the id 0 that no voice has, are refused.
+    assert!(m.play_as(VoiceId(40), id(1), &PlayParams::sfx()).is_err());
+    assert!(m.play_as(VoiceId(0), id(1), &PlayParams::sfx()).is_err());
+    // The same checks as `play`.
+    assert!(m.play_as(VoiceId(50), id(9), &PlayParams::sfx()).is_err());
+    assert!(
+        m.play_as(VoiceId(51), id(1), &PlayParams::sfx().with_volume(f32::NAN))
+            .is_err()
+    );
+    assert_eq!(m.voice_count(), 2);
+}
