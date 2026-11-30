@@ -825,6 +825,16 @@ impl App {
             Some(Phase::Playing(playing)) if self.state.scene == Scene::Playing => {
                 let input = self.controls.frame(dt);
                 playing.session.update(&input, dt);
+                // T09-073: lines a level script made the player say (`SayNetricsa`/`SayPlayer`):
+                // this build has no text HUD for them yet, so they go to the log.
+                for line in playing.session.gameplay_mut().take_script_messages() {
+                    tracing::info!(
+                        speaker = ?line.speaker,
+                        text = %line.text,
+                        stay = line.stay,
+                        "script message"
+                    );
+                }
                 // T09-054: with lives on by default, a game over leaves the player dead with no
                 // way to act until one of the game-over screen's own choices is picked
                 // (`App::continue_after_game_over`/`App::restart_level`, `MenuCommand`

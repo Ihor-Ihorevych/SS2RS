@@ -3284,7 +3284,7 @@ mod macro_census {
 
     use ss2_sim::wld_macro::{BoolExpr, MacroBlock, MacroProgram, MacroStatement, ObjExpr};
 
-    const SUPPORTED_ACTIONS: [&str; 9] = [
+    const SUPPORTED_ACTIONS: [&str; 27] = [
         "Recharge",
         "Deactivate",
         "RegisterCustomDetection",
@@ -3295,6 +3295,26 @@ mod macro_census {
         "SpawnMaintainGroup",
         "RespawnByGroup",
         "SpawnOne",
+        // T09-073 (by name only: some of these also exist on classes this slice does not
+        // model, e.g. `Start`/`Stop`/`PlayAnim*` on cameras and static models):
+        "PlayAnim",
+        "PlayAnimWait",
+        "PlayAnimLoop",
+        "Start",
+        "Stop",
+        "Activate",
+        "MarkDone",
+        "MarkFulfilled",
+        "SetCurrentBeacon",
+        "AddBeacon",
+        "SayNetricsa",
+        "SayPlayer",
+        "ShowNetricsaIcon",
+        "HideNetricsaIcon",
+        "EnableUsage",
+        "PlayOnce",
+        "PlayLooping",
+        "StopLooping",
     ];
     const SUPPORTED_CALLS: [&str; 7] = [
         "GetLastActivator",
@@ -3553,6 +3573,46 @@ fn macro_scripts_over_the_campaign_load_boot_and_count_unsupported_commands() {
         "scripts should name the large majority of spawners across the whole campaign"
     );
 
+    // T09-073: the level-flow commands (`crate::entities::level_flow`). What remains under these
+    // names at runtime belongs to classes this slice does not model (cameras, static models and
+    // puppets for `PlayAnim*`, `PlayOnceWait`, barrier/force fields).
+    let flow_names = [
+        "PlayAnim",
+        "PlayAnimWait",
+        "PlayAnimLoop",
+        "Start",
+        "Stop",
+        "Activate",
+        "MarkDone",
+        "MarkFulfilled",
+        "SetCurrentBeacon",
+        "AddBeacon",
+        "SayNetricsa",
+        "SayPlayer",
+        "ShowNetricsaIcon",
+        "HideNetricsaIcon",
+        "EnableUsage",
+        "PlayOnce",
+        "PlayLooping",
+        "StopLooping",
+        "PlayOnceWait",
+        "Enable",
+        "Disable",
+    ];
+    let flow_left: usize = flow_names
+        .iter()
+        .map(|n| runtime.get(&format!("Action {n}")).copied().unwrap_or(0))
+        .sum();
+    for n in flow_names {
+        let c = runtime.get(&format!("Action {n}")).copied().unwrap_or(0);
+        if c > 0 {
+            eprintln!("T09-073: Action {n} still unsupported at runtime: {c}");
+        }
+    }
+    eprintln!(
+        "T09-073: level-flow commands still unsupported at runtime: {flow_left} (216 before          T09-073 on the same names; run-time unsupported total {})",
+        runtime.values().sum::<usize>()
+    );
     // T09-071: `GetClosestPlayer`/`GetAllPlayersInRange`/`GetCharacters` were T09-070's own next
     // runtime-unsupported commands after the spawner ones (`docs/roadmap/T09-gameplay.md`'s
     // T09-071 line); `WorldHost::call` answers all three unconditionally (no `?` on the target),
@@ -4127,6 +4187,26 @@ fn a_placed_item_a_spawner_owns_is_not_a_live_pickup() {
     world.spawn_records(&[owned, free]);
     assert_eq!(world.item_count(), 1);
     assert_eq!(world.dormant_item_templates(), 1);
+}
+
+/// A placed prop a spawner owns (`SPropEntity.50`, or the multi-spawner flag `.52`) is a template
+/// too; a free prop is not counted.
+#[test]
+fn a_placed_prop_a_spawner_owns_is_counted_as_a_dormant_template() {
+    let mut world = GameplayWorld::new();
+    let owned =
+        Record::new(400, "SPropEntity").member("SPropEntity", "50", RecordValue::Ref(Some(999)));
+    let multi = Record::new(401, "SPropEntity").member("SPropEntity", "52", RecordValue::Int(1));
+    let free = Record::new(402, "SPropEntity").member("SPropEntity", "50", RecordValue::Ref(None));
+    // A puppet's `.50` is not a spawner link: only the prop class reads that number as one.
+    let not_a_prop = puppet_record(403, 100, 100, 0, 0).member(
+        "SPuppetEntity",
+        "50",
+        RecordValue::Ref(Some(999)),
+    );
+    world.spawn_records(&[owned, multi, free, not_a_prop]);
+    assert_eq!(world.dormant_prop_templates(), 2);
+    assert_eq!(world.dormant_puppet_templates(), 0);
 }
 
 // ---- T07-057: animated mover envelopes and parenting -------------------------------------------
