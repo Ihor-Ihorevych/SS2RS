@@ -79,6 +79,9 @@ use crate::kill_score;
 #[cfg(test)]
 use crate::macros::MacroValue;
 use crate::macros::{MacroLoadReport, MacroRuntime};
+use crate::mechanisms::{DoorRuntime, MoverRuntime};
+#[cfg(test)]
+use crate::mechanisms::{DoorState, MoverState};
 use crate::player::PlayerVitals;
 use crate::projectile::{DamageHit, DamageTarget, TargetId};
 use crate::puppet_anim::{self, AnimIntent, AttackFireKind};
@@ -860,6 +863,10 @@ pub struct GameClasses {
     /// `SLocatorEntity` (T09-071, `docs/re/mechanism-classes-triggers.md`): the level's named
     /// volumes, `IsInside`'s own real target.
     pub locator: ClassId,
+    /// `SDoorEntity` (T07-012, `crate::mechanisms` module docs).
+    pub door: ClassId,
+    /// `SAnimatedMoverEntity` (T07-012, `crate::mechanisms` module docs).
+    pub mover: ClassId,
 }
 
 fn base_desc(name: &str) -> ClassDesc {
@@ -1086,6 +1093,42 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
         classes.register(spec)?
     };
 
+    // T07-012 (`crate::mechanisms` module docs; `docs/re/mechanism-classes-movers.md` section 2,
+    // `docs/re/door-mover-rules.md` sections 2/4): `ep_fClosingDelayTime`/`ep_bLocked`/
+    // `ep_bPlayersOnly`/`ep_idOpenAnim` are plain scalars the generic binding machinery reads
+    // straight off `CDoorProperties`; the detection hull's own shape (`en_phuDetectionArea`) is
+    // not a scalar this system has a shape for (same reason as the detector's own primitive,
+    // `detector_radius_from_record` above) — `spawn_records` below gives every door a plain
+    // sphere instead, like [`crate::triggers::DEFAULT_TRIGGER_RADIUS`].
+    let door = {
+        let desc = base_desc("SDoorEntity")
+            .property(PropertyDesc::new("closing_delay", PropertyType::F32))
+            .property(PropertyDesc::new("locked", PropertyType::Bool))
+            .property(PropertyDesc::new("players_only", PropertyType::Bool))
+            .property(PropertyDesc::new("open_anim", PropertyType::Text));
+        let spec = bind_common(ClassSpec::new(desc))
+            .bind("closing_delay", MemberKey::named("SDoorProperties", "8"))
+            .bind("locked", MemberKey::named("SDoorProperties", "13"))
+            .bind("players_only", MemberKey::named("SDoorProperties", "17"))
+            .bind("open_anim", MemberKey::named("SDoorProperties", "9"));
+        classes.register(spec)?
+    };
+
+    // T07-012 (`crate::mechanisms` module docs; `docs/re/mechanism-classes-movers.md` section 3):
+    // `SAnimatedMoverProperties` has only 3 members; `ep_idAnimation` (the default animation's own
+    // identifier, resolved to text the same way a door's `ep_idOpenAnim` is) is the one this
+    // module reads, for the data-gated "how many resolve an animation" count — the mover is
+    // model-less (module docs), so nothing else here needs a model-shaped property.
+    let mover = {
+        let desc = base_desc("SAnimatedMoverEntity")
+            .property(PropertyDesc::new("animation", PropertyType::Text));
+        let spec = bind_common(ClassSpec::new(desc)).bind(
+            "animation",
+            MemberKey::named("SAnimatedMoverProperties", "1"),
+        );
+        classes.register(spec)?
+    };
+
     // T09-018 (`docs/re/mechanism-classes-spawners.md` section 2): `SSpawnerEntity` has no
     // editor property record of its own (`wld_records` module docs: "spawners ... have only
     // [the entity object's members]") — the design numbers below are the entity's own runtime
@@ -1126,6 +1169,8 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
         detector,
         spawner,
         locator,
+        door,
+        mover,
     })
 }
 
@@ -1179,6 +1224,18 @@ fn locator_stretch_from_record(record: &Record) -> Option<Vec3> {
 /// **Chosen** (like [`crate::triggers::DEFAULT_TRIGGER_RADIUS`]): a locator record with no usable
 /// `ep_vStretch` gets a small box rather than a zero-size point nothing could ever be "inside".
 const DEFAULT_LOCATOR_STRETCH: Vec3 = Vec3::new(1.5, 1.5, 1.5);
+
+/// **Chosen** (T07-012, `crate::mechanisms` module docs): a door's own detection hull, read as a
+/// plain sphere around its placement — the real box (extra area, safety offset, front/back,
+/// `docs/re/door-mover-rules.md` section 7) is `docs/re/wld-physics.md`'s own open question
+/// (T01-306). Big enough to reach a player walking up to an average doorway before they touch its
+/// (also simplified) box collider.
+const DOOR_DETECTION_RADIUS: f32 = 1.6;
+
+/// **Chosen** (T07-012): half-extents of a door's own labelled-simplified box collider (module
+/// docs on [`crate::mechanisms::DoorRuntime::blocking`]) — a generic doorway-sized slab, since
+/// this crate has no model bounds to read.
+const DOOR_COLLIDER_HALF_EXTENTS: Vec3 = Vec3::new(1.0, 1.1, 0.15);
 
 /// `SLocatorEntity` (T09-071, `docs/re/mechanism-classes-triggers.md`): a named volume `IsInside`
 /// tests a point against. **Not modelled**: the real test is against an *oriented* box (the
@@ -1310,6 +1367,24 @@ pub struct GameplayWorld {
     /// Every spawned `SLocatorEntity` (T09-071, [`LocatorVolume`] module docs): `IsInside`'s own
     /// real target.
     locators: BTreeMap<EntityId, LocatorVolume>,
+    /// Every spawned `SDoorEntity` (T07-012, `crate::mechanisms` module docs), keyed by its own
+    /// entity.
+    doors: BTreeMap<EntityId, DoorRuntime>,
+    /// Each door's own world placement (position only: the proximity test and, for `ss2-app`, the
+    /// render transform) and half-extents of its labelled-simplified box collider (module docs on
+    /// [`DoorRuntime::blocking`]).
+    door_placements: BTreeMap<EntityId, Vec3>,
+    /// Whether closed doors get a collider ([`Self::set_door_collision`]). Off by default: doors
+    /// are not drawn yet (T07-055), and an invisible slab in a doorway the player can see
+    /// through would block them for no visible reason.
+    door_collision: bool,
+    /// How many spawned doors had a non-empty `ep_idOpenAnim` (the data-gated "how many resolve
+    /// their animation" count, module docs: this crate cannot load the model itself).
+    doors_with_open_anim: usize,
+    /// Every spawned `SAnimatedMoverEntity` (T07-012), keyed by its own entity.
+    movers: BTreeMap<EntityId, MoverRuntime>,
+    /// How many spawned movers had a non-empty `ep_idAnimation`.
+    movers_with_animation: usize,
 }
 
 /// The fixed tick rate [`TriggerRouter::think`]/[`TriggerRouter::send_after`] convert a delay's
@@ -1360,6 +1435,12 @@ impl GameplayWorld {
             spawners_auto_triggered: 0,
             players: BTreeMap::new(),
             locators: BTreeMap::new(),
+            doors: BTreeMap::new(),
+            door_placements: BTreeMap::new(),
+            door_collision: false,
+            doors_with_open_anim: 0,
+            movers: BTreeMap::new(),
+            movers_with_animation: 0,
         }
     }
 
@@ -1621,6 +1702,69 @@ impl GameplayWorld {
                     sphere,
                 },
             );
+        }
+        // T07-012 (`crate::mechanisms` module docs): collect every spawned `SDoorEntity` into its
+        // own [`crate::mechanisms::DoorRuntime`], and a sphere trigger area for its detection hull
+        // (module docs on the box's own geometry being an open question, T01-306) — reusing
+        // `self.triggers`'s own router exactly like a `CDetectorAreaEntity` (T09-021 module docs),
+        // targeted at the door itself so `Self::classify_delivered` can route a delivered
+        // `GameEvent::Trigger` straight into [`Self::door_touch`], the same path a script-bound
+        // detector's own "notify this entity" already takes.
+        let door_class = self.classes.door;
+        for (_record, &(_, id)) in records.iter().zip(report.entities.iter()) {
+            let Some(id) = id else { continue };
+            let is_door = self
+                .model
+                .world()
+                .class_of(id)
+                .is_ok_and(|c| registry.is_a(c, door_class));
+            if !is_door {
+                continue;
+            }
+            let transform = self
+                .model
+                .world_transform(id)
+                .unwrap_or(Transform::IDENTITY);
+            let position = Vec3::new(
+                transform.translation[0],
+                transform.translation[1],
+                transform.translation[2],
+            );
+            let locked = matches!(self.model.get(id, "locked"), Ok(PropertyValue::Bool(true)));
+            let closing_delay = self.property_f32(id, "closing_delay");
+            let players_only = matches!(
+                self.model.get(id, "players_only"),
+                Ok(PropertyValue::Bool(true))
+            );
+            if self.property_text(id, "open_anim").is_some() {
+                self.doors_with_open_anim += 1;
+            }
+            self.doors
+                .insert(id, DoorRuntime::new(locked, closing_delay, players_only));
+            self.door_placements.insert(id, position);
+            let mut area = TriggerArea::new(position, DOOR_DETECTION_RADIUS);
+            area.target = Some(id);
+            area.players_only = players_only;
+            self.triggers.add_area(id, area);
+        }
+        // T07-012: collect every spawned `SAnimatedMoverEntity` into its own
+        // [`crate::mechanisms::MoverRuntime`] — model-less (module docs), so nothing to place or
+        // collide here; `OnTrigger`'s own wiring is `Self::classify_delivered`, same as a door's.
+        let mover_class = self.classes.mover;
+        for (_record, &(_, id)) in records.iter().zip(report.entities.iter()) {
+            let Some(id) = id else { continue };
+            let is_mover = self
+                .model
+                .world()
+                .class_of(id)
+                .is_ok_and(|c| registry.is_a(c, mover_class));
+            if !is_mover {
+                continue;
+            }
+            if self.property_text(id, "animation").is_some() {
+                self.movers_with_animation += 1;
+            }
+            self.movers.insert(id, MoverRuntime::new());
         }
         // T09-018 (`docs/re/mechanism-classes-spawners.md`): collect every spawned `SSpawnerEntity`
         // into its own setup, ready for a script's `SpawnSimple` (`Self::trigger_spawner_simple`,
@@ -2160,6 +2304,10 @@ impl GameplayWorld {
                 position: p.position,
                 material: PhysMaterialId::default(),
             })
+            // T07-012: a closed (or mid-swing) door's own box collider, module docs on
+            // [`Self::door_colliders`] — the same `QueryWorld::set_dynamic` call a caller already
+            // makes from this method clears a door's collision once it is fully open.
+            .chain(self.door_colliders())
             .collect()
     }
 
@@ -2441,6 +2589,16 @@ impl GameplayWorld {
     fn classify_delivered(&mut self, delivered: &[GameEvent]) {
         for event in delivered {
             match event {
+                // T07-012: a door's own detection-hull area targets itself (`spawn_records`), and
+                // any other trigger area/script bound to a door or mover now actually acts on it
+                // — `OnHullTouched`/`OnTrigger` (`crate::mechanisms` module docs) — instead of
+                // only being counted as unsupported.
+                GameEvent::Trigger { target, .. } if self.doors.contains_key(target) => {
+                    self.door_touch(*target);
+                }
+                GameEvent::Trigger { target, .. } if self.movers.contains_key(target) => {
+                    self.mover_on_trigger(*target);
+                }
                 GameEvent::Trigger { target, .. } => {
                     let name = self
                         .model
@@ -2458,6 +2616,172 @@ impl GameplayWorld {
                 }
             }
         }
+    }
+
+    // ---- T07-012: mechanisms (doors and animated movers) --------------------------------------
+    // `crate::mechanisms` module docs: design, scope, what is simplified.
+
+    /// Every spawned door, by entity.
+    pub fn doors(&self) -> impl Iterator<Item = (EntityId, &DoorRuntime)> + '_ {
+        self.doors.iter().map(|(&id, d)| (id, d))
+    }
+
+    /// How many `SDoorEntity` placements were spawned.
+    #[must_use]
+    pub fn door_count(&self) -> usize {
+        self.doors.len()
+    }
+
+    /// How many spawned doors had a non-empty `ep_idOpenAnim` (the data-gated "resolves its
+    /// animation" count, module docs: by record property, not by actually loading a model).
+    #[must_use]
+    pub fn doors_with_open_anim(&self) -> usize {
+        self.doors_with_open_anim
+    }
+
+    /// The door spawned as `id`, if any.
+    #[must_use]
+    pub fn door(&self, id: EntityId) -> Option<&DoorRuntime> {
+        self.doors.get(&id)
+    }
+
+    /// `OnHullTouched` (`door-mover-rules.md` section 4) on the door spawned as `id`; does
+    /// nothing for any other entity.
+    pub fn door_touch(&mut self, id: EntityId) {
+        if let Some(door) = self.doors.get_mut(&id) {
+            door.touch();
+        }
+    }
+
+    /// `Open`/`AssureOpened` (section 4).
+    pub fn door_open(&mut self, id: EntityId) {
+        if let Some(door) = self.doors.get_mut(&id) {
+            door.script_open();
+        }
+    }
+
+    /// `Lock`/`AssureLocked` (section 4).
+    pub fn door_lock(&mut self, id: EntityId) {
+        if let Some(door) = self.doors.get_mut(&id) {
+            door.script_lock();
+        }
+    }
+
+    /// `Unlock` (section 4).
+    pub fn door_unlock(&mut self, id: EntityId) {
+        if let Some(door) = self.doors.get_mut(&id) {
+            door.script_unlock();
+        }
+    }
+
+    /// Overwrite door `id`'s own open-animation length once a caller (`ss2-app`, which can load
+    /// the real model) has resolved it (`crate::mechanisms` module docs on
+    /// [`DoorRuntime::anim_len`]'s own placeholder) — mid-move, the door keeps its current
+    /// [`DoorRuntime::openness`], only the rate changes (no snap).
+    pub fn set_door_anim_len(&mut self, id: EntityId, seconds: f32) {
+        if seconds.is_finite()
+            && seconds > 0.0
+            && let Some(door) = self.doors.get_mut(&id)
+        {
+            door.anim_len = seconds;
+        }
+    }
+
+    /// Every spawned mover, by entity.
+    pub fn movers(&self) -> impl Iterator<Item = (EntityId, &MoverRuntime)> + '_ {
+        self.movers.iter().map(|(&id, m)| (id, m))
+    }
+
+    /// How many `SAnimatedMoverEntity` placements were spawned.
+    #[must_use]
+    pub fn mover_count(&self) -> usize {
+        self.movers.len()
+    }
+
+    /// How many spawned movers had a non-empty `ep_idAnimation`.
+    #[must_use]
+    pub fn movers_with_animation(&self) -> usize {
+        self.movers_with_animation
+    }
+
+    /// The mover spawned as `id`, if any.
+    #[must_use]
+    pub fn mover(&self, id: EntityId) -> Option<&MoverRuntime> {
+        self.movers.get(&id)
+    }
+
+    /// `PlayAnim(id)`/`PlayAnimWait(id)` (section 8; module docs: the wait itself is not
+    /// suspended here) on the mover spawned as `target`, with `anim_len` seconds — a caller that
+    /// cannot resolve the real animation's length passes
+    /// [`crate::mechanisms::DEFAULT_MOVER_ANIM_LEN`].
+    pub fn mover_play(&mut self, target: EntityId, anim_len: f32) {
+        if let Some(mover) = self.movers.get_mut(&target) {
+            mover.play(anim_len);
+        }
+    }
+
+    /// `PlayAnimLoop(id)`/`Start(id)` (section 8).
+    pub fn mover_play_loop(&mut self, target: EntityId, anim_len: f32) {
+        if let Some(mover) = self.movers.get_mut(&target) {
+            mover.play_loop(anim_len);
+        }
+    }
+
+    /// `Stop` (section 8).
+    pub fn mover_stop(&mut self, target: EntityId) {
+        if let Some(mover) = self.movers.get_mut(&target) {
+            mover.stop();
+        }
+    }
+
+    /// `OnTrigger` (section 8) on the mover spawned as `id`; does nothing for any other entity.
+    pub fn mover_on_trigger(&mut self, id: EntityId) {
+        if let Some(mover) = self.movers.get_mut(&id) {
+            mover.on_trigger();
+        }
+    }
+
+    /// Advance every door's and mover's own state machine by `dt` seconds
+    /// (`crate::mechanisms::DoorRuntime::tick`/`MoverRuntime::tick`) — call every frame
+    /// ([`crate::play::PlaySession::update`]). Does nothing for a non-finite or negative `dt`.
+    pub fn think_mechanisms(&mut self, dt: f32) {
+        if !dt.is_finite() || dt < 0.0 {
+            return;
+        }
+        for door in self.doors.values_mut() {
+            door.tick(dt);
+        }
+        for mover in self.movers.values_mut() {
+            mover.tick(dt);
+        }
+    }
+
+    /// Turn door collision on or off (off by default, see the `door_collision` field): T07-055
+    /// turns it on once doors are drawn with their real model and bounds.
+    pub fn set_door_collision(&mut self, on: bool) {
+        self.door_collision = on;
+    }
+
+    /// Every closed-or-moving door's own labelled-simplified box collider (module docs on
+    /// [`DoorRuntime::blocking`]; `DOOR_COLLIDER_HALF_EXTENTS`), appended to
+    /// [`Self::colliders`]'s own puppet spheres — so a closed door blocks the walker and a fully
+    /// open one lets it through, through the very same `QueryWorld::set_dynamic` call.
+    fn door_colliders(&self) -> impl Iterator<Item = DynamicCollider> + '_ {
+        self.doors.iter().filter_map(|(&id, door)| {
+            if !self.door_collision || !door.blocking() {
+                return None;
+            }
+            let position = *self.door_placements.get(&id)?;
+            Some(DynamicCollider {
+                id: ColliderId(id.to_u64()),
+                layers: Layers::ALL,
+                shape: Shape::Box {
+                    half_extents: DOOR_COLLIDER_HALF_EXTENTS,
+                },
+                position,
+                material: PhysMaterialId::default(),
+            })
+        })
     }
 
     /// Schedule `event` for delivery `seconds` from now (`0.0`: as soon as the next
@@ -2961,6 +3285,18 @@ impl GameplayWorld {
         args: &[MacroValue],
     ) -> Option<MacroValue> {
         macro_glue::call_for_test(self, target, name, args)
+    }
+
+    /// Test-only: `crate::macros::MacroHost::action` through the real [`macro_glue::WorldHost`]
+    /// (T07-012), for a hand-built script action without booting a whole macro program.
+    #[cfg(test)]
+    pub(crate) fn action_for_test(
+        &mut self,
+        target: MacroValue,
+        name: &str,
+        args: &[MacroValue],
+    ) -> crate::macros::ActionOutcome {
+        macro_glue::action_for_test(self, target, name, args)
     }
 }
 

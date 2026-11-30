@@ -17,6 +17,7 @@ pub mod items;
 pub mod kill_score;
 pub mod level_progress;
 pub mod macros;
+pub mod mechanisms;
 pub mod movers;
 pub mod physics_debug;
 pub mod play;
