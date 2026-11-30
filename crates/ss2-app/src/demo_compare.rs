@@ -249,7 +249,8 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
         let _ = writeln!(
             report,
             "
-Our level was started at chapter `{chapter}` (the chapter nearest the original player's first position), and run for the {pre_roll:.2} s the original had run before the recording, our player walking a straight line from the chapter's start to the original's first position."
+Our level was started at chapter `{chapter}` (the chapter nearest the original player's first position), and run for the {pre_roll:.2} s the original had run before the recording, our player walking a straight line from the chapter's start to the original's first position. The boot rule left {} earlier-chapter entities (placed enemies, pickups, detector areas) shut down.",
+            session.gameplay().chapter_shut_down_count()
         );
     }
     report.push_str(&scripts_section(session.gameplay()));
