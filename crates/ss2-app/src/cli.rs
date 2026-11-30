@@ -35,6 +35,47 @@ pub enum Mode {
         size: (u32, u32),
         data: Option<PathBuf>,
     },
+    /// Replay an original demo's player path in our engine and write the comparison (T11-017).
+    DemoCompare {
+        demo: PathBuf,
+        out: Option<PathBuf>,
+        data: Option<PathBuf>,
+    },
+}
+
+/// `--demo-compare FILE [--out DIR] [--data DIR | --data=DIR]`.
+fn parse_demo_compare(mut it: impl Iterator<Item = String>) -> Result<Mode, String> {
+    let demo = PathBuf::from(it.next().ok_or_else(|| {
+        format!(
+            "--demo-compare needs a demo file
+{USAGE}"
+        )
+    })?);
+    let (mut out, mut data) = (None, None);
+    while let Some(arg) = it.next() {
+        let mut value = |name: &str| {
+            it.next().ok_or_else(|| {
+                format!(
+                    "{name} needs a value
+{USAGE}"
+                )
+            })
+        };
+        match arg.as_str() {
+            "--out" => out = Some(PathBuf::from(value("--out")?)),
+            "--data" => data = Some(PathBuf::from(value("--data")?)),
+            other => match other.strip_prefix("--data=") {
+                Some(d) => data = Some(PathBuf::from(d)),
+                None => {
+                    return Err(format!(
+                        "unknown argument '{other}'
+{USAGE}"
+                    ));
+                }
+            },
+        }
+    }
+    Ok(Mode::DemoCompare { demo, out, data })
 }
 
 /// `--level NAME --screenshot OUT [--size WxH] [--data DIR | --data=DIR]`, in any order.
@@ -125,6 +166,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Mode, Strin
             }
             Ok(Mode::Screenshot { screen, out, size })
         }
+        "--demo-compare" => parse_demo_compare(args),
         "--smoke-frames" => {
             let value = args
                 .next()
@@ -341,5 +383,18 @@ mod tests {
     #[test]
     fn unknown_flag_is_error() {
         assert!(parse(&["--bogus"]).is_err());
+    }
+    #[test]
+    fn demo_compare_parses_its_options() {
+        assert_eq!(
+            parse(&["--demo-compare", "d.dem", "--out", "o", "--data=g"]).unwrap(),
+            Mode::DemoCompare {
+                demo: PathBuf::from("d.dem"),
+                out: Some(PathBuf::from("o")),
+                data: Some(PathBuf::from("g")),
+            }
+        );
+        assert!(parse(&["--demo-compare"]).is_err());
+        assert!(parse(&["--demo-compare", "d.dem", "--size", "1x1"]).is_err());
     }
 }

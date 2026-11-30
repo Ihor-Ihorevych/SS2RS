@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 ss2-core = { path = "../ss2-core" }
+ss2-format-dem = { path = "../ss2-format-dem" }
 ss2-format-ep = { path = "../ss2-format-ep" }
 ss2-format-mdl = { path = "../ss2-format-mdl" }
 ss2-format-skl = { path = "../ss2-format-skl" }

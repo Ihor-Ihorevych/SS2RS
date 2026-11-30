@@ -5,6 +5,7 @@ mod cli;
 mod data_location;
 #[cfg(test)]
 mod data_location_tests;
+mod demo_compare;
 mod diagnostics;
 mod door_render;
 mod input;
@@ -36,8 +37,9 @@ fn main() -> ExitCode {
         cli::Mode::Help | cli::Mode::Version => None,
         cli::Mode::Smoke { .. }
         | cli::Mode::Screenshot { .. }
-        | cli::Mode::LevelScreenshot { .. } => {
-            ss2_core::logging::init_logging("info");
+        | cli::Mode::LevelScreenshot { .. }
+        | cli::Mode::DemoCompare { .. } => {
+            ss2_core::logging::init_logging("warn");
             None
         }
     };
@@ -79,6 +81,10 @@ fn main() -> ExitCode {
             size,
             data,
         } => level_session::take_level_screenshot(&level, &out, size, data.as_deref()),
+        cli::Mode::DemoCompare { demo, out, data } => {
+            demo_compare::run(&demo, out.as_deref(), data.as_deref())
+                .map(|report| print!("{report}"))
+        }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
