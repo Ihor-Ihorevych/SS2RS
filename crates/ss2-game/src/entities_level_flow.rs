@@ -55,6 +55,9 @@ const THINK_HOP: f32 = 0.00001;
 const THINK_WAIT_MOVER: u32 = 1;
 const THINK_ANIM_FINISHED: u32 = 2;
 
+/// Most script lines kept while nobody takes them (the oldest is dropped).
+const MAX_PENDING_MESSAGES: usize = 64;
+
 /// `en_fPlayedAnimationLength`'s "no wait" value.
 const NO_WAIT: f32 = -1.0;
 
@@ -526,6 +529,9 @@ impl GameplayWorld {
                     .get(2)
                     .and_then(MacroValue::number)
                     .map_or(0.0, |v| v as f32);
+                if self.flow.messages.len() >= MAX_PENDING_MESSAGES {
+                    self.flow.messages.remove(0);
+                }
                 self.flow.messages.push(ScriptMessage {
                     player: t,
                     speaker,
@@ -627,3 +633,7 @@ impl GameplayWorld {
         self.flow.icon_shown.contains(&player)
     }
 }
+
+#[cfg(test)]
+#[path = "entities_level_flow_tests.rs"]
+mod tests;
