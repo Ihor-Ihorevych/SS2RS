@@ -4,8 +4,8 @@
 //! The demo holds no input (`docs/re/demo-format.md`), so the replay drives our player by
 //! **position**: at each of the original's simulation steps our player is placed where the
 //! original's player was, then our session steps by the same time. Our enemies see, chase and
-//! attack that path; the player does not fire, so nothing the original's player killed dies here
-//! by the player's hand. What is compared per step: the player position (ours after the step,
+//! attack that path; the player does not fire, but each enemy death the original recorded is
+//! mirrored on our nearest enemy of the same kind, so kill-counting script conditions advance. What is compared per step: the player position (ours after the step,
 //! which shows where our collision disagrees), and the enemies and NPCs alive on each side; per
 //! entity: when each one appeared and died, by its parameter file.
 //!
@@ -21,7 +21,8 @@ use std::sync::Arc;
 use ss2_core::math::Vec3;
 use ss2_format_dem::Demo;
 use ss2_format_dem::timeline::{Role, Timeline};
-use ss2_game::play::{PlayInput, PlaySession};
+use ss2_game::play::{PLAYER_TARGET, PlayInput, PlaySession};
+use ss2_game::projectile::{DamageHit, DamageTarget, DamageType};
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::collision::build_static;
 use ss2_world::load::{LoadOptions, load_level};
@@ -171,9 +172,11 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
     );
     let mut prev_t = tl.step_times.first().copied().unwrap_or(tl.start_time);
     let mut placed: Option<[f32; 3]> = None;
+    let mut mirrored = 0usize;
     for &t in &tl.step_times {
         let secs = tl.seconds(t);
         let mut dt = (tl.seconds(t) - tl.seconds(prev_t)) as f32;
+        let since = prev_t;
         prev_t = t;
         // Step from where the original's player was at the previous step, with no input: the
         // drop after the step shows where our ground is below the original's path.
@@ -189,6 +192,7 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
         if let Some(p) = placed {
             session.teleport(Vec3::from(p));
         }
+        mirrored += mirror_deaths(&mut session, &tl, since, t);
         for e in ours.iter_mut() {
             e.seen = false;
         }
@@ -291,6 +295,13 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
     }
 
     let mut report = report(&name, &world, &tl, &ours, &steps, relevance);
+    let _ = writeln!(
+        report,
+        "\n{mirrored} of the original's {} enemy deaths were mirrored on ours (our nearest live enemy of the same kind is killed when the original's dies), so the scripts' kill counts can follow the original's.",
+        tl.puppets()
+            .filter(|e| e.role() == Role::Enemy && e.died_at.is_some())
+            .count()
+    );
     if let Some(chapter) = &chapter_name {
         let _ = writeln!(
             report,
@@ -309,6 +320,48 @@ Our level was started at chapter `{chapter}` (the chapter nearest the original p
         std::fs::write(out.join(file), text).map_err(|e| format!("{file}: {e}"))?;
     }
     Ok(report)
+}
+
+/// The original's enemies that died in `(since, until]`: kill our nearest live enemy of the same
+/// parameter file to where each died. The replay never shoots, and level scripts count kills
+/// (`On (20 times (event(Spawner.OneKilled)))`), so without this every kill-driven spawn of the
+/// original is missing. Returns how many were mirrored.
+fn mirror_deaths(session: &mut PlaySession, tl: &Timeline, since: i64, until: i64) -> usize {
+    let mut mirrored = 0;
+    for e in tl.puppets().filter(|e| e.role() == Role::Enemy) {
+        let Some(died) = e.died_at.filter(|&d| d > since && d <= until) else {
+            continue;
+        };
+        let Some(at) = e
+            .track
+            .iter()
+            .rev()
+            .find(|(t, _)| *t <= died)
+            .or(e.track.first())
+            .map(|(_, p)| Vec3::from(*p))
+        else {
+            continue;
+        };
+        let kind = e.params_name().unwrap_or("?");
+        let victim = session
+            .gameplay()
+            .alive_puppets()
+            .filter(|p| short(p.params_path.as_deref()) == kind)
+            .map(|p| (p.entity, (p.position - at).length()))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(id, _)| id);
+        if let Some(puppet) = victim.and_then(|id| session.gameplay_mut().puppet_mut(id)) {
+            puppet.receive_damage(DamageHit {
+                amount: 1.0e9,
+                damage_type: DamageType::Piercing,
+                dealer: PLAYER_TARGET,
+                direction: Vec3::ZERO,
+                point: at,
+            });
+            mirrored += 1;
+        }
+    }
+    mirrored
 }
 
 /// Append the named events our scripts received since the last call to `events` at time `secs`.
@@ -407,7 +460,7 @@ fn report(
     );
     let _ = writeln!(
         r,
-        "- Our player is placed on the original's path each step and never fires: enemies the original's player killed stay alive here.\n"
+        "- Our player is placed on the original's path each step and never fires; the original's recorded enemy deaths are mirrored (below).\n"
     );
 
     // Enemy types: count and first appearance per side.
