@@ -1,0 +1,905 @@
+//! Running the `.cb` action classes beyond melee, shoot and change-state (roadmap T09-086).
+//!
+//! [`crate::brain`] picks an action and, for a melee blow, a shot or a state change, answers at
+//! once. Every other class lands here, in the per-puppet [`ActionRunner`], which keeps what the
+//! original keeps in the brain, its generic behaviour and the puppet's own members
+//! (`behavior-action-classes.md` section 2, `behavior-generic-puppet.md` sections 1 to 4), and
+//! which [`crate::entities::GameplayWorld::think_ai`] ticks every frame.
+//!
+//! ## Instant actions
+//!
+//! They change a member and report "started" (the selection stops there):
+//!
+//! * `SBADie`: the puppet takes lethal damage ([`WorldEffect::Die`]).
+//! * `CBALoseFoe` / `CBAForcePlayerFoe` / `CBAPlayerAssigning`: the foe manager gives the foe up,
+//!   takes the closest player at any distance as a forced foe (false when no player exists), or
+//!   switches whether players or non-players may become foes ([`FoePolicy`]). This engine's
+//!   foes are the players only (`crate::ai::Blackboard::foe` indexes the player list), so the
+//!   non-player flag is kept but nothing reads it.
+//! * `CBAChangeMovingAbilities`: the abilities become `(abilities OR add) AND NOT remove`
+//!   ([`AbilityMask`], the stored 40 = strafe sideways and move backwards).
+//! * `SBAEmotion` / `SBAShieldStatus`: the legged puppet's member is set and, for a positive
+//!   `auto off` time, reset to normal / not shielded at that time ([`PuppetStatus`]); a puppet
+//!   that is not legged (a fixed mount here) refuses.
+//! * `CBACrouch`: the desired tempo becomes (0, -1, 0) ([`PuppetStatus::desired_tempo`]).
+//! * `CBAStopMoving`: the puppet stands still for this tick.
+//! * `CBAPlaySound`: with a scheme id, a [`SoundRequest`] for the app to drain
+//!   ([`crate::entities::GameplayWorld::drain_sound_requests`]); the scheme sound takes no
+//!   volume or pitch from the action (the explicit-sound branch is null in all 47 stored
+//!   actions).
+//! * `CBAThrowMacroEvent`: the named event is sent with the puppet as its object.
+//! * `CBAThrowPickedTool`, `CBAStopUsingTactic`, `CBAReuseTactic`: succeed and change nothing.
+//!   **This engine has no picked tools and no tactic entities** (the puppet never has one), and
+//!   in the original the first answers true whether or not a tool is held.
+//!
+//! ## Latent behaviours
+//!
+//! `SBAAnimation`, `CBAWait`, `SBALocalMove` and `SBAList` start a generic behaviour: the brain
+//! stops thinking until it ends ([`Tick::blocking`]), the puppet stands still unless the
+//! behaviour lets it move, and when it ends the action timer restarts ([`Tick::finished`]: the
+//! caller draws the next think delay, `behavior-generic-puppet.md` section 1 "End").
+//!
+//! * **Animation**: stops the puppet for the clip's length. **Provisional**: the model's clip
+//!   length is not known to this crate, so [`ANIMATION_STAND_IN_SECONDS`] stands in; the id is
+//!   kept ([`ActionRunner::animation`]) for the app to pose.
+//! * **Wait**: a time drawn uniformly in `[min, max]`; the puppet may move during it when
+//!   `baw_bMoveDuringWait` is set.
+//! * **Local move**: a fixed step at a heading and a forward ratio for `balm_fAutoOffTime`
+//!   seconds, then `balm_fWaitAfterMove` standing still (`behavior-generic-puppet.md` section
+//!   4). Refused unless the brain's mover reason is `MR_AREA` ([`ExecContext::mover_is_area`]).
+//! * **List**: runs its members in order. A member whose validity term fails is skipped, a
+//!   member that is refused is skipped, an instant member is followed by the next at once, a
+//!   latent member that started pauses the walk until it ends, and the end of the list ends the
+//!   list behaviour (section 3). The terms are tested against the situation that chose the list,
+//!   not a rebuilt one. A melee or shot member fires at once and then keeps the list waiting
+//!   for the swing's or the shot's own busy time (the same stand-ins [`crate::brain`] uses for
+//!   a top-level melee or shot; T09-087 replaces them). The weights of the members are not used.
+//!
+//! ## Not here
+//!
+//! `SBARunOverFoe` (T09-057) and `SBALeapOntoFoe` stay refused. The event moments that most
+//! `SBAAnimation` and `CBAPlaySound` objects hang on (`Damage`, `FoeAssigned`) are raised by
+//! T09-079; once they are, these actions run unchanged.
+
+use ss2_core::math::Vec3;
+use ss2_format_cb::{ActionKind, LocalMoveAction};
+use ss2_sim::EntityId;
+
+use crate::action_select::{ActionRng, Situation, UnitRng};
+use crate::ai::AttackEvent;
+use crate::ai::AttackKind;
+use crate::brain::{self, ExecContext, Executed, PuppetBrain};
+use crate::entities::PuppetRuntime;
+
+/// **Provisional** length of a scripted animation, seconds: the clip's real length lives in the
+/// model, which this crate does not read (the same stand-in as
+/// [`crate::entities::KNOCK_OUT_GET_UP_SECONDS`], the spec's own "without an animation" number).
+pub const ANIMATION_STAND_IN_SECONDS: f32 = 1.0;
+
+/// **Provisional** delay before a puppet that was told to lose its foe may acquire one again,
+/// seconds. The original's foe manager looks again after its `CalculateSleepTime`
+/// (`foe-manager-numbers.md` section 2.2: 0.1 s near, 1 s with no candidate, 5 s far); this
+/// engine looks every tick, so a lost foe would be seen again at once without a delay.
+pub const FOE_SEARCH_DELAY_SECONDS: f32 = 0.5;
+
+/// How many sounds one puppet may have waiting for the app to drain (a puppet whose sounds nobody
+/// drains must not grow without bound).
+pub const MAX_PENDING_SOUNDS: usize = 16;
+
+/// `CE_NORMAL`: the emotion a puppet has until an action sets another (`puppet-classes.md`).
+pub const EMOTION_NORMAL: u32 = 1;
+
+/// `CSS_NOT_SHIELDED`.
+pub const SHIELD_NONE: u32 = 0;
+
+/// The abilities bits `balm_bDisableStrafing` removes: `MA_CANSTRAFEH` 8 and `MA_CANMOVEBACKWARD`
+/// 32.
+const STRAFING_BITS: u32 = 8 | 32;
+
+/// What a local move that stands for less than this distance per tick counts as: no step at all
+/// (`behavior-generic-puppet.md` section 4 step 4: a vector of 0.001 or less is zero).
+const LOCAL_MOVE_MIN_RATIO: f32 = 0.001;
+
+/// `(abilities OR or) AND and`: the net of every `CBAChangeMovingAbilities` the puppet ran, so
+/// the result applies to whatever its own `.ep` abilities are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AbilityMask {
+    or: u32,
+    and: u32,
+}
+
+impl Default for AbilityMask {
+    fn default() -> Self {
+        Self { or: 0, and: !0 }
+    }
+}
+
+impl AbilityMask {
+    /// Fold one action in: `(a OR add) AND NOT remove`, then whatever came before.
+    #[must_use]
+    pub fn changed(self, add: u32, remove: u32) -> Self {
+        Self {
+            and: self.and & !remove,
+            or: ((self.or & self.and) | add) & !remove,
+        }
+    }
+
+    /// The abilities a puppet that started with `abilities` has now.
+    #[must_use]
+    pub fn apply(self, abilities: u32) -> u32 {
+        (abilities | self.or) & self.and
+    }
+}
+
+/// Members the actions set on a legged puppet (`puppet-legged-classes.md`: `en_ceCharacterEmotion`,
+/// `en_cssShieldStatus` and their reset times, the desired velocity, the moving abilities). The
+/// animation selector reads emotion and shield; no consumer of the others exists yet, so they
+/// are state a test or a later movement step can read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PuppetStatus {
+    /// `CE_FRIGHTENED` 0, `CE_NORMAL` 1, `CE_BRAVE` 2, `CE_ENRAGE` 3, `CE_CHARGE` 4.
+    pub emotion: u32,
+    /// The AI-clock time the emotion goes back to normal, `None` for never.
+    pub emotion_reset_at: Option<f32>,
+    /// `CSS_NOT_SHIELDED` 0, `CSS_SHIELDED` 1.
+    pub shield: u32,
+    /// The AI-clock time the shield goes off, `None` for never.
+    pub shield_reset_at: Option<f32>,
+    /// The net abilities change.
+    pub abilities: AbilityMask,
+    /// `SetDesiredTempo`'s velocity after `CBACrouch`: (0, -1, 0).
+    pub desired_tempo: Option<[f32; 3]>,
+    /// The pose a local move forces while it runs (`MovingAnimationPose` value).
+    pub forced_pose: Option<u32>,
+}
+
+impl Default for PuppetStatus {
+    fn default() -> Self {
+        Self {
+            emotion: EMOTION_NORMAL,
+            emotion_reset_at: None,
+            shield: SHIELD_NONE,
+            shield_reset_at: None,
+            abilities: AbilityMask::default(),
+            desired_tempo: None,
+            forced_pose: None,
+        }
+    }
+}
+
+/// The foe manager's switches (`CBAFoeAssigning`, `CBAForcePlayerFoe`, `CBALoseFoe`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FoePolicy {
+    /// `EnablePlayerFoes` / `DisablePlayerFoes`.
+    pub allow_player: bool,
+    /// `EnableNonPlayerFoes` / `DisableNonPlayerFoes` (kept; no non-player foes exist here).
+    pub allow_non_player: bool,
+    /// No foe is acquired before this AI-clock time ([`FOE_SEARCH_DELAY_SECONDS`]).
+    pub search_blocked_until: f32,
+    /// The AI-clock time a forced foe (`CBAForcePlayerFoe` with a positive auto-off time) is
+    /// given up again; `None` for never. The usual 60 s unseen rule
+    /// ([`crate::ai::FOE_FORGET_TIME`]) applies to a forced foe as to any other.
+    pub forced_until: Option<f32>,
+}
+
+impl Default for FoePolicy {
+    fn default() -> Self {
+        Self {
+            allow_player: true,
+            allow_non_player: true,
+            search_blocked_until: 0.0,
+            forced_until: None,
+        }
+    }
+}
+
+/// A scheme sound a puppet says (`SaySchemeSound`): the app plays the model's sound scheme entry
+/// with this id at the puppet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoundRequest {
+    /// The puppet that speaks.
+    pub entity: EntityId,
+    /// Where it stood when it spoke.
+    pub position: Vec3,
+    /// `bacs_idSoundInScheme` (`Sight`, `War`, `Wound`, `Taunt`).
+    pub scheme_id: String,
+}
+
+/// What an action changes on the puppet or the world, beyond the runner's own state: applied by
+/// [`apply_effects`] with the whole puppet in hand.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WorldEffect {
+    /// `SBADie`: lethal damage.
+    Die,
+    /// `CBALoseFoe` (also the end of a forced foe's auto-off time).
+    LoseFoe,
+    /// `CBAForcePlayerFoe`: this player (an index into the player list) becomes the foe.
+    ForceFoe {
+        /// The closest player.
+        player: usize,
+        /// `bafpf_fAutoOffTime`: seconds until the foe is lost again, `<= 0` for never.
+        auto_off: f32,
+    },
+    /// `CBAThrowMacroEvent`: send this named event with the puppet as its object.
+    MacroEvent(String),
+}
+
+/// What [`ActionRunner::tick`] says about this frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tick {
+    /// A generic behaviour is running: no think point this tick.
+    pub blocking: bool,
+    /// What the behaviour does to the puppet's movement.
+    pub movement: Movement,
+    /// The last behaviour ended this very tick: the action timer restarts (the caller draws the
+    /// next think delay).
+    pub finished: bool,
+}
+
+/// What the running behaviour lets the puppet do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Movement {
+    /// The band's mover steers as usual.
+    Free,
+    /// The puppet stands still.
+    Halt,
+    /// The puppet moves by this much this tick, whatever the mover wants.
+    Step(Vec3),
+}
+
+/// The generic behaviour that is running.
+#[derive(Clone, Debug, PartialEq)]
+enum Latent {
+    Animation {
+        id: String,
+        remaining: f32,
+    },
+    Wait {
+        remaining: f32,
+        move_during: bool,
+    },
+    /// A list member's melee swing or shot: the puppet is busy for its own time.
+    Busy {
+        remaining: f32,
+        halt: bool,
+    },
+    LocalMove(Box<LocalMove>),
+    List {
+        /// The list's action-table index.
+        index: u32,
+        /// The next member to start.
+        next: usize,
+        /// The situation that chose the list: the members' terms are tested against it.
+        situation: Box<Situation>,
+        child: Option<Box<Latent>>,
+    },
+}
+
+/// A scripted step (`behavior-generic-puppet.md` section 4).
+#[derive(Clone, Debug, PartialEq)]
+struct LocalMove {
+    /// Unit direction of the step, horizontal.
+    direction: Vec3,
+    /// Metres per second.
+    speed: f32,
+    wait_before: f32,
+    walk: f32,
+    wait_after: f32,
+    saved_abilities: Option<AbilityMask>,
+}
+
+/// How a started action ended up.
+enum Started {
+    /// Refused: `Execute` answered false.
+    Refused,
+    /// Done at once.
+    Instant,
+    /// A generic behaviour now runs.
+    Latent(Latent),
+}
+
+/// One puppet's action execution state (module docs). Lives in
+/// [`crate::entities::PuppetRuntime::actions`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActionRunner {
+    /// Members the actions set.
+    pub status: PuppetStatus,
+    /// The foe manager's switches.
+    pub foe: FoePolicy,
+    latent: Option<Latent>,
+    rng: ActionRng,
+    halt_now: bool,
+    started: Vec<Executed>,
+    effects: Vec<WorldEffect>,
+    sounds: Vec<SoundRequest>,
+}
+
+impl Default for ActionRunner {
+    fn default() -> Self {
+        Self::for_key(0)
+    }
+}
+
+impl ActionRunner {
+    /// A runner whose waits draw from the stream of `key` (the puppet's entity id).
+    #[must_use]
+    pub fn for_key(key: u64) -> Self {
+        Self {
+            status: PuppetStatus::default(),
+            foe: FoePolicy::default(),
+            latent: None,
+            rng: ActionRng::for_key(key ^ 0x7F4A_7C15_B5AD_4ECE),
+            halt_now: false,
+            started: Vec::new(),
+            effects: Vec::new(),
+            sounds: Vec::new(),
+        }
+    }
+
+    /// Whether a generic behaviour is running.
+    #[must_use]
+    pub fn is_busy(&self) -> bool {
+        self.latent.is_some()
+    }
+
+    /// The scheme id of the animation playing now, if one is.
+    #[must_use]
+    pub fn animation(&self) -> Option<&str> {
+        fn find(l: &Latent) -> Option<&str> {
+            match l {
+                Latent::Animation { id, .. } => Some(id),
+                Latent::List { child, .. } => child.as_deref().and_then(find),
+                _ => None,
+            }
+        }
+        self.latent.as_ref().and_then(find)
+    }
+
+    /// Start the action at `index` (a class [`handles`] accepts) the way the selection does:
+    /// `Some(Executed::Handled)` when it started, `None` when it was refused.
+    pub fn start(
+        &mut self,
+        brain: &PuppetBrain,
+        index: u32,
+        ctx: &ExecContext,
+        situation: &Situation,
+    ) -> Option<Executed> {
+        match self.run_one(brain, index, ctx, situation) {
+            Started::Refused => None,
+            Started::Instant => Some(Executed::Handled),
+            Started::Latent(l) => {
+                self.latent = Some(l);
+                Some(Executed::Handled)
+            }
+        }
+    }
+
+    /// Advance the running behaviour by `dt` (module docs). Also ends the emotion, the shield and
+    /// a forced foe whose time is up. Call once per puppet per tick, before the think point.
+    pub fn tick(&mut self, brain: Option<&PuppetBrain>, ctx: &ExecContext, dt: f32) -> Tick {
+        let now = ctx.now;
+        if self.status.emotion_reset_at.is_some_and(|t| now >= t) {
+            self.status.emotion = EMOTION_NORMAL;
+            self.status.emotion_reset_at = None;
+        }
+        if self.status.shield_reset_at.is_some_and(|t| now >= t) {
+            self.status.shield = SHIELD_NONE;
+            self.status.shield_reset_at = None;
+        }
+        if let Some(until) = self.foe.forced_until
+            && now >= until
+        {
+            self.foe.forced_until = None;
+            self.effects.push(WorldEffect::LoseFoe);
+        }
+        let mut movement = if std::mem::take(&mut self.halt_now) {
+            Movement::Halt
+        } else {
+            Movement::Free
+        };
+        let Some(node) = self.latent.take() else {
+            return Tick {
+                blocking: false,
+                movement,
+                finished: false,
+            };
+        };
+        let (step, remaining) = match brain {
+            Some(brain) => self.advance(node, brain, ctx, dt),
+            None => (Movement::Free, None),
+        };
+        if step != Movement::Free {
+            movement = step;
+        }
+        let finished = remaining.is_none();
+        self.latent = remaining;
+        Tick {
+            blocking: self.latent.is_some(),
+            movement,
+            finished,
+        }
+    }
+
+    /// The melee blows, shots and state changes list members started since the last call.
+    pub fn take_started(&mut self) -> Vec<Executed> {
+        std::mem::take(&mut self.started)
+    }
+
+    /// The world effects actions raised since the last call.
+    pub fn take_effects(&mut self) -> Vec<WorldEffect> {
+        std::mem::take(&mut self.effects)
+    }
+
+    /// The sounds said since the last call.
+    pub fn take_sounds(&mut self) -> Vec<SoundRequest> {
+        std::mem::take(&mut self.sounds)
+    }
+
+    /// What the foe manager lets this puppet perceive at AI-clock time `now`: nothing while
+    /// players may not be foes or the search is held back by a `CBALoseFoe`.
+    #[must_use]
+    pub fn filter_sight<T>(&self, seen: Option<T>, now: f32) -> Option<T> {
+        if self.foe.allow_player && now >= self.foe.search_blocked_until {
+            seen
+        } else {
+            None
+        }
+    }
+
+    /// A knock-out (or anything else that cancels the brain's behaviour) drops the running
+    /// generic behaviour.
+    pub fn interrupt(&mut self) {
+        if let Some(Latent::LocalMove(m)) = self.latent.take() {
+            self.end_local_move(&m);
+        }
+        self.latent = None;
+    }
+
+    /// Give the sounds said so far the speaker's entity and place.
+    pub fn stamp_sounds(&mut self, entity: EntityId, position: Vec3) {
+        for s in &mut self.sounds {
+            if s.entity == EntityId::NULL {
+                s.entity = entity;
+                s.position = position;
+            }
+        }
+    }
+
+    // ---- one action ------------------------------------------------------------------------
+
+    fn run_one(
+        &mut self,
+        brain: &PuppetBrain,
+        index: u32,
+        ctx: &ExecContext,
+        situation: &Situation,
+    ) -> Started {
+        let Some(kind) = brain.def.action(index) else {
+            return Started::Refused;
+        };
+        match kind {
+            ActionKind::NoAction | ActionKind::StopUsingTactic | ActionKind::ReuseTactic => {
+                Started::Instant
+            }
+            ActionKind::ThrowPickedTool { .. } => Started::Instant,
+            ActionKind::PassOn => Started::Refused,
+            ActionKind::Melee { .. } | ActionKind::Shoot(_) | ActionKind::ChangeState { .. } => {
+                self.run_basic(brain, index, ctx)
+            }
+            ActionKind::Animation { id, move_during } => {
+                let _ = move_during;
+                if id.is_empty() {
+                    return Started::Refused;
+                }
+                Started::Latent(Latent::Animation {
+                    id: id.clone(),
+                    remaining: ANIMATION_STAND_IN_SECONDS,
+                })
+            }
+            ActionKind::Wait {
+                move_during,
+                min_period,
+                max_period,
+            } => {
+                let u = self.rng.next_unit();
+                Started::Latent(Latent::Wait {
+                    remaining: (max_period - min_period).mul_add(u, *min_period).max(0.0),
+                    move_during: *move_during,
+                })
+            }
+            ActionKind::List { .. } => {
+                let mut list = Latent::List {
+                    index,
+                    next: 0,
+                    situation: Box::new(situation.clone()),
+                    child: None,
+                };
+                if self.start_next(&mut list, brain, ctx) {
+                    Started::Latent(list)
+                } else {
+                    Started::Instant
+                }
+            }
+            ActionKind::LocalMove(m) => self.local_move(m, ctx),
+            ActionKind::PlaySound { id, .. } => {
+                if !id.is_empty() && self.sounds.len() < MAX_PENDING_SOUNDS {
+                    self.sounds.push(SoundRequest {
+                        entity: EntityId::NULL,
+                        position: Vec3::ZERO,
+                        scheme_id: id.clone(),
+                    });
+                }
+                Started::Instant
+            }
+            ActionKind::Die => {
+                self.effects.push(WorldEffect::Die);
+                Started::Instant
+            }
+            ActionKind::Crouch => {
+                self.status.desired_tempo = Some([0.0, -1.0, 0.0]);
+                Started::Instant
+            }
+            ActionKind::StopMoving => {
+                self.halt_now = true;
+                Started::Instant
+            }
+            ActionKind::ChangeMovingAbilities { to_add, to_remove } => {
+                self.status.abilities = self.status.abilities.changed(*to_add, *to_remove);
+                Started::Instant
+            }
+            ActionKind::Emotion {
+                emotion,
+                auto_off_time,
+            } => {
+                if !ctx.legged {
+                    return Started::Refused;
+                }
+                self.status.emotion = *emotion;
+                if *auto_off_time > 0.0 {
+                    self.status.emotion_reset_at = Some(ctx.now + auto_off_time);
+                }
+                Started::Instant
+            }
+            ActionKind::ShieldStatus {
+                status,
+                auto_off_time,
+            } => {
+                if !ctx.legged {
+                    return Started::Refused;
+                }
+                self.status.shield = *status;
+                if *auto_off_time > 0.0 {
+                    self.status.shield_reset_at = Some(ctx.now + auto_off_time);
+                }
+                Started::Instant
+            }
+            ActionKind::ThrowMacroEvent { event } => {
+                self.effects.push(WorldEffect::MacroEvent(event.clone()));
+                Started::Instant
+            }
+            ActionKind::PlayerAssigning {
+                allow_player,
+                allow_non_player,
+            } => {
+                self.foe.allow_player = *allow_player;
+                self.foe.allow_non_player = *allow_non_player;
+                Started::Instant
+            }
+            ActionKind::LoseFoe => {
+                self.effects.push(WorldEffect::LoseFoe);
+                Started::Instant
+            }
+            ActionKind::ForcePlayerFoe { auto_off_time, .. } => match ctx.closest_player {
+                Some(player) => {
+                    self.effects.push(WorldEffect::ForceFoe {
+                        player,
+                        auto_off: *auto_off_time,
+                    });
+                    Started::Instant
+                }
+                None => Started::Refused,
+            },
+            ActionKind::RunOverFoe { .. }
+            | ActionKind::LeapOntoFoe { .. }
+            | ActionKind::Unknown { .. } => Started::Refused,
+        }
+    }
+
+    /// A list member that is a melee blow, a shot or a state change: the same answer the
+    /// selection gets ([`brain::execute`]), queued for the caller to fire, and a swing or shot
+    /// keeps the list waiting for its busy time.
+    fn run_basic(&mut self, brain: &PuppetBrain, index: u32, ctx: &ExecContext) -> Started {
+        let Some(executed) = brain::execute(brain, index, ctx) else {
+            return Started::Refused;
+        };
+        self.started.push(executed);
+        match executed {
+            Executed::Melee { .. } => Started::Latent(Latent::Busy {
+                remaining: ctx.melee_busy,
+                halt: true,
+            }),
+            Executed::Shoot { busy, .. } => Started::Latent(Latent::Busy {
+                remaining: busy,
+                halt: false,
+            }),
+            Executed::ChangeState(_) | Executed::Handled => Started::Instant,
+        }
+    }
+
+    fn local_move(&mut self, m: &LocalMoveAction, ctx: &ExecContext) -> Started {
+        if !ctx.mover_is_area {
+            return Started::Refused;
+        }
+        let base = ctx
+            .foe_direction
+            .filter(|d| d.length_squared() > 1e-8)
+            .unwrap_or(ctx.forward);
+        // Heading 0 is straight along -Z and positive turns towards -X
+        // (`behavior-generic-puppet.md` section 4 step 3).
+        let heading = f32::atan2(-base.x, -base.z) + m.heading.to_radians();
+        let forward = Vec3::new(-heading.sin(), 0.0, -heading.cos());
+        let v = forward * m.forward_velocity_ratio + Vec3::Y * m.up_velocity_ratio;
+        let length = v.length();
+        let ratio = length.min(m.velocity_ratio_clamp);
+        let (direction, speed) = if ratio > LOCAL_MOVE_MIN_RATIO && length > 0.0 {
+            let unit = v / length;
+            (Vec3::new(unit.x, 0.0, unit.z), ctx.nominal_speed * ratio)
+        } else {
+            (Vec3::ZERO, 0.0)
+        };
+        if m.force_pose {
+            self.status.forced_pose = Some(m.pose);
+        }
+        let saved_abilities = m.disable_strafing.then_some(self.status.abilities);
+        if m.disable_strafing {
+            self.status.abilities = self.status.abilities.changed(0, STRAFING_BITS);
+        }
+        Started::Latent(Latent::LocalMove(Box::new(LocalMove {
+            direction,
+            speed,
+            wait_before: m.wait_before_move.max(0.0),
+            walk: m.auto_off_time.max(0.0),
+            wait_after: m.wait_after_move.max(0.0),
+            saved_abilities,
+        })))
+    }
+
+    // ---- latent behaviours ---------------------------------------------------------------------
+
+    /// Start list members until one is latent (`true`: it is the list's new child) or the
+    /// members run out (`false`: the list is over).
+    fn start_next(&mut self, list: &mut Latent, brain: &PuppetBrain, ctx: &ExecContext) -> bool {
+        let Latent::List {
+            index,
+            next,
+            situation,
+            child,
+        } = list
+        else {
+            return false;
+        };
+        let Some(entries) = brain.def.list(*index) else {
+            return false;
+        };
+        let situation: &Situation = situation;
+        while let Some(entry) = entries.get(*next) {
+            *next += 1;
+            if let Some(term) = &entry.term
+                && !term.holds(situation)
+            {
+                continue;
+            }
+            match self.run_one(brain, entry.action, ctx, situation) {
+                Started::Refused | Started::Instant => {}
+                Started::Latent(l) => {
+                    *child = Some(Box::new(l));
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Advance `node` by `dt`: what it does to the movement this tick and what is left of it
+    /// (`None`: it ended).
+    fn advance(
+        &mut self,
+        node: Latent,
+        brain: &PuppetBrain,
+        ctx: &ExecContext,
+        dt: f32,
+    ) -> (Movement, Option<Latent>) {
+        match node {
+            Latent::Animation { id, remaining } => {
+                let remaining = remaining - dt;
+                (
+                    Movement::Halt,
+                    (remaining > 0.0).then_some(Latent::Animation { id, remaining }),
+                )
+            }
+            Latent::Wait {
+                remaining,
+                move_during,
+            } => {
+                let remaining = remaining - dt;
+                (
+                    if move_during {
+                        Movement::Free
+                    } else {
+                        Movement::Halt
+                    },
+                    (remaining > 0.0).then_some(Latent::Wait {
+                        remaining,
+                        move_during,
+                    }),
+                )
+            }
+            Latent::Busy { remaining, halt } => {
+                let remaining = remaining - dt;
+                (
+                    if halt { Movement::Halt } else { Movement::Free },
+                    (remaining > 0.0).then_some(Latent::Busy { remaining, halt }),
+                )
+            }
+            Latent::LocalMove(mut m) => {
+                let movement = if m.wait_before > 0.0 {
+                    m.wait_before -= dt;
+                    Movement::Halt
+                } else if m.walk > 0.0 {
+                    let spent = dt.min(m.walk);
+                    m.walk -= dt;
+                    Movement::Step(m.direction * (m.speed * spent))
+                } else {
+                    m.wait_after -= dt;
+                    Movement::Halt
+                };
+                if m.wait_before <= 0.0 && m.walk <= 0.0 && m.wait_after <= 0.0 {
+                    self.end_local_move(&m);
+                    (movement, None)
+                } else {
+                    (movement, Some(Latent::LocalMove(m)))
+                }
+            }
+            Latent::List {
+                index,
+                next,
+                situation,
+                child,
+            } => {
+                let mut movement = Movement::Free;
+                let mut list = Latent::List {
+                    index,
+                    next,
+                    situation,
+                    child: None,
+                };
+                if let Some(child) = child {
+                    let (m, rest) = self.advance(*child, brain, ctx, dt);
+                    movement = m;
+                    if let Some(rest) = rest {
+                        if let Latent::List { child, .. } = &mut list {
+                            *child = Some(Box::new(rest));
+                        }
+                        return (movement, Some(list));
+                    }
+                }
+                // The child ended (or the list had none yet): the next member starts now.
+                if self.start_next(&mut list, brain, ctx) {
+                    (movement, Some(list))
+                } else {
+                    (movement, None)
+                }
+            }
+        }
+    }
+
+    fn end_local_move(&mut self, m: &LocalMove) {
+        self.status.forced_pose = None;
+        if let Some(saved) = m.saved_abilities {
+            self.status.abilities = saved;
+        }
+    }
+}
+
+/// Apply what the actions of this tick did that needs the whole puppet: death, foe changes, the
+/// sounds' place. Returns the macro events to send with the puppet as their object.
+#[must_use]
+pub fn apply_effects(
+    puppet: &mut PuppetRuntime,
+    player_positions: &[Vec3],
+    now: f32,
+) -> Vec<String> {
+    puppet.actions.stamp_sounds(puppet.entity, puppet.position);
+    let mut events = Vec::new();
+    for effect in puppet.actions.take_effects() {
+        match effect {
+            WorldEffect::Die => {
+                puppet.health = 0.0;
+                puppet.alive = false;
+            }
+            WorldEffect::LoseFoe => {
+                puppet.blackboard.forget();
+                puppet.actions.foe.forced_until = None;
+                puppet.actions.foe.search_blocked_until = now + FOE_SEARCH_DELAY_SECONDS;
+            }
+            WorldEffect::ForceFoe { player, auto_off } => {
+                let board = &mut puppet.blackboard;
+                board.foe = Some(player);
+                if let Some(at) = player_positions.get(player) {
+                    board.foe_last_seen = *at;
+                }
+                board.foe_seen_on_last_test = true;
+                board.last_seen_at = now;
+                board.mover_started = now;
+                puppet.actions.foe.forced_until = (auto_off > 0.0).then_some(now + auto_off);
+            }
+            WorldEffect::MacroEvent(name) => events.push(name),
+        }
+    }
+    events
+}
+
+/// The attack events, state changes and world effects a puppet's actions produced since the
+/// think point started (call once per puppet per tick after it): fires the list members'
+/// blows and shots, applies the state changes and [`apply_effects`], and returns the macro
+/// events to send. Dead puppets are the caller's to notice (`puppet.alive`).
+pub fn finish_tick(
+    puppet: &mut PuppetRuntime,
+    player_positions: &[Vec3],
+    now: f32,
+    events: &mut Vec<AttackEvent>,
+) -> Vec<String> {
+    let started = puppet.actions.take_started();
+    events.extend(attack_events(puppet.entity, &started));
+    for e in &started {
+        if let Executed::ChangeState(state) = *e {
+            brain::enter_state(&mut puppet.blackboard, state, now);
+        }
+    }
+    apply_effects(puppet, player_positions, now)
+}
+
+/// Whether [`ActionRunner`] runs this action class (the others are the three
+/// [`brain::execute`] answers itself, and the two classes that stay refused).
+#[must_use]
+pub fn handles(kind: &ActionKind) -> bool {
+    !matches!(
+        kind,
+        ActionKind::Melee { .. }
+            | ActionKind::Shoot(_)
+            | ActionKind::ChangeState { .. }
+            | ActionKind::RunOverFoe { .. }
+            | ActionKind::LeapOntoFoe { .. }
+            | ActionKind::Unknown { .. }
+    )
+}
+
+/// The attack events the melee blows and shots a list started this tick fire.
+#[must_use]
+pub fn attack_events(attacker: EntityId, started: &[Executed]) -> Vec<AttackEvent> {
+    started
+        .iter()
+        .filter_map(|e| match *e {
+            Executed::Melee { damage } => Some(AttackEvent {
+                attacker,
+                kind: AttackKind::Melee { damage },
+            }),
+            Executed::Shoot {
+                projectile: Some(projectile),
+                blast_count,
+                ..
+            } => Some(AttackEvent {
+                attacker,
+                kind: AttackKind::Shoot {
+                    projectile,
+                    blast_count,
+                },
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "action_run_tests.rs"]
+mod tests;

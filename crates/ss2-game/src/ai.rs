@@ -239,6 +239,20 @@ pub fn band_lookup<Id: Copy>(
     None
 }
 
+/// The index of the player nearest to `from` at any distance (lowest index on a tie), `None`
+/// with no player (`samGetClosestPlayer` with an unlimited radius).
+#[must_use]
+pub fn closest_index(from: Vec3, players: &[Vec3]) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
+    for (i, p) in players.iter().enumerate() {
+        let d = p.distance_squared(from);
+        if best.is_none_or(|(_, b)| d < b) {
+            best = Some((i, d));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
 /// A per-puppet AI blackboard (module docs), mirroring `brain-classes.md`'s `SBrainEntity` and
 /// `brain-movement.md`'s `en_mcd`/`en_asd`. Sim-safe: a flat struct of primitives, no
 /// `HashMap`/`HashSet`, no wall-clock time — every time field is the caller's own running AI

@@ -334,9 +334,20 @@ fn all_cb_files(vfs: &dyn Vfs) -> Vec<VfsPath> {
     out
 }
 
+/// The three classes T09-063 executed (the refused counts "before" T09-086).
+fn executed_before_t09_086(kind: &ss2_format_cb::ActionKind) -> bool {
+    matches!(
+        kind,
+        ss2_format_cb::ActionKind::Melee { .. }
+            | ss2_format_cb::ActionKind::Shoot(_)
+            | ss2_format_cb::ActionKind::ChangeState { .. }
+    )
+}
+
 /// Data-gated: every `.cb` file of the install compiles, its bands are ascending, and the action
-/// classes split into the ones the game layer executes and the ones it only parses (the follow-up
-/// list). Skips without `SS2_DATA_DIR`.
+/// classes split into the ones the game layer executes and the ones it still refuses. Prints the
+/// refused counts before (T09-063: three classes) and after (T09-086). Skips without
+/// `SS2_DATA_DIR`.
 #[test]
 fn every_real_behavior_compiles_and_the_executable_classes_are_counted() {
     let dir = ss2_testkit::require_game_data!();
@@ -344,7 +355,8 @@ fn every_real_behavior_compiles_and_the_executable_classes_are_counted() {
     let paths = all_cb_files(&vfs);
     assert_eq!(paths.len(), 82);
     let mut executable: BTreeMap<String, usize> = BTreeMap::new();
-    let mut parsed_only: BTreeMap<String, usize> = BTreeMap::new();
+    let mut refused_after: BTreeMap<String, usize> = BTreeMap::new();
+    let mut refused_before: BTreeMap<String, usize> = BTreeMap::new();
     let mut failures = Vec::new();
     for path in &paths {
         match load(&vfs, path.as_str()) {
@@ -352,10 +364,13 @@ fn every_real_behavior_compiles_and_the_executable_classes_are_counted() {
                 for i in 0..def.action_count() {
                     let kind = def.action(i as u32).unwrap();
                     let class = kind.class_name().to_string();
+                    if !executed_before_t09_086(kind) {
+                        *refused_before.entry(class.clone()).or_default() += 1;
+                    }
                     let map = if brain::is_executable(kind) {
                         &mut executable
                     } else {
-                        &mut parsed_only
+                        &mut refused_after
                     };
                     *map.entry(class).or_default() += 1;
                 }
@@ -369,11 +384,22 @@ fn every_real_behavior_compiles_and_the_executable_classes_are_counted() {
             Err(e) => failures.push(e),
         }
     }
-    eprintln!("executed classes {executable:?}\nparsed only {parsed_only:?}");
+    let total = |m: &BTreeMap<String, usize>| m.values().sum::<usize>();
+    eprintln!(
+        "executed classes {executable:?}
+refused before T09-086 ({}): {refused_before:?}
+refused after ({}): {refused_after:?}",
+        total(&refused_before),
+        total(&refused_after)
+    );
     assert!(failures.is_empty(), "{failures:?}");
     assert!(executable.contains_key("SBAShoot"));
     assert!(executable.contains_key("SBAMelee"));
-    assert!(parsed_only.contains_key("SBAAnimation"));
+    assert!(executable.contains_key("SBAAnimation"));
+    assert!(executable.contains_key("SBAList"));
+    // Only the run-over and the leap are still refused (their own roadmap lines).
+    let still: Vec<&str> = refused_after.keys().map(String::as_str).collect();
+    assert_eq!(still, ["SBALeapOntoFoe", "SBARunOverFoe"]);
 }
 
 /// Data-gated: Kleer's two states, as `ai.md` describes them.

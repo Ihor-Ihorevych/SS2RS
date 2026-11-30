@@ -130,6 +130,8 @@ fn candidates(intent: AnimIntent) -> &'static [&'static str] {
         AnimIntent::Pain => &["wound", "pain"],
         AnimIntent::KnockedOut => &["knockdown", "knockout", "ko"],
         AnimIntent::Death => &["death", "die"],
+        // A `.cb` animation action names its own clip (`start_scripted_player`).
+        AnimIntent::Scripted => &[],
     }
 }
 
@@ -172,6 +174,7 @@ fn play_mode(intent: AnimIntent) -> PlayMode {
         | AnimIntent::AttackShoot
         | AnimIntent::Pain
         | AnimIntent::KnockedOut
+        | AnimIntent::Scripted
         | AnimIntent::Death => PlayMode::Once,
     }
 }
@@ -186,6 +189,28 @@ fn start_player(skinned: &SkinnedModelData, intent: AnimIntent, time: f32) -> An
             PlayMode::Loop => AnimationPlayer::looping(clip, time),
             PlayMode::Once => AnimationPlayer::once(clip, time),
         },
+        None => skinned.default_player(),
+    }
+}
+
+/// The player for a `.cb` animation action (`SBAAnimation`, T09-086): the model's clip called `id`
+/// (an exact, case-insensitive match first, then a name that contains it), played once. The
+/// original remaps the id through the model's animation scheme, which is not read yet, so a model
+/// whose clip is called differently falls back to its idle.
+fn start_scripted_player(skinned: &SkinnedModelData, id: &str, time: f32) -> AnimationPlayer {
+    let id = id.to_ascii_lowercase();
+    let clip = skinned
+        .animations
+        .iter()
+        .position(|a| a.name.eq_ignore_ascii_case(&id))
+        .or_else(|| {
+            skinned
+                .animations
+                .iter()
+                .position(|a| a.name.to_ascii_lowercase().contains(&id))
+        });
+    match clip {
+        Some(clip) => AnimationPlayer::once(clip as u32, time),
         None => skinned.default_player(),
     }
 }
@@ -393,6 +418,8 @@ struct Slot {
     /// (module docs on [`rebuild`]'s own corpse pass): its player is fixed once at creation and
     /// never revisited, since a corpse has only ever the one, permanent, death intent.
     living_intent: Option<AnimIntent>,
+    /// The `.cb` animation id `player` plays while the intent is [`AnimIntent::Scripted`].
+    scripted: Option<String>,
 }
 
 /// What is drawn for every spawned puppet with a resolved model, this build (module docs):
@@ -491,7 +518,11 @@ pub(crate) fn rebuild(
         };
         let first = draws.len();
         let parts = push_draws(&mut draws, model, puppet.model_transform);
-        let player = start_player(&model.skinned, puppet.anim, time);
+        let scripted = scripted_id(puppet);
+        let player = match &scripted {
+            Some(id) => start_scripted_player(&model.skinned, id, time),
+            None => start_player(&model.skinned, puppet.anim, time),
+        };
         slots.insert(
             puppet.entity,
             Slot {
@@ -501,6 +532,7 @@ pub(crate) fn rebuild(
                 ep_path: ep_path.clone(),
                 player,
                 living_intent: Some(puppet.anim),
+                scripted,
             },
         );
         report.resolved += 1;
@@ -534,6 +566,7 @@ pub(crate) fn rebuild(
                 ep_path: ep_path.clone(),
                 player,
                 living_intent: None,
+                scripted: None,
             },
         );
     }
@@ -576,10 +609,16 @@ pub(crate) fn pose(
             slot.transform = moved;
         }
         if let Some(last_intent) = slot.living_intent {
-            let intent = world.puppet(id).map_or(AnimIntent::Idle, |p| p.anim);
-            if intent != last_intent {
-                slot.player = start_player(&model.skinned, intent, time);
+            let puppet = world.puppet(id);
+            let intent = puppet.map_or(AnimIntent::Idle, |p| p.anim);
+            let scripted = puppet.and_then(scripted_id);
+            if intent != last_intent || scripted != slot.scripted {
+                slot.player = match &scripted {
+                    Some(clip) => start_scripted_player(&model.skinned, clip, time),
+                    None => start_player(&model.skinned, intent, time),
+                };
                 slot.living_intent = Some(intent);
+                slot.scripted = scripted;
             }
         }
         let palette = model.skinned.palette_of(&slot.player, time);
@@ -590,6 +629,13 @@ pub(crate) fn pose(
         }
     }
     Ok(())
+}
+
+/// The `.cb` animation a puppet plays now, when its intent is [`AnimIntent::Scripted`].
+fn scripted_id(puppet: &PuppetRuntime) -> Option<String> {
+    (puppet.anim == AnimIntent::Scripted)
+        .then(|| puppet.actions.animation().map(str::to_string))
+        .flatten()
 }
 
 /// The new model-to-world matrix a living slot's draw must move to, when its puppet has moved
@@ -848,6 +894,7 @@ mod tests {
             ep_path: String::new(),
             player: model.default_player(),
             living_intent: living.then_some(AnimIntent::Idle),
+            scripted: None,
         };
 
         assert_eq!(moved_transform(&slot(true), world.puppet(id)), None);
@@ -1008,6 +1055,7 @@ mod tests {
                 ep_path: ep.to_string(),
                 player,
                 living_intent: None,
+                scripted: None,
             },
         );
         let batches = attachment_batches(&draws, &cache, 0.5);
