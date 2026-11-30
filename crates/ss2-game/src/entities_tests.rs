@@ -4486,3 +4486,167 @@ fn a_spawner_with_no_placement_of_its_own_spawns_where_its_template_stands() {
         "spawned at {at:?}, not at the template"
     );
 }
+
+// ---- macro entities started by a script (`CMacroEntity.4`, `StartFunction`, `Run` on an object)
+
+/// `Action Var.name(args…)`.
+fn action(
+    var: &str,
+    name: &str,
+    args: Vec<ss2_sim::wld_macro::MacroVariant>,
+) -> ss2_sim::wld_macro::MacroStatement {
+    ss2_sim::wld_macro::MacroStatement::Action {
+        object: ss2_sim::wld_macro::ObjExpr::Var(var.into()),
+        name: name.into(),
+        args,
+        is_async: false,
+    }
+}
+
+#[test]
+fn a_macro_entity_that_does_not_start_itself_runs_only_when_a_script_starts_it() {
+    use ss2_sim::wld_macro::MacroVariant;
+
+    use crate::macros::MacroValue;
+
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        // `.4` = 0: the boot leaves it idle (293 of the retail data's 1,094 macro entities).
+        Record::new(300, "CMacroEntity").member("CMacroEntity", "4", RecordValue::Int(0)),
+        Record::new(301, "CMacroEntity").member("CMacroEntity", "4", RecordValue::Int(1)),
+    ]);
+    let idle = report.entities[0].1.unwrap();
+    let starter = report.entities[1].1.unwrap();
+    world.add_macro_instance(idle, macro_main(vec![set_flag("Ran")]), "Main", [].into());
+    world.add_macro_instance(
+        starter,
+        macro_main(vec![
+            wait_event("Starter", "Go"),
+            action(
+                "Idle",
+                "StartFunction",
+                vec![MacroVariant::Str("Main".into())],
+            ),
+        ]),
+        "Main",
+        [
+            ("Idle".to_string(), MacroValue::Entity(idle)),
+            ("Starter".to_string(), MacroValue::Entity(starter)),
+        ]
+        .into(),
+    );
+    world.think_triggers(0.016, Vec3::new(1.0e6, 1.0e6, 1.0e6));
+    assert_eq!(
+        world.macros().variable(0, "Ran"),
+        None,
+        "the boot does not start a macro entity whose .4 is 0"
+    );
+    world.send_event_after(
+        crate::triggers::GameEvent::Named {
+            name: "Go".into(),
+            object: Some(starter),
+        },
+        0.0,
+    );
+    world.think_triggers(0.016, Vec3::new(1.0e6, 1.0e6, 1.0e6));
+    world.think_triggers(0.016, Vec3::new(1.0e6, 1.0e6, 1.0e6));
+    assert_eq!(
+        world.macros().variable(0, "Ran"),
+        Some(&MacroValue::Int(1)),
+        "StartFunction(\"Main\") starts it"
+    );
+    assert!(
+        world.macros().unsupported().is_empty(),
+        "{:?}",
+        world.macros().unsupported()
+    );
+}
+
+#[test]
+fn start_function_with_an_object_and_run_on_a_puppet_set_this_to_that_object() {
+    use ss2_sim::wld_macro::{
+        MacroBlock, MacroFunction, MacroProgram, MacroStatement, MacroVariant, ObjExpr,
+    };
+
+    use crate::macros::MacroValue;
+
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        Record::new(300, "CMacroEntity"),
+        Record::new(301, "CMacroEntity").member("CMacroEntity", "4", RecordValue::Int(0)),
+        puppet_record(200, 100, 100, 0, 0),
+    ]);
+    let script = report.entities[0].1.unwrap();
+    let behaviour = report.entities[1].1.unwrap();
+    let puppet = report.entities[2].1.unwrap();
+    // The standard-behaviour macro: `Main` records its `This`. The level script hands it a
+    // spawnee with `StartFunction("Main", Spawnee)`, and runs its own `Mark` on the spawnee with
+    // `Run Spawnee.Mark` (the puppet is not a macro entity).
+    let record_this = |var: &str| MacroStatement::Assign {
+        var: var.into(),
+        value: ObjExpr::This,
+    };
+    let block = |statements| MacroBlock { id: 0, statements };
+    world.add_macro_instance(
+        behaviour,
+        macro_main(vec![record_this("Handled")]),
+        "Main",
+        [].into(),
+    );
+    world.add_macro_instance(
+        script,
+        std::sync::Arc::new(MacroProgram {
+            functions: vec![
+                MacroFunction {
+                    name: "Main".into(),
+                    class: String::new(),
+                    body: block(vec![
+                        action(
+                            "Behaviour",
+                            "StartFunction",
+                            vec![
+                                MacroVariant::Str("Main".into()),
+                                MacroVariant::Var("Spawnee".into()),
+                            ],
+                        ),
+                        MacroStatement::Run {
+                            object: ObjExpr::Var("Spawnee".into()),
+                            function: "Mark".into(),
+                            is_async: false,
+                        },
+                    ]),
+                    handlers: vec![],
+                },
+                MacroFunction {
+                    name: "Mark".into(),
+                    class: "CLeggedCharacterEntity".into(),
+                    body: block(vec![record_this("Marked")]),
+                    handlers: vec![],
+                },
+            ],
+        }),
+        "Main",
+        [
+            ("Behaviour".to_string(), MacroValue::Entity(behaviour)),
+            ("Spawnee".to_string(), MacroValue::Entity(puppet)),
+        ]
+        .into(),
+    );
+    world.think_triggers(0.016, Vec3::new(1.0e6, 1.0e6, 1.0e6));
+    world.think_triggers(0.016, Vec3::new(1.0e6, 1.0e6, 1.0e6));
+    assert!(
+        world.macros().unsupported().is_empty(),
+        "{:?}",
+        world.macros().unsupported()
+    );
+    // Instances 0 and 1 are the level's; the ones the two commands made follow.
+    assert_eq!(world.macros().variable(0, "Handled"), None, "idle at boot");
+    let found = |var: &str| {
+        (0..world.macros().instance_count())
+            .filter_map(|i| world.macros().variable(i, var))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(found("Handled"), vec![MacroValue::Entity(puppet)]);
+    assert_eq!(found("Marked"), vec![MacroValue::Entity(puppet)]);
+}
