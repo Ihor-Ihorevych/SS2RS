@@ -1,0 +1,306 @@
+//! Script *query and state* functions on the entities this engine already has (roadmap T09-076):
+//! the health getters, the distance between two entities, the group (container) helpers, and the
+//! two puppet flags `ReportDamage` and `BeInvulnerable` — each answered on [`GameplayWorld`] by
+//! `WorldHost::call`/`WorldHost::action` (`crate::entities_macros`) through
+//! [`GameplayWorld::query_call`] and [`GameplayWorld::state_action`].
+//!
+//! Read from the original (`Sam2Game.dll`'s `CPuppetEntity`/`CPlayerPuppetEntity`/
+//! `CStaticModelEntity`/`CLocatorEntity`, `Engine.dll`'s `mac*` helper functions) as a reference
+//! per `BRIEF_COMMON.md`; written fresh here.
+//!
+//! ## What each one answers
+//!
+//! * `macGetHealth` is the puppet's current health (an integer in the original; this engine's
+//!   `f32` health is rounded **up**, so a puppet that is still alive never reads 0 and a dead one
+//!   never reads above 0). The player answers its own vitals. A **dormant spawner template** (a
+//!   placed puppet the original never boots, `crate::entities::is_dormant_template`) has no
+//!   runtime here and answers 0 — its health member is only filled when the puppet boots. An
+//!   entity that no longer exists (a puppet that died and was removed) is a null handle in the
+//!   original; it reads 0 too, so a script's "health under half" comparison on a corpse is true.
+//! * `macGetNominalHealth` is the health the puppet was made with (`PuppetRuntime::max_health`;
+//!   the original reads the `.ep` parameters, defaulting to 100 when there are none) — the player
+//!   is a fixed 100; a template answers its own record's health; a vanished entity 0.
+//! * `macGetDistance(a, b)` is the straight-line distance between the two entities' placements,
+//!   or **-1.0 when either handle is null** (checked against the constant the original returns).
+//! * `macGetMembersCount`/`macGetMemberIndex`/`macIsMember`/`macGetMember`/`macAddToGroup`/
+//!   `macRemoveFromGroup` work on a value that is one entity, a group or nothing. `macAddToGroup`
+//!   appends each member of the second operand the result does not already hold;
+//!   `macRemoveFromGroup` removes the first match of each member of the second operand by moving
+//!   the **last element into the hole** (the original does exactly that, so the order a script
+//!   later iterates in is the same).
+//! * `BeInvulnerable(flag)` sets (flag missing or non-zero) or clears the puppet's invulnerable
+//!   bit; while it is set, [`crate::entities::PuppetRuntime`] ignores every hit except the
+//!   instant-kill amount. `ReportDamage()` arms a **one-shot**: the next hit that takes health
+//!   off sends the scripts a `Damaged` event from that puppet and disarms (a script re-arms it
+//!   from its own handler).
+//!
+//! ## Not modelled
+//!
+//! `ReportDamage` on a static model only records the request ([`GameplayWorld::damage_reports`]):
+//! static models take no damage in this engine yet, so the event it would arm never fires. The
+//! rest of the unsupported queries on classes without an implementation here (`IsDestroyed` of a
+//! static model, which needs the destruction state, vectors for `macGetLinearVelocity`/
+//! `macLenV3f`, `macRnd`, `macIsSinglePlayer`) stay unsupported and counted.
+
+use ss2_core::math::Vec3;
+use ss2_sim::{EntityId, World};
+
+use super::GameplayWorld;
+use crate::macros::{ActionOutcome, MacroValue};
+use crate::triggers::GameEvent;
+
+/// The damage amount the original treats as "kill outright" (`i32::MAX`): an invulnerable puppet
+/// still takes it.
+pub const INSTAKILL_DAMAGE: f32 = i32::MAX as f32;
+
+/// The player's nominal (full) health (`CPlayerPuppetEntity::GetNominalHealth` is a constant).
+const PLAYER_NOMINAL_HEALTH: i64 = 100;
+
+/// What `macGetDistance` answers when either entity is gone (`-1.0`, read from the original).
+const NO_DISTANCE: f64 = -1.0;
+
+/// An integer health from this engine's float one: up, so alive means at least 1.
+fn health_int(h: f32) -> i64 {
+    if h.is_finite() { h.ceil() as i64 } else { 0 }
+}
+
+impl GameplayWorld {
+    /// Whether `id` is an entity of a puppet class that exists in the model but has no runtime
+    /// (a dormant spawner template: the original never boots it).
+    fn is_dormant_puppet(&self, id: EntityId) -> bool {
+        let world = self.model.world();
+        world
+            .class_of(id)
+            .is_ok_and(|c| world.registry().is_a(c, self.classes.puppet))
+            && !self.puppets.contains_key(&id)
+    }
+
+    /// Whether `id` still exists in the entity model (a destroyed puppet does not).
+    fn exists(&self, id: EntityId) -> bool {
+        self.model.world().class_of(id).is_ok()
+    }
+
+    /// `macGetHealth` of `id` (module docs): `None` only for an id that is not a puppet, a player
+    /// or a vanished entity (so the caller counts it unsupported).
+    #[must_use]
+    pub fn script_health(&self, id: EntityId) -> Option<i64> {
+        if let Some(p) = self.players.get(&id) {
+            return Some(health_int(p.health));
+        }
+        if let Some(p) = self.puppets.get(&id) {
+            return Some(health_int(p.health));
+        }
+        if self.is_dormant_puppet(id) || !self.exists(id) {
+            return Some(0);
+        }
+        None
+    }
+
+    /// `macGetNominalHealth` of `id` (module docs).
+    #[must_use]
+    pub fn script_nominal_health(&self, id: EntityId) -> Option<i64> {
+        if self.players.contains_key(&id) {
+            return Some(PLAYER_NOMINAL_HEALTH);
+        }
+        if let Some(p) = self.puppets.get(&id) {
+            return Some(health_int(p.max_health));
+        }
+        if self.is_dormant_puppet(id) {
+            return Some(health_int(self.property_f32(id, "health")));
+        }
+        if !self.exists(id) {
+            return Some(0);
+        }
+        None
+    }
+
+    /// `macGetDistance(a, b)` (module docs): the distance between the two placements, -1 when
+    /// either entity has no placement (null handle, or gone).
+    #[must_use]
+    pub fn script_distance(&self, a: Option<EntityId>, b: Option<EntityId>) -> f64 {
+        let at = |e: Option<EntityId>| e.and_then(|e| self.entity_position(e));
+        match (at(a), at(b)) {
+            (Some(a), Some(b)) => f64::from((b - a).length()),
+            _ => NO_DISTANCE,
+        }
+    }
+
+    /// An entity's placement from the entity model itself: what the live rosters do not own
+    /// (static models, templates, markers, …). `None` for an id the model does not hold.
+    pub(super) fn model_position(&self, id: EntityId) -> Option<Vec3> {
+        let t = self.model.world_transform(id).ok()?;
+        Some(Vec3::from_array(t.translation))
+    }
+
+    /// The query functions of the module docs, or `None` when `name` is none of them (or the
+    /// receiver is not an entity this slice can answer for) — `WorldHost::call` then goes on to
+    /// its other answers and finally counts the call unsupported.
+    pub(super) fn query_call(
+        &self,
+        target: &MacroValue,
+        name: &str,
+        args: &[MacroValue],
+    ) -> Option<MacroValue> {
+        let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
+        match name {
+            "macGetHealth" => self.script_health(target.entity()?).map(MacroValue::Int),
+            "macGetNominalHealth" => self
+                .script_nominal_health(target.entity()?)
+                .map(MacroValue::Int),
+            "IsDestroyed" => {
+                // `CPuppetEntity::IsDestroyed` is "not alive"; a dormant template never lived.
+                let id = target.entity()?;
+                let destroyed = if let Some(p) = self.puppets.get(&id) {
+                    !p.alive
+                } else if self.is_dormant_puppet(id) {
+                    true
+                } else {
+                    !self.players.get(&id)?.alive
+                };
+                Some(MacroValue::Bool(destroyed))
+            }
+            "macGetDistance" => Some(MacroValue::Float(
+                self.script_distance(arg(0).entity(), arg(1).entity()),
+            )),
+            "macGetMembersCount" => Some(MacroValue::Int(arg(0).entities().len() as i64)),
+            "macGetMemberIndex" => {
+                let group = arg(0).entities();
+                let index = arg(1)
+                    .entity()
+                    .and_then(|o| group.iter().position(|&g| g == o));
+                Some(MacroValue::Int(index.map_or(-1, |i| i as i64)))
+            }
+            "macIsMember" => {
+                let group = arg(0).entities();
+                Some(MacroValue::Bool(
+                    arg(1).entity().is_some_and(|o| group.contains(&o)),
+                ))
+            }
+            "macGetMember" => {
+                let group = arg(0).entities();
+                let member = arg(1)
+                    .number()
+                    .filter(|i| *i >= 0.0)
+                    .and_then(|i| group.get(i as usize).copied());
+                Some(member.map_or(MacroValue::Null, MacroValue::Entity))
+            }
+            "macAddToGroup" => Some(MacroValue::Entities(group_add(
+                arg(0).entities(),
+                &arg(1).entities(),
+            ))),
+            "macRemoveFromGroup" => Some(MacroValue::Entities(group_remove(
+                arg(0).entities(),
+                &arg(1).entities(),
+            ))),
+            _ => None,
+        }
+    }
+
+    /// `ReportDamage`/`BeInvulnerable` (module docs) on `targets`, or `None` when `name` is
+    /// neither or some target is a class this slice has no state for.
+    pub(super) fn state_action(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+        args: &[MacroValue],
+    ) -> Option<ActionOutcome> {
+        match name {
+            "ReportDamage" => {
+                let takes = |w: &Self, t: EntityId| {
+                    w.puppets.contains_key(&t) || w.is_dormant_puppet(t) || w.is_static_model(t)
+                };
+                if !targets.iter().all(|&t| takes(self, t)) {
+                    return None;
+                }
+                for &t in targets {
+                    if let Some(p) = self.puppets.get_mut(&t) {
+                        p.report_damage = true;
+                    } else {
+                        self.damage_reports.insert(t);
+                    }
+                }
+                Some(ActionOutcome::Done)
+            }
+            "BeInvulnerable" => {
+                if !targets
+                    .iter()
+                    .all(|&t| self.puppets.contains_key(&t) || self.is_dormant_puppet(t))
+                {
+                    return None;
+                }
+                // A missing argument is "on"; a given one is its truth value.
+                let on = args.first().is_none_or(MacroValue::truthy);
+                for &t in targets {
+                    if let Some(p) = self.puppets.get_mut(&t) {
+                        p.invulnerable = on;
+                    }
+                }
+                Some(ActionOutcome::Done)
+            }
+            _ => None,
+        }
+    }
+
+    fn is_static_model(&self, id: EntityId) -> bool {
+        let world = self.model.world();
+        world
+            .class_of(id)
+            .is_ok_and(|c| world.registry().is_a(c, self.classes.static_model))
+    }
+
+    /// Entities a script asked to report damage on that have no puppet runtime to arm (static
+    /// models, dormant templates): recorded state only, module docs.
+    pub fn damage_reports(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.damage_reports.iter().copied()
+    }
+
+    /// Send the `Damaged` event of every puppet whose armed [`crate::entities::PuppetRuntime::
+    /// report_damage`] fired since the last tick (in entity order), so a script handler on it
+    /// runs this tick. Called first in [`GameplayWorld::think_triggers`].
+    pub(super) fn flush_damage_reports(&mut self) {
+        let fired: Vec<EntityId> = self
+            .puppets
+            .iter_mut()
+            .filter(|(_, p)| p.damaged_pending)
+            .map(|(&id, p)| {
+                p.damaged_pending = false;
+                id
+            })
+            .collect();
+        for id in fired {
+            self.triggers.send_after(
+                GameEvent::Named {
+                    name: "Damaged".into(),
+                    object: Some(id),
+                },
+                0.0,
+                super::TRIGGER_TICK_HZ,
+            );
+        }
+    }
+}
+
+/// `macAddToGroup(a, b)`: `a`'s members, then each member of `b` not already in the result.
+fn group_add(mut result: Vec<EntityId>, b: &[EntityId]) -> Vec<EntityId> {
+    for &x in b {
+        if !result.contains(&x) {
+            result.push(x);
+        }
+    }
+    result
+}
+
+/// `macRemoveFromGroup(a, b)`: for each member of `b`, the first match in `a` is replaced by the
+/// last element and the group shrinks by one (module docs on the order).
+fn group_remove(mut result: Vec<EntityId>, b: &[EntityId]) -> Vec<EntityId> {
+    for x in b {
+        if let Some(i) = result.iter().position(|g| g == x) {
+            result.swap_remove(i);
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+#[path = "entities_queries_tests.rs"]
+mod tests;

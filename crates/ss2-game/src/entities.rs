@@ -112,6 +112,9 @@ mod barriers;
 
 #[path = "entities_appear.rs"]
 mod appear;
+
+#[path = "entities_queries.rs"]
+mod queries;
 pub use appear::macro_hidden_serials;
 pub use barriers::{BarrierCollision, BarrierSet, Body as BarrierBody, Mover as BarrierMover};
 pub use level_flow::{
@@ -401,6 +404,15 @@ pub struct PuppetRuntime {
     /// the puppet's maximum health and its health are both set to the nominal health", the
     /// common case for a puppet that has not already taken damage before the world loads it.
     pub max_health: f32,
+    /// `BeInvulnerable` (T09-076, `queries` module docs): hits other than an instant kill are
+    /// ignored while set.
+    pub invulnerable: bool,
+    /// `ReportDamage` (T09-076): armed, the next hit that takes health sends a `Damaged` event
+    /// (`Self::damaged_pending`) and disarms.
+    pub report_damage: bool,
+    /// A `Damaged` event is waiting to be sent to the scripts
+    /// ([`GameplayWorld::think_triggers`] flushes it).
+    pub damaged_pending: bool,
     /// Current armour.
     pub armor: f32,
     /// The Team component.
@@ -697,6 +709,15 @@ impl DamageTarget for PuppetRuntime {
     fn receive_damage(&mut self, hit: DamageHit) -> bool {
         if !self.alive {
             return false;
+        }
+        // T09-076: `BeInvulnerable` ignores everything but an instant kill.
+        if self.invulnerable && hit.amount < queries::INSTAKILL_DAMAGE {
+            return false;
+        }
+        // T09-076: `ReportDamage` is a one-shot armed for the next hit that lands.
+        if self.report_damage && hit.amount > 0.0 {
+            self.report_damage = false;
+            self.damaged_pending = true;
         }
         let damage = damage::Damage {
             amount: hit.amount,
@@ -1530,37 +1551,39 @@ struct MoverEnvelope {
 }
 
 /// `SLocatorEntity` (T09-071, `docs/re/mechanism-classes-triggers.md`): a named volume `IsInside`
-/// tests a point against. **Not modelled**: the real test is against an *oriented* box (the
-/// locator's own rotation) and can test an entity's own bounding box, not only its centre point
-/// (module docs on [`LocatorVolume::contains`]) — this slice tests the world-axis-aligned box (or
-/// sphere) at the locator's own placement against a single point instead, close enough for every
-/// retail placement this task could check and simple, per the roadmap line's own framing.
+/// tests a point against. `ep_vStretch` is the volume's **full size** (T09-076, read from the
+/// original's own `OnCreate`/`IsInside`: the box is drawn at that size and a sphere's radius is
+/// half of its x component), and the box follows the locator's rotation. **Not modelled**: the
+/// real test is between the probed entity's own *bounding box* and the volume, and a locator's
+/// child locators also count ([`LocatorVolume::contains`]) - this slice tests the probed entity's
+/// single placement point (no retail locator has a child: every placement's parent is null).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LocatorVolume {
     /// The volume's own placement (this entity's world position; `en_penParent` is null in every
     /// retail placement, module docs on [`register`]'s own locator section, so this is never
     /// stale).
     pub position: Vec3,
-    /// Half-extents of the box (`ep_vStretch`), or, when [`Self::sphere`], the sphere's own
-    /// radius is [`Self::stretch`]'s largest component (**Chosen**: `ep_vStretch` is a vector
-    /// even for a sphere locator, and nothing read says which axis is "the" radius).
+    /// The placement's rotation (the box's orientation; a sphere ignores it).
+    pub rotation: Quat,
+    /// The full size of the box (`ep_vStretch`); for a sphere only `x` is read, as its diameter.
     pub stretch: Vec3,
     /// `ep_bSphere`.
     pub sphere: bool,
 }
 
 impl LocatorVolume {
-    /// `IsInside`: whether `point` is inside this volume (module docs on what is simplified).
+    /// `IsInside`: whether `point` is inside this volume - within half of [`Self::stretch`] on
+    /// each axis of the rotated box, or closer than half of `stretch.x` to the centre for a
+    /// sphere (type docs on what is simplified).
     #[must_use]
     pub fn contains(&self, point: Vec3) -> bool {
         let d = point - self.position;
         if self.sphere {
-            let radius = self.stretch.x.max(self.stretch.y).max(self.stretch.z);
-            d.length() <= radius
+            d.length() < self.stretch.x * 0.5
         } else {
-            d.x.abs() <= self.stretch.x
-                && d.y.abs() <= self.stretch.y
-                && d.z.abs() <= self.stretch.z
+            let local = self.rotation.inverse() * d;
+            let half = self.stretch * 0.5;
+            local.x.abs() <= half.x && local.y.abs() <= half.y && local.z.abs() <= half.z
         }
     }
 }
@@ -1720,6 +1743,9 @@ pub struct GameplayWorld {
     /// The macro entities whose `CMacroEntity.4` is 0: the boot does not start their function
     /// (`macro_glue`).
     macro_idle: std::collections::BTreeSet<EntityId>,
+    /// `ReportDamage` requests on entities without a puppet runtime to arm (T09-076, `queries`
+    /// module docs).
+    damage_reports: std::collections::BTreeSet<EntityId>,
 }
 
 /// The fixed tick rate [`TriggerRouter::think`]/[`TriggerRouter::send_after`] convert a delay's
@@ -1791,6 +1817,7 @@ impl GameplayWorld {
             names: BTreeMap::new(),
             event_log: None,
             macro_idle: std::collections::BTreeSet::new(),
+            damage_reports: std::collections::BTreeSet::new(),
         }
     }
 
@@ -1869,6 +1896,9 @@ impl GameplayWorld {
             params_path,
             health,
             max_health: health,
+            invulnerable: false,
+            report_damage: false,
+            damaged_pending: false,
             armor,
             alignment,
             alive: health > 0.0,
@@ -2153,10 +2183,12 @@ impl GameplayWorld {
             );
             let sphere = matches!(self.model.get(id, "sphere"), Ok(PropertyValue::Bool(true)));
             let stretch = locator_stretch_from_record(record).unwrap_or(DEFAULT_LOCATOR_STRETCH);
+            let [qx, qy, qz, qw] = transform.rotation;
             self.locators.insert(
                 id,
                 LocatorVolume {
                     position,
+                    rotation: Quat::from_xyzw(qx, qy, qz, qw),
                     stretch,
                     sphere,
                 },
@@ -2984,6 +3016,7 @@ impl GameplayWorld {
         }
         // T09-070: the chapter boot runs every macro entity once, before the first trigger test.
         self.boot_macros();
+        self.flush_damage_reports();
         let mut touchers: Vec<(EntityId, Vec3, bool)> =
             vec![(player_entity_id(0), player_position, true)];
         touchers.extend(
@@ -3057,6 +3090,10 @@ impl GameplayWorld {
             .or_else(|| self.triggers.area(id).map(|a| a.position))
             .or_else(|| self.spawner_setups.get(&id).map(|s| s.position))
             .or_else(|| self.locators.get(&id).map(|l| l.position))
+            // T09-076: anything else the entity model holds (a static model, a dormant template,
+            // a marker, ...) is where it was placed; an id the model no longer holds has no
+            // placement (the original's null handle).
+            .or_else(|| self.model_position(id))
     }
 
     /// `GetClosestPlayer(fromEntity, maxDistance)` (T09-071, `docs/re/level-logic-api.md`,
