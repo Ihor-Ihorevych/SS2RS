@@ -38,6 +38,7 @@ use ss2_render_api::Camera;
 use ss2_sim::EntityId;
 use ss2_vfs::Vfs;
 
+use crate::enemy_sound::EnemyAudio;
 use crate::model_sounds::{Alternative, fire_cues};
 
 /// How long a sound that is cut off by another on its source fades out.
@@ -495,6 +496,8 @@ const LEVEL_LOAD_WAIT: Duration = Duration::from_secs(5);
 pub(crate) struct LevelAudio {
     level: LevelSounds,
     weapons: WeaponAudio,
+    /// The sounds the enemies' behaviours make (T09-079, `crate::enemy_sound`).
+    enemies: EnemyAudio,
 }
 
 impl LevelAudio {
@@ -502,6 +505,12 @@ impl LevelAudio {
     #[cfg(test)]
     pub(crate) fn playing(&self, audio: &dyn Audio) -> usize {
         self.level.playing(audio)
+    }
+
+    /// How many enemy voices are playing now.
+    #[cfg(test)]
+    pub(crate) fn enemies_playing(&self, audio: &dyn Audio) -> usize {
+        self.enemies.playing(audio)
     }
 }
 
@@ -533,6 +542,19 @@ impl AppAudio {
     #[cfg(test)]
     pub(crate) fn audio(&self) -> Option<&GameAudio> {
         self.audio.as_ref()
+    }
+
+    /// A test makes an enemy say `request`, as the game's own queue would.
+    #[cfg(test)]
+    pub(crate) fn enemy_says(
+        &mut self,
+        sounds: &mut LevelAudio,
+        vfs: &dyn Vfs,
+        request: &ss2_game::action_run::SoundRequest,
+    ) -> bool {
+        self.audio
+            .as_mut()
+            .is_some_and(|audio| sounds.enemies.say(audio, vfs, request))
     }
 
     /// The window gained or lost focus: a lost focus silences everything (voices keep their places).
@@ -579,12 +601,16 @@ impl AppAudio {
         weapon: Option<u16>,
     ) -> LevelAudio {
         let mut weapons = WeaponAudio::new();
+        let mut enemies = EnemyAudio::new();
         let level = match &mut self.audio {
             Some(audio) => {
                 audio.end_level(Duration::ZERO);
                 let level = LevelSounds::register(audio, session.gameplay().static_sounds());
                 if let (Some(vfs), Some(weapon)) = (vfs, weapon) {
                     weapons.prepare(audio, vfs, weapon);
+                }
+                if let Some(vfs) = vfs {
+                    enemies.prepare(audio, vfs, session.gameplay());
                 }
                 let loaded = audio.wait_loaded(LEVEL_LOAD_WAIT);
                 let stats = audio.bank().stats();
@@ -600,7 +626,11 @@ impl AppAudio {
             }
             None => LevelSounds::empty(),
         };
-        LevelAudio { level, weapons }
+        LevelAudio {
+            level,
+            weapons,
+            enemies,
+        }
     }
 
     /// A level ended (left, restarted, or another one is loading): its voices fade out and its sounds are dropped.
@@ -620,6 +650,8 @@ impl AppAudio {
         dt: f32,
     ) {
         let commands = session.gameplay_mut().take_static_sound_commands();
+        // The enemies' behaviour sounds are drained even with no sound system, so they never pile up.
+        let said = session.gameplay_mut().drain_sound_requests();
         let Some(audio) = &mut self.audio else {
             return;
         };
@@ -654,6 +686,12 @@ impl AppAudio {
             .level
             .update(audio, &commands, &|s| lengths.get(&s).copied(), dt);
         sounds.weapons.update(audio, dt);
+        if let Some(vfs) = vfs {
+            for request in &said {
+                sounds.enemies.say(audio, vfs, request);
+            }
+            sounds.enemies.sync(audio, vfs, session.gameplay());
+        }
     }
 
     /// The player's weapon fired `count` shots.

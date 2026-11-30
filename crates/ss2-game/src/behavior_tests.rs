@@ -233,7 +233,14 @@ fn terms_and_graphs_convert_and_unsupported_ones_refuse_the_file() {
         },
     });
     cb.handler = handler(CbMoment::Damage, vec![a.clone()]);
-    assert!(CompiledBehavior::compile(&cb).is_err(), "war measure");
+    let def = CompiledBehavior::compile(&cb).unwrap();
+    assert!(matches!(
+        def.handler.lists[0].actions[0].term.as_ref().unwrap().kind,
+        TermKind::WarMeasure {
+            measure: 3,
+            past_period
+        } if past_period == 5.0
+    ));
     a.term = None;
     a.weight_over_health = Some(Graph::Other {
         class: "CSineGraph".into(),
@@ -317,7 +324,7 @@ fn movers_map_onto_the_movement_catalogue() {
 
 // ---- the real install -----------------------------------------------------------------------------
 
-fn all_cb_files(vfs: &dyn Vfs) -> Vec<VfsPath> {
+pub(crate) fn all_cb_files(vfs: &dyn Vfs) -> Vec<VfsPath> {
     let mut stack = vec![VfsPath::root()];
     let mut out = Vec::new();
     while let Some(d) = stack.pop() {

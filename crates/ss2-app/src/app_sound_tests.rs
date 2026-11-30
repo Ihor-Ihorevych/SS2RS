@@ -350,3 +350,134 @@ fn the_level_on_the_real_device_reports_its_underruns() {
     );
     assert!(status.mixer.audible >= 1, "{status:?}");
 }
+
+/// A scheme sound an enemy says is played at the enemy's place and reaches the output: the Zixie's `War` is one of its model scheme's alternatives
+/// (`NPC_Male_War03/04`), and the captured samples have the energy envelope of the one that played (data-gated). **Nobody listens to this.**
+#[test]
+fn an_enemy_s_scheme_sound_reaches_the_output() {
+    use crate::enemy_sound::scheme_of;
+    use crate::model_sounds::event_alternatives;
+
+    let dir = ss2_testkit::require_game_data!();
+    let mut r = rig(&dir, TEST_ROOM_ID);
+    r.until_playing();
+    r.play(0.5);
+    assert_eq!(rms(&r.left()), 0.0, "the test room is silent");
+    let params = "Content/SeriousSam2/Databases/Puppets/NPCs/Zixie_M_Plasma.ep";
+    let vfs = r.app.levels.vfs().unwrap();
+    let scheme = scheme_of(vfs, params).expect("the model has a sound scheme");
+    let candidates: Vec<String> = event_alternatives(vfs, &scheme, "War")
+        .into_iter()
+        .map(|a| a.path)
+        .collect();
+    assert!(!candidates.is_empty());
+    // Two metres in front of the listener.
+    let at = {
+        let camera = r.session_mut().camera();
+        camera.position + camera.forward() * 2.0
+    };
+    let request = ss2_game::action_run::SoundRequest {
+        entity: ss2_sim::EntityId::from_u64(1),
+        position: at,
+        scheme_id: "War".into(),
+        params_path: Some(params.into()),
+    };
+    // The first request asks the bank for the scheme's sounds (a sound still being read is silent); once they are loaded the same one is heard.
+    let vfs = r.app.levels.vfs().unwrap();
+    if let Some(Phase::Playing(p)) = &mut r.app.phase {
+        r.app.sound.enemy_says(&mut p.sounds, vfs, &request);
+    }
+    assert!(r.audio().wait_loaded(Duration::from_secs(5)));
+    r.play(2.5);
+    let mark = r.device.captured_frames();
+    let vfs = r.app.levels.vfs().unwrap();
+    let said = match &mut r.app.phase {
+        Some(Phase::Playing(p)) => r.app.sound.enemy_says(&mut p.sounds, vfs, &request),
+        _ => panic!("not playing"),
+    };
+    assert!(said, "a voice started");
+    r.play(2.0);
+    let out = r.left();
+    let onset = out[mark..]
+        .iter()
+        .position(|s| s.abs() > 0.005)
+        .map(|i| i + mark)
+        .expect("the voice reached the output");
+    let heard = &out[onset..];
+    let vfs = r.app.levels.vfs().unwrap();
+    let mut best = (0.0f32, String::new());
+    for path in &candidates {
+        let (samples, rate) = source_samples(vfs, path);
+        let env_src = envelope(&samples, rate);
+        let env_out = envelope(heard, RATE);
+        let n = env_src.len().min(env_out.len()).min(60);
+        let c = correlation(&env_out[..n], &env_src[..n]);
+        if c > best.0 {
+            best = (c, path.clone());
+        }
+    }
+    eprintln!(
+        "the War voice's envelope correlates {:.3} with {} (of {} alternatives)",
+        best.0,
+        best.1,
+        candidates.len()
+    );
+    assert!(best.0 > 0.9, "{best:?}");
+    assert!(
+        heard.iter().fold(0.0f32, |m, s| m.max(s.abs())) > 0.02,
+        "audible"
+    );
+}
+
+/// An enemy that gets a foe says what its behaviour names: a puppet whose `.cb` speaks on `FoeAssigned` is left alone with the player in a real
+/// level, sees them, and an enemy voice starts through the game's own queue (data-gated).
+#[test]
+fn an_enemy_that_sights_the_player_starts_a_voice() {
+    let dir = ss2_testkit::require_game_data!();
+    let mut r = rig(&dir, "2_3_branchester");
+    r.until_playing();
+    // A puppet whose behaviour says something when it gets a foe: the level's script spawns its enemies in the first seconds.
+    let says = |p: &ss2_game::entities::PuppetRuntime| {
+        p.brain.as_ref().is_some_and(|b| {
+            b.def.handler.lists.iter().any(|l| {
+                l.moment == ss2_game::action_select::Moment::FoeAssigned
+                    && l.actions.iter().any(|e| match &e.kind {
+                        ss2_game::action_select::ActionKind::Act(
+                            ss2_game::enemy_attacks::AttackAction::Behavior(i),
+                        ) => b
+                            .def
+                            .action(*i)
+                            .is_some_and(|a| a.class_name() == "CBAPlaySound"),
+                        _ => false,
+                    })
+            })
+        })
+    };
+    let mut found = None;
+    for _ in 0..200 {
+        r.play(0.1);
+        found = r
+            .session_mut()
+            .gameplay()
+            .alive_puppets()
+            .find(|p| says(p))
+            .map(|p| p.position);
+        if found.is_some() {
+            break;
+        }
+    }
+    let at = found.expect("the level has an enemy that speaks when it sees the player");
+    r.session_mut().teleport(at + Vec3::new(0.0, 1.0, 5.0));
+    let mut spoke = false;
+    for _ in 0..30 {
+        r.play(0.1);
+        spoke = match &r.app.phase {
+            Some(Phase::Playing(p)) => p.sounds.enemies_playing(r.audio()) >= 1,
+            _ => false,
+        };
+        if spoke {
+            break;
+        }
+    }
+    assert!(spoke, "no enemy voice started within 3 s");
+}

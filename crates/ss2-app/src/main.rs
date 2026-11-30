@@ -13,6 +13,7 @@ mod demo_view_sim;
 mod demo_view_stage;
 mod diagnostics;
 mod door_render;
+mod enemy_sound;
 mod game_sound;
 mod input;
 mod item_render;
