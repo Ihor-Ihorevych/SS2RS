@@ -1364,7 +1364,7 @@ impl GameplayWorld {
     }
 
     /// Read the external `.sfc` spawn effect configurations the level's spawners name
-    /// ([`EffectConfig::File`]); called by [`Self::resolve_macro_files`], the one resolve pass the
+    /// (`EffectConfig::File`); called by [`Self::resolve_macro_files`], the one resolve pass the
     /// app already runs after loading a level. A file that does not read counts as no configuration.
     pub fn resolve_spawn_effects(&mut self, vfs: &dyn ss2_vfs::Vfs) {
         let paths: std::collections::BTreeSet<String> = self
