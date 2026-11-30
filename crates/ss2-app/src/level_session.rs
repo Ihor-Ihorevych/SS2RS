@@ -107,6 +107,20 @@ impl GameData {
             progress,
         )
         .map_err(|e| format!("cannot load {}: {e}", level.id))?;
+        let mut scene = scene;
+        // T07-059: what a mover carries is drawn and collided at its live placement, so it leaves the baked
+        // batches and the static collision. A world that cannot be read for its records keeps everything baked.
+        let carried = self
+            .vfs
+            .read(&level.wld)
+            .ok()
+            .and_then(|bytes| ss2_sim::wld_records::world_records(&bytes).ok())
+            .map(|records| ss2_game::entities::mover_child_serials(&records))
+            .unwrap_or_default();
+        let detached = scene.detach_entities(&carried);
+        if detached > 0 {
+            tracing::info!(level = %level.id, placements = detached, "placements carried by a mover set apart");
+        }
         for line in &scene.skipped {
             tracing::debug!(level = %level.id, "skipped: {line}");
         }
@@ -144,6 +158,8 @@ pub(crate) struct UploadReport {
     pub attachments: usize,
     /// Of those, filled and not hidden: drawn every frame as world batches, one per part of the held model.
     pub attachments_drawn: usize,
+    /// Placements a mover carries, drawn apart from the baked batches (T07-059, `crate::mover_render`).
+    pub mover_parts: usize,
 }
 
 /// One part of one attachment's held model, uploaded once (T04-046): the mesh and material stay fixed; only the
@@ -180,6 +196,9 @@ pub(crate) struct WorldUpload {
     /// models (drawn in the same pool, appended after these) are resent together with these every
     /// time the puppet roster changes, without rebuilding the level's own part from scratch.
     pub(crate) base_skinned: Vec<SkinnedDraw>,
+    /// Where the placements a mover carries sit in `base_skinned` (T07-059); `crate::mover_render::pose`
+    /// moves them every frame.
+    pub(crate) movers: crate::mover_render::MoverDraws,
 }
 
 /// How a material's alpha is drawn: blending is drawn as a cutout until the renderer sorts transparent surfaces.
@@ -269,7 +288,10 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
     }
     let attachments = prepare_attachments(renderer, scene, &textures, &mut report)?;
     set_world_with_attachments(renderer, scene, &batches, &attachments, &[], 0.0)?;
-    let base_skinned = upload_skinned(renderer, scene, &textures, &mut report)?;
+    let mut base_skinned = upload_skinned(renderer, scene, &textures, &mut report)?;
+    // T07-059: the placements a mover carries ride in the same pool, right after the level's own animated ones.
+    let movers = crate::mover_render::build(renderer, scene, &textures, &mut base_skinned)?;
+    report.mover_parts = scene.movable.len();
     renderer
         .set_skinned(base_skinned.clone())
         .map_err(|e| e.to_string())?;
@@ -288,6 +310,7 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
         static_batches: batches,
         attachments,
         base_skinned,
+        movers,
     })
 }
 
@@ -557,6 +580,7 @@ pub(crate) fn take_level_screenshot(
     out: &Path,
     size: (u32, u32),
     data: Option<&Path>,
+    view: crate::cli::LevelView,
 ) -> Result<(), String> {
     let dir = data_dir(data)?;
     let game = GameData::open(&dir)?;
@@ -571,8 +595,8 @@ pub(crate) fn take_level_screenshot(
     let scene = game.load(info, &mut |_| {})?;
     let loaded = started.elapsed();
     let mut renderer = Renderer::new_offscreen(size).map_err(|e| e.to_string())?;
-    let uploaded = upload(&mut renderer, &scene)?;
-    let report = &uploaded.report;
+    let mut uploaded = upload(&mut renderer, &scene)?;
+    let report = uploaded.report;
     // T09-040: spawn the level's gameplay entities (puppets among them, T09-001) and bind each
     // puppet's own model, the same as the interactive app's `enter_play`/`App::redraw`, so a
     // screenshot actually shows the level's enemies instead of only its static geometry.
@@ -587,6 +611,12 @@ pub(crate) fn take_level_screenshot(
     if !wld_bytes.is_empty() {
         match gameplay.spawn_level(&wld_bytes) {
             Ok(spawn_report) => {
+                // T07-059: the placements the scene set apart for the movers follow them from here on; `--at`
+                // lets the movers play first (a diagnostic), then they are moved to where they stand.
+                gameplay.register_mover_parts(&scene);
+                if view.at > 0.0 {
+                    gameplay.play_all_movers(view.at);
+                }
                 let (after_puppets, _puppet_draws, puppet_report) = crate::puppet_render::rebuild(
                     &mut renderer,
                     game.vfs(),
@@ -608,6 +638,13 @@ pub(crate) fn take_level_screenshot(
                 );
                 gameplay.set_door_collision(true);
                 renderer.set_skinned(draws).map_err(|e| e.to_string())?;
+                crate::mover_render::pose(
+                    &mut renderer,
+                    &mut uploaded.movers,
+                    &scene,
+                    &gameplay,
+                    0.0,
+                )?;
                 puppets_total = puppet_report.total;
                 puppets_resolved = puppet_report.resolved;
                 doors_total = door_report.total;
@@ -642,7 +679,17 @@ pub(crate) fn take_level_screenshot(
             Err(e) => tracing::warn!(error = %e, "gameplay entities not spawned"),
         }
     }
-    let camera = start_camera(&scene);
+    let mut camera = start_camera(&scene);
+    if let Some(eye) = view.eye {
+        let eye = Vec3::from_array(eye);
+        camera.position = eye;
+        if let Some(look) = view.look {
+            let forward = (Vec3::from_array(look) - eye).normalize_or_zero();
+            if forward != Vec3::ZERO {
+                camera.rotation = Quat::from_rotation_arc(Vec3::NEG_Z, forward);
+            }
+        }
+    }
     let fog = scene.fog_at(camera.position);
     renderer.set_fog(fog).map_err(|e| e.to_string())?;
     let blooms = scene.blooms_at(camera.position);
@@ -1074,7 +1121,13 @@ mod tests {
         let dir = ss2_testkit::require_game_data!();
         let out = tempfile::tempdir().unwrap();
         let path = out.path().join("dock.png");
-        match take_level_screenshot("dm_dockingbay", &path, (320, 180), Some(&dir)) {
+        match take_level_screenshot(
+            "dm_dockingbay",
+            &path,
+            (320, 180),
+            Some(&dir),
+            crate::cli::LevelView::default(),
+        ) {
             Ok(()) => {}
             Err(e) if e.contains("no suitable GPU adapter") => {
                 eprintln!("SKIPPED (no GPU adapter): {e}");
