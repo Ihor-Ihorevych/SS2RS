@@ -266,6 +266,37 @@ impl EnemyAttackProfile {
     }
 }
 
+/// The attack an action list can pick (T09-044): the two kinds this crate resolves from a `.ep`
+/// file, standing in for the real action catalogue (`SBAMelee`, `SBAShoot`) until a `.cb` reader
+/// supplies the lists (T09-063).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttackAction {
+    /// The melee blast.
+    Melee,
+    /// The shooting process.
+    Shoot,
+}
+
+/// The `Action` handler of one band, built from what [`EnemyAttackProfile`] knows: a single
+/// action of weight 1 and no term — the shape of the great majority of stored band lists (852 of
+/// 853 stored actions have weight 1 or more, and 749 carry no term). **Labelled stand-in**: the
+/// real list (several weighted actions, `Pass on handling`/`Do nothing` entries, validity terms)
+/// comes from the `.cb` file; with one entry the weighted draw is certain, so it picks exactly what
+/// the band lookup already named, but it now goes through the real selection
+/// ([`crate::action_select::handle_moment`]) and its random stream.
+#[must_use]
+pub fn band_handler(band: crate::ai::BandId) -> crate::action_select::MomentHandler<AttackAction> {
+    use crate::action_select::{ActionEntry, ActionKind, Moment, MomentHandler};
+    let action = match band {
+        crate::ai::BandId::Melee => AttackAction::Melee,
+        crate::ai::BandId::Shoot => AttackAction::Shoot,
+    };
+    MomentHandler::single(
+        Moment::Action,
+        vec![ActionEntry::new(ActionKind::Act(action), 1.0)],
+    )
+}
+
 /// How many puppets resolved their own attack record versus fell back to
 /// [`EnemyAttackProfile::fallback`] (`crate::entities::GameplayWorld::resolve_enemy_attacks`'s own
 /// report).
