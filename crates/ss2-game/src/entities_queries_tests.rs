@@ -96,7 +96,6 @@ fn hit(amount: f32) -> DamageHit {
 }
 
 fn damage(world: &mut GameplayWorld, amount: f32) {
-    use crate::projectile::DamageTarget;
     for t in world.damage_targets_mut() {
         t.receive_damage(hit(amount));
     }
@@ -427,10 +426,7 @@ fn is_destroyed_of_a_puppet_is_not_alive() {
     );
     assert_eq!(destroyed(&mut world, ents[1]), Some(MacroValue::Bool(true)));
     damage(&mut world, 99.0);
-    assert_eq!(
-        destroyed(&mut world, ents[0]),
-        Some(MacroValue::Bool(true))
-    );
+    assert_eq!(destroyed(&mut world, ents[0]), Some(MacroValue::Bool(true)));
 }
 
 // ---- distance ---------------------------------------------------------------------------------
@@ -483,7 +479,10 @@ fn group_count_index_member_and_membership() {
         call(w, MacroValue::Null, name, args)
     };
     let int = |i| Some(MacroValue::Int(i));
-    assert_eq!(q(&mut world, "macGetMembersCount", &[g.clone()]), int(3));
+    assert_eq!(
+        q(&mut world, "macGetMembersCount", std::slice::from_ref(&g)),
+        int(3)
+    );
     assert_eq!(q(&mut world, "macGetMembersCount", &[e(a)]), int(1));
     assert_eq!(
         q(&mut world, "macGetMembersCount", &[MacroValue::Null]),

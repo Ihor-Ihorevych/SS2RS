@@ -3696,12 +3696,19 @@ fn macro_scripts_over_the_campaign_load_boot_and_count_unsupported_commands() {
         "Call macGetDistance",
         "Call macGetMembersCount",
         "Call macRemoveFromGroup",
-        "Action BeInvulnerable",
     ] {
         let n = runtime.get(kind).copied().unwrap_or(0);
         eprintln!("T09-076: {kind} still unsupported at runtime: {n}");
         assert_eq!(n, 0, "{kind} should be answered now");
     }
+    // `BeInvulnerable` is taken by every puppet; the one use left is on a script variable that is
+    // NULL when it runs (a `GetLastSpawned` before anything spawned), which has no entity to
+    // act on and stays counted.
+    let be_invulnerable = runtime.get("Action BeInvulnerable").copied().unwrap_or(0);
+    assert!(
+        be_invulnerable <= 1,
+        "BeInvulnerable left over: {be_invulnerable}"
+    );
     // `ReportDamage` is taken by puppets and static models; what is left is the 4 uses on a class
     // this engine does not place at all.
     let report_damage = runtime.get("Action ReportDamage").copied().unwrap_or(0);
