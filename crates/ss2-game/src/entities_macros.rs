@@ -568,8 +568,14 @@ impl GameplayWorld {
         let referenced = self.spawners_referenced();
         for p in std::mem::take(&mut self.macro_pending) {
             if let PendingProgram::Ready(program) = p.program {
-                self.macros
-                    .add_instance(p.entity, program, &p.function, p.vars);
+                let auto_start = !self.macro_idle.contains(&p.entity);
+                self.macros.add_instance_with_auto_start(
+                    p.entity,
+                    program,
+                    &p.function,
+                    p.vars,
+                    auto_start,
+                );
             }
         }
         // `self.macros` is moved out so `host` can borrow the rest of `self` (module docs on

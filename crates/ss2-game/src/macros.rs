@@ -282,6 +282,13 @@ struct Instance {
     program: Arc<MacroProgram>,
     function: String,
     vars: BTreeMap<String, MacroValue>,
+    /// Whether the boot starts [`Self::function`] (`CMacroEntity.4`); an instance without it
+    /// waits for a script's `StartFunction`.
+    auto_start: bool,
+    /// An instance made at run time to run one of another instance's functions with `This` set
+    /// to an entity that is not a macro entity ([`MacroRuntime::instance_on`]), not a level's
+    /// own macro entity.
+    borrowed: bool,
 }
 
 /// The macro interpreter of one level (module docs).
@@ -384,12 +391,57 @@ impl MacroRuntime {
         function: &str,
         vars: BTreeMap<String, MacroValue>,
     ) {
+        self.add_instance_with_auto_start(entity, program, function, vars, true);
+    }
+
+    /// [`Self::add_instance`], saying whether the boot starts its function (`CMacroEntity.4`,
+    /// set in 801 of the retail data's 1,094 macro entities): `false` leaves the instance idle
+    /// until a script's `Action Entity.StartFunction("Name")` starts one of its functions.
+    pub fn add_instance_with_auto_start(
+        &mut self,
+        entity: EntityId,
+        program: Arc<MacroProgram>,
+        function: &str,
+        vars: BTreeMap<String, MacroValue>,
+        auto_start: bool,
+    ) {
         self.instances.push(Instance {
             entity,
             program,
             function: function.to_string(),
             vars,
+            auto_start,
+            borrowed: false,
         });
+    }
+
+    /// The level macro entity whose `This` is `entity`, if there is one.
+    fn instance_of(&self, entity: EntityId) -> Option<usize> {
+        self.instances
+            .iter()
+            .position(|i| i.entity == entity && !i.borrowed)
+    }
+
+    /// An instance that runs `source`'s program with `This` = `entity` (`Run Spawnee.Behaviour`
+    /// on a puppet, `StartFunction("Main", Spawnee)`): the functions of a program are written
+    /// for an object of their class (`Macro Name Class`), and the object they run on need not be
+    /// a macro entity. Made once per (entity, program) and reused; it starts with a copy of
+    /// `source`'s variables.
+    fn instance_on(&mut self, source: usize, entity: EntityId) -> usize {
+        let program = Arc::clone(&self.instances[source].program);
+        if let Some(i) = self
+            .instances
+            .iter()
+            .position(|i| i.borrowed && i.entity == entity && Arc::ptr_eq(&i.program, &program))
+        {
+            return i;
+        }
+        let mut copy = self.instances[source].clone();
+        copy.entity = entity;
+        copy.auto_start = false;
+        copy.borrowed = true;
+        self.instances.push(copy);
+        self.instances.len() - 1
     }
 
     /// How many instances were added.
@@ -453,12 +505,51 @@ impl MacroRuntime {
         }
         self.booted = true;
         for i in 0..self.instances.len() {
+            if !self.instances[i].auto_start {
+                continue;
+            }
             let name = self.instances[i].function.clone();
             if self.start_function(i, &name).is_none() {
                 self.count(format!("Function {name} (not in the program)"));
             }
         }
         self.run_due(host);
+    }
+
+    /// `Action Macro.StartFunction("Name"[, Object])` on macro entities: each target starts its
+    /// program's function `Name` as a new thread, with `This` = `Object` when one is given (the
+    /// standard-behaviour macros of the retail levels are started this way for each spawnee).
+    /// `false` when a target is not a macro entity or the name is missing, so the caller counts
+    /// the action as unsupported.
+    fn start_function_action(&mut self, target: &MacroValue, args: &[MacroValue]) -> bool {
+        let Some(function) = args
+            .first()
+            .and_then(MacroValue::as_str)
+            .map(str::to_string)
+        else {
+            return false;
+        };
+        let Some(targets) = target
+            .entities()
+            .into_iter()
+            .map(|e| self.instance_of(e))
+            .collect::<Option<Vec<usize>>>()
+        else {
+            return false;
+        };
+        if targets.is_empty() {
+            return false;
+        }
+        let this = args.get(1).and_then(MacroValue::entity);
+        let mut started = false;
+        for t in targets {
+            let t = match this {
+                Some(e) if e != self.instances[t].entity => self.instance_on(t, e),
+                _ => t,
+            };
+            started |= self.start_function(t, &function).is_some();
+        }
+        started
     }
 
     /// Start `function` of instance `index` as a new thread (arming its handlers); `None` if the
@@ -880,6 +971,9 @@ impl MacroRuntime {
                     let target = self.eval(object, instance, host);
                     let args: Vec<MacroValue> =
                         args.iter().map(|a| self.variant(a, instance)).collect();
+                    if name == "StartFunction" && self.start_function_action(&target, &args) {
+                        continue;
+                    }
                     match host.action(&target, name, &args) {
                         ActionOutcome::Done => {}
                         ActionOutcome::Unsupported => self.count(format!("Action {name}")),
@@ -952,9 +1046,12 @@ impl MacroRuntime {
                     is_async,
                 } => {
                     let target = self.eval(object, instance, host);
-                    let target_instance = target
-                        .entity()
-                        .and_then(|e| self.instances.iter().position(|i| i.entity == e));
+                    // A macro entity runs its own program's function; any other object runs
+                    // this program's function with itself as `This` (`instance_on`).
+                    let target_instance = target.entity().map(|e| {
+                        self.instance_of(e)
+                            .unwrap_or_else(|| self.instance_on(instance, e))
+                    });
                     let child = match target_instance {
                         Some(t) => self.start_function(t, function),
                         None => None,
