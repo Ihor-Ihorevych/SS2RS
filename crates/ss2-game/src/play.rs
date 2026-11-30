@@ -699,8 +699,17 @@ impl PlaySession {
                     },
                 };
                 let gravity = self.scene.gravity;
+                let feet_before = self.walker.position;
                 self.walker
                     .step(&self.physics, &self.walk, gravity, &walk, dt);
+                // T09-081: an enabled barrier field stops the walker (`GameplayWorld::
+                // constrain_player`); a disabled one, or none, leaves the step as it was.
+                self.walker.position = self.gameplay.constrain_player(
+                    feet_before,
+                    self.walker.position,
+                    self.walk.radius,
+                    self.walk.height,
+                );
                 // The fall-damage hook (T09-007): `ss2_game::fall_damage` always returns `None`
                 // today (no formula was found, `docs/re/puppet-damage.md`, T01-436 open), but the
                 // measurement-to-hook wiring is real.

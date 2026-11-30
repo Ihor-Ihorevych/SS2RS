@@ -19,7 +19,7 @@
 //! | `AllFoesDied` | the foe died and the brain has no other (the player died); the foe is lost right after | state, behaviour-wide |
 //!
 //! Left out: `Idle` is T09-078; `ToolPicked` needs picked tools, which this engine does not have
-//! (T09-092); `StartRiding`/`StopRiding` need rides; the three band lists with an empty moment id
+//! (T09-094); `StartRiding`/`StopRiding` need rides; the three band lists with an empty moment id
 //! are never reached by any stored file.
 //!
 //! ## Rules read from the original

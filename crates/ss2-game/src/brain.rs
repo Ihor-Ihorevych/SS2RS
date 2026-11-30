@@ -278,7 +278,7 @@ pub fn plan(
 
 /// The handlers that apply to the `Action` moment now: the matched band's, the state's and the
 /// behaviour-wide one (`behavior-action-choice.md` section 3; the world-stored instance handler is
-/// T09-093). The event moments of [`crate::ai_moments`] use the same levels.
+/// T09-095). The event moments of [`crate::ai_moments`] use the same levels.
 #[must_use]
 pub fn handlers<'a>(
     brain: &'a PuppetBrain,

@@ -257,6 +257,7 @@ impl MacroHost for WorldHost<'_> {
             }
             return ActionOutcome::Done;
         }
+        self.world.note_unsupported_action(&targets, name);
         ActionOutcome::Unsupported
     }
 

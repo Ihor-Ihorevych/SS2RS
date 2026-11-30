@@ -1,0 +1,221 @@
+//! `Disappear` and `Appear` (roadmap T09-081): a script hides an entity and shows it again.
+//!
+//! Derived from `Sam2Game.dll`'s `CStaticModelEntity::Disappear`/`Appear` (`DoDisappear`/
+//! `DoAppear`) and `CPuppetEntity::Disappear`/`Appear` (`DoDisappear`/`DoAppear`). Neither is
+//! latent and neither raises an event.
+//!
+//! * **Static model.** `Disappear` sets the renderable's hidden flag (unless it is set) and
+//!   tears the model's body and hulls down: it is not drawn and nothing collides with it.
+//!   `Appear` clears the flag (only when it is set) and builds the model again at its original
+//!   placement. Here the entity is in [`GameplayWorld::is_hidden`]; the placements a script
+//!   hides are set apart by the app like a mover's children ([`macro_hidden_serials`]), so
+//!   [`GameplayWorld::mover_part_matrix`] collapses a hidden one and
+//!   [`GameplayWorld::colliders`] leaves its boxes out.
+//! * **Puppet.** `Disappear(scheme_animation)`: with the argument absent or 0, or when the
+//!   puppet has no such animation, it runs `DoDisappear` at once: the children are destroyed,
+//!   the puppet is set to **not alive** (`en_bAlive` 0), its hidden flag is set, its look
+//!   target is cleared, its effects and sounds are stopped, and it leaves the step loop. A
+//!   puppet that is already hidden only logs. `Appear` needs the hidden flag, no mechanism and
+//!   `en_bAlive` 0; it clears the flag, sets alive, puts the puppet back in the step loop and
+//!   spawns its alive effects. **Here** a hidden puppet keeps its own `alive` (`false` means
+//!   dead here: corpse, kill credit) and carries [`PuppetRuntime::hidden`] instead: it is not
+//!   drawn ([`GameplayWorld::alive_puppets`]), not hit ([`GameplayWorld::damage_targets_mut`]),
+//!   not a physics collider, not targeted and does not think. A scheme animation that plays
+//!   before the puppet vanishes is not modelled (the argument is read as 0).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ss2_sim::wld_macro::{
+    Binding, MacroBlock, MacroProgram, MacroStatement, ObjExpr, ProgramRef, macro_program_file,
+    macro_world,
+};
+use ss2_sim::{EntityId, Record, World};
+use ss2_vfs::Vfs;
+
+use super::GameplayWorld;
+use super::mover_parts::serial_of;
+use crate::macros::ActionOutcome;
+
+const STATIC_MODEL_CLASS: &str = "CStaticModelEntity";
+
+impl GameplayWorld {
+    /// The class name of entity `id`.
+    fn class_name_of(&self, id: EntityId) -> Option<&str> {
+        let class = self.model.world().class_of(id).ok()?;
+        self.model.world().registry().class_name(class)
+    }
+
+    /// `Disappear`/`Appear` on `targets` when they are all puppets or all static models (module
+    /// docs); `None` for any other class, so the caller counts it as unsupported.
+    pub(super) fn appear_action(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+    ) -> Option<ActionOutcome> {
+        let disappear = name == "Disappear";
+        if targets.iter().all(|t| self.puppets.contains_key(t)) {
+            for t in targets {
+                let Some(puppet) = self.puppets.get_mut(t) else {
+                    continue;
+                };
+                if disappear {
+                    // `DoDisappear`: a dead or already hidden puppet is left alone.
+                    if puppet.alive && !puppet.hidden {
+                        puppet.hidden = true;
+                        puppet.blackboard.forget();
+                    }
+                } else if puppet.hidden {
+                    puppet.hidden = false;
+                }
+            }
+            return Some(ActionOutcome::Done);
+        }
+        if targets
+            .iter()
+            .all(|t| self.class_name_of(*t) == Some(STATIC_MODEL_CLASS))
+        {
+            for &t in targets {
+                if disappear {
+                    self.flow.hidden.insert(t);
+                } else {
+                    self.flow.hidden.remove(&t);
+                }
+            }
+            return Some(ActionOutcome::Done);
+        }
+        None
+    }
+
+    /// Whether a script has made static model or puppet `id` disappear (and not appear again).
+    #[must_use]
+    pub fn is_hidden(&self, id: EntityId) -> bool {
+        self.flow.hidden.contains(&id) || self.puppets.get(&id).is_some_and(|p| p.hidden)
+    }
+}
+
+/// Which names a statement walk resolves to entities: the macro entity's variables and the
+/// `foreach` loop variables of the blocks it is inside.
+struct Scope<'a> {
+    variables: &'a [(String, Binding)],
+    loops: Vec<(&'a str, &'a str)>,
+}
+
+impl Scope<'_> {
+    fn entities_of(&self, name: &str) -> Vec<u32> {
+        // A loop variable stands for the members of its collection.
+        let name = self
+            .loops
+            .iter()
+            .rev()
+            .find(|(var, _)| *var == name)
+            .map_or(name, |(_, collection)| *collection);
+        match self.variables.iter().find(|(n, _)| n == name) {
+            Some((_, Binding::Entity(Some(id)))) => vec![*id],
+            Some((_, Binding::Entities(ids))) => ids.clone(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+fn walk<'a>(
+    block: &'a MacroBlock,
+    scope: &mut Scope<'a>,
+    hidden: &mut BTreeSet<u32>,
+    serials: &BTreeMap<u32, u32>,
+) {
+    for statement in &block.statements {
+        match statement {
+            MacroStatement::Action {
+                object: ObjExpr::Var(name),
+                name: action,
+                ..
+            } if action == "Disappear" || action == "Appear" => {
+                for id in scope.entities_of(name) {
+                    if let Some(&serial) = serials.get(&id) {
+                        hidden.insert(serial);
+                    }
+                }
+            }
+            MacroStatement::If { clauses, otherwise } => {
+                for (_, body) in clauses {
+                    walk(body, scope, hidden, serials);
+                }
+                if let Some(body) = otherwise {
+                    walk(body, scope, hidden, serials);
+                }
+            }
+            MacroStatement::Foreach {
+                var,
+                collection,
+                body,
+            } => {
+                scope.loops.push((var, collection));
+                walk(body, scope, hidden, serials);
+                scope.loops.pop();
+            }
+            MacroStatement::For { body, .. } | MacroStatement::Block(body) => {
+                walk(body, scope, hidden, serials);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The serials (`CEntity.1`) of the static model entities that the level's macro scripts name as
+/// the target of `Disappear` or `Appear`: the placements the app sets apart from the baked
+/// batches and the static collision (like [`crate::entities::mover_child_serials`]) so that a
+/// script can hide them. Read straight from the programs (the world's embedded ones and the
+/// `.mac` files through `vfs`), resolving the target through the macro entity's own variables
+/// and `foreach` loops; a target a script assigns at run time is not found (the placement then
+/// stays baked and only the state changes). `records` are the world's records.
+#[must_use]
+pub fn macro_hidden_serials(
+    wld_bytes: &[u8],
+    records: &[Record],
+    vfs: Option<&dyn Vfs>,
+) -> BTreeSet<u32> {
+    let mut hidden = BTreeSet::new();
+    let Ok(world) = macro_world(wld_bytes) else {
+        return hidden;
+    };
+    // Object id of a static model record -> its serial.
+    let serials: BTreeMap<u32, u32> = records
+        .iter()
+        .filter(|r| r.class == STATIC_MODEL_CLASS)
+        .filter_map(|r| Some((r.id, serial_of(r)?)))
+        .collect();
+    if serials.is_empty() {
+        return hidden;
+    }
+    let mut files: BTreeMap<String, Option<MacroProgram>> = BTreeMap::new();
+    for desc in &world.entities {
+        let program: Option<&MacroProgram> = match &desc.program {
+            ProgramRef::Embedded(id) => world.programs.get(id).and_then(|p| p.as_ref().ok()),
+            ProgramRef::File(path) => files
+                .entry(path.clone())
+                .or_insert_with(|| {
+                    let vp = ss2_vfs::VfsPath::new(path).ok()?;
+                    let bytes = vfs?.read(&vp).ok()?;
+                    macro_program_file(&bytes).ok()
+                })
+                .as_ref(),
+            ProgramRef::Missing => None,
+        };
+        let Some(program) = program else { continue };
+        let mut scope = Scope {
+            variables: &desc.variables,
+            loops: Vec::new(),
+        };
+        for function in &program.functions {
+            walk(&function.body, &mut scope, &mut hidden, &serials);
+            for handler in &function.handlers {
+                walk(&handler.body, &mut scope, &mut hidden, &serials);
+            }
+        }
+    }
+    hidden
+}
+
+#[cfg(test)]
+#[path = "entities_appear_tests.rs"]
+mod tests;

@@ -6,7 +6,9 @@
 //!
 //! **Static sound entities** ([`LevelSounds`], from `docs/re/worldcontent-sound-media.md` section 1 and the original's own state functions):
 //! * `PlayOnce` plays the entity's sound once from the start (again, if it is already playing: the entity has one sound source, a new play
-//!   replaces the old); `PlayLooping` plays it in a loop; `Stop` stops it; `StopLooping` lets the loop that is playing finish and then stops.
+//!   replaces the old); `PlayOnceWait(fade_in, fade_out)` plays it once with its volume ramped up over the first `fade_in` seconds and down
+//!   over the last `fade_out` (`min(elapsed / fade_in, remaining / fade_out, 1)` times the volume; the script waits in the simulation, which is
+//!   given the sound's length by [`resolve_sound_lengths`]); `PlayLooping` plays it in a loop; `Stop` stops it; `StopLooping` lets the loop that is playing finish and then stops.
 //! * An entity with **autoplay** starts by itself at a random time within its `delay` seconds of the boot, looping when its flags say (bit 0).
 //!   A script command to an autoplay entity is refused by the game (it never reaches here).
 //! * Each play sets the entity's volume (0 to 1) and its pitch with the random variation the original's `sndCalcPitch` gives ([`vary_pitch`]).
@@ -25,7 +27,9 @@ use std::sync::Arc;
 
 use ss2_audio::GameAudio;
 use ss2_audio::bank::SoundStatus;
-use ss2_audio_api::{Audio, Bus, Listener, PlayParams, Priority, SoundId, Spatial, VoiceId};
+use ss2_audio_api::{
+    Audio, Bus, Listener, PlayParams, Priority, SoundId, Spatial, VoiceId, VoiceUpdate,
+};
 use ss2_core::math::Vec3;
 use ss2_core::settings::Settings;
 use ss2_game::entities::{StaticSoundCommand, StaticSoundSetup};
@@ -103,6 +107,8 @@ struct Emitter {
     start_at: Option<f32>,
     /// A `StopLooping` still to come: the end of the loop that was playing.
     stop_at: Option<f32>,
+    /// The fades of a `PlayOnceWait` that is playing: (fade in, fade out, the sound's length).
+    fade: Option<(f32, f32, f32)>,
 }
 
 /// The sound entities of the level being played: registered when it loads, dropped when it ends.
@@ -131,6 +137,7 @@ impl LevelSounds {
                 started: 0.0,
                 start_at,
                 stop_at: None,
+                fade: None,
             });
         }
         Self {
@@ -177,14 +184,25 @@ impl LevelSounds {
         self.clock += dt.max(0.0);
         for command in commands {
             let (StaticSoundCommand::PlayOnce(entity)
+            | StaticSoundCommand::PlayOnceWait(entity, ..)
             | StaticSoundCommand::PlayLooping(entity)
             | StaticSoundCommand::Stop(entity)
-            | StaticSoundCommand::StopLooping(entity)) = command;
-            let Some(&i) = self.by_entity.get(entity) else {
+            | StaticSoundCommand::StopLooping(entity)) = *command;
+            let Some(&i) = self.by_entity.get(&entity) else {
                 continue;
             };
-            match command {
+            match *command {
                 StaticSoundCommand::PlayOnce(_) => self.start(audio, i, false),
+                StaticSoundCommand::PlayOnceWait(_, fade_in, fade_out) => {
+                    self.start(audio, i, false);
+                    let length = length_of(self.emitters[i].sound).filter(|l| *l > 0.0);
+                    // Without the length the fade-out cannot be placed: only the fade-in is done.
+                    self.emitters[i].fade = Some((
+                        fade_in,
+                        if length.is_some() { fade_out } else { 0.0 },
+                        length.unwrap_or(0.0),
+                    ));
+                }
                 StaticSoundCommand::PlayLooping(_) => self.start(audio, i, true),
                 StaticSoundCommand::Stop(_) => self.stop(audio, i),
                 StaticSoundCommand::StopLooping(_) => {
@@ -203,6 +221,7 @@ impl LevelSounds {
             }
         }
         for i in 0..self.emitters.len() {
+            self.apply_fade(audio, i);
             if self.emitters[i].start_at.is_some_and(|t| t <= self.clock) {
                 self.emitters[i].start_at = None;
                 let looping = self.emitters[i].setup.loops();
@@ -214,9 +233,37 @@ impl LevelSounds {
         }
     }
 
+    /// The volume of a `PlayOnceWait` at this moment: the entity's volume times
+    /// `min(elapsed / fade_in, remaining / fade_out, 1)`.
+    fn apply_fade(&mut self, audio: &mut dyn Audio, i: usize) {
+        let e = &mut self.emitters[i];
+        let (Some((fade_in, fade_out, length)), Some(voice)) = (e.fade, e.voice) else {
+            return;
+        };
+        if !audio.is_playing(voice) {
+            e.fade = None;
+            return;
+        }
+        let elapsed = (self.clock - e.started).max(0.0);
+        let mut ramp = 1.0f32;
+        if fade_in > 0.0 {
+            ramp = ramp.min(elapsed / fade_in);
+        }
+        if fade_out > 0.0 {
+            ramp = ramp.min((length - elapsed).max(0.0) / fade_out);
+        }
+        let update = VoiceUpdate {
+            volume: Some((ramp.clamp(0.0, 1.0) * e.setup.volume).clamp(0.0, 1.0)),
+            ..VoiceUpdate::default()
+        };
+        // A voice that has just ended is not an error worth a line.
+        let _ = audio.update_voice(voice, &update);
+    }
+
     fn start(&mut self, audio: &mut dyn Audio, i: usize, looping: bool) {
         let params = self.emitter_params(i, looping);
         let e = &mut self.emitters[i];
+        e.fade = None;
         if let Some(old) = e.voice.take() {
             audio.stop(old, CUT);
         }
@@ -236,6 +283,7 @@ impl LevelSounds {
         }
         e.looping = false;
         e.stop_at = None;
+        e.fade = None;
     }
 
     fn emitter_params(&mut self, i: usize, looping: bool) -> PlayParams {
@@ -267,6 +315,37 @@ impl LevelSounds {
         }
         params
     }
+}
+
+/// Tell the simulation how long each static sound entity's sound is, from the sound files' headers (T09-081): what `PlayOnceWait` waits for and
+/// `PlayOnce` ends after. Reads each distinct file once through `vfs`; a file that cannot be read or has no known length leaves the entity at
+/// "unknown" (the simulation then ends the wait at once). No audio device is involved. Returns how many entities were given a length.
+pub(crate) fn resolve_sound_lengths(session: &mut PlaySession, vfs: &dyn Vfs) -> usize {
+    let setups: Vec<(EntityId, String)> = session
+        .gameplay()
+        .static_sounds()
+        .iter()
+        .map(|s| (s.entity, s.sound.clone()))
+        .collect();
+    let mut by_path: BTreeMap<String, Option<f32>> = BTreeMap::new();
+    let mut given = 0;
+    for (entity, path) in setups {
+        let length = *by_path.entry(path.clone()).or_insert_with(|| {
+            let bytes = ss2_vfs::VfsPath::new(&path)
+                .ok()
+                .and_then(|p| vfs.read(&p).ok())?;
+            let info = ss2_audio::decode::probe(&bytes).ok()?;
+            let frames = info.frames?;
+            (info.rate > 0).then(|| frames as f32 / info.rate as f32)
+        });
+        if let Some(length) = length {
+            session
+                .gameplay_mut()
+                .set_static_sound_length(entity, length);
+            given += 1;
+        }
+    }
+    given
 }
 
 // ---- the player's weapon -----------------------------------------------------------------------------------------------------------------
@@ -583,10 +662,12 @@ impl AppAudio {
             sounds.weapons.prepare(audio, vfs, weapon);
         }
         // Lengths are needed only to end a loop at its end: ask the bank for them when a script said so.
-        let lengths: BTreeMap<SoundId, f32> = if commands
-            .iter()
-            .any(|c| matches!(c, StaticSoundCommand::StopLooping(_)))
-        {
+        let lengths: BTreeMap<SoundId, f32> = if commands.iter().any(|c| {
+            matches!(
+                c,
+                StaticSoundCommand::StopLooping(_) | StaticSoundCommand::PlayOnceWait(..)
+            )
+        }) {
             sounds
                 .level
                 .emitters

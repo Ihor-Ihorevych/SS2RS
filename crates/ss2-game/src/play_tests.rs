@@ -1547,3 +1547,52 @@ fn a_puppet_cannot_hurt_a_player_who_is_behind_a_wall() {
         "no damage once the wall is between them"
     );
 }
+
+// ---- barrier fields (T09-081) ---------------------------------------------------------------
+
+/// An enabled barrier field really stops the walking player, and a script's `Disable` really lets
+/// them through (the whole path: the session's walker step, the field's own state, the macro
+/// command).
+#[test]
+fn an_enabled_barrier_stops_the_player_and_a_disabled_one_lets_them_through() {
+    use crate::macros::MacroValue;
+
+    let mut s = session();
+    let field = Record {
+        placement: Some(Transform::from_translation([0.0, 0.0, 2.0])),
+        ..Record::new(1, "SBarrierFieldEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(1))
+    .member("SBarrierFieldEntity", "en_bCustom", RecordValue::Int(0));
+    let report = s.gameplay_mut().spawn_records(&[field]);
+    let id = report.entities[0].1.unwrap();
+    // A 40 m wide, 6 m tall wall in the plane of its placement (z = 2), across the player's way.
+    let (a, b, c, d) = (
+        Vec3::new(-20.0, -1.0, 0.0),
+        Vec3::new(20.0, -1.0, 0.0),
+        Vec3::new(20.0, 6.0, 0.0),
+        Vec3::new(-20.0, 6.0, 0.0),
+    );
+    assert!(
+        s.gameplay_mut()
+            .set_barrier_triangles(id, vec![[a, b, c], [a, c, d]])
+    );
+
+    run(&mut s, &forward(), 2.5);
+    assert!(
+        s.feet().z > 2.3,
+        "stopped in front of the wall at z = 2: {}",
+        s.feet()
+    );
+
+    let outcome = s
+        .gameplay_mut()
+        .action_for_test(MacroValue::Entity(id), "Disable", &[]);
+    assert!(matches!(outcome, crate::macros::ActionOutcome::Done));
+    run(&mut s, &forward(), 1.5);
+    assert!(
+        s.feet().z < 1.8,
+        "walked on through the disabled field: {}",
+        s.feet()
+    );
+}

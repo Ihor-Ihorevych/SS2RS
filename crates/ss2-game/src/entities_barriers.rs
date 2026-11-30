@@ -1,0 +1,536 @@
+//! Barrier fields and force fields (roadmap T09-081): the invisible walls scripts switch on and off.
+//!
+//! Derived from `Sam2Game.dll`'s `CBarrierFieldEntity`/`CBarrierFieldProperties` (the data class
+//! `SBarrierFieldEntity`), checked against `docs/re/mechanism-classes-movers.md` section 7:
+//!
+//! * A barrier field is a **model hull**: the collision mesh of an embedded model
+//!   (`ep_pmcModel`, 822 of the 825 placed ones are stored inside the world), scaled by
+//!   `ep_vStretch`, standing at the entity's own placement. There is nothing to draw (its only
+//!   renderables are editor ones). When the entity has a parent (an animated mover in 48 cases,
+//!   a static model in 110) the hull follows the parent's body; here it follows the entity's own
+//!   live placement, which the entity model already moves with its parent.
+//! * `Enable` runs the shared state function that sets up the default collision: the hull's
+//!   category becomes `barrier`, or `custom_barrier` when `en_bCustom`, and `en_bEnabled` is 1.
+//!   `Disable` runs the same function for the other state: the category becomes `ignoreall` and
+//!   `en_bEnabled` is 0. Both are plain function calls: no effect, no waiting, no event. A field
+//!   starts enabled (`OnCreate` sets up the collision; all 825 records store 1).
+//! * Which character a field stops follows the character's own barrier mode
+//!   (`en_bcBarrierCollision`: 0 blocked by barrier, 1 pass through, 2 blocked by custom barrier;
+//!   the puppet picks its own hull category from it). **Inferred, not read**: the categories are
+//!   only names in the decompiled code (the strings are not in the tree, and the engine has no
+//!   category table, `wld-physics.md`), so the pairing is a reading of the names: the player is
+//!   blocked by `barrier` fields only; a puppet in mode 0 likewise; mode 1 by none; mode 2 by
+//!   both kinds.
+//! * Shots and projectiles are not stopped: nothing in this module touches the physics world the
+//!   weapons cast against.
+//! * `CForceFieldEntity` has no code in the shipped game module (its class is engine-side; only
+//!   the force-field hull is exported), so `Enable`/`Disable` of a force field is the state flag
+//!   `en_bEnabled` only (38 placed, 9 script uses): nothing in this engine applies a field force
+//!   yet.
+//!
+//! ## What this engine does with a barrier
+//!
+//! The walking player and the AI-moved puppets are **kept out of** an enabled barrier by
+//! [`BarrierSet::constrain`] (a capsule sweep against the hull's triangles, then a slide along
+//! the wall), called by [`crate::play::PlaySession`] after the walker's step and by
+//! `GameplayWorld::think_ai` after a puppet's step. A disabled field is simply not in the set.
+//! The three barrier models stored in an external `.mdl` are not read yet (no file system at
+//! spawn time) and block nothing.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use ss2_core::math::{Mat4, Vec3};
+use ss2_physics::geometry::SweepHit;
+use ss2_physics::spatial::Triangle;
+use ss2_sim::{EntityId, Record, RecordValue, SpawnReport};
+
+use super::GameplayWorld;
+use super::mover_parts::matrix_of;
+use crate::macros::ActionOutcome;
+
+/// How far a body is kept from the wall it slid along.
+const SKIN: f32 = 0.002;
+/// Wall contacts one move may slide along before it gives up the rest of the step.
+const MAX_SLIDES: usize = 4;
+
+/// `BarrierCollision`: how a character reacts to barrier fields (`puppet-classes.md`, `BC_`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BarrierCollision {
+    /// 0 `BC_BLOCKED_BY_BARRIER`: the default.
+    #[default]
+    BlockedByBarrier,
+    /// 1 `BC_PASS_THROUGH_BARRIER`.
+    PassThroughBarrier,
+    /// 2 `BC_BLOCKED_BY_CUSTOM_BARRIER`.
+    BlockedByCustomBarrier,
+}
+
+impl BarrierCollision {
+    /// The mode stored in a record (anything unknown is the default).
+    #[must_use]
+    pub fn from_raw(raw: i64) -> Self {
+        match raw {
+            1 => Self::PassThroughBarrier,
+            2 => Self::BlockedByCustomBarrier,
+            _ => Self::BlockedByBarrier,
+        }
+    }
+
+    /// Whether a character in this mode is stopped by a field that is `custom` or not.
+    fn blocked_by(self, custom: bool) -> bool {
+        match self {
+            Self::BlockedByBarrier => !custom,
+            Self::PassThroughBarrier => false,
+            Self::BlockedByCustomBarrier => true,
+        }
+    }
+}
+
+/// Who is being moved: the barrier mode decides which fields stop it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mover {
+    /// A player: blocked by plain barriers.
+    Player,
+    /// A puppet with its own mode.
+    Puppet(BarrierCollision),
+}
+
+impl Mover {
+    fn blocked_by(self, custom: bool) -> bool {
+        match self {
+            Self::Player => !custom,
+            Self::Puppet(mode) => mode.blocked_by(custom),
+        }
+    }
+}
+
+/// The body that is kept out of the fields: a capsule standing along +Y.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Body {
+    /// Who it is.
+    pub who: Mover,
+    /// The capsule's radius.
+    pub radius: f32,
+    /// Height of the lower end of the capsule's axis above the position that is moved.
+    pub bottom: f32,
+    /// Height of the upper end of the capsule's axis above the position that is moved.
+    pub top: f32,
+}
+
+impl Body {
+    /// A player walking with `radius` and `height` above the feet.
+    #[must_use]
+    pub fn walker(radius: f32, height: f32) -> Self {
+        let top = (height - radius).max(radius);
+        Self {
+            who: Mover::Player,
+            radius,
+            bottom: radius,
+            top,
+        }
+    }
+
+    /// A puppet (**provisional** size: a 0.5 m radius capsule 1.5 m tall; no puppet bounds are
+    /// read yet, like [`crate::entities::PUPPET_COLLIDER_RADIUS`]).
+    #[must_use]
+    pub fn puppet(mode: BarrierCollision) -> Self {
+        Self {
+            who: Mover::Puppet(mode),
+            radius: 0.5,
+            bottom: 0.5,
+            top: 1.0,
+        }
+    }
+}
+
+/// One field of a [`BarrierSet`].
+#[derive(Clone, Debug)]
+struct Active {
+    custom: bool,
+    triangles: Arc<[[Vec3; 3]]>,
+    matrix: Mat4,
+    lo: Vec3,
+    hi: Vec3,
+}
+
+/// The enabled barrier fields of a level at one moment, with where they stand now.
+#[derive(Clone, Debug, Default)]
+pub struct BarrierSet {
+    items: Vec<Active>,
+}
+
+impl BarrierSet {
+    /// Whether no field blocks anything.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// How many fields are in the set.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Move `body` from `from` towards `to` without going through a field that stops it: the
+    /// move stops at the wall and its remainder slides along it (up to four
+    /// contacts). A body that starts inside a field may leave it by moving away from the wall.
+    /// Returns where it ends up (`to` when nothing is in the way).
+    #[must_use]
+    pub fn constrain(&self, from: Vec3, to: Vec3, body: &Body) -> Vec3 {
+        if self.items.is_empty() || !from.is_finite() || !to.is_finite() {
+            return to;
+        }
+        let blocking: Vec<&Active> = self
+            .items
+            .iter()
+            .filter(|f| body.who.blocked_by(f.custom))
+            .collect();
+        if blocking.is_empty() {
+            return to;
+        }
+        let low = Vec3::Y * body.bottom;
+        let high = Vec3::Y * body.top;
+        let mut position = from;
+        let mut rest = to - from;
+        for _ in 0..MAX_SLIDES {
+            if rest.length_squared() < 1e-12 {
+                break;
+            }
+            let (a, b) = (position + low, position + high);
+            let pad = Vec3::splat(body.radius + SKIN);
+            let lo = a.min(b).min(a + rest).min(b + rest) - pad;
+            let hi = a.max(b).max(a + rest).max(b + rest) + pad;
+            let mut best: Option<SweepHit> = None;
+            for field in &blocking {
+                if field.hi.cmplt(lo).any() || field.lo.cmpgt(hi).any() {
+                    continue;
+                }
+                for t in field.triangles.iter() {
+                    let triangle = Triangle::new(
+                        field.matrix.transform_point3(t[0]),
+                        field.matrix.transform_point3(t[1]),
+                        field.matrix.transform_point3(t[2]),
+                    );
+                    if let Some(hit) = triangle.sweep_capsule(a, b, body.radius, rest)
+                        && best.is_none_or(|current| hit.t < current.t)
+                    {
+                        best = Some(hit);
+                    }
+                }
+            }
+            let Some(hit) = best else {
+                position += rest;
+                break;
+            };
+            let normal = hit.normal;
+            if hit.overlapping_at_start && rest.dot(normal) >= 0.0 {
+                // Already inside, and leaving: let it.
+                position += rest;
+                break;
+            }
+            position += rest * hit.t + normal * SKIN;
+            let left = rest * (1.0 - hit.t);
+            rest = left - normal * left.dot(normal).min(0.0);
+        }
+        position
+    }
+}
+
+/// One placed barrier field.
+#[derive(Clone, Debug)]
+struct Field {
+    /// `en_bEnabled`.
+    enabled: bool,
+    /// `en_bCustom`: the `custom_barrier` category.
+    custom: bool,
+    /// The collision mesh's triangles, scaled by the stretch, in the model's own space; empty
+    /// when the field's model could not be read (it blocks nothing then).
+    triangles: Arc<[[Vec3; 3]]>,
+    /// The box around them.
+    lo: Vec3,
+    hi: Vec3,
+    /// The object id of the field's model in the world file (`ep_pmcModel`).
+    model: Option<u32>,
+    stretch: Vec3,
+}
+
+/// What [`GameplayWorld`] keeps for barrier and force fields.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Barriers {
+    fields: BTreeMap<EntityId, Field>,
+    /// `en_bEnabled` of each force field.
+    force_fields: BTreeMap<EntityId, bool>,
+    /// Each placed character's `en_bcBarrierCollision`; one that is not here is mode 0.
+    modes: BTreeMap<EntityId, BarrierCollision>,
+}
+
+impl Barriers {
+    /// A placed character's barrier mode (mode 0 for one that is not listed).
+    pub(super) fn mode_of(&self, id: EntityId) -> BarrierCollision {
+        self.modes.get(&id).copied().unwrap_or_default()
+    }
+}
+
+fn int_member(record: &Record, name: &str) -> Option<i64> {
+    record.members.iter().find_map(|m| match &m.value {
+        RecordValue::Int(v) if m.name == name => Some(*v),
+        _ => None,
+    })
+}
+
+fn stretch_of(record: &Record) -> Vec3 {
+    let parts = record.members.iter().find_map(|m| match &m.value {
+        RecordValue::Struct(members) if m.name == "ep_vStretch" => Some(members),
+        _ => None,
+    });
+    let Some(parts) = parts else {
+        return Vec3::ONE;
+    };
+    let get = |name: &str| {
+        parts.iter().find_map(|p| match p.value {
+            RecordValue::Float(v) if p.name == name => Some(v as f32),
+            _ => None,
+        })
+    };
+    Vec3::new(
+        get("1").unwrap_or(1.0),
+        get("2").unwrap_or(1.0),
+        get("3").unwrap_or(1.0),
+    )
+}
+
+fn model_of(record: &Record) -> Option<u32> {
+    record.members.iter().find_map(|m| match m.value {
+        RecordValue::Ref(Some(id)) if m.name == "ep_pmcModel" => Some(id),
+        _ => None,
+    })
+}
+
+/// The collision triangles of the embedded models `wanted` names (object ids of the world file),
+/// in each model's own space. A model that cannot be read, is not embedded or has no collision
+/// triangles is missing from the result.
+fn read_models(wld_bytes: &[u8], wanted: &BTreeSet<u32>) -> BTreeMap<u32, Vec<[Vec3; 3]>> {
+    let mut out = BTreeMap::new();
+    if wanted.is_empty() {
+        return out;
+    }
+    let Ok(container) = ss2_meta::Container::parse(wld_bytes) else {
+        return out;
+    };
+    let Ok(decoded) = container.decode_objects() else {
+        return out;
+    };
+    for &id in wanted {
+        let Ok(model) = ss2_format_mdl::Model::from_object(&container, &decoded, id) else {
+            continue;
+        };
+        let ss2_format_mdl::MeshSource::Embedded(mesh) = model.mesh() else {
+            continue;
+        };
+        let Some(collision) = mesh.collision.as_deref() else {
+            continue;
+        };
+        let point = |i: u32| {
+            collision
+                .positions
+                .get(i as usize)
+                .map(|p| Vec3::new(p[0], p[1], p[2]))
+        };
+        let triangles: Vec<[Vec3; 3]> = collision
+            .triangles
+            .iter()
+            .filter_map(|t| Some([point(t[0])?, point(t[1])?, point(t[2])?]))
+            .collect();
+        if !triangles.is_empty() {
+            out.insert(id, triangles);
+        }
+    }
+    out
+}
+
+fn bounds_of(triangles: &[[Vec3; 3]]) -> (Vec3, Vec3) {
+    let mut lo = Vec3::splat(f32::MAX);
+    let mut hi = Vec3::splat(f32::MIN);
+    for p in triangles.iter().flatten() {
+        lo = lo.min(*p);
+        hi = hi.max(*p);
+    }
+    (lo, hi)
+}
+
+impl GameplayWorld {
+    /// Remember the barrier fields, force fields and character barrier modes among the records
+    /// just spawned (called by [`Self::spawn_records`]). The fields' geometry follows with
+    /// `attach_barrier_geometry`.
+    pub(super) fn collect_barriers(&mut self, records: &[Record], report: &SpawnReport) {
+        for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
+            let Some(id) = id else { continue };
+            match record.class.as_str() {
+                "SBarrierFieldEntity" => {
+                    self.barriers.fields.insert(
+                        id,
+                        Field {
+                            enabled: int_member(record, "en_bEnabled").is_none_or(|v| v != 0),
+                            custom: int_member(record, "en_bCustom").is_some_and(|v| v != 0),
+                            triangles: Arc::from(Vec::new()),
+                            lo: Vec3::ZERO,
+                            hi: Vec3::ZERO,
+                            model: model_of(record),
+                            stretch: stretch_of(record),
+                        },
+                    );
+                }
+                "CForceFieldEntity" => {
+                    self.barriers
+                        .force_fields
+                        .insert(id, int_member(record, "en_bEnabled").is_none_or(|v| v != 0));
+                }
+                _ => {
+                    if let Some(raw) = int_member(record, "en_bcBarrierCollision") {
+                        self.barriers
+                            .modes
+                            .insert(id, BarrierCollision::from_raw(raw));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Read each barrier field's collision mesh from the world file it was placed from (the
+    /// bytes [`Self::spawn_level`] got), scaled by its stretch.
+    pub(super) fn attach_barrier_geometry(&mut self, wld_bytes: &[u8]) {
+        let wanted: BTreeSet<u32> = self
+            .barriers
+            .fields
+            .values()
+            .filter_map(|f| f.model)
+            .collect();
+        let models = read_models(wld_bytes, &wanted);
+        for field in self.barriers.fields.values_mut() {
+            let Some(local) = field.model.and_then(|m| models.get(&m)) else {
+                continue;
+            };
+            let scaled: Vec<[Vec3; 3]> =
+                local.iter().map(|t| t.map(|p| p * field.stretch)).collect();
+            (field.lo, field.hi) = bounds_of(&scaled);
+            field.triangles = scaled.into();
+        }
+    }
+
+    /// Give barrier field `id` its collision triangles (model space, already stretched), instead
+    /// of reading them from the world file (`attach_barrier_geometry`). `false` when `id`
+    /// is not a barrier field.
+    pub fn set_barrier_triangles(&mut self, id: EntityId, triangles: Vec<[Vec3; 3]>) -> bool {
+        let Some(field) = self.barriers.fields.get_mut(&id) else {
+            return false;
+        };
+        (field.lo, field.hi) = bounds_of(&triangles);
+        field.triangles = triangles.into();
+        true
+    }
+
+    /// `Enable`/`Disable` of `SBarrierFieldEntity` and `CForceFieldEntity` (module docs): switch
+    /// `en_bEnabled`, nothing else, at once.
+    pub(super) fn barrier_action(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+    ) -> Option<ActionOutcome> {
+        let enable = match name {
+            "Enable" => true,
+            "Disable" => false,
+            _ => return None,
+        };
+        for &t in targets {
+            if let Some(field) = self.barriers.fields.get_mut(&t) {
+                field.enabled = enable;
+            } else if let Some(on) = self.barriers.force_fields.get_mut(&t) {
+                *on = enable;
+            }
+        }
+        Some(ActionOutcome::Done)
+    }
+
+    /// `en_bEnabled` of barrier field `id` (`None` when it is not one).
+    #[must_use]
+    pub fn barrier_enabled(&self, id: EntityId) -> Option<bool> {
+        self.barriers.fields.get(&id).map(|f| f.enabled)
+    }
+
+    /// `en_bEnabled` of force field `id` (`None` when it is not one).
+    #[must_use]
+    pub fn force_field_enabled(&self, id: EntityId) -> Option<bool> {
+        self.barriers.force_fields.get(&id).copied()
+    }
+
+    /// How many barrier fields the level placed, and how many of them have collision triangles.
+    #[must_use]
+    pub fn barrier_counts(&self) -> (usize, usize) {
+        let with = self
+            .barriers
+            .fields
+            .values()
+            .filter(|f| !f.triangles.is_empty())
+            .count();
+        (self.barriers.fields.len(), with)
+    }
+
+    /// How many force fields the level placed.
+    #[must_use]
+    pub fn force_field_count(&self) -> usize {
+        self.barriers.force_fields.len()
+    }
+
+    /// `en_bcBarrierCollision` of a placed character (mode 0 for anything unlisted).
+    #[must_use]
+    pub fn barrier_mode(&self, id: EntityId) -> BarrierCollision {
+        self.barriers.modes.get(&id).copied().unwrap_or_default()
+    }
+
+    /// The enabled barrier fields that have collision, where they stand now.
+    #[must_use]
+    pub fn barrier_set(&self) -> BarrierSet {
+        let items = self
+            .barriers
+            .fields
+            .iter()
+            .filter(|(_, f)| f.enabled && !f.triangles.is_empty())
+            .filter_map(|(id, f)| {
+                let matrix = matrix_of(&self.model.world_transform(*id).ok()?);
+                let corners = [
+                    Vec3::new(f.lo.x, f.lo.y, f.lo.z),
+                    Vec3::new(f.hi.x, f.lo.y, f.lo.z),
+                    Vec3::new(f.lo.x, f.hi.y, f.lo.z),
+                    Vec3::new(f.hi.x, f.hi.y, f.lo.z),
+                    Vec3::new(f.lo.x, f.lo.y, f.hi.z),
+                    Vec3::new(f.hi.x, f.lo.y, f.hi.z),
+                    Vec3::new(f.lo.x, f.hi.y, f.hi.z),
+                    Vec3::new(f.hi.x, f.hi.y, f.hi.z),
+                ]
+                .map(|c| matrix.transform_point3(c));
+                Some(Active {
+                    custom: f.custom,
+                    triangles: Arc::clone(&f.triangles),
+                    matrix,
+                    lo: corners.iter().fold(Vec3::splat(f32::MAX), |m, p| m.min(*p)),
+                    hi: corners.iter().fold(Vec3::splat(f32::MIN), |m, p| m.max(*p)),
+                })
+            })
+            .collect();
+        BarrierSet { items }
+    }
+
+    /// Keep a walking player out of the barrier fields: `from` to `to` is the move the walker just
+    /// made (`radius` and `height` its capsule's). Returns where the player ends up.
+    #[must_use]
+    pub fn constrain_player(&self, from: Vec3, to: Vec3, radius: f32, height: f32) -> Vec3 {
+        self.barrier_set()
+            .constrain(from, to, &Body::walker(radius, height))
+    }
+}
+
+#[cfg(test)]
+#[path = "entities_barriers_tests.rs"]
+mod tests;
