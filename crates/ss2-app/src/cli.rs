@@ -4,7 +4,9 @@ use ss2_core::cli::{LaunchOptions, Parsed, Role, parse_launch_options};
 use ss2_ui::ScreenId;
 use std::path::PathBuf;
 
-const USAGE: &str = "usage:\n  ss2-app [launch options] [--forget-data]   (see --help)\n  ss2-app --screenshot <main|options|pause|about|game_over> <out.png> [--size WxH]\n  ss2-app --level <name> --screenshot <out.png> [--size WxH] [--data <folder>]\n  ss2-app --smoke-frames <N>";
+const USAGE: &str = "usage:\n  ss2-app [launch options] [--forget-data]   (see --help)\n  ss2-app --screenshot <main|options|pause|about|game_over> <out.png> [--size WxH]\n  ss2-app --level <name> --screenshot <out.png> [--size WxH] [--data <folder>]\n  ss2-app --smoke-frames <N>
+  ss2-app --demo-compare <file.dem> [--out <folder>] [--data <folder>]
+  ss2-app --demo-view <file.dem> [--at <s>[,<s>...]] [--screenshot <out.png>] [--size WxH] [--chase <units>] [--data <folder>]";
 
 /// What `ss2-app` was asked to do.
 #[derive(Debug, PartialEq)]
@@ -35,6 +37,9 @@ pub enum Mode {
         size: (u32, u32),
         data: Option<PathBuf>,
     },
+    /// Watch an original demo's recorded entities beside our own in the window, or render moments of it
+    /// offscreen (T11-019).
+    DemoView(crate::demo_view::DemoViewArgs),
     /// Replay an original demo's player path in our engine and write the comparison (T11-017).
     DemoCompare {
         demo: PathBuf,
@@ -76,6 +81,81 @@ fn parse_demo_compare(mut it: impl Iterator<Item = String>) -> Result<Mode, Stri
         }
     }
     Ok(Mode::DemoCompare { demo, out, data })
+}
+
+/// `--demo-view FILE [--at S[,S...]] [--screenshot OUT] [--size WxH] [--data DIR | --data=DIR] [--chase UNITS] [--frames N]`.
+fn parse_demo_view(mut it: impl Iterator<Item = String>) -> Result<Mode, String> {
+    let demo = PathBuf::from(it.next().ok_or_else(|| {
+        format!(
+            "--demo-view needs a demo file
+{USAGE}"
+        )
+    })?);
+    let mut args = crate::demo_view::DemoViewArgs {
+        demo,
+        at: Vec::new(),
+        screenshot: None,
+        size: (1280, 720),
+        data: None,
+        chase: 0.0,
+        frames: None,
+    };
+    while let Some(arg) = it.next() {
+        let mut value = |name: &str| {
+            it.next().ok_or_else(|| {
+                format!(
+                    "{name} needs a value
+{USAGE}"
+                )
+            })
+        };
+        match arg.as_str() {
+            "--at" => {
+                let text = value("--at")?;
+                for part in text.split(',') {
+                    let seconds: f64 = part
+                        .trim()
+                        .parse()
+                        .ok()
+                        .filter(|s: &f64| s.is_finite() && *s >= 0.0)
+                        .ok_or_else(|| format!("invalid time '{part}' in --at: expected seconds, e.g. 12.5 or 3,9,15"))?;
+                    args.at.push(seconds);
+                }
+            }
+            "--screenshot" => args.screenshot = Some(PathBuf::from(value("--screenshot")?)),
+            "--size" => args.size = parse_size(&value("--size")?)?,
+            "--data" => args.data = Some(PathBuf::from(value("--data")?)),
+            "--chase" => {
+                let text = value("--chase")?;
+                args.chase = text
+                    .parse()
+                    .ok()
+                    .filter(|c: &f32| c.is_finite() && *c >= 0.0)
+                    .ok_or_else(|| {
+                        format!("invalid --chase '{text}': expected a distance in units")
+                    })?;
+            }
+            "--frames" => {
+                let text = value("--frames")?;
+                args.frames = Some(
+                    text.parse()
+                        .ok()
+                        .filter(|n: &u32| *n > 0)
+                        .ok_or_else(|| format!("invalid --frames '{text}'"))?,
+                );
+            }
+            other => match other.strip_prefix("--data=") {
+                Some(d) => args.data = Some(PathBuf::from(d)),
+                None => {
+                    return Err(format!(
+                        "unknown argument '{other}'
+{USAGE}"
+                    ));
+                }
+            },
+        }
+    }
+    Ok(Mode::DemoView(args))
 }
 
 /// `--level NAME --screenshot OUT [--size WxH] [--data DIR | --data=DIR]`, in any order.
@@ -167,6 +247,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Mode, Strin
             Ok(Mode::Screenshot { screen, out, size })
         }
         "--demo-compare" => parse_demo_compare(args),
+        "--demo-view" => parse_demo_view(args),
         "--smoke-frames" => {
             let value = args
                 .next()
@@ -396,5 +477,45 @@ mod tests {
         );
         assert!(parse(&["--demo-compare"]).is_err());
         assert!(parse(&["--demo-compare", "d.dem", "--size", "1x1"]).is_err());
+    }
+
+    #[test]
+    fn demo_view_parses_its_options() {
+        let Ok(Mode::DemoView(a)) = parse(&[
+            "--demo-view",
+            "d.dem",
+            "--at",
+            "3,12.5",
+            "--screenshot",
+            "o.png",
+            "--size",
+            "640x360",
+            "--chase",
+            "4",
+            "--data=g",
+        ]) else {
+            panic!("expected the demo view mode");
+        };
+        assert_eq!(a.demo, PathBuf::from("d.dem"));
+        assert_eq!(a.at, vec![3.0, 12.5]);
+        assert_eq!(a.screenshot, Some(PathBuf::from("o.png")));
+        assert_eq!(a.size, (640, 360));
+        assert_eq!(a.chase, 4.0);
+        assert_eq!(a.data, Some(PathBuf::from("g")));
+    }
+
+    #[test]
+    fn demo_view_rejects_bad_values() {
+        assert!(parse(&["--demo-view"]).is_err());
+        assert!(parse(&["--demo-view", "d.dem", "--at", "x"]).is_err());
+        assert!(parse(&["--demo-view", "d.dem", "--at", "-1"]).is_err());
+        assert!(parse(&["--demo-view", "d.dem", "--at", "1,,2"]).is_err());
+        assert!(parse(&["--demo-view", "d.dem", "--chase", "-3"]).is_err());
+        assert!(parse(&["--demo-view", "d.dem", "--frames", "0"]).is_err());
+        assert!(parse(&["--demo-view", "d.dem", "--bogus"]).is_err());
+        let Ok(Mode::DemoView(a)) = parse(&["--demo-view", "d.dem"]) else {
+            panic!("a bare demo opens the window");
+        };
+        assert!(a.screenshot.is_none() && a.at.is_empty() && a.size == (1280, 720));
     }
 }

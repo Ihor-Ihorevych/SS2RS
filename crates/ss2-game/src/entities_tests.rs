@@ -3284,7 +3284,7 @@ mod macro_census {
 
     use ss2_sim::wld_macro::{BoolExpr, MacroBlock, MacroProgram, MacroStatement, ObjExpr};
 
-    const SUPPORTED_ACTIONS: [&str; 9] = [
+    const SUPPORTED_ACTIONS: [&str; 27] = [
         "Recharge",
         "Deactivate",
         "RegisterCustomDetection",
@@ -3295,6 +3295,26 @@ mod macro_census {
         "SpawnMaintainGroup",
         "RespawnByGroup",
         "SpawnOne",
+        // T09-073 (by name only: some of these also exist on classes this slice does not
+        // model, e.g. `Start`/`Stop`/`PlayAnim*` on cameras and static models):
+        "PlayAnim",
+        "PlayAnimWait",
+        "PlayAnimLoop",
+        "Start",
+        "Stop",
+        "Activate",
+        "MarkDone",
+        "MarkFulfilled",
+        "SetCurrentBeacon",
+        "AddBeacon",
+        "SayNetricsa",
+        "SayPlayer",
+        "ShowNetricsaIcon",
+        "HideNetricsaIcon",
+        "EnableUsage",
+        "PlayOnce",
+        "PlayLooping",
+        "StopLooping",
     ];
     const SUPPORTED_CALLS: [&str; 7] = [
         "GetLastActivator",
@@ -3553,6 +3573,46 @@ fn macro_scripts_over_the_campaign_load_boot_and_count_unsupported_commands() {
         "scripts should name the large majority of spawners across the whole campaign"
     );
 
+    // T09-073: the level-flow commands (`crate::entities::level_flow`). What remains under these
+    // names at runtime belongs to classes this slice does not model (cameras, static models and
+    // puppets for `PlayAnim*`, `PlayOnceWait`, barrier/force fields).
+    let flow_names = [
+        "PlayAnim",
+        "PlayAnimWait",
+        "PlayAnimLoop",
+        "Start",
+        "Stop",
+        "Activate",
+        "MarkDone",
+        "MarkFulfilled",
+        "SetCurrentBeacon",
+        "AddBeacon",
+        "SayNetricsa",
+        "SayPlayer",
+        "ShowNetricsaIcon",
+        "HideNetricsaIcon",
+        "EnableUsage",
+        "PlayOnce",
+        "PlayLooping",
+        "StopLooping",
+        "PlayOnceWait",
+        "Enable",
+        "Disable",
+    ];
+    let flow_left: usize = flow_names
+        .iter()
+        .map(|n| runtime.get(&format!("Action {n}")).copied().unwrap_or(0))
+        .sum();
+    for n in flow_names {
+        let c = runtime.get(&format!("Action {n}")).copied().unwrap_or(0);
+        if c > 0 {
+            eprintln!("T09-073: Action {n} still unsupported at runtime: {c}");
+        }
+    }
+    eprintln!(
+        "T09-073: level-flow commands still unsupported at runtime: {flow_left} (216 before          T09-073 on the same names; run-time unsupported total {})",
+        runtime.values().sum::<usize>()
+    );
     // T09-071: `GetClosestPlayer`/`GetAllPlayersInRange`/`GetCharacters` were T09-070's own next
     // runtime-unsupported commands after the spawner ones (`docs/roadmap/T09-gameplay.md`'s
     // T09-071 line); `WorldHost::call` answers all three unconditionally (no `?` on the target),
@@ -4127,6 +4187,26 @@ fn a_placed_item_a_spawner_owns_is_not_a_live_pickup() {
     world.spawn_records(&[owned, free]);
     assert_eq!(world.item_count(), 1);
     assert_eq!(world.dormant_item_templates(), 1);
+}
+
+/// A placed prop a spawner owns (`SPropEntity.50`, or the multi-spawner flag `.52`) is a template
+/// too; a free prop is not counted.
+#[test]
+fn a_placed_prop_a_spawner_owns_is_counted_as_a_dormant_template() {
+    let mut world = GameplayWorld::new();
+    let owned =
+        Record::new(400, "SPropEntity").member("SPropEntity", "50", RecordValue::Ref(Some(999)));
+    let multi = Record::new(401, "SPropEntity").member("SPropEntity", "52", RecordValue::Int(1));
+    let free = Record::new(402, "SPropEntity").member("SPropEntity", "50", RecordValue::Ref(None));
+    // A puppet's `.50` is not a spawner link: only the prop class reads that number as one.
+    let not_a_prop = puppet_record(403, 100, 100, 0, 0).member(
+        "SPuppetEntity",
+        "50",
+        RecordValue::Ref(Some(999)),
+    );
+    world.spawn_records(&[owned, multi, free, not_a_prop]);
+    assert_eq!(world.dormant_prop_templates(), 2);
+    assert_eq!(world.dormant_puppet_templates(), 0);
 }
 
 // ---- T07-057: animated mover envelopes and parenting -------------------------------------------
@@ -4727,4 +4807,128 @@ fn a_puppet_made_later_is_equipped_from_the_resolution_cache() {
         copy.blackboard.state, 1,
         "the placed record's own start state"
     );
+}
+
+// ---- fixed mounts and behaviourless puppets (`docs/re/brain-assignment.md` section 4) ----------
+
+/// A placed turret: the same record as [`puppet_record`] with the turret class.
+fn turret_record(id: u32, at: [f32; 3]) -> Record {
+    let mut record = puppet_record(id, 200, 200, 0, 0);
+    record.class = "STurretCharacterEntity".into();
+    record.placement = Some(Transform::from_translation(at));
+    record
+}
+
+/// The same record with the behaviour file link stored empty, as a ride (a turret nobody
+/// scripted) is placed.
+fn without_behavior(record: Record) -> Record {
+    record.member(
+        "SPuppetProperties",
+        "ep_pcbCharacterBehavior",
+        RecordValue::Ref(None),
+    )
+}
+
+fn heading_of(world: &GameplayWorld, id: EntityId) -> f32 {
+    let t = world.model().world_transform(id).unwrap();
+    crate::turret::yaw_of(ss2_core::math::Quat::from_array(t.rotation))
+}
+
+#[test]
+fn a_turret_turns_towards_its_foe_but_never_walks() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[turret_record(300, [0.0, 0.0, 0.0])]);
+    let id = report.entities[0].1.unwrap();
+    assert!(world.puppet(id).unwrap().fixed_mount);
+    // A mover that would walk 8 units a second: the turret must ignore it.
+    world.puppet_mut(id).unwrap().attack = Some(EnemyAttackProfile {
+        chase_speed: 8.0,
+        ..melee_and_shoot_profile()
+    });
+    let foe = [Vec3::new(-30.0, 0.0, 0.0)]; // towards -X: a heading of +90 degrees
+    let start = world.puppet(id).unwrap().position;
+    let mut seen_turning = false;
+    for _ in 0..120 {
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+        let yaw = heading_of(&world, id);
+        seen_turning |= yaw > 0.1 && yaw < std::f32::consts::FRAC_PI_2 - 0.1;
+    }
+    assert_eq!(world.puppet(id).unwrap().position, start, "it never walks");
+    assert_eq!(
+        world.model().world_transform(id).unwrap().translation,
+        start.to_array()
+    );
+    assert!(seen_turning, "the gun swings at a limited rate");
+    assert!(
+        (heading_of(&world, id) - std::f32::consts::FRAC_PI_2).abs() < 1e-3,
+        "and ends up facing the foe: {}",
+        heading_of(&world, id)
+    );
+}
+
+#[test]
+fn a_legged_puppet_still_walks_where_a_turret_does_not() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(301, 100, 100, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    assert!(!world.puppet(id).unwrap().fixed_mount);
+    world.puppet_mut(id).unwrap().position = Vec3::ZERO;
+    world.puppet_mut(id).unwrap().attack = Some(EnemyAttackProfile {
+        chase_speed: 8.0,
+        ..melee_and_shoot_profile()
+    });
+    let foe = [Vec3::new(-30.0, 0.0, 0.0)];
+    for _ in 0..60 {
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+    }
+    assert!(world.puppet(id).unwrap().position.x < -1.0);
+}
+
+#[test]
+fn a_puppet_with_no_behavior_file_has_no_think_loop() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    // Right next to the player, with a melee profile: a puppet with a behaviour attacks at once.
+    let foe = [Vec3::new(1.0, 0.0, 0.0)];
+    for (record, expect_attack) in [
+        (puppet_record(302, 100, 100, 0, 0), true),
+        (without_behavior(puppet_record(303, 100, 100, 0, 0)), false),
+        (without_behavior(turret_record(304, [0.0; 3])), false),
+    ] {
+        let mut world = GameplayWorld::new();
+        let report = world.spawn_records(&[record]);
+        let id = report.entities[0].1.unwrap();
+        assert_eq!(world.puppet(id).unwrap().passive, !expect_attack);
+        world.puppet_mut(id).unwrap().position = Vec3::ZERO;
+        world.puppet_mut(id).unwrap().attack = Some(melee_and_shoot_profile());
+        let mut attacks = 0;
+        for _ in 0..120 {
+            attacks += world.think_ai(&physics, &foe, &profile, 1.0 / 60.0).len();
+        }
+        assert_eq!(attacks > 0, expect_attack);
+        assert_eq!(
+            world.puppet(id).unwrap().position,
+            Vec3::ZERO,
+            "a passive puppet stays where it is placed"
+        );
+        // Whatever its brain does, it is still a target that can die.
+        assert!(world.puppet(id).unwrap().alive);
+    }
+}
+
+#[test]
+fn a_spawner_copy_of_a_behaviorless_puppet_is_passive_too() {
+    let template = without_behavior(puppet_record(305, 100, 100, 0, 0));
+    assert!(has_no_behavior(&template));
+    assert!(!has_no_behavior(&puppet_record(306, 100, 100, 0, 0)));
+    let linked = puppet_record(307, 100, 100, 0, 0).member(
+        "SPuppetProperties",
+        "ep_pcbCharacterBehavior",
+        RecordValue::File("Content/SeriousSam2/Databases/Behaviors/Enemies/Lizard.cb".into()),
+    );
+    assert!(!has_no_behavior(&linked));
 }

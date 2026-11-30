@@ -513,3 +513,157 @@ fn the_same_calls_always_give_the_same_host_calls() {
     assert!(first.0.iter().any(|l| l.starts_with("event End")));
     assert_eq!(first, run());
 }
+
+// ---- latent actions (T09-073) ---------------------------------------------------------------
+
+/// A host with one latent command, `LatentSlot`, that takes the slot of its target entity and
+/// ends it when the runtime's tick reaches `end_at` (recorded per slot).
+#[derive(Default)]
+struct SlotHost {
+    lines: Vec<String>,
+    end_at: BTreeMap<EntityId, u64>,
+    plan: Vec<(EntityId, u64)>,
+}
+
+impl MacroHost for SlotHost {
+    fn action(&mut self, target: &MacroValue, name: &str, _args: &[MacroValue]) -> ActionOutcome {
+        self.lines.push(format!("action {name}"));
+        match (name, target.entity()) {
+            ("LatentSlot", Some(slot)) => {
+                if let Some(&(_, at)) = self.plan.iter().find(|(e, _)| *e == slot) {
+                    self.end_at.insert(slot, at);
+                }
+                ActionOutcome::Latent(slot)
+            }
+            _ => ActionOutcome::Done,
+        }
+    }
+
+    fn send_event(&mut self, object: Option<EntityId>, name: &str) {
+        self.lines.push(format!("event {name} {object:?}"));
+    }
+
+    fn call(&mut self, _t: &MacroValue, _n: &str, _a: &[MacroValue]) -> Option<MacroValue> {
+        None
+    }
+
+    fn advance(&mut self, tick: u64) -> Vec<EntityId> {
+        let due: Vec<EntityId> = self
+            .end_at
+            .iter()
+            .filter(|(_, at)| **at <= tick)
+            .map(|(&e, _)| e)
+            .collect();
+        for e in &due {
+            self.end_at.remove(e);
+        }
+        due
+    }
+}
+
+fn slot_program(is_async: bool) -> Arc<MacroProgram> {
+    main_fn(
+        vec![
+            send("Before"),
+            action(ObjExpr::Var("slot".into()), "LatentSlot", is_async),
+            send("After"),
+        ],
+        vec![],
+    )
+}
+
+fn slot_vars() -> BTreeMap<String, MacroValue> {
+    vars(&[("slot", MacroValue::Entity(eid(50)))])
+}
+
+#[test]
+fn a_latent_action_suspends_the_thread_until_the_host_ends_the_slot() {
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(eid(1), slot_program(false), "Main", slot_vars());
+    let mut host = SlotHost {
+        plan: vec![(eid(50), 10)],
+        ..SlotHost::default()
+    };
+    rt.boot(&mut host);
+    assert_eq!(host.lines.len(), 2, "Before, then the latent action");
+    assert_eq!(rt.latent_held(), 1);
+    for _ in 0..9 {
+        rt.think(DT, &mut host);
+    }
+    assert!(!host.lines.iter().any(|l| l.contains("After")));
+    rt.think(DT, &mut host); // tick 10: the host ends the slot
+    assert!(host.lines.last().unwrap().starts_with("event After"));
+    assert_eq!(rt.latent_held(), 0);
+    assert_eq!(rt.thread_count(), 0);
+}
+
+#[test]
+fn an_async_latent_action_does_not_suspend_the_caller() {
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(eid(1), slot_program(true), "Main", slot_vars());
+    let mut host = SlotHost::default();
+    rt.boot(&mut host);
+    assert!(host.lines.last().unwrap().starts_with("event After"));
+    assert_eq!(
+        rt.latent_held(),
+        1,
+        "the hidden thread still holds the slot"
+    );
+}
+
+#[test]
+fn beginning_a_latent_slot_ends_whoever_held_it_before() {
+    // Two instances call the same slot: the second `BeginLatent` wakes the first caller at once.
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(eid(1), slot_program(false), "Main", slot_vars());
+    rt.add_instance(eid(2), slot_program(false), "Main", slot_vars());
+    let mut host = SlotHost::default();
+    rt.boot(&mut host);
+    let afters = |h: &SlotHost| h.lines.iter().filter(|l| l.contains("After")).count();
+    assert_eq!(
+        afters(&host),
+        1,
+        "the first caller resumed, the second waits"
+    );
+    assert_eq!(rt.latent_held(), 1);
+    rt.end_latent(eid(50));
+    rt.think(DT, &mut host);
+    assert_eq!(afters(&host), 2);
+}
+
+#[test]
+fn a_killed_thread_gives_its_latent_slot_up() {
+    let program = main_fn(
+        vec![
+            MacroStatement::Run {
+                object: ObjExpr::This,
+                function: "Child".into(),
+                is_async: true,
+            },
+            wait_secs(0.1),
+            MacroStatement::ExitAllThreads,
+        ],
+        vec![],
+    );
+    let mut with_child = (*program).clone();
+    with_child.functions.push(MacroFunction {
+        name: "Child".into(),
+        class: String::new(),
+        body: block(vec![action(
+            ObjExpr::Var("slot".into()),
+            "LatentSlot",
+            false,
+        )]),
+        handlers: vec![],
+    });
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(eid(1), Arc::new(with_child), "Main", slot_vars());
+    let mut host = SlotHost::default();
+    rt.boot(&mut host);
+    assert_eq!(rt.latent_held(), 1);
+    for _ in 0..10 {
+        rt.think(DT, &mut host);
+    }
+    assert_eq!(rt.thread_count(), 0);
+    assert_eq!(rt.latent_held(), 0);
+}
