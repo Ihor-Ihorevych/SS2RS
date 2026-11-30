@@ -33,8 +33,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Linux system libraries (gamepad support needs libudev)
-        run: sudo apt-get update && sudo apt-get install -y libudev-dev pkg-config
+      - name: Linux system libraries (gamepad support needs libudev, audio output needs ALSA)
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev libasound2-dev pkg-config
       - uses: actions-rust-lang/setup-rust-toolchain@v2
       - uses: taiki-e/install-action@v2
         with:
