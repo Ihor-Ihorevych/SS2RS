@@ -225,6 +225,12 @@ impl Mixer {
         self.sounds.insert(sound, buffer);
     }
 
+    /// Forget the audio registered under `sound` (a level's sounds at unload). Voices already playing it keep their buffer and play on;
+    /// a later [`play`](Self::play) of it is refused until it is added again.
+    pub fn remove_sound(&mut self, sound: SoundId) {
+        self.sounds.remove(&sound);
+    }
+
     /// Start a voice. `Err` for invalid parameters, a sound that was never added, or too many voices alive ([`MAX_VOICES_ALIVE`]).
     pub fn play(&mut self, sound: SoundId, params: &PlayParams) -> Result<VoiceId> {
         self.play_as(VoiceId(self.next_voice), sound, params)
