@@ -1919,6 +1919,36 @@ fn band_lookup_driven_attack_selection_is_deterministic_through_think_ai() {
     assert_eq!(run(), run(), "identical input must give an identical trace");
 }
 
+/// T09-044: an attack think point goes through the brain's own action selection
+/// (`crate::action_select`), drawing from the puppet's own random stream — created lazily on the
+/// first think point, keyed by the entity id, so it exists after an attack and not before one, and
+/// two identical worlds hold identical streams.
+#[test]
+fn an_attack_think_point_draws_from_the_puppets_own_selection_stream() {
+    let run = || {
+        let physics = QueryWorld::new();
+        let profile = AiProfile::default();
+        let mut world = GameplayWorld::new();
+        let report = world.spawn_records(&[puppet_record(214, 100, 100, 0, 0)]);
+        let id = report.entities[0].1.unwrap();
+        world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
+        world.puppet_mut(id).unwrap().attack = Some(melee_and_shoot_profile());
+        // Far away and unseen at first: no think point yet, no stream.
+        assert!(world.puppet(id).unwrap().blackboard.action_rng.is_none());
+        let close = [Vec3::new(2.0, 0.0, 0.0)];
+        let attacks = world.think_ai(&physics, &close, &profile, 1.0 / 60.0);
+        assert_eq!(
+            attacks.len(),
+            1,
+            "a single weight-1 action is chosen with certainty"
+        );
+        world.puppet(id).unwrap().blackboard.action_rng
+    };
+    let (a, b) = (run(), run());
+    assert!(a.is_some(), "the think point created the stream");
+    assert_eq!(a, b, "same entity, same seed, same stream state");
+}
+
 // ---- T07-051: nav-mesh routing through `think_ai` ---------------------------------------------
 
 /// A short wall (`behind a wall`, module docs on `crate::entities::nav_movement_target`): a quad
