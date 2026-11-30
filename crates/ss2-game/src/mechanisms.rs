@@ -1,0 +1,504 @@
+//! Mechanisms: doors and animated movers (roadmap T07-012). `CDoorEntity`/`CAnimatedMoverEntity`
+//! placements become [`DoorRuntime`]/[`MoverRuntime`] state machines the gameplay world ticks,
+//! drives by script command and reacts to with a touch/trigger — `docs/re/door-mover-rules.md`
+//! (sections 3-5 for doors, section 8 for movers) and `docs/re/mechanism-classes-movers.md`.
+//!
+//! ## Scope and what is simplified here
+//!
+//! **Doors** are modelled closely: the four [`DoorState`]s, the lock flag's real effect on `Open`/
+//! `Lock` (both lock, `door-mover-rules.md` section 4's own correction), the auto-close delay that
+//! re-arms on every touch while open, and a move that **reverses from wherever it currently is**
+//! (so a half-open door closes in the time it would take to finish opening, not the full move) —
+//! all per section 5's `SetState`/`DoOpening`/`DoClosing`. One reading is folded, labelled: the
+//! spec's own `FinishedMoving` (ends the move) then `FinishedMoving2` one *simulation step* later
+//! (actually flips the state) are one call here, [`DoorRuntime::tick`], the instant the move's
+//! timer reaches zero — a one-tick-early state flip, not worth a second queued event in an engine
+//! with no fixed step of its own (`main-loop.md` section 2's own "no tick rate").
+//!
+//! **The door's own animation length** (`en_fAnimLen`, read off the model's open animation in the
+//! original) is not resolved here: this crate has no model loader. [`DoorRuntime::anim_len`]
+//! starts at [`DEFAULT_DOOR_ANIM_LEN`] (a placeholder, labelled) and a caller that *can* read the
+//! real model (`ss2-app`, which already loads one per door the same way a puppet's own model is
+//! loaded standalone, T09-040's `puppet_render` module) is meant to overwrite it once resolved
+//! (`GameplayWorld::set_door_anim_len`) — split off as a follow-up (report).
+//!
+//! **The detection hull's exact box** (`door-mover-rules.md` section 7: extra area, safety
+//! offset, front/back) is `docs/re/wld-physics.md`'s own open question (T01-306); like
+//! [`crate::triggers::DEFAULT_TRIGGER_RADIUS`], a door's own proximity test
+//! (`GameplayWorld::spawn_records`) uses a plain sphere, labelled the same way.
+//!
+//! **Animated movers** keep the [`MoverState`]/script-command rules (`PlayAnim`, `PlayAnimLoop`/
+//! `Start`, `Stop`, `OnTrigger` — section 8) and the "stays in state 1 at the end of a one-shot
+//! clip until `Stop`" rule, but **not** the envelope curve itself: `CAnimatedMoverEntity` is
+//! "model-less" (section 8's own role line) — its placement comes from sampling its own animation
+//! configuration's position/rotation envelopes, data this crate does not read (no `.ans`/envelope
+//! reader at this layer). [`MoverRuntime::progress`] is the fraction of the current move only;
+//! turning that into a world placement (the actual lift motion a rider would stand on, and the
+//! **visual** mesh something parents to the mover to show, `mechanism-classes-movers.md` section
+//! 3's own "parent for other entities") is split off (report: riders and crush rules).
+//! `PlayAnimWait`'s own script-suspending wait (`BeginLatent`) is not wired into the macro
+//! interpreter's latent-call machinery either — `MoverRuntime::play_anim_wait_len` only returns
+//! what a caller would compute the wait for, split off alongside the above.
+
+/// `EDoorState` (`door-mover-rules.md` section 1, the binary's own enumeration table): the four
+/// states a door is ever in. The discriminants match the binary's own numbers (`1..=4`), not used
+/// by this crate but kept as a visible cross-check against the spec.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DoorState {
+    /// `DS_CLOSED` (1): at rest, shut.
+    #[default]
+    Closed = 1,
+    /// `DS_CLOSING` (2): playing the move towards shut.
+    Closing = 2,
+    /// `DS_OPENING` (3): playing the move towards open.
+    Opening = 3,
+    /// `DS_OPEN` (4): at rest, open; the auto-close timer runs here while unlocked.
+    Open = 4,
+}
+
+impl DoorState {
+    /// Whether this state is a move in progress (`door-mover-rules.md` section 5's own
+    /// *moving(s)*: `s` is 2 or 3).
+    #[must_use]
+    pub const fn moving(self) -> bool {
+        matches!(self, Self::Closing | Self::Opening)
+    }
+}
+
+/// A placeholder open-animation length in seconds, used until a real one is resolved (module
+/// docs): the data's own median open length (`door-mover-rules.md` section 3: "1.0 s in 87" of
+/// 176 doors is the single most common value).
+pub const DEFAULT_DOOR_ANIM_LEN: f32 = 1.0;
+
+/// One spawned `CDoorEntity` (module docs; `docs/re/door-mover-rules.md` sections 2-6).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DoorRuntime {
+    /// `en_dsState`.
+    pub state: DoorState,
+    /// `en_bLocked` (section 4: stops touches and the auto-close; **not** the record's own
+    /// `ep_bLocked`, which only seeds this at boot — `en_bInitiallyLocked`).
+    pub locked: bool,
+    /// `en_fClosingDelayTime` (`ep_fClosingDelayTime`): seconds an unlocked open door waits before
+    /// it auto-closes.
+    pub closing_delay: f32,
+    /// `en_fAnimLen`: the current move's own length in seconds (module docs: not resolved from a
+    /// model here).
+    pub anim_len: f32,
+    /// `ep_bPlayersOnly`: only a player's touch opens the door (module docs on the proximity
+    /// test's own sphere, like [`crate::triggers::TriggerArea::players_only`]).
+    pub players_only: bool,
+    /// How far into the current state's own move this door is, in `[0, 1]` (0 = fully closed, 1 =
+    /// fully open) — continuous across a reversal (module docs): [`Self::do_opening`]/
+    /// [`Self::do_closing`] never reset it, only [`Self::tick`] advances it.
+    openness: f32,
+    /// Seconds left before `AutoClose` fires, while [`DoorState::Open`] and unlocked; `None`
+    /// otherwise (section 5 step 5, section 4's `AutoClose`).
+    auto_close: Option<f32>,
+}
+
+impl DoorRuntime {
+    /// A fresh door at rest, closed (`OnBoot`, section 5): `locked` is the record's own
+    /// `ep_bLocked`/`en_bInitiallyLocked`, `closing_delay` its `ep_fClosingDelayTime` (clamped to
+    /// at least 0), `players_only` its `ep_bPlayersOnly`.
+    #[must_use]
+    pub fn new(locked: bool, closing_delay: f32, players_only: bool) -> Self {
+        Self {
+            state: DoorState::Closed,
+            locked,
+            closing_delay: closing_delay.max(0.0),
+            anim_len: DEFAULT_DOOR_ANIM_LEN,
+            players_only,
+            openness: 0.0,
+            auto_close: None,
+        }
+    }
+
+    /// How open this door is right now, `0` (shut) to `1` (fully open) — what a caller with a
+    /// real model poses the open animation's playback time at (module docs).
+    #[must_use]
+    pub const fn openness(&self) -> f32 {
+        self.openness
+    }
+
+    /// Whether this door currently blocks movement (module docs' own labelled simplification: a
+    /// door not fully open still blocks, even mid-swing — the real engine's own moving geometry is
+    /// not modelled, only "closed" vs "open").
+    #[must_use]
+    pub const fn blocking(&self) -> bool {
+        !matches!(self.state, DoorState::Open)
+    }
+
+    /// `DoOpening` (section 3): acts only in [`DoorState::Closed`]/[`DoorState::Closing`] — a
+    /// touch or script command while [`DoorState::Opening`] does nothing (section 4's own "a touch
+    /// during state 3 does nothing"), and while already [`DoorState::Open`] this just lets the
+    /// auto-close timer keep running (callers that mean "re-arm it" call [`Self::touch`] instead).
+    pub fn do_opening(&mut self) {
+        if matches!(self.state, DoorState::Closed | DoorState::Closing) {
+            self.state = DoorState::Opening;
+            self.auto_close = None;
+        }
+    }
+
+    /// `DoClosing` (section 3): acts only in [`DoorState::Opening`]/[`DoorState::Open`].
+    pub fn do_closing(&mut self) {
+        if matches!(self.state, DoorState::Opening | DoorState::Open) {
+            self.state = DoorState::Closing;
+            self.auto_close = None;
+        }
+    }
+
+    /// `Open`/`AssureOpened` (section 4): lock, then open — "holds the door open" until `Unlock`.
+    pub fn script_open(&mut self) {
+        self.locked = true;
+        self.do_opening();
+    }
+
+    /// `Lock`/`AssureLocked` (section 4): lock, then close.
+    pub fn script_lock(&mut self) {
+        self.locked = true;
+        self.do_closing();
+    }
+
+    /// `Unlock` (section 4): clear the lock; if currently [`DoorState::Open`], (re-)arm the
+    /// auto-close.
+    pub fn script_unlock(&mut self) {
+        self.locked = false;
+        if matches!(self.state, DoorState::Open) {
+            self.auto_close = Some(self.closing_delay);
+        }
+    }
+
+    /// `OnHullTouched` (section 4): ignored while [`Self::locked`]; re-arms the auto-close while
+    /// [`DoorState::Open`], otherwise starts opening.
+    pub fn touch(&mut self) {
+        if self.locked {
+            return;
+        }
+        if matches!(self.state, DoorState::Open) {
+            self.auto_close = Some(self.closing_delay);
+        } else {
+            self.do_opening();
+        }
+    }
+
+    /// Advance by `dt` seconds (`en_fAnimLen`'s own playback, plus `AutoClose`'s timer). Does
+    /// nothing for a non-finite or negative `dt`.
+    pub fn tick(&mut self, dt: f32) {
+        if !dt.is_finite() || dt < 0.0 {
+            return;
+        }
+        let rate = 1.0 / self.anim_len.max(1e-3);
+        match self.state {
+            DoorState::Opening => {
+                self.openness = (self.openness + dt * rate).min(1.0);
+                if self.openness >= 1.0 {
+                    self.state = DoorState::Open;
+                    if !self.locked {
+                        self.auto_close = Some(self.closing_delay);
+                    }
+                }
+            }
+            DoorState::Closing => {
+                self.openness = (self.openness - dt * rate).max(0.0);
+                if self.openness <= 0.0 {
+                    self.state = DoorState::Closed;
+                }
+            }
+            DoorState::Open => {
+                if let Some(left) = &mut self.auto_close {
+                    *left -= dt;
+                    if *left <= 0.0 {
+                        self.auto_close = None;
+                        self.do_closing();
+                    }
+                }
+            }
+            DoorState::Closed => {}
+        }
+    }
+}
+
+/// `AnimatedMoverState` (`door-mover-rules.md` section 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MoverState {
+    /// `AMS_IDLE` (0).
+    #[default]
+    Idle = 0,
+    /// `AMS_MOVING` (1).
+    Moving = 1,
+}
+
+/// A placeholder animation length in seconds (module docs on [`DEFAULT_DOOR_ANIM_LEN`]):
+/// `mechanism-classes-movers.md` section 3's own data median, 3 s.
+pub const DEFAULT_MOVER_ANIM_LEN: f32 = 3.0;
+
+/// One spawned `CAnimatedMoverEntity` (module docs; section 8).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MoverRuntime {
+    /// `en_amsState`.
+    pub state: MoverState,
+    /// `en_bIsAnimLooping`.
+    pub looping: bool,
+    /// `en_fPlayedAnimationLength`'s own positive case: the current animation's length in seconds
+    /// (module docs: not resolved from a model here).
+    pub anim_len: f32,
+    /// Seconds into the current animation since [`Self::play`]/[`Self::on_trigger`] (re)started
+    /// it; frozen once a one-shot clip reaches [`Self::anim_len`] (section 8's own "nothing
+    /// returns the state to 0... stays in state 1... until `Stop`").
+    elapsed: f32,
+}
+
+impl Default for MoverRuntime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MoverRuntime {
+    /// A fresh mover, idle (`OnBoot`, section 8).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            state: MoverState::Idle,
+            looping: false,
+            anim_len: DEFAULT_MOVER_ANIM_LEN,
+            elapsed: 0.0,
+        }
+    }
+
+    /// `PlayAnim(id)` (section 8): play `anim_len` once, from the start, moving.
+    pub fn play(&mut self, anim_len: f32) {
+        self.looping = false;
+        self.anim_len = anim_len.max(1e-3);
+        self.elapsed = 0.0;
+        self.state = MoverState::Moving;
+    }
+
+    /// `PlayAnimLoop(id)`/`Start(id)` (section 8): the same, looping.
+    pub fn play_loop(&mut self, anim_len: f32) {
+        self.play(anim_len);
+        self.looping = true;
+    }
+
+    /// `Stop` (section 8): `SetState(0)`.
+    pub fn stop(&mut self) {
+        self.state = MoverState::Idle;
+    }
+
+    /// `OnTrigger` (section 8): unless already moving, restart **whatever animation is current**
+    /// (this runtime's own [`Self::anim_len`]/[`Self::looping`], unchanged) from the start.
+    pub fn on_trigger(&mut self) {
+        if matches!(self.state, MoverState::Moving) {
+            return;
+        }
+        self.elapsed = 0.0;
+        self.state = MoverState::Moving;
+    }
+
+    /// How far into the current move this mover is, `0` to `1` (clamped; meaningless while
+    /// [`MoverState::Idle`]) — what a caller with a real envelope samples the placement at (module
+    /// docs).
+    #[must_use]
+    pub fn progress(&self) -> f32 {
+        (self.elapsed / self.anim_len.max(1e-3)).clamp(0.0, 1.0)
+    }
+
+    /// Advance by `dt` seconds: wraps while looping, holds at the end otherwise (section 8). Does
+    /// nothing for a non-finite or negative `dt`, or while [`MoverState::Idle`].
+    pub fn tick(&mut self, dt: f32) {
+        if !dt.is_finite() || dt < 0.0 || matches!(self.state, MoverState::Idle) {
+            return;
+        }
+        self.elapsed += dt;
+        if self.looping {
+            self.elapsed = self.elapsed.rem_euclid(self.anim_len.max(1e-3));
+        } else if self.elapsed >= self.anim_len {
+            self.elapsed = self.anim_len;
+        }
+    }
+
+    /// `PlayAnimWait`'s own suspend length (section 8: "(last frame - first frame + 1) / frame
+    /// rate", **not** the door's own "no + 1" formula) — a plain helper for a caller that reads
+    /// the frame data this crate does not (module docs); not wired to any latent script wait here.
+    #[must_use]
+    pub fn play_anim_wait_len(first_frame: f32, last_frame: f32, frame_rate: f32) -> f32 {
+        if frame_rate <= 0.0 {
+            return 0.0;
+        }
+        ((last_frame - first_frame + 1.0) / frame_rate).max(0.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ---- doors ----------------------------------------------------------------------------------
+
+    #[test]
+    fn a_fresh_door_is_closed_and_unlocked_at_rest() {
+        let d = DoorRuntime::new(false, 1.0, false);
+        assert_eq!(d.state, DoorState::Closed);
+        assert!(d.blocking());
+        assert_eq!(d.openness(), 0.0);
+    }
+
+    #[test]
+    fn touching_an_unlocked_closed_door_opens_it_and_clears_its_collision() {
+        let mut d = DoorRuntime::new(false, 1.0, false);
+        d.anim_len = 2.25;
+        d.touch();
+        assert_eq!(d.state, DoorState::Opening);
+        assert!(d.blocking(), "still blocking mid-swing (module docs)");
+        d.tick(2.25);
+        assert_eq!(d.state, DoorState::Open);
+        assert!(!d.blocking(), "a fully open door lets you through");
+    }
+
+    #[test]
+    fn a_locked_door_ignores_every_touch() {
+        let mut d = DoorRuntime::new(true, 1.0, false);
+        d.touch();
+        assert_eq!(d.state, DoorState::Closed);
+    }
+
+    #[test]
+    fn open_holds_the_door_open_until_unlock() {
+        let mut d = DoorRuntime::new(false, 1.0, false);
+        d.anim_len = 1.0;
+        d.script_open();
+        d.tick(1.0);
+        assert_eq!(d.state, DoorState::Open);
+        // Open sets the lock, so no auto-close is armed.
+        d.tick(100.0);
+        assert_eq!(d.state, DoorState::Open, "locked open: never auto-closes");
+        d.script_unlock();
+        d.tick(1.0 + 1e-3);
+        assert_eq!(d.state, DoorState::Closing, "unlock re-arms the auto-close");
+    }
+
+    #[test]
+    fn lock_closes_and_locks_the_door() {
+        let mut d = DoorRuntime::new(false, 1.0, false);
+        d.anim_len = 1.0;
+        d.touch();
+        d.tick(1.0);
+        assert_eq!(d.state, DoorState::Open);
+        d.script_lock();
+        assert_eq!(d.state, DoorState::Closing);
+        d.touch(); // locked: ignored even mid-close
+        d.tick(1.0);
+        assert_eq!(d.state, DoorState::Closed);
+        assert!(d.locked);
+    }
+
+    #[test]
+    fn a_touch_while_opening_does_nothing_section_4() {
+        let mut d = DoorRuntime::new(false, 1.0, false);
+        d.anim_len = 2.0;
+        d.touch();
+        d.tick(0.5);
+        assert_eq!(d.state, DoorState::Opening);
+        d.touch();
+        assert_eq!(
+            d.state,
+            DoorState::Opening,
+            "a touch during state 3 does nothing"
+        );
+    }
+
+    /// `door-mover-rules.md` section 6's own worked timeline, folded to this crate's one-tick
+    /// `FinishedMoving`/`FinishedMoving2` (module docs): open 2.25 s, auto-close delay 1 s.
+    #[test]
+    fn the_spec_s_own_worked_timeline_matches() {
+        let mut d = DoorRuntime::new(false, 1.0, false);
+        d.anim_len = 2.25;
+        d.touch(); // t = 0: opens
+        d.tick(2.25); // t = 2.25: finishes opening, arms the 1 s auto-close
+        assert_eq!(d.state, DoorState::Open);
+        d.tick(0.55); // t = 2.80: a touch here restarts the delay
+        d.touch();
+        d.tick(1.0); // the re-armed 1 s elapses: starts auto-closing
+        assert_eq!(d.state, DoorState::Closing);
+        // A touch 0.55 s into the 2.25 s close reverses it from here (section 6's own second
+        // example: offset 2.25 - 0.55 = 1.70, so re-opening finishes in exactly 0.55 s).
+        d.tick(0.55);
+        d.touch();
+        d.tick(0.55);
+        assert_eq!(d.state, DoorState::Open, "reversed back to open in 0.55 s");
+    }
+
+    #[test]
+    fn door_ticking_is_deterministic() {
+        let mut a = DoorRuntime::new(false, 1.0, true);
+        let mut b = a;
+        a.touch();
+        b.touch();
+        for dt in [0.016, 0.3, 0.9, 1.4, 0.016] {
+            a.tick(dt);
+            b.tick(dt);
+            assert_eq!(a, b);
+        }
+    }
+
+    // ---- animated movers --------------------------------------------------------------------
+
+    #[test]
+    fn a_fresh_mover_is_idle() {
+        assert_eq!(MoverRuntime::new().state, MoverState::Idle);
+    }
+
+    #[test]
+    fn play_anim_runs_once_then_holds_at_state_moving() {
+        let mut m = MoverRuntime::new();
+        m.play(3.0);
+        m.tick(3.0);
+        assert_eq!(m.state, MoverState::Moving, "section 8: stays in state 1");
+        assert_eq!(m.progress(), 1.0);
+        m.tick(10.0);
+        assert_eq!(m.progress(), 1.0, "held, not wrapped");
+        m.stop();
+        assert_eq!(m.state, MoverState::Idle);
+    }
+
+    #[test]
+    fn play_anim_loop_wraps_its_progress() {
+        let mut m = MoverRuntime::new();
+        m.play_loop(2.0);
+        m.tick(2.5);
+        assert!((m.progress() - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn on_trigger_starts_an_idle_mover_but_not_one_already_moving() {
+        let mut m = MoverRuntime::new();
+        m.play(4.0);
+        m.tick(1.0);
+        m.on_trigger(); // already moving: no effect (section 8)
+        assert!((m.progress() - 0.25).abs() < 1e-6);
+        m.stop();
+        m.on_trigger();
+        assert_eq!(m.state, MoverState::Moving);
+        assert_eq!(m.progress(), 0.0);
+    }
+
+    #[test]
+    fn play_anim_wait_len_matches_the_spec_s_worked_example() {
+        // `door-mover-rules.md` test vector 3: frames 0..420 at 30 fps -> 14.03... s (rounded).
+        let len = MoverRuntime::play_anim_wait_len(0.0, 420.0, 30.0);
+        assert!((len - 14.0333).abs() < 1e-3, "got {len}");
+    }
+
+    #[test]
+    fn mover_ticking_is_deterministic() {
+        let mut a = MoverRuntime::new();
+        let mut b = a;
+        a.play_loop(2.5);
+        b.play_loop(2.5);
+        for dt in [0.1, 0.9, 1.6, 3.0] {
+            a.tick(dt);
+            b.tick(dt);
+            assert_eq!(a, b);
+        }
+    }
+}

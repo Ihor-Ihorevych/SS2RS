@@ -61,6 +61,20 @@ const SPAWNER_START_COMMANDS: [&str; 5] = [
     "SpawnOne",
 ];
 
+/// `CDoorEntity`'s own script-callable commands (T07-012, `docs/re/door-mover-rules.md` section
+/// 4; `docs/re/level-logic-api.md`).
+const DOOR_COMMANDS: [&str; 6] = [
+    "Open",
+    "Lock",
+    "Unlock",
+    "AssureOpened",
+    "AssureLocked",
+    "AutoClose",
+];
+
+/// `CAnimatedMoverEntity`'s own script-callable commands (T07-012, section 8).
+const MOVER_COMMANDS: [&str; 5] = ["PlayAnim", "PlayAnimLoop", "PlayAnimWait", "Start", "Stop"];
+
 /// Where a pending macro entity's program is.
 #[derive(Clone, Debug)]
 pub(super) enum PendingProgram {
@@ -121,6 +135,55 @@ impl WorldHost<'_> {
         ActionOutcome::Done
     }
 
+    /// `Open`/`Lock`/`Unlock`/`AssureOpened`/`AssureLocked`/`AutoClose` (T07-012, `docs/re/
+    /// door-mover-rules.md` section 4) on every one of `targets` (all already checked to be
+    /// spawned doors by [`Self::action`]). `AssureOpened`/`AssureLocked` are literally `Open`/
+    /// `Lock` (the spec's own section 4: "the same two functions"); `AutoClose` is exposed to a
+    /// script too, even though nothing in the retail data calls it directly (it is normally the
+    /// timer's own function) — closing an already-closed or opening door simply does nothing
+    /// ([`crate::mechanisms::DoorRuntime::do_closing`]'s own guard).
+    fn door_action(&mut self, targets: &[EntityId], name: &str) -> ActionOutcome {
+        if !DOOR_COMMANDS.contains(&name) {
+            return ActionOutcome::Unsupported;
+        }
+        for &t in targets {
+            match name {
+                "Open" | "AssureOpened" => self.world.door_open(t),
+                "Lock" | "AssureLocked" => self.world.door_lock(t),
+                "Unlock" => self.world.door_unlock(t),
+                "AutoClose" => self.world.door_touch(t),
+                _ => unreachable!("checked by DOOR_COMMANDS above"),
+            }
+        }
+        ActionOutcome::Done
+    }
+
+    /// `PlayAnim`/`PlayAnimLoop`/`PlayAnimWait`/`Start`/`Stop` (T07-012, section 8) on every one
+    /// of `targets` (all already checked to be spawned movers). `PlayAnim`/`PlayAnimLoop`/`Start`
+    /// take the placeholder [`crate::mechanisms::DEFAULT_MOVER_ANIM_LEN`] (module docs: no model
+    /// reader at this layer); `PlayAnimWait`'s own script-suspending wait is not implemented
+    /// (module docs) — it plays the animation like a plain `PlayAnim` and returns at once.
+    fn mover_action(&mut self, targets: &[EntityId], name: &str) -> ActionOutcome {
+        if !MOVER_COMMANDS.contains(&name) {
+            return ActionOutcome::Unsupported;
+        }
+        for &t in targets {
+            match name {
+                "PlayAnim" | "PlayAnimWait" => {
+                    self.world
+                        .mover_play(t, crate::mechanisms::DEFAULT_MOVER_ANIM_LEN);
+                }
+                "PlayAnimLoop" | "Start" => {
+                    self.world
+                        .mover_play_loop(t, crate::mechanisms::DEFAULT_MOVER_ANIM_LEN);
+                }
+                "Stop" => self.world.mover_stop(t),
+                _ => unreachable!("checked by MOVER_COMMANDS above"),
+            }
+        }
+        ActionOutcome::Done
+    }
+
     /// `SpawnSimple`/`SpawnGroup`/`SpawnMaintainGroup`/`RespawnByGroup`/`SpawnOne` as a fire-and-
     /// forget action (`docs/re/level-logic-api.md`'s own "action"/"action (async)" tables — a
     /// script that does not keep `SpawnOne`'s own return value calls it this way) on every one of
@@ -162,6 +225,15 @@ impl MacroHost for WorldHost<'_> {
         let targets = target.entities();
         if targets.is_empty() {
             return ActionOutcome::Unsupported;
+        }
+        // T07-012: a door also owns a trigger area (its own detection hull, `spawn_records`
+        // module docs), so it must be checked *before* the plain-detector branch below, or its
+        // own `Open`/`Lock`/… commands would be misrouted into `detector_action` and refused.
+        if targets.iter().all(|&t| self.world.doors.contains_key(&t)) {
+            return self.door_action(&targets, name);
+        }
+        if targets.iter().all(|&t| self.world.movers.contains_key(&t)) {
+            return self.mover_action(&targets, name);
         }
         if targets
             .iter()
@@ -720,4 +792,18 @@ pub(super) fn call_for_test(
 ) -> Option<MacroValue> {
     let mut host = WorldHost { world };
     host.call(&target, name, args)
+}
+
+/// Test-only entry point into [`WorldHost::action`] (module docs on [`call_for_test`]): a hand-
+/// built script action (T07-012's own door/mover commands among them) without booting a whole
+/// macro program.
+#[cfg(test)]
+pub(super) fn action_for_test(
+    world: &mut GameplayWorld,
+    target: MacroValue,
+    name: &str,
+    args: &[MacroValue],
+) -> ActionOutcome {
+    let mut host = WorldHost { world };
+    host.action(&target, name, args)
 }

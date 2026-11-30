@@ -429,13 +429,19 @@ impl PlaySession {
         // today, same as the level-exit check just above. T09-070: this also boots (first call)
         // and ticks the level's macro scripts (`crate::macros` module docs).
         self.gameplay.think_triggers(dt, self.feet());
-        // T09-018: advance every running spawner's Simple procedure and register any new
+        // T07-012: advance every door's and animated mover's own state machine
+        // (`crate::mechanisms` module docs) — before the collider rebuild just below, so a door
+        // that just finished opening this frame already shows as non-blocking to this frame's own
+        // walker move and hitscan/explosion sweep.
+        self.gameplay.think_mechanisms(dt);
+        // T09-018/T07-012: advance every running spawner's Simple procedure and register any new
         // puppet's collider at once — otherwise a spawnee made mid-tick would miss this frame's
         // own hitscan/explosion sweep (`Self::fire_weapon_shot`/the explosion step just below
         // both read `self.physics`'s dynamic colliders, rebuilt from the whole roster here).
-        if !self.gameplay.think_spawners(dt).is_empty() {
-            self.physics.set_dynamic(self.gameplay.colliders());
-        }
+        // Always rebuilt now (not only on a new spawn): a door's own box collider
+        // (`GameplayWorld::colliders`) moves between blocking and clear every tick it is active.
+        let _ = self.gameplay.think_spawners(dt);
+        self.physics.set_dynamic(self.gameplay.colliders());
         // T09-039: age last frame's marks by this frame's own sim `dt` *before* this frame's own
         // explosions (below) add fresh ones at age 0 — otherwise a mark recorded this frame would
         // immediately lose part of its own first second.

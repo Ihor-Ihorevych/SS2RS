@@ -3547,3 +3547,246 @@ fn macro_scripts_over_the_campaign_load_boot_and_count_unsupported_commands() {
         "IsInside should not regress from the roadmap line's own baseline of 250 ({is_inside})"
     );
 }
+
+// ---- T07-012: mechanisms (doors and animated movers) --------------------------------------
+// `crate::mechanisms` module docs.
+
+/// An `SDoorEntity` record (T07-012: `crate::entities::register`'s own door bindings).
+fn door_record(
+    id: u32,
+    position: [f32; 3],
+    locked: bool,
+    closing_delay: f32,
+    players_only: bool,
+    open_anim: &str,
+) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(position)),
+        ..Record::new(id, "SDoorEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text("Door".into()))
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("SDoorProperties", "13", RecordValue::Int(i64::from(locked)))
+    .member(
+        "SDoorProperties",
+        "8",
+        RecordValue::Float(closing_delay.into()),
+    )
+    .member(
+        "SDoorProperties",
+        "17",
+        RecordValue::Int(i64::from(players_only)),
+    )
+    .member("SDoorProperties", "9", RecordValue::Text(open_anim.into()))
+}
+
+/// An `SAnimatedMoverEntity` record (T07-012).
+fn mover_record(id: u32, position: [f32; 3], animation: &str) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(position)),
+        ..Record::new(id, "SAnimatedMoverEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text("Mover".into()))
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member(
+        "SAnimatedMoverProperties",
+        "1",
+        RecordValue::Text(animation.into()),
+    )
+}
+
+#[test]
+fn spawning_a_door_record_builds_a_closed_unlocked_door_with_its_own_closing_delay() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[door_record(1, [1.0, 0.0, 2.0], false, 1.5, true, "Open")]);
+    assert_eq!(world.door_count(), 1);
+    assert_eq!(world.doors_with_open_anim(), 1);
+    let (id, door) = world.doors().next().unwrap();
+    assert_eq!(door.state, DoorState::Closed);
+    assert!(!door.locked);
+    assert_eq!(door.closing_delay, 1.5);
+    assert!(door.players_only);
+    let _ = id;
+}
+
+#[test]
+fn a_door_with_no_open_anim_is_still_spawned_but_not_counted_as_resolved() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[door_record(1, [0.0, 0.0, 0.0], false, 1.0, false, "")]);
+    assert_eq!(world.door_count(), 1);
+    assert_eq!(world.doors_with_open_anim(), 0);
+}
+
+/// A door opens on a trigger and its collision clears (T07-012's own priority test): a detector
+/// area targeting the door delivers `OnHullTouched`'s own `GameEvent::Trigger`
+/// (`GameplayWorld::classify_delivered`), which this slice now actually routes into
+/// [`GameplayWorld::door_touch`] instead of only counting it as unsupported.
+#[test]
+fn a_door_opens_on_a_trigger_and_its_collision_clears() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        door_record(1, [5.0, 0.0, 0.0], false, 1.0, false, "Open"),
+        detector_record(2, [5.0, 0.0, 0.0], Some(1), false, false, 3.0),
+    ]);
+    let door_id = report.entities[0].1.unwrap();
+    world.set_door_anim_len(door_id, 1.0);
+    // Blocking before anything touches it.
+    assert!(
+        world
+            .colliders()
+            .iter()
+            .any(|c| c.id == ColliderId(door_id.to_u64()))
+    );
+    // The detector's own hull is at the door's own position: a toucher there fires at once.
+    world.think_triggers(0.0, Vec3::new(5.0, 0.0, 0.0));
+    assert_eq!(world.door(door_id).unwrap().state, DoorState::Opening);
+    world.think_mechanisms(1.0);
+    assert_eq!(world.door(door_id).unwrap().state, DoorState::Open);
+    assert!(
+        !world
+            .colliders()
+            .iter()
+            .any(|c| c.id == ColliderId(door_id.to_u64())),
+        "a fully open door's collider is gone from the dynamic set"
+    );
+}
+
+/// A door's own detection hull (`spawn_records`'s own sphere, module docs on
+/// `DOOR_DETECTION_RADIUS`) opens it by player proximity alone, with no detector pointing at it.
+#[test]
+fn a_door_auto_opens_when_a_player_walks_up_to_it() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[door_record(1, [0.0, 0.0, 0.0], false, 1.0, false, "Open")]);
+    let door_id = report.entities[0].1.unwrap();
+    assert_eq!(world.door(door_id).unwrap().state, DoorState::Closed);
+    world.think_triggers(0.0, Vec3::new(0.5, 0.0, 0.0));
+    assert_eq!(world.door(door_id).unwrap().state, DoorState::Opening);
+}
+
+/// A script command (`Open`) opens a door, routed the same way `SpawnSimple` reaches a spawner
+/// (T07-012, `macro_glue::WorldHost::action`/`door_action`).
+#[test]
+fn the_open_script_command_opens_a_door() {
+    use crate::macros::{ActionOutcome, MacroValue};
+
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[door_record(1, [0.0, 0.0, 0.0], false, 1.0, false, "Open")]);
+    let door_id = report.entities[0].1.unwrap();
+    let outcome = world.action_for_test(MacroValue::Entity(door_id), "Open", &[]);
+    assert_eq!(outcome, ActionOutcome::Done);
+    assert_eq!(world.door(door_id).unwrap().state, DoorState::Opening);
+    assert!(world.door(door_id).unwrap().locked, "Open also locks it");
+}
+
+/// A script command (`PlayAnimLoop`) starts an animated mover (T07-012).
+#[test]
+fn the_play_anim_loop_script_command_starts_a_mover() {
+    use crate::macros::{ActionOutcome, MacroValue};
+
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[mover_record(1, [0.0, 0.0, 0.0], "AnimatedMover")]);
+    let mover_id = report.entities[0].1.unwrap();
+    assert_eq!(world.mover_count(), 1);
+    assert_eq!(world.movers_with_animation(), 1);
+    let outcome = world.action_for_test(MacroValue::Entity(mover_id), "PlayAnimLoop", &[]);
+    assert_eq!(outcome, ActionOutcome::Done);
+    assert_eq!(world.mover(mover_id).unwrap().state, MoverState::Moving);
+    assert!(world.mover(mover_id).unwrap().looping);
+}
+
+/// A detector/trigger targeting a mover's `OnTrigger` starts it (section 8), the same delivery
+/// path as a door's.
+#[test]
+fn a_trigger_targeting_a_mover_starts_it() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        mover_record(1, [0.0, 0.0, 0.0], "AnimatedMover"),
+        detector_record(2, [0.0, 0.0, 0.0], Some(1), false, false, 3.0),
+    ]);
+    let mover_id = report.entities[0].1.unwrap();
+    assert_eq!(world.mover(mover_id).unwrap().state, MoverState::Idle);
+    world.think_triggers(0.0, Vec3::new(0.0, 0.0, 0.0));
+    assert_eq!(world.mover(mover_id).unwrap().state, MoverState::Moving);
+}
+
+/// Ticking a whole [`GameplayWorld`] with doors and movers from the same start is deterministic
+/// (no `HashMap`, no wall clock: `AGENTS.md`'s own sim-safety rule, checked end to end here rather
+/// than only inside `crate::mechanisms`'s own unit tests).
+#[test]
+fn mechanism_ticking_through_the_whole_world_is_deterministic() {
+    let records = [
+        door_record(1, [0.0, 0.0, 0.0], false, 1.0, false, "Open"),
+        mover_record(2, [1.0, 0.0, 0.0], "AnimatedMover"),
+    ];
+    let mut a = GameplayWorld::new();
+    let mut b = GameplayWorld::new();
+    let ra = a.spawn_records(&records);
+    let rb = b.spawn_records(&records);
+    let (door_a, mover_a) = (ra.entities[0].1.unwrap(), ra.entities[1].1.unwrap());
+    let (door_b, mover_b) = (rb.entities[0].1.unwrap(), rb.entities[1].1.unwrap());
+    a.door_touch(door_a);
+    b.door_touch(door_b);
+    a.mover_play_loop(mover_a, 2.0);
+    b.mover_play_loop(mover_b, 2.0);
+    for dt in [0.016, 0.3, 0.9, 1.4, 0.016] {
+        a.think_mechanisms(dt);
+        b.think_mechanisms(dt);
+        assert_eq!(a.door(door_a).unwrap(), b.door(door_b).unwrap());
+        assert_eq!(a.mover(mover_a).unwrap(), b.mover(mover_b).unwrap());
+    }
+}
+
+/// Data-gated (`ss2_testkit::require_game_data!()`): counts doors and animated movers across the
+/// whole campaign and how many of each resolve a usable animation identifier straight off their
+/// own record (module docs on [`GameplayWorld::doors_with_open_anim`]/
+/// [`GameplayWorld::movers_with_animation`] — not by loading a model, this crate has no loader).
+#[test]
+fn doors_and_movers_are_counted_per_level_across_the_campaign() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();
+    assert!(!levels.is_empty(), "the install has no levels");
+
+    let (mut total_doors, mut total_doors_resolved) = (0usize, 0usize);
+    let (mut total_movers, mut total_movers_resolved) = (0usize, 0usize);
+    let mut levels_with_doors = 0usize;
+    let mut levels_with_movers = 0usize;
+    for level in &levels {
+        let Ok(wld_bytes) = vfs.read(&level.wld) else {
+            continue;
+        };
+        let mut world = GameplayWorld::new();
+        if world.spawn_level(&wld_bytes).is_err() {
+            continue;
+        }
+        if world.door_count() > 0 {
+            levels_with_doors += 1;
+        }
+        if world.mover_count() > 0 {
+            levels_with_movers += 1;
+        }
+        total_doors += world.door_count();
+        total_doors_resolved += world.doors_with_open_anim();
+        total_movers += world.mover_count();
+        total_movers_resolved += world.movers_with_animation();
+    }
+    eprintln!(
+        "T07-012: {total_doors} doors in {levels_with_doors} level(s) \
+         ({total_doors_resolved} resolve an open animation id); {total_movers} animated movers \
+         in {levels_with_movers} level(s) ({total_movers_resolved} resolve an animation id), \
+         across {} levels",
+        levels.len()
+    );
+    // `mechanism-classes-movers.md`'s own retail counts: 176 doors in 33 worlds, 277 movers in 39
+    // — this install's own campaign subset is not required to match exactly (a demo/partial
+    // install, or a different edition), only to find a comparable number of each, resolving.
+    assert!(total_doors > 0, "no doors spawned anywhere in the campaign");
+    assert!(
+        total_movers > 0,
+        "no animated movers spawned anywhere in the campaign"
+    );
+    assert_eq!(
+        total_doors_resolved, total_doors,
+        "every spawned door should carry a non-empty ep_idOpenAnim, per the spec's own invariant"
+    );
+}
