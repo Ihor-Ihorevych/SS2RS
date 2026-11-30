@@ -755,6 +755,7 @@ impl PlaySession {
         if outcome.died {
             self.deaths += 1;
             self.death_message = DEATH_MESSAGE_SECONDS;
+            self.gameplay.player_died();
             match self.game_mode.on_player_death() {
                 DeathOutcome::Respawn => {
                     tracing::info!(dealer = ?damage.dealer, "T09-006/T09-002: the player died; respawning");

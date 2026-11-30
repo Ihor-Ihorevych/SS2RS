@@ -4,6 +4,7 @@ pub mod action_run;
 pub mod action_select;
 pub mod ai;
 pub mod ai_budget;
+pub mod ai_moments;
 pub mod behavior;
 pub mod brain;
 pub mod campaign;

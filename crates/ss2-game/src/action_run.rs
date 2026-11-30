@@ -59,7 +59,7 @@
 //!
 //! `SBARunOverFoe` (T09-057) and `SBALeapOntoFoe` stay refused. The event moments that most
 //! `SBAAnimation` and `CBAPlaySound` objects hang on (`Damage`, `FoeAssigned`) are raised by
-//! T09-079; once they are, these actions run unchanged.
+//! [`crate::ai_moments`] (T09-079); these actions run unchanged from there.
 
 use ss2_core::math::Vec3;
 use ss2_format_cb::{ActionKind, LocalMoveAction};
@@ -203,6 +203,9 @@ pub struct SoundRequest {
     pub position: Vec3,
     /// `bacs_idSoundInScheme` (`Sight`, `War`, `Wound`, `Taunt`).
     pub scheme_id: String,
+    /// The speaker's parameter file (`.ep`), the key of the model whose sound scheme the id is
+    /// looked up in; `None` for a puppet that stores none.
+    pub params_path: Option<String>,
 }
 
 /// What an action changes on the puppet or the world, beyond the runner's own state: applied by
@@ -455,12 +458,13 @@ impl ActionRunner {
         self.latent = None;
     }
 
-    /// Give the sounds said so far the speaker's entity and place.
-    pub fn stamp_sounds(&mut self, entity: EntityId, position: Vec3) {
+    /// Give the sounds said so far the speaker's entity, place and parameter file.
+    pub fn stamp_sounds(&mut self, entity: EntityId, position: Vec3, params_path: Option<&str>) {
         for s in &mut self.sounds {
             if s.entity == EntityId::NULL {
                 s.entity = entity;
                 s.position = position;
+                s.params_path = params_path.map(str::to_owned);
             }
         }
     }
@@ -527,6 +531,7 @@ impl ActionRunner {
                         entity: EntityId::NULL,
                         position: Vec3::ZERO,
                         scheme_id: id.clone(),
+                        params_path: None,
                     });
                 }
                 Started::Instant
@@ -809,7 +814,11 @@ pub fn apply_effects(
     player_positions: &[Vec3],
     now: f32,
 ) -> Vec<String> {
-    puppet.actions.stamp_sounds(puppet.entity, puppet.position);
+    puppet.actions.stamp_sounds(
+        puppet.entity,
+        puppet.position,
+        puppet.params_path.as_deref(),
+    );
     let mut events = Vec::new();
     for effect in puppet.actions.take_effects() {
         match effect {
@@ -843,7 +852,7 @@ pub fn apply_effects(
 
 /// The attack events, state changes and world effects a puppet's actions produced since the
 /// think point started (call once per puppet per tick after it): fires the list members'
-/// blows and shots, applies the state changes and [`apply_effects`], and returns the macro
+/// blows and shots, asks for the state changes and applies [`apply_effects`], and returns the macro
 /// events to send. Dead puppets are the caller's to notice (`puppet.alive`).
 pub fn finish_tick(
     puppet: &mut PuppetRuntime,
@@ -855,7 +864,8 @@ pub fn finish_tick(
     events.extend(attack_events(puppet.entity, &started));
     for e in &started {
         if let Executed::ChangeState(state) = *e {
-            brain::enter_state(&mut puppet.blackboard, state, now);
+            // `SetDesiredState`: the next think point switches (`crate::ai_moments`).
+            puppet.moments.request_state(state);
         }
     }
     apply_effects(puppet, player_positions, now)

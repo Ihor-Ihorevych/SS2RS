@@ -426,6 +426,11 @@ fn a_state_change_action_moves_the_puppet_to_the_named_state() {
     assert_eq!(world.puppet(id).unwrap().blackboard.state, 0);
     let events = run(&mut world, Vec3::new(30.0, 0.0, 0.0), 1.0);
     assert!(events.is_empty(), "a state change fires no attack");
+    // `SetDesiredState`: the state changes at the next think point, one band period later
+    // (T09-079: `crate::ai_moments`).
+    assert_eq!(world.puppet(id).unwrap().blackboard.state, 0);
+    assert_eq!(world.puppet(id).unwrap().moments.desired_state(), Some(1));
+    run(&mut world, Vec3::new(30.0, 0.0, 0.0), 4.0);
     assert_eq!(world.puppet(id).unwrap().blackboard.state, 1);
 }
 

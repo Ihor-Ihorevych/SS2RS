@@ -218,11 +218,19 @@ fn play_sound_raises_a_scheme_request_and_an_empty_id_says_nothing() {
     });
     let mut r = runner();
     assert!(start(&mut r, &brain, i, &ctx()).is_some());
-    r.stamp_sounds(EntityId::from_u64(5), Vec3::new(1.0, 2.0, 3.0));
+    r.stamp_sounds(
+        EntityId::from_u64(5),
+        Vec3::new(1.0, 2.0, 3.0),
+        Some("content/test/kleer.ep"),
+    );
     let sounds = r.take_sounds();
     assert_eq!(sounds.len(), 1);
     assert_eq!(sounds[0].scheme_id, "Sight");
     assert_eq!(sounds[0].position, Vec3::new(1.0, 2.0, 3.0));
+    assert_eq!(
+        sounds[0].params_path.as_deref(),
+        Some("content/test/kleer.ep")
+    );
     assert!(r.take_sounds().is_empty(), "drained");
 
     let (brain, i) = brain_with(CbAction::PlaySound {
