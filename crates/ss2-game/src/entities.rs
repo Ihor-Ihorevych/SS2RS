@@ -91,6 +91,9 @@ use ss2_vfs::Vfs;
 
 #[path = "entities_macros.rs"]
 mod macro_glue;
+
+#[path = "entities_chapters.rs"]
+mod chapters;
 pub use macro_glue::MAX_EVENT_ROUNDS;
 
 /// The puppet's own collision test shape, a sphere (**provisional**, like
@@ -1137,7 +1140,7 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
     // `ep_bPlayersOnly`/`ep_idOpenAnim` are plain scalars the generic binding machinery reads
     // straight off `CDoorProperties`; the detection hull's own shape (`en_phuDetectionArea`) is
     // not a scalar this system has a shape for (same reason as the detector's own primitive,
-    // `detector_radius_from_record` above) — `spawn_records` below gives every door a plain
+    // `detector_shape_from_record` above) — `spawn_records` below gives every door a plain
     // sphere instead, like [`crate::triggers::DEFAULT_TRIGGER_RADIUS`].
     let door = {
         // T07-055 (`docs/re/mechanism-classes-movers.md` section 2's own member table): `.1` is
@@ -1182,7 +1185,7 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
     // `2_3_Branchester`: `en_ctGroup`/`en_ctTotal`/`en_fDelayInitial`/`en_fDelaySingle`/
     // `en_fDelayGroup` at positions "1".."5", `en_scltSpawneeCountLimitType` at "200"). The
     // spawnee template itself (`en_henOwner`, "120") is read straight off the raw record in
-    // `spawn_records` below, like [`detector_radius_from_record`], because it is a full copy of
+    // `spawn_records` below, like [`detector_shape_from_record`], because it is a full copy of
     // another entity's record, not a scalar the generic property machinery has a shape for.
     let spawner = {
         let desc = base_desc("SSpawnerEntity")
@@ -1221,25 +1224,42 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
 }
 
 /// `CDetectorAreaEntity.9`/`CDetectorAreaProperties.1` (`CPrimitiveDesc`, `docs/re/misc-schema.md`):
-/// its own `.2` member, read as a sphere radius (module docs on [`TriggerArea::radius`]) — `None`
-/// when the record has no primitive or it does not parse as expected, so the caller falls back to
-/// [`crate::triggers::DEFAULT_TRIGGER_RADIUS`].
-fn detector_radius_from_record(record: &Record) -> Option<f32> {
+/// the kind (`.1`) and three sizes (`.2` to `.4`) as a [`crate::triggers::AreaShape`] at
+/// `rotation`, with its bounding radius — `None` when the record has no primitive or it does not
+/// parse as expected, so the caller falls back to [`crate::triggers::DEFAULT_TRIGGER_RADIUS`].
+fn detector_shape_from_record(
+    record: &Record,
+    rotation: Quat,
+) -> Option<(crate::triggers::AreaShape, f32)> {
     let value = record
         .find(&MemberKey::named("CDetectorAreaEntity", "9"))
         .or_else(|| record.find(&MemberKey::named("CDetectorAreaProperties", "1")))?;
     let RecordValue::Struct(members) = value else {
         return None;
     };
-    members
+    let number = |name: &str| {
+        members
+            .iter()
+            .find(|m| m.name == name)
+            .and_then(|m| match &m.value {
+                RecordValue::Float(f) => Some(*f as f32),
+                RecordValue::Int(i) => Some(*i as f32),
+                _ => None,
+            })
+    };
+    let kind = members
         .iter()
-        .find(|m| m.name == "2")
+        .find(|m| m.name == "1")
         .and_then(|m| match &m.value {
-            RecordValue::Float(f) => Some(*f as f32),
-            RecordValue::Int(i) => Some(*i as f32),
+            RecordValue::Int(i) => Some(*i),
             _ => None,
-        })
-        .filter(|r| r.is_finite() && *r > 0.0)
+        })?;
+    let sizes = [
+        number("2")?,
+        number("3").unwrap_or(0.0),
+        number("4").unwrap_or(0.0),
+    ];
+    crate::triggers::AreaShape::from_primitive(kind, sizes, rotation)
 }
 
 /// `CLocatorProperties.ep_vStretch` (T09-071, `docs/re/wld-entity-schema.md`: a `Vector3f`, whose
@@ -1490,6 +1510,15 @@ pub struct GameplayWorld {
     movers_with_animation: usize,
     /// Each mover's own envelope (T07-057, `MoverEnvelope`).
     mover_envelopes: BTreeMap<EntityId, MoverEnvelope>,
+    /// The chapter chain and the current chapter (`chapters` module docs).
+    chapters: chapters::Chapters,
+    /// Each named entity's editor name (`CEntityProperties.4`), or for an entity with no
+    /// property record (a spawner) the first script variable bound to it: diagnostics only
+    /// ([`Self::entity_name`]).
+    names: BTreeMap<EntityId, String>,
+    /// Every named event delivered to the scripts since the last [`Self::take_event_log`], when
+    /// [`Self::set_event_log`] turned the log on (diagnostics: `ss2-app --demo-compare`).
+    event_log: Option<Vec<(String, Option<EntityId>)>>,
 }
 
 /// The fixed tick rate [`TriggerRouter::think`]/[`TriggerRouter::send_after`] convert a delay's
@@ -1553,6 +1582,9 @@ impl GameplayWorld {
             movers: BTreeMap::new(),
             movers_with_animation: 0,
             mover_envelopes: BTreeMap::new(),
+            chapters: chapters::Chapters::default(),
+            names: BTreeMap::new(),
+            event_log: None,
         }
     }
 
@@ -1685,6 +1717,13 @@ impl GameplayWorld {
     /// fresh [`GameplayWorld`]).
     pub fn spawn_records(&mut self, records: &[Record]) -> SpawnReport {
         let report = self.model.spawn_records(records);
+        for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
+            if let Some(id) = id
+                && !record.name.is_empty()
+            {
+                self.names.insert(id, record.name.clone());
+            }
+        }
         let registry = self.model.world().registry();
         let puppet_class = self.classes.puppet;
         // `docs/re/brain-assignment.md` section 1: a placed puppet whose spawner link is set (or
@@ -1811,9 +1850,14 @@ impl GameplayWorld {
                 Ok(PropertyValue::Bool(true))
             );
             let custom = matches!(self.model.get(id, "custom"), Ok(PropertyValue::Bool(true)));
-            let radius = detector_radius_from_record(record)
-                .unwrap_or(crate::triggers::DEFAULT_TRIGGER_RADIUS);
+            let [x, y, z, w] = transform.rotation;
+            let (shape, radius) = detector_shape_from_record(record, Quat::from_xyzw(x, y, z, w))
+                .unwrap_or((
+                    crate::triggers::AreaShape::Sphere,
+                    crate::triggers::DEFAULT_TRIGGER_RADIUS,
+                ));
             let mut area = TriggerArea::new(position, radius);
+            area.shape = shape;
             area.target = target;
             area.players_only = players_only;
             area.custom = custom;
@@ -1966,9 +2010,27 @@ impl GameplayWorld {
             let Some(template) = records.iter().find(|r| r.id == *owner_id) else {
                 continue;
             };
-            let transform = self
-                .model
-                .world_transform(id)
+            // Where the copies appear: a retail spawner has no property record and so no
+            // placement of its own (`ss2_sim::wld_records`), and its `en_qvSpawnOrigin` (`.51`) is
+            // the zero placement in every stored spawner: the run-time origin is set when it
+            // spawns. The placed template (`en_henOwner`) is where the level's author put the
+            // spawnee, so its world placement is the origin here (a spawner record that does carry
+            // a placement keeps its own). Without this every spawnee appeared at the world's
+            // origin (`ss2-app --demo-compare`: all spawned enemies at (0, 0, 0)); with it, the
+            // shipped `Demo_0001`'s helicopter, jetpack and rocket turret appear within 0.2 units
+            // of where the original's server put them.
+            let template_entity = report
+                .entities
+                .iter()
+                .find(|(oid, _)| oid == owner_id)
+                .and_then(|&(_, e)| e);
+            let origin = if record.placement.is_some() {
+                Some(id)
+            } else {
+                template_entity
+            };
+            let transform = origin
+                .and_then(|e| self.model.world_transform(e).ok())
                 .unwrap_or(Transform::IDENTITY);
             let position = Vec3::new(
                 transform.translation[0],
@@ -1992,6 +2054,8 @@ impl GameplayWorld {
                 },
             );
         }
+        // The chapter chain: the first chapter and each chapter's next (`chapters` module docs).
+        self.collect_chapters(records, &report);
         report
     }
 
@@ -2834,6 +2898,11 @@ impl GameplayWorld {
                 GameEvent::Trigger { target, .. } if self.movers.contains_key(target) => {
                     self.mover_on_trigger(*target);
                 }
+                // `CChapterInfoEntity::OnTrigger`: a detector area that targets a chapter
+                // activates it (`chapters` module docs).
+                GameEvent::Trigger { target, .. } if self.chapters.contains(*target) => {
+                    self.activate_chapter(*target);
+                }
                 GameEvent::Trigger { target, .. } => {
                     let name = self
                         .model
@@ -2847,6 +2916,9 @@ impl GameplayWorld {
                 }
                 GameEvent::Named { name, object } => {
                     *self.named_event_counts.entry(name.clone()).or_insert(0) += 1;
+                    if let Some(log) = &mut self.event_log {
+                        log.push((name.clone(), *object));
+                    }
                     self.deliver_macro_event(name, *object);
                 }
             }
@@ -2855,6 +2927,27 @@ impl GameplayWorld {
 
     // ---- T07-012: mechanisms (doors and animated movers) --------------------------------------
     // `crate::mechanisms` module docs: design, scope, what is simplified.
+
+    /// An entity's name for diagnostics: its editor name, else the first level-script variable
+    /// bound to it (spawners have no editor name of their own).
+    #[must_use]
+    pub fn entity_name(&self, id: EntityId) -> Option<&str> {
+        self.names.get(&id).map(String::as_str)
+    }
+
+    /// Turn the named-event log on or off (off by default; turning it off drops what it held).
+    pub fn set_event_log(&mut self, on: bool) {
+        self.event_log = on.then(|| self.event_log.take().unwrap_or_default());
+    }
+
+    /// The named events delivered to the scripts since the last call (event name, the object it
+    /// is on), oldest first; empty while the log is off ([`Self::set_event_log`]).
+    pub fn take_event_log(&mut self) -> Vec<(String, Option<EntityId>)> {
+        self.event_log
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
 
     /// Every spawned door, by entity.
     pub fn doors(&self) -> impl Iterator<Item = (EntityId, &DoorRuntime)> + '_ {

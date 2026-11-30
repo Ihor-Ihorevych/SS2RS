@@ -796,9 +796,14 @@ impl PlaySession {
     /// [`crate::entities::LEVEL_EXIT_RADIUS`]) — the app's own cue to end this level and start
     /// loading the one this path names.
     /// `None` until the player has stood outside every exit trigger once since the last
-    /// respawn, so a spawn inside an exit's radius cannot end the level at once.
+    /// respawn, so a spawn inside an exit's radius cannot end the level at once. A chapter with
+    /// a next level that a script or a detector area activated
+    /// ([`crate::entities::GameplayWorld::activated_level_exit`]) asks for the change at once.
     #[must_use]
     pub fn level_exit(&self) -> Option<&str> {
+        if let Some(path) = self.gameplay.activated_level_exit() {
+            return Some(path);
+        }
         if !self.exit_armed {
             return None;
         }

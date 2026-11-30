@@ -1053,8 +1053,9 @@ fn level_id_from_next_level_path_takes_the_wld_s_own_parent_folder() {
 
 /// A `CDetectorAreaEntity` record (`crate::triggers` module docs): `target` is another record's
 /// own `id` in the same spawn batch, resolved by the entity model like any other entity
-/// reference; the primitive (`CDetectorAreaEntity.9`) carries `radius` at its own `"2"` member,
-/// exactly as `GameplayWorld::spawn_records`'s own `detector_radius_from_record` helper reads it.
+/// reference; the primitive (`CDetectorAreaEntity.9`) is a sphere of `radius`, stored as its
+/// diameter, exactly as `GameplayWorld::spawn_records`'s own `detector_shape_from_record` helper
+/// reads it.
 fn detector_record(
     id: u32,
     position: [f32; 3],
@@ -1088,8 +1089,13 @@ fn detector_record(
         "CDetectorAreaEntity",
         "9",
         RecordValue::Struct(vec![
-            RecordMember::new("CPrimitiveDesc", "1", RecordValue::Int(1)),
-            RecordMember::new("CPrimitiveDesc", "2", RecordValue::Float(radius.into())),
+            // A sphere (type 0), whose stored size is its diameter.
+            RecordMember::new("CPrimitiveDesc", "1", RecordValue::Int(0)),
+            RecordMember::new(
+                "CPrimitiveDesc",
+                "2",
+                RecordValue::Float(f64::from(radius) * 2.0),
+            ),
             RecordMember::new("CPrimitiveDesc", "3", RecordValue::Float(0.0)),
             RecordMember::new("CPrimitiveDesc", "4", RecordValue::Float(0.0)),
         ]),
@@ -1292,18 +1298,20 @@ fn a_custom_mode_area_fires_once_per_registered_entity_not_on_plain_entry() {
 #[test]
 fn a_detector_s_target_is_delivered_and_counted_by_its_own_class_not_yet_acted_on() {
     let mut world = GameplayWorld::new();
+    // A target class nothing reacts to yet (a chapter, a door and a mover do: see
+    // `a_detector_area_that_targets_a_chapter_activates_it`).
     world.spawn_records(&[
-        chapter_info_record(1, [10.0, 0.0, 0.0], 100, 0),
+        item_record(1, "SHealthItemMEntity", [10.0, 0.0, 0.0]),
         detector_record(2, [10.0, 0.0, 0.0], Some(1), false, false, 2.0),
     ]);
     assert_eq!(world.think_triggers(0.016, Vec3::new(10.0, 0.0, 0.0)), 1);
     assert_eq!(
         *world
             .trigger_unsupported_targets()
-            .get("CChapterInfoEntity")
+            .get("SHealthItemMEntity")
             .unwrap(),
         1,
-        "recognised by class, not yet wired to a level change (module docs)"
+        "recognised by class, not acted on (module docs)"
     );
 }
 
@@ -4259,4 +4267,222 @@ fn movers_with_envelopes_and_parented_children_are_counted_across_the_campaign()
     );
     assert!(movers > 0 && with_env > 0, "no mover envelope resolved");
     assert!(moved > 0, "no mover ever moved");
+}
+
+// ---- the chapter chain (`entities_chapters.rs`, `chapter-restore.md` sections 3 and 5) --------
+
+/// A world info naming `ids[0]` as its first chapter, three chapters `ids[0] -> ids[1] ->
+/// ids[2]` (the last one with a next level path), and a macro entity at `script`.
+fn chapter_chain_records(world_info: u32, ids: [u32; 3], script: u32) -> Vec<Record> {
+    let mut out = vec![Record::new(world_info, "CWorldInfoEntity").member(
+        "CWorldInfoEntity",
+        "2",
+        RecordValue::Ref(Some(ids[0])),
+    )];
+    for (k, &id) in ids.iter().enumerate() {
+        let mut r = chapter_info_record(id, [k as f32 * 100.0, 0.0, 0.0], 100, 0);
+        if let Some(&next) = ids.get(k + 1) {
+            r = r.member("CChapterInfoEntity", "2", RecordValue::Ref(Some(next)));
+        } else {
+            r = r.member(
+                "CChapterInfoEntity",
+                "4",
+                RecordValue::Text("Content/Levels/Next/Next.wld".into()),
+            );
+        }
+        out.push(r);
+    }
+    out.push(Record::new(script, "CMacroEntity"));
+    out
+}
+
+/// `Wait (event(Var.event))`.
+fn wait_event(var: &str, event: &str) -> ss2_sim::wld_macro::MacroStatement {
+    use ss2_sim::wld_macro::{BoolExpr, EventKind, MacroStatement, ObjExpr};
+    MacroStatement::Wait(BoolExpr::Event {
+        kind: EventKind::Single,
+        events: vec![(ObjExpr::Var(var.into()), event.into())],
+    })
+}
+
+/// `Var = 1`.
+fn set_flag(var: &str) -> ss2_sim::wld_macro::MacroStatement {
+    ss2_sim::wld_macro::MacroStatement::Assign {
+        var: var.into(),
+        value: ss2_sim::wld_macro::ObjExpr::Int(1),
+    }
+}
+
+#[test]
+fn the_first_chapter_is_started_after_the_macro_boot_so_a_script_waiting_on_it_runs() {
+    use crate::macros::MacroValue;
+
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&chapter_chain_records(1, [10, 11, 12], 20));
+    let chapter = |k: usize| report.entities[1 + k].1.unwrap();
+    let script = report.entities[4].1.unwrap();
+    assert_eq!(
+        world.chapter_chain(),
+        vec![chapter(0), chapter(1), chapter(2)]
+    );
+    assert_eq!(
+        world.current_chapter(),
+        None,
+        "nothing is current before the boot"
+    );
+
+    // Main: Wait (event(Chapter001.Started)); Started1 = 1; Wait (event(Chapter001.Booted));
+    // Booted1 = 1. Most campaign scripts open exactly like this.
+    world.add_macro_instance(
+        script,
+        macro_main(vec![
+            wait_event("Chapter001", "Started"),
+            set_flag("Started1"),
+            wait_event("Chapter001", "Booted"),
+            set_flag("Booted1"),
+        ]),
+        "Main",
+        [("Chapter001".to_string(), MacroValue::Entity(chapter(0)))].into(),
+    );
+    world.think_triggers(0.016, Vec3::new(1.0e6, 1.0e6, 1.0e6));
+    world.think_triggers(0.016, Vec3::new(1.0e6, 1.0e6, 1.0e6));
+    assert_eq!(world.current_chapter(), Some(chapter(0)));
+    assert_eq!(
+        world.macros().variable(0, "Started1"),
+        Some(&MacroValue::Int(1)),
+        "the level start raises the first chapter's Started"
+    );
+    assert_eq!(
+        world.macros().variable(0, "Booted1"),
+        Some(&MacroValue::Int(1)),
+        "then its Booted"
+    );
+    assert_eq!(world.activated_level_exit(), None);
+}
+
+#[test]
+fn chapter_start_finishes_the_chapters_passed_and_starts_the_target() {
+    use ss2_sim::wld_macro::{MacroStatement, ObjExpr};
+
+    use crate::macros::MacroValue;
+
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&chapter_chain_records(1, [10, 11, 12], 20));
+    let chapter = |k: usize| report.entities[1 + k].1.unwrap();
+    let script = report.entities[4].1.unwrap();
+    let start = |var: &str| MacroStatement::Action {
+        object: ObjExpr::Var(var.into()),
+        name: "Start".into(),
+        args: vec![],
+        is_async: false,
+    };
+    // Chapter003.Start() skips Chapter002: Chapter001 and Chapter002 get Finished, Chapter003
+    // Started; starting the finished Chapter002 afterwards changes nothing (only a reset goes
+    // back).
+    world.add_macro_instance(
+        script,
+        macro_main(vec![
+            wait_event("Chapter001", "Started"),
+            start("Chapter003"),
+            wait_event("Chapter002", "Finished"),
+            set_flag("Finished2"),
+            start("Chapter002"),
+        ]),
+        "Main",
+        [
+            ("Chapter001".to_string(), MacroValue::Entity(chapter(0))),
+            ("Chapter002".to_string(), MacroValue::Entity(chapter(1))),
+            ("Chapter003".to_string(), MacroValue::Entity(chapter(2))),
+        ]
+        .into(),
+    );
+    for _ in 0..4 {
+        world.think_triggers(0.016, Vec3::new(1.0e6, 1.0e6, 1.0e6));
+    }
+    assert_eq!(
+        world.macros().variable(0, "Finished2"),
+        Some(&MacroValue::Int(1)),
+        "a chapter passed on the way gets Finished"
+    );
+    assert_eq!(world.current_chapter(), Some(chapter(2)));
+    assert_eq!(
+        world.named_event_counts().get("Finished"),
+        Some(&2),
+        "Chapter001 and Chapter002"
+    );
+    assert_eq!(
+        world.named_event_counts().get("Started"),
+        Some(&2),
+        "Chapter001 at the boot, Chapter003 by the script"
+    );
+    assert_eq!(
+        world.activated_level_exit(),
+        Some("Content/Levels/Next/Next.wld"),
+        "the last chapter of the chain carries the level change"
+    );
+    assert!(
+        world.macros().unsupported().is_empty(),
+        "{:?}",
+        world.macros().unsupported()
+    );
+}
+
+#[test]
+fn a_detector_area_that_targets_a_chapter_activates_it() {
+    let mut world = GameplayWorld::new();
+    let mut records = chapter_chain_records(1, [10, 11, 12], 20);
+    records.push(detector_record(
+        30,
+        [50.0, 0.0, 0.0],
+        Some(11),
+        true,
+        false,
+        2.0,
+    ));
+    let report = world.spawn_records(&records);
+    let chapter = |k: usize| report.entities[1 + k].1.unwrap();
+    world.think_triggers(0.016, Vec3::new(1.0e6, 1.0e6, 1.0e6));
+    assert_eq!(world.current_chapter(), Some(chapter(0)));
+    world.think_triggers(0.016, Vec3::new(50.0, 0.0, 0.0));
+    world.think_triggers(0.016, Vec3::new(50.0, 0.0, 0.0));
+    assert_eq!(world.current_chapter(), Some(chapter(1)));
+}
+
+#[test]
+fn a_spawner_with_no_placement_of_its_own_spawns_where_its_template_stands() {
+    let mut world = GameplayWorld::new();
+    // A retail spawner has no property record, so no placement: only the template has one
+    // (`puppet_record` puts it at (1, 2, 3)).
+    let mut spawner = spawner_record(
+        100,
+        [0.0, 0.0, 0.0],
+        200,
+        SpawnerSpec {
+            ct_total: 1,
+            ct_group: 1,
+            delay_initial: 0.0,
+            delay_single: 0.0,
+            delay_group: 0.0,
+            delay_death: 0.0,
+            limit_type: 3,
+        },
+    );
+    spawner.placement = None;
+    let template = puppet_record(200, 100, 100, 0, 0);
+    let report = world.spawn_records(&[spawner, template]);
+    let spawner_id = report.entities[0].1.unwrap();
+    let effective = Effective::new(
+        DifficultyTable::PC.get(Difficulty::Normal),
+        &CoopScaling::NONE,
+        1,
+    )
+    .unwrap();
+    assert!(world.trigger_spawner_simple(spawner_id, &effective));
+    let spawned = world.think_spawners(0.1);
+    assert_eq!(spawned.len(), 1);
+    let at = world.puppet(spawned[0]).unwrap().position;
+    assert!(
+        (at - Vec3::new(1.0, 2.0, 3.0)).length() < 1e-4,
+        "spawned at {at:?}, not at the template"
+    );
 }
