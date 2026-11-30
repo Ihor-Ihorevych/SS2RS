@@ -4737,3 +4737,84 @@ fn start_function_with_an_object_and_run_on_a_puppet_set_this_to_that_object() {
     assert_eq!(found("Handled"), vec![MacroValue::Entity(puppet)]);
     assert_eq!(found("Marked"), vec![MacroValue::Entity(puppet)]);
 }
+
+// ---- the boot rule of a chapter that is not the first (`docs/re/chapter-restore.md` 3.3) --------
+
+/// The record with its chapter link (`SBaseEntity.1`) pointing at the chapter record `chapter`.
+fn in_chapter(record: Record, chapter: u32) -> Record {
+    record.member("SBaseEntity", "1", RecordValue::Ref(Some(chapter)))
+}
+
+#[test]
+fn a_level_started_at_a_later_chapter_leaves_the_earlier_chapters_entities_shut_down() {
+    // Chapters 10 -> 11 -> 12; the level starts at chapter 11.
+    let mut records = chapter_chain_records(1, [10, 11, 12], 20);
+    records.push(in_chapter(puppet_record(30, 100, 100, 0, 0), 10)); // an earlier chapter's enemy
+    records.push(in_chapter(puppet_record(31, 100, 100, 0, 0), 11)); // the booting chapter's
+    records.push(in_chapter(puppet_record(32, 100, 100, 0, 0), 12)); // a later chapter's
+    records.push(puppet_record(33, 100, 100, 0, 0)); // no chapter link at all
+    records.push(in_chapter(
+        item_record(40, "SHealthItemMEntity", [0.0; 3]),
+        10,
+    ));
+    records.push(item_record(41, "SHealthItemMEntity", [0.0; 3]));
+    records.push(in_chapter(
+        detector_record(50, [2000.0, 0.0, 0.0], None, false, false, 5.0),
+        10,
+    ));
+    records.push(in_chapter(
+        detector_record(51, [2000.0, 0.0, 0.0], None, false, false, 5.0),
+        11,
+    ));
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&records);
+    let entity = |id: u32| {
+        report
+            .entities
+            .iter()
+            .find(|(oid, _)| *oid == id)
+            .and_then(|&(_, e)| e)
+            .unwrap()
+    };
+    let chapter = |id: u32| entity(id);
+    assert_eq!(world.puppet_count(), 4);
+    assert!(world.set_start_chapter(chapter(11)));
+
+    world.think_triggers(0.016, Vec3::new(1.0e6, 1.0e6, 1.0e6)); // boots the level
+    assert_eq!(world.current_chapter(), Some(chapter(11)));
+    assert!(
+        world.puppet(entity(30)).is_none(),
+        "an earlier chapter's enemy is not booted"
+    );
+    for id in [31, 32, 33] {
+        assert!(world.puppet(entity(id)).is_some(), "puppet {id} boots");
+    }
+    assert_eq!(world.puppet_count(), 3);
+    assert_eq!(world.item_count(), 1, "only the unlinked pickup is shown");
+    assert!(world.alive_items().all(|i| i.entity == entity(41)));
+    let area = |id: u32| {
+        world
+            .trigger_areas()
+            .find(|(e, _)| *e == entity(id))
+            .map(|(_, a)| a.clone())
+            .unwrap()
+    };
+    assert!(area(50).activated, "the earlier chapter's detector is dead");
+    assert!(
+        !area(51).activated,
+        "the booting chapter's detector is armed"
+    );
+    assert_eq!(world.chapter_shut_down_count(), 3);
+}
+
+#[test]
+fn starting_at_the_first_chapter_shuts_nothing_down() {
+    let mut records = chapter_chain_records(1, [10, 11, 12], 20);
+    records.push(in_chapter(puppet_record(30, 100, 100, 0, 0), 10));
+    records.push(in_chapter(puppet_record(31, 100, 100, 0, 0), 12));
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&records);
+    world.think_triggers(0.016, Vec3::new(1.0e6, 1.0e6, 1.0e6));
+    assert_eq!(world.puppet_count(), 2);
+    assert_eq!(world.chapter_shut_down_count(), 0);
+}
