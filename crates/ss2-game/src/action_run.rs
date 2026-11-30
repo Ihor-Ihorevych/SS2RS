@@ -824,13 +824,15 @@ pub fn apply_effects(
             }
             WorldEffect::ForceFoe { player, auto_off } => {
                 let board = &mut puppet.blackboard;
+                if board.foe != Some(player) {
+                    board.mover_started = now;
+                }
                 board.foe = Some(player);
                 if let Some(at) = player_positions.get(player) {
                     board.foe_last_seen = *at;
                 }
                 board.foe_seen_on_last_test = true;
                 board.last_seen_at = now;
-                board.mover_started = now;
                 puppet.actions.foe.forced_until = (auto_off > 0.0).then_some(now + auto_off);
             }
             WorldEffect::MacroEvent(name) => events.push(name),
