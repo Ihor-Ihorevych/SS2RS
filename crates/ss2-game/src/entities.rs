@@ -120,6 +120,9 @@ mod macro_anim;
 
 #[path = "entities_queries.rs"]
 mod queries;
+
+#[path = "entities_spawners.rs"]
+mod spawners;
 pub use appear::macro_hidden_serials;
 pub use barriers::{BarrierCollision, BarrierSet, Body as BarrierBody, Mover as BarrierMover};
 pub use level_flow::{
@@ -132,6 +135,8 @@ pub use macro_anim::{
 };
 pub use macro_glue::MAX_EVENT_ROUNDS;
 pub use mover_parts::mover_child_serials;
+pub use spawners::{HOP_SECONDS, SLOT_RETRY_SECONDS, SpawnerInfo};
+use spawners::{SpawnSlots, SpawnerRuntime, SpawnerSetup};
 
 /// The puppet's own collision test shape, a sphere (**provisional**, like
 /// `crate::projectile::PROBE_RADIUS`): no puppet bounding-box or capsule data is read by this
@@ -1018,230 +1023,6 @@ pub struct ItemRuntime {
     effect: ItemEffect,
 }
 
-/// One spawner recognised in the level (roadmap T09-018, `docs/re/mechanism-classes-spawners.md`,
-/// `docs/re/spawner-spawn-side.md`, `docs/re/spawner-state-machine.md`): the design numbers read
-/// straight off its own `SSpawnerEntity` record (module docs on [`register`]), plus a full copy
-/// of the spawnee's own record (`en_henOwner`, `.120`, "the spawnee entity of the level") kept as
-/// the template every copy this spawner makes is cloned from — **Chosen**: simpler and more
-/// faithful than parsing the inline `en_hepSpawnProperties` copy at `.21` by hand (a nested
-/// structure the generic property machinery has no shape for), since the owner record already
-/// carries every member the spawnee's own class needs, exactly as the level's author placed it.
-///
-/// **Scope of this slice**: the four scripted procedures and their own delay tables
-/// (`spawner-state-machine.md` sections 4 and 7: `SpawnSimple`/`SpawnGroup`/`SpawnMaintainGroup`/
-/// `RespawnByGroup`/`SpawnOne`, T09-018 and T09-074) are modelled. **Not**: multi-spawners
-/// (`CMultiSpawnerEntity`'s weighted template choice), formations, launchers, spawn effects/
-/// sources, death spawners and the spawn-slot wait/wake protocol of section 10 (always "allowed",
-/// as if the limit type were never 3 for the purpose of a refusal — `IsSpawningAllowed`'s own lag
-/// factor and the 0.5 s retry are not modelled) — split off as T09-075 (`docs/roadmap/
-/// T09-gameplay.md`). T09-072's own `macro_glue::WorldHost` is what actually calls these from a
-/// level script. Placement also skips `spawner-spawn-side.md` section 9's "upright" pitch/roll strip —
-/// **Chosen**: this engine's AI re-orients a puppet at its very next think, so the spawner's own
-/// stored orientation is used directly rather than re-deriving Euler angles for a cosmetic first
-/// frame.
-#[derive(Clone, Debug, PartialEq)]
-struct SpawnerSetup {
-    entity: EntityId,
-    position: Vec3,
-    rotation: [f32; 4],
-    ct_group: i32,
-    ct_total: i32,
-    delay_initial: f32,
-    delay_single: f32,
-    delay_group: f32,
-    /// `en_fSpawneeDeathDelay` (`.23`): the maintain-group/respawn-by-group procedures' own
-    /// "wait after a death" delay (`spawner-state-machine.md` section 7).
-    delay_death: f32,
-    /// `en_scltSpawneeCountLimitType` (`mechanism-classes-spawners.md` section 3): 2 good, 3
-    /// evil, 4 misc — misc is never scaled by [`difficulty::Effective::spawn_count`]
-    /// (`GetMultiplier`'s own short-circuit, section 6).
-    limit_type: i32,
-    template: Record,
-}
-
-/// Which script command started a [`SpawnerRuntime`] (`spawner-state-machine.md` section 4: "the
-/// procedure is chosen by the script command, not by data") — `en_stSpawningType` 1-4; type 5
-/// (`SpawnOne`) has no runtime of its own (module docs on
-/// [`GameplayWorld::trigger_spawner_spawn_one`]: no delays, no states, it spawns and returns at
-/// once).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SpawnerKind {
-    /// `SpawnSimple`: make `total` spawnees one by one.
-    Simple,
-    /// `SpawnGroup`: make `group`-sized groups, one group per command
-    /// (`en_ctGroupsToSpawn`/[`SpawnerRuntime::groups_to_spawn`] counts the still-queued commands).
-    Group,
-    /// `SpawnMaintainGroup`: keep `group` spawnees alive until `total` have been made in all.
-    MaintainGroup,
-    /// `RespawnByGroup`: make a group, wait until every member of it has died, make the next.
-    RespawnByGroup,
-}
-
-/// What a [`SpawnerRuntime`] is doing right now (a reduced form of `SpawnerState`,
-/// `spawner-state-machine.md` section 2 — only the states reachable by the four procedures this
-/// slice models).
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum SpawnerPhase {
-    /// Counting [`SpawnerRuntime::timer`] down to the next spawn attempt (states 5/6/7/10/12
-    /// collapsed into one: this slice does not model the spawn-slot check of state 5, section 9,
-    /// so there is nothing left to distinguish them by).
-    Counting,
-    /// Maintain-group only (state 9): no timer: paused until a spawnee's death is credited back
-    /// ([`GameplayWorld::credit_spawnee_death`]), which moves this to [`Self::DeathDelay`].
-    WaitingForDeath,
-    /// Respawn-by-group only (state 11): no timer: paused until every spawnee of the current
-    /// group has died (the last one's credited death moves this to [`Self::DeathDelay`]).
-    WaitingAllDeaths,
-    /// Counting [`SpawnerRuntime::timer`] down to `en_fSpawneeDeathDelay` after a death credited
-    /// while [`Self::WaitingForDeath`]/[`Self::WaitingAllDeaths`] (state 8); when it reaches zero
-    /// the owning kind's own entry-procedure table (section 7) runs again
-    /// ([`GameplayWorld::resume_spawner_after_death_delay`]).
-    DeathDelay,
-    /// `SpawnerKind::Group` only: the queued group(s) are all made and no further `SpawnGroup`
-    /// is pending (`en_ctGroupsToSpawn` 0, section 4's "`SetState(6)` if above 0, else
-    /// `SetState(0)`") — idle until the next `SpawnGroup` reactivates it
-    /// ([`GameplayWorld::trigger_spawner_group`], `ReActivateInactiveSpawner`).
-    Idle,
-}
-
-/// One spawner's own running procedure (module docs on [`SpawnerSetup`]/[`SpawnerKind`]/
-/// [`SpawnerPhase`]), advanced by [`GameplayWorld::think_spawners`] once one of the
-/// `trigger_spawner_*` methods starts it.
-#[derive(Clone, Debug, PartialEq)]
-struct SpawnerRuntime {
-    entity: EntityId,
-    template: Record,
-    position: Vec3,
-    rotation: [f32; 4],
-    kind: SpawnerKind,
-    phase: SpawnerPhase,
-    /// `en_ctInitialTotal * multiplier` (`mechanism-classes-spawners.md` section 6): the
-    /// difficulty/player-count-scaled count, resolved once at trigger time.
-    total: u32,
-    /// `en_ctInitialGroup`, **not** scaled (module docs on [`SpawnerSetup`]): only the cadence
-    /// that picks [`Self::delay_single`] vs [`Self::delay_group`] between spawnees, and — for
-    /// `SpawnerKind::MaintainGroup`/`SpawnerKind::RespawnByGroup` — how many are kept alive
-    /// or made per group.
-    group: u32,
-    delay_single: f32,
-    delay_group: f32,
-    /// `en_fSpawneeDeathDelay` (section 7): only read in [`SpawnerPhase::DeathDelay`].
-    delay_death: f32,
-    spawned: u32,
-    /// `en_ctKilledSpawnees`: every credited death of one of this spawner's own spawnees
-    /// ([`GameplayWorld::credit_spawnee_death`]).
-    killed: u32,
-    /// `SpawnerKind::Group` only: `en_ctGroupsToSpawn`, the number of `SpawnGroup` commands
-    /// still owed a group (section 4/8).
-    groups_to_spawn: u32,
-    /// `SpawnerKind::RespawnByGroup` only: `en_bRBGSpawnerIsSpawningGroup` — set while the
-    /// current group is still being made member by member, cleared once its last member has
-    /// spawned (section 7/8), set again once every member of the group has died.
-    rbg_flag: bool,
-    /// Seconds until the next spawn attempt ([`SpawnerPhase::Counting`]) or until the death
-    /// delay elapses ([`SpawnerPhase::DeathDelay`]); unused in the other phases.
-    timer: f32,
-    done: bool,
-}
-
-/// The `SimpleSpawnerEntryPoint` table (section 7, "Simple (state 6)"): the delay before the
-/// *next* spawn attempt, given `runtime.spawned`/`runtime.group` right after a previous spawn (or
-/// at creation, where `spawned` is still 0 and this is never consulted — the initial delay is
-/// paid directly by [`GameplayWorld::start_spawner`]). Shared by [`SpawnerKind::Simple`] and
-/// `SpawnerKind::Group` (both run this exact state), and by `SpawnerKind::RespawnByGroup`'s
-/// own table (section 7, "Respawn by group (state 12)"), whose last two rows are the same
-/// condition.
-fn simple_next_delay(runtime: &SpawnerRuntime) -> f32 {
-    if runtime.spawned.is_multiple_of(runtime.group.max(1)) {
-        runtime.delay_group
-    } else {
-        runtime.delay_single
-    }
-}
-
-/// What a just-finished spawn (`runtime.spawned` already incremented, and already checked
-/// against `runtime.total`) leaves `runtime` doing next (`spawner-state-machine.md` section 7's
-/// own per-kind table, and section 8's post-spawn bookkeeping).
-fn advance_spawner(runtime: &mut SpawnerRuntime) {
-    match runtime.kind {
-        SpawnerKind::Simple => {
-            runtime.phase = SpawnerPhase::Counting;
-            runtime.timer += simple_next_delay(runtime).max(0.0);
-        }
-        SpawnerKind::Group => {
-            // Section 8: "if spawned is a multiple of G, `en_ctGroupsToSpawn` -= 1" — the group
-            // just completed is the one this spawn finished.
-            if runtime.spawned.is_multiple_of(runtime.group.max(1)) {
-                runtime.groups_to_spawn = runtime.groups_to_spawn.saturating_sub(1);
-            }
-            if runtime.groups_to_spawn == 0 {
-                runtime.phase = SpawnerPhase::Idle;
-            } else {
-                runtime.phase = SpawnerPhase::Counting;
-                runtime.timer += simple_next_delay(runtime).max(0.0);
-            }
-        }
-        SpawnerKind::MaintainGroup => {
-            // "Maintain group (state 10)": `spawned - killed < C` keeps building/refilling;
-            // otherwise the group is full and this waits for the next death.
-            if runtime.spawned.saturating_sub(runtime.killed) < runtime.group {
-                runtime.phase = SpawnerPhase::Counting;
-                runtime.timer += runtime.delay_single.max(0.0);
-            } else {
-                runtime.phase = SpawnerPhase::WaitingForDeath;
-            }
-        }
-        SpawnerKind::RespawnByGroup => {
-            // Section 8: "if RBG is set and spawned is a multiple of G, the flag := 0" — the
-            // group just completed is the one this spawn finished.
-            if runtime.rbg_flag && runtime.spawned.is_multiple_of(runtime.group.max(1)) {
-                runtime.rbg_flag = false;
-            }
-            if runtime.rbg_flag {
-                runtime.phase = SpawnerPhase::Counting;
-                runtime.timer += simple_next_delay(runtime).max(0.0);
-            } else {
-                // `WaitAllSpawneesToDie`'s own immediate check (section 7): if every member of
-                // the group that just finished had *already* died by the time this runs, resolve
-                // at once — no death delay — rather than waiting for a `credit_spawnee_death`
-                // call that will never come.
-                runtime.phase = SpawnerPhase::WaitingAllDeaths;
-                if runtime.killed >= runtime.spawned {
-                    runtime.rbg_flag = true;
-                    runtime.phase = SpawnerPhase::Counting;
-                    runtime.timer += simple_next_delay(runtime).max(0.0);
-                }
-            }
-        }
-    }
-}
-
-/// What elapsing `en_fSpawneeDeathDelay` (`SpawnerPhase::DeathDelay`, set by
-/// [`GameplayWorld::credit_spawnee_death`]) resumes into — the owning kind's own entry-procedure
-/// table, re-applied exactly as `CommonEntryPoint` re-running after `WaitSpawneeDeathDelay` would
-/// (section 7). Only `SpawnerKind::MaintainGroup` and `SpawnerKind::RespawnByGroup` ever reach
-/// [`SpawnerPhase::DeathDelay`]; the other two kinds are not matched here.
-fn resume_spawner_after_death_delay(runtime: &mut SpawnerRuntime) {
-    match runtime.kind {
-        SpawnerKind::MaintainGroup => {
-            if runtime.spawned.saturating_sub(runtime.killed) < runtime.group {
-                runtime.phase = SpawnerPhase::Counting;
-                runtime.timer += runtime.delay_single.max(0.0);
-            } else {
-                runtime.phase = SpawnerPhase::WaitingForDeath;
-            }
-        }
-        SpawnerKind::RespawnByGroup => {
-            // `credit_spawnee_death` only ever enters `DeathDelay` with `rbg_flag` freshly set
-            // and `spawned` a multiple of `group` (the whole group that just died), so this is
-            // always the group-delay row of section 7's table.
-            runtime.phase = SpawnerPhase::Counting;
-            runtime.timer += simple_next_delay(runtime).max(0.0);
-        }
-        SpawnerKind::Simple | SpawnerKind::Group => {}
-    }
-}
-
 /// The classes this module registers, by family (`docs/re/wld-entities.md`'s own families).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GameClasses {
@@ -1814,6 +1595,11 @@ pub struct GameplayWorld {
     /// Every spawner currently running one of the four procedures (module docs on
     /// [`SpawnerRuntime`]), advanced by [`Self::think_spawners`].
     spawners: Vec<SpawnerRuntime>,
+    /// The simulation seconds [`Self::think_spawners`] has run (T09-083): the clock the spawners'
+    /// pending thinks are due on.
+    spawner_clock: f64,
+    /// The world info's spawn slot bookkeeping (T09-083, `spawners` module docs).
+    slots: SpawnSlots,
     /// Which spawner made a given spawnee (T09-074: "needs a spawned entity's death credited
     /// back to its own spawner, which nothing tracks yet" — this is that tracking), consulted by
     /// [`Self::credit_spawnee_death`] and removed once consulted (a spawnee dies at most once).
@@ -1945,6 +1731,8 @@ impl GameplayWorld {
             macro_load: MacroLoadReport::default(),
             spawner_setups: BTreeMap::new(),
             spawners: Vec::new(),
+            spawner_clock: 0.0,
+            slots: SpawnSlots::default(),
             spawned_by: BTreeMap::new(),
             last_spawned: BTreeMap::new(),
             spawn_effective: Effective::new(
@@ -2510,7 +2298,7 @@ impl GameplayWorld {
                     delay_group: self.property_f32(id, "delay_group"),
                     delay_death: self.property_f32(id, "delay_death"),
                     limit_type: self.property_i32(id, "limit_type"),
-                    template: template.clone(),
+                    template: std::sync::Arc::new(template.clone()),
                 },
             );
         }
@@ -2561,180 +2349,6 @@ impl GameplayWorld {
         Ok(report)
     }
 
-    /// Every recognised spawner, idle until [`Self::trigger_spawner_simple`] (T09-018's own
-    /// diagnostic/test surface, and the data-gated "spawners per level" count).
-    #[must_use]
-    pub fn spawner_count(&self) -> usize {
-        self.spawner_setups.len()
-    }
-
-    /// Every spawner id [`Self::spawn_records`] recognised, in no particular order (T09-072's own
-    /// entry point to find them: it reads the level's macro script, not this list, to know
-    /// *which* spawner a `SpawnSimple` command names — this is for tests and diagnostics).
-    pub fn spawner_ids(&self) -> impl Iterator<Item = EntityId> + '_ {
-        self.spawner_setups.keys().copied()
-    }
-
-    /// How many spawners are currently running their **Simple** procedure (not yet `done`).
-    #[must_use]
-    pub fn running_spawner_count(&self) -> usize {
-        self.spawners.iter().filter(|s| !s.done).count()
-    }
-
-    /// Start a fresh spawner run of `kind` (shared by all four `trigger_spawner_*` methods below:
-    /// section 4's command bodies all begin "only if type is 0"). Scales the design total by
-    /// [`Effective::spawn_count`] (count/difficulty/player-count scaling,
-    /// `mechanism-classes-spawners.md` section 6) — **except** for a "misc"-limited spawner
-    /// (`en_scltSpawneeCountLimitType` 4), which the original's own `GetMultiplier` never scales.
-    /// Returns `false` for an id this world never recognised as a spawner, one already running
-    /// *any* procedure (including a finished one still in `SpawnerPhase::Idle` — only
-    /// [`Self::trigger_spawner_group`] reactivates one of those), or a scaled total of `0`.
-    /// `kind`'s own initial `rbg_flag`/`groups_to_spawn` (section 4: `RespawnByGroup` sets the RBG
-    /// flag as part of its very first entry; `SpawnGroup` queues one group) are set here.
-    fn start_spawner(
-        &mut self,
-        spawner: EntityId,
-        effective: &Effective,
-        kind: SpawnerKind,
-    ) -> bool {
-        if self.spawners.iter().any(|s| s.entity == spawner) {
-            return false;
-        }
-        let Some(setup) = self.spawner_setups.get(&spawner) else {
-            return false;
-        };
-        let base_total = setup.ct_total.max(0) as u32;
-        let total = if setup.limit_type == 4 {
-            base_total
-        } else {
-            effective.spawn_count(base_total)
-        };
-        if total == 0 {
-            return false;
-        }
-        self.spawners.push(SpawnerRuntime {
-            entity: setup.entity,
-            template: setup.template.clone(),
-            position: setup.position,
-            rotation: setup.rotation,
-            kind,
-            phase: SpawnerPhase::Counting,
-            total,
-            group: setup.ct_group.max(1) as u32,
-            delay_single: setup.delay_single.max(0.0),
-            delay_group: setup.delay_group.max(0.0),
-            delay_death: setup.delay_death.max(0.0),
-            spawned: 0,
-            killed: 0,
-            groups_to_spawn: u32::from(kind == SpawnerKind::Group),
-            rbg_flag: kind == SpawnerKind::RespawnByGroup,
-            timer: setup.delay_initial.max(0.0),
-            done: false,
-        });
-        true
-    }
-
-    /// `SpawnSimple` (`docs/re/spawner-state-machine.md` sections 4 and 7): start `spawner`'s
-    /// **Simple** procedure if it is a recognised, idle spawner (module docs on
-    /// `Self::start_spawner`).
-    pub fn trigger_spawner_simple(&mut self, spawner: EntityId, effective: &Effective) -> bool {
-        self.start_spawner(spawner, effective, SpawnerKind::Simple)
-    }
-
-    /// `SpawnGroup` (`spawner-state-machine.md` sections 4, 7 and 8): make one more group of
-    /// `ep_ctGroup` spawnees. A fresh (type 0) spawner is started exactly like
-    /// [`Self::trigger_spawner_simple`] with one group queued (module docs on
-    /// `Self::start_spawner`); a spawner already running `SpawnerKind::Group` just has
-    /// another group queued (`en_ctGroupsToSpawn` += 1, section 8) and, if it had gone
-    /// `SpawnerPhase::Idle` after its last queued group, is reactivated — paying the group
-    /// delay next, since going idle only ever happens right after completing a group
-    /// (`ReActivateInactiveSpawner` only re-enters `CommonEntryPoint` from state 0). Returns
-    /// `false` for an unrecognised spawner, one running a *different* procedure or already
-    /// finished (`en_ctTotal` reached), or (a fresh spawner only) a scaled total of `0`.
-    pub fn trigger_spawner_group(&mut self, spawner: EntityId, effective: &Effective) -> bool {
-        if let Some(runtime) = self.spawners.iter_mut().find(|s| s.entity == spawner) {
-            if runtime.kind != SpawnerKind::Group || runtime.done {
-                return false;
-            }
-            runtime.groups_to_spawn += 1;
-            if runtime.phase == SpawnerPhase::Idle {
-                runtime.phase = SpawnerPhase::Counting;
-                runtime.timer += simple_next_delay(runtime).max(0.0);
-            }
-            return true;
-        }
-        self.start_spawner(spawner, effective, SpawnerKind::Group)
-    }
-
-    /// `SpawnMaintainGroup` (`spawner-state-machine.md` sections 4 and 7): start `spawner`'s
-    /// **maintain group** procedure — keep `ep_ctGroup` spawnees alive, topping up a death
-    /// (credited through [`Self::credit_spawnee_death`]) after `en_fSpawneeDeathDelay`, until
-    /// `en_ctTotal` have been made in all (module docs on `Self::start_spawner`). **Not
-    /// modelled**: the command's own multiplier-dependent `en_ctGroup := en_ctInitialTotal`
-    /// override (section 4) — this engine's difficulty/player-count scaling is a different
-    /// mechanism (`Effective::spawn_count`) and does not set that flag.
-    pub fn trigger_spawner_maintain_group(
-        &mut self,
-        spawner: EntityId,
-        effective: &Effective,
-    ) -> bool {
-        self.start_spawner(spawner, effective, SpawnerKind::MaintainGroup)
-    }
-
-    /// `RespawnByGroup` (`spawner-state-machine.md` sections 4 and 7): start `spawner`'s
-    /// **respawn by group** procedure — make a group of `ep_ctGroup`, wait until every member of
-    /// it has died (credited through [`Self::credit_spawnee_death`]), wait
-    /// `en_fSpawneeDeathDelay` more, make the next group, until `en_ctTotal` have been made in
-    /// all (module docs on `Self::start_spawner`).
-    pub fn trigger_spawner_respawn_by_group(
-        &mut self,
-        spawner: EntityId,
-        effective: &Effective,
-    ) -> bool {
-        self.start_spawner(spawner, effective, SpawnerKind::RespawnByGroup)
-    }
-
-    /// `SpawnOne` (`spawner-state-machine.md` section 4, section 6 step 10): make exactly **one**
-    /// spawnee from `spawner`'s own template at once and return it — "no ammo test, no
-    /// multiplier, no delay, no states": unlike the other four commands this does not touch
-    /// `Self::spawners` at all, so it works regardless of whatever procedure (if any) is
-    /// already running, and does not count toward that procedure's own `total`/`spawned`.
-    /// Updates [`Self::last_spawned`] and raises `"SpawneeAvailable"` exactly like a spawn from
-    /// the ticked procedures. Returns `None` for an id this world never recognised as a spawner,
-    /// or when the copy itself is refused (module docs on `Self::spawn_copy`).
-    pub fn trigger_spawner_spawn_one(&mut self, spawner: EntityId) -> Option<EntityId> {
-        let setup = self.spawner_setups.get(&spawner)?;
-        let template = setup.template.clone();
-        let (position, rotation) = (setup.position, setup.rotation);
-        let id = self.spawn_copy(&template, position, rotation)?;
-        self.last_spawned.insert(spawner, id);
-        self.raise_spawner_event("SpawneeAvailable", spawner);
-        Some(id)
-    }
-
-    /// This world's own difficulty/co-op/player-count scaling for a spawner a level script
-    /// starts (module docs on `Self::spawn_effective` the field): `PlaySession` calls this
-    /// every update from its own `effective_difficulty` so a later difficulty or player-count
-    /// change is reflected before the next script-triggered spawn, exactly as
-    /// `PlaySession::spawn_gameplay_entities` already did for T09-018's own stopgap.
-    pub fn set_spawn_effective(&mut self, effective: Effective) {
-        self.spawn_effective = effective;
-    }
-
-    /// How many recognised spawners no level script ever starts: [`Self::boot_macros`] counts the
-    /// spawners that no pending macro instance's program names (through `This`, a variable or a
-    /// group/`foreach` variable) as the target of `SpawnSimple`/`SpawnGroup`/`SpawnMaintainGroup`/
-    /// `RespawnByGroup`/`SpawnOne` (`entities_macros` module docs). **They are left idle**:
-    /// `docs/re/spawner-state-machine.md` section 2 says a spawner starts in state 0 and only a
-    /// script command moves it — T09-018/T09-072's old fallback of starting every such spawner
-    /// itself (1,674 of the retail data's 3,783 before the walk also understood groups) made enemies
-    /// appear at load that the original never creates. Diagnostic only; `0` before the chapter
-    /// boot runs.
-    #[must_use]
-    pub const fn spawners_unreferenced(&self) -> usize {
-        self.spawners_unreferenced
-    }
-
     /// How many placed puppets were not made live at load because a spawner owns them as its
     /// template (`is_dormant_template`; `docs/re/brain-assignment.md` section 1).
     #[must_use]
@@ -2763,213 +2377,6 @@ impl GameplayWorld {
     #[must_use]
     pub const fn dormant_prop_templates(&self) -> usize {
         self.dormant_prop_templates
-    }
-
-    /// Count `name` on [`Self::named_event_counts`] and deliver it to the level's own macro
-    /// scripts at once (`Self::deliver_macro_event`, `object` is the spawner, exactly as a
-    /// detector's own `Activated` names the detector) — the spawn-side events
-    /// `mechanism-classes-spawners.md` section 4 describes as immediate, not run through the
-    /// general delayed-send queue [`Self::send_event_after`] uses (module docs there): nothing
-    /// in the spec puts a delay on them.
-    fn raise_spawner_event(&mut self, name: &str, spawner: EntityId) {
-        *self.named_event_counts.entry(name.to_string()).or_insert(0) += 1;
-        self.deliver_macro_event(name, Some(spawner));
-    }
-
-    /// Clone `template`, place the copy at `position`/`rotation` (`spawner-spawn-side.md` section
-    /// 1: "the spawner has its origin in `en_qvSpawnOrigin`", here the spawner's own stored
-    /// placement, module docs on [`SpawnerSetup`] for the "no formation/launcher"
-    /// simplification), spawn it and register it exactly as a placed entity of the same class
-    /// would be ([`Self::build_puppet_runtime`]/[`Self::build_item_runtime`]: health, AI, kill
-    /// score, the item/model draw — whatever that class already gets). `None` when
-    /// [`EntityModel::spawn_records`] itself refuses the copy (module docs on
-    /// [`SpawnReport::refused`]: a bug in the template's own class, not expected of the retail
-    /// data).
-    fn spawn_copy(
-        &mut self,
-        template: &Record,
-        position: Vec3,
-        rotation: [f32; 4],
-    ) -> Option<EntityId> {
-        let mut record = template.clone();
-        record.id = 0;
-        record.parent = None;
-        record.placement = Some(Transform {
-            rotation,
-            translation: position.to_array(),
-        });
-        let report = self.model.spawn_records(std::slice::from_ref(&record));
-        let id = report.entities.first().copied().and_then(|(_, id)| id)?;
-        let is_puppet = self
-            .model
-            .world()
-            .class_of(id)
-            .is_ok_and(|c| self.model.world().registry().is_a(c, self.classes.puppet));
-        if is_puppet {
-            let mut puppet = self.build_puppet_runtime(id);
-            puppet.passive = has_no_behavior(template);
-            self.attach_behavior(&mut puppet, template);
-            self.puppets.insert(id, puppet);
-            self.roster_serial += 1;
-        } else if let Some(item) = self.build_item_runtime(id) {
-            self.items.insert(id, item);
-        }
-        Some(id)
-    }
-
-    /// `GetLastSpawned` (T09-072's own entry point): the most recent entity `spawner` has made
-    /// through any of the `trigger_spawner_*` methods, kept past that run's own lifetime (module
-    /// docs on [`Self::last_spawned`] the field).
-    #[must_use]
-    pub fn last_spawned(&self, spawner: EntityId) -> Option<EntityId> {
-        self.last_spawned.get(&spawner).copied()
-    }
-
-    /// The death handler (`OnSpawneeKilledInternalNotification`, `spawner-state-machine.md`
-    /// section 7): credit a dead `spawnee` back to the spawner that made it
-    /// (`Self::spawned_by`) — increments the running procedure's own killed counter and, for
-    /// `SpawnerKind::MaintainGroup`/`SpawnerKind::RespawnByGroup`, starts the
-    /// `en_fSpawneeDeathDelay` wait once the right condition is met ("a death in state 9 sets
-    /// state 8"; "if state is 11 and killed >= spawned: RBG := 1 and `SetState(8)`").
-    /// [`Self::sync_deaths`] calls this for every puppet it destroys; does nothing for an id
-    /// nothing here ever spawned, or whose spawner has already finished. Also raises `OneKilled`/
-    /// `GroupKilled`/`AllKilled` (T09-072, `mechanism-classes-spawners.md` section 4's kill-side
-    /// counting, same rule as the spawn side): **Chosen**, not a reading — the spec's own
-    /// "`mod m`" thinning (`m` the original's own integer spawn multiplier) has no equivalent
-    /// here, since this engine scales counts through [`Effective::spawn_count`]'s rounded
-    /// co-op/difficulty factor rather than a literal multiplier; this raises every event at `m`
-    /// = 1 (`OneKilled` every death, `GroupKilled` every `en_ctGroup`-th, `AllKilled` at the
-    /// scaled total) rather than leaving them unraised.
-    pub fn credit_spawnee_death(&mut self, spawnee: EntityId) {
-        let Some(spawner_id) = self.spawned_by.remove(&spawnee) else {
-            return;
-        };
-        let Some(runtime) = self.spawners.iter_mut().find(|s| s.entity == spawner_id) else {
-            return;
-        };
-        runtime.killed += 1;
-        let (killed, total, group) = (runtime.killed, runtime.total, runtime.group.max(1));
-        match runtime.phase {
-            SpawnerPhase::WaitingForDeath if runtime.kind == SpawnerKind::MaintainGroup => {
-                runtime.phase = SpawnerPhase::DeathDelay;
-                runtime.timer = runtime.delay_death.max(0.0);
-            }
-            SpawnerPhase::WaitingAllDeaths
-                if runtime.kind == SpawnerKind::RespawnByGroup
-                    && runtime.killed >= runtime.spawned =>
-            {
-                runtime.rbg_flag = true;
-                runtime.phase = SpawnerPhase::DeathDelay;
-                runtime.timer = runtime.delay_death.max(0.0);
-            }
-            _ => {}
-        }
-        self.raise_spawner_event("OneKilled", spawner_id);
-        if killed.is_multiple_of(group) {
-            self.raise_spawner_event("GroupKilled", spawner_id);
-        }
-        if killed >= total {
-            self.raise_spawner_event("AllKilled", spawner_id);
-        }
-    }
-
-    /// Advance every running spawner procedure by `dt` seconds (`spawner-state-machine.md`
-    /// section 7's own delay tables), spawning as many as are due this tick (never more than one
-    /// think's worth of real time short-changes a long `dt`: a spawner whose whole remaining run
-    /// fits inside `dt` makes every one of them, exactly as the original's own back-to-back
-    /// 0.00001 s state hops would). A spawner currently `SpawnerPhase::WaitingForDeath`/
-    /// `SpawnerPhase::WaitingAllDeaths`/`SpawnerPhase::Idle` has no timer and is left alone —
-    /// only [`Self::credit_spawnee_death`] or another `trigger_spawner_*` call moves it on. Raises
-    /// `"SpawneeAvailable"` on [`Self::named_event_counts`] once per spawn (module docs: the
-    /// teleport-in effect, as a log — the actual visual effect, `spawner-spawn-side.md` section
-    /// 6, is not drawn by this slice). Returns every entity spawned this call, in spawn order,
-    /// for a caller that wants to resolve their AI/kill-score profile or draw them at once. Does
-    /// nothing for a non-finite or non-positive `dt`.
-    pub fn think_spawners(&mut self, dt: f32) -> Vec<EntityId> {
-        let mut spawned_ids = Vec::new();
-        if !dt.is_finite() || dt <= 0.0 {
-            return spawned_ids;
-        }
-        let mut runtimes = std::mem::take(&mut self.spawners);
-        'spawners: for runtime in &mut runtimes {
-            if runtime.done
-                || !matches!(
-                    runtime.phase,
-                    SpawnerPhase::Counting | SpawnerPhase::DeathDelay
-                )
-            {
-                continue;
-            }
-            runtime.timer -= dt;
-            while !runtime.done && runtime.timer <= 0.0 {
-                if runtime.phase == SpawnerPhase::DeathDelay {
-                    resume_spawner_after_death_delay(runtime);
-                    if runtime.phase != SpawnerPhase::Counting {
-                        // Back to waiting for a death; nothing left to tick this call.
-                        break;
-                    }
-                    // The refreshed timer might already be positive (the `while` condition
-                    // re-checks it) or might still be due, in which case this loops straight
-                    // into the spawn below — same "one call can make several" rule as `Counting`.
-                    continue;
-                }
-                let template = runtime.template.clone();
-                let Some(id) = self.spawn_copy(&template, runtime.position, runtime.rotation)
-                else {
-                    // The original retries at the next step of the procedure
-                    // (`CancelSpawningInProgress`, section 5) rather than abandoning the run; this
-                    // engine does the same by simply trying again next tick, not marking it done.
-                    break;
-                };
-                spawned_ids.push(id);
-                self.spawned_by.insert(id, runtime.entity);
-                self.last_spawned.insert(runtime.entity, id);
-                self.raise_spawner_event("SpawneeAvailable", runtime.entity);
-                runtime.spawned += 1;
-                if runtime.spawned >= runtime.total {
-                    runtime.done = true;
-                    break;
-                }
-                advance_spawner(runtime);
-                if runtime.phase != SpawnerPhase::Counting {
-                    // Idle (Group, groups_to_spawn exhausted) or waiting for a death now —
-                    // nothing left to tick this call.
-                    break;
-                }
-                // **Chosen**, not a reading: a handful of real "misc" ambient spawners store a
-                // design total in the tens or hundreds of thousands at a near-zero delay
-                // (`docs/re/mechanism-classes-spawners.md` section 2's own "misc" examples) — the
-                // original would spread that many 0.00001 s state hops over real wall-clock time
-                // too (module docs on the spawner's own "next think" scheduler), just not all
-                // inside one simulation step. This engine has no such sub-step scheduler, so a
-                // per-call budget stands in for it: once this call has made
-                // `MAX_SPAWNS_PER_THINK` spawnees across every spawner, the rest resume on the
-                // very next call (the timer already accounts for every delay paid so far, so
-                // nothing is skipped or double-counted) — this bounds one frame's own work
-                // without changing *when* (in simulation seconds) any spawnee appears.
-                if spawned_ids.len() >= MAX_SPAWNS_PER_THINK {
-                    break 'spawners;
-                }
-            }
-        }
-        // T09-072: a `done` runtime is **kept**, not dropped — `Self::credit_spawnee_death`
-        // still needs to find it to raise `OneKilled`/`GroupKilled`/`AllKilled` for a spawnee
-        // that dies after its own spawner has already finished *spawning* (the common case: a
-        // wave makes every one of its members at once, the player kills them one by one
-        // afterward). This also fixes a latent bug a plain removal would have reopened: the
-        // original never resets `en_stSpawningType` once a spawner reaches its own total
-        // (section 6 step 7), so a *second* `SpawnSimple`/`SpawnMaintainGroup`/`RespawnByGroup`
-        // on a finished spawner must stay a no-op forever, exactly what `Self::start_spawner`'s
-        // own "already has a runtime" guard now keeps enforcing (`Self::running_spawner_count`
-        // still filters `!done`, so this does not change what counts as "running"). Also:
-        // `Self::raise_spawner_event` above can run a script handler synchronously (a same-tick
-        // `SpawneeAvailable` reaction), and that handler can itself start a *different* spawner —
-        // which pushes onto `self.spawners` while this call's own runtimes are still sitting in
-        // the local `runtimes` above (taken out by `mem::take` at the top). Appending rather than
-        // overwriting keeps that reactively-started spawner instead of silently dropping it.
-        runtimes.append(&mut self.spawners);
-        self.spawners = runtimes;
-        spawned_ids
     }
 
     /// Every living puppet, as mutable [`DamageTarget`]s — for
@@ -3879,6 +3286,8 @@ impl GameplayWorld {
             for id in &granted {
                 self.items.remove(id);
                 let _ = self.model.destroy(*id);
+                // T09-083: an item a spawner made counts as picked for it and its scripts.
+                self.credit_spawnee_pick(*id);
             }
             self.model.flush_destroyed();
         }

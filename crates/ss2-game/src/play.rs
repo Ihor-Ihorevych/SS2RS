@@ -634,6 +634,12 @@ impl PlaySession {
                     }
                 }
             }
+            // T09-083: a puppet the AI itself killed this tick (a `Die` action: the kamikaze's blast,
+            // `crate::action_run::apply_effects`) leaves the roster and is credited to its spawner
+            // and its level script now, not at the next explosion or weapon shot, the only other
+            // places that settled deaths: a maintain-group spawner refilled, and a script
+            // counting `OneKilled`, only after the player happened to fire.
+            let _ = self.gameplay.sync_deaths();
             self.physics.set_dynamic(self.gameplay.colliders());
         }
         if input.toggle_fly {
@@ -924,6 +930,12 @@ impl PlaySession {
     #[must_use]
     pub fn vitals(&self) -> PlayerVitals {
         self.vitals
+    }
+
+    /// Replace the player's health and armour (a harness's way to start a replay from where a
+    /// recording's player was: `ss2-app --demo-compare`). Not a game rule: nothing in play calls it.
+    pub fn set_vitals(&mut self, health: f32, armor: f32) {
+        self.vitals = PlayerVitals::spawn(health, armor);
     }
 
     /// Current health (T09-006): [`PlayerVitals::health`].

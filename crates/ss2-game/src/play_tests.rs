@@ -541,6 +541,26 @@ fn the_ai_tick_is_deterministic() {
     assert_eq!(a, b, "identical input must give an identical trace");
 }
 
+/// T09-083: a puppet the AI killed (an action's `Die`, the kamikaze's blast) leaves the roster in
+/// the update that killed it, so its spawner and the level scripts hear of the death then, not
+/// at the next explosion or shot.
+#[test]
+fn a_puppet_the_ai_killed_is_settled_in_the_same_update() {
+    let mut s = session();
+    let cam = s.camera();
+    let near_by = spawn_test_puppet(&mut s, 3, cam.position + cam.forward() * 6.0);
+    let other = spawn_test_puppet(&mut s, 4, cam.position + cam.forward() * 9.0);
+    let before = s.gameplay().roster_serial();
+    s.gameplay.puppet_mut(near_by).expect("alive").alive = false;
+    run(&mut s, &PlayInput::default(), 0.05);
+    assert!(
+        s.gameplay().roster_serial() > before,
+        "the dead puppet was removed from the roster"
+    );
+    assert!(s.gameplay().puppet(near_by).is_none());
+    assert!(s.gameplay().puppet(other).is_some());
+}
+
 // ---- T09-006: player health/armour, death and respawn --------------------------------------
 
 fn chapter_info_at(s: &mut PlaySession, id: u32, at: Vec3, start_health: i64, start_armor: i64) {
