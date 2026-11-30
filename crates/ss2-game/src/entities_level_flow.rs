@@ -1,0 +1,644 @@
+//! Level-flow commands of the macro scripts (roadmap T09-073): the latent mover animations, the
+//! mission objectives, secrets and navigation beacons, effect and static-sound switches, the
+//! usage flag, and the Netricsa/player messages — each performed on [`GameplayWorld`] by
+//! `WorldHost::action` (`crate::entities_macros`) through [`GameplayWorld::level_flow_action`].
+//!
+//! Derived from the original's own classes (`Sam2Game.dll`'s `CAnimatedMoverEntity`,
+//! `CMissionObjectiveEntity`, `CNavigationalBeaconEntity`, `CSecretEntity`, the effect and static
+//! sound entities, `CPlayerPuppetEntity`; `Engine.dll`'s `CMacroLatentID`), checked against
+//! `docs/re/door-mover-rules.md` section 8 and `docs/re/secrets-objectives-beacons.md`.
+//!
+//! ## Latent actions
+//!
+//! A script thread that calls a *latent* action (`PlayAnimWait`) is suspended until the entity
+//! says it is done. The original keeps **one latent slot per entity** (`en_mlidMacroLatentID`):
+//! beginning a latent action first **ends** whoever still waits on the slot, then records the new
+//! waiter. The entity itself ends the slot from a **think** it scheduled earlier, and an entity
+//! has **one pending think** (`SetNextThink` replaces it, whatever it was for), so:
+//!
+//! * `PlayAnimWait(id)` on a mover: `SetState(1)` schedules `WaitMoverToEndMoving` 0.00001 s
+//!   later; when that runs, a played-animation length other than -1 schedules
+//!   `OnLatentAnimationFinished` that many seconds later; that ends the slot, the script resumes.
+//!   The length is `(last frame - first frame + 1) / frames per second`.
+//! * `PlayAnim`/`PlayAnimLoop`/`Start` set the length to -1 and call `SetState(1)` too, so they
+//!   **replace** a pending finish think: the earlier waiter is not woken by the timer any more
+//!   (only by a later `BeginLatent` on the same slot or by the thread being killed).
+//! * `Stop` is `SetState(0)`: it schedules nothing and clears nothing, so a pending finish still
+//!   fires and still ends the wait.
+//! * `OnTrigger` on a mover that is not moving sets the length to -1 and calls `SetState(1)`.
+//!
+//! The think queue is [`ss2_sim::ThinkQueue`] on the macro runtime's own tick
+//! ([`crate::macros::MacroHost::advance`]), so a delay becomes `round(seconds * tick rate)` ticks
+//! exactly like a script's `Wait N sec`.
+//!
+//! ## Not modelled (counted as unsupported, follow-ups in the roadmap)
+//!
+//! `PlayOnceWait` (needs the sound's length), `PlayAnim*` on static models, puppets and cameras
+//! (need their model animation lengths), `Enable`/`Disable` of barrier and force fields,
+//! `DisableEmitting`/`EnableEmitting`/`Terminate` of effects, the chapter-save bookkeeping of
+//! objectives and secrets, and the actual HUD/audio presentation of messages, effects and
+//! sounds: this module keeps their state ([`GameplayWorld::script_messages`],
+//! [`GameplayWorld::effect_state`], [`GameplayWorld::static_sound_mode`]) for the layer that
+//! draws and plays them.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ss2_sim::{EntityId, Record, RecordValue, SpawnReport, ThinkQueue, World, due_tick_after};
+
+use super::{GameplayWorld, MemberKey, TRIGGER_TICK_HZ};
+use crate::macros::{ActionOutcome, MacroValue};
+
+/// `SetNextThink`'s delay in the original (`0x3727c5ac` as a float): the "next step" hop.
+const THINK_HOP: f32 = 0.00001;
+
+/// Think ids of the animated mover.
+const THINK_WAIT_MOVER: u32 = 1;
+const THINK_ANIM_FINISHED: u32 = 2;
+
+/// Most script lines kept while nobody takes them (the oldest is dropped).
+const MAX_PENDING_MESSAGES: usize = 64;
+
+/// `en_fPlayedAnimationLength`'s "no wait" value.
+const NO_WAIT: f32 = -1.0;
+
+/// What kind of level-flow entity a record spawned as (by record class name).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Objective,
+    Beacon,
+    Secret,
+    Portal,
+    Effect,
+    StaticSound,
+}
+
+/// `MissionObjectiveState` (`secrets-objectives-beacons.md` section 1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ObjectiveState {
+    /// 0 `MOS_NONE`: never activated.
+    #[default]
+    None,
+    /// 1 `MOS_ACTIVATED`.
+    Activated,
+    /// 2 `MOS_ACCOMPLISHED`.
+    Accomplished,
+    /// 3 `MOS_FAILED`.
+    Failed,
+}
+
+/// One mission objective: its state and its HUD slot (`en_iRenderingIndex`, -1 until assigned).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Objective {
+    /// `en_mosMissionObjectiveState`.
+    pub state: ObjectiveState,
+    /// `en_iRenderingIndex`.
+    pub slot: i32,
+}
+
+/// `ParticleEffectState` of an effect entity (`CEffectEntity.en_pesEffectState`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EffectState {
+    /// 0: not started (a freshly booted effect with auto start off).
+    #[default]
+    Idle,
+    /// 1: `Start()` ran.
+    Started,
+    /// 3: `Stop()` ran.
+    Stopped,
+}
+
+/// What a static sound entity was last told to do (`StaticSoundState`, `PlayOnce`/`PlayLooping`/
+/// `Stop`/`StopLooping`'s own mode numbers 1, 3, 4, 5; the sound's end is not timed).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StaticSoundMode {
+    /// Not playing.
+    #[default]
+    Stopped,
+    /// `PlayOnce`: playing once.
+    Once,
+    /// `PlayLooping`: playing in a loop.
+    Looping,
+}
+
+/// Who a [`ScriptMessage`] is spoken by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Speaker {
+    /// `SayNetricsa`: the player's Netricsa.
+    Netricsa,
+    /// `SayPlayer`: the player's own line.
+    Player,
+    /// `SayPuppet`.
+    Puppet,
+}
+
+/// One line a script made a player say (`SayNetricsa`/`SayPlayer`/`SayPuppet`: speech sound,
+/// text, how long it stays).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptMessage {
+    /// The player that says it (`player_entity_id` of its slot).
+    pub player: EntityId,
+    /// Who speaks.
+    pub speaker: Speaker,
+    /// The speech sound's resource path, when the script gave one.
+    pub sound: Option<String>,
+    /// The text.
+    pub text: String,
+    /// Seconds it stays (`0` when the script gave none).
+    pub stay: f32,
+}
+
+/// The level-flow state of one [`GameplayWorld`] (module docs).
+#[derive(Clone, Debug, Default)]
+pub(super) struct LevelFlow {
+    kinds: BTreeMap<EntityId, Kind>,
+    /// The macro runtime's tick at the last [`GameplayWorld::flow_advance`].
+    clock: u64,
+    /// Each entity's one pending think (module docs).
+    thinks: ThinkQueue,
+    /// Latent slots ended by thinks since the runtime last asked.
+    ended: Vec<EntityId>,
+    /// `en_fPlayedAnimationLength` of each mover that has one set.
+    mover_wait: BTreeMap<EntityId, f32>,
+    objectives: BTreeMap<EntityId, Objective>,
+    beacons: BTreeMap<EntityId, bool>,
+    secrets: BTreeMap<EntityId, bool>,
+    secrets_found: u32,
+    /// `en_bAutoStart` of each effect; an effect with it set refuses `Start`/`Stop`.
+    effect_auto: BTreeMap<EntityId, bool>,
+    effects: BTreeMap<EntityId, EffectState>,
+    /// The autoplay flag of each static sound; one with it set refuses every sound command.
+    sound_auto: BTreeMap<EntityId, bool>,
+    sounds: BTreeMap<EntityId, StaticSoundMode>,
+    /// Entities `EnableUsage` switched on (door `DF_CAN_BE_USED`, static model and puppet flags).
+    usage: BTreeSet<EntityId>,
+    messages: Vec<ScriptMessage>,
+    /// Whether a player's Netricsa icon is shown (`ShowNetricsaIcon`/`HideNetricsaIcon`).
+    icon_shown: BTreeSet<EntityId>,
+}
+
+impl GameplayWorld {
+    /// Read the level-flow entities from the records just spawned. Called by
+    /// [`Self::spawn_records`].
+    pub(super) fn collect_level_flow(&mut self, records: &[Record], report: &SpawnReport) {
+        for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
+            let Some(id) = id else { continue };
+            let kind = match record.class.as_str() {
+                "SMissionObjectiveEntity" => Kind::Objective,
+                "SNavigationalBeaconEntity" => Kind::Beacon,
+                "CSecretEntity" => Kind::Secret,
+                "CPortalEntity" => Kind::Portal,
+                "CEffectEntity" => Kind::Effect,
+                "SStaticSoundEntity" => Kind::StaticSound,
+                _ => continue,
+            };
+            let flow = &mut self.flow;
+            flow.kinds.insert(id, kind);
+            match kind {
+                Kind::Objective => {
+                    flow.objectives.insert(
+                        id,
+                        Objective {
+                            state: ObjectiveState::None,
+                            slot: -1,
+                        },
+                    );
+                }
+                Kind::Beacon => {
+                    flow.beacons.insert(id, false);
+                }
+                Kind::Secret => {
+                    flow.secrets.insert(id, false);
+                }
+                Kind::Effect => {
+                    let auto = matches!(
+                        record.find(&MemberKey::named("CEffectEntity", "en_bAutoStart")),
+                        Some(RecordValue::Int(v)) if *v != 0
+                    );
+                    flow.effect_auto.insert(id, auto);
+                    flow.effects.insert(id, EffectState::Idle);
+                }
+                Kind::StaticSound => {
+                    let auto = matches!(
+                        record.find(&MemberKey::named("SStaticSoundEntity", "5")),
+                        Some(RecordValue::Int(v)) if *v != 0
+                    );
+                    flow.sound_auto.insert(id, auto);
+                    flow.sounds.insert(id, StaticSoundMode::Stopped);
+                }
+                Kind::Portal => {}
+            }
+        }
+    }
+
+    // ---- the macro runtime's clock and the entities' thinks -------------------------------
+
+    /// The runtime reached `tick` ([`crate::macros::MacroHost::advance`]): run every entity think
+    /// due by then, and return the latent slots they ended.
+    pub(super) fn flow_advance(&mut self, tick: u64) -> Vec<EntityId> {
+        self.flow.clock = tick;
+        while let Some(think) = self.flow.thinks.pop_due(tick) {
+            match think.state {
+                THINK_WAIT_MOVER => {
+                    // `WaitMoverToEndMoving`: a length other than "none" schedules the finish.
+                    let len = self
+                        .flow
+                        .mover_wait
+                        .get(&think.entity)
+                        .copied()
+                        .unwrap_or(NO_WAIT);
+                    if len >= 0.0 {
+                        let due = due_tick_after(think.due_tick, len, TRIGGER_TICK_HZ);
+                        self.flow.thinks.set(think.entity, due, THINK_ANIM_FINISHED);
+                    }
+                }
+                THINK_ANIM_FINISHED => self.flow.ended.push(think.entity),
+                _ => {}
+            }
+        }
+        std::mem::take(&mut self.flow.ended)
+    }
+
+    /// `SetNextThink(THINK_HOP, WaitMoverToEndMoving)`: what entering mover state 1 does.
+    fn flow_mover_set_moving(&mut self, id: EntityId) {
+        let due = due_tick_after(self.flow.clock, THINK_HOP, TRIGGER_TICK_HZ);
+        self.flow.thinks.set(id, due, THINK_WAIT_MOVER);
+    }
+
+    /// `CAnimatedMoverEntity::OnTrigger`'s own latent side (called by `mover_on_trigger`): a
+    /// mover that was not moving forgets any wait length and enters state 1.
+    pub(super) fn flow_mover_triggered(&mut self, id: EntityId, was_moving: bool) {
+        if was_moving {
+            return;
+        }
+        self.flow.mover_wait.insert(id, NO_WAIT);
+        self.flow_mover_set_moving(id);
+    }
+
+    /// `(last frame - first frame + 1) / frames per second` of the mover's animation (the
+    /// `PlayAnimWait` length), or the placeholder length of a mover with no resolved envelope.
+    fn mover_wait_len(&self, id: EntityId) -> f32 {
+        self.mover_envelopes
+            .get(&id)
+            .and_then(|e| e.anim.as_ref())
+            .map_or(crate::mechanisms::DEFAULT_MOVER_ANIM_LEN, |a| {
+                crate::mechanisms::MoverRuntime::play_anim_wait_len(
+                    a.first_frame as f32,
+                    a.last_frame as f32,
+                    a.fps,
+                )
+            })
+    }
+
+    // ---- the actions ---------------------------------------------------------------------
+
+    /// The level-flow commands (module docs) on `targets`; `None` when the command or the target
+    /// class is not one of them, so the caller tries its other routes.
+    pub(super) fn level_flow_action(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+        args: &[MacroValue],
+    ) -> Option<ActionOutcome> {
+        if targets.iter().all(|t| self.movers.contains_key(t)) {
+            return self.flow_mover_action(targets, name);
+        }
+        if targets.iter().all(|t| self.players.contains_key(t)) {
+            return self.flow_player_action(targets, name, args);
+        }
+        if name == "EnableUsage" || name == "DisableUsage" {
+            // Door, static model and puppet each set or clear one flag bit.
+            let known = |s: &Self, t: &EntityId| {
+                s.doors.contains_key(t)
+                    || s.puppets.contains_key(t)
+                    || s.model.world().class_of(*t).is_ok()
+            };
+            if targets.iter().all(|t| known(self, t)) {
+                for &t in targets {
+                    if name == "EnableUsage" {
+                        self.flow.usage.insert(t);
+                    } else {
+                        self.flow.usage.remove(&t);
+                    }
+                }
+                return Some(ActionOutcome::Done);
+            }
+            return None;
+        }
+        let kind = {
+            let first = *targets.first()?;
+            let kind = *self.flow.kinds.get(&first)?;
+            targets
+                .iter()
+                .all(|t| self.flow.kinds.get(t) == Some(&kind))
+                .then_some(kind)?
+        };
+        match kind {
+            Kind::Objective => self.flow_objective_action(targets, name),
+            Kind::Beacon => self.flow_beacon_action(targets, name),
+            Kind::Secret => self.flow_secret_action(targets, name),
+            // `CPortalEntity::Activate`/`Deactivate` test `samIsSinglePlayer` first and do
+            // nothing when it is true (`door-mover-rules.md` section 10); this engine is single
+            // player until co-op lands.
+            Kind::Portal => {
+                matches!(name, "Activate" | "Deactivate").then_some(ActionOutcome::Done)
+            }
+            Kind::Effect => self.flow_effect_action(targets, name),
+            Kind::StaticSound => self.flow_sound_action(targets, name),
+        }
+    }
+
+    /// `PlayAnim`/`PlayAnimLoop`/`Start`/`Stop`/`PlayAnimWait` of `CAnimatedMoverEntity`
+    /// (module docs).
+    fn flow_mover_action(&mut self, targets: &[EntityId], name: &str) -> Option<ActionOutcome> {
+        if !matches!(
+            name,
+            "PlayAnim" | "PlayAnimLoop" | "PlayAnimWait" | "Start" | "Stop"
+        ) {
+            return None;
+        }
+        let mut latent = None;
+        for &t in targets {
+            let len = self.mover_anim_len(t);
+            match name {
+                "PlayAnim" => {
+                    self.mover_play(t, len);
+                    self.flow.mover_wait.insert(t, NO_WAIT);
+                    self.flow_mover_set_moving(t);
+                }
+                "PlayAnimLoop" | "Start" => {
+                    self.mover_play_loop(t, len);
+                    self.flow.mover_wait.insert(t, NO_WAIT);
+                    self.flow_mover_set_moving(t);
+                }
+                "PlayAnimWait" => {
+                    self.mover_play(t, len);
+                    let wait = self.mover_wait_len(t);
+                    self.flow.mover_wait.insert(t, wait);
+                    self.flow_mover_set_moving(t);
+                    latent.get_or_insert(t);
+                }
+                _ => self.mover_stop(t),
+            }
+        }
+        Some(latent.map_or(ActionOutcome::Done, ActionOutcome::Latent))
+    }
+
+    /// `Activate`/`MarkDone`/`MarkFailed` of `CMissionObjectiveEntity` (`secrets-objectives-
+    /// beacons.md` section 3.1): no check of the previous state; the slot is the largest slot of
+    /// all objectives plus one.
+    fn flow_objective_action(&mut self, targets: &[EntityId], name: &str) -> Option<ActionOutcome> {
+        if !matches!(name, "Activate" | "MarkDone" | "MarkFailed") {
+            return None;
+        }
+        for &t in targets {
+            let next_slot = self
+                .flow
+                .objectives
+                .values()
+                .map(|o| o.slot)
+                .max()
+                .map_or(0, |m| m.max(-1) + 1);
+            let Some(o) = self.flow.objectives.get_mut(&t) else {
+                continue;
+            };
+            match name {
+                "Activate" => {
+                    o.slot = next_slot;
+                    o.state = ObjectiveState::Activated;
+                }
+                "MarkDone" | "MarkFailed" => {
+                    if o.state == ObjectiveState::None {
+                        o.slot = next_slot;
+                    }
+                    o.state = if name == "MarkDone" {
+                        ObjectiveState::Accomplished
+                    } else {
+                        ObjectiveState::Failed
+                    };
+                }
+                _ => unreachable!("checked above"),
+            }
+        }
+        Some(ActionOutcome::Done)
+    }
+
+    /// `AddBeacon`/`SetCurrentBeacon` of `CNavigationalBeaconEntity` (section 4).
+    fn flow_beacon_action(&mut self, targets: &[EntityId], name: &str) -> Option<ActionOutcome> {
+        match name {
+            "AddBeacon" => {
+                for &t in targets {
+                    self.flow.beacons.insert(t, true);
+                }
+            }
+            "SetCurrentBeacon" => {
+                for active in self.flow.beacons.values_mut() {
+                    *active = false;
+                }
+                for &t in targets {
+                    self.flow.beacons.insert(t, true);
+                }
+            }
+            _ => return None,
+        }
+        Some(ActionOutcome::Done)
+    }
+
+    /// `MarkFulfilled(finder)` of `CSecretEntity` (section 2.1): a second call does nothing; else
+    /// the found counter goes up. The announcement to the finder (message text, jingle) is the
+    /// presentation layer's and is not modelled.
+    fn flow_secret_action(&mut self, targets: &[EntityId], name: &str) -> Option<ActionOutcome> {
+        if name != "MarkFulfilled" {
+            return None;
+        }
+        for &t in targets {
+            let Some(found) = self.flow.secrets.get_mut(&t) else {
+                continue;
+            };
+            if *found {
+                continue;
+            }
+            *found = true;
+            self.flow.secrets_found += 1;
+        }
+        Some(ActionOutcome::Done)
+    }
+
+    /// `Start`/`Stop` of the effect entity: refused (logged by the original) when auto start is on.
+    fn flow_effect_action(&mut self, targets: &[EntityId], name: &str) -> Option<ActionOutcome> {
+        let state = match name {
+            "Start" => EffectState::Started,
+            "Stop" => EffectState::Stopped,
+            _ => return None,
+        };
+        for &t in targets {
+            if self.flow.effect_auto.get(&t).copied().unwrap_or(false) {
+                continue;
+            }
+            self.flow.effects.insert(t, state);
+        }
+        Some(ActionOutcome::Done)
+    }
+
+    /// `PlayOnce`/`PlayLooping`/`Stop`/`StopLooping` of the static sound: refused when autoplay
+    /// is on. `StopLooping` only ends a looping sound.
+    fn flow_sound_action(&mut self, targets: &[EntityId], name: &str) -> Option<ActionOutcome> {
+        if !matches!(name, "PlayOnce" | "PlayLooping" | "Stop" | "StopLooping") {
+            return None;
+        }
+        for &t in targets {
+            if self.flow.sound_auto.get(&t).copied().unwrap_or(false) {
+                continue;
+            }
+            let mode = self.flow.sounds.entry(t).or_default();
+            match name {
+                "PlayOnce" => *mode = StaticSoundMode::Once,
+                "PlayLooping" => *mode = StaticSoundMode::Looping,
+                "Stop" => *mode = StaticSoundMode::Stopped,
+                _ => {
+                    if *mode == StaticSoundMode::Looping {
+                        *mode = StaticSoundMode::Stopped;
+                    }
+                }
+            }
+        }
+        Some(ActionOutcome::Done)
+    }
+
+    /// `SayNetricsa`/`SayPlayer`/`SayPuppet`/`ShowNetricsaIcon`/`HideNetricsaIcon` on a player.
+    fn flow_player_action(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+        args: &[MacroValue],
+    ) -> Option<ActionOutcome> {
+        let speaker = match name {
+            "SayNetricsa" => Some(Speaker::Netricsa),
+            "SayPlayer" => Some(Speaker::Player),
+            "SayPuppet" => Some(Speaker::Puppet),
+            "ShowNetricsaIcon" | "HideNetricsaIcon" => None,
+            _ => return None,
+        };
+        for &t in targets {
+            if let Some(speaker) = speaker {
+                // `(sound, text, stay)`: the sound may be absent (`NULL`).
+                let sound = args
+                    .first()
+                    .and_then(MacroValue::as_str)
+                    .map(str::to_string);
+                let text = args
+                    .get(1)
+                    .and_then(MacroValue::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let stay = args
+                    .get(2)
+                    .and_then(MacroValue::number)
+                    .map_or(0.0, |v| v as f32);
+                if self.flow.messages.len() >= MAX_PENDING_MESSAGES {
+                    self.flow.messages.remove(0);
+                }
+                self.flow.messages.push(ScriptMessage {
+                    player: t,
+                    speaker,
+                    sound,
+                    text,
+                    stay,
+                });
+            } else if name == "ShowNetricsaIcon" {
+                self.flow.icon_shown.insert(t);
+            } else {
+                self.flow.icon_shown.remove(&t);
+            }
+        }
+        Some(ActionOutcome::Done)
+    }
+
+    // ---- what the rest of the game reads -------------------------------------------------
+
+    /// A mission objective's state and slot (`None` for any other entity).
+    #[must_use]
+    pub fn objective(&self, id: EntityId) -> Option<Objective> {
+        self.flow.objectives.get(&id).copied()
+    }
+
+    /// Every objective that is not in state 0, by slot (largest first, the Netricsa page's own
+    /// order, `secrets-objectives-beacons.md` section 3.3).
+    #[must_use]
+    pub fn listed_objectives(&self) -> Vec<(EntityId, Objective)> {
+        let mut v: Vec<_> = self
+            .flow
+            .objectives
+            .iter()
+            .filter(|(_, o)| o.state != ObjectiveState::None)
+            .map(|(&id, &o)| (id, o))
+            .collect();
+        v.sort_by_key(|a| std::cmp::Reverse(a.1.slot));
+        v
+    }
+
+    /// Whether a navigation beacon is active.
+    #[must_use]
+    pub fn beacon_active(&self, id: EntityId) -> bool {
+        self.flow.beacons.get(&id).copied().unwrap_or(false)
+    }
+
+    /// Every active beacon (`SetCurrentBeacon` leaves at most the beacons `AddBeacon` added).
+    pub fn active_beacons(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.flow
+            .beacons
+            .iter()
+            .filter(|(_, a)| **a)
+            .map(|(&id, _)| id)
+    }
+
+    /// `gs_ctSecrets`: how many secrets scripts marked fulfilled.
+    #[must_use]
+    pub const fn secrets_found(&self) -> u32 {
+        self.flow.secrets_found
+    }
+
+    /// How many secrets this level has (the total the found counter is shown against).
+    #[must_use]
+    pub fn secrets_total(&self) -> usize {
+        self.flow.secrets.len()
+    }
+
+    /// An effect entity's state, if `id` is one.
+    #[must_use]
+    pub fn effect_state(&self, id: EntityId) -> Option<EffectState> {
+        self.flow.effects.get(&id).copied()
+    }
+
+    /// A static sound entity's last command, if `id` is one.
+    #[must_use]
+    pub fn static_sound_mode(&self, id: EntityId) -> Option<StaticSoundMode> {
+        self.flow.sounds.get(&id).copied()
+    }
+
+    /// Whether `EnableUsage` switched usage on for `id` (and `DisableUsage` has not since).
+    #[must_use]
+    pub fn usage_enabled(&self, id: EntityId) -> bool {
+        self.flow.usage.contains(&id)
+    }
+
+    /// The lines scripts made players say since the last [`Self::take_script_messages`].
+    #[must_use]
+    pub fn script_messages(&self) -> &[ScriptMessage] {
+        &self.flow.messages
+    }
+
+    /// Take the pending lines (the HUD layer shows them).
+    pub fn take_script_messages(&mut self) -> Vec<ScriptMessage> {
+        std::mem::take(&mut self.flow.messages)
+    }
+
+    /// Whether `player`'s Netricsa icon is shown right now.
+    #[must_use]
+    pub fn netricsa_icon_shown(&self, player: EntityId) -> bool {
+        self.flow.icon_shown.contains(&player)
+    }
+}
+
+#[cfg(test)]
+#[path = "entities_level_flow_tests.rs"]
+mod tests;
