@@ -7,24 +7,58 @@
 //! `UnregisterCustomDetection`, the `GetLastActivator` query) act on this world's
 //! [`TriggerRouter`]; `Send event` goes out through the same router as a delayed-by-zero
 //! [`GameEvent::Named`], so a script's event reaches other scripts' handlers through exactly the
-//! path a detector's own `Activated` does. Everything else is counted as unsupported by the
-//! runtime ([`crate::macros::MacroRuntime::unsupported`]).
+//! path a detector's own `Activated` does. **T09-072** adds the spawner commands
+//! (`SpawnSimple`/`SpawnGroup`/`SpawnMaintainGroup`/`RespawnByGroup`/`SpawnOne` as actions,
+//! `GetLastSpawned`/`SpawnOne` as calls, `docs/re/level-logic-api.md`'s own "action"/"action
+//! (async)"/"call" tables) the same way, on [`GameplayWorld`]'s own spawner methods (T09-018,
+//! T09-074). Everything else is counted as unsupported by the runtime
+//! ([`crate::macros::MacroRuntime::unsupported`]).
+//!
+//! ## Replacing the auto-trigger stopgap (T09-072)
+//!
+//! T09-018 started every recognised spawner's Simple procedure right away, since nothing read a
+//! script at all yet. Now that scripts can start a spawner themselves,
+//! [`GameplayWorld::auto_trigger_unreferenced_spawners`] (called once, from
+//! [`GameplayWorld::boot_macros`], after the chapter boot's own script-driven spawns have run)
+//! starts the Simple procedure only for a spawner **no loaded script ever names** in one of the
+//! five spawn commands — [`GameplayWorld::spawners_referenced`]'s own static walk of every
+//! pending macro instance's program (`ObjExpr::This`/`ObjExpr::Var` targets only: a target built
+//! from a call's own result, or bound through a second instance's `Run`, is not resolved
+//! statically and such a spawner is — safely, not silently — still auto-triggered, same as an
+//! unreferenced one, rather than risk leaving it unstarted). [`GameplayWorld::spawners_auto_triggered`]
+//! reports how many that was, for the data-gated check that this never leaves a level with
+//! spawners wholly idle.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ss2_sim::wld_macro::{Binding, MacroProgram, ProgramRef, macro_program_file, macro_world};
+use ss2_sim::wld_macro::{
+    Binding, BoolExpr, MacroBlock, MacroProgram, MacroStatement, ObjExpr, ProgramRef,
+    macro_program_file, macro_world,
+};
 use ss2_sim::{EntityId, SpawnReport};
 use ss2_vfs::{Vfs, VfsPath};
 
 use super::{GameplayWorld, TRIGGER_TICK_HZ};
 use crate::macros::{ActionOutcome, MacroHost, MacroLoadReport, MacroRuntime, MacroValue};
-use crate::triggers::{GameEvent, TriggerRouter};
+use crate::triggers::GameEvent;
 
 /// Most rounds of "deliver the router's events to the scripts, run what they woke, deliver the
 /// events those sent" in one tick, so a chain of `Send event`s settles within the frame without
 /// an endless ping-pong between two scripts hanging it.
 pub const MAX_EVENT_ROUNDS: usize = 16;
+
+/// The five script commands that can start a spawner's own procedure (`docs/re/
+/// spawner-state-machine.md` section 4) — `GetLastSpawned` is deliberately not here: it only
+/// reads a spawner, so a script that calls nothing else on one does not keep this module from
+/// starting it itself ([`GameplayWorld::spawners_referenced`]).
+const SPAWNER_START_COMMANDS: [&str; 5] = [
+    "SpawnSimple",
+    "SpawnGroup",
+    "SpawnMaintainGroup",
+    "RespawnByGroup",
+    "SpawnOne",
+];
 
 /// Where a pending macro entity's program is.
 #[derive(Clone, Debug)]
@@ -43,36 +77,41 @@ pub(super) struct PendingMacro {
     vars: BTreeMap<String, MacroValue>,
 }
 
-/// The interpreter's view of this world (module docs).
+/// The interpreter's view of this world: the whole [`GameplayWorld`], not only its
+/// [`crate::triggers::TriggerRouter`] (T09-072 needs the spawner methods too) — safe to hold
+/// alongside a `self.macros.something(&mut host)` call only because every caller below first
+/// moves `self.macros` out into a local with [`std::mem::replace`], so `host`'s borrow of `self`
+/// no longer overlaps it.
 struct WorldHost<'a> {
-    triggers: &'a mut TriggerRouter,
+    world: &'a mut GameplayWorld,
 }
 
-impl MacroHost for WorldHost<'_> {
-    fn action(&mut self, target: &MacroValue, name: &str, args: &[MacroValue]) -> ActionOutcome {
-        let targets = target.entities();
-        let detectors =
-            !targets.is_empty() && targets.iter().all(|&t| self.triggers.area(t).is_some());
-        if !detectors {
-            return ActionOutcome::Unsupported;
-        }
+impl WorldHost<'_> {
+    /// `Recharge`/`Deactivate`/`(Un)RegisterCustomDetection` on every one of `targets` (all
+    /// already checked to be detector areas by [`Self::action`]).
+    fn detector_action(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+        args: &[MacroValue],
+    ) -> ActionOutcome {
         let arg_entities: Vec<EntityId> = args.iter().flat_map(MacroValue::entities).collect();
-        for t in targets {
+        for &t in targets {
             match name {
                 "Recharge" => {
-                    self.triggers.recharge(t);
+                    let _ = self.world.triggers.recharge(t);
                 }
                 "Deactivate" => {
-                    self.triggers.deactivate(t);
+                    let _ = self.world.triggers.deactivate(t);
                 }
                 "RegisterCustomDetection" => {
                     for &e in &arg_entities {
-                        self.triggers.register_custom(t, e);
+                        self.world.triggers.register_custom(t, e);
                     }
                 }
                 "UnregisterCustomDetection" => {
                     for &e in &arg_entities {
-                        self.triggers.unregister_custom(t, e);
+                        self.world.triggers.unregister_custom(t, e);
                     }
                 }
                 _ => return ActionOutcome::Unsupported,
@@ -81,8 +120,65 @@ impl MacroHost for WorldHost<'_> {
         ActionOutcome::Done
     }
 
+    /// `SpawnSimple`/`SpawnGroup`/`SpawnMaintainGroup`/`RespawnByGroup`/`SpawnOne` as a fire-and-
+    /// forget action (`docs/re/level-logic-api.md`'s own "action"/"action (async)" tables — a
+    /// script that does not keep `SpawnOne`'s own return value calls it this way) on every one of
+    /// `targets` (all already checked to be recognised spawners by [`Self::action`]). Whether
+    /// the script used a plain or an `Async` action makes no difference here: none of these ever
+    /// has to suspend a thread (module docs on [`crate::macros::ActionOutcome::Yield`]), so this
+    /// always returns [`ActionOutcome::Done`] once the name itself is recognised.
+    fn spawner_action(&mut self, targets: &[EntityId], name: &str) -> ActionOutcome {
+        if !SPAWNER_START_COMMANDS.contains(&name) {
+            return ActionOutcome::Unsupported;
+        }
+        let effective = self.world.spawn_effective;
+        for &t in targets {
+            match name {
+                "SpawnSimple" => {
+                    let _ = self.world.trigger_spawner_simple(t, &effective);
+                }
+                "SpawnGroup" => {
+                    let _ = self.world.trigger_spawner_group(t, &effective);
+                }
+                "SpawnMaintainGroup" => {
+                    let _ = self.world.trigger_spawner_maintain_group(t, &effective);
+                }
+                "RespawnByGroup" => {
+                    let _ = self.world.trigger_spawner_respawn_by_group(t, &effective);
+                }
+                "SpawnOne" => {
+                    let _ = self.world.trigger_spawner_spawn_one(t);
+                }
+                _ => unreachable!("checked by SPAWNER_START_COMMANDS above"),
+            }
+        }
+        ActionOutcome::Done
+    }
+}
+
+impl MacroHost for WorldHost<'_> {
+    fn action(&mut self, target: &MacroValue, name: &str, args: &[MacroValue]) -> ActionOutcome {
+        let targets = target.entities();
+        if targets.is_empty() {
+            return ActionOutcome::Unsupported;
+        }
+        if targets
+            .iter()
+            .all(|&t| self.world.triggers.area(t).is_some())
+        {
+            return self.detector_action(&targets, name, args);
+        }
+        if targets
+            .iter()
+            .all(|&t| self.world.spawner_setups.contains_key(&t))
+        {
+            return self.spawner_action(&targets, name);
+        }
+        ActionOutcome::Unsupported
+    }
+
     fn send_event(&mut self, object: Option<EntityId>, name: &str) {
-        self.triggers.send_after(
+        self.world.triggers.send_after(
             GameEvent::Named {
                 name: name.to_string(),
                 object,
@@ -100,12 +196,25 @@ impl MacroHost for WorldHost<'_> {
     ) -> Option<MacroValue> {
         match name {
             "GetLastActivator" => {
-                let area = self.triggers.area(target.entity()?)?;
+                let area = self.world.triggers.area(target.entity()?)?;
                 Some(
                     area.last_activator
                         .map_or(MacroValue::Null, MacroValue::Entity),
                 )
             }
+            // `docs/re/level-logic-api.md`'s own "call" table: a script that keeps `SpawnOne`'s
+            // own return value calls it this way instead of (or as well as, in different places)
+            // the fire-and-forget form above.
+            "GetLastSpawned" => Some(
+                self.world
+                    .last_spawned(target.entity()?)
+                    .map_or(MacroValue::Null, MacroValue::Entity),
+            ),
+            "SpawnOne" => Some(
+                self.world
+                    .trigger_spawner_spawn_one(target.entity()?)
+                    .map_or(MacroValue::Null, MacroValue::Entity),
+            ),
             _ => None,
         }
     }
@@ -270,43 +379,53 @@ impl GameplayWorld {
     }
 
     /// The chapter boot (`crate::macros` module docs): add every pending instance with a program,
-    /// in entity order, and run each once. Later calls do nothing.
+    /// in entity order, and run each once. Later calls do nothing. **T09-072**: afterwards,
+    /// `Self::auto_trigger_unreferenced_spawners` starts every recognised spawner no loaded
+    /// script's own program ever names in one of the five spawn commands (module docs on
+    /// `Self::spawners_referenced`) — this replaces T09-018's own "trigger every spawner"
+    /// stopgap, now that a script can actually start one itself.
     pub fn boot_macros(&mut self) {
         if self.macros.booted() {
             return;
         }
+        // Computed from `self.macro_pending` before the loop below consumes it.
+        let referenced = self.spawners_referenced();
         for p in std::mem::take(&mut self.macro_pending) {
             if let PendingProgram::Ready(program) = p.program {
                 self.macros
                     .add_instance(p.entity, program, &p.function, p.vars);
             }
         }
-        let mut host = WorldHost {
-            triggers: &mut self.triggers,
-        };
-        self.macros.boot(&mut host);
+        // `self.macros` is moved out so `host` can borrow the rest of `self` (module docs on
+        // `WorldHost`); every spawner/trigger field it touches is disjoint from this one.
+        let mut macros = std::mem::replace(&mut self.macros, MacroRuntime::new(TRIGGER_TICK_HZ));
+        let mut host = WorldHost { world: self };
+        macros.boot(&mut host);
+        self.macros = macros;
         self.pump_macro_events();
+        self.auto_trigger_unreferenced_spawners(&referenced);
     }
 
     /// Advance the scripts by `dt` (their think queue and condition polls), then settle the events
     /// they sent ([`MAX_EVENT_ROUNDS`]).
     pub(super) fn think_macros(&mut self, dt: f32) {
-        let mut host = WorldHost {
-            triggers: &mut self.triggers,
-        };
-        self.macros.think(dt, &mut host);
+        let mut macros = std::mem::replace(&mut self.macros, MacroRuntime::new(TRIGGER_TICK_HZ));
+        let mut host = WorldHost { world: self };
+        macros.think(dt, &mut host);
+        self.macros = macros;
         self.pump_macro_events();
     }
 
-    /// One named event to the scripts (from `classify_delivered`).
+    /// One named event to the scripts (from `classify_delivered`, or a spawner's own
+    /// `Self::raise_spawner_event`).
     pub(super) fn deliver_macro_event(&mut self, name: &str, object: Option<EntityId>) {
         if !self.macros.booted() {
             return;
         }
-        let mut host = WorldHost {
-            triggers: &mut self.triggers,
-        };
-        self.macros.deliver_event(name, object, &mut host);
+        let mut macros = std::mem::replace(&mut self.macros, MacroRuntime::new(TRIGGER_TICK_HZ));
+        let mut host = WorldHost { world: self };
+        macros.deliver_event(name, object, &mut host);
+        self.macros = macros;
     }
 
     fn pump_macro_events(&mut self) {
@@ -316,6 +435,188 @@ impl GameplayWorld {
                 return;
             }
             self.classify_delivered(&report.delivered);
+        }
+    }
+
+    /// Every spawner this world recognises that some pending macro instance's own program names,
+    /// anywhere in any of its functions or `On` handlers, as the target of one of the five spawn
+    /// commands ([`SPAWNER_START_COMMANDS`]) — a static best-effort walk (module docs on
+    /// [`WorldHost`]'s "Replacing the auto-trigger stopgap" section): only an `ObjExpr::This` or
+    /// an `ObjExpr::Var` bound in that same instance's own variables resolves to an entity; a
+    /// target built some other way (a call's result, an argument, a second instance reached
+    /// through `Run`) is not resolved and such a spawner stays in the "unreferenced" set that
+    /// `Self::auto_trigger_unreferenced_spawners` starts itself — safe, since starting a
+    /// spawner that was already running from a script does nothing (every `trigger_spawner_*`
+    /// refuses an already-running one).
+    fn spawners_referenced(&self) -> BTreeSet<EntityId> {
+        let mut out = BTreeSet::new();
+        for p in &self.macro_pending {
+            let PendingProgram::Ready(program) = &p.program else {
+                continue;
+            };
+            for f in &program.functions {
+                walk_block(&f.body, p.entity, &p.vars, &mut out);
+                for h in &f.handlers {
+                    walk_block(&h.body, p.entity, &p.vars, &mut out);
+                }
+            }
+        }
+        out.retain(|e| self.spawner_setups.contains_key(e));
+        out
+    }
+
+    /// Start the **Simple** procedure (T09-018's own stopgap, module docs on [`Self::boot_macros`])
+    /// for every recognised spawner not in `referenced`, and record how many that was
+    /// ([`Self::spawners_auto_triggered`]).
+    fn auto_trigger_unreferenced_spawners(&mut self, referenced: &BTreeSet<EntityId>) {
+        let effective = self.spawn_effective;
+        let ids: Vec<EntityId> = self
+            .spawner_ids()
+            .filter(|id| !referenced.contains(id))
+            .collect();
+        self.spawners_auto_triggered = ids.len();
+        for id in ids {
+            self.trigger_spawner_simple(id, &effective);
+        }
+    }
+}
+
+/// `object`'s entity, resolved only for the two forms [`GameplayWorld::spawners_referenced`]
+/// can know statically: `This` (`this`) and a bound variable (`vars`). Anything else (a call's
+/// result, an argument, arithmetic, …) is simply not resolved.
+fn resolve_static_target(
+    object: &ObjExpr,
+    this: EntityId,
+    vars: &BTreeMap<String, MacroValue>,
+) -> Option<EntityId> {
+    match object {
+        ObjExpr::This => Some(this),
+        ObjExpr::Var(name) => vars.get(name).and_then(MacroValue::entity),
+        _ => None,
+    }
+}
+
+/// Walk every [`ObjExpr`] nested inside `expr` (a call's own object, an assignment's value,
+/// arithmetic's operands, negation) for a [`SPAWNER_START_COMMANDS`] call, recording its
+/// statically resolved target in `out`.
+fn walk_obj_expr(
+    expr: &ObjExpr,
+    this: EntityId,
+    vars: &BTreeMap<String, MacroValue>,
+    out: &mut BTreeSet<EntityId>,
+) {
+    match expr {
+        ObjExpr::Call { object, name, .. } => {
+            if SPAWNER_START_COMMANDS.contains(&name.as_str())
+                && let Some(o) = object.as_deref()
+                && let Some(t) = resolve_static_target(o, this, vars)
+            {
+                out.insert(t);
+            }
+            if let Some(o) = object {
+                walk_obj_expr(o, this, vars, out);
+            }
+        }
+        ObjExpr::Assign { value, .. } => walk_obj_expr(value, this, vars, out),
+        ObjExpr::Arith { left, right, .. } => {
+            walk_obj_expr(left, this, vars, out);
+            walk_obj_expr(right, this, vars, out);
+        }
+        ObjExpr::Neg(a) => walk_obj_expr(a, this, vars, out),
+        ObjExpr::Var(_)
+        | ObjExpr::This
+        | ObjExpr::Null
+        | ObjExpr::Float(_)
+        | ObjExpr::Int(_)
+        | ObjExpr::Str(_) => {}
+    }
+}
+
+/// Walk every [`ObjExpr`] nested inside a [`BoolExpr`] (a comparison's sides, an object
+/// condition, an event's own object expressions, …) the same way as [`walk_obj_expr`].
+fn walk_bool_expr(
+    expr: &BoolExpr,
+    this: EntityId,
+    vars: &BTreeMap<String, MacroValue>,
+    out: &mut BTreeSet<EntityId>,
+) {
+    match expr {
+        BoolExpr::Object(o) => walk_obj_expr(o, this, vars, out),
+        BoolExpr::Compare { left, right, .. } => {
+            walk_obj_expr(left, this, vars, out);
+            walk_obj_expr(right, this, vars, out);
+        }
+        BoolExpr::Not(a) | BoolExpr::Every(a) => walk_bool_expr(a, this, vars, out),
+        BoolExpr::Counter { inner, .. } => walk_bool_expr(inner, this, vars, out),
+        BoolExpr::Or(a, b) | BoolExpr::And(a, b) | BoolExpr::AndThen(a, b) => {
+            walk_bool_expr(a, this, vars, out);
+            walk_bool_expr(b, this, vars, out);
+        }
+        BoolExpr::Event { events, .. } => {
+            for (o, _) in events {
+                walk_obj_expr(o, this, vars, out);
+            }
+        }
+        BoolExpr::Time(e) => walk_obj_expr(e, this, vars, out),
+        BoolExpr::True | BoolExpr::False => {}
+    }
+}
+
+/// Walk every statement of `block` (recursing into every nested block: `If`/`else If`/`else`,
+/// `foreach`, `for`, a bare `{ … }`) collecting a [`SPAWNER_START_COMMANDS`] action's own
+/// statically resolved target into `out`, and every nested expression the same way.
+fn walk_block(
+    block: &MacroBlock,
+    this: EntityId,
+    vars: &BTreeMap<String, MacroValue>,
+    out: &mut BTreeSet<EntityId>,
+) {
+    for stmt in &block.statements {
+        match stmt {
+            MacroStatement::Action { object, name, .. } => {
+                if SPAWNER_START_COMMANDS.contains(&name.as_str())
+                    && let Some(t) = resolve_static_target(object, this, vars)
+                {
+                    out.insert(t);
+                }
+                walk_obj_expr(object, this, vars, out);
+            }
+            MacroStatement::Wait(c) => walk_bool_expr(c, this, vars, out),
+            MacroStatement::Assign { value, .. } => walk_obj_expr(value, this, vars, out),
+            MacroStatement::SendEvent { object, .. } => walk_obj_expr(object, this, vars, out),
+            MacroStatement::If { clauses, otherwise } => {
+                for (c, b) in clauses {
+                    walk_bool_expr(c, this, vars, out);
+                    walk_block(b, this, vars, out);
+                }
+                if let Some(b) = otherwise {
+                    walk_block(b, this, vars, out);
+                }
+            }
+            MacroStatement::Run { object, .. } => walk_obj_expr(object, this, vars, out),
+            MacroStatement::Foreach { body, .. } => walk_block(body, this, vars, out),
+            MacroStatement::For {
+                init,
+                condition,
+                step,
+                body,
+            } => {
+                walk_obj_expr(init, this, vars, out);
+                walk_bool_expr(condition, this, vars, out);
+                walk_obj_expr(step, this, vars, out);
+                walk_block(body, this, vars, out);
+            }
+            MacroStatement::Print { value, .. } => {
+                if let Some(v) = value {
+                    walk_obj_expr(v, this, vars, out);
+                }
+            }
+            MacroStatement::Block(b) => walk_block(b, this, vars, out),
+            MacroStatement::VarHint { .. }
+            | MacroStatement::Break
+            | MacroStatement::ExitThread
+            | MacroStatement::ExitAllThreads
+            | MacroStatement::Error => {}
         }
     }
 }
