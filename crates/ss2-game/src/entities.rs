@@ -76,6 +76,8 @@ use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Mod
 use crate::enemy_attacks::{self, EnemyAttackCounts, EnemyAttackProfile};
 use crate::items::{self, ItemEffect, PickedUp, PlayerPickups};
 use crate::kill_score;
+#[cfg(test)]
+use crate::macros::MacroValue;
 use crate::macros::{MacroLoadReport, MacroRuntime};
 use crate::player::PlayerVitals;
 use crate::projectile::{DamageHit, DamageTarget, TargetId};
@@ -143,6 +145,73 @@ impl Alignment {
         }
     }
 }
+
+// ---- T09-071: the player as a script-visible entity ---------------------------------------
+// `docs/re/players-session-classes.md` section 5.1 (the game info entity's 17 player slots),
+// `docs/re/level-logic-api.md` (`GetClosestPlayer`/`GetAllPlayersInRange`/`GetCharacters`/
+// `IsInside`/`GetLastActivator`). The player (`crate::play::PlaySession`'s own walker/vitals,
+// module docs there) is not a spawned [`EntityId`] at all — none of the original's own player
+// classes appear in any `.wld` either (`players-session-classes.md` section 1: "created at run
+// time by the game") — so this module reserves a small, fixed range of [`EntityId`]s for it
+// instead of spawning anything.
+
+/// Player slots this engine reserves (`players-session-classes.md` section 5.1: "up to 17 player
+/// slots"); multiplayer-ready even though single player only ever fills slot 0
+/// ([`GameplayWorld::sync_player`]).
+pub const MAX_PLAYER_SLOTS: u32 = 17;
+
+/// `slot`'s own [`EntityId`] (T09-071). **Chosen**: indices counting down from
+/// `u32::MAX - 1` (generation `0`) — [`EntityId::NULL`] is `(u32::MAX, u32::MAX)`, and a
+/// spawned entity's own index is allocated from `0` up by [`EntityModel`] (module docs on
+/// `GameplayWorld::build_puppet_runtime`'s own `TargetId` offset make the same point for a
+/// different id space), so with at most [`MAX_PLAYER_SLOTS`] reserved this way a player's id can
+/// never collide with a real spawned entity's own slot for any level this engine could plausibly
+/// load. Not a reading: the original has no notion of a player "entity id" a script could name at
+/// all, only `CPlayerPuppetEntity` handles the engine creates itself.
+///
+/// # Panics
+/// If `slot >= MAX_PLAYER_SLOTS` (a caller's own bug, not reachable through any public API below).
+#[must_use]
+pub fn player_entity_id(slot: u32) -> EntityId {
+    assert!(slot < MAX_PLAYER_SLOTS, "player slot {slot} out of range");
+    EntityId::new(u32::MAX - 1 - slot, 0)
+}
+
+/// Whether `id` is one [`player_entity_id`] could have produced, and if so which slot.
+#[must_use]
+pub fn player_slot_of(id: EntityId) -> Option<u32> {
+    if id.generation() != 0 {
+        return None;
+    }
+    let index = id.index();
+    if !(u32::MAX - MAX_PLAYER_SLOTS..=u32::MAX - 1).contains(&index) {
+        return None;
+    }
+    Some(u32::MAX - 1 - index)
+}
+
+/// A player as scripts see it (T09-071), kept in sync every tick from
+/// [`crate::play::PlaySession`]'s own walker/vitals ([`GameplayWorld::sync_player`]): position,
+/// whether they are alive and their current health — exactly the three things the roadmap line
+/// asks for, no more (no armour/weapons/name: nothing reads those through a macro call yet).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerRecord {
+    /// Where the player is this tick (`PlaySession::feet`: the walker's own ground position,
+    /// the same point [`GameplayWorld::think_triggers`] already tested against trigger areas
+    /// before this task).
+    pub position: Vec3,
+    /// [`crate::player::PlayerVitals::is_alive`].
+    pub alive: bool,
+    /// [`crate::player::PlayerVitals::health`].
+    pub health: f32,
+}
+
+/// The two names the original's own player puppet is known by (`players-session-classes.md`
+/// section 1: `CPlayerPuppetEntity` exported, `SPlayerPuppetEntity` the twin a script's own
+/// `className` string would name) — [`GameplayWorld::characters`]'s own simple class filter for a
+/// player (module docs there: real class-derivation only applies to a spawned puppet, since the
+/// player is never spawned through the entity model at all).
+const PLAYER_CLASS_NAMES: [&str; 2] = ["CPlayerPuppetEntity", "SPlayerPuppetEntity"];
 
 /// The armour-absorption split (`docs/re/puppet-damage.md`, module docs): mutates `health` and
 /// `armor` in place, returns whether the target is now dead (health at or below zero). `amount`
@@ -788,6 +857,9 @@ pub struct GameClasses {
     pub detector: ClassId,
     /// `SSpawnerEntity` (T09-018, `docs/re/mechanism-classes-spawners.md`): the level's spawners.
     pub spawner: ClassId,
+    /// `SLocatorEntity` (T09-071, `docs/re/mechanism-classes-triggers.md`): the level's named
+    /// volumes, `IsInside`'s own real target.
+    pub locator: ClassId,
 }
 
 fn base_desc(name: &str) -> ClassDesc {
@@ -996,6 +1068,24 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
         classes.register(spec)?
     };
 
+    // T09-071 (`docs/re/mechanism-classes-triggers.md`: "a named volume (box or sphere) that
+    // scripts query: `IsInside`"): `ep_bSphere` is a plain scalar the generic binding machinery
+    // reads straight off the record; `ep_vStretch` (a `Vector3f`, module docs on
+    // `locator_stretch_from_record`) is read directly from the raw record in `spawn_records`
+    // below, same reason as the detector's own primitive shape just above. Every one of the
+    // retail data's 17 placements has a null `en_penParent`
+    // (`docs/re/wld-entity-schema.md`'s `SLocatorEntity.en_penParent`: "null x17"), so this slice
+    // never has to follow a parent's own placement (`CLocatorEntity::OnUpdate`, not modelled).
+    let locator = {
+        let desc =
+            base_desc("SLocatorEntity").property(PropertyDesc::new("sphere", PropertyType::Bool));
+        let spec = bind_common(ClassSpec::new(desc)).bind(
+            "sphere",
+            MemberKey::named("CLocatorProperties", "ep_bSphere"),
+        );
+        classes.register(spec)?
+    };
+
     // T09-018 (`docs/re/mechanism-classes-spawners.md` section 2): `SSpawnerEntity` has no
     // editor property record of its own (`wld_records` module docs: "spawners ... have only
     // [the entity object's members]") — the design numbers below are the entity's own runtime
@@ -1035,6 +1125,7 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
         item,
         detector,
         spawner,
+        locator,
     })
 }
 
@@ -1058,6 +1149,71 @@ fn detector_radius_from_record(record: &Record) -> Option<f32> {
             _ => None,
         })
         .filter(|r| r.is_finite() && *r > 0.0)
+}
+
+/// `CLocatorProperties.ep_vStretch` (T09-071, `docs/re/wld-entity-schema.md`: a `Vector3f`, whose
+/// own sub-members are named `"1"`/`"2"`/`"3"` for x/y/z, `ss2_format_wld`'s own `Vector3f`
+/// layout) — the half-extents of the locator's own box (or, for a sphere locator, read as a
+/// single radius, module docs on [`LocatorVolume::contains`]). `None` when the record has no such
+/// member or it does not parse as a `Vector3f`, so the caller falls back to
+/// [`DEFAULT_LOCATOR_STRETCH`].
+fn locator_stretch_from_record(record: &Record) -> Option<Vec3> {
+    let RecordValue::Struct(members) =
+        record.find(&MemberKey::named("CLocatorProperties", "ep_vStretch"))?
+    else {
+        return None;
+    };
+    let axis = |name: &str| {
+        members
+            .iter()
+            .find(|m| m.name == name)
+            .and_then(|m| match &m.value {
+                RecordValue::Float(f) => Some(*f as f32),
+                RecordValue::Int(i) => Some(*i as f32),
+                _ => None,
+            })
+    };
+    Some(Vec3::new(axis("1")?, axis("2")?, axis("3")?))
+}
+
+/// **Chosen** (like [`crate::triggers::DEFAULT_TRIGGER_RADIUS`]): a locator record with no usable
+/// `ep_vStretch` gets a small box rather than a zero-size point nothing could ever be "inside".
+const DEFAULT_LOCATOR_STRETCH: Vec3 = Vec3::new(1.5, 1.5, 1.5);
+
+/// `SLocatorEntity` (T09-071, `docs/re/mechanism-classes-triggers.md`): a named volume `IsInside`
+/// tests a point against. **Not modelled**: the real test is against an *oriented* box (the
+/// locator's own rotation) and can test an entity's own bounding box, not only its centre point
+/// (module docs on [`LocatorVolume::contains`]) — this slice tests the world-axis-aligned box (or
+/// sphere) at the locator's own placement against a single point instead, close enough for every
+/// retail placement this task could check and simple, per the roadmap line's own framing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LocatorVolume {
+    /// The volume's own placement (this entity's world position; `en_penParent` is null in every
+    /// retail placement, module docs on [`register`]'s own locator section, so this is never
+    /// stale).
+    pub position: Vec3,
+    /// Half-extents of the box (`ep_vStretch`), or, when [`Self::sphere`], the sphere's own
+    /// radius is [`Self::stretch`]'s largest component (**Chosen**: `ep_vStretch` is a vector
+    /// even for a sphere locator, and nothing read says which axis is "the" radius).
+    pub stretch: Vec3,
+    /// `ep_bSphere`.
+    pub sphere: bool,
+}
+
+impl LocatorVolume {
+    /// `IsInside`: whether `point` is inside this volume (module docs on what is simplified).
+    #[must_use]
+    pub fn contains(&self, point: Vec3) -> bool {
+        let d = point - self.position;
+        if self.sphere {
+            let radius = self.stretch.x.max(self.stretch.y).max(self.stretch.z);
+            d.length() <= radius
+        } else {
+            d.x.abs() <= self.stretch.x
+                && d.y.abs() <= self.stretch.y
+                && d.z.abs() <= self.stretch.z
+        }
+    }
 }
 
 /// Why a level's gameplay entities could not be spawned.
@@ -1146,6 +1302,14 @@ pub struct GameplayWorld {
     /// commands — T09-018's own "trigger every spawner" stopgap, now scoped to only the spawners
     /// a script could never reach (module docs on [`Self::spawners_auto_triggered`] the getter).
     spawners_auto_triggered: usize,
+    /// Every player this engine currently tracks (T09-071, [`player_entity_id`] module docs),
+    /// kept fresh by [`Self::sync_player`] every tick — empty until the first call, so a
+    /// `GameplayWorld` nothing has wired a `PlaySession` into (most tests) answers every player
+    /// query with "no players" rather than a stale or invented one.
+    players: BTreeMap<EntityId, PlayerRecord>,
+    /// Every spawned `SLocatorEntity` (T09-071, [`LocatorVolume`] module docs): `IsInside`'s own
+    /// real target.
+    locators: BTreeMap<EntityId, LocatorVolume>,
 }
 
 /// The fixed tick rate [`TriggerRouter::think`]/[`TriggerRouter::send_after`] convert a delay's
@@ -1194,6 +1358,8 @@ impl GameplayWorld {
             )
             .expect("1 player at the default difficulty, with no co-op scaling, is always valid"),
             spawners_auto_triggered: 0,
+            players: BTreeMap::new(),
+            locators: BTreeMap::new(),
         }
     }
 
@@ -1421,6 +1587,40 @@ impl GameplayWorld {
             area.players_only = players_only;
             area.custom = custom;
             self.triggers.add_area(id, area);
+        }
+        // T09-071 (`docs/re/mechanism-classes-triggers.md`): collect every spawned
+        // `SLocatorEntity` into [`Self::locators`] — `IsInside`'s own real target (module docs on
+        // `LocatorVolume`/`register`'s own locator section).
+        let locator_class = self.classes.locator;
+        for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
+            let Some(id) = id else { continue };
+            let is_locator = self
+                .model
+                .world()
+                .class_of(id)
+                .is_ok_and(|c| registry.is_a(c, locator_class));
+            if !is_locator {
+                continue;
+            }
+            let transform = self
+                .model
+                .world_transform(id)
+                .unwrap_or(Transform::IDENTITY);
+            let position = Vec3::new(
+                transform.translation[0],
+                transform.translation[1],
+                transform.translation[2],
+            );
+            let sphere = matches!(self.model.get(id, "sphere"), Ok(PropertyValue::Bool(true)));
+            let stretch = locator_stretch_from_record(record).unwrap_or(DEFAULT_LOCATOR_STRETCH);
+            self.locators.insert(
+                id,
+                LocatorVolume {
+                    position,
+                    stretch,
+                    sphere,
+                },
+            );
         }
         // T09-018 (`docs/re/mechanism-classes-spawners.md`): collect every spawned `SSpawnerEntity`
         // into its own setup, ready for a script's `SpawnSimple` (`Self::trigger_spawner_simple`,
@@ -2044,8 +2244,11 @@ impl GameplayWorld {
     // `crate::triggers` module docs: design, scope, the once/multi and activator-filter rules.
 
     /// One tick of the trigger/event system (`crate::triggers::TriggerRouter::think`): tests
-    /// every normal-mode trigger area's entry against `player_position` and delivers whatever is
-    /// due (including any earlier [`Self::send_event_after`]), classifying each delivered
+    /// every normal-mode trigger area's entry against `player_position` — tagged with
+    /// [`player_entity_id`]`(0)` as its own activator, T09-071, regardless of whether a caller
+    /// ever called [`Self::sync_player`] — and every live puppet's own position (a puppet never
+    /// activates a `players_only` area, module docs on `crate::triggers`), then delivers whatever
+    /// is due (including any earlier [`Self::send_event_after`]), classifying each delivered
     /// [`GameEvent::Trigger`]'s target by class name into
     /// [`Self::trigger_unsupported_targets`] and each [`GameEvent::Named`] by its own name into
     /// [`Self::named_event_counts`]. T09-070: the first call is the chapter boot of the level's
@@ -2059,10 +2262,180 @@ impl GameplayWorld {
         }
         // T09-070: the chapter boot runs every macro entity once, before the first trigger test.
         self.boot_macros();
-        let report = self.triggers.think(dt, TRIGGER_TICK_HZ, player_position);
+        let mut touchers: Vec<(EntityId, Vec3, bool)> =
+            vec![(player_entity_id(0), player_position, true)];
+        touchers.extend(
+            self.puppets
+                .values()
+                .filter(|p| p.alive)
+                .map(|p| (p.entity, p.position, false)),
+        );
+        let report = self.triggers.think(dt, TRIGGER_TICK_HZ, &touchers);
         self.classify_delivered(&report.delivered);
         self.think_macros(dt);
         report.newly_activated
+    }
+
+    // ---- T09-071: the player as a script-visible entity ---------------------------------------
+    // module docs above `PlayerRecord`: `GetClosestPlayer`/`GetAllPlayersInRange`/`GetCharacters`/
+    // `IsInside`/`GetLastActivator` all read these.
+
+    /// Keep `slot`'s player record fresh (T09-071): called once a tick by
+    /// [`crate::play::PlaySession::update`], before [`Self::think_triggers`] (which, for slot 0,
+    /// also needs `position` to test the level's own trigger areas — passed to it separately
+    /// today, module docs there). Returns the player's own [`EntityId`] ([`player_entity_id`]).
+    pub fn sync_player(&mut self, slot: u32, position: Vec3, alive: bool, health: f32) -> EntityId {
+        let id = player_entity_id(slot);
+        self.players.insert(
+            id,
+            PlayerRecord {
+                position,
+                alive,
+                health,
+            },
+        );
+        id
+    }
+
+    /// Every player this world currently tracks, by its own [`EntityId`] (T09-071; multiplayer-
+    /// ready — single player only ever fills slot 0).
+    pub fn players(&self) -> impl Iterator<Item = (EntityId, &PlayerRecord)> + '_ {
+        self.players.iter().map(|(&id, p)| (id, p))
+    }
+
+    /// `id`'s own player record, if `id` is a currently-tracked player.
+    #[must_use]
+    pub fn player(&self, id: EntityId) -> Option<&PlayerRecord> {
+        self.players.get(&id)
+    }
+
+    /// Whether `id` names a currently-tracked player (as opposed to a puppet or any other
+    /// entity) — [`Self::characters`]'s and a caller's own quick test.
+    #[must_use]
+    pub fn is_player(&self, id: EntityId) -> bool {
+        self.players.contains_key(&id)
+    }
+
+    /// `id`'s own world position, resolved across every entity kind this slice can place: a
+    /// player ([`Self::players`]), a puppet (`Self::puppets`), a trigger area's own volume
+    /// centre, or a recognised spawner's own placement — covering the "`this`"/"the spawner
+    /// itself" bindings `GetClosestPlayer`/`GetAllPlayersInRange`/`GetCharacters`'s own
+    /// `fromEntity` argument overwhelmingly resolves to in the campaign
+    /// (`docs/re/spawner-spawn-side.md`'s own "closest player to the spawner"). `None` for any
+    /// other class (a macro entity, a chapter info, …) — module docs on
+    /// `WorldHost::call`'s own fallback to the world origin, matching
+    /// `Sam2Game.dll`'s own default-vector behaviour for an unresolvable handle (read as a
+    /// reference, not copied: `BRIEF_COMMON.md`).
+    #[must_use]
+    pub fn entity_position(&self, id: EntityId) -> Option<Vec3> {
+        self.players
+            .get(&id)
+            .map(|p| p.position)
+            .or_else(|| self.puppets.get(&id).map(|p| p.position))
+            .or_else(|| self.triggers.area(id).map(|a| a.position))
+            .or_else(|| self.spawner_setups.get(&id).map(|s| s.position))
+            .or_else(|| self.locators.get(&id).map(|l| l.position))
+    }
+
+    /// `GetClosestPlayer(fromEntity, maxDistance)` (T09-071, `docs/re/level-logic-api.md`,
+    /// `docs/re/players-session-classes.md` section 5.1 — read `CWorldInfoEntity::
+    /// GetClosestPlayer`/`samGetClosestPlayer_Native` of `Sam2Game.dll` as a reference per
+    /// `BRIEF_COMMON.md`, not copied): the player nearest to `from` whose distance is at most
+    /// `max_distance` (a non-finite or negative `max_distance` is "unlimited", the original's own
+    /// default when the script omits the argument); ties broken by ascending [`EntityId`] (the
+    /// iteration order [`Self::players`] already gives — deterministic, not a reading). `None`
+    /// when there is no tracked player within range at all.
+    #[must_use]
+    pub fn closest_player(&self, from: Vec3, max_distance: f32) -> Option<EntityId> {
+        let max_distance = if max_distance.is_finite() && max_distance >= 0.0 {
+            max_distance
+        } else {
+            f32::MAX
+        };
+        self.players
+            .iter()
+            .filter(|(_, p)| (p.position - from).length() <= max_distance)
+            .min_by(|(_, a), (_, b)| {
+                (a.position - from)
+                    .length_squared()
+                    .total_cmp(&(b.position - from).length_squared())
+            })
+            .map(|(&id, _)| id)
+    }
+
+    /// `GetAllPlayersInRange(fromEntity, maxDistance)` (T09-071, same reading as
+    /// [`Self::closest_player`]): every tracked player within `max_distance` of `from` (same
+    /// "unlimited" default), in ascending [`EntityId`] order (deterministic).
+    #[must_use]
+    pub fn players_in_range(&self, from: Vec3, max_distance: f32) -> Vec<EntityId> {
+        let max_distance = if max_distance.is_finite() && max_distance >= 0.0 {
+            max_distance
+        } else {
+            f32::MAX
+        };
+        self.players
+            .iter()
+            .filter(|(_, p)| (p.position - from).length() <= max_distance)
+            .map(|(&id, _)| id)
+            .collect()
+    }
+
+    /// `GetCharacters(className, alignment, fromEntity, range)` (T09-071, `docs/re/
+    /// level-logic-api.md`; read `CWorldInfoEntity::GetCharacters` of `Sam2Game.dll` as a
+    /// reference, not copied): every player and puppet matching every filter given —
+    /// `class_name` empty matches anything, non-empty matches a player only by
+    /// `PLAYER_CLASS_NAMES` (exact, module docs there) and a puppet by real class derivation
+    /// (`ClassRegistry::is_a`, so a superclass name still matches every subclass, same as the
+    /// original's own `mdIsDerivedFrom`); `alignment` given filters to that
+    /// [`Alignment`] exactly (a player is always [`Alignment::Good`], `crate::damage` module
+    /// docs); `from` given (`(position, max_distance)`) filters to that radius. Players first,
+    /// then puppets, each in ascending [`EntityId`] order (deterministic, not a reading — the
+    /// original returns its own internal iteration order, which this slice does not reproduce).
+    #[must_use]
+    pub fn characters(
+        &self,
+        class_name: &str,
+        alignment: Option<Alignment>,
+        from: Option<(Vec3, f32)>,
+    ) -> Vec<EntityId> {
+        let in_range = |pos: Vec3| from.is_none_or(|(from, max)| (pos - from).length() <= max);
+        let registry = self.model.world().registry();
+        let wanted_puppet_class = if class_name.is_empty() {
+            None
+        } else {
+            registry.class_id(class_name)
+        };
+        let mut out = Vec::new();
+        for (&id, p) in &self.players {
+            if !class_name.is_empty() && !PLAYER_CLASS_NAMES.contains(&class_name) {
+                continue;
+            }
+            if alignment.is_some_and(|a| a != Alignment::Good) {
+                continue;
+            }
+            if !in_range(p.position) {
+                continue;
+            }
+            out.push(id);
+        }
+        for (&id, p) in &self.puppets {
+            if !class_name.is_empty() {
+                let matches = self.model.world().class_of(id).ok().is_some_and(|actual| {
+                    wanted_puppet_class.is_some_and(|wanted| registry.is_a(actual, wanted))
+                });
+                if !matches {
+                    continue;
+                }
+            }
+            if alignment.is_some_and(|a| a != p.alignment) {
+                continue;
+            }
+            if !in_range(p.position) {
+                continue;
+            }
+            out.push(id);
+        }
+        out
     }
 
     fn classify_delivered(&mut self, delivered: &[GameEvent]) {
@@ -2103,6 +2476,18 @@ impl GameplayWorld {
     #[must_use]
     pub fn trigger_area_count(&self) -> usize {
         self.triggers.len()
+    }
+
+    /// Every spawned `SLocatorEntity`, by entity (T09-071).
+    pub fn locators(&self) -> impl Iterator<Item = (EntityId, &LocatorVolume)> + '_ {
+        self.locators.iter().map(|(&id, l)| (id, l))
+    }
+
+    /// `IsInside(point)` against the locator spawned as `id` ([`LocatorVolume::contains`]);
+    /// `None` when `id` is not a spawned locator.
+    #[must_use]
+    pub fn locator_is_inside(&self, id: EntityId, point: Vec3) -> Option<bool> {
+        self.locators.get(&id).map(|l| l.contains(point))
     }
 
     /// `Recharge` on the trigger area spawned as `id` (T09-021, `crate::triggers::recharge`):
@@ -2562,6 +2947,21 @@ fn nav_movement_target<S: SpatialQuery>(
     // never actually returns (its shortest result is the 2-waypoint straight line), kept only so
     // this never panics on an unexpected path shape.
     path.get(1).or_else(|| path.last()).copied()
+}
+
+impl GameplayWorld {
+    /// Test-only: `crate::macros::MacroHost::call` through the real [`macro_glue::WorldHost`]
+    /// (T09-071), for a hand-built case that does not want to boot a whole macro program just to
+    /// reach one call (`IsInside`/`GetLastActivator`'s own tests).
+    #[cfg(test)]
+    pub(crate) fn call_macro_for_test(
+        &mut self,
+        target: MacroValue,
+        name: &str,
+        args: &[MacroValue],
+    ) -> Option<MacroValue> {
+        macro_glue::call_for_test(self, target, name, args)
+    }
 }
 
 #[cfg(test)]

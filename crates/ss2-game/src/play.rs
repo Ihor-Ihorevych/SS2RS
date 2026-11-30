@@ -417,6 +417,13 @@ impl PlaySession {
         // the scripts (and, on the very first call, the chapter boot's own auto-trigger pass).
         self.gameplay
             .set_spawn_effective(self.effective_difficulty());
+        // T09-071: keep the player's own script-visible record (position, alive, health) fresh
+        // every tick (`GameplayWorld::sync_player` module docs), before `think_triggers` below —
+        // the macro queries a script runs this same tick (`GetClosestPlayer`,
+        // `GetAllPlayersInRange`, `GetCharacters`, `IsInside`) must see this frame's position, not
+        // last frame's.
+        self.gameplay
+            .sync_player(0, self.feet(), self.vitals.is_alive(), self.health());
         // T09-021: the level's own trigger areas and delayed event sends (`crate::triggers`
         // module docs) — the player's feet are the only activator this engine can offer them
         // today, same as the level-exit check just above. T09-070: this also boots (first call)

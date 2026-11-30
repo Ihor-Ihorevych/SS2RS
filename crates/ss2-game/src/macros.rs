@@ -73,11 +73,24 @@ pub enum MacroValue {
 }
 
 impl MacroValue {
-    fn number(&self) -> Option<f64> {
+    /// The value as a number (`pub(crate)`: `crate::entities_macros`'s player queries, T09-071,
+    /// read an optional numeric argument — e.g. `GetClosestPlayer`'s own `maxDistance` — the same
+    /// way [`compare`] already does).
+    pub(crate) fn number(&self) -> Option<f64> {
         match self {
             Self::Int(i) => Some(*i as f64),
             Self::Float(f) => Some(*f),
             Self::Bool(b) => Some(f64::from(u8::from(*b))),
+            _ => None,
+        }
+    }
+
+    /// The value as a string, if it is one (T09-071: `GetCharacters`'s class-name/alignment
+    /// arguments).
+    #[must_use]
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Str(s) => Some(s.as_str()),
             _ => None,
         }
     }

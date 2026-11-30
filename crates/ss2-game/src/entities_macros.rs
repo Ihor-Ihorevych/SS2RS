@@ -32,6 +32,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use ss2_core::math::Vec3;
 use ss2_sim::wld_macro::{
     Binding, BoolExpr, MacroBlock, MacroProgram, MacroStatement, ObjExpr, ProgramRef,
     macro_program_file, macro_world,
@@ -39,7 +40,7 @@ use ss2_sim::wld_macro::{
 use ss2_sim::{EntityId, SpawnReport};
 use ss2_vfs::{Vfs, VfsPath};
 
-use super::{GameplayWorld, TRIGGER_TICK_HZ};
+use super::{Alignment, GameplayWorld, TRIGGER_TICK_HZ};
 use crate::macros::{ActionOutcome, MacroHost, MacroLoadReport, MacroRuntime, MacroValue};
 use crate::triggers::GameEvent;
 
@@ -188,12 +189,7 @@ impl MacroHost for WorldHost<'_> {
         );
     }
 
-    fn call(
-        &mut self,
-        target: &MacroValue,
-        name: &str,
-        _args: &[MacroValue],
-    ) -> Option<MacroValue> {
+    fn call(&mut self, target: &MacroValue, name: &str, args: &[MacroValue]) -> Option<MacroValue> {
         match name {
             "GetLastActivator" => {
                 let area = self.world.triggers.area(target.entity()?)?;
@@ -215,8 +211,98 @@ impl MacroHost for WorldHost<'_> {
                     .trigger_spawner_spawn_one(target.entity()?)
                     .map_or(MacroValue::Null, MacroValue::Entity),
             ),
+            // T09-071 (`docs/re/level-logic-api.md`'s own top of the unsupported-call table,
+            // `crate::entities::GameplayWorld::closest_player`/`players_in_range`/`characters`
+            // module docs: the real signature and defaults, read from `Sam2Game.dll` as a
+            // reference per `BRIEF_COMMON.md`, not copied). The call's own target is ignored —
+            // every reading of these on `CWorldInfoEntity` takes the position to search from as
+            // an *argument*, not from the target itself.
+            "GetClosestPlayer" => {
+                let from = self.position_arg(args, 0);
+                let max_distance = self.float_arg(args, 1);
+                Some(
+                    self.world
+                        .closest_player(from, max_distance)
+                        .map_or(MacroValue::Null, MacroValue::Entity),
+                )
+            }
+            "GetAllPlayersInRange" => {
+                let from = self.position_arg(args, 0);
+                let max_distance = self.float_arg(args, 1);
+                Some(MacroValue::Entities(
+                    self.world.players_in_range(from, max_distance),
+                ))
+            }
+            "GetCharacters" => {
+                let class_name = args.first().and_then(MacroValue::as_str).unwrap_or("");
+                let alignment = args
+                    .get(1)
+                    .and_then(MacroValue::as_str)
+                    .and_then(alignment_of);
+                let from = args.get(2).and_then(MacroValue::entity).map(|e| {
+                    (
+                        self.world.entity_position(e).unwrap_or(Vec3::ZERO),
+                        self.float_arg(args, 3),
+                    )
+                });
+                Some(MacroValue::Entities(
+                    self.world.characters(class_name, alignment, from),
+                ))
+            }
+            // `docs/re/mechanism-classes-triggers.md`'s own `CLocatorEntity::IsInside`
+            // (`crate::entities::LocatorVolume::contains` module docs on what is simplified); a
+            // target that is not a spawned locator falls back to the roadmap line's own framing
+            // of this call — "a player inside a detector or area" — testing against a *trigger
+            // area*'s own sphere instead (a pure spatial read either way: no touch/activation
+            // side effect, so it never changes `last_activator`).
+            "IsInside" => {
+                let target_id = target.entity()?;
+                let probe = args.first().and_then(MacroValue::entity)?;
+                let pos = self.world.entity_position(probe)?;
+                if let Some(inside) = self.world.locator_is_inside(target_id, pos) {
+                    return Some(MacroValue::Bool(inside));
+                }
+                let area = self.world.triggers.area(target_id)?;
+                Some(MacroValue::Bool(
+                    (pos - area.position).length() <= area.radius,
+                ))
+            }
             _ => None,
         }
+    }
+}
+
+/// `"Good"`/`"Evil"`/`"Neutral"` to [`Alignment`] (`GetCharacters`'s own second argument,
+/// `crate::entities::GameplayWorld::characters` module docs); any other string (including empty)
+/// is "no alignment filter", matching the original's own fall-through.
+fn alignment_of(s: &str) -> Option<Alignment> {
+    match s {
+        "Good" => Some(Alignment::Good),
+        "Evil" => Some(Alignment::Evil),
+        "Neutral" => Some(Alignment::Neutral),
+        _ => None,
+    }
+}
+
+impl WorldHost<'_> {
+    /// `args[index]`, resolved to a world position the same way the real calls do: an entity
+    /// argument's own [`GameplayWorld::entity_position`], or the world origin when the argument
+    /// is missing, `NULL`, or an entity this slice cannot place (`Sam2Game.dll`'s own default
+    /// vector for an unresolved handle, read as a reference, not copied).
+    fn position_arg(&self, args: &[MacroValue], index: usize) -> Vec3 {
+        args.get(index)
+            .and_then(MacroValue::entity)
+            .and_then(|e| self.world.entity_position(e))
+            .unwrap_or(Vec3::ZERO)
+    }
+
+    /// `args[index]` as a distance/range, defaulting to "unlimited" when missing or not a number
+    /// — the original's own default when the script omits a trailing `float` argument
+    /// (`macIsArgDefault`, read as a reference per `BRIEF_COMMON.md`).
+    fn float_arg(&self, args: &[MacroValue], index: usize) -> f32 {
+        args.get(index)
+            .and_then(MacroValue::number)
+            .map_or(f32::MAX, |v| v as f32)
     }
 }
 
@@ -619,4 +705,19 @@ fn walk_block(
             | MacroStatement::Error => {}
         }
     }
+}
+
+/// Test-only entry point into [`WorldHost::call`] (`pub(super)`: `GameplayWorld::
+/// call_macro_for_test`, visible to `entities::tests` the same way every other `pub(super)` item
+/// of this module already is) — a hand-built case that wants one call's own answer without
+/// booting a whole macro program.
+#[cfg(test)]
+pub(super) fn call_for_test(
+    world: &mut GameplayWorld,
+    target: MacroValue,
+    name: &str,
+    args: &[MacroValue],
+) -> Option<MacroValue> {
+    let mut host = WorldHost { world };
+    host.call(&target, name, args)
 }

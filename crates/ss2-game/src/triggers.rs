@@ -29,14 +29,17 @@
 //! once **per registered entity**, removing it, so several different entities can each still fire
 //! their own "once" while the detector as a whole keeps working ("multi").
 //!
-//! **Activator filter**: [`TriggerArea::players_only`] is read from the record
-//! (`ep_bPlayersOnly`) and exposed, but this engine has only one possible activator today — the
-//! player, who is not an [`EntityId`] at all (`crate::play::PlaySession` tracks it separately) —
-//! so every entry call in this slice is implicitly a player entry and `players_only` does not yet
-//! change what happens; it becomes observable once a non-player entity (a puppet) can also touch a
-//! trigger area, left to a follow-up. No other **condition** (the macro boolean expressions —
-//! `every`, `times`, comparisons, `wld-macro.md`) is evaluated here: the macro interpreter does
-//! that (`crate::macros`, T09-070), fed this module's named events.
+//! **Activator filter** (T09-071): [`TriggerArea::players_only`] is read from the record
+//! (`ep_bPlayersOnly`) and now actually gates entry — [`TriggerRouter::think`] takes every live
+//! toucher (the player, now a real [`EntityId`] via `crate::entities::GameplayWorld`'s player
+//! record, and every puppet) tagged with whether it is a player, and a `players_only` area simply
+//! never tests a non-player's point against its hull (`trigger-area-rules.md` section 2's own
+//! "`playerdetector` when `ep_bPlayersOnly`" collision category: a puppet's hull never even
+//! touches one). [`TriggerArea::last_activator`] is the toucher's own id, so
+//! `crate::macros::MacroHost::call`'s `GetLastActivator` can finally answer with the player or
+//! the puppet that triggered, not only `Some`/`None`. No other **condition** (the macro boolean
+//! expressions — `every`, `times`, comparisons, `wld-macro.md`) is evaluated here: the macro
+//! interpreter does that (`crate::macros`, T09-070), fed this module's named events.
 //!
 //! **Targets**: [`GameEvent::Trigger`] is the generic "call this entity's `OnTrigger`" delivery —
 //! real and generic (any class could listen) — but no entity class in this engine yet reacts to
@@ -367,33 +370,44 @@ impl TriggerRouter {
     }
 
     /// One tick: advance the clock by `dt` seconds at `tick_hz` ticks per second, test every
-    /// normal-mode area's entry against `player_point` ([`enter_point`]; `players_only`'s own
-    /// limitation is module docs), raise `"Activated"` and a [`GameEvent::Trigger`] to a bound
-    /// target for each newly-activated one, then deliver everything due (including any delayed
-    /// send scheduled earlier, module docs on determinism).
-    pub fn think(&mut self, dt: f32, tick_hz: u32, player_point: Vec3) -> TriggerTickReport {
+    /// normal-mode area's entry against every one of `touchers` — `(id, point, is_player)`, in
+    /// the order given — skipping a non-player toucher entirely on a `players_only` area (module
+    /// docs), raise `"Activated"` and a [`GameEvent::Trigger`] (with `source` the toucher that
+    /// actually activated it) for each newly-activated one, then deliver everything due
+    /// (including any delayed send scheduled earlier, module docs on determinism).
+    pub fn think(
+        &mut self,
+        dt: f32,
+        tick_hz: u32,
+        touchers: &[(EntityId, Vec3, bool)],
+    ) -> TriggerTickReport {
         self.tick = due_tick_after(self.tick, dt.max(0.0), tick_hz.max(1));
         let mut newly_activated = 0;
         for (&id, area) in &mut self.areas {
-            if enter_point(area, player_point, None) {
-                newly_activated += 1;
-                if let Some(target) = area.target {
+            for &(toucher, point, is_player) in touchers {
+                if area.players_only && !is_player {
+                    continue;
+                }
+                if enter_point(area, point, Some(toucher)) {
+                    newly_activated += 1;
+                    if let Some(target) = area.target {
+                        self.bus.emit(
+                            GameEvent::Trigger {
+                                target,
+                                source: Some(toucher),
+                            },
+                            Audience::Local,
+                        );
+                    }
+                    // T09-070: the event is on the detector itself (`event(Detector.Activated)`).
                     self.bus.emit(
-                        GameEvent::Trigger {
-                            target,
-                            source: None,
+                        GameEvent::Named {
+                            name: "Activated".to_string(),
+                            object: Some(id),
                         },
                         Audience::Local,
                     );
                 }
-                // T09-070: the event is on the detector itself (`event(Detector.Activated)`).
-                self.bus.emit(
-                    GameEvent::Named {
-                        name: "Activated".to_string(),
-                        object: Some(id),
-                    },
-                    Audience::Local,
-                );
             }
         }
         let mut report = self.drain();
@@ -477,14 +491,15 @@ mod tests {
         let mut area = TriggerArea::new(Vec3::ZERO, 2.0);
         area.target = Some(eid(9));
         router.add_area(eid(1), area);
-        let report = router.think(0.016, 60, Vec3::ZERO);
+        let touchers = [(eid(42), Vec3::ZERO, true)];
+        let report = router.think(0.016, 60, &touchers);
         assert_eq!(report.newly_activated, 1);
         assert_eq!(
             report.delivered,
             vec![
                 GameEvent::Trigger {
                     target: eid(9),
-                    source: None
+                    source: Some(eid(42))
                 },
                 GameEvent::Named {
                     name: "Activated".to_string(),
@@ -493,9 +508,39 @@ mod tests {
             ]
         );
         // Staying inside never fires again (once, until recharge).
-        let again = router.think(0.016, 60, Vec3::ZERO);
+        let again = router.think(0.016, 60, &touchers);
         assert_eq!(again.newly_activated, 0);
         assert!(again.delivered.is_empty());
+    }
+
+    #[test]
+    fn players_only_ignores_a_puppet_but_not_the_player() {
+        let mut router = TriggerRouter::new();
+        let mut area = TriggerArea::new(Vec3::ZERO, 2.0);
+        area.players_only = true;
+        router.add_area(eid(1), area);
+        // A puppet (not a player) touching a `players_only` area does nothing at all — not even
+        // `last_activator` (`trigger-area-rules.md`'s own "the hull never collides with it").
+        let puppet_only = [(eid(7), Vec3::ZERO, false)];
+        let report = router.think(0.016, 60, &puppet_only);
+        assert_eq!(report.newly_activated, 0);
+        assert!(router.area(eid(1)).unwrap().last_activator.is_none());
+        // The player still activates it.
+        let player_only = [(eid(42), Vec3::ZERO, true)];
+        let report = router.think(0.016, 60, &player_only);
+        assert_eq!(report.newly_activated, 1);
+        assert_eq!(router.area(eid(1)).unwrap().last_activator, Some(eid(42)));
+    }
+
+    #[test]
+    fn a_puppet_activates_a_non_players_only_area() {
+        let mut router = TriggerRouter::new();
+        let area = TriggerArea::new(Vec3::ZERO, 2.0);
+        router.add_area(eid(1), area);
+        let touchers = [(eid(7), Vec3::ZERO, false)];
+        let report = router.think(0.016, 60, &touchers);
+        assert_eq!(report.newly_activated, 1);
+        assert_eq!(router.area(eid(1)).unwrap().last_activator, Some(eid(7)));
     }
 
     #[test]
@@ -511,16 +556,12 @@ mod tests {
         );
         // 0.5 s at 60 Hz is 30 ticks; each 0.1 s call advances the clock by 6 ticks (0.1 * 60), so
         // the first 4 calls (24 ticks) must not deliver it early.
+        let far = [(eid(42), Vec3::new(1000.0, 0.0, 0.0), true)];
         for _ in 0..4 {
-            assert!(
-                router
-                    .think(0.1, 60, Vec3::new(1000.0, 0.0, 0.0))
-                    .delivered
-                    .is_empty()
-            );
+            assert!(router.think(0.1, 60, &far).delivered.is_empty());
         }
         // The fifth 0.1 s step reaches exactly 30 ticks (5 * 6 = 30 >= 30): due now, not before.
-        let report = router.think(0.1, 60, Vec3::new(1000.0, 0.0, 0.0));
+        let report = router.think(0.1, 60, &far);
         assert_eq!(
             report.delivered,
             vec![GameEvent::Named {
@@ -581,9 +622,10 @@ mod tests {
                 0.2,
                 60,
             );
+            let touchers = [(eid(42), Vec3::ZERO, true)];
             let mut all = Vec::new();
             for _ in 0..30 {
-                all.extend(router.think(1.0 / 60.0, 60, Vec3::ZERO).delivered);
+                all.extend(router.think(1.0 / 60.0, 60, &touchers).delivered);
             }
             all
         }
