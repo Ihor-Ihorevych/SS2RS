@@ -262,12 +262,20 @@ mod tests {
         let game = GameData::open(&dir).unwrap();
         let (mut levels_with, mut detached, mut statics, mut skinned) = (0, 0, 0, 0);
         let (mut colliding, mut matched, mut moved) = (0, 0, 0);
+        let mut expected_carried = 0;
         for level in game.levels() {
             let Ok(bytes) = game.vfs().read(&level.wld) else {
                 continue;
             };
             let records = ss2_sim::wld_records::world_records(&bytes).unwrap();
-            let serials = ss2_game::entities::mover_child_serials(&records);
+            // T09-081: the placements a script hides are set apart too (they are not carried).
+            let carried = ss2_game::entities::mover_child_serials(&records);
+            let mut serials = carried.clone();
+            serials.extend(ss2_game::entities::macro_hidden_serials(
+                &bytes,
+                &records,
+                Some(game.vfs()),
+            ));
             let scene = game.load(level, &mut |_| {}).unwrap();
             // Nothing a mover carries is left in the baked lists, and nothing else was taken.
             for inst in &scene.instances {
@@ -307,6 +315,14 @@ mod tests {
             world.register_mover_parts(&scene);
             assert_eq!(world.mover_part_count(), scene.movable.len());
             matched += world.mover_parts_carried();
+            expected_carried += scene
+                .movable
+                .instances
+                .iter()
+                .map(|i| i.entity)
+                .chain(scene.movable.skinned_instances.iter().map(|i| i.entity))
+                .filter(|e| e.is_some_and(|e| carried.contains(&e)))
+                .count();
             colliding += world.colliders().len();
             let baked: Vec<Mat4> = scene
                 .movable
@@ -331,8 +347,8 @@ mod tests {
         );
         assert!(detached > 0 && matched > 0 && moved > 0);
         assert_eq!(
-            matched, detached,
-            "every detached placement finds its entity"
+            matched, expected_carried,
+            "every placement a mover carries finds its entity"
         );
     }
 

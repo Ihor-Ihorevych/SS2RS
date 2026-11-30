@@ -1,0 +1,353 @@
+//! Barrier and force fields (T09-081): `Enable`/`Disable`, what an enabled field stops, and the
+//! real barrier models of the retail worlds.
+
+use ss2_core::math::Vec3;
+use ss2_sim::{EntityId, Record, RecordValue, Transform};
+
+use super::*;
+use crate::macros::MacroValue;
+
+fn barrier(id: u32, custom: bool, at: [f32; 3]) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(at)),
+        ..Record::new(id, "SBarrierFieldEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("SBarrierFieldEntity", "en_bEnabled", RecordValue::Int(1))
+    .member(
+        "SBarrierFieldEntity",
+        "en_bCustom",
+        RecordValue::Int(custom.into()),
+    )
+}
+
+fn force_field(id: u32) -> Record {
+    Record {
+        placement: Some(Transform::from_translation([0.0; 3])),
+        ..Record::new(id, "CForceFieldEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("CForceFieldEntity", "en_bEnabled", RecordValue::Int(1))
+}
+
+/// A wall: a 20 m wide, 10 m tall quad standing in the plane z = 0 (model space).
+fn wall() -> Vec<[Vec3; 3]> {
+    let (a, b, c, d) = (
+        Vec3::new(-10.0, 0.0, 0.0),
+        Vec3::new(10.0, 0.0, 0.0),
+        Vec3::new(10.0, 10.0, 0.0),
+        Vec3::new(-10.0, 10.0, 0.0),
+    );
+    vec![[a, b, c], [a, c, d]]
+}
+
+fn spawn(records: &[Record]) -> (GameplayWorld, Vec<EntityId>) {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(records);
+    let ids = report.entities.iter().map(|&(_, e)| e.unwrap()).collect();
+    (world, ids)
+}
+
+fn act(world: &mut GameplayWorld, target: EntityId, name: &str) {
+    let outcome = world.action_for_test(MacroValue::Entity(target), name, &[]);
+    assert!(
+        matches!(outcome, ActionOutcome::Done),
+        "{name} must finish at once, not wait: {outcome:?}"
+    );
+}
+
+fn walk_into_the_wall(world: &GameplayWorld) -> Vec3 {
+    // Feet 3 m in front of the wall, walking 6 m through it at 1.7 m body height.
+    world.constrain_player(
+        Vec3::new(0.0, 0.0, 3.0),
+        Vec3::new(0.0, 0.0, -3.0),
+        0.4,
+        1.7,
+    )
+}
+
+fn active(custom: bool) -> Active {
+    Active {
+        custom,
+        triangles: wall().into(),
+        matrix: Mat4::IDENTITY,
+        lo: Vec3::new(-10.0, 0.0, 0.0),
+        hi: Vec3::new(10.0, 10.0, 0.0),
+    }
+}
+
+#[test]
+fn a_barrier_starts_enabled_and_enable_disable_switch_it_at_once() {
+    let (mut world, ids) = spawn(&[barrier(1, false, [0.0; 3]), force_field(2)]);
+    assert_eq!(world.barrier_enabled(ids[0]), Some(true));
+    assert_eq!(world.force_field_enabled(ids[1]), Some(true));
+    assert_eq!(world.barrier_enabled(ids[1]), None, "not a barrier field");
+    act(&mut world, ids[0], "Disable");
+    act(&mut world, ids[1], "Disable");
+    assert_eq!(world.barrier_enabled(ids[0]), Some(false));
+    assert_eq!(world.force_field_enabled(ids[1]), Some(false));
+    act(&mut world, ids[0], "Enable");
+    act(&mut world, ids[1], "Enable");
+    assert_eq!(world.barrier_enabled(ids[0]), Some(true));
+    assert_eq!(world.force_field_enabled(ids[1]), Some(true));
+}
+
+#[test]
+fn an_enabled_barrier_stops_the_walker_and_a_disabled_one_does_not() {
+    let (mut world, ids) = spawn(&[barrier(1, false, [0.0; 3])]);
+    assert!(world.set_barrier_triangles(ids[0], wall()));
+    let stopped = walk_into_the_wall(&world);
+    assert!(
+        stopped.z > 0.4 && stopped.z < 0.5,
+        "stops one body radius short of the wall: {stopped:?}"
+    );
+    act(&mut world, ids[0], "Disable");
+    assert_eq!(walk_into_the_wall(&world), Vec3::new(0.0, 0.0, -3.0));
+    act(&mut world, ids[0], "Enable");
+    assert!(walk_into_the_wall(&world).z > 0.4, "blocks again");
+}
+
+#[test]
+fn the_remainder_of_a_blocked_move_slides_along_the_wall() {
+    let (mut world, ids) = spawn(&[barrier(1, false, [0.0; 3])]);
+    world.set_barrier_triangles(ids[0], wall());
+    let end = world.constrain_player(
+        Vec3::new(0.0, 0.0, 3.0),
+        Vec3::new(4.0, 0.0, -1.0),
+        0.4,
+        1.7,
+    );
+    assert!(
+        (end.x - 4.0).abs() < 0.2 && end.z > 0.4,
+        "kept its sideways travel, not its depth: {end:?}"
+    );
+}
+
+#[test]
+fn a_barrier_beside_the_path_or_past_its_end_does_not_stop_the_walker() {
+    let (mut world, ids) = spawn(&[barrier(1, false, [0.0; 3])]);
+    world.set_barrier_triangles(ids[0], wall());
+    // Past the wall's side (the wall ends at x = 10).
+    let around = world.constrain_player(
+        Vec3::new(14.0, 0.0, 3.0),
+        Vec3::new(14.0, 0.0, -3.0),
+        0.4,
+        1.7,
+    );
+    assert_eq!(around, Vec3::new(14.0, 0.0, -3.0));
+    // Over its top (the wall is 10 m tall).
+    let over = world.constrain_player(
+        Vec3::new(0.0, 12.0, 3.0),
+        Vec3::new(0.0, 12.0, -3.0),
+        0.4,
+        1.7,
+    );
+    assert_eq!(over, Vec3::new(0.0, 12.0, -3.0));
+}
+
+#[test]
+fn a_barrier_follows_its_entity_placement() {
+    // The same wall, placed 100 m to the side: where it was, nothing stops the walker any more.
+    let (mut world, ids) = spawn(&[barrier(1, false, [100.0, 0.0, 0.0])]);
+    world.set_barrier_triangles(ids[0], wall());
+    assert_eq!(walk_into_the_wall(&world), Vec3::new(0.0, 0.0, -3.0));
+    let at_wall = world.constrain_player(
+        Vec3::new(100.0, 0.0, 3.0),
+        Vec3::new(100.0, 0.0, -3.0),
+        0.4,
+        1.7,
+    );
+    assert!(at_wall.z > 0.4);
+}
+
+#[test]
+fn who_is_stopped_follows_the_barrier_mode() {
+    let plain = BarrierSet {
+        items: vec![active(false)],
+    };
+    let custom = BarrierSet {
+        items: vec![active(true)],
+    };
+    let from = Vec3::new(0.0, 0.0, 3.0);
+    let to = Vec3::new(0.0, 0.0, -3.0);
+    let blocked = |set: &BarrierSet, body: Body| set.constrain(from, to, &body).z > 0.0;
+    let player = Body::walker(0.4, 1.7);
+    assert!(blocked(&plain, player), "the player: plain barrier stops");
+    assert!(!blocked(&custom, player), "the player: custom one does not");
+    for (mode, plain_blocks, custom_blocks) in [
+        (BarrierCollision::BlockedByBarrier, true, false),
+        (BarrierCollision::PassThroughBarrier, false, false),
+        (BarrierCollision::BlockedByCustomBarrier, true, true),
+    ] {
+        let body = Body::puppet(mode);
+        assert_eq!(
+            blocked(&plain, body),
+            plain_blocks,
+            "{mode:?} on a plain one"
+        );
+        assert_eq!(
+            blocked(&custom, body),
+            custom_blocks,
+            "{mode:?} on a custom one"
+        );
+    }
+}
+
+#[test]
+fn a_body_that_starts_inside_a_barrier_can_walk_out_of_it() {
+    let set = BarrierSet {
+        items: vec![active(false)],
+    };
+    let player = Body::walker(0.4, 1.7);
+    // Standing in the wall (its plane passes through the capsule), stepping away from it.
+    let out = set.constrain(Vec3::new(0.0, 0.0, 0.1), Vec3::new(0.0, 0.0, 1.0), &player);
+    assert_eq!(out, Vec3::new(0.0, 0.0, 1.0));
+}
+
+#[test]
+fn a_puppet_records_its_barrier_mode() {
+    let puppet = Record {
+        placement: Some(Transform::from_translation([0.0; 3])),
+        ..Record::new(5, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(5))
+    .member(
+        "SPuppetEntity",
+        "en_bcBarrierCollision",
+        RecordValue::Int(1),
+    );
+    let (world, ids) = spawn(&[puppet]);
+    assert_eq!(
+        world.barrier_mode(ids[0]),
+        BarrierCollision::PassThroughBarrier
+    );
+    assert_eq!(
+        world.barrier_mode(EntityId::new(999, 0)),
+        BarrierCollision::BlockedByBarrier,
+        "unlisted: the default"
+    );
+}
+
+/// Data-gated: the barrier models of the retail worlds are read from the world files (822 of the
+/// 825 placed fields hold their model inside the world; the other 3 are external `.mdl` files),
+/// and a real field really stops a walker and lets it through once disabled.
+#[test]
+fn the_retail_barrier_models_are_read_and_block() {
+    use ss2_vfs::Vfs;
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();
+    let (mut fields, mut with_triangles, mut force) = (0, 0, 0);
+    let mut proved = false;
+    for level in &levels {
+        let Ok(bytes) = vfs.read(&level.wld) else {
+            continue;
+        };
+        let mut world = GameplayWorld::new();
+        if world.spawn_level(&bytes).is_err() {
+            continue;
+        }
+        let (n, with) = world.barrier_counts();
+        fields += n;
+        with_triangles += with;
+        force += world.force_field_count();
+        if proved || with == 0 {
+            continue;
+        }
+        // Walk straight at the first plain field that has triangles, along its first triangle's
+        // normal, from 2 m in front of it to 2 m behind it.
+        let ids: Vec<EntityId> = world
+            .barriers
+            .fields
+            .iter()
+            .filter(|(_, f)| !f.triangles.is_empty() && !f.custom)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            let t = world.model.world_transform(id).unwrap();
+            let matrix = matrix_of(&t);
+            let tri = world.barriers.fields[&id].triangles[0];
+            let p = matrix.transform_point3((tri[0] + tri[1] + tri[2]) / 3.0);
+            let n = matrix
+                .transform_vector3(tri[1] - tri[0])
+                .cross(matrix.transform_vector3(tri[2] - tri[0]))
+                .normalize_or_zero();
+            if n == Vec3::ZERO {
+                continue;
+            }
+            let from = p + n * 2.0 - Vec3::Y * 0.9;
+            let to = p - n * 2.0 - Vec3::Y * 0.9;
+            let stops = |world: &GameplayWorld| {
+                (world.constrain_player(from, to, 0.4, 1.7) - to).length() > 1.0
+            };
+            if stops(&world) {
+                world.barrier_action(&[id], "Disable");
+                assert!(!stops(&world), "disabled: nothing stops the walk");
+                world.barrier_action(&[id], "Enable");
+                assert!(stops(&world), "enabled again: stopped again");
+                proved = true;
+                break;
+            }
+        }
+    }
+    eprintln!(
+        "T09-081: {fields} barrier fields, {with_triangles} with collision, {force} force fields"
+    );
+    assert!(fields > 700, "the campaign places 825 barrier fields");
+    assert!(
+        with_triangles * 100 >= fields * 95,
+        "at least 95 % of the fields have a readable collision mesh ({with_triangles} of {fields})"
+    );
+    assert!(force >= 30, "38 force fields");
+    assert!(proved, "some real field stopped a walker head on");
+}
+
+fn chaser(id: u32, mode: Option<i64>) -> Record {
+    let record = Record {
+        placement: Some(Transform::from_translation([0.0, 0.0, 6.0])),
+        ..Record::new(id, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1));
+    match mode {
+        Some(m) => record.member(
+            "SPuppetEntity",
+            "en_bcBarrierCollision",
+            RecordValue::Int(m),
+        ),
+        None => record,
+    }
+}
+
+/// A puppet chasing the player is kept out by a wall of barrier field between them, unless its
+/// barrier mode lets it pass or the field is disabled.
+#[test]
+fn a_barrier_keeps_a_chasing_puppet_out_unless_it_passes_through_or_is_disabled() {
+    let physics = ss2_physics::query::QueryWorld::new();
+    let profile = crate::ai::AiProfile::default();
+    let player = [Vec3::new(0.0, 0.0, -4.0)];
+    let chase = |mode: Option<i64>, disable: bool| {
+        let (mut world, ids) = spawn(&[barrier(1, false, [0.0; 3]), chaser(2, mode)]);
+        world.set_barrier_triangles(ids[0], wall());
+        if disable {
+            act(&mut world, ids[0], "Disable");
+        }
+        for _ in 0..600 {
+            let _ = world.think_ai(&physics, &player, &profile, 1.0 / 60.0);
+        }
+        world.puppet(ids[1]).unwrap().position.z
+    };
+    let walls_in = chase(None, false);
+    assert!(walls_in > 0.3, "stopped at the wall (z = 0): {walls_in}");
+    assert!(chase(None, true) < -1.0, "disabled: it walks through");
+    assert!(
+        chase(Some(1), false) < -1.0,
+        "pass through: it walks through"
+    );
+    assert!(
+        chase(Some(2), false) > 0.3,
+        "blocked by custom too: stopped"
+    );
+}

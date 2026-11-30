@@ -115,12 +115,22 @@ impl GameData {
         let mut scene = scene;
         // T07-059: what a mover carries is drawn and collided at its live placement, so it leaves the baked
         // batches and the static collision. A world that cannot be read for its records keeps everything baked.
+        // T09-081: so are the static models a level script makes `Disappear`/`Appear`, which must be
+        // drawn and collided only while they are there.
         let carried = self
             .vfs
             .read(&level.wld)
             .ok()
-            .and_then(|bytes| ss2_sim::wld_records::world_records(&bytes).ok())
-            .map(|records| ss2_game::entities::mover_child_serials(&records))
+            .and_then(|bytes| {
+                let records = ss2_sim::wld_records::world_records(&bytes).ok()?;
+                let mut serials = ss2_game::entities::mover_child_serials(&records);
+                serials.extend(ss2_game::entities::macro_hidden_serials(
+                    &bytes,
+                    &records,
+                    Some(self.vfs.as_ref()),
+                ));
+                Some(serials)
+            })
             .unwrap_or_default();
         let detached = scene.detach_entities(&carried);
         if detached > 0 {

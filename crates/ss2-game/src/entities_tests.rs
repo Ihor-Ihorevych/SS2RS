@@ -3284,7 +3284,7 @@ mod macro_census {
 
     use ss2_sim::wld_macro::{BoolExpr, MacroBlock, MacroProgram, MacroStatement, ObjExpr};
 
-    const SUPPORTED_ACTIONS: [&str; 27] = [
+    const SUPPORTED_ACTIONS: [&str; 35] = [
         "Recharge",
         "Deactivate",
         "RegisterCustomDetection",
@@ -3315,6 +3315,16 @@ mod macro_census {
         "PlayOnce",
         "PlayLooping",
         "StopLooping",
+        // T09-081 (by name only, like the above): barrier and force fields, puppets and static
+        // models, effects, and `PlayOnceWait`.
+        "PlayOnceWait",
+        "Enable",
+        "Disable",
+        "Disappear",
+        "Appear",
+        "EnableEmitting",
+        "DisableEmitting",
+        "Terminate",
     ];
     const SUPPORTED_CALLS: [&str; 7] = [
         "GetLastActivator",
@@ -3447,6 +3457,7 @@ fn macro_scripts_over_the_campaign_load_boot_and_count_unsupported_commands() {
     assert!(!levels.is_empty(), "the retail install has levels");
 
     let mut runtime: BTreeMap<String, usize> = BTreeMap::new();
+    let mut by_class: BTreeMap<String, usize> = BTreeMap::new();
     let mut census = macro_census::Census::default();
     let (mut levels_run, mut entities, mut instances, mut parsed, mut failed, mut executed) =
         (0, 0, 0, 0, 0, 0);
@@ -3484,6 +3495,9 @@ fn macro_scripts_over_the_campaign_load_boot_and_count_unsupported_commands() {
         for (k, v) in world.macros().unsupported() {
             *runtime.entry(k.clone()).or_insert(0) += v;
         }
+        for (k, v) in world.unsupported_actions_by_class() {
+            *by_class.entry(k.clone()).or_insert(0) += v;
+        }
         let spawners_here = world.spawner_count();
         total_spawners += spawners_here;
         total_unreferenced += world.spawners_unreferenced();
@@ -3520,6 +3534,12 @@ fn macro_scripts_over_the_campaign_load_boot_and_count_unsupported_commands() {
             .collect::<Vec<_>>()
             .join("\n")
     };
+    eprintln!(
+        "Runtime unsupported actions by target class (top 25 of {} kinds):
+{}",
+        by_class.len(),
+        top(&by_class)
+    );
     let static_total: usize = census.unsupported.values().sum();
     eprintln!(
         "T09-070 macro scripts over {levels_run} levels: {entities} macro entities, {instances} \
@@ -3575,7 +3595,7 @@ fn macro_scripts_over_the_campaign_load_boot_and_count_unsupported_commands() {
 
     // T09-073: the level-flow commands (`crate::entities::level_flow`). What remains under these
     // names at runtime belongs to classes this slice does not model (cameras, static models and
-    // puppets for `PlayAnim*`, `PlayOnceWait`, barrier/force fields).
+    // puppets for `PlayAnim*`).
     let flow_names = [
         "PlayAnim",
         "PlayAnimWait",
@@ -3598,6 +3618,11 @@ fn macro_scripts_over_the_campaign_load_boot_and_count_unsupported_commands() {
         "PlayOnceWait",
         "Enable",
         "Disable",
+        "Disappear",
+        "Appear",
+        "EnableEmitting",
+        "DisableEmitting",
+        "Terminate",
     ];
     let flow_left: usize = flow_names
         .iter()
@@ -3613,6 +3638,22 @@ fn macro_scripts_over_the_campaign_load_boot_and_count_unsupported_commands() {
         "T09-073: level-flow commands still unsupported at runtime: {flow_left} (216 before          T09-073 on the same names; run-time unsupported total {})",
         runtime.values().sum::<usize>()
     );
+    // T09-081: barrier and force fields (`Enable`/`Disable`: 14 runtime uses before, all on those
+    // two classes), `Disappear`/`Appear` (13 before) and the effect/sound commands are all handled
+    // on the classes the campaign calls them on.
+    for kind in [
+        "Action Enable",
+        "Action Disable",
+        "Action Disappear",
+        "Action Appear",
+        "Action PlayOnceWait",
+        "Action EnableEmitting",
+        "Action DisableEmitting",
+        "Action Terminate",
+    ] {
+        let n = runtime.get(kind).copied().unwrap_or(0);
+        assert_eq!(n, 0, "{kind} should be routed now");
+    }
     // T09-071: `GetClosestPlayer`/`GetAllPlayersInRange`/`GetCharacters` were T09-070's own next
     // runtime-unsupported commands after the spawner ones (`docs/roadmap/T09-gameplay.md`'s
     // T09-071 line); `WorldHost::call` answers all three unconditionally (no `?` on the target),

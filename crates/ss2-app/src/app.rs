@@ -515,6 +515,10 @@ impl App {
                     mac_files = macros.files_loaded,
                     "level scripts loaded"
                 );
+                // T09-081: how long each sound entity's sound is, for `PlayOnceWait` (read from the
+                // files' headers; no audio device involved).
+                let lengths = crate::game_sound::resolve_sound_lengths(&mut session, vfs);
+                tracing::info!(lengths, "sound entity lengths resolved");
             }
             // T09-025b: `PlaySession::new` already called `respawn()` once, before any
             // `CChapterInfoEntity` existed to read from (`gameplay` was still empty) — so without

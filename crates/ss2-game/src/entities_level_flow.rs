@@ -31,13 +31,30 @@
 //! ([`crate::macros::MacroHost::advance`]), so a delay becomes `round(seconds * tick rate)` ticks
 //! exactly like a script's `Wait N sec`.
 //!
+//! ## Delivered by T09-081
+//!
+//! * `Enable`/`Disable` of barrier and force fields (`crate::entities::barriers`, which also keeps
+//!   the players and puppets out of an enabled field).
+//! * `Disappear`/`Appear` of puppets and static models (`crate::entities::appear`).
+//! * An effect's `DisableEmitting`/`EnableEmitting`/`Terminate` (`CParticleEffectEntity`): refused
+//!   with auto start like `Start`/`Stop`; `Enable`/`DisableEmitting` flip the emitting flag,
+//!   `Terminate` enters the terminating state (state 2) and stops emitting.
+//! * A static sound's `PlayOnceWait(fade_in, fade_out)` as a **latent** action and the end of a
+//!   `PlayOnce`: the sound's length is data given to the world
+//!   ([`GameplayWorld::set_static_sound_length`], read from the file's header by the app at level
+//!   load, no device involved). `PlayOnceWait` begins the entity's latent slot, enters state 2 and
+//!   schedules the end `length` seconds later; the end ends the slot and sets the state back to
+//!   0. `PlayOnce` schedules its own stop `length` seconds later. A static sound entity has
+//!   **one pending think**, so a later play replaces the earlier end and the earlier waiter is
+//!   woken only by a later `BeginLatent` on the slot, exactly like the mover's `PlayAnimWait`.
+//!   A sound whose length is unknown (not loaded, no audio files) ends at once, as a play of a
+//!   null sound does in the original.
+//!
 //! ## Not modelled (counted as unsupported, follow-ups in the roadmap)
 //!
-//! `PlayOnceWait` (needs the sound's length), `PlayAnim*` on static models, puppets and cameras
-//! (need their model animation lengths), `Enable`/`Disable` of barrier and force fields,
-//! `DisableEmitting`/`EnableEmitting`/`Terminate` of effects, the chapter-save bookkeeping of
-//! objectives and secrets, and the actual HUD/audio presentation of messages, effects and
-//! sounds: this module keeps their state ([`GameplayWorld::script_messages`],
+//! `PlayAnim*` on static models, puppets and cameras (need their model animation lengths), the
+//! chapter-save bookkeeping of objectives and secrets, and the actual HUD/audio presentation of
+//! messages and effects: this module keeps their state ([`GameplayWorld::script_messages`],
 //! [`GameplayWorld::effect_state`], [`GameplayWorld::static_sound_mode`]) for the layer that
 //! draws and plays them. A static sound's placement ([`GameplayWorld::static_sounds`]) and the
 //! commands scripts gave it ([`GameplayWorld::take_static_sound_commands`], a queue like the
@@ -57,6 +74,9 @@ const THINK_HOP: f32 = 0.00001;
 /// Think ids of the animated mover.
 const THINK_WAIT_MOVER: u32 = 1;
 const THINK_ANIM_FINISHED: u32 = 2;
+/// Think ids of the static sound: the end of a `PlayOnce`, the end of a `PlayOnceWait`.
+const THINK_SOUND_STOP: u32 = 3;
+const THINK_SOUND_WAIT_END: u32 = 4;
 
 /// Most script lines kept while nobody takes them (the oldest is dropped).
 const MAX_PENDING_MESSAGES: usize = 64;
@@ -73,6 +93,8 @@ enum Kind {
     Portal,
     Effect,
     StaticSound,
+    Barrier,
+    ForceField,
 }
 
 /// `MissionObjectiveState` (`secrets-objectives-beacons.md` section 1).
@@ -108,6 +130,8 @@ pub enum EffectState {
     Started,
     /// 3: `Stop()` ran.
     Stopped,
+    /// 2: `Terminate()` ran (the effect stops emitting and dies out).
+    Terminating,
 }
 
 /// What a static sound entity was last told to do (`StaticSoundState`, `PlayOnce`/`PlayLooping`/
@@ -119,6 +143,8 @@ pub enum StaticSoundMode {
     Stopped,
     /// `PlayOnce`: playing once.
     Once,
+    /// `PlayOnceWait`: playing once with a script waiting for its end (state 2).
+    OnceWait,
     /// `PlayLooping`: playing in a loop.
     Looping,
 }
@@ -160,10 +186,14 @@ impl StaticSoundSetup {
 }
 
 /// A script command to a static sound entity that is accepted (an autoplay one refuses them all), in the order the scripts gave them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum StaticSoundCommand {
     /// `PlayOnce`: play the sound once, from the start (again if it already plays).
     PlayOnce(EntityId),
+    /// `PlayOnceWait(fade_in, fade_out)`: play it once, fading in over the first `fade_in`
+    /// seconds and out over the last `fade_out` (both already clamped to the sound's length by
+    /// the world); the script waits for the end.
+    PlayOnceWait(EntityId, f32, f32),
     /// `PlayLooping`: play it in a loop.
     PlayLooping(EntityId),
     /// `Stop`: stop it at once.
@@ -218,6 +248,14 @@ pub(super) struct LevelFlow {
     /// `en_bAutoStart` of each effect; an effect with it set refuses `Start`/`Stop`.
     effect_auto: BTreeMap<EntityId, bool>,
     effects: BTreeMap<EntityId, EffectState>,
+    /// The emitting flag of each effect.
+    emitting: BTreeMap<EntityId, bool>,
+    /// The length in seconds of each static sound entity's sound, once known.
+    sound_lengths: BTreeMap<EntityId, f32>,
+    /// Static models and puppets a script made disappear and have not appeared again.
+    pub(super) hidden: BTreeSet<EntityId>,
+    /// Every static model entity by its serial (`CEntity.1`), for `register_mover_parts`.
+    pub(super) static_serial: BTreeMap<u32, EntityId>,
     /// The autoplay flag of each static sound; one with it set refuses every sound command.
     sound_auto: BTreeMap<EntityId, bool>,
     sounds: BTreeMap<EntityId, StaticSoundMode>,
@@ -230,6 +268,9 @@ pub(super) struct LevelFlow {
     messages: Vec<ScriptMessage>,
     /// Whether a player's Netricsa icon is shown (`ShowNetricsaIcon`/`HideNetricsaIcon`).
     icon_shown: BTreeSet<EntityId>,
+    /// Script actions no handler took, by `"Name on Class"` (a diagnostic for the data-gated
+    /// campaign count: the runtime's own table counts by name only).
+    unsupported_by_class: BTreeMap<String, usize>,
 }
 
 impl GameplayWorld {
@@ -245,6 +286,14 @@ impl GameplayWorld {
                 "CPortalEntity" => Kind::Portal,
                 "CEffectEntity" => Kind::Effect,
                 "SStaticSoundEntity" => Kind::StaticSound,
+                "SBarrierFieldEntity" => Kind::Barrier,
+                "CForceFieldEntity" => Kind::ForceField,
+                "CStaticModelEntity" => {
+                    if let Some(serial) = super::mover_parts::serial_of(record) {
+                        self.flow.static_serial.insert(serial, id);
+                    }
+                    continue;
+                }
                 _ => continue,
             };
             let flow = &mut self.flow;
@@ -271,7 +320,16 @@ impl GameplayWorld {
                         Some(RecordValue::Int(v)) if *v != 0
                     );
                     flow.effect_auto.insert(id, auto);
-                    flow.effects.insert(id, EffectState::Idle);
+                    // `OnBoot`: an auto-start effect starts at once.
+                    flow.effects.insert(
+                        id,
+                        if auto {
+                            EffectState::Started
+                        } else {
+                            EffectState::Idle
+                        },
+                    );
+                    flow.emitting.insert(id, auto);
                 }
                 Kind::StaticSound => {
                     let auto = matches!(
@@ -310,7 +368,7 @@ impl GameplayWorld {
                         });
                     }
                 }
-                Kind::Portal => {}
+                Kind::Portal | Kind::Barrier | Kind::ForceField => {}
             }
         }
     }
@@ -337,6 +395,21 @@ impl GameplayWorld {
                     }
                 }
                 THINK_ANIM_FINISHED => self.flow.ended.push(think.entity),
+                THINK_SOUND_STOP => {
+                    // The end of a `PlayOnce`: stopped unless something else was played since.
+                    if let Some(mode) = self.flow.sounds.get_mut(&think.entity)
+                        && *mode == StaticSoundMode::Once
+                    {
+                        *mode = StaticSoundMode::Stopped;
+                    }
+                }
+                THINK_SOUND_WAIT_END => {
+                    // `OnPlayFadingSoundEnd`: end the latent slot, state back to 0.
+                    self.flow
+                        .sounds
+                        .insert(think.entity, StaticSoundMode::Stopped);
+                    self.flow.ended.push(think.entity);
+                }
                 _ => {}
             }
         }
@@ -390,6 +463,9 @@ impl GameplayWorld {
         if targets.iter().all(|t| self.players.contains_key(t)) {
             return self.flow_player_action(targets, name, args);
         }
+        if matches!(name, "Disappear" | "Appear") {
+            return self.appear_action(targets, name);
+        }
         if name == "EnableUsage" || name == "DisableUsage" {
             // Door, static model and puppet each set or clear one flag bit.
             let known = |s: &Self, t: &EntityId| {
@@ -428,7 +504,8 @@ impl GameplayWorld {
                 matches!(name, "Activate" | "Deactivate").then_some(ActionOutcome::Done)
             }
             Kind::Effect => self.flow_effect_action(targets, name),
-            Kind::StaticSound => self.flow_sound_action(targets, name),
+            Kind::StaticSound => self.flow_sound_action(targets, name, args),
+            Kind::Barrier | Kind::ForceField => self.barrier_action(targets, name),
         }
     }
 
@@ -548,37 +625,79 @@ impl GameplayWorld {
         Some(ActionOutcome::Done)
     }
 
-    /// `Start`/`Stop` of the effect entity: refused (logged by the original) when auto start is on.
+    /// `Start`/`Stop`/`Terminate`/`EnableEmitting`/`DisableEmitting` of the effect entity
+    /// (`CParticleEffectEntity`): every one is refused (an error line in the original) when auto
+    /// start is on. `Start` and `EnableEmitting` set the emitting flag, `Stop`, `Terminate` and
+    /// `DisableEmitting` clear it; `Start`, `Stop` and `Terminate` also move the effect to state
+    /// 1, 3 and 2 (terminating).
     fn flow_effect_action(&mut self, targets: &[EntityId], name: &str) -> Option<ActionOutcome> {
-        let state = match name {
-            "Start" => EffectState::Started,
-            "Stop" => EffectState::Stopped,
+        let (state, emitting) = match name {
+            "Start" => (Some(EffectState::Started), true),
+            "Stop" => (Some(EffectState::Stopped), false),
+            "Terminate" => (Some(EffectState::Terminating), false),
+            "EnableEmitting" => (None, true),
+            "DisableEmitting" => (None, false),
             _ => return None,
         };
         for &t in targets {
             if self.flow.effect_auto.get(&t).copied().unwrap_or(false) {
                 continue;
             }
-            self.flow.effects.insert(t, state);
+            if let Some(state) = state {
+                self.flow.effects.insert(t, state);
+            }
+            self.flow.emitting.insert(t, emitting);
         }
         Some(ActionOutcome::Done)
     }
 
     /// `PlayOnce`/`PlayLooping`/`Stop`/`StopLooping` of the static sound: refused when autoplay
     /// is on. `StopLooping` only ends a looping sound.
-    fn flow_sound_action(&mut self, targets: &[EntityId], name: &str) -> Option<ActionOutcome> {
-        if !matches!(name, "PlayOnce" | "PlayLooping" | "Stop" | "StopLooping") {
+    fn flow_sound_action(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+        args: &[MacroValue],
+    ) -> Option<ActionOutcome> {
+        if !matches!(
+            name,
+            "PlayOnce" | "PlayOnceWait" | "PlayLooping" | "Stop" | "StopLooping"
+        ) {
             return None;
         }
+        let mut latent = None;
         for &t in targets {
             if self.flow.sound_auto.get(&t).copied().unwrap_or(false) {
                 continue;
             }
+            let length = self.flow.sound_lengths.get(&t).copied();
+            let clock = self.flow.clock;
             let mode = self.flow.sounds.entry(t).or_default();
             let command = match name {
                 "PlayOnce" => {
                     *mode = StaticSoundMode::Once;
+                    // `StatePlayOnce` schedules the stop after the sound's length.
+                    if let Some(length) = length {
+                        let due = due_tick_after(clock, length, TRIGGER_TICK_HZ);
+                        self.flow.thinks.set(t, due, THINK_SOUND_STOP);
+                    }
                     StaticSoundCommand::PlayOnce(t)
+                }
+                "PlayOnceWait" => {
+                    // `PlayOnceWait(fade_in, fade_out)`: both at least 0, then at most the
+                    // sound's length (`OnPlayWaitingSoundBegin`).
+                    let fade = |i: usize| {
+                        args.get(i)
+                            .and_then(MacroValue::number)
+                            .map_or(0.0, |v| (v as f32).max(0.0))
+                    };
+                    let length = length.unwrap_or(0.0).max(0.0);
+                    let (fade_in, fade_out) = (fade(0).min(length), fade(1).min(length));
+                    *mode = StaticSoundMode::OnceWait;
+                    let due = due_tick_after(clock, length, TRIGGER_TICK_HZ);
+                    self.flow.thinks.set(t, due, THINK_SOUND_WAIT_END);
+                    latent.get_or_insert(t);
+                    StaticSoundCommand::PlayOnceWait(t, fade_in, fade_out)
                 }
                 "PlayLooping" => {
                     *mode = StaticSoundMode::Looping;
@@ -597,7 +716,28 @@ impl GameplayWorld {
             };
             self.flow.sound_commands.push(command);
         }
-        Some(ActionOutcome::Done)
+        Some(latent.map_or(ActionOutcome::Done, ActionOutcome::Latent))
+    }
+
+    /// Tell the world how long (seconds) the sound of static sound entity `entity` is, as read
+    /// from the sound file's header: what `PlayOnceWait` waits for and `PlayOnce` ends after.
+    /// Unknown lengths count as 0 (module docs).
+    pub fn set_static_sound_length(&mut self, entity: EntityId, seconds: f32) {
+        if seconds.is_finite() && seconds >= 0.0 {
+            self.flow.sound_lengths.insert(entity, seconds);
+        }
+    }
+
+    /// The length given to [`Self::set_static_sound_length`], if any.
+    #[must_use]
+    pub fn static_sound_length(&self, entity: EntityId) -> Option<f32> {
+        self.flow.sound_lengths.get(&entity).copied()
+    }
+
+    /// Whether effect `id` is emitting (`None` when it is not an effect).
+    #[must_use]
+    pub fn effect_emitting(&self, id: EntityId) -> Option<bool> {
+        self.flow.emitting.get(&id).copied()
     }
 
     /// `SayNetricsa`/`SayPlayer`/`SayPuppet`/`ShowNetricsaIcon`/`HideNetricsaIcon` on a player.
@@ -647,6 +787,27 @@ impl GameplayWorld {
             }
         }
         Some(ActionOutcome::Done)
+    }
+
+    /// Count a script action no handler took, by name and the class of its first target.
+    pub(super) fn note_unsupported_action(&mut self, targets: &[EntityId], name: &str) {
+        let registry = self.model.world().registry();
+        let class = targets
+            .first()
+            .and_then(|t| self.model.world().class_of(*t).ok())
+            .and_then(|c| registry.class_name(c))
+            .unwrap_or("?");
+        *self
+            .flow
+            .unsupported_by_class
+            .entry(format!("{name} on {class}"))
+            .or_insert(0) += 1;
+    }
+
+    /// Script actions no handler took, by `"Name on Class"` (the class of the first target).
+    #[must_use]
+    pub fn unsupported_actions_by_class(&self) -> &BTreeMap<String, usize> {
+        &self.flow.unsupported_by_class
     }
 
     // ---- what the rest of the game reads -------------------------------------------------
