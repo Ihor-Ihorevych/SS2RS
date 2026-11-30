@@ -25,17 +25,16 @@
 //!
 //! ## The medium
 //!
-//! The original asks the puppet for its medium (legged puppets from their pose, aircraft: air,
-//! everything else: land, `brain-movement.md` section 2.1). Every puppet this engine moves walks
-//! on the ground, so [`CompiledBehavior::medium_for`] answers land, **except** for a state that
-//! has no land bands but has air ones (the flying characters: 48 of 381 bands are air bands),
-//! which then use those. **Labelled stand-in**: there is no pose/flight model to ask.
+//! The band lists of a state are three, one per medium. Which one applies is the **puppet's**
+//! answer (`brain-movement.md` section 2.1; [`crate::motion::Motion::medium`]), so the caller
+//! passes it to [`crate::brain::plan`]; this module only holds the three lists.
 
 use std::collections::BTreeMap;
 
 use ss2_format_cb::{
     Action, ActionKind, CharacterBehavior, Graph, Medium, Moment as CbMoment,
     MomentHandler as CbHandler, Mover, MoverKind as CbMover, Term, TermKind as CbTerm,
+    VelocityAdjuster,
 };
 
 use crate::action_select::{
@@ -58,8 +57,8 @@ pub struct CompiledBand {
     /// The band's own mover; `None` for the bands without one (`TowardsFoe` then,
     /// `brain-movement.md` section 3.2).
     pub mover: Option<Mover>,
-    /// `cba_avaVelocityAdjuster`'s speed multiplier (`ava_fSpeedMultiplier`).
-    pub velocity_speed: f32,
+    /// `cba_avaVelocityAdjuster`: copied into the puppet's `en_ava` while the band applies.
+    pub velocity: VelocityAdjuster,
     /// The think period graph and randomiser.
     pub timing: BandTiming,
     /// The band's handler.
@@ -109,13 +108,19 @@ impl CompiledBand {
         }
     }
 
-    /// The factor on the puppet's speed while the band applies: the mover's `mc_fSpeedMultiplier`
-    /// (`en_fMoverMultiplier`) times the band's `ava_fSpeedMultiplier` (`en_ava`). **Provisional**:
-    /// how the puppet's movement step combines the two is still open (T01-141/T01-142); the
-    /// product is the simplest reading and both are 1 in most bands.
+    /// The mover's `mc_fSpeedMultiplier` (`en_fMoverMultiplier` while the mover runs): 1 for a
+    /// band without a mover (the default `CMCTowardsFoe` has none to apply).
+    #[must_use]
+    pub fn mover_speed(&self) -> f32 {
+        self.mover.as_ref().map_or(1.0, |m| m.speed_multiplier)
+    }
+
+    /// The band's share of `GetCurrentVelocityMultiplier`: its velocity adjuster's speed times
+    /// the mover's ([`crate::motion::band_speed_multiplier`]; the puppet's own factors are the
+    /// caller's).
     #[must_use]
     pub fn speed_factor(&self) -> f32 {
-        self.mover.as_ref().map_or(1.0, |m| m.speed_multiplier) * self.velocity_speed
+        crate::motion::band_speed_multiplier(&self.velocity, self.mover_speed())
     }
 }
 
@@ -173,6 +178,8 @@ impl CompiledState {
 pub struct CompiledBehavior {
     /// `cb_idName`.
     pub name: String,
+    /// `cb_baAligment` (`BA_EVIL` is 1: the alignment the difficulty's enemy speed applies to).
+    pub alignment: u32,
     /// `cb_fActiveRange`.
     pub active_range: f32,
     /// The behaviour-wide handler.
@@ -227,7 +234,7 @@ impl CompiledBehavior {
                         name: band.name.clone(),
                         distance: band.distance,
                         mover: band.mover.clone(),
-                        velocity_speed: band.velocity.speed,
+                        velocity: band.velocity,
                         timing,
                         handler: c.handler(&band.handler)?,
                     });
@@ -242,6 +249,7 @@ impl CompiledBehavior {
         }
         Ok(Self {
             name: cb.name.clone(),
+            alignment: cb.alignment,
             active_range: cb.active_range,
             handler,
             states,
@@ -267,17 +275,6 @@ impl CompiledBehavior {
             .and_then(|n| self.state_index(n))
             .or_else(|| self.state_index("Default"))
             .unwrap_or(0)
-    }
-
-    /// The medium a puppet in `state` is in (module docs: "The medium").
-    #[must_use]
-    pub fn medium_for(&self, state: usize) -> Medium {
-        match self.states.get(state) {
-            Some(s) if s.bands(Medium::Land).is_empty() && !s.bands(Medium::Air).is_empty() => {
-                Medium::Air
-            }
-            _ => Medium::Land,
-        }
     }
 
     /// The name of an interned band identifier.

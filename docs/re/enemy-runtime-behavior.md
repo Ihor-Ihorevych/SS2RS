@@ -74,6 +74,8 @@ Read as the game's own documentation names them: **enemy health only changes on 
 
 **The health and speed columns are still not confirmed in code.** No page, including `puppet-damage.md` (whose scope is the damage path, not a puppet's health pool or its movement speed), has found a reader of `dif_fEnemyHealthMultiplier` or a per-difficulty enemy-speed multiplier applied to `pep_fSpeedMin`/`Max` or to `GetNominalHealth`/`php_slMaxHealth`. **Open** (unchanged from this page's first reading, below).
 
+**Update (T09-088, read in the decompiled game code while porting the movement step): the speed column is confirmed.** `CPuppetEntity::GetCurrentVelocityMultiplier` multiplies the puppet's velocity by the game-info entity's `dif_fEnemySpeedMultiplier` when the puppet's character behaviour is evil-aligned (`cb_baAligment` 1) and its `.ep` does not set `ma_bSameVelocityAllDifficulties`; the multiplier acts on the current nominal velocity (the declared speed range of the record times this product), not on `pep_fSpeedMin`/`Max` themselves, so a hard-coded base range is scaled only through `GetCurrentNominalVelocity`. A puppet without a behaviour is never scaled. The health column is still unconfirmed.
+
 Applied to the worked examples of section 1 (`tools/re/enemy_runtime_verify.py`'s difficulty block):
 
 | Character | Base health | Tourist | Normal | Serious | Base speed (min/max) | Normal | Serious |

@@ -87,11 +87,13 @@ use crate::macros::{MacroLoadReport, MacroRuntime};
 use crate::mechanisms::{DoorRuntime, MoverRuntime};
 #[cfg(test)]
 use crate::mechanisms::{DoorState, MoverState};
+use crate::motion::{self, Motion};
 use crate::player::PlayerVitals;
 use crate::projectile::{DamageHit, DamageTarget, TargetId};
 use crate::puppet_anim::{self, AnimIntent, AttackFireKind};
 use crate::triggers::{GameEvent, TriggerArea, TriggerRouter};
 use crate::weapon_switch::PlayerWeapons;
+use ss2_format_cb::Medium;
 use ss2_vfs::Vfs;
 
 #[path = "entities_macros.rs"]
@@ -489,6 +491,12 @@ pub struct PuppetRuntime {
     /// not hit, not targeted, not thinking, until `Appear`. The original also clears `en_bAlive`;
     /// here `alive` stays what it was, because `false` means dead (corpse, kill credit).
     pub hidden: bool,
+    /// What the movement step reads of the puppet's `.ep` (T09-088, [`crate::motion`]): its
+    /// environment records, abilities and difficulty switch. `None` until
+    /// [`GameplayWorld::resolve_enemy_attacks`] reads the file, and for a class that neither
+    /// walks nor flies by its own record (a turret): such a puppet moves at
+    /// [`EnemyAttackProfile::chase_speed`] in the land medium, as before.
+    pub motion: Option<Motion>,
     /// The `.cb` action classes beyond melee, shoot and change-state: what they changed on the
     /// puppet and the generic behaviour that is running (T09-086, [`crate::action_run`]).
     pub actions: ActionRunner,
@@ -503,6 +511,33 @@ impl PuppetRuntime {
     #[must_use]
     pub fn present(&self) -> bool {
         self.alive && !self.hidden
+    }
+
+    /// The moving abilities the puppet has now: its `.ep`'s, changed by what its `.cb` actions
+    /// did ([`crate::action_run::AbilityMask`]).
+    #[must_use]
+    pub fn abilities(&self) -> u32 {
+        self.motion
+            .map_or(0, |m| self.actions.status.abilities.apply(m.abilities))
+    }
+
+    /// The medium the band lookup uses (`brain-movement.md` section 2.1, [`crate::motion`]):
+    /// land for a puppet whose record is unknown.
+    #[must_use]
+    pub fn medium(&self) -> Medium {
+        self.motion
+            .map_or(Medium::Land, |m| m.medium(self.abilities()))
+    }
+
+    /// `GetDeclaredNominalVelocity` in the puppet's current medium: its environment record's
+    /// speed range at `rnd` (the puppet's `en_fRnd`), else the profile's own number
+    /// ([`EnemyAttackProfile::chase_speed`], or `fallback` with none).
+    #[must_use]
+    pub fn nominal_speed(&self, rnd: f32, fallback: f32) -> f32 {
+        self.motion
+            .and_then(|m| m.nominal_speed(self.medium(), rnd))
+            .or_else(|| self.attack.as_ref().map(|a| a.chase_speed))
+            .unwrap_or(fallback)
     }
 
     /// `CheckImpulseForKnockOut`/`StartKO` (`docs/re/puppet-legged-sequences.md` section 1): a
@@ -585,6 +620,8 @@ struct ResolvedPuppet {
     brain: Option<PuppetBrain>,
     /// The record named a `.cb` that did not load or compile.
     behavior_failed: bool,
+    /// The movement record of the parameter file ([`Motion`]).
+    motion: Option<Motion>,
 }
 
 impl ResolvedPuppet {
@@ -595,6 +632,17 @@ impl ResolvedPuppet {
         let mut attack = self.attack.clone();
         if let Some((min, max)) = self.speed_range {
             attack.chase_speed = enemy_attacks::nominal_speed(min, max, puppet.entity);
+        }
+        puppet.motion = self.motion;
+        // The speed other readers (the animation's walk/run split) see is the one of the puppet's
+        // own medium, not always the land record's.
+        if let Some(speed) = puppet.motion.and_then(|m| {
+            m.nominal_speed(
+                m.medium(puppet.actions.status.abilities.apply(m.abilities)),
+                enemy_attacks::deterministic_unit(puppet.entity),
+            )
+        }) {
+            attack.chase_speed = speed;
         }
         puppet.attack = Some(attack);
         if let Some(brain) = &self.brain {
@@ -616,6 +664,7 @@ type RangedProfile = (EnemyAttackProfile, (f32, f32));
 #[derive(Default)]
 struct ResolveFiles {
     attacks: BTreeMap<String, Option<RangedProfile>>,
+    motions: BTreeMap<String, Option<Motion>>,
     tables: BTreeMap<String, enemy_attacks::AttackTables>,
     behaviors: BTreeMap<String, Option<std::sync::Arc<behavior::CompiledBehavior>>>,
 }
@@ -642,6 +691,12 @@ impl ResolveFiles {
             Some((profile, range)) => (profile, Some(range)),
             None => (EnemyAttackProfile::fallback(fallback), None),
         };
+        let motion = params.and_then(|path| {
+            *self
+                .motions
+                .entry(path.to_string())
+                .or_insert_with(|| Motion::read(vfs, path))
+        });
         let mut brain = None;
         let mut behavior_failed = false;
         if let Some(path) = behavior_path {
@@ -670,6 +725,7 @@ impl ResolveFiles {
             speed_range,
             brain,
             behavior_failed,
+            motion,
         }
     }
 }
@@ -1931,6 +1987,7 @@ impl GameplayWorld {
             passive: false,
             turn_rate: None,
             hidden: false,
+            motion: None,
             actions: ActionRunner::for_key(id.to_u64()),
             moments: MomentLog::default(),
         }
@@ -3891,6 +3948,9 @@ impl GameplayWorld {
             self.war_sample_at += 1.0;
         }
         let war = self.war;
+        // T09-088: `dif_fEnemySpeedMultiplier` of the level's difficulty (`crate::motion` docs).
+        let enemy_speed =
+            self.spawn_effective.modifiers().enemy_speed().thousandths() as f32 / 1000.0;
         let perception = profile.perception();
         let nav = self.nav.as_ref();
         // T09-081: the enabled barrier fields, where they stand this tick; they keep the puppets
@@ -3954,6 +4014,11 @@ impl GameplayWorld {
             let horizontal_distance = target
                 .map(|t| Vec3::new(t.x - puppet.position.x, 0.0, t.z - puppet.position.z).length());
             let puppet_rnd = enemy_attacks::deterministic_unit(puppet.entity);
+            // T09-088: the speed the puppet wants in the medium it is in now, with its own share
+            // of `GetCurrentVelocityMultiplier` (the band's is applied by `brain::plan`).
+            let evil = puppet.brain.as_ref().is_some_and(|b| b.def.alignment == 1);
+            let nominal = puppet.nominal_speed(puppet_rnd, profile.chase_speed)
+                * motion::puppet_speed_multiplier(puppet.motion.as_ref(), evil, enemy_speed);
             // T09-086: what the `.cb` actions need to know of the puppet's surroundings.
             let mut exec_ctx = brain::ExecContext {
                 horizontal_distance,
@@ -3967,10 +4032,7 @@ impl GameplayWorld {
                 foe_direction: target
                     .map(|t| Vec3::new(t.x - puppet.position.x, 0.0, t.z - puppet.position.z))
                     .and_then(Vec3::try_normalize),
-                nominal_speed: puppet
-                    .attack
-                    .as_ref()
-                    .map_or(profile.chase_speed, |a| a.chase_speed),
+                nominal_speed: nominal,
                 melee_busy: profile.attack_cooldown,
             };
             // T09-079: the brain's event moments (boot, state change, the foe's death, a new foe,
@@ -3994,17 +4056,14 @@ impl GameplayWorld {
             // T09-063: a puppet with a real `.cb` behaviour looks its bands up in the behaviour's
             // own state and medium (`crate::brain::plan`); the stand-in below is for the rest.
             let brain_plan = puppet.brain.as_ref().map(|b| {
-                let speed = puppet
-                    .attack
-                    .as_ref()
-                    .map_or(profile.chase_speed, |a| a.chase_speed);
                 brain::plan(
                     b,
                     puppet.blackboard.state,
                     horizontal_distance,
-                    speed,
+                    nominal,
                     profile.attack_cooldown,
                     puppet_rnd,
+                    puppet.medium(),
                 )
             });
             // T09-042: the band lookup (`brain-movement.md` section 2) replaces T09-048's old
@@ -4045,7 +4104,7 @@ impl GameplayWorld {
                     };
                     (
                         Engagement {
-                            chase_speed: attack.chase_speed,
+                            chase_speed: nominal,
                             engage_range: attack.engage_range(),
                             attack_cooldown,
                         },
@@ -4084,6 +4143,8 @@ impl GameplayWorld {
             // T09-086: the generic behaviour a list/animation/wait/local-move action started
             // keeps running here, and holds the think point back until it ends.
             exec_ctx.mover_is_area = puppet.blackboard.mover_reason == crate::ai::MoverReason::Area;
+            // `GetCurrentNominalVelocity` includes the band's multipliers (a local move walks by it).
+            exec_ctx.nominal_speed = engagement.chase_speed;
             let action_tick = puppet.actions.tick(puppet.brain.as_ref(), &exec_ctx, dt);
             // T07-051: the one mover that ever walks straight at the foe (`CMCTowardsFoe`) is
             // rerouted onto the nav mesh's next waypoint when that straight line is blocked and

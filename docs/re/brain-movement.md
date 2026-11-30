@@ -165,7 +165,7 @@ If a tactic **is** pending (3.3).
 1. **Closest marker** (T01-242; the distance rule and the absence of a limit are answered by T01-155, `behavior-marker-movers.md` 5.2): which markers a `CMCMarkersMovingOrdered` tactic without a marker gets in the 866 puppets of section 6 (the movers' own `FirstTimeExecuted`, T01-155).
 2. **Run-time check** of the periods and orders of 4.2 and 5.3 (T01-130, T01-038).
 3. **What `MarkerReached` handlers exist** in the levels' scripts and what the latent call of `StartMacroPatrolingMarkers` does when a foe refuses the patrol (T01-243).
-4. **`en_ava` use and the speed multipliers** in the puppet's movement step (T01-141, T01-142).
+4. **`en_ava` use and the speed multipliers** in the puppet's movement step (T01-141, T01-142). *Partly answered by T09-088 (implementation notes in the `ss2_game::motion` module docs, read in the decompiled game code, not a spec): the velocity multiplier is `en_ava` speed x `en_fMoverMultiplier` x `en_fSpeedMultiplier` x the picked tool's factor x the difficulty's enemy speed (evil behaviours that do not set `ma_bSameVelocityAllDifficulties`); the medium of a legged puppet is air exactly when its moving abilities include `MA_FLY` (fly pose), water in the swim and dive poses, else land; acceleration and deceleration scale the motion joint's force; the two rotation multipliers scale the turn rates (T09-097).*
 5. **The distance divisor** (`cb_fActiveRange` or another range of the behavior) and the other two fields of the record (T01-126).
 
 ## Test vectors
