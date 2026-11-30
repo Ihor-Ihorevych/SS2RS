@@ -1,0 +1,361 @@
+use crate::bits::{BitReader, Kind, Value, decode_members};
+use crate::puppet::{PUPPET_KINDS, PuppetState};
+use crate::timeline::{Role, Timeline};
+use crate::{Demo, Message, MessageType};
+
+/// Builds bodies the way the spec describes them (a test-side writer; the crate only reads).
+#[derive(Default)]
+struct BitWriter {
+    bits: Vec<bool>,
+}
+
+impl BitWriter {
+    fn new() -> Self {
+        BitWriter {
+            bits: vec![false; 3],
+        }
+    }
+    fn put(&mut self, v: u32, n: u32) {
+        for i in 0..n {
+            self.bits.push((v >> i) & 1 == 1);
+        }
+    }
+    fn ulong(&mut self, v: u32) {
+        if v < 0xff {
+            self.put(0, 2);
+            self.put(v, 8);
+        } else if v < 0xffff {
+            self.put(1, 2);
+            self.put(v, 16);
+        } else if v < 0xff_ffff {
+            self.put(2, 2);
+            self.put(v >> 16, 8);
+            self.put(v & 0xffff, 16);
+        } else {
+            self.put(3, 2);
+            self.put(v, 32);
+        }
+    }
+    fn float(&mut self, f: f32) {
+        let q = (f * 256.0).round() as i64;
+        self.put(u32::from(q < 0), 1);
+        self.ulong(q.unsigned_abs() as u32);
+    }
+    fn finish(mut self) -> Vec<u8> {
+        let end = (self.bits.len() % 8) as u32;
+        for i in 0..3 {
+            self.bits[i] = (end >> i) & 1 == 1;
+        }
+        let mut out = vec![0u8; self.bits.len().div_ceil(8)];
+        for (i, b) in self.bits.iter().enumerate() {
+            if *b {
+                out[i / 8] |= 1 << (i % 8);
+            }
+        }
+        out
+    }
+}
+
+#[test]
+fn spec_test_vector_bit_layout() {
+    // docs/re/demo-format.md test vector 3: member 30 (position x) = 503.8828125 = 128,994 / 256.
+    // End mark 6, then index 30, sign 0, size 2 (24 bits), high 0x01, low 0xf7e2, least significant bit first.
+    let mut w = BitWriter::new();
+    w.put(30, 8);
+    w.float(503.882_8);
+    let body = w.finish();
+    assert_eq!(body, [0xf6, 0x60, 0x80, 0xf8, 0x3d]);
+    let m = decode_members(&body, &PUPPET_KINDS);
+    assert!(m.complete);
+    assert_eq!(m.values, vec![(30, Value::Float(503.882_8))]);
+}
+
+#[test]
+fn integer_encodings_round_trip() {
+    for v in [
+        0u32,
+        1,
+        0xfe,
+        0xff,
+        0x1234,
+        0xfffe,
+        0xffff,
+        0x12_3456,
+        0xff_ffff,
+        u32::MAX,
+    ] {
+        let mut w = BitWriter::new();
+        w.ulong(v);
+        let b = w.finish();
+        assert_eq!(BitReader::new(&b).ulong(), Ok(v), "{v:#x}");
+    }
+    for f in [0.0f32, -1.5, 1e6, -3000.25, 0.00390625] {
+        let mut w = BitWriter::new();
+        w.float(f);
+        let b = w.finish();
+        assert_eq!(BitReader::new(&b).value(Kind::Float), Ok(Value::Float(f)));
+    }
+}
+
+#[test]
+fn puppet_state_follows_updates_and_death() {
+    let mut w = BitWriter::new();
+    w.put(0, 8);
+    w.ulong(80); // max health
+    w.put(4, 8);
+    w.ulong(80); // health
+    w.put(20, 8);
+    w.put(1, 1); // alive
+    for (i, f) in [(30u32, 10.0f32), (31, 2.5), (32, -7.0)] {
+        w.put(i, 8);
+        w.float(f);
+    }
+    let mut s = PuppetState::default();
+    assert!(s.apply(&w.finish()).complete);
+    assert_eq!(s.position(), Some([10.0, 2.5, -7.0]));
+    assert_eq!((s.health, s.alive), (Some(80), Some(true)));
+
+    let mut w = BitWriter::new();
+    w.put(4, 8);
+    w.ulong(0);
+    w.put(20, 8);
+    w.put(0, 1);
+    w.put(77, 8); // a member of a derived class: reading stops, earlier members stay
+    w.put(5, 3);
+    let m = s.apply(&w.finish());
+    assert!(!m.complete);
+    assert_eq!((s.health, s.alive), (Some(0), Some(false)));
+}
+
+#[test]
+fn bodies_out_of_order_or_past_the_end_stop_cleanly() {
+    assert!(decode_members(&[], &PUPPET_KINDS).complete);
+    // index 4 then index 3: order broken
+    let mut w = BitWriter::new();
+    w.put(4, 8);
+    w.ulong(1);
+    w.put(3, 8);
+    w.ulong(1);
+    let m = decode_members(&w.finish(), &PUPPET_KINDS);
+    assert_eq!(m.values.len(), 1);
+    assert!(!m.complete);
+    // a 24-bit value cut short
+    let m = decode_members(&[0x05, 0x1e, 0x02], &PUPPET_KINDS);
+    assert!(!m.complete);
+}
+
+fn s(x: &str) -> Vec<u8> {
+    let mut v = (x.len() as u16).to_le_bytes().to_vec();
+    v.extend_from_slice(x.as_bytes());
+    v
+}
+
+fn tiny_demo() -> Vec<u8> {
+    let sec = 1i64 << 32;
+    let mut d = b"DMSTAVTR".to_vec();
+    d.extend(16u32.to_le_bytes());
+    d.extend(b"TIME");
+    d.extend((10 * sec).to_le_bytes());
+    // block 1: connect, strings, a puppet create
+    d.extend(b"TIME");
+    d.extend((10 * sec).to_le_bytes());
+    d.extend(b"MSGS");
+    d.push(4);
+    d.extend(s("$Version: test$"));
+    d.extend(s("DemoRec"));
+    d.extend(s("Content/Levels/Test.wld"));
+    d.extend([1, 16]);
+    d.extend((10 * sec).to_le_bytes());
+    d.push(9);
+    d.extend(s("Content/SeriousSam2/Databases/Puppets/Enemies/Test.ep"));
+    d.extend(7u32.to_le_bytes());
+    let mut w = BitWriter::new();
+    w.put(1, 8);
+    w.ulong(7);
+    w.put(20, 8);
+    w.put(1, 1);
+    for i in 30..33 {
+        w.put(i, 8);
+        w.float(1.0);
+    }
+    let body = w.finish();
+    d.push(10);
+    d.extend(500u32.to_le_bytes());
+    d.extend(u32::MAX.to_le_bytes());
+    d.push(0);
+    d.extend(0x1c003u32.to_le_bytes());
+    d.extend((body.len() as u16).to_le_bytes());
+    d.extend(&body);
+    d.push(7);
+    d.extend(1u16.to_le_bytes());
+    d.extend(9000u32.to_le_bytes());
+    d.extend(600u32.to_le_bytes());
+    d.push(13);
+    d.extend(600u32.to_le_bytes());
+    d.push(0);
+    // block 2: the puppet dies, a keep-alive, an RPC
+    d.extend(b"TIME");
+    d.extend((11 * sec).to_le_bytes());
+    d.extend(b"MSGS");
+    let mut w = BitWriter::new();
+    w.put(20, 8);
+    w.put(0, 1);
+    let body = w.finish();
+    d.push(12);
+    d.extend(500u32.to_le_bytes());
+    d.push(body.len() as u8);
+    d.extend(&body);
+    d.push(16);
+    d.push(15);
+    d.push(0);
+    d.extend(500u32.to_le_bytes());
+    d.extend(3u32.to_le_bytes());
+    d.extend(2u16.to_le_bytes());
+    d.extend([1, 2]);
+    // block 3: deleted
+    d.extend(b"TIME");
+    d.extend((12 * sec).to_le_bytes());
+    d.extend(b"MSGS");
+    d.push(11);
+    d.extend(500u32.to_le_bytes());
+    d.extend(b"DMEN");
+    d
+}
+
+#[test]
+fn a_synthetic_demo_reads_and_builds_a_timeline() {
+    let demo = Demo::from_bytes(&tiny_demo()).unwrap();
+    assert_eq!(demo.recorder_slot, 16);
+    assert_eq!(demo.blocks.len(), 3);
+    assert_eq!(demo.world(), Some("Content/Levels/Test.wld"));
+    assert_eq!(demo.duration_seconds(), 2.0);
+    let c = demo.counts();
+    assert_eq!(c[&MessageType::CreateEntity], 1);
+    assert_eq!(c[&MessageType::InitialUpdate], 1);
+    assert_eq!(c[&MessageType::UnreliableRpc], 1);
+    assert!(matches!(
+        demo.blocks[1].messages[2],
+        Message::Rpc { function: 3, .. }
+    ));
+
+    let tl = Timeline::build(&demo);
+    let e = tl.puppets().next().unwrap();
+    assert_eq!(e.role(), Role::Enemy);
+    assert_eq!(e.params_name(), Some("Test"));
+    assert!(e.in_snapshot);
+    assert_eq!(tl.seconds(e.died_at.unwrap()), 1.0);
+    assert_eq!(tl.seconds(e.deleted_at.unwrap()), 2.0);
+    assert_eq!(e.position_at(e.created_at), Some([1.0, 1.0, 1.0]));
+    assert_eq!(tl.alive_count(Role::Enemy, demo.blocks[0].time), 1);
+    assert_eq!(tl.alive_count(Role::Enemy, demo.blocks[1].time), 0);
+    // the static entity from the initial update knows its level id from the remap list
+    assert!(
+        tl.entities
+            .iter()
+            .any(|e| e.handle == 600 && e.level_id == Some(9000))
+    );
+}
+
+#[test]
+fn every_truncation_and_many_corruptions_fail_without_panicking() {
+    let good = tiny_demo();
+    for n in 0..good.len() {
+        assert!(Demo::from_bytes(&good[..n]).is_err(), "prefix {n} accepted");
+    }
+    // xorshift corruption of single bytes; the result may parse or not, but must not panic
+    let mut x = 0x2545_f491_4f6c_dd1du64;
+    for _ in 0..20_000 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let mut d = good.clone();
+        let at = (x as usize) % d.len();
+        d[at] ^= (x >> 32) as u8 | 1;
+        if let Ok(demo) = Demo::from_bytes(&d) {
+            let tl = Timeline::build(&demo);
+            let _ = tl.alive_count(Role::Enemy, tl.end_time);
+        }
+    }
+    // random bodies through the member decoder
+    for _ in 0..20_000 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let len = (x % 40) as usize;
+        let body: Vec<u8> = (0..len)
+            .map(|i| (x >> (i % 8 * 8)) as u8 ^ i as u8)
+            .collect();
+        let _ = PuppetState::default().apply(&body);
+    }
+}
+
+/// The shipped demos (and any other `.dem` under `Content/SeriousSam2/Demos/`) read to their
+/// last byte; prints the level, the length and the message counts. Skips without `SS2_DATA_DIR`.
+#[test]
+fn every_demo_of_the_install_reads() {
+    let dir = ss2_testkit::require_game_data!();
+    let demos = dir.join("Content/SeriousSam2/Demos");
+    let mut files: Vec<_> = std::fs::read_dir(&demos)
+        .map(|r| r.filter_map(|e| e.ok()).map(|e| e.path()).collect())
+        .unwrap_or_default();
+    files.retain(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dem")));
+    files.sort();
+    let mut shipped = 0;
+    for path in &files {
+        let bytes = std::fs::read(path).unwrap();
+        let demo = Demo::from_bytes(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let tl = Timeline::build(&demo);
+        let counts: Vec<String> = demo
+            .counts()
+            .iter()
+            .map(|(k, v)| format!("{} {v}", k.name()))
+            .collect();
+        let enemies = tl.puppets().filter(|e| e.role() == Role::Enemy).count();
+        let enemy_deaths = tl
+            .puppets()
+            .filter(|e| e.role() == Role::Enemy && e.died_at.is_some())
+            .count();
+        println!(
+            "{}: {} B, {}, {:.2} s, {} steps, slot {}; {}; enemies {} ({} died), NPCs {}, player track {} samples",
+            path.file_name().unwrap().to_string_lossy(),
+            bytes.len(),
+            demo.world().unwrap_or("?"),
+            demo.duration_seconds(),
+            demo.blocks.len(),
+            demo.recorder_slot,
+            counts.join(", "),
+            enemies,
+            enemy_deaths,
+            tl.puppets().filter(|e| e.role() == Role::Npc).count(),
+            tl.player().map_or(0, |p| p.track.len()),
+        );
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let expect = match name.as_str() {
+            "Demo_0001.dem" => Some((2_029_309, 350, 306, 186, 244_672)),
+            "Demo_0002.dem" => Some((1_052_862, 295, 280, 117, 95_223)),
+            "Demo_0003.dem" => Some((1_430_104, 301, 274, 171, 141_725)),
+            _ => None,
+        };
+        if let Some((size, creates, deletes, initial, updates)) = expect {
+            shipped += 1;
+            let c = demo.counts();
+            assert_eq!(bytes.len(), size, "{name}");
+            assert_eq!(c[&MessageType::CreateEntity], creates, "{name}");
+            assert_eq!(c[&MessageType::DeleteEntity], deletes, "{name}");
+            assert_eq!(c[&MessageType::InitialUpdate], initial, "{name}");
+            assert_eq!(c[&MessageType::Update], updates, "{name}");
+            assert_eq!(demo.recorder_slot, 16);
+            assert!(
+                tl.player().is_some_and(|p| p.track.len() > 100),
+                "{name}: player track"
+            );
+            assert!(enemies > 0, "{name}: no enemy");
+        }
+    }
+    assert_eq!(
+        shipped,
+        3,
+        "the three shipped demos were not all found in {}",
+        demos.display()
+    );
+}
