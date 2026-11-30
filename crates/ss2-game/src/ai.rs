@@ -490,6 +490,14 @@ pub struct Steering {
     /// attack" are independent questions. `None` falls back to the straight line exactly as
     /// before (module docs on `crate::movers`: "no navmesh").
     pub movement_goal_override: Option<Vec3>,
+    /// Whether this puppet may attack this tick (the caller's own answer, `GameplayWorld::
+    /// think_ai`): `false` unless the foe was **seen this very tick** and, for a melee attack,
+    /// within real 3-D reach. A puppet steering towards a foe's *last-seen* position is inside
+    /// engage range of that point, not of the foe, and must not hit anyone from there. While
+    /// `false`, [`step`] reports [`AiPhase::Chase`] and neither fires nor spends the attack
+    /// cooldown; movement is unaffected. Defaults to `true` (a bare `Steering` is a puppet with a
+    /// live foe, as before).
+    pub attack_allowed: bool,
 }
 
 impl Default for Steering {
@@ -505,14 +513,16 @@ impl Default for Steering {
             puppet_rnd: 0.0,
             movement_goal_override: None,
             time_since_start: 0.0,
+            attack_allowed: true,
         }
     }
 }
 
 /// The nearest visible player's position, if any of `player_positions` is seen in full from
 /// `eye` (module docs: "Target choice"), by straight-line distance (a full 3-D sight test:
-/// range, cone and line of sight all apply as they really are). `own_collider` is excluded from
-/// the line of sight so a puppet never blocks its own view of a player.
+/// range, cone and line of sight all apply as they really are; the level's static collision and
+/// every other moving collider block the ray). `own_collider` is excluded from the line of sight
+/// so a puppet never blocks its own view of a player.
 #[must_use]
 pub fn choose_target<S: SpatialQuery>(
     perception: &Perception,
@@ -546,12 +556,17 @@ pub fn choose_target_indexed<S: SpatialQuery>(
     physics: &S,
     player_positions: &[Vec3],
 ) -> Option<(usize, Vec3)> {
+    // The looker's own body must not block its view (a ray leaving the eye can clip the body's
+    // own sphere on a steep look): exclude it from the cast. It is deliberately **not** passed as
+    // `look`'s `target`, which would count a first hit on it as "seen" and skip every wall behind.
+    let mut perception = *perception;
+    perception.sight.filter.exclude = Some(own_collider);
     let mut best: Option<(usize, Vec3, f32)> = None;
     for (index, &pos) in player_positions.iter().enumerate() {
         if !pos.is_finite() {
             continue;
         }
-        if perception.look(physics, eye, forward, &[pos], Some(own_collider)) != Seen::Full {
+        if perception.look(physics, eye, forward, &[pos], None) != Seen::Full {
             continue;
         }
         let distance = (pos - eye).length();
@@ -602,7 +617,7 @@ pub fn step(
     );
     let distance = delta.length();
     let mut fired = false;
-    if distance <= engagement.engage_range {
+    if distance <= engagement.engage_range && steering.attack_allowed {
         state.phase = AiPhase::Attack;
         state.attack_cooldown -= dt;
         if state.attack_cooldown <= 0.0 {
@@ -741,6 +756,59 @@ mod tests {
             Some(in_front_of_wall),
             "a target in front of the wall is still visible"
         );
+    }
+
+    /// `Perception::look`'s `target` argument means "a first hit on this collider counts as seeing
+    /// the target"; passing the looker's own collider there let any ray that clipped the looker's
+    /// own body see through every wall behind it. The own collider is excluded instead.
+    #[test]
+    fn a_ray_that_clips_the_looker_s_own_body_still_stops_at_a_wall_behind_it() {
+        let perception = Perception {
+            min_cos: -1.0,
+            sight: SightParams::default(),
+        };
+        // Body sphere (r 0.6) at the origin, eye 1 m above it; the foe is far below and ahead,
+        // so the line leaves the eye steeply down through the body, then meets the wall at
+        // z = -0.9.
+        let mut w = wall_at(-0.9);
+        w.set_dynamic(vec![own_body(7, Vec3::ZERO)]);
+        let eye = Vec3::new(0.0, 1.0, 0.0);
+        let foe = Vec3::new(0.0, -3.0, -1.0);
+        assert_eq!(
+            choose_target(&perception, eye, Vec3::NEG_Z, ColliderId(7), &w, &[foe]),
+            None,
+            "the wall behind the looker's own body blocks the view"
+        );
+        // Without the wall the same line is clear (the body does not block its own view).
+        let mut open = QueryWorld::new();
+        open.set_dynamic(vec![own_body(7, Vec3::ZERO)]);
+        assert_eq!(
+            choose_target(&perception, eye, Vec3::NEG_Z, ColliderId(7), &open, &[foe]),
+            Some(foe)
+        );
+    }
+
+    #[test]
+    fn a_puppet_may_not_attack_while_attack_is_disallowed_and_keeps_its_cooldown() {
+        let p = profile();
+        let mut state = AiState::default();
+        let target = Vec3::new(0.0, 0.0, -2.0);
+        let steering = Steering {
+            mover: MoverKind::DontMove,
+            attack_allowed: false,
+            ..Steering::default()
+        };
+        for _ in 0..10 {
+            let (_, fired) = step(&mut state, Vec3::ZERO, Some(target), &steering, &p, 0.5);
+            assert!(!fired);
+            assert_eq!(state.phase, AiPhase::Chase);
+        }
+        let allowed = Steering {
+            attack_allowed: true,
+            ..steering
+        };
+        let (_, fired) = step(&mut state, Vec3::ZERO, Some(target), &allowed, &p, 0.5);
+        assert!(fired, "no cooldown was spent while it could not attack");
     }
 
     #[test]
@@ -899,6 +967,7 @@ mod tests {
                 puppet_rnd: 0.0,
                 time_since_start: now - bb.mover_started,
                 movement_goal_override: None,
+                attack_allowed: true,
             };
             let (new_position, _) = step(
                 &mut state,
