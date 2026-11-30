@@ -160,9 +160,12 @@ impl WorldHost<'_> {
 
     /// `PlayAnim`/`PlayAnimLoop`/`PlayAnimWait`/`Start`/`Stop` (T07-012, section 8) on every one
     /// of `targets` (all already checked to be spawned movers). `PlayAnim`/`PlayAnimLoop`/`Start`
-    /// take the placeholder [`crate::mechanisms::DEFAULT_MOVER_ANIM_LEN`] (module docs: no model
-    /// reader at this layer); `PlayAnimWait`'s own script-suspending wait is not implemented
-    /// (module docs) — it plays the animation like a plain `PlayAnim` and returns at once.
+    /// take `GameplayWorld::mover_anim_len`'s own real length once T07-057 has resolved one
+    /// (`ss2_format_ans::Animation::span_seconds`), else the placeholder
+    /// [`crate::mechanisms::DEFAULT_MOVER_ANIM_LEN`] still (module docs: a mover whose own
+    /// envelope never resolved, or no `spawn_level` call at all); `PlayAnimWait`'s own
+    /// script-suspending wait is not implemented (module docs) — it plays the animation like a
+    /// plain `PlayAnim` and returns at once.
     fn mover_action(&mut self, targets: &[EntityId], name: &str) -> ActionOutcome {
         if !MOVER_COMMANDS.contains(&name) {
             return ActionOutcome::Unsupported;
@@ -170,12 +173,12 @@ impl WorldHost<'_> {
         for &t in targets {
             match name {
                 "PlayAnim" | "PlayAnimWait" => {
-                    self.world
-                        .mover_play(t, crate::mechanisms::DEFAULT_MOVER_ANIM_LEN);
+                    let len = self.world.mover_anim_len(t);
+                    self.world.mover_play(t, len);
                 }
                 "PlayAnimLoop" | "Start" => {
-                    self.world
-                        .mover_play_loop(t, crate::mechanisms::DEFAULT_MOVER_ANIM_LEN);
+                    let len = self.world.mover_anim_len(t);
+                    self.world.mover_play_loop(t, len);
                 }
                 "Stop" => self.world.mover_stop(t),
                 _ => unreachable!("checked by MOVER_COMMANDS above"),

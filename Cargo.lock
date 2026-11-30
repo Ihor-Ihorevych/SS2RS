@@ -2949,6 +2949,7 @@ version = "0.0.0"
 dependencies = [
  "ss2-audio-api",
  "ss2-core",
+ "ss2-format-ans",
  "ss2-format-ep",
  "ss2-format-rsc",
  "ss2-physics",
@@ -3072,6 +3073,7 @@ version = "0.0.0"
 name = "ss2-sim"
 version = "0.0.0"
 dependencies = [
+ "ss2-format-ans",
  "ss2-format-ep",
  "ss2-format-wld",
  "ss2-meta",

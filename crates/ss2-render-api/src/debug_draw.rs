@@ -23,6 +23,8 @@ impl DebugColor {
     pub const BLUE: Self = Self([70, 110, 255, 255]);
     /// Opaque yellow.
     pub const YELLOW: Self = Self([255, 230, 60, 255]);
+    /// Opaque magenta (T07-057: a spawned mover's own debug box).
+    pub const MAGENTA: Self = Self([255, 70, 230, 255]);
     /// Opaque white.
     pub const WHITE: Self = Self([255, 255, 255, 255]);
 }

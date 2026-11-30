@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 ss2-core = { path = "../ss2-core" }
+ss2-format-ans = { path = "../ss2-format-ans" }
 ss2-physics = { path = "../ss2-physics" }
 ss2-sim = { path = "../ss2-sim" }
 ss2-render-api = { path = "../ss2-render-api" }

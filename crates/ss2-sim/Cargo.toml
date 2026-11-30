@@ -12,6 +12,7 @@ publish = false
 workspace = true
 
 [dependencies]
+ss2-format-ans = { path = "../ss2-format-ans" }
 ss2-meta = { path = "../ss2-meta" }
 
 [dev-dependencies]

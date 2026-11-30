@@ -210,3 +210,121 @@ pub fn world_records(bytes: &[u8]) -> Result<Vec<Record>, WldRecordError> {
     }
     Ok(out)
 }
+
+/// Every spawned `SAnimatedMoverEntity`'s own animation set (roadmap T07-057; specs
+/// `docs/re/door-mover-rules.md` section 8, `docs/re/mechanism-classes-movers.md` section 3,
+/// `docs/re/ans.md`), keyed by the mover's own entity id (the same id [`world_records`] gives
+/// that entity's [`Record::id`]).
+///
+/// `SAnimatedMoverProperties.10` (`ep_peacAnimConfig`) is a reference to a `CEntityAnimConfiguration`
+/// object; its own `.1` names a `CAnimHost`; a `CAnimHost.1` is a list of `CAnimSetInstance`s,
+/// stored by value, each naming one `CAnimSet` through its own `.1` — the exact chain `tools/re/door_mover_verify.py`
+/// already walks for the data-gated counts of `docs/re/door-mover-rules.md` section 8 (its own
+/// "648 animations in all", "every one of the 648 animations has exactly two envelopes"). A
+/// `CAnimSet` found this way has the **same object shape** `.ans` files and `.mdl`-embedded sets
+/// do (`ans.md`'s own "the data stores identifiers of animations", `CAnimation`/`CAnimEnvelope`
+/// and the rest), so [`ss2_format_ans::AnimSet::from_object`] reads it unchanged — the only
+/// difference is that a mover's own two envelopes (translation, rotation) target one bone named
+/// `AnimatedMover`, not a skeleton (`door-mover-rules.md` section 8's own "sampled as one bone").
+///
+/// A mover whose chain does not resolve at any link (no `ep_peacAnimConfig`, an unexpected class,
+/// a `CAnimSet` [`ss2_format_ans::AnimSet::from_object`] itself refuses) is simply absent from the
+/// result — never an error: the data already has movers with no animation set at all (3 of 277,
+/// `door-mover-rules.md` section 8's own data facts).
+///
+/// # Errors
+/// [`WldRecordError`] if the bytes are not a `.wld` with exactly one `CWorld` object (the same
+/// failure [`world_records`] would report for the same bytes).
+pub fn mover_anim_sets(
+    bytes: &[u8],
+) -> Result<BTreeMap<u32, ss2_format_ans::AnimSet>, WldRecordError> {
+    let container = Container::parse(bytes).map_err(|e| bad(e.to_string()))?;
+    let decoded = container.decode_objects().map_err(|e| bad(e.to_string()))?;
+    let objects: BTreeMap<u32, &Object> = decoded
+        .objects
+        .iter()
+        .chain(&decoded.extra)
+        .map(|o| (o.id, o))
+        .collect();
+    let class_of = |o: &Object| decoded.types.type_name(o.type_id).unwrap_or("");
+    let mut roots = decoded.objects.iter().filter(|o| class_of(o) == "CWorld");
+    let root = match (roots.next(), roots.next()) {
+        (Some(r), None) => r,
+        _ => return Err(bad("the file must have exactly one CWorld")),
+    };
+    let root = root
+        .value
+        .as_struct()
+        .ok_or_else(|| bad("CWorld is not a structure"))?;
+    let Some(Value::List(record_list)) = decoded.types.member(root, "CWorld", "5") else {
+        return Err(bad("CWorld.5 is not a list"));
+    };
+
+    let ref_obj = |v: Option<&Value>| -> Option<&Object> {
+        objects.get(&v.and_then(Value::as_ref_id)?).copied()
+    };
+
+    let mut out = BTreeMap::new();
+    for rid in record_list {
+        let Some(&props) = rid.as_ref_id().and_then(|id| objects.get(&id)) else {
+            continue;
+        };
+        if class_of(props) != "SAnimatedMoverProperties" {
+            continue;
+        }
+        let Some(props) = props.value.as_struct() else {
+            continue;
+        };
+        let Some(entity_id) = decoded
+            .types
+            .member(props, "CEntityProperties", "2")
+            .and_then(Value::as_ref_id)
+        else {
+            continue;
+        };
+        let Some(cfg) = ref_obj(
+            decoded
+                .types
+                .member(props, "SAnimatedMoverProperties", "10"),
+        ) else {
+            continue;
+        };
+        let Some(cfg) = cfg.value.as_struct() else {
+            continue;
+        };
+        let Some(host) = ref_obj(decoded.types.member(cfg, "CEntityAnimConfiguration", "1")) else {
+            continue;
+        };
+        let Some(host) = host.value.as_struct() else {
+            continue;
+        };
+        let Some(Value::List(instances)) = decoded.types.member(host, "CAnimHost", "1") else {
+            continue;
+        };
+        let mut animations = Vec::new();
+        let mut name = String::new();
+        for inst in instances {
+            // `CAnimHost.1` holds each `CAnimSetInstance` by value, not by reference.
+            let Some(inst) = inst.as_struct() else {
+                continue;
+            };
+            let Some(set_id) = decoded
+                .types
+                .member(inst, "CAnimSetInstance", "1")
+                .and_then(Value::as_ref_id)
+            else {
+                continue;
+            };
+            if let Ok(set) = ss2_format_ans::AnimSet::from_object(&container, &decoded, set_id) {
+                if name.is_empty() {
+                    name = set.name;
+                }
+                animations.extend(set.animations);
+            }
+        }
+        if !animations.is_empty() {
+            out.insert(entity_id, ss2_format_ans::AnimSet { name, animations });
+        }
+    }
+    Ok(out)
+}

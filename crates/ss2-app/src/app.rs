@@ -1299,6 +1299,19 @@ impl App {
                     }),
                     DebugColor::BLUE,
                 );
+                // T07-057: a debug box at every spawned mover's own live, envelope-sampled
+                // position — the model-less mover has no mesh of its own to draw, so this is the
+                // one visible sign a lift or moving platform actually moves (reachable from the
+                // running app, `GameplayWorld::think_mechanisms` already runs every frame below).
+                debug_viz::draw_movers(
+                    &mut playing.debug_draw,
+                    playing
+                        .session
+                        .gameplay()
+                        .movers()
+                        .filter_map(|(id, _)| playing.session.gameplay().mover_position(id)),
+                    DebugColor::MAGENTA,
+                );
                 debug_lines = playing.debug_draw.lines().to_vec();
                 // T09-008: the main view's own field of view (`docs/re/weapon-view.md` section
                 // summary point 5) needs the window's aspect ratio, widened and clamped there.
