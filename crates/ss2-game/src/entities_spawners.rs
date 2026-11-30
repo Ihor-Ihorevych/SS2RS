@@ -739,7 +739,7 @@ impl GameplayWorld {
 
     /// `OnSpawneeKilled` + `OnSpawneeKilledInternalNotification` (`spawner-state-machine.md`
     /// section 7): credit a dead `spawnee` back to the spawner that made it
-    /// ([`Self::spawned_by`]) — counts it, raises `OneKilled`/`GroupKilled`/`AllKilled`, hands the
+    /// (`spawned_by`) — counts it, raises `OneKilled`/`GroupKilled`/`AllKilled`, hands the
     /// world's lag factor back for an evil spawnee (`CharacterDied`) and, for
     /// `SpawnerKind::MaintainGroup`/`SpawnerKind::RespawnByGroup`, starts the
     /// `en_fSpawneeDeathDelay` wait once the right condition is met ("a death in state 9 sets
