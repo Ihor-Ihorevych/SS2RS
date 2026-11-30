@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "ss2-meta-derive"
 description = "#[derive(MetaDeserialize)] for ss2-meta (track T02)"
 version.workspace = true
@@ -17,4 +17,4 @@ workspace = true
 [dependencies]
 proc-macro2 = "1"
 quote = "1"
-syn = { version = "2", default-features = false, features = ["derive", "parsing", "printing", "proc-macro"] }
+syn = { version = "3", default-features = false, features = ["derive", "parsing", "printing", "proc-macro"] }

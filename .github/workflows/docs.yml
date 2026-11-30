@@ -32,7 +32,7 @@ jobs:
     name: build docs
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Linux system libraries (gamepad support needs libudev)
         run: sudo apt-get update && sudo apt-get install -y libudev-dev pkg-config
       - uses: actions-rust-lang/setup-rust-toolchain@v2
