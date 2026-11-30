@@ -439,12 +439,14 @@ pub fn resolve_one(
         .map_err(|e| format!("{}: {e}", path.as_str()))?;
     let ep = EntityParams::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.as_str()))?;
     let root = &ep.root;
-    let (speed_min, speed_max) = land_speed_range(root).ok_or_else(|| {
-        format!(
-            "{}: not a legged puppet (no land speed range)",
-            path.as_str()
-        )
-    })?;
+    let (speed_min, speed_max) = land_speed_range(root)
+        .or_else(|| crate::turret::turn_rate_of(root).map(|_| (0.0, 0.0)))
+        .ok_or_else(|| {
+            format!(
+                "{}: neither a legged puppet (no land speed range) nor a turret",
+                path.as_str()
+            )
+        })?;
     let attack = root
         .find("pp_paPuppetAttack")
         .and_then(ParamValue::as_object);

@@ -437,6 +437,18 @@ pub struct PuppetRuntime {
     /// [`GameplayWorld::think_ai`] call, which folds it into that tick's own [`Self::anim`]
     /// ([`AnimIntent::Pain`]) and never looks at it again until another hit sets it afresh.
     pain_pulse: bool,
+    /// A fixed mount (`STurretCharacterEntity`, [`crate::turret`]): the brain turns the gun, but
+    /// the puppet never changes place.
+    pub fixed_mount: bool,
+    /// The puppet has no behaviour file (`ep_pcbCharacterBehavior` is empty: `docs/re/
+    /// brain-assignment.md` section 4): its brain has no think loop, so it never looks for a foe,
+    /// moves or attacks on its own (22 of the 164 placed turrets, 40 of the 52 placed puppets
+    /// without a behaviour, are rides that wait for a rider). It still takes damage and can die.
+    pub passive: bool,
+    /// How fast a fixed mount's gun turns, radians per second (`tpp_fRotationSpeed`); `None`
+    /// until [`GameplayWorld::resolve_enemy_attacks`] reads the parameter file
+    /// ([`crate::turret::DEFAULT_TURN_RATE`] is used meanwhile).
+    pub turn_rate: Option<f32>,
 }
 
 impl PuppetRuntime {
@@ -599,6 +611,20 @@ fn is_dormant_template(record: &Record, owner: &str) -> bool {
         Some(RecordValue::Int(v)) if *v != 0
     );
     linked || multi_template
+}
+
+/// Whether a placed puppet's record says it has **no behaviour file** (`SPuppetProperties.
+/// ep_pcbCharacterBehavior` stored as a null link): `docs/re/brain-assignment.md` section 4 gives
+/// such a puppet a brain without a think loop. A record that does not carry the member at all (a
+/// synthetic or hand-built one) keeps the shared AI.
+fn has_no_behavior(record: &Record) -> bool {
+    matches!(
+        record.find(&MemberKey::named(
+            "SPuppetProperties",
+            "ep_pcbCharacterBehavior"
+        )),
+        Some(RecordValue::Ref(None))
+    )
 }
 
 /// One spawned `CChapterInfoEntity` (module docs: "player start/respawn markers"): its own world
@@ -1691,7 +1717,21 @@ impl GameplayWorld {
             ko_restart_gate: 0.0,
             anim: AnimIntent::default(),
             pain_pulse: false,
+            fixed_mount: self.is_fixed_mount(id),
+            passive: false,
+            turn_rate: None,
         }
+    }
+
+    /// Whether the entity `id` is a placed turret ([`PuppetRuntime::fixed_mount`]).
+    fn is_fixed_mount(&self, id: EntityId) -> bool {
+        let registry = self.model.world().registry();
+        self.model
+            .world()
+            .class_of(id)
+            .ok()
+            .and_then(|c| registry.class_name(c))
+            .is_some_and(|name| name == crate::turret::TURRET_CLASS)
     }
 
     /// Build an [`ItemRuntime`] for an already-spawned entity `id`, `None` for a class
@@ -1758,7 +1798,7 @@ impl GameplayWorld {
         // it as a live puppet; its spawner copies its record when a script starts the spawner.
         // 2,195 of the retail data's 2,328 placed puppets are such templates, so making them live
         // here put every enemy of a level on the map, awake and hostile, at load.
-        let puppet_ids: Vec<EntityId> = records
+        let puppet_ids: Vec<(EntityId, bool)> = records
             .iter()
             .zip(report.entities.iter())
             .filter_map(|(record, &(_, id))| {
@@ -1774,12 +1814,13 @@ impl GameplayWorld {
                     self.dormant_puppet_templates += 1;
                     None
                 } else {
-                    Some(id)
+                    Some((id, has_no_behavior(record)))
                 }
             })
             .collect();
-        for id in puppet_ids {
-            let runtime = self.build_puppet_runtime(id);
+        for (id, passive) in puppet_ids {
+            let mut runtime = self.build_puppet_runtime(id);
+            runtime.passive = passive;
             self.puppets.insert(id, runtime);
             self.roster_serial += 1;
         }
@@ -2365,7 +2406,8 @@ impl GameplayWorld {
             .class_of(id)
             .is_ok_and(|c| self.model.world().registry().is_a(c, self.classes.puppet));
         if is_puppet {
-            let puppet = self.build_puppet_runtime(id);
+            let mut puppet = self.build_puppet_runtime(id);
+            puppet.passive = has_no_behavior(template);
             self.puppets.insert(id, puppet);
             self.roster_serial += 1;
         } else if let Some(item) = self.build_item_runtime(id) {
@@ -3434,6 +3476,12 @@ impl GameplayWorld {
     ) -> EnemyAttackCounts {
         let mut counts = EnemyAttackCounts::default();
         for puppet in self.puppets.values_mut() {
+            if puppet.fixed_mount {
+                puppet.turn_rate = puppet
+                    .params_path
+                    .as_deref()
+                    .and_then(|path| crate::turret::read_turn_rate(vfs, path));
+            }
             let resolved = puppet
                 .params_path
                 .as_deref()
@@ -3548,6 +3596,14 @@ impl GameplayWorld {
                     continue;
                 }
                 puppet.ko = KnockOutState::None;
+            }
+            if puppet.passive {
+                // No behaviour file, no think loop (`PuppetRuntime::passive`): nothing looks,
+                // chases, aims or shoots; a hit it took still shows as pain.
+                let pain = std::mem::take(&mut puppet.pain_pulse);
+                let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
+                puppet.anim = puppet_anim::resolve_intent(false, pain, None, 0.0, run_threshold);
+                continue;
             }
             let eye = puppet.position + Vec3::Y * profile.eye_height;
             let seen = crate::ai::choose_target_indexed(
@@ -3776,6 +3832,13 @@ impl GameplayWorld {
                 PendingAttack::Melee(_) => AttackFireKind::Melee,
                 PendingAttack::Shoot(..) => AttackFireKind::Shoot,
             });
+            // A fixed mount never changes place: whatever the chase mover asked for is dropped and
+            // the gun turns towards the foe instead (`crate::turret`).
+            let new_position = if puppet.fixed_mount {
+                puppet.position
+            } else {
+                new_position
+            };
             let speed = if dt > 0.0 {
                 (new_position - puppet.position).length() / dt
             } else {
@@ -3783,6 +3846,25 @@ impl GameplayWorld {
             };
             let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
             puppet.anim = puppet_anim::resolve_intent(false, pain, fire_kind, speed, run_threshold);
+            if puppet.fixed_mount
+                && let Some(target) = target
+            {
+                let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+                let rate = puppet.turn_rate.unwrap_or(crate::turret::DEFAULT_TURN_RATE);
+                if let Some(turned) =
+                    crate::turret::aimed(rotation, puppet.position, target, rate, dt)
+                {
+                    let transform = Transform::new(turned.to_array(), puppet.position.to_array());
+                    if self
+                        .model
+                        .set_world_transform(puppet.entity, transform)
+                        .is_ok()
+                    {
+                        puppet.model_transform =
+                            Mat4::from_rotation_translation(turned, puppet.position);
+                    }
+                }
+            }
             if new_position != puppet.position {
                 let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
                 let transform = Transform::new(rotation.to_array(), new_position.to_array());
