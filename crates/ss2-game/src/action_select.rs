@@ -7,7 +7,7 @@
 //! random source ([`UnitRng`]), and gets back which action started ([`Handled`]). What "executing"
 //! an action means is the caller's business (a closure answering "did the puppet accept it?"), so
 //! the same evaluator serves attack picking today and the whole action catalogue (animations,
-//! state changes, sounds ...) once a real `.cb` reader supplies the lists (T09-063).
+//! state changes, sounds ...); the real `.cb` lists arrive through `crate::behavior` (T09-063).
 //!
 //! ## The rules implemented
 //!

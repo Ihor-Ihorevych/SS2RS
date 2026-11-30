@@ -64,6 +64,8 @@ struct Ours {
     first_pos: Vec3,
     last_pos: Vec3,
     seen: bool,
+    /// It ran a real `.cb` behaviour (T09-063), not the two-band stand-in.
+    brain: bool,
 }
 
 /// Runs the comparison and returns the report's text. `data` is the game folder (`--data`, else
@@ -104,7 +106,7 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
     session
         .spawn_gameplay_entities(&wld_bytes)
         .map_err(|e| format!("{world}: entities: {e}"))?;
-    session.resolve_enemy_attacks(&vfs);
+    let attack_counts = session.resolve_enemy_attacks(&vfs);
     session.resolve_kill_scores(&vfs);
     session.resolve_macro_files(&vfs);
     session.respawn();
@@ -205,6 +207,7 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
                     first_pos: p.position,
                     last_pos: p.position,
                     seen: false,
+                    brain: p.brain.is_some(),
                 });
                 ours.len() - 1
             });
@@ -309,6 +312,22 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
 Our level was started at chapter `{chapter}` (the chapter nearest the original player's first position), and run for the {pre_roll:.2} s the original had run before the recording, our player walking a straight line from the chapter's start to the original's first position."
         );
     }
+    let _ = writeln!(
+        report,
+        "
+Of our {} puppets alive at load, {} resolved their own attack records and {} fell back to the shared profile; {} run their real `.cb` behaviour and {} named a `.cb` that did not load. Enemies a spawner makes later are equipped from the same resolution (the spawners' templates are resolved with the rest): of the {} enemies we ever saw alive, {} ran their real `.cb` behaviour.",
+        attack_counts.resolved + attack_counts.fallback,
+        attack_counts.resolved,
+        attack_counts.fallback,
+        attack_counts.behaviors,
+        attack_counts.behaviors_missing,
+        ours.iter()
+            .filter(|e| role_of(e.params.as_deref()) == Role::Enemy)
+            .count(),
+        ours.iter()
+            .filter(|e| role_of(e.params.as_deref()) == Role::Enemy && e.brain)
+            .count()
+    );
     report.push_str(&scripts_section(session.gameplay()));
     for (file, text) in [
         ("steps.csv", &steps),

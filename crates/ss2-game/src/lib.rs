@@ -3,6 +3,8 @@
 pub mod action_select;
 pub mod ai;
 pub mod ai_budget;
+pub mod behavior;
+pub mod brain;
 pub mod campaign;
 pub mod cheats;
 pub mod damage;
