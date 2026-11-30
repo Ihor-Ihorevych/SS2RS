@@ -19,11 +19,16 @@
 //! * `SBAChangeState`: the puppet's `.cb` state becomes the named one (`brain-classes.md`
 //!   section 3.2: at the next think point; here at the end of this tick).
 //!
-//! Every other class is **parsed and refused** (the action is "not started": nothing happens and the
-//! search ends, as when the original's puppet refuses an action; nothing is faked): animations,
-//! sounds, leaps, run-overs, local moves, waits, `SBAList` groups, emotions, shields, foe and tactic
-//! control ... They are listed in the roadmap follow-up (T09-079's remaining part, and the new tasks
-//! named in `docs/roadmap/T09-gameplay.md`).
+//! * Every other class but two goes to the puppet's [`ActionRunner`] ([`crate::action_run`],
+//!   T09-086): animations, waits, local moves, `SBAList` groups (latent, they stop the brain
+//!   thinking until they end), and the instant ones (sounds, die, emotion, shield, crouch, foe and
+//!   ability control ...). [`execute_in`] is the entry the think loop uses; [`execute`] answers
+//!   only the three classes above and is what the runner calls for a list member.
+//!
+//! `SBARunOverFoe` and `SBALeapOntoFoe` are still **parsed and refused** (the action is "not
+//! started": nothing happens and the search ends, as when the original's puppet refuses an
+//! action; nothing is faked): the run-over has its own roadmap line (T09-057), the leap needs the
+//! puppet's leap sequence.
 //!
 //! An id the puppet's `.ep` does not know (`levitator.cb`'s `Kick`, `zumzum.cb`'s three shots,
 //! `enemy-runtime-behavior.md` section 1) makes the action fail, as the original's console error
@@ -43,12 +48,14 @@ use std::sync::Arc;
 
 use ss2_format_cb::{ActionKind, Medium};
 
-use crate::action_select::{BandTiming, Handlers, UnitRng, think_period};
+use crate::action_run::{self, ActionRunner};
+use crate::action_select::{BandTiming, Handlers, Situation, UnitRng, think_period};
 use crate::ai::{BandId, BandMatch, Blackboard, Engagement, band_lookup};
 use crate::behavior::{CompiledBand, CompiledBehavior};
 use crate::enemy_attacks::{AttackAction, AttackTables, MeleeAttack, ShootAttack};
 use crate::movers::MoverKind;
 use crate::projectile::ProjectileClass;
+use ss2_core::math::Vec3;
 
 /// A puppet's behaviour and the attack records its action ids name.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +75,8 @@ pub enum Resolved<'a> {
     Shoot(&'a ShootAttack),
     /// Switch to the `.cb` state with this index.
     ChangeState(u16),
+    /// An action class the puppet's [`ActionRunner`] runs ([`crate::action_run`]).
+    Runner,
     /// An id the puppet's `.ep` (or the behaviour's state list) does not have: the action fails.
     Missing,
     /// An action class that is parsed but not executed yet.
@@ -93,10 +102,13 @@ pub enum Executed {
     },
     /// The state changes.
     ChangeState(u16),
+    /// The puppet's [`ActionRunner`] took the action (an instant one, already applied, or a
+    /// latent behaviour that now runs).
+    Handled,
 }
 
-/// The geometry [`execute`] needs.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The geometry [`execute`] needs, and what the [`ActionRunner`]'s classes read.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ExecContext {
     /// Horizontal distance to the foe, `None` without one.
     pub horizontal_distance: Option<f32>,
@@ -104,6 +116,25 @@ pub struct ExecContext {
     pub reach_distance: Option<f32>,
     /// Slack added to a melee blast radius (the existing `MELEE_REACH_SLACK`).
     pub melee_slack: f32,
+    /// The puppet's AI clock, seconds (what the auto-off times count from).
+    pub now: f32,
+    /// The player closest to the puppet at any distance (an index into the player list),
+    /// `None` without a player (`CBAForcePlayerFoe` fails then).
+    pub closest_player: Option<usize>,
+    /// The brain's mover reason is `MR_AREA` (a local move may only start then).
+    pub mover_is_area: bool,
+    /// The puppet is a legged one (emotion and shield actions refuse otherwise; here: not a
+    /// fixed mount).
+    pub legged: bool,
+    /// The puppet's facing, horizontal and unit.
+    pub forward: Vec3,
+    /// Unit horizontal direction from the puppet to the foe it steers at, `None` without one.
+    pub foe_direction: Option<Vec3>,
+    /// The puppet's nominal speed, metres per second (`GetCurrentNominalVelocity`).
+    pub nominal_speed: f32,
+    /// How long a melee swing keeps a list waiting ([`crate::ai::AiProfile::attack_cooldown`],
+    /// the same shared stand-in a top-level melee uses).
+    pub melee_busy: f32,
 }
 
 /// Look up what the action at `index` of the behaviour's table is.
@@ -126,6 +157,7 @@ pub fn resolve_action(brain: &PuppetBrain, index: u32) -> Resolved<'_> {
             .state_index(state)
             .and_then(|i| u16::try_from(i).ok())
             .map_or(Resolved::Missing, Resolved::ChangeState),
+        other if action_run::handles(other) => Resolved::Runner,
         other => Resolved::Unsupported(other.class_name()),
     }
 }
@@ -136,10 +168,29 @@ pub fn is_executable(kind: &ActionKind) -> bool {
     matches!(
         kind,
         ActionKind::Melee { .. } | ActionKind::Shoot(_) | ActionKind::ChangeState { .. }
-    )
+    ) || action_run::handles(kind)
 }
 
-/// Run the action at `index` for the puppet: `Some` when it started, `None` when it was refused.
+/// Run the action at `index` for the puppet, the whole set of classes: the three
+/// [`execute`] answers itself, the rest through `runner` with `situation` the situation that chose
+/// the action (a list tests its members' terms against it). `Some` when it started, `None`
+/// when it was refused.
+#[must_use]
+pub fn execute_in(
+    brain: &PuppetBrain,
+    index: u32,
+    ctx: &ExecContext,
+    runner: &mut ActionRunner,
+    situation: &Situation,
+) -> Option<Executed> {
+    match resolve_action(brain, index) {
+        Resolved::Runner => runner.start(brain, index, ctx, situation),
+        _ => execute(brain, index, ctx),
+    }
+}
+
+/// Run a melee, shoot or state-change action at `index`: `Some` when it started, `None` when it
+/// was refused (or is another class: [`execute_in`]).
 #[must_use]
 pub fn execute(brain: &PuppetBrain, index: u32, ctx: &ExecContext) -> Option<Executed> {
     match resolve_action(brain, index) {
@@ -156,7 +207,7 @@ pub fn execute(brain: &PuppetBrain, index: u32, ctx: &ExecContext) -> Option<Exe
             })
         }
         Resolved::ChangeState(i) => Some(Executed::ChangeState(i)),
-        Resolved::Missing | Resolved::Unsupported(_) => None,
+        Resolved::Missing | Resolved::Runner | Resolved::Unsupported(_) => None,
     }
 }
 
