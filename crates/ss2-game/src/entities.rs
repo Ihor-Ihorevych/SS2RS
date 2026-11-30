@@ -559,20 +559,31 @@ impl DamageTarget for PuppetRuntime {
     }
 }
 
-/// Whether a placed puppet or item `record` is a **dormant spawner template** rather than a live
-/// entity (`docs/re/brain-assignment.md` section 1, `docs/re/puppet-classes.md` section 4): its
-/// own spawner link (`en_henSpawner`, member `.30` of `owner`, `SPuppetEntity` or
-/// `SBaseItemEntity`) is set, or it is a multi-spawner template (`en_bMultiSpawnerTemplate`,
-/// `.40`). The original never boots such an entity as a live puppet or pickup; its spawner copies
-/// the record when a script starts the spawner. A record that has neither member (a synthetic or
-/// hand-built one) is live.
+/// Whether a placed puppet, item or prop `record` is a **dormant spawner template** rather than a
+/// live entity (`docs/re/brain-assignment.md` section 1, `docs/re/puppet-classes.md` section 4).
+/// `owner` is the class that declares the two members: the entity's own spawner link
+/// (`en_henSpawner`) is set, or it is a multi-spawner template (`en_bMultiSpawnerTemplate`).
+/// The original's boot step for puppets, items and props tests exactly these two members and does
+/// nothing else for such an entity (no renderable, no think, no registration with the world
+/// info): its spawner copies the record when a script starts the spawner. A record that has
+/// neither member (a synthetic or hand-built one) is live.
+///
+/// Member numbers by class (`docs/re/wld-entity-schema.md`): puppets and items `.30`/`.40`,
+/// props `.50`/`.52`. Checked on all 46 retail worlds: every record a spawner owns
+/// (`SSpawnerEntity.120`) has its link set (2,195 puppets, 1,492 items, 36 props), and every
+/// puppet with the multi-spawner flag (84) has no link.
 fn is_dormant_template(record: &Record, owner: &str) -> bool {
+    let (link, multi) = if owner == "SPropEntity" {
+        ("50", "52")
+    } else {
+        ("30", "40")
+    };
     let linked = matches!(
-        record.find(&MemberKey::named(owner, "30")),
+        record.find(&MemberKey::named(owner, link)),
         Some(RecordValue::Ref(Some(_)))
     );
     let multi_template = matches!(
-        record.find(&MemberKey::named(owner, "40")),
+        record.find(&MemberKey::named(owner, multi)),
         Some(RecordValue::Int(v)) if *v != 0
     );
     linked || multi_template
@@ -1437,6 +1448,8 @@ pub struct GameplayWorld {
     dormant_puppet_templates: usize,
     /// Bumped whenever a puppet joins or leaves the live roster ([`Self::roster_serial`]).
     roster_serial: u64,
+    /// Same for placed props; see [`Self::dormant_prop_templates`].
+    dormant_prop_templates: usize,
     /// Same for placed item pickups; see [`Self::dormant_item_templates`].
     dormant_item_templates: usize,
     /// Every player this engine currently tracks (T09-071, [`player_entity_id`] module docs),
@@ -1528,6 +1541,7 @@ impl GameplayWorld {
             dormant_puppet_templates: 0,
             roster_serial: 0,
             dormant_item_templates: 0,
+            dormant_prop_templates: 0,
             players: BTreeMap::new(),
             locators: BTreeMap::new(),
             doors: BTreeMap::new(),
@@ -1737,17 +1751,33 @@ impl GameplayWorld {
         // repair item, is left out exactly as before this task — not an error).
         // A placed item that a spawner owns is the same kind of dormant template as a puppet
         // (`docs/re/chapter-restore.md`: a placed item hides itself until its spawner makes one).
+        // Counted from the records, whether or not the model knows the item's class: an item class
+        // the game does not model yet is not live either.
+        self.dormant_item_templates += records
+            .iter()
+            .filter(|r| {
+                r.members.iter().any(|m| m.owner == "SBaseItemEntity")
+                    && is_dormant_template(r, "SBaseItemEntity")
+            })
+            .count();
         for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
             let Some(id) = id else { continue };
             let Some(item) = self.build_item_runtime(id) else {
                 continue;
             };
             if is_dormant_template(record, "SBaseItemEntity") {
-                self.dormant_item_templates += 1;
                 continue;
             }
             self.items.insert(id, item);
         }
+        // A placed prop a spawner owns is a template too; props have no roster yet, so count them.
+        self.dormant_prop_templates += records
+            .iter()
+            .filter(|r| {
+                r.members.iter().any(|m| m.owner == "SPropEntity")
+                    && is_dormant_template(r, "SPropEntity")
+            })
+            .count();
         // T09-021: collect every spawned `CDetectorAreaEntity` into the trigger router
         // (`crate::triggers` module docs). `records` is zipped with `report.entities` directly
         // (both are in the same record order) so the raw record is still at hand for the
@@ -2192,6 +2222,14 @@ impl GameplayWorld {
     #[must_use]
     pub const fn dormant_item_templates(&self) -> usize {
         self.dormant_item_templates
+    }
+
+    /// How many placed props are spawner templates (36 in the retail data). No prop is simulated
+    /// or drawn yet, so this only counts them: a future prop roster must skip these records, as
+    /// the puppet and item rosters do.
+    #[must_use]
+    pub const fn dormant_prop_templates(&self) -> usize {
+        self.dormant_prop_templates
     }
 
     /// Count `name` on [`Self::named_event_counts`] and deliver it to the level's own macro

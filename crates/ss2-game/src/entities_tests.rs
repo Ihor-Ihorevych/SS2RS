@@ -4091,6 +4091,29 @@ fn a_placed_item_a_spawner_owns_is_not_a_live_pickup() {
     assert_eq!(world.dormant_item_templates(), 1);
 }
 
+/// A placed prop a spawner owns (`SPropEntity.50`, or the multi-spawner flag `.52`) is a template
+/// too; a free prop is not counted.
+#[test]
+fn a_placed_prop_a_spawner_owns_is_counted_as_a_dormant_template() {
+    let mut world = GameplayWorld::new();
+    let owned = Record::new(400, "SPropEntity").member(
+        "SPropEntity",
+        "50",
+        RecordValue::Ref(Some(999)),
+    );
+    let multi = Record::new(401, "SPropEntity").member("SPropEntity", "52", RecordValue::Int(1));
+    let free = Record::new(402, "SPropEntity").member("SPropEntity", "50", RecordValue::Ref(None));
+    // A puppet's `.50` is not a spawner link: only the prop class reads that number as one.
+    let not_a_prop = puppet_record(403, 100, 100, 0, 0).member(
+        "SPuppetEntity",
+        "50",
+        RecordValue::Ref(Some(999)),
+    );
+    world.spawn_records(&[owned, multi, free, not_a_prop]);
+    assert_eq!(world.dormant_prop_templates(), 2);
+    assert_eq!(world.dormant_puppet_templates(), 0);
+}
+
 // ---- T07-057: animated mover envelopes and parenting -------------------------------------------
 
 /// A `CStaticModelEntity` record parented to record `parent`, at `local` relative to it.
