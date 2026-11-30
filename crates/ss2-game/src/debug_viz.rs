@@ -102,6 +102,32 @@ pub fn draw_items(
     }
 }
 
+/// Half the size of a door's debug box, metres (T07-055: a doorway-sized stand-in, matching
+/// `crate::entities`'s own generic collider slab before a real model's bounds replace it).
+const DOOR_BOX_HALF: Vec3 = Vec3::new(1.0, 1.1, 0.15);
+
+/// A debug box at every spawned door's own position, for whichever door `has_model` is `false`
+/// for (T07-055, same split as [`draw_puppets`]/[`draw_items`]): `ss2-app`'s own `door_render`
+/// resolves and draws a real model for a door whose own `ep_pmcModel` names one it can load, and
+/// passes `true` for exactly those; this box is the fallback for the rest — never both for the
+/// same door, and never load-bearing (`GameplayWorld::set_door_model_resolved`, not this draw,
+/// decides whether a door collides).
+pub fn draw_doors(
+    debug: &mut DebugDraw,
+    doors: impl Iterator<Item = (Vec3, bool)>,
+    color: DebugColor,
+) {
+    for (position, has_model) in doors {
+        if !has_model {
+            debug.aabb(
+                CATEGORY,
+                Aabb::new(position - DOOR_BOX_HALF, position + DOOR_BOX_HALF),
+                color,
+            );
+        }
+    }
+}
+
 /// One fading mark at an impact point (module docs).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ImpactMark {

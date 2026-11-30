@@ -42,6 +42,7 @@ use ss2_ui::{Canvas, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
 use ss2_world::collision::build_static;
 use ss2_world::scene::LevelScene;
 
+use crate::door_render::{self, DoorDraws, DoorModelCache};
 use crate::input::{WizardKeys, nav_for_button, nav_for_key};
 use crate::item_render::{self, ItemDraws, ItemModelCache};
 use crate::level_session::{SKY, WorldUpload, pose_attachments, pose_skinned, upload};
@@ -134,6 +135,22 @@ struct Playing {
     /// fewer — `item_render::rebuild` is cheap to call again (its own cache hits avoid re-reading
     /// or re-uploading anything already resolved).
     item_count_at_build: Option<usize>,
+    /// Door models resolved and uploaded so far (T07-055), keyed by their own model path; reset
+    /// (along with `door_batches`, `door_draws` and `door_built`) whenever the level (re-)uploads,
+    /// same convention as `puppet_cache`/`item_cache`.
+    door_cache: DoorModelCache,
+    /// The still-drawn doors' own static batches (T07-055, `door_render::rebuild`'s non-skinned
+    /// doors), resent every frame `pose_attachments` resends the world's own `extra` batches,
+    /// alongside `item_batches`.
+    door_batches: Vec<WorldBatch>,
+    /// Which doors draw with a real model right now, and every skinned one's own slot in the
+    /// renderer's skinned pool (T07-055, `door_render::rebuild`); `door_render::pose` re-poses
+    /// every skinned slot each frame from its door's own live `DoorRuntime::openness`.
+    door_draws: DoorDraws,
+    /// Whether `door_render::rebuild` has already run for this level's own upload; `false` forces
+    /// it once (doors never spawn or despawn mid-level, `ss2_game::mechanisms` module docs, so
+    /// unlike puppets/items there is no per-frame count to watch).
+    door_built: bool,
     /// **T09-025b**: the next level's own id, once `App::advance` has resolved
     /// [`PlaySession::level_exit`] and the hold ([`LEVEL_COMPLETE_HOLD_SECONDS`]) remaining before
     /// the transition actually starts; `None` while the player has not reached the exit (or the
@@ -515,6 +532,10 @@ impl App {
             item_batches: Vec::new(),
             item_draws: ItemDraws::default(),
             item_count_at_build: None,
+            door_cache: DoorModelCache::new(),
+            door_batches: Vec::new(),
+            door_draws: DoorDraws::default(),
+            door_built: false,
             exit_hold: None,
         })));
         // T09-025b: a level reached through the exit trigger carries over the player's state
@@ -996,6 +1017,11 @@ impl App {
                             playing.item_batches = Vec::new();
                             playing.item_draws = ItemDraws::default();
                             playing.item_count_at_build = None;
+                            // T07-055: same reasoning, for doors.
+                            playing.door_cache = DoorModelCache::new();
+                            playing.door_batches = Vec::new();
+                            playing.door_draws = DoorDraws::default();
+                            playing.door_built = false;
                         }
                         Err(e) => {
                             self.failure = Some(format!("cannot upload {}: {e}", playing.name));
@@ -1024,26 +1050,58 @@ impl App {
                     // expired corpse only ever changes the second.
                     let alive = playing.session.gameplay().puppet_count();
                     let corpses = playing.session.gameplay().corpses().count();
-                    if playing.puppet_alive_at_build != Some((alive, corpses)) {
+                    // T07-055: doors never spawn or despawn mid-level, so their own rebuild only
+                    // has to run once — `!playing.door_built` forces exactly one extra pass
+                    // through this same "the pool needs resending" branch, appending the doors
+                    // right after the puppets into the very same one-skinned-pool resend
+                    // (`door_render` module docs) instead of a second, separate `set_skinned`
+                    // call that would just overwrite the puppets' own.
+                    if playing.puppet_alive_at_build != Some((alive, corpses))
+                        || !playing.door_built
+                    {
                         if let Some(vfs) = self.levels.vfs() {
-                            let (draws, puppet_draws, report) = puppet_render::rebuild(
-                                renderer,
-                                vfs,
-                                playing.session.gameplay(),
-                                &mut playing.puppet_cache,
-                                &world.base_skinned,
-                                playing.animation_time as f32,
-                            );
+                            let (after_puppets, puppet_draws, puppet_report) =
+                                puppet_render::rebuild(
+                                    renderer,
+                                    vfs,
+                                    playing.session.gameplay(),
+                                    &mut playing.puppet_cache,
+                                    &world.base_skinned,
+                                    playing.animation_time as f32,
+                                );
+                            let (draws, door_batches, door_draws, door_report) =
+                                door_render::rebuild(
+                                    renderer,
+                                    vfs,
+                                    playing.session.gameplay_mut(),
+                                    &mut playing.door_cache,
+                                    &after_puppets,
+                                );
                             match renderer.set_skinned(draws) {
                                 Ok(()) => {
                                     tracing::info!(
-                                        total = report.total,
-                                        resolved = report.resolved,
+                                        total = puppet_report.total,
+                                        resolved = puppet_report.resolved,
                                         "puppet models bound"
                                     );
                                     playing.puppet_draws = puppet_draws;
+                                    tracing::info!(
+                                        total = door_report.total,
+                                        resolved = door_report.resolved,
+                                        "door models bound"
+                                    );
+                                    playing.door_batches = door_batches;
+                                    playing.door_draws = door_draws;
+                                    if !playing.door_built {
+                                        // T07-055: turn collision on now that doors are drawn —
+                                        // `set_door_model_resolved` above already marked every
+                                        // door that did *not* get a real model, so this never
+                                        // blocks on one of those.
+                                        playing.session.gameplay_mut().set_door_collision(true);
+                                        playing.door_built = true;
+                                    }
                                 }
-                                Err(e) => tracing::warn!(error = %e, "puppet models not drawn"),
+                                Err(e) => tracing::warn!(error = %e, "skinned pool not drawn"),
                             }
                         }
                         playing.puppet_alive_at_build = Some((alive, corpses));
@@ -1092,10 +1150,13 @@ impl App {
                     &playing.puppet_cache,
                     playing.animation_time as f32,
                 );
-                let extra = if held.is_empty() {
+                // T07-055: a door with no animated build draws as a static batch too (same
+                // `extra` list the items and held weapons already ride on).
+                let extra = if held.is_empty() && playing.door_batches.is_empty() {
                     std::borrow::Cow::Borrowed(playing.item_batches.as_slice())
                 } else {
                     let mut all = playing.item_batches.clone();
+                    all.extend(playing.door_batches.iter().cloned());
                     all.extend(held);
                     std::borrow::Cow::Owned(all)
                 };
@@ -1121,6 +1182,18 @@ impl App {
                     )
                 {
                     tracing::warn!(error = %e, "puppet models not posed");
+                }
+                // T07-055: every drawn, animated door's own pose follows its live
+                // `DoorRuntime::openness` every frame, independent of the rebuild above.
+                if let Some(renderer) = self.renderer.as_mut()
+                    && let Err(e) = door_render::pose(
+                        renderer,
+                        &playing.door_draws,
+                        &playing.door_cache,
+                        playing.session.gameplay(),
+                    )
+                {
+                    tracing::warn!(error = %e, "door models not posed");
                 }
                 if let Some(renderer) = self.renderer.as_mut() {
                     let generation = renderer.world_generation();
@@ -1213,6 +1286,18 @@ impl App {
                         .alive_items()
                         .map(|i| (i.position, playing.item_draws.has_model(i.entity))),
                     DebugColor::YELLOW,
+                );
+                // T07-055: a debug box per spawned door whose model `door_render::rebuild` could
+                // not resolve or load; the rest draw their own model instead (appended to the
+                // renderer's skinned/world pools above). Such a door also never collides
+                // (`GameplayWorld::set_door_model_resolved`).
+                debug_viz::draw_doors(
+                    &mut playing.debug_draw,
+                    playing.session.gameplay().doors().filter_map(|(id, _)| {
+                        let position = playing.session.gameplay().door_placement(id)?.position;
+                        Some((position, playing.door_draws.has_model(id)))
+                    }),
+                    DebugColor::BLUE,
                 );
                 debug_lines = playing.debug_draw.lines().to_vec();
                 // T09-008: the main view's own field of view (`docs/re/weapon-view.md` section

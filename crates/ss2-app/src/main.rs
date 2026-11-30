@@ -6,6 +6,7 @@ mod data_location;
 #[cfg(test)]
 mod data_location_tests;
 mod diagnostics;
+mod door_render;
 mod input;
 mod item_render;
 mod level_session;

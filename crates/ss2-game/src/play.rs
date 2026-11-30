@@ -356,6 +356,15 @@ impl PlaySession {
         &self.gameplay
     }
 
+    /// [`Self::gameplay`], mutably (T07-055): the one hook `ss2-app`'s own door-rendering step
+    /// needs to feed a resolved model's real animation length, collider bounds and "has a drawn
+    /// model" flag back into the gameplay world (`GameplayWorld::set_door_anim_len`/
+    /// `set_door_collider_half_extents`/`set_door_model_resolved`/`set_door_collision`) — every
+    /// other caller still goes through [`Self::gameplay`] or this struct's own methods.
+    pub fn gameplay_mut(&mut self) -> &mut GameplayWorld {
+        &mut self.gameplay
+    }
+
     /// The shared AI numbers every puppet uses (T09-041). Replace it (e.g. in a test, for a
     /// faster attack cadence) with [`PlaySession::set_ai_profile`].
     pub fn ai_profile(&self) -> &crate::ai::AiProfile {
