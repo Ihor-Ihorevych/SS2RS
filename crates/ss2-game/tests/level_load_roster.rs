@@ -96,10 +96,12 @@ fn every_entity_a_spawner_owns_is_dormant_and_no_other_puppet_is() {
         let owned: BTreeSet<u32> = records
             .iter()
             .filter(|r| r.class == "SSpawnerEntity")
-            .filter_map(|r| match r.find(&MemberKey::named("SSpawnerEntity", "120")) {
-                Some(RecordValue::Ref(Some(id))) => Some(*id),
-                _ => None,
-            })
+            .filter_map(
+                |r| match r.find(&MemberKey::named("SSpawnerEntity", "120")) {
+                    Some(RecordValue::Ref(Some(id))) => Some(*id),
+                    _ => None,
+                },
+            )
             .collect();
         let (mut expect_puppets, mut expect_items, mut expect_props) = (0, 0, 0);
         for r in &records {

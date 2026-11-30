@@ -4104,11 +4104,8 @@ fn a_placed_item_a_spawner_owns_is_not_a_live_pickup() {
 #[test]
 fn a_placed_prop_a_spawner_owns_is_counted_as_a_dormant_template() {
     let mut world = GameplayWorld::new();
-    let owned = Record::new(400, "SPropEntity").member(
-        "SPropEntity",
-        "50",
-        RecordValue::Ref(Some(999)),
-    );
+    let owned =
+        Record::new(400, "SPropEntity").member("SPropEntity", "50", RecordValue::Ref(Some(999)));
     let multi = Record::new(401, "SPropEntity").member("SPropEntity", "52", RecordValue::Int(1));
     let free = Record::new(402, "SPropEntity").member("SPropEntity", "50", RecordValue::Ref(None));
     // A puppet's `.50` is not a spawner link: only the prop class reads that number as one.
