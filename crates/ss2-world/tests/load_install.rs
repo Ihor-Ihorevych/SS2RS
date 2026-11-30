@@ -1333,3 +1333,64 @@ fn an_attachment_follows_its_bone_across_the_install() {
         "no level has an animated model with an attachment"
     );
 }
+
+/// The enemies whose mesh is an external `.bmf` (`Primitive.bmf`, `SciFiSoldier.bmf`, `Male_Ingame.bmf`) number their
+/// bone palettes through the `.bmf`'s own identifier table, not by the skeleton's bone ids: read by id, about a
+/// thousand of the Primitive's weights named no bone and the rest named the wrong one, so the animated mesh tore
+/// apart. Read by name, every weight finds its bone and the posed vertices stay near the skeleton.
+#[test]
+fn external_mesh_palettes_bind_every_weight_to_its_named_bone() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    for path in [
+        "Content/SeriousSam2/Models/Enemies/Primitive/Primitive.mdl",
+        "Content/SeriousSam2/Models/Enemies/SciFiSoldier/Soldier_Grunt.mdl",
+        "Content/SeriousSam2/Models/Npcs/Simbas/Male01.mdl",
+    ] {
+        let model = ss2_world::load::load_standalone_model(
+            &vfs,
+            &VfsPath::new(path).unwrap(),
+            &LoadOptions::default(),
+        )
+        .unwrap();
+        assert!(
+            !model.skipped.iter().any(|s| s.contains("bone weights")),
+            "{path}: {:?}",
+            model.skipped
+        );
+        let skinned = model.skinned.expect("animated");
+        let unweighted = skinned
+            .parts
+            .iter()
+            .flat_map(|p| &p.mesh.vertices)
+            .filter(|v| v.weights.iter().sum::<f32>() <= 0.0)
+            .count();
+        assert_eq!(unweighted, 0, "{path}");
+        // Every vertex sits closer to one of its own bones (in the bind pose) than half the model's height: a
+        // weight on the wrong bone (the head's on a foot) breaks this.
+        let height = {
+            let b = skinned.bounds().unwrap();
+            b.max.y - b.min.y
+        };
+        let bones: Vec<Vec3> = skinned
+            .skeleton
+            .inverse_binds()
+            .iter()
+            .map(|m| m.inverse().w_axis.truncate())
+            .collect();
+        for v in skinned.parts.iter().flat_map(|p| &p.mesh.vertices) {
+            let (k, _) = v
+                .weights
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .unwrap();
+            let bone = bones[usize::from(v.joints[k])];
+            let d = (Vec3::from(v.position) - bone).length();
+            assert!(
+                d < height * 0.5,
+                "{path}: a vertex is {d} from its main bone (height {height})"
+            );
+        }
+    }
+}
