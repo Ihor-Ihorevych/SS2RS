@@ -87,6 +87,11 @@ impl Levels {
         self.game.as_ref().map(GameData::vfs)
     }
 
+    /// The mounted install to hand to another thread (the sound bank), when there is game data.
+    pub(crate) fn shared_vfs(&self) -> Option<std::sync::Arc<dyn Vfs>> {
+        self.game.as_ref().map(GameData::shared_vfs)
+    }
+
     /// The display name of `id`.
     pub(crate) fn name_of(&self, id: &str) -> String {
         self.entries()

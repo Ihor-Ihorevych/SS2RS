@@ -132,6 +132,8 @@ struct State {
 struct Shared {
     state: Mutex<State>,
     idle: Condvar,
+    /// Where files are read from; replaced when the game data folder changes.
+    vfs: Mutex<Arc<dyn Vfs>>,
 }
 
 fn lock(shared: &Shared) -> MutexGuard<'_, State> {
@@ -161,12 +163,12 @@ impl SoundBank {
                 ..State::default()
             }),
             idle: Condvar::new(),
+            vfs: Mutex::new(vfs),
         });
         let (tx, rx) = mpsc::channel();
         let worker = Worker {
             shared: Arc::clone(&shared),
             sink: Arc::clone(&sink),
-            vfs,
             policy: config.policy,
         };
         let thread = std::thread::Builder::new()
@@ -229,6 +231,12 @@ impl SoundBank {
             state = next;
         }
         true
+    }
+
+    /// Read from `vfs` from now on (the player chose another game folder) and drop every sound, which came from the old one.
+    pub fn set_vfs(&mut self, vfs: Arc<dyn Vfs>) {
+        *self.shared.vfs.lock().unwrap_or_else(|e| e.into_inner()) = vfs;
+        self.clear();
     }
 
     /// Drop every sound (a level ended): the engine forgets the samples, the paths are forgotten, and the old ids are never issued again.
@@ -301,7 +309,6 @@ impl Drop for SoundBank {
 struct Worker {
     shared: Arc<Shared>,
     sink: Arc<dyn SoundSink>,
-    vfs: Arc<dyn Vfs>,
     policy: DeliveryPolicy,
 }
 
@@ -347,7 +354,8 @@ impl Worker {
         if path.as_str().ends_with(".scs") {
             return Loaded::Failed("sound collections (.scs) are not played yet (T06-004)".into());
         }
-        let bytes = match self.vfs.read(path) {
+        let vfs = Arc::clone(&self.shared.vfs.lock().unwrap_or_else(|e| e.into_inner()));
+        let bytes = match vfs.read(path) {
             Ok(b) => b,
             Err(e) => return Loaded::Failed(format!("cannot read: {e}")),
         };

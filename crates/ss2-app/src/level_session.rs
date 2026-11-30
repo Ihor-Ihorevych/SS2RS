@@ -46,7 +46,7 @@ pub(crate) fn data_dir(explicit: Option<&Path>) -> Result<PathBuf, String> {
 
 /// A mounted install and its levels.
 pub(crate) struct GameData {
-    vfs: Box<dyn Vfs + Send + Sync>,
+    vfs: Arc<dyn Vfs + Send + Sync>,
     levels: Vec<LevelInfo>,
 }
 
@@ -58,11 +58,11 @@ impl GameData {
     pub(crate) fn open(dir: &Path) -> Result<Self, String> {
         let vfs = ss2_vfs::mount_install(dir)
             .map_err(|e| format!("cannot mount the game data in {}: {e}", dir.display()))?;
-        Self::from_vfs(Box::new(vfs))
+        Self::from_vfs(Arc::new(vfs))
     }
 
     /// Use an already mounted file system.
-    pub(crate) fn from_vfs(vfs: Box<dyn Vfs + Send + Sync>) -> Result<Self, String> {
+    pub(crate) fn from_vfs(vfs: Arc<dyn Vfs + Send + Sync>) -> Result<Self, String> {
         let levels =
             discover_levels(vfs.as_ref()).map_err(|e| format!("cannot list the levels: {e}"))?;
         Ok(Self { vfs, levels })
@@ -77,6 +77,11 @@ impl GameData {
     /// files, read directly rather than through a `.wld` placement).
     pub(crate) fn vfs(&self) -> &dyn Vfs {
         self.vfs.as_ref()
+    }
+
+    /// The mounted install to share with another thread (the sound bank reads its files on its own).
+    pub(crate) fn shared_vfs(&self) -> Arc<dyn Vfs> {
+        self.vfs.clone()
     }
 
     /// The level whose id (its folder name) or world file name is `name`, ignoring case and a `.wld` ending.
@@ -754,7 +759,7 @@ mod tests {
             .unwrap();
         v.insert(&format!("{l}/multiplayer/dm_yard/yard.nfo"), nfo("Yard"))
             .unwrap();
-        GameData::from_vfs(Box::new(v)).unwrap()
+        GameData::from_vfs(Arc::new(v)).unwrap()
     }
 
     #[test]

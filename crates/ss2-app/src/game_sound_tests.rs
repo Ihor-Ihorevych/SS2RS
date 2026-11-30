@@ -1,0 +1,390 @@
+use ss2_audio_api::{AudioCall, NullAudio};
+
+use super::*;
+
+const ENTITY: EntityId = EntityId::new(1, 0);
+const OTHER: EntityId = EntityId::new(2, 0);
+
+fn setup(entity: EntityId, flags: u32, autoplay: bool) -> StaticSoundSetup {
+    StaticSoundSetup {
+        entity,
+        sound: "Sounds/Ambient/Wind01.wav".into(),
+        flags,
+        autoplay,
+        delay: 2.0,
+        volume: 0.5,
+        pitch: 1.0,
+        pitch_random: 0.0,
+        hot_spot: 10.0,
+        fall_off: 100.0,
+        position: Vec3::new(5.0, 1.0, -3.0),
+    }
+}
+
+/// A sound entity that is 4 s long, as the bank would report it.
+fn four_seconds(_: SoundId) -> Option<f32> {
+    Some(4.0)
+}
+
+fn step(sounds: &mut LevelSounds, audio: &mut NullAudio, commands: &[StaticSoundCommand], dt: f32) {
+    sounds.update(audio, commands, &four_seconds, dt);
+}
+
+#[test]
+fn the_random_pitch_is_the_originals_and_symmetric_in_ratio() {
+    assert_eq!(vary_pitch(1.5, 0.0, 0.9), 1.5, "no variation: the pitch");
+    assert!((vary_pitch(1.0, 0.2, 0.5) - 1.0).abs() < 1e-6, "the middle");
+    // The two ends are a ratio and its inverse: an octave down is as likely as an octave up.
+    let (low, high) = (vary_pitch(1.0, 0.25, 0.0), vary_pitch(1.0, 0.25, 1.0));
+    assert!((low - 0.8).abs() < 1e-6 && (high - 1.25).abs() < 1e-6);
+    assert!((low * high - 1.0).abs() < 1e-6);
+    let mut rng = SoundRng::new(7);
+    for _ in 0..1_000 {
+        let u = rng.next_f32();
+        assert!((0.0..1.0).contains(&u));
+    }
+}
+
+#[test]
+fn an_autoplay_loop_starts_within_its_delay_and_is_placed() {
+    let mut audio = NullAudio::new();
+    let mut sounds = LevelSounds::register(&mut audio, &[setup(ENTITY, 7, true)]);
+    assert_eq!(sounds.len(), 1);
+    assert_eq!(
+        audio.playing_count(),
+        0,
+        "not at once: a random time in [0, delay)"
+    );
+    for _ in 0..10 {
+        step(&mut sounds, &mut audio, &[], 0.25);
+    }
+    // 2.5 s later, past the 2 s delay: it plays.
+    assert_eq!(audio.playing_count(), 1);
+    assert_eq!(sounds.playing(&audio), 1);
+    let AudioCall::Play { voice, .. } = audio.calls()[0] else {
+        panic!("{:?}", audio.calls())
+    };
+    let (_, params) = audio.voice(voice).unwrap();
+    assert!(params.looped, "flags 7: bit 0 is looping");
+    assert_eq!(params.volume, 0.5);
+    assert_eq!(params.priority, Priority::LOW);
+    let spatial = params.spatial.expect("placed");
+    assert_eq!(spatial.position, Vec3::new(5.0, 1.0, -3.0));
+    assert_eq!((spatial.min_distance, spatial.max_distance), (10.0, 100.0));
+}
+
+#[test]
+fn an_autoplay_sound_without_the_loop_flag_plays_once() {
+    let mut audio = NullAudio::new();
+    let mut sounds = LevelSounds::register(&mut audio, &[setup(ENTITY, 6, true)]);
+    step(&mut sounds, &mut audio, &[], 2.5);
+    let AudioCall::Play { voice, .. } = audio.calls()[0] else {
+        panic!()
+    };
+    assert!(!audio.voice(voice).unwrap().1.looped);
+}
+
+#[test]
+fn a_sound_entity_that_is_not_autoplay_waits_for_its_script() {
+    let mut audio = NullAudio::new();
+    let mut sounds = LevelSounds::register(&mut audio, &[setup(ENTITY, 7, false)]);
+    step(&mut sounds, &mut audio, &[], 10.0);
+    assert_eq!(audio.playing_count(), 0);
+    step(
+        &mut sounds,
+        &mut audio,
+        &[StaticSoundCommand::PlayOnce(ENTITY)],
+        0.0,
+    );
+    assert_eq!(audio.playing_count(), 1);
+    let AudioCall::Play { voice, .. } = audio.calls()[0] else {
+        panic!()
+    };
+    // PlayOnce plays once whatever the flags say, and with the normal priority.
+    let params = audio.voice(voice).unwrap().1;
+    assert!(!params.looped);
+    assert_eq!(params.priority, Priority::NORMAL);
+}
+
+#[test]
+fn play_once_again_replaces_the_sound_and_stop_stops_it() {
+    let mut audio = NullAudio::new();
+    let mut sounds = LevelSounds::register(&mut audio, &[setup(ENTITY, 2, false)]);
+    let once = [StaticSoundCommand::PlayOnce(ENTITY)];
+    step(&mut sounds, &mut audio, &once, 0.1);
+    step(&mut sounds, &mut audio, &once, 0.1);
+    assert_eq!(
+        audio.playing_count(),
+        1,
+        "one sound source: the new play replaces the old"
+    );
+    step(
+        &mut sounds,
+        &mut audio,
+        &[StaticSoundCommand::Stop(ENTITY)],
+        0.1,
+    );
+    assert_eq!(audio.playing_count(), 0);
+    // A command for an entity that has no sound is ignored.
+    step(
+        &mut sounds,
+        &mut audio,
+        &[StaticSoundCommand::PlayLooping(OTHER)],
+        0.1,
+    );
+    assert_eq!(audio.playing_count(), 0);
+}
+
+#[test]
+fn stop_looping_lets_the_loop_that_is_playing_finish() {
+    let mut audio = NullAudio::new();
+    let mut sounds = LevelSounds::register(&mut audio, &[setup(ENTITY, 7, false)]);
+    step(
+        &mut sounds,
+        &mut audio,
+        &[StaticSoundCommand::PlayLooping(ENTITY)],
+        0.0,
+    );
+    // 1 s into a 4 s loop: it ends 3 s from now.
+    step(&mut sounds, &mut audio, &[], 1.0);
+    step(
+        &mut sounds,
+        &mut audio,
+        &[StaticSoundCommand::StopLooping(ENTITY)],
+        0.0,
+    );
+    step(&mut sounds, &mut audio, &[], 2.5);
+    assert_eq!(audio.playing_count(), 1, "still in its loop at 3.5 s");
+    step(&mut sounds, &mut audio, &[], 0.6);
+    assert_eq!(audio.playing_count(), 0, "the loop ended at 4 s");
+    // Nothing is playing: StopLooping is a no-op, and a later PlayLooping plays again.
+    step(
+        &mut sounds,
+        &mut audio,
+        &[StaticSoundCommand::StopLooping(ENTITY)],
+        0.0,
+    );
+    step(
+        &mut sounds,
+        &mut audio,
+        &[StaticSoundCommand::PlayLooping(ENTITY)],
+        0.0,
+    );
+    assert_eq!(audio.playing_count(), 1);
+}
+
+#[test]
+fn stop_looping_with_an_unknown_length_stops_at_once() {
+    let mut audio = NullAudio::new();
+    let mut sounds = LevelSounds::register(&mut audio, &[setup(ENTITY, 7, false)]);
+    let unknown = |_: SoundId| None;
+    sounds.update(
+        &mut audio,
+        &[StaticSoundCommand::PlayLooping(ENTITY)],
+        &unknown,
+        0.0,
+    );
+    sounds.update(
+        &mut audio,
+        &[StaticSoundCommand::StopLooping(ENTITY)],
+        &unknown,
+        0.1,
+    );
+    assert_eq!(audio.playing_count(), 0);
+}
+
+#[test]
+fn every_range_the_levels_have_makes_valid_play_params() {
+    // Hot spot past the fall-off, no hot spot, no fall-off, huge numbers: all of them must be playable (the retail data has the first two).
+    for (hot, fall) in [
+        (5.0, 5.0),
+        (10.0, 5.0),
+        (0.0, 50.0),
+        (30.0, 0.0),
+        (0.0, 0.0),
+        (1.0, 100_001.0),
+    ] {
+        let mut s = setup(ENTITY, 3, true);
+        (s.hot_spot, s.fall_off) = (hot, fall);
+        let mut audio = NullAudio::new();
+        let mut sounds = LevelSounds::register(&mut audio, &[s]);
+        step(
+            &mut sounds,
+            &mut audio,
+            &[StaticSoundCommand::PlayLooping(ENTITY)],
+            0.0,
+        );
+        assert_eq!(audio.playing_count(), 1, "hot {hot} fall {fall}");
+        let AudioCall::Play { voice, .. } = audio.calls()[0] else {
+            panic!()
+        };
+        let params = audio.voice(voice).unwrap().1;
+        assert_eq!(
+            params.spatial.is_some(),
+            fall > 0.0,
+            "hot {hot} fall {fall}"
+        );
+    }
+}
+
+/// The weapon: sounds are put on four sources in turn, and the fifth cuts the first off.
+#[test]
+fn the_weapon_has_four_sound_sources() {
+    let mut audio = NullAudio::new();
+    let shot = audio
+        .resources()
+        .sound("Sounds/Weapons/Colt/Colt_Fire05.wav");
+    let mut weapons = WeaponAudio::new();
+    weapons.weapons.insert(
+        12,
+        vec![ResolvedCue {
+            delay: 0.0,
+            alternatives: vec![(
+                shot,
+                Alternative {
+                    path: "x".into(),
+                    weight: 1,
+                    volume: 1.0,
+                    pitch: 1.0,
+                    variation: 0.05,
+                },
+            )],
+        }],
+    );
+    let vfs = ss2_vfs::MemoryVfs::new();
+    for _ in 0..4 {
+        weapons.fired(&mut audio, &vfs, 12, 1);
+    }
+    assert_eq!(weapons.playing(&audio), 4);
+    weapons.fired(&mut audio, &vfs, 12, 1);
+    assert_eq!(
+        weapons.playing(&audio),
+        4,
+        "the fifth shot took the first's source and cut it off"
+    );
+    // Several shots in one frame make as many sounds, and no more than there are sources.
+    weapons.fired(&mut audio, &vfs, 12, 9);
+    assert_eq!(weapons.playing(&audio), 4);
+}
+
+#[test]
+fn a_weapon_sound_with_a_delay_plays_when_its_time_comes() {
+    let mut audio = NullAudio::new();
+    let shot = audio.resources().sound("Sounds/Weapons/Reload.wav");
+    let mut weapons = WeaponAudio::new();
+    weapons.weapons.insert(
+        3,
+        vec![ResolvedCue {
+            delay: 0.2,
+            alternatives: vec![(
+                shot,
+                Alternative {
+                    path: "x".into(),
+                    weight: 0,
+                    volume: 0.8,
+                    pitch: 1.0,
+                    variation: 0.0,
+                },
+            )],
+        }],
+    );
+    let vfs = ss2_vfs::MemoryVfs::new();
+    weapons.fired(&mut audio, &vfs, 3, 1);
+    assert_eq!(weapons.playing(&audio), 0);
+    weapons.update(&mut audio, 0.1);
+    assert_eq!(weapons.playing(&audio), 0);
+    weapons.update(&mut audio, 0.15);
+    assert_eq!(
+        weapons.playing(&audio),
+        1,
+        "a zero total weight still plays the first"
+    );
+    let AudioCall::Play { voice, .. } = audio.calls()[0] else {
+        panic!()
+    };
+    let params = audio.voice(voice).unwrap().1;
+    assert_eq!(params.volume, 0.8);
+    assert!(
+        params.spatial.is_none(),
+        "the player's own weapon is not placed"
+    );
+}
+
+/// The cues of the real weapons (data-gated): the sound is the one the model's Fire animation names in the model's scheme.
+#[test]
+fn the_real_weapons_name_their_fire_sounds() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let cues = |weapon| fire_cues(&vfs, weapon);
+
+    // The shotgun's Fire animation has two sound events: the shot at its first frame, and the pump (the scheme's "Reload") a few frames later.
+    let shotgun = cues(2);
+    assert_eq!(
+        shotgun.iter().map(|c| c.event.as_str()).collect::<Vec<_>>(),
+        ["Fire", "Reload"],
+        "{shotgun:?}"
+    );
+    assert_eq!(
+        shotgun[0].delay, 0.0,
+        "frame 1 of an animation that starts at frame 1"
+    );
+    assert!(
+        (shotgun[1].delay - 7.0 / 30.0).abs() < 1e-4,
+        "7 frames at 30 per second: {}",
+        shotgun[1].delay
+    );
+    assert_eq!(shotgun[0].alternatives.len(), 1);
+    assert!(
+        shotgun[0].alternatives[0]
+            .path
+            .ends_with("Sounds/Weapons/AutoShotgun/AutoShotgun_Fire05.wav"),
+        "{shotgun:?}"
+    );
+    assert!(
+        shotgun[1].alternatives[0]
+            .path
+            .ends_with("Sounds/Weapons/AutoShotgun/AutoShotgun_Reload02.wav")
+    );
+    assert_eq!(shotgun[0].alternatives[0].volume, 1.0);
+    assert!((shotgun[0].alternatives[0].variation - 0.05).abs() < 1e-6);
+
+    // The Colt has two alternatives of equal weight.
+    let colt = cues(12);
+    assert_eq!(colt.len(), 1, "{colt:?}");
+    let mut paths: Vec<_> = colt[0]
+        .alternatives
+        .iter()
+        .map(|a| a.path.rsplit('/').next().unwrap().to_owned())
+        .collect();
+    paths.sort();
+    assert_eq!(paths, ["Colt_Fire05.wav", "Colt_Fire06.wav"]);
+    assert!(colt[0].alternatives.iter().all(|a| a.weight == 1));
+
+    // The rocket launcher's fire animation names "Fire" too.
+    assert!(
+        cues(6).iter().any(|c| c
+            .alternatives
+            .iter()
+            .any(|a| a.path.contains("RocketLauncher_Fire"))),
+        "{:?}",
+        cues(6)
+    );
+
+    // The weapons that have a fire sound this way, and those whose sounds the weapon file names instead (the minigun and the saw).
+    let with_sound: Vec<u16> = (0..17).filter(|w| !cues(*w).is_empty()).collect();
+    eprintln!("weapons with a Fire cue: {with_sound:?}");
+    // Not the saw (0) and the minigun (5), which name theirs in the weapon file; the bomb (11), the beam gun (15) and the flamer (16) play theirs
+    // from code (their start and stop states) or not at all.
+    assert_eq!(with_sound, [1, 2, 3, 4, 6, 7, 8, 9, 10, 12, 13]);
+    for weapon in with_sound {
+        for cue in cues(weapon) {
+            for alt in &cue.alternatives {
+                assert!(
+                    vfs.read(&ss2_vfs::VfsPath::new(&alt.path).unwrap()).is_ok(),
+                    "weapon {weapon}: {} is not in the install",
+                    alt.path
+                );
+            }
+        }
+    }
+}

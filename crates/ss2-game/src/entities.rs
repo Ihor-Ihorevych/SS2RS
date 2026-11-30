@@ -106,7 +106,8 @@ mod level_flow;
 #[path = "entities_mover_parts.rs"]
 mod mover_parts;
 pub use level_flow::{
-    EffectState, Objective, ObjectiveState, ScriptMessage, Speaker, StaticSoundMode,
+    EffectState, Objective, ObjectiveState, ScriptMessage, Speaker, StaticSoundCommand,
+    StaticSoundMode, StaticSoundSetup,
 };
 pub use macro_glue::MAX_EVENT_ROUNDS;
 pub use mover_parts::mover_child_serials;

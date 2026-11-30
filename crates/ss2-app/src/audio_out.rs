@@ -1,17 +1,21 @@
 //! The app's sound output (T06-001): open the audio engine at start-up, and the `--play-sound` debug mode that sends one sound from
 //! the install through decode, mixer, resampler and the device.
 //!
-//! What plays *which* sound in the game (entities, weapons, music) is not here yet: nothing calls the engine but this module
-//! (`docs/AUDIO_DEVICE.md`, follow-ups T06-017b and T06-002b).
+//! What plays *which* sound in the game is `crate::game_sound`'s (T06-024): the app wraps the engine started here in
+//! [`ss2_audio::GameAudio`] (`docs/AUDIO_DEVICE.md`) with the install's files to load sounds from.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use std::sync::Arc;
+
+use ss2_audio::bank::BankConfig;
 use ss2_audio::{
-    AudioEngine, DeviceState, EngineConfig, NullDevice, SampleBuffer, decode::decode, wav,
+    AudioEngine, DeviceState, EngineConfig, GameAudio, NullDevice, SampleBuffer, decode::decode,
+    wav,
 };
 use ss2_audio_api::{PlayParams, SoundId};
-use ss2_vfs::{Vfs, VfsPath};
+use ss2_vfs::{MemoryVfs, Vfs, VfsPath};
 
 /// The environment variable that picks the output: `off` or `null` for the headless device (no sound, for a machine where opening
 /// the sound card misbehaves); anything else, or nothing, is the default device.
@@ -23,7 +27,7 @@ const NULL_RATE: u32 = 48_000;
 /// Start the engine for an interactive run: the default output device, or the null device when `SS2_AUDIO` says `off` or `null`.
 /// Never fails the app: a machine without sound runs silent (the engine keeps looking for a device), and a configuration error is a
 /// warning.
-pub(crate) fn start_interactive() -> Option<AudioEngine> {
+pub(crate) fn start_interactive(vfs: Option<Arc<dyn Vfs>>) -> Option<GameAudio> {
     let off = std::env::var(AUDIO_ENV)
         .is_ok_and(|v| v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("null"));
     let result = if off {
@@ -32,15 +36,22 @@ pub(crate) fn start_interactive() -> Option<AudioEngine> {
     } else {
         AudioEngine::start_default(EngineConfig::default())
     };
-    report(result)
+    report(result).map(|engine| game_audio(engine, vfs))
 }
 
 /// The engine on the headless device (the automated smoke run).
-pub(crate) fn start_headless() -> Option<AudioEngine> {
+pub(crate) fn start_headless(vfs: Option<Arc<dyn Vfs>>) -> Option<GameAudio> {
     report(AudioEngine::start_null(
         EngineConfig::default(),
         &NullDevice::realtime(NULL_RATE),
     ))
+    .map(|engine| game_audio(engine, vfs))
+}
+
+/// The game's `Audio` over `engine`, loading sounds from `vfs` (none: from an empty file system until the game data folder is chosen).
+pub(crate) fn game_audio(engine: AudioEngine, vfs: Option<Arc<dyn Vfs>>) -> GameAudio {
+    let vfs = vfs.unwrap_or_else(|| Arc::new(MemoryVfs::new()));
+    GameAudio::new(engine, vfs, BankConfig::default())
 }
 
 fn report(result: ss2_core::Result<AudioEngine>) -> Option<AudioEngine> {
@@ -172,7 +183,8 @@ mod tests {
 
     #[test]
     fn the_headless_engine_starts_and_shuts_down() {
-        let engine = start_headless().expect("the headless engine starts");
+        let audio = start_headless(None).expect("the headless engine starts");
+        let engine = audio.engine();
         assert!(engine.wait_ready(Duration::from_secs(5)));
         assert!(matches!(
             engine.status().device,
@@ -181,7 +193,6 @@ mod tests {
                 ..
             }
         ));
-        engine.shutdown();
     }
 
     /// A real sound of the install goes through the whole path to a captured WAV (data-gated).

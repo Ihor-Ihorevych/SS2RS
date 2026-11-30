@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use ss2_audio::GameAudio;
 use ss2_core::input::NavInput;
 use ss2_core::settings::Settings;
 use ss2_game::campaign::PlayerCarry;
@@ -43,6 +44,7 @@ use ss2_world::collision::build_static;
 use ss2_world::scene::LevelScene;
 
 use crate::door_render::{self, DoorDraws, DoorModelCache};
+use crate::game_sound::{AppAudio, LevelAudio};
 use crate::input::{WizardKeys, nav_for_button, nav_for_key};
 use crate::item_render::{self, ItemDraws, ItemModelCache};
 use crate::level_session::{SKY, WorldUpload, pose_attachments, pose_skinned, upload};
@@ -67,6 +69,8 @@ enum Phase {
 
 struct Playing {
     session: PlaySession,
+    /// This level's sounds (T06-024): its sound entities and the player's weapon.
+    sounds: LevelAudio,
     name: String,
     /// The level's own raw `.wld` bytes (T09-001), kept so "Restart Level" (T09-054, boot type
     /// 5, `docs/re/chapter-restore-players.md` §1) can spawn a fresh session's gameplay entities
@@ -249,6 +253,8 @@ struct App {
     exit: bool,
     failure: Option<String>,
     levels: Arc<Levels>,
+    /// The sound system and what keeps it in step with the game (T06-024, `crate::game_sound`).
+    sound: AppAudio,
     phase: Option<Phase>,
     controls: PlayControls,
     /// `--level NAME`: load this level at the first frame (after the wizard, when it shows).
@@ -309,6 +315,8 @@ pub(crate) struct RunOptions<'a> {
     pub wizard: Option<WizardScene>,
     /// Where the wizard remembers the chosen folder (`data_location::store_path`); without it the menu cannot open the wizard.
     pub data_store: Option<PathBuf>,
+    /// The game's sound system (T06-024); `None` when there is none.
+    pub audio: Option<GameAudio>,
 }
 
 /// Run the interactive app.
@@ -331,6 +339,7 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
         options.smoke_frames,
         options.levels,
     );
+    app.sound = AppAudio::new(options.audio);
     app.start_level = options.start_level;
     app.wizard = options.wizard;
     app.choose_folder = options.data_store.map(|store| -> SceneMaker {
@@ -384,6 +393,7 @@ impl App {
             exit: false,
             failure: None,
             levels: Arc::new(levels),
+            sound: AppAudio::none(),
             phase: None,
             controls: PlayControls::default(),
             start_level: None,
@@ -435,6 +445,7 @@ impl App {
     }
 
     fn start_loading(&mut self, id: &str) {
+        self.sound.end_level();
         self.state.scene = Scene::Playing;
         self.phase = Some(Phase::Loading(Loading::start(self.levels.clone(), id)));
     }
@@ -516,8 +527,16 @@ impl App {
             // (`App::apply_carry`) must raise a *real* chapter value, not the fallback.
             session.respawn();
         }
+        // T06-024: the level's sound entities and the weapon's sounds, registered with the audio (the loads run in the background; a moment is
+        // given them here so that the first sound of the level is not lost to a file still being read).
+        let sounds = self.sound.begin_level(
+            &session,
+            self.levels.vfs(),
+            weapons.as_ref().and_then(PlayerWeapons::current),
+        );
         self.phase = Some(Phase::Playing(Box::new(Playing {
             session,
+            sounds,
             name,
             wld_bytes,
             uploaded: None,
@@ -562,6 +581,7 @@ impl App {
     }
 
     fn leave_game(&mut self) {
+        self.sound.end_level();
         self.phase = None;
         self.controls.release_all();
         self.capture_cursor(false);
@@ -792,6 +812,9 @@ impl App {
         match wizard.poll() {
             Outcome::Continue => {}
             Outcome::Ready(levels) => {
+                if let Some(vfs) = levels.shared_vfs() {
+                    self.sound.set_vfs(vfs);
+                }
                 self.levels = Arc::new(levels);
                 self.close_wizard();
             }
@@ -828,6 +851,14 @@ impl App {
             Some(Phase::Playing(playing)) if self.state.scene == Scene::Playing => {
                 let input = self.controls.frame(dt);
                 playing.session.update(&input, dt);
+                // T06-024: the ears at the camera, the sound entities' commands, the weapon's delayed sounds.
+                self.sound.frame(
+                    &mut playing.sounds,
+                    &mut playing.session,
+                    playing.weapons.as_ref().and_then(PlayerWeapons::current),
+                    self.levels.vfs(),
+                    dt,
+                );
                 // T09-073: lines a level script made the player say (`SayNetricsa`/`SayPlayer`):
                 // this build has no text HUD for them yet, so they go to the log.
                 for line in playing.session.gameplay_mut().take_script_messages() {
@@ -929,6 +960,8 @@ impl App {
                         } = event
                         {
                             tracing::info!(weapon, count, fire_power, "weapon fired");
+                            self.sound
+                                .weapon_fired(&mut playing.sounds, vfs, weapon, count);
                             if let Some(vm) = playing.viewmodel.as_mut() {
                                 vm.note_fired(time);
                             }
@@ -1426,8 +1459,12 @@ impl AppHandler for App {
         }
         match event {
             PlatformEvent::Lifecycle(LifecycleEvent::CloseRequested) => self.exit = true,
-            PlatformEvent::Lifecycle(LifecycleEvent::FocusChanged(false)) => {
-                self.controls.release_all();
+            PlatformEvent::Lifecycle(LifecycleEvent::FocusChanged(focused)) => {
+                // T06-024: a lost focus silences the sound (the voices keep their places) until it is back.
+                self.sound.set_focus(focused);
+                if !focused {
+                    self.controls.release_all();
+                }
             }
             PlatformEvent::Lifecycle(
                 LifecycleEvent::Resized { width, height }
@@ -1512,6 +1549,7 @@ impl AppHandler for App {
         {
             self.dispatch(UiInput::Nav(nav));
         }
+        self.sound.sync(&self.state.settings, self.is_playing());
         self.advance(dt);
         self.redraw();
         if let Some(left) = self.frames_left.as_mut() {
@@ -1574,3 +1612,7 @@ impl PlatformApp for App {
 #[cfg(test)]
 #[path = "app_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "app_sound_tests.rs"]
+mod sound_tests;

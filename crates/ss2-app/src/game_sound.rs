@@ -1,0 +1,594 @@
+//! The game's sounds, played by the app (roadmap T06-024): the sound entities a level places, and the player's weapon.
+//!
+//! The simulation never touches a sound device. It keeps the *state* of its sound entities and a queue of the commands scripts gave them
+//! (`ss2_game::entities::GameplayWorld::{static_sounds, take_static_sound_commands}`); the app drains that every frame and plays it through
+//! the one [`Audio`] it owns (`ss2_audio::GameAudio` behind `dyn Audio`).
+//!
+//! **Static sound entities** ([`LevelSounds`], from `docs/re/worldcontent-sound-media.md` section 1 and the original's own state functions):
+//! * `PlayOnce` plays the entity's sound once from the start (again, if it is already playing: the entity has one sound source, a new play
+//!   replaces the old); `PlayLooping` plays it in a loop; `Stop` stops it; `StopLooping` lets the loop that is playing finish and then stops.
+//! * An entity with **autoplay** starts by itself at a random time within its `delay` seconds of the boot, looping when its flags say (bit 0).
+//!   A script command to an autoplay entity is refused by the game (it never reaches here).
+//! * Each play sets the entity's volume (0 to 1) and its pitch with the random variation the original's `sndCalcPitch` gives ([`vary_pitch`]).
+//! * The sound is **positional**: at the entity's place, full volume to its hot spot, silent beyond its fall-off (the mixer's linear curve: the
+//!   original's is open, T06-003), panned by the listener the app sets from the camera every frame.
+//!
+//! **The weapon** ([`WeaponAudio`]): a shot plays the sounds of the weapon's Fire animation (`crate::model_sounds`) at the animation event's time
+//! after the shot, one alternative by weight, with its volume and pitch. The original's weapon entity has **four sound sources it takes in turn**,
+//! and a source plays one sound at a time, so a fifth sound in quick succession cuts the oldest off: the same here. The weapon is the player's own,
+//! so the sound is not placed (not panned).
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use std::sync::Arc;
+
+use ss2_audio::GameAudio;
+use ss2_audio::bank::SoundStatus;
+use ss2_audio_api::{Audio, Bus, Listener, PlayParams, Priority, SoundId, Spatial, VoiceId};
+use ss2_core::math::Vec3;
+use ss2_core::settings::Settings;
+use ss2_game::entities::{StaticSoundCommand, StaticSoundSetup};
+use ss2_game::play::PlaySession;
+use ss2_render_api::Camera;
+use ss2_sim::EntityId;
+use ss2_vfs::Vfs;
+
+use crate::model_sounds::{Alternative, fire_cues};
+
+/// How long a sound that is cut off by another on its source fades out.
+const CUT: Duration = Duration::from_millis(15);
+/// The weapon entity's number of sound sources.
+const WEAPON_SOURCES: usize = 4;
+
+/// The ears from the camera (`ss2_game::play::PlaySession::camera`).
+pub(crate) fn listener_from(camera: &Camera) -> Listener {
+    Listener {
+        position: camera.position,
+        velocity: Vec3::ZERO,
+        forward: camera.forward(),
+        up: camera.up(),
+    }
+}
+
+/// A small deterministic generator for the random choices of sound (start times, alternatives, pitch). Sound is not part of the simulation, so
+/// this is not its random stream; it is deterministic only so that a test can predict it.
+#[derive(Clone, Debug)]
+pub(crate) struct SoundRng(u32);
+
+impl SoundRng {
+    pub(crate) fn new(seed: u32) -> Self {
+        Self(seed | 1)
+    }
+
+    /// The next number, from 0 up to but not including 1.
+    pub(crate) fn next_f32(&mut self) -> f32 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.0 = x;
+        // 24 bits fit an f32 exactly.
+        (x >> 8) as f32 / (1u32 << 24) as f32
+    }
+}
+
+/// The original's random pitch (`sndCalcPitch`): `u` in `0..1` makes an offset `x` in `-variation..variation`; a negative one divides the pitch
+/// by `1 - x`, the rest multiply it by `1 + x`, so an octave down and up are equally likely. No variation is the pitch itself.
+pub(crate) fn vary_pitch(pitch: f32, variation: f32, u: f32) -> f32 {
+    if variation <= 0.0 {
+        return pitch;
+    }
+    let x = (2.0 * u - 1.0) * variation;
+    if x < 0.0 {
+        pitch / (1.0 - x)
+    } else {
+        pitch * (1.0 + x)
+    }
+}
+
+// ---- the level's sound entities ----------------------------------------------------------------------------------------------------------
+
+struct Emitter {
+    setup: StaticSoundSetup,
+    sound: SoundId,
+    /// The voice of the last play (it may have ended).
+    voice: Option<VoiceId>,
+    /// Whether that play loops.
+    looping: bool,
+    /// The clock when it started.
+    started: f32,
+    /// An autoplay start still to come.
+    start_at: Option<f32>,
+    /// A `StopLooping` still to come: the end of the loop that was playing.
+    stop_at: Option<f32>,
+}
+
+/// The sound entities of the level being played: registered when it loads, dropped when it ends.
+pub(crate) struct LevelSounds {
+    emitters: Vec<Emitter>,
+    by_entity: BTreeMap<EntityId, usize>,
+    clock: f32,
+    rng: SoundRng,
+}
+
+impl LevelSounds {
+    /// Resolve every sound entity's sound (the bank loads them in the background) and schedule the autoplay ones.
+    pub(crate) fn register(audio: &mut dyn Audio, setups: &[StaticSoundSetup]) -> Self {
+        let mut rng = SoundRng::new(0x5EED_0001);
+        let mut emitters = Vec::with_capacity(setups.len());
+        let mut by_entity = BTreeMap::new();
+        for setup in setups {
+            let sound = audio.resources().sound(&setup.sound);
+            let start_at = setup.autoplay.then(|| setup.delay * rng.next_f32());
+            by_entity.insert(setup.entity, emitters.len());
+            emitters.push(Emitter {
+                setup: setup.clone(),
+                sound,
+                voice: None,
+                looping: false,
+                started: 0.0,
+                start_at,
+                stop_at: None,
+            });
+        }
+        Self {
+            emitters,
+            by_entity,
+            clock: 0.0,
+            rng,
+        }
+    }
+
+    /// No sound entities (there is no sound system).
+    pub(crate) fn empty() -> Self {
+        Self {
+            emitters: Vec::new(),
+            by_entity: BTreeMap::new(),
+            clock: 0.0,
+            rng: SoundRng::new(1),
+        }
+    }
+
+    /// How many sound entities there are.
+    pub(crate) fn len(&self) -> usize {
+        self.emitters.len()
+    }
+
+    /// How many of them have a voice that is playing now.
+    #[cfg(test)]
+    pub(crate) fn playing(&self, audio: &dyn Audio) -> usize {
+        self.emitters
+            .iter()
+            .filter(|e| e.voice.is_some_and(|v| audio.is_playing(v)))
+            .count()
+    }
+
+    /// One frame: apply the commands scripts gave, start the autoplay sounds that are due, end the loops that were told to finish.
+    /// `length_of` gives a sound's length in seconds when it is loaded (for `StopLooping`).
+    pub(crate) fn update(
+        &mut self,
+        audio: &mut dyn Audio,
+        commands: &[StaticSoundCommand],
+        length_of: &dyn Fn(SoundId) -> Option<f32>,
+        dt: f32,
+    ) {
+        self.clock += dt.max(0.0);
+        for command in commands {
+            let (StaticSoundCommand::PlayOnce(entity)
+            | StaticSoundCommand::PlayLooping(entity)
+            | StaticSoundCommand::Stop(entity)
+            | StaticSoundCommand::StopLooping(entity)) = command;
+            let Some(&i) = self.by_entity.get(entity) else {
+                continue;
+            };
+            match command {
+                StaticSoundCommand::PlayOnce(_) => self.start(audio, i, false),
+                StaticSoundCommand::PlayLooping(_) => self.start(audio, i, true),
+                StaticSoundCommand::Stop(_) => self.stop(audio, i),
+                StaticSoundCommand::StopLooping(_) => {
+                    let e = &mut self.emitters[i];
+                    if e.looping && e.voice.is_some_and(|v| audio.is_playing(v)) {
+                        // The loop that is playing finishes, then it stops: at the next multiple of the sound's length.
+                        match length_of(e.sound).filter(|l| *l > 0.0) {
+                            Some(length) => {
+                                let into = (self.clock - e.started).max(0.0);
+                                e.stop_at = Some(self.clock + length - into % length);
+                            }
+                            None => self.stop(audio, i),
+                        }
+                    }
+                }
+            }
+        }
+        for i in 0..self.emitters.len() {
+            if self.emitters[i].start_at.is_some_and(|t| t <= self.clock) {
+                self.emitters[i].start_at = None;
+                let looping = self.emitters[i].setup.loops();
+                self.start(audio, i, looping);
+            }
+            if self.emitters[i].stop_at.is_some_and(|t| t <= self.clock) {
+                self.stop(audio, i);
+            }
+        }
+    }
+
+    fn start(&mut self, audio: &mut dyn Audio, i: usize, looping: bool) {
+        let params = self.emitter_params(i, looping);
+        let e = &mut self.emitters[i];
+        if let Some(old) = e.voice.take() {
+            audio.stop(old, CUT);
+        }
+        e.looping = looping;
+        e.started = self.clock;
+        e.stop_at = None;
+        match audio.play(e.sound, &params) {
+            Ok(voice) => e.voice = Some(voice),
+            Err(why) => tracing::warn!(entity = ?e.setup.entity, "sound entity not played: {why}"),
+        }
+    }
+
+    fn stop(&mut self, audio: &mut dyn Audio, i: usize) {
+        let e = &mut self.emitters[i];
+        if let Some(voice) = e.voice.take() {
+            audio.stop(voice, Duration::ZERO);
+        }
+        e.looping = false;
+        e.stop_at = None;
+    }
+
+    fn emitter_params(&mut self, i: usize, looping: bool) -> PlayParams {
+        let u = self.rng.next_f32();
+        let s = &self.emitters[i].setup;
+        let mut params = PlayParams::sfx()
+            .with_volume(s.volume)
+            .with_pitch(vary_pitch(s.pitch, s.pitch_random, u).clamp(0.1, 4.0))
+            .with_priority(if looping {
+                Priority::LOW
+            } else {
+                Priority::NORMAL
+            });
+        params.looped = looping;
+        // Full volume to the hot spot, silent past the fall-off. A fall-off that is not past the hot spot is a hard edge at the fall-off.
+        if s.fall_off > 0.0 && s.position.is_finite() {
+            let max = s.fall_off;
+            let min = if s.hot_spot < max {
+                s.hot_spot.max(0.01)
+            } else {
+                (max * 0.99).max(0.005)
+            };
+            params.spatial = Some(Spatial {
+                position: s.position,
+                velocity: Vec3::ZERO,
+                min_distance: min,
+                max_distance: max.max(min * 1.01),
+            });
+        }
+        params
+    }
+}
+
+// ---- the player's weapon -----------------------------------------------------------------------------------------------------------------
+
+struct ResolvedCue {
+    delay: f32,
+    alternatives: Vec<(SoundId, Alternative)>,
+}
+
+struct Delayed {
+    left: f32,
+    sound: SoundId,
+    params: PlayParams,
+}
+
+/// The sounds of the player's weapons: loaded from each weapon's model the first time it is wanted.
+pub(crate) struct WeaponAudio {
+    weapons: BTreeMap<u16, Vec<ResolvedCue>>,
+    sources: [Option<VoiceId>; WEAPON_SOURCES],
+    next_source: usize,
+    delayed: Vec<Delayed>,
+    rng: SoundRng,
+}
+
+impl WeaponAudio {
+    pub(crate) fn new() -> Self {
+        Self {
+            weapons: BTreeMap::new(),
+            sources: [None; WEAPON_SOURCES],
+            next_source: 0,
+            delayed: Vec::new(),
+            rng: SoundRng::new(0xA11CE_u32),
+        }
+    }
+
+    /// Load `weapon`'s fire sounds and ask the bank for them, so they are ready by the first shot (call when the weapon comes up).
+    pub(crate) fn prepare(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, weapon: u16) {
+        if self.weapons.contains_key(&weapon) {
+            return;
+        }
+        let cues = fire_cues(vfs, weapon)
+            .into_iter()
+            .map(|cue| ResolvedCue {
+                delay: cue.delay,
+                alternatives: cue
+                    .alternatives
+                    .into_iter()
+                    .map(|alt| (audio.resources().sound(&alt.path), alt))
+                    .collect(),
+            })
+            .collect();
+        self.weapons.insert(weapon, cues);
+    }
+
+    /// `count` shots of `weapon` were just fired.
+    pub(crate) fn fired(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, weapon: u16, count: u32) {
+        self.prepare(audio, vfs, weapon);
+        // More shots in one frame than the weapon has sources would cut each other off at once.
+        for _ in 0..(count.max(1) as usize).min(WEAPON_SOURCES) {
+            let n = self.weapons.get(&weapon).map_or(0, Vec::len);
+            for c in 0..n {
+                let Some((sound, params, delay)) = self.pick(weapon, c) else {
+                    continue;
+                };
+                if delay <= 0.0 {
+                    self.play_on_next_source(audio, sound, &params);
+                } else {
+                    self.delayed.push(Delayed {
+                        left: delay,
+                        sound,
+                        params,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Play the cues whose time has come.
+    pub(crate) fn update(&mut self, audio: &mut dyn Audio, dt: f32) {
+        let mut due = Vec::new();
+        self.delayed.retain_mut(|d| {
+            d.left -= dt;
+            if d.left <= 0.0 {
+                due.push((d.sound, d.params));
+                false
+            } else {
+                true
+            }
+        });
+        for (sound, params) in due {
+            self.play_on_next_source(audio, sound, &params);
+        }
+    }
+
+    /// One alternative of cue `c` of `weapon` by weight, as what to play.
+    fn pick(&mut self, weapon: u16, c: usize) -> Option<(SoundId, PlayParams, f32)> {
+        let cue = self.weapons.get(&weapon)?.get(c)?;
+        let total: u32 = cue.alternatives.iter().map(|(_, a)| a.weight).sum();
+        let mut roll = self.rng.next_f32() * total as f32;
+        let mut chosen = cue.alternatives.first()?;
+        for alt in &cue.alternatives {
+            chosen = alt;
+            if roll < alt.1.weight as f32 {
+                break;
+            }
+            roll -= alt.1.weight as f32;
+        }
+        let (sound, alt) = chosen;
+        let u = self.rng.next_f32();
+        let params = PlayParams::sfx()
+            .with_volume(alt.volume)
+            .with_pitch(vary_pitch(alt.pitch, alt.variation, u).clamp(0.1, 4.0))
+            .with_priority(Priority::HIGH);
+        Some((*sound, params, cue.delay))
+    }
+
+    fn play_on_next_source(&mut self, audio: &mut dyn Audio, sound: SoundId, params: &PlayParams) {
+        let slot = self.next_source;
+        self.next_source = (slot + 1) % WEAPON_SOURCES;
+        if let Some(old) = self.sources[slot].take() {
+            audio.stop(old, CUT);
+        }
+        match audio.play(sound, params) {
+            Ok(voice) => self.sources[slot] = Some(voice),
+            Err(why) => tracing::warn!("weapon sound not played: {why}"),
+        }
+    }
+
+    /// How many of the weapon's sources hold a voice that is playing.
+    #[cfg(test)]
+    pub(crate) fn playing(&self, audio: &dyn Audio) -> usize {
+        self.sources
+            .iter()
+            .flatten()
+            .filter(|v| audio.is_playing(**v))
+            .count()
+    }
+}
+
+// ---- what the app holds -------------------------------------------------------------------------------------------------------------------
+
+/// How long a level's sounds fade out when it ends.
+const LEVEL_END_FADE: Duration = Duration::from_millis(100);
+/// How long a level waits at its start for its sounds to load, at most (they are small: normally a few milliseconds).
+const LEVEL_LOAD_WAIT: Duration = Duration::from_secs(5);
+
+/// A level's sound state, kept with the level being played ([`AppAudio::begin_level`]).
+pub(crate) struct LevelAudio {
+    level: LevelSounds,
+    weapons: WeaponAudio,
+}
+
+impl LevelAudio {
+    /// How many of the level's sound entities have a voice playing now.
+    #[cfg(test)]
+    pub(crate) fn playing(&self, audio: &dyn Audio) -> usize {
+        self.level.playing(audio)
+    }
+}
+
+/// The sound of the app: the [`GameAudio`] (when there is a sound system at all) and what the app keeps it in step with: the volume settings,
+/// the window's focus and whether a level is being played.
+pub(crate) struct AppAudio {
+    audio: Option<GameAudio>,
+    focused: bool,
+    suspended: bool,
+    volumes: Option<[f32; 3]>,
+}
+
+impl AppAudio {
+    pub(crate) fn new(audio: Option<GameAudio>) -> Self {
+        Self {
+            audio,
+            focused: true,
+            suspended: false,
+            volumes: None,
+        }
+    }
+
+    /// No sound system: every call below does nothing.
+    pub(crate) fn none() -> Self {
+        Self::new(None)
+    }
+
+    /// The audio for a test to look at.
+    #[cfg(test)]
+    pub(crate) fn audio(&self) -> Option<&GameAudio> {
+        self.audio.as_ref()
+    }
+
+    /// The window gained or lost focus: a lost focus silences everything (voices keep their places).
+    pub(crate) fn set_focus(&mut self, focused: bool) {
+        self.focused = focused;
+    }
+
+    /// The game data folder changed: sounds come from `vfs` now.
+    pub(crate) fn set_vfs(&mut self, vfs: Arc<dyn Vfs>) {
+        if let Some(audio) = &mut self.audio {
+            audio.set_vfs(vfs);
+        }
+    }
+
+    /// Once a frame: apply the master, music and effects volumes of the settings when they changed, and suspend the sound while the window
+    /// is not focused or no level is being played (the pause menu, a loading screen).
+    pub(crate) fn sync(&mut self, settings: &Settings, playing: bool) {
+        let Some(audio) = &mut self.audio else {
+            return;
+        };
+        let volumes = [
+            settings.master_volume,
+            settings.music_volume,
+            settings.sfx_volume,
+        ];
+        if self.volumes != Some(volumes) {
+            audio.set_bus_volume(Bus::Master, volumes[0]);
+            audio.set_bus_volume(Bus::Music, volumes[1]);
+            audio.set_bus_volume(Bus::Sfx, volumes[2]);
+            self.volumes = Some(volumes);
+        }
+        let suspend = !self.focused || !playing;
+        if suspend != self.suspended {
+            audio.set_suspended(suspend);
+            self.suspended = suspend;
+        }
+    }
+
+    /// A level's gameplay entities are spawned: register its sound entities and the weapon's, and wait a moment for them to load.
+    pub(crate) fn begin_level(
+        &mut self,
+        session: &PlaySession,
+        vfs: Option<&dyn Vfs>,
+        weapon: Option<u16>,
+    ) -> LevelAudio {
+        let mut weapons = WeaponAudio::new();
+        let level = match &mut self.audio {
+            Some(audio) => {
+                audio.end_level(Duration::ZERO);
+                let level = LevelSounds::register(audio, session.gameplay().static_sounds());
+                if let (Some(vfs), Some(weapon)) = (vfs, weapon) {
+                    weapons.prepare(audio, vfs, weapon);
+                }
+                let loaded = audio.wait_loaded(LEVEL_LOAD_WAIT);
+                let stats = audio.bank().stats();
+                tracing::info!(
+                    sound_entities = level.len(),
+                    loaded,
+                    ready = stats.ready,
+                    streamed = stats.streamed,
+                    failed = stats.failed,
+                    "level sounds registered"
+                );
+                level
+            }
+            None => LevelSounds::empty(),
+        };
+        LevelAudio { level, weapons }
+    }
+
+    /// A level ended (left, restarted, or another one is loading): its voices fade out and its sounds are dropped.
+    pub(crate) fn end_level(&mut self) {
+        if let Some(audio) = &mut self.audio {
+            audio.end_level(LEVEL_END_FADE);
+        }
+    }
+
+    /// Once a frame while playing: the ears at the camera, the commands scripts gave the level's sound entities, the weapon's delayed sounds.
+    pub(crate) fn frame(
+        &mut self,
+        sounds: &mut LevelAudio,
+        session: &mut PlaySession,
+        weapon: Option<u16>,
+        vfs: Option<&dyn Vfs>,
+        dt: f32,
+    ) {
+        let commands = session.gameplay_mut().take_static_sound_commands();
+        let Some(audio) = &mut self.audio else {
+            return;
+        };
+        if let Err(why) = audio.set_listener(&listener_from(&session.camera())) {
+            tracing::debug!("listener not set: {why}");
+        }
+        if let (Some(vfs), Some(weapon)) = (vfs, weapon) {
+            sounds.weapons.prepare(audio, vfs, weapon);
+        }
+        // Lengths are needed only to end a loop at its end: ask the bank for them when a script said so.
+        let lengths: BTreeMap<SoundId, f32> = if commands
+            .iter()
+            .any(|c| matches!(c, StaticSoundCommand::StopLooping(_)))
+        {
+            sounds
+                .level
+                .emitters
+                .iter()
+                .filter_map(|e| match audio.bank().status(e.sound) {
+                    Some(SoundStatus::Ready { frames, rate, .. }) if rate > 0 => {
+                        Some((e.sound, frames as f32 / rate as f32))
+                    }
+                    _ => None,
+                })
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        sounds
+            .level
+            .update(audio, &commands, &|s| lengths.get(&s).copied(), dt);
+        sounds.weapons.update(audio, dt);
+    }
+
+    /// The player's weapon fired `count` shots.
+    pub(crate) fn weapon_fired(
+        &mut self,
+        sounds: &mut LevelAudio,
+        vfs: &dyn Vfs,
+        weapon: u16,
+        count: u32,
+    ) {
+        if let Some(audio) = &mut self.audio {
+            sounds.weapons.fired(audio, vfs, weapon, count);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "game_sound_tests.rs"]
+mod tests;
