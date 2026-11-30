@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use ss2_core::math::Vec3;
 use ss2_sim::wld_macro::{
-    Binding, BoolExpr, MacroBlock, MacroProgram, MacroStatement, ObjExpr, ProgramRef,
+    Binding, BoolExpr, MacroBlock, MacroProgram, MacroStatement, MacroVariant, ObjExpr, ProgramRef,
     macro_program_file, macro_world,
 };
 use ss2_sim::{EntityId, SpawnReport};
@@ -54,6 +54,16 @@ const SPAWNER_START_COMMANDS: [&str; 5] = [
     "SpawnMaintainGroup",
     "RespawnByGroup",
     "SpawnOne",
+];
+
+/// The script commands that start an animation of a static model, a character or a camera
+/// (T09-080, [`GameplayWorld::animation_targets`]).
+pub(super) const ANIMATION_COMMANDS: [&str; 5] = [
+    "PlayAnim",
+    "PlayAnimWait",
+    "PlayAnimLoop",
+    "PlayAnimStay",
+    "PlayAnimNLoops",
 ];
 
 /// `CDoorEntity`'s own script-callable commands (T07-012, `docs/re/door-mover-rules.md` section
@@ -228,6 +238,10 @@ impl MacroHost for WorldHost<'_> {
         if let Some(outcome) = self.world.level_flow_action(&targets, name, args) {
             return outcome;
         }
+        // T09-080: `PlayAnim*` on static models, characters and cameras.
+        if let Some(outcome) = self.world.macro_anim_action(&targets, name, args) {
+            return outcome;
+        }
         // T09-076: `ReportDamage`/`BeInvulnerable` (`entities_queries` module docs).
         if let Some(outcome) = self.world.state_action(&targets, name, args) {
             return outcome;
@@ -282,6 +296,11 @@ impl MacroHost for WorldHost<'_> {
 
     fn call(&mut self, target: &MacroValue, name: &str, args: &[MacroValue]) -> Option<MacroValue> {
         match name {
+            // T09-080: the character's `PlayAnimNet` also answers the clip's length.
+            "PlayAnimNet" => {
+                let target = target.entity()?;
+                self.world.macro_anim_call(target, name, args)
+            }
             "GetLastActivator" => {
                 let area = self.world.triggers.area(target.entity()?)?;
                 Some(
@@ -545,6 +564,9 @@ impl GameplayWorld {
             let bytes = VfsPath::new(&path).ok().and_then(|p| vfs.read(&p).ok());
             self.provide_macro_file(&path, bytes.as_deref());
         }
+        // T09-080: with every program in, the static models they play animations on get their
+        // models' clip lengths.
+        self.resolve_animation_lengths(vfs);
     }
 
     /// What [`Self::load_macros`] (and the `.mac` files provided since) found.
@@ -646,6 +668,55 @@ impl GameplayWorld {
         }
     }
 
+    /// Every entity that some pending macro instance's own program names, statically (the same
+    /// best-effort walk as [`Self::spawners_referenced`]), as the target of an animation command
+    /// ([`ANIMATION_COMMANDS`]): the entities whose model's animation lengths the app resolves at
+    /// level load ([`Self::resolve_animation_lengths`]).
+    pub(super) fn animation_targets(&self) -> BTreeSet<EntityId> {
+        let mut out = BTreeSet::new();
+        for p in &self.macro_pending {
+            let PendingProgram::Ready(program) = &p.program else {
+                continue;
+            };
+            for f in &program.functions {
+                walk_block(&f.body, p.entity, &p.vars, &ANIMATION_COMMANDS, &mut out);
+                for h in &f.handlers {
+                    walk_block(&h.body, p.entity, &p.vars, &ANIMATION_COMMANDS, &mut out);
+                }
+            }
+        }
+        out
+    }
+
+    /// Every animation command ([`ANIMATION_COMMANDS`] and the stops) some pending macro
+    /// instance's own program issues on a target it names statically, with the clip name when the
+    /// first argument is a literal or a variable bound to a string: `(target, command, clip)`.
+    pub(super) fn animation_uses(&self) -> Vec<(EntityId, String, Option<String>)> {
+        const NAMES: [&str; 8] = [
+            "PlayAnim",
+            "PlayAnimWait",
+            "PlayAnimLoop",
+            "PlayAnimStay",
+            "PlayAnimNLoops",
+            "StopAnim",
+            "StopAllAnims",
+            "PlayAnimNet",
+        ];
+        let mut out = Vec::new();
+        for p in &self.macro_pending {
+            let PendingProgram::Ready(program) = &p.program else {
+                continue;
+            };
+            for f in &program.functions {
+                walk_uses(&f.body, p.entity, &p.vars, &NAMES, &mut out);
+                for h in &f.handlers {
+                    walk_uses(&h.body, p.entity, &p.vars, &NAMES, &mut out);
+                }
+            }
+        }
+        out
+    }
+
     /// Every spawner this world recognises that some pending macro instance's own program names,
     /// anywhere in any of its functions or `On` handlers, as the target of one of the five spawn
     /// commands ([`SPAWNER_START_COMMANDS`]) — a static best-effort walk (a diagnostic, module
@@ -660,9 +731,21 @@ impl GameplayWorld {
                 continue;
             };
             for f in &program.functions {
-                walk_block(&f.body, p.entity, &p.vars, &mut out);
+                walk_block(
+                    &f.body,
+                    p.entity,
+                    &p.vars,
+                    &SPAWNER_START_COMMANDS,
+                    &mut out,
+                );
                 for h in &f.handlers {
-                    walk_block(&h.body, p.entity, &p.vars, &mut out);
+                    walk_block(
+                        &h.body,
+                        p.entity,
+                        &p.vars,
+                        &SPAWNER_START_COMMANDS,
+                        &mut out,
+                    );
                 }
             }
         }
@@ -695,25 +778,26 @@ fn walk_obj_expr(
     expr: &ObjExpr,
     this: EntityId,
     vars: &BTreeMap<String, MacroValue>,
+    names: &[&str],
     out: &mut BTreeSet<EntityId>,
 ) {
     match expr {
         ObjExpr::Call { object, name, .. } => {
-            if SPAWNER_START_COMMANDS.contains(&name.as_str())
+            if names.contains(&name.as_str())
                 && let Some(o) = object.as_deref()
             {
                 out.extend(resolve_static_targets(o, this, vars));
             }
             if let Some(o) = object {
-                walk_obj_expr(o, this, vars, out);
+                walk_obj_expr(o, this, vars, names, out);
             }
         }
-        ObjExpr::Assign { value, .. } => walk_obj_expr(value, this, vars, out),
+        ObjExpr::Assign { value, .. } => walk_obj_expr(value, this, vars, names, out),
         ObjExpr::Arith { left, right, .. } => {
-            walk_obj_expr(left, this, vars, out);
-            walk_obj_expr(right, this, vars, out);
+            walk_obj_expr(left, this, vars, names, out);
+            walk_obj_expr(right, this, vars, names, out);
         }
-        ObjExpr::Neg(a) => walk_obj_expr(a, this, vars, out),
+        ObjExpr::Neg(a) => walk_obj_expr(a, this, vars, names, out),
         ObjExpr::Var(_)
         | ObjExpr::This
         | ObjExpr::Null
@@ -729,60 +813,65 @@ fn walk_bool_expr(
     expr: &BoolExpr,
     this: EntityId,
     vars: &BTreeMap<String, MacroValue>,
+    names: &[&str],
     out: &mut BTreeSet<EntityId>,
 ) {
     match expr {
-        BoolExpr::Object(o) => walk_obj_expr(o, this, vars, out),
+        BoolExpr::Object(o) => walk_obj_expr(o, this, vars, names, out),
         BoolExpr::Compare { left, right, .. } => {
-            walk_obj_expr(left, this, vars, out);
-            walk_obj_expr(right, this, vars, out);
+            walk_obj_expr(left, this, vars, names, out);
+            walk_obj_expr(right, this, vars, names, out);
         }
-        BoolExpr::Not(a) | BoolExpr::Every(a) => walk_bool_expr(a, this, vars, out),
-        BoolExpr::Counter { inner, .. } => walk_bool_expr(inner, this, vars, out),
+        BoolExpr::Not(a) | BoolExpr::Every(a) => walk_bool_expr(a, this, vars, names, out),
+        BoolExpr::Counter { inner, .. } => walk_bool_expr(inner, this, vars, names, out),
         BoolExpr::Or(a, b) | BoolExpr::And(a, b) | BoolExpr::AndThen(a, b) => {
-            walk_bool_expr(a, this, vars, out);
-            walk_bool_expr(b, this, vars, out);
+            walk_bool_expr(a, this, vars, names, out);
+            walk_bool_expr(b, this, vars, names, out);
         }
         BoolExpr::Event { events, .. } => {
             for (o, _) in events {
-                walk_obj_expr(o, this, vars, out);
+                walk_obj_expr(o, this, vars, names, out);
             }
         }
-        BoolExpr::Time(e) => walk_obj_expr(e, this, vars, out),
+        BoolExpr::Time(e) => walk_obj_expr(e, this, vars, names, out),
         BoolExpr::True | BoolExpr::False => {}
     }
 }
 
 /// Walk every statement of `block` (recursing into every nested block: `If`/`else If`/`else`,
-/// `foreach`, `for`, a bare `{ … }`) collecting a [`SPAWNER_START_COMMANDS`] action's own
-/// statically resolved target into `out`, and every nested expression the same way.
+/// `foreach`, `for`, a bare `{ … }`) collecting the own statically resolved target of an action
+/// named in `names` (the spawn commands, [`SPAWNER_START_COMMANDS`], or the animation commands,
+/// [`ANIMATION_COMMANDS`]) into `out`, and every nested expression the same way.
 fn walk_block(
     block: &MacroBlock,
     this: EntityId,
     vars: &BTreeMap<String, MacroValue>,
+    names: &[&str],
     out: &mut BTreeSet<EntityId>,
 ) {
     for stmt in &block.statements {
         match stmt {
             MacroStatement::Action { object, name, .. } => {
-                if SPAWNER_START_COMMANDS.contains(&name.as_str()) {
+                if names.contains(&name.as_str()) {
                     out.extend(resolve_static_targets(object, this, vars));
                 }
-                walk_obj_expr(object, this, vars, out);
+                walk_obj_expr(object, this, vars, names, out);
             }
-            MacroStatement::Wait(c) => walk_bool_expr(c, this, vars, out),
-            MacroStatement::Assign { value, .. } => walk_obj_expr(value, this, vars, out),
-            MacroStatement::SendEvent { object, .. } => walk_obj_expr(object, this, vars, out),
+            MacroStatement::Wait(c) => walk_bool_expr(c, this, vars, names, out),
+            MacroStatement::Assign { value, .. } => walk_obj_expr(value, this, vars, names, out),
+            MacroStatement::SendEvent { object, .. } => {
+                walk_obj_expr(object, this, vars, names, out)
+            }
             MacroStatement::If { clauses, otherwise } => {
                 for (c, b) in clauses {
-                    walk_bool_expr(c, this, vars, out);
-                    walk_block(b, this, vars, out);
+                    walk_bool_expr(c, this, vars, names, out);
+                    walk_block(b, this, vars, names, out);
                 }
                 if let Some(b) = otherwise {
-                    walk_block(b, this, vars, out);
+                    walk_block(b, this, vars, names, out);
                 }
             }
-            MacroStatement::Run { object, .. } => walk_obj_expr(object, this, vars, out),
+            MacroStatement::Run { object, .. } => walk_obj_expr(object, this, vars, names, out),
             MacroStatement::Foreach {
                 var,
                 collection,
@@ -793,7 +882,7 @@ fn walk_block(
                 let mut inner = vars.clone();
                 let members = vars.get(collection).cloned().unwrap_or_default();
                 inner.insert(var.clone(), members);
-                walk_block(body, this, &inner, out);
+                walk_block(body, this, &inner, names, out);
             }
             MacroStatement::For {
                 init,
@@ -801,22 +890,73 @@ fn walk_block(
                 step,
                 body,
             } => {
-                walk_obj_expr(init, this, vars, out);
-                walk_bool_expr(condition, this, vars, out);
-                walk_obj_expr(step, this, vars, out);
-                walk_block(body, this, vars, out);
+                walk_obj_expr(init, this, vars, names, out);
+                walk_bool_expr(condition, this, vars, names, out);
+                walk_obj_expr(step, this, vars, names, out);
+                walk_block(body, this, vars, names, out);
             }
             MacroStatement::Print { value, .. } => {
                 if let Some(v) = value {
-                    walk_obj_expr(v, this, vars, out);
+                    walk_obj_expr(v, this, vars, names, out);
                 }
             }
-            MacroStatement::Block(b) => walk_block(b, this, vars, out),
+            MacroStatement::Block(b) => walk_block(b, this, vars, names, out),
             MacroStatement::VarHint { .. }
             | MacroStatement::Break
             | MacroStatement::ExitThread
             | MacroStatement::ExitAllThreads
             | MacroStatement::Error => {}
+        }
+    }
+}
+
+/// Walk the statements of `block` (the same nesting as [`walk_block`]) collecting the actions
+/// named in `names` as `(target, name, first argument as a string)`.
+fn walk_uses(
+    block: &MacroBlock,
+    this: EntityId,
+    vars: &BTreeMap<String, MacroValue>,
+    names: &[&str],
+    out: &mut Vec<(EntityId, String, Option<String>)>,
+) {
+    for stmt in &block.statements {
+        match stmt {
+            MacroStatement::Action {
+                object, name, args, ..
+            } if names.contains(&name.as_str()) => {
+                let clip = args.first().and_then(|a| match a {
+                    MacroVariant::Str(s) => Some(s.clone()),
+                    MacroVariant::Var(v) => {
+                        vars.get(v).and_then(|v| v.as_str().map(str::to_string))
+                    }
+                    _ => None,
+                });
+                for target in resolve_static_targets(object, this, vars) {
+                    out.push((target, name.clone(), clip.clone()));
+                }
+            }
+            MacroStatement::If { clauses, otherwise } => {
+                for (_, b) in clauses {
+                    walk_uses(b, this, vars, names, out);
+                }
+                if let Some(b) = otherwise {
+                    walk_uses(b, this, vars, names, out);
+                }
+            }
+            MacroStatement::Foreach {
+                var,
+                collection,
+                body,
+            } => {
+                let mut inner = vars.clone();
+                let members = vars.get(collection).cloned().unwrap_or_default();
+                inner.insert(var.clone(), members);
+                walk_uses(body, this, &inner, names, out);
+            }
+            MacroStatement::For { body, .. } | MacroStatement::Block(body) => {
+                walk_uses(body, this, vars, names, out);
+            }
+            _ => {}
         }
     }
 }

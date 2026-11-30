@@ -115,6 +115,9 @@ mod barriers;
 #[path = "entities_appear.rs"]
 mod appear;
 
+#[path = "entities_anim.rs"]
+mod macro_anim;
+
 #[path = "entities_queries.rs"]
 mod queries;
 
@@ -125,6 +128,10 @@ pub use barriers::{BarrierCollision, BarrierSet, Body as BarrierBody, Mover as B
 pub use level_flow::{
     EffectState, Objective, ObjectiveState, ScriptMessage, Speaker, StaticSoundCommand,
     StaticSoundMode, StaticSoundSetup,
+};
+pub use macro_anim::{
+    AnimationLengths, AnimationReport, AnimationUse, CameraState, MacroAnimMode, MacroAnimation,
+    UNRESOLVED_ANIM_SECONDS,
 };
 pub use macro_glue::MAX_EVENT_ROUNDS;
 pub use mover_parts::mover_child_serials;
@@ -680,7 +687,10 @@ struct ResolveFiles {
     tables: BTreeMap<String, enemy_attacks::AttackTables>,
     behaviors: BTreeMap<String, Option<std::sync::Arc<behavior::CompiledBehavior>>>,
     /// Each model read for its clips (T09-090), by path.
-    models: BTreeMap<String, Option<crate::model_clips::ModelClips>>,
+    models: BTreeMap<String, Option<std::sync::Arc<crate::model_clips::ModelClips>>>,
+    /// Each parameter file's model clips and default lerp time (T09-080: the clips a script's
+    /// `PlayAnim*` on a character needs).
+    puppet_models: BTreeMap<String, Option<(std::sync::Arc<crate::model_clips::ModelClips>, f32)>>,
     /// The external animation sets those models share.
     sets: crate::model_clips::SetCache,
     /// The animation ids of a behaviour resolved for a parameter file's model.
@@ -718,6 +728,9 @@ impl ResolveFiles {
         let mut brain = None;
         let mut behavior_failed = false;
         let mut clips = None;
+        if let Some(params) = params {
+            self.puppet_model(vfs, params);
+        }
         if let Some(path) = behavior_path {
             let def = self
                 .behaviors
@@ -754,6 +767,34 @@ impl ResolveFiles {
 }
 
 impl ResolveFiles {
+    /// The model clips and default lerp time of parameter file `params` (read once).
+    fn puppet_model(
+        &mut self,
+        vfs: &dyn Vfs,
+        params: &str,
+    ) -> Option<(std::sync::Arc<crate::model_clips::ModelClips>, f32)> {
+        use crate::model_clips::{ModelClips, puppet_model};
+
+        let (models, sets) = (&mut self.models, &mut self.sets);
+        self.puppet_models
+            .entry(params.to_string())
+            .or_insert_with(|| {
+                let found = puppet_model(vfs, params)?;
+                let clips = models
+                    .entry(found.path.clone())
+                    .or_insert_with(|| match ModelClips::load_cached(vfs, &found.path, sets) {
+                        Ok(m) => Some(std::sync::Arc::new(m)),
+                        Err(why) => {
+                            tracing::warn!("animation lengths: {why}");
+                            None
+                        }
+                    })
+                    .clone()?;
+                Some((clips, found.lerp))
+            })
+            .clone()
+    }
+
     /// The behaviour's animation ids resolved for the model of parameter file `params` (once per
     /// pair); `None` when the behaviour names no animation or the model could not be read.
     fn clip_table(
@@ -763,35 +804,22 @@ impl ResolveFiles {
         behavior_path: &str,
         def: &behavior::CompiledBehavior,
     ) -> Option<crate::model_clips::SharedClips> {
-        use crate::model_clips::{
-            ClipTable, ModelClips, behavior_animation_ids, puppet_model_path,
-        };
+        use crate::model_clips::{ClipTable, behavior_animation_ids};
 
-        let (models, sets) = (&mut self.models, &mut self.sets);
-        self.clip_tables
-            .entry((params.to_string(), behavior_path.to_string()))
-            .or_insert_with(|| {
-                let ids = behavior_animation_ids(def);
-                if ids.is_empty() {
-                    return None;
-                }
-                let model_path = puppet_model_path(vfs, params)?;
-                let model = models
-                    .entry(model_path.clone())
-                    .or_insert_with(|| match ModelClips::load_cached(vfs, &model_path, sets) {
-                        Ok(m) => Some(m),
-                        Err(why) => {
-                            tracing::warn!("animation lengths: {why}");
-                            None
-                        }
-                    })
-                    .as_ref()?;
-                Some(std::sync::Arc::new(ClipTable::new(
-                    model,
-                    ids.iter().map(String::as_str),
-                )))
+        let key = (params.to_string(), behavior_path.to_string());
+        if let Some(done) = self.clip_tables.get(&key) {
+            return done.clone();
+        }
+        let ids = behavior_animation_ids(def);
+        let table = if ids.is_empty() {
+            None
+        } else {
+            self.puppet_model(vfs, params).map(|(model, _)| {
+                std::sync::Arc::new(ClipTable::new(&model, ids.iter().map(String::as_str)))
             })
-            .clone()
+        };
+        self.clip_tables.insert(key, table.clone());
+        table
     }
 }
 
@@ -1644,6 +1672,8 @@ pub struct GameplayWorld {
     chapters: chapters::Chapters,
     /// Level-flow script commands' state (T09-073, `level_flow` module docs).
     flow: level_flow::LevelFlow,
+    /// The script animation commands' state (T09-080).
+    anims: macro_anim::MacroAnims,
     /// Barrier and force fields (T09-081, `barriers` module docs).
     barriers: barriers::Barriers,
     /// Each named entity's editor name (`CEntityProperties.4`), or for an entity with no
@@ -1730,6 +1760,7 @@ impl GameplayWorld {
             mover_parts: mover_parts::MoverParts::default(),
             chapters: chapters::Chapters::default(),
             flow: level_flow::LevelFlow::default(),
+            anims: macro_anim::MacroAnims::default(),
             barriers: barriers::Barriers::default(),
             names: BTreeMap::new(),
             event_log: None,
@@ -2274,6 +2305,7 @@ impl GameplayWorld {
         // The chapter chain: the first chapter and each chapter's next (`chapters` module docs).
         self.collect_chapters(records, &report);
         self.collect_level_flow(records, &report);
+        self.collect_macro_anims(records, &report);
         self.collect_barriers(records, &report);
         // T07-059: which static placements a mover carries, with their rest placement.
         self.collect_mover_children(records, &report);
@@ -2287,6 +2319,8 @@ impl GameplayWorld {
     pub fn spawn_level(&mut self, wld_bytes: &[u8]) -> Result<SpawnReport, GameplayError> {
         let records = world_records(wld_bytes).map_err(GameplayError::Record)?;
         let report = self.spawn_records(&records);
+        // T09-080: the cameras' own animation sets, from the same bytes.
+        self.collect_camera_anims(wld_bytes, &records, &report);
         // T09-081: the barrier fields' collision meshes, from the same bytes.
         self.attach_barrier_geometry(wld_bytes);
         // T09-070: the level's macro entities and programs, booted on the first think.
@@ -3314,6 +3348,12 @@ impl GameplayWorld {
             if let Some(params) = puppet.params_path.clone() {
                 self.resolved_cache
                     .insert((params, puppet.behavior_path.clone()), resolved);
+            }
+        }
+        // T09-080: what a script's `PlayAnim*` on a character needs.
+        for (params, model) in files.puppet_models {
+            if let Some((clips, lerp)) = model {
+                self.anims.puppet_clips.insert(params, (clips, lerp));
             }
         }
         counts
