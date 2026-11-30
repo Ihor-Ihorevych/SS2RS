@@ -97,6 +97,12 @@ mod macro_glue;
 
 #[path = "entities_chapters.rs"]
 mod chapters;
+
+#[path = "entities_level_flow.rs"]
+mod level_flow;
+pub use level_flow::{
+    EffectState, Objective, ObjectiveState, ScriptMessage, Speaker, StaticSoundMode,
+};
 pub use macro_glue::MAX_EVENT_ROUNDS;
 
 /// The puppet's own collision test shape, a sphere (**provisional**, like
@@ -1515,6 +1521,8 @@ pub struct GameplayWorld {
     mover_envelopes: BTreeMap<EntityId, MoverEnvelope>,
     /// The chapter chain and the current chapter (`chapters` module docs).
     chapters: chapters::Chapters,
+    /// Level-flow script commands' state (T09-073, `level_flow` module docs).
+    flow: level_flow::LevelFlow,
     /// Each named entity's editor name (`CEntityProperties.4`), or for an entity with no
     /// property record (a spawner) the first script variable bound to it: diagnostics only
     /// ([`Self::entity_name`]).
@@ -1589,6 +1597,7 @@ impl GameplayWorld {
             movers_with_animation: 0,
             mover_envelopes: BTreeMap::new(),
             chapters: chapters::Chapters::default(),
+            flow: level_flow::LevelFlow::default(),
             names: BTreeMap::new(),
             event_log: None,
             macro_idle: std::collections::BTreeSet::new(),
@@ -2074,6 +2083,7 @@ impl GameplayWorld {
         }
         // The chapter chain: the first chapter and each chapter's next (`chapters` module docs).
         self.collect_chapters(records, &report);
+        self.collect_level_flow(records, &report);
         report
     }
 
@@ -3117,7 +3127,9 @@ impl GameplayWorld {
     /// `OnTrigger` (section 8) on the mover spawned as `id`; does nothing for any other entity.
     pub fn mover_on_trigger(&mut self, id: EntityId) {
         if let Some(mover) = self.movers.get_mut(&id) {
+            let was_moving = matches!(mover.state, crate::mechanisms::MoverState::Moving);
             mover.on_trigger();
+            self.flow_mover_triggered(id, was_moving);
         }
     }
 

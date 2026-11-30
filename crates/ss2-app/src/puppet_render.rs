@@ -640,6 +640,10 @@ pub(crate) fn attachment_batches(
     batches
 }
 
+#[path = "puppet_ghost.rs"]
+mod ghost;
+pub(crate) use ghost::{GhostSlot, add_ghost, hide_ghost, place_ghost};
+
 #[cfg(test)]
 mod tests {
     use super::*;
