@@ -10,7 +10,8 @@
 //! entity: when each one appeared and died, by its parameter file.
 //!
 //! Output, into the folder given by `--out` (default `demo-compare/<demo name>` under the working
-//! directory): `steps.csv`, `original_entities.csv`, `our_entities.csv` and `report.md`.
+//! directory): `steps.csv`, `original_entities.csv`, `our_entities.csv`, `our_events.csv` (every
+//! named event our level scripts received: detector areas, spawners, chapters) and `report.md`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -106,8 +107,54 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
     session.resolve_kill_scores(&vfs);
     session.resolve_macro_files(&vfs);
     session.respawn();
+    session.gameplay_mut().set_event_log(true);
+    let mut events = String::from(
+        "t_s,event,object
+",
+    );
 
     let player = tl.player().ok_or("the demo has no player puppet")?;
+    // The demo does not say which chapter the original was playing; its player starts the
+    // recording next to that chapter's start point, so the chapter nearest the player's first
+    // recorded position stands for it (all three shipped demos: within 40 units of one chapter,
+    // and much farther from every other).
+    let first_position = tl
+        .step_times
+        .iter()
+        .find_map(|&t| player.position_at(t))
+        .map(Vec3::from);
+    let chapter = first_position.and_then(|p| {
+        let world = session.gameplay();
+        world
+            .chapter_chain()
+            .into_iter()
+            .filter_map(|c| Some((c, (world.chapter_position(c)? - p).length())))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(c, _)| c)
+    });
+    let chapter_name = chapter.map(|c| {
+        session.gameplay_mut().set_start_chapter(c);
+        session.gameplay().entity_name(c).unwrap_or("?").to_string()
+    });
+    // The pre-roll: the original had already run its level for the join snapshot's time when the
+    // recording started, and what its player did then is not in the demo. Our player walks a
+    // straight line from the chapter's start to the first recorded position over that time, so
+    // the detector areas on the way fire and the enemies they start are there at the first step.
+    let idle = PlayInput::default();
+    let pre_roll = to_seconds(tl.start_time) as f32;
+    if let (Some(c), Some(to)) = (chapter, first_position)
+        && pre_roll > 0.0
+    {
+        let from = session.gameplay().chapter_position(c).unwrap_or(to);
+        let mut done = 0.0f32;
+        while done < pre_roll {
+            let step = (pre_roll - done).min(MAX_DT);
+            done += step;
+            session.teleport(from.lerp(to, done / pre_roll));
+            session.update(&idle, step);
+            log_events(&mut session, &mut events, f64::from(done - pre_roll));
+        }
+    }
     // The original only streams an enemy while it is relevant to the recorder (within its model's
     // cull distance, `docs/re/replication.md` 3.5): the farthest an enemy was ever seen from the
     // player stands in for that distance on our side.
@@ -117,15 +164,12 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
         .flat_map(|e| e.track.iter())
         .filter_map(|(t, p)| Some((Vec3::from(*p) - Vec3::from(player.position_at(*t)?)).length()))
         .fold(0.0f32, f32::max);
-    let idle = PlayInput::default();
     let mut ours: Vec<Ours> = Vec::new();
     let mut index = BTreeMap::new();
     let mut steps = String::from(
         "t_s,orig_x,orig_y,orig_z,our_x,our_y,our_z,our_drop,orig_enemies_alive,our_enemies_alive,orig_npcs_alive,our_npcs_alive,orig_enemies_appeared,our_enemies_appeared,our_health\n",
     );
     let mut prev_t = tl.step_times.first().copied().unwrap_or(tl.start_time);
-    // Our freshly loaded level stands for the original's join snapshot (the original had already
-    // run for the connect response's time when the recording started).
     let mut placed: Option<[f32; 3]> = None;
     for &t in &tl.step_times {
         let secs = tl.seconds(t);
@@ -138,6 +182,7 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
             session.update(&idle, step);
             dt -= step;
         }
+        log_events(&mut session, &mut events, secs);
         let f = session.feet();
         let drop = placed.map_or(0.0, |p| p[1] - f.y);
         placed = player.position_at(t);
@@ -245,16 +290,69 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
         );
     }
 
-    let report = report(&name, &world, &tl, &ours, &steps, relevance);
+    let mut report = report(&name, &world, &tl, &ours, &steps, relevance);
+    if let Some(chapter) = &chapter_name {
+        let _ = writeln!(
+            report,
+            "
+Our level was started at chapter `{chapter}` (the chapter nearest the original player's first position), and run for the {pre_roll:.2} s the original had run before the recording, our player walking a straight line from the chapter's start to the original's first position."
+        );
+    }
+    report.push_str(&scripts_section(session.gameplay()));
     for (file, text) in [
         ("steps.csv", &steps),
         ("original_entities.csv", &orig_csv),
         ("our_entities.csv", &ours_csv),
+        ("our_events.csv", &events),
         ("report.md", &report),
     ] {
         std::fs::write(out.join(file), text).map_err(|e| format!("{file}: {e}"))?;
     }
     Ok(report)
+}
+
+/// Append the named events our scripts received since the last call to `events` at time `secs`.
+fn log_events(session: &mut PlaySession, events: &mut String, secs: f64) {
+    for (event, object) in session.gameplay_mut().take_event_log() {
+        let world = session.gameplay();
+        let name = object.map_or_else(String::new, |o| {
+            world
+                .entity_name(o)
+                .map_or_else(|| format!("#{}", o.index()), str::to_string)
+        });
+        let _ = writeln!(events, "{secs:.4},{event},{name}");
+    }
+}
+
+/// What our level scripts did over the run: the script commands our macro host could not perform
+/// (the likeliest reason a scripted spawn never fires) and how many spawners are running.
+fn scripts_section(world: &ss2_game::entities::GameplayWorld) -> String {
+    let mut r = String::new();
+    let macros = world.macros();
+    let _ = writeln!(
+        r,
+        "\n## Our level scripts\n\n- {} macro instances, {} statements run; {} of {} spawners running.",
+        macros.instance_count(),
+        macros.executed(),
+        world.running_spawner_count(),
+        world.spawner_count(),
+    );
+    let mut unsupported: Vec<_> = macros.unsupported().iter().collect();
+    unsupported.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    if unsupported.is_empty() {
+        let _ = writeln!(r, "- Every script command met was performed.");
+    } else {
+        let _ = writeln!(
+            r,
+            "- Script commands met but not performed (times): {}.",
+            unsupported
+                .iter()
+                .map(|(k, v)| format!("`{k}` {v}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    r
 }
 
 /// The report: totals, the enemy types on each side, and the first divergences.
@@ -291,7 +389,7 @@ fn report(
     );
     let _ = writeln!(
         r,
-        "- The recording starts {:.2} s into the original's level (its clock at the join snapshot); our level starts fresh at that moment.",
+        "- The recording starts {:.2} s into the original's level (its clock at the join snapshot); our level runs that long first (below).",
         to_seconds(tl.start_time)
     );
     let _ = writeln!(

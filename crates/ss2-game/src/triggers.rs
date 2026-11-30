@@ -41,19 +41,19 @@
 //! expressions — `every`, `times`, comparisons, `wld-macro.md`) is evaluated here: the macro
 //! interpreter does that (`crate::macros`, T09-070), fed this module's named events.
 //!
-//! **Targets**: [`GameEvent::Trigger`] is the generic "call this entity's `OnTrigger`" delivery —
-//! real and generic (any class could listen) — but no entity class in this engine yet reacts to
-//! one (`CChapterInfoEntity`'s own level-change `OnTrigger` is `crate::entities::GameplayWorld::
-//! level_exit_at`'s separate, already-shipped T09-025b mechanism; `CAnimatedMoverEntity` is not
-//! modelled by this crate at all, `crate::movers` is the *AI steering* mover catalogue, a
-//! different thing). So a delivered `Trigger` is counted by its target's class name
+//! **Targets**: [`GameEvent::Trigger`] is the generic "call this entity's `OnTrigger`" delivery.
+//! `crate::entities::GameplayWorld` acts on it for a door, an animated mover and a chapter (the
+//! chapter's activation, `entities_chapters.rs`); any other target is counted by its class name
 //! (`GameplayWorld::trigger_unsupported_targets`), not actioned — an honest "recognised, not yet
 //! wired" count, the same spirit as the macro interpreter's own "log the unsupported ones, with
 //! counts".
+//!
+//! **Shapes**: an area is the detector's own primitive ([`AreaShape`]: sphere, box, cylinder or
+//! capsule, turned with the detector), tested against the toucher's position.
 
 use std::collections::BTreeMap;
 
-use ss2_core::math::Vec3;
+use ss2_core::math::{Quat, Vec3};
 use ss2_sim::{Audience, BusConfig, EntityId, EventBus, due_tick_after};
 
 /// The gameplay event vocabulary this slice delivers (module docs).
@@ -106,12 +106,13 @@ pub struct TriggerArea {
     pub custom: bool,
     /// The volume's centre (this entity's own world placement).
     pub position: Vec3,
-    /// The volume's radius (`docs/re/misc-schema.md`'s `CPrimitiveDesc.2`, read off the record
-    /// when present — treated as a bounding sphere regardless of the primitive's own stored kind,
-    /// since the box/sphere/cylinder `PrimitiveType` mapping is not specified anywhere this task
-    /// read: **provisional**, like [`crate::entities::LEVEL_EXIT_RADIUS`]) or
-    /// [`DEFAULT_TRIGGER_RADIUS`] when the record carries nothing usable.
+    /// The volume's bounding radius: a sphere's own radius, the distance from the centre to a
+    /// box's corner, … ([`AreaShape`]), or [`DEFAULT_TRIGGER_RADIUS`] when the record carries
+    /// nothing usable.
     pub radius: f32,
+    /// The volume's shape (`CPrimitiveDesc`, [`AreaShape`]); [`AreaShape::Sphere`] tests
+    /// [`Self::radius`] alone.
+    pub shape: AreaShape,
     /// `en_bActivated`: normal mode's one-shot latch (false = armed). Unused in custom mode.
     pub activated: bool,
     /// Who last touched the hull (`en_henLastActivator`); `None` until the first touch.
@@ -119,6 +120,123 @@ pub struct TriggerArea {
     /// `en_eaCustomDetections`: entities a script registered for custom mode (empty in the
     /// retail data's own stored state — module docs: a script populates it at run time).
     pub registered: Vec<EntityId>,
+}
+
+/// The shape of a detector's volume, from its `CPrimitiveDesc` (`docs/re/wld-geometry.md`,
+/// "Primitive descriptors": type 0 sphere, 1 box, 2 capsule, 3 cylinder). The three numbers are
+/// **full sizes** — a sphere's diameter, a box's width, height and depth, a cylinder's diameter
+/// and height: the engine's own bounding box of a primitive is each number times plus and minus
+/// one half, for every type, and a box's volume is the plain product of the three (`GetVolume`,
+/// `GetBoundingBox`; the 0.5 is a constant of `Core.dll`'s data section).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AreaShape {
+    /// A ball of [`TriggerArea::radius`] around the centre.
+    Sphere,
+    /// A box with these half-extents along the area's own x, y and z axes.
+    Box {
+        /// Half the width, height and depth.
+        half_extents: Vec3,
+        /// The area's world orientation.
+        rotation: Quat,
+    },
+    /// A cylinder (flat caps) or capsule (round caps) along the area's own y axis.
+    Cylinder {
+        /// The radius.
+        radius: f32,
+        /// Half the length of the straight part.
+        half_height: f32,
+        /// Round caps of `radius` beyond the straight part.
+        capsule: bool,
+        /// The area's world orientation.
+        rotation: Quat,
+    },
+}
+
+impl AreaShape {
+    /// The shape of a `CPrimitiveDesc` of `kind` with the three stored sizes, at `rotation`, and
+    /// its bounding radius; `None` for an unknown kind or a size that is not a positive number.
+    #[must_use]
+    pub fn from_primitive(kind: i64, sizes: [f32; 3], rotation: Quat) -> Option<(Self, f32)> {
+        let half = |k: usize| {
+            let v = sizes[k] * 0.5;
+            (v.is_finite() && v > 0.0).then_some(v)
+        };
+        match kind {
+            0 => {
+                let r = half(0)?;
+                Some((Self::Sphere, r))
+            }
+            1 => {
+                let h = Vec3::new(half(0)?, half(1)?, half(2)?);
+                Some((
+                    Self::Box {
+                        half_extents: h,
+                        rotation,
+                    },
+                    h.length(),
+                ))
+            }
+            2 | 3 => {
+                let (radius, half_height) = (half(0)?, half(1)?);
+                let capsule = kind == 2;
+                let bound = if capsule {
+                    half_height + radius
+                } else {
+                    radius.hypot(half_height)
+                };
+                Some((
+                    Self::Cylinder {
+                        radius,
+                        half_height,
+                        capsule,
+                        rotation,
+                    },
+                    bound,
+                ))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl TriggerArea {
+    /// Whether `point` is inside the volume ([`Self::shape`]).
+    #[must_use]
+    pub fn contains(&self, point: Vec3) -> bool {
+        let d = point - self.position;
+        if d.length() > self.radius {
+            return false;
+        }
+        match self.shape {
+            AreaShape::Sphere => true,
+            AreaShape::Box {
+                half_extents,
+                rotation,
+            } => {
+                let l = rotation.inverse() * d;
+                l.x.abs() <= half_extents.x
+                    && l.y.abs() <= half_extents.y
+                    && l.z.abs() <= half_extents.z
+            }
+            AreaShape::Cylinder {
+                radius,
+                half_height,
+                capsule,
+                rotation,
+            } => {
+                let l = rotation.inverse() * d;
+                let radial = l.x.hypot(l.z);
+                if l.y.abs() <= half_height {
+                    radial <= radius
+                } else if capsule {
+                    let cap = Vec3::new(0.0, half_height.copysign(l.y), 0.0);
+                    (l - cap).length() <= radius
+                } else {
+                    false
+                }
+            }
+        }
+    }
 }
 
 /// A detector with no recorded primitive (module docs on [`TriggerArea::radius`]): the provisional
@@ -140,6 +258,7 @@ impl TriggerArea {
             } else {
                 DEFAULT_TRIGGER_RADIUS
             },
+            shape: AreaShape::Sphere,
             activated: false,
             last_activator: None,
             registered: Vec::new(),
@@ -156,7 +275,7 @@ impl TriggerArea {
 /// player (module docs), a caller passes `None` for the common case, so this only actually
 /// changes anything when the point is inside.
 pub fn enter_point(area: &mut TriggerArea, point: Vec3, activator: Option<EntityId>) -> bool {
-    if area.custom || point.distance(area.position) > area.radius {
+    if area.custom || !area.contains(point) {
         return false;
     }
     area.last_activator = activator;
@@ -437,6 +556,45 @@ mod tests {
         recharge(&mut area);
         assert!(!area.activated);
         assert!(enter_point(&mut area, Vec3::ZERO, None));
+    }
+
+    #[test]
+    fn a_primitive_s_sizes_are_full_sizes_and_a_box_turns_with_its_area() {
+        // A sphere stores its diameter.
+        let (shape, r) = AreaShape::from_primitive(0, [4.0, 0.0, 0.0], Quat::IDENTITY).unwrap();
+        assert_eq!((shape, r), (AreaShape::Sphere, 2.0));
+        // A box 10 wide, 2 high, 4 deep: half-extents 5, 1, 2.
+        let mut area = TriggerArea::new(Vec3::ZERO, 1.0);
+        (area.shape, area.radius) =
+            AreaShape::from_primitive(1, [10.0, 2.0, 4.0], Quat::IDENTITY).unwrap();
+        assert!(area.contains(Vec3::new(4.9, 0.0, 0.0)));
+        assert!(!area.contains(Vec3::new(5.1, 0.0, 0.0)));
+        assert!(
+            !area.contains(Vec3::new(0.0, 0.0, 2.1)),
+            "the depth is 4, not 10"
+        );
+        // Turned a quarter around y, its width lies along z.
+        (area.shape, area.radius) = AreaShape::from_primitive(
+            1,
+            [10.0, 2.0, 4.0],
+            Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+        )
+        .unwrap();
+        assert!(area.contains(Vec3::new(0.0, 0.0, 4.9)));
+        assert!(!area.contains(Vec3::new(4.9, 0.0, 0.0)));
+        // A cylinder 6 across and 2 high; a capsule of the same sizes reaches 3 past its ends.
+        (area.shape, area.radius) =
+            AreaShape::from_primitive(3, [6.0, 2.0, 0.0], Quat::IDENTITY).unwrap();
+        assert!(area.contains(Vec3::new(2.9, 0.9, 0.0)));
+        assert!(!area.contains(Vec3::new(0.0, 1.5, 0.0)));
+        (area.shape, area.radius) =
+            AreaShape::from_primitive(2, [6.0, 2.0, 0.0], Quat::IDENTITY).unwrap();
+        assert!(area.contains(Vec3::new(0.0, 3.9, 0.0)));
+        assert!(!area.contains(Vec3::new(0.0, 4.1, 0.0)));
+        assert!(
+            AreaShape::from_primitive(1, [1.0, 0.0, 1.0], Quat::IDENTITY).is_none(),
+            "a flat box is no volume"
+        );
     }
 
     #[test]
