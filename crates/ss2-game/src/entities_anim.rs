@@ -1,0 +1,832 @@
+//! Script animation commands on static models, characters and cameras (roadmap T09-080):
+//! `PlayAnim`, `PlayAnimStay`, `PlayAnimLoop`, `PlayAnimNLoops`, `PlayAnimWait`, `StopAnim` and
+//! `StopAllAnims` on `CStaticModelEntity`, `PlayAnim`, `PlayAnimLoop`, `PlayAnimWait` and `StopAnim`
+//! on the legged and aircraft characters, `PlayAnimWait`, `Stop`, `EnableUserBreak` and
+//! `DisableUserBreak` on `SCameraEntity`.
+//!
+//! Read from `Sam2Game.dll`'s `CStaticModelEntity`, `CPuppetEntity` and `CCameraEntity` and
+//! `Engine.dll`'s animation length function (the decompiled tree was consulted, nothing copied),
+//! checked against `docs/re/door-mover-rules.md` section 8 (the latent-slot rules the movers
+//! already follow). The animation **lengths** are data the app gives the world at level load
+//! ([`GameplayWorld::resolve_animation_lengths`], `crate::model_clips`), never read mid-tick.
+//!
+//! ## What a command does
+//!
+//! A script names a clip of the model **directly** (no animation scheme: the scheme is only used by
+//! the behaviours' ids and the entity's initial animation, `crate::model_clips`). A clip lasts
+//! `(last frame - first frame + 1) / fps`; a clip the model does not have lasts 0 s.
+//!
+//! * **Static model.** `PlayAnim` plays once and `PlayAnimStay` once holding the last frame,
+//!   `PlayAnimLoop` loops, each starting a fresh state and replacing a clip of the same name; none
+//!   waits and **none touches the entity's pending think**. `PlayAnimWait(id, fade, offset)`
+//!   plays once and is latent: the wait lasts `length - offset - 0.2` s (the engine's own fixed
+//!   0.2 s trim, whatever the fade argument), scheduled as the entity's one pending think, so a
+//!   later `PlayAnim` does not cancel it and a later `PlayAnimWait` replaces it (the script that
+//!   waited first is ended by the new `BeginLatent`). `PlayAnimNLoops(id, n)` loops and schedules
+//!   the end of its own clip `n` lengths later (that think also ends the latent slot, and removes
+//!   the clip). `StopAnim(id)` removes one clip, `StopAllAnims` all of them; neither touches the
+//!   think.
+//! * **Character.** A character that is gone (`alive` false) ignores every command. `PlayAnim` and `PlayAnimLoop` play on the macro layer (one clip at a time: the
+//!   layer is cleared first); `PlayAnimWait(id, blend, offset)` plays once and waits `length -
+//!   offset - L` s, `L` being the puppet's own default animation lerp time (`.ep`
+//!   `pbp_fDefaultAnimationLerpTime`, 0.2 s when absent or negative), and only when that is
+//!   positive. `StopAnim` clears the layer.
+//! * **Camera.** `PlayAnimWait(id)` (the camera's own animation name when omitted) enters the
+//!   playing state, one step later looks the clip up in the camera's own animation set and
+//!   schedules the end that length later; the end returns the camera to idle, raises the event
+//!   `AnimationFinished` (sent to the camera) and ends the latent slot. `Stop` on a playing camera
+//!   does the same at once. `EnableUserBreak` and `DisableUserBreak` set a flag. **Not here:**
+//!   switching the view to the camera, the letterbox and the skip (T09-024).
+//!
+//! ## Where this differs from the original (and why)
+//!
+//! The original never wakes a `PlayAnimWait` whose wait would be 0 or less (a missing clip, a clip
+//! shorter than the trim): the script thread would wait forever. Here such a wait ends at once. A
+//! model whose clips were never resolved (the entity was not named by a script the static walk
+//! could follow, or its model cannot be read) waits the 3 s placeholder the movers use; both are
+//! counted ([`GameplayWorld::animation_report`]).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use ss2_sim::{EntityId, Record, SpawnReport, ThinkQueue, due_tick_after};
+use ss2_vfs::Vfs;
+
+use super::{GameplayWorld, MemberKey, TRIGGER_TICK_HZ};
+use crate::macros::{ActionOutcome, MacroValue};
+use crate::model_clips::{ModelClips, SetCache};
+use crate::triggers::GameEvent;
+
+/// `SetNextThink`'s "next step" delay.
+const THINK_HOP: f32 = 0.00001;
+/// The fixed 0.2 s a static model's `PlayAnimWait` takes off its wait.
+const WAIT_TRIM: f32 = 0.2;
+/// The puppet's default animation lerp time when its parameters give none.
+const DEFAULT_LERP: f32 = 0.2;
+/// The wait of an animation whose model's clips are not known (the movers' placeholder).
+pub const UNRESOLVED_ANIM_SECONDS: f32 = crate::mechanisms::DEFAULT_MOVER_ANIM_LEN;
+
+/// The end of a static model's or a character's wait (or of an `NLoops` clip).
+const THINK_END: u32 = 1;
+/// A camera entered the playing state: look its clip up.
+const THINK_CAMERA_START: u32 = 2;
+/// A camera's clip is over.
+const THINK_CAMERA_END: u32 = 3;
+
+/// The event a camera raises when it leaves the playing state.
+const EVENT_CAMERA_FINISHED: &str = "AnimationFinished";
+
+const STATIC_MODEL_CLASS: &str = "CStaticModelEntity";
+const CAMERA_CLASS: &str = "SCameraEntity";
+
+/// How a script-started clip plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MacroAnimMode {
+    /// `PlayAnim`: once.
+    Once,
+    /// `PlayAnimStay`: once, holding the last frame.
+    Stay,
+    /// `PlayAnimLoop` and `PlayAnimNLoops`: looping.
+    Loop,
+}
+
+/// One clip a script started on a static model or a character.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MacroAnimation {
+    /// The clip's name, as the script gave it (the model's own spelling when known).
+    pub clip: String,
+    /// How it plays.
+    pub mode: MacroAnimMode,
+    /// `PlayAnimNLoops`' count.
+    pub loops: Option<f32>,
+    /// `PlayAnimWait`'s start offset, seconds into the clip.
+    pub offset: f32,
+    /// The clip's length when the model's clips are known (`None`: unknown or not a clip of it).
+    pub seconds: Option<f32>,
+    /// The macro clock tick it started at.
+    pub started_tick: u64,
+}
+
+/// A camera's state (`CameraState`: 1 idle, 2 playing).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraState {
+    /// Not playing.
+    Idle,
+    /// Playing its animation.
+    Playing,
+}
+
+/// What [`GameplayWorld::resolve_animation_lengths`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AnimationLengths {
+    /// Static models some script starts an animation on.
+    pub targeted: usize,
+    /// Of those, models whose clips were read.
+    pub resolved: usize,
+    /// Of those, models that could not be read (no path in the record, or the file does not read).
+    pub unreadable: usize,
+}
+
+/// One animation command a script issues (a census row, [`GameplayWorld::animation_census`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimationUse {
+    /// The command (`PlayAnimWait`, ...).
+    pub command: String,
+    /// What the target is: `"static model"`, `"character"`, `"camera"` or `"other"`.
+    pub kind: &'static str,
+    /// The model file of a static model, the parameter file of a character, empty for a camera.
+    pub model: String,
+    /// The clip the script names, when it is a literal.
+    pub clip: Option<String>,
+    /// Whether the target's model clips are known.
+    pub models_known: bool,
+    /// The clip's length when the model has it.
+    pub seconds: Option<f32>,
+}
+
+/// How the animation commands fared so far (a diagnostic for the data-gated campaign count).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AnimationReport {
+    /// Waits and plays whose clip length came from the model.
+    pub known: usize,
+    /// Plays of a clip the (resolved) model does not have.
+    pub missing_clip: usize,
+    /// Plays on an entity whose model's clips were never resolved (the 3 s placeholder).
+    pub unresolved: usize,
+    /// Waits that would never have ended in the original and end at once here.
+    pub instant_waits: usize,
+}
+
+#[derive(Clone, Debug)]
+struct Camera {
+    /// `SCameraProperties.1`: the animation played when a script names none.
+    default_clip: String,
+    /// The camera's own clips and their lengths, when its animation set was read.
+    clips: Option<Vec<(String, f32)>>,
+    state: CameraState,
+    /// The clip the current play asked for.
+    asked: String,
+    user_break: bool,
+}
+
+/// The state of the animation commands in one [`GameplayWorld`].
+#[derive(Clone, Debug, Default)]
+pub(super) struct MacroAnims {
+    clock: u64,
+    thinks: ThinkQueue,
+    /// Slots ended by commands since the runtime last asked.
+    ended: Vec<EntityId>,
+    /// Every static model entity and the model file its record names.
+    static_models: BTreeMap<EntityId, Option<String>>,
+    static_clips: BTreeMap<EntityId, Arc<ModelClips>>,
+    /// Each character kind's model clips and default lerp time, by parameter file.
+    pub(super) puppet_clips: BTreeMap<String, (Arc<ModelClips>, f32)>,
+    playing: BTreeMap<EntityId, Vec<MacroAnimation>>,
+    /// `en_idLatentAnim`: the clip the pending think removes when it fires.
+    latent_clip: BTreeMap<EntityId, String>,
+    cameras: BTreeMap<EntityId, Camera>,
+    report: AnimationReport,
+    /// What the last [`GameplayWorld::resolve_animation_lengths`] did.
+    lengths: AnimationLengths,
+}
+
+/// How long a play lasts, as far as the world knows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Length {
+    /// The model's own length.
+    Known(f32),
+    /// The model has no such clip (0 s).
+    Missing,
+    /// Nothing is known about the model's clips.
+    Unresolved,
+}
+
+impl GameplayWorld {
+    /// Remember the static models and cameras just spawned. Called by [`Self::spawn_records`].
+    pub(super) fn collect_macro_anims(&mut self, records: &[Record], report: &SpawnReport) {
+        for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
+            let Some(id) = id else { continue };
+            match record.class.as_str() {
+                STATIC_MODEL_CLASS => {
+                    let path = match record.find(&MemberKey::named("CStaticModelProperties", "1")) {
+                        Some(ss2_sim::RecordValue::File(p) | ss2_sim::RecordValue::Text(p))
+                            if !p.is_empty() =>
+                        {
+                            Some(p.clone())
+                        }
+                        _ => None,
+                    };
+                    self.anims.static_models.insert(id, path);
+                }
+                CAMERA_CLASS => {
+                    let default_clip =
+                        match record.find(&MemberKey::named("SCameraProperties", "1")) {
+                            Some(ss2_sim::RecordValue::Text(t)) => t.clone(),
+                            _ => String::new(),
+                        };
+                    self.anims.cameras.insert(
+                        id,
+                        Camera {
+                            default_clip,
+                            clips: None,
+                            state: CameraState::Idle,
+                            asked: String::new(),
+                            user_break: true,
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Give each camera its own animation set's clips, read from the same world bytes
+    /// (`ss2_sim::wld_records::camera_anim_sets`). Called by [`Self::spawn_level`].
+    pub(super) fn collect_camera_anims(
+        &mut self,
+        bytes: &[u8],
+        records: &[Record],
+        report: &SpawnReport,
+    ) {
+        let Ok(sets) = ss2_sim::wld_records::camera_anim_sets(bytes) else {
+            return;
+        };
+        for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
+            let (Some(id), Some(set)) = (id, sets.get(&record.id)) else {
+                continue;
+            };
+            if let Some(camera) = self.anims.cameras.get_mut(&id) {
+                camera.clips = Some(
+                    set.animations
+                        .iter()
+                        .map(|a| {
+                            let frames =
+                                (i64::from(a.last_frame) - i64::from(a.first_frame) + 1).max(0);
+                            (a.name.clone(), frames as f32 * a.seconds_per_frame)
+                        })
+                        .collect(),
+                );
+            }
+        }
+    }
+
+    /// Read the model clips of every static model some script starts an animation on (the static
+    /// walk of the scripts' own programs, [`Self::animation_targets`]) through `vfs`, so that
+    /// `PlayAnimWait` and `PlayAnimNLoops` last the clip's real time. Call it **after**
+    /// [`Self::resolve_macro_files`] and before the scripts boot (the first update); characters'
+    /// models are read by [`Self::resolve_enemy_attacks`].
+    pub fn resolve_animation_lengths(&mut self, vfs: &dyn Vfs) -> AnimationLengths {
+        let mut counts = AnimationLengths::default();
+        let mut cache = SetCache::default();
+        let mut by_path: BTreeMap<String, Option<Arc<ModelClips>>> = BTreeMap::new();
+        let targets: BTreeSet<EntityId> = self
+            .animation_targets()
+            .into_iter()
+            .filter(|t| self.anims.static_models.contains_key(t))
+            .collect();
+        counts.targeted = targets.len();
+        for t in targets {
+            let Some(Some(path)) = self.anims.static_models.get(&t).cloned() else {
+                counts.unreadable += 1;
+                continue;
+            };
+            let clips = by_path
+                .entry(path.clone())
+                .or_insert_with(|| match ModelClips::load_cached(vfs, &path, &mut cache) {
+                    Ok(m) => Some(Arc::new(m)),
+                    Err(why) => {
+                        tracing::warn!("animation lengths: {why}");
+                        None
+                    }
+                })
+                .clone();
+            match clips {
+                Some(c) => {
+                    self.anims.static_clips.insert(t, c);
+                    counts.resolved += 1;
+                }
+                None => counts.unreadable += 1,
+            }
+        }
+        self.anims.lengths = counts;
+        counts
+    }
+
+    /// What the last [`Self::resolve_animation_lengths`] did.
+    #[must_use]
+    pub fn animation_lengths_report(&self) -> AnimationLengths {
+        self.anims.lengths
+    }
+
+    /// Give static model `id` its model's clips (what [`Self::resolve_animation_lengths`] does for
+    /// the models scripts name; also for tests and for callers that read the models themselves).
+    pub fn set_static_model_clips(&mut self, id: EntityId, clips: Arc<ModelClips>) {
+        self.anims.static_clips.insert(id, clips);
+    }
+
+    /// Give every character of parameter file `params_path` its model's clips and the lerp time
+    /// of its parameters (what [`Self::resolve_enemy_attacks`] does).
+    pub fn set_puppet_model_clips(&mut self, params_path: &str, clips: Arc<ModelClips>, lerp: f32) {
+        self.anims
+            .puppet_clips
+            .insert(params_path.to_string(), (clips, lerp));
+    }
+
+    /// Give camera `id` its animation's clips (`(name, seconds)`; what the world bytes give at
+    /// [`Self::spawn_level`]).
+    pub fn set_camera_clips(&mut self, id: EntityId, clips: Vec<(String, f32)>) {
+        if let Some(camera) = self.anims.cameras.get_mut(&id) {
+            camera.clips = Some(clips);
+        }
+    }
+
+    // ---- the clock ------------------------------------------------------------------------
+
+    /// The runtime reached `tick`: run the thinks due by then; returns the latent slots they (and
+    /// the commands since the last call) ended.
+    pub(super) fn anim_advance(&mut self, tick: u64) -> Vec<EntityId> {
+        self.anims.clock = tick;
+        while let Some(think) = self.anims.thinks.pop_due(tick) {
+            let entity = think.entity;
+            match think.state {
+                THINK_END => {
+                    // `EndLatentAnim`: the slot ends; an `NLoops` clip is removed with it.
+                    if let Some(clip) = self.anims.latent_clip.remove(&entity)
+                        && let Some(list) = self.anims.playing.get_mut(&entity)
+                    {
+                        list.retain(|a| a.clip != clip);
+                    }
+                    self.anims.ended.push(entity);
+                }
+                THINK_CAMERA_START => self.camera_started(entity, think.due_tick),
+                THINK_CAMERA_END => self.camera_stop(entity),
+                _ => {}
+            }
+        }
+        std::mem::take(&mut self.anims.ended)
+    }
+
+    fn think_in(&mut self, entity: EntityId, seconds: f32, state: u32) {
+        let due = due_tick_after(self.anims.clock, seconds, TRIGGER_TICK_HZ);
+        self.anims.thinks.set(entity, due, state);
+    }
+
+    // ---- the commands ---------------------------------------------------------------------
+
+    /// The animation commands (module docs) on `targets`; `None` when the command or the class of
+    /// the targets is not one of them, so the caller tries its other routes.
+    pub(super) fn macro_anim_action(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+        args: &[MacroValue],
+    ) -> Option<ActionOutcome> {
+        let all = |f: &dyn Fn(&EntityId) -> bool| targets.iter().all(f);
+        let kind = if all(&|t| self.anims.static_models.contains_key(t)) {
+            matches!(
+                name,
+                "PlayAnim"
+                    | "PlayAnimStay"
+                    | "PlayAnimLoop"
+                    | "PlayAnimNLoops"
+                    | "PlayAnimWait"
+                    | "StopAnim"
+                    | "StopAllAnims"
+            )
+            .then_some(0)
+        } else if all(&|t| self.puppets.contains_key(t)) {
+            matches!(
+                name,
+                "PlayAnim"
+                    | "PlayAnimLoop"
+                    | "PlayAnimWait"
+                    | "StopAnim"
+                    | "PlayAnimNet"
+                    | "StopAnimNet"
+            )
+            .then_some(1)
+        } else if all(&|t| self.anims.cameras.contains_key(t)) {
+            matches!(
+                name,
+                "PlayAnimWait" | "Stop" | "EnableUserBreak" | "DisableUserBreak"
+            )
+            .then_some(2)
+        } else {
+            None
+        }?;
+        // Every target runs the command; the first that began a wait is the latent one.
+        let mut latent = None;
+        for &t in targets {
+            let began = match kind {
+                0 => self.static_command(t, name, args),
+                1 => self.puppet_command(t, name, args),
+                _ => self.camera_command(t, name, args),
+            };
+            if began && latent.is_none() {
+                latent = Some(t);
+            }
+        }
+        Some(latent.map_or(ActionOutcome::Done, ActionOutcome::Latent))
+    }
+
+    /// One static model's command; whether it began a wait.
+    fn static_command(&mut self, id: EntityId, name: &str, args: &[MacroValue]) -> bool {
+        let clip = args.first().and_then(MacroValue::as_str).unwrap_or("");
+        match name {
+            "StopAnim" => {
+                if let Some(list) = self.anims.playing.get_mut(&id) {
+                    list.retain(|a| !a.clip.eq_ignore_ascii_case(clip));
+                }
+                false
+            }
+            "StopAllAnims" => {
+                self.anims.playing.remove(&id);
+                false
+            }
+            _ => {
+                let (mode, wait, loops) = match name {
+                    "PlayAnim" => (MacroAnimMode::Once, false, None),
+                    "PlayAnimStay" => (MacroAnimMode::Stay, false, None),
+                    "PlayAnimLoop" => (MacroAnimMode::Loop, false, None),
+                    "PlayAnimNLoops" => (
+                        MacroAnimMode::Loop,
+                        false,
+                        Some(args.get(1).and_then(MacroValue::number).unwrap_or(1.0) as f32),
+                    ),
+                    _ => (MacroAnimMode::Once, true, None),
+                };
+                let offset = if wait {
+                    args.get(2).and_then(MacroValue::number).unwrap_or(0.0) as f32
+                } else {
+                    0.0
+                };
+                if clip.is_empty() {
+                    // No animation named: nothing plays (`PlayAnimation` tests for the invalid id).
+                    return self.finish_wait_at_once(id, wait);
+                }
+                let (name, length) = self.static_length(id, clip);
+                self.start_clip(id, (name, length), mode, loops, offset);
+                let remaining = self.length_seconds(length) - offset;
+                if wait {
+                    if remaining > WAIT_TRIM {
+                        self.anims.latent_clip.remove(&id);
+                        self.think_in(id, remaining - WAIT_TRIM, THINK_END);
+                        return true;
+                    }
+                    return self.finish_wait_at_once(id, true);
+                }
+                if let Some(n) = loops {
+                    let clip = self
+                        .anims
+                        .playing
+                        .get(&id)
+                        .and_then(|l| l.last())
+                        .map(|a| a.clip.clone());
+                    if let Some(clip) = clip {
+                        self.anims.latent_clip.insert(id, clip);
+                    }
+                    self.think_in(id, remaining * n, THINK_END);
+                }
+                false
+            }
+        }
+    }
+
+    /// A wait that the original would never end: ends at once here (module docs).
+    fn finish_wait_at_once(&mut self, id: EntityId, wait: bool) -> bool {
+        if !wait {
+            return false;
+        }
+        self.anims.report.instant_waits += 1;
+        self.anims.latent_clip.remove(&id);
+        self.think_in(id, 0.0, THINK_END);
+        true
+    }
+
+    fn static_length(&mut self, id: EntityId, clip: &str) -> (String, Length) {
+        match self.anims.static_clips.get(&id) {
+            Some(clips) => match clips.clip(clip) {
+                Some((name, seconds, _)) => (name.to_string(), Length::Known(seconds)),
+                None => (clip.to_string(), Length::Missing),
+            },
+            None => (clip.to_string(), Length::Unresolved),
+        }
+    }
+
+    fn length_seconds(&mut self, length: Length) -> f32 {
+        match length {
+            Length::Known(s) => {
+                self.anims.report.known += 1;
+                s
+            }
+            Length::Missing => {
+                self.anims.report.missing_clip += 1;
+                0.0
+            }
+            Length::Unresolved => {
+                self.anims.report.unresolved += 1;
+                UNRESOLVED_ANIM_SECONDS
+            }
+        }
+    }
+
+    fn start_clip(
+        &mut self,
+        id: EntityId,
+        (clip, length): (String, Length),
+        mode: MacroAnimMode,
+        loops: Option<f32>,
+        offset: f32,
+    ) {
+        let started_tick = self.anims.clock;
+        let seconds = match length {
+            Length::Known(s) => Some(s),
+            _ => None,
+        };
+        let list = self.anims.playing.entry(id).or_default();
+        list.retain(|a| a.clip != clip);
+        list.push(MacroAnimation {
+            clip,
+            mode,
+            loops,
+            offset,
+            seconds,
+            started_tick,
+        });
+    }
+
+    /// One character's command; whether it began a wait.
+    fn puppet_command(&mut self, id: EntityId, name: &str, args: &[MacroValue]) -> bool {
+        // `PlayAnimNet`/`StopAnimNet` play and stop the same layer on every machine; on the host
+        // alone they are `PlayAnim` and `StopAnim`.
+        let name = match name {
+            "PlayAnimNet" => "PlayAnim",
+            "StopAnimNet" => "StopAnim",
+            other => other,
+        };
+        let Some(puppet) = self.puppets.get(&id) else {
+            return false;
+        };
+        let (alive, params) = (puppet.alive, puppet.params_path.clone());
+        let wait = name == "PlayAnimWait";
+        if !alive {
+            // `this[0x1c] & 1`: a character that is gone ignores every command.
+            return self.finish_wait_at_once(id, wait);
+        }
+        if name == "StopAnim" {
+            self.anims.playing.remove(&id);
+            return false;
+        }
+        let clip = args.first().and_then(MacroValue::as_str).unwrap_or("");
+        let (mode, offset) = match name {
+            "PlayAnimLoop" => (MacroAnimMode::Loop, 0.0),
+            "PlayAnimWait" => (
+                MacroAnimMode::Once,
+                args.get(2).and_then(MacroValue::number).unwrap_or(0.0) as f32,
+            ),
+            _ => (MacroAnimMode::Once, 0.0),
+        };
+        let known = params
+            .as_deref()
+            .and_then(|p| self.anims.puppet_clips.get(p).cloned());
+        let (clip_name, length) = match &known {
+            Some((clips, _)) => match clips.clip(clip) {
+                Some((n, s, _)) => (n.to_string(), Length::Known(s)),
+                None => (clip.to_string(), Length::Missing),
+            },
+            None => (clip.to_string(), Length::Unresolved),
+        };
+        // The macro layer holds one clip: the layer is cleared first.
+        self.anims.playing.remove(&id);
+        if !clip.is_empty() {
+            self.start_clip(id, (clip_name, length), mode, None, offset);
+        }
+        if !wait {
+            return false;
+        }
+        let lerp = known.as_ref().map_or(
+            DEFAULT_LERP,
+            |(_, l)| if *l >= 0.0 { *l } else { DEFAULT_LERP },
+        );
+        let remaining = if clip.is_empty() {
+            0.0
+        } else {
+            self.length_seconds(length) - offset
+        };
+        if lerp < remaining {
+            self.anims.latent_clip.remove(&id);
+            self.think_in(id, remaining - lerp, THINK_END);
+            true
+        } else {
+            self.finish_wait_at_once(id, true)
+        }
+    }
+
+    /// One camera's command; whether it began a wait.
+    fn camera_command(&mut self, id: EntityId, name: &str, args: &[MacroValue]) -> bool {
+        match name {
+            "EnableUserBreak" | "DisableUserBreak" => {
+                if let Some(c) = self.anims.cameras.get_mut(&id) {
+                    c.user_break = name == "EnableUserBreak";
+                }
+                false
+            }
+            "Stop" => {
+                self.camera_stop(id);
+                false
+            }
+            _ => {
+                let Some(camera) = self.anims.cameras.get_mut(&id) else {
+                    return false;
+                };
+                let asked = args
+                    .first()
+                    .and_then(MacroValue::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(|| camera.default_clip.clone(), str::to_string);
+                camera.asked = asked;
+                camera.state = CameraState::Playing;
+                self.think_in(id, THINK_HOP, THINK_CAMERA_START);
+                true
+            }
+        }
+    }
+
+    /// `MovingStarted`: the camera's clip is looked up and its end scheduled.
+    fn camera_started(&mut self, id: EntityId, due_tick: u64) {
+        let Some(camera) = self.anims.cameras.get(&id) else {
+            return;
+        };
+        if camera.state != CameraState::Playing {
+            return;
+        }
+        let length = match &camera.clips {
+            Some(clips) => clips
+                .iter()
+                .find(|(n, _)| *n == camera.asked)
+                .or_else(|| {
+                    clips
+                        .iter()
+                        .find(|(n, _)| n.eq_ignore_ascii_case(&camera.asked))
+                })
+                .map_or(Length::Missing, |(_, s)| Length::Known(*s)),
+            None => Length::Unresolved,
+        };
+        match length {
+            Length::Known(s) => {
+                self.anims.report.known += 1;
+                let due = due_tick_after(due_tick, s, TRIGGER_TICK_HZ);
+                self.anims.thinks.set(id, due, THINK_CAMERA_END);
+            }
+            Length::Unresolved => {
+                self.anims.report.unresolved += 1;
+                let due = due_tick_after(due_tick, UNRESOLVED_ANIM_SECONDS, TRIGGER_TICK_HZ);
+                self.anims.thinks.set(id, due, THINK_CAMERA_END);
+            }
+            Length::Missing => {
+                // The original leaves the camera playing forever; the script would never resume.
+                self.anims.report.missing_clip += 1;
+                self.anims.report.instant_waits += 1;
+                self.anims.thinks.set(id, due_tick, THINK_CAMERA_END);
+            }
+        }
+    }
+
+    /// `SetState(idle)` of a playing camera: back to idle, the event, the latent slot ends.
+    fn camera_stop(&mut self, id: EntityId) {
+        let Some(camera) = self.anims.cameras.get_mut(&id) else {
+            return;
+        };
+        if camera.state != CameraState::Playing {
+            return;
+        }
+        camera.state = CameraState::Idle;
+        self.anims.thinks.clear(id);
+        self.triggers.send_after(
+            GameEvent::Named {
+                name: EVENT_CAMERA_FINISHED.to_string(),
+                object: Some(id),
+            },
+            0.0,
+            TRIGGER_TICK_HZ,
+        );
+        self.anims.ended.push(id);
+    }
+
+    /// The value-returning `PlayAnimNet(id)` of a character: plays the clip like `PlayAnim` and
+    /// answers its length in seconds (0 for a clip the model lacks, the placeholder when the
+    /// model is unknown). `None` for any other call or target.
+    pub(super) fn macro_anim_call(
+        &mut self,
+        target: EntityId,
+        name: &str,
+        args: &[MacroValue],
+    ) -> Option<MacroValue> {
+        if name != "PlayAnimNet" || !self.puppets.contains_key(&target) {
+            return None;
+        }
+        self.puppet_command(target, "PlayAnim", args);
+        let clip = args.first().and_then(MacroValue::as_str).unwrap_or("");
+        let params = self.puppets.get(&target)?.params_path.clone();
+        let seconds = match params.and_then(|p| self.anims.puppet_clips.get(&p)) {
+            Some((clips, _)) => clips.clip(clip).map_or(0.0, |(_, s, _)| s),
+            None => UNRESOLVED_ANIM_SECONDS,
+        };
+        Some(MacroValue::Float(f64::from(seconds)))
+    }
+
+    /// Every animation command the pending scripts issue on a statically named target, resolved
+    /// against the model clips the world holds (a diagnostic for the data-gated campaign test;
+    /// only before the scripts boot, as the programs are consumed then).
+    #[must_use]
+    pub fn animation_census(&self) -> Vec<AnimationUse> {
+        self.animation_uses()
+            .into_iter()
+            .map(|(target, command, clip)| {
+                let model = self
+                    .anims
+                    .static_models
+                    .get(&target)
+                    .cloned()
+                    .flatten()
+                    .or_else(|| {
+                        self.puppets
+                            .get(&target)
+                            .and_then(|p| p.params_path.clone())
+                    })
+                    .unwrap_or_default();
+                let (kind, known, seconds) = if self.anims.static_models.contains_key(&target) {
+                    let found = self
+                        .anims
+                        .static_clips
+                        .get(&target)
+                        .map(|c| clip.as_deref().and_then(|n| c.clip(n)).map(|(_, s, _)| s));
+                    ("static model", found.is_some(), found.flatten())
+                } else if let Some(puppet) = self.puppets.get(&target) {
+                    let found = puppet
+                        .params_path
+                        .as_ref()
+                        .and_then(|p| self.anims.puppet_clips.get(p))
+                        .map(|(c, _)| clip.as_deref().and_then(|n| c.clip(n)).map(|(_, s, _)| s));
+                    ("character", found.is_some(), found.flatten())
+                } else if let Some(camera) = self.anims.cameras.get(&target) {
+                    let wanted = clip.clone().unwrap_or_else(|| camera.default_clip.clone());
+                    let found = camera.clips.as_ref().map(|c| {
+                        c.iter()
+                            .find(|(n, _)| n.eq_ignore_ascii_case(&wanted))
+                            .map(|(_, s)| *s)
+                    });
+                    ("camera", found.is_some(), found.flatten())
+                } else {
+                    ("other", false, None)
+                };
+                AnimationUse {
+                    command,
+                    kind,
+                    model,
+                    clip,
+                    models_known: known,
+                    seconds,
+                }
+            })
+            .collect()
+    }
+
+    // ---- what the rest of the game reads ---------------------------------------------------
+
+    /// The clips scripts have started on static model or character `id` and not stopped, oldest
+    /// first (a character has at most one: the macro layer).
+    #[must_use]
+    pub fn macro_animations(&self, id: EntityId) -> &[MacroAnimation] {
+        self.anims.playing.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// A camera's state (`None` for any other entity).
+    #[must_use]
+    pub fn camera_state(&self, id: EntityId) -> Option<CameraState> {
+        self.anims.cameras.get(&id).map(|c| c.state)
+    }
+
+    /// Whether camera `id` lets the player cut its cutscene short (`EnableUserBreak`; on at the
+    /// start).
+    #[must_use]
+    pub fn camera_user_break_enabled(&self, id: EntityId) -> bool {
+        self.anims.cameras.get(&id).is_some_and(|c| c.user_break)
+    }
+
+    /// How the animation commands fared so far (module docs).
+    #[must_use]
+    pub fn animation_report(&self) -> AnimationReport {
+        self.anims.report
+    }
+
+    /// The seconds a macro-clock tick count is (`started_tick`).
+    #[must_use]
+    pub fn macro_tick_seconds(tick: u64) -> f32 {
+        tick as f32 / TRIGGER_TICK_HZ as f32
+    }
+}
+
+#[cfg(test)]
+#[path = "entities_anim_tests.rs"]
+mod tests;

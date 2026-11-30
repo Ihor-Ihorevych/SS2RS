@@ -238,6 +238,30 @@ pub fn world_records(bytes: &[u8]) -> Result<Vec<Record>, WldRecordError> {
 pub fn mover_anim_sets(
     bytes: &[u8],
 ) -> Result<BTreeMap<u32, ss2_format_ans::AnimSet>, WldRecordError> {
+    entity_anim_sets(bytes, "SAnimatedMoverProperties", "10")
+}
+
+/// Every spawned `SCameraEntity`'s own animation set (roadmap T09-080; `docs/re/cutscenes.md`),
+/// keyed like [`mover_anim_sets`]: `SCameraProperties.10` is the same reference to a
+/// `CEntityAnimConfiguration`, and its sets have the same shape (the camera's envelopes drive the
+/// view instead of one bone). A camera whose chain does not resolve is absent from the result.
+///
+/// # Errors
+/// As [`mover_anim_sets`].
+pub fn camera_anim_sets(
+    bytes: &[u8],
+) -> Result<BTreeMap<u32, ss2_format_ans::AnimSet>, WldRecordError> {
+    entity_anim_sets(bytes, "SCameraProperties", "10")
+}
+
+/// The animation sets behind the `CEntityAnimConfiguration` that member `member` of every
+/// property record of class `props_class` points to (the shared walk of [`mover_anim_sets`] and
+/// [`camera_anim_sets`]).
+fn entity_anim_sets(
+    bytes: &[u8],
+    props_class: &str,
+    member: &str,
+) -> Result<BTreeMap<u32, ss2_format_ans::AnimSet>, WldRecordError> {
     let container = Container::parse(bytes).map_err(|e| bad(e.to_string()))?;
     let decoded = container.decode_objects().map_err(|e| bad(e.to_string()))?;
     let objects: BTreeMap<u32, &Object> = decoded
@@ -269,7 +293,7 @@ pub fn mover_anim_sets(
         let Some(&props) = rid.as_ref_id().and_then(|id| objects.get(&id)) else {
             continue;
         };
-        if class_of(props) != "SAnimatedMoverProperties" {
+        if class_of(props) != props_class {
             continue;
         }
         let Some(props) = props.value.as_struct() else {
@@ -282,11 +306,7 @@ pub fn mover_anim_sets(
         else {
             continue;
         };
-        let Some(cfg) = ref_obj(
-            decoded
-                .types
-                .member(props, "SAnimatedMoverProperties", "10"),
-        ) else {
+        let Some(cfg) = ref_obj(decoded.types.member(props, props_class, member)) else {
             continue;
         };
         let Some(cfg) = cfg.value.as_struct() else {
