@@ -211,6 +211,83 @@ pub fn world_records(bytes: &[u8]) -> Result<Vec<Record>, WldRecordError> {
     Ok(out)
 }
 
+/// The classes of the objects a spawner points at that are not entities (T09-075; spec
+/// `docs/re/spawner-spawn-side.md`): formations, launchers, a multi-spawner's template list and a
+/// spawn effect configuration.
+pub const SPAWN_OBJECT_CLASSES: [&str; 10] = [
+    "CLineFormation",
+    "CVFormation",
+    "CRectFormation",
+    "CPieSliceFormation",
+    "CMarkersFormation",
+    "SRelativeRandomConeLauncher",
+    "SMarkersLauncher",
+    "CSpawnTemplateProvider",
+    "CWeightedSpawnTemplate",
+    "CSpawnEffectConfiguration",
+];
+
+/// The non-entity objects a spawner works with ([`SPAWN_OBJECT_CLASSES`]), as records keyed by
+/// their object id: the id a spawner record's reference to them holds
+/// (`SSpawnerProperties.12` the launcher, `.13` the formation, `ep_sfcSpawnEffectConfig`; a
+/// multi-spawner's `SMultiSpawnerProperties.2` the template provider). References inside them are
+/// read like [`world_records`]' own: a reference to a property record becomes the entity's id, a
+/// file reference a path.
+///
+/// # Errors
+/// When the file is not a world.
+pub fn spawner_objects(bytes: &[u8]) -> Result<BTreeMap<u32, Record>, WldRecordError> {
+    let container = Container::parse(bytes).map_err(|e| bad(e.to_string()))?;
+    let decoded = container.decode_objects().map_err(|e| bad(e.to_string()))?;
+    let objects: BTreeMap<u32, &Object> = decoded
+        .objects
+        .iter()
+        .chain(&decoded.extra)
+        .map(|o| (o.id, o))
+        .collect();
+    let files = container
+        .external_objects
+        .iter()
+        .filter_map(|x| {
+            let path = container.files.get(x.file_ref as usize)?;
+            Some((x.object_id, path.path.as_ref()))
+        })
+        .collect();
+    let class_of = |o: &Object| decoded.types.type_name(o.type_id).unwrap_or("");
+    let mut entity_of_record = BTreeMap::new();
+    for o in decoded.objects.iter().chain(&decoded.extra) {
+        if let Some(s) = o.value.as_struct()
+            && let Some(entity) = decoded
+                .types
+                .member(s, "CEntityProperties", "2")
+                .and_then(Value::as_ref_id)
+        {
+            entity_of_record.insert(o.id, entity);
+        }
+    }
+    let reader = Reader {
+        container: &container,
+        decoded: &decoded,
+        objects,
+        files,
+        entity_of_record,
+    };
+    let mut out = BTreeMap::new();
+    for o in decoded.objects.iter().chain(&decoded.extra) {
+        let class = class_of(o);
+        if !SPAWN_OBJECT_CLASSES.contains(&class) {
+            continue;
+        }
+        let Some(s) = o.value.as_struct() else {
+            continue;
+        };
+        let mut record = Record::new(o.id, class);
+        record.members = reader.members(s);
+        out.insert(o.id, record);
+    }
+    Ok(out)
+}
+
 /// Every spawned `SAnimatedMoverEntity`'s own animation set (roadmap T07-057; specs
 /// `docs/re/door-mover-rules.md` section 8, `docs/re/mechanism-classes-movers.md` section 3,
 /// `docs/re/ans.md`), keyed by the mover's own entity id (the same id [`world_records`] gives

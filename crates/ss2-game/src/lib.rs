@@ -37,6 +37,7 @@ pub mod projectile_data;
 pub mod puppet_anim;
 pub mod rules;
 pub mod settings;
+pub mod spawn_shapes;
 pub mod spectate;
 pub mod triggers;
 pub mod turret;
