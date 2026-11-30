@@ -188,8 +188,8 @@ impl CompiledBehavior {
     /// Compile `cb`.
     ///
     /// # Errors
-    /// A validity term, weight graph or enumeration the AI core cannot run (the war-measure term,
-    /// a graph class that is not a constant or linear graph, an unknown health mode): the
+    /// A validity term, weight graph or enumeration the AI core cannot run (a graph class that is
+    /// not a constant or linear graph, an unknown health mode or combiner operation): the
     /// caller keeps the stand-in for such a puppet. No shipped file has any.
     pub fn compile(cb: &CharacterBehavior) -> Result<Self, String> {
         let mut c = Compiler {
@@ -427,9 +427,13 @@ impl Compiler {
                     n => return Err(format!("term combiner operation {n}")),
                 },
             },
-            CbTerm::WarMeasure { .. } => {
-                return Err("the war-measure term is not modelled".to_string());
-            }
+            CbTerm::WarMeasure {
+                measure,
+                past_period,
+            } => TermKind::WarMeasure {
+                measure: *measure,
+                past_period: *past_period,
+            },
             CbTerm::Unknown { class } => return Err(format!("unknown term class {class}")),
         };
         Ok(ValidityTerm {

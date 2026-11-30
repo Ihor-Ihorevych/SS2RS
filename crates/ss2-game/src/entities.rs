@@ -69,12 +69,11 @@ use ss2_sim::{
 };
 
 use crate::action_run::{self, ActionRunner};
-use crate::action_select::{
-    ActionRng, Handlers, HealthRecord, Moment, Outcome, Situation, handle_moment,
-};
+use crate::action_select::{ActionRng, Handlers, Moment, Outcome, WarRing, handle_moment};
 use crate::ai::{
     AiProfile, AiState, AttackEvent, AttackKind, Band, BandId, Blackboard, Engagement,
 };
+use crate::ai_moments::{self, MomentEnv, MomentLog};
 use crate::behavior;
 use crate::brain::{self, PuppetBrain};
 use crate::damage::{self, DamageReceiver, Dealer};
@@ -481,6 +480,10 @@ pub struct PuppetRuntime {
     /// The `.cb` action classes beyond melee, shoot and change-state: what they changed on the
     /// puppet and the generic behaviour that is running (T09-086, [`crate::action_run`]).
     pub actions: ActionRunner,
+    /// What the brain's event moments remember (T09-079, [`crate::ai_moments`]): the hits waiting
+    /// for their `Damage` moment, the last-damage record the health term reads, the state change a
+    /// think point still has to apply.
+    pub moments: MomentLog,
 }
 
 impl PuppetRuntime {
@@ -713,6 +716,9 @@ impl DamageTarget for PuppetRuntime {
         // `GameplayWorld::think_ai` tick, module docs on `PuppetRuntime::pain_pulse`.
         if !outcome.died && outcome.scaled_amount > 0.0 {
             self.pain_pulse = true;
+            // T09-079: the brain's `Damage` moment, handled by the next `think_ai` tick.
+            self.moments
+                .record_hit(outcome.scaled_amount as i32, self.health as i32);
         }
         if let Some(knockback) = outcome.knockback {
             self.position += knockback;
@@ -1600,6 +1606,11 @@ pub struct GameplayWorld {
     /// [`Self::think_ai`] call, never wall-clock time, so [`Blackboard::mover_started`]/
     /// [`Blackboard::should_forget`] stay deterministic and replay-stable.
     ai_time: f32,
+    /// The world-info entity's war-measure history (T09-079): how many puppets had a foe, once per
+    /// second of the AI clock.
+    war: WarRing,
+    /// The AI-clock time of the next war-measure sample.
+    war_sample_at: f32,
     /// The level's own authored navigation mesh (T07-051, [`Self::set_nav_graph`]), `None`
     /// without one (no reader has filled it yet, or the level has none, T07-050's own "at least
     /// one node" rule). [`Self::think_ai`] falls back to the straight line it always used when
@@ -1749,6 +1760,8 @@ impl GameplayWorld {
             player_starts: Vec::new(),
             items: BTreeMap::new(),
             ai_time: 0.0,
+            war: WarRing::default(),
+            war_sample_at: 1.0,
             nav: None,
             corpses: Vec::new(),
             triggers: TriggerRouter::new(),
@@ -1889,6 +1902,7 @@ impl GameplayWorld {
             turn_rate: None,
             hidden: false,
             actions: ActionRunner::for_key(id.to_u64()),
+            moments: MomentLog::default(),
         }
     }
 
@@ -3530,6 +3544,14 @@ impl GameplayWorld {
         self.triggers.send_after(event, seconds, TRIGGER_TICK_HZ);
     }
 
+    /// The players died (T09-079): every puppet's foe is dead, so its next think tick raises the
+    /// `AllFoesDied` moment and loses the foe (`foe-manager-numbers.md` section 2.3 step 3).
+    pub fn player_died(&mut self) {
+        for puppet in self.puppets.values_mut() {
+            puppet.moments.player_died();
+        }
+    }
+
     /// The scheme sounds puppets said since the last call (`CBAPlaySound`, T09-086), in puppet
     /// order, for the app to play. Cleared by the call.
     pub fn drain_sound_requests(&mut self) -> Vec<crate::action_run::SoundRequest> {
@@ -3819,6 +3841,19 @@ impl GameplayWorld {
         }
         self.ai_time += dt;
         let now = self.ai_time;
+        // T09-079: the world-info entity counts the puppets that have a foe once per second
+        // (`UpdateHostilityGraph`; players never count, a puppet without a behaviour has no foe
+        // manager).
+        while now >= self.war_sample_at {
+            let fighting = self
+                .puppets
+                .values()
+                .filter(|p| p.alive && !p.passive && p.blackboard.foe.is_some())
+                .count();
+            self.war.push(fighting);
+            self.war_sample_at += 1.0;
+        }
+        let war = self.war;
         let perception = profile.perception();
         let nav = self.nav.as_ref();
         // T09-081: the enabled barrier fields, where they stand this tick; they keep the puppets
@@ -3844,6 +3879,7 @@ impl GameplayWorld {
                     // tick's hit could still be shown on once the puppet gets back up.
                     puppet.anim = AnimIntent::KnockedOut;
                     puppet.pain_pulse = false;
+                    puppet.moments.discard_hits();
                     puppet.actions.interrupt();
                     continue;
                 }
@@ -3880,9 +3916,46 @@ impl GameplayWorld {
             let target = puppet.blackboard.steer_target(player_positions);
             let horizontal_distance = target
                 .map(|t| Vec3::new(t.x - puppet.position.x, 0.0, t.z - puppet.position.z).length());
+            let puppet_rnd = enemy_attacks::deterministic_unit(puppet.entity);
+            // T09-086: what the `.cb` actions need to know of the puppet's surroundings.
+            let mut exec_ctx = brain::ExecContext {
+                horizontal_distance,
+                reach_distance: seen.map(|(_, foe)| (foe - eye).length()),
+                melee_slack: MELEE_REACH_SLACK,
+                now,
+                closest_player: crate::ai::closest_index(puppet.position, player_positions),
+                mover_is_area: puppet.blackboard.mover_reason == crate::ai::MoverReason::Area,
+                legged: !puppet.fixed_mount,
+                forward: puppet_forward(puppet),
+                foe_direction: target
+                    .map(|t| Vec3::new(t.x - puppet.position.x, 0.0, t.z - puppet.position.z))
+                    .and_then(Vec3::try_normalize),
+                nominal_speed: puppet
+                    .attack
+                    .as_ref()
+                    .map_or(profile.chase_speed, |a| a.chase_speed),
+                melee_busy: profile.attack_cooldown,
+            };
+            // T09-079: the brain's event moments (boot, state change, the foe's death, a new foe,
+            // the hits) are raised before this tick's band lookup, so what they start (a state
+            // change, an animation) is what the rest of the tick works with.
+            ai_moments::raise_events(
+                puppet,
+                &MomentEnv {
+                    now,
+                    dt,
+                    horizontal_distance,
+                    melee_busy: profile.attack_cooldown,
+                    puppet_rnd,
+                    exec: &exec_ctx,
+                    players: player_positions,
+                    candidate_seen: seen.is_some(),
+                    war,
+                },
+                &mut events,
+            );
             // T09-063: a puppet with a real `.cb` behaviour looks its bands up in the behaviour's
             // own state and medium (`crate::brain::plan`); the stand-in below is for the rest.
-            let puppet_rnd = enemy_attacks::deterministic_unit(puppet.entity);
             let brain_plan = puppet.brain.as_ref().map(|b| {
                 let speed = puppet
                     .attack
@@ -3973,24 +4046,7 @@ impl GameplayWorld {
             );
             // T09-086: the generic behaviour a list/animation/wait/local-move action started
             // keeps running here, and holds the think point back until it ends.
-            let exec_ctx = brain::ExecContext {
-                horizontal_distance,
-                reach_distance: seen.map(|(_, foe)| (foe - eye).length()),
-                melee_slack: MELEE_REACH_SLACK,
-                now,
-                closest_player: crate::ai::closest_index(puppet.position, player_positions),
-                mover_is_area: puppet.blackboard.mover_reason == crate::ai::MoverReason::Area,
-                legged: !puppet.fixed_mount,
-                forward: puppet_forward(puppet),
-                foe_direction: target
-                    .map(|t| Vec3::new(t.x - puppet.position.x, 0.0, t.z - puppet.position.z))
-                    .and_then(Vec3::try_normalize),
-                nominal_speed: puppet
-                    .attack
-                    .as_ref()
-                    .map_or(profile.chase_speed, |a| a.chase_speed),
-                melee_busy: profile.attack_cooldown,
-            };
+            exec_ctx.mover_is_area = puppet.blackboard.mover_reason == crate::ai::MoverReason::Area;
             let action_tick = puppet.actions.tick(puppet.brain.as_ref(), &exec_ctx, dt);
             // T07-051: the one mover that ever walks straight at the foe (`CMCTowardsFoe`) is
             // rerouted onto the nav mesh's next waypoint when that straight line is blocked and
@@ -4037,23 +4093,24 @@ impl GameplayWorld {
             // weight-1 action until a `.cb` reader supplies real lists, T09-063), drawn with this
             // puppet's own random stream. Nothing started -> nothing fires and the pacing timer
             // restarts (`crate::ai::step_gated`).
-            let situation = Situation {
-                area: matched.map(|m| m.id.raw()),
-                area_ratio: puppet.blackboard.area_ratio,
-                distance_ratio: brain_plan
+            let situation = ai_moments::build_situation(
+                puppet,
+                matched,
+                brain_plan
                     .as_ref()
                     .map_or(puppet.blackboard.distance_ratio, |p| p.distance_ratio),
-                state_duration: (now - puppet.blackboard.state_started).max(0.0),
-                health_ratio,
-                has_foe: puppet.blackboard.foe.is_some(),
-                foe_is_player: puppet.blackboard.foe.is_some(),
-                health: HealthRecord {
-                    health: puppet.health as i32,
-                    nominal: puppet.max_health as i32,
-                    ..HealthRecord::default()
+                &MomentEnv {
+                    now,
+                    dt,
+                    horizontal_distance,
+                    melee_busy: profile.attack_cooldown,
+                    puppet_rnd,
+                    exec: &exec_ctx,
+                    players: player_positions,
+                    candidate_seen: seen.is_some(),
+                    war,
                 },
-                ..Situation::default()
-            };
+            );
             let band_handler = matched.map(|m| enemy_attacks::band_handler(m.id));
             let rng = puppet
                 .blackboard
@@ -4148,7 +4205,8 @@ impl GameplayWorld {
                         ..
                     }) => PendingAttack::Shoot(projectile, blast_count),
                     Some(brain::Executed::ChangeState(state)) => {
-                        brain::enter_state(&mut puppet.blackboard, state, now);
+                        // `SetDesiredState`: the next think point switches (T09-079).
+                        puppet.moments.request_state(state);
                         PendingAttack::Brain
                     }
                     Some(brain::Executed::Handled) | None => PendingAttack::Brain,

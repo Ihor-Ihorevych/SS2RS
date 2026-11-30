@@ -556,3 +556,50 @@ fn value_graph_interpolates_and_holds_flat_beyond_its_ends() {
     assert_eq!(g.value(2.0), 3.0);
     assert_eq!(ValueGraph::Points(vec![]).value(0.3), 0.0);
 }
+
+// ---- the war measure (T09-079) ---------------------------------------------------------------------
+
+#[test]
+fn the_war_ring_keeps_sixty_one_second_samples_and_answers_the_maximum_lately() {
+    // `behavior-validity-terms.md` test vector: five puppets fight from t = 10 s to 20 s;
+    // at t = 25 the last 5 samples (t = 20 to 24) hold 0 and the last 30 hold 5.
+    let mut ring = WarRing::default();
+    for second in 1..=25 {
+        ring.push(if (10..20).contains(&second) { 5 } else { 0 });
+    }
+    assert_eq!(ring.max_lately(5.0), 0);
+    assert_eq!(ring.max_lately(30.0), 5);
+    // The period is truncated and clamped to 1..=60.
+    assert_eq!(ring.max_lately(0.2), 0, "the newest sample alone");
+    assert_eq!(ring.max_lately(500.0), 5);
+    assert_eq!(ring.max_lately(f32::NAN), 0);
+    // The oldest sample is overwritten after 60.
+    for _ in 0..60 {
+        ring.push(1);
+    }
+    assert_eq!(ring.max_lately(60.0), 1);
+}
+
+#[test]
+fn the_war_measure_term_compares_with_the_history() {
+    let mut s = foe_situation();
+    s.war.push(3);
+    s.war.push(7);
+    let term = |measure| {
+        ValidityTerm::new(TermKind::WarMeasure {
+            measure,
+            past_period: 2.0,
+        })
+    };
+    assert!(term(7).holds(&s), "<= the maximum of the last two");
+    assert!(!term(8).holds(&s));
+    assert!(term(8).negated().holds(&s));
+    let one_second = ValidityTerm::new(TermKind::WarMeasure {
+        measure: 7,
+        past_period: 1.0,
+    });
+    assert!(one_second.holds(&s), "the newest sample is 7");
+    s.war.push(0);
+    assert!(!one_second.holds(&s));
+    assert!(term(7).holds(&s), "7 is still within the last two samples");
+}

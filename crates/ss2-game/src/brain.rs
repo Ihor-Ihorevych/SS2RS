@@ -17,7 +17,8 @@
 //!   start-distance gate. The original waits for the distance (`puppet-attacks.md` section 4 step
 //!   2); this stand-in refuses, and the next think point retries.
 //! * `SBAChangeState`: the puppet's `.cb` state becomes the named one (`brain-classes.md`
-//!   section 3.2: at the next think point; here at the end of this tick).
+//!   section 3.2: it is only *requested* here, and the next think point switches, raising
+//!   `EndState` and `BeginState`: [`crate::ai_moments`], T09-079).
 //!
 //! * Every other class but two goes to the puppet's [`ActionRunner`] ([`crate::action_run`],
 //!   T09-086): animations, waits, local moves, `SBAList` groups (latent, they stop the brain
@@ -276,7 +277,8 @@ pub fn plan(
 }
 
 /// The handlers that apply to the `Action` moment now: the matched band's, the state's and the
-/// behaviour-wide one (`behavior-action-choice.md` section 3; the instance handler is T09-079).
+/// behaviour-wide one (`behavior-action-choice.md` section 3; the world-stored instance handler is
+/// T09-095). The event moments of [`crate::ai_moments`] use the same levels.
 #[must_use]
 pub fn handlers<'a>(
     brain: &'a PuppetBrain,

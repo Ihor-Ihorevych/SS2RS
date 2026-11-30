@@ -1,0 +1,421 @@
+//! The brain's **event moments** and the **situation record** they are handled with (roadmap
+//! T09-079; specs `docs/re/behavior-action-choice.md` sections 1 to 3, `brain-classes.md` 3.2 and
+//! 4.3, `behavior-validity-terms.md` sections 2 and 3, `foe-manager-numbers.md` sections 2.3 and
+//! 3; read against the decompiled game code, which agrees with them on every rule below).
+//!
+//! [`crate::action_select`] only ever saw the periodic `Action` moment. The others are events: the
+//! brain raises each from the place the original does, and the same three-level search
+//! ([`crate::action_select::handle_moment`]) answers it, with the situation record rebuilt first
+//! (`CacheAreaData`) for **every** moment, so a validity term sees the puppet as it is when the
+//! moment is raised.
+//!
+//! | Moment | Raised when | Where the data holds its lists |
+//! |---|---|---|
+//! | `BeginState` | a `.cb` state begins: the initial one at boot, a new one at the think point that applies a `SBAChangeState` | state |
+//! | `EndState` | the state about to be left | state |
+//! | `Born` | once, after the initial state begins | state, behaviour-wide |
+//! | `FoeAssigned` | the brain's foe becomes a foe it did not have (sight, `CBAForcePlayerFoe`) | behaviour-wide |
+//! | `Damage` | the puppet took a hit of positive scaled damage and lives | behaviour-wide |
+//! | `AllFoesDied` | the foe died and the brain has no other (the player died); the foe is lost right after | state, behaviour-wide |
+//!
+//! Left out: `Idle` is T09-078; `ToolPicked` needs picked tools, which this engine does not have
+//! (T09-094); `StartRiding`/`StopRiding` need rides; the three band lists with an empty moment id
+//! are never reached by any stored file.
+//!
+//! ## Rules read from the original
+//!
+//! * A moment is **ignored while a generic behaviour runs** (an animation, a wait, a list: it
+//!   clears the execution ability that lets AI moments be handled), so a puppet that is already
+//!   flinching is not hit-reacted again, and a state change waits for the behaviour to end.
+//! * A moment that **starts an action** restarts the action timer (`ResetActionTime`): the next
+//!   think point is one think period later, like after an `Action`. A moment that starts nothing
+//!   leaves the timer alone.
+//! * `SBAChangeState` does not switch at once: it records the desired state, which the next think
+//!   point applies (`EndState` of the old state, the state changes and its clock restarts,
+//!   `BeginState` of the new one) before it chooses its `Action`. Here the think point is the
+//!   tick on which the action timer runs out ([`MomentLog::request_state`]).
+//! * The first foe a brain ever gets makes its next think point immediate (`OnFoeAssigned` sets the
+//!   flag); the general flag is T09-078's, this is the one case the `FoeAssigned` reset would
+//!   otherwise delay.
+//! * The `Damage` moment is raised for each hit with the health as that hit left it; the health
+//!   term's last-damage record is the hit's scaled damage before the armour split, its burst
+//!   total is zero after 0.25 s without a hit, and the "dropped below" mode only holds at the
+//!   very instant of the hit (here: the tick the hit is handled in).
+//!
+//! ## Stand-ins (labelled)
+//!
+//! * The original raises `Damage` inside the hit; here the hit is queued on the puppet
+//!   ([`MomentLog::record_hit`]) and handled by the next [`crate::entities::GameplayWorld::think_ai`]
+//!   tick, so the moment is at most one tick late. A hit that kills is not handled at all (the puppet
+//!   leaves the roster on the same tick; the original would run the list once, at death).
+//! * The foe manager's initial reaction delay before a seen player becomes a foe (0.5 s times the
+//!   difficulty multiplier, `foe-manager-numbers.md` section 3 step 7) is not modelled, so
+//!   `FoeAssigned` comes the tick the player is first seen.
+//! * The foe's placement is the position the engine tracks for the player (the camera), and the
+//!   puppet's facing is its model's own rotation (a puppet does not turn to its foe yet).
+
+use ss2_core::math::Vec3;
+use ss2_sim::EntityId;
+
+use crate::action_select::{
+    ActionRng, HealthRecord, Moment, Situation, WarRing, foe_angle, handle_moment,
+};
+use crate::ai::{AttackEvent, AttackKind, BandId, BandMatch, closest_index};
+use crate::brain::{self, ExecContext, Executed};
+use crate::enemy_attacks::AttackAction;
+use crate::entities::PuppetRuntime;
+
+/// A burst of hits ends after this many seconds without one (`OnStep` clears the accumulated
+/// damage when more time than this has passed since the last hit).
+pub const BURST_SECONDS: f32 = 0.25;
+
+/// The most hits one puppet keeps waiting for its next think tick (a shotgun blast may land a
+/// dozen pellets; the rest are dropped rather than grow without bound).
+pub const MAX_PENDING_HITS: usize = 16;
+
+/// One hit that left the puppet alive, waiting for its `Damage` moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingHit {
+    /// The whole damage of the hit, before the armour split (`en_slLastDamage`).
+    amount: i32,
+    /// The puppet's health right after the hit.
+    health_after: i32,
+}
+
+/// What a puppet remembers between its moments (module docs). Lives in
+/// [`PuppetRuntime::moments`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MomentLog {
+    /// The initial state has begun and `Born` was raised.
+    booted: bool,
+    /// The state a `SBAChangeState` asked for, applied at the next think point.
+    desired_state: Option<u16>,
+    /// The foe the last tick saw (what `FoeAssigned` compares against).
+    known_foe: Option<usize>,
+    /// The brain had a foe at least once (`en_bFoeAssignedBefore`).
+    had_foe: bool,
+    /// The player died: every brain's foe is dead.
+    foe_died: bool,
+    hits: Vec<PendingHit>,
+    last_damage: i32,
+    accumulated: i32,
+    last_hit_at: Option<f32>,
+}
+
+impl MomentLog {
+    /// A hit that left the puppet alive: `amount` is its scaled damage (`ReceiveOutcome::
+    /// scaled_amount`, truncated), `health_after` the puppet's health after it. Hits that did
+    /// not take anything off are the caller's to skip.
+    pub fn record_hit(&mut self, amount: i32, health_after: i32) {
+        if amount > 0 && self.hits.len() < MAX_PENDING_HITS {
+            self.hits.push(PendingHit {
+                amount,
+                health_after,
+            });
+        }
+    }
+
+    /// Forget the hits waiting for a moment (a knocked-out puppet does not handle moments).
+    pub fn discard_hits(&mut self) {
+        self.hits.clear();
+    }
+
+    /// `SetDesiredState`: the state the next think point switches to.
+    pub fn request_state(&mut self, state: u16) {
+        self.desired_state = Some(state);
+    }
+
+    /// The state asked for and not switched to yet.
+    #[must_use]
+    pub fn desired_state(&self) -> Option<u16> {
+        self.desired_state
+    }
+
+    /// The puppet's foes (the players) died: the next think tick raises `AllFoesDied` and the
+    /// foe is lost.
+    pub fn player_died(&mut self) {
+        self.foe_died = true;
+    }
+
+    /// How many hits wait for their `Damage` moment.
+    #[must_use]
+    pub fn pending_hits(&self) -> usize {
+        self.hits.len()
+    }
+
+    /// Whether `Born` and the first `BeginState` were raised.
+    #[must_use]
+    pub fn is_booted(&self) -> bool {
+        self.booted
+    }
+
+    /// The health term's record at AI-clock time `now` for a puppet with `health` of `nominal`.
+    #[must_use]
+    pub fn health_record(&self, health: i32, nominal: i32, now: f32) -> HealthRecord {
+        let in_burst = self.last_hit_at.is_some_and(|t| now - t <= BURST_SECONDS);
+        HealthRecord {
+            health,
+            nominal,
+            last_damage: self.last_damage,
+            accumulated: if in_burst { self.accumulated } else { 0 },
+            hit_this_instant: self.last_hit_at == Some(now),
+        }
+    }
+
+    /// Fold one hit into the last-damage record at time `now`.
+    fn apply_hit(&mut self, hit: PendingHit, now: f32) {
+        if self.last_hit_at.is_some_and(|t| now - t > BURST_SECONDS) {
+            self.accumulated = 0;
+        }
+        self.accumulated = self.accumulated.saturating_add(hit.amount);
+        self.last_damage = hit.amount;
+        self.last_hit_at = Some(now);
+    }
+}
+
+/// What raising a moment needs to know about the tick (all of it already worked out by
+/// [`crate::entities::GameplayWorld::think_ai`]).
+#[derive(Clone, Copy, Debug)]
+pub struct MomentEnv<'a> {
+    /// The AI clock, seconds.
+    pub now: f32,
+    /// This tick's length.
+    pub dt: f32,
+    /// Horizontal distance to the foe's steer target, `None` without a foe.
+    pub horizontal_distance: Option<f32>,
+    /// How long a melee swing keeps the puppet busy (`AiProfile::attack_cooldown`).
+    pub melee_busy: f32,
+    /// The puppet's fixed random number.
+    pub puppet_rnd: f32,
+    /// What the actions need to know (`brain::ExecContext`).
+    pub exec: &'a ExecContext,
+    /// Where the players are (the camera positions).
+    pub players: &'a [Vec3],
+    /// A player is in sight this tick (the foe candidates flag).
+    pub candidate_seen: bool,
+    /// The world-info entity's war-measure history.
+    pub war: WarRing,
+}
+
+/// The situation record for `puppet` (`CacheAreaData`): `matched` is the band the lookup found,
+/// the ratios follow `behavior-action-choice.md` section 1 (`-1` with no foe, `0` with a foe and
+/// no band).
+#[must_use]
+pub fn build_situation(
+    puppet: &PuppetRuntime,
+    matched: Option<BandMatch<BandId>>,
+    distance_ratio: f32,
+    env: &MomentEnv<'_>,
+) -> Situation {
+    let board = &puppet.blackboard;
+    let has_foe = board.foe.is_some();
+    let (area_ratio, distance_ratio) = match (has_foe, matched) {
+        (false, _) => (-1.0, -1.0),
+        (true, None) => (0.0, 0.0),
+        (true, Some(m)) => (m.area_ratio, distance_ratio),
+    };
+    let health_ratio = if puppet.max_health > 0.0 {
+        (puppet.health / puppet.max_health).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    // The foe is a player here, at the position the engine tracks for it (live when the player
+    // list still has it, else where it was last seen).
+    let foe_place = board
+        .foe
+        .map(|i| env.players.get(i).copied().unwrap_or(board.foe_last_seen));
+    let facing = {
+        let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+        let forward = rotation * Vec3::NEG_Z;
+        (
+            (-forward.x).atan2(-forward.z),
+            forward.y.clamp(-1.0, 1.0).asin(),
+        )
+    };
+    Situation {
+        area: matched.map(|m| m.id.raw()),
+        area_ratio,
+        distance_ratio,
+        health_ratio,
+        state_duration: (env.now - board.state_started).max(0.0),
+        health: puppet.moments.health_record(
+            puppet.health as i32,
+            puppet.max_health as i32,
+            env.now,
+        ),
+        has_foe,
+        has_foe_candidates: has_foe || env.candidate_seen,
+        foe_is_player: has_foe,
+        foe_in_knock_out: false,
+        foe_melee_hit: false,
+        foe_angle: foe_place.map(|p| foe_angle(facing.0, facing.1, p - puppet.position)),
+        closest_player_distance: closest_index(puppet.position, env.players)
+            .map(|i| env.players[i].distance(puppet.position)),
+        tools: Vec::new(),
+        war: env.war,
+    }
+}
+
+/// Raise `moment` for `puppet` (module docs): rebuild the situation, search the instance, band,
+/// state and behaviour-wide handlers, run what was chosen. Melee blows and shots it starts are
+/// pushed onto `events`. `health` replaces the situation's health record (the `Damage` moment of
+/// one hit). Answers whether an action started.
+pub fn raise(
+    puppet: &mut PuppetRuntime,
+    moment: Moment,
+    health: Option<HealthRecord>,
+    env: &MomentEnv<'_>,
+    events: &mut Vec<AttackEvent>,
+) -> bool {
+    let Some(brain) = puppet.brain.take() else {
+        return false;
+    };
+    let started = raise_with(puppet, &brain, moment, health, env, events);
+    puppet.brain = Some(brain);
+    started
+}
+
+fn raise_with(
+    puppet: &mut PuppetRuntime,
+    brain: &brain::PuppetBrain,
+    moment: Moment,
+    health: Option<HealthRecord>,
+    env: &MomentEnv<'_>,
+    events: &mut Vec<AttackEvent>,
+) -> bool {
+    // A running generic behaviour clears the ability that lets moments be handled.
+    if puppet.actions.is_busy() {
+        return false;
+    }
+    let state = puppet.blackboard.state;
+    let plan = brain::plan(
+        brain,
+        state,
+        env.horizontal_distance,
+        0.0,
+        env.melee_busy,
+        env.puppet_rnd,
+    );
+    let mut situation = build_situation(puppet, plan.matched, plan.distance_ratio, env);
+    if let Some(h) = health {
+        situation.health = h;
+    }
+    let handlers = brain::handlers(brain, state, &plan);
+    let rng = puppet
+        .blackboard
+        .action_rng
+        .get_or_insert_with(|| ActionRng::for_key(puppet.entity.to_u64()));
+    let actions = &mut puppet.actions;
+    let mut executed: Option<Executed> = None;
+    let handled = handle_moment(
+        handlers,
+        moment,
+        &situation,
+        rng,
+        &mut |action| match action {
+            AttackAction::Behavior(index) => {
+                executed = brain::execute_in(brain, *index, env.exec, actions, &situation);
+                executed.is_some()
+            }
+            _ => true,
+        },
+    );
+    if !handled.started() {
+        return false;
+    }
+    let attacker: EntityId = puppet.entity;
+    let busy = match executed {
+        Some(Executed::Melee { damage }) => {
+            events.push(AttackEvent {
+                attacker,
+                kind: AttackKind::Melee { damage },
+            });
+            env.melee_busy
+        }
+        Some(Executed::Shoot {
+            projectile,
+            blast_count,
+            busy,
+        }) => {
+            if let Some(projectile) = projectile {
+                events.push(AttackEvent {
+                    attacker,
+                    kind: AttackKind::Shoot {
+                        projectile,
+                        blast_count,
+                    },
+                });
+            }
+            busy
+        }
+        Some(Executed::ChangeState(s)) => {
+            puppet.moments.request_state(s);
+            0.0
+        }
+        Some(Executed::Handled) | None => 0.0,
+    };
+    // `ResetActionTime`: the next think point is a think period after this action.
+    let area_ratio = plan.matched.map_or(-1.0, |m| m.area_ratio);
+    puppet.ai.attack_cooldown = brain::next_think(&plan, area_ratio, env.puppet_rnd, rng).max(busy);
+    true
+}
+
+/// Everything the brain raises as an event this tick, in the order the original meets them
+/// (module docs): the boot (`BeginState`, `Born`), the state change the last think point asked
+/// for (`EndState`, `BeginState`), the death of the foe (`AllFoesDied`, then the foe is lost),
+/// a new foe (`FoeAssigned`), and each hit (`Damage`). A puppet with no real behaviour raises
+/// nothing.
+pub fn raise_events(
+    puppet: &mut PuppetRuntime,
+    env: &MomentEnv<'_>,
+    events: &mut Vec<AttackEvent>,
+) {
+    if puppet.brain.is_none() {
+        return;
+    }
+    if !puppet.moments.booted {
+        puppet.moments.booted = true;
+        raise(puppet, Moment::BeginState, None, env, events);
+        raise(puppet, Moment::Born, None, env, events);
+    }
+    // The think point applies a desired state first, when moments can be handled.
+    if let Some(next) = puppet.moments.desired_state
+        && puppet.ai.attack_cooldown <= env.dt
+        && !puppet.actions.is_busy()
+    {
+        puppet.moments.desired_state = None;
+        if next != puppet.blackboard.state {
+            raise(puppet, Moment::EndState, None, env, events);
+            brain::enter_state(&mut puppet.blackboard, next, env.now);
+            raise(puppet, Moment::BeginState, None, env, events);
+        }
+    }
+    if std::mem::take(&mut puppet.moments.foe_died) && puppet.blackboard.foe.is_some() {
+        raise(puppet, Moment::AllFoesDied, None, env, events);
+        puppet.blackboard.forget();
+    }
+    let foe = puppet.blackboard.foe;
+    if foe != puppet.moments.known_foe {
+        puppet.moments.known_foe = foe;
+        if foe.is_some() {
+            raise(puppet, Moment::FoeAssigned, None, env, events);
+            if !std::mem::replace(&mut puppet.moments.had_foe, true) {
+                // The first foe of the brain's life: its next think point is immediate.
+                puppet.ai.attack_cooldown = 0.0;
+            }
+        }
+    }
+    let hits = std::mem::take(&mut puppet.moments.hits);
+    for hit in hits {
+        puppet.moments.apply_hit(hit, env.now);
+        let record =
+            puppet
+                .moments
+                .health_record(hit.health_after, puppet.max_health as i32, env.now);
+        raise(puppet, Moment::Damage, Some(record), env, events);
+    }
+}
+
+#[cfg(test)]
+#[path = "ai_moments_tests.rs"]
+mod tests;

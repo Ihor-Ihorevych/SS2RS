@@ -29,10 +29,11 @@
 //!   always fails so the search moves to the next level; [`ActionKind::NoAction`] ("Do nothing",
 //!   `CBANoAction`) always succeeds without doing anything, so the search stops and the puppet
 //!   waits for its next think point.
-//! * **Validity terms** ([`ValidityTerm`]): all eleven classes except the war-measure term (needs
-//!   the world-info entity's 60-sample ring, which this crate does not model; no stored `.cb` uses
-//!   it, `behavior-validity-terms.md` section 6). The negation flag is applied by the evaluator, a
-//!   combiner evaluates both sub-terms (no short cut) and a missing sub-term makes it false.
+//! * **Validity terms** ([`ValidityTerm`]): all twelve classes. The war-measure term reads the
+//!   world-info entity's once-per-second 60-sample ring ([`WarRing`], T09-079; no stored `.cb` uses
+//!   the term, `behavior-validity-terms.md` section 6). The negation flag is applied by the
+//!   evaluator, a combiner evaluates both sub-terms (no short cut) and a missing sub-term makes
+//!   it false.
 //! * **Think period** ([`think_period`], [`think_delay`]): the "frequency over area ratio" graph of
 //!   a band is the *time between two think points* in seconds, randomised per puppet and divided
 //!   by the difficulty's think multiplier; the delay counts from the last started action or failed
@@ -229,6 +230,52 @@ impl<A> MomentHandler<A> {
     }
 }
 
+// ---- the war measure ----------------------------------------------------------------------------
+
+/// How many one-second samples the world-info entity's war-measure history keeps.
+pub const WAR_RING_LEN: usize = 60;
+
+/// The world-info entity's war-measure history (`behavior-validity-terms.md` section 4): once per
+/// second the number of puppets that have a foe is stored, the oldest of 60 samples being
+/// overwritten. `GetMaxWarMeasureLately(period)` is the maximum of the most recent samples. The
+/// initial contents were not read from the original; zeros here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WarRing {
+    samples: [u16; WAR_RING_LEN],
+    /// Where the next sample goes.
+    next: usize,
+}
+
+impl Default for WarRing {
+    fn default() -> Self {
+        Self {
+            samples: [0; WAR_RING_LEN],
+            next: 0,
+        }
+    }
+}
+
+impl WarRing {
+    /// Store this second's count of puppets with a foe.
+    pub fn push(&mut self, count: usize) {
+        self.samples[self.next] = u16::try_from(count).unwrap_or(u16::MAX);
+        self.next = (self.next + 1) % WAR_RING_LEN;
+    }
+
+    /// The most puppets that had a foe in the last `period` seconds: the period is truncated to a
+    /// whole number and clamped to 1 to 60 (the original prints a complaint outside that range and
+    /// computes with the clamp), and the maximum is taken over that many most recent samples.
+    #[must_use]
+    pub fn max_lately(&self, period: f32) -> i32 {
+        // A NaN period truncates to 0 and so clamps to 1.
+        let count = (period as i64).clamp(1, WAR_RING_LEN as i64) as usize;
+        (1..=count)
+            .map(|back| self.samples[(self.next + WAR_RING_LEN - back) % WAR_RING_LEN])
+            .max()
+            .map_or(0, i32::from)
+    }
+}
+
 // ---- the situation record -----------------------------------------------------------------------
 
 /// The numbers the last hit left on a puppet (`behavior-validity-terms.md` section 2), for the
@@ -283,6 +330,8 @@ pub struct Situation {
     pub closest_player_distance: Option<f32>,
     /// The ids of the tools the puppet has attached.
     pub tools: Vec<String>,
+    /// The world-info entity's war-measure history.
+    pub war: WarRing,
 }
 
 impl Default for Situation {
@@ -303,6 +352,7 @@ impl Default for Situation {
             foe_angle: None,
             closest_player_distance: None,
             tools: Vec::new(),
+            war: WarRing::default(),
         }
     }
 }
@@ -407,6 +457,13 @@ pub enum TermKind {
     KnockOut,
     /// `CBAVTMeleeSuccess`: the foe's last melee attack hit.
     MeleeSuccess,
+    /// `CBAVTWarMeasure`: `measure <= GetMaxWarMeasureLately(past_period)`.
+    WarMeasure {
+        /// `wm_iWarMeasure`.
+        measure: i32,
+        /// `wm_fPastPeriod`, seconds.
+        past_period: f32,
+    },
     /// `CBAVTTermCombiner`; a missing sub-term makes it false.
     Combiner {
         /// `tc_pTermA`.
@@ -477,6 +534,10 @@ impl ValidityTerm {
             TermKind::HasFoeCandidate => s.has_foe_candidates,
             TermKind::KnockOut => s.has_foe && s.foe_in_knock_out,
             TermKind::MeleeSuccess => s.has_foe && s.foe_melee_hit,
+            TermKind::WarMeasure {
+                measure,
+                past_period,
+            } => *measure <= s.war.max_lately(*past_period),
             TermKind::Combiner { a, b, op } => match (a, b) {
                 // Both sub-terms are always evaluated (no short cut), each by its own flag.
                 (Some(a), Some(b)) => {
