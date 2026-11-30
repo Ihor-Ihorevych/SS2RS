@@ -32,6 +32,9 @@ enum Mat {
     NotAPreset,
 }
 
+/// A synthetic mesh modifier: surface name, LOD name, platform mask, preset reference.
+type ModifierSpec = (&'static str, &'static str, u32, Option<u32>);
+
 struct Spec {
     instances: Vec<Inst>,
     /// `CResource.1` of the configuration.
@@ -42,7 +45,7 @@ struct Spec {
     /// The modifier list (object 10) every mesh instance refers to, if any: each modifier's
     /// surface name, LOD name, platform mask and preset reference (6 the embedded preset, 8 the
     /// external `.mtr`).
-    modifiers: Option<Vec<(&'static str, &'static str, u32, Option<u32>)>>,
+    modifiers: Option<Vec<ModifierSpec>>,
 }
 
 impl Spec {
