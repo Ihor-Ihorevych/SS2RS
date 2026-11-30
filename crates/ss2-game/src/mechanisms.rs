@@ -29,16 +29,33 @@
 //!
 //! **Animated movers** keep the [`MoverState`]/script-command rules (`PlayAnim`, `PlayAnimLoop`/
 //! `Start`, `Stop`, `OnTrigger` — section 8) and the "stays in state 1 at the end of a one-shot
-//! clip until `Stop`" rule, but **not** the envelope curve itself: `CAnimatedMoverEntity` is
-//! "model-less" (section 8's own role line) — its placement comes from sampling its own animation
-//! configuration's position/rotation envelopes, data this crate does not read (no `.ans`/envelope
-//! reader at this layer). [`MoverRuntime::progress`] is the fraction of the current move only;
-//! turning that into a world placement (the actual lift motion a rider would stand on, and the
-//! **visual** mesh something parents to the mover to show, `mechanism-classes-movers.md` section
-//! 3's own "parent for other entities") is split off (report: riders and crush rules).
-//! `PlayAnimWait`'s own script-suspending wait (`BeginLatent`) is not wired into the macro
-//! interpreter's latent-call machinery either — `MoverRuntime::play_anim_wait_len` only returns
-//! what a caller would compute the wait for, split off alongside the above.
+//! clip until `Stop`" rule. [`MoverRuntime::progress`]/[`MoverRuntime::elapsed`] are still the
+//! fraction/seconds of the current move only (the state machine does not know about envelopes);
+//! turning that into a real world placement is [`sample_mover_placement`] (**T07-057**): it reads
+//! a mover's own two envelopes (translation, rotation of the bone named `"AnimatedMover"`,
+//! `mechanism-classes-movers.md` section 3's own `EnvelopeProvider`) off an
+//! [`ss2_format_ans::AnimSet`] [`ss2_sim::wld_records::mover_anim_sets`] resolves from the
+//! mover's own `ep_peacAnimConfig` (`CEntityAnimConfiguration` -> `CAnimHost` ->
+//! `CAnimSetInstance` -> `CAnimSet`, the same object shape `.ans`/`.mdl` data already uses), and
+//! composes the sampled pose with the mover's own default placement (`en_qvDefault`) per
+//! `en_bRelativePath`'s own rule (section 8's `EvalFrame`). `crate::entities::GameplayWorld`
+//! resolves this once per level (`GameplayWorld::spawn_level`) and re-poses the mover's own entity
+//! every tick (`GameplayWorld::think_mechanisms`) — which also moves, automatically, every
+//! placement the data already parents to the mover (`EntityModel`'s generic parent tree,
+//! unrelated to this task: `mechanism-classes-movers.md` section 3's own "parent for other
+//! entities"), the model-less mover's own visible stand-in. Picking the **non-default** named
+//! animation a `PlayAnim(id)` with an explicit id would ask for is not threaded through
+//! (`GameplayWorld` always samples the mover's own `ep_idAnimation`, else the set's first,
+//! regardless of which script command last ran) — flagged alongside `door-mover-rules.md`'s own
+//! open question 2 ("which scripts call `Start`/`Stop`... by run time", T01-307), split off as a
+//! follow-up.
+//!
+//! `PlayAnimWait`'s own script-suspending wait (`BeginLatent`) is still not wired into the macro
+//! interpreter's latent-call machinery — `MoverRuntime::play_anim_wait_len` only returns what a
+//! caller would compute the wait for, split off (T07-058, already on the roadmap).
+
+use ss2_format_ans::{Animation, LoopMode};
+use ss2_sim::Transform;
 
 /// `EDoorState` (`door-mover-rules.md` section 1, the binary's own enumeration table): the four
 /// states a door is ever in. The discriminants match the binary's own numbers (`1..=4`), not used
@@ -303,6 +320,16 @@ impl MoverRuntime {
         (self.elapsed / self.anim_len.max(1e-3)).clamp(0.0, 1.0)
     }
 
+    /// Seconds into the current move since [`Self::play`]/[`Self::play_loop`]/[`Self::on_trigger`]
+    /// — what [`sample_mover_placement`] (T07-057) evaluates the real envelope at, instead of
+    /// [`Self::progress`]'s own caller-chosen `anim_len` fraction (a caller sampling a real
+    /// envelope has its own `first_frame`/`fps` and does not want this runtime's placeholder
+    /// `anim_len` folded back in).
+    #[must_use]
+    pub const fn elapsed(&self) -> f32 {
+        self.elapsed
+    }
+
     /// Advance by `dt` seconds: wraps while looping, holds at the end otherwise (section 8). Does
     /// nothing for a non-finite or negative `dt`, or while [`MoverState::Idle`].
     pub fn tick(&mut self, dt: f32) {
@@ -327,6 +354,47 @@ impl MoverRuntime {
         }
         ((last_frame - first_frame + 1.0) / frame_rate).max(0.0)
     }
+}
+
+/// `EvalFrame` (roadmap T07-057; `docs/re/door-mover-rules.md` section 8): a mover's own sampled
+/// world placement `elapsed` seconds into its current move, reading `anim`'s two envelopes named
+/// `"AnimatedMover"` (translation and rotation — `mechanism-classes-movers.md` section 3's own
+/// `EnvelopeProvider`, the same object shape [`ss2_format_ans`] already reads for `.ans`/`.mdl`
+/// data, `ss2_sim::wld_records::mover_anim_sets`) and composing the sampled pose with `default`
+/// (`en_qvDefault`) the way `en_bRelativePath` (**1 in all 277 records**, `door-mover-rules.md`
+/// section 8's own member table) says: "rotation := default rotation times the sampled rotation,
+/// position := default position + (default rotation applied to the sampled position)" — exactly
+/// [`Transform::mul`]'s own `self × local`. The non-relative-path case (`en_bRelativePath` 0) is
+/// never in the data and not modelled.
+///
+/// `looping` picks [`LoopMode::Loop`] or [`LoopMode::Once`] (section 8's own "a non-looping
+/// animation leaves the mover... at its end until `Stop`", matching [`LoopMode::Once`]'s own
+/// "hold the last frame"). Falls back to `default` untouched when `anim` has no track named
+/// `"AnimatedMover"` on both channels (the data invariant "every one of the 648 animations has
+/// exactly two envelopes" never observed to fail, but a caller that built or found a stranger
+/// `AnimSet` should not panic over it).
+#[must_use]
+pub fn sample_mover_placement(
+    elapsed: f32,
+    looping: bool,
+    anim: &Animation,
+    default: Transform,
+) -> Transform {
+    const BONE: &str = "AnimatedMover";
+    let (Some(ti), Some(ri)) = (anim.translation_index(BONE), anim.rotation_index(BONE)) else {
+        return default;
+    };
+    let mode = if looping {
+        LoopMode::Loop
+    } else {
+        LoopMode::Once
+    };
+    let pose = anim.sample(f64::from(elapsed), mode);
+    let (Some(&translation), Some(&rotation)) = (pose.translations.get(ti), pose.rotations.get(ri))
+    else {
+        return default;
+    };
+    default.mul(&Transform::new(rotation, translation))
 }
 
 #[cfg(test)]
@@ -499,6 +567,165 @@ mod tests {
             a.tick(dt);
             b.tick(dt);
             assert_eq!(a, b);
+        }
+    }
+
+    // ---- envelope sampling (T07-057) -------------------------------------------------------
+
+    use ss2_format_ans::{Key, RotationTrack, TranslationTrack};
+
+    /// An `AnimSet`-shaped animation with one `"AnimatedMover"` translation track moving linearly
+    /// from `from` to `to` over `frames` frames at `fps`, and a constant `rotation` on the same
+    /// bone (two keys, same value, like every static bone of the real data, `ans.md`).
+    fn mover_anim(
+        from: [f32; 3],
+        to: [f32; 3],
+        rotation: [f32; 4],
+        frames: i32,
+        fps: f32,
+    ) -> Animation {
+        Animation {
+            name: "Test".to_string(),
+            first_frame: 0,
+            last_frame: frames,
+            seconds_per_frame: 1.0 / fps,
+            fps,
+            translations: vec![TranslationTrack {
+                target: "AnimatedMover".to_string(),
+                target_id: 1,
+                inverse_bone_length: 0.0,
+                keys: vec![
+                    Key {
+                        frame: 0,
+                        value: from,
+                    },
+                    Key {
+                        frame: frames,
+                        value: to,
+                    },
+                ],
+            }],
+            rotations: vec![RotationTrack {
+                target: "AnimatedMover".to_string(),
+                target_id: 1,
+                keys: vec![
+                    Key {
+                        frame: 0,
+                        value: rotation,
+                    },
+                    Key {
+                        frame: frames,
+                        value: rotation,
+                    },
+                ],
+            }],
+            scalars: Vec::new(),
+            events: Vec::new(),
+        }
+    }
+
+    /// `door-mover-rules.md` section 8's own `EvalFrame`, the plain case (`en_qvDefault` =
+    /// identity): the sampled translation alone is the world placement, linearly between the
+    /// envelope's two keys.
+    #[test]
+    fn sample_mover_placement_follows_a_linear_translation_envelope() {
+        let anim = mover_anim(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 10.0],
+            [0.0, 0.0, 0.0, 1.0],
+            30,
+            30.0,
+        );
+        let at = |t: f32| sample_mover_placement(t, false, &anim, Transform::IDENTITY).translation;
+        assert_eq!(at(0.0), [0.0, 0.0, 0.0]);
+        assert!((at(0.5)[2] - 5.0).abs() < 1e-4, "{:?}", at(0.5));
+        assert_eq!(at(1.0), [0.0, 0.0, 10.0]);
+    }
+
+    /// `EvalFrame`'s own composition rule: "position := default position + (default rotation
+    /// applied to the sampled position)" — a 180 degree default rotation about Y turns the
+    /// envelope's own `+x` into `-x` before the default's own translation is added.
+    #[test]
+    fn sample_mover_placement_composes_with_a_rotated_default_en_qv_default() {
+        let anim = mover_anim(
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+            10,
+            10.0,
+        );
+        let default = Transform::new([0.0, 1.0, 0.0, 0.0], [5.0, 0.0, 0.0]);
+        let placed = sample_mover_placement(0.0, false, &anim, default);
+        assert!(
+            (placed.translation[0] - 4.0).abs() < 1e-5,
+            "180 degrees about Y turns the envelope's +x into -x before the default's own \
+                 +5 is added, got {:?}",
+            placed.translation
+        );
+        assert_eq!(
+            placed.rotation, default.rotation,
+            "sampled rotation is identity here"
+        );
+    }
+
+    #[test]
+    fn sample_mover_placement_falls_back_to_default_without_an_animatedmover_track() {
+        let mut anim = mover_anim(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 10.0],
+            [0.0, 0.0, 0.0, 1.0],
+            10,
+            10.0,
+        );
+        anim.translations[0].target = "SomeOtherBone".to_string();
+        let default = Transform::from_translation([1.0, 2.0, 3.0]);
+        assert_eq!(sample_mover_placement(0.5, false, &anim, default), default);
+    }
+
+    #[test]
+    fn sample_mover_placement_holds_once_but_wraps_looping_past_the_end() {
+        let anim = mover_anim(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 2.0],
+            [0.0, 0.0, 0.0, 1.0],
+            2,
+            1.0,
+        );
+        // 2 frames at 1 fps: a 2 s move. 3 s is past the end.
+        let held = sample_mover_placement(3.0, false, &anim, Transform::IDENTITY);
+        assert_eq!(
+            held.translation,
+            [0.0, 0.0, 2.0],
+            "Once holds the last frame"
+        );
+        let wrapped = sample_mover_placement(3.0, true, &anim, Transform::IDENTITY);
+        assert!(
+            (wrapped.translation[2] - 2.0).abs() > 1e-3,
+            "Loop wraps instead of holding, got {:?}",
+            wrapped.translation
+        );
+    }
+
+    #[test]
+    fn mover_envelope_sampling_is_deterministic() {
+        let anim = mover_anim(
+            [0.0, 0.0, 0.0],
+            [1.0, 2.0, 3.0],
+            [0.0, 0.0, 0.0, 1.0],
+            20,
+            20.0,
+        );
+        let default = Transform::new([0.1, 0.2, 0.3, 0.9273], [1.0, -1.0, 2.0]);
+        let mut a = MoverRuntime::new();
+        let mut b = a;
+        a.play_loop(1.0);
+        b.play_loop(1.0);
+        for dt in [0.016, 0.3, 0.9, 1.4, 0.016] {
+            a.tick(dt);
+            b.tick(dt);
+            let pa = sample_mover_placement(a.elapsed(), a.looping, &anim, default);
+            let pb = sample_mover_placement(b.elapsed(), b.looping, &anim, default);
+            assert_eq!(pa, pb);
         }
     }
 }

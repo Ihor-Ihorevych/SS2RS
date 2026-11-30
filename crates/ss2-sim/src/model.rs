@@ -552,6 +552,12 @@ impl<W: World> EntityModel<W> {
         self.world.parent_of(id)
     }
 
+    /// Every entity directly parented to `id` (roadmap T07-057: a mover's own children, the
+    /// data's "parent for other entities" rule, `docs/re/mechanism-classes-movers.md` section 3).
+    pub fn children_of(&self, id: EntityId) -> Result<Vec<EntityId>, WorldError> {
+        self.world.children_of(id)
+    }
+
     /// Schedule `id` to think `state` at `due_tick`, replacing its pending think.
     pub fn think_at(&mut self, id: EntityId, due_tick: u64, state: u32) -> Result<(), WorldError> {
         self.checked(id)?;
