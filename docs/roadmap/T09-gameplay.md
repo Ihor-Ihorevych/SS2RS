@@ -242,7 +242,7 @@ codebase does not have at all yet.
   `puppet-record-members.md`'s own "at boot the puppet's maximum health and its health are both
   set to the nominal health", but not a real reading) · `S` · `P2` · Deps: T09-042
 
-- [ ] **T09-063** · A real `.cb` behavior-file reader and multi-band lookup (follow-up to
+- [~] **T09-063** [INPRG @Ihor-Ihorevych/agent · branch `T09-063-a-real-cb-behavior` · 2026-11-30] · A real `.cb` behavior-file reader and multi-band lookup (follow-up to
   T09-042/T09-048): parse the actual `.cb` format (states, the per-medium band lists `cba_idArea`/
   `cba_fDistance`/`cba_pmcMoveCharacter`/the five velocity-adjuster floats, `brain-movement.md`
   section 2) instead of `EnemyAttackProfile`'s own two-band melee/shoot stand-in (T09-048's module
