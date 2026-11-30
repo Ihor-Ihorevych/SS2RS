@@ -58,6 +58,9 @@ pub enum AnimIntent {
     Pain,
     /// Down for the count (`crate::entities::KnockOutState::Down`).
     KnockedOut,
+    /// A `.cb` animation action plays (`SBAAnimation`, T09-086): the clip is the model's own
+    /// animation of the id [`crate::action_run::ActionRunner::animation`] names.
+    Scripted,
     /// A corpse's own, permanent intent (module docs): never set on a live [`PuppetRuntime::anim`]
     /// — `ss2-app`'s own corpse draw ([`crate::entities::Corpse`]) picks the death clip directly,
     /// with no [`resolve_intent`] call at all, since a corpse has nothing left to prioritise

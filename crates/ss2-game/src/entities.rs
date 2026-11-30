@@ -68,6 +68,7 @@ use ss2_sim::{
     Transform, World,
 };
 
+use crate::action_run::{self, ActionRunner};
 use crate::action_select::{
     ActionRng, Handlers, HealthRecord, Moment, Outcome, Situation, handle_moment,
 };
@@ -465,6 +466,9 @@ pub struct PuppetRuntime {
     /// until [`GameplayWorld::resolve_enemy_attacks`] reads the parameter file
     /// ([`crate::turret::DEFAULT_TURN_RATE`] is used meanwhile).
     pub turn_rate: Option<f32>,
+    /// The `.cb` action classes beyond melee, shoot and change-state: what they changed on the
+    /// puppet and the generic behaviour that is running (T09-086, [`crate::action_run`]).
+    pub actions: ActionRunner,
 }
 
 impl PuppetRuntime {
@@ -1862,6 +1866,7 @@ impl GameplayWorld {
             fixed_mount: self.is_fixed_mount(id),
             passive: false,
             turn_rate: None,
+            actions: ActionRunner::for_key(id.to_u64()),
         }
     }
 
@@ -3500,6 +3505,15 @@ impl GameplayWorld {
         self.triggers.send_after(event, seconds, TRIGGER_TICK_HZ);
     }
 
+    /// The scheme sounds puppets said since the last call (`CBAPlaySound`, T09-086), in puppet
+    /// order, for the app to play. Cleared by the call.
+    pub fn drain_sound_requests(&mut self) -> Vec<crate::action_run::SoundRequest> {
+        self.puppets
+            .values_mut()
+            .flat_map(|p| p.actions.take_sounds())
+            .collect()
+    }
+
     /// Every spawned trigger area, by entity (T09-021).
     pub fn trigger_areas(&self) -> impl Iterator<Item = (EntityId, &TriggerArea)> + '_ {
         self.triggers.areas()
@@ -3782,6 +3796,7 @@ impl GameplayWorld {
         let now = self.ai_time;
         let perception = profile.perception();
         let nav = self.nav.as_ref();
+        let mut macro_events: Vec<(EntityId, String)> = Vec::new();
         for puppet in self.puppets.values_mut().filter(|p| p.alive) {
             if puppet.ko_restart_gate > 0.0 {
                 puppet.ko_restart_gate = (puppet.ko_restart_gate - dt).max(0.0);
@@ -3800,6 +3815,7 @@ impl GameplayWorld {
                     // tick's hit could still be shown on once the puppet gets back up.
                     puppet.anim = AnimIntent::KnockedOut;
                     puppet.pain_pulse = false;
+                    puppet.actions.interrupt();
                     continue;
                 }
                 puppet.ko = KnockOutState::None;
@@ -3826,6 +3842,8 @@ impl GameplayWorld {
             } else {
                 0.0
             };
+            // T09-086: the foe manager's switches (`CBAPlayerAssigning`, `CBALoseFoe`).
+            let seen = puppet.actions.filter_sight(seen, now);
             puppet.blackboard.observe_sight(seen, health_ratio, now);
             if puppet.blackboard.should_forget(now) {
                 puppet.blackboard.forget();
@@ -3924,6 +3942,27 @@ impl GameplayWorld {
                 puppet_rnd,
                 brain_plan.as_ref().map(|p| p.mover),
             );
+            // T09-086: the generic behaviour a list/animation/wait/local-move action started
+            // keeps running here, and holds the think point back until it ends.
+            let exec_ctx = brain::ExecContext {
+                horizontal_distance,
+                reach_distance: seen.map(|(_, foe)| (foe - eye).length()),
+                melee_slack: MELEE_REACH_SLACK,
+                now,
+                closest_player: crate::ai::closest_index(puppet.position, player_positions),
+                mover_is_area: puppet.blackboard.mover_reason == crate::ai::MoverReason::Area,
+                legged: !puppet.fixed_mount,
+                forward: puppet_forward(puppet),
+                foe_direction: target
+                    .map(|t| Vec3::new(t.x - puppet.position.x, 0.0, t.z - puppet.position.z))
+                    .and_then(Vec3::try_normalize),
+                nominal_speed: puppet
+                    .attack
+                    .as_ref()
+                    .map_or(profile.chase_speed, |a| a.chase_speed),
+                melee_busy: profile.attack_cooldown,
+            };
+            let action_tick = puppet.actions.tick(puppet.brain.as_ref(), &exec_ctx, dt);
             // T07-051: the one mover that ever walks straight at the foe (`CMCTowardsFoe`) is
             // rerouted onto the nav mesh's next waypoint when that straight line is blocked and
             // a usable mesh exists; every other mover keeps aiming at its own band-relative
@@ -3941,16 +3980,17 @@ impl GameplayWorld {
             // point is in range of that point, not of the foe) and, for melee, real 3-D reach:
             // the band test above is horizontal only, so without this a puppet one floor below
             // the player, or standing at the player's old position, would still hit.
-            let attack_allowed = seen.is_some_and(|(_, foe)| match pending {
-                PendingAttack::Melee(_) => {
-                    let reach = puppet
-                        .attack
-                        .as_ref()
-                        .map_or(profile.attack_range, |a| a.melee.map_or(0.0, |m| m.range));
-                    (foe - eye).length() <= reach + MELEE_REACH_SLACK
-                }
-                PendingAttack::Shoot(..) | PendingAttack::Brain => true,
-            });
+            let attack_allowed = !action_tick.blocking
+                && seen.is_some_and(|(_, foe)| match pending {
+                    PendingAttack::Melee(_) => {
+                        let reach = puppet
+                            .attack
+                            .as_ref()
+                            .map_or(profile.attack_range, |a| a.melee.map_or(0.0, |m| m.range));
+                        (foe - eye).length() <= reach + MELEE_REACH_SLACK
+                    }
+                    PendingAttack::Shoot(..) | PendingAttack::Brain => true,
+                });
             let steering = crate::ai::Steering {
                 attack_allowed,
                 mover: puppet.blackboard.mover,
@@ -3993,11 +4033,14 @@ impl GameplayWorld {
             let mut chosen: Option<AttackAction> = None;
             // T09-063: what the real behaviour's chosen action did, and where it may act.
             let mut executed: Option<brain::Executed> = None;
-            let exec_ctx = brain::ExecContext {
-                horizontal_distance,
-                reach_distance: seen.map(|(_, foe)| (foe - eye).length()),
-                melee_slack: MELEE_REACH_SLACK,
-            };
+            // T09-086: the generic behaviour that just ended restarts the action timer
+            // (`ResetActionTime`): the next think point is one think period away.
+            if action_tick.finished
+                && let Some(plan) = &brain_plan
+            {
+                puppet.ai.attack_cooldown =
+                    brain::next_think(plan, steering.area_ratio, puppet_rnd, &mut *rng);
+            }
             let (new_position, fired) = crate::ai::step_thinking(
                 &mut puppet.ai,
                 puppet.position,
@@ -4020,7 +4063,13 @@ impl GameplayWorld {
                         &mut *rng,
                         &mut |action| match (action, &puppet.brain) {
                             (AttackAction::Behavior(index), Some(b)) => {
-                                executed = brain::execute(b, *index, &exec_ctx);
+                                executed = brain::execute_in(
+                                    b,
+                                    *index,
+                                    &exec_ctx,
+                                    &mut puppet.actions,
+                                    &situation,
+                                );
                                 executed.is_some()
                             }
                             _ => true,
@@ -4073,7 +4122,7 @@ impl GameplayWorld {
                         brain::enter_state(&mut puppet.blackboard, state, now);
                         PendingAttack::Brain
                     }
-                    None => PendingAttack::Brain,
+                    Some(brain::Executed::Handled) | None => PendingAttack::Brain,
                 },
                 None => pending,
             };
@@ -4100,6 +4149,16 @@ impl GameplayWorld {
                     PendingAttack::Shoot(None, _) | PendingAttack::Brain => {}
                 }
             }
+            // T09-086: what the actions did to the puppet (list members' blows and shots, state
+            // changes, death, foe changes, sounds).
+            macro_events.extend(
+                action_run::finish_tick(puppet, player_positions, now, &mut events)
+                    .into_iter()
+                    .map(|name| (puppet.entity, name)),
+            );
+            if !puppet.alive {
+                continue;
+            }
             // T09-004: this tick's own live animation intent (`crate::puppet_anim` module docs'
             // own priority order) — knock-out was already handled above (an early `continue`), so
             // only pain, a freshly fired attack and this tick's own locomotion speed are left.
@@ -4110,6 +4169,12 @@ impl GameplayWorld {
                 (true, PendingAttack::Melee(_)) => Some(AttackFireKind::Melee),
                 (true, PendingAttack::Shoot(..)) => Some(AttackFireKind::Shoot),
                 _ => None,
+            };
+            // T09-086: a running animation, wait, local move or list overrules the mover.
+            let new_position = match action_tick.movement {
+                action_run::Movement::Free => new_position,
+                action_run::Movement::Halt => puppet.position,
+                action_run::Movement::Step(by) => puppet.position + by,
             };
             // A fixed mount never changes place: whatever the chase mover asked for is dropped and
             // the gun turns towards the foe instead (`crate::turret`).
@@ -4125,6 +4190,9 @@ impl GameplayWorld {
             };
             let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
             puppet.anim = puppet_anim::resolve_intent(false, pain, fire_kind, speed, run_threshold);
+            if puppet.actions.animation().is_some() && !pain {
+                puppet.anim = AnimIntent::Scripted;
+            }
             if puppet.fixed_mount
                 && let Some(target) = target
             {
@@ -4158,8 +4226,27 @@ impl GameplayWorld {
                 }
             }
         }
+        // T09-086: `CBAThrowMacroEvent`: the named event, with the puppet as its object.
+        for (entity, name) in macro_events {
+            self.send_event_after(
+                GameEvent::Named {
+                    name,
+                    object: Some(entity),
+                },
+                0.0,
+            );
+        }
         events
     }
+}
+
+/// The unit horizontal direction a puppet faces (its model's own forward, the negative Z axis).
+fn puppet_forward(puppet: &PuppetRuntime) -> Vec3 {
+    let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+    let forward = rotation * Vec3::NEG_Z;
+    Vec3::new(forward.x, 0.0, forward.z)
+        .try_normalize()
+        .unwrap_or(Vec3::NEG_Z)
 }
 
 /// T07-051: the nav-mesh waypoint to walk towards instead of `to`, when the straight line from

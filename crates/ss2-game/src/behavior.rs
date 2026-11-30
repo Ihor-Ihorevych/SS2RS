@@ -17,6 +17,9 @@
 //!   ([`crate::enemy_attacks::AttackAction::Behavior`]) into [`CompiledBehavior::action`], which
 //!   keeps the parsed class and members. Handlers hold only the weights, terms and graphs the
 //!   selection needs.
+//! * An `SBAList` action keeps its members as table entries of their own (so a member runs through
+//!   the same path as a top-level action) and a [`ListEntry`] list with each member's validity
+//!   term (T09-086); [`CompiledBehavior::list`] answers it.
 //! * What the brain *does* with a chosen action is [`crate::brain::resolve_action`]'s business;
 //!   this module is data only.
 //!
@@ -28,9 +31,11 @@
 //! has no land bands but has air ones (the flying characters: 48 of 381 bands are air bands),
 //! which then use those. **Labelled stand-in**: there is no pose/flight model to ask.
 
+use std::collections::BTreeMap;
+
 use ss2_format_cb::{
-    ActionKind, CharacterBehavior, Graph, Medium, Moment as CbMoment, MomentHandler as CbHandler,
-    Mover, MoverKind as CbMover, Term, TermKind as CbTerm,
+    Action, ActionKind, CharacterBehavior, Graph, Medium, Moment as CbMoment,
+    MomentHandler as CbHandler, Mover, MoverKind as CbMover, Term, TermKind as CbTerm,
 };
 
 use crate::action_select::{
@@ -114,6 +119,16 @@ impl CompiledBand {
     }
 }
 
+/// One member of an `SBAList` action: its action-table index and its validity term, evaluated by
+/// the list itself (`behavior-generic-puppet.md` section 3: the member weights are not used).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListEntry {
+    /// The member's index in [`CompiledBehavior::action`].
+    pub action: u32,
+    /// `ba_pcValidityTerm`; a member whose term fails is skipped.
+    pub term: Option<ValidityTerm>,
+}
+
 /// A compiled `.cb` state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompiledState {
@@ -166,6 +181,7 @@ pub struct CompiledBehavior {
     pub states: Vec<CompiledState>,
     area_names: Vec<String>,
     actions: Vec<ActionKind>,
+    lists: BTreeMap<u32, Vec<ListEntry>>,
 }
 
 impl CompiledBehavior {
@@ -179,6 +195,7 @@ impl CompiledBehavior {
         let mut c = Compiler {
             area_names: Vec::new(),
             actions: Vec::new(),
+            lists: BTreeMap::new(),
         };
         // Every band name first, so a `CBAVTCurrentArea` term can name any of them.
         for state in &cb.states {
@@ -230,6 +247,7 @@ impl CompiledBehavior {
             states,
             area_names: c.area_names,
             actions: c.actions,
+            lists: c.lists,
         })
     }
 
@@ -277,6 +295,13 @@ impl CompiledBehavior {
         self.actions.get(index as usize)
     }
 
+    /// The members of the `SBAList` action at `index`, in stored order (`None` for any other
+    /// action).
+    #[must_use]
+    pub fn list(&self, index: u32) -> Option<&[ListEntry]> {
+        self.lists.get(&index).map(Vec::as_slice)
+    }
+
     /// How many actions the table holds.
     #[must_use]
     pub fn action_count(&self) -> usize {
@@ -287,6 +312,7 @@ impl CompiledBehavior {
 struct Compiler {
     area_names: Vec<String>,
     actions: Vec<ActionKind>,
+    lists: BTreeMap<u32, Vec<ListEntry>>,
 }
 
 impl Compiler {
@@ -314,11 +340,7 @@ impl Compiler {
                 let kind = match &a.kind {
                     ActionKind::NoAction => SelectKind::NoAction,
                     ActionKind::PassOn => SelectKind::PassOn,
-                    other => {
-                        let index = u32::try_from(self.actions.len()).map_err(|e| e.to_string())?;
-                        self.actions.push(other.clone());
-                        SelectKind::Act(AttackAction::Behavior(index))
-                    }
+                    _ => SelectKind::Act(AttackAction::Behavior(self.add_action(a)?)),
                 };
                 actions.push(ActionEntry {
                     kind,
@@ -332,6 +354,24 @@ impl Compiler {
             lists.push(ActionList { moment, actions });
         }
         Ok(MomentHandler { lists })
+    }
+
+    /// Put `a` in the action table, then (for an `SBAList`) its members after it, recursively.
+    fn add_action(&mut self, a: &Action) -> Result<u32, String> {
+        let index = u32::try_from(self.actions.len()).map_err(|e| e.to_string())?;
+        self.actions.push(a.kind.clone());
+        if let ActionKind::List { actions, .. } = &a.kind {
+            let mut entries = Vec::with_capacity(actions.len());
+            for member in actions {
+                let term = member.term.as_ref().map(|t| self.term(t)).transpose()?;
+                entries.push(ListEntry {
+                    action: self.add_action(member)?,
+                    term,
+                });
+            }
+            self.lists.insert(index, entries);
+        }
+        Ok(index)
     }
 
     fn term(&mut self, t: &Term) -> Result<ValidityTerm, String> {

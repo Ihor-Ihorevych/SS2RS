@@ -75,6 +75,7 @@ fn ctx(horizontal: f32, reach: Option<f32>) -> ExecContext {
         horizontal_distance: Some(horizontal),
         reach_distance: reach,
         melee_slack: 1.0,
+        ..ExecContext::default()
     }
 }
 
@@ -190,7 +191,7 @@ fn melee_needs_reach_and_shoot_needs_its_gate() {
 }
 
 #[test]
-fn a_state_change_resolves_by_name_and_other_classes_are_refused() {
+fn a_state_change_resolves_by_name_and_the_leap_is_refused() {
     let mut cb = sample_behavior();
     cb.handler = handler(
         CbMoment::Action,
@@ -225,17 +226,24 @@ fn a_state_change_resolves_by_name_and_other_classes_are_refused() {
         results.contains(&Resolved::Missing),
         "an unknown state fails"
     );
-    assert!(results.contains(&Resolved::Unsupported("SBAAnimation")));
+    assert!(
+        results.contains(&Resolved::Runner),
+        "an animation goes to the puppet's action runner (T09-086)"
+    );
     assert!(results.contains(&Resolved::Unsupported("SBALeapOntoFoe")));
     for &i in &ids {
         if matches!(
             resolve_action(&brain, i),
-            Resolved::Unsupported(_) | Resolved::Missing
+            Resolved::Unsupported(_) | Resolved::Missing | Resolved::Runner
         ) {
             assert_eq!(execute(&brain, i, &ctx(1.0, Some(1.0))), None);
         }
     }
-    assert!(!is_executable(brain.def.action(ids[2]).unwrap()));
+    assert!(is_executable(brain.def.action(ids[2]).unwrap()));
+    assert!(
+        !is_executable(brain.def.action(ids[3]).unwrap()),
+        "the leap"
+    );
 }
 
 #[test]
