@@ -16,6 +16,7 @@ mod door_render;
 mod input;
 mod item_render;
 mod level_session;
+mod mover_render;
 mod play;
 mod play_input;
 mod profiling;
@@ -96,7 +97,8 @@ fn main() -> ExitCode {
             out,
             size,
             data,
-        } => level_session::take_level_screenshot(&level, &out, size, data.as_deref()),
+            view,
+        } => level_session::take_level_screenshot(&level, &out, size, data.as_deref(), view),
         cli::Mode::DemoView(args) => demo_view::run(&args),
         cli::Mode::DemoCompare { demo, out, data } => {
             demo_compare::run(&demo, out.as_deref(), data.as_deref())

@@ -102,10 +102,14 @@ mod chapters;
 
 #[path = "entities_level_flow.rs"]
 mod level_flow;
+
+#[path = "entities_mover_parts.rs"]
+mod mover_parts;
 pub use level_flow::{
     EffectState, Objective, ObjectiveState, ScriptMessage, Speaker, StaticSoundMode,
 };
 pub use macro_glue::MAX_EVENT_ROUNDS;
+pub use mover_parts::mover_child_serials;
 
 /// The puppet's own collision test shape, a sphere (**provisional**, like
 /// `crate::projectile::PROBE_RADIUS`): no puppet bounding-box or capsule data is read by this
@@ -1674,6 +1678,9 @@ pub struct GameplayWorld {
     movers_with_animation: usize,
     /// Each mover's own envelope (T07-057, `MoverEnvelope`).
     mover_envelopes: BTreeMap<EntityId, MoverEnvelope>,
+    /// The placements the data parents to a mover and their live collision (T07-059,
+    /// `mover_parts`).
+    mover_parts: mover_parts::MoverParts,
     /// The chapter chain and the current chapter (`chapters` module docs).
     chapters: chapters::Chapters,
     /// Level-flow script commands' state (T09-073, `level_flow` module docs).
@@ -1752,6 +1759,7 @@ impl GameplayWorld {
             movers: BTreeMap::new(),
             movers_with_animation: 0,
             mover_envelopes: BTreeMap::new(),
+            mover_parts: mover_parts::MoverParts::default(),
             chapters: chapters::Chapters::default(),
             flow: level_flow::LevelFlow::default(),
             names: BTreeMap::new(),
@@ -2286,6 +2294,8 @@ impl GameplayWorld {
         // The chapter chain: the first chapter and each chapter's next (`chapters` module docs).
         self.collect_chapters(records, &report);
         self.collect_level_flow(records, &report);
+        // T07-059: which static placements a mover carries, with their rest placement.
+        self.collect_mover_children(records, &report);
         report
     }
 
@@ -2828,7 +2838,7 @@ impl GameplayWorld {
             .filter(|p| p.alive)
             .map(|p| DynamicCollider {
                 id: p.collider_id,
-                layers: Layers::ALL,
+                layers: Layers::BODY,
                 shape: Shape::Sphere {
                     radius: PUPPET_COLLIDER_RADIUS,
                 },
@@ -2839,6 +2849,8 @@ impl GameplayWorld {
             // [`Self::door_colliders`] — the same `QueryWorld::set_dynamic` call a caller already
             // makes from this method clears a door's collision once it is fully open.
             .chain(self.door_colliders())
+            // T07-059: a mover's children, at their live placement (module `mover_parts`).
+            .chain(self.mover_part_colliders())
             .collect()
     }
 
@@ -3472,7 +3484,7 @@ impl GameplayWorld {
                 .unwrap_or(DOOR_COLLIDER_HALF_EXTENTS);
             Some(DynamicCollider {
                 id: ColliderId(id.to_u64()),
-                layers: Layers::ALL,
+                layers: Layers::BODY,
                 shape: Shape::Box { half_extents },
                 position: placement.position,
                 material: PhysMaterialId::default(),

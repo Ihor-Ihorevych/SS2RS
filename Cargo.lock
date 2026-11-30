@@ -2840,6 +2840,7 @@ dependencies = [
  "ss2-audio",
  "ss2-audio-api",
  "ss2-core",
+ "ss2-format-ans",
  "ss2-format-dem",
  "ss2-format-ep",
  "ss2-format-mdl",

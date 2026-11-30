@@ -607,6 +607,7 @@ fn scene_of_world(
                 animation: skinned_models[model as usize].default_player(),
                 // Set after the textures, below, exactly like a static placement's (T04-047).
                 lightmap: None,
+                entity: Some(m.serial),
             });
             skinned_instance_source.push(m);
             continue;
@@ -617,6 +618,7 @@ fn scene_of_world(
             collidable: m.has_hull && models[model as usize].collision.is_some(),
             // Set after the textures, below.
             lightmap: None,
+            entity: Some(m.serial),
         });
         instance_source.push(m);
     }
@@ -806,6 +808,7 @@ fn scene_of_world(
         sky,
         skinned_models,
         skinned_instances,
+        movable: crate::scene::MovablePlacements::default(),
     };
     debug_assert!(scene.validate().is_ok(), "{:?}", scene.validate());
     (scene, loader.report)

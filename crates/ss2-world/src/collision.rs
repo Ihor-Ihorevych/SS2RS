@@ -131,6 +131,20 @@ mod tests {
     }
 
     #[test]
+    fn detached_instances_are_not_in_the_static_world() {
+        let mut room = LevelScene::test_room();
+        room.instances[5].entity = Some(7); // the low step
+        let before = build_static(&room).unwrap();
+        assert!((down_from(3.0, -3.0, &before).unwrap() - 0.4).abs() < 1e-4);
+        room.detach_entities(&std::iter::once(7).collect());
+        let after = build_static(&room).unwrap();
+        assert!(
+            down_from(3.0, -3.0, &after).unwrap().abs() < 1e-4,
+            "falls to the floor"
+        );
+    }
+
+    #[test]
     fn instances_that_do_not_collide_are_left_out() {
         let mut room = LevelScene::test_room();
         room.instances[5].collidable = false; // the low step
