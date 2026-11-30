@@ -231,6 +231,9 @@ struct SpawnerSpec {
     delay_initial: f64,
     delay_single: f64,
     delay_group: f64,
+    /// `en_fSpawneeDeathDelay` (`.23`) — only read by the maintain-group/respawn-by-group
+    /// procedures (T09-074).
+    delay_death: f64,
     limit_type: i64,
 }
 
@@ -250,6 +253,7 @@ fn spawner_record(id: u32, position: [f32; 3], owner_id: u32, spec: SpawnerSpec)
     )
     .member("SSpawnerEntity", "4", RecordValue::Float(spec.delay_single))
     .member("SSpawnerEntity", "5", RecordValue::Float(spec.delay_group))
+    .member("SSpawnerEntity", "23", RecordValue::Float(spec.delay_death))
     .member("SSpawnerEntity", "120", RecordValue::Ref(Some(owner_id)))
     .member("SSpawnerEntity", "200", RecordValue::Int(spec.limit_type))
 }
@@ -267,6 +271,7 @@ fn a_spawner_is_recognised_with_its_owner_as_the_template() {
             delay_initial: 1.0,
             delay_single: 0.5,
             delay_group: 2.0,
+            delay_death: 0.0,
             limit_type: 3,
         },
     );
@@ -293,6 +298,7 @@ fn trigger_spawner_simple_refuses_an_unknown_or_already_running_spawner() {
             delay_initial: 1.0,
             delay_single: 0.5,
             delay_group: 2.0,
+            delay_death: 0.0,
             limit_type: 3,
         },
     );
@@ -333,6 +339,7 @@ fn the_simple_procedure_matches_the_specs_own_test_vector() {
             delay_initial: 1.0,
             delay_single: 0.5,
             delay_group: 2.0,
+            delay_death: 0.0,
             limit_type: 3,
         },
     );
@@ -423,6 +430,7 @@ fn spawn_count_scales_by_difficulty_and_player_count_except_for_misc() {
             delay_initial: 0.0,
             delay_single: 0.1,
             delay_group: 0.0,
+            delay_death: 0.0,
             limit_type: 3,
         },
     );
@@ -447,6 +455,7 @@ fn spawn_count_scales_by_difficulty_and_player_count_except_for_misc() {
             delay_initial: 0.0,
             delay_single: 0.1,
             delay_group: 0.0,
+            delay_death: 0.0,
             limit_type: 4,
         },
     );
@@ -479,6 +488,7 @@ fn two_identical_spawners_produce_identical_spawn_sequences() {
                 delay_initial: 0.2,
                 delay_single: 0.1,
                 delay_group: 0.3,
+                delay_death: 0.0,
                 limit_type: 3,
             },
         );
@@ -513,6 +523,317 @@ fn an_unregistered_record_class_becomes_a_counted_placeholder_not_a_puppet() {
         Some(&1)
     );
     assert_eq!(world.puppet_count(), 0);
+}
+
+// ---- T09-074: the remaining spawner procedures (`docs/re/spawner-state-machine.md`) ----------
+
+#[test]
+fn the_maintain_group_procedure_matches_the_specs_own_test_vector() {
+    // Section 7 test vector 2: total 6, group 2, delays initial 0, single 1, death 3 ->
+    // spawnees at 0, 1 (the first group); the first dies at t = 10, so a refill is made at
+    // 10 + 3 (death delay) + 1 (single delay) = 14 s.
+    let mut world = GameplayWorld::new();
+    let spawner = spawner_record(
+        100,
+        [0.0, 0.0, 0.0],
+        200,
+        SpawnerSpec {
+            ct_total: 6,
+            ct_group: 2,
+            delay_initial: 0.0,
+            delay_single: 1.0,
+            delay_group: 2.0,
+            delay_death: 3.0,
+            limit_type: 3,
+        },
+    );
+    let template = puppet_record(200, 100, 100, 0, 0);
+    let report = world.spawn_records(&[spawner, template]);
+    let spawner_id = report.entities[0].1.unwrap();
+    let effective = Effective::new(
+        DifficultyTable::PC.get(Difficulty::Normal),
+        &CoopScaling::NONE,
+        1,
+    )
+    .unwrap();
+    assert!(world.trigger_spawner_maintain_group(spawner_id, &effective));
+    assert!(
+        !world.trigger_spawner_simple(spawner_id, &effective),
+        "a different procedure is already running"
+    );
+
+    const DT: f32 = 0.25;
+    let mut elapsed = 0.0_f32;
+    let mut spawn_times = Vec::new();
+    let mut spawned_ids = Vec::new();
+    let mut credited = false;
+    for _ in 0..200 {
+        elapsed += DT;
+        for id in world.think_spawners(DT) {
+            spawn_times.push(elapsed);
+            spawned_ids.push(id);
+        }
+        if !credited && elapsed >= 10.0 {
+            credited = true;
+            world.puppet_mut(spawned_ids[0]).unwrap().alive = false;
+            world.sync_deaths();
+        }
+        if spawn_times.len() == 3 {
+            break;
+        }
+    }
+    assert_eq!(spawn_times.len(), 3, "{spawn_times:?}");
+    // Every recorded time is an upper bound on the true instant, within one `DT` of it (the
+    // discretised tick loop, not the spawner's own arithmetic, which runs in continuous
+    // seconds): true instants 0, 1, 14.
+    assert!((0.0..=DT).contains(&spawn_times[0]), "{spawn_times:?}");
+    assert!(
+        (1.0..=1.0 + DT).contains(&spawn_times[1]),
+        "{spawn_times:?}"
+    );
+    assert!(
+        (14.0..=14.0 + DT).contains(&spawn_times[2]),
+        "death delay then single, in series: {spawn_times:?}"
+    );
+    assert_eq!(
+        world.running_spawner_count(),
+        1,
+        "still short of the total of 6"
+    );
+}
+
+#[test]
+fn the_respawn_by_group_procedure_matches_the_specs_own_test_vector() {
+    // Section 7 test vector 3: total 4, group 2, delays initial 0, single 0.5, group 2,
+    // death 1 -> spawnees at 0, 0.5; both die (the second at t = 10), the third is made at
+    // 10 + 1 (death delay) + 2 (group delay) = 13 s, the fourth at 13.5 s.
+    let mut world = GameplayWorld::new();
+    let spawner = spawner_record(
+        100,
+        [0.0, 0.0, 0.0],
+        200,
+        SpawnerSpec {
+            ct_total: 4,
+            ct_group: 2,
+            delay_initial: 0.0,
+            delay_single: 0.5,
+            delay_group: 2.0,
+            delay_death: 1.0,
+            limit_type: 3,
+        },
+    );
+    let template = puppet_record(200, 100, 100, 0, 0);
+    let report = world.spawn_records(&[spawner, template]);
+    let spawner_id = report.entities[0].1.unwrap();
+    let effective = Effective::new(
+        DifficultyTable::PC.get(Difficulty::Normal),
+        &CoopScaling::NONE,
+        1,
+    )
+    .unwrap();
+    assert!(world.trigger_spawner_respawn_by_group(spawner_id, &effective));
+
+    const DT: f32 = 0.25;
+    let mut elapsed = 0.0_f32;
+    let mut spawn_times = Vec::new();
+    let mut spawned_ids = Vec::new();
+    let mut credited_first = false;
+    let mut credited_second = false;
+    for _ in 0..200 {
+        elapsed += DT;
+        for id in world.think_spawners(DT) {
+            spawn_times.push(elapsed);
+            spawned_ids.push(id);
+        }
+        if !credited_first && spawn_times.len() >= 2 {
+            credited_first = true;
+            world.puppet_mut(spawned_ids[0]).unwrap().alive = false;
+            world.sync_deaths();
+        }
+        if !credited_second && elapsed >= 10.0 {
+            credited_second = true;
+            world.puppet_mut(spawned_ids[1]).unwrap().alive = false;
+            world.sync_deaths();
+        }
+        if spawn_times.len() == 4 {
+            break;
+        }
+    }
+    assert_eq!(spawn_times.len(), 4, "{spawn_times:?}");
+    assert!((0.0..=DT).contains(&spawn_times[0]), "{spawn_times:?}");
+    assert!(
+        (0.5..=0.5 + DT).contains(&spawn_times[1]),
+        "{spawn_times:?}"
+    );
+    assert!(
+        (13.0..=13.0 + DT).contains(&spawn_times[2]),
+        "death delay then group delay: {spawn_times:?}"
+    );
+    assert!(
+        (13.5..=13.5 + DT).contains(&spawn_times[3]),
+        "{spawn_times:?}"
+    );
+    assert_eq!(world.running_spawner_count(), 0, "done after the 4th");
+}
+
+#[test]
+fn the_group_command_s_own_counter_matches_the_specs_own_test_vector() {
+    // Section 4 test vector 4: `SpawnGroup` issued three times in a row on a spawner with
+    // group 2, total 6 -> two members made per group; no further `SpawnGroup` is needed, and
+    // the counter (`en_ctGroupsToSpawn`) returns to 0 after the third.
+    let mut world = GameplayWorld::new();
+    let spawner = spawner_record(
+        100,
+        [0.0, 0.0, 0.0],
+        200,
+        SpawnerSpec {
+            ct_total: 6,
+            ct_group: 2,
+            delay_initial: 0.25,
+            delay_single: 0.25,
+            delay_group: 0.25,
+            delay_death: 0.0,
+            limit_type: 3,
+        },
+    );
+    let template = puppet_record(200, 100, 100, 0, 0);
+    let report = world.spawn_records(&[spawner, template]);
+    let spawner_id = report.entities[0].1.unwrap();
+    let effective = Effective::new(
+        DifficultyTable::PC.get(Difficulty::Normal),
+        &CoopScaling::NONE,
+        1,
+    )
+    .unwrap();
+
+    assert!(
+        world.trigger_spawner_group(spawner_id, &effective),
+        "the first call starts the procedure (groups to spawn 1)"
+    );
+    assert!(
+        world.trigger_spawner_group(spawner_id, &effective),
+        "the second call just queues another group"
+    );
+    assert!(
+        world.trigger_spawner_group(spawner_id, &effective),
+        "the third call too"
+    );
+    assert!(
+        !world.trigger_spawner_maintain_group(spawner_id, &effective),
+        "already running Group: a different kind is refused"
+    );
+
+    let mut spawned = 0;
+    for _ in 0..200 {
+        spawned += world.think_spawners(0.25).len();
+        if world.running_spawner_count() == 0 {
+            break;
+        }
+    }
+    assert_eq!(
+        spawned, 6,
+        "three groups of two, no further SpawnGroup needed"
+    );
+    assert_eq!(
+        world.running_spawner_count(),
+        0,
+        "the counter returns to 0 after the last group"
+    );
+}
+
+#[test]
+fn spawn_group_goes_idle_between_queued_groups_and_a_further_command_reactivates_it() {
+    let mut world = GameplayWorld::new();
+    let spawner = spawner_record(
+        100,
+        [0.0, 0.0, 0.0],
+        200,
+        SpawnerSpec {
+            ct_total: 4,
+            ct_group: 2,
+            delay_initial: 0.25,
+            delay_single: 0.25,
+            delay_group: 0.25,
+            delay_death: 0.0,
+            limit_type: 3,
+        },
+    );
+    let template = puppet_record(200, 100, 100, 0, 0);
+    let report = world.spawn_records(&[spawner, template]);
+    let spawner_id = report.entities[0].1.unwrap();
+    let effective = Effective::new(
+        DifficultyTable::PC.get(Difficulty::Normal),
+        &CoopScaling::NONE,
+        1,
+    )
+    .unwrap();
+
+    assert!(world.trigger_spawner_group(spawner_id, &effective));
+    let mut spawned = 0;
+    for _ in 0..20 {
+        spawned += world.think_spawners(0.25).len();
+    }
+    assert_eq!(
+        spawned, 2,
+        "idle after the one queued group; the total of 4 is not yet reached"
+    );
+    assert_eq!(world.running_spawner_count(), 1, "idle, not done");
+
+    assert!(
+        world.trigger_spawner_group(spawner_id, &effective),
+        "reactivates the idle spawner"
+    );
+    for _ in 0..20 {
+        spawned += world.think_spawners(0.25).len();
+        if world.running_spawner_count() == 0 {
+            break;
+        }
+    }
+    assert_eq!(spawned, 4, "the second group completes the total");
+    assert_eq!(world.running_spawner_count(), 0);
+}
+
+#[test]
+fn spawn_one_makes_exactly_one_spawnee_at_once_and_is_remembered_as_the_last_spawned() {
+    // Section 4: "no ammo test, no multiplier, no delay, no states" — and it works regardless
+    // of whatever ticked procedure (if any) is already running.
+    let mut world = GameplayWorld::new();
+    let spawner = spawner_record(
+        100,
+        [1.0, 2.0, 3.0],
+        200,
+        SpawnerSpec {
+            ct_total: 4,
+            ct_group: 2,
+            delay_initial: 100.0,
+            delay_single: 100.0,
+            delay_group: 100.0,
+            delay_death: 100.0,
+            limit_type: 3,
+        },
+    );
+    let template = puppet_record(200, 50, 50, 0, 0);
+    let report = world.spawn_records(&[spawner, template]);
+    let spawner_id = report.entities[0].1.unwrap();
+
+    assert_eq!(world.last_spawned(spawner_id), None);
+    let id = world
+        .trigger_spawner_spawn_one(spawner_id)
+        .expect("spawns immediately, no delay");
+    assert_eq!(world.puppet(id).unwrap().position, Vec3::new(1.0, 2.0, 3.0));
+    assert_eq!(world.last_spawned(spawner_id), Some(id));
+    assert_eq!(
+        world.running_spawner_count(),
+        0,
+        "SpawnOne never starts a ticked procedure"
+    );
+    assert_eq!(world.named_event_counts().get("SpawneeAvailable"), Some(&1));
+
+    let id2 = world
+        .trigger_spawner_spawn_one(spawner_id)
+        .expect("works again at once, with no state to block it");
+    assert_ne!(id, id2);
+    assert_eq!(world.last_spawned(spawner_id), Some(id2));
 }
 
 // ---- death: deferred destroy -----------------------------------------------------------------
