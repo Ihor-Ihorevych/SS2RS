@@ -1374,6 +1374,10 @@ pub struct GameplayWorld {
     /// render transform) and half-extents of its labelled-simplified box collider (module docs on
     /// [`DoorRuntime::blocking`]).
     door_placements: BTreeMap<EntityId, Vec3>,
+    /// Whether closed doors get a collider ([`Self::set_door_collision`]). Off by default: doors
+    /// are not drawn yet (T07-055), and an invisible slab in a doorway the player can see
+    /// through would block them for no visible reason.
+    door_collision: bool,
     /// How many spawned doors had a non-empty `ep_idOpenAnim` (the data-gated "how many resolve
     /// their animation" count, module docs: this crate cannot load the model itself).
     doors_with_open_anim: usize,
@@ -1433,6 +1437,7 @@ impl GameplayWorld {
             locators: BTreeMap::new(),
             doors: BTreeMap::new(),
             door_placements: BTreeMap::new(),
+            door_collision: false,
             doors_with_open_anim: 0,
             movers: BTreeMap::new(),
             movers_with_animation: 0,
@@ -2751,13 +2756,19 @@ impl GameplayWorld {
         }
     }
 
+    /// Turn door collision on or off (off by default, see the `door_collision` field): T07-055
+    /// turns it on once doors are drawn with their real model and bounds.
+    pub fn set_door_collision(&mut self, on: bool) {
+        self.door_collision = on;
+    }
+
     /// Every closed-or-moving door's own labelled-simplified box collider (module docs on
     /// [`DoorRuntime::blocking`]; `DOOR_COLLIDER_HALF_EXTENTS`), appended to
     /// [`Self::colliders`]'s own puppet spheres — so a closed door blocks the walker and a fully
     /// open one lets it through, through the very same `QueryWorld::set_dynamic` call.
     fn door_colliders(&self) -> impl Iterator<Item = DynamicCollider> + '_ {
         self.doors.iter().filter_map(|(&id, door)| {
-            if !door.blocking() {
+            if !self.door_collision || !door.blocking() {
                 return None;
             }
             let position = *self.door_placements.get(&id)?;

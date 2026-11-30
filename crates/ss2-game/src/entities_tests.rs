@@ -3622,6 +3622,21 @@ fn a_door_with_no_open_anim_is_still_spawned_but_not_counted_as_resolved() {
 /// (`GameplayWorld::classify_delivered`), which this slice now actually routes into
 /// [`GameplayWorld::door_touch`] instead of only counting it as unsupported.
 #[test]
+fn door_collision_is_off_until_turned_on() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[door_record(1, [5.0, 0.0, 0.0], false, 1.0, false, "Open")]);
+    let door_id = report.entities[0].1.unwrap();
+    let has = |w: &GameplayWorld| {
+        w.colliders()
+            .iter()
+            .any(|c| c.id == ColliderId(door_id.to_u64()))
+    };
+    assert!(!has(&world), "undrawn doors never block (T07-055)");
+    world.set_door_collision(true);
+    assert!(has(&world));
+}
+
+#[test]
 fn a_door_opens_on_a_trigger_and_its_collision_clears() {
     let mut world = GameplayWorld::new();
     let report = world.spawn_records(&[
@@ -3630,6 +3645,7 @@ fn a_door_opens_on_a_trigger_and_its_collision_clears() {
     ]);
     let door_id = report.entities[0].1.unwrap();
     world.set_door_anim_len(door_id, 1.0);
+    world.set_door_collision(true);
     // Blocking before anything touches it.
     assert!(
         world
