@@ -172,12 +172,16 @@ fn tiny_demo() -> Vec<u8> {
     let mut w = BitWriter::new();
     w.put(1, 8);
     w.ulong(7);
+    w.put(4, 8);
+    w.ulong(60); // health
     w.put(20, 8);
     w.put(1, 1);
     for i in 30..33 {
         w.put(i, 8);
         w.float(1.0);
     }
+    w.put(36, 8);
+    w.float(0.5); // heading
     let body = w.finish();
     d.push(10);
     d.extend(500u32.to_le_bytes());
@@ -198,8 +202,12 @@ fn tiny_demo() -> Vec<u8> {
     d.extend((11 * sec).to_le_bytes());
     d.extend(b"MSGS");
     let mut w = BitWriter::new();
+    w.put(4, 8);
+    w.ulong(0); // health
     w.put(20, 8);
     w.put(0, 1);
+    w.put(36, 8);
+    w.float(1.5); // heading
     let body = w.finish();
     d.push(12);
     d.extend(500u32.to_le_bytes());
@@ -246,6 +254,12 @@ fn a_synthetic_demo_reads_and_builds_a_timeline() {
     assert_eq!(tl.seconds(e.died_at.unwrap()), 1.0);
     assert_eq!(tl.seconds(e.deleted_at.unwrap()), 2.0);
     assert_eq!(e.position_at(e.created_at), Some([1.0, 1.0, 1.0]));
+    // the health and heading tracks (T11-019): what the create said, then the update's values
+    let (t0, t1) = (demo.blocks[0].time, demo.blocks[1].time);
+    assert_eq!((e.health_at(t0), e.health_at(t1)), (Some(60), Some(0)));
+    assert_eq!((e.heading_at(t0), e.heading_at(t1)), (Some(0.5), Some(1.5)));
+    assert_eq!(e.armor_at(t0), None);
+    assert_eq!(e.heading_at(t0 - 1), None, "nothing before the create");
     assert_eq!(tl.alive_count(Role::Enemy, demo.blocks[0].time), 1);
     assert_eq!(tl.alive_count(Role::Enemy, demo.blocks[1].time), 0);
     // the static entity from the initial update knows its level id from the remap list
@@ -350,6 +364,11 @@ fn every_demo_of_the_install_reads() {
                 "{name}: player track"
             );
             assert!(enemies > 0, "{name}: no enemy");
+            let player = tl.player().unwrap();
+            assert!(
+                !player.health_track.is_empty() && player.heading_track.len() > 10,
+                "{name}: the player's health and heading are tracked"
+            );
         }
     }
     assert_eq!(
