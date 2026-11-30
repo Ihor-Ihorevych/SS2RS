@@ -1,0 +1,512 @@
+use std::sync::Arc;
+
+use ss2_core::math::Vec3;
+use ss2_format_cb::{Band as CbBand, Mover, VelocityAdjuster};
+use ss2_format_ep::{ParamMember, ParamObject};
+use ss2_physics::query::QueryWorld;
+use ss2_sim::{EntityId, Record, RecordValue, Transform};
+use ss2_vfs::Vfs;
+
+use super::*;
+use crate::ai::AiProfile;
+use crate::behavior::CompiledBehavior;
+use crate::behavior::tests::{band, mover, sample_behavior, state};
+use crate::brain::PuppetBrain;
+use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective};
+use crate::enemy_attacks::{AttackTables, EnemyAttackProfile, MeleeAttack};
+use crate::entities::GameplayWorld;
+
+fn env(speed: (f32, f32)) -> Environment {
+    Environment {
+        acceleration: 40.0,
+        deceleration: 40.0,
+        speed: Range {
+            min: speed.0,
+            max: speed.1,
+        },
+        moving_rotation: Range {
+            min: 360.0,
+            max: 360.0,
+        },
+        standing_rotation: Range {
+            min: 180.0,
+            max: 180.0,
+        },
+    }
+}
+
+fn walker() -> Motion {
+    Motion {
+        model: Model::Legged,
+        environments: [
+            Some(env((6.0, 8.0))),
+            Some(env((9.0, 9.0))),
+            Some(env((3.0, 3.0))),
+        ],
+        abilities: MA_WALK,
+        allowed_angle: 45.0,
+        same_velocity_all_difficulties: false,
+    }
+}
+
+#[test]
+fn the_medium_is_the_pose_s_answer_not_the_state_s_band_lists() {
+    let m = walker();
+    assert_eq!(m.medium(MA_WALK), Medium::Land);
+    assert_eq!(m.medium(MA_WALK | MA_CAN_STRAFE_H), Medium::Land);
+    assert_eq!(m.medium(MA_WALK | MA_FLY), Medium::Air, "the fly pose");
+    assert_eq!(m.medium(MA_FLY), Medium::Air);
+    // Swimming needs a fluid contact: never here (labelled stand-in).
+    assert_eq!(m.medium(MA_SWIM), Medium::Land);
+    // An aircraft is always in the air, whatever its abilities.
+    let aircraft = Motion {
+        model: Model::Aircraft,
+        environments: [None, Some(env((30.0, 30.0))), None],
+        ..m
+    };
+    assert_eq!(aircraft.medium(0), Medium::Air);
+    assert_eq!(aircraft.medium(MA_WALK), Medium::Air);
+}
+
+#[test]
+fn the_nominal_speed_is_the_record_of_the_medium_blended_by_the_puppet_s_random_number() {
+    let m = walker();
+    assert_eq!(m.nominal_speed(Medium::Land, 0.0), Some(6.0));
+    assert_eq!(m.nominal_speed(Medium::Land, 0.25), Some(6.5));
+    assert_eq!(m.nominal_speed(Medium::Land, 1.0), Some(8.0));
+    assert_eq!(m.nominal_speed(Medium::Air, 0.7), Some(9.0));
+    assert_eq!(m.nominal_speed(Medium::Water, 0.7), Some(3.0));
+    let aircraft = Motion {
+        model: Model::Aircraft,
+        environments: [None, Some(env((30.0, 30.0))), None],
+        ..m
+    };
+    assert_eq!(aircraft.nominal_speed(Medium::Land, 0.5), None);
+}
+
+#[test]
+fn the_band_and_the_puppet_multipliers_are_separate_factors_of_one_product() {
+    let ava = VelocityAdjuster {
+        speed: 1.25,
+        ..VelocityAdjuster::default()
+    };
+    assert_eq!(band_speed_multiplier(&ava, 1.0), 1.25);
+    assert_eq!(band_speed_multiplier(&ava, 0.8), 1.25 * 0.8);
+    assert_eq!(
+        band_speed_multiplier(&VelocityAdjuster::default(), 1.0),
+        1.0
+    );
+    // The difficulty's enemy speed applies to an evil behaviour whose record does not opt out.
+    let m = walker();
+    assert_eq!(puppet_speed_multiplier(Some(&m), true, 1.25), 1.25);
+    assert_eq!(puppet_speed_multiplier(Some(&m), false, 1.25), 1.0);
+    assert_eq!(puppet_speed_multiplier(None, true, 0.75), 0.75);
+    let same = Motion {
+        same_velocity_all_difficulties: true,
+        ..m
+    };
+    assert_eq!(puppet_speed_multiplier(Some(&same), true, 1.25), 1.0);
+}
+
+// ---- reading a parameter file ---------------------------------------------------------------------
+
+fn member(owner: &str, name: &str, value: ParamValue) -> ParamMember {
+    ParamMember {
+        owner: owner.into(),
+        name: name.into(),
+        value,
+    }
+}
+
+fn env_object(speed: (f64, f64), moving: f64, standing: f64) -> ParamValue {
+    let e = |n: &str, v: f64| member("SPuppetEnvironmentParams", n, ParamValue::Float(v));
+    ParamValue::Object(Box::new(ParamObject {
+        class: "SPuppetEnvironmentParams".into(),
+        members: vec![
+            e("1", 200.0),
+            e("2", 40.0),
+            e("3", speed.0),
+            e("4", speed.1),
+            e("7", 2.5),
+            e("5", moving),
+            e("6", moving),
+            e("pep_fStandingRotationMin", standing),
+            e("pep_fStandingRotationMax", standing),
+        ],
+    }))
+}
+
+fn moving_abilities(abilities: u32, angle: f64, same: i64) -> ParamValue {
+    ParamValue::Object(Box::new(ParamObject {
+        class: "SMovingAbilities".into(),
+        members: vec![
+            member(
+                "SMovingAbilities",
+                "ma_maMovingAbilities",
+                ParamValue::Enum {
+                    type_name: "MoveAbilities".into(),
+                    value: abilities,
+                },
+            ),
+            member(
+                "SMovingAbilities",
+                "ma_fAllowedHorAngleForMovingForward",
+                ParamValue::Float(angle),
+            ),
+            member(
+                "SMovingAbilities",
+                "ma_bSameVelocityAllDifficulties",
+                ParamValue::Int(same),
+            ),
+        ],
+    }))
+}
+
+fn params(class: &str, members: Vec<ParamMember>) -> EntityParams {
+    EntityParams {
+        class_chain: vec![class.into(), "SPuppetParams".into()],
+        root: ParamObject {
+            class: class.into(),
+            members,
+        },
+    }
+}
+
+#[test]
+fn a_legged_record_gives_three_environments_in_the_order_the_file_stores_them() {
+    let p = params(
+        "SLeggedPuppetParams",
+        vec![
+            member("SPuppetParams", "7", moving_abilities(0x43, 20.0, 1)),
+            member(
+                "SLeggedPuppetParams",
+                "1",
+                env_object((12.0, 12.0), 360.0, 180.0),
+            ),
+            member(
+                "SLeggedPuppetParams",
+                "2",
+                env_object((120.0, 120.0), 90.0, 90.0),
+            ),
+            member(
+                "SLeggedPuppetParams",
+                "3",
+                env_object((6.0, 6.0), 360.0, 180.0),
+            ),
+        ],
+    );
+    let m = Motion::from_params(&p).expect("a legged record");
+    assert_eq!(m.model, Model::Legged);
+    assert_eq!(m.abilities, 0x43);
+    assert_eq!(m.allowed_angle, 20.0);
+    assert!(m.same_velocity_all_difficulties);
+    assert_eq!(m.nominal_speed(Medium::Land, 0.5), Some(12.0));
+    assert_eq!(m.nominal_speed(Medium::Air, 0.5), Some(120.0));
+    let air = m.environment(Medium::Air).unwrap();
+    assert_eq!(air.moving_rotation.blend(0.5), 90.0);
+    assert_eq!(air.standing_rotation.min, 90.0);
+    assert_eq!((air.acceleration, air.deceleration), (200.0, 40.0));
+    assert_eq!(m.medium(m.abilities), Medium::Air);
+}
+
+#[test]
+fn an_aircraft_record_has_one_flight_record_and_a_turret_has_none() {
+    let p = params(
+        "SAircraftPuppetParams",
+        vec![
+            member("SPuppetParams", "7", moving_abilities(0x3a, 180.0, 0)),
+            member(
+                "SAircraftPuppetParams",
+                "app_fMaxFrontVel",
+                ParamValue::Float(40.0),
+            ),
+            member(
+                "SAircraftPuppetParams",
+                "app_fAngVelH",
+                ParamValue::Float(90.0),
+            ),
+        ],
+    );
+    let m = Motion::from_params(&p).expect("an aircraft record");
+    assert_eq!(m.model, Model::Aircraft);
+    assert_eq!(m.nominal_speed(Medium::Air, 0.3), Some(40.0));
+    assert_eq!(
+        m.environment(Medium::Air).unwrap().moving_rotation.min,
+        90.0
+    );
+    assert!(m.environment(Medium::Land).is_none());
+    assert!(Motion::from_params(&params("STurretPuppetParams", vec![])).is_none());
+}
+
+// ---- the movement step in `think_ai` --------------------------------------------------------------
+
+fn cb_band(name: &str, distance: f32, speed: f32, mover_speed: f32) -> CbBand {
+    let mut m: Mover = mover(ss2_format_cb::MoverKind::TowardsFoe);
+    m.speed_multiplier = mover_speed;
+    CbBand {
+        velocity: VelocityAdjuster {
+            speed,
+            ..VelocityAdjuster::default()
+        },
+        ..band(name, distance, Some(m), 3.0, Default::default())
+    }
+}
+
+fn puppet_record(id: u32) -> Record {
+    Record {
+        placement: Some(Transform::from_translation([0.0, 0.0, 0.0])),
+        ..Record::new(id, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slArmor", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_slArmorMax", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
+}
+
+/// A puppet at the origin with a one-state behaviour: `land` and `air` band lists, `alignment`
+/// as the behaviour's own, the given movement record, a 4 m/s profile speed.
+fn world_with(
+    land: Vec<CbBand>,
+    air: Vec<CbBand>,
+    alignment: u32,
+    motion: Option<Motion>,
+) -> (GameplayWorld, EntityId) {
+    let mut cb = sample_behavior();
+    cb.alignment = alignment;
+    let mut only = state("Default", land);
+    only.air = air;
+    cb.states = vec![only];
+    let brain = PuppetBrain {
+        def: Arc::new(CompiledBehavior::compile(&cb).unwrap()),
+        attacks: AttackTables::default(),
+    };
+    let mut world = GameplayWorld::new();
+    let id = world.spawn_records(&[puppet_record(7)]).entities[0]
+        .1
+        .unwrap();
+    let puppet = world.puppet_mut(id).unwrap();
+    puppet.attack = Some(EnemyAttackProfile {
+        chase_speed: 4.0,
+        melee: Some(MeleeAttack {
+            range: 3.0,
+            damage: 15.0,
+        }),
+        shoot: None,
+        knockout: None,
+    });
+    puppet.brain = Some(brain);
+    puppet.motion = motion;
+    (world, id)
+}
+
+/// How far (metres along +x) the puppet walks in `seconds` towards a foe 90 m away.
+fn walked(world: &mut GameplayWorld, id: EntityId, seconds: f32) -> f32 {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let foe = [Vec3::new(90.0, 0.0, 0.0)];
+    for _ in 0..(seconds * 60.0) as usize {
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+    }
+    world.puppet(id).unwrap().position.x
+}
+
+#[test]
+fn the_band_s_velocity_adjuster_and_the_mover_multiply_the_walking_speed() {
+    // 4 m/s x 0.5 (adjuster) x 1.5 (mover) = 3 m/s.
+    let (mut w, id) = world_with(vec![cb_band("Far", 500.0, 0.5, 1.5)], vec![], 1, None);
+    let x = walked(&mut w, id, 2.0);
+    assert!((x - 6.0).abs() < 0.2, "{x}");
+    // No multipliers: 4 m/s.
+    let (mut w, id) = world_with(vec![cb_band("Far", 500.0, 1.0, 1.0)], vec![], 1, None);
+    let x = walked(&mut w, id, 2.0);
+    assert!((x - 8.0).abs() < 0.2, "{x}");
+}
+
+#[test]
+fn a_puppet_in_the_fly_pose_looks_its_bands_up_in_the_air_list_and_walks_its_air_speed() {
+    let far = |s| cb_band("Far", 500.0, s, 1.0);
+    let flyer = Motion {
+        abilities: MA_WALK | MA_FLY,
+        ..walker()
+    };
+    // Land band (speed x2) and air band (x1): the flyer takes the air list and the air record's
+    // 9 m/s; the walker the land list and the land record's 6..8 m/s (its random number decides).
+    let (mut w, id) = world_with(vec![far(2.0)], vec![far(1.0)], 1, Some(flyer));
+    assert_eq!(w.puppet(id).unwrap().medium(), Medium::Air);
+    let x = walked(&mut w, id, 2.0);
+    assert!((x - 18.0).abs() < 0.3, "air: {x}");
+    let (mut w, id) = world_with(vec![far(2.0)], vec![far(1.0)], 1, Some(walker()));
+    assert_eq!(w.puppet(id).unwrap().medium(), Medium::Land);
+    let x = walked(&mut w, id, 2.0);
+    assert!((24.0..=32.2).contains(&x), "land: {x}");
+}
+
+#[test]
+fn a_behavior_ability_change_that_removes_flying_puts_the_puppet_back_on_the_ground() {
+    let flyer = Motion {
+        abilities: MA_WALK | MA_FLY,
+        ..walker()
+    };
+    let (mut w, id) = world_with(vec![], vec![], 1, Some(flyer));
+    let puppet = w.puppet_mut(id).unwrap();
+    assert_eq!(puppet.medium(), Medium::Air);
+    puppet.actions.status.abilities = puppet.actions.status.abilities.changed(0, MA_FLY);
+    assert_eq!(puppet.medium(), Medium::Land);
+    assert_eq!(puppet.abilities(), MA_WALK);
+}
+
+fn at_difficulty(w: &mut GameplayWorld, level: Difficulty) {
+    w.set_spawn_effective(
+        Effective::new(DifficultyTable::PC.get(level), &CoopScaling::NONE, 1).expect("one player"),
+    );
+}
+
+#[test]
+fn the_difficulty_s_enemy_speed_scales_evil_puppets_only_and_not_those_that_opt_out() {
+    let at = |level, alignment, motion| {
+        let (mut w, id) = world_with(
+            vec![cb_band("Far", 500.0, 1.0, 1.0)],
+            vec![],
+            alignment,
+            motion,
+        );
+        at_difficulty(&mut w, level);
+        walked(&mut w, id, 2.0)
+    };
+    let base = at(Difficulty::Normal, 1, Some(walker()));
+    // Serious: x1.25 (`dif_fEnemySpeedMultiplier` of the PC table).
+    let serious = at(Difficulty::Serious, 1, Some(walker()));
+    assert!((serious / base - 1.25).abs() < 0.02, "{base} -> {serious}");
+    // Tourist x0.75.
+    let tourist = at(Difficulty::Tourist, 1, Some(walker()));
+    assert!((tourist / base - 0.75).abs() < 0.02, "{tourist}");
+    // A good-aligned behaviour, and a record that opts out, are not scaled.
+    let good = at(Difficulty::Serious, 0, Some(walker()));
+    assert!((good / base - 1.0).abs() < 0.02, "{good}");
+    let same = Motion {
+        same_velocity_all_difficulties: true,
+        ..walker()
+    };
+    let opted_out = at(Difficulty::Serious, 1, Some(same));
+    assert!((opted_out / base - 1.0).abs() < 0.02, "{opted_out}");
+}
+
+// ---- the real install -----------------------------------------------------------------------------
+
+/// Every distinct (parameter file, behaviour file, start state) the retail worlds place a puppet
+/// with, and how many placements each has.
+fn placed_triples(vfs: &dyn Vfs) -> std::collections::BTreeMap<(String, String, String), usize> {
+    use ss2_sim::record::MemberKey;
+    let mut out = std::collections::BTreeMap::new();
+    for level in &ss2_vfs::levels::discover_levels(vfs).unwrap() {
+        let Ok(bytes) = vfs.read(&level.wld) else {
+            continue;
+        };
+        let Ok(records) = ss2_sim::wld_records::world_records(&bytes) else {
+            continue;
+        };
+        for r in &records {
+            let text = |name: &str| match r.find(&MemberKey::named("SPuppetEntity", name)) {
+                Some(RecordValue::File(p) | RecordValue::Text(p)) => p.clone(),
+                _ => String::new(),
+            };
+            let ep = text("en_pppPuppetParams");
+            if !ep.is_empty() {
+                *out.entry((
+                    ep,
+                    text("en_pcbCharacterBehavior"),
+                    text("en_idDefaultState"),
+                ))
+                .or_default() += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Data-gated: the movement record of every placed enemy reads, the medium it answers is a medium
+/// its own behaviour has bands for (so no puppet loses its bands to the new rule), and the speeds
+/// it resolves are printed (land and air record, per file).
+#[test]
+fn every_placed_puppet_s_medium_has_bands_and_its_speeds_resolve() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let triples = placed_triples(&vfs);
+    let (mut with_motion, mut air, mut air_placements, mut without_bands) = (0, 0, 0, Vec::new());
+    let mut table = std::collections::BTreeMap::new();
+    for ((ep, cb, st), n) in &triples {
+        let Some(m) = Motion::read(&vfs, ep) else {
+            continue;
+        };
+        with_motion += 1;
+        let medium = m.medium(m.abilities);
+        let name = ep.rsplit('/').next().unwrap_or(ep).to_string();
+        let speed = |medium| {
+            m.nominal_speed(medium, 0.5)
+                .map_or("-".to_string(), |s| format!("{s:.2}"))
+        };
+        table.insert(
+            name.clone(),
+            format!(
+                "{:?} abil {:#x} medium {medium:?} speed(rnd .5) land {} air {} allowed angle {}",
+                m.model,
+                m.abilities & 0x3f,
+                speed(Medium::Land),
+                speed(Medium::Air),
+                m.allowed_angle,
+            ),
+        );
+        if medium == Medium::Air {
+            air += 1;
+            air_placements += n;
+        }
+        if cb.is_empty() {
+            continue;
+        }
+        let def = crate::behavior::load(&vfs, cb).unwrap();
+        if def.states.is_empty() {
+            continue;
+        }
+        let state = def.initial_state(if st.is_empty() { None } else { Some(st) });
+        let s = &def.states[state];
+        let any = Medium::ALL.iter().any(|&md| !s.bands(md).is_empty());
+        if any && s.bands(medium).is_empty() {
+            without_bands.push(format!("{name} {}", s.name));
+        }
+    }
+    for (name, row) in &table {
+        eprintln!("{name:<30} {row}");
+    }
+    eprintln!(
+        "{with_motion} of {} triples read a movement record; {air} are in the air medium \
+         ({air_placements} placements)",
+        triples.len()
+    );
+    assert!(
+        without_bands.is_empty(),
+        "puppets whose medium has no bands in their start state: {without_bands:?}"
+    );
+    // Worked numbers: Kleer walks 8.5..9.5 on land; the flying Kleer's land and air records are
+    // both 7; Dragon's air record is 120.
+    let read = |stem: &str| {
+        let path = triples
+            .keys()
+            .map(|(ep, _, _)| ep)
+            .find(|ep| ep.to_ascii_lowercase().ends_with(&format!("/{stem}.ep")))
+            .unwrap_or_else(|| panic!("no placed {stem}"));
+        Motion::read(&vfs, path).unwrap()
+    };
+    let kleer = read("kleer");
+    assert_eq!(kleer.nominal_speed(Medium::Land, 0.0), Some(8.5));
+    assert_eq!(kleer.nominal_speed(Medium::Land, 1.0), Some(9.5));
+    let dragon = read("dragon");
+    assert_eq!(dragon.medium(dragon.abilities), Medium::Air);
+    assert_eq!(dragon.nominal_speed(Medium::Air, 0.3), Some(120.0));
+    assert_eq!(dragon.nominal_speed(Medium::Land, 0.3), Some(12.0));
+    let harpy = read("harpy");
+    assert_eq!(harpy.medium(harpy.abilities), Medium::Air);
+    assert!(harpy.same_velocity_all_difficulties);
+    assert!(!kleer.same_velocity_all_difficulties);
+}

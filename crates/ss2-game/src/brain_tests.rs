@@ -89,7 +89,7 @@ fn index_of(brain: &PuppetBrain, class: &str) -> u32 {
 #[test]
 fn the_plan_walks_the_real_bands_of_the_current_state() {
     let brain = sample_brain();
-    let at = |d: Option<f32>, state: u16| plan(&brain, state, d, 8.0, 1.0, 0.9);
+    let at = |d: Option<f32>, state: u16| plan(&brain, state, d, 8.0, 1.0, 0.9, Medium::Land);
     let slash = at(Some(2.0), 0);
     let m = slash.matched.unwrap();
     assert_eq!(brain.def.area_name(m.id), Some("Slash"));
@@ -127,13 +127,13 @@ fn the_plan_walks_the_real_bands_of_the_current_state() {
 #[test]
 fn the_handlers_are_band_state_and_behavior_wide() {
     let brain = sample_brain();
-    let p = plan(&brain, 0, Some(2.0), 8.0, 1.0, 0.0);
+    let p = plan(&brain, 0, Some(2.0), 8.0, 1.0, 0.0, Medium::Land);
     let h = handlers(&brain, 0, &p);
     assert!(h.instance.is_none());
     assert!(h.band.is_some());
     assert!(h.state.is_some());
     assert!(h.behaviour.is_some());
-    let none = plan(&brain, 0, None, 8.0, 1.0, 0.0);
+    let none = plan(&brain, 0, None, 8.0, 1.0, 0.0, Medium::Land);
     assert!(handlers(&brain, 0, &none).band.is_none());
 }
 
@@ -251,17 +251,17 @@ fn the_next_think_follows_the_band_period() {
     let brain = sample_brain();
     let mut rng = ActionRng::for_key(1);
     // `Middle`: graph 3.0, randomiser 0.25, puppet rnd 0.9 -> 3.0 * (1 + 2 * 0.4 * 0.25) = 3.6.
-    let p = plan(&brain, 0, Some(30.0), 8.0, 1.0, 0.9);
+    let p = plan(&brain, 0, Some(30.0), 8.0, 1.0, 0.9, Medium::Land);
     let d = next_think(&p, 0.5, 0.9, &mut rng);
     assert!((d - 3.6).abs() < 1e-5, "{d}");
     // `Slash`: period 0 -> the engine's fastest rate.
-    let p = plan(&brain, 0, Some(2.0), 8.0, 1.0, 0.9);
+    let p = plan(&brain, 0, Some(2.0), 8.0, 1.0, 0.9, Medium::Land);
     assert_eq!(
         next_think(&p, 0.5, 0.9, &mut rng),
         crate::action_select::MIN_THINK_DELAY
     );
     // No band: 1 + u seconds, u a fresh draw.
-    let p = plan(&brain, 0, Some(900.0), 8.0, 1.0, 0.9);
+    let p = plan(&brain, 0, Some(900.0), 8.0, 1.0, 0.9, Medium::Land);
     let d = next_think(&p, -1.0, 0.9, &mut rng);
     assert!((1.0..2.0).contains(&d), "{d}");
 }

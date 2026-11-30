@@ -1,0 +1,275 @@
+//! A puppet's movement record and the multipliers of its movement step (roadmap T09-088; the
+//! turning half is T09-097): which of its environment records a puppet moves by, how fast it
+//! walks, and how the band's velocity adjuster and the mover's speed multiplier combine.
+//!
+//! Specs: `docs/re/brain-movement.md` sections 2.1, 2.3 and 3.4, `puppet-record-members.md`
+//! section 8, `puppet-legged-classes.md`, `puppet-vehicle-classes.md`. **Read in the decompiled
+//! game code** (no spec covers the movement step yet, T01-141/T01-142 are open): the legged
+//! puppet's environment-record choice and dip content, `GetCurrentVelocityMultiplier`,
+//! `GetCurrentNominalVelocity`, the legged `GetDeclaredNominalVelocity` and the aircraft's.
+//!
+//! ## The medium (`brain-movement.md` section 2.1)
+//!
+//! The band lookup asks the puppet for its medium. A legged puppet answers from its pose and the
+//! pose from its moving abilities: **`MA_FLY` set means the fly pose** (the movement step makes it
+//! so unconditionally), and the fly pose is the air medium **and** the air environment record
+//! (speed and turn rates); the swim and dive poses are water and need a fluid contact this engine
+//! does not model (**labelled stand-in**: never; none of the 381 bands is a water band); every
+//! other pose is land. An aircraft is always air. Everything else is land. The abilities are the
+//! `.ep`'s own, changed by whatever `CBAChangeMovingAbilities` did ([`crate::action_run::AbilityMask`]).
+//! In the retail data this agrees with the earlier stand-in ("a state with only air bands is air")
+//! for every one of the 178 distinct placed (parameter file, behaviour, state) triples, and now it
+//! is the puppet that decides: Dragon, ZumZum, Harpy, flying Kleer and the jet-pack soldier walk
+//! on their air record's speed, as the cut-down `.cb` bands (air bands only) imply.
+//!
+//! ## The speed
+//!
+//! A legged puppet's nominal speed is `SpeedMin + (SpeedMax - SpeedMin) x en_fRnd` of its current
+//! environment record; an aircraft's is `app_fMaxFrontVel`. What a mover steps by is that times
+//! `GetCurrentVelocityMultiplier`, **the product of five factors**: the band's
+//! `ava_fSpeedMultiplier` (`en_ava`), the mover's `mc_fSpeedMultiplier` (`en_fMoverMultiplier`,
+//! 1 when there is no mover), the puppet's own `en_fSpeedMultiplier` (1: only a local move or a
+//! patrol sets it), the picked tool's factor (1: this engine has no picked tools) and the
+//! **difficulty's `dif_fEnemySpeedMultiplier`**, which applies to a puppet whose behaviour is
+//! evil-aligned (`cb_baAligment` 1) and whose `.ep` does not set `ma_bSameVelocityAllDifficulties`.
+//! (`enemy-runtime-behavior.md` found no reader of that difficulty member; this is it.) The earlier
+//! "provisional product" of the two band-side multipliers was right as far as it went.
+//!
+//! The other four members of the band's velocity adjuster: acceleration and deceleration scale
+//! the motion joint's force (`GetCurrentAcceleration`/`Deceleration` = `en_ava` x the puppet's own
+//! multiplier x the record's number); this engine moves puppets kinematically at the wanted speed
+//! and has no joint, so they have no consumer (all 381 bands carry 1 for both, and for the two
+//! rotation multipliers). The rotation multipliers scale the turn rates (T09-097).
+
+use ss2_format_cb::{Medium, VelocityAdjuster};
+use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
+use ss2_vfs::{Vfs, VfsPath};
+
+/// `MA_WALK`.
+pub const MA_WALK: u32 = 1;
+/// `MA_FLY`: the puppet is in the fly pose.
+pub const MA_FLY: u32 = 2;
+/// `MA_SWIM`.
+pub const MA_SWIM: u32 = 4;
+/// `MA_CANSTRAFEH`.
+pub const MA_CAN_STRAFE_H: u32 = 8;
+/// `MA_CANMOVEBACKWARD`.
+pub const MA_CAN_MOVE_BACKWARD: u32 = 32;
+
+/// A pair of record members `Min`/`Max` (`CLPEnvironmentParams::GetInstanceMoveSpeed` and the
+/// rotation limit of the legged movement step both read `Min + (Max - Min) x en_fRnd`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Range {
+    /// The minimum.
+    pub min: f32,
+    /// The maximum.
+    pub max: f32,
+}
+
+impl Range {
+    /// `(max - min) x t + min`.
+    #[must_use]
+    pub fn blend(self, t: f32) -> f32 {
+        (self.max - self.min) * t + self.min
+    }
+}
+
+/// One of a legged puppet's three environment records (`SPuppetEnvironmentParams`): land, air,
+/// water, or the aircraft's single flight record.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Environment {
+    /// `pep_fAcceleration` (the motion joint's force per unit of mass).
+    pub acceleration: f32,
+    /// `pep_fDecceleration`.
+    pub deceleration: f32,
+    /// `pep_fSpeedMin`/`pep_fSpeedMax`: the per-puppet range of the nominal speed.
+    pub speed: Range,
+    /// `pep_fMovingRotationMin`/`Max`: turn rate in degrees per second while the puppet pushes
+    /// forward (T09-097).
+    pub moving_rotation: Range,
+    /// `pep_fStandingRotationMin`/`Max`: the same while it does not.
+    pub standing_rotation: Range,
+}
+
+/// The movement model of a puppet's `.ep` class (module docs: "The medium").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Model {
+    /// A walker (`SLeggedPuppetParams`, `SGenericLeggedPuppetParams`): three environment records.
+    Legged,
+    /// An aircraft (`SAircraftPuppetParams`): always air.
+    Aircraft,
+}
+
+/// What the movement step reads of a puppet's `.ep` (T09-088, T09-097).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Motion {
+    /// The movement model.
+    pub model: Model,
+    /// The land, air and water records (`lpp_pepLand`, `lpp_pepAir`, `lpp_pepWater`, in the order
+    /// the file stores them); an aircraft has only its air record.
+    pub environments: [Option<Environment>; 3],
+    /// `ma_maMovingAbilities` as the file stores it.
+    pub abilities: u32,
+    /// `ma_fAllowedHorAngleForMovingForward`, degrees: how far from its wanted direction a puppet
+    /// may face and still walk (T09-097).
+    pub allowed_angle: f32,
+    /// `ma_bSameVelocityAllDifficulties`.
+    pub same_velocity_all_difficulties: bool,
+}
+
+fn slot(medium: Medium) -> usize {
+    match medium {
+        Medium::Land => 0,
+        Medium::Air => 1,
+        Medium::Water => 2,
+    }
+}
+
+impl Motion {
+    /// The medium a puppet with the moving abilities `abilities` is in (module docs).
+    #[must_use]
+    pub fn medium(&self, abilities: u32) -> Medium {
+        match self.model {
+            Model::Aircraft => Medium::Air,
+            Model::Legged if abilities & MA_FLY != 0 => Medium::Air,
+            Model::Legged => Medium::Land,
+        }
+    }
+
+    /// The environment record the puppet moves by in `medium`.
+    #[must_use]
+    pub fn environment(&self, medium: Medium) -> Option<&Environment> {
+        self.environments[slot(medium)].as_ref()
+    }
+
+    /// `GetDeclaredNominalVelocity` for the puppet whose `en_fRnd` is `rnd`, in `medium`.
+    #[must_use]
+    pub fn nominal_speed(&self, medium: Medium, rnd: f32) -> Option<f32> {
+        self.environment(medium).map(|e| e.speed.blend(rnd))
+    }
+
+    /// Read the movement record from a parameter file's root; `None` for a class that does not
+    /// walk or fly by its own record (turrets, the player, ...).
+    #[must_use]
+    pub fn from_params(params: &EntityParams) -> Option<Self> {
+        let root = &params.root;
+        let class = params.class_chain.first().map_or("", String::as_str);
+        let moving = root
+            .members
+            .iter()
+            .filter_map(|m| m.value.as_object())
+            .find(|o| o.class == "SMovingAbilities");
+        let (abilities, allowed_angle, same) = moving.map_or((0, 180.0, false), |m| {
+            (
+                match m.get("SMovingAbilities", "ma_maMovingAbilities") {
+                    Some(ParamValue::Enum { value, .. }) => *value,
+                    Some(v) => v.as_i64().map_or(0, |i| i as u32),
+                    None => 0,
+                },
+                float(m, "SMovingAbilities", "ma_fAllowedHorAngleForMovingForward")
+                    .unwrap_or(180.0),
+                m.get("SMovingAbilities", "ma_bSameVelocityAllDifficulties")
+                    .and_then(ParamValue::as_i64)
+                    .is_some_and(|v| v != 0),
+            )
+        });
+        let (model, environments) = match class {
+            "SLeggedPuppetParams" | "SGenericLeggedPuppetParams" => {
+                let mut records = root
+                    .members
+                    .iter()
+                    .filter_map(|m| m.value.as_object())
+                    .filter(|o| o.class == "SPuppetEnvironmentParams")
+                    .map(environment_of);
+                let land = records.next()?;
+                (Model::Legged, [land, records.next()?, records.next()?])
+            }
+            "SAircraftPuppetParams" => {
+                let front = float(root, "SAircraftPuppetParams", "app_fMaxFrontVel")?;
+                let turn = float(root, "SAircraftPuppetParams", "app_fAngVelH")?;
+                let flight = Environment {
+                    acceleration: float(root, "SAircraftPuppetParams", "app_fFrontAcceleration")
+                        .unwrap_or(1.0),
+                    deceleration: float(root, "SAircraftPuppetParams", "app_fFrontDeceleration")
+                        .unwrap_or(1.0),
+                    speed: Range {
+                        min: front,
+                        max: front,
+                    },
+                    moving_rotation: Range {
+                        min: turn,
+                        max: turn,
+                    },
+                    standing_rotation: Range {
+                        min: turn,
+                        max: turn,
+                    },
+                };
+                (Model::Aircraft, [None, Some(flight), None])
+            }
+            _ => return None,
+        };
+        Some(Self {
+            model,
+            environments,
+            abilities,
+            allowed_angle,
+            same_velocity_all_difficulties: same,
+        })
+    }
+
+    /// Read the movement record of the parameter file at `path`.
+    #[must_use]
+    pub fn read(vfs: &dyn Vfs, path: &str) -> Option<Self> {
+        let path = VfsPath::new(path).ok()?;
+        let bytes = vfs.read(&path).ok()?;
+        Self::from_params(&EntityParams::from_bytes(&bytes).ok()?)
+    }
+}
+
+fn float(o: &ParamObject, owner: &str, name: &str) -> Option<f32> {
+    o.get(owner, name)
+        .and_then(ParamValue::as_f64)
+        .map(|v| v as f32)
+}
+
+fn environment_of(o: &ParamObject) -> Option<Environment> {
+    let f = |name: &str| float(o, "SPuppetEnvironmentParams", name);
+    Some(Environment {
+        acceleration: f("1")?,
+        deceleration: f("2")?,
+        speed: Range {
+            min: f("3")?,
+            max: f("4")?,
+        },
+        moving_rotation: Range {
+            min: f("5")?,
+            max: f("6")?,
+        },
+        standing_rotation: Range {
+            min: f("pep_fStandingRotationMin")?,
+            max: f("pep_fStandingRotationMax")?,
+        },
+    })
+}
+
+/// The factors of `GetCurrentVelocityMultiplier` that are the puppet's own, not the band's: the
+/// difficulty's enemy speed (module docs) and `en_fSpeedMultiplier` (1: nothing sets it here).
+/// `evil` is the behaviour's alignment being `BA_EVIL`; a puppet without a behaviour has none and
+/// is never scaled by the difficulty.
+#[must_use]
+pub fn puppet_speed_multiplier(motion: Option<&Motion>, evil: bool, difficulty: f32) -> f32 {
+    let same = motion.is_some_and(|m| m.same_velocity_all_difficulties);
+    if evil && !same { difficulty } else { 1.0 }
+}
+
+/// The band-side factor of `GetCurrentVelocityMultiplier`: `en_ava`'s speed multiplier times the
+/// mover's `mc_fSpeedMultiplier` (`mover` is 1 when there is no mover).
+#[must_use]
+pub fn band_speed_multiplier(ava: &VelocityAdjuster, mover: f32) -> f32 {
+    ava.speed * mover
+}
+
+#[cfg(test)]
+#[path = "motion_tests.rs"]
+mod tests;
