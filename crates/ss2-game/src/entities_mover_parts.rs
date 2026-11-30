@@ -1,0 +1,317 @@
+//! The placements a mover carries (roadmap T07-059, follow-up to T07-057): a lift's visible platform
+//! and its collision at their live placement.
+//!
+//! T07-057 made a mover's own placement follow its recorded motion path and every entity the data
+//! parents to it follow through the generic parent tree. The level scene, though, bakes each static
+//! model placement once (`ss2_world::load`), so what the player sees and stands on stayed at the
+//! default placement. The fix has three parts:
+//!
+//! - **Which placements.** [`mover_child_serials`] reads a level's records and returns the serial
+//!   (`CEntity.1`) of every static model entity whose chain of parents reaches an
+//!   `SAnimatedMoverEntity` (the parent may be another carried entity: a platform with a railing
+//!   parented to it is carried as a whole). The app takes exactly these placements out of the
+//!   baked batches and the static collision (`ss2_world::scene::LevelScene::detach_entities`,
+//!   `ss2-app`'s `GameData::load`).
+//! - **Where they are now.** [`GameplayWorld::register_mover_parts`] pairs each detached placement
+//!   with its entity (by serial) and remembers the entity's rest world placement, taken when the
+//!   level was spawned. A part's live matrix ([`GameplayWorld::mover_part_matrix`]) is the entity's
+//!   live world placement times the inverse of its rest one (how far the mover has carried it),
+//!   applied to the matrix the placement was baked with. That keeps the placement's own scale and
+//!   any small difference between the record's placement and the baked one out of the question:
+//!   only the motion is applied.
+//! - **What it collides with.** [`GameplayWorld::colliders`] adds boxes for every part that has collision
+//!   to the moving colliders, on [`Layers::PLATFORM`] (the layer the walking body collides with).
+//!   **Labelled simplification:** the physics world moves boxes, not triangle meshes, so each model's
+//!   collision mesh becomes a handful of boxes ([`ss2_world::solid_boxes::solid_boxes`]: the mesh cut
+//!   into a grid, each cell keeping the tight box of the geometry in it, neighbours merged), computed
+//!   once per model and moved by the part's live matrix (each box boxed again in world space, so a
+//!   turned platform gets boxes a little larger than itself). A hollow carried model stays hollow; a
+//!   curved surface is a staircase whose steps are at most a 24th of the model's longest side.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, Shape};
+use ss2_physics::spatial::Layers;
+use ss2_render_api::Aabb;
+use ss2_sim::{EntityId, Record, RecordValue, SpawnReport, Transform};
+use ss2_world::scene::{CollisionData, LevelScene};
+use ss2_world::solid_boxes::solid_boxes;
+
+use super::GameplayWorld;
+
+/// The class a mover is spawned from.
+const MOVER_CLASS: &str = "SAnimatedMoverEntity";
+/// The class of a static model placement.
+const STATIC_MODEL_CLASS: &str = "CStaticModelEntity";
+/// Collider ids of mover parts start here, far above the entity ids the doors use (`EntityId::to_u64`);
+/// part `i`'s box `b` is `PART_COLLIDER_BASE + i * BOXES_PER_PART + b`.
+const PART_COLLIDER_BASE: u64 = 1 << 62;
+/// The most boxes one part's model may become, and the id room each part has.
+const BOXES_PER_PART: u64 = 256;
+/// Grid cells along a carried model's longest side when its collision becomes boxes.
+const BOX_GRID_CELLS: usize = 24;
+/// A box that is flat (a floor is a plane) still gets this much half-thickness.
+const MIN_HALF_EXTENT: f32 = 0.02;
+
+/// The serial (`CEntity.1`) a record's entity has, when it has one.
+fn serial_of(record: &Record) -> Option<u32> {
+    record
+        .members
+        .iter()
+        .find(|m| m.owner == "CEntity" && m.name == "1")
+        .and_then(|m| match m.value {
+            RecordValue::Int(v) => u32::try_from(v).ok(),
+            _ => None,
+        })
+}
+
+/// For every static model record whose parents lead to a mover: its index in `records` and its serial.
+fn carried_static_models(records: &[Record]) -> Vec<(usize, u32)> {
+    let by_id: std::collections::BTreeMap<u32, &Record> =
+        records.iter().map(|r| (r.id, r)).collect();
+    let mut out = Vec::new();
+    for (index, record) in records.iter().enumerate() {
+        if record.class != STATIC_MODEL_CLASS {
+            continue;
+        }
+        let Some(serial) = serial_of(record) else {
+            continue;
+        };
+        // Walk up the parents; the bound keeps a (malformed) parent cycle from looping.
+        let mut up = record.parent;
+        let mut steps = 0;
+        while let Some(parent) = up.and_then(|p| by_id.get(&p)) {
+            if parent.class == MOVER_CLASS {
+                out.push((index, serial));
+                break;
+            }
+            steps += 1;
+            if steps > records.len() {
+                break;
+            }
+            up = parent.parent;
+        }
+    }
+    out
+}
+
+/// The serials (`CEntity.1`) of the static model entities a level's data parents to a mover, directly
+/// or through other parents: the placements a lift carries (module docs).
+#[must_use]
+pub fn mover_child_serials(records: &[Record]) -> BTreeSet<u32> {
+    carried_static_models(records)
+        .into_iter()
+        .map(|(_, serial)| serial)
+        .collect()
+}
+
+/// A carried entity and where it stood when the level was spawned.
+#[derive(Clone, Copy, Debug)]
+struct Carried {
+    entity: EntityId,
+    /// The inverse of its rest world placement.
+    rest_inverse: Mat4,
+}
+
+/// One detached placement (module docs).
+#[derive(Clone, Debug)]
+struct MoverPart {
+    /// The entity that carries it, `None` when the level has no entity with its serial (it then stays
+    /// where it was baked).
+    carried: Option<Carried>,
+    /// The matrix the placement was baked with.
+    baked: Mat4,
+    /// The boxes that stand for its collision mesh in the model's own space; empty when it does not
+    /// collide (shared by every placement of a model).
+    boxes: Arc<[Aabb]>,
+}
+
+/// What [`GameplayWorld`] keeps for the placements movers carry.
+#[derive(Clone, Debug, Default)]
+pub(super) struct MoverParts {
+    /// Every carried static model entity by serial, from the level's records.
+    carried: std::collections::BTreeMap<u32, Carried>,
+    /// The detached placements, in the order [`GameplayWorld::register_mover_parts`] got them: the
+    /// scene's static ones, then its animated ones.
+    parts: Vec<MoverPart>,
+}
+
+/// A rigid placement as a matrix.
+fn matrix_of(t: &Transform) -> Mat4 {
+    let rotation = Quat::from_array(t.rotation);
+    let rotation = if rotation.is_finite() && rotation.length_squared() > 1e-12 {
+        rotation.normalize()
+    } else {
+        Quat::IDENTITY
+    };
+    Mat4::from_rotation_translation(rotation, Vec3::from_array(t.translation))
+}
+
+impl GameplayWorld {
+    /// Record which spawned static model entities a mover carries and where each one stands now (their
+    /// rest placement; module docs). Called at the end of [`Self::spawn_records`].
+    pub(super) fn collect_mover_children(&mut self, records: &[Record], report: &SpawnReport) {
+        self.mover_parts.carried.clear();
+        for (index, serial) in carried_static_models(records) {
+            let Some(&(_, Some(entity))) = report.entities.get(index) else {
+                continue;
+            };
+            let Ok(rest) = self.model.world_transform(entity) else {
+                continue;
+            };
+            self.mover_parts.carried.insert(
+                serial,
+                Carried {
+                    entity,
+                    rest_inverse: matrix_of(&rest).inverse(),
+                },
+            );
+        }
+    }
+
+    /// Take over the placements `scene` has detached ([`LevelScene::movable`]): from now on they follow
+    /// their mover ([`Self::mover_part_matrix`]) and the ones with collision are moving colliders
+    /// ([`Self::colliders`]). Call it after [`Self::spawn_level`]; a second call replaces the first.
+    pub fn register_mover_parts(&mut self, scene: &LevelScene) {
+        let mut parts = Vec::with_capacity(scene.movable.len());
+        // One decomposition per model, however many placements use it.
+        let mut cache: BTreeMap<(bool, u32), Arc<[Aabb]>> = BTreeMap::new();
+        let mut boxes_of = |animated: bool, model: u32, collision: Option<&CollisionData>| {
+            cache
+                .entry((animated, model))
+                .or_insert_with(|| {
+                    collision
+                        .map(|c| solid_boxes(c, BOX_GRID_CELLS, BOXES_PER_PART as usize).into())
+                        .unwrap_or_default()
+                })
+                .clone()
+        };
+        let mut part = |entity: Option<u32>, baked: Mat4, boxes: Arc<[Aabb]>| {
+            let carried = entity
+                .and_then(|s| self.mover_parts.carried.get(&s))
+                .copied();
+            parts.push(MoverPart {
+                carried,
+                baked,
+                boxes,
+            });
+        };
+        for inst in &scene.movable.instances {
+            let collision = scene
+                .models
+                .get(inst.model as usize)
+                .and_then(|m| m.collision.as_ref())
+                .filter(|_| inst.collidable);
+            let boxes = boxes_of(false, inst.model, collision);
+            part(inst.entity, inst.transform.matrix(), boxes);
+        }
+        for inst in &scene.movable.skinned_instances {
+            let collision = scene
+                .skinned_models
+                .get(inst.model as usize)
+                .and_then(|m| m.collision.as_ref())
+                .filter(|_| inst.collidable);
+            let boxes = boxes_of(true, inst.model, collision);
+            part(inst.entity, inst.transform.matrix(), boxes);
+        }
+        self.mover_parts.parts = parts;
+    }
+
+    /// Start every mover's animation looping and run the mechanisms for `seconds` in steps of at most a
+    /// thirtieth of a second (a diagnostic, `ss2-app --level NAME --screenshot OUT --at S`: it shows where a
+    /// level's lifts are some time into their motion; nothing in play calls it).
+    pub fn play_all_movers(&mut self, seconds: f32) {
+        let ids: Vec<EntityId> = self.movers().map(|(id, _)| id).collect();
+        for id in ids {
+            let len = self.mover_anim_len(id);
+            self.mover_play_loop(id, len);
+        }
+        let mut left = seconds.max(0.0);
+        while left > 0.0 {
+            let dt = left.min(1.0 / 30.0);
+            self.think_mechanisms(dt);
+            left -= dt;
+        }
+    }
+
+    /// How many detached placements [`Self::register_mover_parts`] took over.
+    #[must_use]
+    pub fn mover_part_count(&self) -> usize {
+        self.mover_parts.parts.len()
+    }
+
+    /// How many of them have an entity that carries them (the rest never move).
+    #[must_use]
+    pub fn mover_parts_carried(&self) -> usize {
+        self.mover_parts
+            .parts
+            .iter()
+            .filter(|p| p.carried.is_some())
+            .count()
+    }
+
+    /// How many static model entities of the level a mover carries (a count of the data, whether or not
+    /// the scene detached their placements).
+    #[must_use]
+    pub fn mover_carried_entities(&self) -> usize {
+        self.mover_parts.carried.len()
+    }
+
+    /// The model-to-world matrix of detached placement `index` (the scene's static ones in order, then its
+    /// animated ones) right now: the matrix it was baked with, moved by however far its mover has carried
+    /// it. Falls back to the baked matrix for a placement nothing carries, and to the identity for an index
+    /// out of range.
+    #[must_use]
+    pub fn mover_part_matrix(&self, index: usize) -> Mat4 {
+        let Some(part) = self.mover_parts.parts.get(index) else {
+            return Mat4::IDENTITY;
+        };
+        let Some(carried) = part.carried else {
+            return part.baked;
+        };
+        match self.model.world_transform(carried.entity) {
+            Ok(live) => matrix_of(&live) * carried.rest_inverse * part.baked,
+            Err(_) => part.baked,
+        }
+    }
+
+    /// The boxes of every detached placement that collides, at its live placement (module docs, the
+    /// labelled simplification), for [`Self::colliders`].
+    pub(super) fn mover_part_colliders(&self) -> impl Iterator<Item = DynamicCollider> + '_ {
+        self.mover_parts
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| !part.boxes.is_empty())
+            .flat_map(|(index, part)| {
+                let matrix = self.mover_part_matrix(index);
+                part.boxes.iter().enumerate().map(move |(b, local)| {
+                    let mut world = local.transformed(matrix);
+                    // A floor is a plane: it gets its thickness below it, so what is stood on stays where
+                    // the mesh puts it.
+                    world.min.y = world.min.y.min(world.max.y - 2.0 * MIN_HALF_EXTENT);
+                    DynamicCollider {
+                        id: ColliderId(
+                            PART_COLLIDER_BASE + index as u64 * BOXES_PER_PART + b as u64,
+                        ),
+                        layers: Layers::PLATFORM,
+                        shape: Shape::Box {
+                            half_extents: world.half_extents().max(Vec3::new(
+                                MIN_HALF_EXTENT,
+                                0.0,
+                                MIN_HALF_EXTENT,
+                            )),
+                        },
+                        position: world.center(),
+                        material: PhysMaterialId::default(),
+                    }
+                })
+            })
+    }
+}
+
+#[cfg(test)]
+#[path = "entities_mover_parts_tests.rs"]
+mod tests;

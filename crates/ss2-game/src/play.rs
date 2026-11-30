@@ -284,6 +284,9 @@ impl PlaySession {
         wld_bytes: &[u8],
     ) -> Result<SpawnReport, GameplayError> {
         let report = self.gameplay.spawn_level(wld_bytes)?;
+        // T07-059: the placements the scene detached for the movers carry their own collision, at their
+        // live placement, as moving colliders from here on (instead of the static world).
+        self.gameplay.register_mover_parts(&self.scene);
         self.physics.set_dynamic(self.gameplay.colliders());
         match ss2_world::nav::NavGraph::from_wld_bytes(wld_bytes) {
             Ok(nav) => self.gameplay.set_nav_graph(nav),

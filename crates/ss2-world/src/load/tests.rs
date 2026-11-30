@@ -1358,6 +1358,12 @@ fn a_world_places_one_model_twice_once_mirrored() {
     assert!(a.collidable && !b.collidable);
     assert_eq!(b.transform.translation, Vec3::new(0.0, 0.0, -5.0));
     assert_eq!(b.transform.scale, Vec3::ONE);
+    // Each placement carries its entity's serial, so the game can find the ones a mover carries (T07-059).
+    assert!(a.entity.is_some() && b.entity.is_some() && a.entity != b.entity);
+    assert!(
+        scene.movable.is_empty(),
+        "nothing is detached by the loader"
+    );
 
     let model = &scene.models[0];
     assert_eq!(model.parts.len(), 1);

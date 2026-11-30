@@ -26,6 +26,12 @@ impl Layers {
     pub const ALL: Self = Self(u32::MAX);
     /// No layer.
     pub const NONE: Self = Self(0);
+    /// Living bodies and swinging doors: things a shot hits but a walking body does not (yet) collide with
+    /// (roadmap T07-059/T07-056).
+    pub const BODY: Self = Self(1);
+    /// Moving platforms (a lift's platform, a gondola): the one kind of moving collider the walking body
+    /// collides with besides the static world ([`crate::controller::Walker`]'s casts use this mask).
+    pub const PLATFORM: Self = Self(1 << 1);
 
     /// The single layer `n` (0 to 31); a larger number is no layer.
     pub fn bit(n: u32) -> Self {

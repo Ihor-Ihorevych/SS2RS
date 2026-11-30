@@ -14,6 +14,8 @@
 //! assert!(room.bounds().unwrap().max.y > start.position.y);
 //! ```
 
+use std::collections::BTreeSet;
+
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_core::{Error, Result};
 use ss2_render_api::scene_data::{
@@ -45,6 +47,18 @@ pub struct CollisionData {
     pub from_collision_mesh: bool,
 }
 
+impl CollisionData {
+    /// The box around every vertex, in the model's own space; `None` without vertices.
+    pub fn bounds(&self) -> Option<Aabb> {
+        let first = *self.positions.first()?;
+        let (min, max) = self
+            .positions
+            .iter()
+            .fold((first, first), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        Some(Aabb::new(min, max))
+    }
+}
+
 /// A model that instances place: its drawable parts and, optionally, its collision.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelData {
@@ -70,6 +84,10 @@ pub struct Instance {
     /// This placement's own lightmap: an index into [`LevelScene::textures`], drawn with the lightmap UVs of the
     /// model's parts ([`MeshData::lightmap_uvs`]); `None`: not lightmapped (RFC 0013 amendment 2).
     pub lightmap: Option<u32>,
+    /// The serial (`CEntity.1`) of the world entity this placement is, when it comes from one (the loader sets it
+    /// on every placement of a world; procedural geometry has none). It is how the game finds a placement it
+    /// moves ([`LevelScene::detach_entities`], roadmap T07-059).
+    pub entity: Option<u32>,
 }
 
 /// One drawable piece of an animated model: a skinned mesh with one material (RFC 0013 amendment 8).
@@ -378,6 +396,8 @@ pub struct SkinnedInstance {
     /// model's parts ([`SkinnedPart::mesh`]'s `lightmap_uvs`); `None`: not lightmapped, with the rules of
     /// [`Instance::lightmap`] (RFC 0013 amendment 10, T04-047).
     pub lightmap: Option<u32>,
+    /// The world entity's serial, with the rules of [`Instance::entity`].
+    pub entity: Option<u32>,
 }
 
 /// A place a player can start.
@@ -443,6 +463,34 @@ pub struct LevelScene {
     pub skinned_models: Vec<SkinnedModelData>,
     /// Placed animated models: drawn skinned and posed every frame by the app; they are not in `instances`.
     pub skinned_instances: Vec<SkinnedInstance>,
+    /// Placements the game moves while it plays (a lift's platform: roadmap T07-059), taken out of `instances` and
+    /// `skinned_instances` by [`LevelScene::detach_entities`]: the baked batches and the static collision of
+    /// everything else never contain them, the app draws them at their live placement and the game collides them
+    /// there. Empty as loaded.
+    pub movable: MovablePlacements,
+}
+
+/// The placements [`LevelScene::detach_entities`] took out of a scene so the game can move them (roadmap T07-059).
+/// Each keeps the transform it was baked with (the rest placement); the models, materials and textures they name
+/// are the scene's own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MovablePlacements {
+    /// Static placements, in the order they had in [`LevelScene::instances`].
+    pub instances: Vec<Instance>,
+    /// Animated placements, in the order they had in [`LevelScene::skinned_instances`].
+    pub skinned_instances: Vec<SkinnedInstance>,
+}
+
+impl MovablePlacements {
+    /// How many placements there are, static and animated.
+    pub fn len(&self) -> usize {
+        self.instances.len() + self.skinned_instances.len()
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 /// One bloom volume (`docs/re/environment.md`, "Bloom"): a box like a haze's, fading in over `fade_margin` as the eye
@@ -638,6 +686,28 @@ pub struct LoadProgress {
 }
 
 impl LevelScene {
+    /// Take every placement whose entity serial is in `serials` out of [`LevelScene::instances`] and
+    /// [`LevelScene::skinned_instances`] and keep it in [`LevelScene::movable`] (roadmap T07-059): the game moves
+    /// these, so they must neither be baked into the static batches nor into the static collision
+    /// ([`crate::collision::build_static`] reads only the two lists). The relative order of the rest is kept.
+    /// Returns how many placements were taken, static and animated.
+    pub fn detach_entities(&mut self, serials: &BTreeSet<u32>) -> usize {
+        let wanted = |entity: Option<u32>| entity.is_some_and(|e| serials.contains(&e));
+        let (taken, kept): (Vec<Instance>, Vec<Instance>) = std::mem::take(&mut self.instances)
+            .into_iter()
+            .partition(|i| wanted(i.entity));
+        self.instances = kept;
+        let (taken_skinned, kept_skinned): (Vec<SkinnedInstance>, Vec<SkinnedInstance>) =
+            std::mem::take(&mut self.skinned_instances)
+                .into_iter()
+                .partition(|i| wanted(i.entity));
+        self.skinned_instances = kept_skinned;
+        let n = taken.len() + taken_skinned.len();
+        self.movable.instances.extend(taken);
+        self.movable.skinned_instances.extend(taken_skinned);
+        n
+    }
+
     /// Check every index and value: the renderer and the collision builder may then trust it.
     ///
     /// # Errors
@@ -686,7 +756,12 @@ impl LevelScene {
                 }
             }
         }
-        for (i, inst) in self.instances.iter().enumerate() {
+        for (i, inst) in self
+            .instances
+            .iter()
+            .chain(&self.movable.instances)
+            .enumerate()
+        {
             if inst.model as usize >= self.models.len() {
                 return bad(format!(
                     "instance {i} names model {} of {}",
@@ -834,7 +909,12 @@ impl LevelScene {
                 }
             }
         }
-        for (i, inst) in self.skinned_instances.iter().enumerate() {
+        for (i, inst) in self
+            .skinned_instances
+            .iter()
+            .chain(&self.movable.skinned_instances)
+            .enumerate()
+        {
             if inst.model as usize >= self.skinned_models.len() {
                 return bad(format!(
                     "skinned instance {i} names model {} of {}",
@@ -940,7 +1020,7 @@ impl LevelScene {
     /// The world-space box around every instance; `None` without instances or meshes.
     pub fn bounds(&self) -> Option<Aabb> {
         let mut out: Option<Aabb> = None;
-        for inst in &self.instances {
+        for inst in self.instances.iter().chain(&self.movable.instances) {
             let Some(model) = self.models.get(inst.model as usize) else {
                 continue;
             };
@@ -954,7 +1034,11 @@ impl LevelScene {
                 }
             }
         }
-        for inst in &self.skinned_instances {
+        for inst in self
+            .skinned_instances
+            .iter()
+            .chain(&self.movable.skinned_instances)
+        {
             let Some(b) = self
                 .skinned_models
                 .get(inst.model as usize)
@@ -998,6 +1082,7 @@ impl LevelScene {
             },
             collidable: true,
             lightmap: None,
+            entity: None,
         };
         let id = Quat::IDENTITY;
         let ramp = 20f32.to_radians();
@@ -1076,6 +1161,7 @@ impl LevelScene {
             blooms: vec![TEST_BLOOM],
             skinned_models: Vec::new(),
             skinned_instances: Vec::new(),
+            movable: MovablePlacements::default(),
         }
     }
 
@@ -1092,6 +1178,7 @@ impl LevelScene {
             collidable: true,
             animation: AnimationPlayer::looping(0, 0.0),
             lightmap: None,
+            entity: None,
         });
         room
     }
@@ -1507,6 +1594,40 @@ mod tests {
     }
 
     #[test]
+    fn detaching_entities_moves_their_placements_out_of_the_baked_lists() {
+        let mut room = LevelScene::test_room_animated();
+        let (statics, skinned) = (room.instances.len(), room.skinned_instances.len());
+        let before = room.bounds().unwrap();
+        room.instances[5].entity = Some(7);
+        room.instances[6].entity = Some(8);
+        room.skinned_instances[0].entity = Some(9);
+        let wanted: BTreeSet<u32> = [7, 9, 99].into_iter().collect();
+        assert_eq!(
+            room.detach_entities(&wanted),
+            2,
+            "only placements that exist"
+        );
+        assert_eq!(room.instances.len(), statics - 1);
+        assert!(room.skinned_instances.is_empty() && skinned == 1);
+        assert_eq!(room.movable.instances.len(), 1);
+        assert_eq!(room.movable.skinned_instances.len(), 1);
+        assert_eq!(room.movable.len(), 2);
+        // The rest keeps its order and the detached ones keep what they were baked with.
+        assert_eq!(room.instances[5].entity, Some(8));
+        assert_eq!(room.movable.instances[0].entity, Some(7));
+        room.validate().unwrap();
+        assert_eq!(
+            room.bounds().unwrap(),
+            before,
+            "the bounds still cover them"
+        );
+        assert_eq!(room.detach_entities(&wanted), 0, "nothing left to take");
+        // A broken detached placement is found by the validation too.
+        room.movable.instances[0].model = 99;
+        assert!(room.validate().is_err());
+    }
+
+    #[test]
     fn bounds_cover_every_instance_and_an_empty_level_has_none() {
         let mut room = LevelScene::test_room();
         let before = room.bounds().unwrap();
@@ -1515,6 +1636,7 @@ mod tests {
             transform: Transform::from_translation(Vec3::new(100.0, 5.0, 0.0)),
             collidable: false,
             lightmap: None,
+            entity: None,
         });
         let after = room.bounds().unwrap();
         assert!(after.max.x >= 100.5 && after.min == before.min);
