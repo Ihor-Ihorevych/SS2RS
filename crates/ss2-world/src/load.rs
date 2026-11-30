@@ -519,7 +519,7 @@ fn scene_of_world(
                 let built = match world.embedded_model(*id).map(|e| &e.model) {
                     // A model stored in the world names its bones through the world's
                     // identifier table, so it is drawn static (module docs, "Animated models").
-                    Some(Ok(model)) => loader.model_parts(&name, model, collide, lit, false),
+                    Some(Ok(model)) => loader.model_parts(&name, model, &[], collide, lit, false),
                     Some(Err(why)) => Err(why.clone()),
                     None => Err("the world did not read it".to_string()),
                 };
@@ -1048,16 +1048,22 @@ impl Loader<'_> {
     ) -> std::result::Result<Built, String> {
         let bytes = self.vfs.read(path).map_err(|e| e.to_string())?;
         let model = Model::from_bytes(&bytes).map_err(|e| e.to_string())?;
-        self.model_parts(path.as_str(), &model, collide, lit, true)
+        // The file's identifier table: an embedded mesh's bone palette names its bones through it
+        // (`skin::skinned_parts`).
+        let idents = file_idents(&bytes);
+        self.model_parts(path.as_str(), &model, &idents, collide, lit, true)
     }
 
     /// Build a read model (from a `.mdl` file or embedded in the world); `name` names it in
     /// [`ModelData::name`] and in messages. With `animate`, a model with a skeleton, skinned
-    /// surfaces and animations is also built animated ([`Built::skinned`]).
+    /// surfaces and animations is also built animated ([`Built::skinned`]); `idents` is the
+    /// identifier table of the file `model` was read from, through which an embedded mesh's bone
+    /// palette names its bones (an external mesh uses its own file's).
     fn model_parts(
         &mut self,
         name: &str,
         model: &Model,
+        idents: &[String],
         collide: bool,
         lit: usize,
         animate: bool,
@@ -1071,6 +1077,7 @@ impl Loader<'_> {
                         name,
                         model,
                         mesh,
+                        idents,
                         &lookup,
                         &built.model,
                         built.lightmap_stream,
@@ -1084,7 +1091,7 @@ impl Loader<'_> {
                     .vfs
                     .read(&bmf)
                     .map_err(|e| format!("mesh `{}`: {e}", bmf.as_str()))?;
-                let (mesh, materials, problems) =
+                let (mesh, materials, problems, mesh_idents) =
                     read_bmf(&bytes).map_err(|e| format!("mesh `{}`: {e}", bmf.as_str()))?;
                 for p in problems {
                     self.skip(format!(
@@ -1104,6 +1111,7 @@ impl Loader<'_> {
                         name,
                         model,
                         &mesh,
+                        &mesh_idents,
                         &lookup,
                         &built.model,
                         built.lightmap_stream,
@@ -1212,12 +1220,15 @@ impl Loader<'_> {
     /// `stat`'s chosen lightmap stream (`build`'s `lightmap_stream`, T04-047): every animated part gets lightmap
     /// UVs from the same position, so a lit placement of this model gets its lightmap exactly when a static
     /// placement of it would. A model that has what it takes but whose skeleton or animations cannot be used gets
-    /// a skipped line.
+    /// a skipped line. `idents` is the identifier table of the file `mesh` was read from: the
+    /// palette entries of its surfaces name their bones through it (`skin::skinned_parts`).
+    #[allow(clippy::too_many_arguments)]
     fn skinned<'m>(
         &mut self,
         name: &str,
         model: &Model,
         mesh: &Mesh,
+        idents: &[String],
         embedded: &dyn Fn(u32) -> Option<&'m Material>,
         stat: &ModelData,
         lightmap_stream: Option<usize>,
@@ -1280,7 +1291,7 @@ impl Loader<'_> {
             })
             .collect();
         let (parts, left_out, dropped) =
-            skin::skinned_parts(&lod.surfaces, &skeleton, lightmap_stream, |i| {
+            skin::skinned_parts(&lod.surfaces, &skeleton, idents, lightmap_stream, |i| {
                 self.material(materials[i].as_ref())
             });
         for e in left_out {
@@ -1377,7 +1388,7 @@ impl Loader<'_> {
                 return None;
             }
         };
-        match self.model_parts(raw, &model, false, 0, false) {
+        match self.model_parts(raw, &model, &[], false, 0, false) {
             Ok(built) => Some(built.model),
             Err(e) => {
                 self.skip(format!("attachment `{raw}` (used by `{user}`): {e}"));
@@ -1773,7 +1784,18 @@ fn collision_of(lod: &Lod) -> CollisionData {
 
 /// Read a `.bmf` file: its mesh, the presets embedded in it that its surfaces name (sorted by
 /// id), and a line for each preset that could not be read.
-fn read_bmf(bytes: &[u8]) -> Result<(Mesh, Vec<Material>, Vec<String>)> {
+/// The identifier table of the CTSEMETA file `bytes` (`docs/re/ctsemeta-container.md`); empty when it cannot be
+/// parsed (the reader of the file itself reports why).
+fn file_idents(bytes: &[u8]) -> Vec<String> {
+    ss2_meta::Container::parse(bytes)
+        .map(|c| c.idents.iter().map(|i| i.to_string()).collect())
+        .unwrap_or_default()
+}
+
+/// A `.bmf` file's mesh, its embedded material presets, problems with those, and the file's identifier table (its
+/// bone palettes name their bones through it, `skin::skinned_parts`).
+#[allow(clippy::type_complexity)]
+fn read_bmf(bytes: &[u8]) -> Result<(Mesh, Vec<Material>, Vec<String>, Vec<String>)> {
     let container = ss2_meta::Container::parse(bytes)?;
     if container.header.format_version != 8 {
         return Err(Error::invalid(
@@ -1808,7 +1830,8 @@ fn read_bmf(bytes: &[u8]) -> Result<(Mesh, Vec<Material>, Vec<String>)> {
             Err(e) => problems.push(format!("preset {id}: {e}")),
         }
     }
-    Ok((mesh, materials, problems))
+    let idents = container.idents.iter().map(|i| i.to_string()).collect();
+    Ok((mesh, materials, problems, idents))
 }
 
 /// Convert a decoded `.tex` into [`TextureData`], keeping both sides at most `max` (0 counts as

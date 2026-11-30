@@ -135,17 +135,28 @@ pub(super) fn is_skinned(surface: &Surface) -> bool {
         && !surface.bone_palette.is_empty()
 }
 
-/// For each palette slot of `surface`, the index of its bone in `skeleton`: palette entries are bone ids of the
-/// skeleton's first level of detail (`docs/re/mdl.md`, "Bone palettes in models"); an entry that is no bone of it is
-/// "no bone" (reader invariant 4), `None`.
-fn palette_joints(surface: &Surface, skeleton: &SkeletonData) -> Vec<Option<u16>> {
+/// For each palette slot of `surface`, the index of its bone in `skeleton`. A palette entry is an `IDENT` of the file
+/// the mesh was read from, so it names its bone through that file's own identifier table, `idents` (the same rule
+/// as an animation track's target, `docs/re/ans.md`, "Target ids"): a standalone `.bmf` numbers its identifiers
+/// alphabetically, so its ids are no bone ids of a skeleton from another file. An entry whose name is a bone of
+/// `skeleton` is that bone; otherwise the entry is taken as a bone id of the skeleton's first level of detail
+/// (`docs/re/mdl.md`, "Bone palettes in models": a mesh embedded with its skeleton shares one identifier table, where
+/// both readings agree). An entry that is neither is "no bone" (reader invariant 4), `None`.
+fn palette_joints(
+    surface: &Surface,
+    skeleton: &SkeletonData,
+    idents: &[String],
+) -> Vec<Option<u16>> {
     surface
         .bone_palette
         .iter()
         .map(|id| {
-            u32::try_from(*id)
+            let by_name = usize::try_from(*id)
                 .ok()
-                .and_then(|id| skeleton.index_of(id))
+                .and_then(|i| idents.get(i))
+                .and_then(|name| skeleton.index_of_name(name));
+            by_name
+                .or_else(|| u32::try_from(*id).ok().and_then(|id| skeleton.index_of(id)))
                 .and_then(|i| u16::try_from(i).ok())
         })
         .collect()
@@ -156,17 +167,18 @@ fn palette_joints(surface: &Surface, skeleton: &SkeletonData) -> Vec<Option<u16>
 /// (the loader's module docs, "Lightmaps": the same rule as a static mesh's). Weights are the stored bytes over 255
 /// (the renderer normalises them); a weight whose palette slot is no bone of the skeleton, or a surface without
 /// skinning, gets weight 0, so such vertices stay at their bind position. Returns how many weights were dropped for
-/// want of a bone.
+/// want of a bone. `idents` is the identifier table of the file the mesh was read from ([`palette_joints`]).
 pub(super) fn append_skinned_surface(
     mesh: &mut SkinnedMeshData,
     surface: &Surface,
     uv_map: Option<u32>,
     lightmap_stream: Option<usize>,
     skeleton: &SkeletonData,
+    idents: &[String],
 ) -> usize {
     let base = u32::try_from(mesh.vertices.len()).unwrap_or(u32::MAX);
     let joints = if is_skinned(surface) {
-        palette_joints(surface, skeleton)
+        palette_joints(surface, skeleton, idents)
     } else {
         Vec::new()
     };
@@ -237,10 +249,12 @@ pub(super) fn append_skinned_surface(
 /// The skinned parts of one level of detail's `surfaces`, one per material: `material_of(i)` gives surface `i`'s scene
 /// material and base-colour UV map. With `lightmap_stream`, every part also gets lightmap UVs from that position
 /// (the loader's module docs, "Lightmaps"; chosen by `lightmap::choose`, the same rule as a static mesh's). Parts
-/// that are empty or fail validation are left out (their errors returned).
+/// that are empty or fail validation are left out (their errors returned). `idents` is the identifier table of the
+/// file `surfaces` were read from: palette entries name their bones through it ([`palette_joints`]).
 pub(super) fn skinned_parts(
     surfaces: &[Surface],
     skeleton: &SkeletonData,
+    idents: &[String],
     lightmap_stream: Option<usize>,
     mut material_of: impl FnMut(usize) -> (u32, Option<u32>),
 ) -> (Vec<SkinnedPart>, Vec<String>, usize) {
@@ -267,6 +281,7 @@ pub(super) fn skinned_parts(
             uv_map,
             lightmap_stream,
             skeleton,
+            idents,
         );
     }
     let mut kept = Vec::with_capacity(parts.len());
@@ -414,7 +429,7 @@ mod tests {
         let s = skeleton();
         // Palette slot 0 is bone id 2 (index 1), slot 1 is bone id 9: no bone.
         let (parts, left_out, dropped) =
-            skinned_parts(&[surface(vec![2, 9])], &s, None, |_| (3, None));
+            skinned_parts(&[surface(vec![2, 9])], &s, &[], None, |_| (3, None));
         assert!(left_out.is_empty());
         assert_eq!(dropped, 1);
         let mesh = &parts[0].mesh;
@@ -430,9 +445,40 @@ mod tests {
         let mut plain = surface(Vec::new());
         plain.bone_weights = None;
         assert!(!is_skinned(&plain));
-        let (parts, _, dropped) = skinned_parts(&[plain], &s, None, |_| (0, None));
+        let (parts, _, dropped) = skinned_parts(&[plain], &s, &[], None, |_| (0, None));
         assert_eq!(dropped, 0);
         assert!(parts[0].mesh.vertices.iter().all(|v| v.weights == [0.0; 4]));
+    }
+
+    #[test]
+    fn palette_entries_name_their_bones_through_the_mesh_file_s_own_identifiers() {
+        // A standalone `.bmf`'s identifier table is its own (here alphabetical): entry 1 is "Tip" and entry 2 is
+        // "Root", the reverse of the skeleton's bone ids (Root = 1, Tip = 2). Entry 3 names no bone and is no bone
+        // id either.
+        let s = skeleton();
+        let idents: Vec<String> = ["", "Tip", "Root", "Elsewhere"]
+            .iter()
+            .map(|n| (*n).to_string())
+            .collect();
+        let mut surf = surface(vec![1, 2, 3]);
+        surf.bone_weights = Some(vec![[255, 0, 0, 0]; 3]);
+        surf.bone_indices = Some(vec![[0, 0, 0, 0], [1, 0, 0, 0], [2, 0, 0, 0]]);
+        let (parts, _, dropped) = skinned_parts(&[surf], &s, &idents, None, |_| (0, None));
+        let v = &parts[0].mesh.vertices;
+        // Slot 0 = identifier 1 = "Tip": bone index 1, not bone id 1 ("Root", index 0).
+        assert_eq!((v[0].joints[0], v[0].weights[0]), (1, 1.0));
+        // Slot 1 = identifier 2 = "Root": bone index 0, not bone id 2 ("Tip", index 1).
+        assert_eq!((v[1].joints[0], v[1].weights[0]), (0, 1.0));
+        // Slot 2 = identifier 3: no bone by name, and bone id 3 is none either.
+        assert_eq!(v[2].weights, [0.0; 4]);
+        assert_eq!(dropped, 1);
+        // Without an identifier table (or a name that is no bone), entries are bone ids, as before.
+        let mut surf = surface(vec![1, 2]);
+        surf.bone_weights = Some(vec![[255, 0, 0, 0]; 3]);
+        surf.bone_indices = Some(vec![[0, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]]);
+        let (parts, _, _) = skinned_parts(&[surf], &s, &[], None, |_| (0, None));
+        assert_eq!(parts[0].mesh.vertices[0].joints[0], 0);
+        assert_eq!(parts[0].mesh.vertices[1].joints[0], 1);
     }
 
     #[test]
@@ -444,10 +490,10 @@ mod tests {
             .uv_sets
             .push(vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]]);
         // Without a chosen stream, no lightmap UVs at all.
-        let (parts, _, _) = skinned_parts(&[two_streams.clone()], &s, None, |_| (0, Some(0)));
+        let (parts, _, _) = skinned_parts(&[two_streams.clone()], &s, &[], None, |_| (0, Some(0)));
         assert_eq!(parts[0].mesh.lightmap_uvs, None);
         // With one, every vertex gets slot 1's coordinates, independent of the base-colour UV map.
-        let (parts, _, _) = skinned_parts(&[two_streams], &s, Some(1), |_| (0, Some(0)));
+        let (parts, _, _) = skinned_parts(&[two_streams], &s, &[], Some(1), |_| (0, Some(0)));
         assert_eq!(
             parts[0].mesh.lightmap_uvs,
             Some(vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]])
