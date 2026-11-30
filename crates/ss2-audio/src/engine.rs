@@ -1,0 +1,830 @@
+//! The audio engine (T06-001): the **mixer thread** that owns a [`Mixer`], renders it ahead of the device into a ring, converts the
+//! sample rate, and keeps an output device alive; plus the [`AudioEngine`] handle the game talks to.
+//!
+//! ```text
+//!  game thread ──commands──▶ mixer thread ──mix block──▶ Resampler ──device-rate frames──▶ ring ──▶ device callback ──▶ speakers
+//!  (AudioEngine)             (owns Mixer,                (mixer rate → device rate)        (atomics)  (no alloc, no lock)
+//!                             opens, watches, reopens)
+//! ```
+//!
+//! * **One fixed mixing rate** (44.1 kHz by default, what the original starts its sound library at) whatever the device does: the
+//!   mixer never learns the device's rate, the resampler converts at the end. Sources at other rates are converted by the mixer.
+//! * **Mix-ahead.** The thread keeps the ring filled to a target latency (40 ms by default) by rendering blocks of 256 frames and wakes
+//!   about twice per block. A device that runs dry (an *underrun*) makes the target longer by 10 ms, up to a cap, so a slow machine
+//!   settles on a latency that does not crackle.
+//! * **Device loss and change.** Each tick the backend says whether the device is alive. When it is lost (unplugged, driver reset,
+//!   stalled) the engine closes it and keeps the mixer running **by the wall clock into nothing**, so one-shot voices still end
+//!   on time and loops stay in place, and tries to open the default device again with a growing delay (0.25 s up to 5 s). A new device
+//!   may have another rate; a new resampler and ring are made for it and the output fades in over the declick time.
+//! * **No device at all** (a server, a machine without sound, `--smoke-frames`): the same state, just never leaving it.
+//! * **Start-up does not wait for the device.** Opening a sound card takes from a few to several hundred milliseconds (about 0.9 s
+//!   for the WASAPI device of the machine this was written on), so [`AudioEngine::start`] returns at once and the first open
+//!   happens on the mixer thread; [`AudioEngine::wait_ready`] waits for that first attempt where a tool wants to know.
+//! * **Shutdown** fades the output to silence, lets the device play the tail out, then closes it.
+//!
+//! The [`AudioEngine`] methods never wait for the device. They take a short lock held also by the mixer thread, and queue a command that
+//! takes effect at the next block.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use ss2_audio_api::{Bus, Listener, PlayParams, SoundId, VoiceId, VoiceUpdate};
+use ss2_core::{Error, Result};
+
+use crate::device::{
+    CpalBackend, DeviceCounters, DeviceHealth, DeviceRequest, NullDevice, OpenedDevice,
+    OutputBackend,
+};
+use crate::mixer::{Mixer, MixerConfig, MixerStats, SampleBuffer};
+use crate::resample::Resampler;
+use crate::ring::{RingWriter, frame_ring};
+
+/// The mixing rate of the original's sound library at start-up.
+pub const ORIGINAL_MIX_RATE: u32 = 44_100;
+/// The original's default for the most sounds playing at once (its option screen offers 10 to 30; the library clamps to 10 to 50).
+pub const ORIGINAL_MAX_SOUNDS: usize = 25;
+/// The ring between the threads, in frames (1.5 s at 44.1 kHz): longer than any latency that the engine will ask for.
+const RING_FRAMES: usize = 65_536;
+/// At most this many blocks are rendered in one tick, so a stall cannot turn into a long burst of work.
+const MAX_BLOCKS_PER_TICK: usize = 32;
+
+/// How the engine is set up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EngineConfig {
+    /// The mixer: its `sample_rate` is the fixed mixing rate, `max_voices` the most sounds mixed at once.
+    pub mixer: MixerConfig,
+    /// Frames the mixer renders at a time.
+    pub block_frames: usize,
+    /// How far ahead of the device the ring is kept filled, in milliseconds.
+    pub latency_ms: f32,
+    /// The most the latency grows to answer underruns.
+    pub max_latency_ms: f32,
+    /// The device buffer to ask for, in frames at the device rate (the driver may clamp it); 0 is the driver's own.
+    pub device_buffer_frames: u32,
+}
+
+impl Default for EngineConfig {
+    /// 44.1 kHz mixing, 25 voices (the original's defaults), 256-frame blocks (5.8 ms), 40 ms of mix-ahead growing to 200 ms,
+    /// a 256-frame device buffer.
+    fn default() -> Self {
+        Self {
+            mixer: MixerConfig {
+                sample_rate: ORIGINAL_MIX_RATE,
+                max_voices: ORIGINAL_MAX_SOUNDS,
+                ..MixerConfig::default()
+            },
+            block_frames: 256,
+            latency_ms: 40.0,
+            max_latency_ms: 200.0,
+            device_buffer_frames: 256,
+        }
+    }
+}
+
+impl EngineConfig {
+    /// The most sounds at once the way the original's library limits the setting: at least 10 and at most 50.
+    pub fn with_original_voice_limit(mut self, requested: usize) -> Self {
+        self.mixer.max_voices = requested.clamp(10, 50);
+        self
+    }
+
+    fn validate(&self) -> Result<()> {
+        let ok = self.block_frames >= 16
+            && self.block_frames <= 8192
+            && self.latency_ms.is_finite()
+            && self.latency_ms >= 1.0
+            && self.max_latency_ms.is_finite()
+            && self.max_latency_ms >= self.latency_ms;
+        if ok {
+            Ok(())
+        } else {
+            Err(Error::invalid("audio engine config", format!("{self:?}")))
+        }
+    }
+}
+
+/// Where the output is going.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeviceState {
+    /// An output device is open and being fed.
+    Open {
+        /// Its name.
+        name: String,
+        /// Its rate, frames per second.
+        sample_rate: u32,
+        /// Its channels.
+        channels: u16,
+    },
+    /// No device: the mixer runs by the clock into nothing and the engine keeps trying to open one.
+    Closed {
+        /// Why (the last error).
+        reason: String,
+    },
+}
+
+/// What the engine is doing, for the log, the console and tests.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EngineStatus {
+    /// The device.
+    pub device: DeviceState,
+    /// The current mix-ahead in milliseconds (grows with underruns).
+    pub latency_ms: f32,
+    /// Times the device ran out of audio.
+    pub underruns: u64,
+    /// Times an open device was lost.
+    pub device_losses: u64,
+    /// Times a device was opened (the first one counts).
+    pub device_opens: u64,
+    /// Frames the mixer has rendered (at the mixing rate), to the device or to nothing.
+    pub rendered_frames: u64,
+    /// What the mixer reports for its last block.
+    pub mixer: MixerStats,
+}
+
+enum Command {
+    AddSound(SoundId, SampleBuffer),
+    Play(VoiceId, SoundId, PlayParams),
+    Stop(VoiceId, f32),
+    Update(VoiceId, VoiceUpdate),
+    Listener(Listener),
+    BusVolume(Bus, f32),
+    Suspend(bool),
+    Shutdown,
+}
+
+struct Shared {
+    /// Voices that were asked for and have not ended: the sequence number of the command that started each. Sends happen under this
+    /// lock so that the sequence is the channel's order.
+    live: Mutex<LiveVoices>,
+    sounds: Mutex<BTreeSet<SoundId>>,
+    bus: [AtomicU32; 5],
+    next_voice: AtomicU64,
+    status: Mutex<EngineStatus>,
+    counters: Arc<DeviceCounters>,
+    /// The first attempt to open a device has finished (whatever came of it).
+    ready: AtomicBool,
+}
+
+#[derive(Default)]
+struct LiveVoices {
+    voices: BTreeMap<VoiceId, u64>,
+    sent: u64,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn bus_slot(bus: Bus) -> usize {
+    match bus {
+        Bus::Master => 0,
+        Bus::Music => 1,
+        Bus::Sfx => 2,
+        Bus::Voice => 3,
+        Bus::Ui => 4,
+        _ => 0,
+    }
+}
+
+/// The handle the game uses. Dropping it shuts the engine down (see [`shutdown`](Self::shutdown)).
+pub struct AudioEngine {
+    tx: Sender<Command>,
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl AudioEngine {
+    /// Start the engine on the **default output device** (through `cpal`). With no device, or when it is lost, the engine runs
+    /// silently and keeps trying; [`status`](Self::status) says which.
+    ///
+    /// # Errors
+    /// For an unusable configuration or when the thread cannot be started.
+    pub fn start_default(cfg: EngineConfig) -> Result<Self> {
+        Self::start(cfg, || Box::new(CpalBackend::new()))
+    }
+
+    /// Start the engine on a [`NullDevice`]: headless, for servers and tests.
+    ///
+    /// # Errors
+    /// As [`start_default`](Self::start_default).
+    pub fn start_null(cfg: EngineConfig, device: &NullDevice) -> Result<Self> {
+        let backend = device.backend();
+        Self::start(cfg, move || Box::new(backend) as Box<dyn OutputBackend>)
+    }
+
+    /// Start the engine on any backend. The backend is made on the mixer thread (a real device's stream may not leave the thread
+    /// that made it), and the first attempt to open the device is made there too: this returns at once ([`wait_ready`](Self::wait_ready)).
+    ///
+    /// # Errors
+    /// As [`start_default`](Self::start_default).
+    pub fn start(
+        cfg: EngineConfig,
+        make_backend: impl FnOnce() -> Box<dyn OutputBackend> + Send + 'static,
+    ) -> Result<Self> {
+        cfg.validate()?;
+        // Validates the mixer configuration too, before a thread exists.
+        let mixer = Mixer::new(cfg.mixer)?;
+        let counters = Arc::new(DeviceCounters::default());
+        let shared = Arc::new(Shared {
+            live: Mutex::new(LiveVoices::default()),
+            sounds: Mutex::new(BTreeSet::new()),
+            bus: std::array::from_fn(|_| AtomicU32::new(1.0f32.to_bits())),
+            next_voice: AtomicU64::new(1),
+            status: Mutex::new(EngineStatus {
+                device: DeviceState::Closed {
+                    reason: "not opened yet".to_owned(),
+                },
+                latency_ms: cfg.latency_ms,
+                underruns: 0,
+                device_losses: 0,
+                device_opens: 0,
+                rendered_frames: 0,
+                mixer: MixerStats::default(),
+            }),
+            counters,
+            ready: AtomicBool::new(false),
+        });
+        let (tx, rx) = mpsc::channel();
+        let thread_shared = Arc::clone(&shared);
+        let thread = std::thread::Builder::new()
+            .name("ss2-audio-mixer".to_owned())
+            .spawn(move || {
+                let mut engine = Engine::new(cfg, mixer, make_backend(), rx, thread_shared);
+                engine.try_open();
+                engine.publish();
+                engine.shared.ready.store(true, Ordering::Release);
+                engine.run();
+            })
+            .map_err(|e| Error::invalid("audio engine", format!("cannot start the thread: {e}")))?;
+        Ok(Self {
+            tx,
+            shared,
+            thread: Some(thread),
+        })
+    }
+
+    /// Wait until the first attempt to open the device has finished (it may have failed: look at [`status`](Self::status)); `false`
+    /// when `timeout` ran out first.
+    pub fn wait_ready(&self, timeout: Duration) -> bool {
+        let end = Instant::now() + timeout;
+        while !self.shared.ready.load(Ordering::Acquire) {
+            if Instant::now() >= end {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+
+    fn send(&self, make: impl FnOnce(&mut LiveVoices) -> Command) -> bool {
+        let mut live = lock(&self.shared.live);
+        live.sent += 1;
+        let command = make(&mut live);
+        self.tx.send(command).is_ok()
+    }
+
+    /// Register decoded audio under `sound` (replacing an earlier registration; voices already playing keep the old buffer).
+    pub fn add_sound(&self, sound: SoundId, buffer: SampleBuffer) {
+        lock(&self.shared.sounds).insert(sound);
+        self.send(|_| Command::AddSound(sound, buffer));
+    }
+
+    /// Start a voice; it sounds from the next block. `Err` for invalid parameters, a sound that was never added, or when the engine
+    /// has stopped. The voice may still be culled by the mixer's voice limit; it then simply is not playing.
+    pub fn play(&self, sound: SoundId, params: &PlayParams) -> Result<VoiceId> {
+        params.validate()?;
+        if !lock(&self.shared.sounds).contains(&sound) {
+            return Err(Error::invalid(
+                "play",
+                format!("sound {} was never added", sound.raw()),
+            ));
+        }
+        let voice = VoiceId(self.shared.next_voice.fetch_add(1, Ordering::Relaxed));
+        let params = *params;
+        let sent = self.send(|live| {
+            live.voices.insert(voice, live.sent);
+            Command::Play(voice, sound, params)
+        });
+        if sent {
+            Ok(voice)
+        } else {
+            lock(&self.shared.live).voices.remove(&voice);
+            Err(Error::invalid(
+                "play",
+                "the audio engine has stopped".to_owned(),
+            ))
+        }
+    }
+
+    /// Stop a voice, fading out over `fade_ms` (at least the declick time). A finished voice is ignored.
+    pub fn stop(&self, voice: VoiceId, fade_ms: f32) {
+        self.send(|_| Command::Stop(voice, fade_ms));
+    }
+
+    /// Whether the voice is playing, still waiting for the next block, or virtualized; `false` once it ended or was stopped.
+    pub fn is_playing(&self, voice: VoiceId) -> bool {
+        lock(&self.shared.live).voices.contains_key(&voice)
+    }
+
+    /// Change a voice. `Err` for invalid values (nothing changes).
+    pub fn update_voice(&self, voice: VoiceId, update: &VoiceUpdate) -> Result<()> {
+        update.validate()?;
+        let update = *update;
+        self.send(|_| Command::Update(voice, update));
+        Ok(())
+    }
+
+    /// Set the listener. `Err` for an unusable one (the previous is kept).
+    pub fn set_listener(&self, listener: &Listener) -> Result<()> {
+        if !listener.is_valid() {
+            return Err(Error::invalid(
+                "listener",
+                "not finite, or forward and up are parallel".to_owned(),
+            ));
+        }
+        let listener = *listener;
+        self.send(|_| Command::Listener(listener));
+        Ok(())
+    }
+
+    /// Set a bus volume (clamped to 0 to 1; NaN ignored).
+    pub fn set_bus_volume(&self, bus: Bus, volume: f32) {
+        if volume.is_nan() {
+            return;
+        }
+        let volume = volume.clamp(0.0, 1.0);
+        self.shared.bus[bus_slot(bus)].store(volume.to_bits(), Ordering::Relaxed);
+        self.send(|_| Command::BusVolume(bus, volume));
+    }
+
+    /// A bus volume as last set (1 by default).
+    pub fn bus_volume(&self, bus: Bus) -> f32 {
+        f32::from_bits(self.shared.bus[bus_slot(bus)].load(Ordering::Relaxed))
+    }
+
+    /// Fade everything out (the app lost focus or was paused) or back in; voices keep their places.
+    pub fn set_suspended(&self, suspended: bool) {
+        self.send(|_| Command::Suspend(suspended));
+    }
+
+    /// What the engine is doing.
+    pub fn status(&self) -> EngineStatus {
+        let mut status = lock(&self.shared.status).clone();
+        status.underruns = self.shared.counters.underruns.load(Ordering::Relaxed);
+        status
+    }
+
+    /// Fade out, let the device play the tail, close it and join the thread. Dropping the handle does the same.
+    pub fn shutdown(mut self) {
+        self.stop_thread();
+    }
+
+    fn stop_thread(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = self.tx.send(Command::Shutdown);
+            if thread.join().is_err() {
+                tracing::warn!("the audio thread ended with a panic");
+            }
+        }
+    }
+}
+
+impl Drop for AudioEngine {
+    fn drop(&mut self) {
+        self.stop_thread();
+    }
+}
+
+struct OpenSink {
+    writer: RingWriter,
+    resampler: Resampler,
+    info: OpenedDevice,
+    opened_at: Instant,
+    /// Frames of the fade-in left, and its length.
+    fade_left: usize,
+    fade_total: usize,
+    underruns_seen: u64,
+    last_bump: Instant,
+}
+
+enum Sink {
+    Open(Box<OpenSink>),
+    Closed {
+        reason: String,
+        next_try: Instant,
+        attempts: u32,
+        /// Mixer frames owed to the wall clock.
+        owed: f64,
+        last: Instant,
+    },
+}
+
+struct Engine {
+    cfg: EngineConfig,
+    mixer: Mixer,
+    backend: Box<dyn OutputBackend>,
+    rx: Receiver<Command>,
+    shared: Arc<Shared>,
+    sink: Sink,
+    latency_ms: f32,
+    /// Commands applied so far (compared with the sequence numbers of the voices).
+    applied: u64,
+    block: Vec<f32>,
+    out: Vec<f32>,
+    rendered: u64,
+    losses: u64,
+    opens: u64,
+}
+
+impl Engine {
+    fn new(
+        cfg: EngineConfig,
+        mixer: Mixer,
+        backend: Box<dyn OutputBackend>,
+        rx: Receiver<Command>,
+        shared: Arc<Shared>,
+    ) -> Self {
+        Self {
+            cfg,
+            mixer,
+            backend,
+            rx,
+            shared,
+            sink: Sink::Closed {
+                reason: "not opened yet".to_owned(),
+                next_try: Instant::now(),
+                attempts: 0,
+                owed: 0.0,
+                last: Instant::now(),
+            },
+            latency_ms: cfg.latency_ms,
+            applied: 0,
+            block: vec![0.0; cfg.block_frames * 2],
+            out: Vec::new(),
+            rendered: 0,
+            losses: 0,
+            opens: 0,
+        }
+    }
+
+    fn tick_duration(&self) -> Duration {
+        let block_ms =
+            self.cfg.block_frames as f64 * 1000.0 / f64::from(self.cfg.mixer.sample_rate);
+        Duration::from_secs_f64((block_ms / 2.0).max(1.0) / 1000.0)
+    }
+
+    fn run(&mut self) {
+        let mut stop = false;
+        while !stop {
+            match self.rx.recv_timeout(self.tick_duration()) {
+                Ok(command) => stop = self.apply(command),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => stop = true,
+            }
+            while !stop {
+                match self.rx.try_recv() {
+                    Ok(command) => stop = self.apply(command),
+                    Err(_) => break,
+                }
+            }
+            if stop {
+                break;
+            }
+            self.tick();
+        }
+        self.finish();
+    }
+
+    /// Apply one command; `true` for the shutdown request.
+    fn apply(&mut self, command: Command) -> bool {
+        self.applied += 1;
+        match command {
+            Command::AddSound(sound, buffer) => self.mixer.add_sound(sound, buffer),
+            Command::Play(voice, sound, params) => {
+                if let Err(e) = self.mixer.play_as(voice, sound, &params) {
+                    tracing::debug!("audio: play refused: {e}");
+                }
+            }
+            Command::Stop(voice, fade) => self.mixer.stop(voice, fade),
+            Command::Update(voice, update) => {
+                let _ = self.mixer.update_voice(voice, &update);
+            }
+            Command::Listener(listener) => {
+                let _ = self.mixer.set_listener(&listener);
+            }
+            Command::BusVolume(bus, volume) => self.mixer.set_bus_volume(bus, volume),
+            Command::Suspend(on) => self.mixer.set_suspended(on),
+            Command::Shutdown => return true,
+        }
+        false
+    }
+
+    fn tick(&mut self) {
+        match &mut self.sink {
+            Sink::Open(_) => {
+                match self.backend.poll() {
+                    DeviceHealth::Running => {}
+                    DeviceHealth::Lost(reason) => {
+                        self.losses += 1;
+                        tracing::warn!(
+                            "audio device lost ({reason}); running silent and trying again"
+                        );
+                        self.close_device(reason);
+                        self.publish();
+                        return;
+                    }
+                }
+                self.adapt_latency();
+                self.fill();
+            }
+            Sink::Closed { .. } => {
+                self.run_without_device();
+                self.try_open_if_due();
+            }
+        }
+        self.publish();
+    }
+
+    /// An underrun lengthens the mix-ahead by 10 ms (at most once per half second, and not in the first half second after opening,
+    /// when the device is still starting up).
+    fn adapt_latency(&mut self) {
+        let Sink::Open(sink) = &mut self.sink else {
+            return;
+        };
+        let underruns = self.shared.counters.underruns.load(Ordering::Relaxed);
+        let now = Instant::now();
+        if underruns > sink.underruns_seen {
+            sink.underruns_seen = underruns;
+            let settled = now.duration_since(sink.opened_at) > Duration::from_millis(500);
+            if settled
+                && now.duration_since(sink.last_bump) > Duration::from_millis(500)
+                && self.latency_ms < self.cfg.max_latency_ms
+            {
+                self.latency_ms = (self.latency_ms + 10.0).min(self.cfg.max_latency_ms);
+                sink.last_bump = now;
+                tracing::info!("audio underrun: mix-ahead is now {} ms", self.latency_ms);
+            }
+        }
+    }
+
+    /// Render blocks into the ring until it holds the target latency.
+    fn fill(&mut self) {
+        let Sink::Open(sink) = &mut self.sink else {
+            return;
+        };
+        let rate = f64::from(sink.info.sample_rate);
+        let one_block = sink.resampler.max_output_frames(self.cfg.block_frames);
+        let target = ((f64::from(self.latency_ms) * rate / 1000.0).round() as usize)
+            .max(2 * one_block)
+            .min(sink.writer.capacity().saturating_sub(one_block));
+        for _ in 0..MAX_BLOCKS_PER_TICK {
+            if sink.writer.queued() >= target || sink.writer.free() < one_block {
+                break;
+            }
+            self.mixer.render(&mut self.block);
+            self.rendered += self.cfg.block_frames as u64;
+            self.out.clear();
+            sink.resampler.process(&self.block, &mut self.out);
+            if sink.fade_left > 0 {
+                for frame in self.out.as_chunks_mut::<2>().0 {
+                    if sink.fade_left == 0 {
+                        break;
+                    }
+                    let gain = (sink.fade_total - sink.fade_left) as f32 / sink.fade_total as f32;
+                    frame[0] *= gain;
+                    frame[1] *= gain;
+                    sink.fade_left -= 1;
+                }
+            }
+            sink.writer.push(&self.out);
+        }
+    }
+
+    /// With no device: keep the mixer's voices moving by the wall clock, rendering to nothing.
+    fn run_without_device(&mut self) {
+        let Sink::Closed { owed, last, .. } = &mut self.sink else {
+            return;
+        };
+        let now = Instant::now();
+        let elapsed = now.duration_since(*last).as_secs_f64().min(1.0);
+        *last = now;
+        *owed += elapsed * f64::from(self.cfg.mixer.sample_rate);
+        let block = self.cfg.block_frames as f64;
+        let mut n = 0;
+        while *owed >= block && n < MAX_BLOCKS_PER_TICK {
+            self.mixer.render(&mut self.block);
+            self.rendered += self.cfg.block_frames as u64;
+            *owed -= block;
+            n += 1;
+        }
+    }
+
+    fn try_open_if_due(&mut self) {
+        let Sink::Closed { next_try, .. } = &self.sink else {
+            return;
+        };
+        if Instant::now() >= *next_try {
+            self.try_open();
+        }
+    }
+
+    /// Try to open the device; on failure stay (or become) closed with a later retry.
+    fn try_open(&mut self) {
+        let (mut attempts, owed, last) = match &self.sink {
+            Sink::Closed {
+                attempts,
+                owed,
+                last,
+                ..
+            } => (*attempts, *owed, *last),
+            Sink::Open(_) => return,
+        };
+        let counters = Arc::clone(&self.shared.counters);
+        let mut result = None;
+        // The asked-for buffer size first; a driver that refuses it gets its own.
+        let sizes: &[u32] = if self.cfg.device_buffer_frames > 0 {
+            &[self.cfg.device_buffer_frames, 0]
+        } else {
+            &[0]
+        };
+        let mut last_error = String::new();
+        for &buffer_frames in sizes {
+            let (writer, reader) = frame_ring(RING_FRAMES);
+            let request = DeviceRequest {
+                buffer_frames,
+                counters: Arc::clone(&counters),
+            };
+            match self.backend.open(&request, reader) {
+                Ok(info) => {
+                    result = Some((writer, info));
+                    break;
+                }
+                Err(e) => last_error = e.to_string(),
+            }
+        }
+        let opened = result.and_then(|(writer, info)| {
+            match Resampler::new(self.cfg.mixer.sample_rate, info.sample_rate) {
+                Some(resampler) => Some((writer, info, resampler)),
+                None => {
+                    self.backend.close();
+                    last_error = "the device reports a rate of 0".to_owned();
+                    None
+                }
+            }
+        });
+        if let Some((writer, info, resampler)) = opened {
+            tracing::info!(
+                "audio device: {} at {} Hz, {} channels, buffer {} (mixing at {} Hz{})",
+                info.name,
+                info.sample_rate,
+                info.channels,
+                info.buffer_frames
+                    .map_or_else(|| "by the driver".to_owned(), |n| format!("{n} frames")),
+                self.cfg.mixer.sample_rate,
+                if info.sample_rate == self.cfg.mixer.sample_rate {
+                    ""
+                } else {
+                    ", converted"
+                }
+            );
+            let fade_total = ((f64::from(self.cfg.mixer.declick_ms) * f64::from(info.sample_rate)
+                / 1000.0) as usize)
+                .max(64);
+            self.opens += 1;
+            let now = Instant::now();
+            self.sink = Sink::Open(Box::new(OpenSink {
+                writer,
+                resampler,
+                info,
+                opened_at: now,
+                fade_left: fade_total,
+                fade_total,
+                underruns_seen: 0,
+                last_bump: now,
+            }));
+            // Fill the ring, then let the device start: its first callbacks find audio.
+            self.fill();
+            match self.backend.start() {
+                Ok(()) => {
+                    let underruns = self.shared.counters.underruns.load(Ordering::Relaxed);
+                    if let Sink::Open(sink) = &mut self.sink {
+                        sink.underruns_seen = underruns;
+                    }
+                    return;
+                }
+                Err(e) => {
+                    self.backend.close();
+                    self.opens -= 1;
+                    last_error = e.to_string();
+                }
+            }
+        }
+        attempts += 1;
+        if attempts == 1 || attempts % 10 == 0 {
+            tracing::warn!(
+                "no audio output ({last_error}); running silent, trying again (attempt {attempts})"
+            );
+        }
+        let delay = Duration::from_millis((250u64 << attempts.min(5)).min(5_000));
+        self.sink = Sink::Closed {
+            reason: last_error,
+            next_try: Instant::now() + delay,
+            attempts,
+            owed,
+            last,
+        };
+    }
+
+    fn close_device(&mut self, reason: String) {
+        self.backend.close();
+        self.sink = Sink::Closed {
+            reason,
+            // Try again soon: a device that came back after a driver reset is usually there within a second.
+            next_try: Instant::now() + Duration::from_millis(250),
+            attempts: 0,
+            owed: 0.0,
+            last: Instant::now(),
+        };
+    }
+
+    /// Prune the voices that ended, copy the status out.
+    fn publish(&self) {
+        {
+            let mut live = lock(&self.shared.live);
+            let applied = self.applied;
+            let mixer = &self.mixer;
+            // A voice whose start has not been applied yet is not in the mixer; it stays.
+            live.voices
+                .retain(|id, seq| *seq > applied || mixer.is_playing(*id));
+        }
+        let mut status = lock(&self.shared.status);
+        status.device = match &self.sink {
+            Sink::Open(o) => DeviceState::Open {
+                name: o.info.name.clone(),
+                sample_rate: o.info.sample_rate,
+                channels: o.info.channels,
+            },
+            Sink::Closed { reason, .. } => DeviceState::Closed {
+                reason: reason.clone(),
+            },
+        };
+        status.latency_ms = self.latency_ms;
+        status.device_losses = self.losses;
+        status.device_opens = self.opens;
+        status.rendered_frames = self.rendered;
+        status.mixer = self.mixer.stats();
+    }
+
+    /// Fade out, let the device play the tail, close.
+    fn finish(&mut self) {
+        if matches!(self.sink, Sink::Open(_)) {
+            self.mixer.set_suspended(true);
+            // Two declick times of the fade, rendered into the ring behind what is queued.
+            let blocks = (2.0 * f64::from(self.cfg.mixer.declick_ms) / 1000.0
+                * f64::from(self.cfg.mixer.sample_rate)
+                / self.cfg.block_frames as f64)
+                .ceil() as usize
+                + 1;
+            if let Sink::Open(sink) = &mut self.sink {
+                let one_block = sink.resampler.max_output_frames(self.cfg.block_frames);
+                for _ in 0..blocks {
+                    if sink.writer.free() < one_block {
+                        break;
+                    }
+                    self.mixer.render(&mut self.block);
+                    self.out.clear();
+                    sink.resampler.process(&self.block, &mut self.out);
+                    sink.writer.push(&self.out);
+                }
+            }
+            if self.backend.drains_by_itself() {
+                let deadline = Instant::now() + Duration::from_millis(400);
+                while Instant::now() < deadline {
+                    let queued = match &self.sink {
+                        Sink::Open(s) => s.writer.queued(),
+                        Sink::Closed { .. } => 0,
+                    };
+                    if queued == 0 || matches!(self.backend.poll(), DeviceHealth::Lost(_)) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                // The last frames are in the device's own buffer now: give it the time of one.
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        self.backend.close();
+        self.sink = Sink::Closed {
+            reason: "shut down".to_owned(),
+            next_try: Instant::now(),
+            attempts: 0,
+            owed: 0.0,
+            last: Instant::now(),
+        };
+        self.publish();
+    }
+}

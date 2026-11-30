@@ -48,9 +48,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
-      - name: Linux system libraries (gamepad support needs libudev)
+      - name: Linux system libraries (gamepad support needs libudev, audio output needs ALSA)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libudev-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev libasound2-dev pkg-config
       - uses: actions-rust-lang/setup-rust-toolchain@v2
 
       - name: Work out the version and target
