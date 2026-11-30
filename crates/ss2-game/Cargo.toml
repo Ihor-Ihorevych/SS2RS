@@ -24,6 +24,9 @@ ss2-platform-api = { path = "../ss2-platform-api" }
 ss2-format-cb = { path = "../ss2-format-cb" }
 ss2-format-ep = { path = "../ss2-format-ep" }
 ss2-vfs = { path = "../ss2-vfs" }
+ss2-meta = { path = "../ss2-meta" }
+ss2-format-mdl = { path = "../ss2-format-mdl" }
+ss2-format-bmf = { path = "../ss2-format-bmf" }
 tracing = { workspace = true }
 
 [dev-dependencies]

@@ -56,7 +56,7 @@ const BOX_GRID_CELLS: usize = 24;
 const MIN_HALF_EXTENT: f32 = 0.02;
 
 /// The serial (`CEntity.1`) a record's entity has, when it has one.
-fn serial_of(record: &Record) -> Option<u32> {
+pub(super) fn serial_of(record: &Record) -> Option<u32> {
     record
         .members
         .iter()
@@ -118,6 +118,9 @@ struct Carried {
 /// One detached placement (module docs).
 #[derive(Clone, Debug)]
 struct MoverPart {
+    /// The static model entity this placement is, when the level has one with its serial: a script
+    /// can hide it (`Disappear`, `crate::entities::macro_hidden_serials`).
+    entity: Option<EntityId>,
     /// The entity that carries it, `None` when the level has no entity with its serial (it then stays
     /// where it was baked).
     carried: Option<Carried>,
@@ -139,7 +142,7 @@ pub(super) struct MoverParts {
 }
 
 /// A rigid placement as a matrix.
-fn matrix_of(t: &Transform) -> Mat4 {
+pub(super) fn matrix_of(t: &Transform) -> Mat4 {
     let rotation = Quat::from_array(t.rotation);
     let rotation = if rotation.is_finite() && rotation.length_squared() > 1e-12 {
         rotation.normalize()
@@ -193,6 +196,9 @@ impl GameplayWorld {
                 .and_then(|s| self.mover_parts.carried.get(&s))
                 .copied();
             parts.push(MoverPart {
+                entity: entity
+                    .and_then(|s| self.flow.static_serial.get(&s))
+                    .copied(),
                 carried,
                 baked,
                 boxes,
@@ -268,6 +274,10 @@ impl GameplayWorld {
         let Some(part) = self.mover_parts.parts.get(index) else {
             return Mat4::IDENTITY;
         };
+        // A script made it disappear: it collapses to a point (nothing is drawn of it).
+        if part.entity.is_some_and(|e| self.flow.hidden.contains(&e)) {
+            return Mat4::from_scale(Vec3::ZERO);
+        }
         let Some(carried) = part.carried else {
             return part.baked;
         };
@@ -285,6 +295,7 @@ impl GameplayWorld {
             .iter()
             .enumerate()
             .filter(|(_, part)| !part.boxes.is_empty())
+            .filter(|(_, part)| !part.entity.is_some_and(|e| self.flow.hidden.contains(&e)))
             .flat_map(|(index, part)| {
                 let matrix = self.mover_part_matrix(index);
                 part.boxes.iter().enumerate().map(move |(b, local)| {

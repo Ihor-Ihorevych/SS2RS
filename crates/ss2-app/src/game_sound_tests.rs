@@ -388,3 +388,69 @@ fn the_real_weapons_name_their_fire_sounds() {
         }
     }
 }
+
+#[test]
+fn play_once_wait_fades_the_volume_in_and_out_over_the_sounds_length() {
+    let mut audio = NullAudio::new();
+    let mut sounds = LevelSounds::register(&mut audio, &[setup(ENTITY, 7, false)]);
+    // The sound is 4 s long (`four_seconds`), the entity's own volume 0.5, fades 1 s each.
+    step(
+        &mut sounds,
+        &mut audio,
+        &[StaticSoundCommand::PlayOnceWait(ENTITY, 1.0, 1.0)],
+        0.0,
+    );
+    let AudioCall::Play { voice, .. } = audio.calls()[0] else {
+        panic!("{:?}", audio.calls())
+    };
+    assert!(
+        !audio.voice(voice).unwrap().1.looped,
+        "once, whatever the flags"
+    );
+    let volume = |audio: &NullAudio| audio.voice(voice).unwrap().1.volume;
+    step(&mut sounds, &mut audio, &[], 0.5);
+    assert!(
+        (volume(&audio) - 0.25).abs() < 1e-5,
+        "half way into the fade-in"
+    );
+    step(&mut sounds, &mut audio, &[], 1.5);
+    assert!(
+        (volume(&audio) - 0.5).abs() < 1e-5,
+        "full volume in the middle"
+    );
+    step(&mut sounds, &mut audio, &[], 1.5);
+    assert!(
+        (volume(&audio) - 0.25).abs() < 1e-5,
+        "half way into the fade-out"
+    );
+}
+
+/// Data-gated: the lengths of a real level's sound entities are read from the sound files' headers and handed to the simulation.
+#[test]
+fn the_sound_entities_of_a_real_level_get_their_lengths() {
+    use std::sync::Arc;
+
+    use ss2_physics::query::QueryWorld;
+    use ss2_vfs::Vfs;
+    use ss2_world::scene::LevelScene;
+
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();
+    let level = levels
+        .iter()
+        .find(|l| l.id.to_lowercase().contains("1_1_jungle"))
+        .or(levels.first())
+        .unwrap();
+    let mut session = PlaySession::new(Arc::new(LevelScene::test_room()), QueryWorld::new());
+    session
+        .spawn_gameplay_entities(&vfs.read(&level.wld).unwrap())
+        .unwrap();
+    let entities = session.gameplay().static_sounds().len();
+    let given = resolve_sound_lengths(&mut session, &vfs);
+    assert!(entities > 0, "the level places sound entities");
+    assert!(given * 10 >= entities * 9, "{given} of {entities}");
+    let first = session.gameplay().static_sounds()[0].entity;
+    let length = session.gameplay().static_sound_length(first).unwrap();
+    assert!(length > 0.0 && length < 3600.0, "{length}");
+}

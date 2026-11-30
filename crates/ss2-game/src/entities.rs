@@ -105,6 +105,14 @@ mod level_flow;
 
 #[path = "entities_mover_parts.rs"]
 mod mover_parts;
+
+#[path = "entities_barriers.rs"]
+mod barriers;
+
+#[path = "entities_appear.rs"]
+mod appear;
+pub use appear::macro_hidden_serials;
+pub use barriers::{BarrierCollision, BarrierSet, Body as BarrierBody, Mover as BarrierMover};
 pub use level_flow::{
     EffectState, Objective, ObjectiveState, ScriptMessage, Speaker, StaticSoundCommand,
     StaticSoundMode, StaticSoundSetup,
@@ -465,9 +473,19 @@ pub struct PuppetRuntime {
     /// until [`GameplayWorld::resolve_enemy_attacks`] reads the parameter file
     /// ([`crate::turret::DEFAULT_TURN_RATE`] is used meanwhile).
     pub turn_rate: Option<f32>,
+    /// `Disappear` ran (T09-081, `crate::entities::GameplayWorld::level_flow_action`): not drawn,
+    /// not hit, not targeted, not thinking, until `Appear`. The original also clears `en_bAlive`;
+    /// here `alive` stays what it was, because `false` means dead (corpse, kill credit).
+    pub hidden: bool,
 }
 
 impl PuppetRuntime {
+    /// Alive and not hidden by a script: the puppets that are drawn, hit, targeted and thinking.
+    #[must_use]
+    pub fn present(&self) -> bool {
+        self.alive && !self.hidden
+    }
+
     /// `CheckImpulseForKnockOut`/`StartKO` (`docs/re/puppet-legged-sequences.md` section 1): a
     /// knock-out starts when `impulse` (`crate::damage::knockback_impulse_magnitude`'s own units)
     /// is strictly greater than this puppet's own `kop_fKOKickImpulse`, the puppet is not already
@@ -1686,6 +1704,8 @@ pub struct GameplayWorld {
     chapters: chapters::Chapters,
     /// Level-flow script commands' state (T09-073, `level_flow` module docs).
     flow: level_flow::LevelFlow,
+    /// Barrier and force fields (T09-081, `barriers` module docs).
+    barriers: barriers::Barriers,
     /// Each named entity's editor name (`CEntityProperties.4`), or for an entity with no
     /// property record (a spawner) the first script variable bound to it: diagnostics only
     /// ([`Self::entity_name`]).
@@ -1763,6 +1783,7 @@ impl GameplayWorld {
             mover_parts: mover_parts::MoverParts::default(),
             chapters: chapters::Chapters::default(),
             flow: level_flow::LevelFlow::default(),
+            barriers: barriers::Barriers::default(),
             names: BTreeMap::new(),
             event_log: None,
             macro_idle: std::collections::BTreeSet::new(),
@@ -1862,6 +1883,7 @@ impl GameplayWorld {
             fixed_mount: self.is_fixed_mount(id),
             passive: false,
             turn_rate: None,
+            hidden: false,
         }
     }
 
@@ -2295,6 +2317,7 @@ impl GameplayWorld {
         // The chapter chain: the first chapter and each chapter's next (`chapters` module docs).
         self.collect_chapters(records, &report);
         self.collect_level_flow(records, &report);
+        self.collect_barriers(records, &report);
         // T07-059: which static placements a mover carries, with their rest placement.
         self.collect_mover_children(records, &report);
         report
@@ -2307,6 +2330,8 @@ impl GameplayWorld {
     pub fn spawn_level(&mut self, wld_bytes: &[u8]) -> Result<SpawnReport, GameplayError> {
         let records = world_records(wld_bytes).map_err(GameplayError::Record)?;
         let report = self.spawn_records(&records);
+        // T09-081: the barrier fields' collision meshes, from the same bytes.
+        self.attach_barrier_geometry(wld_bytes);
         // T09-070: the level's macro entities and programs, booted on the first think.
         self.load_macros(wld_bytes, &report);
         // T07-057: every mover's own envelope (module docs, `crate::mechanisms`), resolved from
@@ -2750,7 +2775,7 @@ impl GameplayWorld {
     pub fn damage_targets_mut(&mut self) -> Vec<&mut dyn DamageTarget> {
         self.puppets
             .values_mut()
-            .filter(|p| p.alive)
+            .filter(|p| p.present())
             .map(|p| p as &mut dyn DamageTarget)
             .collect()
     }
@@ -2762,7 +2787,7 @@ impl GameplayWorld {
     pub fn damage_target_refs(&self) -> Vec<&dyn DamageTarget> {
         self.puppets
             .values()
-            .filter(|p| p.alive)
+            .filter(|p| p.present())
             .map(|p| p as &dyn DamageTarget)
             .collect()
     }
@@ -2836,7 +2861,7 @@ impl GameplayWorld {
     pub fn colliders(&self) -> Vec<DynamicCollider> {
         self.puppets
             .values()
-            .filter(|p| p.alive)
+            .filter(|p| p.present())
             .map(|p| DynamicCollider {
                 id: p.collider_id,
                 layers: Layers::BODY,
@@ -2858,14 +2883,14 @@ impl GameplayWorld {
     /// How many puppets are currently alive.
     #[must_use]
     pub fn puppet_count(&self) -> usize {
-        self.puppets.values().filter(|p| p.alive).count()
+        self.puppets.values().filter(|p| p.present()).count()
     }
 
     /// Every living puppet's own world position (for drawing: `crate::debug_viz::draw_puppets`).
     pub fn puppet_positions(&self) -> impl Iterator<Item = Vec3> + '_ {
         self.puppets
             .values()
-            .filter(|p| p.alive)
+            .filter(|p| p.present())
             .map(|p| p.position)
     }
 
@@ -2874,13 +2899,13 @@ impl GameplayWorld {
     /// falling back to `crate::debug_viz::draw_puppets`'s debug box for any it could not resolve
     /// or load.
     pub fn alive_puppets(&self) -> impl Iterator<Item = &PuppetRuntime> + '_ {
-        self.puppets.values().filter(|p| p.alive)
+        self.puppets.values().filter(|p| p.present())
     }
 
     /// The puppet spawned from record/entity `id`, if it is still alive.
     #[must_use]
     pub fn puppet(&self, id: EntityId) -> Option<&PuppetRuntime> {
-        self.puppets.get(&id).filter(|p| p.alive)
+        self.puppets.get(&id).filter(|p| p.present())
     }
 
     /// The same puppet, mutably (e.g. to set [`PuppetRuntime::attack`] directly, without going
@@ -2888,7 +2913,7 @@ impl GameplayWorld {
     /// source of per-enemy numbers, or a test).
     #[must_use]
     pub fn puppet_mut(&mut self, id: EntityId) -> Option<&mut PuppetRuntime> {
-        self.puppets.get_mut(&id).filter(|p| p.alive)
+        self.puppets.get_mut(&id).filter(|p| p.present())
     }
 
     /// Every `CChapterInfoEntity` spawned so far (T09-006), in spawn order.
@@ -2959,7 +2984,7 @@ impl GameplayWorld {
         touchers.extend(
             self.puppets
                 .values()
-                .filter(|p| p.alive)
+                .filter(|p| p.present())
                 .map(|p| (p.entity, p.position, false)),
         );
         let report = self.triggers.think(dt, TRIGGER_TICK_HZ, &touchers);
@@ -3782,7 +3807,11 @@ impl GameplayWorld {
         let now = self.ai_time;
         let perception = profile.perception();
         let nav = self.nav.as_ref();
-        for puppet in self.puppets.values_mut().filter(|p| p.alive) {
+        // T09-081: the enabled barrier fields, where they stand this tick; they keep the puppets
+        // that they stop out (`crate::entities::BarrierSet::constrain`).
+        let barrier_set = self.barrier_set();
+        let barrier_modes = &self.barriers;
+        for puppet in self.puppets.values_mut().filter(|p| p.present()) {
             if puppet.ko_restart_gate > 0.0 {
                 puppet.ko_restart_gate = (puppet.ko_restart_gate - dt).max(0.0);
             }
@@ -4115,8 +4144,14 @@ impl GameplayWorld {
             // the gun turns towards the foe instead (`crate::turret`).
             let new_position = if puppet.fixed_mount {
                 puppet.position
-            } else {
+            } else if barrier_set.is_empty() {
                 new_position
+            } else {
+                barrier_set.constrain(
+                    puppet.position,
+                    new_position,
+                    &BarrierBody::puppet(barrier_modes.mode_of(puppet.entity)),
+                )
             };
             let speed = if dt > 0.0 {
                 (new_position - puppet.position).length() / dt

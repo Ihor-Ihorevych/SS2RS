@@ -277,8 +277,8 @@ fn effects_and_static_sounds_switch_unless_autostarted() {
     act(&mut world, ids[1], "Start", &[]);
     assert_eq!(
         world.effect_state(ids[1]),
-        Some(EffectState::Idle),
-        "auto start refuses"
+        Some(EffectState::Started),
+        "auto start refuses (it started at boot)"
     );
 
     act(&mut world, ids[2], "PlayLooping", &[]);
@@ -420,4 +420,160 @@ fn latent_timing_is_deterministic() {
     };
     assert_eq!(run(), run());
     assert!(run().is_some());
+}
+
+// ---- T09-081: effects, static sounds -------------------------------------------------------
+
+fn sound(id: u32, autoplay: bool) -> Record {
+    plain(id, "SStaticSoundEntity").member(
+        "SStaticSoundEntity",
+        "5",
+        RecordValue::Int(autoplay.into()),
+    )
+}
+
+/// The effect's emitting commands (`CParticleEffectEntity`): refused with auto start, otherwise they
+/// flip the emitting flag; `Terminate` enters state 2.
+#[test]
+fn effect_emitting_and_terminate() {
+    let (mut world, ids) = spawn(&[
+        plain(1, "CEffectEntity").member("CEffectEntity", "en_bAutoStart", RecordValue::Int(0)),
+        plain(2, "CEffectEntity").member("CEffectEntity", "en_bAutoStart", RecordValue::Int(1)),
+    ]);
+    assert_eq!(world.effect_state(ids[0]), Some(EffectState::Idle));
+    assert_eq!(world.effect_emitting(ids[0]), Some(false));
+    assert_eq!(
+        world.effect_state(ids[1]),
+        Some(EffectState::Started),
+        "an auto start effect starts at boot"
+    );
+    assert_eq!(world.effect_emitting(ids[1]), Some(true));
+
+    act(&mut world, ids[0], "EnableEmitting", &[]);
+    assert_eq!(world.effect_emitting(ids[0]), Some(true));
+    assert_eq!(
+        world.effect_state(ids[0]),
+        Some(EffectState::Idle),
+        "emitting is not a state change"
+    );
+    act(&mut world, ids[0], "DisableEmitting", &[]);
+    assert_eq!(world.effect_emitting(ids[0]), Some(false));
+    act(&mut world, ids[0], "Start", &[]);
+    assert_eq!(world.effect_emitting(ids[0]), Some(true));
+    act(&mut world, ids[0], "Terminate", &[]);
+    assert_eq!(world.effect_state(ids[0]), Some(EffectState::Terminating));
+    assert_eq!(world.effect_emitting(ids[0]), Some(false));
+
+    for name in ["DisableEmitting", "Terminate", "Stop"] {
+        act(&mut world, ids[1], name, &[]);
+        assert_eq!(
+            world.effect_state(ids[1]),
+            Some(EffectState::Started),
+            "{name}: auto start refuses"
+        );
+        assert_eq!(world.effect_emitting(ids[1]), Some(true), "{name}");
+    }
+}
+
+/// `PlayOnceWait` suspends the script for the sound's length (4 s), then runs the next statement;
+/// the entity is back to state 0 and the command carries the fades clamped to the length.
+#[test]
+fn play_once_wait_suspends_the_script_for_the_sounds_length() {
+    let (mut world, ids) = spawn(&[sound(1, false)]);
+    world.set_static_sound_length(ids[0], 4.0);
+    let mut vars = BTreeMap::new();
+    vars.insert("s".to_string(), MacroValue::Entity(ids[0]));
+    let wait = MacroStatement::Action {
+        object: ObjExpr::Var("s".into()),
+        name: "PlayOnceWait".into(),
+        args: vec![
+            ss2_sim::wld_macro::MacroVariant::Float(1.0),
+            ss2_sim::wld_macro::MacroVariant::Float(9.0),
+        ],
+        is_async: false,
+    };
+    world.add_macro_instance(ids[0], program(vec![wait, done()]), "Main", vars);
+    ticks(&mut world, 1);
+    assert_eq!(
+        world.static_sound_mode(ids[0]),
+        Some(StaticSoundMode::OnceWait)
+    );
+    assert_eq!(
+        world.take_static_sound_commands(),
+        [StaticSoundCommand::PlayOnceWait(ids[0], 1.0, 4.0)],
+        "the fade-out is cut to the sound's length"
+    );
+    ticks(&mut world, 235);
+    assert_eq!(done_count(&world), 0, "still waiting 3.9 s in");
+    ticks(&mut world, 10);
+    assert_eq!(done_count(&world), 1, "resumed at the sound's end");
+    assert_eq!(
+        world.static_sound_mode(ids[0]),
+        Some(StaticSoundMode::Stopped)
+    );
+}
+
+/// Async `PlayOnceWait` does not hold its caller; with auto play on it is refused and does not wait;
+/// a sound whose length is unknown ends at once.
+#[test]
+fn play_once_wait_async_refused_or_unknown_length_does_not_hold_the_script() {
+    for (autoplay, is_async, length) in [
+        (false, true, Some(4.0)),
+        (true, false, Some(4.0)),
+        (false, false, None),
+    ] {
+        let (mut world, ids) = spawn(&[sound(1, autoplay)]);
+        if let Some(length) = length {
+            world.set_static_sound_length(ids[0], length);
+        }
+        let mut vars = BTreeMap::new();
+        vars.insert("s".to_string(), MacroValue::Entity(ids[0]));
+        world.add_macro_instance(
+            ids[0],
+            program(vec![action("s", "PlayOnceWait", is_async), done()]),
+            "Main",
+            vars,
+        );
+        ticks(&mut world, 3);
+        assert_eq!(
+            done_count(&world),
+            1,
+            "autoplay {autoplay} async {is_async} length {length:?}"
+        );
+        if autoplay {
+            assert!(world.take_static_sound_commands().is_empty());
+        }
+    }
+}
+
+/// `PlayOnce` ends by itself after the sound's length; a later play replaces the earlier end (one
+/// pending think per entity).
+#[test]
+fn play_once_ends_after_the_sounds_length_and_a_later_play_replaces_the_end() {
+    let (mut world, ids) = spawn(&[sound(1, false)]);
+    world.set_static_sound_length(ids[0], 2.0);
+    act(&mut world, ids[0], "PlayOnce", &[]);
+    ticks(&mut world, 100);
+    assert_eq!(world.static_sound_mode(ids[0]), Some(StaticSoundMode::Once));
+    ticks(&mut world, 25);
+    assert_eq!(
+        world.static_sound_mode(ids[0]),
+        Some(StaticSoundMode::Stopped),
+        "2 s later"
+    );
+    // A second PlayOnce half way through restarts the countdown.
+    act(&mut world, ids[0], "PlayOnce", &[]);
+    ticks(&mut world, 60);
+    act(&mut world, ids[0], "PlayOnce", &[]);
+    ticks(&mut world, 90);
+    assert_eq!(
+        world.static_sound_mode(ids[0]),
+        Some(StaticSoundMode::Once),
+        "the first end was replaced: 2.5 s after the first play it still plays"
+    );
+    ticks(&mut world, 40);
+    assert_eq!(
+        world.static_sound_mode(ids[0]),
+        Some(StaticSoundMode::Stopped)
+    );
 }

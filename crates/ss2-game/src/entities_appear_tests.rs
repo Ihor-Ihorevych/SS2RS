@@ -1,0 +1,155 @@
+//! `Disappear`/`Appear` (T09-081).
+
+use ss2_core::math::Vec3;
+use ss2_sim::{Record, RecordValue, Transform};
+
+use super::*;
+use crate::macros::MacroValue;
+
+fn puppet(id: u32) -> Record {
+    Record {
+        placement: Some(Transform::from_translation([1.0, 2.0, 3.0])),
+        ..Record::new(id, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
+}
+
+fn model(id: u32) -> Record {
+    Record {
+        placement: Some(Transform::from_translation([0.0; 3])),
+        ..Record::new(id, "CStaticModelEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+}
+
+fn act(world: &mut GameplayWorld, target: EntityId, name: &str) -> ActionOutcome {
+    world.action_for_test(MacroValue::Entity(target), name, &[])
+}
+
+/// A puppet that disappears is not drawn, hit, a physics collider, targeted or counted, and
+/// still is the same living puppet when it appears again.
+#[test]
+fn a_disappeared_puppet_is_not_drawn_hit_or_targeted_until_it_appears() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet(1), puppet(2)]);
+    let (a, b) = (report.entities[0].1.unwrap(), report.entities[1].1.unwrap());
+    assert_eq!(world.puppet_count(), 2);
+    assert!(matches!(
+        act(&mut world, a, "Disappear"),
+        ActionOutcome::Done
+    ));
+    assert!(world.is_hidden(a));
+    assert_eq!(world.puppet_count(), 1);
+    assert_eq!(world.alive_puppets().count(), 1, "not drawn");
+    assert_eq!(world.colliders().len(), 1, "no collider: a shot passes");
+    assert_eq!(world.damage_target_refs().len(), 1, "not hit");
+    assert!(world.puppet(a).is_none(), "not found by the other systems");
+    assert!(world.puppet(b).is_some());
+    // The puppet is still in the roster, alive in its own right: it is not a death.
+    assert_eq!(world.sync_deaths(), 0);
+    assert!(matches!(
+        act(&mut world, a, "Disappear"),
+        ActionOutcome::Done
+    ));
+    assert!(world.is_hidden(a), "a second Disappear only logs");
+    assert!(matches!(act(&mut world, a, "Appear"), ActionOutcome::Done));
+    assert!(!world.is_hidden(a));
+    assert_eq!(world.puppet_count(), 2);
+    assert_eq!(world.colliders().len(), 2);
+    assert!(matches!(act(&mut world, b, "Appear"), ActionOutcome::Done));
+    assert_eq!(
+        world.puppet_count(),
+        2,
+        "Appear on a visible puppet does nothing"
+    );
+}
+
+/// A hidden puppet takes no part in the step loop: it does not move or attack.
+#[test]
+fn a_disappeared_puppet_does_not_think() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet(1)]);
+    let id = report.entities[0].1.unwrap();
+    let physics = ss2_physics::query::QueryWorld::new();
+    let profile = crate::ai::AiProfile::default();
+    let player = [Vec3::new(1.0, 2.0, 12.0)];
+    let start = world.puppet(id).unwrap().position;
+    act(&mut world, id, "Disappear");
+    for _ in 0..120 {
+        let _ = world.think_ai(&physics, &player, &profile, 1.0 / 60.0);
+    }
+    act(&mut world, id, "Appear");
+    assert_eq!(world.puppet(id).unwrap().position, start, "it stood still");
+    for _ in 0..120 {
+        let _ = world.think_ai(&physics, &player, &profile, 1.0 / 60.0);
+    }
+    assert_ne!(
+        world.puppet(id).unwrap().position,
+        start,
+        "back in the loop: it walks to the player"
+    );
+}
+
+#[test]
+fn a_disappeared_static_model_is_hidden_and_appears_again() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[model(1), model(2)]);
+    let (a, b) = (report.entities[0].1.unwrap(), report.entities[1].1.unwrap());
+    assert!(!world.is_hidden(a));
+    assert!(matches!(
+        act(&mut world, a, "Disappear"),
+        ActionOutcome::Done
+    ));
+    assert!(world.is_hidden(a) && !world.is_hidden(b));
+    assert!(matches!(act(&mut world, a, "Appear"), ActionOutcome::Done));
+    assert!(!world.is_hidden(a));
+}
+
+#[test]
+fn another_class_is_still_not_handled() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[Record {
+        placement: Some(Transform::from_translation([0.0; 3])),
+        ..Record::new(1, "SMissionObjectiveEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(1))]);
+    let id = report.entities[0].1.unwrap();
+    assert!(matches!(
+        act(&mut world, id, "Disappear"),
+        ActionOutcome::Unsupported
+    ));
+}
+
+/// Data-gated: the placements the campaign's scripts hide are found from the programs; each is
+/// a static model entity of its own world.
+#[test]
+fn the_retail_scripts_name_the_static_models_they_hide() {
+    use ss2_vfs::Vfs;
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();
+    let mut total = 0;
+    let mut levels_with = 0;
+    for level in &levels {
+        let Ok(bytes) = vfs.read(&level.wld) else {
+            continue;
+        };
+        let Ok(records) = ss2_sim::wld_records::world_records(&bytes) else {
+            continue;
+        };
+        let serials = macro_hidden_serials(&bytes, &records, Some(&vfs));
+        let known: std::collections::BTreeSet<u32> = records
+            .iter()
+            .filter(|r| r.class == STATIC_MODEL_CLASS)
+            .filter_map(serial_of)
+            .collect();
+        assert!(serials.is_subset(&known), "{:?}", level.wld);
+        total += serials.len();
+        levels_with += usize::from(!serials.is_empty());
+    }
+    eprintln!("T09-081: {total} static models hidden by scripts in {levels_with} levels");
+    assert!(total > 0, "some script hides a static model");
+}
