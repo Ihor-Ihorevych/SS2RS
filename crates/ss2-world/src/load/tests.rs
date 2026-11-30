@@ -1588,6 +1588,8 @@ fn append_surface_keeps_lightmap_uvs_in_step_with_the_vertices() {
         bone_indices: None,
         bone_palette: Vec::new(),
         material: MaterialRef::None,
+        name: String::new(),
+        master: None,
     };
     let mut mesh = MeshData::default();
     append_surface(&mut mesh, &surface(3, 2), None, Some(1));

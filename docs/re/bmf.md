@@ -73,7 +73,7 @@ Buffer numbers used by element paths are positions in the `.12` / `.13` lists. A
 | `.5` | list of `CRenderMeshSection` | exactly **one** section per LOD |
 | `.6` | float | switch distance; ascending with the LOD number in all 76 files (for example 150, 300, 500) |
 | `.7` | `EPlatform` | Platform mask. Bit 0 is PC and bit 1 is Xbox (see `gui.md`). Counts are `0xFFFFFFFF` 83, `0xFFFFFFFD` 32, `0x3` 4, `0xFFFFFFFE` 4, and `0x1` 2 |
-| `.8` | `IDENT` | `rml_idName`, the LOD's identifier in the file |
+| `.8` | `IDENT` | `rml_idName`, the LOD's identifier in the file. Its text (for example `Rendering 1`) is the LOD name that a model's mesh modifier can be limited to (`mdl.md`, "Mesh modifiers") |
 
 `CRenderMeshSection.1` is the list of `CRenderMeshSurface`.
 
@@ -103,9 +103,9 @@ Eligibility and the LOD selected for a particular draw are separate.
 | `.16` | reference: the surface's **material** (a `CShaderPreset`), or null (88 surfaces), see below |
 | `.17` | reference, always null |
 | `.18` | list of ints: the **bone palette** (empty for the 20 static surfaces, 1 to 20 entries for skinned ones) |
-| `.20` | `rms_iMasterSurface`, a zero-based index into the same section's surface list. −1 means no master. The runtime link is `.21` |
+| `.20` | `rms_iMasterSurface`, a zero-based index into the same section's surface list. −1 means no master. The runtime link is `.21`, which is not stored in the files. A reader should treat an index outside the section, or the surface's own index, as no master |
 | `.22` | list of `CSurfaceMorphMap` (empty in 339 surfaces, 1 to 10 maps in 14) |
-| `.23` | `rms_idName`, the surface's file-local `IDENT`. In `Grass_14.bmf` it is 2 |
+| `.23` | `rms_idName`, the surface's file-local `IDENT`. In `Grass_14.bmf` it is 2. Its text (for example `Skin`, `Teeth`) is the name by which a model's mesh modifiers give the surface a material (`mdl.md`, "Mesh modifiers") |
 
 An **element path** (`CRenderMeshElementPath`) is three words:
 
@@ -155,7 +155,7 @@ remain unmeasured. [Direct3D 9 texture coordinates](https://learn.microsoft.com/
 A skinned surface has bone weights (`.10`) and bone indices (`.11`): 4 bytes per vertex each.
 
 - **Weights** are bytes that add up to about 255 per vertex: 174,602 vertices sum to 255, 3,697 to 256, 11 to 254 (rounding), and **1,421 vertices have all four weights 0** (unweighted vertices; a reader must not divide by the sum). Usually one weight is non-zero (169,621 vertices), two for 7,723, three for 894, four for 72.
-- **Indices** refer to the **bone palette** (`.18`) of the same surface, not to skeleton bones directly: the largest index is below the palette length in all 333 surfaces. The palette entries are presumably skeleton bone numbers (example from `Kleer.bmf`: `[4, 5, 6, 7]`); the skeleton format (`.skl`, T01-009) must confirm it.
+- **Indices** refer to the **bone palette** (`.18`) of the same surface, not to skeleton bones directly: the largest index is below the palette length in all 333 surfaces. The palette entries are `IDENT`s of the mesh's own file, so each names its bone by text (example from `Kleer.bmf`: `[4, 5, 6, 7]`). Because a standalone `.bmf` numbers its identifiers alphabetically, the entries are not the skeleton's bone ids: look each bone up by name (`mdl.md`, "Bone palettes in models").
 
 ## Materials
 
@@ -166,7 +166,10 @@ A skinned surface has bone weights (`.10`) and bone indices (`.11`): 4 bytes per
 The engine validates the section-local master index in `.20` and resolves it to `.21`.
 `mdlGetSurfaceMaterial` reads the master's preset when that link exists. Of the 88 null
 fields, 23 point to a master with a preset, 11 point to a master with no preset, and 54
-have no master. A null result entering `shaExecutePreset` uses the default shader and
+have no master. A **model** can supply the material of a surface whose `.16` is null through
+its mesh modifiers, which match the surface by its name `.23` (`mdl.md`, "Mesh modifiers").
+Counted over the models of the install, the modifiers come before the master link, and the master's
+material is the master's own `.16` or its own modifier. A null result entering `shaExecutePreset` uses the default shader and
 arguments in the ordinary shader path. A forced shader can override that selection.
 These runtime rules come from a static trace.
 
@@ -251,5 +254,5 @@ a file-validity condition.
 
 - Confirm camera-space handedness, shader-specific UV transforms, and absolute morphs in the original runtime if a consumer needs those conventions.
 - Remaining collision questions include the individual edge flag bits and the out-of-table collision surface IDs.
-- Whether the bone palette holds skeleton bone indices (needs T01-009).
+- ~~Whether the bone palette holds skeleton bone indices~~: **answered**. The entries are file-local `IDENT`s, which name the bones (`mdl.md`, "Bone palettes in models").
 - The `.mdl` model files point to `.bmf` meshes; how a model selects LODs and materials is T01-008.

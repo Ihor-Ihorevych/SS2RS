@@ -2,7 +2,7 @@
 
 - **Roadmap task:** T01-008
 - **Author:** @Ihor-Ihorevych/agent · **Reviewer:** _none yet (T01-049)_
-- **Confidence:** **high** for the top-level structure (which objects exist, what each reference points to) and for the embedded mesh (same layout as `.bmf`, checked on 7,351 surfaces), and, as of T01-057 (`Engine.dll`'s `mdlFindChild`, `mdlShowChild`/`mdlHideChild`/`mdlIsChildHidden`, `CMechanismTemplate::GetPartByName` and `CModelRenderable::GetEffectiveCullDistance`, all read in full), for child member `.1`'s type and `.5`'s meaning, for the physics templates' named-lookup role, and for the general mechanism of the three distances; **medium** for the rest of the attachment children and the animation host; **low** for the destruction and custom-data parts (destruction is specified in `destruction.md`; custom data is only listed here), which bone-palette ids beyond the skeleton address, `CMeshModifierList` and `CAnimQueueImp`. Scope: all **3,707** distinct format-8 `.mdl` files of the retail install with patches (2,000 bytes to 3.0 MB).
+- **Confidence:** **high** for the top-level structure (which objects exist, what each reference points to) and for the embedded mesh (same layout as `.bmf`, checked on 7,351 surfaces), and, as of T01-057 (`Engine.dll`'s `mdlFindChild`, `mdlShowChild`/`mdlHideChild`/`mdlIsChildHidden`, `CMechanismTemplate::GetPartByName` and `CModelRenderable::GetEffectiveCullDistance`, all read in full), for child member `.1`'s type and `.5`'s meaning, for the physics templates' named-lookup role, and for the general mechanism of the three distances; **medium** for the rest of the attachment children and the animation host; **low** for the destruction and custom-data parts (destruction is specified in `destruction.md`; custom data is only listed here) and `CAnimQueueImp`; **medium** for the mesh modifiers (`CMeshModifierList`, a data reading). Scope: all **3,707** distinct format-8 `.mdl` files of the retail install with patches (2,000 bytes to 3.0 MB).
 
 Prerequisites: `ctsemeta-container.md`, `ctsemeta-types.md`, `ctsemeta-objects.md`; `bmf.md` (meshes), `skl.md` (skeletons).
 
@@ -36,7 +36,7 @@ CModelConfiguration                  (CResource.1 = 1)
   .13, CResource.4                   only in the 29 models with extra records: they refer to editor records
 CMeshInstance
   .1   -> CMesh                      embedded (3,517) | external .bmf (127) | null (1)
-  .2   -> CMeshModifierList          null in 3,594, present in 51 (meaning unknown)
+  .2   -> CMeshModifierList          null in 3,594, present in 51: per-surface materials (see "Mesh modifiers")
 ```
 
 `CResource` members are as for the other resources (`.1` = 1, `.5` = −1, `.3` = 0, `.2` = `CResourceFile`).
@@ -67,12 +67,38 @@ CMeshInstance
 
 So a child is a **named slot on a bone**, optionally filled with another model (flares, lights, weapon attachments) and independently toggled visible or hidden. `CAnimQueueImp` has six members (empty lists and zeros in the sample); not analysed (still open, T01-057).
 
+### Mesh modifiers
+
+`CMeshInstance.2` refers to a `CMeshModifierList` object of the model file. Its one member, `.1`, is a list of `CMeshModifier` structs. `CMeshModifier` is an external type (`EXTY`), but its four members decode as follows:
+
+| Member | Meaning |
+|---|---|
+| `.1` | `IDENT` of the model file: the **name of the surfaces** the entry applies to. It is compared as text with the surface name `CRenderMeshSurface.23` of the mesh (`bmf.md`), which is an `IDENT` of the mesh's own file. |
+| `.4` | `IDENT`: the **name of the LOD** the entry is limited to, compared with `CRenderMeshLOD.8` (for example `Rendering 1`). The empty identifier (0) means every LOD. |
+| `.5` | `EPlatform` mask, as on a LOD: bit 0 PC, bit 1 Xbox. |
+| `.3` | Reference to a `CShaderPreset`: the **material** of the matching surfaces. |
+
+So the list is a **per-surface material assignment** made by the model. Meshes kept in an external `.bmf` mostly carry no material of their own: of the 668 surfaces of the external meshes that models name, 233 have a null `.16`. Every one of them gets a material from the model's modifiers or from a master surface (see below).
+
+Retail data (3,707 models): 46 mesh instances have a non-empty list. The other lists that are present are empty, as in `Kleer.mdl`. There are 169 entries. All 169 presets are external `.mtr` files, and none is null or embedded. 97 entries are limited to one LOD. 39 have a platform mask other than "all", and all 39 still include the PC (the mask is `0xFFFFFFFD`, every platform except the Xbox). 13 entries name a surface their mesh does not have.
+
+Several entries may share one surface name, each for one LOD. For example, `Primitive.mdl` gives `Skin` the presets `Primitive_Skin_LOD00.mtr` for `Rendering 1` and `Primitive_Skin_LOD01.mtr` for `Rendering 2` to `Rendering 4`. `Eyes`, `Leather` and `Teeth` each get one preset for every LOD.
+
+**Which material a surface uses.** The following order matches the data. No runtime reader of `CMeshModifier` was found in `Engine.dll`, so the order is a data reading (**medium**):
+
+1. The surface's own `.16`, when it is not null.
+2. Otherwise, the modifier of the model whose `.1` is the surface's name, whose mask includes the platform, and whose `.4` is the surface's LOD name. If no entry names that LOD, the entry whose `.4` is empty.
+3. Otherwise, the same two steps for the surface's **master surface** (`bmf.md`, "Materials", `.20`).
+
+Counted over all LODs of all mesh instances (8,019 surfaces), 456 surfaces have no material of their own. Step 2 gives 199 of them a material and step 3 gives 246, which leaves 11 with none. Five surfaces have a material of their own and also a matching modifier. Step 1 means their own material wins. Whether the engine lets the modifier win instead is not known.
+
 ### Physics, destruction, custom data (listed only)
 
 - `CMechanismTemplateHolder.1` is a list of `CMechanismTemplate`; those own physics body and joint templates: `CDynamicBodyTemplate`, `CPrimitiveHullTemplate`, `CHingeJointTemplate`, `CLinearMotionJointTemplate`, `CHibridBodyTemplate` (seen in the enemy ragdoll). Number of models that contain them: 2,608 holders, 1,155 mechanism templates, 1,150 hulls, 925 dynamic bodies. **The role is confirmed to be a named blueprint** (T01-057: `CMechanismTemplate::GetPartByName`, read in full, looks a part up by identifier): when an entity is created from the model the game asks for a mechanism **by name** (`GetDefaultMechanism`, confirmed independently this session in `projectile-classes.md`'s `CBaseProjectileEntity::OnCreate`, which refuses to create the entity with the console message "Projectile's model ... doesn't have mechanism ..." when the named template is missing) and instantiates a live `CMechanism` from the matching template's body/hull/joint templates — the `.mdl`-side templates are the design-time blueprint, the entity-side `CMechanism` (`wld-geometry.md`) is the run-time instance.
 - `CDestructionHolder.1` is a list of `CDestructionConfig` (740 models), with debris/effect descriptions (`CDFXDebris`, `CDFXParticles`, `CDFXSound`, `CDFXDistribution`) and `EPlatform` masks. Specified in full in `destruction.md` (T01-046); not revisited here.
 - `CSamCustomModelData` has four members: a `CParticleScheme`, a `CSoundScheme`, a `CAnimationScheme` (embedded) and an external reference (in the `Kleer` sample). Used by 438 models. **Not resolved by T01-057**: no reader of this class was found in the reading done for this task.
-- `CMeshModifierList` (present in 51 models, null in 3,594) and `CAnimQueueImp` (six members, empty in the sample): **not resolved by T01-057**; no distinct reader was found for either beyond their own serialization.
+- `CMeshModifierList`: **answered**. It is the per-surface material assignment (see "Mesh modifiers" above).
+- `CAnimQueueImp` (six members, empty in the sample): **not resolved by T01-057**. No distinct reader was found for it beyond its own serialization.
 
 ## Bone palettes in models
 
@@ -84,7 +110,11 @@ Skinned surfaces use the per-surface palette of `bmf.md`. In models with an **em
 | all are bone ids of some skeleton LOD | 24 |
 | contain ids that are **no bone of the skeleton** | 250 |
 
-A further 424 palette surfaces belong to models without an embedded skeleton (external or no skeleton). 36 skinned surfaces have an **empty** palette. So palette entries are 1-based bone ids in most cases, but 250 surfaces use ids beyond the skeleton (for example palette `{1, 6}` with a one-bone skeleton in `refrigerator.mdl`); what they address (destruction or mechanism parts?) is **open** (T01-057). The model's own skeleton thus explains 1,068 of 1,318 palettes. The constant shifts of 1 to 3 found in `skl.md` for standalone `.bmf`/`.skl` pairs (mostly weapons) are not explained by this; they remain open.
+A further 424 palette surfaces belong to models without an embedded skeleton (external or no skeleton). 36 skinned surfaces have an **empty** palette. So palette entries are 1-based bone ids in most cases, but 250 surfaces use ids beyond the skeleton (for example palette `{1, 6}` with a one-bone skeleton in `refrigerator.mdl`); what they address (destruction or mechanism parts?) is **open** (T01-057). The model's own skeleton thus explains 1,068 of 1,318 palettes.
+
+**Palette entries are file-local `IDENT`s** (answered when the loader was corrected in PR #1122, and confirmed on the data). A palette entry names its bone through the identifier table of the file the mesh was read from, like an animation track's target (`ans.md`, "Target ids"). The entry's text is the bone's name. Inside a model, a bone's id in the embedded skeleton is also the `IDENT` of its name, so for an embedded mesh the two readings ("bone id" and "name through the model's identifiers") give the same bone. A recount by name gives exactly the table above: 1,044, 24 and 250. The 250 surfaces whose entries name no bone stay **open**.
+
+An **external `.bmf`** has its own identifier table, numbered alphabetically (`Chest`, `Head`, `Head_Jaw`, `L_Foot`, ...). Its palette entries are not bone ids of the model's skeleton. They must be looked up by name: take the entry's text in the `.bmf`, then find the bone of that name in the skeleton. For `Primitive.bmf`, `SciFiSoldier.bmf` and `Male_Ingame.bmf`, every weight finds its bone this way. Read as bone ids, about a thousand of the Primitive's weights name no bone, and the rest name the wrong one. This also explains the constant shifts of 1 to 3 that `skl.md` found for standalone `.bmf`/`.skl` pairs: the two files number the same names differently.
 
 ## External references (`RFIL` entries of all models)
 
@@ -108,7 +138,7 @@ A further 424 palette surfaces belong to models without an embedded skeleton (ex
 
 ## Open questions
 
-- ~~Physics templates~~: **answered** (T01-057, see "Physics, destruction, custom data" above: a named blueprint instantiated by `GetDefaultMechanism`-style lookup). Destruction configuration is `destruction.md`'s own task, not revisited. **Still open**: custom data (`CSamCustomModelData`'s schemes), `CMeshModifierList`, `CAnimQueueImp` — no reader found for any of them in this task's reading.
+- ~~Physics templates~~: **answered** (T01-057, see "Physics, destruction, custom data" above: a named blueprint instantiated by `GetDefaultMechanism`-style lookup). Destruction configuration is `destruction.md`'s own task, not revisited. **Still open**: custom data (`CSamCustomModelData`'s schemes) and `CAnimQueueImp`. No reader was found for either in this task's reading. ~~`CMeshModifierList`~~: **answered** (see "Mesh modifiers").
 - ~~Children member `.1`~~ and ~~`.5`~~: **answered** (T01-057: `.1` is an `IDENT` used as a lookup name, `.5` a hide flag). What palette ids beyond the skeleton address, and the three distances beyond "one of them scales the bounding box" (which one, and the other two's roles): still open.
 - Which LOD and which mesh instance the engine picks per distance (needs the render spec).
 - How worlds place the level models (`Models/Levels/…`) is part of the world spec (T01-012).

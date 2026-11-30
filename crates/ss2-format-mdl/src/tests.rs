@@ -39,6 +39,10 @@ struct Spec {
     /// Add a second configuration (object 9) with this `CResource.1`.
     second: Option<i32>,
     material: Mat,
+    /// The modifier list (object 10) every mesh instance refers to, if any: each modifier's
+    /// surface name, LOD name, platform mask and preset reference (6 the embedded preset, 8 the
+    /// external `.mtr`).
+    modifiers: Option<Vec<(&'static str, &'static str, u32, Option<u32>)>>,
 }
 
 impl Spec {
@@ -48,6 +52,7 @@ impl Spec {
             role: 1,
             second: None,
             material: Mat::Embedded,
+            modifiers: None,
         }
     }
 }
@@ -249,13 +254,39 @@ fn model_file(spec: &Spec) -> Vec<u8> {
         &[("1", 30), ("2", 19)],
     ));
     b.type_block(TypeBlock::pointer(32, "CMesh*", 28));
+    b.type_block(TypeBlock::primitive(36, "IDENT", 4, 4));
+    b.type_block(TypeBlock::enumeration(37, "EPlatform", 4));
+    b.type_block(TypeBlock::class(
+        38,
+        "CMeshModifier",
+        1,
+        5,
+        None,
+        &[("1", 36), ("4", 36), ("5", 37), ("3", 19)],
+    ));
+    b.type_block(TypeBlock::short(
+        39,
+        "CStaticStackArray<CMeshModifier>",
+        0,
+        6,
+        38,
+    ));
+    b.type_block(TypeBlock::class(
+        40,
+        "CMeshModifierList",
+        1,
+        5,
+        None,
+        &[("1", 39)],
+    ));
+    b.type_block(TypeBlock::pointer(41, "CMeshModifierList*", 40));
     b.type_block(TypeBlock::class(
         33,
         "CMeshInstance",
         2,
         5,
         None,
-        &[("1", 32)],
+        &[("1", 32), ("2", 41)],
     ));
     b.type_block(TypeBlock::short(
         34,
@@ -275,6 +306,7 @@ fn model_file(spec: &Spec) -> Vec<u8> {
     b.external_object(7, bmf, 1, 28);
     b.external_object(8, mtr, 1, 31);
 
+    let list = spec.modifiers.as_ref().map(|_| 10);
     let configuration = |role: i32, instances: &[Inst]| {
         let mut o = ObjectBytes::new()
             .i32(role)
@@ -287,6 +319,7 @@ fn model_file(spec: &Spec) -> Vec<u8> {
                 Inst::Null => None,
                 Inst::Dangling => Some(99),
             });
+            o = o.object_ref(list);
         }
         o.f32(-1.0)
             .f32(0.0)
@@ -397,6 +430,15 @@ fn model_file(spec: &Spec) -> Vec<u8> {
             .object_ref(None)
             .finish(),
     );
+    if let Some(modifiers) = &spec.modifiers {
+        let mut o = ObjectBytes::new().array_header(b"STAR", modifiers.len() as u32);
+        for (surface, lod, mask, preset) in modifiers {
+            let surface = b.identifier(surface);
+            let lod = b.identifier(lod);
+            o = o.u32(surface).u32(lod).u32(*mask).object_ref(*preset);
+        }
+        b.object(10, 40, o.finish());
+    }
     if let Some(role) = spec.second {
         b.object(9, 35, configuration(role, &[]));
     }
@@ -493,6 +535,134 @@ fn surfaces_without_or_with_an_external_material_add_no_preset() {
         assert!(model.materials.is_empty());
         assert!(model.material_of(surface).is_none());
     }
+}
+
+#[test]
+fn mesh_modifiers_are_read_and_matched_by_surface_lod_and_platform() {
+    let mut spec = Spec::new(&[Inst::External, Inst::Embedded]);
+    spec.material = Mat::None;
+    spec.modifiers = Some(vec![
+        ("Eyes", "", u32::MAX, Some(8)),
+        ("Skin", "Rendering 1", 0xFFFF_FFFD, Some(6)),
+        ("Skin", "Rendering 2", u32::MAX, Some(8)),
+        ("Skin", "", u32::MAX, None),
+        ("Xbox", "", 0x2, Some(8)),
+    ]);
+    let model = read(&spec).unwrap();
+    assert_eq!(model.modifiers.len(), 2);
+    let list = &model.modifiers[0];
+    assert_eq!(list, &model.modifiers[1]);
+    assert_eq!(list.len(), 5);
+    assert_eq!(
+        list[0],
+        MeshModifier {
+            surface: "Eyes".into(),
+            lod: String::new(),
+            platform_mask: u32::MAX,
+            material: MaterialRef::External("Content/Test/Models/Ext.mtr".into()),
+        }
+    );
+    assert_eq!(list[1].material, MaterialRef::Embedded(6));
+    assert!(list[1].is_for_pc() && !list[4].is_for_pc());
+    // The embedded preset a modifier names is read although no surface uses it.
+    assert_eq!(model.materials.len(), 1);
+    assert!(model.material(6).is_some());
+
+    let pick = |surface, lod| {
+        model
+            .modifier_for(0, surface, lod)
+            .map(|m| m.material.clone())
+    };
+    // An exact LOD first, else one for every LOD.
+    assert_eq!(pick("Skin", "Rendering 1"), Some(MaterialRef::Embedded(6)));
+    assert_eq!(
+        pick("Skin", "Rendering 2"),
+        Some(MaterialRef::External("Content/Test/Models/Ext.mtr".into()))
+    );
+    assert_eq!(pick("Skin", "Rendering 3"), Some(MaterialRef::None));
+    assert_eq!(
+        pick("Eyes", "Rendering 3"),
+        Some(MaterialRef::External("Content/Test/Models/Ext.mtr".into()))
+    );
+    // Not for a PC, an unknown name, an empty name, an instance without modifiers.
+    assert_eq!(pick("Xbox", ""), None);
+    assert_eq!(pick("Hair", "Rendering 1"), None);
+    assert_eq!(pick("", ""), None);
+    assert!(model.modifier_for(5, "Skin", "").is_none());
+
+    // Without a list, every instance has none.
+    let plain = read(&Spec::new(&[Inst::Embedded])).unwrap();
+    assert_eq!(plain.modifiers, [Vec::new()]);
+}
+
+/// A surface with no streams, only a name, a material and a master.
+fn named_surface(name: &str, material: MaterialRef, master: Option<usize>) -> Surface {
+    Surface {
+        indices: Vec::new(),
+        positions: Vec::new(),
+        normals: Vec::new(),
+        tangents: None,
+        uv_sets: Vec::new(),
+        uv_map_ids: Vec::new(),
+        bone_weights: None,
+        bone_indices: None,
+        bone_palette: Vec::new(),
+        material,
+        name: name.into(),
+        master,
+    }
+}
+
+#[test]
+fn a_surface_material_comes_from_the_surface_then_a_modifier_then_its_master() {
+    let mut spec = Spec::new(&[Inst::External]);
+    spec.modifiers = Some(vec![
+        ("Skin", "", u32::MAX, Some(8)),
+        ("Hair", "", u32::MAX, None),
+    ]);
+    let model = read(&spec).unwrap();
+    let mtr = MaterialRef::External("Content/Test/Models/Ext.mtr".into());
+    let lod = Lod {
+        bounds: Aabb {
+            min: [0.0; 3],
+            max: [0.0; 3],
+        },
+        switch_distance: 0.0,
+        platform_mask: u32::MAX,
+        name: "Rendering 1".into(),
+        surfaces: vec![
+            // 0: its own material wins over the modifier for its name.
+            named_surface("Skin", MaterialRef::Embedded(3), None),
+            // 1: no own material, the modifier for `Skin`.
+            named_surface("Skin", MaterialRef::None, Some(0)),
+            // 2: no own material and no modifier: its master's own.
+            named_surface("Cloth", MaterialRef::None, Some(0)),
+            // 3: the modifier names a null preset: the master's modifier.
+            named_surface("Hair", MaterialRef::None, Some(1)),
+            // 4: nothing at all, and a master without anything either.
+            named_surface("Teeth", MaterialRef::None, Some(5)),
+            named_surface("Gums", MaterialRef::None, None),
+        ],
+    };
+    let got: Vec<SurfaceMaterial<'_>> =
+        (0..7).map(|i| model.surface_material(0, &lod, i)).collect();
+    assert_eq!(
+        got,
+        [
+            SurfaceMaterial::Mesh(&MaterialRef::Embedded(3)),
+            SurfaceMaterial::Model(&mtr),
+            SurfaceMaterial::Mesh(&MaterialRef::Embedded(3)),
+            SurfaceMaterial::Model(&mtr),
+            SurfaceMaterial::None,
+            SurfaceMaterial::None,
+            SurfaceMaterial::None,
+        ]
+    );
+    // Another instance has no modifiers: only own materials and masters.
+    assert_eq!(
+        model.surface_material(1, &lod, 1),
+        SurfaceMaterial::Mesh(&MaterialRef::Embedded(3))
+    );
 }
 
 #[test]
@@ -956,4 +1126,187 @@ fn every_models_attachment_children_match_the_spec() {
     // Measured on this install, like the other missing-reference counts of `every_model_of_the_real_install_reads`:
     // a handful of attachment targets (cutscene and debris models) are not in this install; not asserted empty.
     assert!(missing.len() <= 10, "{missing:?}");
+}
+
+#[test]
+fn mesh_modifiers_and_master_surfaces_give_materials_across_the_install() {
+    use ss2_vfs::{EntryKind, Vfs, VfsPath};
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let mut stack = vec![VfsPath::root()];
+    let (mut models, mut lists, mut modifiers) = (0usize, 0usize, 0usize);
+    let (mut mod_external, mut mod_embedded, mut mod_none) = (0usize, 0usize, 0usize);
+    let (mut mod_lod_named, mut mod_not_all, mut mod_not_pc) = (0usize, 0usize, 0usize);
+    let mut mod_unused = 0usize;
+    // Surfaces of every LOD of every mesh instance: total, without their own material, without
+    // a material after the modifiers and master links; of the external meshes alone too.
+    let (mut surfaces, mut before, mut after) = (0usize, 0usize, 0usize);
+    let (mut ext_surfaces, mut ext_before, mut ext_after) = (0usize, 0usize, 0usize);
+    let (mut by_modifier, mut by_master, mut both) = (0usize, 0usize, 0usize);
+    while let Some(d) = stack.pop() {
+        for e in vfs.list(&d).unwrap() {
+            let path = d.join(&e.name).unwrap();
+            if e.kind == EntryKind::Dir {
+                stack.push(path);
+                continue;
+            }
+            if path.extension() != Some("mdl") {
+                continue;
+            }
+            let Ok(model) = Model::from_bytes(&vfs.read(&path).unwrap()) else {
+                continue; // every_model_of_the_real_install_reads reports these
+            };
+            models += 1;
+            for (i, source) in model.meshes.iter().enumerate() {
+                let list = &model.modifiers[i];
+                lists += usize::from(!list.is_empty());
+                let (mesh, external) = match source {
+                    MeshSource::Embedded(mesh) => (mesh.clone(), false),
+                    MeshSource::External(p) => {
+                        let Some(mesh) = VfsPath::new(p)
+                            .ok()
+                            .and_then(|p| vfs.read(&p).ok())
+                            .and_then(|b| Mesh::from_bytes(&b).ok())
+                        else {
+                            continue;
+                        };
+                        (mesh, true)
+                    }
+                    MeshSource::None => continue,
+                };
+                for m in list {
+                    modifiers += 1;
+                    match m.material {
+                        MaterialRef::External(_) => mod_external += 1,
+                        MaterialRef::Embedded(_) => mod_embedded += 1,
+                        MaterialRef::None => mod_none += 1,
+                    }
+                    mod_lod_named += usize::from(!m.lod.is_empty());
+                    mod_not_all += usize::from(m.platform_mask != u32::MAX);
+                    mod_not_pc += usize::from(!m.is_for_pc());
+                    mod_unused += usize::from(
+                        !mesh
+                            .lods
+                            .iter()
+                            .flat_map(|l| &l.surfaces)
+                            .any(|s| s.name == m.surface),
+                    );
+                }
+                for lod in &mesh.lods {
+                    for (k, s) in lod.surfaces.iter().enumerate() {
+                        let none = s.material == MaterialRef::None;
+                        both += usize::from(
+                            !none && model.modifier_for(i, &s.name, &lod.name).is_some(),
+                        );
+                        let got = model.surface_material(i, lod, k);
+                        let missing = got == SurfaceMaterial::None;
+                        surfaces += 1;
+                        before += usize::from(none);
+                        after += usize::from(missing);
+                        if external {
+                            ext_surfaces += 1;
+                            ext_before += usize::from(none);
+                            ext_after += usize::from(missing);
+                        }
+                        if none && !missing {
+                            if matches!(got, SurfaceMaterial::Model(_))
+                                && model.modifier_for(i, &s.name, &lod.name).is_some()
+                            {
+                                by_modifier += 1;
+                            } else {
+                                by_master += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "{models} models; {lists} mesh instances with modifiers, {modifiers} modifiers \
+         ({mod_external} external .mtr, {mod_embedded} embedded, {mod_none} null; {mod_lod_named} limited \
+         to a LOD; {mod_not_all} not for every platform, {mod_not_pc} not for the PC; {mod_unused} name no \
+         surface of their mesh); surfaces of all LODs: {surfaces}, {before} without their own material, \
+         {after} without one after modifiers and masters ({by_modifier} by a modifier, {by_master} by a \
+         master; {both} have their own material and a modifier too); external meshes: {ext_surfaces} surfaces, {ext_before} -> {ext_after} without a material"
+    );
+    assert!(lists > 0 && modifiers > 0, "the install has mesh modifiers");
+    assert!(after < before, "modifiers and masters give materials");
+    assert_eq!(
+        ext_after, 0,
+        "every surface of an external mesh gets a material"
+    );
+}
+
+#[test]
+fn embedded_palette_entries_name_their_bones_through_the_model_identifiers() {
+    use ss2_vfs::{EntryKind, Vfs, VfsPath};
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let mut stack = vec![VfsPath::root()];
+    // Skinned surfaces with a palette, of models with an embedded mesh and skeleton: every entry
+    // names a bone of skeleton LOD 0 / of some LOD / not every entry does; and of the last, how
+    // many entries are bone ids of LOD 0 all the same.
+    let (mut lod0, mut any_lod, mut not_all, mut by_id) = (0usize, 0usize, 0usize, 0usize);
+    while let Some(d) = stack.pop() {
+        for e in vfs.list(&d).unwrap() {
+            let path = d.join(&e.name).unwrap();
+            if e.kind == EntryKind::Dir {
+                stack.push(path);
+                continue;
+            }
+            if path.extension() != Some("mdl") {
+                continue;
+            }
+            let bytes = vfs.read(&path).unwrap();
+            let Ok(model) = Model::from_bytes(&bytes) else {
+                continue;
+            };
+            let (SkeletonSource::Embedded(skeleton), MeshSource::Embedded(mesh)) =
+                (&model.skeleton, model.mesh())
+            else {
+                continue;
+            };
+            let container = Container::parse(&bytes).unwrap();
+            let names = |lod: &ss2_format_skl::SkeletonLod| -> Vec<String> {
+                lod.bones().iter().map(|b| b.name.clone()).collect()
+            };
+            let first = skeleton.lods().first().map(names).unwrap_or_default();
+            let all: Vec<String> = skeleton.lods().iter().flat_map(names).collect();
+            let ids: Vec<u32> = skeleton
+                .lods()
+                .first()
+                .map(|l| l.bones().iter().map(|b| b.id).collect())
+                .unwrap_or_default();
+            for s in mesh.lods.iter().flat_map(|l| &l.surfaces) {
+                if s.bone_palette.is_empty() {
+                    continue;
+                }
+                let text = |p: &i64| {
+                    u32::try_from(*p)
+                        .ok()
+                        .and_then(|i| container.ident(i))
+                        .unwrap_or_default()
+                        .to_owned()
+                };
+                if s.bone_palette.iter().all(|p| first.contains(&text(p))) {
+                    lod0 += 1;
+                } else if s.bone_palette.iter().all(|p| all.contains(&text(p))) {
+                    any_lod += 1;
+                } else {
+                    not_all += 1;
+                    by_id += usize::from(
+                        s.bone_palette
+                            .iter()
+                            .all(|p| u32::try_from(*p).is_ok_and(|p| ids.contains(&p))),
+                    );
+                }
+            }
+        }
+    }
+    eprintln!(
+        "embedded palettes by name: {lod0} all name bones of LOD 0, {any_lod} bones of some LOD, \
+         {not_all} not all ({by_id} of those are bone ids of LOD 0)"
+    );
+    assert!(lod0 > 0);
 }

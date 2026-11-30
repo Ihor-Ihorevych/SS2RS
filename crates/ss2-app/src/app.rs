@@ -1085,13 +1085,27 @@ impl App {
                 {
                     tracing::warn!(error = %e, "animated placements not posed");
                 }
+                // The puppets' held models (their weapons) go with the items as `extra` world
+                // batches, posed on their bones every frame (`puppet_render::attachment_batches`).
+                let held = puppet_render::attachment_batches(
+                    &playing.puppet_draws,
+                    &playing.puppet_cache,
+                    playing.animation_time as f32,
+                );
+                let extra = if held.is_empty() {
+                    std::borrow::Cow::Borrowed(playing.item_batches.as_slice())
+                } else {
+                    let mut all = playing.item_batches.clone();
+                    all.extend(held);
+                    std::borrow::Cow::Owned(all)
+                };
                 if let Some(renderer) = self.renderer.as_mut()
                     && let Some(world) = &playing.world
                     && let Err(e) = pose_attachments(
                         renderer,
                         playing.session.scene(),
                         world,
-                        &playing.item_batches,
+                        &extra,
                         playing.animation_time as f32,
                     )
                 {

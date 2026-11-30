@@ -1394,3 +1394,33 @@ fn external_mesh_palettes_bind_every_weight_to_its_named_bone() {
         }
     }
 }
+
+/// Enemies whose surfaces carry no material of their own get one from their model's mesh modifiers (an external
+/// `.bmf`: Primitive, every SciFiSoldier) or from their master surface (Barbarian's arm): every part, static and
+/// animated, is drawn with a base colour texture rather than the grey stand-in (`docs/re/mdl.md`, "Mesh modifiers").
+#[test]
+fn enemy_surfaces_get_their_materials_from_modifiers_and_master_surfaces() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    for path in [
+        "Content/SeriousSam2/Models/Enemies/Primitive/Primitive.mdl",
+        "Content/SeriousSam2/Models/Enemies/SciFiSoldier/Soldier_Grunt.mdl",
+        "Content/SeriousSam2/Models/Enemies/SciFiSoldier/Soldier_Commander.mdl",
+        "Content/SeriousSam2/Models/Enemies/Barbarian/Barbarian.mdl",
+    ] {
+        let model = ss2_world::load::load_standalone_model(
+            &vfs,
+            &VfsPath::new(path).unwrap(),
+            &LoadOptions::default(),
+        )
+        .unwrap();
+        let textured = |m: u32| model.materials[m as usize].base_texture.is_some();
+        for part in &model.model.parts {
+            assert!(textured(part.material), "{path}: a static part is grey");
+        }
+        let skinned = model.skinned.as_ref().expect("animated");
+        for part in &skinned.parts {
+            assert!(textured(part.material), "{path}: an animated part is grey");
+        }
+    }
+}

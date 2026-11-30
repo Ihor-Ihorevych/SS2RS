@@ -61,6 +61,14 @@
 //! a brief, cosmetic restart, not a replayed hit or attack, and not worth a bigger redesign at
 //! this slice's own budget.
 //!
+//! **Held models (attachments)**: a puppet's visible, filled attachment slots (a Barbarian's
+//! weapon, `ss2_world::scene::Attachment`; `docs/re/mdl.md`, "Attachment children") are uploaded
+//! once with its model and drawn as plain world batches on their bone, the way a level's own
+//! animated placements draw theirs (T04-046, `crate::level_session::pose_attachments`):
+//! [`attachment_batches`] poses them every frame from each puppet's current animation, and the
+//! caller sends them with the world. A hidden slot (most of them: muzzle flashes and the like,
+//! shown later by game code) or an empty one is not drawn.
+//!
 //! **No AI exists yet** (`ss2_game::entities` module docs, superseded by T09-004 above for
 //! animation; AI itself is T09-041+): a puppet's own `model_transform` is fixed at spawn, so this
 //! module never re-poses *position* — only the animation clip.
@@ -72,9 +80,10 @@ use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_game::entities::GameplayWorld;
 use ss2_game::puppet_anim::AnimIntent;
 use ss2_game::weapon_data::nth_member;
-use ss2_render::{Renderer, SkinnedDraw, SkinnedMeshHandle, TextureHandle};
+use ss2_render::{MeshHandle, Renderer, SkinnedDraw, SkinnedMeshHandle, TextureHandle, WorldBatch};
 use ss2_render_api::Aabb;
 use ss2_render_api::scene_data::{MaterialData, TextureData};
+use ss2_render_api::skinning::attachment_transform;
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
@@ -188,6 +197,24 @@ struct PuppetModel {
     meshes: Vec<SkinnedMeshHandle>,
     textures: Vec<TextureHandle>,
     materials: Vec<MaterialData>,
+    /// The visible, filled attachment slots, uploaded (module docs, "Held models").
+    held: Vec<HeldModel>,
+}
+
+/// One drawn part of a held model.
+struct HeldPart {
+    mesh: MeshHandle,
+    texture: Option<TextureHandle>,
+    tint: [f32; 4],
+    alpha_cutoff: Option<f32>,
+}
+
+/// A visible, filled attachment slot of a puppet's model: the bone it follows (an index into the
+/// model's skeleton), its bone-space offset and its held model's parts.
+struct HeldModel {
+    bone: usize,
+    offset: Mat4,
+    parts: Vec<HeldPart>,
 }
 
 /// Load and upload the model at `model_path` (module docs: the same build T04-049's weapon
@@ -252,12 +279,64 @@ fn load_and_upload(
             }
         }
     }
+    let held = upload_held(renderer, model_path, &skinned, &built.materials, &textures);
     Some(PuppetModel {
         skinned,
         meshes,
         textures,
         materials: built.materials,
+        held,
     })
+}
+
+/// Upload the held models of `skinned`'s visible, filled attachment slots (module docs, "Held
+/// models"). A part that cannot be uploaded is left out with a warning; it never stops the puppet.
+fn upload_held(
+    renderer: &mut Renderer,
+    model_path: &str,
+    skinned: &SkinnedModelData,
+    materials: &[MaterialData],
+    textures: &[TextureHandle],
+) -> Vec<HeldModel> {
+    let mut held = Vec::new();
+    for attachment in &skinned.attachments {
+        let Some(model) = attachment.model.as_ref().filter(|_| !attachment.hidden) else {
+            continue;
+        };
+        let mut parts = Vec::with_capacity(model.parts.len());
+        for part in &model.parts {
+            let Some(material) = materials.get(part.material as usize) else {
+                continue;
+            };
+            match renderer.create_mesh(&part.mesh) {
+                Ok(mesh) => parts.push(HeldPart {
+                    mesh,
+                    texture: material
+                        .base_texture
+                        .and_then(|t| textures.get(t as usize).copied()),
+                    tint: material.base_color,
+                    alpha_cutoff: alpha_cutoff(material),
+                }),
+                Err(e) => tracing::warn!(
+                    model = model_path,
+                    slot = attachment.name,
+                    error = %e,
+                    "held model part not uploaded"
+                ),
+            }
+        }
+        if !parts.is_empty() {
+            held.push(HeldModel {
+                bone: attachment.bone,
+                offset: Mat4::from_rotation_translation(
+                    attachment.offset.rotation,
+                    attachment.offset.translation,
+                ),
+                parts,
+            });
+        }
+    }
+    held
 }
 
 /// Resolved/uploaded puppet models, keyed by the puppet's own `.ep` path (module docs): shared by
@@ -305,6 +384,8 @@ impl PuppetModelCache {
 struct Slot {
     first: usize,
     parts: usize,
+    /// The puppet's (or corpse's) model-to-world matrix, for its held models.
+    transform: Mat4,
     ep_path: String,
     player: AnimationPlayer,
     /// The [`AnimIntent`] `player` was last started for, re-checked every [`pose`] call against
@@ -416,6 +497,7 @@ pub(crate) fn rebuild(
             Slot {
                 first,
                 parts,
+                transform: puppet.model_transform,
                 ep_path: ep_path.clone(),
                 player,
                 living_intent: Some(puppet.anim),
@@ -448,6 +530,7 @@ pub(crate) fn rebuild(
             Slot {
                 first,
                 parts,
+                transform: corpse.model_transform,
                 ep_path: ep_path.clone(),
                 player,
                 living_intent: None,
@@ -496,6 +579,45 @@ pub(crate) fn pose(
         }
     }
     Ok(())
+}
+
+/// Every drawn puppet's and corpse's held models (module docs, "Held models"), posed at `time` on
+/// the bone they follow in the puppet's current animation: plain world batches, one per held
+/// part, for the caller to send with the world (`crate::level_session::pose_attachments`'s
+/// `extra`). Empty when no drawn puppet holds anything.
+pub(crate) fn attachment_batches(
+    draws: &PuppetDraws,
+    cache: &PuppetModelCache,
+    time: f32,
+) -> Vec<WorldBatch> {
+    let mut batches = Vec::new();
+    for slot in draws.slots.values() {
+        let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
+            continue;
+        };
+        if model.held.is_empty() {
+            continue;
+        }
+        let palette = model.skinned.palette_of(&slot.player, time);
+        for held in &model.held {
+            let Some(world) =
+                attachment_transform(slot.transform, &palette, held.bone, held.offset)
+            else {
+                continue;
+            };
+            for part in &held.parts {
+                batches.push(WorldBatch {
+                    mesh: part.mesh,
+                    texture: part.texture,
+                    tint: part.tint,
+                    alpha_cutoff: part.alpha_cutoff,
+                    instances: vec![world],
+                    lightmap: None,
+                });
+            }
+        }
+    }
+    batches
 }
 
 #[cfg(test)]
@@ -769,5 +891,52 @@ mod tests {
             walk > 0 && attack > 0,
             "expected at least one of {total} models to name a walk and an attack clip"
         );
+    }
+
+    /// Data-gated, headless: a Barbarian holds its weapon in a visible, filled slot, so a drawn
+    /// Barbarian puppet adds that model's parts as world batches, placed near the puppet.
+    #[test]
+    fn a_barbarian_puppet_draws_its_held_weapon() {
+        let dir = ss2_testkit::require_game_data!();
+        let vfs = ss2_vfs::mount_install(&dir).unwrap();
+        let mut renderer = match Renderer::new_offscreen((64, 64)) {
+            Ok(r) => r,
+            Err(ss2_render::RenderError::NoAdapter(reason)) => {
+                eprintln!("SKIPPED (no GPU adapter): {reason}");
+                return;
+            }
+            Err(e) => panic!("renderer creation failed: {e}"),
+        };
+        let ep = "Content/SeriousSam2/Databases/Puppets/Enemies/Barbarian.ep";
+        let mut cache = PuppetModelCache::new();
+        let model = cache
+            .get_or_load(&mut renderer, &vfs, ep)
+            .expect("the Barbarian loads");
+        assert!(!model.held.is_empty(), "the Barbarian holds something");
+        let player = model.skinned.default_player();
+        let at = Vec3::new(10.0, 0.0, -5.0);
+        let mut draws = PuppetDraws::default();
+        draws.slots.insert(
+            EntityId::new(1, 0),
+            Slot {
+                first: 0,
+                parts: 0,
+                transform: Mat4::from_translation(at),
+                ep_path: ep.to_string(),
+                player,
+                living_intent: None,
+            },
+        );
+        let batches = attachment_batches(&draws, &cache, 0.5);
+        assert!(!batches.is_empty());
+        for b in &batches {
+            let place = b.instances[0].w_axis.truncate();
+            assert!(
+                (place - at).length() < 3.0,
+                "a held part is placed at {place}, far from the puppet at {at}"
+            );
+        }
+        // No drawn puppet, no batches.
+        assert!(attachment_batches(&PuppetDraws::default(), &cache, 0.5).is_empty());
     }
 }

@@ -372,6 +372,8 @@ mod tests {
             bone_indices: None,
             bone_palette: Vec::new(),
             material: MaterialRef::None,
+            name: String::new(),
+            master: None,
         }
     }
 
