@@ -582,10 +582,12 @@ pub(crate) fn take_level_screenshot(
     let mut puppets_resolved = 0;
     let mut items_total = 0;
     let mut items_resolved = 0;
+    let mut doors_total = 0;
+    let mut doors_resolved = 0;
     if !wld_bytes.is_empty() {
         match gameplay.spawn_level(&wld_bytes) {
             Ok(spawn_report) => {
-                let (draws, _puppet_draws, puppet_report) = crate::puppet_render::rebuild(
+                let (after_puppets, _puppet_draws, puppet_report) = crate::puppet_render::rebuild(
                     &mut renderer,
                     game.vfs(),
                     &gameplay,
@@ -593,9 +595,23 @@ pub(crate) fn take_level_screenshot(
                     &uploaded.base_skinned,
                     0.0,
                 );
+                // T07-055: the same per-door model resolution the interactive app runs, appended
+                // right after the puppets into the one skinned pool (`door_render` module docs),
+                // so a screenshot actually shows the level's doors too, not only its enemies and
+                // items — and turns their collision on, matching `App::redraw`'s own order.
+                let (draws, door_batches, _door_draws, door_report) = crate::door_render::rebuild(
+                    &mut renderer,
+                    game.vfs(),
+                    &mut gameplay,
+                    &mut crate::door_render::DoorModelCache::new(),
+                    &after_puppets,
+                );
+                gameplay.set_door_collision(true);
                 renderer.set_skinned(draws).map_err(|e| e.to_string())?;
                 puppets_total = puppet_report.total;
                 puppets_resolved = puppet_report.resolved;
+                doors_total = door_report.total;
+                doors_resolved = door_report.resolved;
                 // T09-061: the same per-item model resolution the interactive app runs, so a
                 // screenshot actually shows the level's item pickups too, not only its enemies.
                 let (item_batches, _item_draws, item_report) = crate::item_render::rebuild(
@@ -605,6 +621,7 @@ pub(crate) fn take_level_screenshot(
                     &mut crate::item_render::ItemModelCache::new(),
                 );
                 let mut world_batches = uploaded.static_batches.clone();
+                world_batches.extend(door_batches);
                 world_batches.extend(item_batches);
                 renderer
                     .set_world(world_batches)
@@ -617,6 +634,8 @@ pub(crate) fn take_level_screenshot(
                     puppet_models = puppets_resolved,
                     items = items_total,
                     item_models = items_resolved,
+                    doors = doors_total,
+                    door_models = doors_resolved,
                     "gameplay entities spawned"
                 );
             }
@@ -658,6 +677,8 @@ pub(crate) fn take_level_screenshot(
         puppet_models = puppets_resolved,
         items = items_total,
         item_models = items_resolved,
+        doors = doors_total,
+        door_models = doors_resolved,
         out = %out.display(),
         "level screenshot saved"
     );

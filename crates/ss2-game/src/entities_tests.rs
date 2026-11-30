@@ -3636,6 +3636,108 @@ fn door_collision_is_off_until_turned_on() {
     assert!(has(&world));
 }
 
+/// `SDoorProperties.1` (`ep_pmcModel`) resolves to a plain file path the same way any other
+/// file-backed reference does (T07-055, `register`'s own door binding) — `ss2-app`'s
+/// `door_render` reads [`GameplayWorld::door_placement`]'s own `model_path` straight off this,
+/// no `.ep` indirection needed.
+#[test]
+fn a_door_s_model_path_resolves_from_its_own_record() {
+    let mut world = GameplayWorld::new();
+    let record = door_record(1, [1.0, 0.0, 2.0], false, 1.0, false, "Open").member(
+        "SDoorProperties",
+        "1",
+        RecordValue::File("Content/SeriousSam2/Models/Doors/Door.mdl".into()),
+    );
+    let report = world.spawn_records(&[record]);
+    let door_id = report.entities[0].1.unwrap();
+    let placement = world.door_placement(door_id).expect("the door was spawned");
+    assert_eq!(
+        placement.model_path.as_deref(),
+        Some("Content/SeriousSam2/Models/Doors/Door.mdl")
+    );
+    assert_eq!(placement.open_anim.as_deref(), Some("Open"));
+}
+
+/// A door with no `ep_pmcModel` member at all still spawns, just with no model path to draw
+/// (T07-055: simulated either way, module docs on [`DoorRuntime`]).
+#[test]
+fn a_door_with_no_model_member_resolves_no_model_path() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[door_record(1, [0.0, 0.0, 0.0], false, 1.0, false, "Open")]);
+    let door_id = report.entities[0].1.unwrap();
+    assert_eq!(world.door_placement(door_id).unwrap().model_path, None);
+}
+
+/// T07-055's own "but only for doors that have a drawn model": [`GameplayWorld::
+/// set_door_model_resolved`] gates [`GameplayWorld::colliders`] independently of the master
+/// [`GameplayWorld::set_door_collision`] switch — a door explicitly marked as having no drawn
+/// model never blocks even while the switch is on, and marking it resolved again restores it.
+#[test]
+fn collision_is_on_only_for_doors_marked_as_drawn() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        door_record(1, [5.0, 0.0, 0.0], false, 1.0, false, "Open"),
+        door_record(2, [9.0, 0.0, 0.0], false, 1.0, false, "Open"),
+    ]);
+    let drawn = report.entities[0].1.unwrap();
+    let undrawn = report.entities[1].1.unwrap();
+    world.set_door_anim_len(drawn, 1.0);
+    world.set_door_anim_len(undrawn, 1.0);
+    world.set_door_collision(true);
+    world.set_door_model_resolved(drawn, true);
+    world.set_door_model_resolved(undrawn, false);
+    let blocks = |w: &GameplayWorld, id: EntityId| {
+        w.colliders()
+            .iter()
+            .any(|c| c.id == ColliderId(id.to_u64()))
+    };
+    assert!(blocks(&world, drawn), "a door marked as drawn should block");
+    assert!(
+        !blocks(&world, undrawn),
+        "a door marked as not drawn must never block, even with collision on"
+    );
+    // Resolving it later (a slow-loading model finishing) restores its own collision.
+    world.set_door_model_resolved(undrawn, true);
+    assert!(blocks(&world, undrawn));
+}
+
+/// Half-extents resolved from a real model's own bind-pose bounds (T07-055) replace the generic
+/// slab for exactly that door; an invalid extent (non-finite or non-positive on any axis) is
+/// ignored rather than corrupting the collider.
+#[test]
+fn collider_half_extents_can_be_overridden_per_door() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[door_record(1, [0.0, 0.0, 0.0], false, 1.0, false, "Open")]);
+    let door_id = report.entities[0].1.unwrap();
+    world.set_door_anim_len(door_id, 1.0);
+    world.set_door_collision(true);
+    world.set_door_collider_half_extents(door_id, Vec3::new(2.0, 3.0, 0.5));
+    let collider = world
+        .colliders()
+        .into_iter()
+        .find(|c| c.id == ColliderId(door_id.to_u64()))
+        .expect("the door should collide");
+    assert_eq!(
+        collider.shape,
+        Shape::Box {
+            half_extents: Vec3::new(2.0, 3.0, 0.5)
+        }
+    );
+    // An invalid extent (zero on an axis) is ignored: the box stays as it was.
+    world.set_door_collider_half_extents(door_id, Vec3::new(1.0, 0.0, 1.0));
+    let collider = world
+        .colliders()
+        .into_iter()
+        .find(|c| c.id == ColliderId(door_id.to_u64()))
+        .unwrap();
+    assert_eq!(
+        collider.shape,
+        Shape::Box {
+            half_extents: Vec3::new(2.0, 3.0, 0.5)
+        }
+    );
+}
+
 #[test]
 fn a_door_opens_on_a_trigger_and_its_collision_clears() {
     let mut world = GameplayWorld::new();

@@ -1101,16 +1101,23 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
     // `detector_radius_from_record` above) — `spawn_records` below gives every door a plain
     // sphere instead, like [`crate::triggers::DEFAULT_TRIGGER_RADIUS`].
     let door = {
+        // T07-055 (`docs/re/mechanism-classes-movers.md` section 2's own member table): `.1` is
+        // `ep_pmcModel`, a `Ptr<CModelConfiguration>` — the same shape `ss2_sim::record::
+        // to_property` already turns into plain `Text` for any other file-backed reference
+        // (`register`'s own `item`/`puppet` bindings just above), so no special-cased reader is
+        // needed here.
         let desc = base_desc("SDoorEntity")
             .property(PropertyDesc::new("closing_delay", PropertyType::F32))
             .property(PropertyDesc::new("locked", PropertyType::Bool))
             .property(PropertyDesc::new("players_only", PropertyType::Bool))
-            .property(PropertyDesc::new("open_anim", PropertyType::Text));
+            .property(PropertyDesc::new("open_anim", PropertyType::Text))
+            .property(PropertyDesc::new("model_path", PropertyType::Text));
         let spec = bind_common(ClassSpec::new(desc))
             .bind("closing_delay", MemberKey::named("SDoorProperties", "8"))
             .bind("locked", MemberKey::named("SDoorProperties", "13"))
             .bind("players_only", MemberKey::named("SDoorProperties", "17"))
-            .bind("open_anim", MemberKey::named("SDoorProperties", "9"));
+            .bind("open_anim", MemberKey::named("SDoorProperties", "9"))
+            .bind("model_path", MemberKey::named("SDoorProperties", "1"));
         classes.register(spec)?
     };
 
@@ -1233,9 +1240,32 @@ const DEFAULT_LOCATOR_STRETCH: Vec3 = Vec3::new(1.5, 1.5, 1.5);
 const DOOR_DETECTION_RADIUS: f32 = 1.6;
 
 /// **Chosen** (T07-012): half-extents of a door's own labelled-simplified box collider (module
-/// docs on [`crate::mechanisms::DoorRuntime::blocking`]) — a generic doorway-sized slab, since
-/// this crate has no model bounds to read.
+/// docs on [`crate::mechanisms::DoorRuntime::blocking`]) — a generic doorway-sized slab, used
+/// until [`GameplayWorld::set_door_collider_half_extents`] (T07-055) overwrites it from the real
+/// model's own bind-pose bounds.
 const DOOR_COLLIDER_HALF_EXTENTS: Vec3 = Vec3::new(1.0, 1.1, 0.15);
+
+/// One spawned door's own world placement (T07-055): position (the proximity test's own sphere
+/// centre and the collider's own centre), the full model-to-world matrix `ss2-app` draws its real
+/// model at, and the model/open-animation the record itself names — `ep_pmcModel` (`.1`) and
+/// `ep_idOpenAnim` (`.9`), both already resolved to plain text by the generic record-to-property
+/// machinery (`register`'s own door binding, same conversion a puppet's `.ep` path or an item's
+/// `en_strBodyPath` gets). `None` for either when the record has no usable reference — a door
+/// `ss2-app` cannot draw, but still simulated (module docs on [`DoorRuntime`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DoorPlacement {
+    /// The door's own world position.
+    pub position: Vec3,
+    /// The door's own model-to-world matrix (T09-040's own convention, [`PuppetRuntime::
+    /// model_transform`]).
+    pub model_transform: Mat4,
+    /// `ep_pmcModel`, resolved to a plain file path.
+    pub model_path: Option<String>,
+    /// `ep_idOpenAnim`: the name of the model's own open animation, for a caller that loaded the
+    /// model to pick the right clip among several (`docs/re/door-mover-rules.md` section 3's own
+    /// "by the model's `Open` animation, else its first").
+    pub open_anim: Option<String>,
+}
 
 /// `SLocatorEntity` (T09-071, `docs/re/mechanism-classes-triggers.md`): a named volume `IsInside`
 /// tests a point against. **Not modelled**: the real test is against an *oriented* box (the
@@ -1370,14 +1400,24 @@ pub struct GameplayWorld {
     /// Every spawned `SDoorEntity` (T07-012, `crate::mechanisms` module docs), keyed by its own
     /// entity.
     doors: BTreeMap<EntityId, DoorRuntime>,
-    /// Each door's own world placement (position only: the proximity test and, for `ss2-app`, the
-    /// render transform) and half-extents of its labelled-simplified box collider (module docs on
-    /// [`DoorRuntime::blocking`]).
-    door_placements: BTreeMap<EntityId, Vec3>,
-    /// Whether closed doors get a collider ([`Self::set_door_collision`]). Off by default: doors
-    /// are not drawn yet (T07-055), and an invisible slab in a doorway the player can see
-    /// through would block them for no visible reason.
+    /// Each door's own world placement and model/animation reference ([`DoorPlacement`]).
+    door_placements: BTreeMap<EntityId, DoorPlacement>,
+    /// Whether closed doors get a collider ([`Self::set_door_collision`]). Off by default until a
+    /// caller turns it on (T07-055: `ss2-app` does, once its own render step has resolved and
+    /// drawn the level's doors) — an invisible slab in a doorway the player can see through would
+    /// block them for no visible reason.
     door_collision: bool,
+    /// Per-door override of [`DOOR_COLLIDER_HALF_EXTENTS`] (T07-055,
+    /// [`Self::set_door_collider_half_extents`]): a caller that loaded the real model gives its
+    /// own bind-pose bounds here instead of the generic slab.
+    door_collider_half_extents: BTreeMap<EntityId, Vec3>,
+    /// Whether a door has a drawn model right now (T07-055, [`Self::set_door_model_resolved`]):
+    /// absent means "yes" (so a caller that never calls this, like every test that predates
+    /// T07-055, keeps seeing every door collide once [`Self::door_collision`] is on) —
+    /// [`Self::door_colliders`] only returns a door's box while both this and the master switch
+    /// say so, so a door whose own model never resolved or loaded never blocks even with the
+    /// switch on.
+    door_resolved: BTreeMap<EntityId, bool>,
     /// How many spawned doors had a non-empty `ep_idOpenAnim` (the data-gated "how many resolve
     /// their animation" count, module docs: this crate cannot load the model itself).
     doors_with_open_anim: usize,
@@ -1438,6 +1478,8 @@ impl GameplayWorld {
             doors: BTreeMap::new(),
             door_placements: BTreeMap::new(),
             door_collision: false,
+            door_collider_half_extents: BTreeMap::new(),
+            door_resolved: BTreeMap::new(),
             doors_with_open_anim: 0,
             movers: BTreeMap::new(),
             movers_with_animation: 0,
@@ -1736,12 +1778,21 @@ impl GameplayWorld {
                 self.model.get(id, "players_only"),
                 Ok(PropertyValue::Bool(true))
             );
-            if self.property_text(id, "open_anim").is_some() {
+            let open_anim = self.property_text(id, "open_anim");
+            if open_anim.is_some() {
                 self.doors_with_open_anim += 1;
             }
             self.doors
                 .insert(id, DoorRuntime::new(locked, closing_delay, players_only));
-            self.door_placements.insert(id, position);
+            self.door_placements.insert(
+                id,
+                DoorPlacement {
+                    position,
+                    model_transform: transform_matrix(&transform),
+                    model_path: self.property_text(id, "model_path"),
+                    open_anim,
+                },
+            );
             let mut area = TriggerArea::new(position, DOOR_DETECTION_RADIUS);
             area.target = Some(id);
             area.players_only = players_only;
@@ -2645,6 +2696,13 @@ impl GameplayWorld {
         self.doors.get(&id)
     }
 
+    /// The door spawned as `id`'s own world placement and model/animation reference
+    /// ([`DoorPlacement`], T07-055), if any.
+    #[must_use]
+    pub fn door_placement(&self, id: EntityId) -> Option<&DoorPlacement> {
+        self.door_placements.get(&id)
+    }
+
     /// `OnHullTouched` (`door-mover-rules.md` section 4) on the door spawned as `id`; does
     /// nothing for any other entity.
     pub fn door_touch(&mut self, id: EntityId) {
@@ -2684,6 +2742,33 @@ impl GameplayWorld {
             && let Some(door) = self.doors.get_mut(&id)
         {
             door.anim_len = seconds;
+        }
+    }
+
+    /// Overwrite door `id`'s own box collider half-extents (T07-055), once a caller resolved the
+    /// real model's own bind-pose bounds — replaces the generic doorway slab (`DOOR_COLLIDER_
+    /// HALF_EXTENTS`) for this door only. Ignored for a non-finite or non-positive extent on any
+    /// axis, or a door that was never spawned.
+    pub fn set_door_collider_half_extents(&mut self, id: EntityId, half_extents: Vec3) {
+        let finite_positive = half_extents.x.is_finite()
+            && half_extents.x > 0.0
+            && half_extents.y.is_finite()
+            && half_extents.y > 0.0
+            && half_extents.z.is_finite()
+            && half_extents.z > 0.0;
+        if finite_positive && self.doors.contains_key(&id) {
+            self.door_collider_half_extents.insert(id, half_extents);
+        }
+    }
+
+    /// Mark whether door `id` has a real, drawn model right now (T07-055, `Self::door_colliders`'s
+    /// own docs): `ss2-app` calls this with `true` for every door its own render step actually
+    /// drew and `false` for the rest, right after resolving/loading them, so
+    /// [`Self::set_door_collision`] can be turned on unconditionally once the level's doors are
+    /// drawn and still never block on one whose model never resolved or loaded.
+    pub fn set_door_model_resolved(&mut self, id: EntityId, resolved: bool) {
+        if self.doors.contains_key(&id) {
+            self.door_resolved.insert(id, resolved);
         }
     }
 
@@ -2762,23 +2847,32 @@ impl GameplayWorld {
         self.door_collision = on;
     }
 
-    /// Every closed-or-moving door's own labelled-simplified box collider (module docs on
-    /// [`DoorRuntime::blocking`]; `DOOR_COLLIDER_HALF_EXTENTS`), appended to
-    /// [`Self::colliders`]'s own puppet spheres — so a closed door blocks the walker and a fully
-    /// open one lets it through, through the very same `QueryWorld::set_dynamic` call.
+    /// Every closed-or-moving, drawn door's own box collider (module docs on
+    /// [`DoorRuntime::blocking`]; [`DOOR_COLLIDER_HALF_EXTENTS`] or, once resolved, [`Self::
+    /// set_door_collider_half_extents`]'s own real bounds), appended to [`Self::colliders`]'s own
+    /// puppet spheres — so a closed door blocks the walker and a fully open one lets it through,
+    /// through the very same `QueryWorld::set_dynamic` call. **T07-055**: a door [`Self::
+    /// set_door_model_resolved`] was told has no drawn model is left out even while [`Self::
+    /// door_collision`] is on — an invisible wall would block the player for no visible reason.
     fn door_colliders(&self) -> impl Iterator<Item = DynamicCollider> + '_ {
         self.doors.iter().filter_map(|(&id, door)| {
             if !self.door_collision || !door.blocking() {
                 return None;
             }
-            let position = *self.door_placements.get(&id)?;
+            if !self.door_resolved.get(&id).copied().unwrap_or(true) {
+                return None;
+            }
+            let placement = self.door_placements.get(&id)?;
+            let half_extents = self
+                .door_collider_half_extents
+                .get(&id)
+                .copied()
+                .unwrap_or(DOOR_COLLIDER_HALF_EXTENTS);
             Some(DynamicCollider {
                 id: ColliderId(id.to_u64()),
                 layers: Layers::ALL,
-                shape: Shape::Box {
-                    half_extents: DOOR_COLLIDER_HALF_EXTENTS,
-                },
-                position,
+                shape: Shape::Box { half_extents },
+                position: placement.position,
                 material: PhysMaterialId::default(),
             })
         })
