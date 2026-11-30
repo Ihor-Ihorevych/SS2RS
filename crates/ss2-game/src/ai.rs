@@ -3,7 +3,9 @@
 //! machine. T09-041 itself had **no navmesh, no bands, no movers, no tactics**; T09-042 added the
 //! blackboard and distance-band lookup; **T09-043 adds the real mover catalogue
 //! (`crate::movers`) and the mover-selection/keep rules**, replacing the original slice's
-//! hard-coded straight-line chase. Still missing: the weighted action-selection formula, navmesh
+//! hard-coded straight-line chase; **T09-044 adds the real action selection**
+//! (`crate::action_select`: weighted draw, validity terms, the three handler levels, the think
+//! period), called from [`step_gated`] at every attack think point. Still missing: navmesh
 //! steering, patrol/tactics and aggro/leash across co-op players (T09-045/046/047); still **no
 //! navmesh**, so every mover below walks straight at its own goal point regardless of obstacles.
 //!
@@ -267,6 +269,10 @@ pub struct Blackboard {
     /// ([`Self::observe_band`]). Defaults to [`crate::movers::MoverKind::TowardsFoe`], matching
     /// the spec's own "no band" case.
     pub mover: crate::movers::MoverKind,
+    /// This puppet's own action-selection random stream (T09-044,
+    /// `crate::action_select::ActionRng`), created from its entity id on the first think point so a
+    /// replay draws the same numbers however many other puppets think.
+    pub action_rng: Option<crate::action_select::ActionRng>,
 }
 
 impl Blackboard {
@@ -603,6 +609,35 @@ pub fn step(
     engagement: &Engagement,
     dt: f32,
 ) -> (Vec3, bool) {
+    step_gated(
+        state,
+        position,
+        target,
+        steering,
+        engagement,
+        dt,
+        &mut || true,
+    )
+}
+
+/// [`step`] with the **think point** made explicit (T09-044): whenever the attack pacing says an
+/// attack is due (in range, allowed, cooldown spent) `think` is called once — it is the brain's
+/// action selection (`crate::action_select::handle_moment`) — and answers whether an action
+/// *started*. `true` fires the attack; `false` (nothing chosen, "do nothing", a pass-on that found
+/// nothing, a refusal) fires nothing. Either way the pacing timer restarts, as in the original,
+/// where a failed search only restarts the action timer (`behavior-action-choice.md` section 2).
+/// The restart uses [`Engagement::attack_cooldown`] as the think period: **provisional**, since the
+/// real period is the band's own graph, which needs the `.cb` reader (T09-063).
+#[must_use]
+pub fn step_gated(
+    state: &mut AiState,
+    position: Vec3,
+    target: Option<Vec3>,
+    steering: &Steering,
+    engagement: &Engagement,
+    dt: f32,
+    think: &mut dyn FnMut() -> bool,
+) -> (Vec3, bool) {
     if !dt.is_finite() || dt <= 0.0 || !position.is_finite() {
         return (position, false);
     }
@@ -622,7 +657,7 @@ pub fn step(
         state.attack_cooldown -= dt;
         if state.attack_cooldown <= 0.0 {
             state.attack_cooldown = engagement.attack_cooldown;
-            fired = true;
+            fired = think();
         }
     } else {
         state.phase = AiPhase::Chase;
@@ -786,6 +821,41 @@ mod tests {
             choose_target(&perception, eye, Vec3::NEG_Z, ColliderId(7), &open, &[foe]),
             Some(foe)
         );
+    }
+
+    #[test]
+    fn a_think_point_that_starts_nothing_fires_nothing_and_restarts_the_pacing_timer() {
+        let p = profile();
+        let target = Vec3::new(0.0, 0.0, -2.0);
+        let steering = Steering {
+            mover: MoverKind::DontMove,
+            ..Steering::default()
+        };
+        let mut state = AiState::default();
+        let mut thinks = 0;
+        // 0.5 s ticks, 1 s period: the first think point is the first tick (no cooldown debt);
+        // it declines, so the next one is a full period later and not the very next tick.
+        let mut fired_at = Vec::new();
+        for tick in 0..6 {
+            let (_, fired) = step_gated(
+                &mut state,
+                Vec3::ZERO,
+                Some(target),
+                &steering,
+                &p,
+                0.5,
+                &mut || {
+                    thinks += 1;
+                    thinks % 2 == 0 // decline the 1st, 3rd ... think point, accept the others
+                },
+            );
+            if fired {
+                fired_at.push(tick);
+            }
+        }
+        assert_eq!(thinks, 3, "one think point per period, fired or not");
+        assert_eq!(fired_at, vec![2], "the declined think points fire nothing");
+        assert_eq!(state.phase, AiPhase::Attack);
     }
 
     #[test]
