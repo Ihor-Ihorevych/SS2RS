@@ -1,5 +1,5 @@
 //! The mixer core (roadmap T06-006, T06-013, T06-017): **voices, buses, culling and the sum of it all as plain sample arithmetic**, with
-//! no audio device and no decoder. A device callback (T06-001) or an offline renderer ([`render_offline`]) calls
+//! no audio device and no decoder. The mixer thread of the audio engine (T06-001) or an offline renderer ([`render_offline`]) calls
 //! [`Mixer::render`] for each block; decoded samples come from [`SampleBuffer`]s registered under a [`SoundId`].
 //!
 //! * **Voices** play a buffer with a volume, a pitch (resampled by linear interpolation), a bus, a priority, optional looping and an optional
@@ -18,7 +18,7 @@
 //! same samples on one machine and build (across architectures the samples may differ in the last bits: golden tests compare with a tolerance, see
 //! [`crate::compare()`]). Stale voice ids are harmless: operations on a finished voice do nothing.
 //!
-//! Not here: decoding, streaming from archives, the output device and its thread (T06-001), music layers (T06-005), reverb (T06-007), the Doppler effect,
+//! Not here: decoding (`decode`), the output device and its thread (`engine`, T06-001), streaming from archives, music layers (T06-005), reverb (T06-007), the Doppler effect,
 //! occlusion, the original game's attenuation curves (T06-003: the default is linear) and `impl Audio` for the mixer (it needs sound resolution by path).
 
 use std::collections::BTreeMap;
@@ -225,8 +225,21 @@ impl Mixer {
         self.sounds.insert(sound, buffer);
     }
 
+    /// Forget the audio registered under `sound` (a level's sounds at unload). Voices already playing it keep their buffer and play on;
+    /// a later [`play`](Self::play) of it is refused until it is added again.
+    pub fn remove_sound(&mut self, sound: SoundId) {
+        self.sounds.remove(&sound);
+    }
+
     /// Start a voice. `Err` for invalid parameters, a sound that was never added, or too many voices alive ([`MAX_VOICES_ALIVE`]).
     pub fn play(&mut self, sound: SoundId, params: &PlayParams) -> Result<VoiceId> {
+        self.play_as(VoiceId(self.next_voice), sound, params)
+    }
+
+    /// Start a voice under an id the caller chose (the engine thread's handle hands ids out before the mixer thread has seen the
+    /// request, so the caller can name the voice at once). `Err` as for [`play`](Self::play), and for id 0 or an id in use; ids
+    /// handed out by `play` afterwards stay above it (a caller must not reuse an id of a voice that has finished).
+    pub fn play_as(&mut self, id: VoiceId, sound: SoundId, params: &PlayParams) -> Result<VoiceId> {
         params.validate()?;
         let buffer = self.sounds.get(&sound).cloned().ok_or_else(|| {
             Error::invalid("play", format!("sound {} was never added", sound.raw()))
@@ -234,8 +247,13 @@ impl Mixer {
         if self.voices.len() >= MAX_VOICES_ALIVE {
             return Err(Error::invalid("play", "too many voices".to_owned()));
         }
-        let id = VoiceId(self.next_voice);
-        self.next_voice += 1;
+        if id.0 == 0 || self.voices.contains_key(&id) {
+            return Err(Error::invalid(
+                "play",
+                format!("voice id {} is taken", id.0),
+            ));
+        }
+        self.next_voice = self.next_voice.max(id.0.saturating_add(1));
         self.voices.insert(
             id,
             Voice {

@@ -50,6 +50,7 @@
 - [UI frame budget](UI_BUDGET.md)
 - [The 2D / UI renderer](UI_RENDERER.md)
 - [The mixer core](MIXER.md)
+- [The audio device and mixer thread](AUDIO_DEVICE.md)
 - [Graphics quality](QUALITY.md)
 - [Level of detail](LOD.md)
 - [Transparency and draw order](TRANSPARENCY.md)

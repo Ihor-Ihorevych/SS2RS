@@ -201,7 +201,7 @@ or a compromised operator machine can read the data regardless, and the operator
 
 1. The admin creates a registration in the repository's Actions runner settings. The token it shows expires.
 2. The operator prepares a dedicated machine or VM (section 3). Installs the toolchain pinned in
-   `rust-toolchain.toml` (currently 1.99.1; see `docs/DEV_TOOLS.md`). On Linux, `libudev-dev` and `pkg-config`, as
+   `rust-toolchain.toml` (currently 1.99.1; see `docs/DEV_TOOLS.md`). On Linux, `libudev-dev`, `libasound2-dev` and `pkg-config`, as
    `ci.yml` does. On Windows, the MSVC build tools.
 3. Copies the `.gro` archives into the fixed folder: no other `.gro` files, no renames, no edits (`docs/user/install.md`).
 4. Registers the runner with labels `self-hosted` and `ss2-data`, under a dedicated account, ephemeral if GitHub supports it for this runner.

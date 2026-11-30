@@ -1,6 +1,7 @@
 //! `ss2-app` — the SS2RS client: a placeholder-skin menu, the first-run data-location wizard and the level player.
 
 mod app;
+mod audio_out;
 mod cli;
 mod data_location;
 #[cfg(test)]
@@ -43,6 +44,7 @@ fn main() -> ExitCode {
         cli::Mode::Smoke { .. }
         | cli::Mode::Screenshot { .. }
         | cli::Mode::LevelScreenshot { .. }
+        | cli::Mode::PlaySound(_)
         | cli::Mode::DemoCompare { .. }
         | cli::Mode::DemoView(_) => {
             ss2_core::logging::init_logging("warn");
@@ -71,15 +73,24 @@ fn main() -> ExitCode {
             options,
             forget_data,
         } => launch(&options, forget_data, paths.as_ref()),
-        cli::Mode::Smoke { frames } => app::run(app::RunOptions {
-            smoke_frames: Some(frames),
-            overrides: &[],
-            paths: None,
-            levels: play::Levels::new(None),
-            start_level: None,
-            wizard: None,
-            data_store: None,
-        }),
+        cli::Mode::Smoke { frames } => {
+            // The engine runs on the headless device, so the smoke run covers the mixer thread too.
+            let audio = audio_out::start_headless();
+            let result = app::run(app::RunOptions {
+                smoke_frames: Some(frames),
+                overrides: &[],
+                paths: None,
+                levels: play::Levels::new(None),
+                start_level: None,
+                wizard: None,
+                data_store: None,
+            });
+            drop(audio);
+            result
+        }
+        cli::Mode::PlaySound(request) => {
+            audio_out::play_sound(&request).map(|report| print!("{report}"))
+        }
         cli::Mode::Screenshot { screen, out, size } => screenshot::take(screen, &out, size),
         cli::Mode::LevelScreenshot {
             level,
@@ -164,7 +175,9 @@ fn launch(
             None,
         ),
     };
-    app::run(app::RunOptions {
+    // The sound device opens before the window and closes (fading out) after it; nothing plays through it yet.
+    let audio = audio_out::start_interactive();
+    let result = app::run(app::RunOptions {
         smoke_frames: None,
         overrides: &options.set,
         paths,
@@ -172,5 +185,7 @@ fn launch(
         start_level: options.level.clone(),
         wizard,
         data_store: store,
-    })
+    });
+    drop(audio);
+    result
 }

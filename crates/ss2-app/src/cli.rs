@@ -61,6 +61,8 @@ pub enum Mode {
         /// Where and when to look (T07-059), default: the level's start, time 0.
         view: LevelView,
     },
+    /// Play one sound of the install through the audio engine (T06-001), to the speakers or captured to a WAV, then exit.
+    PlaySound(crate::audio_out::PlaySound),
     /// Watch an original demo's recorded entities beside our own in the window, or render moments of it
     /// offscreen (T11-019).
     DemoView(crate::demo_view::DemoViewArgs),
@@ -70,6 +72,54 @@ pub enum Mode {
         out: Option<PathBuf>,
         data: Option<PathBuf>,
     },
+}
+
+/// `--play-sound PATH [--volume V] [--capture OUT.wav] [--data DIR | --data=DIR]`.
+fn parse_play_sound(mut it: impl Iterator<Item = String>) -> Result<Mode, String> {
+    let path = it.next().ok_or_else(|| {
+        format!(
+            "--play-sound needs the path of a sound in the install
+{USAGE}"
+        )
+    })?;
+    let (mut capture, mut data, mut volume) = (None, None, 1.0f32);
+    while let Some(arg) = it.next() {
+        let mut value = |name: &str| {
+            it.next().ok_or_else(|| {
+                format!(
+                    "{name} needs a value
+{USAGE}"
+                )
+            })
+        };
+        match arg.as_str() {
+            "--capture" => capture = Some(PathBuf::from(value("--capture")?)),
+            "--data" => data = Some(PathBuf::from(value("--data")?)),
+            "--volume" => {
+                let text = value("--volume")?;
+                volume = text
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|v| (0.0..=1.0).contains(v))
+                    .ok_or_else(|| format!("invalid volume '{text}': expected 0 to 1"))?;
+            }
+            other => match other.strip_prefix("--data=") {
+                Some(d) => data = Some(PathBuf::from(d)),
+                None => {
+                    return Err(format!(
+                        "unknown argument '{other}'
+{USAGE}"
+                    ));
+                }
+            },
+        }
+    }
+    Ok(Mode::PlaySound(crate::audio_out::PlaySound {
+        path,
+        data,
+        capture,
+        volume,
+    }))
 }
 
 /// `--demo-compare FILE [--out DIR] [--data DIR | --data=DIR]`.
@@ -288,6 +338,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Mode, Strin
             Ok(Mode::Screenshot { screen, out, size })
         }
         "--demo-compare" => parse_demo_compare(args),
+        "--play-sound" => parse_play_sound(args),
         "--demo-view" => parse_demo_view(args),
         "--smoke-frames" => {
             let value = args
@@ -536,6 +587,42 @@ mod tests {
     fn unknown_flag_is_error() {
         assert!(parse(&["--bogus"]).is_err());
     }
+    #[test]
+    fn play_sound_parses_its_options() {
+        assert_eq!(
+            parse(&["--play-sound", "Sounds/a.wav"]).unwrap(),
+            Mode::PlaySound(crate::audio_out::PlaySound {
+                path: "Sounds/a.wav".into(),
+                data: None,
+                capture: None,
+                volume: 1.0,
+            })
+        );
+        assert_eq!(
+            parse(&[
+                "--play-sound",
+                "a.ogg",
+                "--volume",
+                "0.5",
+                "--capture",
+                "o.wav",
+                "--data=g"
+            ])
+            .unwrap(),
+            Mode::PlaySound(crate::audio_out::PlaySound {
+                path: "a.ogg".into(),
+                data: Some(PathBuf::from("g")),
+                capture: Some(PathBuf::from("o.wav")),
+                volume: 0.5,
+            })
+        );
+        assert!(parse(&["--play-sound"]).is_err(), "no path");
+        assert!(parse(&["--play-sound", "a.wav", "--volume", "2"]).is_err());
+        assert!(parse(&["--play-sound", "a.wav", "--volume", "x"]).is_err());
+        assert!(parse(&["--play-sound", "a.wav", "--capture"]).is_err());
+        assert!(parse(&["--play-sound", "a.wav", "--loud"]).is_err());
+    }
+
     #[test]
     fn demo_compare_parses_its_options() {
         assert_eq!(

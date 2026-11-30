@@ -12,6 +12,8 @@ publish = false
 workspace = true
 
 [dependencies]
+ss2-audio = { path = "../ss2-audio" }
+ss2-audio-api = { path = "../ss2-audio-api" }
 ss2-core = { path = "../ss2-core" }
 ss2-format-dem = { path = "../ss2-format-dem" }
 ss2-format-ep = { path = "../ss2-format-ep" }

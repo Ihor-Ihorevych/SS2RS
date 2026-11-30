@@ -48,7 +48,7 @@ slowly faded out; the first run of the tests showed levels at 79 % of the expect
 
 ## Not covered (follow-ups T06-006b, T06-013b, T06-017b)
 
-- **The device and its thread** (T06-001: `cpal`, buffer sizing, device changes), **decoders** (T06-002), **streaming** (T06-009), **music** (T06-005), **reverb** (T06-007), the Doppler effect and occlusion, and the original's attenuation curves (T06-003).
+- **The device and its thread** are built (T06-001, `docs/AUDIO_DEVICE.md`; `Mixer::play_as` lets the engine's handle name a voice before the mixer thread has seen it), and so are the **decoders** (T06-002). Not here: **streaming** (T06-009), **music** (T06-005), **reverb** (T06-007), the Doppler effect and occlusion, and the original's attenuation curves (T06-003).
 - **`impl Audio` for the mixer** (T06-017b): the contract's `play(sound, ...)` resolves sounds by path (`AudioResources::sound`), which needs the sound bank; the mixer takes buffers by id for now. The Android pause/focus event wiring (`set_suspended` is the hook) and the settings screen and file (T10-012).
 - **Voice tiers wired to quality settings** and **mobile cost** (T06-006b): `max_voices` is a parameter; nothing sets it from a tier, and nothing was measured on a phone.
 - **Stored golden files** and a cross-architecture check of the tolerance (T06-013b).

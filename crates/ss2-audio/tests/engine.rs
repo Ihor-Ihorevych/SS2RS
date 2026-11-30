@@ -1,0 +1,543 @@
+//! Tests of the audio engine (roadmap T06-001) on the headless null device: what reaches the device is what the mixer made, the
+//! sample rate is converted without changing the tone, a lost device is survived and replaced, and the thread shuts down quietly.
+//! Nothing here needs sound hardware.
+
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use ss2_audio::{
+    AudioEngine, DeviceCounters, DeviceError, DeviceHealth, DeviceRequest, DeviceState,
+    EngineConfig, NullDevice, OpenedDevice, OutputBackend, SampleBuffer,
+};
+use ss2_audio_api::{Bus, PlayParams, SoundId, VoiceId};
+
+/// Equal-power centre: cos(45 degrees) on each side.
+const CENTRE: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+fn id(n: u32) -> SoundId {
+    SoundId::from_raw(n).unwrap()
+}
+
+/// A mono sound of `freq` Hz at `rate` for `seconds`, starting at its peak so that its first frame is unmistakable.
+fn tone(rate: u32, freq: f64, amp: f32, seconds: f64) -> SampleBuffer {
+    let frames = (f64::from(rate) * seconds) as usize;
+    let samples = (0..frames)
+        .map(|n| {
+            amp * (2.0 * std::f64::consts::PI * freq * n as f64 / f64::from(rate)).cos() as f32
+        })
+        .collect();
+    SampleBuffer::new(rate, 1, samples).unwrap()
+}
+
+/// The same as a sine that starts and ends at zero (a whole number of periods), so that the sound's own start and end are not steps.
+fn sine(rate: u32, freq: f64, amp: f32, seconds: f64) -> SampleBuffer {
+    let frames = (f64::from(rate) * seconds) as usize;
+    let samples = (0..frames)
+        .map(|n| {
+            amp * (2.0 * std::f64::consts::PI * freq * n as f64 / f64::from(rate)).sin() as f32
+        })
+        .collect();
+    SampleBuffer::new(rate, 1, samples).unwrap()
+}
+
+/// Wait for `cond` (polled every 2 ms), panicking with `what` after `secs`.
+fn wait_for(secs: f64, what: &str, mut cond: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs_f64(secs);
+    while !cond() {
+        assert!(Instant::now() < end, "timed out waiting for: {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Let a manual device play until it has captured `frames` frames.
+fn play_until(dev: &NullDevice, frames: usize) {
+    wait_for(10.0, "the device to capture enough frames", || {
+        dev.consume(256);
+        dev.captured_frames() >= frames
+    });
+}
+
+fn first_sound_frame(captured: &[f32]) -> usize {
+    captured
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .position(|f| f[0] != 0.0 || f[1] != 0.0)
+        .expect("the captured audio is not silent")
+}
+
+/// One-bin DFT level of `freq` in the left channel of interleaved stereo.
+fn level_at(samples: &[f32], rate: u32, freq: f64) -> f64 {
+    let frames = samples.len() / 2;
+    let (mut re, mut im) = (0.0, 0.0);
+    for n in 0..frames {
+        let a = 2.0 * std::f64::consts::PI * freq * n as f64 / f64::from(rate);
+        let s = f64::from(samples[2 * n]);
+        re += s * a.cos();
+        im += s * a.sin();
+    }
+    2.0 * (re * re + im * im).sqrt() / frames as f64
+}
+
+fn started(device: &NullDevice) -> AudioEngine {
+    let engine = AudioEngine::start_null(EngineConfig::default(), device).unwrap();
+    assert!(engine.wait_ready(Duration::from_secs(5)));
+    engine
+}
+
+#[test]
+fn what_the_mixer_makes_reaches_the_device_unchanged_at_the_mixing_rate() {
+    let dev = NullDevice::manual(44_100);
+    dev.set_capture(true);
+    let engine = started(&dev);
+    let source = tone(44_100, 440.0, 0.5, 1.0);
+    engine.add_sound(id(1), source.clone());
+    let voice = engine.play(id(1), &PlayParams::sfx()).unwrap();
+    assert!(engine.is_playing(voice), "queued counts as playing");
+    play_until(&dev, 20_000);
+    let out = dev.captured();
+    let onset = first_sound_frame(&out);
+    // The first block of a new voice fades in; from the second on every frame is the source times the centre gain.
+    for n in 512..8_000 {
+        let want = source.samples[n] * CENTRE;
+        let (l, r) = (out[2 * (onset + n)], out[2 * (onset + n) + 1]);
+        assert!(
+            (l - want).abs() < 1e-6 && (r - want).abs() < 1e-6,
+            "frame {n}: {l} {r} against {want}"
+        );
+    }
+    let status = engine.status();
+    assert!(matches!(
+        status.device,
+        DeviceState::Open {
+            sample_rate: 44_100,
+            channels: 2,
+            ..
+        }
+    ));
+    assert_eq!((status.device_opens, status.device_losses), (1, 0));
+    engine.shutdown();
+}
+
+#[test]
+fn a_tone_keeps_its_frequency_and_level_when_the_device_runs_at_another_rate() {
+    for device_rate in [48_000u32, 96_000, 22_050] {
+        let dev = NullDevice::manual(device_rate);
+        dev.set_capture(true);
+        let engine = started(&dev);
+        // 1 kHz at 44.1 kHz, looped, so there is as much of it as the test wants.
+        engine.add_sound(id(1), tone(44_100, 1_000.0, 0.8, 0.5));
+        engine
+            .play(id(1), &PlayParams::sfx().looped().with_volume(1.0))
+            .unwrap();
+        play_until(&dev, device_rate as usize * 2);
+        let out = dev.captured();
+        let onset = first_sound_frame(&out);
+        // Two seconds of the steady state after the first block's fade-in, at the device rate.
+        let from = onset + 2_000;
+        let steady = &out[2 * from..2 * (from + device_rate as usize)];
+        // A loop of 22,050 frames joins its end to its start: 1 kHz in 0.5 s is exactly 500 periods, so the join is seamless.
+        let level = level_at(steady, device_rate, 1_000.0);
+        let want = 0.8 * f64::from(CENTRE);
+        assert!(
+            (level - want).abs() < 0.004,
+            "{device_rate} Hz: level {level} against {want}"
+        );
+        assert!(
+            level_at(steady, device_rate, 1_500.0) < 0.01
+                && level_at(steady, device_rate, 700.0) < 0.01,
+            "{device_rate} Hz: energy next to the tone"
+        );
+        // No click: the biggest step of a 1 kHz sine is far below this, and a seam or a dropout would be above it.
+        let step = steady
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(steady.as_chunks::<2>().0.iter().skip(1))
+            .map(|(a, b)| (b[0] - a[0]).abs())
+            .fold(0.0f32, f32::max);
+        let limit =
+            2.0 * (std::f32::consts::PI * 1_000.0 / device_rate as f32).sin() * 0.8 * CENTRE * 1.02;
+        assert!(step < limit, "{device_rate} Hz: step {step} over {limit}");
+        engine.shutdown();
+    }
+}
+
+#[test]
+fn a_one_shot_ends_by_itself_and_a_stop_fades_without_a_click() {
+    let dev = NullDevice::manual(44_100);
+    dev.set_capture(true);
+    let engine = started(&dev);
+    engine.add_sound(id(1), sine(44_100, 300.0, 0.6, 0.1));
+    engine.add_sound(id(2), sine(44_100, 300.0, 0.6, 5.0));
+    let short = engine.play(id(1), &PlayParams::sfx()).unwrap();
+    let long = engine.play(id(2), &PlayParams::sfx()).unwrap();
+    wait_for(10.0, "the one-shot to end", || {
+        dev.consume(256);
+        !engine.is_playing(short)
+    });
+    assert!(engine.is_playing(long));
+    engine.stop(long, 0.0);
+    wait_for(10.0, "the stop", || {
+        dev.consume(256);
+        !engine.is_playing(long)
+    });
+    // Let it play on into silence, then look at the whole capture for steps.
+    let before = dev.captured_frames();
+    play_until(&dev, before + 4_000);
+    let out = dev.captured();
+    let worst = out
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(out.as_chunks::<2>().0.iter().skip(1))
+        .map(|(a, b)| (b[0] - a[0]).abs())
+        .fold(0.0f32, f32::max);
+    // The loudest step of 300 Hz at 0.6 * 0.707 * 2 voices is about 0.036; a cut would be ten times that.
+    assert!(worst < 0.06, "step {worst}");
+    let tail = &out[out.len() - 2 * 500..];
+    assert!(
+        tail.iter().all(|s| s.abs() < 1e-3),
+        "silence after the stop"
+    );
+    engine.shutdown();
+}
+
+#[test]
+fn a_lost_device_is_survived_voices_keep_time_and_a_new_device_at_another_rate_takes_over() {
+    let dev = NullDevice::manual(44_100);
+    dev.set_capture(true);
+    let engine = started(&dev);
+    engine.add_sound(id(1), tone(44_100, 440.0, 0.8, 1.0));
+    engine.add_sound(id(2), tone(44_100, 440.0, 0.8, 0.25));
+    let looped = engine.play(id(1), &PlayParams::sfx().looped()).unwrap();
+    play_until(&dev, 5_000);
+    assert_eq!(engine.status().device_opens, 1);
+
+    // Pull the plug, and keep it out.
+    dev.lose();
+    dev.set_available(false);
+    wait_for(5.0, "the loss to be noticed", || {
+        matches!(engine.status().device, DeviceState::Closed { .. })
+    });
+    assert_eq!(engine.status().device_losses, 1);
+    // With no device a one-shot still ends on time (a quarter of a second of the wall clock), and a loop is still there.
+    let started_at = Instant::now();
+    let shot = engine.play(id(2), &PlayParams::sfx()).unwrap();
+    assert!(engine.is_playing(shot));
+    wait_for(5.0, "the one-shot to end with no device", || {
+        !engine.is_playing(shot)
+    });
+    let took = started_at.elapsed();
+    assert!(
+        took > Duration::from_millis(200) && took < Duration::from_millis(1_500),
+        "a 250 ms sound took {took:?} with no device"
+    );
+    assert!(engine.is_playing(looped));
+    let rendered_while_closed = engine.status().rendered_frames;
+    assert!(rendered_while_closed > 0);
+
+    // Plug a different device in: another rate.
+    let frames_before = dev.captured_frames();
+    dev.set_rate(48_000);
+    dev.set_available(true);
+    wait_for(10.0, "the device to be opened again", || {
+        engine.status().device_opens == 2
+    });
+    let status = engine.status();
+    assert!(matches!(
+        status.device,
+        DeviceState::Open {
+            sample_rate: 48_000,
+            ..
+        }
+    ));
+    play_until(&dev, frames_before + 48_000 + 2_000);
+    let out = dev.captured();
+    let after = &out[2 * frames_before..];
+    // It fades in (nothing starts with a jump), and then the loop is the same tone at the new rate.
+    assert!(
+        after[..2 * 4].iter().all(|s| s.abs() < 0.05),
+        "starts quiet: {:?}",
+        &after[..8]
+    );
+    let steady = &after[2 * 3_000..2 * (3_000 + 40_000)];
+    let level = level_at(steady, 48_000, 440.0);
+    assert!(
+        (level - 0.8 * f64::from(CENTRE)).abs() < 0.01,
+        "the loop continues at {level}"
+    );
+    engine.shutdown();
+}
+
+#[test]
+fn no_device_at_all_runs_silent_and_keeps_trying() {
+    let dev = NullDevice::manual(48_000);
+    dev.set_available(false);
+    let engine = started(&dev);
+    assert!(matches!(engine.status().device, DeviceState::Closed { .. }));
+    engine.add_sound(id(1), tone(44_100, 440.0, 0.5, 0.1));
+    let v = engine.play(id(1), &PlayParams::sfx()).unwrap();
+    wait_for(5.0, "the sound to end", || !engine.is_playing(v));
+    dev.set_available(true);
+    wait_for(10.0, "the device to appear", || {
+        matches!(engine.status().device, DeviceState::Open { .. })
+    });
+    engine.shutdown();
+}
+
+/// A backend that lets a test bump the underrun counter as a starved sound card would.
+struct Starving {
+    counters: Arc<Mutex<Option<Arc<DeviceCounters>>>>,
+    _reader: Option<ss2_audio::ring::RingReader>,
+}
+
+impl OutputBackend for Starving {
+    fn open(
+        &mut self,
+        request: &DeviceRequest,
+        reader: ss2_audio::ring::RingReader,
+    ) -> Result<OpenedDevice, DeviceError> {
+        *self.counters.lock().unwrap() = Some(Arc::clone(&request.counters));
+        self._reader = Some(reader);
+        Ok(OpenedDevice {
+            name: "starving".to_owned(),
+            sample_rate: 48_000,
+            channels: 2,
+            buffer_frames: None,
+        })
+    }
+    fn poll(&mut self) -> DeviceHealth {
+        DeviceHealth::Running
+    }
+    fn close(&mut self) {
+        self._reader = None;
+    }
+    fn drains_by_itself(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn underruns_lengthen_the_mix_ahead_a_step_at_a_time_up_to_a_cap() {
+    let counters = Arc::new(Mutex::new(None));
+    let for_backend = Arc::clone(&counters);
+    let cfg = EngineConfig {
+        max_latency_ms: 60.0,
+        ..EngineConfig::default()
+    };
+    let engine = AudioEngine::start(cfg, move || {
+        Box::new(Starving {
+            counters: for_backend,
+            _reader: None,
+        })
+    })
+    .unwrap();
+    assert!(engine.wait_ready(Duration::from_secs(5)));
+    let bump = || {
+        let c = counters.lock().unwrap().clone().unwrap();
+        c.underruns.fetch_add(1, Ordering::Relaxed);
+    };
+    assert_eq!(engine.status().latency_ms, 40.0);
+    // Underruns while the device is still starting up (the first half second) do not count.
+    bump();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(engine.status().latency_ms, 40.0);
+    std::thread::sleep(Duration::from_millis(500));
+    bump();
+    wait_for(2.0, "10 ms more", || engine.status().latency_ms == 50.0);
+    // Several in a burst are one step.
+    bump();
+    bump();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(engine.status().latency_ms, 50.0);
+    std::thread::sleep(Duration::from_millis(500));
+    bump();
+    wait_for(2.0, "the cap", || engine.status().latency_ms == 60.0);
+    std::thread::sleep(Duration::from_millis(600));
+    bump();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(engine.status().latency_ms, 60.0, "capped");
+    assert!(engine.status().underruns >= 5);
+    engine.shutdown();
+}
+
+#[test]
+fn the_ring_is_kept_at_the_target_latency_and_no_further() {
+    // A device that never consumes holds the engine at its target: 40 ms of a 48 kHz device is 1,920 frames.
+    let counters = Arc::new(Mutex::new(None));
+    let engine = AudioEngine::start(EngineConfig::default(), move || {
+        Box::new(Starving {
+            counters,
+            _reader: None,
+        })
+    })
+    .unwrap();
+    assert!(engine.wait_ready(Duration::from_secs(5)));
+    std::thread::sleep(Duration::from_millis(100));
+    let rendered = engine.status().rendered_frames;
+    // 40 ms at the mixing rate is 1,764 frames; blocks are 256, so it stops within one block of that.
+    assert!(
+        (1_764..=1_764 + 256 + 256).contains(&(rendered as usize)),
+        "{rendered} frames mixed ahead"
+    );
+    engine.shutdown();
+}
+
+#[test]
+fn a_realtime_headless_device_plays_in_time_and_shutdown_ends_without_a_click() {
+    let dev = NullDevice::realtime(48_000);
+    dev.set_capture(true);
+    let engine = started(&dev);
+    engine.add_sound(id(1), sine(44_100, 500.0, 0.4, 0.2));
+    engine.add_sound(id(2), sine(44_100, 500.0, 0.4, 10.0));
+    let shot = engine.play(id(1), &PlayParams::sfx()).unwrap();
+    let held = engine.play(id(2), &PlayParams::sfx()).unwrap();
+    let t0 = Instant::now();
+    wait_for(5.0, "the one-shot to end", || !engine.is_playing(shot));
+    // 0.2 s of sound plus up to 40 ms of mix-ahead before it is "finished" in the mixer: ends on time, not early or late.
+    let took = t0.elapsed();
+    assert!(
+        took > Duration::from_millis(120) && took < Duration::from_millis(800),
+        "{took:?}"
+    );
+    assert!(engine.is_playing(held));
+    let shutdown_at = Instant::now();
+    engine.shutdown();
+    assert!(shutdown_at.elapsed() < Duration::from_secs(2));
+    // The recording is steady up to its last frame and ends in silence: shutdown faded it.
+    let out = dev.captured();
+    let frames = out.len() / 2;
+    assert!(frames > 48_000 / 10, "{frames} frames recorded");
+    let worst = out
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(out.as_chunks::<2>().0.iter().skip(1))
+        .map(|(a, b)| (b[0] - a[0]).abs())
+        .fold(0.0f32, f32::max);
+    // 500 Hz at 0.8 * 0.707 * 2: steps up to about 0.05; the first frame of a voice and the end are the places a click would be.
+    assert!(worst < 0.07, "largest step in the recording {worst}");
+    assert!(
+        out[out.len() - 2..].iter().all(|s| s.abs() < 0.01),
+        "ends in silence: {:?}",
+        &out[out.len() - 2..]
+    );
+}
+
+#[test]
+fn the_handle_checks_what_it_is_given_and_mirrors_the_buses() {
+    let dev = NullDevice::manual(48_000);
+    let engine = started(&dev);
+    assert!(
+        engine.play(id(9), &PlayParams::sfx()).is_err(),
+        "a sound that was never added"
+    );
+    engine.add_sound(id(1), tone(44_100, 440.0, 0.5, 0.1));
+    assert!(
+        engine
+            .play(id(1), &PlayParams::sfx().with_volume(f32::NAN))
+            .is_err()
+    );
+    let a = engine.play(id(1), &PlayParams::sfx()).unwrap();
+    let b = engine.play(id(1), &PlayParams::sfx()).unwrap();
+    assert!(b.0 > a.0 && a.0 >= 1, "ids grow");
+    assert_eq!(engine.bus_volume(Bus::Music), 1.0);
+    engine.set_bus_volume(Bus::Music, 0.25);
+    engine.set_bus_volume(Bus::Sfx, 7.0);
+    engine.set_bus_volume(Bus::Ui, f32::NAN);
+    assert_eq!(engine.bus_volume(Bus::Music), 0.25);
+    assert_eq!(engine.bus_volume(Bus::Sfx), 1.0);
+    assert_eq!(engine.bus_volume(Bus::Ui), 1.0);
+    // A stale or made-up voice id is harmless.
+    engine.stop(VoiceId(9_999), 0.0);
+    assert!(!engine.is_playing(VoiceId(9_999)));
+    // The bus volume reaches the mix: music at 0.25 comes out at a quarter.
+    dev.set_capture(true);
+    engine.add_sound(
+        id(2),
+        SampleBuffer::new(44_100, 1, vec![0.8; 44_100]).unwrap(),
+    );
+    engine
+        .play(id(2), &PlayParams::sfx().on_bus(Bus::Music).looped())
+        .unwrap();
+    play_until(&dev, 12_000);
+    let out = dev.captured();
+    let last = &out[out.len() - 4..];
+    // Quiet sfx voices (id 1, 0.1 s) are over by now.
+    let want = 0.8 * 0.25 * CENTRE;
+    assert!((last[0] - want).abs() < 1e-3, "{last:?} against {want}");
+    engine.shutdown();
+}
+
+#[test]
+fn the_configuration_is_checked_and_the_original_voice_limit_is_clamped() {
+    let dev = NullDevice::manual(48_000);
+    for bad in [
+        EngineConfig {
+            block_frames: 0,
+            ..EngineConfig::default()
+        },
+        EngineConfig {
+            latency_ms: f32::NAN,
+            ..EngineConfig::default()
+        },
+        EngineConfig {
+            max_latency_ms: 10.0,
+            ..EngineConfig::default()
+        },
+    ] {
+        assert!(AudioEngine::start_null(bad, &dev).is_err(), "{bad:?}");
+    }
+    let d = EngineConfig::default();
+    assert_eq!((d.mixer.sample_rate, d.mixer.max_voices), (44_100, 25));
+    assert_eq!(d.with_original_voice_limit(3).mixer.max_voices, 10);
+    assert_eq!(d.with_original_voice_limit(30).mixer.max_voices, 30);
+    assert_eq!(d.with_original_voice_limit(500).mixer.max_voices, 50);
+}
+
+/// A backend whose device takes its time to open, as a real sound card can.
+struct Slow;
+
+impl OutputBackend for Slow {
+    fn open(
+        &mut self,
+        _request: &DeviceRequest,
+        _reader: ss2_audio::ring::RingReader,
+    ) -> Result<OpenedDevice, DeviceError> {
+        std::thread::sleep(Duration::from_millis(400));
+        Ok(OpenedDevice {
+            name: "slow".to_owned(),
+            sample_rate: 44_100,
+            channels: 2,
+            buffer_frames: None,
+        })
+    }
+    fn poll(&mut self) -> DeviceHealth {
+        DeviceHealth::Running
+    }
+    fn close(&mut self) {}
+}
+
+#[test]
+fn start_up_does_not_wait_for_a_slow_device_and_commands_queue_until_it_is_open() {
+    let t0 = Instant::now();
+    let engine = AudioEngine::start(EngineConfig::default(), || Box::new(Slow)).unwrap();
+    assert!(
+        t0.elapsed() < Duration::from_millis(200),
+        "start took {:?}",
+        t0.elapsed()
+    );
+    // Asking for sound before the device is there is fine.
+    engine.add_sound(id(1), tone(44_100, 440.0, 0.5, 1.0));
+    let voice = engine.play(id(1), &PlayParams::sfx()).unwrap();
+    assert!(engine.is_playing(voice));
+    assert!(matches!(engine.status().device, DeviceState::Closed { .. }));
+    assert!(engine.wait_ready(Duration::from_secs(5)));
+    assert!(matches!(engine.status().device, DeviceState::Open { .. }));
+    assert_eq!(engine.status().device_opens, 1);
+    // The voice was asked for before the device opened: the first status refresh after the open must not mistake it for one that ended.
+    assert!(engine.is_playing(voice));
+    engine.shutdown();
+}
