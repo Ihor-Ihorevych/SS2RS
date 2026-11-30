@@ -604,7 +604,11 @@ fn an_async_latent_action_does_not_suspend_the_caller() {
     let mut host = SlotHost::default();
     rt.boot(&mut host);
     assert!(host.lines.last().unwrap().starts_with("event After"));
-    assert_eq!(rt.latent_held(), 1, "the hidden thread still holds the slot");
+    assert_eq!(
+        rt.latent_held(),
+        1,
+        "the hidden thread still holds the slot"
+    );
 }
 
 #[test]
@@ -616,7 +620,11 @@ fn beginning_a_latent_slot_ends_whoever_held_it_before() {
     let mut host = SlotHost::default();
     rt.boot(&mut host);
     let afters = |h: &SlotHost| h.lines.iter().filter(|l| l.contains("After")).count();
-    assert_eq!(afters(&host), 1, "the first caller resumed, the second waits");
+    assert_eq!(
+        afters(&host),
+        1,
+        "the first caller resumed, the second waits"
+    );
     assert_eq!(rt.latent_held(), 1);
     rt.end_latent(eid(50));
     rt.think(DT, &mut host);

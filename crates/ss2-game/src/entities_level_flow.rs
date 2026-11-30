@@ -339,7 +339,9 @@ impl GameplayWorld {
             // `CPortalEntity::Activate`/`Deactivate` test `samIsSinglePlayer` first and do
             // nothing when it is true (`door-mover-rules.md` section 10); this engine is single
             // player until co-op lands.
-            Kind::Portal => matches!(name, "Activate" | "Deactivate").then_some(ActionOutcome::Done),
+            Kind::Portal => {
+                matches!(name, "Activate" | "Deactivate").then_some(ActionOutcome::Done)
+            }
             Kind::Effect => self.flow_effect_action(targets, name),
             Kind::StaticSound => self.flow_sound_action(targets, name),
         }
@@ -519,7 +521,10 @@ impl GameplayWorld {
         for &t in targets {
             if let Some(speaker) = speaker {
                 // `(sound, text, stay)`: the sound may be absent (`NULL`).
-                let sound = args.first().and_then(MacroValue::as_str).map(str::to_string);
+                let sound = args
+                    .first()
+                    .and_then(MacroValue::as_str)
+                    .map(str::to_string);
                 let text = args
                     .get(1)
                     .and_then(MacroValue::as_str)
@@ -567,7 +572,7 @@ impl GameplayWorld {
             .filter(|(_, o)| o.state != ObjectiveState::None)
             .map(|(&id, &o)| (id, o))
             .collect();
-        v.sort_by(|a, b| b.1.slot.cmp(&a.1.slot));
+        v.sort_by_key(|a| std::cmp::Reverse(a.1.slot));
         v
     }
 

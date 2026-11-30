@@ -18,7 +18,11 @@ fn plain(id: u32, class: &str) -> Record {
         placement: Some(Transform::from_translation([0.0, 0.0, 0.0])),
         ..Record::new(id, class)
     }
-    .member("CEntityProperties", "4", RecordValue::Text(format!("E{id}")))
+    .member(
+        "CEntityProperties",
+        "4",
+        RecordValue::Text(format!("E{id}")),
+    )
     .member("CEntity", "1", RecordValue::Int(id.into()))
 }
 
@@ -118,7 +122,11 @@ fn play_anim_and_async_play_anim_wait_do_not_suspend() {
         ("PlayAnimLoop", false),
     ] {
         let (mut world, ids) = spawn(&[mover(1)]);
-        run_script(&mut world, ids[0], vec![action("m", name, is_async), done()]);
+        run_script(
+            &mut world,
+            ids[0],
+            vec![action("m", name, is_async), done()],
+        );
         ticks(&mut world, 2);
         assert_eq!(done_count(&world), 1, "{name} async={is_async}");
     }

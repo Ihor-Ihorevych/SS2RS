@@ -3547,10 +3547,27 @@ fn macro_scripts_over_the_campaign_load_boot_and_count_unsupported_commands() {
     // names at runtime belongs to classes this slice does not model (cameras, static models and
     // puppets for `PlayAnim*`, `PlayOnceWait`, barrier/force fields).
     let flow_names = [
-        "PlayAnim", "PlayAnimWait", "PlayAnimLoop", "Start", "Stop", "Activate", "MarkDone",
-        "MarkFulfilled", "SetCurrentBeacon", "AddBeacon", "SayNetricsa", "SayPlayer",
-        "ShowNetricsaIcon", "HideNetricsaIcon", "EnableUsage", "PlayOnce", "PlayLooping",
-        "StopLooping", "PlayOnceWait", "Enable", "Disable",
+        "PlayAnim",
+        "PlayAnimWait",
+        "PlayAnimLoop",
+        "Start",
+        "Stop",
+        "Activate",
+        "MarkDone",
+        "MarkFulfilled",
+        "SetCurrentBeacon",
+        "AddBeacon",
+        "SayNetricsa",
+        "SayPlayer",
+        "ShowNetricsaIcon",
+        "HideNetricsaIcon",
+        "EnableUsage",
+        "PlayOnce",
+        "PlayLooping",
+        "StopLooping",
+        "PlayOnceWait",
+        "Enable",
+        "Disable",
     ];
     let flow_left: usize = flow_names
         .iter()
