@@ -16,7 +16,7 @@ use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective};
 use crate::enemy_attacks::{AttackTables, EnemyAttackProfile, MeleeAttack};
 use crate::entities::GameplayWorld;
 
-fn env(speed: (f32, f32)) -> Environment {
+pub(crate) fn env(speed: (f32, f32)) -> Environment {
     Environment {
         acceleration: 40.0,
         deceleration: 40.0,
@@ -35,7 +35,7 @@ fn env(speed: (f32, f32)) -> Environment {
     }
 }
 
-fn walker() -> Motion {
+pub(crate) fn walker() -> Motion {
     Motion {
         model: Model::Legged,
         environments: [
@@ -43,9 +43,10 @@ fn walker() -> Motion {
             Some(env((9.0, 9.0))),
             Some(env((3.0, 3.0))),
         ],
-        abilities: MA_WALK,
+        abilities: MA_WALK | MA_CAN_STRAFE_H,
         allowed_angle: 45.0,
         same_velocity_all_difficulties: false,
+        look_cone: 90.0,
     }
 }
 
@@ -240,7 +241,7 @@ fn an_aircraft_record_has_one_flight_record_and_a_turret_has_none() {
 
 // ---- the movement step in `think_ai` --------------------------------------------------------------
 
-fn cb_band(name: &str, distance: f32, speed: f32, mover_speed: f32) -> CbBand {
+pub(crate) fn cb_band(name: &str, distance: f32, speed: f32, mover_speed: f32) -> CbBand {
     let mut m: Mover = mover(ss2_format_cb::MoverKind::TowardsFoe);
     m.speed_multiplier = mover_speed;
     CbBand {
@@ -267,7 +268,7 @@ fn puppet_record(id: u32) -> Record {
 
 /// A puppet at the origin with a one-state behaviour: `land` and `air` band lists, `alignment`
 /// as the behaviour's own, the given movement record, a 4 m/s profile speed.
-fn world_with(
+pub(crate) fn world_with(
     land: Vec<CbBand>,
     air: Vec<CbBand>,
     alignment: u32,
@@ -302,7 +303,7 @@ fn world_with(
 }
 
 /// How far (metres along +x) the puppet walks in `seconds` towards a foe 90 m away.
-fn walked(world: &mut GameplayWorld, id: EntityId, seconds: f32) -> f32 {
+pub(crate) fn walked(world: &mut GameplayWorld, id: EntityId, seconds: f32) -> f32 {
     let physics = QueryWorld::new();
     let profile = AiProfile::default();
     let foe = [Vec3::new(90.0, 0.0, 0.0)];
@@ -328,7 +329,7 @@ fn the_band_s_velocity_adjuster_and_the_mover_multiply_the_walking_speed() {
 fn a_puppet_in_the_fly_pose_looks_its_bands_up_in_the_air_list_and_walks_its_air_speed() {
     let far = |s| cb_band("Far", 500.0, s, 1.0);
     let flyer = Motion {
-        abilities: MA_WALK | MA_FLY,
+        abilities: MA_WALK | MA_FLY | MA_CAN_STRAFE_H,
         ..walker()
     };
     // Land band (speed x2) and air band (x1): the flyer takes the air list and the air record's
@@ -346,7 +347,7 @@ fn a_puppet_in_the_fly_pose_looks_its_bands_up_in_the_air_list_and_walks_its_air
 #[test]
 fn a_behavior_ability_change_that_removes_flying_puts_the_puppet_back_on_the_ground() {
     let flyer = Motion {
-        abilities: MA_WALK | MA_FLY,
+        abilities: MA_WALK | MA_FLY | MA_CAN_STRAFE_H,
         ..walker()
     };
     let (mut w, id) = world_with(vec![], vec![], 1, Some(flyer));
@@ -354,7 +355,7 @@ fn a_behavior_ability_change_that_removes_flying_puts_the_puppet_back_on_the_gro
     assert_eq!(puppet.medium(), Medium::Air);
     puppet.actions.status.abilities = puppet.actions.status.abilities.changed(0, MA_FLY);
     assert_eq!(puppet.medium(), Medium::Land);
-    assert_eq!(puppet.abilities(), MA_WALK);
+    assert_eq!(puppet.abilities(), MA_WALK | MA_CAN_STRAFE_H);
 }
 
 fn at_difficulty(w: &mut GameplayWorld, level: Difficulty) {
@@ -397,7 +398,9 @@ fn the_difficulty_s_enemy_speed_scales_evil_puppets_only_and_not_those_that_opt_
 
 /// Every distinct (parameter file, behaviour file, start state) the retail worlds place a puppet
 /// with, and how many placements each has.
-fn placed_triples(vfs: &dyn Vfs) -> std::collections::BTreeMap<(String, String, String), usize> {
+pub(crate) fn placed_triples(
+    vfs: &dyn Vfs,
+) -> std::collections::BTreeMap<(String, String, String), usize> {
     use ss2_sim::record::MemberKey;
     let mut out = std::collections::BTreeMap::new();
     for level in &ss2_vfs::levels::discover_levels(vfs).unwrap() {

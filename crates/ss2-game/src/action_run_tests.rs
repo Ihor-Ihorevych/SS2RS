@@ -486,7 +486,7 @@ fn walked(r: &mut ActionRunner, brain: &PuppetBrain, c: &ExecContext) -> (Vec3, 
     let mut total = Vec3::ZERO;
     let mut length = 0.0;
     for t in &ticks {
-        if let Movement::Step(by) = t.movement {
+        if let Movement::Step { by, .. } = t.movement {
             total += by;
         }
         if t.blocking || t.finished {

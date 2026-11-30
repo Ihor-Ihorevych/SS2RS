@@ -738,12 +738,45 @@ pub fn step_thinking(
     dt: f32,
     think: &mut dyn FnMut() -> ThinkResult,
 ) -> (Vec3, bool) {
+    let out = step_moving(state, position, target, steering, engagement, dt, think);
+    (out.position, out.fired)
+}
+
+/// What [`step_moving`] decided this tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StepOutcome {
+    /// Where the mover would put the puppet (its own position when it stands).
+    pub position: Vec3,
+    /// Whether an attack fired.
+    pub fired: bool,
+    /// The unit horizontal direction the mover walks in, `None` when it stands (a mover that
+    /// stops, a goal point already reached, no foe): what the puppet's body turns by
+    /// (T09-097, `crate::facing`). The caller may hold the puppet back (it is not facing its way).
+    pub heading: Option<Vec3>,
+}
+
+/// [`step_thinking`], also answering which way the mover walks (T09-097).
+#[must_use]
+pub fn step_moving(
+    state: &mut AiState,
+    position: Vec3,
+    target: Option<Vec3>,
+    steering: &Steering,
+    engagement: &Engagement,
+    dt: f32,
+    think: &mut dyn FnMut() -> ThinkResult,
+) -> StepOutcome {
+    let stands = |fired| StepOutcome {
+        position,
+        fired,
+        heading: None,
+    };
     if !dt.is_finite() || dt <= 0.0 || !position.is_finite() {
-        return (position, false);
+        return stands(false);
     }
     let Some(target_position) = target else {
         state.phase = AiPhase::Idle;
-        return (position, false);
+        return stands(false);
     };
     let delta = Vec3::new(
         target_position.x - position.x,
@@ -780,19 +813,20 @@ pub fn step_thinking(
         time_since_start: steering.time_since_start,
     };
     let out = crate::movers::steer(&steering.mover, &mover_ctx);
-    let new_position = if out.stop {
-        position
-    } else {
-        let to_goal = Vec3::new(out.goal.x - position.x, 0.0, out.goal.z - position.z);
-        let to_goal_distance = to_goal.length();
-        if to_goal_distance <= 1e-6 {
-            position
-        } else {
-            let step_len = (engagement.chase_speed * dt).min(to_goal_distance);
-            position + to_goal * (step_len / to_goal_distance)
-        }
-    };
-    (new_position, fired)
+    if out.stop {
+        return stands(fired);
+    }
+    let to_goal = Vec3::new(out.goal.x - position.x, 0.0, out.goal.z - position.z);
+    let to_goal_distance = to_goal.length();
+    if to_goal_distance <= 1e-6 {
+        return stands(fired);
+    }
+    let step_len = (engagement.chase_speed * dt).min(to_goal_distance);
+    StepOutcome {
+        position: position + to_goal * (step_len / to_goal_distance),
+        fired,
+        heading: Some(to_goal / to_goal_distance),
+    }
 }
 
 #[cfg(test)]

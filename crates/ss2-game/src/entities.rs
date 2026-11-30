@@ -79,6 +79,7 @@ use crate::brain::{self, PuppetBrain};
 use crate::damage::{self, DamageReceiver, Dealer};
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
 use crate::enemy_attacks::{self, AttackAction, EnemyAttackCounts, EnemyAttackProfile};
+use crate::facing;
 use crate::items::{self, ItemEffect, PickedUp, PlayerPickups};
 use crate::kill_score;
 #[cfg(test)]
@@ -93,7 +94,7 @@ use crate::projectile::{DamageHit, DamageTarget, TargetId};
 use crate::puppet_anim::{self, AnimIntent, AttackFireKind};
 use crate::triggers::{GameEvent, TriggerArea, TriggerRouter};
 use crate::weapon_switch::PlayerWeapons;
-use ss2_format_cb::Medium;
+use ss2_format_cb::{Medium, VelocityAdjuster};
 use ss2_vfs::Vfs;
 
 #[path = "entities_macros.rs"]
@@ -497,6 +498,8 @@ pub struct PuppetRuntime {
     /// walks nor flies by its own record (a turret): such a puppet moves at
     /// [`EnemyAttackProfile::chase_speed`] in the land medium, as before.
     pub motion: Option<Motion>,
+    /// What the body's turning remembers between ticks (T09-097, [`crate::facing`]).
+    pub turning: facing::Turning,
     /// The `.cb` action classes beyond melee, shoot and change-state: what they changed on the
     /// puppet and the generic behaviour that is running (T09-086, [`crate::action_run`]).
     pub actions: ActionRunner,
@@ -1988,6 +1991,7 @@ impl GameplayWorld {
             turn_rate: None,
             hidden: false,
             motion: None,
+            turning: facing::Turning::default(),
             actions: ActionRunner::for_key(id.to_u64()),
             moments: MomentLog::default(),
         }
@@ -4225,7 +4229,7 @@ impl GameplayWorld {
                 puppet.ai.attack_cooldown =
                     brain::next_think(plan, steering.area_ratio, puppet_rnd, &mut *rng);
             }
-            let (new_position, fired) = crate::ai::step_thinking(
+            let step = crate::ai::step_moving(
                 &mut puppet.ai,
                 puppet.position,
                 target,
@@ -4279,6 +4283,7 @@ impl GameplayWorld {
                     }
                 },
             );
+            let (new_position, fired) = (step.position, step.fired);
             // What actually fired is what the selection chose (the band's pre-computed
             // `pending` only paced the attack).
             let pending = match chosen {
@@ -4359,8 +4364,69 @@ impl GameplayWorld {
             let new_position = match action_tick.movement {
                 action_run::Movement::Free => new_position,
                 action_run::Movement::Halt => puppet.position,
-                action_run::Movement::Step(by) => puppet.position + by,
+                action_run::Movement::Step { by, .. } => puppet.position + by,
             };
+            // T09-097: the body turns (`crate::facing`), and a puppet that is not facing its way
+            // does not walk.
+            let mut turned = 0.0;
+            let mut new_position = new_position;
+            if !puppet.fixed_mount
+                && let Some(motion) = puppet.motion
+                && let Some(env) = motion.environment(puppet.medium())
+            {
+                let mover_looks_ahead = brain_plan.as_ref().is_some_and(|p| !p.look_at_foe);
+                let (walk, look_ahead) = match action_tick.movement {
+                    action_run::Movement::Free => (step.heading, mover_looks_ahead),
+                    action_run::Movement::Halt => (None, mover_looks_ahead),
+                    action_run::Movement::Step { by, look_ahead } => (
+                        Vec3::new(by.x, 0.0, by.z).try_normalize().filter(|_| {
+                            Vec3::new(by.x, 0.0, by.z).length() / dt > facing::MIN_WANTED_SPEED
+                        }),
+                        look_ahead,
+                    ),
+                };
+                let walk = walk.filter(|_| {
+                    !matches!(action_tick.movement, action_run::Movement::Free)
+                        || engagement.chase_speed > facing::MIN_WANTED_SPEED
+                });
+                let foe = puppet
+                    .blackboard
+                    .foe
+                    .and_then(|i| player_positions.get(i).copied())
+                    .or(target);
+                let look = match foe {
+                    None => facing::Look::Nothing,
+                    Some(_) if look_ahead => facing::Look::Ahead,
+                    Some(f) => Vec3::new(f.x - puppet.position.x, 0.0, f.z - puppet.position.z)
+                        .try_normalize()
+                        .map_or(facing::Look::Nothing, |d| {
+                            facing::Look::At(facing::heading_of(d))
+                        }),
+                };
+                let ava = brain_plan
+                    .as_ref()
+                    .map_or_else(VelocityAdjuster::default, |p| p.velocity);
+                let yaw = facing::heading_of(puppet_forward(puppet));
+                let result = puppet.turning.step(&facing::TurnInput {
+                    yaw,
+                    dt,
+                    want: walk.map(facing::heading_of),
+                    look,
+                    moving_rate: env.turn_rate(true, puppet_rnd, &ava),
+                    standing_rate: env.turn_rate(false, puppet_rnd, &ava),
+                    allowed_angle: motion.allowed_angle,
+                    abilities: puppet.abilities(),
+                    cone: if look_ahead {
+                        0.0
+                    } else {
+                        motion.look_cone.to_radians()
+                    },
+                });
+                turned = result.turned;
+                if walk.is_some() && !result.thrust {
+                    new_position = puppet.position;
+                }
+            }
             // A fixed mount never changes place: whatever the chase mover asked for is dropped and
             // the gun turns towards the foe instead (`crate::turret`).
             let new_position = if puppet.fixed_mount {
@@ -4380,7 +4446,10 @@ impl GameplayWorld {
                 0.0
             };
             let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
-            puppet.anim = puppet_anim::resolve_intent(false, pain, fire_kind, speed, run_threshold);
+            puppet.anim = puppet_anim::with_turn(
+                puppet_anim::resolve_intent(false, pain, fire_kind, speed, run_threshold),
+                turned,
+            );
             if puppet.actions.animation().is_some() && !pain {
                 puppet.anim = AnimIntent::Scripted;
             }
@@ -4403,8 +4472,9 @@ impl GameplayWorld {
                     }
                 }
             }
-            if new_position != puppet.position {
+            if new_position != puppet.position || turned != 0.0 {
                 let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+                let rotation = (Quat::from_rotation_y(turned) * rotation).normalize();
                 let transform = Transform::new(rotation.to_array(), new_position.to_array());
                 if self
                     .model
