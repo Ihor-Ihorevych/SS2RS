@@ -68,12 +68,15 @@ use ss2_sim::{
     Transform, World,
 };
 
+use crate::action_select::{
+    ActionRng, Handlers, HealthRecord, Moment, Outcome, Situation, handle_moment,
+};
 use crate::ai::{
     AiProfile, AiState, AttackEvent, AttackKind, Band, BandId, Blackboard, Engagement,
 };
 use crate::damage::{self, DamageReceiver, Dealer};
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
-use crate::enemy_attacks::{self, EnemyAttackCounts, EnemyAttackProfile};
+use crate::enemy_attacks::{self, AttackAction, EnemyAttackCounts, EnemyAttackProfile};
 use crate::items::{self, ItemEffect, PickedUp, PlayerPickups};
 use crate::kill_score;
 #[cfg(test)]
@@ -3516,14 +3519,72 @@ impl GameplayWorld {
                 time_since_start: now - puppet.blackboard.mover_started,
                 movement_goal_override,
             };
-            let (new_position, fired) = crate::ai::step(
+            // T09-044: whenever the attack pacing says an attack is due, the brain's own action
+            // selection (`crate::action_select::handle_moment`, moment `Action`) decides what
+            // starts: the band's `Action` list from `enemy_attacks::band_handler` (a single
+            // weight-1 action until a `.cb` reader supplies real lists, T09-063), drawn with this
+            // puppet's own random stream. Nothing started -> nothing fires and the pacing timer
+            // restarts (`crate::ai::step_gated`).
+            let situation = Situation {
+                area: matched.map(|m| m.id as u32),
+                area_ratio: puppet.blackboard.area_ratio,
+                distance_ratio: puppet.blackboard.distance_ratio,
+                health_ratio,
+                has_foe: puppet.blackboard.foe.is_some(),
+                foe_is_player: puppet.blackboard.foe.is_some(),
+                health: HealthRecord {
+                    health: puppet.health as i32,
+                    nominal: puppet.max_health as i32,
+                    ..HealthRecord::default()
+                },
+                ..Situation::default()
+            };
+            let band_handler = matched.map(|m| enemy_attacks::band_handler(m.id));
+            let rng = puppet
+                .blackboard
+                .action_rng
+                .get_or_insert_with(|| ActionRng::for_key(puppet.entity.to_u64()));
+            let mut chosen: Option<AttackAction> = None;
+            let (new_position, fired) = crate::ai::step_gated(
                 &mut puppet.ai,
                 puppet.position,
                 target,
                 &steering,
                 &engagement,
                 dt,
+                &mut || {
+                    let handlers = Handlers {
+                        band: band_handler.as_ref(),
+                        ..Handlers::default()
+                    };
+                    let handled =
+                        handle_moment(handlers, Moment::Action, &situation, &mut *rng, &mut |_| {
+                            true
+                        });
+                    if let Outcome::Action(action) = handled.outcome {
+                        chosen = Some(*action);
+                    }
+                    handled.started() && chosen.is_some()
+                },
             );
+            // What actually fired is what the selection chose (the band's pre-computed
+            // `pending` only paced the attack).
+            let pending = match chosen {
+                Some(AttackAction::Melee) => PendingAttack::Melee(
+                    puppet
+                        .attack
+                        .as_ref()
+                        .map_or(profile.attack_damage, |a| a.melee.map_or(0.0, |m| m.damage)),
+                ),
+                Some(AttackAction::Shoot) => {
+                    let shoot = puppet.attack.as_ref().and_then(|a| a.shoot.as_ref());
+                    PendingAttack::Shoot(
+                        shoot.and_then(|s| s.projectile),
+                        shoot.map_or(1, |s| s.blast_count),
+                    )
+                }
+                None => pending,
+            };
             if fired {
                 match pending {
                     PendingAttack::Melee(damage) => {
