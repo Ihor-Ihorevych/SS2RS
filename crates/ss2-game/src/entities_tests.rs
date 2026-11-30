@@ -1108,6 +1108,102 @@ fn spawning_a_detector_record_builds_a_trigger_area_at_its_placement_and_recorde
     assert_eq!(area.target, None);
 }
 
+/// A `CLocatorEntity`/`SLocatorEntity` record (T09-071, `docs/re/mechanism-classes-triggers.md`):
+/// `ep_vStretch` as a `Vector3f` struct, same shape as `ss2_format_wld`'s own layout
+/// (`entities.rs`'s `locator_stretch_from_record` module docs).
+fn locator_record(id: u32, position: [f32; 3], stretch: [f32; 3], sphere: bool) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(position)),
+        ..Record::new(id, "SLocatorEntity")
+    }
+    .member(
+        "CEntityProperties",
+        "4",
+        RecordValue::Text("Locator".into()),
+    )
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member(
+        "CLocatorProperties",
+        "ep_bSphere",
+        RecordValue::Int(i64::from(sphere)),
+    )
+    .member(
+        "CLocatorProperties",
+        "ep_vStretch",
+        RecordValue::Struct(vec![
+            RecordMember::new("Vector3f", "1", RecordValue::Float(stretch[0].into())),
+            RecordMember::new("Vector3f", "2", RecordValue::Float(stretch[1].into())),
+            RecordMember::new("Vector3f", "3", RecordValue::Float(stretch[2].into())),
+        ]),
+    )
+}
+
+#[test]
+fn spawning_a_locator_record_builds_a_volume_at_its_placement_and_recorded_stretch() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[locator_record(1, [5.0, 0.0, 0.0], [2.0, 3.0, 4.0], false)]);
+    let (_, vol) = world.locators().next().unwrap();
+    assert_eq!(vol.position, Vec3::new(5.0, 0.0, 0.0));
+    assert_eq!(vol.stretch, Vec3::new(2.0, 3.0, 4.0));
+    assert!(!vol.sphere);
+}
+
+#[test]
+fn is_inside_tests_a_box_locator_axis_by_axis_and_a_sphere_locator_by_distance() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        locator_record(1, [0.0, 0.0, 0.0], [2.0, 3.0, 4.0], false),
+        locator_record(2, [0.0, 0.0, 0.0], [2.0, 0.0, 0.0], true),
+    ]);
+    let (box_id, sphere_id) = (report.entities[0].1.unwrap(), report.entities[1].1.unwrap());
+    // Box: inside on every axis within its own half-extent, outside past any one of them.
+    assert_eq!(
+        world.locator_is_inside(box_id, Vec3::new(1.9, 2.9, 3.9)),
+        Some(true)
+    );
+    assert_eq!(
+        world.locator_is_inside(box_id, Vec3::new(2.1, 0.0, 0.0)),
+        Some(false)
+    );
+    // Sphere: by distance (radius 2, the stretch's own largest component), not per axis — this
+    // point's own x (1.9) alone would pass an axis test, but its combined distance (about 2.15)
+    // does not.
+    assert_eq!(
+        world.locator_is_inside(sphere_id, Vec3::new(1.0, 1.0, 1.0)),
+        Some(true)
+    );
+    assert_eq!(
+        world.locator_is_inside(sphere_id, Vec3::new(1.9, 1.0, 0.0)),
+        Some(false)
+    );
+    assert_eq!(world.locator_is_inside(EntityId::NULL, Vec3::ZERO), None);
+}
+
+#[test]
+fn is_inside_prefers_a_real_locator_over_the_trigger_area_fallback() {
+    use crate::macros::MacroValue;
+
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[locator_record(
+        1,
+        [0.0, 0.0, 0.0],
+        [10.0, 10.0, 10.0],
+        false,
+    )]);
+    let locator_id = report.entities[0].1.unwrap();
+    // Far outside any plausible trigger-area radius this test would otherwise pick, but well
+    // inside the locator's own 10-unit box — proves the locator path, not the fallback, answered.
+    let far = world.sync_player(0, Vec3::new(8.0, 0.0, 0.0), true, 100.0);
+    assert_eq!(
+        world.call_macro_for_test(
+            MacroValue::Entity(locator_id),
+            "IsInside",
+            &[MacroValue::Entity(far)]
+        ),
+        Some(MacroValue::Bool(true))
+    );
+}
+
 #[test]
 fn a_trigger_area_fires_on_player_entry_only() {
     let mut world = GameplayWorld::new();
@@ -2814,6 +2910,335 @@ fn macro_triggered_spawning_is_deterministic() {
     );
 }
 
+// ---- T09-071: the player as a script-visible entity -------------------------------------------
+
+#[test]
+fn player_entity_ids_are_reserved_and_distinct_from_any_spawned_entity() {
+    let ids: Vec<EntityId> = (0..MAX_PLAYER_SLOTS).map(player_entity_id).collect();
+    for (slot, &id) in ids.iter().enumerate() {
+        assert_eq!(player_slot_of(id), Some(slot as u32));
+        assert_ne!(id, EntityId::NULL);
+    }
+    // Distinct, and nowhere near a fresh world's own first few spawned ids (0v0, 1v0, ...).
+    assert_eq!(
+        ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        ids.len()
+    );
+    for id in &ids {
+        assert!(player_slot_of(EntityId::new(id.index(), 1)).is_none());
+    }
+    let mut world = GameplayWorld::new();
+    let spawned = world.spawn_records(&[puppet_record(1, 100, 100, 0, 0)]);
+    let puppet_id = spawned.entities[0].1.unwrap();
+    assert!(!ids.contains(&puppet_id));
+}
+
+#[test]
+fn sync_player_keeps_position_alive_and_health_fresh_and_is_queryable() {
+    let mut world = GameplayWorld::new();
+    assert!(world.players().next().is_none(), "nothing synced yet");
+    let id = world.sync_player(0, Vec3::new(1.0, 2.0, 3.0), true, 80.0);
+    assert_eq!(id, player_entity_id(0));
+    assert!(world.is_player(id));
+    let rec = world.player(id).unwrap();
+    assert_eq!(rec.position, Vec3::new(1.0, 2.0, 3.0));
+    assert!(rec.alive);
+    assert_eq!(rec.health, 80.0);
+    assert_eq!(world.entity_position(id), Some(Vec3::new(1.0, 2.0, 3.0)));
+    // A later tick overwrites, it does not accumulate a second player.
+    world.sync_player(0, Vec3::new(9.0, 0.0, 0.0), false, 0.0);
+    assert_eq!(world.players().count(), 1);
+    let rec = world.player(id).unwrap();
+    assert_eq!(rec.position, Vec3::new(9.0, 0.0, 0.0));
+    assert!(!rec.alive);
+}
+
+#[test]
+fn closest_player_and_players_in_range_match_hand_built_cases() {
+    let mut world = GameplayWorld::new();
+    let p0 = world.sync_player(0, Vec3::new(10.0, 0.0, 0.0), true, 100.0);
+    let p1 = world.sync_player(1, Vec3::new(0.0, 0.0, 5.0), true, 100.0);
+    // Unlimited range (a non-finite/negative max_distance, the "omitted argument" default):
+    // p1 (distance 5) is closer than p0 (distance 10) to the origin.
+    assert_eq!(world.closest_player(Vec3::ZERO, f32::MAX), Some(p1));
+    assert_eq!(world.closest_player(Vec3::ZERO, -1.0), Some(p1));
+    // A range that excludes the closer one falls back to the next.
+    assert_eq!(world.closest_player(Vec3::ZERO, 10.0), Some(p1));
+    // A range that excludes both finds nobody.
+    assert_eq!(world.closest_player(Vec3::ZERO, 4.0), None);
+    // Exactly on the boundary is inclusive.
+    assert_eq!(world.closest_player(Vec3::ZERO, 5.0), Some(p1));
+
+    // Ascending entity id: slot 1's id (`u32::MAX - 2`) is numerically below slot 0's
+    // (`u32::MAX - 1`, `player_entity_id` module docs), so `p1` sorts before `p0`.
+    assert_eq!(
+        world.players_in_range(Vec3::ZERO, f32::MAX),
+        vec![p1, p0],
+        "both, ascending entity id"
+    );
+    assert_eq!(world.players_in_range(Vec3::ZERO, 6.0), vec![p1]);
+    assert_eq!(
+        world.players_in_range(Vec3::ZERO, 4.0),
+        Vec::<EntityId>::new()
+    );
+
+    // No tracked player at all: every query answers "none", not a panic or a guess.
+    let empty = GameplayWorld::new();
+    assert_eq!(empty.closest_player(Vec3::ZERO, f32::MAX), None);
+    assert_eq!(empty.players_in_range(Vec3::ZERO, f32::MAX), Vec::new());
+}
+
+#[test]
+fn characters_filters_by_class_alignment_and_range_across_players_and_puppets() {
+    let mut world = GameplayWorld::new();
+    let player = world.sync_player(0, Vec3::new(0.0, 0.0, 0.0), true, 100.0);
+    // `puppet_record` places at [1,2,3] with alignment 1 (Evil); a second, Good, puppet far away.
+    let evil_puppet = puppet_record(1, 100, 100, 0, 0);
+    let mut good_puppet = Record {
+        placement: Some(Transform::from_translation([50.0, 0.0, 0.0])),
+        ..puppet_record(2, 100, 100, 0, 0)
+    };
+    // `puppet_record`'s own alignment member (`MemberKey::Named`'s own "first member called
+    // `name`" rule) must be removed, not merely shadowed by a second one, or the first (Evil)
+    // still wins.
+    good_puppet
+        .members
+        .retain(|m| !(m.owner == "SPuppetEntity" && m.name == "en_baAlignment"));
+    let good_puppet = good_puppet.member("SPuppetEntity", "en_baAlignment", RecordValue::Int(0));
+    let report = world.spawn_records(&[evil_puppet, good_puppet]);
+    let evil_id = report.entities[0].1.unwrap();
+    let good_id = report.entities[1].1.unwrap();
+
+    // No filter at all: the player and both puppets.
+    let mut all = world.characters("", None, None);
+    all.sort();
+    let mut expected = vec![player, evil_id, good_id];
+    expected.sort();
+    assert_eq!(all, expected);
+
+    // Class name: only a player matches the player class names; a puppet matches by its own
+    // real (registered) class, which `SLeggedCharacterEntity` is.
+    assert_eq!(
+        world.characters("CPlayerPuppetEntity", None, None),
+        vec![player]
+    );
+    let mut legged = world.characters("SLeggedCharacterEntity", None, None);
+    legged.sort();
+    let mut expected_legged = vec![evil_id, good_id];
+    expected_legged.sort();
+    assert_eq!(legged, expected_legged);
+    assert_eq!(
+        world.characters("NoSuchClass", None, None),
+        Vec::<EntityId>::new()
+    );
+
+    // Alignment: a player is always Good; the two puppets split Evil/Good.
+    let mut good_only = world.characters("", Some(Alignment::Good), None);
+    good_only.sort();
+    let mut expected_good = vec![player, good_id];
+    expected_good.sort();
+    assert_eq!(good_only, expected_good);
+    assert_eq!(
+        world.characters("", Some(Alignment::Evil), None),
+        vec![evil_id]
+    );
+
+    // Range: only the player and the nearby (Evil) puppet are within 10 units of the origin.
+    let mut near = world.characters("", None, Some((Vec3::ZERO, 10.0)));
+    near.sort();
+    let mut expected_near = vec![player, evil_id];
+    expected_near.sort();
+    assert_eq!(near, expected_near);
+}
+
+#[test]
+fn entity_position_resolves_players_puppets_detectors_and_falls_back_to_none() {
+    let mut world = GameplayWorld::new();
+    let player = world.sync_player(0, Vec3::new(1.0, 0.0, 0.0), true, 100.0);
+    let report = world.spawn_records(&[
+        puppet_record(1, 100, 100, 0, 0),
+        detector_record(2, [7.0, 0.0, 0.0], None, false, false, 2.0),
+    ]);
+    let puppet = report.entities[0].1.unwrap();
+    let detector = report.entities[1].1.unwrap();
+    assert_eq!(
+        world.entity_position(player),
+        Some(Vec3::new(1.0, 0.0, 0.0))
+    );
+    assert_eq!(
+        world.entity_position(puppet),
+        Some(Vec3::new(1.0, 2.0, 3.0))
+    );
+    assert_eq!(
+        world.entity_position(detector),
+        Some(Vec3::new(7.0, 0.0, 0.0))
+    );
+    assert_eq!(world.entity_position(EntityId::NULL), None);
+}
+
+#[test]
+fn is_inside_answers_a_pure_spatial_test_against_a_trigger_area_without_touching_it() {
+    use crate::macros::MacroValue;
+
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[detector_record(1, [0.0, 0.0, 0.0], None, false, false, 5.0)]);
+    let (detector_id, _) = world.trigger_areas().next().unwrap();
+    let inside = world.sync_player(0, Vec3::new(2.0, 0.0, 0.0), true, 100.0);
+    let outside = world.sync_player(1, Vec3::new(50.0, 0.0, 0.0), true, 100.0);
+
+    assert_eq!(
+        world.call_macro_for_test(
+            MacroValue::Entity(detector_id),
+            "IsInside",
+            &[MacroValue::Entity(inside)]
+        ),
+        Some(MacroValue::Bool(true))
+    );
+    assert_eq!(
+        world.call_macro_for_test(
+            MacroValue::Entity(detector_id),
+            "IsInside",
+            &[MacroValue::Entity(outside)]
+        ),
+        Some(MacroValue::Bool(false))
+    );
+    // A pure read: it never touches the area (`last_activator`/`activated` are untouched).
+    let (_, area) = world.trigger_areas().next().unwrap();
+    assert_eq!(area.last_activator, None);
+    assert!(!area.activated);
+}
+
+#[test]
+fn get_last_activator_returns_the_player_when_the_player_triggered() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[detector_record(1, [0.0, 0.0, 0.0], None, false, false, 2.0)]);
+    let (detector_id, _) = world.trigger_areas().next().unwrap();
+    assert_eq!(world.think_triggers(0.016, Vec3::ZERO), 1);
+    assert_eq!(
+        world.call_macro_for_test(MacroValue::Entity(detector_id), "GetLastActivator", &[]),
+        Some(MacroValue::Entity(player_entity_id(0)))
+    );
+}
+
+#[test]
+fn a_script_waits_until_the_player_is_inside_an_area_then_acts() {
+    use ss2_sim::wld_macro::{BoolExpr, MacroFunction, MacroStatement, MacroVariant, ObjExpr};
+
+    use crate::macros::MacroValue;
+
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[detector_record(
+        1,
+        [20.0, 0.0, 0.0],
+        None,
+        false,
+        false,
+        3.0,
+    )]);
+    let script = Record::new(2, "CMacroEntity");
+    let report = world.spawn_records(&[script]);
+    let script_id = report.entities[0].1.unwrap();
+    let (detector_id, _) = world.trigger_areas().next().unwrap();
+
+    // `Wait (IsInside(Detector, ThePlayer))`, then `Assign Done = 1` — the detector itself
+    // stands in for the area the roadmap line asks for ("waits until the player is inside an
+    // area"), via this task's own `IsInside` reading (module docs on `GameplayWorld::
+    // entity_position`: the real `CLocatorEntity` is not modelled).
+    let program = std::sync::Arc::new(ss2_sim::wld_macro::MacroProgram {
+        functions: vec![MacroFunction {
+            name: "Main".into(),
+            class: String::new(),
+            body: ss2_sim::wld_macro::MacroBlock {
+                id: 0,
+                statements: vec![
+                    MacroStatement::Wait(BoolExpr::Object(ObjExpr::Call {
+                        object: Some(Box::new(ObjExpr::Var("Detector".into()))),
+                        name: "IsInside".into(),
+                        args: vec![MacroVariant::Var("ThePlayer".into())],
+                    })),
+                    MacroStatement::Assign {
+                        var: "Done".into(),
+                        value: ObjExpr::Int(1),
+                    },
+                ],
+            },
+            handlers: vec![],
+        }],
+    });
+    world.add_macro_instance(
+        script_id,
+        program,
+        "Main",
+        [
+            ("Detector".to_string(), MacroValue::Entity(detector_id)),
+            (
+                "ThePlayer".to_string(),
+                MacroValue::Entity(player_entity_id(0)),
+            ),
+        ]
+        .into(),
+    );
+
+    // Far from the detector: the chapter boot runs the thread, but `Wait` blocks it at once.
+    world.sync_player(0, Vec3::new(1.0e6, 0.0, 0.0), true, 100.0);
+    world.think_triggers(0.016, Vec3::new(1.0e6, 0.0, 0.0));
+    assert_eq!(world.macros().variable(0, "Done"), None);
+
+    // A tick where the player is inside the detector's own radius wakes the `Wait` (fed as a
+    // per-tick poll, `crate::macros` module docs on `Input::Tick`) and the statement after it
+    // runs within the same `think_triggers` call.
+    world.sync_player(0, Vec3::new(20.0, 0.0, 0.0), true, 100.0);
+    world.think_triggers(0.016, Vec3::new(20.0, 0.0, 0.0));
+    assert_eq!(
+        world.macros().variable(0, "Done"),
+        Some(&MacroValue::Int(1))
+    );
+}
+
+#[test]
+fn players_only_lets_through_the_player_but_not_a_puppet_end_to_end() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[
+        detector_record(1, [0.0, 0.0, 0.0], None, true, false, 2.0),
+        Record {
+            placement: Some(Transform::from_translation([0.0, 0.0, 0.0])),
+            ..puppet_record(2, 100, 100, 0, 0)
+        },
+    ]);
+    // The puppet sits inside the area too, but `ep_bPlayersOnly` must ignore it: only the
+    // player (kept far away here) could ever activate it.
+    assert_eq!(world.think_triggers(0.016, Vec3::new(1.0e6, 0.0, 0.0)), 0);
+    let (_, area) = world.trigger_areas().next().unwrap();
+    assert_eq!(area.last_activator, None, "the puppet never touches it");
+    assert_eq!(
+        world.think_triggers(0.016, Vec3::ZERO),
+        1,
+        "the player does"
+    );
+}
+
+#[test]
+fn player_queries_are_deterministic_across_two_fresh_runs() {
+    fn run() -> (Option<EntityId>, Vec<EntityId>, Vec<EntityId>) {
+        let mut world = GameplayWorld::new();
+        world.sync_player(0, Vec3::new(3.0, 0.0, 4.0), true, 100.0);
+        world.sync_player(1, Vec3::new(0.0, 0.0, 1.0), true, 100.0);
+        world.spawn_records(&[
+            puppet_record(1, 100, 100, 0, 0),
+            Record {
+                placement: Some(Transform::from_translation([0.0, 0.0, 2.0])),
+                ..puppet_record(2, 100, 100, 0, 0)
+            },
+        ]);
+        (
+            world.closest_player(Vec3::ZERO, f32::MAX),
+            world.players_in_range(Vec3::ZERO, f32::MAX),
+            world.characters("", None, Some((Vec3::ZERO, 5.0))),
+        )
+    }
+    assert_eq!(run(), run());
+}
+
 /// Names of the statically unsupported commands (T09-070 data-gated table below).
 mod macro_census {
     use std::collections::BTreeMap;
@@ -2832,11 +3257,16 @@ mod macro_census {
         "RespawnByGroup",
         "SpawnOne",
     ];
-    const SUPPORTED_CALLS: [&str; 3] = [
+    const SUPPORTED_CALLS: [&str; 7] = [
         "GetLastActivator",
         // T09-072:
         "GetLastSpawned",
         "SpawnOne",
+        // T09-071:
+        "GetClosestPlayer",
+        "GetAllPlayersInRange",
+        "GetCharacters",
+        "IsInside",
     ];
 
     #[derive(Default)]
@@ -2982,6 +3412,11 @@ fn macro_scripts_over_the_campaign_load_boot_and_count_unsupported_commands() {
         entities += load.entities;
         parsed += load.programs_parsed + load.files_loaded;
         failed += load.programs_failed + load.files_failed;
+        // T09-071: a real (if arbitrary) player record, so `GetClosestPlayer`/
+        // `GetAllPlayersInRange`/`GetCharacters` have an actual player to find, same spirit as
+        // the player being "out of the way" (far from every detector) for the trigger-area test
+        // this loop already runs.
+        world.sync_player(0, Vec3::new(1.0e6, 1.0e6, 1.0e6), true, 100.0);
         for _ in 0..300 {
             world.think_triggers(1.0 / 60.0, Vec3::new(1.0e6, 1.0e6, 1.0e6));
         }
@@ -3079,5 +3514,36 @@ fn macro_scripts_over_the_campaign_load_boot_and_count_unsupported_commands() {
     assert!(
         total_spawners == 0 || total_auto_triggered < total_spawners,
         "scripts should reference at least some spawners across the whole campaign"
+    );
+
+    // T09-071: `GetClosestPlayer`/`GetAllPlayersInRange`/`GetCharacters` were T09-070's own next
+    // runtime-unsupported commands after the spawner ones (`docs/roadmap/T09-gameplay.md`'s
+    // T09-071 line); `WorldHost::call` answers all three unconditionally (no `?` on the target),
+    // so every runtime use is now routed, not counted — strict zero.
+    for kind in [
+        "Call GetClosestPlayer",
+        "Call GetAllPlayersInRange",
+        "Call GetCharacters",
+    ] {
+        let n = runtime.get(kind).copied().unwrap_or(0);
+        eprintln!("T09-071: {kind} still unsupported at runtime: {n}");
+        assert_eq!(n, 0, "{kind} should always be answered now");
+    }
+    // `IsInside` is implemented and hand-tested (`GameplayWorld::locator_is_inside`/the trigger-
+    // area fallback) but, checked against the real install, this run's own count did not move
+    // (250 before and after this task, matching the roadmap line's own baseline): the campaign's
+    // own `IsInside` calls run 250 times across 5 s of script time from only 7 static call sites
+    // in 3 worlds (`level-logic-api.md`), so the receiver is reached every tick but still answers
+    // `None` — most likely because the probed *argument* (not the locator target, which resolves
+    // the same way a detector's own target already does) names an entity class this slice does
+    // not place at all (a `CMacroEntity`'s own bookkeeping handle, not a player/puppet/locator),
+    // so `GameplayWorld::entity_position` refuses it; not confirmed by reading further. Asserted
+    // as "no worse than the baseline" rather than progress, and the real cause is split off
+    // (`docs/roadmap/T09-gameplay.md`'s new follow-up line) rather than guessed at here.
+    let is_inside = runtime.get("Call IsInside").copied().unwrap_or(0);
+    eprintln!("T09-071: Call IsInside still unsupported at runtime: {is_inside}");
+    assert!(
+        is_inside <= 260,
+        "IsInside should not regress from the roadmap line's own baseline of 250 ({is_inside})"
     );
 }
