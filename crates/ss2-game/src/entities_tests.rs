@@ -358,13 +358,16 @@ fn the_simple_procedure_matches_the_specs_own_test_vector() {
     assert!(world.trigger_spawner_simple(spawner_id, &effective));
     assert_eq!(world.running_spawner_count(), 1);
 
+    // Each spawn comes three hops of `HOP_SECONDS` after its delay (`spawners` module docs: the
+    // entry state, `StartSpawning`, the slot check), so the spec's 1.0, 1.5, 3.5, 4.0 s become:
+    let hops = 3.0 * f64::from(HOP_SECONDS);
+    let gaps = [1.0 + hops, 0.5 + hops, 2.0 + hops, 0.5 + hops];
     let mut spawn_times = Vec::new();
-    let mut elapsed = 0.0_f32;
-    for _ in 0..8 {
-        elapsed += 0.5;
-        let spawned = world.think_spawners(0.5);
+    for _ in 0..800 {
+        let spawned = world.think_spawners(0.01);
+        let now = world.spawner_time();
         for id in spawned {
-            spawn_times.push(elapsed);
+            spawn_times.push(now);
             // Placement (module docs on `SpawnerSetup`): every copy appears at the spawner's own
             // position, not the template's own stored one.
             let puppet = world.puppet(id).expect("spawned as a puppet");
@@ -375,7 +378,15 @@ fn the_simple_procedure_matches_the_specs_own_test_vector() {
             );
         }
     }
-    assert_eq!(spawn_times, vec![1.0, 1.5, 3.5, 4.0]);
+    assert_eq!(spawn_times.len(), 4);
+    let mut at = 0.0;
+    for (seen, gap) in spawn_times.iter().zip(gaps) {
+        at += gap;
+        assert!(
+            (seen - at).abs() < 0.011,
+            "spawn due at {at:.3} s, made by {seen:.3} s"
+        );
+    }
     assert_eq!(
         world.running_spawner_count(),
         0,
@@ -2774,11 +2785,12 @@ fn a_script_starts_a_spawner_with_spawn_group_and_waits_for_the_group_to_die() {
     assert!(world.macros().booted());
     assert_eq!(world.running_spawner_count(), 1);
 
-    let spawned = world.think_spawners(0.1);
+    // Each spawn costs three hops of `HOP_SECONDS` (module docs on `spawners`).
+    let spawned = world.think_spawners(0.2);
     assert_eq!(
         spawned.len(),
         2,
-        "group 2, total 2: both members made at once"
+        "group 2, total 2: both members made, three hops apart"
     );
     assert_eq!(
         world.running_spawner_count(),

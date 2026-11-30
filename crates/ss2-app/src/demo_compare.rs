@@ -23,9 +23,17 @@ use ss2_format_dem::Demo;
 use ss2_format_dem::timeline::{Role, Timeline};
 use ss2_game::play::{PLAYER_TARGET, PlayInput, PlaySession};
 use ss2_game::projectile::{DamageHit, DamageTarget, DamageType};
+use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::collision::build_static;
 use ss2_world::load::{LoadOptions, load_level};
+
+/// Seconds into the recording at which the report lists the enemies alive per kind.
+const CHECKPOINTS: [f64; 8] = [0.3, 2.0, 5.0, 10.0, 20.0, 30.0, 45.0, 60.0];
+
+/// How long the original takes to stream what exists after the join snapshot: its first frames
+/// create everything near the player (`Demo_0002`: 0 enemies at the first step, 20 by 0.18 s).
+const SETTLE_SECONDS: f64 = 0.3;
 
 /// The longest step our session takes at once; a longer gap in the demo is split.
 pub(crate) const MAX_DT: f32 = 1.0 / 30.0;
@@ -94,6 +102,8 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
         world,
         mut session,
         chapter_name,
+        nearest_chapters,
+        reconciled,
         pre_roll,
         mut events,
     } = prepare(&demo, &mut tl, &data)?;
@@ -102,12 +112,7 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
     // The original only streams an enemy while it is relevant to the recorder (within its model's
     // cull distance, `docs/re/replication.md` 3.5): the farthest an enemy was ever seen from the
     // player stands in for that distance on our side.
-    let relevance = tl
-        .puppets()
-        .filter(|e| e.role() == Role::Enemy)
-        .flat_map(|e| e.track.iter())
-        .filter_map(|(t, p)| Some((Vec3::from(*p) - Vec3::from(player.position_at(*t)?)).length()))
-        .fold(0.0f32, f32::max);
+    let relevance = streaming_distance(&tl);
     let mut ours: Vec<Ours> = Vec::new();
     let mut index = BTreeMap::new();
     let mut steps = String::from(
@@ -115,7 +120,16 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
     );
     let mut prev_t = tl.step_times.first().copied().unwrap_or(tl.start_time);
     let mut placed: Option<[f32; 3]> = None;
+    let deaths = recorded_deaths(&tl);
     let mut mirrored = 0usize;
+    // Where the per-kind table of the report looks (seconds into the recording).
+    let marks: Vec<f64> = CHECKPOINTS
+        .iter()
+        .copied()
+        .filter(|&m| m <= tl.seconds(tl.end_time) - tl.seconds(tl.start_time))
+        .collect();
+    let mut next_mark = 0usize;
+    let mut by_kind: Vec<(f64, BTreeMap<String, [usize; 3]>)> = Vec::new();
     for &t in &tl.step_times {
         let secs = tl.seconds(t);
         let mut dt = (tl.seconds(t) - tl.seconds(prev_t)) as f32;
@@ -135,7 +149,7 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
         if let Some(p) = placed {
             session.teleport(Vec3::from(p));
         }
-        mirrored += mirror_deaths(&mut session, &tl, since, t);
+        mirrored += mirror_deaths(&mut session, &deaths, since, t);
         for e in ours.iter_mut() {
             e.seen = false;
         }
@@ -170,6 +184,28 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
             .filter(|e| e.died.is_none() && role_of(e.params.as_deref()) == Role::Enemy)
             .filter(|e| placed.is_some_and(|p| (e.last_pos - Vec3::from(p)).length() <= relevance))
             .count();
+        if marks.get(next_mark).is_some_and(|&m| secs >= m) {
+            next_mark += 1;
+            let mut row: BTreeMap<String, [usize; 3]> = BTreeMap::new();
+            for e in tl
+                .puppets()
+                .filter(|e| e.role() == Role::Enemy && e.alive_at(t))
+            {
+                row.entry(e.params_name().unwrap_or("?").to_string())
+                    .or_default()[0] += 1;
+            }
+            for e in ours
+                .iter()
+                .filter(|e| e.died.is_none() && role_of(e.params.as_deref()) == Role::Enemy)
+            {
+                let cell = row.entry(short(e.params.as_deref())).or_default();
+                cell[1] += 1;
+                if placed.is_some_and(|p| (e.last_pos - Vec3::from(p)).length() <= relevance) {
+                    cell[2] += 1;
+                }
+            }
+            by_kind.push((secs, row));
+        }
         let appeared_orig = tl
             .puppets()
             .filter(|e| e.role() == Role::Enemy && e.created_at <= t)
@@ -240,13 +276,17 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
         );
     }
 
-    let mut report = report(&name, &world, &tl, &ours, &steps, relevance);
+    let mut report = report(&name, &world, &tl, &ours, &steps, relevance, &by_kind);
+    let recorded = tl
+        .puppets()
+        .filter(|e| e.role() == Role::Enemy && e.died_at.is_some())
+        .count();
     let _ = writeln!(
         report,
-        "\n{mirrored} of the original's {} enemy deaths were mirrored on ours (our nearest live enemy of the same kind is killed when the original's dies), so the scripts' kill counts can follow the original's.",
-        tl.puppets()
-            .filter(|e| e.role() == Role::Enemy && e.died_at.is_some())
-            .count()
+        "
+{mirrored} of the original's {} enemy deaths ({recorded} recorded, {} enemies that vanished close to the player) were mirrored on ours (our nearest live enemy of the same kind is killed when the original's dies), so the scripts' kill counts can follow the original's.",
+        deaths.len(),
+        deaths.len() - recorded,
     );
     if let Some(chapter) = &chapter_name {
         let _ = writeln!(
@@ -254,6 +294,27 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
             "
 Our level was started at chapter `{chapter}` (the chapter nearest the original player's first position), and run for the {pre_roll:.2} s the original had run before the recording, our player walking a straight line from the chapter's start to the original's first position. The boot rule left {} earlier-chapter entities (placed enemies, pickups, detector areas) shut down.",
             session.gameplay().chapter_shut_down_count()
+        );
+        let _ = writeln!(
+            report,
+            "Start state: {}",
+            if reconciled.is_empty() {
+                "every enemy of ours within the streaming distance of the player was also listed by the original in its first frames.".to_string()
+            } else {
+                format!(
+                    "the original lists fewer enemies near the player in its first frames than the pre-roll left standing, so {} were killed before the first step as if the original's player had killed them already (they count as kills for the spawners and scripts).",
+                    reconciled.join(", ")
+                )
+            }
+        );
+        let _ = writeln!(
+            report,
+            "The nearest chapters to that position: {}.",
+            nearest_chapters
+                .iter()
+                .map(|(n, d)| format!("`{n}` {d:.0} units"))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
     }
     let enemies = ours
@@ -272,6 +333,7 @@ Of the {} enemies we saw alive, {} ran their real `.cb` behaviour (bands, weight
         ("original_entities.csv", &orig_csv),
         ("our_entities.csv", &ours_csv),
         ("our_events.csv", &events),
+        ("spawners.csv", &spawners_csv(session.gameplay())),
         ("report.md", &report),
     ] {
         std::fs::write(out.join(file), text).map_err(|e| format!("{file}: {e}"))?;
@@ -291,6 +353,12 @@ pub(crate) struct Prepared {
     pub session: PlaySession,
     /// The chapter the level was started at.
     pub chapter_name: Option<String>,
+    /// The three chapters nearest the original player's first position, with their distances: how
+    /// sure the choice above is.
+    pub nearest_chapters: Vec<(String, f32)>,
+    /// The enemies of ours near the player that the original did not list at the start and that
+    /// were killed as if its player had killed them already (`kind xN`, [`reconcile_start`]).
+    pub reconciled: Vec<String>,
     /// How many seconds the original had run before the recording (our session ran as long).
     pub pre_roll: f32,
     /// The named events our scripts received during the pre-roll (`our_events.csv` rows).
@@ -341,15 +409,37 @@ pub(crate) fn prepare(demo: &Demo, tl: &mut Timeline, data: &Path) -> Result<Pre
         .iter()
         .find_map(|&t| player.position_at(t))
         .map(Vec3::from);
-    let chapter = first_position.and_then(|p| {
-        let world = session.gameplay();
-        world
-            .chapter_chain()
-            .into_iter()
-            .filter_map(|c| Some((c, (world.chapter_position(c)? - p).length())))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(c, _)| c)
-    });
+    let mut by_distance: Vec<(EntityId, f32)> = first_position
+        .map(|p| {
+            let world = session.gameplay();
+            world
+                .chapter_chain()
+                .into_iter()
+                .filter_map(|c| Some((c, (world.chapter_position(c)? - p).length())))
+                .collect()
+        })
+        .unwrap_or_default();
+    by_distance.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let forced = std::env::var("SS2_DEMO_CHAPTER").ok();
+    let chapter = forced
+        .as_deref()
+        .and_then(|n| {
+            by_distance
+                .iter()
+                .find(|(c, _)| session.gameplay().entity_name(*c) == Some(n))
+                .map(|&(c, _)| c)
+        })
+        .or_else(|| by_distance.first().map(|&(c, _)| c));
+    let nearest_chapters: Vec<(String, f32)> = by_distance
+        .iter()
+        .take(40)
+        .map(|&(c, d)| {
+            (
+                session.gameplay().entity_name(c).unwrap_or("?").to_string(),
+                d,
+            )
+        })
+        .collect();
     let chapter_name = chapter.map(|c| {
         session.gameplay_mut().set_start_chapter(c);
         session.gameplay().entity_name(c).unwrap_or("?").to_string()
@@ -365,22 +455,183 @@ pub(crate) fn prepare(demo: &Demo, tl: &mut Timeline, data: &Path) -> Result<Pre
     {
         let from = session.gameplay().chapter_position(c).unwrap_or(to);
         let mut done = 0.0f32;
+        // What the original's player did and suffered in this time is not recorded, and a straight
+        // walk is no fight: the enemies of the level would wear it down and (a long pre-roll such
+        // as `Demo_0006`'s 1,114 s) kill it for good, so it is topped up at every step and handed
+        // over at the health and armour the recording starts with.
+        let (health, armor) = first_vitals(tl);
         while done < pre_roll {
             let step = (pre_roll - done).min(MAX_DT);
             done += step;
+            session.set_vitals(health, armor);
             session.teleport(from.lerp(to, done / pre_roll));
             session.update(&idle, step);
             log_events(&mut session, &mut events, f64::from(done - pre_roll));
         }
+        session.set_vitals(health, armor);
     }
+    let reconciled = match first_position {
+        Some(at) => reconcile_start(&mut session, tl, at, streaming_distance(tl)),
+        None => Vec::new(),
+    };
     Ok(Prepared {
         vfs: Box::new(vfs),
         world,
         session,
         chapter_name,
+        nearest_chapters,
+        reconciled,
         pre_roll,
         events,
     })
+}
+
+/// How far from its player the original streamed an enemy: the farthest any enemy was ever seen from
+/// the player (the original only sends entities relevant to the recorder, within their model's cull
+/// distance, `docs/re/replication.md` 3.5), standing in for that distance on our side.
+fn streaming_distance(tl: &Timeline) -> f32 {
+    let Some(player) = tl.player() else {
+        return 0.0;
+    };
+    tl.puppets()
+        .filter(|e| e.role() == Role::Enemy)
+        .flat_map(|e| e.track.iter())
+        .filter_map(|(t, p)| Some((Vec3::from(*p) - Vec3::from(player.position_at(*t)?)).length()))
+        .fold(0.0f32, f32::max)
+}
+
+/// What the pre-roll cannot know: which enemies the original's player killed before the recording.
+/// The original streams every enemy near its player within a quarter of a second of the join
+/// snapshot, so an enemy kind of which ours has more within the streaming distance of the player's
+/// first position than the original lists at [`SETTLE_SECONDS`] has had the difference killed
+/// already: kill that many of ours, nearest first, through the ordinary death path (the spawners
+/// credit them, the level scripts count them). Returns `kind xN` for each kind touched, for the
+/// report: it is the harness's one correction of our start state, and it must stay visible.
+fn reconcile_start(
+    session: &mut PlaySession,
+    tl: &Timeline,
+    at: Vec3,
+    streaming: f32,
+) -> Vec<String> {
+    let settle = tl.start_time + (SETTLE_SECONDS * ss2_format_dem::TIME_UNITS_PER_SECOND) as i64;
+    let mut listed: BTreeMap<String, usize> = BTreeMap::new();
+    for e in tl
+        .puppets()
+        .filter(|e| e.role() == Role::Enemy && e.alive_at(settle))
+    {
+        *listed
+            .entry(e.params_name().unwrap_or("?").to_string())
+            .or_default() += 1;
+    }
+    let mut near: BTreeMap<String, Vec<(EntityId, f32)>> = BTreeMap::new();
+    for p in session.gameplay().alive_puppets() {
+        if role_of(p.params_path.as_deref()) != Role::Enemy {
+            continue;
+        }
+        let d = (p.position - at).length();
+        if d <= streaming {
+            near.entry(short(p.params_path.as_deref()))
+                .or_default()
+                .push((p.entity, d));
+        }
+    }
+    let mut touched = Vec::new();
+    for (kind, mut ids) in near {
+        let excess = ids
+            .len()
+            .saturating_sub(listed.get(&kind).copied().unwrap_or(0));
+        ids.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for &(id, _) in ids.iter().take(excess) {
+            if let Some(puppet) = session.gameplay_mut().puppet_mut(id) {
+                // A script may have it invulnerable (a ride waiting for its rider): the original's
+                // player got through that before the recording, whatever it took.
+                puppet.invulnerable = false;
+                puppet.receive_damage(DamageHit {
+                    amount: 1.0e9,
+                    damage_type: DamageType::Piercing,
+                    dealer: PLAYER_TARGET,
+                    direction: Vec3::ZERO,
+                    point: at,
+                });
+            }
+        }
+        if excess > 0 {
+            touched.push(format!("{kind} x{excess}"));
+        }
+    }
+    let _ = session.gameplay_mut().sync_deaths();
+    touched
+}
+
+/// The player's health and armour at the recording's first step that has them (the join snapshot's
+/// own values); a full-health default when the demo records none.
+fn first_vitals(tl: &Timeline) -> (f32, f32) {
+    let Some(player) = tl.player() else {
+        return (100.0, 0.0);
+    };
+    let at = tl
+        .step_times
+        .iter()
+        .copied()
+        .find(|&t| player.health_at(t).is_some());
+    at.map_or((100.0, 0.0), |t| {
+        (
+            player.health_at(t).unwrap_or(100) as f32,
+            player.armor_at(t).unwrap_or(0) as f32,
+        )
+    })
+}
+
+/// The enemies alive per kind at the report's checkpoints: the original's / ours, and in
+/// brackets how many of ours are within the original's streaming distance of the player. Read this
+/// table first: the original streams nothing beyond that distance, and in its first frames only
+/// part of what exists (the "first differ at 0.00 s" lines below mostly show that).
+fn kinds_section(by_kind: &[(f64, BTreeMap<String, [usize; 3]>)]) -> String {
+    let mut r = String::new();
+    if by_kind.is_empty() {
+        return r;
+    }
+    let kinds: std::collections::BTreeSet<&String> =
+        by_kind.iter().flat_map(|(_, row)| row.keys()).collect();
+    let _ = writeln!(
+        r,
+        "
+## Enemies alive by kind
+
+Cells: original / ours (ours within the streaming distance of the player).
+"
+    );
+    let _ = write!(r, "| Kind |");
+    for (t, _) in by_kind {
+        let _ = write!(r, " {t:.1} s |");
+    }
+    let _ = write!(
+        r,
+        "
+|---|"
+    );
+    for _ in by_kind {
+        let _ = write!(r, "---|");
+    }
+    let _ = writeln!(r);
+    let mut totals = vec![[0usize; 3]; by_kind.len()];
+    for kind in kinds {
+        let _ = write!(r, "| `{kind}` |");
+        for (i, (_, row)) in by_kind.iter().enumerate() {
+            let c = row.get(kind).copied().unwrap_or_default();
+            for (k, v) in c.iter().enumerate() {
+                totals[i][k] += v;
+            }
+            let _ = write!(r, " {} / {} ({}) |", c[0], c[1], c[2]);
+        }
+        let _ = writeln!(r);
+    }
+    let _ = write!(r, "| **all** |");
+    for c in &totals {
+        let _ = write!(r, " **{} / {} ({})** |", c[0], c[1], c[2]);
+    }
+    let _ = writeln!(r);
+    r
 }
 
 /// A placed puppet the original streamed in the join snapshot is sent as its level entity id alone
@@ -417,32 +668,82 @@ fn resolve_placed_puppets(tl: &mut Timeline, world: &ss2_game::entities::Gamepla
     resolved
 }
 
-/// The original's enemies that died in `(since, until]`: kill our nearest live enemy of the same
-/// parameter file to where each died. The replay never shoots, and level scripts count kills
-/// (`On (20 times (event(Spawner.OneKilled)))`), so without this every kill-driven spawn of the
-/// original is missing. Returns how many were mirrored.
+/// One enemy death of the original to mirror on ours.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Death {
+    /// When it died or vanished, in the demo's time units.
+    pub at: i64,
+    /// Its parameter file's short name.
+    pub kind: String,
+    /// Where it was last seen.
+    pub position: Vec3,
+}
+
+/// How far from the player an enemy can vanish without dying and still count as dead, as a share
+/// of the streaming distance. The original deletes an enemy that leaves the player's relevance
+/// (right at the streaming distance: `Demo_0003`'s cars go at 349 of 349 units, a far-off
+/// `Fighter02_Mental` at 500 of 500) and one that dies; a kamikaze that blows up, or a tank that
+/// the player finishes, is gone with its health not yet at 0 in the last state sent, but always
+/// close to the player: 8 to 103 units in the three demos with a streaming distance of 130 to
+/// 500, at most 0.31 of it. The one helicopter that flies off (0.49) stays alive.
+const VANISH_SHARE: f32 = 0.35;
+
+/// Every enemy death of the recording to mirror, in time order: the recorded deaths (health 0) and
+/// the enemies that vanished close to the player ([`VANISH_SHARE`]), which the spawners and the
+/// level scripts count as dead all the same (`OneKilled`).
+pub(crate) fn recorded_deaths(tl: &Timeline) -> Vec<Death> {
+    let streaming = streaming_distance(tl);
+    let player = tl.player();
+    let mut out = Vec::new();
+    for e in tl.puppets().filter(|e| e.role() == Role::Enemy) {
+        let last_seen = |at: i64| {
+            e.track
+                .iter()
+                .rev()
+                .find(|(t, _)| *t <= at)
+                .or(e.track.first())
+                .map(|(_, p)| Vec3::from(*p))
+        };
+        let (at, position) = match (e.died_at, e.deleted_at) {
+            (Some(d), _) => (d, last_seen(d)),
+            (None, Some(d)) => {
+                let close = last_seen(d)
+                    .zip(player.and_then(|p| p.position_at(d)))
+                    .is_some_and(|(seen, at)| {
+                        (seen - Vec3::from(at)).length() <= streaming * VANISH_SHARE
+                    });
+                if !close {
+                    continue;
+                }
+                (d, last_seen(d))
+            }
+            (None, None) => continue,
+        };
+        if let Some(position) = position {
+            out.push(Death {
+                at,
+                kind: e.params_name().unwrap_or("?").to_string(),
+                position,
+            });
+        }
+    }
+    out.sort_by_key(|d| d.at);
+    out
+}
+
+/// The original's enemy deaths in `(since, until]` ([`recorded_deaths`]): kill our nearest live
+/// enemy of the same parameter file to where each died. The replay never shoots, and level scripts
+/// count kills (`On (20 times (event(Spawner.OneKilled)))`), so without this every kill-driven
+/// spawn of the original is missing. Returns how many were mirrored.
 pub(crate) fn mirror_deaths(
     session: &mut PlaySession,
-    tl: &Timeline,
+    deaths: &[Death],
     since: i64,
     until: i64,
 ) -> usize {
     let mut mirrored = 0;
-    for e in tl.puppets().filter(|e| e.role() == Role::Enemy) {
-        let Some(died) = e.died_at.filter(|&d| d > since && d <= until) else {
-            continue;
-        };
-        let Some(at) = e
-            .track
-            .iter()
-            .rev()
-            .find(|(t, _)| *t <= died)
-            .or(e.track.first())
-            .map(|(_, p)| Vec3::from(*p))
-        else {
-            continue;
-        };
-        let kind = e.params_name().unwrap_or("?");
+    for death in deaths.iter().filter(|d| d.at > since && d.at <= until) {
+        let (kind, at) = (death.kind.as_str(), death.position);
         let victim = session
             .gameplay()
             .alive_puppets()
@@ -451,6 +752,8 @@ pub(crate) fn mirror_deaths(
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(id, _)| id);
         if let Some(puppet) = victim.and_then(|id| session.gameplay_mut().puppet_mut(id)) {
+            // The original's death happened, whatever our script state says about invulnerability.
+            puppet.invulnerable = false;
             puppet.receive_damage(DamageHit {
                 amount: 1.0e9,
                 damage_type: DamageType::Piercing,
@@ -461,6 +764,8 @@ pub(crate) fn mirror_deaths(
             mirrored += 1;
         }
     }
+    // Settle the deaths now: the spawners credit them and the scripts count them (`OneKilled`).
+    let _ = session.gameplay_mut().sync_deaths();
     mirrored
 }
 
@@ -475,6 +780,39 @@ pub(crate) fn log_events(session: &mut PlaySession, events: &mut String, secs: f
         });
         let _ = writeln!(events, "{secs:.4},{event},{name}");
     }
+}
+
+/// Every spawner of the level with its design numbers and what it did over the run
+/// (`spawners.csv`): the first thing to read when an enemy of the original has no counterpart
+/// in ours, or the other way round.
+fn spawners_csv(world: &ss2_game::entities::GameplayWorld) -> String {
+    let mut csv = String::from(
+        "id,name,template,x,y,z,group,total,delay_initial,delay_single,delay_group,delay_death,limit_type,run,spawned,killed
+",
+    );
+    for s in world.spawner_infos() {
+        let name = world.entity_name(s.entity).unwrap_or("");
+        let _ = writeln!(
+            csv,
+            "{},{name},{},{:.2},{:.2},{:.2},{},{},{:.2},{:.2},{:.2},{:.2},{},{},{},{}",
+            s.entity.index(),
+            short(s.template_params.as_deref()),
+            s.position.x,
+            s.position.y,
+            s.position.z,
+            s.group,
+            s.total,
+            s.delay_initial,
+            s.delay_single,
+            s.delay_group,
+            s.delay_death,
+            s.limit_type,
+            s.kind.as_deref().unwrap_or(""),
+            s.spawned,
+            s.killed,
+        );
+    }
+    csv
 }
 
 /// What our level scripts did over the run: the script commands our macro host could not perform
@@ -605,6 +943,7 @@ fn report(
     ours: &[Ours],
     steps: &str,
     relevance: f32,
+    by_kind: &[(f64, BTreeMap<String, [usize; 3]>)],
 ) -> String {
     let mut r = String::new();
     let enemies: Vec<_> = tl.puppets().filter(|e| e.role() == Role::Enemy).collect();
@@ -677,6 +1016,8 @@ fn report(
         let _ = writeln!(r, "| `{k}` | {} | {} |", fmt(*o), fmt(*u));
     }
 
+    r.push_str(&kinds_section(by_kind));
+
     // First divergences from the per-step table.
     let _ = writeln!(r, "\n## First divergences\n");
     let mut first_count = None;
@@ -684,6 +1025,9 @@ fn report(
     let mut first_far = None;
     let mut first_near = None;
     let mut max_gap = (0i64, 0.0f64);
+    // Mean gaps, ours minus the original, over the steps after the original's first frames (it
+    // streams what exists over about a quarter of a second, so earlier steps are not a count).
+    let (mut gap_all, mut gap_near, mut gap_steps) = (0.0f64, 0.0f64, 0u32);
     for line in steps.lines().skip(1) {
         let c: Vec<&str> = line.split(',').collect();
         let t: f64 = c[0].parse().unwrap_or(0.0);
@@ -702,6 +1046,11 @@ fn report(
         let near: i64 = c.get(15).and_then(|v| v.parse().ok()).unwrap_or(0);
         if first_near.is_none() && near != oa {
             first_near = Some((t, oa, near));
+        }
+        if t >= SETTLE_SECONDS {
+            gap_all += (ua - oa) as f64;
+            gap_near += (near - oa) as f64;
+            gap_steps += 1;
         }
         if (oa - ua).abs() > max_gap.0.abs() {
             max_gap = (oa - ua, t);
@@ -722,6 +1071,15 @@ fn report(
             r,
             "- Largest gap: at {at:.2} s the original has {} {side} enemies alive than ours.",
             gap.abs()
+        );
+    }
+    if gap_steps > 0 {
+        let n = f64::from(gap_steps);
+        let _ = writeln!(
+            r,
+            "- **Mean enemies-alive gap** (ours minus original, from {SETTLE_SECONDS} s on): {:+.2} counting all of ours, {:+.2} counting those within the streaming distance of the player.",
+            gap_all / n,
+            gap_near / n
         );
     }
     if let Some((t, o, u)) = first_near {
