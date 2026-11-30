@@ -1509,6 +1509,9 @@ pub struct GameplayWorld {
     /// Every named event delivered to the scripts since the last [`Self::take_event_log`], when
     /// [`Self::set_event_log`] turned the log on (diagnostics: `ss2-app --demo-compare`).
     event_log: Option<Vec<(String, Option<EntityId>)>>,
+    /// The macro entities whose `CMacroEntity.4` is 0: the boot does not start their function
+    /// (`macro_glue`).
+    macro_idle: std::collections::BTreeSet<EntityId>,
 }
 
 /// The fixed tick rate [`TriggerRouter::think`]/[`TriggerRouter::send_after`] convert a delay's
@@ -1574,6 +1577,7 @@ impl GameplayWorld {
             chapters: chapters::Chapters::default(),
             names: BTreeMap::new(),
             event_log: None,
+            macro_idle: std::collections::BTreeSet::new(),
         }
     }
 
@@ -1707,10 +1711,21 @@ impl GameplayWorld {
     pub fn spawn_records(&mut self, records: &[Record]) -> SpawnReport {
         let report = self.model.spawn_records(records);
         for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
-            if let Some(id) = id
-                && !record.name.is_empty()
-            {
+            let Some(id) = id else { continue };
+            if !record.name.is_empty() {
                 self.names.insert(id, record.name.clone());
+            }
+            // `CMacroEntity.4`: whether the macro entity starts its function when it is created
+            // (the class's own create hook tests it before `StartProgramFunction`; 801 of the
+            // retail data's 1,094 are 1). The other 293 are started by a script's
+            // `StartFunction`.
+            if record.class == "CMacroEntity"
+                && matches!(
+                    record.find(&MemberKey::named("CMacroEntity", "4")),
+                    Some(RecordValue::Int(0))
+                )
+            {
+                self.macro_idle.insert(id);
             }
         }
         let registry = self.model.world().registry();
