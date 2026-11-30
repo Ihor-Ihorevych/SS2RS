@@ -172,6 +172,7 @@
 - [Main loop and time](re/main-loop.md)
 - [Save games and what must persist](re/save-game.md)
 - [Multiplayer replication: what state is sent](re/replication.md)
+- [Recorded demos (.dem): format, member bodies, timeline](re/demo-format.md)
 - [Player, session and inventory classes](re/players-session-classes.md)
 - [Weapon classes](re/weapon-classes.md)
   - [The hitscan shot](re/hitscan-shot.md)

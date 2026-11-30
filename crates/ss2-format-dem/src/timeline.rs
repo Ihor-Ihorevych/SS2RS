@@ -1,0 +1,267 @@
+//! An entity timeline built from a demo: when each entity appeared and was deleted, its class
+//! and, for puppets, parameter file, death time and position track (spec section 7).
+
+use std::collections::BTreeMap;
+
+use crate::classes::{self, PLAYER_PUPPET};
+use crate::puppet::PuppetState;
+use crate::{Demo, Message, seconds_between};
+
+/// What kind of puppet an entity is, from its class and parameter file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Role {
+    /// The player puppet.
+    Player,
+    /// A puppet whose parameter file is under `Puppets/Enemies/`, `Puppets/Turrets/`,
+    /// `Puppets/Bosses/` or `Puppets/Vehicles/` (vehicles in these levels are enemy craft).
+    Enemy,
+    /// A puppet whose parameter file is under `Puppets/NPCs/` (civilians, friendly characters).
+    Npc,
+    /// A puppet whose parameter file is not known (yet) or is elsewhere.
+    OtherPuppet,
+    /// Not a puppet.
+    Other,
+}
+
+/// One entity's life in the stream. A handle the server reuses after a delete starts a new record.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EntityRecord {
+    /// The server handle.
+    pub handle: u32,
+    /// The class code from the create message (`None` for a static level entity, which arrives by
+    /// an initial update).
+    pub class_code: Option<u32>,
+    /// The entity's id in the level file (from the create message or the remap list).
+    pub level_id: Option<u32>,
+    /// Time of the create or initial update.
+    pub created_at: i64,
+    /// `true` when it arrived in the join snapshot (the first block).
+    pub in_snapshot: bool,
+    /// Time of the delete message, if any.
+    pub deleted_at: Option<i64>,
+    /// The parameter file path (puppets).
+    pub params: Option<String>,
+    /// Time the alive flag went false or the health reached 0 (puppets).
+    pub died_at: Option<i64>,
+    /// Lowest health seen (puppets).
+    pub min_health: Option<i32>,
+    /// The puppet state as last sent.
+    pub state: PuppetState,
+    /// Position samples `(time, [x, y, z])`, one per message that moved the puppet.
+    pub track: Vec<(i64, [f32; 3])>,
+    /// Number of create/update bodies the puppet prefix could not read to the end (members of
+    /// the derived class follow); informative only.
+    pub partial_bodies: u32,
+}
+
+impl EntityRecord {
+    /// The entity's role.
+    pub fn role(&self) -> Role {
+        let Some(code) = self.class_code else {
+            return Role::Other;
+        };
+        if code == PLAYER_PUPPET {
+            return Role::Player;
+        }
+        if !classes::is_puppet(code) {
+            return Role::Other;
+        }
+        match self.params.as_deref() {
+            Some(p)
+                if ["/Enemies/", "/Turrets/", "/Bosses/", "/Vehicles/"]
+                    .iter()
+                    .any(|k| p.contains(k)) =>
+            {
+                Role::Enemy
+            }
+            Some(p) if p.contains("/NPCs/") => Role::Npc,
+            _ => Role::OtherPuppet,
+        }
+    }
+
+    /// True when the entity exists and is alive at `t` (created, not deleted, not dead).
+    pub fn alive_at(&self, t: i64) -> bool {
+        self.created_at <= t
+            && self.deleted_at.is_none_or(|d| d > t)
+            && self.died_at.is_none_or(|d| d > t)
+    }
+
+    /// True when the entity exists at `t` (dead bodies included).
+    pub fn exists_at(&self, t: i64) -> bool {
+        self.created_at <= t && self.deleted_at.is_none_or(|d| d > t)
+    }
+
+    /// The last known position at or before `t`.
+    pub fn position_at(&self, t: i64) -> Option<[f32; 3]> {
+        let i = self.track.partition_point(|(s, _)| *s <= t);
+        i.checked_sub(1).map(|i| self.track[i].1)
+    }
+
+    /// The short name of the parameter file (`BullSoldier` for `…/BullSoldier.ep`).
+    pub fn params_name(&self) -> Option<&str> {
+        let p = self.params.as_deref()?;
+        let file = p.rsplit('/').next().unwrap_or(p);
+        Some(file.strip_suffix(".ep").unwrap_or(file))
+    }
+}
+
+/// The timeline of a whole demo.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Timeline {
+    /// The demo's header time (`Time` units); [`Timeline::seconds`] counts from it.
+    pub start_time: i64,
+    /// The time of the last block.
+    pub end_time: i64,
+    /// The block times, in order (the original's simulation steps).
+    pub step_times: Vec<i64>,
+    /// Every entity record, in order of appearance.
+    pub entities: Vec<EntityRecord>,
+    /// The string table at the end of the stream.
+    pub strings: BTreeMap<u32, String>,
+}
+
+impl Timeline {
+    /// Builds the timeline.
+    pub fn build(demo: &Demo) -> Timeline {
+        let mut tl = Timeline {
+            start_time: demo.start_time,
+            end_time: demo.blocks.last().map_or(demo.start_time, |b| b.time),
+            step_times: demo.blocks.iter().map(|b| b.time).collect(),
+            ..Timeline::default()
+        };
+        let snapshot_time = demo.blocks.first().map(|b| b.time);
+        let mut live: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut remap: BTreeMap<u32, u32> = BTreeMap::new();
+        for (t, m) in demo.messages() {
+            match m {
+                Message::StringIndex { string, index } => {
+                    tl.strings
+                        .insert(*index, String::from_utf8_lossy(string).into_owned());
+                }
+                Message::RemapList(pairs) => {
+                    for &(level, handle) in pairs {
+                        remap.insert(handle, level);
+                    }
+                }
+                Message::CreateEntity {
+                    handle,
+                    level_id,
+                    class_code,
+                    body,
+                    ..
+                } => {
+                    let rec = EntityRecord {
+                        handle: *handle,
+                        class_code: Some(*class_code),
+                        level_id: (*level_id != u32::MAX).then_some(*level_id),
+                        created_at: t,
+                        in_snapshot: Some(t) == snapshot_time,
+                        deleted_at: None,
+                        params: None,
+                        died_at: None,
+                        min_health: None,
+                        state: PuppetState::default(),
+                        track: Vec::new(),
+                        partial_bodies: 0,
+                    };
+                    tl.entities.push(rec);
+                    let i = tl.entities.len() - 1;
+                    live.insert(*handle, i);
+                    tl.apply(i, t, body);
+                }
+                Message::Update {
+                    handle,
+                    body,
+                    initial,
+                } => {
+                    let i = match live.get(handle) {
+                        Some(&i) => i,
+                        None if *initial => {
+                            tl.entities.push(EntityRecord {
+                                handle: *handle,
+                                class_code: None,
+                                level_id: remap.get(handle).copied(),
+                                created_at: t,
+                                in_snapshot: Some(t) == snapshot_time,
+                                deleted_at: None,
+                                params: None,
+                                died_at: None,
+                                min_health: None,
+                                state: PuppetState::default(),
+                                track: Vec::new(),
+                                partial_bodies: 0,
+                            });
+                            let i = tl.entities.len() - 1;
+                            live.insert(*handle, i);
+                            i
+                        }
+                        None => continue,
+                    };
+                    tl.apply(i, t, body);
+                }
+                Message::DeleteEntity { handle } => {
+                    if let Some(i) = live.remove(handle) {
+                        tl.entities[i].deleted_at = Some(t);
+                    }
+                }
+                _ => {}
+            }
+        }
+        tl
+    }
+
+    fn apply(&mut self, i: usize, t: i64, body: &[u8]) {
+        let e = &mut self.entities[i];
+        let Some(code) = e.class_code else { return };
+        if !classes::is_puppet(code) || body.is_empty() {
+            return;
+        }
+        let before = e.state.position();
+        let m = e.state.apply(body);
+        if !m.complete {
+            e.partial_bodies += 1;
+        }
+        if e.params.is_none()
+            && let Some(ix) = e.state.params
+        {
+            e.params = self.strings.get(&ix).cloned();
+        }
+        if let Some(h) = e.state.health {
+            e.min_health = Some(e.min_health.map_or(h, |m| m.min(h)));
+        }
+        let dead = e.state.alive == Some(false) || e.state.health.is_some_and(|h| h <= 0);
+        if dead && e.died_at.is_none() {
+            e.died_at = Some(t);
+        }
+        if let Some(p) = e.state.position()
+            && before != Some(p)
+        {
+            e.track.push((t, p));
+        }
+    }
+
+    /// Seconds from the demo's header time to `t`.
+    pub fn seconds(&self, t: i64) -> f64 {
+        seconds_between(self.start_time, t)
+    }
+
+    /// The puppet records (player, enemies, NPCs).
+    pub fn puppets(&self) -> impl Iterator<Item = &EntityRecord> {
+        self.entities
+            .iter()
+            .filter(|e| e.class_code.is_some_and(classes::is_puppet))
+    }
+
+    /// The (first) player puppet.
+    pub fn player(&self) -> Option<&EntityRecord> {
+        self.entities.iter().find(|e| e.role() == Role::Player)
+    }
+
+    /// How many entities of `role` are alive at `t`.
+    pub fn alive_count(&self, role: Role, t: i64) -> usize {
+        self.entities
+            .iter()
+            .filter(|e| e.role() == role && e.alive_at(t))
+            .count()
+    }
+}

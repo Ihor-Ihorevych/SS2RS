@@ -1,0 +1,18 @@
+[package]
+name = "ss2-format-dem"
+description = "reader for the original's recorded demos (.dem): the message stream, the bit-packed entity updates and an entity timeline (T01-095, T11-064)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ss2-core = { path = "../ss2-core" }
+
+[dev-dependencies]
+ss2-testkit = { path = "../ss2-testkit" }
