@@ -66,6 +66,12 @@ pub const TARGETS: &[Target] = &[
         seeds: seeds::format_ans,
     },
     Target {
+        name: "format_cb",
+        parsers: "ss2_format_cb::CharacterBehavior::from_bytes",
+        run: format_cb,
+        seeds: seeds::format_cb,
+    },
+    Target {
         name: "format_ep",
         parsers: "ss2_format_ep::{ParamTree, EntityParams}::from_bytes",
         run: format_ep,

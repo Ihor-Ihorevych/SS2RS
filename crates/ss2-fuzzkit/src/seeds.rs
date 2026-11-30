@@ -214,6 +214,12 @@ pub fn format_mdl() -> Vec<Seed> {
     ]
 }
 
+/// The seeds of `format_cb`: a synthetic behaviour with one state, one band, a mover, a term and two
+/// actions.
+pub fn format_cb() -> Vec<Seed> {
+    vec![seed("behavior", builders::cb::behavior_file())]
+}
+
 /// The seeds of `format_rsc`: a menu screen and character tools.
 pub fn format_rsc() -> Vec<Seed> {
     vec![

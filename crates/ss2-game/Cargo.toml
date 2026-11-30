@@ -21,6 +21,7 @@ ss2-ui = { path = "../ss2-ui" }
 ss2-world = { path = "../ss2-world" }
 ss2-audio-api = { path = "../ss2-audio-api" }
 ss2-platform-api = { path = "../ss2-platform-api" }
+ss2-format-cb = { path = "../ss2-format-cb" }
 ss2-format-ep = { path = "../ss2-format-ep" }
 ss2-vfs = { path = "../ss2-vfs" }
 tracing = { workspace = true }

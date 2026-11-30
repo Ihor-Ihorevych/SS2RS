@@ -18,6 +18,7 @@ ss2-meta = { path = "../ss2-meta" }
 ss2-testkit = { path = "../ss2-testkit" }
 ss2-format-ans = { path = "../ss2-format-ans" }
 ss2-format-bmf = { path = "../ss2-format-bmf" }
+ss2-format-cb = { path = "../ss2-format-cb" }
 ss2-format-ep = { path = "../ss2-format-ep" }
 ss2-format-fnt = { path = "../ss2-format-fnt" }
 ss2-format-fx = { path = "../ss2-format-fx" }

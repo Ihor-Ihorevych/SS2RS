@@ -41,6 +41,7 @@ found, 2 wrong command line. More: [meta-dump](../META_DUMP.md), [asset-export](
 | `.mat`, `.scs`, `.scp`, `.sca`, `.mas` | physical materials and sound, particle, animation schemes | CTSEMETA | `ss2-format-mat` (`.mat`, `.scs`, `.scp`) | no |
 | `.ep` | entity parameters (damage, speed, models of a weapon, enemy, pickup) | CTSEMETA | `ss2-format-ep` | no |
 | `.rsc`, `.ctl` | resource databases and menu screens; character tools | CTSEMETA | `ss2-format-rsc` | no |
+| `.cb` | character behavior (states, distance bands, movers, weighted actions) | CTSEMETA | `ss2-format-cb` | no |
 | `.fnt` | bitmap font | CTSEMETA | `ss2-format-fnt` | no |
 | `.ans` | animation set | CTSEMETA | `ss2-format-ans` | no |
 | `.pfx`, `.lfx`, `.tfx`, `.vfx` | particle effect, lens flare, text effect, vibration | CTSEMETA | `ss2-format-fx` | no |
@@ -156,12 +157,17 @@ yet (T13-009b).
 (`MOD051`). [Spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/ep.md),
 [schema](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/ep-schema.md).
 
-## `.rsc` and `.ctl`; `.fnt`; `.ans`; `.pfx` and friends
+## `.rsc` and `.ctl`; `.cb`; `.fnt`; `.ans`; `.pfx` and friends
 
 - **`.rsc`** (112 files) is a generic resource database: the class of its root object says what it is, one of 99 menu screen
   layouts, a skeleton, or one of ten global databases (cameras, game parameters, HUD, crosshairs, power-ups, menu fonts,
   spawning). **`.ctl`** (68 files) describes a held, picked-up or thrown object. `ss2-format-rsc`; replacing an `.rsc` is also a
   critical override (`MOD051`). [Spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/rsc-ctl.md).
+- **`.cb`** (82 files) is one character's behavior: states, and in each state three lists (land, air, water) of distance bands
+  around the foe, each with a mover, a think period and weighted action lists keyed by moment, plus a behavior-wide handler.
+  A placed enemy names its `.cb` itself (`en_pcbCharacterBehavior`), not by file name. `ss2-format-cb` (typed on top of the
+  generic tree of `ss2-format-ep`); the game runs shoot, melee and change-state actions and parses the rest.
+  [Spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/ai.md).
 - **`.fnt`** (21 files, 13 for the game) is a bitmap atlas plus glyph rectangles and a code table; glyph shapes are in the
   alpha channel; glyph 0 is the fallback. Verified by rendering test strings from the decoded data; two glyph members are
   medium confidence. [Spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/fnt.md).

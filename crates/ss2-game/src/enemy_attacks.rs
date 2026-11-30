@@ -6,7 +6,21 @@
 //! Specs: `docs/re/enemy-runtime-behavior.md`, `docs/re/enemy-runtime-tables.md`,
 //! `docs/re/puppet-attacks.md`, `docs/re/puppet-record-members.md` section 8.
 //!
+//! ## T09-063 update: the real `.cb` replaces this stand-in wherever a file loads
+//!
+//! `ss2-format-cb` reads the character behaviour files and [`crate::behavior`]/[`crate::brain`]
+//! run them: a puppet whose placed record names a loadable `.cb`
+//! ([`crate::entities::PuppetRuntime::brain`]) walks the behaviour's own per-state, per-medium
+//! bands and its band/state/behaviour-wide action lists, and its `SBAMelee`/`SBAShoot` actions
+//! resolve to the attack records of this puppet's own `.ep` **by id** ([`AttackTables`]). What
+//! this module still provides for such a puppet is the nominal speed, the knock-out record and
+//! the attack tables; the two-band stand-in below ([`EnemyAttackProfile::bands`],
+//! [`band_handler`]) is now only the fallback for a puppet whose `.cb` is missing (or whose
+//! behaviour cannot be compiled), as the sections below describe it.
+//!
 //! ## Scope: the `.ep` side only, not the full `.cb` band/weighted-selection model
+//!
+//! *(Historical, T09-048: this describes the stand-in the fallback still uses.)*
 //!
 //! `enemy-runtime-behavior.md` section 1 is explicit that the real action-selection formula
 //! (weights, validity terms, the frequency-over-position graph) is **still open** — T01-126,
@@ -275,13 +289,18 @@ pub enum AttackAction {
     Melee,
     /// The shooting process.
     Shoot,
+    /// An action of a real `.cb` behaviour (T09-063): an index into
+    /// [`crate::behavior::CompiledBehavior::action`]'s table. What it does is
+    /// [`crate::brain::resolve_action`]'s business.
+    Behavior(u32),
 }
 
 /// The `Action` handler of one band, built from what [`EnemyAttackProfile`] knows: a single
 /// action of weight 1 and no term — the shape of the great majority of stored band lists (852 of
-/// 853 stored actions have weight 1 or more, and 749 carry no term). **Labelled stand-in**: the
-/// real list (several weighted actions, `Pass on handling`/`Do nothing` entries, validity terms)
-/// comes from the `.cb` file; with one entry the weighted draw is certain, so it picks exactly what
+/// 853 stored actions have weight 1 or more, and 749 carry no term). **Labelled stand-in, now
+/// only the fallback** (T09-063): a puppet whose `.cb` loads gets the real list (several weighted
+/// actions, `Pass on handling`/`Do nothing` entries, validity terms, [`crate::behavior`]); with
+/// one entry the weighted draw is certain, so it picks exactly what
 /// the band lookup already named, but it now goes through the real selection
 /// ([`crate::action_select::handle_moment`]) and its random stream.
 #[must_use]
@@ -290,11 +309,39 @@ pub fn band_handler(band: crate::ai::BandId) -> crate::action_select::MomentHand
     let action = match band {
         crate::ai::BandId::Melee => AttackAction::Melee,
         crate::ai::BandId::Shoot => AttackAction::Shoot,
+        // A real band's handler is built by `crate::behavior`, never by this stand-in.
+        crate::ai::BandId::Area(_) => AttackAction::Melee,
     };
     MomentHandler::single(
         Moment::Action,
         vec![ActionEntry::new(ActionKind::Act(action), 1.0)],
     )
+}
+
+/// Every attack record of one puppet's `.ep` file by its own id (T09-063): what a real `.cb`
+/// action's id (`SBAMelee.mel_idMeleeAttack`, `SBAShoot.as_idShoot`) names
+/// (`docs/re/enemy-runtime-behavior.md` section 1: the join of the two files). The profile above
+/// keeps only the first of each kind, for the stand-in bands.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AttackTables {
+    /// `CMeleeAttack`'s `ma_idName` and its first blast.
+    pub melee: Vec<(String, MeleeAttack)>,
+    /// `CShootingProcess`'s `sp_idName` and the process.
+    pub shoot: Vec<(String, ShootAttack)>,
+}
+
+impl AttackTables {
+    /// The melee attack called `id`.
+    #[must_use]
+    pub fn melee_named(&self, id: &str) -> Option<&MeleeAttack> {
+        self.melee.iter().find(|(n, _)| n == id).map(|(_, a)| a)
+    }
+
+    /// The shooting process called `id`.
+    #[must_use]
+    pub fn shoot_named(&self, id: &str) -> Option<&ShootAttack> {
+        self.shoot.iter().find(|(n, _)| n == id).map(|(_, a)| a)
+    }
 }
 
 /// How many puppets resolved their own attack record versus fell back to
@@ -307,6 +354,11 @@ pub struct EnemyAttackCounts {
     /// Fell back to [`EnemyAttackProfile::fallback`] (no path, a parse failure, not a legged
     /// puppet, or neither a melee nor a shoot record).
     pub fallback: usize,
+    /// Puppets that run their real `.cb` behaviour (T09-063, `crate::brain`).
+    pub behaviors: usize,
+    /// Puppets whose record names a `.cb` file that did not load or compile: they keep the
+    /// stand-in bands.
+    pub behaviors_missing: usize,
 }
 
 /// A fixed hash of `id` into `[0, 1)` (module docs: "The per-puppet nominal speed") — splitmix64's
@@ -347,14 +399,8 @@ fn as_f32(obj: &ParamObject, name: &str) -> Option<f32> {
         .map(|v| v as f32)
 }
 
-/// `CPuppetAttack.pa_cmaMelee`'s first attack's first blast (module docs: "Chosen band/selection
-/// rule").
-fn first_melee_attack(attack: &ParamObject) -> Option<MeleeAttack> {
-    let first = attack
-        .find("pa_cmaMelee")?
-        .as_list()?
-        .first()?
-        .as_object()?;
+/// The first blast of one `CMeleeAttack` (module docs: "Chosen band/selection rule").
+fn melee_attack_of(first: &ParamObject) -> Option<MeleeAttack> {
     // `ep-schema.md`'s own (unusual) stored name for `CMeleeAttack`'s own blast list.
     let blast = first
         .find("sp_cmbMeleeBlasts")?
@@ -367,13 +413,19 @@ fn first_melee_attack(attack: &ParamObject) -> Option<MeleeAttack> {
     })
 }
 
-/// `CPuppetAttack.pa_aspShoot`'s first process (module docs).
-fn first_shoot_process(attack: &ParamObject, vfs: &dyn Vfs) -> Option<ShootAttack> {
-    let sp = attack
-        .find("pa_aspShoot")?
-        .as_list()?
-        .first()?
-        .as_object()?;
+/// `CPuppetAttack.pa_cmaMelee`'s first attack's first blast.
+fn first_melee_attack(attack: &ParamObject) -> Option<MeleeAttack> {
+    melee_attack_of(
+        attack
+            .find("pa_cmaMelee")?
+            .as_list()?
+            .first()?
+            .as_object()?,
+    )
+}
+
+/// One `CShootingProcess` (module docs).
+fn shoot_process_of(sp: &ParamObject, vfs: &dyn Vfs) -> ShootAttack {
     let start_distance = as_f32(sp, "sp_fStartAttackDistance").unwrap_or(-1.0);
     let wait_before = as_f32(sp, "sp_fWaitBeforeShooting").unwrap_or(0.0);
     let aim_time = as_f32(sp, "sp_fAimTime").unwrap_or(0.0);
@@ -390,14 +442,50 @@ fn first_shoot_process(attack: &ParamObject, vfs: &dyn Vfs) -> Option<ShootAttac
         .and_then(ParamValue::as_file)
         .and_then(|p| VfsPath::new(p).ok())
         .and_then(|path| load_projectile_class(vfs, &path).ok());
-    Some(ShootAttack {
+    ShootAttack {
         start_distance,
         wait_before,
         aim_time,
         wait_after,
         blast_count,
         projectile,
-    })
+    }
+}
+
+/// `CPuppetAttack.pa_aspShoot`'s first process (module docs).
+fn first_shoot_process(attack: &ParamObject, vfs: &dyn Vfs) -> Option<ShootAttack> {
+    let sp = attack
+        .find("pa_aspShoot")?
+        .as_list()?
+        .first()?
+        .as_object()?;
+    Some(shoot_process_of(sp, vfs))
+}
+
+/// Every melee attack and shooting process of `attack` by id (T09-063, [`AttackTables`]).
+fn attack_tables(attack: &ParamObject, vfs: &dyn Vfs) -> AttackTables {
+    let mut tables = AttackTables::default();
+    let objects = |name: &str| {
+        attack
+            .find(name)
+            .and_then(ParamValue::as_list)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(ParamValue::as_object)
+            .collect::<Vec<_>>()
+    };
+    for ma in objects("pa_cmaMelee") {
+        if let (Some(ParamValue::Ident(id)), Some(a)) = (ma.find("ma_idName"), melee_attack_of(ma))
+        {
+            tables.melee.push((id.clone(), a));
+        }
+    }
+    for sp in objects("pa_aspShoot") {
+        if let Some(ParamValue::Ident(id)) = sp.find("sp_idName") {
+            tables.shoot.push((id.clone(), shoot_process_of(sp, vfs)));
+        }
+    }
+    tables
 }
 
 /// `SLeggedPuppetParams.lpp_kopKnockOutParams` (`ep-schema.md`, a direct, uniquely-named member —
@@ -433,6 +521,20 @@ pub fn resolve_one(
     params_path: &str,
     id: EntityId,
 ) -> Result<EnemyAttackProfile, String> {
+    resolve_with_range(vfs, params_path, id).map(|(profile, _)| profile)
+}
+
+/// [`resolve_one`] plus the land speed range the nominal speed was drawn from, so a copy of the
+/// puppet made later (a spawner's spawnee, T09-063) can draw its own speed from the same range
+/// without reading the file again ([`nominal_speed`]).
+///
+/// # Errors
+/// As [`resolve_one`].
+pub fn resolve_with_range(
+    vfs: &dyn Vfs,
+    params_path: &str,
+    id: EntityId,
+) -> Result<(EnemyAttackProfile, (f32, f32)), String> {
     let path = VfsPath::new(params_path).map_err(|e| format!("{params_path}: {e}"))?;
     let bytes = vfs
         .read(&path)
@@ -458,12 +560,35 @@ pub fn resolve_one(
             path.as_str()
         ));
     }
-    Ok(EnemyAttackProfile {
-        chase_speed: nominal_speed(speed_min, speed_max, id),
-        melee,
-        shoot,
-        knockout: knockout_params(root),
-    })
+    Ok((
+        EnemyAttackProfile {
+            chase_speed: nominal_speed(speed_min, speed_max, id),
+            melee,
+            shoot,
+            knockout: knockout_params(root),
+        },
+        (speed_min, speed_max),
+    ))
+}
+
+/// Every melee attack and shooting process of the puppet's `.ep` file by id (T09-063,
+/// [`AttackTables`]), for any puppet kind with a `pp_paPuppetAttack` record (legged or not: a
+/// turret's shots are looked up the same way).
+///
+/// # Errors
+/// The path does not parse or the file cannot be read or decoded.
+pub fn resolve_tables(vfs: &dyn Vfs, params_path: &str) -> Result<AttackTables, String> {
+    let path = VfsPath::new(params_path).map_err(|e| format!("{params_path}: {e}"))?;
+    let bytes = vfs
+        .read(&path)
+        .map_err(|e| format!("{}: {e}", path.as_str()))?;
+    let ep = EntityParams::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.as_str()))?;
+    Ok(ep
+        .root
+        .find("pp_paPuppetAttack")
+        .and_then(ParamValue::as_object)
+        .map(|a| attack_tables(a, vfs))
+        .unwrap_or_default())
 }
 
 #[cfg(test)]

@@ -74,6 +74,8 @@ use crate::action_select::{
 use crate::ai::{
     AiProfile, AiState, AttackEvent, AttackKind, Band, BandId, Blackboard, Engagement,
 };
+use crate::behavior;
+use crate::brain::{self, PuppetBrain};
 use crate::damage::{self, DamageReceiver, Dealer};
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
 use crate::enemy_attacks::{self, AttackAction, EnemyAttackCounts, EnemyAttackProfile};
@@ -410,6 +412,15 @@ pub struct PuppetRuntime {
     /// behaviour change at all); `Some` is this puppet's own record, or
     /// [`EnemyAttackProfile::fallback`]'s numbers for one whose file did not resolve.
     pub attack: Option<EnemyAttackProfile>,
+    /// The placed puppet's `.cb` behaviour file (`en_pcbCharacterBehavior`, T09-063), read off
+    /// the record; `None` when the record stores none.
+    pub behavior_path: Option<String>,
+    /// The placed puppet's own start state name (`en_idDefaultState`).
+    pub default_state: Option<String>,
+    /// The puppet's real behaviour (T09-063, `crate::brain`): `None` until
+    /// [`GameplayWorld::resolve_enemy_attacks`] loads the file, and for a puppet without a
+    /// loadable `.cb`, which keeps the two-band melee/shoot stand-in of `crate::enemy_attacks`.
+    pub brain: Option<PuppetBrain>,
     /// `CMiscPupeptParams.mpp_fSniperDamageMultiplier` (`docs/re/puppet-record-members.md`
     /// section 7): default 1.0; **not yet read from the puppet's own `.ep` params file**
     /// ([`PuppetRuntime::params_path`] is a raw string this crate has no `.ep`/`CMiscPupeptParams`
@@ -521,6 +532,107 @@ pub const MELEE_REACH_SLACK: f32 = 1.0;
 
 /// Which attack [`GameplayWorld::think_ai`] is about to fire, worked out *before* calling
 /// [`crate::ai::step`] (private: `think_ai`'s own bookkeeping, not part of the module's API).
+/// What [`GameplayWorld::resolve_enemy_attacks`] learned about one parameter file plus behaviour
+/// file pair (T09-063): enough to equip a puppet, or a copy of it made later.
+#[derive(Clone, Debug)]
+struct ResolvedPuppet {
+    /// The profile (resolved or the shared fallback).
+    attack: EnemyAttackProfile,
+    /// The land speed range its nominal speed is drawn from; `None` for the fallback profile.
+    speed_range: Option<(f32, f32)>,
+    /// The compiled behaviour and the puppet's attack tables, when its `.cb` loaded.
+    brain: Option<PuppetBrain>,
+    /// The record named a `.cb` that did not load or compile.
+    behavior_failed: bool,
+}
+
+impl ResolvedPuppet {
+    /// Equip `puppet`: the profile with the nominal speed drawn for **this** puppet from the
+    /// range, the brain, and its start state ([`PuppetRuntime::default_state`], else `Default`)
+    /// beginning at `now`.
+    fn apply(&self, puppet: &mut PuppetRuntime, now: f32) {
+        let mut attack = self.attack.clone();
+        if let Some((min, max)) = self.speed_range {
+            attack.chase_speed = enemy_attacks::nominal_speed(min, max, puppet.entity);
+        }
+        puppet.attack = Some(attack);
+        if let Some(brain) = &self.brain {
+            let state = brain.def.initial_state(puppet.default_state.as_deref());
+            brain::enter_state(
+                &mut puppet.blackboard,
+                u16::try_from(state).unwrap_or(0),
+                now,
+            );
+            puppet.brain = Some(brain.clone());
+        }
+    }
+}
+
+/// A parameter file's attack profile and the land speed range its nominal speed comes from.
+type RangedProfile = (EnemyAttackProfile, (f32, f32));
+
+/// The files one [`GameplayWorld::resolve_enemy_attacks`] call has read so far, by path.
+#[derive(Default)]
+struct ResolveFiles {
+    attacks: BTreeMap<String, Option<RangedProfile>>,
+    tables: BTreeMap<String, enemy_attacks::AttackTables>,
+    behaviors: BTreeMap<String, Option<std::sync::Arc<behavior::CompiledBehavior>>>,
+}
+
+impl ResolveFiles {
+    /// Resolve one parameter/behaviour file pair. The nominal speed in the returned profile is a
+    /// placeholder: [`ResolvedPuppet::apply`] draws it for each puppet from the range.
+    fn resolve(
+        &mut self,
+        vfs: &dyn Vfs,
+        params: Option<&str>,
+        behavior_path: Option<&str>,
+        fallback: &AiProfile,
+    ) -> ResolvedPuppet {
+        let attack = params.and_then(|path| {
+            self.attacks
+                .entry(path.to_string())
+                .or_insert_with(|| {
+                    enemy_attacks::resolve_with_range(vfs, path, EntityId::NULL).ok()
+                })
+                .clone()
+        });
+        let (attack, speed_range) = match attack {
+            Some((profile, range)) => (profile, Some(range)),
+            None => (EnemyAttackProfile::fallback(fallback), None),
+        };
+        let mut brain = None;
+        let mut behavior_failed = false;
+        if let Some(path) = behavior_path {
+            let def = self
+                .behaviors
+                .entry(path.to_string())
+                .or_insert_with(|| behavior::load(vfs, path).ok().map(std::sync::Arc::new))
+                .clone();
+            match def {
+                Some(def) => {
+                    let attacks = params.map_or_else(Default::default, |p| {
+                        self.tables
+                            .entry(p.to_string())
+                            .or_insert_with(|| {
+                                enemy_attacks::resolve_tables(vfs, p).unwrap_or_default()
+                            })
+                            .clone()
+                    });
+                    brain = Some(PuppetBrain { def, attacks });
+                }
+                None => behavior_failed = true,
+            }
+        }
+        ResolvedPuppet {
+            attack,
+            speed_range,
+            brain,
+            behavior_failed,
+        }
+    }
+}
+
 /// `Copy` (both payloads are) so `think_ai` can both match it for the attack event and read it
 /// again afterwards for [`puppet_anim::AttackFireKind`] without fighting the borrow checker.
 #[derive(Clone, Copy)]
@@ -530,6 +642,10 @@ enum PendingAttack {
     /// The first blast's own resolved projectile class (`None` for a bullets-only blast, not
     /// modelled, module docs on `crate::enemy_attacks`) and the blast count.
     Shoot(Option<crate::projectile::ProjectileClass>, u32),
+    /// An action of a real `.cb` behaviour that fires no attack event (T09-063: a state change,
+    /// or nothing yet chosen); what a behaviour's melee/shoot actions fire is resolved into the
+    /// two variants above by `crate::brain::execute`.
+    Brain,
 }
 
 impl DamageTarget for PuppetRuntime {
@@ -612,6 +728,15 @@ fn is_dormant_template(record: &Record, owner: &str) -> bool {
         Some(RecordValue::Int(v)) if *v != 0
     );
     linked || multi_template
+}
+
+/// The text of `SPuppetEntity.<name>` in a placed or template record (a file reference or an
+/// identifier), `None` when it is absent, null or empty (T09-063).
+fn record_text(record: &Record, name: &str) -> Option<String> {
+    match record.find(&MemberKey::named("SPuppetEntity", name)) {
+        Some(RecordValue::Text(p) | RecordValue::File(p)) if !p.is_empty() => Some(p.clone()),
+        _ => None,
+    }
 }
 
 /// Whether a placed puppet's record says it has **no behaviour file** (`SPuppetProperties.
@@ -1468,6 +1593,10 @@ pub struct GameplayWorld {
     /// A [`GameEvent::Named`] event, counted by its own name (`"Activated"`, `"CustomDetection"`,
     /// …): a diagnostic/test count; the events themselves go on to the macro scripts.
     named_event_counts: BTreeMap<String, usize>,
+    /// What [`Self::resolve_enemy_attacks`] resolved per parameter file and behaviour file, kept
+    /// so a puppet created later (a spawner's copy, T09-018) gets the same attacks and `.cb`
+    /// brain as its template instead of silently keeping the shared stand-in (T09-063).
+    resolved_cache: BTreeMap<(String, Option<String>), ResolvedPuppet>,
     /// The level's macro interpreter (T09-070, `crate::macros` module docs).
     macros: MacroRuntime,
     /// Macro entities read at spawn, waiting for the chapter boot (`macro_glue`).
@@ -1594,6 +1723,7 @@ impl GameplayWorld {
             triggers: TriggerRouter::new(),
             trigger_unsupported_targets: BTreeMap::new(),
             named_event_counts: BTreeMap::new(),
+            resolved_cache: BTreeMap::new(),
             macros: MacroRuntime::new(TRIGGER_TICK_HZ),
             macro_pending: Vec::new(),
             macro_load: MacroLoadReport::default(),
@@ -1712,6 +1842,9 @@ impl GameplayWorld {
             ai: AiState::default(),
             blackboard: Blackboard::default(),
             attack: None,
+            behavior_path: None,
+            default_state: None,
+            brain: None,
             sniper_multiplier: 1.0,
             kill_score: 0,
             ko: KnockOutState::None,
@@ -1721,6 +1854,33 @@ impl GameplayWorld {
             fixed_mount: self.is_fixed_mount(id),
             passive: false,
             turn_rate: None,
+        }
+    }
+
+    /// Name the puppet's behaviour file and start state from the record it was placed (or
+    /// copied) from, then equip it from what [`Self::resolve_enemy_attacks`] resolved (T09-063).
+    /// The record is read directly rather than through a bound property: the behaviour link is
+    /// null for the placed puppets without one (`has_no_behavior`), which a bound text property
+    /// would count as a member of the wrong type.
+    fn attach_behavior(&self, puppet: &mut PuppetRuntime, record: &Record) {
+        puppet.behavior_path = record_text(record, "en_pcbCharacterBehavior");
+        puppet.default_state = record_text(record, "en_idDefaultState");
+        self.equip_from_cache(puppet);
+    }
+
+    /// Give a puppet created after [`Self::resolve_enemy_attacks`] ran (a spawner's copy) what
+    /// that call resolved for its parameter and behaviour files (T09-063): its own nominal speed
+    /// from the same range, the same attack profile and the same `.cb` brain. A file pair never
+    /// resolved leaves the puppet on the shared stand-in, as before.
+    fn equip_from_cache(&self, puppet: &mut PuppetRuntime) {
+        let Some(params) = puppet.params_path.clone() else {
+            return;
+        };
+        if let Some(resolved) = self
+            .resolved_cache
+            .get(&(params, puppet.behavior_path.clone()))
+        {
+            resolved.apply(puppet, self.ai_time);
         }
     }
 
@@ -1799,7 +1959,7 @@ impl GameplayWorld {
         // it as a live puppet; its spawner copies its record when a script starts the spawner.
         // 2,195 of the retail data's 2,328 placed puppets are such templates, so making them live
         // here put every enemy of a level on the map, awake and hostile, at load.
-        let puppet_ids: Vec<(EntityId, bool)> = records
+        let puppet_ids: Vec<(EntityId, bool, &Record)> = records
             .iter()
             .zip(report.entities.iter())
             .filter_map(|(record, &(_, id))| {
@@ -1815,13 +1975,14 @@ impl GameplayWorld {
                     self.dormant_puppet_templates += 1;
                     None
                 } else {
-                    Some((id, has_no_behavior(record)))
+                    Some((id, has_no_behavior(record), record))
                 }
             })
             .collect();
-        for (id, passive) in puppet_ids {
+        for (id, passive, record) in puppet_ids {
             let mut runtime = self.build_puppet_runtime(id);
             runtime.passive = passive;
+            self.attach_behavior(&mut runtime, record);
             self.puppets.insert(id, runtime);
             self.roster_serial += 1;
         }
@@ -2409,6 +2570,7 @@ impl GameplayWorld {
         if is_puppet {
             let mut puppet = self.build_puppet_runtime(id);
             puppet.passive = has_no_behavior(template);
+            self.attach_behavior(&mut puppet, template);
             self.puppets.insert(id, puppet);
             self.roster_serial += 1;
         } else if let Some(item) = self.build_item_runtime(id) {
@@ -3476,6 +3638,31 @@ impl GameplayWorld {
         fallback: &AiProfile,
     ) -> EnemyAttackCounts {
         let mut counts = EnemyAttackCounts::default();
+        // T09-063: each file is read once however many puppets share it, and the spawners'
+        // templates are resolved too (they are data, not puppets, but every copy a spawner
+        // makes later is equipped from the same cache, `Self::equip_from_cache`).
+        let mut files = ResolveFiles::default();
+        let mut templates: Vec<(String, Option<String>)> = Vec::new();
+        for setup in self.spawner_setups.values() {
+            let text =
+                |owner: &str, name: &str| match setup.template.find(&MemberKey::named(owner, name))
+                {
+                    Some(RecordValue::File(p) | RecordValue::Text(p)) if !p.is_empty() => {
+                        Some(p.clone())
+                    }
+                    _ => None,
+                };
+            if let Some(params) = text("SPuppetEntity", "en_pppPuppetParams") {
+                templates.push((params, text("SPuppetEntity", "en_pcbCharacterBehavior")));
+            }
+        }
+        for (params, behavior) in templates {
+            let resolved = files.resolve(vfs, Some(&params), behavior.as_deref(), fallback);
+            self.resolved_cache
+                .entry((params, behavior))
+                .or_insert(resolved);
+        }
+        let now = self.ai_time;
         for puppet in self.puppets.values_mut() {
             if puppet.fixed_mount {
                 puppet.turn_rate = puppet
@@ -3483,19 +3670,26 @@ impl GameplayWorld {
                     .as_deref()
                     .and_then(|path| crate::turret::read_turn_rate(vfs, path));
             }
-            let resolved = puppet
-                .params_path
-                .as_deref()
-                .and_then(|path| enemy_attacks::resolve_one(vfs, path, puppet.entity).ok());
-            match resolved {
-                Some(profile) => {
-                    puppet.attack = Some(profile);
-                    counts.resolved += 1;
-                }
-                None => {
-                    puppet.attack = Some(EnemyAttackProfile::fallback(fallback));
-                    counts.fallback += 1;
-                }
+            let resolved = files.resolve(
+                vfs,
+                puppet.params_path.as_deref(),
+                puppet.behavior_path.as_deref(),
+                fallback,
+            );
+            if resolved.speed_range.is_some() {
+                counts.resolved += 1;
+            } else {
+                counts.fallback += 1;
+            }
+            if resolved.brain.is_some() {
+                counts.behaviors += 1;
+            } else if resolved.behavior_failed {
+                counts.behaviors_missing += 1;
+            }
+            resolved.apply(puppet, now);
+            if let Some(params) = puppet.params_path.clone() {
+                self.resolved_cache
+                    .insert((params, puppet.behavior_path.clone()), resolved);
             }
         }
         counts
@@ -3627,13 +3821,31 @@ impl GameplayWorld {
             let target = puppet.blackboard.steer_target(player_positions);
             let horizontal_distance = target
                 .map(|t| Vec3::new(t.x - puppet.position.x, 0.0, t.z - puppet.position.z).length());
+            // T09-063: a puppet with a real `.cb` behaviour looks its bands up in the behaviour's
+            // own state and medium (`crate::brain::plan`); the stand-in below is for the rest.
+            let puppet_rnd = enemy_attacks::deterministic_unit(puppet.entity);
+            let brain_plan = puppet.brain.as_ref().map(|b| {
+                let speed = puppet
+                    .attack
+                    .as_ref()
+                    .map_or(profile.chase_speed, |a| a.chase_speed);
+                brain::plan(
+                    b,
+                    puppet.blackboard.state,
+                    horizontal_distance,
+                    speed,
+                    profile.attack_cooldown,
+                    puppet_rnd,
+                )
+            });
             // T09-042: the band lookup (`brain-movement.md` section 2) replaces T09-048's old
             // hand-rolled "melee if in radius, else shoot if gated" chain — only for a puppet
             // whose own record resolved ([`PuppetRuntime::attack`]'s own docs); one that never
             // did (`None`) keeps a single-band melee-only list built from the one shared
             // `profile`'s numbers.
-            let (engagement, pending, matched) = match &puppet.attack {
-                Some(attack) => {
+            let (engagement, pending, matched) = match (&brain_plan, &puppet.attack) {
+                (Some(plan), _) => (plan.engagement, PendingAttack::Brain, plan.matched),
+                (None, Some(attack)) => {
                     let (bands, len) = attack.bands();
                     let matched =
                         horizontal_distance.and_then(|d| crate::ai::band_lookup(&bands[..len], d));
@@ -3656,7 +3868,11 @@ impl GameplayWorld {
                         // derived from the same two band distances (`engage_range` is their
                         // farther one), so this arm should not be reached with `fired == true`;
                         // kept total rather than panicking.
-                        None => (PendingAttack::Melee(0.0), profile.attack_cooldown),
+                        // Never reached here: this arm only has a stand-in profile's two bands
+                        // (a real band has a `brain_plan`), so `Area` cannot match either.
+                        None | Some(BandId::Area(_)) => {
+                            (PendingAttack::Melee(0.0), profile.attack_cooldown)
+                        }
                     };
                     (
                         Engagement {
@@ -3668,7 +3884,7 @@ impl GameplayWorld {
                         matched,
                     )
                 }
-                None => {
+                (None, None) => {
                     let bands = [Band {
                         id: BandId::Melee,
                         distance: profile.attack_range,
@@ -3689,12 +3905,12 @@ impl GameplayWorld {
             // T09-043: `en_fRnd`'s own stand-in (`crate::enemy_attacks` module docs), shared with
             // `nominal_speed` rather than drawn again — feeds the melee/shoot band's own default
             // mover (`crate::movers::default_mover_for_band`'s `circle_right` draw).
-            let puppet_rnd = enemy_attacks::deterministic_unit(puppet.entity);
-            puppet.blackboard.observe_band(
+            puppet.blackboard.observe_band_with(
                 matched,
                 horizontal_distance.unwrap_or(-1.0),
                 now,
                 puppet_rnd,
+                brain_plan.as_ref().map(|p| p.mover),
             );
             // T07-051: the one mover that ever walks straight at the foe (`CMCTowardsFoe`) is
             // rerouted onto the nav mesh's next waypoint when that straight line is blocked and
@@ -3721,7 +3937,7 @@ impl GameplayWorld {
                         .map_or(profile.attack_range, |a| a.melee.map_or(0.0, |m| m.range));
                     (foe - eye).length() <= reach + MELEE_REACH_SLACK
                 }
-                PendingAttack::Shoot(..) => true,
+                PendingAttack::Shoot(..) | PendingAttack::Brain => true,
             });
             let steering = crate::ai::Steering {
                 attack_allowed,
@@ -3741,9 +3957,12 @@ impl GameplayWorld {
             // puppet's own random stream. Nothing started -> nothing fires and the pacing timer
             // restarts (`crate::ai::step_gated`).
             let situation = Situation {
-                area: matched.map(|m| m.id as u32),
+                area: matched.map(|m| m.id.raw()),
                 area_ratio: puppet.blackboard.area_ratio,
-                distance_ratio: puppet.blackboard.distance_ratio,
+                distance_ratio: brain_plan
+                    .as_ref()
+                    .map_or(puppet.blackboard.distance_ratio, |p| p.distance_ratio),
+                state_duration: (now - puppet.blackboard.state_started).max(0.0),
                 health_ratio,
                 has_foe: puppet.blackboard.foe.is_some(),
                 foe_is_player: puppet.blackboard.foe.is_some(),
@@ -3760,7 +3979,14 @@ impl GameplayWorld {
                 .action_rng
                 .get_or_insert_with(|| ActionRng::for_key(puppet.entity.to_u64()));
             let mut chosen: Option<AttackAction> = None;
-            let (new_position, fired) = crate::ai::step_gated(
+            // T09-063: what the real behaviour's chosen action did, and where it may act.
+            let mut executed: Option<brain::Executed> = None;
+            let exec_ctx = brain::ExecContext {
+                horizontal_distance,
+                reach_distance: seen.map(|(_, foe)| (foe - eye).length()),
+                melee_slack: MELEE_REACH_SLACK,
+            };
+            let (new_position, fired) = crate::ai::step_thinking(
                 &mut puppet.ai,
                 puppet.position,
                 target,
@@ -3768,18 +3994,44 @@ impl GameplayWorld {
                 &engagement,
                 dt,
                 &mut || {
-                    let handlers = Handlers {
-                        band: band_handler.as_ref(),
-                        ..Handlers::default()
+                    let handlers = match (&puppet.brain, &brain_plan) {
+                        (Some(b), Some(plan)) => brain::handlers(b, puppet.blackboard.state, plan),
+                        _ => Handlers {
+                            band: band_handler.as_ref(),
+                            ..Handlers::default()
+                        },
                     };
-                    let handled =
-                        handle_moment(handlers, Moment::Action, &situation, &mut *rng, &mut |_| {
-                            true
-                        });
+                    let handled = handle_moment(
+                        handlers,
+                        Moment::Action,
+                        &situation,
+                        &mut *rng,
+                        &mut |action| match (action, &puppet.brain) {
+                            (AttackAction::Behavior(index), Some(b)) => {
+                                executed = brain::execute(b, *index, &exec_ctx);
+                                executed.is_some()
+                            }
+                            _ => true,
+                        },
+                    );
                     if let Outcome::Action(action) = handled.outcome {
                         chosen = Some(*action);
                     }
-                    handled.started() && chosen.is_some()
+                    // A real behaviour paces itself by its band's period graph, and a started
+                    // action keeps the puppet busy for its own duration (`crate::brain` docs).
+                    let next_think = brain_plan.as_ref().map(|plan| {
+                        let busy = match executed {
+                            Some(brain::Executed::Melee { .. }) => profile.attack_cooldown,
+                            Some(brain::Executed::Shoot { busy, .. }) => busy,
+                            _ => 0.0,
+                        };
+                        brain::next_think(plan, steering.area_ratio, puppet_rnd, &mut *rng)
+                            .max(busy)
+                    });
+                    crate::ai::ThinkResult {
+                        started: handled.started() && chosen.is_some(),
+                        next_think,
+                    }
                 },
             );
             // What actually fired is what the selection chose (the band's pre-computed
@@ -3798,6 +4050,19 @@ impl GameplayWorld {
                         shoot.map_or(1, |s| s.blast_count),
                     )
                 }
+                Some(AttackAction::Behavior(_)) => match executed {
+                    Some(brain::Executed::Melee { damage }) => PendingAttack::Melee(damage),
+                    Some(brain::Executed::Shoot {
+                        projectile,
+                        blast_count,
+                        ..
+                    }) => PendingAttack::Shoot(projectile, blast_count),
+                    Some(brain::Executed::ChangeState(state)) => {
+                        brain::enter_state(&mut puppet.blackboard, state, now);
+                        PendingAttack::Brain
+                    }
+                    None => PendingAttack::Brain,
+                },
                 None => pending,
             };
             if fired {
@@ -3820,7 +4085,7 @@ impl GameplayWorld {
                             },
                         });
                     }
-                    PendingAttack::Shoot(None, _) => {}
+                    PendingAttack::Shoot(None, _) | PendingAttack::Brain => {}
                 }
             }
             // T09-004: this tick's own live animation intent (`crate::puppet_anim` module docs'
@@ -3829,10 +4094,11 @@ impl GameplayWorld {
             // `std::mem::take` both consumes and clears the pulse in one read: the very next tick
             // starts fresh, module docs on `PuppetRuntime::pain_pulse`.
             let pain = std::mem::take(&mut puppet.pain_pulse);
-            let fire_kind = fired.then_some(match pending {
-                PendingAttack::Melee(_) => AttackFireKind::Melee,
-                PendingAttack::Shoot(..) => AttackFireKind::Shoot,
-            });
+            let fire_kind = match (fired, pending) {
+                (true, PendingAttack::Melee(_)) => Some(AttackFireKind::Melee),
+                (true, PendingAttack::Shoot(..)) => Some(AttackFireKind::Shoot),
+                _ => None,
+            };
             // A fixed mount never changes place: whatever the chase mover asked for is dropped and
             // the gun turns towards the foe instead (`crate::turret`).
             let new_position = if puppet.fixed_mount {

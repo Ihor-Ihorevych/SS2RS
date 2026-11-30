@@ -339,6 +339,8 @@ fn pattern_moving(
 pub fn default_mover_for_band(band: Option<crate::ai::BandId>, puppet_rnd: f32) -> MoverKind {
     match band {
         None => MoverKind::TowardsFoe,
+        // A real band never asks this stand-in rule: it brings its own mover.
+        Some(crate::ai::BandId::Area(_)) => MoverKind::TowardsFoe,
         Some(crate::ai::BandId::Melee) => MoverKind::DontMove,
         Some(crate::ai::BandId::Shoot) => MoverKind::CircleAroundFoe {
             circle_right: puppet_rnd > 0.5,
