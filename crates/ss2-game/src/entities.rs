@@ -729,6 +729,15 @@ fn is_dormant_template(record: &Record, owner: &str) -> bool {
     linked || multi_template
 }
 
+/// The text of `SPuppetEntity.<name>` in a placed or template record (a file reference or an
+/// identifier), `None` when it is absent, null or empty (T09-063).
+fn record_text(record: &Record, name: &str) -> Option<String> {
+    match record.find(&MemberKey::named("SPuppetEntity", name)) {
+        Some(RecordValue::Text(p) | RecordValue::File(p)) if !p.is_empty() => Some(p.clone()),
+        _ => None,
+    }
+}
+
 /// Whether a placed puppet's record says it has **no behaviour file** (`SPuppetProperties.
 /// ep_pcbCharacterBehavior` stored as a null link): `docs/re/brain-assignment.md` section 4 gives
 /// such a puppet a brain without a think loop. A record that does not carry the member at all (a
@@ -1202,10 +1211,7 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
             // (`docs/re/ep.md`, `docs/re/wld-entities.md`) that `ss2_sim::record::to_property`
             // already converts to plain text for a `Text` property, the same way a `Text`
             // property reads any other file reference.
-            .property(PropertyDesc::new("params_path", PropertyType::Text))
-            // T09-063: the placed puppet's `.cb` behaviour file and start state.
-            .property(PropertyDesc::new("behavior_path", PropertyType::Text))
-            .property(PropertyDesc::new("default_state", PropertyType::Text));
+            .property(PropertyDesc::new("params_path", PropertyType::Text));
         let spec = bind_common(ClassSpec::new(desc))
             .bind("health", MemberKey::named("SPuppetEntity", "en_slHealth"))
             .bind(
@@ -1224,14 +1230,6 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
             .bind(
                 "params_path",
                 MemberKey::named("SPuppetEntity", "en_pppPuppetParams"),
-            )
-            .bind(
-                "behavior_path",
-                MemberKey::named("SPuppetEntity", "en_pcbCharacterBehavior"),
-            )
-            .bind(
-                "default_state",
-                MemberKey::named("SPuppetEntity", "en_idDefaultState"),
             );
         classes.register(spec)?
     };
@@ -1821,12 +1819,10 @@ impl GameplayWorld {
         );
         let model_transform = transform_matrix(&transform);
         let params_path = self.property_text(id, "params_path");
-        let behavior_path = self.property_text(id, "behavior_path");
-        let default_state = self.property_text(id, "default_state");
         let health = self.property_f32(id, "health");
         let armor = self.property_f32(id, "armor");
         let alignment = Alignment::from_raw(self.property_i32(id, "alignment"));
-        let mut puppet = PuppetRuntime {
+        PuppetRuntime {
             entity: id,
             // `+ 1`: `TargetId(0)` is reserved for `crate::play::PLAYER_TARGET`, and a puppet's
             // own `EntityId` can be `0` (the very first entity a fresh `EntityModel` ever spawns
@@ -1845,8 +1841,8 @@ impl GameplayWorld {
             ai: AiState::default(),
             blackboard: Blackboard::default(),
             attack: None,
-            behavior_path,
-            default_state,
+            behavior_path: None,
+            default_state: None,
             brain: None,
             sniper_multiplier: 1.0,
             kill_score: 0,
@@ -1857,9 +1853,18 @@ impl GameplayWorld {
             fixed_mount: self.is_fixed_mount(id),
             passive: false,
             turn_rate: None,
-        };
-        self.equip_from_cache(&mut puppet);
-        puppet
+        }
+    }
+
+    /// Name the puppet's behaviour file and start state from the record it was placed (or
+    /// copied) from, then equip it from what [`Self::resolve_enemy_attacks`] resolved (T09-063).
+    /// The record is read directly rather than through a bound property: the behaviour link is
+    /// null for the placed puppets without one (`has_no_behavior`), which a bound text property
+    /// would count as a member of the wrong type.
+    fn attach_behavior(&self, puppet: &mut PuppetRuntime, record: &Record) {
+        puppet.behavior_path = record_text(record, "en_pcbCharacterBehavior");
+        puppet.default_state = record_text(record, "en_idDefaultState");
+        self.equip_from_cache(puppet);
     }
 
     /// Give a puppet created after [`Self::resolve_enemy_attacks`] ran (a spawner's copy) what
@@ -1953,7 +1958,7 @@ impl GameplayWorld {
         // it as a live puppet; its spawner copies its record when a script starts the spawner.
         // 2,195 of the retail data's 2,328 placed puppets are such templates, so making them live
         // here put every enemy of a level on the map, awake and hostile, at load.
-        let puppet_ids: Vec<(EntityId, bool)> = records
+        let puppet_ids: Vec<(EntityId, bool, &Record)> = records
             .iter()
             .zip(report.entities.iter())
             .filter_map(|(record, &(_, id))| {
@@ -1969,13 +1974,14 @@ impl GameplayWorld {
                     self.dormant_puppet_templates += 1;
                     None
                 } else {
-                    Some((id, has_no_behavior(record)))
+                    Some((id, has_no_behavior(record), record))
                 }
             })
             .collect();
-        for (id, passive) in puppet_ids {
+        for (id, passive, record) in puppet_ids {
             let mut runtime = self.build_puppet_runtime(id);
             runtime.passive = passive;
+            self.attach_behavior(&mut runtime, record);
             self.puppets.insert(id, runtime);
             self.roster_serial += 1;
         }
@@ -2563,6 +2569,7 @@ impl GameplayWorld {
         if is_puppet {
             let mut puppet = self.build_puppet_runtime(id);
             puppet.passive = has_no_behavior(template);
+            self.attach_behavior(&mut puppet, template);
             self.puppets.insert(id, puppet);
             self.roster_serial += 1;
         } else if let Some(item) = self.build_item_runtime(id) {

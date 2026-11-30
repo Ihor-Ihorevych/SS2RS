@@ -4761,7 +4761,7 @@ fn a_puppet_made_later_is_equipped_from_the_resolution_cache() {
             RecordValue::Text("Shooter".into()),
         );
     let mut world = GameplayWorld::new();
-    let report = world.spawn_records(&[record]);
+    let report = world.spawn_records(std::slice::from_ref(&record));
     let id = report.entities[0].1.unwrap();
     assert!(
         world.puppet(id).unwrap().attack.is_none(),
@@ -4794,7 +4794,8 @@ fn a_puppet_made_later_is_equipped_from_the_resolution_cache() {
             behavior_failed: false,
         },
     );
-    let copy = world.build_puppet_runtime(id);
+    let mut copy = world.build_puppet_runtime(id);
+    world.attach_behavior(&mut copy, &record);
     let attack = copy.attack.as_ref().expect("equipped");
     assert_eq!(attack.melee.map(|m| m.damage), Some(9.0));
     assert!(
@@ -4807,6 +4808,7 @@ fn a_puppet_made_later_is_equipped_from_the_resolution_cache() {
         copy.blackboard.state, 1,
         "the placed record's own start state"
     );
+}
 
 // ---- the boot rule of a chapter that is not the first (`docs/re/chapter-restore.md` 3.3) --------
 
