@@ -55,12 +55,11 @@
 //!   puppet's facing is its model's own rotation (a puppet does not turn to its foe yet).
 
 use ss2_core::math::Vec3;
-use ss2_sim::EntityId;
 
 use crate::action_select::{
     ActionRng, HealthRecord, Moment, Situation, WarRing, foe_angle, handle_moment,
 };
-use crate::ai::{AttackEvent, AttackKind, BandId, BandMatch, closest_index};
+use crate::ai::{BandId, BandMatch, closest_index};
 use crate::brain::{self, ExecContext, Executed};
 use crate::enemy_attacks::AttackAction;
 use crate::entities::PuppetRuntime;
@@ -257,20 +256,19 @@ pub fn build_situation(
 }
 
 /// Raise `moment` for `puppet` (module docs): rebuild the situation, search the instance, band,
-/// state and behaviour-wide handlers, run what was chosen. Melee blows and shots it starts are
-/// pushed onto `events`. `health` replaces the situation's health record (the `Damage` moment of
+/// state and behaviour-wide handlers, run what was chosen (a swing or a series of shots it
+/// starts is a latent behaviour whose blows come from the runner, T09-087). `health` replaces the situation's health record (the `Damage` moment of
 /// one hit). Answers whether an action started.
 pub fn raise(
     puppet: &mut PuppetRuntime,
     moment: Moment,
     health: Option<HealthRecord>,
     env: &MomentEnv<'_>,
-    events: &mut Vec<AttackEvent>,
 ) -> bool {
     let Some(brain) = puppet.brain.take() else {
         return false;
     };
-    let started = raise_with(puppet, &brain, moment, health, env, events);
+    let started = raise_with(puppet, &brain, moment, health, env);
     puppet.brain = Some(brain);
     started
 }
@@ -281,7 +279,6 @@ fn raise_with(
     moment: Moment,
     health: Option<HealthRecord>,
     env: &MomentEnv<'_>,
-    events: &mut Vec<AttackEvent>,
 ) -> bool {
     // A running generic behaviour clears the ability that lets moments be handled.
     if puppet.actions.is_busy() {
@@ -324,40 +321,14 @@ fn raise_with(
     if !handled.started() {
         return false;
     }
-    let attacker: EntityId = puppet.entity;
-    let busy = match executed {
-        Some(Executed::Melee { damage }) => {
-            events.push(AttackEvent {
-                attacker,
-                kind: AttackKind::Melee { damage },
-            });
-            env.melee_busy
-        }
-        Some(Executed::Shoot {
-            projectile,
-            blast_count,
-            busy,
-        }) => {
-            if let Some(projectile) = projectile {
-                events.push(AttackEvent {
-                    attacker,
-                    kind: AttackKind::Shoot {
-                        projectile,
-                        blast_count,
-                    },
-                });
-            }
-            busy
-        }
-        Some(Executed::ChangeState(s)) => {
-            puppet.moments.request_state(s);
-            0.0
-        }
-        Some(Executed::Handled) | None => 0.0,
-    };
+    // A swing or a series of shots an event started is a latent behaviour now: its blows and
+    // shots come from the runner as the animation reaches them.
+    if let Some(Executed::ChangeState(s)) = executed {
+        puppet.moments.request_state(s);
+    }
     // `ResetActionTime`: the next think point is a think period after this action.
     let area_ratio = plan.matched.map_or(-1.0, |m| m.area_ratio);
-    puppet.ai.attack_cooldown = brain::next_think(&plan, area_ratio, env.puppet_rnd, rng).max(busy);
+    puppet.ai.attack_cooldown = brain::next_think(&plan, area_ratio, env.puppet_rnd, rng);
     true
 }
 
@@ -366,18 +337,14 @@ fn raise_with(
 /// for (`EndState`, `BeginState`), the death of the foe (`AllFoesDied`, then the foe is lost),
 /// a new foe (`FoeAssigned`), and each hit (`Damage`). A puppet with no real behaviour raises
 /// nothing.
-pub fn raise_events(
-    puppet: &mut PuppetRuntime,
-    env: &MomentEnv<'_>,
-    events: &mut Vec<AttackEvent>,
-) {
+pub fn raise_events(puppet: &mut PuppetRuntime, env: &MomentEnv<'_>) {
     if puppet.brain.is_none() {
         return;
     }
     if !puppet.moments.booted {
         puppet.moments.booted = true;
-        raise(puppet, Moment::BeginState, None, env, events);
-        raise(puppet, Moment::Born, None, env, events);
+        raise(puppet, Moment::BeginState, None, env);
+        raise(puppet, Moment::Born, None, env);
     }
     // The think point applies a desired state first, when moments can be handled.
     if let Some(next) = puppet.moments.desired_state
@@ -386,20 +353,20 @@ pub fn raise_events(
     {
         puppet.moments.desired_state = None;
         if next != puppet.blackboard.state {
-            raise(puppet, Moment::EndState, None, env, events);
+            raise(puppet, Moment::EndState, None, env);
             brain::enter_state(&mut puppet.blackboard, next, env.now);
-            raise(puppet, Moment::BeginState, None, env, events);
+            raise(puppet, Moment::BeginState, None, env);
         }
     }
     if std::mem::take(&mut puppet.moments.foe_died) && puppet.blackboard.foe.is_some() {
-        raise(puppet, Moment::AllFoesDied, None, env, events);
+        raise(puppet, Moment::AllFoesDied, None, env);
         puppet.blackboard.forget();
     }
     let foe = puppet.blackboard.foe;
     if foe != puppet.moments.known_foe {
         puppet.moments.known_foe = foe;
         if foe.is_some() {
-            raise(puppet, Moment::FoeAssigned, None, env, events);
+            raise(puppet, Moment::FoeAssigned, None, env);
             if !std::mem::replace(&mut puppet.moments.had_foe, true) {
                 // The first foe of the brain's life: its next think point is immediate.
                 puppet.ai.attack_cooldown = 0.0;
@@ -413,7 +380,7 @@ pub fn raise_events(
             puppet
                 .moments
                 .health_record(hit.health_after, puppet.max_health as i32, env.now);
-        raise(puppet, Moment::Damage, Some(record), env, events);
+        raise(puppet, Moment::Damage, Some(record), env);
     }
 }
 

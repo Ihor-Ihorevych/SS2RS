@@ -1596,3 +1596,140 @@ fn an_enabled_barrier_stops_the_player_and_a_disabled_one_lets_them_through() {
         s.feet()
     );
 }
+
+// ---- T09-087: death that hurts ------------------------------------------------------------------
+
+/// Kamikaze's own numbers (`kamikaze.ep`: damage 30, hot spot 2.5, fall-off 6).
+fn kamikaze_blast() -> crate::enemy_attacks::DeathExplosion {
+    crate::enemy_attacks::DeathExplosion {
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 30.0,
+        falloff: 6.0,
+        hotspot: 2.5,
+        impulse: 0.0,
+        up_ratio: 0.0,
+    }
+}
+
+/// A puppet `distance` metres ahead of the player's feet that explodes when it dies.
+fn exploder(s: &mut PlaySession, id: u32, distance: f32) -> ss2_sim::EntityId {
+    let mut at = s.feet() + s.camera().forward() * distance;
+    at.y = s.feet().y;
+    let puppet = passive_puppet(s, id, at);
+    s.gameplay.puppet_mut(puppet).unwrap().death = Some(kamikaze_blast());
+    puppet
+}
+
+/// A puppet that only stands there (no think loop), so nothing but the blast hurts anybody.
+fn passive_puppet(s: &mut PlaySession, id: u32, at: Vec3) -> ss2_sim::EntityId {
+    let puppet = spawn_test_puppet(s, id, at);
+    s.gameplay.puppet_mut(puppet).unwrap().passive = true;
+    puppet
+}
+
+fn kill(s: &mut PlaySession, id: ss2_sim::EntityId) {
+    let hit = projectile::DamageHit {
+        amount: 1000.0,
+        damage_type: DamageType::Bullet,
+        dealer: PLAYER_TARGET,
+        direction: Vec3::ZERO,
+        point: Vec3::ZERO,
+    };
+    assert!(s.gameplay.puppet_mut(id).unwrap().receive_damage(hit));
+}
+
+#[test]
+fn a_puppet_that_explodes_when_it_dies_hurts_the_player_by_the_distance() {
+    // Inside the hot spot: the full 30.
+    let mut s = session();
+    let id = exploder(&mut s, 90, 2.0);
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.health(), crate::player::NOMINAL_HEALTH, "alive: no blast");
+    kill(&mut s, id);
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.health(), crate::player::NOMINAL_HEALTH - 30.0);
+    // Half way between the hot spot and the fall-off (4.25 m): about 15 (whole numbers).
+    let mut s = session();
+    let id = exploder(&mut s, 90, 4.25);
+    kill(&mut s, id);
+    s.update(&PlayInput::default(), DT);
+    let lost = crate::player::NOMINAL_HEALTH - s.health();
+    assert!((14.0..=15.0).contains(&lost), "{lost}");
+    // Past the fall-off: nothing.
+    let mut s = session();
+    let id = exploder(&mut s, 90, 7.0);
+    kill(&mut s, id);
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.health(), crate::player::NOMINAL_HEALTH);
+}
+
+#[test]
+fn the_blast_is_once_and_only_for_a_puppet_whose_record_explodes() {
+    let mut s = session();
+    let id = exploder(&mut s, 90, 2.0);
+    kill(&mut s, id);
+    for _ in 0..5 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(s.health(), crate::player::NOMINAL_HEALTH - 30.0, "once");
+    // No death record: it just dies.
+    let mut s = session();
+    let at = s.feet() + s.camera().forward() * 2.0;
+    let id = passive_puppet(&mut s, 91, at);
+    kill(&mut s, id);
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.health(), crate::player::NOMINAL_HEALTH);
+    // A threshold the damage taken does not reach: it dies without exploding.
+    let mut s = session();
+    let id = exploder(&mut s, 92, 2.0);
+    s.gameplay
+        .puppet_mut(id)
+        .unwrap()
+        .death
+        .as_mut()
+        .unwrap()
+        .threshold = 5000;
+    kill(&mut s, id);
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.health(), crate::player::NOMINAL_HEALTH);
+}
+
+#[test]
+fn a_body_in_the_way_stops_the_blast() {
+    let mut s = session();
+    let id = exploder(&mut s, 90, 4.0);
+    // A second puppet next to the exploder, on the line from the blast to every point of the
+    // player's body (the lines have hardly spread apart yet there).
+    let mut at = s.feet() + s.camera().forward() * 3.2;
+    at.y = s.feet().y + 0.3;
+    let blocker = passive_puppet(&mut s, 93, at);
+    s.gameplay.puppet_mut(blocker).unwrap().health = 1000.0;
+    kill(&mut s, id);
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(
+        s.health(),
+        crate::player::NOMINAL_HEALTH,
+        "the blocker is in the way of every point of the player"
+    );
+    assert!(
+        s.gameplay.puppet(blocker).unwrap().health < 1000.0,
+        "the blocker is in range and hurt"
+    );
+}
+
+#[test]
+fn the_blast_hurts_the_neighbours_but_not_the_exploder() {
+    let mut s = session();
+    let id = exploder(&mut s, 90, 5.5);
+    let mut at = s.feet() + s.camera().forward() * 5.5 + Vec3::X * 1.0;
+    at.y = s.feet().y;
+    let near = passive_puppet(&mut s, 94, at);
+    s.gameplay.puppet_mut(near).unwrap().health = 1000.0;
+    kill(&mut s, id);
+    s.update(&PlayInput::default(), DT);
+    let hurt = s.gameplay.puppet(near).map(|p| p.health);
+    // Inside the hot spot, 30, and an enemy hurt by an enemy takes it six times over
+    // (`gpp_bEnemiesCanFightEachother`, `ggp_fEnemyVSEnemyDamageMultiplier` 6).
+    assert_eq!(hurt, Some(1000.0 - 180.0), "a neighbour takes 6 x 30");
+}
