@@ -10,8 +10,9 @@
 //!
 //! An event is named by a string; a scheme may name a **base scheme** that is searched when the
 //! event is not found ([`SchemeRef`]). Files are returned as data: the referenced `.wav` and `.pfx`
-//! files are paths for the asset manager to load. The animation-side schemes (`.sca`, `.mas`) are
-//! not specified yet.
+//! files are paths for the asset manager to load. The animation scheme (`.sca`, [`AnimationScheme`])
+//! maps the animation name a behaviour or script asks for to the model's own animations; the
+//! moving-animation scheme (`.mas`) is not specified yet.
 //!
 //! ```ignore
 //! let m = ss2_format_mat::PhysicalMaterial::from_bytes(&bytes)?;
@@ -224,6 +225,109 @@ impl ParticleScheme {
     }
 }
 
+/// One alternative of an animation term: an animation of the model's animation set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimationAlternative {
+    /// Relative probability (1 in every retail alternative).
+    pub weight: i64,
+    /// The name of the animation to play instead of the term.
+    pub animation: String,
+}
+
+/// A named animation term with its alternatives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimationTerm {
+    /// The term (`Wound`, `Alive`, ...): the animation name a script or a behaviour asks for.
+    pub name: String,
+    /// The weighted alternatives (0 to 7 in the retail data; none means "use the name itself").
+    pub alternatives: Vec<AnimationAlternative>,
+}
+
+/// A `.sca` animation scheme, or the one in a model's custom data: it maps the animation name that a
+/// behaviour or a script asks for to one of several animations of the model (`docs/re/mat.md`).
+///
+/// A term that no scheme of the chain has stays what it is: the asked-for name is itself looked up
+/// in the model's animations.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimationScheme {
+    /// The terms in file order.
+    pub terms: Vec<AnimationTerm>,
+    /// The scheme searched when a term is missing here.
+    pub base: SchemeRef<AnimationScheme>,
+}
+
+impl AnimationScheme {
+    /// The term called `name` (compared exactly) in this scheme only.
+    pub fn term(&self, name: &str) -> Option<&AnimationTerm> {
+        self.terms.iter().find(|t| t.name == name)
+    }
+
+    /// The term called `name` (compared ignoring ASCII case) in this scheme only.
+    pub fn term_ignoring_case(&self, name: &str) -> Option<&AnimationTerm> {
+        self.terms
+            .iter()
+            .find(|t| t.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Read a `.sca` file.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] naming what is wrong.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let (container, decoded) = decode(bytes)?;
+        let root = root_id(&decoded, "CAnimationScheme")?;
+        Self::from_object(&container, &decoded, root, 0)
+    }
+
+    /// The animation scheme in a model's custom data (`.mdl` bytes; `CModelConfiguration.16`'s
+    /// `CSamCustomModelData.3`): none, an external `.sca`, or the scheme itself.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] for a file that is not a format-8 `.mdl` or whose scheme does not decode.
+    pub fn of_model(bytes: &[u8]) -> Result<SchemeRef<Self>> {
+        let (container, decoded) = decode(bytes)?;
+        let root = root_id(&decoded, "CModelConfiguration")?;
+        let model: RawModelCustom = decoded.typed(root)?;
+        let Some(custom) = model.custom.0 else {
+            return Ok(SchemeRef::None);
+        };
+        let custom: RawCustomSchemes = decoded.typed(custom)?;
+        scheme_ref(&container, &decoded, custom.animations, |c, d, id| {
+            Self::from_object(c, d, id, 0)
+        })
+    }
+
+    fn from_object(c: &Container<'_>, d: &Decoded, id: u32, depth: usize) -> Result<Self> {
+        if depth > MAX_DEPTH {
+            return Err(bad("base schemes are nested too deeply"));
+        }
+        let raw: RawAnimationScheme = d.typed(id)?;
+        let terms = raw
+            .terms
+            .iter()
+            .map(|t| {
+                Ok(AnimationTerm {
+                    name: ident(c, t.term)?,
+                    alternatives: t
+                        .alternatives
+                        .iter()
+                        .map(|a| {
+                            Ok(AnimationAlternative {
+                                weight: a.weight,
+                                animation: ident(c, a.animation)?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>>>()?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let base = scheme_ref(c, d, raw.base, |c, d, id| {
+            Self::from_object(c, d, id, depth + 1)
+        })?;
+        Ok(Self { terms, base })
+    }
+}
+
 /// A `.mat` physical material.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PhysicalMaterial {
@@ -373,6 +477,47 @@ struct RawParticleAlternative {
     effect: ObjectRef,
     #[meta(name = "3")]
     extra: i64,
+}
+
+#[derive(MetaDeserialize)]
+#[meta(class = "CAnimationScheme")]
+struct RawAnimationScheme {
+    #[meta(name = "1")]
+    terms: Vec<RawAnimationTerm>,
+    #[meta(name = "2")]
+    base: ObjectRef,
+}
+
+#[derive(MetaDeserialize)]
+#[meta(class = "CAnimsInScheme")]
+struct RawAnimationTerm {
+    #[meta(name = "1")]
+    term: u32,
+    #[meta(name = "2")]
+    alternatives: Vec<RawAnimationAlternative>,
+}
+
+#[derive(MetaDeserialize)]
+#[meta(class = "CWeightedAnimInScheme")]
+struct RawAnimationAlternative {
+    #[meta(name = "1")]
+    weight: i64,
+    #[meta(name = "2")]
+    animation: u32,
+}
+
+#[derive(MetaDeserialize)]
+#[meta(class = "CModelConfiguration")]
+struct RawModelCustom {
+    #[meta(owner = "CModelConfiguration", name = "16")]
+    custom: ObjectRef,
+}
+
+#[derive(MetaDeserialize)]
+#[meta(class = "CSamCustomModelData")]
+struct RawCustomSchemes {
+    #[meta(owner = "CSamCustomModelData", name = "3")]
+    animations: ObjectRef,
 }
 
 fn bad(detail: impl Into<String>) -> Error {
@@ -698,6 +843,101 @@ mod tests {
         assert_eq!(
             s.base,
             SchemeRef::External("Content/Test/Sounds/Default.scs".into())
+        );
+    }
+
+    /// A `.sca`: terms `Wound` (two alternatives) and `Alive` (none), base scheme external.
+    fn animation_scheme_file() -> Vec<u8> {
+        let mut b = MetaBuilder::new();
+        let base = b.file_ref("Content/Test/Models/Base.sca", 0);
+        b.external_type(102, "CAnimationScheme");
+        types(&mut b);
+        b.type_block(TypeBlock::class(
+            27,
+            "CWeightedAnimInScheme",
+            1,
+            5,
+            None,
+            &[("1", 1), ("2", 4)],
+        ));
+        b.type_block(TypeBlock::short(
+            28,
+            "CStaticArray<CWeightedAnimInScheme>",
+            0,
+            6,
+            27,
+        ));
+        b.type_block(TypeBlock::class(
+            29,
+            "CAnimsInScheme",
+            1,
+            5,
+            None,
+            &[("1", 4), ("2", 28)],
+        ));
+        b.type_block(TypeBlock::short(
+            30,
+            "CStaticArray<CAnimsInScheme>",
+            0,
+            6,
+            29,
+        ));
+        b.type_block(TypeBlock::pointer(31, "CAnimationScheme*", 32));
+        b.type_block(TypeBlock::class(
+            32,
+            "CAnimationScheme",
+            1,
+            5,
+            Some(9),
+            &[("1", 30), ("2", 31)],
+        ));
+        let wound = b.identifier("Wound");
+        let alive = b.identifier("Alive");
+        let wound1 = b.identifier("Wound1");
+        let wound2 = b.identifier("Wound2");
+        b.external_object(12, base, 1, 102);
+        b.object(0, 7, ObjectBytes::new().i32(1).finish());
+        b.object(
+            1,
+            32,
+            ObjectBytes::new()
+                .i32(1)
+                .object_ref(Some(0))
+                .array_header(b"STAR", 2)
+                .u32(wound)
+                .array_header(b"STAR", 2)
+                .i32(1)
+                .u32(wound1)
+                .i32(3)
+                .u32(wound2)
+                .u32(alive)
+                .array_header(b"STAR", 0)
+                .object_ref(Some(12))
+                .finish(),
+        );
+        b.build().unwrap()
+    }
+
+    #[test]
+    fn reads_an_animation_scheme_with_weighted_alternatives_and_a_base() {
+        let s = AnimationScheme::from_bytes(&animation_scheme_file()).unwrap();
+        assert_eq!(s.terms.len(), 2);
+        let wound = s.term("Wound").unwrap();
+        assert_eq!(
+            wound
+                .alternatives
+                .iter()
+                .map(|a| (a.weight, a.animation.as_str()))
+                .collect::<Vec<_>>(),
+            [(1, "Wound1"), (3, "Wound2")]
+        );
+        assert!(s.term("wound").is_none(), "exact");
+        assert_eq!(s.term_ignoring_case("wound").unwrap().name, "Wound");
+        assert!(s.term("Alive").unwrap().alternatives.is_empty());
+        assert!(s.term("Nope").is_none());
+        assert_eq!(
+            s.base,
+            SchemeRef::External("Content/Test/Models/Base.sca".into())
         );
     }
 

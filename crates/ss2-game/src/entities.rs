@@ -622,6 +622,9 @@ struct ResolvedPuppet {
     behavior_failed: bool,
     /// The movement record of the parameter file ([`Motion`]).
     motion: Option<Motion>,
+    /// The behaviour's animation ids resolved for the puppet's model (T09-090), when the model
+    /// could be read.
+    clips: Option<crate::model_clips::SharedClips>,
 }
 
 impl ResolvedPuppet {
@@ -634,6 +637,7 @@ impl ResolvedPuppet {
             attack.chase_speed = enemy_attacks::nominal_speed(min, max, puppet.entity);
         }
         puppet.motion = self.motion;
+        puppet.actions.set_clips(self.clips.clone());
         // The speed other readers (the animation's walk/run split) see is the one of the puppet's
         // own medium, not always the land record's.
         if let Some(speed) = puppet.motion.and_then(|m| {
@@ -667,6 +671,12 @@ struct ResolveFiles {
     motions: BTreeMap<String, Option<Motion>>,
     tables: BTreeMap<String, enemy_attacks::AttackTables>,
     behaviors: BTreeMap<String, Option<std::sync::Arc<behavior::CompiledBehavior>>>,
+    /// Each model read for its clips (T09-090), by path.
+    models: BTreeMap<String, Option<crate::model_clips::ModelClips>>,
+    /// The external animation sets those models share.
+    sets: crate::model_clips::SetCache,
+    /// The animation ids of a behaviour resolved for a parameter file's model.
+    clip_tables: BTreeMap<(String, String), Option<crate::model_clips::SharedClips>>,
 }
 
 impl ResolveFiles {
@@ -699,6 +709,7 @@ impl ResolveFiles {
         });
         let mut brain = None;
         let mut behavior_failed = false;
+        let mut clips = None;
         if let Some(path) = behavior_path {
             let def = self
                 .behaviors
@@ -715,6 +726,9 @@ impl ResolveFiles {
                             })
                             .clone()
                     });
+                    if let Some(params) = params {
+                        clips = self.clip_table(vfs, params, path, &def);
+                    }
                     brain = Some(PuppetBrain { def, attacks });
                 }
                 None => behavior_failed = true,
@@ -726,7 +740,50 @@ impl ResolveFiles {
             brain,
             behavior_failed,
             motion,
+            clips,
         }
+    }
+}
+
+impl ResolveFiles {
+    /// The behaviour's animation ids resolved for the model of parameter file `params` (once per
+    /// pair); `None` when the behaviour names no animation or the model could not be read.
+    fn clip_table(
+        &mut self,
+        vfs: &dyn Vfs,
+        params: &str,
+        behavior_path: &str,
+        def: &behavior::CompiledBehavior,
+    ) -> Option<crate::model_clips::SharedClips> {
+        use crate::model_clips::{
+            ClipTable, ModelClips, behavior_animation_ids, puppet_model_path,
+        };
+
+        let (models, sets) = (&mut self.models, &mut self.sets);
+        self.clip_tables
+            .entry((params.to_string(), behavior_path.to_string()))
+            .or_insert_with(|| {
+                let ids = behavior_animation_ids(def);
+                if ids.is_empty() {
+                    return None;
+                }
+                let model_path = puppet_model_path(vfs, params)?;
+                let model = models
+                    .entry(model_path.clone())
+                    .or_insert_with(|| match ModelClips::load_cached(vfs, &model_path, sets) {
+                        Ok(m) => Some(m),
+                        Err(why) => {
+                            tracing::warn!("animation lengths: {why}");
+                            None
+                        }
+                    })
+                    .as_ref()?;
+                Some(std::sync::Arc::new(ClipTable::new(
+                    model,
+                    ids.iter().map(String::as_str),
+                )))
+            })
+            .clone()
     }
 }
 
@@ -3809,20 +3866,7 @@ impl GameplayWorld {
         // templates are resolved too (they are data, not puppets, but every copy a spawner
         // makes later is equipped from the same cache, `Self::equip_from_cache`).
         let mut files = ResolveFiles::default();
-        let mut templates: Vec<(String, Option<String>)> = Vec::new();
-        for setup in self.spawner_setups.values() {
-            let text =
-                |owner: &str, name: &str| match setup.template.find(&MemberKey::named(owner, name))
-                {
-                    Some(RecordValue::File(p) | RecordValue::Text(p)) if !p.is_empty() => {
-                        Some(p.clone())
-                    }
-                    _ => None,
-                };
-            if let Some(params) = text("SPuppetEntity", "en_pppPuppetParams") {
-                templates.push((params, text("SPuppetEntity", "en_pcbCharacterBehavior")));
-            }
-        }
+        let templates = self.spawner_template_kinds();
         for (params, behavior) in templates {
             let resolved = files.resolve(vfs, Some(&params), behavior.as_deref(), fallback);
             self.resolved_cache
@@ -3860,6 +3904,41 @@ impl GameplayWorld {
             }
         }
         counts
+    }
+
+    /// The (parameter file, behaviour file) pair of every spawner's template (a spawner's copies
+    /// are made from it later).
+    fn spawner_template_kinds(&self) -> Vec<(String, Option<String>)> {
+        let mut templates = Vec::new();
+        for setup in self.spawner_setups.values() {
+            let text =
+                |owner: &str, name: &str| match setup.template.find(&MemberKey::named(owner, name))
+                {
+                    Some(RecordValue::File(p) | RecordValue::Text(p)) if !p.is_empty() => {
+                        Some(p.clone())
+                    }
+                    _ => None,
+                };
+            if let Some(params) = text("SPuppetEntity", "en_pppPuppetParams") {
+                templates.push((params, text("SPuppetEntity", "en_pcbCharacterBehavior")));
+            }
+        }
+        templates
+    }
+
+    /// Every distinct (parameter file, behaviour file) pair of the level's puppets and of its
+    /// spawners' templates, in sorted order: the kinds of enemy the level can ever have. A
+    /// puppet with no parameter file is left out.
+    #[must_use]
+    pub fn puppet_kinds(&self) -> Vec<(String, Option<String>)> {
+        let mut kinds: std::collections::BTreeSet<(String, Option<String>)> =
+            self.spawner_template_kinds().into_iter().collect();
+        for puppet in self.puppets.values() {
+            if let Some(params) = &puppet.params_path {
+                kinds.insert((params.clone(), puppet.behavior_path.clone()));
+            }
+        }
+        kinds.into_iter().collect()
     }
 
     /// Resolve every living puppet's own [`PuppetRuntime::kill_score`] from its own

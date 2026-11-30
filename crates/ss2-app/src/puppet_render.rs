@@ -193,10 +193,11 @@ fn start_player(skinned: &SkinnedModelData, intent: AnimIntent, time: f32) -> An
     }
 }
 
-/// The player for a `.cb` animation action (`SBAAnimation`, T09-086): the model's clip called `id`
-/// (an exact, case-insensitive match first, then a name that contains it), played once. The
-/// original remaps the id through the model's animation scheme, which is not read yet, so a model
-/// whose clip is called differently falls back to its idle.
+/// The player for a `.cb` animation action (`SBAAnimation`, T09-086): the model's clip called `id`,
+/// played once. The simulation has already mapped the behaviour's id through the model's animation
+/// scheme (T09-090, `ss2_game::model_clips`), so `id` is the clip's own name (an exact,
+/// case-insensitive match); a puppet whose model the simulation could not read still passes the
+/// behaviour's id, matched as before by a name that contains it, else the idle.
 fn start_scripted_player(skinned: &SkinnedModelData, id: &str, time: f32) -> AnimationPlayer {
     let id = id.to_ascii_lowercase();
     let clip = skinned
