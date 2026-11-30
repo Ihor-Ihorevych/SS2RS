@@ -292,19 +292,16 @@ impl PlaySession {
                 "T07-051: the level's navigation mesh could not be read; AI falls back to the straight line"
             ),
         }
-        // T09-018: every recognised spawner is idle until a level script's own `SpawnSimple`
-        // triggers it (`docs/re/spawner-state-machine.md` section 4) — T09-072 is what reads that
-        // script and calls `GameplayWorld::trigger_spawner_simple` by name. Until it is wired,
-        // this engine has no script interpreter hooked to the spawner at all, so every spawner
-        // starts its Simple procedure right away instead, as if its own `SpawnSimple` had run at
-        // level load (**Chosen**, a bridging default so spawners are reachable and testable in the
-        // running app now; T09-072 should replace this with the real script-triggered start, not
-        // duplicate it — the trigger call itself is already the one T09-072 needs).
-        let effective = self.effective_difficulty();
-        let spawner_ids: Vec<_> = self.gameplay.spawner_ids().collect();
-        for id in spawner_ids {
-            self.gameplay.trigger_spawner_simple(id, &effective);
-        }
+        // T09-072: every recognised spawner is idle until a level script's own `SpawnSimple`/
+        // `SpawnGroup`/`SpawnMaintainGroup`/`RespawnByGroup`/`SpawnOne` names it
+        // (`docs/re/spawner-state-machine.md` section 4, routed by `crate::entities::macro_glue`'s
+        // own `WorldHost`) — the scaling those calls use has to be set before the chapter boot
+        // runs them, on the first `Self::update` (`GameplayWorld::boot_macros`), so this is set
+        // here too (`Self::update` keeps it fresh after). T09-018's own "trigger every spawner"
+        // stopgap is gone: `GameplayWorld::boot_macros` auto-triggers only the spawners no loaded
+        // script ever names (`GameplayWorld::spawners_auto_triggered`), once, right after.
+        self.gameplay
+            .set_spawn_effective(self.effective_difficulty());
         Ok(report)
     }
 
@@ -413,6 +410,13 @@ impl PlaySession {
         if !self.exit_armed && self.gameplay.level_exit_at(self.feet()).is_none() {
             self.exit_armed = true;
         }
+        // T09-072: keep the level's own spawn-count scaling fresh for whatever a script's
+        // `SpawnSimple`/`SpawnGroup`/`SpawnMaintainGroup`/`RespawnByGroup` triggers this call
+        // (`Self::effective_difficulty`'s own doc: a later difficulty/player-count/co-op change
+        // must not be missed) — set before `think_triggers` below, which is what actually runs
+        // the scripts (and, on the very first call, the chapter boot's own auto-trigger pass).
+        self.gameplay
+            .set_spawn_effective(self.effective_difficulty());
         // T09-021: the level's own trigger areas and delayed event sends (`crate::triggers`
         // module docs) — the player's feet are the only activator this engine can offer them
         // today, same as the level-exit check just above. T09-070: this also boots (first call)

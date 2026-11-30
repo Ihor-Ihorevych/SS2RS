@@ -72,7 +72,7 @@ use crate::ai::{
     AiProfile, AiState, AttackEvent, AttackKind, Band, BandId, Blackboard, Engagement,
 };
 use crate::damage::{self, DamageReceiver, Dealer};
-use crate::difficulty::{Effective, Modifiers};
+use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
 use crate::enemy_attacks::{self, EnemyAttackCounts, EnemyAttackProfile};
 use crate::items::{self, ItemEffect, PickedUp, PlayerPickups};
 use crate::kill_score;
@@ -561,9 +561,9 @@ pub struct ItemRuntime {
 /// (`CMultiSpawnerEntity`'s weighted template choice), formations, launchers, spawn effects/
 /// sources, death spawners and the spawn-slot wait/wake protocol of section 10 (always "allowed",
 /// as if the limit type were never 3 for the purpose of a refusal — `IsSpawningAllowed`'s own lag
-/// factor and the 0.5 s retry are not modelled) — a further split (module docs on
-/// [`GameplayWorld::spawn_copy`]). T09-072 is the one that will actually call these from a level
-/// script. Placement also skips `spawner-spawn-side.md` section 9's "upright" pitch/roll strip —
+/// factor and the 0.5 s retry are not modelled) — split off as T09-075 (`docs/roadmap/
+/// T09-gameplay.md`). T09-072's own `macro_glue::WorldHost` is what actually calls these from a
+/// level script. Placement also skips `spawner-spawn-side.md` section 9's "upright" pitch/roll strip —
 /// **Chosen**: this engine's AI re-orients a puppet at its very next think, so the spawner's own
 /// stored orientation is used directly rather than re-deriving Euler angles for a cosmetic first
 /// frame.
@@ -1135,6 +1135,17 @@ pub struct GameplayWorld {
     /// runtime's own lifetime (a finished spawner's last spawnee is still a valid answer) — for
     /// [`Self::last_spawned`] (T09-072's own `GetLastSpawned`).
     last_spawned: BTreeMap<EntityId, EntityId>,
+    /// What every `trigger_spawner_*` call started from a level script scales a fresh spawn's
+    /// own total by (`Effective::spawn_count`, module docs on [`Self::trigger_spawner_simple`]):
+    /// set by [`Self::set_spawn_effective`] (`PlaySession` keeps this fresh from its own
+    /// difficulty/player-count/co-op settings every update), defaulting to one player at Normal
+    /// difficulty with no co-op scaling for a bare `GameplayWorld` nothing has configured yet.
+    spawn_effective: Effective,
+    /// How many recognised spawners `Self::auto_trigger_unreferenced_spawners` started itself
+    /// (T09-072), because no level script's own program ever names them in one of the five spawn
+    /// commands — T09-018's own "trigger every spawner" stopgap, now scoped to only the spawners
+    /// a script could never reach (module docs on [`Self::spawners_auto_triggered`] the getter).
+    spawners_auto_triggered: usize,
 }
 
 /// The fixed tick rate [`TriggerRouter::think`]/[`TriggerRouter::send_after`] convert a delay's
@@ -1176,6 +1187,13 @@ impl GameplayWorld {
             spawners: Vec::new(),
             spawned_by: BTreeMap::new(),
             last_spawned: BTreeMap::new(),
+            spawn_effective: Effective::new(
+                DifficultyTable::default().get(Difficulty::default()),
+                &CoopScaling::default(),
+                1,
+            )
+            .expect("1 player at the default difficulty, with no co-op scaling, is always valid"),
+            spawners_auto_triggered: 0,
         }
     }
 
@@ -1617,11 +1635,37 @@ impl GameplayWorld {
         let (position, rotation) = (setup.position, setup.rotation);
         let id = self.spawn_copy(&template, position, rotation)?;
         self.last_spawned.insert(spawner, id);
-        *self
-            .named_event_counts
-            .entry("SpawneeAvailable".to_string())
-            .or_insert(0) += 1;
+        self.raise_spawner_event("SpawneeAvailable", spawner);
         Some(id)
+    }
+
+    /// This world's own difficulty/co-op/player-count scaling for a spawner a level script
+    /// starts (module docs on `Self::spawn_effective` the field): `PlaySession` calls this
+    /// every update from its own `effective_difficulty` so a later difficulty or player-count
+    /// change is reflected before the next script-triggered spawn, exactly as
+    /// `PlaySession::spawn_gameplay_entities` already did for T09-018's own stopgap.
+    pub fn set_spawn_effective(&mut self, effective: Effective) {
+        self.spawn_effective = effective;
+    }
+
+    /// How many recognised spawners [`Self::boot_macros`]'s own auto-trigger fallback started
+    /// because no level script's own program ever names them in one of the five spawn commands
+    /// (T09-072, module docs on `Self::spawners_auto_triggered` the field) — `0` before the
+    /// chapter boot runs.
+    #[must_use]
+    pub const fn spawners_auto_triggered(&self) -> usize {
+        self.spawners_auto_triggered
+    }
+
+    /// Count `name` on [`Self::named_event_counts`] and deliver it to the level's own macro
+    /// scripts at once (`Self::deliver_macro_event`, `object` is the spawner, exactly as a
+    /// detector's own `Activated` names the detector) — the spawn-side events
+    /// `mechanism-classes-spawners.md` section 4 describes as immediate, not run through the
+    /// general delayed-send queue [`Self::send_event_after`] uses (module docs there): nothing
+    /// in the spec puts a delay on them.
+    fn raise_spawner_event(&mut self, name: &str, spawner: EntityId) {
+        *self.named_event_counts.entry(name.to_string()).or_insert(0) += 1;
+        self.deliver_macro_event(name, Some(spawner));
     }
 
     /// Clone `template`, place the copy at `position`/`rotation` (`spawner-spawn-side.md` section
@@ -1677,7 +1721,14 @@ impl GameplayWorld {
     /// `en_fSpawneeDeathDelay` wait once the right condition is met ("a death in state 9 sets
     /// state 8"; "if state is 11 and killed >= spawned: RBG := 1 and `SetState(8)`").
     /// [`Self::sync_deaths`] calls this for every puppet it destroys; does nothing for an id
-    /// nothing here ever spawned, or whose spawner has already finished.
+    /// nothing here ever spawned, or whose spawner has already finished. Also raises `OneKilled`/
+    /// `GroupKilled`/`AllKilled` (T09-072, `mechanism-classes-spawners.md` section 4's kill-side
+    /// counting, same rule as the spawn side): **Chosen**, not a reading — the spec's own
+    /// "`mod m`" thinning (`m` the original's own integer spawn multiplier) has no equivalent
+    /// here, since this engine scales counts through [`Effective::spawn_count`]'s rounded
+    /// co-op/difficulty factor rather than a literal multiplier; this raises every event at `m`
+    /// = 1 (`OneKilled` every death, `GroupKilled` every `en_ctGroup`-th, `AllKilled` at the
+    /// scaled total) rather than leaving them unraised.
     pub fn credit_spawnee_death(&mut self, spawnee: EntityId) {
         let Some(spawner_id) = self.spawned_by.remove(&spawnee) else {
             return;
@@ -1686,6 +1737,7 @@ impl GameplayWorld {
             return;
         };
         runtime.killed += 1;
+        let (killed, total, group) = (runtime.killed, runtime.total, runtime.group.max(1));
         match runtime.phase {
             SpawnerPhase::WaitingForDeath if runtime.kind == SpawnerKind::MaintainGroup => {
                 runtime.phase = SpawnerPhase::DeathDelay;
@@ -1700,6 +1752,13 @@ impl GameplayWorld {
                 runtime.timer = runtime.delay_death.max(0.0);
             }
             _ => {}
+        }
+        self.raise_spawner_event("OneKilled", spawner_id);
+        if killed.is_multiple_of(group) {
+            self.raise_spawner_event("GroupKilled", spawner_id);
+        }
+        if killed >= total {
+            self.raise_spawner_event("AllKilled", spawner_id);
         }
     }
 
@@ -1754,10 +1813,7 @@ impl GameplayWorld {
                 spawned_ids.push(id);
                 self.spawned_by.insert(id, runtime.entity);
                 self.last_spawned.insert(runtime.entity, id);
-                *self
-                    .named_event_counts
-                    .entry("SpawneeAvailable".to_string())
-                    .or_insert(0) += 1;
+                self.raise_spawner_event("SpawneeAvailable", runtime.entity);
                 runtime.spawned += 1;
                 if runtime.spawned >= runtime.total {
                     runtime.done = true;
@@ -1785,7 +1841,22 @@ impl GameplayWorld {
                 }
             }
         }
-        runtimes.retain(|r| !r.done);
+        // T09-072: a `done` runtime is **kept**, not dropped — `Self::credit_spawnee_death`
+        // still needs to find it to raise `OneKilled`/`GroupKilled`/`AllKilled` for a spawnee
+        // that dies after its own spawner has already finished *spawning* (the common case: a
+        // wave makes every one of its members at once, the player kills them one by one
+        // afterward). This also fixes a latent bug a plain removal would have reopened: the
+        // original never resets `en_stSpawningType` once a spawner reaches its own total
+        // (section 6 step 7), so a *second* `SpawnSimple`/`SpawnMaintainGroup`/`RespawnByGroup`
+        // on a finished spawner must stay a no-op forever, exactly what `Self::start_spawner`'s
+        // own "already has a runtime" guard now keeps enforcing (`Self::running_spawner_count`
+        // still filters `!done`, so this does not change what counts as "running"). Also:
+        // `Self::raise_spawner_event` above can run a script handler synchronously (a same-tick
+        // `SpawneeAvailable` reaction), and that handler can itself start a *different* spawner —
+        // which pushes onto `self.spawners` while this call's own runtimes are still sitting in
+        // the local `runtimes` above (taken out by `mem::take` at the top). Appending rather than
+        // overwriting keeps that reactively-started spawner instead of silently dropping it.
+        runtimes.append(&mut self.spawners);
         self.spawners = runtimes;
         spawned_ids
     }
