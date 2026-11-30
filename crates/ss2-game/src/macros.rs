@@ -51,6 +51,9 @@ use ss2_sim::{EntityId, ThinkQueue, due_tick_after};
 pub const MAX_STEPS_PER_RUN: usize = 10_000;
 /// Live threads per runtime; a `Run` past it is counted as unsupported instead of started.
 pub const MAX_THREADS: usize = 4_096;
+/// Most "host timers, then due threads" rounds one tick may take before the rest waits for the
+/// next call (a script that keeps restarting a zero-delay latent action must not hang the game).
+pub const MAX_SETTLE_ROUNDS: usize = 64;
 
 /// A value as a script sees it.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -135,6 +138,15 @@ pub enum ActionOutcome {
     /// A latent action that cannot finish now: a non-`Async` caller yields to the next tick
     /// (`Yield_t`, `main-loop.md` vector 27).
     Yield,
+    /// A **latent** action (`CMacroLatentID::BeginLatent`, T09-073): the host has opened (or
+    /// re-opened) the latent slot keyed by this entity, and a non-`Async` caller suspends until
+    /// the host reports the slot ended ([`MacroHost::advance`] returning the key, or
+    /// [`MacroRuntime::end_latent`]). Beginning a latent slot first **ends** whoever still waits
+    /// on it, exactly like the original's `BeginLatent` calling `EndLatent` before it records the
+    /// new waiter, so a second `PlayAnimWait` on a mover wakes the first caller at once. An
+    /// `Async` caller does not wait, but still takes (and so ends the previous holder of) the
+    /// slot, because the original runs the action in a thread of its own that does exactly that.
+    Latent(EntityId),
     /// Not known to the host: counted, then treated as done.
     Unsupported,
 }
@@ -147,6 +159,13 @@ pub trait MacroHost {
     fn send_event(&mut self, object: Option<EntityId>, name: &str);
     /// `target.name(args)` as a value; `None` when the host does not know the call.
     fn call(&mut self, target: &MacroValue, name: &str, args: &[MacroValue]) -> Option<MacroValue>;
+    /// The runtime's clock reached `tick` (called before anything runs at that tick, and again
+    /// each time the runtime settles): the host runs whatever timers of its own are due (an
+    /// entity's pending think, `CStateManager::SetNextThink`) and returns the latent slots they
+    /// ended ([`ActionOutcome::Latent`]), in order. The default host has no timers.
+    fn advance(&mut self, _tick: u64) -> Vec<EntityId> {
+        Vec::new()
+    }
 }
 
 /// Where a thread's code starts: a function body or one of its handlers.
@@ -187,6 +206,8 @@ enum ThreadState {
     Waiting(BoolExpr, Arm),
     /// Waiting for a `Run` child to finish.
     Joined(u32),
+    /// Suspended on a host latent slot ([`ActionOutcome::Latent`]).
+    Latent(EntityId),
     /// `Wait (False)` or an unsupported wait: never resumes.
     Parked,
 }
@@ -273,9 +294,20 @@ pub struct MacroRuntime {
     next_thread: u32,
     handlers: Vec<HandlerSlot>,
     queue: ThinkQueue,
+    /// Who holds each host latent slot ([`ActionOutcome::Latent`]): one holder per slot.
+    latents: BTreeMap<EntityId, Waiter>,
     booted: bool,
     unsupported: BTreeMap<String, usize>,
     executed: usize,
+}
+
+/// Who waits on a latent slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Waiter {
+    /// A script thread (a non-`Async` action).
+    Thread(u32),
+    /// The hidden thread an `Async` action runs in: nothing to resume.
+    Async,
 }
 
 fn key(thread: u32) -> EntityId {
@@ -335,6 +367,7 @@ impl MacroRuntime {
             next_thread: 0,
             handlers: Vec::new(),
             queue: ThinkQueue::new(),
+            latents: BTreeMap::new(),
             booted: false,
             unsupported: BTreeMap::new(),
             executed: 0,
@@ -734,16 +767,64 @@ impl MacroRuntime {
         }
     }
 
-    /// Drain the think queue: run every thread due at or before the current tick.
+    /// Settle the current tick: let the host run its own due timers (collecting the latent slots
+    /// they end), then run every thread due at or before the current tick, and repeat while
+    /// either produced more work ([`MAX_SETTLE_ROUNDS`]) — a thread that starts a mover whose
+    /// first think is due "now" (a 0.00001 s hop) is therefore served within the same tick.
     fn run_due(&mut self, host: &mut dyn MacroHost) {
-        while let Some(think) = self.queue.pop_due(self.tick) {
-            self.run_thread(think.entity.index(), host);
+        for _ in 0..MAX_SETTLE_ROUNDS {
+            let mut progressed = false;
+            for slot in host.advance(self.tick) {
+                progressed = true;
+                self.end_latent(slot);
+            }
+            while let Some(think) = self.queue.pop_due(self.tick) {
+                progressed = true;
+                self.run_thread(think.entity.index(), host);
+            }
+            if !progressed {
+                return;
+            }
         }
+    }
+
+    /// `CMacroLatentID::EndLatent` (T09-073): whoever holds the latent slot `slot` resumes (at
+    /// the current tick, behind whatever is already due). Does nothing for a slot nobody holds.
+    pub fn end_latent(&mut self, slot: EntityId) {
+        if let Some(waiter) = self.latents.remove(&slot) {
+            self.resume(waiter, slot);
+        }
+    }
+
+    /// `CMacroLatentID::BeginLatent`: take `slot` for `waiter`, first ending its previous holder.
+    fn begin_latent(&mut self, slot: EntityId, waiter: Waiter) {
+        if let Some(previous) = self.latents.insert(slot, waiter) {
+            self.resume(previous, slot);
+        }
+    }
+
+    fn resume(&mut self, waiter: Waiter, slot: EntityId) {
+        let Waiter::Thread(id) = waiter else {
+            return;
+        };
+        if let Some(t) = self.threads.get_mut(&id)
+            && matches!(t.state, ThreadState::Latent(s) if s == slot)
+        {
+            t.state = ThreadState::Scheduled;
+            self.queue.set(key(id), self.tick, 0);
+        }
+    }
+
+    /// How many latent slots are held right now (tests and diagnostics).
+    #[must_use]
+    pub fn latent_held(&self) -> usize {
+        self.latents.len()
     }
 
     fn finish(&mut self, id: u32) {
         self.threads.remove(&id);
         self.queue.clear(key(id));
+        self.latents.retain(|_, w| *w != Waiter::Thread(id));
         let joiners: Vec<u32> = self
             .threads
             .iter()
@@ -808,6 +889,16 @@ impl MacroRuntime {
                             return;
                         }
                         ActionOutcome::Yield => {}
+                        ActionOutcome::Latent(slot) if *is_async => {
+                            self.begin_latent(slot, Waiter::Async);
+                        }
+                        ActionOutcome::Latent(slot) => {
+                            self.begin_latent(slot, Waiter::Thread(id));
+                            if let Some(t) = self.threads.get_mut(&id) {
+                                t.state = ThreadState::Latent(slot);
+                            }
+                            return;
+                        }
                     }
                 }
                 MacroStatement::Wait(cond) => match cond {

@@ -224,6 +224,10 @@ impl MacroHost for WorldHost<'_> {
         if targets.is_empty() {
             return ActionOutcome::Unsupported;
         }
+        // T09-073: the level-flow commands (latent mover animations, objectives, beacons, …).
+        if let Some(outcome) = self.world.level_flow_action(&targets, name, args) {
+            return outcome;
+        }
         // T07-012: a door also owns a trigger area (its own detection hull, `spawn_records`
         // module docs), so it must be checked *before* the plain-detector branch below, or its
         // own `Open`/`Lock`/… commands would be misrouted into `detector_action` and refused.
@@ -254,6 +258,10 @@ impl MacroHost for WorldHost<'_> {
             return ActionOutcome::Done;
         }
         ActionOutcome::Unsupported
+    }
+
+    fn advance(&mut self, tick: u64) -> Vec<EntityId> {
+        self.world.flow_advance(tick)
     }
 
     fn send_event(&mut self, object: Option<EntityId>, name: &str) {
