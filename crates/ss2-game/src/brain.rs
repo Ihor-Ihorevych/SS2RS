@@ -9,22 +9,17 @@
 //!
 //! [`resolve_action`] / [`execute`] run, of the 25 action classes the shipped files use:
 //!
-//! * `SBAMelee`: the melee attack of the puppet's `.ep` with that id (`ma_idName`,
-//!   `enemy-runtime-behavior.md` section 1), when the foe is within real 3-D reach of its blast
-//!   radius. A band's distance is horizontal and its edge is not the blast's radius, so the reach
-//!   test stays what [`crate::enemy_attacks`] already used.
-//! * `SBAShoot`: the shooting process with that id (`sp_idName`), when the foe is inside its
-//!   start-distance gate. The original waits for the distance (`puppet-attacks.md` section 4 step
-//!   2); this stand-in refuses, and the next think point retries.
 //! * `SBAChangeState`: the puppet's `.cb` state becomes the named one (`brain-classes.md`
 //!   section 3.2: it is only *requested* here, and the next think point switches, raising
 //!   `EndState` and `BeginState`: [`crate::ai_moments`], T09-079).
-//!
 //! * Every other class but two goes to the puppet's [`ActionRunner`] ([`crate::action_run`],
 //!   T09-086): animations, waits, local moves, `SBAList` groups (latent, they stop the brain
-//!   thinking until they end), and the instant ones (sounds, die, emotion, shield, crouch, foe and
-//!   ability control ...). [`execute_in`] is the entry the think loop uses; [`execute`] answers
-//!   only the three classes above and is what the runner calls for a list member.
+//!   thinking until they end), the instant ones (sounds, die, emotion, shield, crouch, foe and
+//!   ability control ...) and, since T09-087, **`SBAMelee` and `SBAShoot`**: the swing and the
+//!   series of shots are latent behaviours too ([`crate::attack_run`]), with the id naming the
+//!   attack of the puppet's `.ep` (`ma_idName`, `sp_idName`, `enemy-runtime-behavior.md` section
+//!   1). [`execute_in`] is the entry the think loop uses; [`execute`] answers only the state
+//!   change.
 //!
 //! `SBARunOverFoe` and `SBALeapOntoFoe` are still **parsed and refused** (the action is "not
 //! started": nothing happens and the search ends, as when the original's puppet refuses an
@@ -38,12 +33,10 @@
 //! ## Pacing
 //!
 //! After every think point the next one is due after the band's period graph
-//! ([`think_period`], `behavior-action-choice.md` section 7), randomised per puppet; an action
-//! that started also keeps the puppet busy for its own duration (a melee swing: the shared
-//! provisional [`crate::ai::AiProfile::attack_cooldown`]; a shot: the shooting process's own
-//! pacing sum), **provisional** because this engine has no latent generic behaviours (the original
-//! does not think while one runs). A band with period 0 (83 of 381) therefore thinks every tick
-//! until something starts.
+//! ([`think_period`], `behavior-action-choice.md` section 7), randomised per puppet. A latent
+//! behaviour (an animation, a swing, a series of shots, a list ...) stops the brain thinking while
+//! it runs, and the action timer restarts when it ends ([`crate::action_run`]). A band with period
+//! 0 (83 of 381) thinks every tick until something starts.
 
 use std::sync::Arc;
 
@@ -87,19 +80,18 @@ pub enum Resolved<'a> {
 /// What an executed action means for the caller.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Executed {
-    /// A melee blow of this raw damage.
+    /// A melee blow of this raw damage (what a swing's `Melee blast` event does,
+    /// [`crate::attack_run`]).
     Melee {
         /// `mb_slDamage`.
         damage: f32,
     },
-    /// A shot.
+    /// A shot (what a series' `Shoot blast` event does).
     Shoot {
-        /// The first blast's projectile (`None`: a bullets-only blast, not modelled).
+        /// The blast's projectile (`None`: a bullets-only blast, not modelled).
         projectile: Option<ProjectileClass>,
-        /// The blast count.
+        /// How many to launch.
         blast_count: u32,
-        /// The process's own pacing sum, seconds.
-        busy: f32,
     },
     /// The state changes.
     ChangeState(u16),
@@ -133,9 +125,21 @@ pub struct ExecContext {
     pub foe_direction: Option<Vec3>,
     /// The puppet's nominal speed, metres per second (`GetCurrentNominalVelocity`).
     pub nominal_speed: f32,
-    /// How long a melee swing keeps a list waiting ([`crate::ai::AiProfile::attack_cooldown`],
-    /// the same shared stand-in a top-level melee uses).
+    /// How long a swing lasts when its animation is not known ([`crate::ai::AiProfile::attack_cooldown`],
+    /// the shared stand-in, [`crate::attack_run`]).
     pub melee_busy: f32,
+    /// The puppet can see its foe (`CanSeeFoe(0)`: a line of sight to the foe itself, not the
+    /// perception cone): what a melee swing and a shot need to start.
+    pub foe_visible: bool,
+    /// Distance from the puppet's eye to the foe's real position (whether or not it is seen
+    /// now), `None` without a foe: what a swing's blow is measured by.
+    pub foe_distance: Option<f32>,
+    /// Seconds the puppet needs to turn from where it looks to the foe (`GetMatchDesiredLookTime`),
+    /// 0 when it cannot turn or has no foe.
+    pub turn_time: f32,
+    /// The angle between the puppet's front and the direction to the foe, degrees, `None`
+    /// without a foe (`sp_fStopAttackAngle`).
+    pub foe_angle_deg: Option<f32>,
 }
 
 /// Look up what the action at `index` of the behaviour's table is.
@@ -166,10 +170,7 @@ pub fn resolve_action(brain: &PuppetBrain, index: u32) -> Resolved<'_> {
 /// Whether the game layer executes this action class (module docs).
 #[must_use]
 pub fn is_executable(kind: &ActionKind) -> bool {
-    matches!(
-        kind,
-        ActionKind::Melee { .. } | ActionKind::Shoot(_) | ActionKind::ChangeState { .. }
-    ) || action_run::handles(kind)
+    matches!(kind, ActionKind::ChangeState { .. }) || action_run::handles(kind)
 }
 
 /// Run the action at `index` for the puppet, the whole set of classes: the three
@@ -185,30 +186,20 @@ pub fn execute_in(
     situation: &Situation,
 ) -> Option<Executed> {
     match resolve_action(brain, index) {
-        Resolved::Runner => runner.start(brain, index, ctx, situation),
+        Resolved::Runner | Resolved::Melee(_) | Resolved::Shoot(_) => {
+            runner.start(brain, index, ctx, situation)
+        }
         _ => execute(brain, index, ctx),
     }
 }
 
-/// Run a melee, shoot or state-change action at `index`: `Some` when it started, `None` when it
-/// was refused (or is another class: [`execute_in`]).
+/// Run a state-change action at `index`: `Some` when it started, `None` when it was refused (or
+/// is another class: [`execute_in`]).
 #[must_use]
-pub fn execute(brain: &PuppetBrain, index: u32, ctx: &ExecContext) -> Option<Executed> {
+pub fn execute(brain: &PuppetBrain, index: u32, _ctx: &ExecContext) -> Option<Executed> {
     match resolve_action(brain, index) {
-        Resolved::Melee(m) => {
-            let reach = ctx.reach_distance?;
-            (reach <= m.range + ctx.melee_slack).then_some(Executed::Melee { damage: m.damage })
-        }
-        Resolved::Shoot(s) => {
-            let d = ctx.horizontal_distance?;
-            s.in_range(d).then(|| Executed::Shoot {
-                projectile: s.projectile,
-                blast_count: s.blast_count,
-                busy: s.cooldown(),
-            })
-        }
         Resolved::ChangeState(i) => Some(Executed::ChangeState(i)),
-        Resolved::Missing | Resolved::Runner | Resolved::Unsupported(_) => None,
+        _ => None,
     }
 }
 

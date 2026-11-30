@@ -284,3 +284,53 @@ fn kleer_albino_and_scifi_grunt_resolve_their_own_worked_example_numbers() {
         grunt_shoot.aim_time
     );
 }
+
+// ---- T09-087: the death explosion -----------------------------------------------------------
+
+fn blast() -> DeathExplosion {
+    DeathExplosion {
+        threshold: 100,
+        ignore_bullets: true,
+        damage: 30.0,
+        falloff: 6.0,
+        hotspot: 2.5,
+        impulse: 0.0,
+        up_ratio: 0.0,
+    }
+}
+
+#[test]
+fn the_blast_is_full_inside_the_hot_spot_and_linear_down_to_the_fall_off() {
+    let b = blast();
+    assert_eq!(b.scale_at(0.0), 1.0);
+    assert_eq!(b.scale_at(2.5), 1.0, "the hot spot itself is full");
+    assert!((b.scale_at(4.25) - 0.5).abs() < 1e-6);
+    assert_eq!(b.scale_at(6.0), 0.0, "nothing at the fall-off");
+    assert_eq!(b.scale_at(9.0), 0.0);
+    // A record with no ramp (hot spot at the fall-off) is all or nothing.
+    let flat = DeathExplosion {
+        hotspot: 4.0,
+        falloff: 4.0,
+        ..b
+    };
+    assert_eq!((flat.scale_at(4.0), flat.scale_at(4.1)), (1.0, 0.0));
+}
+
+#[test]
+fn bullet_kinds_do_not_count_towards_the_threshold_when_the_record_says_so() {
+    use crate::projectile::DamageType;
+    let b = blast();
+    for t in [
+        DamageType::Bullet,
+        DamageType::SniperBullet,
+        DamageType::Slug,
+    ] {
+        assert!(!b.counts(t));
+    }
+    assert!(b.counts(DamageType::Explosion));
+    let all = DeathExplosion {
+        ignore_bullets: false,
+        ..b
+    };
+    assert!(all.counts(DamageType::Bullet));
+}

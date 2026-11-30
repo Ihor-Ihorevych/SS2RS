@@ -90,7 +90,7 @@ use crate::mechanisms::{DoorRuntime, MoverRuntime};
 use crate::mechanisms::{DoorState, MoverState};
 use crate::motion::{self, Motion};
 use crate::player::PlayerVitals;
-use crate::projectile::{DamageHit, DamageTarget, TargetId};
+use crate::projectile::{DamageHit, DamageTarget, DamageType, TargetId};
 use crate::puppet_anim::{self, AnimIntent, AttackFireKind};
 use crate::triggers::{GameEvent, TriggerArea, TriggerRouter};
 use crate::weapon_switch::PlayerWeapons;
@@ -465,6 +465,15 @@ pub struct PuppetRuntime {
     /// ([`PuppetRuntime::params_path`] is a raw string this crate has no `.ep`/`CMiscPupeptParams`
     /// reader for yet) — a follow-up, not a guess. [`DamageReceiver::sniper_multiplier`].
     pub sniper_multiplier: f32,
+    /// What the puppet does when it dies ([`enemy_attacks::DeathExplosion`], T09-087): `None`
+    /// for a puppet that does not explode or whose file was not resolved.
+    pub death: Option<enemy_attacks::DeathExplosion>,
+    /// `en_slAccuDamage`: the damage the puppet took, by the **original** amounts, which decides
+    /// whether its death explodes (`docs/re/puppet-damage.md` section 1; a kill amount counts as
+    /// [`KILL_ACCUMULATED_DAMAGE`]).
+    pub accumulated_damage: i32,
+    /// The death was looked at ([`GameplayWorld::take_death_explosions`]).
+    death_noted: bool,
     /// `GetKillScore` (T09-050, `crate::kill_score` module docs): `0` until
     /// [`GameplayWorld::resolve_kill_scores`] resolves it from this puppet's own `params_path`
     /// (it needs a [`Vfs`] this struct does not carry — the same reason [`Self::attack`] starts
@@ -521,7 +530,39 @@ pub struct PuppetRuntime {
     pub moments: MomentLog,
 }
 
+/// The explosion of a puppet that died with `pdp_bExplodes` (T09-087), for the session to apply:
+/// who is hurt, how much and how far is [`enemy_attacks::DeathExplosion`]'s.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PuppetExplosion {
+    /// The exploding puppet: the dealer, and the one entity the blast never hurts.
+    pub entity: EntityId,
+    /// Its damage-target identity.
+    pub dealer: TargetId,
+    /// Its physics collider (left out of the line-of-sight casts).
+    pub collider: ColliderId,
+    /// Where it died.
+    pub position: Vec3,
+    /// The numbers.
+    pub explosion: enemy_attacks::DeathExplosion,
+}
+
+/// `en_slAccuDamage` after a kill amount (`2147483647`) hit the puppet.
+pub const KILL_ACCUMULATED_DAMAGE: i32 = 1_000_000;
+
 impl PuppetRuntime {
+    /// `OnReceiveDamage`'s accumulation: a positive hit adds its amount, a kill amount sets
+    /// [`KILL_ACCUMULATED_DAMAGE`], and a bullet kind does not count when the death record says so.
+    pub(crate) fn note_damage(&mut self, amount: f32, damage_type: DamageType) {
+        if amount <= 0.0 || self.death.is_some_and(|d| !d.counts(damage_type)) {
+            return;
+        }
+        self.accumulated_damage = if amount >= queries::INSTAKILL_DAMAGE {
+            KILL_ACCUMULATED_DAMAGE
+        } else {
+            self.accumulated_damage.saturating_add(amount as i32)
+        };
+    }
+
     /// Alive and not hidden by a script: the puppets that are drawn, hit, targeted and thinking.
     #[must_use]
     pub fn present(&self) -> bool {
@@ -640,6 +681,8 @@ struct ResolvedPuppet {
     /// The behaviour's animation ids resolved for the puppet's model (T09-090), when the model
     /// could be read.
     clips: Option<crate::model_clips::SharedClips>,
+    /// What its death does ([`enemy_attacks::resolve_death`], T09-087).
+    death: Option<enemy_attacks::DeathExplosion>,
 }
 
 impl ResolvedPuppet {
@@ -652,6 +695,7 @@ impl ResolvedPuppet {
             attack.chase_speed = enemy_attacks::nominal_speed(min, max, puppet.entity);
         }
         puppet.motion = self.motion;
+        puppet.death = self.death;
         puppet.actions.set_clips(self.clips.clone());
         // The speed other readers (the animation's walk/run split) see is the one of the puppet's
         // own medium, not always the land record's.
@@ -695,6 +739,8 @@ struct ResolveFiles {
     sets: crate::model_clips::SetCache,
     /// The animation ids of a behaviour resolved for a parameter file's model.
     clip_tables: BTreeMap<(String, String), Option<crate::model_clips::SharedClips>>,
+    /// The death records (T09-087).
+    deaths: BTreeMap<String, Option<enemy_attacks::DeathExplosion>>,
 }
 
 impl ResolveFiles {
@@ -748,13 +794,19 @@ impl ResolveFiles {
                             .clone()
                     });
                     if let Some(params) = params {
-                        clips = self.clip_table(vfs, params, path, &def);
+                        clips = self.clip_table(vfs, params, path, &def, &attacks);
                     }
                     brain = Some(PuppetBrain { def, attacks });
                 }
                 None => behavior_failed = true,
             }
         }
+        let death = params.and_then(|path| {
+            *self
+                .deaths
+                .entry(path.to_string())
+                .or_insert_with(|| enemy_attacks::resolve_death(vfs, path))
+        });
         ResolvedPuppet {
             attack,
             speed_range,
@@ -762,6 +814,7 @@ impl ResolveFiles {
             behavior_failed,
             motion,
             clips,
+            death,
         }
     }
 }
@@ -803,6 +856,7 @@ impl ResolveFiles {
         params: &str,
         behavior_path: &str,
         def: &behavior::CompiledBehavior,
+        attacks: &enemy_attacks::AttackTables,
     ) -> Option<crate::model_clips::SharedClips> {
         use crate::model_clips::{ClipTable, behavior_animation_ids};
 
@@ -810,12 +864,24 @@ impl ResolveFiles {
         if let Some(done) = self.clip_tables.get(&key) {
             return done.clone();
         }
-        let ids = behavior_animation_ids(def);
-        let table = if ids.is_empty() {
+        // The behaviour's animations, and (T09-087) the swings' scheme terms and the clips of the
+        // shooting processes by their own names.
+        let mut ids = behavior_animation_ids(def);
+        let (terms, plain) = attacks.animation_ids();
+        ids.extend(terms);
+        ids.sort();
+        ids.dedup();
+        let table = if ids.is_empty() && plain.is_empty() {
             None
         } else {
-            self.puppet_model(vfs, params).map(|(model, _)| {
-                std::sync::Arc::new(ClipTable::new(&model, ids.iter().map(String::as_str)))
+            self.puppet_model(vfs, params).map(|(model, lerp)| {
+                std::sync::Arc::new(
+                    ClipTable::new(&model, ids.iter().map(String::as_str)).with_plain(
+                        &model,
+                        plain.iter().map(String::as_str),
+                        lerp,
+                    ),
+                )
             })
         };
         self.clip_tables.insert(key, table.clone());
@@ -871,6 +937,9 @@ impl DamageTarget for PuppetRuntime {
             self.report_damage = false;
             self.damaged_pending = true;
         }
+        // T09-087: the damage that decides whether the death explodes counts the original
+        // amount, not the scaled one (`puppet-damage.md` section 1 step 3).
+        self.note_damage(hit.amount, hit.damage_type);
         let damage = damage::Damage {
             amount: hit.amount,
             damage_type: hit.damage_type,
@@ -878,8 +947,21 @@ impl DamageTarget for PuppetRuntime {
             direction: hit.direction,
             point: hit.point,
         };
-        let ctx = damage::ReceiveContext::single_player(1.0);
-        let outcome = damage::receive_damage(&damage, Some(Alignment::Good), self, &ctx);
+        // T09-087: a hit dealt by another puppet (a blast of an exploding enemy, an enemy's own
+        // shot) is an evil dealer's; `gpp_bEnemiesCanFightEachother` is 1 in the data
+        // (`docs/re/player-rules.md`), so an evil victim takes it six times over. Every other
+        // dealer is the player (good), as before.
+        let from_puppet = hit.dealer != crate::play::PLAYER_TARGET;
+        let dealer_alignment = if from_puppet {
+            Alignment::Evil
+        } else {
+            Alignment::Good
+        };
+        let ctx = damage::ReceiveContext {
+            enemies_can_fight_each_other: true,
+            ..damage::ReceiveContext::single_player(1.0)
+        };
+        let outcome = damage::receive_damage(&damage, Some(dealer_alignment), self, &ctx);
         // T09-004: a non-fatal hit that actually took something off (not a heal, not a graze the
         // armour split rounded to nothing) plays the pain clip once (module docs: no documented
         // threshold or cooldown, unlike the knock-out gate below) — consumed and cleared the next
@@ -1582,6 +1664,8 @@ pub struct GameplayWorld {
     /// so a puppet created later (a spawner's copy, T09-018) gets the same attacks and `.cb`
     /// brain as its template instead of silently keeping the shared stand-in (T09-063).
     resolved_cache: BTreeMap<(String, Option<String>), ResolvedPuppet>,
+    /// Death explosions noticed and not yet applied ([`Self::take_death_explosions`]).
+    pending_explosions: Vec<PuppetExplosion>,
     /// The level's macro interpreter (T09-070, `crate::macros` module docs).
     macros: MacroRuntime,
     /// Macro entities read at spawn, waiting for the chapter boot (`macro_glue`).
@@ -1749,6 +1833,7 @@ impl GameplayWorld {
             trigger_unsupported_targets: BTreeMap::new(),
             named_event_counts: BTreeMap::new(),
             resolved_cache: BTreeMap::new(),
+            pending_explosions: Vec::new(),
             macros: MacroRuntime::new(TRIGGER_TICK_HZ),
             macro_pending: Vec::new(),
             macro_load: MacroLoadReport::default(),
@@ -1893,6 +1978,9 @@ impl GameplayWorld {
             default_state: None,
             brain: None,
             sniper_multiplier: 1.0,
+            death: None,
+            accumulated_damage: 0,
+            death_noted: false,
             kill_score: 0,
             ko: KnockOutState::None,
             ko_restart_gate: 0.0,
@@ -2452,6 +2540,7 @@ impl GameplayWorld {
     /// only its *draw* lingers, as the [`Corpse`] this pushes onto [`Self::corpses`] just before
     /// destroying it (module docs on [`CORPSE_CLEANUP_SECONDS`]).
     pub fn sync_deaths(&mut self) -> usize {
+        self.note_deaths();
         let dead: Vec<EntityId> = self
             .puppets
             .iter()
@@ -2490,6 +2579,36 @@ impl GameplayWorld {
         }
         self.puppets.retain(|_, p| p.alive);
         gone
+    }
+
+    /// Look at the puppets that died since the last call: one whose death record explodes and
+    /// whose accumulated damage reaches its threshold leaves a [`PuppetExplosion`] behind
+    /// (`DoDying`'s test, `docs/re/puppet-record-members.md` section 5.1). Each death is looked
+    /// at once. [`Self::sync_deaths`] calls this first, so no death is lost.
+    fn note_deaths(&mut self) {
+        for puppet in self.puppets.values_mut() {
+            if puppet.alive || puppet.death_noted {
+                continue;
+            }
+            puppet.death_noted = true;
+            if let Some(explosion) = puppet.death
+                && puppet.accumulated_damage >= explosion.threshold
+            {
+                self.pending_explosions.push(PuppetExplosion {
+                    entity: puppet.entity,
+                    dealer: puppet.target_id,
+                    collider: puppet.collider_id,
+                    position: puppet.position,
+                    explosion,
+                });
+            }
+        }
+    }
+
+    /// The death explosions to apply now (module docs on [`PuppetExplosion`]), oldest first.
+    pub fn take_death_explosions(&mut self) -> Vec<PuppetExplosion> {
+        self.note_deaths();
+        std::mem::take(&mut self.pending_explosions)
     }
 
     /// Every corpse still drawn (module docs on [`Corpse`]), for `ss2-app` to draw alongside
@@ -3605,9 +3724,30 @@ impl GameplayWorld {
             let nominal = puppet.nominal_speed(puppet_rnd, profile.chase_speed)
                 * motion::puppet_speed_multiplier(puppet.motion.as_ref(), evil, enemy_speed);
             // T09-086: what the `.cb` actions need to know of the puppet's surroundings.
+            // T09-087: `CanSeeFoe(0)` is a line of sight to the foe itself, whether or not the
+            // perception sees it this tick (its cone and range are the foe manager's).
+            let foe_position = puppet
+                .blackboard
+                .foe
+                .and_then(|i| player_positions.get(i).copied());
+            let foe_visible = seen.is_some()
+                || foe_position.is_some_and(|p| clear_line(physics, eye, p, puppet.collider_id()));
+            let foe_flat = foe_position
+                .map(|p| Vec3::new(p.x - puppet.position.x, 0.0, p.z - puppet.position.z))
+                .and_then(Vec3::try_normalize);
             let mut exec_ctx = brain::ExecContext {
                 horizontal_distance,
                 reach_distance: seen.map(|(_, foe)| (foe - eye).length()),
+                foe_visible,
+                foe_distance: foe_position.map(|p| (p - eye).length()),
+                turn_time: 0.0,
+                foe_angle_deg: foe_flat.map(|d| {
+                    puppet_forward(puppet)
+                        .dot(d)
+                        .clamp(-1.0, 1.0)
+                        .acos()
+                        .to_degrees()
+                }),
                 melee_slack: MELEE_REACH_SLACK,
                 now,
                 closest_player: crate::ai::closest_index(puppet.position, player_positions),
@@ -3636,7 +3776,6 @@ impl GameplayWorld {
                     candidate_seen: seen.is_some(),
                     war,
                 },
-                &mut events,
             );
             // T09-063: a puppet with a real `.cb` behaviour looks its bands up in the behaviour's
             // own state and medium (`crate::brain::plan`); the stand-in below is for the rest.
@@ -3730,6 +3869,18 @@ impl GameplayWorld {
             exec_ctx.mover_is_area = puppet.blackboard.mover_reason == crate::ai::MoverReason::Area;
             // `GetCurrentNominalVelocity` includes the band's multipliers (a local move walks by it).
             exec_ctx.nominal_speed = engagement.chase_speed;
+            // T09-087: `GetMatchDesiredLookTime`, the turn to the foe at the standing turn rate.
+            if let (Some(angle), Some(motion)) = (exec_ctx.foe_angle_deg, puppet.motion)
+                && let Some(env) = motion.environment(puppet.medium())
+            {
+                let ava = brain_plan
+                    .as_ref()
+                    .map_or_else(VelocityAdjuster::default, |p| p.velocity);
+                let rate = env.turn_rate(false, puppet_rnd, &ava);
+                if rate > 0.0 {
+                    exec_ctx.turn_time = angle.to_radians() / rate;
+                }
+            }
             let action_tick = puppet.actions.tick(puppet.brain.as_ref(), &exec_ctx, dt);
             // T07-051: the one mover that ever walks straight at the foe (`CMCTowardsFoe`) is
             // rerouted onto the nav mesh's next waypoint when that straight line is blocked and
@@ -3850,13 +4001,7 @@ impl GameplayWorld {
                     // A real behaviour paces itself by its band's period graph, and a started
                     // action keeps the puppet busy for its own duration (`crate::brain` docs).
                     let next_think = brain_plan.as_ref().map(|plan| {
-                        let busy = match executed {
-                            Some(brain::Executed::Melee { .. }) => profile.attack_cooldown,
-                            Some(brain::Executed::Shoot { busy, .. }) => busy,
-                            _ => 0.0,
-                        };
                         brain::next_think(plan, steering.area_ratio, puppet_rnd, &mut *rng)
-                            .max(busy)
                     });
                     crate::ai::ThinkResult {
                         started: handled.started() && chosen.is_some(),
@@ -3881,20 +4026,16 @@ impl GameplayWorld {
                         shoot.map_or(1, |s| s.blast_count),
                     )
                 }
-                Some(AttackAction::Behavior(_)) => match executed {
-                    Some(brain::Executed::Melee { damage }) => PendingAttack::Melee(damage),
-                    Some(brain::Executed::Shoot {
-                        projectile,
-                        blast_count,
-                        ..
-                    }) => PendingAttack::Shoot(projectile, blast_count),
-                    Some(brain::Executed::ChangeState(state)) => {
+                Some(AttackAction::Behavior(_)) => {
+                    if let Some(brain::Executed::ChangeState(state)) = executed {
                         // `SetDesiredState`: the next think point switches (T09-079).
                         puppet.moments.request_state(state);
-                        PendingAttack::Brain
                     }
-                    Some(brain::Executed::Handled) | None => PendingAttack::Brain,
-                },
+                    // A swing or a series of shots is a latent behaviour of the runner now: its
+                    // blows and shots come out of `action_run::finish_tick` as the animation
+                    // reaches them (T09-087).
+                    PendingAttack::Brain
+                }
                 None => pending,
             };
             if fired {
@@ -4089,6 +4230,29 @@ fn puppet_forward(puppet: &PuppetRuntime) -> Vec3 {
     Vec3::new(forward.x, 0.0, forward.z)
         .try_normalize()
         .unwrap_or(Vec3::NEG_Z)
+}
+
+/// Whether nothing blocks the straight line from `from` to `to`, not even another puppet
+/// (`CanSeeFoe`'s line of sight, T09-087); `own_collider` is left out of the cast.
+fn clear_line<S: SpatialQuery>(
+    physics: &S,
+    from: Vec3,
+    to: Vec3,
+    own_collider: ColliderId,
+) -> bool {
+    let delta = to - from;
+    let distance = delta.length();
+    if distance <= 1e-3 {
+        return true;
+    }
+    ss2_physics::ballistics::ray_hit(
+        physics,
+        from,
+        delta / distance,
+        distance,
+        &ss2_physics::ballistics::ignore_collider(Some(own_collider)),
+    )
+    .is_none()
 }
 
 /// T07-051: the nav-mesh waypoint to walk towards instead of `to`, when the straight line from

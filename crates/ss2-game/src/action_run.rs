@@ -1,8 +1,8 @@
-//! Running the `.cb` action classes beyond melee, shoot and change-state (roadmap T09-086).
+//! Running the `.cb` action classes beyond the state change (roadmap T09-086, T09-087).
 //!
-//! [`crate::brain`] picks an action and, for a melee blow, a shot or a state change, answers at
-//! once. Every other class lands here, in the per-puppet [`ActionRunner`], which keeps what the
-//! original keeps in the brain, its generic behaviour and the puppet's own members
+//! [`crate::brain`] picks an action and answers a state change at once. Every other class lands
+//! here, in the per-puppet [`ActionRunner`], which keeps what the original keeps in the brain, its
+//! generic behaviour and the puppet's own members
 //! (`behavior-action-classes.md` section 2, `behavior-generic-puppet.md` sections 1 to 4), and
 //! which [`crate::entities::GameplayWorld::think_ai`] ticks every frame.
 //!
@@ -34,7 +34,7 @@
 //!
 //! ## Latent behaviours
 //!
-//! `SBAAnimation`, `CBAWait`, `SBALocalMove` and `SBAList` start a generic behaviour: the brain
+//! `SBAAnimation`, `CBAWait`, `SBALocalMove`, `SBAList`, `SBAMelee` and `SBAShoot` start a generic behaviour: the brain
 //! stops thinking until it ends ([`Tick::blocking`]), the puppet stands still unless the
 //! behaviour lets it move, and when it ends the action timer restarts ([`Tick::finished`]: the
 //! caller draws the next think delay, `behavior-generic-puppet.md` section 1 "End").
@@ -51,13 +51,18 @@
 //! * **Local move**: a fixed step at a heading and a forward ratio for `balm_fAutoOffTime`
 //!   seconds, then `balm_fWaitAfterMove` standing still (`behavior-generic-puppet.md` section
 //!   4). Refused unless the brain's mover reason is `MR_AREA` ([`ExecContext::mover_is_area`]).
+//! * **Melee** and **shoot** ([`crate::attack_run`], T09-087): the swing lasts its animation and
+//!   hurts at its `Melee blast` event; the series of shots waits for the foe to come near, stops or
+//!   keeps walking by its draw, pauses, prepares, aims, shoots `n` times (each shot leaves at the
+//!   `Shoot blast` event of its clip) and leaves, each phase for its own time. The blows and shots
+//!   are queued as [`Executed`] records the think loop turns into attack events
+//!   ([`ActionRunner::take_started`]).
 //! * **List**: runs its members in order. A member whose validity term fails is skipped, a
 //!   member that is refused is skipped, an instant member is followed by the next at once, a
 //!   latent member that started pauses the walk until it ends, and the end of the list ends the
 //!   list behaviour (section 3). The terms are tested against the situation that chose the list,
-//!   not a rebuilt one. A melee or shot member fires at once and then keeps the list waiting
-//!   for the swing's or the shot's own busy time (the same stand-ins [`crate::brain`] uses for
-//!   a top-level melee or shot; T09-087 replaces them). The weights of the members are not used.
+//!   not a rebuilt one. A melee or shot member is the same latent swing or series as a
+//!   top-level one and the list waits for it. The weights of the members are not used.
 //!
 //! ## Not here
 //!
@@ -72,6 +77,7 @@ use ss2_sim::EntityId;
 use crate::action_select::{ActionRng, Situation, UnitRng};
 use crate::ai::AttackEvent;
 use crate::ai::AttackKind;
+use crate::attack_run::{self, Fire, MeleeRun, ShootRun};
 use crate::brain::{self, ExecContext, Executed, PuppetBrain};
 use crate::entities::PuppetRuntime;
 use crate::model_clips::SharedClips;
@@ -271,11 +277,10 @@ enum Latent {
         remaining: f32,
         move_during: bool,
     },
-    /// A list member's melee swing or shot: the puppet is busy for its own time.
-    Busy {
-        remaining: f32,
-        halt: bool,
-    },
+    /// A melee swing (`SBAMelee`, [`crate::attack_run`]).
+    Melee(Box<MeleeRun>),
+    /// A series of shots (`SBAShoot`).
+    Shoot(Box<ShootRun>),
     LocalMove(Box<LocalMove>),
     List {
         /// The list's action-table index.
@@ -371,6 +376,8 @@ impl ActionRunner {
         fn find(l: &Latent) -> Option<&str> {
             match l {
                 Latent::Animation { id, .. } => Some(id),
+                Latent::Melee(m) => m.clip(),
+                Latent::Shoot(s) => s.clip(),
                 Latent::List { child, .. } => child.as_deref().and_then(find),
                 _ => None,
             }
@@ -507,8 +514,33 @@ impl ActionRunner {
             }
             ActionKind::ThrowPickedTool { .. } => Started::Instant,
             ActionKind::PassOn => Started::Refused,
-            ActionKind::Melee { .. } | ActionKind::Shoot(_) | ActionKind::ChangeState { .. } => {
-                self.run_basic(brain, index, ctx)
+            ActionKind::ChangeState { .. } => self.run_basic(brain, index, ctx),
+            ActionKind::Melee { id } => {
+                let Some(attack) = brain.attacks.melee_named(id) else {
+                    return Started::Refused;
+                };
+                let swing = brain.attacks.swing_named(id);
+                match MeleeRun::start(attack, swing, self.clips.as_ref(), &mut self.rng, ctx) {
+                    Some(run) => Started::Latent(Latent::Melee(Box::new(run))),
+                    None => Started::Refused,
+                }
+            }
+            ActionKind::Shoot(action) => {
+                let Some(process) = brain.attacks.shoot_named(&action.id) else {
+                    return Started::Refused;
+                };
+                let series = brain.attacks.series_named(&action.id);
+                // `CBAShoot::Execute` draws before the behaviour is asked to start.
+                let draw = attack_run::draw_shoot(
+                    action,
+                    situation.distance_ratio,
+                    situation.area_ratio,
+                    &mut self.rng,
+                );
+                match ShootRun::start(process, series, self.clips.as_ref(), draw, ctx) {
+                    Some(run) => Started::Latent(Latent::Shoot(Box::new(run))),
+                    None => Started::Refused,
+                }
             }
             ActionKind::Animation { id, move_during } => {
                 let _ = move_during;
@@ -642,24 +674,29 @@ impl ActionRunner {
         }
     }
 
-    /// A list member that is a melee blow, a shot or a state change: the same answer the
-    /// selection gets ([`brain::execute`]), queued for the caller to fire, and a swing or shot
-    /// keeps the list waiting for its busy time.
+    /// A list member that is a state change: the same answer the selection gets
+    /// ([`brain::execute`]), queued for the caller.
     fn run_basic(&mut self, brain: &PuppetBrain, index: u32, ctx: &ExecContext) -> Started {
         let Some(executed) = brain::execute(brain, index, ctx) else {
             return Started::Refused;
         };
         self.started.push(executed);
-        match executed {
-            Executed::Melee { .. } => Started::Latent(Latent::Busy {
-                remaining: ctx.melee_busy,
-                halt: true,
-            }),
-            Executed::Shoot { busy, .. } => Started::Latent(Latent::Busy {
-                remaining: busy,
-                halt: false,
-            }),
-            Executed::ChangeState(_) | Executed::Handled => Started::Instant,
+        Started::Instant
+    }
+
+    /// What a swing or a series did to the world: queued for the think loop.
+    fn record(&mut self, fires: Vec<Fire>) {
+        for fire in fires {
+            self.started.push(match fire {
+                Fire::Melee { damage } => Executed::Melee { damage },
+                Fire::Shoot {
+                    projectile,
+                    blast_count,
+                } => Executed::Shoot {
+                    projectile: Some(projectile),
+                    blast_count,
+                },
+            });
         }
     }
 
@@ -772,11 +809,21 @@ impl ActionRunner {
                     }),
                 )
             }
-            Latent::Busy { remaining, halt } => {
-                let remaining = remaining - dt;
+            Latent::Melee(mut run) => {
+                let step = run.advance(dt, ctx);
+                self.record(step.fires);
+                (Movement::Halt, (!step.done).then_some(Latent::Melee(run)))
+            }
+            Latent::Shoot(mut run) => {
+                let step = run.advance(dt, ctx);
+                self.record(step.fires);
                 (
-                    if halt { Movement::Halt } else { Movement::Free },
-                    (remaining > 0.0).then_some(Latent::Busy { remaining, halt }),
+                    if step.halt {
+                        Movement::Halt
+                    } else {
+                        Movement::Free
+                    },
+                    (!step.done).then_some(Latent::Shoot(run)),
                 )
             }
             Latent::LocalMove(mut m) => {
@@ -860,6 +907,8 @@ pub fn apply_effects(
         match effect {
             WorldEffect::Die => {
                 puppet.health = 0.0;
+                // Lethal damage of the kill amount: it counts for the explosion threshold.
+                puppet.accumulated_damage = crate::entities::KILL_ACCUMULATED_DAMAGE;
                 puppet.alive = false;
             }
             WorldEffect::LoseFoe => {
@@ -907,15 +956,13 @@ pub fn finish_tick(
     apply_effects(puppet, player_positions, now)
 }
 
-/// Whether [`ActionRunner`] runs this action class (the others are the three
-/// [`brain::execute`] answers itself, and the two classes that stay refused).
+/// Whether [`ActionRunner`] runs this action class (the others are the state change
+/// [`brain::execute`] answers itself, and the classes that stay refused).
 #[must_use]
 pub fn handles(kind: &ActionKind) -> bool {
     !matches!(
         kind,
-        ActionKind::Melee { .. }
-            | ActionKind::Shoot(_)
-            | ActionKind::ChangeState { .. }
+        ActionKind::ChangeState { .. }
             | ActionKind::RunOverFoe { .. }
             | ActionKind::LeapOntoFoe { .. }
             | ActionKind::Unknown { .. }
@@ -935,7 +982,6 @@ pub fn attack_events(attacker: EntityId, started: &[Executed]) -> Vec<AttackEven
             Executed::Shoot {
                 projectile: Some(projectile),
                 blast_count,
-                ..
             } => Some(AttackEvent {
                 attacker,
                 kind: AttackKind::Shoot {

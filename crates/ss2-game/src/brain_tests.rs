@@ -56,6 +56,7 @@ fn tables() -> AttackTables {
                 projectile: Some(projectile()),
             },
         )],
+        ..AttackTables::default()
     }
 }
 
@@ -74,6 +75,8 @@ fn ctx(horizontal: f32, reach: Option<f32>) -> ExecContext {
     ExecContext {
         horizontal_distance: Some(horizontal),
         reach_distance: reach,
+        foe_visible: reach.is_some(),
+        foe_distance: reach,
         melee_slack: 1.0,
         ..ExecContext::default()
     }
@@ -156,38 +159,37 @@ fn actions_resolve_to_the_puppets_attack_records_by_id() {
 }
 
 #[test]
-fn melee_needs_reach_and_shoot_needs_its_gate() {
+fn melee_and_shoot_start_as_latent_behaviours_and_need_a_visible_foe() {
+    use crate::action_run::ActionRunner;
+    use crate::action_select::Situation;
     let brain = sample_brain();
     let melee = index_of(&brain, "SBAMelee");
     let shot = index_of(&brain, "SBAShoot");
-    // Within the 3 m blast plus the 1 m slack, seen this tick.
-    assert_eq!(
-        execute(&brain, melee, &ctx(2.0, Some(3.9))),
-        Some(Executed::Melee { damage: 15.0 })
-    );
-    assert_eq!(
-        execute(&brain, melee, &ctx(2.0, Some(4.1))),
-        None,
-        "out of reach"
-    );
-    assert_eq!(
-        execute(&brain, melee, &ctx(2.0, None)),
-        None,
-        "foe not seen this tick"
-    );
-    let Some(Executed::Shoot {
-        blast_count, busy, ..
-    }) = execute(&brain, shot, &ctx(500.0, Some(500.0)))
-    else {
-        panic!("a shot with no gate is always in range");
-    };
-    assert_eq!(blast_count, 2);
-    assert_eq!(busy, crate::enemy_attacks::MIN_SHOOT_COOLDOWN);
-    // A gate of 20 m refuses a foe at 30 m.
-    let mut gated = brain.clone();
-    gated.attacks.shoot[0].1.start_distance = 20.0;
-    assert_eq!(execute(&gated, shot, &ctx(30.0, Some(30.0))), None);
-    assert!(execute(&gated, shot, &ctx(10.0, Some(10.0))).is_some());
+    let situation = Situation::default();
+    // `execute` answers the state change only: a swing and a series of shots are the runner's.
+    assert_eq!(execute(&brain, melee, &ctx(2.0, Some(2.0))), None);
+    assert_eq!(execute(&brain, shot, &ctx(2.0, Some(2.0))), None);
+    for (index, name) in [(melee, "melee"), (shot, "shot")] {
+        let mut runner = ActionRunner::for_key(1);
+        assert_eq!(
+            execute_in(&brain, index, &ctx(2.0, Some(2.0)), &mut runner, &situation),
+            Some(Executed::Handled),
+            "{name}"
+        );
+        assert!(runner.is_busy(), "{name} is latent");
+        assert!(
+            runner.take_started().is_empty(),
+            "{name}: nothing hurts at the moment it starts"
+        );
+        // `CanSeeFoe`: refused when the foe cannot be seen (reach is `None` in this helper).
+        let mut runner = ActionRunner::for_key(1);
+        assert_eq!(
+            execute_in(&brain, index, &ctx(2.0, None), &mut runner, &situation),
+            None,
+            "{name}: foe not visible"
+        );
+        assert!(!runner.is_busy());
+    }
 }
 
 #[test]
@@ -363,9 +365,11 @@ fn the_wide_shot_is_only_a_coin_flip_in_the_middle_band() {
     let events = run(&mut world, Vec3::new(30.0, 0.0, 0.0), 300.0);
     let shots = events
         .iter()
-        .filter(|e| matches!(e, AttackKind::Shoot { blast_count: 2, .. }))
-        .count();
-    assert_eq!(shots, events.len(), "nothing but shots at 30 m");
+        .filter(|e| matches!(e, AttackKind::Shoot { blast_count: 1, .. }))
+        .count()
+        / 2;
+    // One series of the two-blast process is two blasts (T09-087).
+    assert_eq!(shots * 2, events.len(), "nothing but shots at 30 m");
     // 3.6 s between think points (period 3 s, puppet factor): about 80 think points in 300 s.
     assert!((15..=65).contains(&shots), "{shots} shots in 300 s");
     // Deterministic.
