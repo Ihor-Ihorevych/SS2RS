@@ -52,7 +52,7 @@ pub(crate) fn originals(tl: &Timeline) -> Vec<Ghost> {
 pub(crate) fn load(demo_path: &Path, data: &Path) -> Result<Loaded, String> {
     let bytes = std::fs::read(demo_path).map_err(|e| format!("{}: {e}", demo_path.display()))?;
     let demo = Demo::from_bytes(&bytes).map_err(|e| format!("{}: {e}", demo_path.display()))?;
-    let tl = Timeline::build(&demo);
+    let mut tl = Timeline::build(&demo);
     let name = demo_path
         .file_stem()
         .map_or_else(|| "demo".to_string(), |s| s.to_string_lossy().into_owned());
@@ -63,7 +63,7 @@ pub(crate) fn load(demo_path: &Path, data: &Path) -> Result<Loaded, String> {
         chapter_name,
         events: _,
         pre_roll,
-    } = demo_compare::prepare(&demo, &tl, data)?;
+    } = demo_compare::prepare(&demo, &mut tl, data)?;
     tracing::info!(
         chapter = chapter_name.as_deref().unwrap_or("?"),
         pre_roll,

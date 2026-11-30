@@ -4818,3 +4818,127 @@ fn starting_at_the_first_chapter_shuts_nothing_down() {
     assert_eq!(world.puppet_count(), 2);
     assert_eq!(world.chapter_shut_down_count(), 0);
 }
+
+// ---- fixed mounts and behaviourless puppets (`docs/re/brain-assignment.md` section 4) ----------
+
+/// A placed turret: the same record as [`puppet_record`] with the turret class.
+fn turret_record(id: u32, at: [f32; 3]) -> Record {
+    let mut record = puppet_record(id, 200, 200, 0, 0);
+    record.class = "STurretCharacterEntity".into();
+    record.placement = Some(Transform::from_translation(at));
+    record
+}
+
+/// The same record with the behaviour file link stored empty, as a ride (a turret nobody
+/// scripted) is placed.
+fn without_behavior(record: Record) -> Record {
+    record.member(
+        "SPuppetProperties",
+        "ep_pcbCharacterBehavior",
+        RecordValue::Ref(None),
+    )
+}
+
+fn heading_of(world: &GameplayWorld, id: EntityId) -> f32 {
+    let t = world.model().world_transform(id).unwrap();
+    crate::turret::yaw_of(ss2_core::math::Quat::from_array(t.rotation))
+}
+
+#[test]
+fn a_turret_turns_towards_its_foe_but_never_walks() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[turret_record(300, [0.0, 0.0, 0.0])]);
+    let id = report.entities[0].1.unwrap();
+    assert!(world.puppet(id).unwrap().fixed_mount);
+    // A mover that would walk 8 units a second: the turret must ignore it.
+    world.puppet_mut(id).unwrap().attack = Some(EnemyAttackProfile {
+        chase_speed: 8.0,
+        ..melee_and_shoot_profile()
+    });
+    let foe = [Vec3::new(-30.0, 0.0, 0.0)]; // towards -X: a heading of +90 degrees
+    let start = world.puppet(id).unwrap().position;
+    let mut seen_turning = false;
+    for _ in 0..120 {
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+        let yaw = heading_of(&world, id);
+        seen_turning |= yaw > 0.1 && yaw < std::f32::consts::FRAC_PI_2 - 0.1;
+    }
+    assert_eq!(world.puppet(id).unwrap().position, start, "it never walks");
+    assert_eq!(
+        world.model().world_transform(id).unwrap().translation,
+        start.to_array()
+    );
+    assert!(seen_turning, "the gun swings at a limited rate");
+    assert!(
+        (heading_of(&world, id) - std::f32::consts::FRAC_PI_2).abs() < 1e-3,
+        "and ends up facing the foe: {}",
+        heading_of(&world, id)
+    );
+}
+
+#[test]
+fn a_legged_puppet_still_walks_where_a_turret_does_not() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(301, 100, 100, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    assert!(!world.puppet(id).unwrap().fixed_mount);
+    world.puppet_mut(id).unwrap().position = Vec3::ZERO;
+    world.puppet_mut(id).unwrap().attack = Some(EnemyAttackProfile {
+        chase_speed: 8.0,
+        ..melee_and_shoot_profile()
+    });
+    let foe = [Vec3::new(-30.0, 0.0, 0.0)];
+    for _ in 0..60 {
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+    }
+    assert!(world.puppet(id).unwrap().position.x < -1.0);
+}
+
+#[test]
+fn a_puppet_with_no_behavior_file_has_no_think_loop() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    // Right next to the player, with a melee profile: a puppet with a behaviour attacks at once.
+    let foe = [Vec3::new(1.0, 0.0, 0.0)];
+    for (record, expect_attack) in [
+        (puppet_record(302, 100, 100, 0, 0), true),
+        (without_behavior(puppet_record(303, 100, 100, 0, 0)), false),
+        (without_behavior(turret_record(304, [0.0; 3])), false),
+    ] {
+        let mut world = GameplayWorld::new();
+        let report = world.spawn_records(&[record]);
+        let id = report.entities[0].1.unwrap();
+        assert_eq!(world.puppet(id).unwrap().passive, !expect_attack);
+        world.puppet_mut(id).unwrap().position = Vec3::ZERO;
+        world.puppet_mut(id).unwrap().attack = Some(melee_and_shoot_profile());
+        let mut attacks = 0;
+        for _ in 0..120 {
+            attacks += world.think_ai(&physics, &foe, &profile, 1.0 / 60.0).len();
+        }
+        assert_eq!(attacks > 0, expect_attack);
+        assert_eq!(
+            world.puppet(id).unwrap().position,
+            Vec3::ZERO,
+            "a passive puppet stays where it is placed"
+        );
+        // Whatever its brain does, it is still a target that can die.
+        assert!(world.puppet(id).unwrap().alive);
+    }
+}
+
+#[test]
+fn a_spawner_copy_of_a_behaviorless_puppet_is_passive_too() {
+    let template = without_behavior(puppet_record(305, 100, 100, 0, 0));
+    assert!(has_no_behavior(&template));
+    assert!(!has_no_behavior(&puppet_record(306, 100, 100, 0, 0)));
+    let linked = puppet_record(307, 100, 100, 0, 0).member(
+        "SPuppetProperties",
+        "ep_pcbCharacterBehavior",
+        RecordValue::File("Content/SeriousSam2/Databases/Behaviors/Enemies/Lizard.cb".into()),
+    );
+    assert!(!has_no_behavior(&linked));
+}

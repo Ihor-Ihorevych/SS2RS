@@ -92,3 +92,55 @@ fn some_of_branchesters_resolved_puppets_carry_a_knock_out_record() {
         "knock-out-capable puppets should still be a small minority"
     );
 }
+
+/// The plasma turrets Branchester places are rides with no behaviour file: fixed mounts whose
+/// brain does nothing (`docs/re/brain-assignment.md` section 4). Under the shared AI two of them
+/// used to walk about 35 units towards the player and all four attacked.
+#[test]
+fn branchesters_plasma_turrets_stay_put_and_stay_quiet() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let bytes = vfs.read(&VfsPath::new(BRANCHESTER).unwrap()).unwrap();
+    let mut world = GameplayWorld::new();
+    world.spawn_level(&bytes).unwrap();
+    world.resolve_enemy_attacks(&vfs, &AiProfile::default());
+
+    let turrets: Vec<_> = world
+        .alive_puppets()
+        .filter(|p| {
+            p.params_path
+                .as_deref()
+                .is_some_and(|f| f.contains("Turret_Plasma"))
+        })
+        .map(|p| (p.entity, p.position))
+        .collect();
+    assert_eq!(turrets.len(), 4, "the level places four plasma turrets");
+    for (id, _) in &turrets {
+        let p = world.puppet(*id).unwrap();
+        assert!(p.fixed_mount && p.passive);
+        assert!((p.turn_rate.unwrap() - std::f32::consts::PI).abs() < 1e-4);
+    }
+
+    // A turret that does have a behaviour file resolves its own shoot record, with no walking speed.
+    let rocket = ss2_game::enemy_attacks::resolve_one(
+        &vfs,
+        "Content/SeriousSam2/Databases/Puppets/Turrets/AutoTurret_Rocket.ep",
+        turrets[0].0,
+    )
+    .expect("a turret's parameter file resolves");
+    assert_eq!(rocket.chase_speed, 0.0);
+    assert!(rocket.shoot.is_some());
+
+    let player = [ss2_core::math::Vec3::new(506.0, -2.0, -117.0)];
+    let physics = ss2_physics::query::QueryWorld::new();
+    let mut attacks = 0;
+    for _ in 0..600 {
+        attacks += world
+            .think_ai(&physics, &player, &AiProfile::default(), 1.0 / 60.0)
+            .len();
+    }
+    assert_eq!(attacks, 0);
+    for (id, at) in turrets {
+        assert_eq!(world.puppet(id).unwrap().position, at);
+    }
+}

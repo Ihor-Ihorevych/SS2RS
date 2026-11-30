@@ -77,7 +77,7 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
     };
     let bytes = std::fs::read(demo_path).map_err(|e| format!("{}: {e}", demo_path.display()))?;
     let demo = Demo::from_bytes(&bytes).map_err(|e| format!("{}: {e}", demo_path.display()))?;
-    let tl = Timeline::build(&demo);
+    let mut tl = Timeline::build(&demo);
     let name = demo_path
         .file_stem()
         .map_or_else(|| "demo".to_string(), |s| s.to_string_lossy().into_owned());
@@ -94,7 +94,7 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
         chapter_name,
         pre_roll,
         mut events,
-    } = prepare(&demo, &tl, &data)?;
+    } = prepare(&demo, &mut tl, &data)?;
     let player = tl.player().ok_or("the demo has no player puppet")?;
     let idle = PlayInput::default();
     // The original only streams an enemy while it is relevant to the recorder (within its model's
@@ -289,7 +289,7 @@ pub(crate) struct Prepared {
 ///
 /// # Errors
 /// When the demo has no world or player, or the level cannot be read or loaded.
-pub(crate) fn prepare(demo: &Demo, tl: &Timeline, data: &Path) -> Result<Prepared, String> {
+pub(crate) fn prepare(demo: &Demo, tl: &mut Timeline, data: &Path) -> Result<Prepared, String> {
     let world = demo
         .world()
         .ok_or("the demo has no connect response")?
@@ -307,6 +307,7 @@ pub(crate) fn prepare(demo: &Demo, tl: &Timeline, data: &Path) -> Result<Prepare
     session
         .spawn_gameplay_entities(&wld_bytes)
         .map_err(|e| format!("{world}: entities: {e}"))?;
+    resolve_placed_puppets(tl, session.gameplay());
     session.resolve_enemy_attacks(&vfs);
     session.resolve_kill_scores(&vfs);
     session.resolve_macro_files(&vfs);
@@ -367,6 +368,40 @@ pub(crate) fn prepare(demo: &Demo, tl: &Timeline, data: &Path) -> Result<Prepare
         pre_roll,
         events,
     })
+}
+
+/// A placed puppet the original streamed in the join snapshot is sent as its level entity id alone
+/// (`docs/re/demo-format.md`: an empty create body, since every member equals the level file's):
+/// no parameter file and no position. Give each its parameter file and placement from our copy of
+/// the level, by that id (the placed entity's `CEntity.1`), so it counts with the other enemies
+/// and is drawn where it stands. `Demo_0001`'s two such puppets are the plasma turrets next to the
+/// start. Returns how many were resolved.
+fn resolve_placed_puppets(tl: &mut Timeline, world: &ss2_game::entities::GameplayWorld) -> usize {
+    let mut resolved = 0;
+    for e in &mut tl.entities {
+        let (Some(level_id), None) = (e.level_id, &e.params) else {
+            continue;
+        };
+        if !e.class_code.is_some_and(ss2_format_dem::classes::is_puppet) {
+            continue;
+        }
+        let Some(ours) = world.alive_puppets().find(|p| {
+            matches!(
+                world.model().get(p.entity, "serial"),
+                Ok(ss2_sim::PropertyValue::U32(serial)) if serial == level_id
+            )
+        }) else {
+            continue;
+        };
+        e.params = ours.params_path.clone();
+        let at = ours.position.to_array();
+        e.state.position = at.map(Some);
+        if e.track.is_empty() {
+            e.track.push((e.created_at, at));
+        }
+        resolved += 1;
+    }
+    resolved
 }
 
 /// The original's enemies that died in `(since, until]`: kill our nearest live enemy of the same
