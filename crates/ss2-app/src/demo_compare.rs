@@ -28,10 +28,10 @@ use ss2_world::collision::build_static;
 use ss2_world::load::{LoadOptions, load_level};
 
 /// The longest step our session takes at once; a longer gap in the demo is split.
-const MAX_DT: f32 = 1.0 / 30.0;
+pub(crate) const MAX_DT: f32 = 1.0 / 30.0;
 
 /// Which side a puppet is on, from its parameter file path (the same folders the timeline uses).
-fn role_of(params: Option<&str>) -> Role {
+pub(crate) fn role_of(params: Option<&str>) -> Role {
     match params {
         Some(p)
             if ["/Enemies/", "/Turrets/", "/Bosses/", "/Vehicles/"]
@@ -45,14 +45,14 @@ fn role_of(params: Option<&str>) -> Role {
     }
 }
 
-fn short(params: Option<&str>) -> String {
+pub(crate) fn short(params: Option<&str>) -> String {
     let p = params.unwrap_or("?");
     let file = p.rsplit(['/', '\\']).next().unwrap_or(p);
     file.strip_suffix(".ep").unwrap_or(file).to_string()
 }
 
 /// A `Time` value in seconds.
-fn to_seconds(t: i64) -> f64 {
+pub(crate) fn to_seconds(t: i64) -> f64 {
     t as f64 / ss2_format_dem::TIME_UNITS_PER_SECOND
 }
 
@@ -77,11 +77,7 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
     };
     let bytes = std::fs::read(demo_path).map_err(|e| format!("{}: {e}", demo_path.display()))?;
     let demo = Demo::from_bytes(&bytes).map_err(|e| format!("{}: {e}", demo_path.display()))?;
-    let tl = Timeline::build(&demo);
-    let world = demo
-        .world()
-        .ok_or("the demo has no connect response")?
-        .to_string();
+    let mut tl = Timeline::build(&demo);
     let name = demo_path
         .file_stem()
         .map_or_else(|| "demo".to_string(), |s| s.to_string_lossy().into_owned());
@@ -91,71 +87,16 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
     );
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
 
-    let vfs = ss2_vfs::mount_install(&data).map_err(|e| e.to_string())?;
-    let wld = VfsPath::new(&world).map_err(|e| e.to_string())?;
-    let wld_bytes = vfs.read(&wld).map_err(|e| format!("{world}: {e}"))?;
-    let options = LoadOptions {
-        max_texture_size: 4,
-    };
-    let scene =
-        load_level(&vfs, &wld, &options, &mut |_| {}).map_err(|e| format!("{world}: {e}"))?;
-    let physics = build_static(&scene).map_err(|e| format!("{world}: collision: {e}"))?;
-    let mut session = PlaySession::new(Arc::new(scene), physics);
-    session
-        .spawn_gameplay_entities(&wld_bytes)
-        .map_err(|e| format!("{world}: entities: {e}"))?;
-    session.resolve_enemy_attacks(&vfs);
-    session.resolve_kill_scores(&vfs);
-    session.resolve_macro_files(&vfs);
-    session.respawn();
-    session.gameplay_mut().set_event_log(true);
-    let mut events = String::from(
-        "t_s,event,object
-",
-    );
-
+    let Prepared {
+        vfs: _,
+        world,
+        mut session,
+        chapter_name,
+        pre_roll,
+        mut events,
+    } = prepare(&demo, &mut tl, &data)?;
     let player = tl.player().ok_or("the demo has no player puppet")?;
-    // The demo does not say which chapter the original was playing; its player starts the
-    // recording next to that chapter's start point, so the chapter nearest the player's first
-    // recorded position stands for it (all three shipped demos: within 40 units of one chapter,
-    // and much farther from every other).
-    let first_position = tl
-        .step_times
-        .iter()
-        .find_map(|&t| player.position_at(t))
-        .map(Vec3::from);
-    let chapter = first_position.and_then(|p| {
-        let world = session.gameplay();
-        world
-            .chapter_chain()
-            .into_iter()
-            .filter_map(|c| Some((c, (world.chapter_position(c)? - p).length())))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(c, _)| c)
-    });
-    let chapter_name = chapter.map(|c| {
-        session.gameplay_mut().set_start_chapter(c);
-        session.gameplay().entity_name(c).unwrap_or("?").to_string()
-    });
-    // The pre-roll: the original had already run its level for the join snapshot's time when the
-    // recording started, and what its player did then is not in the demo. Our player walks a
-    // straight line from the chapter's start to the first recorded position over that time, so
-    // the detector areas on the way fire and the enemies they start are there at the first step.
     let idle = PlayInput::default();
-    let pre_roll = to_seconds(tl.start_time) as f32;
-    if let (Some(c), Some(to)) = (chapter, first_position)
-        && pre_roll > 0.0
-    {
-        let from = session.gameplay().chapter_position(c).unwrap_or(to);
-        let mut done = 0.0f32;
-        while done < pre_roll {
-            let step = (pre_roll - done).min(MAX_DT);
-            done += step;
-            session.teleport(from.lerp(to, done / pre_roll));
-            session.update(&idle, step);
-            log_events(&mut session, &mut events, f64::from(done - pre_roll));
-        }
-    }
     // The original only streams an enemy while it is relevant to the recorder (within its model's
     // cull distance, `docs/re/replication.md` 3.5): the farthest an enemy was ever seen from the
     // player stands in for that distance on our side.
@@ -168,7 +109,7 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
     let mut ours: Vec<Ours> = Vec::new();
     let mut index = BTreeMap::new();
     let mut steps = String::from(
-        "t_s,orig_x,orig_y,orig_z,our_x,our_y,our_z,our_drop,orig_enemies_alive,our_enemies_alive,orig_npcs_alive,our_npcs_alive,orig_enemies_appeared,our_enemies_appeared,our_health\n",
+        "t_s,orig_x,orig_y,orig_z,our_x,our_y,our_z,our_drop,orig_enemies_alive,our_enemies_alive,orig_npcs_alive,our_npcs_alive,orig_enemies_appeared,our_enemies_appeared,our_health,our_enemies_in_range,orig_health,orig_armor\n",
     );
     let mut prev_t = tl.step_times.first().copied().unwrap_or(tl.start_time);
     let mut placed: Option<[f32; 3]> = None;
@@ -237,7 +178,7 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
         let o = placed.unwrap_or([f32::NAN; 3]);
         let _ = writeln!(
             steps,
-            "{secs:.4},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{drop:.3},{},{},{},{},{appeared_orig},{appeared_ours},{:.1},{in_range}",
+            "{secs:.4},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{drop:.3},{},{},{},{},{appeared_orig},{appeared_ours},{:.1},{in_range},{},{}",
             o[0],
             o[1],
             o[2],
@@ -249,6 +190,8 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
             tl.alive_count(Role::Npc, t),
             count(Role::Npc),
             session.health(),
+            player.health_at(t).map_or(String::new(), |h| h.to_string()),
+            player.armor_at(t).unwrap_or(0),
         );
     }
 
@@ -322,11 +265,154 @@ Our level was started at chapter `{chapter}` (the chapter nearest the original p
     Ok(report)
 }
 
+/// What [`prepare`] sets up: the level of a demo loaded and run up to the recording's first step, the
+/// way `--demo-compare` and `--demo-view` both start.
+pub(crate) struct Prepared {
+    /// The mounted install (the viewer loads puppet models from it).
+    pub vfs: Box<dyn Vfs + Send + Sync>,
+    /// The demo's world path.
+    pub world: String,
+    /// Our session, with gameplay entities, enemy attacks, kill scores and level scripts, started at
+    /// the chapter the original was playing and rolled forward to the recording's first step.
+    pub session: PlaySession,
+    /// The chapter the level was started at.
+    pub chapter_name: Option<String>,
+    /// How many seconds the original had run before the recording (our session ran as long).
+    pub pre_roll: f32,
+    /// The named events our scripts received during the pre-roll (`our_events.csv` rows).
+    pub events: String,
+}
+
+/// Load the demo's level into a [`PlaySession`], start it at the chapter nearest the original player's
+/// first position and run the pre-roll (see the module docs and the report text for why).
+///
+/// # Errors
+/// When the demo has no world or player, or the level cannot be read or loaded.
+pub(crate) fn prepare(demo: &Demo, tl: &mut Timeline, data: &Path) -> Result<Prepared, String> {
+    let world = demo
+        .world()
+        .ok_or("the demo has no connect response")?
+        .to_string();
+    let vfs = ss2_vfs::mount_install(data).map_err(|e| e.to_string())?;
+    let wld = VfsPath::new(&world).map_err(|e| e.to_string())?;
+    let wld_bytes = vfs.read(&wld).map_err(|e| format!("{world}: {e}"))?;
+    let options = LoadOptions {
+        max_texture_size: 4,
+    };
+    let scene =
+        load_level(&vfs, &wld, &options, &mut |_| {}).map_err(|e| format!("{world}: {e}"))?;
+    let physics = build_static(&scene).map_err(|e| format!("{world}: collision: {e}"))?;
+    let mut session = PlaySession::new(Arc::new(scene), physics);
+    session
+        .spawn_gameplay_entities(&wld_bytes)
+        .map_err(|e| format!("{world}: entities: {e}"))?;
+    resolve_placed_puppets(tl, session.gameplay());
+    session.resolve_enemy_attacks(&vfs);
+    session.resolve_kill_scores(&vfs);
+    session.resolve_macro_files(&vfs);
+    session.respawn();
+    session.gameplay_mut().set_event_log(true);
+    let mut events = String::from(
+        "t_s,event,object
+",
+    );
+
+    let player = tl.player().ok_or("the demo has no player puppet")?;
+    // The demo does not say which chapter the original was playing; its player starts the
+    // recording next to that chapter's start point, so the chapter nearest the player's first
+    // recorded position stands for it (all three shipped demos: within 40 units of one chapter,
+    // and much farther from every other).
+    let first_position = tl
+        .step_times
+        .iter()
+        .find_map(|&t| player.position_at(t))
+        .map(Vec3::from);
+    let chapter = first_position.and_then(|p| {
+        let world = session.gameplay();
+        world
+            .chapter_chain()
+            .into_iter()
+            .filter_map(|c| Some((c, (world.chapter_position(c)? - p).length())))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(c, _)| c)
+    });
+    let chapter_name = chapter.map(|c| {
+        session.gameplay_mut().set_start_chapter(c);
+        session.gameplay().entity_name(c).unwrap_or("?").to_string()
+    });
+    // The pre-roll: the original had already run its level for the join snapshot's time when the
+    // recording started, and what its player did then is not in the demo. Our player walks a
+    // straight line from the chapter's start to the first recorded position over that time, so
+    // the detector areas on the way fire and the enemies they start are there at the first step.
+    let idle = PlayInput::default();
+    let pre_roll = to_seconds(tl.start_time) as f32;
+    if let (Some(c), Some(to)) = (chapter, first_position)
+        && pre_roll > 0.0
+    {
+        let from = session.gameplay().chapter_position(c).unwrap_or(to);
+        let mut done = 0.0f32;
+        while done < pre_roll {
+            let step = (pre_roll - done).min(MAX_DT);
+            done += step;
+            session.teleport(from.lerp(to, done / pre_roll));
+            session.update(&idle, step);
+            log_events(&mut session, &mut events, f64::from(done - pre_roll));
+        }
+    }
+    Ok(Prepared {
+        vfs: Box::new(vfs),
+        world,
+        session,
+        chapter_name,
+        pre_roll,
+        events,
+    })
+}
+
+/// A placed puppet the original streamed in the join snapshot is sent as its level entity id alone
+/// (`docs/re/demo-format.md`: an empty create body, since every member equals the level file's):
+/// no parameter file and no position. Give each its parameter file and placement from our copy of
+/// the level, by that id (the placed entity's `CEntity.1`), so it counts with the other enemies
+/// and is drawn where it stands. `Demo_0001`'s two such puppets are the plasma turrets next to the
+/// start. Returns how many were resolved.
+fn resolve_placed_puppets(tl: &mut Timeline, world: &ss2_game::entities::GameplayWorld) -> usize {
+    let mut resolved = 0;
+    for e in &mut tl.entities {
+        let (Some(level_id), None) = (e.level_id, &e.params) else {
+            continue;
+        };
+        if !e.class_code.is_some_and(ss2_format_dem::classes::is_puppet) {
+            continue;
+        }
+        let Some(ours) = world.alive_puppets().find(|p| {
+            matches!(
+                world.model().get(p.entity, "serial"),
+                Ok(ss2_sim::PropertyValue::U32(serial)) if serial == level_id
+            )
+        }) else {
+            continue;
+        };
+        e.params = ours.params_path.clone();
+        let at = ours.position.to_array();
+        e.state.position = at.map(Some);
+        if e.track.is_empty() {
+            e.track.push((e.created_at, at));
+        }
+        resolved += 1;
+    }
+    resolved
+}
+
 /// The original's enemies that died in `(since, until]`: kill our nearest live enemy of the same
 /// parameter file to where each died. The replay never shoots, and level scripts count kills
 /// (`On (20 times (event(Spawner.OneKilled)))`), so without this every kill-driven spawn of the
 /// original is missing. Returns how many were mirrored.
-fn mirror_deaths(session: &mut PlaySession, tl: &Timeline, since: i64, until: i64) -> usize {
+pub(crate) fn mirror_deaths(
+    session: &mut PlaySession,
+    tl: &Timeline,
+    since: i64,
+    until: i64,
+) -> usize {
     let mut mirrored = 0;
     for e in tl.puppets().filter(|e| e.role() == Role::Enemy) {
         let Some(died) = e.died_at.filter(|&d| d > since && d <= until) else {
@@ -365,7 +451,7 @@ fn mirror_deaths(session: &mut PlaySession, tl: &Timeline, since: i64, until: i6
 }
 
 /// Append the named events our scripts received since the last call to `events` at time `secs`.
-fn log_events(session: &mut PlaySession, events: &mut String, secs: f64) {
+pub(crate) fn log_events(session: &mut PlaySession, events: &mut String, secs: f64) {
     for (event, object) in session.gameplay_mut().take_event_log() {
         let world = session.gameplay();
         let name = object.map_or_else(String::new, |o| {
@@ -406,6 +492,95 @@ fn scripts_section(world: &ss2_game::entities::GameplayWorld) -> String {
         );
     }
     r
+}
+
+/// What happened to the player's health on one side, from a per-step series `(time, health, armour)`.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Vitals {
+    /// First and last health seen.
+    pub first: Option<f64>,
+    pub last: Option<f64>,
+    /// The lowest health seen.
+    pub lowest: Option<f64>,
+    /// The sum of every drop of health between two steps (a rise, a pickup or a respawn, is not subtracted).
+    pub health_lost: f64,
+    /// The sum of every drop of armour between two steps.
+    pub armor_lost: f64,
+    /// The highest armour seen.
+    pub armor_peak: f64,
+    /// When health first dropped.
+    pub first_hit: Option<f64>,
+    /// How many times health went from above 0 to 0 or less.
+    pub deaths: u32,
+}
+
+/// Fold a series of `(time, health, armour)` into [`Vitals`]; a step without a health (the original had not sent one
+/// yet) is skipped.
+pub(crate) fn vitals_of(series: impl IntoIterator<Item = (f64, Option<f64>, f64)>) -> Vitals {
+    let mut v = Vitals::default();
+    let mut prev: Option<(f64, f64)> = None;
+    for (t, health, armor) in series {
+        let Some(health) = health else { continue };
+        v.first.get_or_insert(health);
+        v.last = Some(health);
+        v.lowest = Some(v.lowest.map_or(health, |l| l.min(health)));
+        v.armor_peak = v.armor_peak.max(armor);
+        if let Some((ph, pa)) = prev {
+            if health < ph {
+                v.health_lost += ph - health;
+                v.first_hit.get_or_insert(t);
+            }
+            if armor < pa {
+                v.armor_lost += pa - armor;
+                v.first_hit.get_or_insert(t);
+            }
+            if ph > 0.0 && health <= 0.0 {
+                v.deaths += 1;
+            }
+        }
+        prev = Some((health, armor));
+    }
+    v
+}
+
+fn describe_vitals(side: &str, v: &Vitals) -> String {
+    let (Some(first), Some(last), Some(lowest)) = (v.first, v.last, v.lowest) else {
+        return format!(
+            "- {side}: no health recorded.
+"
+        );
+    };
+    let hit = v.first_hit.map_or("never hurt".to_string(), |t| {
+        format!("first hurt at {t:.2} s")
+    });
+    format!(
+        "- {side}: health {first:.0} to {last:.0} (lowest {lowest:.0}); **damage taken {:.0}** health and {:.0} armour (armour peak {:.0}); {hit}; health reached 0 {} time(s).
+",
+        v.health_lost, v.armor_lost, v.armor_peak, v.deaths
+    )
+}
+
+/// The player section of the report: damage taken on each side, from the per-step table's health columns.
+fn player_section(steps: &str) -> String {
+    let mut original = Vec::new();
+    let mut ours = Vec::new();
+    for line in steps.lines().skip(1) {
+        let c: Vec<&str> = line.split(',').collect();
+        let t: f64 = c.first().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        let num = |i: usize| c.get(i).and_then(|v| v.parse::<f64>().ok());
+        original.push((t, num(16), num(17).unwrap_or(0.0)));
+        ours.push((t, num(14), 0.0));
+    }
+    format!(
+        "
+## Player
+
+Health over the recording (the original's from the demo's player puppet, ours from our session while the player never fires and enemies attack it):
+
+{}{}",
+        describe_vitals("Original", &vitals_of(original)),
+        describe_vitals("Ours", &vitals_of(ours)),
+    )
 }
 
 /// The report: totals, the enemy types on each side, and the first divergences.
@@ -588,9 +763,68 @@ fn report(
     if !only_ours.is_empty() {
         let _ = writeln!(r, "- Only in ours: {}.", only_ours.join(", "));
     }
+    r.push_str(&player_section(steps));
     let _ = writeln!(
         r,
         "\nFiles: `steps.csv` (one row per original step), `original_entities.csv`, `our_entities.csv`."
     );
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn damage_taken_sums_the_drops_and_counts_deaths() {
+        let v = vitals_of([
+            (0.0, Some(100.0), 20.0),
+            (1.0, Some(80.0), 20.0),
+            (2.0, Some(90.0), 0.0),
+            (3.0, Some(40.0), 0.0),
+            (4.0, Some(0.0), 0.0),
+            (5.0, Some(100.0), 0.0),
+            (6.0, None, 0.0),
+        ]);
+        assert_eq!(v.first, Some(100.0));
+        assert_eq!(v.last, Some(100.0));
+        assert_eq!(v.lowest, Some(0.0));
+        assert_eq!(
+            v.health_lost,
+            20.0 + 50.0 + 40.0,
+            "a rise is not subtracted"
+        );
+        assert_eq!(v.armor_lost, 20.0);
+        assert_eq!(v.armor_peak, 20.0);
+        assert_eq!(v.first_hit, Some(1.0));
+        assert_eq!(v.deaths, 1);
+        assert_eq!(vitals_of([]), Vitals::default());
+    }
+
+    #[test]
+    fn the_player_section_reads_both_sides_from_the_step_table() {
+        // columns 14 (ours) and 16, 17 (original); the rest are not read
+        let row = |t: f64, ours: f64, orig: &str, armor: f64| {
+            format!(
+                "{t},0,0,0,0,0,0,0,0,0,0,0,0,0,{ours},0,{orig},{armor}
+"
+            )
+        };
+        let mut steps = String::from(
+            "header
+",
+        );
+        steps += &row(0.0, 100.0, "100", 0.0);
+        steps += &row(1.0, 70.0, "100", 0.0);
+        steps += &row(2.0, 70.0, "75", 0.0);
+        let text = player_section(&steps);
+        assert!(text.contains("Original: health 100 to 75"), "{text}");
+        assert!(text.contains("damage taken 25"), "{text}");
+        assert!(text.contains("Ours: health 100 to 70"), "{text}");
+        assert!(text.contains("damage taken 30"), "{text}");
+        assert!(
+            text.contains("first hurt at 2.00 s") && text.contains("first hurt at 1.00 s"),
+            "{text}"
+        );
+    }
 }
