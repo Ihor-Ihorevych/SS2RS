@@ -98,7 +98,8 @@ impl MacroValue {
         }
     }
 
-    fn truthy(&self) -> bool {
+    /// Whether a script treats the value as true (`If`, `Wait`, an object condition).
+    pub(crate) fn truthy(&self) -> bool {
         match self {
             Self::Null => false,
             Self::Entity(e) => !e.is_null(),

@@ -1,0 +1,727 @@
+use ss2_core::math::Vec3;
+use ss2_sim::{EntityId, Record, RecordMember, RecordValue, Transform};
+
+use super::INSTAKILL_DAMAGE;
+use crate::entities::{GameplayWorld, player_entity_id};
+use crate::macros::{ActionOutcome, MacroValue};
+use crate::projectile::{DamageHit, DamageType, TargetId};
+
+fn puppet_at(id: u32, position: [f32; 3], health: i64) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(position)),
+        ..Record::new(id, "SLeggedCharacterEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text("Puppet".into()))
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(health))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(health))
+    .member("SPuppetEntity", "en_slArmor", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_slArmorMax", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
+}
+
+/// A puppet a spawner owns as its template (`SPuppetEntity.30` set): dormant, no runtime.
+fn template_at(id: u32, health: i64) -> Record {
+    puppet_at(id, [0.0, 0.0, 0.0], health).member(
+        "SPuppetEntity",
+        "30",
+        RecordValue::Ref(Some(999)),
+    )
+}
+
+fn static_model(id: u32, position: [f32; 3]) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(position)),
+        ..Record::new(id, "CStaticModelEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text("Model".into()))
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+}
+
+const NO_TURN: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+fn locator_at(
+    id: u32,
+    position: [f32; 3],
+    rotation: [f32; 4],
+    stretch: [f32; 3],
+    sphere: bool,
+) -> Record {
+    Record {
+        placement: Some(Transform {
+            rotation,
+            translation: position,
+        }),
+        ..Record::new(id, "SLocatorEntity")
+    }
+    .member(
+        "CEntityProperties",
+        "4",
+        RecordValue::Text("Locator".into()),
+    )
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member(
+        "CLocatorProperties",
+        "ep_bSphere",
+        RecordValue::Int(i64::from(sphere)),
+    )
+    .member(
+        "CLocatorProperties",
+        "ep_vStretch",
+        RecordValue::Struct(vec![
+            RecordMember::new("Vector3f", "1", RecordValue::Float(stretch[0].into())),
+            RecordMember::new("Vector3f", "2", RecordValue::Float(stretch[1].into())),
+            RecordMember::new("Vector3f", "3", RecordValue::Float(stretch[2].into())),
+        ]),
+    )
+}
+
+fn spawn(world: &mut GameplayWorld, records: &[Record]) -> Vec<EntityId> {
+    world
+        .spawn_records(records)
+        .entities
+        .iter()
+        .map(|&(_, e)| e.unwrap_or(EntityId::NULL))
+        .collect()
+}
+
+fn hit(amount: f32) -> DamageHit {
+    DamageHit {
+        amount,
+        damage_type: DamageType::from_raw(19),
+        dealer: TargetId(0),
+        direction: Vec3::ZERO,
+        point: Vec3::ZERO,
+    }
+}
+
+fn damage(world: &mut GameplayWorld, amount: f32) {
+    for t in world.damage_targets_mut() {
+        t.receive_damage(hit(amount));
+    }
+}
+
+fn call(
+    world: &mut GameplayWorld,
+    target: MacroValue,
+    name: &str,
+    args: &[MacroValue],
+) -> Option<MacroValue> {
+    world.call_macro_for_test(target, name, args)
+}
+
+fn e(id: EntityId) -> MacroValue {
+    MacroValue::Entity(id)
+}
+
+fn group(ids: &[EntityId]) -> MacroValue {
+    MacroValue::Entities(ids.to_vec())
+}
+
+fn ids4() -> [EntityId; 4] {
+    [100, 101, 102, 103].map(|i| EntityId::new(i, 0))
+}
+
+// ---- IsInside (the root cause of the 250 runtime misses) ---------------------------------
+
+#[test]
+fn is_inside_a_null_probe_is_false_not_unanswered() {
+    // `Player = GetClosestPlayer(DoorLocator, 10)` is NULL with nobody in range, and the call
+    // `DoorLocator.IsInside(Player)` then has to answer false, so the script takes its `else`.
+    let mut world = GameplayWorld::new();
+    let l = spawn(
+        &mut world,
+        &[locator_at(1, [0.0; 3], NO_TURN, [4.0; 3], false)],
+    )[0];
+    assert_eq!(
+        call(&mut world, e(l), "IsInside", &[MacroValue::Null]),
+        Some(MacroValue::Bool(false))
+    );
+    assert_eq!(
+        call(&mut world, e(l), "IsInside", &[]),
+        Some(MacroValue::Bool(false)),
+        "no argument at all is a null probe too"
+    );
+    // A handle that no longer resolves (a destroyed entity) is the same.
+    assert_eq!(
+        call(&mut world, e(l), "IsInside", &[e(EntityId::new(9_999, 3))]),
+        Some(MacroValue::Bool(false))
+    );
+}
+
+#[test]
+fn is_inside_still_has_no_answer_for_a_receiver_that_is_no_volume() {
+    let mut world = GameplayWorld::new();
+    let p = spawn(&mut world, &[puppet_at(1, [0.0; 3], 100)])[0];
+    assert_eq!(
+        call(&mut world, e(p), "IsInside", &[MacroValue::Null]),
+        None
+    );
+}
+
+#[test]
+fn is_inside_answers_for_any_entity_the_model_places_not_only_the_player() {
+    let mut world = GameplayWorld::new();
+    let ents = spawn(
+        &mut world,
+        &[
+            locator_at(1, [10.0, 0.0, 0.0], NO_TURN, [4.0; 3], false),
+            static_model(2, [11.0, 0.0, 0.0]),
+            static_model(3, [30.0, 0.0, 0.0]),
+        ],
+    );
+    assert_eq!(
+        call(&mut world, e(ents[0]), "IsInside", &[e(ents[1])]),
+        Some(MacroValue::Bool(true))
+    );
+    assert_eq!(
+        call(&mut world, e(ents[0]), "IsInside", &[e(ents[2])]),
+        Some(MacroValue::Bool(false))
+    );
+}
+
+#[test]
+fn a_box_locator_is_its_full_stretch_in_size_and_follows_its_rotation() {
+    let mut world = GameplayWorld::new();
+    // Stretch (4, 2, 2): half-extents (2, 1, 1). Turned a quarter turn about +Y the long axis
+    // lies along world z.
+    let s = std::f32::consts::FRAC_1_SQRT_2;
+    let ents = spawn(
+        &mut world,
+        &[
+            locator_at(1, [0.0; 3], NO_TURN, [4.0, 2.0, 2.0], false),
+            locator_at(2, [0.0; 3], [0.0, s, 0.0, s], [4.0, 2.0, 2.0], false),
+        ],
+    );
+    let inside = |l: EntityId, p: Vec3| world.locator_is_inside(l, p);
+    assert_eq!(inside(ents[0], Vec3::new(1.9, 0.9, 0.9)), Some(true));
+    assert_eq!(inside(ents[0], Vec3::new(2.1, 0.0, 0.0)), Some(false));
+    assert_eq!(inside(ents[0], Vec3::new(0.0, 1.1, 0.0)), Some(false));
+    assert_eq!(inside(ents[1], Vec3::new(0.0, 0.0, 1.9)), Some(true));
+    assert_eq!(inside(ents[1], Vec3::new(1.9, 0.0, 0.0)), Some(false));
+}
+
+#[test]
+fn a_sphere_locator_has_half_its_stretch_x_as_radius() {
+    let mut world = GameplayWorld::new();
+    let l = spawn(
+        &mut world,
+        &[locator_at(1, [0.0; 3], NO_TURN, [6.0, 1.0, 1.0], true)],
+    )[0];
+    assert_eq!(
+        world.locator_is_inside(l, Vec3::new(2.9, 0.0, 0.0)),
+        Some(true)
+    );
+    assert_eq!(
+        world.locator_is_inside(l, Vec3::new(2.5, 2.0, 0.0)),
+        Some(false)
+    );
+}
+
+#[test]
+fn a_door_script_takes_its_else_branch_when_nobody_is_near() {
+    use ss2_sim::wld_macro::{
+        BoolExpr, MacroBlock, MacroFunction, MacroHandler, MacroProgram, MacroStatement,
+        MacroVariant, ObjExpr,
+    };
+
+    let mut world = GameplayWorld::new();
+    let ents = spawn(
+        &mut world,
+        &[
+            locator_at(1, [0.0; 3], NO_TURN, [4.0; 3], false),
+            Record::new(2, "CMacroEntity"),
+            Record::new(3, "CWorldInfoEntity"),
+        ],
+    );
+    let assign = |v: i64| MacroStatement::Assign {
+        var: "Status".into(),
+        value: ObjExpr::Int(v),
+    };
+    // Every 0.1 s: `Player = WorldInfo.GetClosestPlayer(DoorLocator, 10)`;
+    // `If DoorLocator.IsInside(Player) { Status = 1 } else { Status = 2 }`.
+    let program = std::sync::Arc::new(MacroProgram {
+        functions: vec![MacroFunction {
+            name: "Main".into(),
+            class: String::new(),
+            body: MacroBlock {
+                id: 0,
+                statements: vec![MacroStatement::Wait(BoolExpr::False)],
+            },
+            handlers: vec![MacroHandler {
+                id: 1,
+                condition: BoolExpr::Every(Box::new(BoolExpr::Time(ObjExpr::Float(0.1)))),
+                body: MacroBlock {
+                    id: 2,
+                    statements: vec![
+                        MacroStatement::Assign {
+                            var: "Player".into(),
+                            value: ObjExpr::Call {
+                                object: Some(Box::new(ObjExpr::Var("WorldInfo".into()))),
+                                name: "GetClosestPlayer".into(),
+                                args: vec![
+                                    MacroVariant::Var("DoorLocator".into()),
+                                    MacroVariant::Int(10),
+                                ],
+                            },
+                        },
+                        MacroStatement::If {
+                            clauses: vec![(
+                                BoolExpr::Object(ObjExpr::Call {
+                                    object: Some(Box::new(ObjExpr::Var("DoorLocator".into()))),
+                                    name: "IsInside".into(),
+                                    args: vec![MacroVariant::Var("Player".into())],
+                                }),
+                                MacroBlock {
+                                    id: 3,
+                                    statements: vec![assign(1)],
+                                },
+                            )],
+                            otherwise: Some(MacroBlock {
+                                id: 4,
+                                statements: vec![assign(2)],
+                            }),
+                        },
+                    ],
+                },
+            }],
+        }],
+    });
+    world.add_macro_instance(
+        ents[1],
+        program,
+        "Main",
+        [
+            ("DoorLocator".to_string(), e(ents[0])),
+            ("WorldInfo".to_string(), e(ents[2])),
+        ]
+        .into(),
+    );
+    // The player is far: no closest player within 10, the probe is NULL, the answer false.
+    world.sync_player(0, Vec3::new(1.0e6, 0.0, 0.0), true, 100.0);
+    for _ in 0..30 {
+        world.think_triggers(1.0 / 60.0, Vec3::new(1.0e6, 0.0, 0.0));
+    }
+    assert_eq!(
+        world.macros().variable(0, "Status"),
+        Some(&MacroValue::Int(2))
+    );
+    assert!(
+        !world.macros().unsupported().contains_key("Call IsInside"),
+        "{:?}",
+        world.macros().unsupported()
+    );
+    // Step inside: the same script now finds the player and answers true.
+    world.sync_player(0, Vec3::new(1.0, 0.0, 0.0), true, 100.0);
+    for _ in 0..30 {
+        world.think_triggers(1.0 / 60.0, Vec3::new(1.0, 0.0, 0.0));
+    }
+    assert_eq!(
+        world.macros().variable(0, "Status"),
+        Some(&MacroValue::Int(1))
+    );
+}
+
+// ---- health ----------------------------------------------------------------------------------
+
+#[test]
+fn health_getters_read_a_live_puppet_and_follow_damage() {
+    let mut world = GameplayWorld::new();
+    let p = spawn(&mut world, &[puppet_at(1, [0.0; 3], 100)])[0];
+    assert_eq!(
+        call(&mut world, e(p), "macGetHealth", &[]),
+        Some(MacroValue::Int(100))
+    );
+    assert_eq!(
+        call(&mut world, e(p), "macGetNominalHealth", &[]),
+        Some(MacroValue::Int(100))
+    );
+    damage(&mut world, 30.0);
+    assert_eq!(
+        call(&mut world, e(p), "macGetHealth", &[]),
+        Some(MacroValue::Int(70))
+    );
+    assert_eq!(
+        call(&mut world, e(p), "macGetNominalHealth", &[]),
+        Some(MacroValue::Int(100)),
+        "nominal health does not move with damage"
+    );
+}
+
+#[test]
+fn a_puppet_with_a_sliver_of_health_is_still_at_least_one() {
+    let mut world = GameplayWorld::new();
+    let p = spawn(&mut world, &[puppet_at(1, [0.0; 3], 100)])[0];
+    world.puppets.get_mut(&p).unwrap().health = 0.25;
+    assert_eq!(world.script_health(p), Some(1));
+}
+
+#[test]
+fn health_of_a_dead_puppet_is_not_positive_before_and_after_it_is_removed() {
+    let mut world = GameplayWorld::new();
+    let p = spawn(&mut world, &[puppet_at(1, [0.0; 3], 50)])[0];
+    damage(&mut world, 80.0);
+    let dead = world.script_health(p).unwrap();
+    assert!(dead <= 0, "{dead}");
+    assert_eq!(world.sync_deaths(), 1);
+    // The handle no longer resolves: a null handle reads 0 for both.
+    assert_eq!(world.script_health(p), Some(0));
+    assert_eq!(world.script_nominal_health(p), Some(0));
+}
+
+#[test]
+fn a_hidden_puppet_still_reports_its_health() {
+    let mut world = GameplayWorld::new();
+    let p = spawn(&mut world, &[puppet_at(1, [0.0; 3], 80)])[0];
+    world.puppets.get_mut(&p).unwrap().hidden = true;
+    assert_eq!(world.script_health(p), Some(80));
+    assert_eq!(world.script_nominal_health(p), Some(80));
+}
+
+#[test]
+fn a_dormant_template_has_no_health_yet_but_its_records_nominal() {
+    let mut world = GameplayWorld::new();
+    let t = spawn(&mut world, &[template_at(1, 250)])[0];
+    assert_eq!(world.puppet_count(), 0, "dormant: no runtime");
+    assert_eq!(world.script_health(t), Some(0));
+    assert_eq!(world.script_nominal_health(t), Some(250));
+}
+
+#[test]
+fn the_player_answers_its_own_health_and_a_fixed_nominal() {
+    let mut world = GameplayWorld::new();
+    let pl = world.sync_player(0, Vec3::ZERO, true, 61.5);
+    assert_eq!(
+        call(&mut world, e(pl), "macGetHealth", &[]),
+        Some(MacroValue::Int(62))
+    );
+    assert_eq!(
+        call(&mut world, e(pl), "macGetNominalHealth", &[]),
+        Some(MacroValue::Int(100))
+    );
+}
+
+#[test]
+fn health_of_something_that_is_no_puppet_is_unanswered() {
+    let mut world = GameplayWorld::new();
+    let m = spawn(&mut world, &[static_model(1, [0.0; 3])])[0];
+    assert_eq!(call(&mut world, e(m), "macGetHealth", &[]), None);
+    assert_eq!(
+        call(&mut world, MacroValue::Null, "macGetHealth", &[]),
+        None
+    );
+}
+
+#[test]
+fn is_destroyed_of_a_puppet_is_not_alive() {
+    let mut world = GameplayWorld::new();
+    let ents = spawn(
+        &mut world,
+        &[puppet_at(1, [0.0; 3], 10), template_at(2, 10)],
+    );
+    let destroyed = |w: &mut GameplayWorld, id| call(w, e(id), "IsDestroyed", &[]);
+    assert_eq!(
+        destroyed(&mut world, ents[0]),
+        Some(MacroValue::Bool(false))
+    );
+    assert_eq!(destroyed(&mut world, ents[1]), Some(MacroValue::Bool(true)));
+    damage(&mut world, 99.0);
+    assert_eq!(destroyed(&mut world, ents[0]), Some(MacroValue::Bool(true)));
+}
+
+// ---- distance ---------------------------------------------------------------------------------
+
+#[test]
+fn distance_is_the_length_between_two_placements() {
+    let mut world = GameplayWorld::new();
+    let ents = spawn(
+        &mut world,
+        &[
+            puppet_at(1, [0.0, 0.0, 0.0], 10),
+            static_model(2, [3.0, 0.0, 4.0]),
+        ],
+    );
+    let dist = |w: &mut GameplayWorld, a, b| call(w, MacroValue::Null, "macGetDistance", &[a, b]);
+    assert_eq!(
+        dist(&mut world, e(ents[0]), e(ents[1])),
+        Some(MacroValue::Float(5.0))
+    );
+    let pl = world.sync_player(0, Vec3::new(0.0, 12.0, 0.0), true, 100.0);
+    assert_eq!(
+        dist(&mut world, e(ents[0]), e(pl)),
+        Some(MacroValue::Float(12.0))
+    );
+}
+
+#[test]
+fn distance_with_a_null_or_vanished_handle_is_minus_one() {
+    let mut world = GameplayWorld::new();
+    let p = spawn(&mut world, &[puppet_at(1, [0.0; 3], 10)])[0];
+    let dist = |w: &mut GameplayWorld, a, b| call(w, MacroValue::Null, "macGetDistance", &[a, b]);
+    let none = Some(MacroValue::Float(-1.0));
+    assert_eq!(dist(&mut world, e(p), MacroValue::Null), none);
+    assert_eq!(dist(&mut world, MacroValue::Null, e(p)), none);
+    assert_eq!(dist(&mut world, e(p), e(EntityId::new(7_777, 1))), none);
+    assert_eq!(
+        call(&mut world, MacroValue::Null, "macGetDistance", &[]),
+        none
+    );
+}
+
+// ---- groups -----------------------------------------------------------------------------------
+
+#[test]
+fn group_count_index_member_and_membership() {
+    let mut world = GameplayWorld::new();
+    let [a, b, c, _] = ids4();
+    let g = group(&[a, b, c]);
+    let q = |w: &mut GameplayWorld, name: &str, args: &[MacroValue]| {
+        call(w, MacroValue::Null, name, args)
+    };
+    let int = |i| Some(MacroValue::Int(i));
+    assert_eq!(
+        q(&mut world, "macGetMembersCount", std::slice::from_ref(&g)),
+        int(3)
+    );
+    assert_eq!(q(&mut world, "macGetMembersCount", &[e(a)]), int(1));
+    assert_eq!(
+        q(&mut world, "macGetMembersCount", &[MacroValue::Null]),
+        int(0)
+    );
+    assert_eq!(q(&mut world, "macGetMembersCount", &[group(&[])]), int(0));
+    assert_eq!(
+        q(&mut world, "macGetMemberIndex", &[g.clone(), e(c)]),
+        int(2)
+    );
+    assert_eq!(
+        q(
+            &mut world,
+            "macGetMemberIndex",
+            &[g.clone(), e(EntityId::new(5, 0))]
+        ),
+        int(-1)
+    );
+    assert_eq!(
+        q(&mut world, "macIsMember", &[g.clone(), e(b)]),
+        Some(MacroValue::Bool(true))
+    );
+    assert_eq!(
+        q(&mut world, "macIsMember", &[g.clone(), MacroValue::Null]),
+        Some(MacroValue::Bool(false))
+    );
+    assert_eq!(
+        q(&mut world, "macGetMember", &[g.clone(), MacroValue::Int(1)]),
+        Some(e(b))
+    );
+    assert_eq!(
+        q(&mut world, "macGetMember", &[g.clone(), MacroValue::Int(3)]),
+        Some(MacroValue::Null)
+    );
+    assert_eq!(
+        q(&mut world, "macGetMember", &[g, MacroValue::Int(-1)]),
+        Some(MacroValue::Null)
+    );
+}
+
+#[test]
+fn adding_to_a_group_skips_what_it_already_holds() {
+    let mut world = GameplayWorld::new();
+    let [a, b, c, d] = ids4();
+    let add = |w: &mut GameplayWorld, x, y| call(w, MacroValue::Null, "macAddToGroup", &[x, y]);
+    assert_eq!(
+        add(&mut world, group(&[a, b]), group(&[b, c, d])),
+        Some(group(&[a, b, c, d]))
+    );
+    assert_eq!(add(&mut world, MacroValue::Null, e(a)), Some(group(&[a])));
+    assert_eq!(add(&mut world, e(a), e(a)), Some(group(&[a])));
+    assert_eq!(
+        add(&mut world, group(&[a]), MacroValue::Null),
+        Some(group(&[a]))
+    );
+}
+
+#[test]
+fn removing_from_a_group_moves_the_last_member_into_the_hole() {
+    let mut world = GameplayWorld::new();
+    let [a, b, c, d] = ids4();
+    let remove =
+        |w: &mut GameplayWorld, x, y| call(w, MacroValue::Null, "macRemoveFromGroup", &[x, y]);
+    // The original's own removal order: `[a, b, c, d] - b` is `[a, d, c]`, not `[a, c, d]`.
+    assert_eq!(
+        remove(&mut world, group(&[a, b, c, d]), e(b)),
+        Some(group(&[a, d, c]))
+    );
+    assert_eq!(
+        remove(&mut world, group(&[a, b, c, d]), e(d)),
+        Some(group(&[a, b, c]))
+    );
+    assert_eq!(
+        remove(&mut world, group(&[a, b, c, d]), group(&[a, b])),
+        Some(group(&[d, c]))
+    );
+    assert_eq!(
+        remove(&mut world, group(&[a, b]), e(c)),
+        Some(group(&[a, b])),
+        "absent: unchanged"
+    );
+    assert_eq!(remove(&mut world, e(a), e(a)), Some(group(&[])));
+    assert_eq!(remove(&mut world, MacroValue::Null, e(a)), Some(group(&[])));
+}
+
+// ---- BeInvulnerable ---------------------------------------------------------------------------
+
+#[test]
+fn an_invulnerable_puppet_ignores_hits_except_an_instant_kill() {
+    let mut world = GameplayWorld::new();
+    let p = spawn(&mut world, &[puppet_at(1, [0.0; 3], 100)])[0];
+    assert_eq!(
+        world.action_for_test(e(p), "BeInvulnerable", &[]),
+        ActionOutcome::Done
+    );
+    assert!(world.puppets[&p].invulnerable, "no argument is on");
+    damage(&mut world, 60.0);
+    assert_eq!(world.script_health(p), Some(100));
+    assert_eq!(
+        world.action_for_test(e(p), "BeInvulnerable", &[MacroValue::Int(0)]),
+        ActionOutcome::Done
+    );
+    assert!(!world.puppets[&p].invulnerable);
+    damage(&mut world, 60.0);
+    assert_eq!(world.script_health(p), Some(40));
+    world.action_for_test(e(p), "BeInvulnerable", &[MacroValue::Int(1)]);
+    damage(&mut world, 30.0);
+    assert_eq!(world.script_health(p), Some(40));
+    damage(&mut world, INSTAKILL_DAMAGE);
+    assert!(world.script_health(p).unwrap() <= 0);
+}
+
+#[test]
+fn be_invulnerable_is_taken_by_a_template_and_refused_for_other_classes() {
+    let mut world = GameplayWorld::new();
+    let ents = spawn(&mut world, &[template_at(1, 10), static_model(2, [0.0; 3])]);
+    assert_eq!(
+        world.action_for_test(e(ents[0]), "BeInvulnerable", &[]),
+        ActionOutcome::Done
+    );
+    assert_eq!(
+        world.action_for_test(e(ents[1]), "BeInvulnerable", &[]),
+        ActionOutcome::Unsupported
+    );
+}
+
+// ---- ReportDamage -----------------------------------------------------------------------------
+
+fn damaged_events(world: &mut GameplayWorld) -> Vec<(String, Option<EntityId>)> {
+    world.set_event_log(true);
+    world.think_triggers(1.0 / 60.0, Vec3::new(1.0e6, 0.0, 0.0));
+    world
+        .take_event_log()
+        .into_iter()
+        .filter(|(n, _)| n == "Damaged")
+        .collect()
+}
+
+#[test]
+fn report_damage_arms_a_one_shot_damaged_event() {
+    let mut world = GameplayWorld::new();
+    let p = spawn(&mut world, &[puppet_at(1, [0.0; 3], 100)])[0];
+    // Not armed: a hit sends nothing.
+    damage(&mut world, 5.0);
+    assert!(damaged_events(&mut world).is_empty());
+    // Armed: the next hit that takes health sends one event, then it is disarmed.
+    assert_eq!(
+        world.action_for_test(e(p), "ReportDamage", &[]),
+        ActionOutcome::Done
+    );
+    damage(&mut world, 5.0);
+    assert_eq!(
+        damaged_events(&mut world),
+        vec![("Damaged".to_string(), Some(p))]
+    );
+    damage(&mut world, 5.0);
+    assert!(damaged_events(&mut world).is_empty(), "one-shot");
+}
+
+#[test]
+fn report_damage_ignores_a_heal_a_graze_of_nothing_and_an_ignored_hit() {
+    let mut world = GameplayWorld::new();
+    let p = spawn(&mut world, &[puppet_at(1, [0.0; 3], 100)])[0];
+    world.action_for_test(e(p), "ReportDamage", &[]);
+    damage(&mut world, 0.0);
+    damage(&mut world, -5.0);
+    assert!(damaged_events(&mut world).is_empty());
+    world.action_for_test(e(p), "BeInvulnerable", &[]);
+    damage(&mut world, 10.0);
+    assert!(
+        damaged_events(&mut world).is_empty(),
+        "an invulnerable puppet took nothing"
+    );
+    world.action_for_test(e(p), "BeInvulnerable", &[MacroValue::Int(0)]);
+    damage(&mut world, 10.0);
+    assert_eq!(damaged_events(&mut world).len(), 1, "still armed");
+}
+
+#[test]
+fn report_damage_on_a_static_model_is_recorded_and_other_classes_refuse_it() {
+    let mut world = GameplayWorld::new();
+    let ents = spawn(
+        &mut world,
+        &[
+            static_model(1, [0.0; 3]),
+            locator_at(2, [0.0; 3], NO_TURN, [1.0; 3], false),
+        ],
+    );
+    assert_eq!(
+        world.action_for_test(e(ents[0]), "ReportDamage", &[]),
+        ActionOutcome::Done
+    );
+    assert_eq!(world.damage_reports().collect::<Vec<_>>(), vec![ents[0]]);
+    assert_eq!(
+        world.action_for_test(e(ents[1]), "ReportDamage", &[]),
+        ActionOutcome::Unsupported
+    );
+}
+
+#[test]
+fn the_player_id_is_never_a_puppet_for_the_state_actions() {
+    let mut world = GameplayWorld::new();
+    world.sync_player(0, Vec3::ZERO, true, 100.0);
+    assert_eq!(
+        world.action_for_test(e(player_entity_id(0)), "BeInvulnerable", &[]),
+        ActionOutcome::Unsupported
+    );
+}
+
+// ---- determinism ------------------------------------------------------------------------------
+
+#[test]
+fn the_queries_are_deterministic_across_two_fresh_runs() {
+    fn run() -> Vec<Option<MacroValue>> {
+        let mut world = GameplayWorld::new();
+        let ents = spawn(
+            &mut world,
+            &[
+                puppet_at(1, [1.0, 2.0, 3.0], 100),
+                puppet_at(2, [4.0, 6.0, 3.0], 40),
+            ],
+        );
+        damage(&mut world, 7.0);
+        vec![
+            call(&mut world, e(ents[0]), "macGetHealth", &[]),
+            call(&mut world, e(ents[1]), "macGetNominalHealth", &[]),
+            call(
+                &mut world,
+                MacroValue::Null,
+                "macGetDistance",
+                &[e(ents[0]), e(ents[1])],
+            ),
+            call(
+                &mut world,
+                MacroValue::Null,
+                "macRemoveFromGroup",
+                &[group(&ents), e(ents[0])],
+            ),
+        ]
+    }
+    assert_eq!(run(), run());
+}

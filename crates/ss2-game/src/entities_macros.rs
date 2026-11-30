@@ -228,6 +228,10 @@ impl MacroHost for WorldHost<'_> {
         if let Some(outcome) = self.world.level_flow_action(&targets, name, args) {
             return outcome;
         }
+        // T09-076: `ReportDamage`/`BeInvulnerable` (`entities_queries` module docs).
+        if let Some(outcome) = self.world.state_action(&targets, name, args) {
+            return outcome;
+        }
         // T07-012: a door also owns a trigger area (its own detection hull, `spawn_records`
         // module docs), so it must be checked *before* the plain-detector branch below, or its
         // own `Open`/`Lock`/… commands would be misrouted into `detector_action` and refused.
@@ -336,23 +340,38 @@ impl MacroHost for WorldHost<'_> {
                     self.world.characters(class_name, alignment, from),
                 ))
             }
-            // `docs/re/mechanism-classes-triggers.md`'s own `CLocatorEntity::IsInside`
-            // (`crate::entities::LocatorVolume::contains` module docs on what is simplified); a
-            // target that is not a spawned locator falls back to the roadmap line's own framing
-            // of this call — "a player inside a detector or area" — testing against a *trigger
-            // area*'s own sphere instead (a pure spatial read either way: no touch/activation
-            // side effect, so it never changes `last_activator`).
+            // `CLocatorEntity::IsInside` (`crate::entities::LocatorVolume::contains` docs on what
+            // is simplified); a target that is not a spawned locator falls back to the roadmap
+            // line's own framing of this call, "a player inside a detector or area", testing
+            // against a *trigger area*'s own sphere instead (a pure spatial read either way: no
+            // touch/activation side effect, so it never changes `last_activator`).
+            //
+            // T09-076: the probed entity is whatever the script's variable holds, and the retail
+            // scripts probe with `GetClosestPlayer(locator, range)`'s result, which is **null
+            // whenever no player is in range** (nearly always). The original answers *false* for
+            // a handle that does not resolve; this host used to give "no answer", which is the
+            // 250 runtime-unsupported uses of the call (every one of them
+            // `Player = GetClosestPlayer(DoorLocator, 10); DoorLocator.IsInside(Player)`).
             "IsInside" => {
                 let target_id = target.entity()?;
-                let probe = args.first().and_then(MacroValue::entity)?;
-                let pos = self.world.entity_position(probe)?;
+                let area = self.world.triggers.area(target_id);
+                if !self.world.locators.contains_key(&target_id) && area.is_none() {
+                    return None;
+                }
+                let Some(pos) = args
+                    .first()
+                    .and_then(MacroValue::entity)
+                    .and_then(|probe| self.world.entity_position(probe))
+                else {
+                    return Some(MacroValue::Bool(false));
+                };
                 if let Some(inside) = self.world.locator_is_inside(target_id, pos) {
                     return Some(MacroValue::Bool(inside));
                 }
-                let area = self.world.triggers.area(target_id)?;
-                Some(MacroValue::Bool(area.contains(pos)))
+                Some(MacroValue::Bool(area?.contains(pos)))
             }
-            _ => None,
+            // T09-076: health getters, distance, group helpers (`entities_queries` module docs).
+            _ => self.world.query_call(target, name, args),
         }
     }
 }

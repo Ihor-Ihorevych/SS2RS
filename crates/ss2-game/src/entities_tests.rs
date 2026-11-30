@@ -1159,11 +1159,11 @@ fn spawning_a_locator_record_builds_a_volume_at_its_placement_and_recorded_stret
 fn is_inside_tests_a_box_locator_axis_by_axis_and_a_sphere_locator_by_distance() {
     let mut world = GameplayWorld::new();
     let report = world.spawn_records(&[
-        locator_record(1, [0.0, 0.0, 0.0], [2.0, 3.0, 4.0], false),
-        locator_record(2, [0.0, 0.0, 0.0], [2.0, 0.0, 0.0], true),
+        locator_record(1, [0.0, 0.0, 0.0], [4.0, 6.0, 8.0], false),
+        locator_record(2, [0.0, 0.0, 0.0], [4.0, 0.0, 0.0], true),
     ]);
     let (box_id, sphere_id) = (report.entities[0].1.unwrap(), report.entities[1].1.unwrap());
-    // Box: inside on every axis within its own half-extent, outside past any one of them.
+    // Box: inside on every axis within half its stretch, outside past any one of them.
     assert_eq!(
         world.locator_is_inside(box_id, Vec3::new(1.9, 2.9, 3.9)),
         Some(true)
@@ -1172,7 +1172,7 @@ fn is_inside_tests_a_box_locator_axis_by_axis_and_a_sphere_locator_by_distance()
         world.locator_is_inside(box_id, Vec3::new(2.1, 0.0, 0.0)),
         Some(false)
     );
-    // Sphere: by distance (radius 2, the stretch's own largest component), not per axis — this
+    // Sphere: by distance (radius 2, half the stretch's x), not per axis — this
     // point's own x (1.9) alone would pass an axis test, but its combined distance (about 2.15)
     // does not.
     assert_eq!(
@@ -1194,7 +1194,7 @@ fn is_inside_prefers_a_real_locator_over_the_trigger_area_fallback() {
     let report = world.spawn_records(&[locator_record(
         1,
         [0.0, 0.0, 0.0],
-        [10.0, 10.0, 10.0],
+        [20.0, 20.0, 20.0],
         false,
     )]);
     let locator_id = report.entities[0].1.unwrap();
@@ -3284,7 +3284,7 @@ mod macro_census {
 
     use ss2_sim::wld_macro::{BoolExpr, MacroBlock, MacroProgram, MacroStatement, ObjExpr};
 
-    const SUPPORTED_ACTIONS: [&str; 35] = [
+    const SUPPORTED_ACTIONS: [&str; 37] = [
         "Recharge",
         "Deactivate",
         "RegisterCustomDetection",
@@ -3325,8 +3325,11 @@ mod macro_census {
         "EnableEmitting",
         "DisableEmitting",
         "Terminate",
+        // T09-076 (puppets and static models):
+        "ReportDamage",
+        "BeInvulnerable",
     ];
-    const SUPPORTED_CALLS: [&str; 7] = [
+    const SUPPORTED_CALLS: [&str; 17] = [
         "GetLastActivator",
         // T09-072:
         "GetLastSpawned",
@@ -3336,6 +3339,18 @@ mod macro_census {
         "GetAllPlayersInRange",
         "GetCharacters",
         "IsInside",
+        // T09-076 (by name only: `IsDestroyed` also exists on static models, which this slice
+        // does not model):
+        "macGetHealth",
+        "macGetNominalHealth",
+        "macGetDistance",
+        "macGetMembersCount",
+        "macGetMemberIndex",
+        "macIsMember",
+        "macGetMember",
+        "macAddToGroup",
+        "macRemoveFromGroup",
+        "IsDestroyed",
     ];
 
     #[derive(Default)]
@@ -3667,23 +3682,43 @@ fn macro_scripts_over_the_campaign_load_boot_and_count_unsupported_commands() {
         eprintln!("T09-071: {kind} still unsupported at runtime: {n}");
         assert_eq!(n, 0, "{kind} should always be answered now");
     }
-    // `IsInside` is implemented and hand-tested (`GameplayWorld::locator_is_inside`/the trigger-
-    // area fallback) but, checked against the real install, this run's own count did not move
-    // (250 before and after this task, matching the roadmap line's own baseline): the campaign's
-    // own `IsInside` calls run 250 times across 5 s of script time from only 7 static call sites
-    // in 3 worlds (`level-logic-api.md`), so the receiver is reached every tick but still answers
-    // `None` — most likely because the probed *argument* (not the locator target, which resolves
-    // the same way a detector's own target already does) names an entity class this slice does
-    // not place at all (a `CMacroEntity`'s own bookkeeping handle, not a player/puppet/locator),
-    // so `GameplayWorld::entity_position` refuses it; not confirmed by reading further. Asserted
-    // as "no worse than the baseline" rather than progress, and the real cause is split off
-    // (`docs/roadmap/T09-gameplay.md`'s new follow-up line) rather than guessed at here.
-    let is_inside = runtime.get("Call IsInside").copied().unwrap_or(0);
-    eprintln!("T09-071: Call IsInside still unsupported at runtime: {is_inside}");
+    // T09-076: `IsInside` was 250 runtime-unsupported uses, all of them the same retail door
+    // script (`Player = GetClosestPlayer(DoorLocator, 10); DoorLocator.IsInside(Player)`) with the
+    // player far away, so the probe was NULL; the original answers false for a null handle.
+    // With the other query and state functions of `entities_queries` (health getters, distance,
+    // `BeInvulnerable`, the group helpers) none of them is left; 922 runtime-unsupported uses in
+    // all before this task, so the table now only holds what other tasks own (generic motors
+    // T07-058, animations T09-080, music T06-005, ...).
+    for kind in [
+        "Call IsInside",
+        "Call macGetHealth",
+        "Call macGetNominalHealth",
+        "Call macGetDistance",
+        "Call macGetMembersCount",
+        "Call macRemoveFromGroup",
+    ] {
+        let n = runtime.get(kind).copied().unwrap_or(0);
+        eprintln!("T09-076: {kind} still unsupported at runtime: {n}");
+        assert_eq!(n, 0, "{kind} should be answered now");
+    }
+    // `BeInvulnerable` is taken by every puppet; the one use left is on a script variable that is
+    // NULL when it runs (a `GetLastSpawned` before anything spawned), which has no entity to
+    // act on and stays counted.
+    let be_invulnerable = runtime.get("Action BeInvulnerable").copied().unwrap_or(0);
     assert!(
-        is_inside <= 260,
-        "IsInside should not regress from the roadmap line's own baseline of 250 ({is_inside})"
+        be_invulnerable <= 1,
+        "BeInvulnerable left over: {be_invulnerable}"
     );
+    // `ReportDamage` is taken by puppets and static models; what is left is the 4 uses on a class
+    // this engine does not place at all.
+    let report_damage = runtime.get("Action ReportDamage").copied().unwrap_or(0);
+    assert!(
+        report_damage <= 4,
+        "ReportDamage left over: {report_damage}"
+    );
+    let total: usize = runtime.values().sum();
+    eprintln!("T09-076: run-time unsupported total {total} (922 before)");
+    assert!(total <= 235, "run-time unsupported uses went up: {total}");
 }
 
 // ---- T07-012: mechanisms (doors and animated movers) --------------------------------------
