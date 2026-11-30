@@ -101,7 +101,22 @@ The schemes are attached by:
 - **The world info entity**: `CWorldInfoEntity.en_pmaShallowWater` → `ShallowWater.mat`.
 - **Animation events** (`ans.md`): the sound and effect events name scheme events by identifier (`ssae_idSound`); the link was not verified.
 
-The `.sca` and `.mas` classes (`CAnimationScheme`, `CMovingAnimationScheme`) are not specified here; they are the animation-side counterpart (which animation to play for a named event) and are left to T01-019/T01-029.
+### Animation schemes (`.sca`, `CSamCustomModelData.3`; read by T09-090 from the game module's own code and the data)
+
+An animation scheme maps the **animation term** a behaviour (`.cb` `SBAAnimation`) or a script (`PlayAnim`, `PlayAnimWait`, ...) asks for to a clip of the model. Layout (`misc-schema.md`): `CAnimationScheme.1` a list of `CAnimsInScheme` (`.1` the term, an `IDENT`; `.2` a list of `CWeightedAnimInScheme`: `.1` the weight, 1 in every retail alternative, `.2` the clip name, an `IDENT`) and `CAnimationScheme.2` the base scheme (a pointer, null in all but one of the retail `.sca` files). The model's own scheme is `CSamCustomModelData.3` of `CModelConfiguration.16`.
+
+Resolution, in the order the game module does it:
+
+1. The first scheme of the chain (the model's own, then its bases) that has the term decides. The term is compared as an identifier (here: exactly; no retail id needed the ignore-case fallback). A scheme without the term hands over to its base.
+2. A found term with one alternative gives it; with several, one is drawn by weight (a draw is made only when there is more than one alternative). A term whose list is empty, or an alternative that names no clip (Fido's `Wound` has one alternative with the empty identifier), counts as "no mapping".
+3. With no mapping, the term itself is the clip name.
+4. The name must be a clip of the model's animation host (any of its animation sets, the first match wins). If it is not, the game module reports "Can't find animation" and does not start the animation.
+
+A clip lasts `(last frame - first frame + 1) / fps` seconds (`ans.md`: `CAnimation.2`, `.3`, `.4`); the engine's own length function counts both end frames when asked to (every playing path asks), and answers a fixed fallback for an unknown clip.
+
+Counts over the retail install (`crates/ss2-game/tests/animation_schemes.rs`): the 82 `.cb` files name 11 distinct animation ids in 53 files; against the 91 models of the enemies that run them (110 model/id pairs), 100 resolve to a clip, 68 of them through a scheme term (48 with several alternatives) and 10 do not (Clown `Wound`, Fido and Gizmo `Jump`, FootballPlayer `BangingChest` and `Sight`, Spawner `Wound`, Witch (cauldron) `Threat`, ZombieSoldier `Body_MinigunStart` and `Sight`, Snowman `Wound` whose two alternatives are not in its sets): the original does not start those either. Clip lengths of the resolved ones: 0.53 s to 14.4 s, median 0.98 s.
+
+`CMovingAnimationScheme` (`.mas`) is still not specified.
 
 ## Reader invariants
 
@@ -122,4 +137,4 @@ The `.sca` and `.mas` classes (`CAnimationScheme`, `CMovingAnimationScheme`) are
 - The meaning of `CMaterialAttributes.3` and `.4`, the units, and how the physics uses all four (T01-023 physics middleware).
 - The bits of `SndFlags` and the third member of `CWeightedPFXInScheme`; the exact use of `.4`/`.5`/`.6` (pitch, variation, volume).
 - Event resolution order across a scheme and its base, and how `Step` events on a material are chosen between its particle scheme and the entity's own scheme (gameplay, T01-024).
-- The classes `CAnimationScheme` and `CMovingAnimationScheme` (`.sca`, `.mas`).
+- The class `CMovingAnimationScheme` (`.mas`). (`CAnimationScheme` is answered by T09-090, above.)

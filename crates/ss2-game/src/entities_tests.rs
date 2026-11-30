@@ -4881,6 +4881,7 @@ fn a_puppet_made_later_is_equipped_from_the_resolution_cache() {
             brain: Some(brain),
             behavior_failed: false,
             motion: None,
+            clips: None,
         },
     );
     let mut copy = world.build_puppet_runtime(id);
