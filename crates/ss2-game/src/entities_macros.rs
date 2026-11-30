@@ -245,6 +245,14 @@ impl MacroHost for WorldHost<'_> {
         {
             return self.spawner_action(&targets, name);
         }
+        // `Chapter.Start` (`chapter-restore.md` section 5): in the retail game the same
+        // activation as the chapter's own `OnTrigger`.
+        if name == "Start" && targets.iter().all(|&t| self.world.chapters.contains(t)) {
+            for &t in &targets {
+                self.world.activate_chapter(t);
+            }
+            return ActionOutcome::Done;
+        }
         ActionOutcome::Unsupported
     }
 
@@ -333,9 +341,7 @@ impl MacroHost for WorldHost<'_> {
                     return Some(MacroValue::Bool(inside));
                 }
                 let area = self.world.triggers.area(target_id)?;
-                Some(MacroValue::Bool(
-                    (pos - area.position).length() <= area.radius,
-                ))
+                Some(MacroValue::Bool(area.contains(pos)))
             }
             _ => None,
         }
@@ -440,12 +446,19 @@ impl GameplayWorld {
                 }
                 ProgramRef::Missing => PendingProgram::Broken,
             };
-            let vars = desc
+            let vars: BTreeMap<String, MacroValue> = desc
                 .variables
                 .iter()
                 .filter(|(name, _)| !name.is_empty())
                 .filter_map(|(name, b)| Some((name.clone(), value(b, &entity_of)?)))
                 .collect();
+            // Diagnostics: an entity with no editor name (a spawner) is known by the first
+            // script variable bound to it.
+            for (name, v) in &vars {
+                if let MacroValue::Entity(e) = v {
+                    self.names.entry(*e).or_insert_with(|| name.clone());
+                }
+            }
             self.macro_pending.push(PendingMacro {
                 entity,
                 program,
@@ -557,6 +570,9 @@ impl GameplayWorld {
         let mut host = WorldHost { world: self };
         macros.boot(&mut host);
         self.macros = macros;
+        // `chapter-restore.md` section 3, steps 18 to 21: the chapter's `Started` (and `Booted`)
+        // follow the macro boot, so the scripts' first `Wait`s are already in place to see them.
+        self.start_first_chapter();
         self.pump_macro_events();
         self.spawners_unreferenced = self
             .spawner_ids()

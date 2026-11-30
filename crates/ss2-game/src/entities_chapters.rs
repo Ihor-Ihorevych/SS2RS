@@ -1,0 +1,249 @@
+//! `GameplayWorld`'s chapter chain (`docs/re/chapter-restore.md` sections 3 and 5,
+//! `docs/re/mechanism-classes-world-info.md`): which `CChapterInfoEntity` is current, and the
+//! `Started`/`Finished`/`Booted` macro events a level's scripts wait on.
+//!
+//! Almost every campaign level gates its fights on these events: a script's `Main` is
+//! `Wait (event(Chapter001.Started))` followed by the spawner commands, and the chapter after it
+//! is started by a script (`Action Chapter002.Start()`) or by a detector area that targets the
+//! chapter. Without the events, none of those scripts ever passes its first line and the
+//! level's spawners all stay idle (`ss2-app --demo-compare` on the shipped `Demo_0001`:
+//! 53 script statements over 45 s, 0 of 82 spawners started).
+//!
+//! What is modelled, all **medium** in the spec:
+//!
+//! * **The level start** (section 3, steps 18 to 21, with the first chapter the world info names,
+//!   `CWorldInfoEntity.2`): after the macro boot, the chapter becomes current and gets
+//!   `Started`, then `Booted`. The first chapter has no chapter before it, so no `Finished`.
+//! * **Activation** (section 5, `CChapterInfoEntity::OnTrigger` and `Chapter.Start`, which in
+//!   the retail game is the same activation): nothing when the chapter is finished or already
+//!   current; else `SetCurrentChapter(chapter, 0)`: walk the chain (`CChapterInfoEntity.2`) from
+//!   the current chapter to the target, give every chapter passed on the way `Finished`, make the
+//!   target current and give it `Started`. A target that is not ahead on the chain changes
+//!   nothing (only a reset goes back). A chapter with a next level path asks for the level
+//!   change ([`GameplayWorld::activated_level_exit`]).
+//!
+//! Not modelled: the world reset itself (shutting down and re-booting entities), the chapter
+//! save and the profile bookkeeping of `MarkStarted`, the boot type.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ss2_sim::{EntityId, Record, RecordValue, SpawnReport, World};
+
+use super::{GameplayWorld, MemberKey, TRIGGER_TICK_HZ};
+use crate::triggers::GameEvent;
+
+/// Most links followed along a chapter chain (`SetCurrentChapter`'s own guard against a loop).
+const MAX_CHAIN_STEPS: usize = 1_000;
+
+/// The level's chapter chain and which chapter is current.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Chapters {
+    /// Every `CChapterInfoEntity` of the level.
+    all: BTreeSet<EntityId>,
+    /// `CWorldInfoEntity.2`: the chapter a level start boots.
+    first: Option<EntityId>,
+    /// The chapter a custom start boots instead ([`GameplayWorld::set_start_chapter`]).
+    start: Option<EntityId>,
+    /// `CChapterInfoEntity.2` of every chapter that names a next one.
+    next: BTreeMap<EntityId, EntityId>,
+    /// `en_strNextLevel` of the chapters that have one.
+    next_level: BTreeMap<EntityId, String>,
+    /// `en_henCurrentChapter`.
+    current: Option<EntityId>,
+    /// `en_bFinished` of each chapter.
+    finished: BTreeSet<EntityId>,
+    /// The next level path of the last activated chapter that has one.
+    level_exit: Option<String>,
+}
+
+impl Chapters {
+    /// Whether `id` is one of the level's chapters.
+    pub(super) fn contains(&self, id: EntityId) -> bool {
+        self.all.contains(&id)
+    }
+}
+
+/// The entity a record reference member points at, if the record and its entity exist.
+fn linked(
+    record: &Record,
+    key: &MemberKey,
+    entity_of: &BTreeMap<u32, EntityId>,
+) -> Option<EntityId> {
+    match record.find(key) {
+        Some(RecordValue::Ref(Some(oid))) => entity_of.get(oid).copied(),
+        _ => None,
+    }
+}
+
+impl GameplayWorld {
+    /// Read the chapter chain from the records just spawned (`report` maps each record to its
+    /// entity). Called by [`Self::spawn_records`]; records with no world info or chapter change
+    /// nothing.
+    pub(super) fn collect_chapters(&mut self, records: &[Record], report: &SpawnReport) {
+        let entity_of: BTreeMap<u32, EntityId> = report
+            .entities
+            .iter()
+            .filter_map(|&(oid, e)| Some((oid, e?)))
+            .collect();
+        let chapter_class = self.classes.player_start;
+        for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
+            let Some(id) = id else { continue };
+            if record.class == "CWorldInfoEntity" {
+                if let Some(first) = linked(
+                    record,
+                    &MemberKey::named("CWorldInfoEntity", "2"),
+                    &entity_of,
+                ) {
+                    self.chapters.first = Some(first);
+                }
+                continue;
+            }
+            let is_chapter = self
+                .model
+                .world()
+                .class_of(id)
+                .is_ok_and(|c| self.model.world().registry().is_a(c, chapter_class));
+            if !is_chapter {
+                continue;
+            }
+            self.chapters.all.insert(id);
+            if let Some(next) = linked(
+                record,
+                &MemberKey::named("CChapterInfoEntity", "2"),
+                &entity_of,
+            ) {
+                self.chapters.next.insert(id, next);
+            }
+            if let Some(path) = self.property_text(id, "next_level") {
+                self.chapters.next_level.insert(id, path);
+            }
+        }
+    }
+
+    /// The level start's chapter boot (module docs): the chapter to start (the first, or the one
+    /// [`Self::set_start_chapter`] chose) becomes current; every chapter before it on the chain
+    /// gets `Finished` (`SetCurrentChapter` from the first chapter, section 3 step 19), it gets
+    /// `Started`, then `Booted`. Called once, right after the macro boot.
+    pub(super) fn start_first_chapter(&mut self) {
+        let Some(target) = self.chapters.start.or(self.chapters.first) else {
+            return;
+        };
+        for chapter in self.chapter_chain() {
+            if chapter == target {
+                break;
+            }
+            self.chapters.finished.insert(chapter);
+            self.send_chapter_event("Finished", chapter);
+        }
+        self.chapters.current = Some(target);
+        self.chapters.finished.remove(&target);
+        self.send_chapter_event("Started", target);
+        self.send_chapter_event("Booted", target);
+    }
+
+    /// Start the level at `chapter` instead of its first chapter (`PrepareChapterToStart` with a
+    /// start chapter name, `chapter-restore.md` section 2.3: the developer's or a custom start).
+    /// Only before the scripts boot (the first [`Self::think_triggers`]) and only for a chapter
+    /// on the level's chain; returns whether it was taken. The entities of the chapters before it
+    /// are not shut down (section 3.3's boot rule is not modelled).
+    pub fn set_start_chapter(&mut self, chapter: EntityId) -> bool {
+        if self.macros.booted() || !self.chapter_chain().contains(&chapter) {
+            return false;
+        }
+        self.chapters.start = Some(chapter);
+        true
+    }
+
+    /// A chapter's world position (where a player starts it), if `id` is one of the level's
+    /// chapters.
+    #[must_use]
+    pub fn chapter_position(&self, id: EntityId) -> Option<ss2_core::math::Vec3> {
+        if !self.chapters.contains(id) {
+            return None;
+        }
+        let t = self.model.world_transform(id).ok()?;
+        Some(ss2_core::math::Vec3::from_array(t.translation))
+    }
+
+    /// `CChapterInfoEntity::OnTrigger` / `Chapter.Start` (module docs). Returns whether the
+    /// current chapter changed.
+    pub(super) fn activate_chapter(&mut self, target: EntityId) -> bool {
+        if self.chapters.finished.contains(&target) || self.chapters.current == Some(target) {
+            return false;
+        }
+        let start = self.chapters.current.unwrap_or(target);
+        // The chapters from `start` up to (not including) the target, if the target is ahead.
+        let mut passed = Vec::new();
+        let mut at = start;
+        let mut found = false;
+        for _ in 0..MAX_CHAIN_STEPS {
+            if at == target {
+                found = true;
+                break;
+            }
+            passed.push(at);
+            match self.chapters.next.get(&at) {
+                Some(&n) => at = n,
+                None => break,
+            }
+        }
+        if !found {
+            tracing::debug!(
+                chapter = ?target,
+                "a chapter that is not ahead on the chain can't be started"
+            );
+            return false;
+        }
+        for chapter in passed {
+            self.chapters.finished.insert(chapter);
+            self.send_chapter_event("Finished", chapter);
+        }
+        self.chapters.current = Some(target);
+        self.send_chapter_event("Started", target);
+        if let Some(path) = self.chapters.next_level.get(&target) {
+            self.chapters.level_exit = Some(path.clone());
+        }
+        true
+    }
+
+    fn send_chapter_event(&mut self, name: &str, chapter: EntityId) {
+        self.triggers.send_after(
+            GameEvent::Named {
+                name: name.to_string(),
+                object: Some(chapter),
+            },
+            0.0,
+            TRIGGER_TICK_HZ,
+        );
+    }
+
+    /// The current chapter (`en_henCurrentChapter`): the first chapter once the scripts have
+    /// booted, then whichever a script or a detector area started last.
+    #[must_use]
+    pub fn current_chapter(&self) -> Option<EntityId> {
+        self.chapters.current
+    }
+
+    /// The level's chapters in chain order, from the first chapter the world info names.
+    #[must_use]
+    pub fn chapter_chain(&self) -> Vec<EntityId> {
+        let mut out = Vec::new();
+        let mut at = self.chapters.first;
+        while let Some(c) = at {
+            if out.contains(&c) || out.len() >= MAX_CHAIN_STEPS {
+                break;
+            }
+            out.push(c);
+            at = self.chapters.next.get(&c).copied();
+        }
+        out
+    }
+
+    /// The next level an activated chapter asks for (`CChapterInfoEntity::OnTrigger`: a chapter
+    /// with a next level path changes the level when it is activated, as the levels' "Next Level
+    /// Link" chapters are), if one was activated.
+    #[must_use]
+    pub fn activated_level_exit(&self) -> Option<&str> {
+        self.chapters.level_exit.as_deref()
+    }
+}
