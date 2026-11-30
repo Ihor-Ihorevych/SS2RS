@@ -49,6 +49,12 @@ pub struct EntityRecord {
     pub state: PuppetState,
     /// Position samples `(time, [x, y, z])`, one per message that moved the puppet.
     pub track: Vec<(i64, [f32; 3])>,
+    /// Heading samples `(time, radians)`, one per message that turned the puppet (T11-019).
+    pub heading_track: Vec<(i64, f32)>,
+    /// Health samples `(time, health)`, one per message that changed it (T11-019).
+    pub health_track: Vec<(i64, i32)>,
+    /// Armour samples `(time, armour)`, one per message that changed it (T11-019).
+    pub armor_track: Vec<(i64, i32)>,
     /// Number of create/update bodies the puppet prefix could not read to the end (members of
     /// the derived class follow); informative only.
     pub partial_bodies: u32,
@@ -95,6 +101,24 @@ impl EntityRecord {
     pub fn position_at(&self, t: i64) -> Option<[f32; 3]> {
         let i = self.track.partition_point(|(s, _)| *s <= t);
         i.checked_sub(1).map(|i| self.track[i].1)
+    }
+
+    /// The last known heading (radians) at or before `t`.
+    pub fn heading_at(&self, t: i64) -> Option<f32> {
+        let i = self.heading_track.partition_point(|(s, _)| *s <= t);
+        i.checked_sub(1).map(|i| self.heading_track[i].1)
+    }
+
+    /// The last known health at or before `t`.
+    pub fn health_at(&self, t: i64) -> Option<i32> {
+        let i = self.health_track.partition_point(|(s, _)| *s <= t);
+        i.checked_sub(1).map(|i| self.health_track[i].1)
+    }
+
+    /// The last known armour at or before `t`.
+    pub fn armor_at(&self, t: i64) -> Option<i32> {
+        let i = self.armor_track.partition_point(|(s, _)| *s <= t);
+        i.checked_sub(1).map(|i| self.armor_track[i].1)
     }
 
     /// The short name of the parameter file (`BullSoldier` for `…/BullSoldier.ep`).
@@ -162,6 +186,9 @@ impl Timeline {
                         min_health: None,
                         state: PuppetState::default(),
                         track: Vec::new(),
+                        heading_track: Vec::new(),
+                        health_track: Vec::new(),
+                        armor_track: Vec::new(),
                         partial_bodies: 0,
                     };
                     tl.entities.push(rec);
@@ -189,6 +216,9 @@ impl Timeline {
                                 min_health: None,
                                 state: PuppetState::default(),
                                 track: Vec::new(),
+                                heading_track: Vec::new(),
+                                health_track: Vec::new(),
+                                armor_track: Vec::new(),
                                 partial_bodies: 0,
                             });
                             let i = tl.entities.len() - 1;
@@ -217,6 +247,8 @@ impl Timeline {
             return;
         }
         let before = e.state.position();
+        let (heading_before, health_before, armor_before) =
+            (e.state.heading, e.state.health, e.state.armor);
         let m = e.state.apply(body);
         if !m.complete {
             e.partial_bodies += 1;
@@ -237,6 +269,21 @@ impl Timeline {
             && before != Some(p)
         {
             e.track.push((t, p));
+        }
+        if let Some(h) = e.state.heading
+            && heading_before != Some(h)
+        {
+            e.heading_track.push((t, h));
+        }
+        if let Some(h) = e.state.health
+            && health_before != Some(h)
+        {
+            e.health_track.push((t, h));
+        }
+        if let Some(a) = e.state.armor
+            && armor_before != Some(a)
+        {
+            e.armor_track.push((t, a));
         }
     }
 
