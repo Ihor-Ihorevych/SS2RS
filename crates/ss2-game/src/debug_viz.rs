@@ -128,6 +128,30 @@ pub fn draw_doors(
     }
 }
 
+/// Half the size of a mover's debug box, metres (T07-057: the model-less `CAnimatedMoverEntity`
+/// has no bind-pose bounds to read at all, module docs on [`crate::mechanisms`] — unlike a door's
+/// own box this one is never load-bearing and never collides, only a visible stand-in for its own
+/// sampled placement).
+const MOVER_BOX_HALF: Vec3 = Vec3::new(0.5, 0.1, 0.5);
+
+/// A debug box at every spawned mover's own **live** world position (T07-057,
+/// `GameplayWorld::mover_position`, resampled every tick by `GameplayWorld::think_mechanisms`) —
+/// the model-less mover has no real mesh of its own to draw (module docs), so this is the only
+/// way its own motion (a lift, a moving platform) is visible without a model that parents to it.
+pub fn draw_movers(
+    debug: &mut DebugDraw,
+    positions: impl Iterator<Item = Vec3>,
+    color: DebugColor,
+) {
+    for position in positions {
+        debug.aabb(
+            CATEGORY,
+            Aabb::new(position - MOVER_BOX_HALF, position + MOVER_BOX_HALF),
+            color,
+        );
+    }
+}
+
 /// One fading mark at an impact point (module docs).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ImpactMark {
