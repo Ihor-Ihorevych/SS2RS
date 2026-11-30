@@ -1,0 +1,205 @@
+//! [`GameAudio`] (roadmap T06-017b): the real implementation of the game's [`Audio`] contract. It owns the [`AudioEngine`] (the mixer
+//! thread and the output device) and the [`SoundBank`] (sounds by path), so the app can hand the game one `&mut dyn Audio`.
+//!
+//! * **Resolution** ([`Audio::resources`]) is the bank's: a path gives a [`SoundId`] at once, whatever became of the file.
+//! * **Playing a sound that is not (yet) loaded, or never will be, is silent and not an error**: [`Audio::play`] returns a voice that is
+//!   not [`playing`](Audio::is_playing) (its id is from a range the engine never hands out, so it cannot be mistaken for a real voice).
+//!   Only invalid [`PlayParams`] are an error.
+//! * **Music** is one looping voice on [`Bus::Music`]: a new track stops the old one with the crossfade as its fade-out and starts at once at
+//!   full volume (**no fade-in yet**, T06-005 builds the music system). A track the bank streams ([`SoundStatus::Streamed`]) is remembered as the
+//!   current music but is silent until the streaming voice exists.
+//! * Everything else forwards to the engine: voices, the listener, the bus volumes, suspending on a lost focus.
+//!
+//! The volumes start where the engine puts them (all 1); the app sets the shipped defaults ([`DEFAULT_MASTER_VOLUME`] and friends).
+//!
+//! ```
+//! use std::sync::Arc;
+//! use ss2_audio::bank::BankConfig;
+//! use ss2_audio::{EngineConfig, GameAudio, NullDevice, wav};
+//! use ss2_audio_api::{Audio, PlayParams};
+//! use ss2_vfs::MemoryVfs;
+//!
+//! let beep = wav::encode_pcm16(22_050, 1, &vec![0.25; 2_205]).unwrap();
+//! let vfs = MemoryVfs::from_files([("sounds/beep.wav", &beep[..])]).unwrap();
+//! let device = NullDevice::manual(48_000);
+//! let engine = ss2_audio::AudioEngine::start_null(EngineConfig::default(), &device).unwrap();
+//! let mut audio = GameAudio::new(engine, Arc::new(vfs), BankConfig::default());
+//!
+//! let beep = audio.resources().sound("Sounds/Beep.wav");
+//! audio.wait_loaded(std::time::Duration::from_secs(5));
+//! let voice = audio.play(beep, &PlayParams::sfx()).unwrap();
+//! assert!(audio.is_playing(voice));
+//! // A sound that is not there plays nothing and says nothing.
+//! let nothing = audio.resources().sound("sounds/nothing.wav");
+//! audio.wait_loaded(std::time::Duration::from_secs(5));
+//! let silent = audio.play(nothing, &PlayParams::sfx()).unwrap();
+//! assert!(!audio.is_playing(silent));
+//! ```
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use ss2_audio_api::{
+    Audio, AudioResources, Bus, Listener, PlayParams, Priority, SoundId, VoiceId, VoiceUpdate,
+};
+use ss2_core::Result;
+use ss2_vfs::Vfs;
+
+use crate::bank::{BankConfig, SoundBank, SoundStatus};
+use crate::engine::{AudioEngine, EngineStatus};
+
+/// The master volume the original's shipped start-up script sets (`sfx_fMasterVolume`).
+pub const DEFAULT_MASTER_VOLUME: f32 = 0.3;
+/// The effects volume the original's shipped start-up script sets (`snd_fEffectsVolume`).
+pub const DEFAULT_EFFECTS_VOLUME: f32 = 0.85;
+/// The music volume the original's shipped start-up script sets (`snd_fMusicVolume`).
+pub const DEFAULT_MUSIC_VOLUME: f32 = 0.8;
+
+/// Voice ids from here up are "played" sounds that could not be: the engine counts up from 1 and never gets near.
+const REFUSED_VOICE_BASE: u64 = 1 << 62;
+
+fn ms(duration: Duration) -> f32 {
+    duration.as_secs_f32() * 1000.0
+}
+
+struct Music {
+    track: SoundId,
+    voice: Option<VoiceId>,
+}
+
+/// The engine and the bank as the game's [`Audio`]. See the module documentation.
+pub struct GameAudio {
+    engine: Arc<AudioEngine>,
+    bank: SoundBank,
+    music: Option<Music>,
+    refused: u64,
+}
+
+impl GameAudio {
+    /// Take over `engine` and load sounds for it from `vfs`.
+    pub fn new(engine: AudioEngine, vfs: Arc<dyn Vfs>, config: BankConfig) -> Self {
+        let engine = Arc::new(engine);
+        let bank = SoundBank::new(vfs, engine.clone(), config);
+        Self {
+            engine,
+            bank,
+            music: None,
+            refused: 0,
+        }
+    }
+
+    /// The engine, for its status and for tools.
+    pub fn engine(&self) -> &AudioEngine {
+        &self.engine
+    }
+
+    /// The bank, to ask what became of a sound.
+    pub fn bank(&self) -> &SoundBank {
+        &self.bank
+    }
+
+    /// What the engine is doing (device, mix-ahead, underruns).
+    pub fn status(&self) -> EngineStatus {
+        self.engine.status()
+    }
+
+    /// Wait until every sound asked for so far has loaded (or failed); `false` when `timeout` ran out first. A level calls this after
+    /// resolving its sounds, so the first sound of the level is not lost to a file still being read.
+    pub fn wait_loaded(&self, timeout: Duration) -> bool {
+        self.bank.wait_idle(timeout)
+    }
+
+    /// A level ended: every voice fades out over `fade`, the level's sounds are dropped (the engine forgets the samples) and the music is
+    /// forgotten with them. Ids resolved before this are dead afterwards.
+    pub fn end_level(&mut self, fade: Duration) {
+        self.engine.stop_all(ms(fade));
+        self.bank.clear();
+        self.music = None;
+    }
+
+    fn refused_voice(&mut self) -> VoiceId {
+        self.refused += 1;
+        VoiceId(REFUSED_VOICE_BASE + self.refused)
+    }
+}
+
+impl Audio for GameAudio {
+    fn resources(&mut self) -> &mut dyn AudioResources {
+        &mut self.bank
+    }
+
+    fn play(&mut self, sound: SoundId, params: &PlayParams) -> Result<VoiceId> {
+        params.validate()?;
+        // The engine refuses a sound it has not been given (still loading, failed, streamed, dropped): silent, not an error.
+        match self.engine.play(sound, params) {
+            Ok(voice) => Ok(voice),
+            Err(_) => Ok(self.refused_voice()),
+        }
+    }
+
+    fn stop(&mut self, voice: VoiceId, fade: Duration) {
+        if voice.0 < REFUSED_VOICE_BASE {
+            self.engine.stop(voice, ms(fade));
+        }
+    }
+
+    fn is_playing(&self, voice: VoiceId) -> bool {
+        voice.0 < REFUSED_VOICE_BASE && self.engine.is_playing(voice)
+    }
+
+    fn update_voice(&mut self, voice: VoiceId, update: &VoiceUpdate) -> Result<()> {
+        update.validate()?;
+        if voice.0 < REFUSED_VOICE_BASE {
+            self.engine.update_voice(voice, update)?;
+        }
+        Ok(())
+    }
+
+    fn set_listener(&mut self, listener: &Listener) -> Result<()> {
+        self.engine.set_listener(listener)
+    }
+
+    fn play_music(&mut self, track: SoundId, crossfade: Duration) {
+        if self.music.as_ref().is_some_and(|m| m.track == track) {
+            return;
+        }
+        if let Some(old) = self.music.take().and_then(|m| m.voice) {
+            self.engine.stop(old, ms(crossfade));
+        }
+        let params = PlayParams::sfx()
+            .on_bus(Bus::Music)
+            .with_priority(Priority::CRITICAL)
+            .looped();
+        let voice = match self.bank.status(track) {
+            Some(SoundStatus::Ready { .. }) => self.engine.play(track, &params).ok(),
+            _ => None,
+        };
+        self.music = Some(Music { track, voice });
+    }
+
+    fn stop_music(&mut self, fade: Duration) {
+        if let Some(voice) = self.music.take().and_then(|m| m.voice) {
+            self.engine.stop(voice, ms(fade));
+        }
+    }
+
+    fn current_music(&self) -> Option<SoundId> {
+        self.music.as_ref().map(|m| m.track)
+    }
+
+    fn set_bus_volume(&mut self, bus: Bus, volume: f32) {
+        self.engine.set_bus_volume(bus, volume);
+    }
+
+    fn bus_volume(&self, bus: Bus) -> f32 {
+        self.engine.bus_volume(bus)
+    }
+
+    fn set_suspended(&mut self, suspended: bool) {
+        self.engine.set_suspended(suspended);
+    }
+}
+
+#[cfg(test)]
+#[path = "game_audio_tests.rs"]
+mod tests;

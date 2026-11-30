@@ -150,6 +150,7 @@ enum Command {
     RemoveSound(SoundId),
     Play(VoiceId, SoundId, PlayParams),
     Stop(VoiceId, f32),
+    StopAll(f32),
     Update(VoiceId, VoiceUpdate),
     Listener(Listener),
     BusVolume(Bus, f32),
@@ -331,6 +332,11 @@ impl AudioEngine {
     /// Stop a voice, fading out over `fade_ms` (at least the declick time). A finished voice is ignored.
     pub fn stop(&self, voice: VoiceId, fade_ms: f32) {
         self.send(|_| Command::Stop(voice, fade_ms));
+    }
+
+    /// Stop every voice (a level ended), each fading out over `fade_ms`. Voices started after this call are not affected.
+    pub fn stop_all(&self, fade_ms: f32) {
+        self.send(|_| Command::StopAll(fade_ms));
     }
 
     /// Whether the voice is playing, still waiting for the next block, or virtualized; `false` once it ended or was stopped.
@@ -519,6 +525,7 @@ impl Engine {
                 }
             }
             Command::Stop(voice, fade) => self.mixer.stop(voice, fade),
+            Command::StopAll(fade) => self.mixer.stop_all(fade),
             Command::Update(voice, update) => {
                 let _ = self.mixer.update_voice(voice, &update);
             }
