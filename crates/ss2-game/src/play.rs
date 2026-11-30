@@ -297,9 +297,10 @@ impl PlaySession {
         // (`docs/re/spawner-state-machine.md` section 4, routed by `crate::entities::macro_glue`'s
         // own `WorldHost`) — the scaling those calls use has to be set before the chapter boot
         // runs them, on the first `Self::update` (`GameplayWorld::boot_macros`), so this is set
-        // here too (`Self::update` keeps it fresh after). T09-018's own "trigger every spawner"
-        // stopgap is gone: `GameplayWorld::boot_macros` auto-triggers only the spawners no loaded
-        // script ever names (`GameplayWorld::spawners_auto_triggered`), once, right after.
+        // here too (`Self::update` keeps it fresh after). Nothing else starts a spawner: the old
+        // "trigger every spawner" stopgap and its fallback for unreferenced ones are gone (they
+        // made enemies appear at load that the original never creates), and a placed puppet or
+        // item a spawner owns stays a dormant template (`GameplayWorld::dormant_puppet_templates`).
         self.gameplay
             .set_spawn_effective(self.effective_difficulty());
         Ok(report)
@@ -423,7 +424,7 @@ impl PlaySession {
         // `SpawnSimple`/`SpawnGroup`/`SpawnMaintainGroup`/`RespawnByGroup` triggers this call
         // (`Self::effective_difficulty`'s own doc: a later difficulty/player-count/co-op change
         // must not be missed) — set before `think_triggers` below, which is what actually runs
-        // the scripts (and, on the very first call, the chapter boot's own auto-trigger pass).
+        // the scripts (and, on the very first call, the chapter boot).
         self.gameplay
             .set_spawn_effective(self.effective_difficulty());
         // T09-071: keep the player's own script-visible record (position, alive, health) fresh

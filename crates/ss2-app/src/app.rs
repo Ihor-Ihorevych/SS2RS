@@ -115,7 +115,7 @@ struct Playing {
     /// the second in the same tick (roadmap T09-004: a corpse now lingers, module docs on
     /// `puppet_render::rebuild`) — `puppet_render::rebuild` is cheap to call again either way (its
     /// own cache hits avoid re-reading or re-uploading anything already resolved).
-    puppet_alive_at_build: Option<(usize, usize)>,
+    puppet_alive_at_build: Option<(u64, usize)>,
     /// Item models resolved and uploaded so far (T09-061), keyed by their own model path; reset
     /// (along with `item_draws` and `item_count_at_build`) whenever the level (re-)uploads, since
     /// a GPU device rebuild drops every handle it holds — the same convention `puppet_cache`
@@ -1048,7 +1048,9 @@ impl App {
                     // tick (so the corpse's own draw appears at once, module docs on
                     // `puppet_render::rebuild`), and `GameplayWorld::tick_corpses` dropping an
                     // expired corpse only ever changes the second.
-                    let alive = playing.session.gameplay().puppet_count();
+                    // The roster serial, not the living count: a death and a spawn in one frame
+                    // leave the count unchanged while the roster (and so the draws) is different.
+                    let alive = playing.session.gameplay().roster_serial();
                     let corpses = playing.session.gameplay().corpses().count();
                     // T07-055: doors never spawn or despawn mid-level, so their own rebuild only
                     // has to run once — `!playing.door_built` forces exactly one extra pass

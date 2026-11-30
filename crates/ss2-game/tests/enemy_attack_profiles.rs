@@ -3,11 +3,35 @@
 //! (`crate::enemy_attacks` module docs), versus falling back to the old shared profile.
 
 use ss2_game::ai::AiProfile;
+use ss2_game::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective};
 use ss2_game::entities::GameplayWorld;
 use ss2_vfs::{Vfs, VfsPath};
 
 const BRANCHESTER: &str =
     "Content/SeriousSam2/Levels/02_Magnor/2_3_Branchester/2_3_Branchester.wld";
+
+/// Branchester loaded and every spawner started and run for 10 s: most of its enemies are made by
+/// spawners (the placed ones are dormant templates, `docs/re/brain-assignment.md` section 1), so
+/// this is the level's real roster.
+fn branchester_with_its_spawned_puppets(bytes: &[u8]) -> GameplayWorld {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_level(bytes).unwrap();
+    assert_eq!(report.refused, 0);
+    let effective = Effective::new(
+        DifficultyTable::PC.get(Difficulty::Normal),
+        &CoopScaling::NONE,
+        1,
+    )
+    .unwrap();
+    let spawners: Vec<_> = world.spawner_ids().collect();
+    for id in spawners {
+        world.trigger_spawner_simple(id, &effective);
+    }
+    for _ in 0..100 {
+        world.think_spawners(0.1);
+    }
+    world
+}
 
 #[test]
 fn branchesters_puppets_resolve_their_own_attacks() {
@@ -15,9 +39,7 @@ fn branchesters_puppets_resolve_their_own_attacks() {
     let vfs = ss2_vfs::mount_install(&dir).unwrap();
     let bytes = vfs.read(&VfsPath::new(BRANCHESTER).unwrap()).unwrap();
 
-    let mut world = GameplayWorld::new();
-    let report = world.spawn_level(&bytes).unwrap();
-    assert_eq!(report.refused, 0);
+    let mut world = branchester_with_its_spawned_puppets(&bytes);
     let total = world.puppet_count();
     assert!(total > 0, "Branchester places enemies");
 
@@ -50,8 +72,7 @@ fn some_of_branchesters_resolved_puppets_carry_a_knock_out_record() {
     let vfs = ss2_vfs::mount_install(&dir).unwrap();
     let bytes = vfs.read(&VfsPath::new(BRANCHESTER).unwrap()).unwrap();
 
-    let mut world = GameplayWorld::new();
-    world.spawn_level(&bytes).unwrap();
+    let mut world = branchester_with_its_spawned_puppets(&bytes);
     world.resolve_enemy_attacks(&vfs, &AiProfile::default());
 
     let resolved: Vec<_> = world

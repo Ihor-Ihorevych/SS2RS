@@ -14,20 +14,15 @@
 //! T09-074). Everything else is counted as unsupported by the runtime
 //! ([`crate::macros::MacroRuntime::unsupported`]).
 //!
-//! ## Replacing the auto-trigger stopgap (T09-072)
+//! ## No auto-start of spawners
 //!
-//! T09-018 started every recognised spawner's Simple procedure right away, since nothing read a
-//! script at all yet. Now that scripts can start a spawner themselves,
-//! [`GameplayWorld::auto_trigger_unreferenced_spawners`] (called once, from
-//! [`GameplayWorld::boot_macros`], after the chapter boot's own script-driven spawns have run)
-//! starts the Simple procedure only for a spawner **no loaded script ever names** in one of the
-//! five spawn commands — [`GameplayWorld::spawners_referenced`]'s own static walk of every
-//! pending macro instance's program (`ObjExpr::This`/`ObjExpr::Var` targets only: a target built
-//! from a call's own result, or bound through a second instance's `Run`, is not resolved
-//! statically and such a spawner is — safely, not silently — still auto-triggered, same as an
-//! unreferenced one, rather than risk leaving it unstarted). [`GameplayWorld::spawners_auto_triggered`]
-//! reports how many that was, for the data-gated check that this never leaves a level with
-//! spawners wholly idle.
+//! T09-018 started every recognised spawner's Simple procedure right away, and T09-072 kept that
+//! as a fallback for the spawners no script's program names. Both put enemies on the map that the
+//! original never creates: a spawner starts idle and only a script command (or a poke) moves it
+//! (`docs/re/spawner-state-machine.md` section 2). The walk in
+//! [`GameplayWorld::spawners_referenced`] therefore only **counts** the spawners no script names
+//! ([`GameplayWorld::spawners_unreferenced`]); of the retail data's 3,783 spawners, 582 are bound
+//! by no script variable at all and stay idle exactly as in the original.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -540,11 +535,10 @@ impl GameplayWorld {
     }
 
     /// The chapter boot (`crate::macros` module docs): add every pending instance with a program,
-    /// in entity order, and run each once. Later calls do nothing. **T09-072**: afterwards,
-    /// `Self::auto_trigger_unreferenced_spawners` starts every recognised spawner no loaded
-    /// script's own program ever names in one of the five spawn commands (module docs on
-    /// `Self::spawners_referenced`) — this replaces T09-018's own "trigger every spawner"
-    /// stopgap, now that a script can actually start one itself.
+    /// in entity order, and run each once. Later calls do nothing. Spawners are started **only**
+    /// by what the scripts command (`docs/re/spawner-state-machine.md` section 2: state 0 "waits
+    /// for a script command or a poke"); the ones no script names are merely counted
+    /// ([`Self::spawners_unreferenced`]) and stay idle.
     pub fn boot_macros(&mut self) {
         if self.macros.booted() {
             return;
@@ -564,7 +558,10 @@ impl GameplayWorld {
         macros.boot(&mut host);
         self.macros = macros;
         self.pump_macro_events();
-        self.auto_trigger_unreferenced_spawners(&referenced);
+        self.spawners_unreferenced = self
+            .spawner_ids()
+            .filter(|id| !referenced.contains(id))
+            .count();
     }
 
     /// Advance the scripts by `dt` (their think queue and condition polls), then settle the events
@@ -601,14 +598,11 @@ impl GameplayWorld {
 
     /// Every spawner this world recognises that some pending macro instance's own program names,
     /// anywhere in any of its functions or `On` handlers, as the target of one of the five spawn
-    /// commands ([`SPAWNER_START_COMMANDS`]) — a static best-effort walk (module docs on
-    /// [`WorldHost`]'s "Replacing the auto-trigger stopgap" section): only an `ObjExpr::This` or
-    /// an `ObjExpr::Var` bound in that same instance's own variables resolves to an entity; a
-    /// target built some other way (a call's result, an argument, a second instance reached
-    /// through `Run`) is not resolved and such a spawner stays in the "unreferenced" set that
-    /// `Self::auto_trigger_unreferenced_spawners` starts itself — safe, since starting a
-    /// spawner that was already running from a script does nothing (every `trigger_spawner_*`
-    /// refuses an already-running one).
+    /// commands ([`SPAWNER_START_COMMANDS`]) — a static best-effort walk (a diagnostic, module
+    /// docs on [`WorldHost`]): only an `ObjExpr::This` or an `ObjExpr::Var` bound in that same
+    /// instance's own variables (a group variable or `foreach` variable names all its members)
+    /// resolves to entities; a target built some other way (a call's result, an argument, a second
+    /// instance reached through `Run`) is not resolved and such a spawner counts as unreferenced.
     fn spawners_referenced(&self) -> BTreeSet<EntityId> {
         let mut out = BTreeSet::new();
         for p in &self.macro_pending {
@@ -625,35 +619,22 @@ impl GameplayWorld {
         out.retain(|e| self.spawner_setups.contains_key(e));
         out
     }
-
-    /// Start the **Simple** procedure (T09-018's own stopgap, module docs on [`Self::boot_macros`])
-    /// for every recognised spawner not in `referenced`, and record how many that was
-    /// ([`Self::spawners_auto_triggered`]).
-    fn auto_trigger_unreferenced_spawners(&mut self, referenced: &BTreeSet<EntityId>) {
-        let effective = self.spawn_effective;
-        let ids: Vec<EntityId> = self
-            .spawner_ids()
-            .filter(|id| !referenced.contains(id))
-            .collect();
-        self.spawners_auto_triggered = ids.len();
-        for id in ids {
-            self.trigger_spawner_simple(id, &effective);
-        }
-    }
 }
 
-/// `object`'s entity, resolved only for the two forms [`GameplayWorld::spawners_referenced`]
-/// can know statically: `This` (`this`) and a bound variable (`vars`). Anything else (a call's
-/// result, an argument, arithmetic, …) is simply not resolved.
-fn resolve_static_target(
+/// `object`'s entities, resolved only for the two forms [`GameplayWorld::spawners_referenced`]
+/// can know statically: `This` (`this`) and a bound variable (`vars`) — a variable bound to a
+/// whole **group** names every member (a `SpawnSimple` on a group variable starts each spawner in
+/// it, and so does a `foreach` loop variable, bound by [`walk_block`] to its collection's
+/// members). Anything else (a call's result, an argument, arithmetic, …) is simply not resolved.
+fn resolve_static_targets(
     object: &ObjExpr,
     this: EntityId,
     vars: &BTreeMap<String, MacroValue>,
-) -> Option<EntityId> {
+) -> Vec<EntityId> {
     match object {
-        ObjExpr::This => Some(this),
-        ObjExpr::Var(name) => vars.get(name).and_then(MacroValue::entity),
-        _ => None,
+        ObjExpr::This => vec![this],
+        ObjExpr::Var(name) => vars.get(name).map(MacroValue::entities).unwrap_or_default(),
+        _ => Vec::new(),
     }
 }
 
@@ -670,9 +651,8 @@ fn walk_obj_expr(
         ObjExpr::Call { object, name, .. } => {
             if SPAWNER_START_COMMANDS.contains(&name.as_str())
                 && let Some(o) = object.as_deref()
-                && let Some(t) = resolve_static_target(o, this, vars)
             {
-                out.insert(t);
+                out.extend(resolve_static_targets(o, this, vars));
             }
             if let Some(o) = object {
                 walk_obj_expr(o, this, vars, out);
@@ -735,10 +715,8 @@ fn walk_block(
     for stmt in &block.statements {
         match stmt {
             MacroStatement::Action { object, name, .. } => {
-                if SPAWNER_START_COMMANDS.contains(&name.as_str())
-                    && let Some(t) = resolve_static_target(object, this, vars)
-                {
-                    out.insert(t);
+                if SPAWNER_START_COMMANDS.contains(&name.as_str()) {
+                    out.extend(resolve_static_targets(object, this, vars));
                 }
                 walk_obj_expr(object, this, vars, out);
             }
@@ -755,7 +733,18 @@ fn walk_block(
                 }
             }
             MacroStatement::Run { object, .. } => walk_obj_expr(object, this, vars, out),
-            MacroStatement::Foreach { body, .. } => walk_block(body, this, vars, out),
+            MacroStatement::Foreach {
+                var,
+                collection,
+                body,
+            } => {
+                // The loop variable stands for every member of the collection in turn: bind it to
+                // the whole group for the walk of the body (shadowing any outer binding).
+                let mut inner = vars.clone();
+                let members = vars.get(collection).cloned().unwrap_or_default();
+                inner.insert(var.clone(), members);
+                walk_block(body, this, &inner, out);
+            }
             MacroStatement::For {
                 init,
                 condition,

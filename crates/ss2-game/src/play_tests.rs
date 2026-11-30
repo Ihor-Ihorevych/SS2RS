@@ -1519,3 +1519,31 @@ fn power_up_effects_are_deterministic() {
     };
     assert_eq!(run_once(), run_once());
 }
+
+// ---- enemy sight: no damage through a wall ------------------------------------------------------
+
+/// "Once some enemy saw me I start dying just by walking": a puppet that has hit the player and
+/// then lost sight of them (they slipped behind the room's north wall) keeps standing where it
+/// last saw them; its attack used to follow that last-seen point and hurt the player wherever
+/// they were, once a second, for as long as it remembered them (60 s).
+#[test]
+fn a_puppet_cannot_hurt_a_player_who_is_behind_a_wall() {
+    let mut s = session();
+    let cam = s.camera();
+    let close = cam.position + cam.forward() * 1.0;
+    spawn_test_puppet(&mut s, 90, close);
+
+    s.update(&PlayInput::default(), DT);
+    let after_first_hit = s.health();
+    assert!(after_first_hit < crate::player::NOMINAL_HEALTH, "seen: hit");
+
+    // Out through the north wall (z = 10), well away from the puppet.
+    s.mode = Mode::Fly;
+    s.camera.set_position(Vec3::new(0.0, 1.5, 15.0));
+    run(&mut s, &PlayInput::default(), 5.0);
+    assert_eq!(
+        s.health(),
+        after_first_hit,
+        "no damage once the wall is between them"
+    );
+}

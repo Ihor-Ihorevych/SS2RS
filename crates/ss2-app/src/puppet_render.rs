@@ -69,15 +69,15 @@
 //! caller sends them with the world. A hidden slot (most of them: muzzle flashes and the like,
 //! shown later by game code) or an empty one is not drawn.
 //!
-//! **No AI exists yet** (`ss2_game::entities` module docs, superseded by T09-004 above for
-//! animation; AI itself is T09-041+): a puppet's own `model_transform` is fixed at spawn, so this
-//! module never re-poses *position* — only the animation clip.
+//! **Position follows the AI**: [`pose`] moves a living puppet's draw to its current
+//! `model_transform` every frame it has changed (`set_skinned_transform`), as well as re-posing the
+//! animation clip; a corpse's draw stays where the puppet died.
 
 use std::collections::BTreeMap;
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_format_ep::{EntityParams, ParamValue};
-use ss2_game::entities::GameplayWorld;
+use ss2_game::entities::{GameplayWorld, PuppetRuntime};
 use ss2_game::puppet_anim::AnimIntent;
 use ss2_game::weapon_data::nth_member;
 use ss2_render::{MeshHandle, Renderer, SkinnedDraw, SkinnedMeshHandle, TextureHandle, WorldBatch};
@@ -564,6 +564,17 @@ pub(crate) fn pose(
         let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
             continue;
         };
+        // A walking puppet's model follows it: the AI moves `PuppetRuntime::model_transform`
+        // every tick, and without this the draw stayed where the last `rebuild` put it while the
+        // real puppet attacked from somewhere else (or from behind a wall).
+        if let Some(moved) = moved_transform(slot, world.puppet(id)) {
+            for i in 0..slot.parts {
+                renderer
+                    .set_skinned_transform(slot.first + i, moved)
+                    .map_err(|e| e.to_string())?;
+            }
+            slot.transform = moved;
+        }
         if let Some(last_intent) = slot.living_intent {
             let intent = world.puppet(id).map_or(AnimIntent::Idle, |p| p.anim);
             if intent != last_intent {
@@ -579,6 +590,15 @@ pub(crate) fn pose(
         }
     }
     Ok(())
+}
+
+/// The new model-to-world matrix a living slot's draw must move to, when its puppet has moved
+/// since the slot was last placed (`None` for a corpse slot, whose draw never moves, a puppet that
+/// is gone, or one that stands still).
+fn moved_transform(slot: &Slot, puppet: Option<&PuppetRuntime>) -> Option<Mat4> {
+    slot.living_intent?;
+    let transform = puppet?.model_transform;
+    (transform != slot.transform).then_some(transform)
 }
 
 /// Every drawn puppet's and corpse's held models (module docs, "Held models"), posed at `time` on
@@ -790,6 +810,50 @@ mod tests {
         assert_eq!(resolve_clip(&model, AnimIntent::Death), None);
     }
 
+    /// The draw of a walking puppet follows it: `moved_transform` reports the puppet's new matrix
+    /// only for a living slot whose puppet has moved (a corpse slot, a standing puppet and a
+    /// vanished one all stay put). Without the follow, the model stayed at its last-rebuild
+    /// position while the real puppet attacked from elsewhere.
+    #[test]
+    fn a_living_slot_follows_its_puppet_and_a_corpse_slot_does_not() {
+        let model = model_with_clips(&["Idle"]);
+        let mut world = ss2_game::entities::GameplayWorld::new();
+        let record = ss2_sim::Record::new(1, "SLeggedCharacterEntity")
+            .member(
+                "CEntityProperties",
+                "4",
+                ss2_sim::RecordValue::Text("Beheader".into()),
+            )
+            .member("CEntity", "1", ss2_sim::RecordValue::Int(1))
+            .member(
+                "SPuppetEntity",
+                "en_slHealth",
+                ss2_sim::RecordValue::Int(10),
+            )
+            .member(
+                "SPuppetEntity",
+                "en_slHealthMax",
+                ss2_sim::RecordValue::Int(10),
+            );
+        let id = world.spawn_records(&[record]).entities[0].1.unwrap();
+        let placed = world.puppet(id).unwrap().model_transform;
+        let slot = |living: bool| Slot {
+            first: 0,
+            parts: 1,
+            transform: placed,
+            ep_path: String::new(),
+            player: model.default_player(),
+            living_intent: living.then_some(AnimIntent::Idle),
+        };
+
+        assert_eq!(moved_transform(&slot(true), world.puppet(id)), None);
+        let moved = Mat4::from_translation(Vec3::new(5.0, 0.0, 9.0));
+        world.puppet_mut(id).unwrap().model_transform = moved;
+        assert_eq!(moved_transform(&slot(true), world.puppet(id)), Some(moved));
+        assert_eq!(moved_transform(&slot(false), world.puppet(id)), None);
+        assert_eq!(moved_transform(&slot(true), None), None);
+    }
+
     #[test]
     fn start_player_falls_back_to_the_model_s_own_idle_when_the_intent_s_clip_is_missing() {
         let model = model_with_clips(&["Idle"]);
@@ -844,6 +908,21 @@ mod tests {
         let wld_bytes = vfs.read(&level.wld).unwrap();
         let mut world = ss2_game::entities::GameplayWorld::new();
         world.spawn_level(&wld_bytes).unwrap();
+        // Most of a level's enemies are made by its spawners (the placed ones are dormant
+        // templates): start every spawner so the live roster has the level's real puppets.
+        let effective = ss2_game::difficulty::Effective::new(
+            ss2_game::difficulty::DifficultyTable::PC.get(ss2_game::difficulty::Difficulty::Normal),
+            &ss2_game::difficulty::CoopScaling::NONE,
+            1,
+        )
+        .unwrap();
+        let spawners: Vec<_> = world.spawner_ids().collect();
+        for id in spawners {
+            world.trigger_spawner_simple(id, &effective);
+        }
+        for _ in 0..100 {
+            world.think_spawners(0.1);
+        }
 
         let mut models = std::collections::BTreeSet::new();
         let (mut walk, mut attack, mut death) = (0, 0, 0);

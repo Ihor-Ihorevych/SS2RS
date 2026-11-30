@@ -279,9 +279,10 @@ fn a_spawner_is_recognised_with_its_owner_as_the_template() {
     let report = world.spawn_records(&[spawner, template]);
     assert_eq!(report.refused, 0);
     assert_eq!(world.spawner_count(), 1);
-    // The owner record is itself a real placed puppet too (the retail data's own template
-    // entity, checked against `2_3_Branchester`'s own `SLeggedCharacterEntity` record: a
-    // spawner's spawnee template is a genuine world entity, not a hidden/inline one).
+    // The owner record is itself a placed puppet (the retail data's own template entity: a
+    // spawner's spawnee template is a world record). This hand-built one has no spawner link of
+    // its own, so it is live; the retail data's templates carry that link and are dormant (see
+    // `a_placed_puppet_a_spawner_owns_is_a_dormant_template_not_a_live_puppet`).
     assert_eq!(world.puppet_count(), 1);
 }
 
@@ -3391,12 +3392,11 @@ fn macro_scripts_over_the_campaign_load_boot_and_count_unsupported_commands() {
     let mut census = macro_census::Census::default();
     let (mut levels_run, mut entities, mut instances, mut parsed, mut failed, mut executed) =
         (0, 0, 0, 0, 0, 0);
-    // T09-072: every recognised spawner, and how many of them got the auto-trigger fallback
-    // (`GameplayWorld::spawners_auto_triggered`) because no loaded script ever names them —
-    // "doesn't leave levels empty" means this should be well short of every spawner, campaign
-    // wide, and every level that has spawners should end up with at least one actually running.
+    // T09-072: every recognised spawner, and how many of them no loaded script ever names
+    // (`GameplayWorld::spawners_unreferenced`; they stay idle, as in the original) — scripts
+    // should reach the large majority of spawners, campaign wide.
     let mut total_spawners = 0usize;
-    let mut total_auto_triggered = 0usize;
+    let mut total_unreferenced = 0usize;
     let mut levels_with_spawners_but_none_running = 0usize;
     let mut seen_mac: BTreeSet<String> = BTreeSet::new();
     for level in &levels {
@@ -3428,7 +3428,7 @@ fn macro_scripts_over_the_campaign_load_boot_and_count_unsupported_commands() {
         }
         let spawners_here = world.spawner_count();
         total_spawners += spawners_here;
-        total_auto_triggered += world.spawners_auto_triggered();
+        total_unreferenced += world.spawners_unreferenced();
         if spawners_here > 0 && world.running_spawner_count() == 0 {
             levels_with_spawners_but_none_running += 1;
         }
@@ -3502,18 +3502,17 @@ fn macro_scripts_over_the_campaign_load_boot_and_count_unsupported_commands() {
         );
     }
 
-    // T09-072: "doesn't leave levels empty" — the auto-trigger fallback should cover well short
-    // of every spawner (scripts do reference a real share of them), and no level with at least
-    // one spawner should end this 5-second run with every one of them idle (neither auto-
-    // triggered nor started, and advanced, by a script).
+    // T09-072: scripts should name the large majority of spawners (the rest stay idle, as in the
+    // original: nothing but a script command starts a spawner). Many levels legitimately end the
+    // short run with every spawner idle, waiting for the player to reach a trigger.
     eprintln!(
-        "T09-072: {total_spawners} spawners recognised, {total_auto_triggered} auto-triggered \
+        "T09-072: {total_spawners} spawners recognised, {total_unreferenced} left idle \
          (no script ever names them); {levels_with_spawners_but_none_running} level(s) with \
-         spawners end up with none running"
+         spawners end the run with none running"
     );
     assert!(
-        total_spawners == 0 || total_auto_triggered < total_spawners,
-        "scripts should reference at least some spawners across the whole campaign"
+        total_spawners == 0 || total_unreferenced * 4 < total_spawners,
+        "scripts should name the large majority of spawners across the whole campaign"
     );
 
     // T09-071: `GetClosestPlayer`/`GetAllPlayersInRange`/`GetCharacters` were T09-070's own next
@@ -3907,6 +3906,189 @@ fn doors_and_movers_are_counted_per_level_across_the_campaign() {
         total_doors_resolved, total_doors,
         "every spawned door should carry a non-empty ep_idOpenAnim, per the spec's own invariant"
     );
+}
+
+// ---- enemy sight, reach and dormant spawner templates ------------------------------------------
+
+/// A big static wall across `z`, facing both ways.
+fn wall_world(z: f32) -> QueryWorld {
+    use ss2_physics::query::PhysMaterialId;
+    use ss2_physics::spatial::TriMesh;
+    let v = [
+        Vec3::new(-50.0, -50.0, z),
+        Vec3::new(50.0, -50.0, z),
+        Vec3::new(50.0, 50.0, z),
+        Vec3::new(-50.0, 50.0, z),
+    ];
+    let mut w = QueryWorld::new();
+    w.set_static(
+        TriMesh::new(&v, &[0, 1, 2, 0, 2, 3]).unwrap(),
+        vec![PhysMaterialId(0); 2],
+    )
+    .unwrap();
+    w
+}
+
+fn melee_only_profile() -> EnemyAttackProfile {
+    EnemyAttackProfile {
+        chase_speed: 8.0,
+        melee: Some(MeleeAttack {
+            range: 3.0,
+            damage: 15.0,
+        }),
+        shoot: None,
+        knockout: None,
+    }
+}
+
+/// How many melee attacks `world` fires over `seconds` of 60 Hz ticks against a fixed foe.
+fn melee_events(world: &mut GameplayWorld, physics: &QueryWorld, foe: Vec3, seconds: f32) -> usize {
+    let profile = AiProfile::default();
+    let mut fired = 0;
+    for _ in 0..(seconds * 60.0) as usize {
+        fired += world
+            .think_ai(physics, &[foe], &profile, 1.0 / 60.0)
+            .iter()
+            .filter(|e| matches!(e.kind, AttackKind::Melee { .. }))
+            .count();
+    }
+    fired
+}
+
+/// The bug behind "once an enemy saw me I start dying just by walking": the blackboard keeps the
+/// foe for 60 s and steers to its last-seen point, and the attack test used that point too, so a
+/// puppet standing where it last saw the player kept "hitting" them wherever they had gone since.
+/// A puppet that has lost sight of its foe must not attack.
+#[test]
+fn a_puppet_that_lost_sight_of_its_foe_never_attacks_the_last_seen_point() {
+    let profile = AiProfile::default();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(500, 100, 100, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().position = Vec3::ZERO;
+    world.puppet_mut(id).unwrap().attack = Some(melee_only_profile());
+    let wall = wall_world(-5.0);
+
+    // In front of the wall and well inside melee reach: seen, so it attacks (control).
+    let near = Vec3::new(0.0, 1.0, -2.0);
+    assert_eq!(
+        world.think_ai(&wall, &[near], &profile, 1.0 / 60.0).len(),
+        1
+    );
+
+    // The player is now behind the wall, far away. The puppet is still inside engage range of
+    // the *last-seen* point, but sees nothing: no attack, however long it stands there.
+    let behind = Vec3::new(0.0, 1.0, -30.0);
+    assert_eq!(melee_events(&mut world, &wall, behind, 10.0), 0);
+    let bb = &world.puppet(id).unwrap().blackboard;
+    assert!(bb.foe.is_some() && !bb.foe_seen_on_last_test);
+}
+
+/// The band test is horizontal only (`brain-movement.md` 2.1), so a melee blow also needs real
+/// 3-D reach: a puppet a storey below the player must not hit.
+#[test]
+fn a_melee_attack_needs_real_three_dimensional_reach() {
+    let empty = QueryWorld::new();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(501, 100, 100, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().position = Vec3::ZERO;
+    world.puppet_mut(id).unwrap().attack = Some(melee_only_profile());
+
+    let one_floor_up = Vec3::new(0.5, 12.0, 0.0);
+    assert_eq!(melee_events(&mut world, &empty, one_floor_up, 3.0), 0);
+
+    let same_floor = Vec3::new(0.5, 1.7, 0.0);
+    assert!(
+        melee_events(&mut world, &empty, same_floor, 3.0) >= 2,
+        "the same horizontal distance on the same floor does hit, once per cooldown"
+    );
+}
+
+/// Control for the two tests above: a foe behind a wall from the very start is never attacked.
+#[test]
+fn a_puppet_never_attacks_a_foe_it_has_not_seen() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(502, 100, 100, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().position = Vec3::ZERO;
+    world.puppet_mut(id).unwrap().attack = Some(melee_only_profile());
+    let wall = wall_world(-1.5);
+    let behind = Vec3::new(0.0, 1.0, -2.0); // 2 m away horizontally, wall between
+    assert_eq!(melee_events(&mut world, &wall, behind, 5.0), 0);
+    assert_eq!(world.puppet(id).unwrap().blackboard.foe, None);
+}
+
+/// A placed puppet that a spawner owns is a dormant template (`docs/re/brain-assignment.md` 1):
+/// not live at load, but still the record the spawner copies from once a script starts it.
+#[test]
+fn a_placed_puppet_a_spawner_owns_is_a_dormant_template_not_a_live_puppet() {
+    let mut world = GameplayWorld::new();
+    let spawner = spawner_record(
+        100,
+        [5.0, 0.0, 0.0],
+        200,
+        SpawnerSpec {
+            ct_total: 2,
+            ct_group: 1,
+            delay_initial: 0.0,
+            delay_single: 0.5,
+            delay_group: 0.0,
+            delay_death: 0.0,
+            limit_type: 3,
+        },
+    );
+    // What the retail data stores on an owned template: its own spawner link (`SPuppetEntity.30`).
+    let template = puppet_record(200, 100, 100, 0, 0).member(
+        "SPuppetEntity",
+        "30",
+        RecordValue::Ref(Some(100)),
+    );
+    // A multi-spawner template (`SPuppetEntity.40`) is dormant too.
+    let multi_template =
+        puppet_record(201, 100, 100, 0, 0).member("SPuppetEntity", "40", RecordValue::Int(1));
+    let free = puppet_record(202, 100, 100, 0, 0);
+    let report = world.spawn_records(&[spawner, template, multi_template, free]);
+    let spawner_id = report.entities[0].1.unwrap();
+
+    assert_eq!(
+        world.puppet_count(),
+        1,
+        "only the free puppet is live at load"
+    );
+    assert_eq!(world.dormant_puppet_templates(), 2);
+    assert_eq!(world.spawner_count(), 1);
+
+    // Starting the spawner still makes live copies from the template record.
+    let effective = Effective::new(
+        DifficultyTable::PC.get(Difficulty::Normal),
+        &CoopScaling::NONE,
+        1,
+    )
+    .unwrap();
+    assert!(world.trigger_spawner_simple(spawner_id, &effective));
+    for _ in 0..20 {
+        world.think_spawners(0.25);
+    }
+    assert!(
+        world.puppet_count() >= 2,
+        "the spawner made at least one live puppet from the dormant template"
+    );
+}
+
+/// The same for a placed item pickup: a spawner-owned one is a template, not lying on the floor.
+#[test]
+fn a_placed_item_a_spawner_owns_is_not_a_live_pickup() {
+    let mut world = GameplayWorld::new();
+    let owned = item_record(300, "SHealthItemMEntity", [0.0, 0.0, 0.0]).member(
+        "SBaseItemEntity",
+        "30",
+        RecordValue::Ref(Some(999)),
+    );
+    let free = item_record(301, "SHealthItemMEntity", [4.0, 0.0, 0.0]);
+    world.spawn_records(&[owned, free]);
+    assert_eq!(world.item_count(), 1);
+    assert_eq!(world.dormant_item_templates(), 1);
 }
 
 // ---- T07-057: animated mover envelopes and parenting -------------------------------------------

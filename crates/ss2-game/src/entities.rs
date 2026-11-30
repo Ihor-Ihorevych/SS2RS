@@ -485,6 +485,15 @@ impl DamageReceiver for PuppetRuntime {
     }
 }
 
+/// **Chosen**: how far beyond a melee attack's own radius (`mb_fDamageRadius`, the band distance)
+/// the real 3-D distance from a puppet's eye to the player's eye may be for the blow to land. The
+/// original tests a sphere around the blast's attachment against the player's hull
+/// (`docs/re/puppet-attacks.md` section 7); this engine has neither the attachment nor a player
+/// hull, so the slack stands for the player's own radius plus the attachment's reach in front of
+/// the puppet. Large enough that a same-floor hit at the band's edge always lands (the two eyes
+/// differ by under a metre), small enough that a puppet one storey below does not.
+pub const MELEE_REACH_SLACK: f32 = 1.0;
+
 /// Which attack [`GameplayWorld::think_ai`] is about to fire, worked out *before* calling
 /// [`crate::ai::step`] (private: `think_ai`'s own bookkeeping, not part of the module's API).
 /// `Copy` (both payloads are) so `think_ai` can both match it for the attack event and read it
@@ -548,6 +557,25 @@ impl DamageTarget for PuppetRuntime {
         }
         outcome.died
     }
+}
+
+/// Whether a placed puppet or item `record` is a **dormant spawner template** rather than a live
+/// entity (`docs/re/brain-assignment.md` section 1, `docs/re/puppet-classes.md` section 4): its
+/// own spawner link (`en_henSpawner`, member `.30` of `owner`, `SPuppetEntity` or
+/// `SBaseItemEntity`) is set, or it is a multi-spawner template (`en_bMultiSpawnerTemplate`,
+/// `.40`). The original never boots such an entity as a live puppet or pickup; its spawner copies
+/// the record when a script starts the spawner. A record that has neither member (a synthetic or
+/// hand-built one) is live.
+fn is_dormant_template(record: &Record, owner: &str) -> bool {
+    let linked = matches!(
+        record.find(&MemberKey::named(owner, "30")),
+        Some(RecordValue::Ref(Some(_)))
+    );
+    let multi_template = matches!(
+        record.find(&MemberKey::named(owner, "40")),
+        Some(RecordValue::Int(v)) if *v != 0
+    );
+    linked || multi_template
 }
 
 /// One spawned `CChapterInfoEntity` (module docs: "player start/respawn markers"): its own world
@@ -1400,11 +1428,17 @@ pub struct GameplayWorld {
     /// difficulty/player-count/co-op settings every update), defaulting to one player at Normal
     /// difficulty with no co-op scaling for a bare `GameplayWorld` nothing has configured yet.
     spawn_effective: Effective,
-    /// How many recognised spawners `Self::auto_trigger_unreferenced_spawners` started itself
-    /// (T09-072), because no level script's own program ever names them in one of the five spawn
-    /// commands — T09-018's own "trigger every spawner" stopgap, now scoped to only the spawners
-    /// a script could never reach (module docs on [`Self::spawners_auto_triggered`] the getter).
-    spawners_auto_triggered: usize,
+    /// How many recognised spawners no level script's own program ever names in one of the five
+    /// spawn commands (module docs on [`Self::spawners_unreferenced`] the getter) — counted once
+    /// by the chapter boot, never started by it.
+    spawners_unreferenced: usize,
+    /// How many placed puppets were left dormant because a spawner owns them as its template
+    /// (`is_dormant_template`); see [`Self::dormant_puppet_templates`].
+    dormant_puppet_templates: usize,
+    /// Bumped whenever a puppet joins or leaves the live roster ([`Self::roster_serial`]).
+    roster_serial: u64,
+    /// Same for placed item pickups; see [`Self::dormant_item_templates`].
+    dormant_item_templates: usize,
     /// Every player this engine currently tracks (T09-071, [`player_entity_id`] module docs),
     /// kept fresh by [`Self::sync_player`] every tick — empty until the first call, so a
     /// `GameplayWorld` nothing has wired a `PlaySession` into (most tests) answers every player
@@ -1490,7 +1524,10 @@ impl GameplayWorld {
                 1,
             )
             .expect("1 player at the default difficulty, with no co-op scaling, is always valid"),
-            spawners_auto_triggered: 0,
+            spawners_unreferenced: 0,
+            dormant_puppet_templates: 0,
+            roster_serial: 0,
+            dormant_item_templates: 0,
             players: BTreeMap::new(),
             locators: BTreeMap::new(),
             doors: BTreeMap::new(),
@@ -1636,20 +1673,35 @@ impl GameplayWorld {
         let report = self.model.spawn_records(records);
         let registry = self.model.world().registry();
         let puppet_class = self.classes.puppet;
-        let puppet_ids: Vec<EntityId> = report
-            .entities
+        // `docs/re/brain-assignment.md` section 1: a placed puppet whose spawner link is set (or
+        // that is a multi-spawner template) is a **dormant template** — the original never boots
+        // it as a live puppet; its spawner copies its record when a script starts the spawner.
+        // 2,195 of the retail data's 2,328 placed puppets are such templates, so making them live
+        // here put every enemy of a level on the map, awake and hostile, at load.
+        let puppet_ids: Vec<EntityId> = records
             .iter()
-            .filter_map(|&(_, id)| id)
-            .filter(|&id| {
+            .zip(report.entities.iter())
+            .filter_map(|(record, &(_, id))| {
+                let id = id?;
                 self.model
                     .world()
                     .class_of(id)
                     .is_ok_and(|c| registry.is_a(c, puppet_class))
+                    .then_some((record, id))
+            })
+            .filter_map(|(record, id)| {
+                if is_dormant_template(record, "SPuppetEntity") {
+                    self.dormant_puppet_templates += 1;
+                    None
+                } else {
+                    Some(id)
+                }
             })
             .collect();
         for id in puppet_ids {
             let runtime = self.build_puppet_runtime(id);
             self.puppets.insert(id, runtime);
+            self.roster_serial += 1;
         }
         // T09-006: collect every spawned `CChapterInfoEntity` (module docs: player start/respawn
         // markers) so `PlaySession::respawn` can read a chapter's own start health/armour.
@@ -1683,11 +1735,18 @@ impl GameplayWorld {
         // T09-016: collect every spawned item pickup whose leaf class `items::effect_for_class`
         // recognises (module docs: a class it does not model yet, e.g. the ammo pack or the
         // repair item, is left out exactly as before this task — not an error).
-        for &(_, id) in &report.entities {
+        // A placed item that a spawner owns is the same kind of dormant template as a puppet
+        // (`docs/re/chapter-restore.md`: a placed item hides itself until its spawner makes one).
+        for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
             let Some(id) = id else { continue };
-            if let Some(item) = self.build_item_runtime(id) {
-                self.items.insert(id, item);
+            let Some(item) = self.build_item_runtime(id) else {
+                continue;
+            };
+            if is_dormant_template(record, "SBaseItemEntity") {
+                self.dormant_item_templates += 1;
+                continue;
             }
+            self.items.insert(id, item);
         }
         // T09-021: collect every spawned `CDetectorAreaEntity` into the trigger router
         // (`crate::triggers` module docs). `records` is zipped with `report.entities` directly
@@ -2099,13 +2158,40 @@ impl GameplayWorld {
         self.spawn_effective = effective;
     }
 
-    /// How many recognised spawners [`Self::boot_macros`]'s own auto-trigger fallback started
-    /// because no level script's own program ever names them in one of the five spawn commands
-    /// (T09-072, module docs on `Self::spawners_auto_triggered` the field) — `0` before the
-    /// chapter boot runs.
+    /// How many recognised spawners no level script ever starts: [`Self::boot_macros`] counts the
+    /// spawners that no pending macro instance's program names (through `This`, a variable or a
+    /// group/`foreach` variable) as the target of `SpawnSimple`/`SpawnGroup`/`SpawnMaintainGroup`/
+    /// `RespawnByGroup`/`SpawnOne` (`entities_macros` module docs). **They are left idle**:
+    /// `docs/re/spawner-state-machine.md` section 2 says a spawner starts in state 0 and only a
+    /// script command moves it — T09-018/T09-072's old fallback of starting every such spawner
+    /// itself (1,674 of the retail data's 3,783 before the walk also understood groups) made enemies
+    /// appear at load that the original never creates. Diagnostic only; `0` before the chapter
+    /// boot runs.
     #[must_use]
-    pub const fn spawners_auto_triggered(&self) -> usize {
-        self.spawners_auto_triggered
+    pub const fn spawners_unreferenced(&self) -> usize {
+        self.spawners_unreferenced
+    }
+
+    /// How many placed puppets were not made live at load because a spawner owns them as its
+    /// template (`is_dormant_template`; `docs/re/brain-assignment.md` section 1).
+    #[must_use]
+    pub const fn dormant_puppet_templates(&self) -> usize {
+        self.dormant_puppet_templates
+    }
+
+    /// A counter that changes whenever a puppet joins the live roster (a spawn) or leaves it (a
+    /// death): a renderer that caches one draw per puppet rebuilds when this changes. The count of
+    /// living puppets alone is not enough: a death and a spawn in the same frame leave it
+    /// unchanged while the roster is different.
+    #[must_use]
+    pub const fn roster_serial(&self) -> u64 {
+        self.roster_serial
+    }
+
+    /// How many placed item pickups were not made live at load for the same reason.
+    #[must_use]
+    pub const fn dormant_item_templates(&self) -> usize {
+        self.dormant_item_templates
     }
 
     /// Count `name` on [`Self::named_event_counts`] and deliver it to the level's own macro
@@ -2151,6 +2237,7 @@ impl GameplayWorld {
         if is_puppet {
             let puppet = self.build_puppet_runtime(id);
             self.puppets.insert(id, puppet);
+            self.roster_serial += 1;
         } else if let Some(item) = self.build_item_runtime(id) {
             self.items.insert(id, item);
         }
@@ -2365,6 +2452,9 @@ impl GameplayWorld {
             let _ = self.model.destroy(*id);
         }
         let gone = self.model.flush_destroyed();
+        if !dead.is_empty() {
+            self.roster_serial += 1;
+        }
         self.puppets.retain(|_, p| p.alive);
         gone
     }
@@ -3401,7 +3491,22 @@ impl GameplayWorld {
                 } else {
                     None
                 };
+            // An attack needs a foe **seen this tick** (a puppet steering to the foe's last-seen
+            // point is in range of that point, not of the foe) and, for melee, real 3-D reach:
+            // the band test above is horizontal only, so without this a puppet one floor below
+            // the player, or standing at the player's old position, would still hit.
+            let attack_allowed = seen.is_some_and(|(_, foe)| match pending {
+                PendingAttack::Melee(_) => {
+                    let reach = puppet
+                        .attack
+                        .as_ref()
+                        .map_or(profile.attack_range, |a| a.melee.map_or(0.0, |m| m.range));
+                    (foe - eye).length() <= reach + MELEE_REACH_SLACK
+                }
+                PendingAttack::Shoot(..) => true,
+            });
             let steering = crate::ai::Steering {
+                attack_allowed,
                 mover: puppet.blackboard.mover,
                 foe_seen_on_last_test: puppet.blackboard.foe_seen_on_last_test,
                 band_start: matched.map(|m| m.start).unwrap_or(0.0),

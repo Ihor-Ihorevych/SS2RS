@@ -25,3 +25,4 @@ mod author.
 - Animation sets (`.ans`) load, with pose sampling (interpolation, looping), animation events and root-motion deltas (T02-016).
 - Levels now spawn their own enemies, item pickups, respawn points and world info as real gameplay entities; enemies have health and armour and can be shot dead (T09-001).
 - Enemies now draw with their own real model and idle animation instead of a placeholder box, and stop drawing once killed (T09-040).
+- Enemies no longer all appear awake at level load: a placed enemy or pickup that belongs to a spawner is a dormant template (as in the original), and spawners nobody scripts stay idle. Enemies lose track of you behind walls and cannot hit you from the spot where they last saw you or from another floor, and an enemy's model now follows it as it walks instead of staying where it spawned.

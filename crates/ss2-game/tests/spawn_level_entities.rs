@@ -67,9 +67,9 @@ fn a_whole_campaign_level_spawns_through_the_game_s_own_class_registry() {
     .sum();
     assert!(puppet_records > 0, "the level has placed characters");
     assert_eq!(
-        world.puppet_count(),
+        world.puppet_count() + world.dormant_puppet_templates(),
         puppet_records,
-        "every placed character of a class this module knows got a damage roster entry"
+        "every placed character of a class this module knows got a damage roster entry, except          the dormant spawner templates (`docs/re/brain-assignment.md` section 1)"
     );
 
     // The world info and static model families are always present/common and always known.
