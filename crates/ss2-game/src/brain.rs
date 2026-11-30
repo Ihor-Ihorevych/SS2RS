@@ -47,7 +47,7 @@
 
 use std::sync::Arc;
 
-use ss2_format_cb::{ActionKind, Medium};
+use ss2_format_cb::{ActionKind, Medium, VelocityAdjuster};
 
 use crate::action_run::{self, ActionRunner};
 use crate::action_select::{BandTiming, Handlers, Situation, UnitRng, think_period};
@@ -225,18 +225,24 @@ pub struct BrainPlan {
     /// The distance divided by the behaviour's first range member (`brain-movement.md` section
     /// 2.2 step 5), `-1` without a band.
     pub distance_ratio: f32,
-    /// The medium the lookup used.
+    /// The medium the lookup used (the puppet's: [`crate::motion::Motion::medium`]).
     pub medium: Medium,
     /// The matched band's think timing, `None` with no band.
     pub timing: Option<BandTiming>,
+    /// The puppet's `en_ava` while this plan holds: the matched band's velocity adjuster, all
+    /// ones with no band (`brain-movement.md` section 2.3). Its speed is already in
+    /// [`Self::engagement`]; the rotation multipliers are the turn rates' (T09-097).
+    pub velocity: VelocityAdjuster,
 }
 
 /// The band lookup of `brain`'s current state (`brain-movement.md` section 2.2) for a foe at
 /// `horizontal_distance` (`None`: no foe), with the matching mover, speed and timing.
 ///
-/// `chase_speed` is the puppet's nominal speed; it is scaled by the band's speed factor
-/// ([`CompiledBand::speed_factor`]). `attack_cooldown` is the provisional pacing the engagement
-/// carries until a think point replaces it.
+/// `chase_speed` is the puppet's nominal speed times its own multipliers
+/// ([`crate::motion::puppet_speed_multiplier`]); it is scaled by the band's share
+/// ([`CompiledBand::speed_factor`]: velocity adjuster and mover). `medium` is the puppet's own
+/// ([`crate::motion::Motion::medium`]). `attack_cooldown` is the provisional pacing the
+/// engagement carries until a think point replaces it.
 #[must_use]
 pub fn plan(
     brain: &PuppetBrain,
@@ -245,10 +251,10 @@ pub fn plan(
     chase_speed: f32,
     attack_cooldown: f32,
     puppet_rnd: f32,
+    medium: Medium,
 ) -> BrainPlan {
     let def = &brain.def;
     let state_index = usize::from(state);
-    let medium = def.medium_for(state_index);
     let matched = def
         .states
         .get(state_index)
@@ -273,6 +279,7 @@ pub fn plan(
         distance_ratio,
         medium,
         timing: band.map(|b| b.timing.clone()),
+        velocity: band.map_or_else(VelocityAdjuster::default, |b| b.velocity),
     }
 }
 

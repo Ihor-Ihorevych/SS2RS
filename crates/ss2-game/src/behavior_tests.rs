@@ -179,13 +179,13 @@ fn a_behavior_compiles_into_band_lists_and_handlers() {
 }
 
 #[test]
-fn a_flyer_state_with_only_air_bands_uses_the_air_list() {
+fn a_state_keeps_one_band_list_per_medium() {
     let mut cb = sample_behavior();
     cb.states[1].air = std::mem::take(&mut cb.states[1].land);
     let def = CompiledBehavior::compile(&cb).unwrap();
-    assert_eq!(def.medium_for(0), Medium::Land);
-    assert_eq!(def.medium_for(1), Medium::Air);
+    assert!(def.states[1].bands(Medium::Land).is_empty());
     assert_eq!(def.states[1].lookup(Medium::Air).len(), 1);
+    assert_eq!(def.alignment, 1);
 }
 
 #[test]

@@ -295,6 +295,7 @@ fn raise_with(
         0.0,
         env.melee_busy,
         env.puppet_rnd,
+        puppet.medium(),
     );
     let mut situation = build_situation(puppet, plan.matched, plan.distance_ratio, env);
     if let Some(h) = health {
