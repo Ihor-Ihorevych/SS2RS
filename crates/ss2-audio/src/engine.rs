@@ -147,6 +147,7 @@ pub struct EngineStatus {
 
 enum Command {
     AddSound(SoundId, SampleBuffer),
+    RemoveSound(SoundId),
     Play(VoiceId, SoundId, PlayParams),
     Stop(VoiceId, f32),
     Update(VoiceId, VoiceUpdate),
@@ -291,6 +292,13 @@ impl AudioEngine {
     pub fn add_sound(&self, sound: SoundId, buffer: SampleBuffer) {
         lock(&self.shared.sounds).insert(sound);
         self.send(|_| Command::AddSound(sound, buffer));
+    }
+
+    /// Forget the audio registered under `sound` (a level's sounds at unload): voices already playing it play on, a later
+    /// [`play`](Self::play) of it is refused until it is added again.
+    pub fn remove_sound(&self, sound: SoundId) {
+        lock(&self.shared.sounds).remove(&sound);
+        self.send(|_| Command::RemoveSound(sound));
     }
 
     /// Start a voice; it sounds from the next block. `Err` for invalid parameters, a sound that was never added, or when the engine
@@ -504,6 +512,7 @@ impl Engine {
         self.applied += 1;
         match command {
             Command::AddSound(sound, buffer) => self.mixer.add_sound(sound, buffer),
+            Command::RemoveSound(sound) => self.mixer.remove_sound(sound),
             Command::Play(voice, sound, params) => {
                 if let Err(e) = self.mixer.play_as(voice, sound, &params) {
                     tracing::debug!("audio: play refused: {e}");

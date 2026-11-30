@@ -37,10 +37,16 @@ ffmpeg -f lavfi -i "<the same source>" -ar 44100 -c:a libvorbis -q:a 3 vorbis_mo
 
 (FFmpeg 9.0.1; the stereo ones use `|` between two channel expressions. The files are under 30 KB each, 100 KB in all, and pass `cargo xtask guard`.)
 
-## Not covered (follow-up T06-002b)
+## The sound bank (T06-002b)
+
+`ss2_audio::bank::SoundBank` is the first caller of all this. `sound(path)` (the `AudioResources` method) returns a `SoundId` **at once**; the same normalized path (any case, either slash) is always the same id, and an id is valid before its sound has loaded or when it never will. A loader thread (`ss2-sound-loader`) reads the file through the VFS, runs `probe` and `DeliveryPolicy`, decodes a decoded-class sound whole and hands the samples to a `SoundSink` (the `AudioEngine`, or a mock). `status(id)` says `Pending`, `Ready { frames, rate, channels }`, `Streamed` or `Failed(why)`; playing anything but `Ready` is silent, never an error. `clear()` drops a level's sounds (the engine forgets the samples, `AudioEngine::remove_sound`; ids are never reused, so a stale one stays silent), and a job that finishes after a `clear` is dropped.
+
+On the real install all **1,868 `.wav` load and none is streamed** (the largest decodes well under the 4 MiB limit; data-gated test `every_wav_of_the_install_loads_or_is_streamed`). The Ogg files are where the policy bites: the 75 music tracks are streamed, but **the streaming voice is not built** (T06-005), so for now they are recorded as `Streamed` and play nothing; the 317 small Ogg files (Netricsa, player and NPC speech) decode whole like a WAV. Only mono and stereo are played (the mixer's limit; the install has nothing else); a `.scs` sound collection is refused with a pointer to T06-004.
+
+## Not covered (follow-ups T06-005, T06-009, T06-028)
 
 - **Streaming WAV** and **seeking** in Vorbis (T06-009's prefetch and loop points need `seek_absgp_pg`); only Vorbis has a piece-at-a-time reader today.
-- **Nothing calls it yet**: the mixer's sample buffers are filled by hand and the sound bank (T06-017b) will load by path through this.
+- **The game does not call the bank yet** (T06-017b gives the mixer an `impl Audio` on top of it, T06-024 hands that to the app).
 - **Other codecs** (Microsoft ADPCM, A-law, µ-law) are refused; the game does not use them, a mod might.
 - **Sample-rate conversion** (a 22.05 kHz sound to a 48 kHz device) belongs to the mixer and the output device (T06-001).
 - **Vorbis quality**: `lewton` is not bit-exact with libvorbis (about 1e-3 RMS in the fixtures) and is slower than a C decoder; a release build decodes the largest music file in a fraction of a second, a debug build many times slower.

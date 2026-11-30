@@ -3,8 +3,10 @@
 //! Today this crate holds the **mixer core** (`mixer`: voices, buses, ducking, voice management, an offline renderer), WAV writing for it
 //! (`wav`), a tolerance for golden-audio tests (`compare`) and the **decoders** (`decode`: WAV and Ogg Vorbis, T06-002, `docs/AUDIO_DECODERS.md`). See
 //! `docs/MIXER.md`. The **output device and the mixer thread** (`device`, `engine`, `resample`, `ring`: T06-001, `docs/AUDIO_DEVICE.md`)
-//! drive the mixer from a `cpal` stream, or from a headless null device. The rest of the track is not built.
+//! drive the mixer from a `cpal` stream, or from a headless null device. The **sound bank** (`bank`: sounds by path, T06-002b) loads and decodes
+//! them through the VFS. The rest of the track is not built.
 
+pub mod bank;
 pub mod compare;
 pub mod decode;
 pub mod device;
