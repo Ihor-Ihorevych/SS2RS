@@ -156,6 +156,7 @@ impl LevelSounds {
     }
 
     /// How many of them have a voice that is playing now.
+    #[cfg(test)]
     pub(crate) fn playing(&self, audio: &dyn Audio) -> usize {
         self.emitters
             .iter()
@@ -451,7 +452,6 @@ impl AppAudio {
 
     /// The audio for a test to look at.
     #[cfg(test)]
-    #[allow(dead_code)]
     pub(crate) fn audio(&self) -> Option<&GameAudio> {
         self.audio.as_ref()
     }
@@ -550,19 +550,25 @@ impl AppAudio {
         if let (Some(vfs), Some(weapon)) = (vfs, weapon) {
             sounds.weapons.prepare(audio, vfs, weapon);
         }
-        let length_of = |sound: SoundId| match audio.bank().status(sound) {
-            Some(SoundStatus::Ready { frames, rate, .. }) if rate > 0 => {
-                Some(frames as f32 / rate as f32)
-            }
-            _ => None,
-        };
-        // `audio` is borrowed by `length_of` as a bank reader and by the update as the player: take the lengths first.
-        let lengths: BTreeMap<SoundId, f32> = sounds
-            .level
-            .emitters
+        // Lengths are needed only to end a loop at its end: ask the bank for them when a script said so.
+        let lengths: BTreeMap<SoundId, f32> = if commands
             .iter()
-            .filter_map(|e| Some((e.sound, length_of(e.sound)?)))
-            .collect();
+            .any(|c| matches!(c, StaticSoundCommand::StopLooping(_)))
+        {
+            sounds
+                .level
+                .emitters
+                .iter()
+                .filter_map(|e| match audio.bank().status(e.sound) {
+                    Some(SoundStatus::Ready { frames, rate, .. }) if rate > 0 => {
+                        Some((e.sound, frames as f32 / rate as f32))
+                    }
+                    _ => None,
+                })
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
         sounds
             .level
             .update(audio, &commands, &|s| lengths.get(&s).copied(), dt);
