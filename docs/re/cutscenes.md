@@ -48,6 +48,8 @@ Per the editor help, a **camera entity** is used for cutscenes and "needs to be 
 
 The world also owns `CMovieSyncList` (59 of 59 worlds) with a list of `CMovieChannel`: the places where **movies are played inside a level** (a movie player entity in the editor, `help-digest.md`), so a level can show a video on a surface or full screen. Cutscene cameras use an `SCameraEnvelopeProvider` object (28 worlds) that gives the animation host the camera it controls.
 
+The camera's own animation commands and states are in `level-logic.md` "Animation commands of static models, characters and cameras" (T09-080).
+
 ## Chapters and movies
 
 When a chapter with a "next level" ends, the level is finished: the **outro movie** named in the level's `.nfo` plays and the next level loads (`help-digest.md`). The **episode movie** is shown when an episode starts (menus: extras/movies/select episode, per the custom-level tutorial). `medallion_N` is presumably the clip shown on collecting an episode's medallion; unconfirmed.

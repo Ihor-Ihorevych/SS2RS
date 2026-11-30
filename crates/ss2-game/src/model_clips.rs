@@ -40,16 +40,38 @@ const BODY_PARAMS_POS: usize = 1;
 /// Position of `pbp_pmcModel` among `SPuppetBodyParams`'s own members (`ep-schema.md`).
 const MODEL_POS: usize = 1;
 
-/// The visual model a puppet parameter file (`.ep`) names, `None` when the file cannot be read or
-/// has no body model. Shared with `ss2-app`.
+/// Position of `pbp_fDefaultAnimationLerpTime` among `SPuppetBodyParams`'s own members.
+const LERP_POS: usize = 3;
+
+/// A puppet parameter file's visual model and the default blend time of its animations.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PuppetModel {
+    /// The model file.
+    pub path: String,
+    /// `pbp_fDefaultAnimationLerpTime`, seconds (negative: none given).
+    pub lerp: f32,
+}
+
+/// The visual model a puppet parameter file (`.ep`) names and its default animation lerp time,
+/// `None` when the file cannot be read or has no body model.
 #[must_use]
-pub fn puppet_model_path(vfs: &dyn Vfs, params_path: &str) -> Option<String> {
+pub fn puppet_model(vfs: &dyn Vfs, params_path: &str) -> Option<PuppetModel> {
     let bytes = vfs.read(&VfsPath::new(params_path).ok()?).ok()?;
     let params = EntityParams::from_bytes(&bytes).ok()?;
     let body = nth_member(&params.root, "SPuppetParams", BODY_PARAMS_POS)?.as_object()?;
-    nth_member(body, "SPuppetBodyParams", MODEL_POS)
-        .and_then(ss2_format_ep::ParamValue::as_file)
-        .map(str::to_string)
+    let path = nth_member(body, "SPuppetBodyParams", MODEL_POS)
+        .and_then(ss2_format_ep::ParamValue::as_file)?
+        .to_string();
+    let lerp = nth_member(body, "SPuppetBodyParams", LERP_POS)
+        .and_then(ss2_format_ep::ParamValue::as_f64)
+        .map_or(-1.0, |v| v as f32);
+    Some(PuppetModel { path, lerp })
+}
+
+/// The visual model file a puppet parameter file names ([`puppet_model`]). Shared with `ss2-app`.
+#[must_use]
+pub fn puppet_model_path(vfs: &dyn Vfs, params_path: &str) -> Option<String> {
+    puppet_model(vfs, params_path).map(|m| m.path)
 }
 
 /// One clip a term may resolve to.
@@ -182,6 +204,16 @@ impl ModelClips {
                     .find(|(n, _)| n.eq_ignore_ascii_case(name))
                     .map(|(n, s)| (n.as_str(), *s, true))
             })
+    }
+
+    /// A model with these clips (name, seconds) and no scheme: for callers that know the clips
+    /// already, and for tests.
+    #[must_use]
+    pub fn with_clips(clips: impl IntoIterator<Item = (String, f32)>) -> Self {
+        Self {
+            clips: clips.into_iter().collect(),
+            schemes: Vec::new(),
+        }
     }
 
     /// How many clips the model has.

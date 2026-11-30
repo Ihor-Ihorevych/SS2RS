@@ -50,10 +50,12 @@
 //!   A sound whose length is unknown (not loaded, no audio files) ends at once, as a play of a
 //!   null sound does in the original.
 //!
+//! `PlayAnim*` on static models, characters and cameras is T09-080's own module
+//! (`entities_anim.rs`, [`GameplayWorld::macro_animations`]).
+//!
 //! ## Not modelled (counted as unsupported, follow-ups in the roadmap)
 //!
-//! `PlayAnim*` on static models, puppets and cameras (need their model animation lengths), the
-//! chapter-save bookkeeping of objectives and secrets, and the actual HUD/audio presentation of
+//! The chapter-save bookkeeping of objectives and secrets, and the actual HUD/audio presentation of
 //! messages and effects: this module keeps their state ([`GameplayWorld::script_messages`],
 //! [`GameplayWorld::effect_state`], [`GameplayWorld::static_sound_mode`]) for the layer that
 //! draws and plays them. A static sound's placement ([`GameplayWorld::static_sounds`]) and the
@@ -413,7 +415,10 @@ impl GameplayWorld {
                 _ => {}
             }
         }
-        std::mem::take(&mut self.flow.ended)
+        let mut ended = std::mem::take(&mut self.flow.ended);
+        // T09-080: the animation commands of static models, characters and cameras.
+        ended.extend(self.anim_advance(tick));
+        ended
     }
 
     /// `SetNextThink(THINK_HOP, WaitMoverToEndMoving)`: what entering mover state 1 does.
