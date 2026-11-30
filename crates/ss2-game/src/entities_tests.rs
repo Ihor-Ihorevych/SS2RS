@@ -4090,3 +4090,150 @@ fn a_placed_item_a_spawner_owns_is_not_a_live_pickup() {
     assert_eq!(world.item_count(), 1);
     assert_eq!(world.dormant_item_templates(), 1);
 }
+
+// ---- T07-057: animated mover envelopes and parenting -------------------------------------------
+
+/// A `CStaticModelEntity` record parented to record `parent`, at `local` relative to it.
+fn child_record(id: u32, parent: u32, local: [f32; 3]) -> Record {
+    Record {
+        parent: Some(parent),
+        placement: Some(Transform::from_translation(local)),
+        ..Record::new(id, "CStaticModelEntity")
+    }
+}
+
+/// A one-second linear lift: `AnimatedMover` translation from the origin to `(0, 4, 0)`, no
+/// rotation (`ss2_format_ans`'s own track shape, built directly: no `.wld` bytes needed).
+fn lift_animation() -> ss2_format_ans::Animation {
+    use ss2_format_ans::{Animation, Key, RotationTrack, TranslationTrack};
+    Animation {
+        name: "Up".into(),
+        first_frame: 0,
+        last_frame: 30,
+        seconds_per_frame: 1.0 / 30.0,
+        fps: 30.0,
+        translations: vec![TranslationTrack {
+            target: "AnimatedMover".into(),
+            target_id: 1,
+            inverse_bone_length: 0.0,
+            keys: vec![
+                Key {
+                    frame: 0,
+                    value: [0.0, 0.0, 0.0],
+                },
+                Key {
+                    frame: 30,
+                    value: [0.0, 4.0, 0.0],
+                },
+            ],
+        }],
+        rotations: vec![RotationTrack {
+            target: "AnimatedMover".into(),
+            target_id: 1,
+            keys: vec![
+                Key {
+                    frame: 0,
+                    value: [0.0, 0.0, 0.0, 1.0],
+                },
+                Key {
+                    frame: 30,
+                    value: [0.0, 0.0, 0.0, 1.0],
+                },
+            ],
+        }],
+        scalars: Vec::new(),
+        events: Vec::new(),
+    }
+}
+
+/// A placement the data parents to a mover follows the mover's envelope every tick
+/// (`mechanism-classes-movers.md` section 3's "parent for other entities").
+#[test]
+fn a_child_placement_follows_its_mover_s_envelope() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        mover_record(1, [10.0, 0.0, 0.0], "Up"),
+        child_record(2, 1, [1.0, 0.5, 0.0]),
+    ]);
+    let (mover, child) = (report.entities[0].1.unwrap(), report.entities[1].1.unwrap());
+    assert_eq!(world.mover_child_count(), 1);
+    assert_eq!(world.movers_with_envelope(), 0);
+    world.set_mover_envelope(mover, lift_animation());
+    assert_eq!(world.movers_with_envelope(), 1);
+    let at = |w: &GameplayWorld, id| w.model.world_transform(id).unwrap().translation;
+    // Idle: nothing moves, the child stays at default placement x local offset.
+    world.think_mechanisms(0.5);
+    assert_eq!(at(&world, child), [11.0, 0.5, 0.0]);
+    world.mover_play(mover, 1.0);
+    world.think_mechanisms(0.5);
+    let up = at(&world, child);
+    assert!((up[1] - 2.5).abs() < 1e-3, "half way up: {up:?}");
+    assert_eq!(up[0], 11.0);
+    assert!((world.mover_position(mover).unwrap().y - 2.0).abs() < 1e-3);
+    world.think_mechanisms(5.0);
+    assert!((at(&world, child)[1] - 4.5).abs() < 1e-3, "held at the top");
+}
+
+/// Two worlds fed the same envelope and ticks agree bit for bit.
+#[test]
+fn mover_envelope_placement_is_deterministic_through_the_whole_world() {
+    let records = [
+        mover_record(1, [0.0, 1.0, 0.0], "Up"),
+        child_record(2, 1, [0.0, 0.0, 2.0]),
+    ];
+    let run = || {
+        let mut w = GameplayWorld::new();
+        let r = w.spawn_records(&records);
+        let (m, c) = (r.entities[0].1.unwrap(), r.entities[1].1.unwrap());
+        w.set_mover_envelope(m, lift_animation());
+        w.mover_play_loop(m, 1.0);
+        let mut seen = Vec::new();
+        for dt in [0.016, 0.3, 0.9, 1.4, 0.016] {
+            w.think_mechanisms(dt);
+            seen.push(w.model.world_transform(c).unwrap());
+        }
+        seen
+    };
+    assert_eq!(run(), run());
+}
+
+/// Data-gated: every campaign mover whose `ep_peacAnimConfig` chain resolves gets an envelope,
+/// and the data's parented children are counted (T07-057).
+#[test]
+fn movers_with_envelopes_and_parented_children_are_counted_across_the_campaign() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();
+    let (mut movers, mut with_env, mut children, mut moved) = (0usize, 0usize, 0usize, 0usize);
+    for level in &levels {
+        let Ok(bytes) = vfs.read(&level.wld) else {
+            continue;
+        };
+        let mut world = GameplayWorld::new();
+        if world.spawn_level(&bytes).is_err() {
+            continue;
+        }
+        movers += world.mover_count();
+        with_env += world.movers_with_envelope();
+        children += world.mover_child_count();
+        let ids: Vec<_> = world.movers().map(|(id, _)| id).collect();
+        let start: Vec<_> = ids.iter().map(|&i| world.mover_position(i)).collect();
+        for &id in &ids {
+            world.mover_play_loop(id, world.mover_anim_len(id));
+        }
+        for _ in 0..30 {
+            world.think_mechanisms(0.25);
+        }
+        moved += ids
+            .iter()
+            .zip(&start)
+            .filter(|(i, s)| world.mover_position(**i) != **s)
+            .count();
+    }
+    eprintln!(
+        "T07-057: {movers} movers, {with_env} with a resolved envelope, {children} parented \
+         children, {moved} moved after 7.5 s of play"
+    );
+    assert!(movers > 0 && with_env > 0, "no mover envelope resolved");
+    assert!(moved > 0, "no mover ever moved");
+}

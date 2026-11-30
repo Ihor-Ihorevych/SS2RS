@@ -1295,6 +1295,22 @@ pub struct DoorPlacement {
     pub open_anim: Option<String>,
 }
 
+/// One spawned mover's own envelope (T07-057, `crate::mechanisms` module docs): the local
+/// placement it is spawned with (`en_qvDefault`, captured once, before [`GameplayWorld::
+/// think_mechanisms`] ever overwrites it) and, once resolved, its own default animation's
+/// translation/rotation tracks (`ep_idAnimation`, else the set's first — `docs/re/
+/// door-mover-rules.md` section 3's own "by the model's `Open` animation, else its first", the
+/// same rule a door's own open animation follows). `anim` is `None` for a mover
+/// [`GameplayWorld::spawn_level`] could not resolve a real envelope for (module docs:
+/// `ep_peacAnimConfig` null, an unexpected link, or no `spawn_level`/[`GameplayWorld::
+/// set_mover_envelope`] call at all, every test that predates this task) — such a mover still
+/// gets `default_local` re-applied every tick (a no-op), never left blank.
+#[derive(Clone, Debug, PartialEq)]
+struct MoverEnvelope {
+    default_local: Transform,
+    anim: Option<ss2_format_ans::Animation>,
+}
+
 /// `SLocatorEntity` (T09-071, `docs/re/mechanism-classes-triggers.md`): a named volume `IsInside`
 /// tests a point against. **Not modelled**: the real test is against an *oriented* box (the
 /// locator's own rotation) and can test an entity's own bounding box, not only its centre point
@@ -1459,6 +1475,8 @@ pub struct GameplayWorld {
     movers: BTreeMap<EntityId, MoverRuntime>,
     /// How many spawned movers had a non-empty `ep_idAnimation`.
     movers_with_animation: usize,
+    /// Each mover's own envelope (T07-057, `MoverEnvelope`).
+    mover_envelopes: BTreeMap<EntityId, MoverEnvelope>,
 }
 
 /// The fixed tick rate [`TriggerRouter::think`]/[`TriggerRouter::send_after`] convert a delay's
@@ -1520,6 +1538,7 @@ impl GameplayWorld {
             doors_with_open_anim: 0,
             movers: BTreeMap::new(),
             movers_with_animation: 0,
+            mover_envelopes: BTreeMap::new(),
         }
     }
 
@@ -1858,8 +1877,13 @@ impl GameplayWorld {
             self.triggers.add_area(id, area);
         }
         // T07-012: collect every spawned `SAnimatedMoverEntity` into its own
-        // [`crate::mechanisms::MoverRuntime`] — model-less (module docs), so nothing to place or
-        // collide here; `OnTrigger`'s own wiring is `Self::classify_delivered`, same as a door's.
+        // [`crate::mechanisms::MoverRuntime`]; `OnTrigger`'s own wiring is
+        // `Self::classify_delivered`, same as a door's. T07-057: also capture its own spawn-time
+        // local placement (`en_qvDefault`, [`MoverEnvelope::default_local`]) — before anything
+        // ever calls `Self::think_mechanisms` and starts overwriting it — so a caller that never
+        // resolves a real envelope (every test that predates T07-057, or a mover whose own
+        // `ep_peacAnimConfig` chain does not resolve, module docs) still has a placement to fall
+        // back to, unchanged from today.
         let mover_class = self.classes.mover;
         for (_record, &(_, id)) in records.iter().zip(report.entities.iter()) {
             let Some(id) = id else { continue };
@@ -1875,6 +1899,17 @@ impl GameplayWorld {
                 self.movers_with_animation += 1;
             }
             self.movers.insert(id, MoverRuntime::new());
+            let default_local = self
+                .model
+                .local_transform(id)
+                .unwrap_or(Transform::IDENTITY);
+            self.mover_envelopes.insert(
+                id,
+                MoverEnvelope {
+                    default_local,
+                    anim: None,
+                },
+            );
         }
         // T09-018 (`docs/re/mechanism-classes-spawners.md`): collect every spawned `SSpawnerEntity`
         // into its own setup, ready for a script's `SpawnSimple` (`Self::trigger_spawner_simple`,
@@ -1939,6 +1974,27 @@ impl GameplayWorld {
         let report = self.spawn_records(&records);
         // T09-070: the level's macro entities and programs, booted on the first think.
         self.load_macros(wld_bytes, &report);
+        // T07-057: every mover's own envelope (module docs, `crate::mechanisms`), resolved from
+        // the same bytes. `ss2_sim::wld_records::mover_anim_sets` is keyed by the mover's own
+        // entity id (`Record::id`), the same id `records`/`report.entities` share order with —
+        // never an error for a mover whose own chain does not resolve (module docs on
+        // `MoverEnvelope::anim`), only for bytes `world_records` would already have refused.
+        if let Ok(anim_sets) = ss2_sim::wld_records::mover_anim_sets(wld_bytes) {
+            for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
+                let (Some(id), Some(set)) = (id, anim_sets.get(&record.id)) else {
+                    continue;
+                };
+                let picked = self
+                    .property_text(id, "animation")
+                    .as_deref()
+                    .and_then(|name| set.animation(name))
+                    .or_else(|| set.animations.first())
+                    .cloned();
+                if let Some(anim) = picked {
+                    self.set_mover_envelope(id, anim);
+                }
+            }
+        }
         Ok(report)
     }
 
@@ -2919,6 +2975,18 @@ impl GameplayWorld {
     /// Advance every door's and mover's own state machine by `dt` seconds
     /// (`crate::mechanisms::DoorRuntime::tick`/`MoverRuntime::tick`) — call every frame
     /// ([`crate::play::PlaySession::update`]). Does nothing for a non-finite or negative `dt`.
+    ///
+    /// T07-057: once every mover has ticked, re-samples each one's own world placement from its
+    /// envelope (`crate::mechanisms::sample_mover_placement`, `MoverEnvelope`) and gives it to
+    /// `EntityModel::set_local_transform` — the move becomes visible to every reader of
+    /// `EntityModel::world_transform` this same tick: the mover's own placement, and, through the
+    /// model's generic parent tree (unrelated to this task — every class the data parents to a
+    /// mover already wires up this way at spawn, `docs/re/wld-root.md`'s own "the placement is
+    /// relative to the parent record"), every placement the data parents to it
+    /// (`mechanism-classes-movers.md` section 3's own "parent for other entities"). A mover with
+    /// no resolved envelope (module docs on `MoverEnvelope::anim`) keeps re-applying its own
+    /// unchanged default placement — a no-op, not a skip, so a later [`Self::set_mover_envelope`]
+    /// call takes effect on the very next tick without anything else to wire up.
     pub fn think_mechanisms(&mut self, dt: f32) {
         if !dt.is_finite() || dt < 0.0 {
             return;
@@ -2929,6 +2997,85 @@ impl GameplayWorld {
         for mover in self.movers.values_mut() {
             mover.tick(dt);
         }
+        let updates: Vec<(EntityId, Transform)> = self
+            .movers
+            .iter()
+            .filter_map(|(&id, mover)| {
+                let env = self.mover_envelopes.get(&id)?;
+                let local = match &env.anim {
+                    Some(anim) => crate::mechanisms::sample_mover_placement(
+                        mover.elapsed(),
+                        mover.looping,
+                        anim,
+                        env.default_local,
+                    ),
+                    None => env.default_local,
+                };
+                Some((id, local))
+            })
+            .collect();
+        for (id, local) in updates {
+            let _ = self.model.set_local_transform(id, local);
+        }
+    }
+
+    /// Give the mover spawned as `id` a real envelope to sample (T07-057, module docs on
+    /// [`crate::mechanisms::sample_mover_placement`]): [`Self::spawn_level`] calls this once per
+    /// mover whose `ep_peacAnimConfig` resolves a named animation
+    /// (`ss2_sim::wld_records::mover_anim_sets`, picking `ep_idAnimation` else the set's first);
+    /// a test, or any other loader with its own way to reach the same data, can call it directly.
+    /// Does nothing for any other entity (not a spawned mover).
+    pub fn set_mover_envelope(&mut self, id: EntityId, anim: ss2_format_ans::Animation) {
+        if let Some(env) = self.mover_envelopes.get_mut(&id) {
+            env.anim = Some(anim);
+        }
+    }
+
+    /// How many spawned movers have a real envelope to sample right now (T07-057's own
+    /// data-gated count; module docs on `MoverEnvelope::anim`).
+    #[must_use]
+    pub fn movers_with_envelope(&self) -> usize {
+        self.mover_envelopes
+            .values()
+            .filter(|e| e.anim.is_some())
+            .count()
+    }
+
+    /// Every entity the data parents to some mover, summed over every spawned mover (T07-057's
+    /// own data-gated "parented children" count; `EntityModel::children_of`, the generic parent
+    /// tree [`Self::think_mechanisms`] now keeps moving).
+    #[must_use]
+    pub fn mover_child_count(&self) -> usize {
+        self.movers
+            .keys()
+            .filter_map(|&id| self.model.children_of(id).ok())
+            .map(|children| children.len())
+            .sum()
+    }
+
+    /// The real length of a mover's own resolved envelope, in seconds (T07-057,
+    /// `ss2_format_ans::Animation::span_seconds`), or [`crate::mechanisms::DEFAULT_MOVER_ANIM_LEN`]
+    /// for a mover with none (module docs on `MoverEnvelope::anim`) — `crate::entities_macros`'s
+    /// own `PlayAnim`/`PlayAnimLoop`/`Start` dispatch reads this instead of always reaching for
+    /// the placeholder, same as a door's own `set_door_anim_len` (T07-055).
+    pub(crate) fn mover_anim_len(&self, id: EntityId) -> f32 {
+        self.mover_envelopes
+            .get(&id)
+            .and_then(|e| e.anim.as_ref())
+            .map(|a| a.span_seconds() as f32)
+            .unwrap_or(crate::mechanisms::DEFAULT_MOVER_ANIM_LEN)
+    }
+
+    /// A mover's own current world placement (T07-057): `None` for any other entity, or one this
+    /// world never spawned. Live every tick [`Self::think_mechanisms`] runs, whether or not the
+    /// mover has a resolved envelope (module docs on `MoverEnvelope::anim`'s own `None` case).
+    #[must_use]
+    pub fn mover_position(&self, id: EntityId) -> Option<Vec3> {
+        if !self.movers.contains_key(&id) {
+            return None;
+        }
+        let t = self.model.world_transform(id).ok()?;
+        Some(Vec3::from_array(t.translation))
     }
 
     /// Turn door collision on or off (off by default, see the `door_collision` field): T07-055
