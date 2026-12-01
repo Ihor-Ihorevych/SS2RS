@@ -310,7 +310,15 @@ fn chaser(id: u32, mode: Option<i64>) -> Record {
     .member("CEntity", "1", RecordValue::Int(id.into()))
     .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
     .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
-    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1));
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
+    // The field is the wall under test: a puppet that cannot get on walks off in a random
+    // direction when it is blocked for a second (`crate::steer`), which is not the point here.
+    .member(
+        "SPuppetEntity",
+        "en_bDisableDeblocking",
+        RecordValue::Int(1),
+    )
+    .member("SPuppetEntity", "en_bDisableFeelers", RecordValue::Int(1));
     match mode {
         Some(m) => record.member(
             "SPuppetEntity",

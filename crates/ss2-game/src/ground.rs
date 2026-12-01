@@ -32,12 +32,11 @@
 //!   degrees, a **stand-in**: the record's slope is only for jumping) that rises more than that
 //!   allowance above the feet is a wall or a decoration (a trunk, a rock, the rim of a bank), and
 //!   the probe sees through it: climbing it step after step would walk a puppet up a wall.
-//! - **A step above the limit.** A wall higher than the step-up height stops the puppet short by
-//!   its body radius ([`BODY_RADIUS`]) and it slides along it: a ray cast along the move at the
-//!   step-up height tells what rises above what the puppet can climb. A puppet that walks a route
-//!   of the navigation mesh is not asked ([`Ground::resolve_with`]): the mesh's authors made the
-//!   route walkable, and where the level's collision disagrees (a door the original opens, a
-//!   decoration) the route wins.
+//! - **A step above the limit.** What the puppet's hull ([`crate::hull`]) runs into above its
+//!   step-up height stops it: the move is swept with the hull's capsule (the size comes from the
+//!   puppet's model), stops short of the wall by the hull's radius and slides along it. A puppet
+//!   that is not given a hull ([`Ground::resolve_with`] with `None`) walks through walls; the
+//!   floor rules above still hold.
 //! - **A ledge.** A drop deeper than the stairs' allowance is a fall: the puppet goes on with its
 //!   move, gravity ([`crate::entities::GameplayWorld::set_gravity`], the level's own) pulls it and it
 //!   lands on the floor it reaches ([`Ground::last_fall`] keeps the height it fell). A puppet
@@ -48,12 +47,11 @@
 //! - **Not touched**: fliers and aircraft (the air medium), fixed mounts, and a puppet that
 //!   nothing knows a floor for (it keeps the height it has, as before this module).
 //!
-//! **Stand-ins, labelled**: the climbable slope (45 degrees), the stairs' drop allowance, the body
-//! radius and the wall probe's height; a floor is the static world only (a platform or a door under
-//! a puppet is not one, T07-056 carries riders); the air control of a fall (the horizontal move
-//! goes on while it falls); no pose or animation for a fall (the animation intent is the run or the
-//! idle of the horizontal speed); and the puppet's own size: the collision is probed with rays,
-//! not with the hull.
+//! **Stand-ins, labelled**: the climbable slope (45 degrees), the stairs' drop allowance; a floor is
+//! the static world only (a platform or a door under a puppet is not one, T07-056 carries riders);
+//! the air control of a fall (the horizontal move goes on while it falls); no pose or animation for
+//! a fall (the animation intent is the run or the idle of the horizontal speed). The walls are
+//! [`crate::hull`]'s, with its own stand-ins.
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
 
@@ -61,6 +59,8 @@ use ss2_core::math::Vec3;
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{QueryFilter, SpatialQuery};
 use ss2_world::nav::NavGraph;
+
+use crate::hull::{self, Hull};
 
 /// The cosine of the steepest surface a puppet climbs by its step-up height (the walker's own 45
 /// degrees, `ss2_physics::controller::WalkConfig::PROVISIONAL`; the record's slope is the jump's, a
@@ -73,14 +73,8 @@ pub const SNAP_DROP: f32 = 0.35;
 /// How far under a puppet whose floor is not known yet the search for one goes, metres (a
 /// puppet in the sky falls to the level's floor from any height).
 pub const SEARCH_DEPTH: f32 = 1_000.0;
-/// The body radius a puppet keeps from a wall, metres (**stand-in**: under half the width of the
-/// 1 m doorways of the navigation meshes).
-pub const BODY_RADIUS: f32 = 0.4;
-/// The highest the wall probe goes above the feet, metres: a puppet with a bigger step-up height
-/// is still stopped by what is higher than this (a ceiling is not a wall).
-pub const WALL_PROBE_CAP: f32 = 2.5;
-/// The wall probe runs this far above the step-up height, metres.
-pub const WALL_PROBE_LIFT: f32 = 0.05;
+/// A fall starts this far above the floor it was found over, metres.
+const FALL_LIFT: f32 = 0.05;
 /// A fall longer than this is given up (the puppet keeps its height), metres.
 pub const FALL_GIVE_UP: f32 = 1_000.0;
 /// How many steep surfaces in a column a floor probe sees through.
@@ -89,6 +83,28 @@ const MAX_SEE_THROUGH: usize = 4;
 const MOVE_EPSILON: f32 = 1e-5;
 /// Ticks a puppet with no floor found waits before it looks again while it does not move.
 const LOOK_AGAIN_TICKS: u8 = 20;
+
+/// The walls a puppet's move is swept against ([`crate::hull`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Walls<'a> {
+    /// The puppet's hull.
+    pub hull: &'a Hull,
+    /// Whether the level's static collision stops it: a puppet that walks a route of the
+    /// navigation mesh is not stopped by it (`crate::hull` docs); props, doors and fields always
+    /// stop it.
+    pub statics: bool,
+}
+
+impl<'a> Walls<'a> {
+    /// Every wall stops `hull`.
+    #[must_use]
+    pub fn of(hull: &'a Hull) -> Self {
+        Self {
+            hull,
+            statics: true,
+        }
+    }
+}
 
 /// What the puppet's record says about heights.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -251,48 +267,6 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
                 source: Source::Mesh,
             })
     }
-
-    /// Where a horizontal move of `flat` from `at`, probed at height `y`, ends against the
-    /// level's walls: the move itself, slid along a wall, or none of it.
-    fn clip_to_walls(&self, at: Vec3, y: f32, flat: Vec3) -> Vec3 {
-        let mut flat = flat;
-        for _ in 0..2 {
-            let length = flat.length();
-            if length < MOVE_EPSILON {
-                return Vec3::ZERO;
-            }
-            let direction = flat / length;
-            let Some(ray) = Ray::new(Vec3::new(at.x, y, at.z), direction) else {
-                return flat;
-            };
-            let Some(hit) = self
-                .physics
-                .raycast(&ray, length + 2.0 * BODY_RADIUS, &statics_only())
-            else {
-                return flat;
-            };
-            // A flat surface met sideways is a ceiling's edge or a floor's, not a wall.
-            if hit.normal.y.abs() > CLIMBABLE_COS {
-                return flat;
-            }
-            let Some(normal) = Vec3::new(hit.normal.x, 0.0, hit.normal.z).try_normalize() else {
-                return flat;
-            };
-            let into = flat.dot(normal);
-            if into >= 0.0 {
-                return flat;
-            }
-            // The body keeps its radius from the wall's plane: what is left of the way to the
-            // wall, across the plane, after this move.
-            let across = -direction.dot(normal);
-            if (hit.distance - length) * across >= BODY_RADIUS {
-                return flat;
-            }
-            flat -= normal * into;
-        }
-        // Still blocked after sliding along the wall: the corner stops the puppet.
-        Vec3::ZERO
-    }
 }
 
 /// A puppet's footing and what it remembers of it (T09-125, module docs).
@@ -310,6 +284,8 @@ pub struct Ground {
     refused: u32,
     /// Why the last move was refused (diagnostics).
     cause: Option<Refusal>,
+    /// The horizontal normal of the wall the last move met, when it met one.
+    block: Option<Vec3>,
 }
 
 impl Default for Ground {
@@ -321,11 +297,19 @@ impl Default for Ground {
             wait: 0,
             refused: 0,
             cause: None,
+            block: None,
         }
     }
 }
 
 impl Ground {
+    /// The horizontal unit normal of the wall the last [`Self::resolve_with`] met, `None` when it
+    /// met none (the steering reads it: [`crate::steer`]).
+    #[must_use]
+    pub fn last_block(&self) -> Option<Vec3> {
+        self.block
+    }
+
     /// How the puppet stands.
     #[must_use]
     pub fn footing(&self) -> Footing {
@@ -374,18 +358,17 @@ impl Ground {
         to: Vec3,
         dt: f32,
     ) -> Vec3 {
-        self.resolve_with(env, limits, true, from, to, dt)
+        self.resolve_with(env, limits, Some(Walls::of(&Hull::STAND_IN)), from, to, dt)
     }
 
-    /// [`Self::resolve`] with the wall probe switched by `walls`: a puppet that walks a route of
-    /// the navigation mesh does not ask it, since the mesh's authors made the route walkable and
-    /// the level's collision is not the whole truth of it (a door that the original opens, a
-    /// decoration), so a wall of the collision does not stop it; a puppet steering by itself does.
+    /// [`Self::resolve`] with the walls stopping a puppet that is given a hull: the move is swept
+    /// with `walls`' capsule ([`crate::hull::slide`]) and slides along what it meets. `None`
+    /// leaves the walls out.
     pub fn resolve_with<S: SpatialQuery + ?Sized>(
         &mut self,
         env: &GroundEnv<'_, S>,
         limits: &Limits,
-        walls: bool,
+        walls: Option<Walls<'_>>,
         from: Vec3,
         to: Vec3,
         dt: f32,
@@ -404,11 +387,12 @@ impl Ground {
         &mut self,
         env: &GroundEnv<'_, S>,
         limits: &Limits,
-        walls: bool,
+        walls: Option<Walls<'_>>,
         from: Vec3,
         to: Vec3,
         dt: f32,
     ) -> Vec3 {
+        self.block = None;
         let mut flat = Vec3::new(to.x - from.x, 0.0, to.z - from.z);
         if !flat.is_finite() {
             return from;
@@ -422,8 +406,8 @@ impl Ground {
             self.wait -= 1;
             return from;
         }
-        if moved && walls {
-            flat = self.clip(env, limits, from, flat);
+        if moved && let Some(Walls { hull, statics }) = walls {
+            flat = self.clip(env, hull, statics, limits, from, flat);
             if standing && flat.length() <= MOVE_EPSILON {
                 // Stopped dead by a wall: it stands where it is.
                 return from;
@@ -440,17 +424,19 @@ impl Ground {
     fn clip<S: SpatialQuery + ?Sized>(
         &mut self,
         env: &GroundEnv<'_, S>,
+        hull: &Hull,
+        statics: bool,
         limits: &Limits,
         from: Vec3,
         flat: Vec3,
     ) -> Vec3 {
-        let height = from.y + limits.step_up.min(WALL_PROBE_CAP) + WALL_PROBE_LIFT;
-        let allowed = env.clip_to_walls(from, height, flat);
-        if allowed.length() + MOVE_EPSILON < flat.length() {
+        let swept = hull::slide(env.physics, hull, limits.step_up, from, flat, statics);
+        if swept.blocked {
             self.refused += 1;
             self.cause = Some(Refusal::Wall);
+            self.block = swept.normal;
         }
-        allowed
+        swept.delta
     }
 
     /// A move of a puppet on the ground or of one that has no floor yet.
@@ -522,10 +508,10 @@ impl Ground {
         // The floor between the puppet's old height and its new one: a puppet in the air lands,
         // it does not climb (a balcony above it is not a step).
         let window = Window {
-            top: from.y + WALL_PROBE_LIFT,
-            depth: WALL_PROBE_LIFT + from.y - y,
+            top: from.y + FALL_LIFT,
+            depth: FALL_LIFT + from.y - y,
             feet: from.y,
-            rise: WALL_PROBE_LIFT,
+            rise: FALL_LIFT,
             trust_mesh: false,
         };
         if let Some(floor) = env.floor(target.x, target.z, &window)

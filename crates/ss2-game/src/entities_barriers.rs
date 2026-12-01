@@ -131,8 +131,19 @@ impl Body {
         }
     }
 
-    /// A puppet (**provisional** size: a 0.5 m radius capsule 1.5 m tall; no puppet bounds are
-    /// read yet, like [`crate::entities::PUPPET_COLLIDER_RADIUS`]).
+    /// A walking puppet with its own hull's `radius` and `height` (T09-130, [`crate::hull`]).
+    #[must_use]
+    pub fn puppet_sized(mode: BarrierCollision, radius: f32, height: f32) -> Self {
+        let radius = radius.max(0.05);
+        Self {
+            who: Mover::Puppet(mode),
+            radius,
+            bottom: radius,
+            top: (height - radius).max(radius),
+        }
+    }
+
+    /// A puppet that is not a walker (**provisional** size: a 0.5 m radius capsule 1.5 m tall).
     #[must_use]
     pub fn puppet(mode: BarrierCollision) -> Self {
         Self {
