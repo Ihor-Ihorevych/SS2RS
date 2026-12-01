@@ -1,11 +1,13 @@
 //! The level's particle effects on screen (roadmap T04-013): the gameplay side keeps the state of its effect entities
 //! (`ss2_game::entities::GameplayWorld::{particle_effects, effect_state, effect_emitting}`, the script commands `Start`,
-//! `Stop`, `Terminate`, `EnableEmitting`, `DisableEmitting` and auto start); this layer reads it every frame, turns
-//! each change into a call on the device-free particle system (`ss2_particles`), steps the system by the frame time
-//! and hands its quads to the renderer's particle pass. Presentation only: nothing here writes back into the game.
+//! `Stop`, `Terminate`, `EnableEmitting`, `DisableEmitting` and auto start) and queues the one-shot effects it starts
+//! (`GameplayWorld::take_effect_events`: the spawners' spawn effects); this layer reads both every frame, turns them
+//! into calls on the device-free particle system (`ss2_particles`), steps the system by the frame time and hands its
+//! quads to the renderer's particle pass. Presentation only: nothing here writes back into the game state (taking the
+//! queued events empties a queue kept for this layer alone).
 //!
-//! The effect files are read once at level load (one per distinct `.pfx`), their textures once on first use (and
-//! again after a GPU device rebuild); nothing is read from disk during a frame.
+//! The effect files are read once at level load (one per distinct `.pfx`, the spawn effects' among them), their
+//! textures once on first use (and again after a GPU device rebuild); nothing is read from disk during a frame.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -34,6 +36,10 @@ struct EntityEffect {
 pub(crate) struct LevelParticles {
     system: ParticleSystem,
     entities: Vec<EntityEffect>,
+    /// Every effect file read at level load, by lower-case path (`None`: it could not be read).
+    files: BTreeMap<String, Option<Arc<Effect>>>,
+    /// Seeds the next one-shot effect's random numbers.
+    next_seed: u64,
     /// One per texture key of the system; `None` until loaded (or when it cannot be: drawn white).
     textures: Vec<Option<Option<TextureHandle>>>,
     /// The renderer's world generation the textures belong to.
@@ -49,17 +55,11 @@ impl LevelParticles {
         let mut system = ParticleSystem::new(SystemConfig::default());
         let mut files: BTreeMap<String, Option<Arc<Effect>>> = BTreeMap::new();
         let mut entities = Vec::new();
+        for path in gameplay.spawn_effect_particle_files() {
+            load_file(&mut files, vfs, &path);
+        }
         for setup in gameplay.particle_effects() {
-            let effect = files
-                .entry(setup.effect.to_ascii_lowercase())
-                .or_insert_with(|| match read_effect(vfs, &setup.effect) {
-                    Ok(fx) => Some(Arc::new(fx)),
-                    Err(e) => {
-                        tracing::warn!(effect = %setup.effect, error = %e, "particle effect not loaded");
-                        None
-                    }
-                })
-                .clone();
+            let effect = load_file(&mut files, vfs, &setup.effect);
             let Some(effect) = effect else { continue };
             let handle = system.spawn(
                 effect,
@@ -84,6 +84,8 @@ impl LevelParticles {
         Self {
             system,
             entities,
+            files,
+            next_seed: 1 << 32,
             textures: Vec::new(),
             textures_for: None,
             frame: ParticleFrame::default(),
@@ -91,9 +93,31 @@ impl LevelParticles {
         }
     }
 
-    /// Apply the effect entities' state changes since the last frame, move them with their entities and step every
-    /// effect by `dt` seconds for a camera at `camera`.
-    pub(crate) fn update(&mut self, gameplay: &GameplayWorld, dt: f32, camera: Vec3) {
+    /// Start the one-shot effects the game queued, apply the effect entities' state changes since the last frame, move
+    /// them with their entities and step every effect by `dt` seconds for a camera at `camera`.
+    pub(crate) fn update(&mut self, gameplay: &mut GameplayWorld, dt: f32, camera: Vec3) {
+        for event in gameplay.take_effect_events() {
+            let Some(Some(effect)) = self.files.get(&event.effect.to_ascii_lowercase()) else {
+                continue;
+            };
+            let owner = Owner {
+                placement: Placement {
+                    position: event.position,
+                    rotation: event.rotation,
+                },
+                ..Owner::default()
+            };
+            self.system.spawn(
+                effect.clone(),
+                owner,
+                event.stretch,
+                self.next_seed,
+                true,
+                true,
+            );
+            self.next_seed += 1;
+        }
+        let gameplay = &*gameplay;
         for e in &mut self.entities {
             let state = gameplay.effect_state(e.entity).unwrap_or_default();
             let emitting = gameplay.effect_emitting(e.entity).unwrap_or(false);
@@ -181,6 +205,24 @@ fn owner_of(gameplay: &GameplayWorld, id: EntityId) -> Owner {
         },
         ..Owner::default()
     }
+}
+
+/// The effect at `path`, read the first time it is asked for (a failure is logged once and remembered).
+fn load_file(
+    files: &mut BTreeMap<String, Option<Arc<Effect>>>,
+    vfs: &dyn Vfs,
+    path: &str,
+) -> Option<Arc<Effect>> {
+    files
+        .entry(path.to_ascii_lowercase())
+        .or_insert_with(|| match read_effect(vfs, path) {
+            Ok(fx) => Some(Arc::new(fx)),
+            Err(e) => {
+                tracing::warn!(effect = %path, error = %e, "particle effect not loaded");
+                None
+            }
+        })
+        .clone()
 }
 
 fn read_effect(vfs: &dyn Vfs, path: &str) -> Result<Effect, String> {
