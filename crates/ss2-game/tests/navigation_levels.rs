@@ -379,25 +379,15 @@ fn a_crowd_on_the_largest_mesh_plans_within_the_budget_and_a_tick_stays_cheap() 
     let bytes = vfs.read(&level.wld).unwrap();
     let graph = NavGraph::from_wld_bytes(&bytes).unwrap().unwrap();
     let records = ss2_sim::wld_records::world_records(&bytes).unwrap();
-    let (base, goal) = puppet_spots(&records, &graph)
-        .into_iter()
-        .find_map(|spot| detour_goal(&graph, spot).map(|(goal, _)| (spot, goal)))
-        .expect("a puppet with a detour on 5_1_village");
     let options = LoadOptions {
         max_texture_size: 4,
     };
     let scene = load_level(&vfs, &level.wld, &options, &mut |_| {}).unwrap();
     let real = build_static(&scene).unwrap();
-    // The mesh's planes alone (no collision: the fallback floor), then the level's collision.
-    for (label, physics) in [
-        ("mesh planes", QueryWorld::new()),
-        ("level collision", real),
-    ] {
-        let physics = &physics;
-        let profile = AiProfile::default();
-        let mut world = GameplayWorld::new();
-        world.set_nav_graph(Some(graph.clone()));
-        let spots: Vec<Vec3> = (0..400)
+    // The base: the puppet spot with a detour whose 14 m square has the most floor under it (the
+    // grid of the crowd must stand on the floor, not over the edge of the storey it is on).
+    let crowd_spots = |base: Vec3| -> Vec<Vec3> {
+        (0..400)
             .map(|i| {
                 base + Vec3::new(
                     (i % 20) as f32 * 0.7 - 7.0,
@@ -405,9 +395,24 @@ fn a_crowd_on_the_largest_mesh_plans_within_the_budget_and_a_tick_stays_cheap() 
                     (i / 20) as f32 * 0.7 - 7.0,
                 )
             })
-            .filter(|p| graph.node_at(*p).is_some())
-            .take(200)
-            .collect();
+            .filter(|p| {
+                graph.node_at(*p).is_some()
+                    && floor_under(&real, &graph, *p).is_some_and(|y| (y - base.y).abs() <= 1.0)
+            })
+            .collect()
+    };
+    let (base, goal) = puppet_spots(&records, &graph)
+        .into_iter()
+        .filter_map(|spot| detour_goal(&graph, spot).map(|(goal, _)| (spot, goal)))
+        .max_by_key(|(spot, _)| crowd_spots(*spot).len())
+        .expect("a puppet with a detour on 5_1_village");
+    // The mesh's planes alone (no collision: the fallback floor), then the level's collision.
+    let empty = QueryWorld::new();
+    for (label, physics) in [("mesh planes", &empty), ("level collision", &real)] {
+        let profile = AiProfile::default();
+        let mut world = GameplayWorld::new();
+        world.set_nav_graph(Some(graph.clone()));
+        let spots: Vec<Vec3> = crowd_spots(base).into_iter().take(200).collect();
         let records: Vec<Record> = spots
             .iter()
             .enumerate()

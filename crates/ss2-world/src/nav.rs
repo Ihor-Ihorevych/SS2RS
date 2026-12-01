@@ -182,6 +182,44 @@ impl Grid {
     }
 }
 
+/// The most nodes [`NavGraph::candidates`] returns for a point.
+const MAX_CANDIDATES: usize = 4;
+
+/// How far apart, metres, the planes of two nodes over one point may be for the nodes to be taken
+/// for the same floor ([`NavGraph::candidates`]): the stub doorways of the retail meshes are within
+/// a few centimetres of the large node they overlap, the raised nodes of a ramp or a doorstep up to
+/// a metre and a third over theirs (`6_3_snow_base`), and a storey is 3 m or more above the next.
+const SAME_FLOOR: f32 = 1.5;
+
+/// The nodes a body at a point may be on (`NavGraph::candidates`), the original's own answer first.
+#[derive(Clone, Copy, Debug, Default)]
+struct Candidates {
+    nodes: [u32; MAX_CANDIDATES],
+    len: usize,
+}
+
+impl Candidates {
+    fn push(&mut self, node: u32) {
+        if self.len < MAX_CANDIDATES {
+            self.nodes[self.len] = node;
+            self.len += 1;
+        }
+    }
+
+    fn as_slice(&self) -> &[u32] {
+        &self.nodes[..self.len]
+    }
+
+    fn contains(&self, node: usize) -> bool {
+        self.as_slice().contains(&(node as u32))
+    }
+
+    /// Whether the two sets share a node.
+    fn meets(&self, other: &Self) -> bool {
+        self.as_slice().iter().any(|&n| other.contains(n as usize))
+    }
+}
+
 /// A pathfinding graph built from an authored [`NavMesh`] (T07-050).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NavGraph {
@@ -238,6 +276,64 @@ impl NavGraph {
             }
         }
         best.map(|(index, _)| index as usize)
+    }
+
+    /// The nodes a body at `p` may be on for a path or a straight-line walk (T09-126): the
+    /// containing node whose plane lies within the step limits of `p.y` (at most `step_up` above
+    /// it, `step_down` below it) and is nearest to it, ties by node index (with no limit this is
+    /// [`Self::node_at`], the original's answer: the containing node whose plane is nearest `p.y`,
+    /// the first of equal distance winning), then the nodes over `p` whose planes are within
+    /// [`SAME_FLOOR`] of that one, nearest first.
+    ///
+    /// Two differences from the original's lookup, both **stand-ins**. The retail meshes overlap a
+    /// large node with 1x1 stub "doorway" nodes that have a link back and nothing else; a puppet
+    /// or a waypoint at such a doorway is on the stub by the original's lookup and on the large
+    /// node by every other measure, and a search or a walk that only knows the first refuses a line
+    /// the second allows, so every node in reach is a candidate. And the original returns a lone
+    /// containing node whatever its height; a node 20 m over a puppet's head (a roof, another
+    /// storey) is not what the puppet stands on, so no node in reach is no node (a point off the
+    /// mesh is free, `behavior-navigation-mover.md` 3.5). Nothing in the original's data says a
+    /// puppet can be so far off its plane and still be on the mesh: its hull rests on the floor the
+    /// mesh was built from.
+    fn candidates(&self, p: Vec3, step_down: f32, step_up: f32) -> Candidates {
+        let mut sorted: [(f32, u32); MAX_CANDIDATES] = [(f32::INFINITY, 0); MAX_CANDIDATES];
+        for &index in self.grid.candidates(p.x, p.z) {
+            let node = &self.mesh.nodes[index as usize];
+            if !node.contains_xz(p.x, p.z) {
+                continue;
+            }
+            let above = node.height_at(p.x, p.z) - p.y;
+            if above > step_up || -above > step_down {
+                continue;
+            }
+            // A short insertion sort keeps the nearest `MAX_CANDIDATES`, ties by node index.
+            let entry = (above.abs(), index);
+            let mut at = MAX_CANDIDATES - 1;
+            if entry >= sorted[at] {
+                continue;
+            }
+            sorted[at] = entry;
+            while at > 0 && sorted[at] < sorted[at - 1] {
+                sorted.swap(at, at - 1);
+                at -= 1;
+            }
+        }
+        // The nearest in reach, and the other nodes of its own floor: a plane within
+        // [`SAME_FLOOR`] of it. (Floors a storey apart are not alternatives, whatever the step
+        // limits reach: a puppet over a lower floor is not "on" it.)
+        let mut found = Candidates::default();
+        let nearest = sorted[0];
+        if nearest.0.is_finite() {
+            found.push(nearest.1);
+            let plane = self.mesh.nodes[nearest.1 as usize].height_at(p.x, p.z);
+            for &(distance, index) in &sorted[1..] {
+                let other = self.mesh.nodes[index as usize].height_at(p.x, p.z);
+                if distance.is_finite() && (other - plane).abs() <= SAME_FLOOR {
+                    found.push(index);
+                }
+            }
+        }
+        found
     }
 
     /// The highest floor of the mesh under `(x, z)` whose height lies in `low..=high`: the plane
@@ -328,44 +424,49 @@ impl NavGraph {
         !((change > 0.0 && change > step_up) || (change < 0.0 && -change > step_down))
     }
 
-    /// A* from node `start` to node `end` over the mesh's own links, as the list of
-    /// `(node, link index used to enter it)` from `start` to `end`; `None` with no route. Links a
-    /// puppet with these step limits cannot cross are not followed. Deterministic: entries are
-    /// ordered by `g + h` and then by the lower node index, never by insertion order (a heap of
-    /// array-indexed entries, no hashing).
+    /// A* from the nodes `starts` (all at cost 0) to the first of the nodes `ends` it reaches, as
+    /// the list of `(node, link index used to enter it)` from the start used to that end; `None`
+    /// with no route. Links a puppet with these step limits cannot cross are not followed. The
+    /// heuristic aims at the centre of `ends[0]`. Deterministic: entries are ordered by `g + h` and
+    /// then by the lower node index, never by insertion order (a heap of array-indexed entries,
+    /// no hashing). With one start and one end this is the original's search; more starts or ends
+    /// are the candidates of [`Self::candidates`].
     fn node_path(
         &self,
-        start: usize,
-        end: usize,
+        starts: &[u32],
+        ends: &[u32],
         step_down: f32,
         step_up: f32,
     ) -> Option<Vec<(usize, usize)>> {
-        if start == end {
-            return Some(vec![(start, usize::MAX)]);
+        let is_end = |node: usize| ends.contains(&(node as u32));
+        if let Some(&shared) = starts.iter().find(|&&s| is_end(s as usize)) {
+            return Some(vec![(shared as usize, usize::MAX)]);
         }
         let n = self.node_count();
-        let end_center = self.center(end);
+        let end_center = self.center(*ends.first()? as usize);
         let mut g = vec![f32::INFINITY; n];
         let mut came_from = vec![(usize::MAX, usize::MAX); n];
         let mut closed = vec![false; n];
         // `g + h` is never negative, so the bits of the float order like the float.
         let mut open: BinaryHeap<Reverse<(u32, u32)>> = BinaryHeap::new();
-        g[start] = 0.0;
-        open.push(Reverse((
-            self.heuristic(start, end_center).to_bits(),
-            start as u32,
-        )));
+        for &start in starts {
+            g[start as usize] = 0.0;
+            open.push(Reverse((
+                self.heuristic(start as usize, end_center).to_bits(),
+                start,
+            )));
+        }
         while let Some(Reverse((_, node))) = open.pop() {
             let current = node as usize;
             if closed[current] {
                 continue;
             }
-            if current == end {
+            if is_end(current) {
                 // Each entry carries the link that was taken *into* it, so the link that leaves
                 // entry `i` is the one stored with entry `i + 1`, owned by entry `i`'s node.
-                let mut route = vec![(end, came_from[end].1)];
-                let mut at = end;
-                while at != start {
+                let mut route = vec![(current, came_from[current].1)];
+                let mut at = current;
+                while came_from[at].0 != usize::MAX {
                     at = came_from[at].0;
                     route.push((at, came_from[at].1));
                 }
@@ -400,7 +501,7 @@ impl NavGraph {
     /// points are on the mesh but no route connects them.
     #[must_use]
     pub fn find_path(&self, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
-        let waypoints = self.find_waypoints(from, to, f32::INFINITY, f32::INFINITY)?;
+        let waypoints = self.waypoints(from, to, f32::INFINITY, f32::INFINITY, false)?;
         Some(self.smooth(waypoints))
     }
 
@@ -410,7 +511,11 @@ impl NavGraph {
     /// `step_up` and drop `step_down`. The caller's own look-ahead does what a smoothing pass would
     /// (the navigation mover's `RecheckWaypoints`). A point with no node under it, or both points
     /// on one node, gives `[from, to]`; `None` when both are on the mesh but no route within the
-    /// step limits connects them.
+    /// step limits connects them. **T09-126**: a point is on every containing node within the step
+    /// limits ([`Self::candidates`]: the original's lookup first, then the other nodes that
+    /// overlap it, such as a stub doorway inside the large node it opens onto); the search starts
+    /// from all of them and ends on the first of the end point's it reaches, so a stub does not
+    /// send a puppet back the way it came.
     #[must_use]
     pub fn find_waypoints(
         &self,
@@ -419,13 +524,41 @@ impl NavGraph {
         step_down: f32,
         step_up: f32,
     ) -> Option<Vec<Vec3>> {
-        let (Some(start), Some(end)) = (self.node_at(from), self.node_at(to)) else {
-            return Some(vec![from, to]);
+        self.waypoints(from, to, step_down, step_up, true)
+    }
+
+    /// [`Self::find_waypoints`], with the nodes under the end points either the original's own
+    /// (`tolerant` false) or all of [`Self::candidates`] (T09-126: a point on a stub doorway is on
+    /// the large node it overlaps too; the search starts from every candidate of `from` at once and
+    /// ends on the first candidate of `to` it reaches, and two points that share a candidate need
+    /// no route).
+    fn waypoints(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        step_down: f32,
+        step_up: f32,
+        tolerant: bool,
+    ) -> Option<Vec<Vec3>> {
+        let (starts, ends) = if tolerant {
+            (
+                self.candidates(from, step_down, step_up),
+                self.candidates(to, step_down, step_up),
+            )
+        } else {
+            let single = |p: Vec3| {
+                let mut c = Candidates::default();
+                if let Some(n) = self.node_at(p) {
+                    c.push(n as u32);
+                }
+                c
+            };
+            (single(from), single(to))
         };
-        if start == end {
+        if starts.len == 0 || ends.len == 0 || starts.meets(&ends) {
             return Some(vec![from, to]);
         }
-        let route = self.node_path(start, end, step_down, step_up)?;
+        let route = self.node_path(starts.as_slice(), ends.as_slice(), step_down, step_up)?;
         let mut waypoints = Vec::with_capacity(route.len() + 1);
         waypoints.push(from);
         for pair in route.windows(2) {
@@ -446,13 +579,17 @@ impl NavGraph {
     /// node must contain the exit point (on the shared edge, within half the link's length of the
     /// link's centre), and the height change across the link must be within the step limits; the
     /// walk succeeds on reaching the node under `b` and fails when it would turn back to the node
-    /// it came from.
+    /// it came from. **T09-126**: "the node under" a point is any of [`Self::candidates`] (the
+    /// original's lookup first, then the other nodes that contain the point within the step
+    /// limits): the walk starts from each of the first point's and ends on any of the second's, and
+    /// the points of a stub doorway and of the large node around it are on the same node.
     #[must_use]
     pub fn can_move(&self, a: Vec3, b: Vec3, step_down: f32, step_up: f32) -> bool {
-        let (Some(from_node), Some(to_node)) = (self.node_at(a), self.node_at(b)) else {
-            return true;
-        };
-        if from_node == to_node {
+        let (from_nodes, to_nodes) = (
+            self.candidates(a, step_down, step_up),
+            self.candidates(b, step_down, step_up),
+        );
+        if from_nodes.len == 0 || to_nodes.len == 0 || from_nodes.meets(&to_nodes) {
             return true;
         }
         let origin = [f64::from(a.x), f64::from(a.y), f64::from(a.z)];
@@ -466,10 +603,29 @@ impl NavGraph {
             return true;
         }
         let direction = [delta[0] / length, delta[1] / length, delta[2] / length];
+        from_nodes.as_slice().iter().any(|&from| {
+            self.walk(
+                from as usize,
+                &to_nodes,
+                (origin, direction, length),
+                (step_down, step_up),
+            )
+        })
+    }
+
+    /// The node-by-node walk of [`Self::can_move`] from the node `from` along the ray
+    /// `(origin, direction, length)`, to any of `to`.
+    fn walk(
+        &self,
+        from: usize,
+        to: &Candidates,
+        (origin, direction, length): ([f64; 3], [f64; 3], f64),
+        (step_down, step_up): (f32, f32),
+    ) -> bool {
         let limit = length + WALK_SLACK;
         let mut previous_exit = -1.0_f64;
         let mut previous_node = usize::MAX;
-        let mut current = from_node;
+        let mut current = from;
         // A walk cannot visit a node twice without turning back, so the node count bounds it.
         for _ in 0..=self.node_count() {
             let node = &self.mesh.nodes[current];
@@ -491,7 +647,7 @@ impl NavGraph {
                 return false;
             }
             let next = link.target as usize;
-            if next == to_node {
+            if to.contains(next) {
                 return true;
             }
             if next == previous_node {
