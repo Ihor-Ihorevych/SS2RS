@@ -20,6 +20,7 @@ use wgpu::util::DeviceExt;
 
 use crate::context::RenderError;
 use crate::debug_lines::DebugLinesGpu;
+use crate::particles::ParticlesGpu;
 use crate::viewmodel::ViewModel;
 
 /// The depth buffer's format.
@@ -217,6 +218,9 @@ pub(crate) struct WorldGpu {
     /// The debug-line pass (T04-018b): drawn in this same render pass, after the world's own geometry, so
     /// depth-tested lines are hidden behind whatever this frame drew.
     debug_lines: DebugLinesGpu,
+    /// The particle pass (T04-013): drawn in this same render pass after the opaque geometry, depth-tested, no depth
+    /// write.
+    particles: ParticlesGpu,
 }
 
 impl WorldGpu {
@@ -538,6 +542,7 @@ impl WorldGpu {
                 .features()
                 .contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
             debug_lines: DebugLinesGpu::new(device, format),
+            particles: ParticlesGpu::new(device, format),
         }
     }
 
@@ -563,6 +568,7 @@ impl WorldGpu {
         self.skinned.clear();
         self.viewmodel_fov_near = None;
         self.viewmodel_draws.clear();
+        self.particles.clear();
         self.generation += 1;
     }
 
@@ -1086,6 +1092,34 @@ impl WorldGpu {
         self.sky_fog = on;
     }
 
+    /// Replace the particles drawn from the next [`WorldGpu::encode`] on (T04-013). Nothing changes if a texture
+    /// handle is stale or unknown.
+    pub(crate) fn set_particles(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &ss2_render_api::particles::ParticleFrame<TextureHandle>,
+    ) -> Result<(), RenderError> {
+        for h in frame.batches.iter().filter_map(|b| b.texture) {
+            self.texture(h)?;
+        }
+        let batches: Vec<_> = frame
+            .batches
+            .iter()
+            .map(|b| match b.texture {
+                Some(h) => (
+                    Some(h.index),
+                    &self.textures[h.index as usize].view,
+                    b.blend,
+                    b.vertices.clone(),
+                ),
+                None => (None, &self.white, b.blend, b.vertices.clone()),
+            })
+            .collect();
+        self.particles.set(device, queue, &frame.vertices, &batches);
+        Ok(())
+    }
+
     /// Replace the lines the debug-line pass (T04-018b) draws from the next [`WorldGpu::encode`] on.
     pub(crate) fn set_debug_lines(&mut self, device: &wgpu::Device, lines: &[DebugLine]) {
         self.debug_lines.set_lines(device, lines);
@@ -1202,6 +1236,8 @@ impl WorldGpu {
         queue.write_buffer(&self.camera, 0, bytemuck::cast_slice(&uniform));
         self.debug_lines
             .update_camera(queue, camera.view_projection(aspect));
+        self.particles
+            .update_camera(queue, camera.view_projection(aspect));
         if let Some(sky) = &self.sky {
             // Centred on the camera, except that the viewer sits `viewer_offset` above the cube's centre; turned by the
             // level's rotation; never closer whatever the camera does.
@@ -1288,6 +1324,8 @@ impl WorldGpu {
                 pass.draw_indexed(0..mesh.index_count, 0, 0..1);
             }
         }
+        // The blended particles after the opaque geometry, depth-tested against it (T04-013).
+        self.particles.encode(&mut pass);
         // After the world's own geometry (static and skinned), so depth-tested debug lines are hidden
         // behind whatever this frame drew (T04-018b).
         self.debug_lines.encode(&mut pass);

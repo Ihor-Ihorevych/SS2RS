@@ -128,15 +128,32 @@ pub(super) enum EffectConfig {
 
 /// What of a `CSpawnEffectConfiguration` decides when the spawnee appears: with an effect, a sound
 /// or a carrying projectile the spawnee is made `sfx_fSpawnDelay` seconds after it was counted
-/// (the original's `CSpawnDelayerEntity`); with none of them it is made at once. The effect itself
-/// (particles, sound, the projectile's flight) is not modelled: no renderer or projectile exists
-/// for them, so a projectile-carried spawnee also appears after the delay.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// (the original's `CSpawnDelayerEntity`); with none of them it is made at once. The particle
+/// effect is handed to the presentation layer as an [`EffectEvent`]; its sound and a projectile's
+/// flight are not modelled, so a projectile-carried spawnee also appears after the delay.
+#[derive(Clone, Debug, PartialEq)]
 pub struct SpawnEffect {
     /// `sfx_fSpawnDelay`, seconds.
     pub delay: f32,
     /// An effect, a sound or a projectile is configured.
     pub active: bool,
+    /// `sfxc_pefEffect`: the `.pfx` file of the effect, when it names one.
+    pub effect: Option<String>,
+}
+
+/// A one-shot particle effect the game started (a spawn effect, `docs/re/spawner-spawn-side.md`
+/// section 6: the original's `CSimpleEffectEntity` at the effect placement), for the presentation
+/// layer to show: it is taken with [`GameplayWorld::take_effect_events`] and plays out by itself.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectEvent {
+    /// The `.pfx` file.
+    pub effect: String,
+    /// Where it plays.
+    pub position: Vec3,
+    /// Which way it faces (its forward axis is -Z).
+    pub rotation: Quat,
+    /// Its size factor (`sfxc_fEffectStretch`, 1 in every retail configuration).
+    pub stretch: f32,
 }
 
 /// A spawnee whose spawn effect is still playing (the original's spawn delayer).
@@ -1026,6 +1043,14 @@ impl GameplayWorld {
             self.plan_spawn(&extras, &template, base, k, total, group);
         let launched = extras.launcher.is_some();
         if let Some(delay) = self.effect_delay(&extras) {
+            if let Some(effect) = self.effect_file(&extras) {
+                self.effect_events.push(EffectEvent {
+                    effect,
+                    position: origin.position,
+                    rotation: effect_facing(velocity, origin.rotation),
+                    stretch: 1.0,
+                });
+            }
             // The spawn effect plays first: the spawnee is counted now and made `delay` later.
             self.delayed_spawns.push(DelayedSpawn {
                 due: now + f64::from(delay),
@@ -1262,13 +1287,47 @@ fn effect_of(object: &Record) -> SpawnEffect {
     SpawnEffect {
         delay: float(object, "CSpawnEffectConfiguration", "sfx_fSpawnDelay"),
         active: set("sfxc_pefEffect") || set("sfxc_pbsSound") || set("sfxc_pgppProjectileParams"),
+        effect: match object.find(&MemberKey::named(
+            "CSpawnEffectConfiguration",
+            "sfxc_pefEffect",
+        )) {
+            Some(RecordValue::File(path)) => Some(path.clone()),
+            _ => None,
+        },
     }
+}
+
+/// The rotation of a spawn effect (spec section 6, "Orientation"): its forward axis along the
+/// launch velocity when there is one, else the origin's own forward axis; no banking, heading 0
+/// when the axis is (nearly) vertical.
+pub(super) fn effect_facing(velocity: Vec3, origin: Quat) -> Quat {
+    let forward = if velocity.length() > 0.00001 {
+        velocity.normalize()
+    } else {
+        origin * Vec3::NEG_Z
+    };
+    let pitch = forward.y.clamp(-1.0, 1.0).asin();
+    let heading = if forward.y.abs() > 0.99 {
+        0.0
+    } else {
+        (-forward.x).atan2(-forward.z)
+    };
+    Quat::from_rotation_y(heading) * Quat::from_rotation_x(pitch)
 }
 
 /// The delay and the "has an effect, a sound or a projectile" of an external `.sfc` file.
 fn read_sfc(bytes: &[u8]) -> Option<SpawnEffect> {
     let container = ss2_meta::Container::parse(bytes).ok()?;
     let decoded = container.decode_objects().ok()?;
+    // An external reference's file path, by object id.
+    let file_of = |id: u32| {
+        container
+            .external_objects
+            .iter()
+            .find(|x| x.object_id == id)
+            .and_then(|x| container.files.get(x.file_ref as usize))
+            .map(|f| f.path.to_string())
+    };
     for o in decoded.objects.iter().chain(&decoded.extra) {
         if decoded.types.type_name(o.type_id) != Some("CSpawnEffectConfiguration") {
             continue;
@@ -1283,6 +1342,9 @@ fn read_sfc(bytes: &[u8]) -> Option<SpawnEffect> {
             active: present("sfxc_pefEffect")
                 || present("sfxc_pbsSound")
                 || present("sfxc_pgppProjectileParams"),
+            effect: member("sfxc_pefEffect")
+                .and_then(ss2_meta::Value::as_ref_id)
+                .and_then(file_of),
         });
     }
     None
@@ -1401,6 +1463,7 @@ impl GameplayWorld {
                 effect.unwrap_or(SpawnEffect {
                     delay: 0.0,
                     active: false,
+                    effect: None,
                 }),
             );
         }
@@ -1408,13 +1471,39 @@ impl GameplayWorld {
 
     /// How long after it is counted a spawnee of `extras` is made, or `None` for at once.
     fn effect_delay(&self, extras: &SpawnExtras) -> Option<f32> {
-        let effect = match &extras.effect {
-            EffectConfig::None => return None,
-            EffectConfig::Inline(e) => *e,
-            EffectConfig::File(path) => *self.spawn_effect_files.get(path)?,
-        };
+        let effect = self.spawn_effect(extras)?;
         // The delayer's think is at least one hop away (`max(sfx_fSpawnDelay, 0.00001)`).
         effect.active.then(|| effect.delay.max(HOP_SECONDS))
+    }
+
+    /// The `.pfx` file of `extras`' spawn effect, if it names one.
+    fn effect_file(&self, extras: &SpawnExtras) -> Option<String> {
+        self.spawn_effect(extras)?.effect.clone()
+    }
+
+    fn spawn_effect<'a>(&'a self, extras: &'a SpawnExtras) -> Option<&'a SpawnEffect> {
+        match &extras.effect {
+            EffectConfig::None => None,
+            EffectConfig::Inline(e) => Some(e),
+            EffectConfig::File(path) => self.spawn_effect_files.get(path),
+        }
+    }
+
+    /// Every `.pfx` file a spawner of the level may start as its spawn effect (inline
+    /// configurations, and the `.sfc` files [`Self::resolve_spawn_effects`] read), so the
+    /// presentation layer can read them all at level load.
+    #[must_use]
+    pub fn spawn_effect_particle_files(&self) -> std::collections::BTreeSet<String> {
+        self.spawner_setups
+            .values()
+            .filter_map(|s| self.spawn_effect(&s.extras)?.effect.clone())
+            .collect()
+    }
+
+    /// Take the one-shot particle effects the game started since the last call (spawn effects),
+    /// in order; the presentation layer plays them.
+    pub fn take_effect_events(&mut self) -> Vec<EffectEvent> {
+        std::mem::take(&mut self.effect_events)
     }
 
     /// Make the spawnee a spawner planned: the copy, its launch velocity, its spawner link and

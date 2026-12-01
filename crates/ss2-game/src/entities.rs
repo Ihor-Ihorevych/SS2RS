@@ -142,8 +142,8 @@ mod patrol_glue;
 pub use appear::macro_hidden_serials;
 pub use barriers::{BarrierCollision, BarrierSet, Body as BarrierBody, Mover as BarrierMover};
 pub use level_flow::{
-    EffectState, Objective, ObjectiveState, ScriptMessage, Speaker, StaticSoundCommand,
-    StaticSoundMode, StaticSoundSetup,
+    EffectState, Objective, ObjectiveState, ParticleEffectSetup, ScriptMessage, Speaker,
+    StaticSoundCommand, StaticSoundMode, StaticSoundSetup,
 };
 pub use macro_anim::{
     AnimationLengths, AnimationReport, AnimationUse, CameraState, CurrentCamera, MacroAnimMode,
@@ -152,7 +152,9 @@ pub use macro_anim::{
 pub use macro_glue::MAX_EVENT_ROUNDS;
 pub use mover_parts::mover_child_serials;
 pub use patrol_glue::PatrolCensus;
-pub use spawners::{HOP_SECONDS, SLOT_RETRY_SECONDS, SpawnEffect, SpawnFeatureCounts, SpawnerInfo};
+pub use spawners::{
+    EffectEvent, HOP_SECONDS, SLOT_RETRY_SECONDS, SpawnEffect, SpawnFeatureCounts, SpawnerInfo,
+};
 use spawners::{SpawnSlots, SpawnerRuntime, SpawnerSetup};
 
 /// The puppet's own collision test shape, a sphere (**provisional**, like
@@ -1810,6 +1812,9 @@ pub struct GameplayWorld {
     spawn_effect_files: BTreeMap<String, spawners::SpawnEffect>,
     /// Spawnees whose spawn effect is still playing.
     delayed_spawns: Vec<spawners::DelayedSpawn>,
+    /// One-shot particle effects started since the presentation layer last took them
+    /// ([`Self::take_effect_events`]).
+    effect_events: Vec<spawners::EffectEvent>,
     /// Puppet to the death spawner it fires when it dies (`SPuppetEntity.en_henDeathSpawner`).
     death_spawners: BTreeMap<EntityId, EntityId>,
     /// The placed props (T09-084, [`PropRuntime`]).
@@ -1974,6 +1979,7 @@ impl GameplayWorld {
             launch_velocities: BTreeMap::new(),
             spawn_one_count: BTreeMap::new(),
             spawn_effect_files: BTreeMap::new(),
+            effect_events: Vec::new(),
             delayed_spawns: Vec::new(),
             death_spawners: BTreeMap::new(),
             props: BTreeMap::new(),

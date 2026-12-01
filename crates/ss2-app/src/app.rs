@@ -53,6 +53,7 @@ use crate::input::{WizardKeys, nav_for_button, nav_for_key};
 use crate::item_render::{self, ItemDraws, ItemModelCache};
 use crate::level_session::{SKY, WorldUpload, pose_attachments, pose_skinned, upload};
 use crate::mover_render;
+use crate::particles_view::LevelParticles;
 use crate::play::{Levels, Loading, draw_hud};
 use crate::play_input::PlayControls;
 use crate::puppet_render::{self, PuppetDraws, PuppetModelCache};
@@ -178,6 +179,11 @@ struct Playing {
     /// (the campaign's last level, or data this slice could not match) — the hold still plays out
     /// and is logged, but no load starts.
     exit_hold: Option<(Option<String>, f32)>,
+    /// The level's particle effects (T04-013, `particles_view`): its effect entities, stepped and drawn every frame
+    /// from the gameplay state; `None` without game data.
+    particles: Option<LevelParticles>,
+    /// The `animation_time` the particles were last stepped to.
+    particles_clock: f64,
 }
 
 /// **T09-025b, Chosen**: how long the "LEVEL COMPLETE" HUD message (and the log line) show
@@ -595,6 +601,11 @@ impl App {
             self.levels.vfs(),
             weapons.as_ref().and_then(PlayerWeapons::current),
         );
+        // T04-013: the level's effect entities and their `.pfx` files, read once here.
+        let particles = self
+            .levels
+            .vfs()
+            .map(|vfs| LevelParticles::load(session.gameplay(), vfs));
         self.phase = Some(Phase::Playing(Box::new(Playing {
             session,
             sounds,
@@ -624,6 +635,8 @@ impl App {
             cutscene: CutsceneView::default(),
             hud_state: HudState::default(),
             exit_hold: None,
+            particles,
+            particles_clock: 0.0,
         })));
         // T09-025b: a level reached through the exit trigger carries over the player's state
         // (`docs/re/chapter-restore-players.md` boot type `CBT_LEVEL_CHANGED`, column A cell 2 —
@@ -1573,6 +1586,16 @@ impl App {
                         && let Err(e) = renderer.set_viewmodel(None)
                     {
                         tracing::warn!(error = %e, "viewmodel weapon not hidden");
+                    }
+                }
+                // T04-013: the effect entities' particles, stepped by the play time since the last
+                // frame (a paused game holds them still) and seen from the final camera.
+                if let Some(particles) = playing.particles.as_mut() {
+                    let dt = (playing.animation_time - playing.particles_clock) as f32;
+                    playing.particles_clock = playing.animation_time;
+                    particles.update(playing.session.gameplay_mut(), dt, camera.position);
+                    if let Some(renderer) = self.renderer.as_mut() {
+                        particles.draw(renderer, self.levels.vfs(), &camera);
                     }
                 }
                 fog = playing.session.scene().fog_at(camera.position);

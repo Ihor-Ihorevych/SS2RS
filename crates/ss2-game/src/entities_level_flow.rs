@@ -136,6 +136,21 @@ pub enum EffectState {
     Terminating,
 }
 
+/// One particle effect entity as the level placed it (`CEffectEntity` with its `CEffectProperties` record,
+/// `docs/re/worldcontent-effects.md` section 1), for the layer that draws it: its state is
+/// [`GameplayWorld::effect_state`]/[`GameplayWorld::effect_emitting`], its placement the entity's world transform.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParticleEffectSetup {
+    /// The entity the script commands name.
+    pub entity: EntityId,
+    /// The `.pfx` file (`ep_pefEffect`, `CEffectProperties.1`), as the world file names it.
+    pub effect: String,
+    /// `ep_fStretch` (`CEffectProperties.2`): scales the effect (1 as authored).
+    pub stretch: f32,
+    /// `en_bAutoStart`: started at boot (the script commands are refused for it).
+    pub auto_start: bool,
+}
+
 /// What a static sound entity was last told to do (`StaticSoundState`, `PlayOnce`/`PlayLooping`/
 /// `Stop`/`StopLooping`'s own mode numbers 1, 3, 4, 5; the sound's end is not timed).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -252,6 +267,8 @@ pub(super) struct LevelFlow {
     effects: BTreeMap<EntityId, EffectState>,
     /// The emitting flag of each effect.
     emitting: BTreeMap<EntityId, bool>,
+    /// Each particle effect entity that names a `.pfx` file, in record order.
+    effect_setups: Vec<ParticleEffectSetup>,
     /// The length in seconds of each static sound entity's sound, once known.
     sound_lengths: BTreeMap<EntityId, f32>,
     /// Static models and puppets a script made disappear and have not appeared again.
@@ -332,6 +349,21 @@ impl GameplayWorld {
                         },
                     );
                     flow.emitting.insert(id, auto);
+                    if let Some(RecordValue::File(effect)) =
+                        record.find(&MemberKey::named("CEffectProperties", "1"))
+                    {
+                        let stretch = match record.find(&MemberKey::named("CEffectProperties", "2"))
+                        {
+                            Some(RecordValue::Float(v)) => *v as f32,
+                            _ => 1.0,
+                        };
+                        flow.effect_setups.push(ParticleEffectSetup {
+                            entity: id,
+                            effect: effect.clone(),
+                            stretch,
+                            auto_start: auto,
+                        });
+                    }
                 }
                 Kind::StaticSound => {
                     let auto = matches!(
@@ -863,6 +895,13 @@ impl GameplayWorld {
     #[must_use]
     pub fn secrets_total(&self) -> usize {
         self.flow.secrets.len()
+    }
+
+    /// Every particle effect entity of the level that names a `.pfx` file, in record order (the layer that draws
+    /// them polls [`Self::effect_state`] and [`Self::effect_emitting`] each frame).
+    #[must_use]
+    pub fn particle_effects(&self) -> &[ParticleEffectSetup] {
+        &self.flow.effect_setups
     }
 
     /// An effect entity's state, if `id` is one.

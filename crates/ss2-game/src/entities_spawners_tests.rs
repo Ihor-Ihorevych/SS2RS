@@ -541,6 +541,12 @@ fn a_spawn_effect_delays_the_spawnee_but_not_its_counting() {
     assert!(world.trigger_spawner_simple(id, &effective()));
     let early = run_for(&mut world, 0.5);
     assert!(early.is_empty(), "the effect is still playing");
+    // The effect itself is handed to the presentation layer once, at the spawnee's origin.
+    let events = world.take_effect_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].effect, "Effect.fx");
+    assert_eq!(events[0].stretch, 1.0);
+    assert!(world.take_effect_events().is_empty(), "taken once");
     let counts = world.named_event_counts();
     assert_eq!(
         counts.get("OneSpawned"),
@@ -553,4 +559,18 @@ fn a_spawn_effect_delays_the_spawnee_but_not_its_counting() {
     assert_eq!(late.len(), 1);
     near(late[0].0 - 0.5, 0.9 + hops(3.0) - 0.5);
     assert_eq!(world.named_event_counts().get("SpawneeAvailable"), Some(&1));
+}
+
+#[test]
+fn a_spawn_effect_faces_the_launch_velocity_or_the_origin() {
+    let up = effect_facing(Vec3::Y * 3.0, Quat::IDENTITY);
+    assert!((up * Vec3::NEG_Z - Vec3::Y).length() < 1e-4, "straight up");
+    let east = effect_facing(Vec3::X, Quat::IDENTITY);
+    assert!((east * Vec3::NEG_Z - Vec3::X).length() < 1e-4);
+    let turned = Quat::from_rotation_y(1.0);
+    let still = effect_facing(Vec3::ZERO, turned);
+    assert!(
+        (still * Vec3::NEG_Z - turned * Vec3::NEG_Z).length() < 1e-4,
+        "the origin's own forward"
+    );
 }

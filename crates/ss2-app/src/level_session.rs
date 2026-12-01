@@ -673,6 +673,10 @@ pub(crate) fn take_level_screenshot(
     let mut items_resolved = 0;
     let mut doors_total = 0;
     let mut doors_resolved = 0;
+    // T04-013: the level's particle effects, stepped with the scripts (`--script`) so the effects the scripts start
+    // (spawn effects among them) play from the moment they start.
+    let mut particles: Option<crate::particles_view::LevelParticles> = None;
+    let mut particles_ran = 0.0;
     if !wld_bytes.is_empty() {
         match gameplay.spawn_level(&wld_bytes) {
             Ok(spawn_report) => {
@@ -690,10 +694,21 @@ pub(crate) fn take_level_screenshot(
                     let feet = scene.start().position;
                     gameplay.sync_player(0, feet, true, 100.0);
                     let steps = (view.script * 60.0).round() as u32;
+                    if !view.no_particles {
+                        particles = Some(crate::particles_view::LevelParticles::load(
+                            &gameplay,
+                            game.vfs(),
+                        ));
+                    }
+                    let seen_from = view.eye.map_or(feet, Vec3::from_array);
                     for _ in 0..steps {
                         gameplay.think_triggers(1.0 / 60.0, feet);
                         gameplay.think_mechanisms(1.0 / 60.0);
+                        if let Some(p) = particles.as_mut() {
+                            p.update(&mut gameplay, 1.0 / 60.0, seen_from);
+                        }
                     }
+                    particles_ran = view.script;
                 }
                 let mut puppet_cache = crate::puppet_render::PuppetModelCache::new();
                 let (after_puppets, mut puppet_draws, puppet_report) =
@@ -830,6 +845,26 @@ pub(crate) fn take_level_screenshot(
             }
             eprintln!("cutscene camera {:?} is the view", shot.entity);
         }
+    }
+    // T04-013: without `--script` the level's effect entities run two seconds as seen from the shot's camera;
+    // `--no-particles` leaves them out to compare.
+    if !view.no_particles {
+        let particles = particles.get_or_insert_with(|| {
+            crate::particles_view::LevelParticles::load(&gameplay, game.vfs())
+        });
+        let started = std::time::Instant::now();
+        let steps = if particles_ran > 0.0 { 0 } else { 120 };
+        for _ in 0..steps {
+            particles.update(&mut gameplay, 1.0 / 60.0, camera.position);
+        }
+        if steps > 0 {
+            eprintln!(
+                "particles: {:.3} ms a step",
+                started.elapsed().as_secs_f64() * 1e3 / f64::from(steps)
+            );
+        }
+        particles.draw(&mut renderer, Some(game.vfs()), &camera);
+        eprintln!("particles: {} live", particles.live_particles());
     }
     let fog = scene.fog_at(camera.position);
     renderer.set_fog(fog).map_err(|e| e.to_string())?;
