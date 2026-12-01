@@ -142,8 +142,8 @@ mod patrol_glue;
 pub use appear::macro_hidden_serials;
 pub use barriers::{BarrierCollision, BarrierSet, Body as BarrierBody, Mover as BarrierMover};
 pub use level_flow::{
-    EffectState, Objective, ObjectiveState, ScriptMessage, Speaker, StaticSoundCommand,
-    StaticSoundMode, StaticSoundSetup,
+    EffectState, Objective, ObjectiveState, ParticleEffectSetup, ScriptMessage, Speaker,
+    StaticSoundCommand, StaticSoundMode, StaticSoundSetup,
 };
 pub use macro_anim::{
     AnimationLengths, AnimationReport, AnimationUse, CameraState, CurrentCamera, MacroAnimMode,

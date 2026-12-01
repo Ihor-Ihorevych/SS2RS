@@ -1,0 +1,21 @@
+[package]
+name = "ss2-particles"
+description = "Device-free particle simulation of the .pfx effects: emitters, particles, budgets and the quads to draw (track T04)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ss2-core = { path = "../ss2-core" }
+ss2-format-fx = { path = "../ss2-format-fx" }
+ss2-render-api = { path = "../ss2-render-api" }
+
+[dev-dependencies]
+ss2-testkit = { path = "../ss2-testkit" }
+ss2-vfs = { path = "../ss2-vfs" }

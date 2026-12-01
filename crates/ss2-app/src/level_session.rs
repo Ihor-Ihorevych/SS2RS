@@ -831,6 +831,23 @@ pub(crate) fn take_level_screenshot(
             eprintln!("cutscene camera {:?} is the view", shot.entity);
         }
     }
+    // T04-013: the level's effect entities, run for the script time (two seconds without `--script`) as seen from the
+    // shot's camera; `--no-particles` leaves them out to compare.
+    if !view.no_particles {
+        let mut particles = crate::particles_view::LevelParticles::load(&gameplay, game.vfs());
+        let seconds = if view.script > 0.0 { view.script } else { 2.0 };
+        let started = std::time::Instant::now();
+        for _ in 0..(seconds * 60.0).round() as u32 {
+            particles.update(&gameplay, 1.0 / 60.0, camera.position);
+        }
+        let stepped = started.elapsed();
+        particles.draw(&mut renderer, Some(game.vfs()), &camera);
+        eprintln!(
+            "particles: {} live after {seconds} s ({:.3} ms a step)",
+            particles.live_particles(),
+            stepped.as_secs_f64() * 1e3 / f64::from(seconds * 60.0)
+        );
+    }
     let fog = scene.fog_at(camera.position);
     renderer.set_fog(fog).map_err(|e| e.to_string())?;
     let blooms = scene.blooms_at(camera.position);

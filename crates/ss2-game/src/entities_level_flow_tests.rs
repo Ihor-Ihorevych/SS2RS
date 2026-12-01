@@ -577,3 +577,30 @@ fn play_once_ends_after_the_sounds_length_and_a_later_play_replaces_the_end() {
         Some(StaticSoundMode::Stopped)
     );
 }
+
+#[test]
+fn particle_effect_entities_name_their_file_and_stretch() {
+    let (world, ids) = spawn(&[
+        plain(1, "CEffectEntity")
+            .member("CEffectEntity", "en_bAutoStart", RecordValue::Int(1))
+            .member(
+                "CEffectProperties",
+                "1",
+                RecordValue::File("Content/Effects/Fire.pfx".into()),
+            )
+            .member("CEffectProperties", "2", RecordValue::Float(2.5)),
+        // No file (an embedded or missing effect): not listed.
+        plain(2, "CEffectEntity").member("CEffectEntity", "en_bAutoStart", RecordValue::Int(0)),
+    ]);
+    let setups = world.particle_effects();
+    assert_eq!(setups.len(), 1);
+    assert_eq!(
+        setups[0],
+        ParticleEffectSetup {
+            entity: ids[0],
+            effect: "Content/Effects/Fire.pfx".into(),
+            stretch: 2.5,
+            auto_start: true,
+        }
+    );
+}

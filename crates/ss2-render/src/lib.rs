@@ -13,6 +13,9 @@ mod hud_frame;
 mod image_diff;
 mod images;
 mod nine_slice;
+pub mod particles;
+#[cfg(test)]
+mod particles_gpu_tests;
 mod plan;
 mod scissor;
 #[cfg(test)]

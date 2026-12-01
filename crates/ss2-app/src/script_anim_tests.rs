@@ -262,6 +262,7 @@ fn shot(
             at: 0.0,
             script,
             no_clips,
+            no_particles: false,
             eye: Some(eye),
             look: Some(look),
             hud: None,
