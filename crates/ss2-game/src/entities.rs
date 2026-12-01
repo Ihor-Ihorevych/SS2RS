@@ -135,7 +135,7 @@ pub use macro_anim::{
 };
 pub use macro_glue::MAX_EVENT_ROUNDS;
 pub use mover_parts::mover_child_serials;
-pub use spawners::{HOP_SECONDS, SLOT_RETRY_SECONDS, SpawnerInfo};
+pub use spawners::{HOP_SECONDS, SLOT_RETRY_SECONDS, SpawnEffect, SpawnFeatureCounts, SpawnerInfo};
 use spawners::{SpawnSlots, SpawnerRuntime, SpawnerSetup};
 
 /// The puppet's own collision test shape, a sphere (**provisional**, like
@@ -1682,6 +1682,29 @@ pub struct GameplayWorld {
     /// The simulation seconds [`Self::think_spawners`] has run (T09-083): the clock the spawners'
     /// pending thinks are due on.
     spawner_clock: f64,
+    /// The formations, launchers and multi-spawner template lists of the level, by object id
+    /// ([`Self::set_spawner_objects`], T09-075).
+    spawner_objects: BTreeMap<u32, Record>,
+    /// The spawn placement random table and its "fresh random" stream (`spawn_shapes` module
+    /// docs): a stream of their own, so the level places its spawnees the same way every run.
+    spawn_table: crate::spawn_shapes::SpawnTable,
+    spawn_fresh: crate::spawn_shapes::SpawnRng,
+    /// The world's gravity for a markers launcher's throw (the level's own is `(0, -30, 0)`).
+    spawn_gravity: f32,
+    /// What each launched spawnee left its spawner with ([`Self::launch_velocity`]).
+    launch_velocities: BTreeMap<EntityId, Vec3>,
+    /// How many `SpawnOne` calls each spawner has answered: the slot index of its formation.
+    spawn_one_count: BTreeMap<EntityId, u32>,
+    /// The external `.sfc` spawn effect configurations read so far, by path.
+    spawn_effect_files: BTreeMap<String, spawners::SpawnEffect>,
+    /// Spawnees whose spawn effect is still playing.
+    delayed_spawns: Vec<spawners::DelayedSpawn>,
+    /// Puppet to the death spawner it fires when it dies (`SPuppetEntity.en_henDeathSpawner`).
+    death_spawners: BTreeMap<EntityId, EntityId>,
+    /// The death spawners that have fired (`en_bDeathSpawningEnded`).
+    death_spawned: std::collections::BTreeSet<EntityId>,
+    /// Every record of the level spawned, by record id (T09-075: where a link names a record).
+    entity_of_record: BTreeMap<u32, EntityId>,
     /// The world info's spawn slot bookkeeping (T09-083, `spawners` module docs).
     slots: SpawnSlots,
     /// Which spawner made a given spawnee (T09-074: "needs a spawned entity's death credited
@@ -1817,6 +1840,19 @@ impl GameplayWorld {
             spawner_setups: BTreeMap::new(),
             spawners: Vec::new(),
             spawner_clock: 0.0,
+            spawner_objects: BTreeMap::new(),
+            spawn_table: crate::spawn_shapes::SpawnTable::new(
+                crate::spawn_shapes::SPAWN_TABLE_SEED,
+            ),
+            spawn_fresh: crate::spawn_shapes::SpawnRng::new(crate::spawn_shapes::SPAWN_TABLE_SEED),
+            spawn_gravity: 30.0,
+            launch_velocities: BTreeMap::new(),
+            spawn_one_count: BTreeMap::new(),
+            spawn_effect_files: BTreeMap::new(),
+            delayed_spawns: Vec::new(),
+            death_spawners: BTreeMap::new(),
+            death_spawned: std::collections::BTreeSet::new(),
+            entity_of_record: BTreeMap::new(),
             slots: SpawnSlots::default(),
             spawned_by: BTreeMap::new(),
             last_spawned: BTreeMap::new(),
@@ -2387,11 +2423,14 @@ impl GameplayWorld {
                     delay_death: self.property_f32(id, "delay_death"),
                     limit_type: self.property_i32(id, "limit_type"),
                     template: std::sync::Arc::new(template.clone()),
+                    extras: std::sync::Arc::new(self.build_spawn_extras(record, template, records)),
                 },
             );
         }
         // The chapter chain: the first chapter and each chapter's next (`chapters` module docs).
         self.collect_chapters(records, &report);
+        // T09-075: the puppets' death spawners (needs the spawner setups just collected).
+        self.collect_death_spawners(records, &report);
         self.collect_level_flow(records, &report);
         self.collect_macro_anims(records, &report);
         self.collect_barriers(records, &report);
@@ -2406,6 +2445,10 @@ impl GameplayWorld {
     /// The bytes could not be read into records ([`GameplayError::Record`]).
     pub fn spawn_level(&mut self, wld_bytes: &[u8]) -> Result<SpawnReport, GameplayError> {
         let records = world_records(wld_bytes).map_err(GameplayError::Record)?;
+        // T09-075: the formations, launchers and multi-spawner template lists the spawners point at.
+        if let Ok(objects) = ss2_sim::wld_records::spawner_objects(wld_bytes) {
+            self.set_spawner_objects(objects);
+        }
         let report = self.spawn_records(&records);
         // T09-080: the cameras' own animation sets, from the same bytes.
         self.collect_camera_anims(wld_bytes, &records, &report);
@@ -2505,6 +2548,16 @@ impl GameplayWorld {
             .map(|(&id, _)| id)
             .collect();
         for id in &dead {
+            // T09-075: a puppet with a death spawner fires it where it died.
+            if self.death_spawners.contains_key(id)
+                && let Some(p) = self.puppets.get(id)
+            {
+                let at = crate::spawn_shapes::Placement {
+                    rotation: Quat::from_mat4(&p.model_transform),
+                    position: p.position,
+                };
+                self.fire_death_spawner(*id, at);
+            }
             // T09-074: credit this death back to whatever spawner made it, if any
             // (`Self::credit_spawnee_death` module docs) — before the corpse/destroy bookkeeping
             // below, which does not touch `spawned_by`.

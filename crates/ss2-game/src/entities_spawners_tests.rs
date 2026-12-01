@@ -5,6 +5,7 @@ use ss2_sim::{EntityId, Record, RecordValue, Transform};
 
 use super::*;
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective};
+use crate::spawn_shapes::Placement;
 
 struct Spec {
     total: i64,
@@ -281,4 +282,275 @@ fn a_further_spawn_group_queues_on_the_running_spawner_not_a_second_runtime() {
     let more = run_for(&mut world, 1.0);
     assert_eq!(more.len(), 2, "the second group");
     assert_eq!(world.running_spawner_count(), 0);
+}
+
+// ---- T09-075: where and what the spawnees are -------------------------------------------------
+
+use ss2_sim::RecordMember;
+
+fn object(id: u32, class: &str, members: &[(&str, &str, RecordValue)]) -> Record {
+    let mut r = Record::new(id, class);
+    r.members = members
+        .iter()
+        .map(|(owner, name, v)| RecordMember::new(owner, name, v.clone()))
+        .collect();
+    r
+}
+
+fn with_member(mut record: Record, owner: &str, name: &str, value: RecordValue) -> Record {
+    record.members.push(RecordMember::new(owner, name, value));
+    record
+}
+
+fn x_of(world: &GameplayWorld, id: EntityId) -> f32 {
+    world.puppet(id).expect("a live puppet").position.x
+}
+
+fn puppet_with_health(id: u32, health: i64) -> Record {
+    let mut r = puppet(id);
+    for m in &mut r.members {
+        if m.owner == "SPuppetEntity" && (m.name == "en_slHealth" || m.name == "en_slHealthMax") {
+            m.value = RecordValue::Int(health);
+        }
+    }
+    r
+}
+
+fn line_formation() -> (u32, Record) {
+    (
+        900,
+        object(
+            900,
+            "CLineFormation",
+            &[("CLineFormation", "1", RecordValue::Float(10.0))],
+        ),
+    )
+}
+
+#[test]
+fn a_line_formation_spreads_the_copies_around_the_spawner_placement() {
+    let mut world = GameplayWorld::new();
+    world.set_spawner_objects([line_formation()].into());
+    let spec = Spec::new(3, 3);
+    let spawner = with_member(
+        spawner(100, 200, &spec),
+        "SSpawnerEntity",
+        "54",
+        RecordValue::Ref(Some(900)),
+    );
+    let report = world.spawn_records(&[spawner, puppet(200)]);
+    let id = report.entities[0].1.unwrap();
+    assert_eq!(world.spawn_feature_counts().formations, [1, 0, 0, 0, 0]);
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let made = run_for(&mut world, 1.0);
+    let xs: Vec<f32> = made.iter().map(|(_, e)| x_of(&world, *e)).collect();
+    // The spawner stands at x = 5: the line is 10 long, centred there.
+    assert_eq!(xs, [0.0, 5.0, 10.0]);
+}
+
+#[test]
+fn a_group_spawner_gives_its_formation_the_group_size_not_the_total() {
+    let mut world = GameplayWorld::new();
+    world.set_spawner_objects([line_formation()].into());
+    // Total 4 in groups of 2: slots 0 and 1 of a 2-slot line, twice.
+    let spawner = with_member(
+        with_member(
+            spawner(100, 200, &Spec::new(4, 2)),
+            "SSpawnerEntity",
+            "54",
+            RecordValue::Ref(Some(900)),
+        ),
+        "SSpawnerEntity",
+        "en_bGroupSpawner",
+        RecordValue::Int(1),
+    );
+    let report = world.spawn_records(&[spawner, puppet(200)]);
+    let id = report.entities[0].1.unwrap();
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let made = run_for(&mut world, 2.0);
+    let xs: Vec<f32> = made.iter().map(|(_, e)| x_of(&world, *e)).collect();
+    assert_eq!(xs, [0.0, 10.0, 0.0, 10.0]);
+}
+
+#[test]
+fn a_multi_spawner_makes_its_templates_by_weight() {
+    let mut world = GameplayWorld::new();
+    let weighted = |id: u32, template: u32, weight: i64| {
+        (
+            id,
+            object(
+                id,
+                "CWeightedSpawnTemplate",
+                &[
+                    (
+                        "CWeightedSpawnTemplate",
+                        "4",
+                        RecordValue::Ref(Some(template)),
+                    ),
+                    ("CWeightedSpawnTemplate", "3", RecordValue::Int(weight)),
+                ],
+            ),
+        )
+    };
+    world.set_spawner_objects(
+        [
+            (
+                950,
+                object(
+                    950,
+                    "CSpawnTemplateProvider",
+                    &[(
+                        "CSpawnTemplateProvider",
+                        "1",
+                        RecordValue::List(vec![
+                            RecordValue::Ref(Some(951)),
+                            RecordValue::Ref(Some(952)),
+                        ]),
+                    )],
+                ),
+            ),
+            weighted(951, 210, 2),
+            weighted(952, 211, 1),
+        ]
+        .into(),
+    );
+    // The owner of the spawner is the multi-spawner; its two templates are puppets of 100 and 200
+    // health marked as multi-spawner templates (dormant: never live themselves).
+    let multi = Record::new(300, "SMultiSpawnerEntity")
+        .member("SMultiSpawnerProperties", "2", RecordValue::Ref(Some(950)))
+        .member("SMultiSpawnerProperties", "3", RecordValue::Int(0))
+        .member("SMultiSpawnerProperties", "4", RecordValue::Float(0.5));
+    let template = |id: u32, health: i64| {
+        puppet_with_health(id, health).member("SPuppetEntity", "40", RecordValue::Int(1))
+    };
+    let spec = Spec::new(6, 6);
+    let report = world.spawn_records(&[
+        spawner(100, 300, &spec),
+        multi,
+        template(210, 100),
+        template(211, 200),
+    ]);
+    let id = report.entities[0].1.unwrap();
+    assert_eq!(world.puppet_count(), 0, "the templates are dormant");
+    assert_eq!(world.spawn_feature_counts().multi_spawners, 1);
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let made = run_for(&mut world, 2.0);
+    let health: Vec<f32> = made
+        .iter()
+        .map(|(_, e)| world.puppet(*e).unwrap().health)
+        .collect();
+    // Weights (2, 1) over six spawnees: A, A, B, A, A, B.
+    assert_eq!(health, [100.0, 100.0, 200.0, 100.0, 100.0, 200.0]);
+}
+
+#[test]
+fn a_cone_launcher_gives_the_spawnee_an_upward_velocity() {
+    let mut world = GameplayWorld::new();
+    let cone = |n: &str, v: f64| ("SRelativeRandomConeLauncher", n.to_string(), v);
+    let members: Vec<RecordMember> = [
+        cone("1", 90.0),
+        cone("2", 90.0),
+        cone("3", 0.0),
+        cone("4", 10.0),
+        cone("5", 15.0),
+    ]
+    .into_iter()
+    .map(|(o, n, v)| RecordMember::new(o, &n, RecordValue::Float(v)))
+    .collect();
+    let mut launcher = Record::new(910, "SRelativeRandomConeLauncher");
+    launcher.members = members;
+    world.set_spawner_objects([(910, launcher)].into());
+    let spawner = with_member(
+        spawner(100, 200, &Spec::new(2, 2)),
+        "SSpawnerEntity",
+        "32",
+        RecordValue::Ref(Some(910)),
+    );
+    let report = world.spawn_records(&[spawner, puppet(200)]);
+    let id = report.entities[0].1.unwrap();
+    assert_eq!(world.spawn_feature_counts().launchers, [1, 0]);
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let made = run_for(&mut world, 1.0);
+    assert_eq!(made.len(), 2);
+    for (_, e) in made {
+        let v = world.launch_velocity(e).expect("launched");
+        assert!((10.0..=15.0).contains(&v.y) && v.x.abs() < 1e-3 && v.z.abs() < 1e-3);
+    }
+}
+
+#[test]
+fn a_death_spawner_makes_its_spawnee_where_the_puppet_died_and_only_once() {
+    let mut world = GameplayWorld::new();
+    // Puppet 400 names spawner 100, whose template is puppet 200 (dormant: owned by the spawner).
+    let dying = with_member(
+        puppet(400),
+        "SPuppetEntity",
+        "en_henDeathSpawner",
+        RecordValue::Ref(Some(100)),
+    );
+    let template = with_member(
+        puppet_with_health(200, 77),
+        "SPuppetEntity",
+        "30",
+        RecordValue::Ref(Some(100)),
+    );
+    let report = world.spawn_records(&[spawner(100, 200, &Spec::new(1, 1)), template, dying]);
+    let dying_id = report.entities[2].1.unwrap();
+    assert_eq!(world.puppet_count(), 1, "only the dying puppet is live");
+    world.puppet_mut(dying_id).unwrap().alive = false;
+    assert_eq!(world.sync_deaths(), 1);
+    let live: Vec<_> = world.alive_puppets().collect();
+    assert_eq!(live.len(), 1, "the death spawner made its spawnee");
+    assert_eq!(live[0].health, 77.0);
+    assert_eq!(live[0].position, Vec3::new(1.0, 2.0, 3.0), "where it died");
+    // A second death spawn of the same spawner does nothing (`en_bDeathSpawningEnded`).
+    let spawner_id = report.entities[0].1.unwrap();
+    assert!(
+        world
+            .death_spawn(spawner_id, Placement::at(Vec3::ZERO))
+            .is_none()
+    );
+}
+
+#[test]
+fn a_spawn_effect_delays_the_spawnee_but_not_its_counting() {
+    let mut world = GameplayWorld::new();
+    let mut effect = Record::new(920, "CSpawnEffectConfiguration");
+    effect.members = vec![
+        RecordMember::new(
+            "CSpawnEffectConfiguration",
+            "sfx_fSpawnDelay",
+            RecordValue::Float(0.9),
+        ),
+        RecordMember::new(
+            "CSpawnEffectConfiguration",
+            "sfxc_pefEffect",
+            RecordValue::File("Effect.fx".into()),
+        ),
+    ];
+    world.set_spawner_objects([(920, effect)].into());
+    let spawner = with_member(
+        spawner(100, 200, &Spec::new(1, 1)),
+        "SSpawnerEntity",
+        "en_sfcSpawnEffectConfig",
+        RecordValue::Ref(Some(920)),
+    );
+    let report = world.spawn_records(&[spawner, puppet(200)]);
+    let id = report.entities[0].1.unwrap();
+    assert_eq!(world.spawn_feature_counts().delaying_effects, 1);
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let early = run_for(&mut world, 0.5);
+    assert!(early.is_empty(), "the effect is still playing");
+    let counts = world.named_event_counts();
+    assert_eq!(
+        counts.get("OneSpawned"),
+        Some(&1),
+        "counted when the effect starts"
+    );
+    assert_eq!(counts.get("AllSpawned"), Some(&1));
+    assert_eq!(counts.get("SpawneeAvailable"), None, "not made yet");
+    let late = run_for(&mut world, 1.0);
+    assert_eq!(late.len(), 1);
+    near(late[0].0 - 0.5, 0.9 + hops(3.0) - 0.5);
+    assert_eq!(world.named_event_counts().get("SpawneeAvailable"), Some(&1));
 }

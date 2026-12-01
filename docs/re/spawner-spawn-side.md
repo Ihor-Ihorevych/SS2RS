@@ -152,6 +152,15 @@ The spawner tells the source "you will be my spawn source" (`YouWillBeMySpawnSou
 6. **Markers.** a list of 2 items with weights 1 and 2, count 6: n = min(3, 6) = 3; indices 0..5 pick items 0, 1, 1, 0, 1, 1; the marker of item 1 with its own V formation gets group size 4 and ranks 0..3 for indices 1, 2, 4, 5.
 7. **Effect timing.** `Materialisation` (delay 0.9): spawnee i appears **0.9 s after** the state-3 step that counted it; `OneSpawned` fires 0.9 s earlier than the entity exists.
 
+## Checked while porting (T09-075)
+
+Counts over all 59 retail worlds, from the engine's own reader (`cargo test -p ss2-game --test spawn_features -- --nocapture`): 3,783 spawners, of which 1,295 name a formation (line 288, V 26, pie slice 15, rectangle 87, markers 879) and 690 a launcher (cone 524, markers 166), every one resolved into something the engine places by; 60 multi-spawners with 130 usable templates; spawn effect configurations 824 inline and 598 from `.sfc` files, 1,407 of the spawners with an effect, a sound or a projectile (so a spawn delay); 18 puppet records name a death spawner, all of them spawner templates (dormant until a spawner copies them). Where the spec and the data differ:
+
+- The spawner **entity** stores its own placement (`SSpawnerEntity.60`, `en_qvOwnerProperties`), its formation (`.54`), launcher (`.32`) and spawn effect configuration as members; the placement equals the placement of the template entity (`.120`) in all 3,783 spawners, so the formations' base is the template's placement as T09-018 chose.
+- In a multi-spawner's template list (`CWeightedSpawnTemplate`) member `.4` is the template **entity** and `.2` the copy of its record (not an entity of the world list: it cannot be looked up as a placed record).
+- A markers formation's items name the marker entity either directly or through the marker's property record; the engine reads both as the marker entity and takes its placement from the entity's record (and its parents').
+- **Demo evidence** (`ss2-app --demo-compare`, `Demo_0003`): the kamikaze spawner of `7_2_City_Part_II` (maintain group, group spawner flag set, markers formation of six markers) places its spawnees on exactly the six marker positions the original's recording shows (x = -1080.7 to -1020.7, 11.8 to 12 units apart, z 182.5 to 184.5); the order of the slots in a run of the original is not reproducible (the random table, section 10).
+
 ## Invariants
 
 1. The 15 members of `CSpawnEffectConfiguration` have one layout in all 11 `.sfc` files and all inline objects (script section 1).
