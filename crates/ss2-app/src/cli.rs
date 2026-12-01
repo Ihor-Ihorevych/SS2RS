@@ -15,6 +15,8 @@ pub struct LevelView {
     pub script: f32,
     /// Draw no clip a script started (`--no-clips`, with `--script`): the same shot without them, to compare.
     pub no_clips: bool,
+    /// Draw no particle effect (`--no-particles`, T04-013): the same shot without them, to compare.
+    pub no_particles: bool,
     /// The camera position; `None` stands at the level's start.
     pub eye: Option<[f32; 3]>,
     /// The point the camera looks at (needs `eye`); `None` keeps the start's heading.
@@ -300,6 +302,7 @@ fn parse_level_screenshot(args: Vec<String>) -> Result<Mode, String> {
                     })?;
             }
             "--no-clips" => view.no_clips = true,
+            "--no-particles" => view.no_particles = true,
             "--eye" => view.eye = Some(parse_vec3("--eye", &value("--eye")?)?),
             "--look" => view.look = Some(parse_vec3("--look", &value("--look")?)?),
             "--hud" => {
@@ -584,6 +587,7 @@ mod tests {
                 "--script",
                 "4",
                 "--no-clips",
+                "--no-particles",
                 "--eye",
                 "1,2,3",
                 "--look",
@@ -598,6 +602,7 @@ mod tests {
                     at: 2.5,
                     script: 4.0,
                     no_clips: true,
+                    no_particles: true,
                     eye: Some([1.0, 2.0, 3.0]),
                     look: Some([4.0, 5.0, 6.0]),
                     hud: None,

@@ -1,0 +1,210 @@
+//! The level's particle effects on screen (roadmap T04-013): the gameplay side keeps the state of its effect entities
+//! (`ss2_game::entities::GameplayWorld::{particle_effects, effect_state, effect_emitting}`, the script commands `Start`,
+//! `Stop`, `Terminate`, `EnableEmitting`, `DisableEmitting` and auto start); this layer reads it every frame, turns
+//! each change into a call on the device-free particle system (`ss2_particles`), steps the system by the frame time
+//! and hands its quads to the renderer's particle pass. Presentation only: nothing here writes back into the game.
+//!
+//! The effect files are read once at level load (one per distinct `.pfx`), their textures once on first use (and
+//! again after a GPU device rebuild); nothing is read from disk during a frame.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use ss2_core::math::{Quat, Vec3};
+use ss2_format_fx::pfx::Effect;
+use ss2_format_tex::Texture;
+use ss2_game::entities::{EffectState, GameplayWorld};
+use ss2_particles::{EffectHandle, Owner, ParticleSystem, Placement, SystemConfig};
+use ss2_render::{Renderer, TextureHandle};
+use ss2_render_api::Camera;
+use ss2_render_api::particles::{ParticleBatch, ParticleFrame};
+use ss2_render_api::scene_data::{TexelFormat, TextureData};
+use ss2_sim::EntityId;
+use ss2_vfs::{Vfs, VfsPath};
+
+/// One effect entity and what this layer last applied of its state.
+struct EntityEffect {
+    entity: EntityId,
+    handle: EffectHandle,
+    state: EffectState,
+    emitting: bool,
+}
+
+/// The particle effects of the level being played.
+pub(crate) struct LevelParticles {
+    system: ParticleSystem,
+    entities: Vec<EntityEffect>,
+    /// One per texture key of the system; `None` until loaded (or when it cannot be: drawn white).
+    textures: Vec<Option<Option<TextureHandle>>>,
+    /// The renderer's world generation the textures belong to.
+    textures_for: Option<u64>,
+    frame: ParticleFrame<u32>,
+    gpu: ParticleFrame<TextureHandle>,
+}
+
+impl LevelParticles {
+    /// Read the effect file of every effect entity of `gameplay` (each distinct file once) and make one stopped effect
+    /// per entity; files that cannot be read are logged and skipped.
+    pub(crate) fn load(gameplay: &GameplayWorld, vfs: &dyn Vfs) -> Self {
+        let mut system = ParticleSystem::new(SystemConfig::default());
+        let mut files: BTreeMap<String, Option<Arc<Effect>>> = BTreeMap::new();
+        let mut entities = Vec::new();
+        for setup in gameplay.particle_effects() {
+            let effect = files
+                .entry(setup.effect.to_ascii_lowercase())
+                .or_insert_with(|| match read_effect(vfs, &setup.effect) {
+                    Ok(fx) => Some(Arc::new(fx)),
+                    Err(e) => {
+                        tracing::warn!(effect = %setup.effect, error = %e, "particle effect not loaded");
+                        None
+                    }
+                })
+                .clone();
+            let Some(effect) = effect else { continue };
+            let handle = system.spawn(
+                effect,
+                owner_of(gameplay, setup.entity),
+                setup.stretch,
+                u64::from(setup.entity.index()),
+                false,
+                false,
+            );
+            entities.push(EntityEffect {
+                entity: setup.entity,
+                handle,
+                state: EffectState::Idle,
+                emitting: false,
+            });
+        }
+        tracing::info!(
+            entities = entities.len(),
+            files = files.len(),
+            "particle effects loaded"
+        );
+        Self {
+            system,
+            entities,
+            textures: Vec::new(),
+            textures_for: None,
+            frame: ParticleFrame::default(),
+            gpu: ParticleFrame::default(),
+        }
+    }
+
+    /// Apply the effect entities' state changes since the last frame, move them with their entities and step every
+    /// effect by `dt` seconds for a camera at `camera`.
+    pub(crate) fn update(&mut self, gameplay: &GameplayWorld, dt: f32, camera: Vec3) {
+        for e in &mut self.entities {
+            let state = gameplay.effect_state(e.entity).unwrap_or_default();
+            let emitting = gameplay.effect_emitting(e.entity).unwrap_or(false);
+            if state != e.state {
+                match state {
+                    EffectState::Started => self.system.start(e.handle),
+                    EffectState::Stopped | EffectState::Idle => self.system.stop(e.handle),
+                    // Dies out: no new particles; the entity is not deleted (only code-spawned effects are).
+                    EffectState::Terminating => self.system.set_emitting(e.handle, false),
+                }
+                e.state = state;
+            }
+            if emitting != e.emitting {
+                self.system.set_emitting(e.handle, emitting);
+                e.emitting = emitting;
+            }
+            self.system
+                .set_owner(e.handle, owner_of(gameplay, e.entity));
+        }
+        self.system.update(dt, camera);
+    }
+
+    /// How many particles are alive.
+    pub(crate) fn live_particles(&self) -> usize {
+        self.system.live_particles()
+    }
+
+    /// Hand this frame's particles, as `camera` sees them, to `renderer` (loading the textures they need the first
+    /// time).
+    pub(crate) fn draw(&mut self, renderer: &mut Renderer, vfs: Option<&dyn Vfs>, camera: &Camera) {
+        let generation = renderer.world_generation();
+        if self.textures_for != Some(generation) {
+            self.textures.clear();
+            self.textures_for = Some(generation);
+        }
+        self.system.build_frame(camera, &mut self.frame);
+        self.textures.resize(self.system.textures().len(), None);
+        self.gpu.clear();
+        self.gpu.vertices.extend_from_slice(&self.frame.vertices);
+        for b in &self.frame.batches {
+            let texture = b.texture.and_then(|k| {
+                let slot = &mut self.textures[k as usize];
+                *slot.get_or_insert_with(|| {
+                    let path = &self.system.textures()[k as usize];
+                    let loaded = vfs
+                        .ok_or_else(|| "no game data".to_string())
+                        .and_then(|vfs| read_texture(vfs, path))
+                        .and_then(|data| renderer.create_texture(&data).map_err(|e| e.to_string()));
+                    match loaded {
+                        Ok(h) => Some(h),
+                        Err(e) => {
+                            tracing::warn!(texture = %path, error = %e, "particle texture not loaded (drawn white)");
+                            None
+                        }
+                    }
+                })
+            });
+            self.gpu.batches.push(ParticleBatch {
+                texture,
+                blend: b.blend,
+                vertices: b.vertices.clone(),
+            });
+        }
+        if let Err(e) = renderer.set_particles(&self.gpu) {
+            tracing::warn!(error = %e, "particles not drawn");
+            self.textures_for = None;
+        }
+    }
+}
+
+/// Where entity `id` is this frame (its world transform: a parented effect follows its parent).
+fn owner_of(gameplay: &GameplayWorld, id: EntityId) -> Owner {
+    let Ok(t) = gameplay.model().world_transform(id) else {
+        return Owner::default();
+    };
+    let rotation = Quat::from_array(t.rotation);
+    Owner {
+        placement: Placement {
+            position: Vec3::from(t.translation),
+            rotation: if rotation.is_finite() && rotation.length_squared() > 0.0 {
+                rotation.normalize()
+            } else {
+                Quat::IDENTITY
+            },
+        },
+        ..Owner::default()
+    }
+}
+
+fn read_effect(vfs: &dyn Vfs, path: &str) -> Result<Effect, String> {
+    let vpath = VfsPath::new(path).map_err(|e| e.to_string())?;
+    let bytes = vfs.read(&vpath).map_err(|e| e.to_string())?;
+    Effect::from_bytes(&bytes).map_err(|e| e.to_string())
+}
+
+/// A particle texture as RGBA8 (the first mip level).
+fn read_texture(vfs: &dyn Vfs, path: &str) -> Result<TextureData, String> {
+    let vpath = VfsPath::new(path).map_err(|e| e.to_string())?;
+    let bytes = vfs.read(&vpath).map_err(|e| e.to_string())?;
+    let tex = Texture::from_bytes(&bytes).map_err(|e| e.to_string())?;
+    let rgba = tex.decode_level(0).map_err(|e| e.to_string())?;
+    Ok(TextureData {
+        width: rgba.width,
+        height: rgba.height,
+        format: TexelFormat::Rgba8,
+        mips: vec![rgba.pixels],
+        repeat_u: false,
+        repeat_v: false,
+    })
+}
+
+#[cfg(test)]
+#[path = "particles_view_tests.rs"]
+mod tests;

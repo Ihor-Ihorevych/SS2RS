@@ -2844,6 +2844,7 @@ dependencies = [
  "ss2-format-dem",
  "ss2-format-ep",
  "ss2-format-fnt",
+ "ss2-format-fx",
  "ss2-format-mat",
  "ss2-format-mdl",
  "ss2-format-rsc",
@@ -2851,6 +2852,7 @@ dependencies = [
  "ss2-format-tex",
  "ss2-game",
  "ss2-meta",
+ "ss2-particles",
  "ss2-physics",
  "ss2-platform",
  "ss2-platform-api",
@@ -3126,6 +3128,7 @@ dependencies = [
  "ss2-format-bmf",
  "ss2-format-cb",
  "ss2-format-ep",
+ "ss2-format-fx",
  "ss2-format-mat",
  "ss2-format-mdl",
  "ss2-format-rsc",
@@ -3164,6 +3167,17 @@ dependencies = [
 [[package]]
 name = "ss2-net"
 version = "0.0.0"
+
+[[package]]
+name = "ss2-particles"
+version = "0.0.0"
+dependencies = [
+ "ss2-core",
+ "ss2-format-fx",
+ "ss2-render-api",
+ "ss2-testkit",
+ "ss2-vfs",
+]
 
 [[package]]
 name = "ss2-physics"

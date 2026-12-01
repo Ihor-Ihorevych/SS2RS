@@ -1328,6 +1328,17 @@ impl Renderer {
         self.world.set_sky_fog(on);
     }
 
+    /// Draw `frame`'s particles from the next frame on (roadmap T04-013, `ss2_render::particles`): after the opaque
+    /// world, depth-tested against it without writing depth, batch by batch in the frame's order with each batch's
+    /// blend mode and texture (`None`: white). Call it every frame with that frame's particles (an empty frame draws
+    /// none); they are dropped with the world. Nothing changes if it returns an error (a stale or unknown texture).
+    pub fn set_particles(
+        &mut self,
+        frame: &ss2_render_api::particles::ParticleFrame<TextureHandle>,
+    ) -> Result<(), RenderError> {
+        self.world.set_particles(&self.device, &self.queue, frame)
+    }
+
     /// Draw `lines` (typically `DebugDraw::lines()`, roadmap T04-018b, `docs/DEBUG_DRAW.md`) from the next frame
     /// on, in the debug-overlay stage after the world's own geometry: a depth-tested line
     /// ([`ss2_render_api::DebugLine::depth_test`]) is hidden behind whatever the world and skinned draws put in

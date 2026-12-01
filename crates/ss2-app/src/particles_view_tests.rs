@@ -1,0 +1,39 @@
+//! Offscreen frames of a real level with and without its particle effects (data and GPU gated; `SS2_FRAMES_OUT` keeps
+//! the PNGs).
+
+use crate::cli::LevelView;
+use crate::test_frames::{differing_pixels, pixel, shot_view};
+
+/// `1_3_village`'s torch by the first hut (an auto-start `Fire_Small.pfx` effect entity): with the particles a flame
+/// burns on top of it, brighter and redder than the dusk behind; without them there is only the torch's stick.
+#[test]
+fn a_level_effect_entity_is_drawn() {
+    let _dir = ss2_testkit::require_game_data!();
+    let view = |no_particles| LevelView {
+        no_particles,
+        eye: Some([204.47, 8.99, -222.27]),
+        look: Some([204.47, 9.09, -225.27]),
+        ..LevelView::default()
+    };
+    let size = (480, 270);
+    let Some(with) = shot_view("1_3_village", "village_torch_particles", size, view(false)) else {
+        return;
+    };
+    let without = shot_view("1_3_village", "village_torch_none", size, view(true)).unwrap();
+    let n = differing_pixels(&with, &without);
+    // The flame sits below the centre of the view, on top of the torch: the brightest red there.
+    let brightest = |img: &[u8]| {
+        (220..260)
+            .flat_map(|x| (180..230).map(move |y| (x, y)))
+            .map(|(x, y)| pixel(img, size.0, x, y))
+            .max_by_key(|p| u32::from(p[0]) * 2 - u32::from(p[2]).min(u32::from(p[0]) * 2))
+            .unwrap()
+    };
+    let (flame, bare) = (brightest(&with), brightest(&without));
+    eprintln!("village torch: {n} pixels differ; brightest red {flame:?} with, {bare:?} without");
+    assert!(n > 200, "no flame drawn: {n} pixels differ");
+    assert!(
+        flame[0] > 200 && u32::from(flame[0]) > u32::from(bare[0]) + 40 && flame[0] > flame[2],
+        "{flame:?} vs {bare:?}"
+    );
+}
