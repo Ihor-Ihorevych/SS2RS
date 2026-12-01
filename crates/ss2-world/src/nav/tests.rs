@@ -401,7 +401,9 @@ fn a_point_on_a_stub_doorway_is_on_the_large_node_around_it_too() {
     );
     assert!(graph.can_move(on_stub, goal, 8.0, 2.0));
     // The original's single lookups (what `find_path` keeps) take the detour through A.
-    let detour = graph.waypoints(on_stub, goal, 8.0, 2.0, false).unwrap();
+    let detour = graph
+        .waypoints(on_stub, goal, 8.0, 2.0, false, &[])
+        .unwrap();
     assert_eq!(
         detour.len(),
         4,
@@ -498,5 +500,86 @@ fn a_lone_node_far_above_or_below_a_point_is_not_a_node_under_it() {
             .candidates(Vec3::new(5.0, 20.0, 5.0), 8.0, 2.0)
             .as_slice(),
         &[0]
+    );
+}
+
+/// A 2 x 2 block of 10 m nodes: 0 (0..10, 0..10), 1 (10..20, 0..10), 2 (0..10, 10..20),
+/// 3 (10..20, 10..20), each linked to its neighbours along the edges.
+fn square_mesh() -> NavGraph {
+    let l = |t, d, x, z| link(t, d, Vec3::new(x, 0.0, z));
+    NavGraph::new(NavMesh {
+        nodes: vec![
+            node(
+                0,
+                0,
+                10,
+                vec![
+                    l(1, NavDirection::PlusX, 10.0, 5.0),
+                    l(2, NavDirection::PlusZ, 5.0, 10.0),
+                ],
+            ),
+            node(
+                10,
+                0,
+                10,
+                vec![
+                    l(0, NavDirection::MinusX, 10.0, 5.0),
+                    l(3, NavDirection::PlusZ, 15.0, 10.0),
+                ],
+            ),
+            node(
+                0,
+                10,
+                10,
+                vec![
+                    l(0, NavDirection::MinusZ, 5.0, 10.0),
+                    l(3, NavDirection::PlusX, 10.0, 15.0),
+                ],
+            ),
+            node(
+                10,
+                10,
+                10,
+                vec![
+                    l(1, NavDirection::MinusZ, 15.0, 10.0),
+                    l(2, NavDirection::MinusX, 10.0, 15.0),
+                ],
+            ),
+        ],
+    })
+}
+
+#[test]
+fn a_crossing_of_a_route_is_named_by_its_waypoint_and_can_be_closed() {
+    let graph = square_mesh();
+    let (from, to) = (Vec3::new(5.0, 0.0, 5.0), Vec3::new(15.0, 0.0, 15.0));
+    let open = graph
+        .find_waypoints(from, to, 8.0, 2.0)
+        .expect("a route over the square");
+    assert_eq!(open.len(), 4, "start, two crossings, end: {open:?}");
+    // The tie between the two ways round goes to the lower node index: through node 1.
+    let first = graph.crossing_at(open[1]).expect("a crossing");
+    assert_eq!(first, (0, 1), "{open:?}");
+    let second = graph.crossing_at(open[2]).expect("a crossing");
+    assert_eq!(second, (1, 3), "{open:?}");
+    // The ends are not crossings.
+    assert_eq!(graph.crossing_at(open[0]), None);
+    // With the first crossing closed (in either order) the route goes the other way round.
+    for closed in [(0, 1), (1, 0)] {
+        let round = graph
+            .find_waypoints_avoiding(from, to, 8.0, 2.0, &[closed])
+            .expect("the other way round");
+        assert_eq!(graph.crossing_at(round[1]), Some((0, 2)), "{round:?}");
+        assert_eq!(graph.crossing_at(round[2]), Some((2, 3)), "{round:?}");
+    }
+    // With both ways closed there is none.
+    assert_eq!(
+        graph.find_waypoints_avoiding(from, to, 8.0, 2.0, &[(0, 1), (2, 3)]),
+        None
+    );
+    // Nothing to avoid is the plain search.
+    assert_eq!(
+        graph.find_waypoints_avoiding(from, to, 8.0, 2.0, &[]),
+        Some(open)
     );
 }
