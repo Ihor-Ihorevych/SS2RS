@@ -31,6 +31,7 @@ use ss2_format_mat::{AnimationScheme, SchemeRef};
 use ss2_format_mdl::{AnimSetSource, Model};
 use ss2_vfs::{Vfs, VfsPath};
 
+use crate::model_attach::{AttachmentRig, Placement};
 use crate::weapon_data::nth_member;
 
 /// Deepest chain of base schemes followed.
@@ -96,6 +97,21 @@ pub struct BlastEvent {
     pub id: String,
     /// Seconds from the start of the clip at playing speed 1 (`(frame - first frame) / fps`).
     pub seconds: f32,
+    /// Where every attachment of the model is, in the model's space, with the clip posed at this
+    /// event's frame (T09-113, [`crate::model_attach`]): by attachment name. Empty for a model
+    /// with no attachments or one whose clips were not posed.
+    pub places: Vec<(String, Placement)>,
+}
+
+impl BlastEvent {
+    /// The placement of attachment `name` (ignoring ASCII case) at this event.
+    #[must_use]
+    pub fn place(&self, name: &str) -> Option<Placement> {
+        self.places
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, p)| *p)
+    }
 }
 
 /// One clip of a model: its name, its length and its attack events.
@@ -168,15 +184,16 @@ pub struct ModelClips {
 
 /// External animation sets already read, by path: each one's clip names and lengths.
 #[derive(Debug, Default)]
-pub struct SetCache(BTreeMap<String, Option<Vec<Clip>>>);
+pub struct SetCache(BTreeMap<String, Option<Arc<AnimSet>>>);
 
-fn set_lengths(set: &AnimSet) -> Vec<Clip> {
+/// The clips of `set`, their attack events posed on `rig`'s attachments `names`.
+fn set_lengths(set: &AnimSet, rig: &AttachmentRig, names: &[String]) -> Vec<Clip> {
     set.animations
         .iter()
         .map(|a| Clip {
             name: a.name.clone(),
             seconds: clip_length(a),
-            blasts: blast_events(a),
+            blasts: blast_events(a, rig, names),
         })
         .collect()
 }
@@ -184,7 +201,11 @@ fn set_lengths(set: &AnimSet) -> Vec<Clip> {
 /// The `Melee blast` and `Shoot blast` events of an animation, by time. An event flagged "only
 /// when the animation wraps" (`AnimEventFlags` bit 1, `docs/re/helper-classes-events.md` section
 /// 1) never fires in a clip that plays once, which is how both attacks play it, so it is left out.
-fn blast_events(a: &ss2_format_ans::Animation) -> Vec<BlastEvent> {
+fn blast_events(
+    a: &ss2_format_ans::Animation,
+    rig: &AttachmentRig,
+    names: &[String],
+) -> Vec<BlastEvent> {
     let mut out: Vec<BlastEvent> = a
         .events
         .iter()
@@ -203,6 +224,10 @@ fn blast_events(a: &ss2_format_ans::Animation) -> Vec<BlastEvent> {
                 kind,
                 id: e.name_param(member)?.to_string(),
                 seconds: ((e.frame - a.first_frame as f32) * a.seconds_per_frame).max(0.0),
+                places: names
+                    .iter()
+                    .filter_map(|n| Some((n.clone(), rig.place_at(n, a, e.frame)?)))
+                    .collect(),
             })
         })
         .collect();
@@ -240,25 +265,29 @@ impl ModelClips {
         let path = VfsPath::new(model_path).map_err(|e| format!("{model_path}: {e}"))?;
         let bytes = vfs.read(&path).map_err(|e| format!("{model_path}: {e}"))?;
         let model = Model::from_bytes(&bytes).map_err(|e| format!("{model_path}: {e}"))?;
+        let rig = AttachmentRig::from_model(vfs, &model);
+        let names = rig.names();
         let mut clips = Vec::new();
         for source in &model.anim_sets {
             match source {
-                AnimSetSource::Embedded(set) => clips.extend(set_lengths(set)),
+                AnimSetSource::Embedded(set) => clips.extend(set_lengths(set, &rig, &names)),
                 AnimSetSource::External(p) => {
-                    let lengths = cache.0.entry(p.clone()).or_insert_with(|| {
+                    let set = cache.0.entry(p.clone()).or_insert_with(|| {
                         let loaded = VfsPath::new(p)
                             .map_err(|e| e.to_string())
                             .and_then(|p| vfs.read(&p).map_err(|e| e.to_string()))
                             .and_then(|b| AnimSet::from_bytes(&b).map_err(|e| e.to_string()));
                         match loaded {
-                            Ok(set) => Some(set_lengths(&set)),
+                            Ok(set) => Some(Arc::new(set)),
                             Err(why) => {
                                 tracing::warn!("animation set {p}: {why}");
                                 None
                             }
                         }
                     });
-                    clips.extend(lengths.iter().flatten().cloned());
+                    if let Some(set) = set {
+                        clips.extend(set_lengths(set, &rig, &names));
+                    }
                 }
                 AnimSetSource::Unreadable(_) | AnimSetSource::None => {}
             }

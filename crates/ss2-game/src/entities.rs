@@ -3852,6 +3852,11 @@ impl GameplayWorld {
                         .to_degrees()
                 }),
                 melee_slack: MELEE_REACH_SLACK,
+                puppet_rnd,
+                model: puppet.model_transform,
+                // T09-113: the foe's body, hung from the eye the AI is given (the walker's own
+                // provisional dimensions: `WalkConfig::PROVISIONAL`).
+                foe_body: foe_position.map(crate::enemy_bullets::PlayerBody::below_eye),
                 now,
                 closest_player: crate::ai::closest_index(puppet.position, player_positions),
                 mover_is_area: puppet.blackboard.mover_reason == crate::ai::MoverReason::Area,
@@ -4016,7 +4021,11 @@ impl GameplayWorld {
                 });
             let steering = crate::ai::Steering {
                 attack_allowed,
-                mover: puppet.blackboard.mover,
+                // T09-113: a shooting series may force its own mover on the puppet while it runs.
+                mover: match action_tick.movement {
+                    action_run::Movement::Forced(forced) => forced,
+                    _ => puppet.blackboard.mover,
+                },
                 foe_seen_on_last_test: puppet.blackboard.foe_seen_on_last_test,
                 band_start: matched.map(|m| m.start).unwrap_or(0.0),
                 band_end: matched.map(|m| m.end).unwrap_or(0.0),
@@ -4149,6 +4158,7 @@ impl GameplayWorld {
                         events.push(AttackEvent {
                             attacker: puppet.entity,
                             kind: AttackKind::Melee { damage },
+                            geometry: crate::ai::AttackGeometry::None,
                         });
                     }
                     // A first blast with bullets fires them (T09-112); one with neither a
@@ -4157,6 +4167,7 @@ impl GameplayWorld {
                         events.push(AttackEvent {
                             attacker: puppet.entity,
                             kind: AttackKind::Bullets { shot },
+                            geometry: crate::ai::AttackGeometry::None,
                         });
                     }
                     PendingAttack::Shoot(Some(projectile), blast_count, None) => {
@@ -4166,6 +4177,7 @@ impl GameplayWorld {
                                 projectile,
                                 blast_count,
                             },
+                            geometry: crate::ai::AttackGeometry::None,
                         });
                     }
                     PendingAttack::Shoot(None, _, None) | PendingAttack::Brain => {}
@@ -4194,7 +4206,7 @@ impl GameplayWorld {
             };
             // T09-086: a running animation, wait, local move or list overrules the mover.
             let new_position = match action_tick.movement {
-                action_run::Movement::Free => new_position,
+                action_run::Movement::Free | action_run::Movement::Forced(_) => new_position,
                 action_run::Movement::Halt => puppet.position,
                 action_run::Movement::Step { by, .. } => puppet.position + by,
             };
@@ -4208,7 +4220,9 @@ impl GameplayWorld {
             {
                 let mover_looks_ahead = brain_plan.as_ref().is_some_and(|p| !p.look_at_foe);
                 let (walk, look_ahead) = match action_tick.movement {
-                    action_run::Movement::Free => (step.heading, mover_looks_ahead),
+                    action_run::Movement::Free | action_run::Movement::Forced(_) => {
+                        (step.heading, mover_looks_ahead)
+                    }
                     action_run::Movement::Halt => (None, mover_looks_ahead),
                     action_run::Movement::Step { by, look_ahead } => (
                         Vec3::new(by.x, 0.0, by.z).try_normalize().filter(|_| {
@@ -4218,8 +4232,10 @@ impl GameplayWorld {
                     ),
                 };
                 let walk = walk.filter(|_| {
-                    !matches!(action_tick.movement, action_run::Movement::Free)
-                        || engagement.chase_speed > facing::MIN_WANTED_SPEED
+                    !matches!(
+                        action_tick.movement,
+                        action_run::Movement::Free | action_run::Movement::Forced(_)
+                    ) || engagement.chase_speed > facing::MIN_WANTED_SPEED
                 });
                 let foe = puppet
                     .blackboard

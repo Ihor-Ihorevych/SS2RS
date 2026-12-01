@@ -504,6 +504,25 @@ pub struct AttackEvent {
     pub attacker: EntityId,
     /// What kind of attack it is, and the data that kind needs.
     pub kind: AttackKind,
+    /// Where it started and how it was aimed (T09-113).
+    pub geometry: AttackGeometry,
+}
+
+/// Where an attack started and how it was aimed: what the attachment of its blast gave, and the
+/// blast's aim members (T09-113). [`Self::None`] for the stand-in attacks of a puppet with no
+/// resolved records: they start at the puppet's eye and are aimed at the foe.
+// The shot's aim is the large variant; an event is made a few times a second at most and the
+// type has to stay `Copy` (the events are passed by value through the tick).
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum AttackGeometry {
+    /// Nothing known: the stand-in rules of the caller.
+    #[default]
+    None,
+    /// A melee blow that landed.
+    Blow(crate::enemy_attacks::Blow),
+    /// A shot (a projectile or bullets) that left.
+    Shot(crate::aim::ShotAim),
 }
 
 /// Which attack fired (module docs: "Damage"; `crate::enemy_attacks` is where each kind's own

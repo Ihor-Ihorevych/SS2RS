@@ -72,6 +72,17 @@
 //! enemy shoot while approaching too is exactly the weighted/concurrent selection formula's job
 //! (T01-126/T01-434), still out of scope.
 //!
+//! ## T09-112 and T09-113: bullets, attachments and aim
+//!
+//! A blast's own record carries more than the projectile: [`ShootBlast::bullets`]
+//! ([`crate::enemy_bullets`]: 22 blasts fire rays or a physical bullet), the attachment the shot
+//! leaves from ([`ShootBlast::attachment`], [`MeleeBlast::attachment`]; placed on the model at
+//! level load, [`crate::model_attach`], [`crate::model_clips`]) and [`ShootBlast::aim`]
+//! ([`crate::aim`]: barrel declines, scatter ring and its graph over a burst, miss offset,
+//! prediction, lob pitch, throwing speed range). A melee blast also keeps its damage type, kick
+//! impulse and launch direction ([`Blow`]), and a shooting process the mover it forces
+//! ([`ShootSeries::forced_mover`]).
+//!
 //! ## Fallback
 //!
 //! [`EnemyAttackProfile::fallback`] is T09-041's old shared [`crate::ai::AiProfile`] numbers read
@@ -104,8 +115,10 @@ use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
 use ss2_sim::EntityId;
 
 use crate::ai::AiProfile;
+use crate::aim::AimSpec;
 use crate::enemy_bullets::BulletShot;
-use crate::projectile::ProjectileClass;
+use crate::model_attach::Placement;
+use crate::projectile::{DamageType, ProjectileClass};
 use crate::projectile_data::load_projectile_class;
 use crate::weapon_data::nth_member;
 
@@ -186,6 +199,90 @@ pub struct MeleeBlast {
     pub radius: f32,
     /// `mb_slDamage`.
     pub damage: f32,
+    /// `mb_idAttachment`: the attachment the blow is measured from (empty: none named).
+    pub attachment: String,
+    /// `mb_dtDamageType` (4, `DMT_PUNCH`, in every blast).
+    pub damage_type: DamageType,
+    /// `mb_fFoeKickImpulse`: the impulse the victim's body takes.
+    pub kick_impulse: f32,
+    /// `mb_fLaunchHeading`, degrees: turns the kick's direction about the puppet's up axis,
+    /// positive towards its -X.
+    pub launch_heading: f32,
+    /// `mb_fLaunchPitch`, degrees: lifts the kick.
+    pub launch_pitch: f32,
+}
+
+impl MeleeBlast {
+    /// A blast of a hand-built attack: a punch with no attachment and no kick.
+    #[must_use]
+    pub fn new(id: impl Into<String>, radius: f32, damage: f32) -> Self {
+        Self {
+            id: id.into(),
+            radius,
+            damage,
+            attachment: String::new(),
+            damage_type: DamageType::Punch,
+            kick_impulse: 0.0,
+            launch_heading: 0.0,
+            launch_pitch: 0.0,
+        }
+    }
+
+    /// What lands when this blast's event fires with its attachment at `origin` (model space).
+    #[must_use]
+    pub fn blow(&self, origin: Option<Placement>) -> Blow {
+        Blow {
+            radius: self.radius,
+            origin,
+            damage_type: self.damage_type,
+            kick_impulse: self.kick_impulse,
+            launch_heading: self.launch_heading,
+            launch_pitch: self.launch_pitch,
+        }
+    }
+}
+
+/// The geometry of a melee blow that landed (T09-113, `docs/re/puppet-attacks.md` section 7):
+/// where it was measured from, and what the victim's body is pushed by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Blow {
+    /// `mb_fDamageRadius`.
+    pub radius: f32,
+    /// The blast's attachment in the puppet's model space with the swing's clip posed at the
+    /// event; `None` when it is not known (the blow is then measured from the puppet's eye).
+    pub origin: Option<Placement>,
+    /// `mb_dtDamageType`.
+    pub damage_type: DamageType,
+    /// `mb_fFoeKickImpulse`.
+    pub kick_impulse: f32,
+    /// `mb_fLaunchHeading`, degrees.
+    pub launch_heading: f32,
+    /// `mb_fLaunchPitch`, degrees.
+    pub launch_pitch: f32,
+}
+
+impl Blow {
+    /// A blow of a hand-built attack: measured from the eye, a punch with no kick.
+    pub const STAND_IN: Self = Self {
+        radius: 0.0,
+        origin: None,
+        damage_type: DamageType::Punch,
+        kick_impulse: 0.0,
+        launch_heading: 0.0,
+        launch_pitch: 0.0,
+    };
+
+    /// The direction of the kick in the puppet's own frame (`puppet-attacks.md` section 7 step
+    /// 6): `(-cos P sin H, sin P, -cos P cos H)`; heading 0, pitch 0 pushes straight along its
+    /// front and a positive heading turns the push towards its -X.
+    #[must_use]
+    pub fn kick_direction_local(&self) -> ss2_core::math::Vec3 {
+        let (h, p) = (
+            self.launch_heading.to_radians(),
+            self.launch_pitch.to_radians(),
+        );
+        ss2_core::math::Vec3::new(-p.cos() * h.sin(), p.sin(), -p.cos() * h.cos())
+    }
 }
 
 /// What a melee attack plays and which blasts it has (`CMeleeAttack`, beside the first blast's own
@@ -222,6 +319,28 @@ pub struct ShootBlast {
     /// `sb_bfcBulletFireing` when it fires bullets (`bf_ctBullets` above 0): 22 of the 168 blasts
     /// ([`crate::enemy_bullets`]); never together with a projectile in the data.
     pub bullets: Option<BulletShot>,
+    /// `sb_idBarellAttachment` (default `Barrel01`): the attachment the shot leaves from.
+    pub attachment: String,
+    /// How the blast is aimed (T09-113, [`crate::aim`]).
+    pub aim: AimSpec,
+}
+
+impl ShootBlast {
+    /// A blast of a hand-built shooting process: no attachment named, the stand-in aim.
+    #[must_use]
+    pub fn new(
+        id: impl Into<String>,
+        projectile: Option<ProjectileClass>,
+        bullets: Option<BulletShot>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            projectile,
+            bullets,
+            attachment: "Barrel01".to_string(),
+            aim: AimSpec::STAND_IN,
+        }
+    }
 }
 
 /// The whole of a shooting process (`CShootingProcess`) that its series of shots needs: the gates,
@@ -262,6 +381,10 @@ pub struct ShootSeries {
     pub wait_after: f32,
     /// `sp_csbBlasts`.
     pub blasts: Vec<ShootBlast>,
+    /// `sp_pmcCharacterMover` (set in 17 of 123 processes): the mover the brain is made to use
+    /// from the moment the series is ordered until it ends (`puppet-attacks.md` section 4,
+    /// `PrepareForCGS`/`OnEndCGS`).
+    pub forced_mover: Option<ss2_format_cb::Mover>,
 }
 
 /// `SKnockOutParams` (roadmap T09-058, `docs/re/puppet-legged-sequences.md` section 1): the two
@@ -521,6 +644,14 @@ fn melee_swing_of(ma: &ParamObject) -> MeleeSwing {
                 id: ident_of(b, "mb_idBlast"),
                 radius: as_f32(b, "mb_fDamageRadius").unwrap_or(0.0),
                 damage: as_f32(b, "mb_slDamage").unwrap_or(0.0),
+                attachment: ident_of(b, "mb_idAttachment"),
+                damage_type: b
+                    .find("mb_dtDamageType")
+                    .and_then(ParamValue::as_i64)
+                    .map_or(DamageType::Punch, DamageType::from_raw),
+                kick_impulse: as_f32(b, "mb_fFoeKickImpulse").unwrap_or(0.0),
+                launch_heading: as_f32(b, "mb_fLaunchHeading").unwrap_or(0.0),
+                launch_pitch: as_f32(b, "mb_fLaunchPitch").unwrap_or(0.0),
             })
             .collect(),
     }
@@ -552,6 +683,10 @@ fn shoot_series_of(sp: &ParamObject, vfs: &dyn Vfs) -> ShootSeries {
         unprepare_inverted: flag_of(sp, "sp_bUnprepareAsInvertedPrepare"),
         reload: ident_of(sp, "sp_idReloadAnimation"),
         wait_after: f("sp_fWaitAfterShooting", 0.0),
+        forced_mover: sp
+            .find("sp_pmcCharacterMover")
+            .and_then(ParamValue::as_object)
+            .and_then(|m| ss2_format_cb::mover_from_object(m).ok()),
         blasts: objects_of(sp, "sp_csbBlasts")
             .map(|b| ShootBlast {
                 id: ident_of(b, "sb_idBlast"),
@@ -561,6 +696,11 @@ fn shoot_series_of(sp: &ParamObject, vfs: &dyn Vfs) -> ShootSeries {
                     .and_then(|p| VfsPath::new(p).ok())
                     .and_then(|path| load_projectile_class(vfs, &path).ok()),
                 bullets: BulletShot::from_blast(b),
+                attachment: match ident_of(b, "sb_idBarellAttachment") {
+                    a if is_unset_id(&a) => "Barrel01".to_string(),
+                    a => a,
+                },
+                aim: AimSpec::from_blast(b),
             })
             .collect(),
     }

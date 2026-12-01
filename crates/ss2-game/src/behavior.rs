@@ -71,41 +71,9 @@ impl CompiledBand {
     /// direction draw, `behavior-mover-steering.md` section 3).
     #[must_use]
     pub fn mover_kind(&self, puppet_rnd: f32) -> MoverKind {
-        let Some(mover) = &self.mover else {
-            return MoverKind::TowardsFoe;
-        };
-        match &mover.kind {
-            CbMover::TowardsFoe | CbMover::Other => MoverKind::TowardsFoe,
-            CbMover::DontMove | CbMover::Dummy => MoverKind::DontMove,
-            CbMover::AwayFromFoe => MoverKind::AwayFromFoe,
-            CbMover::CircleAroundFoe {
-                initial_direction, ..
-            } => MoverKind::CircleAroundFoe {
-                // `ICD_RANDOM` 0 and the unaltered 3 draw (module docs of `crate::movers`),
-                // `ICD_LEFT` 1 and `ICD_RIGHT` 2 are fixed.
-                circle_right: match initial_direction {
-                    1 => false,
-                    2 => true,
-                    _ => puppet_rnd > 0.5,
-                },
-            },
-            CbMover::PatternMoving {
-                period,
-                period_max,
-                h_angle_min,
-                ..
-            } => MoverKind::PatternMoving {
-                period_min: *period,
-                period_max: *period_max,
-                // The weave is `scale x sin(2 pi phase)`: the sine graph's own scale.
-                scale_degrees: match h_angle_min {
-                    Some(Graph::Other { scale, .. }) => *scale,
-                    Some(Graph::Constant(c)) => *c,
-                    _ => 0.0,
-                },
-            },
-            CbMover::StayInArea { .. } => MoverKind::StayInArea,
-        }
+        self.mover
+            .as_ref()
+            .map_or(MoverKind::TowardsFoe, |m| mover_kind_of(m, puppet_rnd))
     }
 
     /// The mover's `mc_fSpeedMultiplier` (`en_fMoverMultiplier` while the mover runs): 1 for a
@@ -503,6 +471,45 @@ fn graph(g: &Graph) -> Result<ValueGraph, String> {
             ))
         }
         Graph::Other { class, .. } => Err(format!("graph class {class}")),
+    }
+}
+
+/// The mover a `.cb` or `.ep` mover record stands for as the movement catalogue's kind
+/// (`puppet_rnd` draws the circling direction); the classes this crate has no steering for
+/// (`CMCAirAttack`, the marker movers) walk straight at the foe.
+#[must_use]
+pub fn mover_kind_of(mover: &Mover, puppet_rnd: f32) -> MoverKind {
+    match &mover.kind {
+        CbMover::TowardsFoe | CbMover::Other => MoverKind::TowardsFoe,
+        CbMover::DontMove | CbMover::Dummy => MoverKind::DontMove,
+        CbMover::AwayFromFoe => MoverKind::AwayFromFoe,
+        CbMover::CircleAroundFoe {
+            initial_direction, ..
+        } => MoverKind::CircleAroundFoe {
+            // `ICD_RANDOM` 0 and the unaltered 3 draw (module docs of `crate::movers`),
+            // `ICD_LEFT` 1 and `ICD_RIGHT` 2 are fixed.
+            circle_right: match initial_direction {
+                1 => false,
+                2 => true,
+                _ => puppet_rnd > 0.5,
+            },
+        },
+        CbMover::PatternMoving {
+            period,
+            period_max,
+            h_angle_min,
+            ..
+        } => MoverKind::PatternMoving {
+            period_min: *period,
+            period_max: *period_max,
+            // The weave is `scale x sin(2 pi phase)`: the sine graph's own scale.
+            scale_degrees: match h_angle_min {
+                Some(Graph::Other { scale, .. }) => *scale,
+                Some(Graph::Constant(c)) => *c,
+                _ => 0.0,
+            },
+        },
+        CbMover::StayInArea { .. } => MoverKind::StayInArea,
     }
 }
 

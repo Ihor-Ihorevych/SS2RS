@@ -1024,13 +1024,6 @@ fn bullet_shooter(s: &mut PlaySession, id: u32, bullets: u32, facing_the_player:
                 kind: crate::enemy_bullets::BulletKind::RayStaticTrail,
                 velocity: 80.0,
                 reach: 160.0,
-                decline_heading: 45.0,
-                decline_pitch: 45.0,
-                scatter: crate::enemy_bullets::ScatterRing {
-                    distance: 10.0,
-                    min: 0.0,
-                    max: 0.0,
-                },
             }),
         }),
         knockout: None,
@@ -1819,4 +1812,185 @@ fn the_blast_hurts_the_neighbours_but_not_the_exploder() {
     // Inside the hot spot, 30, and an enemy hurt by an enemy takes it six times over
     // (`gpp_bEnemiesCanFightEachother`, `ggp_fEnemyVSEnemyDamageMultiplier` 6).
     assert_eq!(hurt, Some(1000.0 - 180.0), "a neighbour takes 6 x 30");
+}
+
+// ---- T09-113: the geometry of an attack ----------------------------------------------------------
+
+use crate::aim::{AimGraph, AimSpec, ShotAim};
+use crate::model_attach::Placement;
+use crate::projectile::ProjectileId;
+
+/// A puppet 12 m ahead of the player, turned to face them, and the id of the first projectile a
+/// shot from it makes.
+fn shooter_facing_the_player(s: &mut PlaySession, id: u32) -> ss2_sim::EntityId {
+    let cam = s.camera();
+    let at = cam.position + cam.forward() * 12.0 - Vec3::Y * 1.6;
+    let who = spawn_test_puppet(s, id, at);
+    let puppet = s.gameplay.puppet_mut(who).unwrap();
+    puppet.model_transform *= ss2_core::math::Mat4::from_rotation_y(std::f32::consts::PI);
+    who
+}
+
+fn flat_class(speed: f32) -> ProjectileClass {
+    test_projectile(5.0, speed)
+}
+
+#[test]
+fn a_shot_leaves_from_its_attachment_taken_through_the_puppets_model() {
+    let mut s = session();
+    let who = shooter_facing_the_player(&mut s, 100);
+    let model = s.gameplay.puppet(who).unwrap().model_transform;
+    let place = Placement::new(Vec3::new(0.5, 1.7, -0.4), Quat::IDENTITY);
+    let aim = ShotAim {
+        origin: Some(place),
+        ..ShotAim::STAND_IN
+    };
+    s.fire_enemy_shot(who, EnemyShot::Projectile(flat_class(40.0), 1), aim);
+    let spawned = s
+        .projectiles()
+        .positions()
+        .next()
+        .expect("a projectile left");
+    let want = model.transform_point3(place.position);
+    assert!((spawned - want).length() < 1e-4, "{spawned:?} {want:?}");
+    // With no attachment known it leaves from the puppet's eye.
+    let mut s = session();
+    let who = shooter_facing_the_player(&mut s, 101);
+    s.fire_enemy_shot(
+        who,
+        EnemyShot::Projectile(flat_class(40.0), 1),
+        ShotAim::STAND_IN,
+    );
+    let spawned = s.projectiles().positions().next().unwrap();
+    let eye = s.gameplay.puppet(who).unwrap().position + Vec3::Y * s.ai_profile().eye_height;
+    assert!((spawned - eye).length() < 1e-4);
+}
+
+#[test]
+fn a_projectile_is_aimed_at_the_players_eye_and_leads_him_by_the_blasts_prediction() {
+    let aim_for = |prediction: f32| {
+        let mut s = session();
+        let who = shooter_facing_the_player(&mut s, 102);
+        // The player runs sideways at 6 m/s.
+        s.walker.velocity = Vec3::new(6.0, 0.0, 0.0);
+        let spec = AimSpec {
+            prediction,
+            ..AimSpec::STAND_IN
+        };
+        s.fire_enemy_shot(
+            who,
+            EnemyShot::Projectile(flat_class(40.0), 1),
+            ShotAim {
+                spec,
+                ..ShotAim::STAND_IN
+            },
+        );
+        let v = s.projectiles().velocity(ProjectileId(0)).unwrap();
+        let at = s.projectiles().positions().next().unwrap();
+        (v, s.camera().position - at)
+    };
+    let (v0, to_eye0) = aim_for(0.0);
+    assert!((v0.length() - 40.0).abs() < 1e-3, "{}", v0.length());
+    assert!(
+        v0.normalize().dot(to_eye0.normalize()) > 0.9999,
+        "straight at him"
+    );
+    let (v1, _) = aim_for(1.0);
+    assert!(v1.x > v0.x + 1.0, "led to the side he runs: {v0:?} {v1:?}");
+}
+
+#[test]
+fn a_shot_the_solver_cannot_place_fires_nothing() {
+    let mut s = session();
+    let who = shooter_facing_the_player(&mut s, 103);
+    // He runs away at 50 m/s from a 40 m/s shot that leads him fully.
+    s.walker.velocity = Vec3::new(0.0, 0.0, -50.0);
+    let spec = AimSpec {
+        prediction: 1.0,
+        ..AimSpec::STAND_IN
+    };
+    s.fire_enemy_shot(
+        who,
+        EnemyShot::Projectile(flat_class(40.0), 1),
+        ShotAim {
+            spec,
+            ..ShotAim::STAND_IN
+        },
+    );
+    assert_eq!(s.projectiles().len(), 0);
+}
+
+#[test]
+fn the_miss_graph_walks_a_burst_of_bullets_off_the_player() {
+    // Ten metres, shooter facing the player: the first shot of the burst (ratio 0) misses by 3 m up
+    // at the scatter distance (a rising angle), the last (ratio 1) is dead on.
+    let hits = |ratio: f32| {
+        let mut s = session();
+        let cam = s.camera();
+        let at = cam.position + cam.forward() * 10.0 - Vec3::Y * 1.6;
+        let who = spawn_test_puppet(&mut s, 104, at);
+        s.gameplay.puppet_mut(who).unwrap().model_transform *=
+            ss2_core::math::Mat4::from_rotation_y(std::f32::consts::PI);
+        let spec = AimSpec {
+            up_down_graph: Some(AimGraph::linear(&[(0.0, 3.0), (1.0, 0.0)])),
+            decline_pitch: 90.0,
+            ..AimSpec::STAND_IN
+        };
+        let shot = crate::enemy_bullets::BulletShot {
+            count: 1,
+            damage: 7.0,
+            damage_type: DamageType::Bullet,
+            kind: crate::enemy_bullets::BulletKind::RayStaticTrail,
+            velocity: 80.0,
+            reach: 160.0,
+        };
+        s.fire_enemy_shot(
+            who,
+            EnemyShot::Bullets(shot),
+            ShotAim {
+                spec,
+                ratio,
+                origin: None,
+            },
+        );
+        s.health() < crate::player::NOMINAL_HEALTH
+    };
+    assert!(!hits(0.0), "the first shot of a burst misses");
+    assert!(hits(1.0), "the last is on target");
+}
+
+#[test]
+fn a_blow_hurts_as_a_punch_dealt_by_the_puppet_and_kicks_along_its_launch_direction() {
+    use crate::enemy_attacks::Blow;
+    let mut s = session();
+    let who = shooter_facing_the_player(&mut s, 105);
+    let blow = Blow {
+        radius: 3.0,
+        origin: None,
+        damage_type: DamageType::Punch,
+        kick_impulse: 2000.0,
+        launch_heading: 0.0,
+        launch_pitch: 0.0,
+    };
+    let before = s.walker.velocity;
+    s.land_enemy_blow(who, 15.9, AttackGeometry::Blow(blow));
+    assert_eq!(
+        s.health(),
+        crate::player::NOMINAL_HEALTH - 15.0,
+        "truncated"
+    );
+    // The puppet faces +Z (towards the player): heading 0, pitch 0 pushes along its front.
+    let push = s.walker.velocity - before;
+    assert!(
+        push.z > 3.0 && push.x.abs() < 1e-3 && push.y.abs() < 1e-3,
+        "{push:?}"
+    );
+    // A positive pitch lifts it.
+    let lifted = Blow {
+        launch_pitch: 45.0,
+        ..blow
+    };
+    let before = s.walker.velocity;
+    s.land_enemy_blow(who, 1.0, AttackGeometry::Blow(lifted));
+    assert!((s.walker.velocity - before).y > 2.0);
 }

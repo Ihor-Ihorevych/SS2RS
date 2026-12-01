@@ -27,6 +27,7 @@ ss2-format-mat = { path = "../ss2-format-mat" }
 ss2-vfs = { path = "../ss2-vfs" }
 ss2-meta = { path = "../ss2-meta" }
 ss2-format-mdl = { path = "../ss2-format-mdl" }
+ss2-format-skl = { path = "../ss2-format-skl" }
 ss2-format-bmf = { path = "../ss2-format-bmf" }
 tracing = { workspace = true }
 

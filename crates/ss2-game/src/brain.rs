@@ -85,6 +85,8 @@ pub enum Executed {
     Melee {
         /// `mb_slDamage`.
         damage: f32,
+        /// The blow's geometry (T09-113).
+        blow: crate::enemy_attacks::Blow,
     },
     /// A shot (what a series' `Shoot blast` event does).
     Shoot {
@@ -92,9 +94,16 @@ pub enum Executed {
         projectile: Option<ProjectileClass>,
         /// How many to launch.
         blast_count: u32,
+        /// How the blast is aimed and where it leaves from (T09-113).
+        aim: crate::aim::ShotAim,
     },
     /// A shot of bullets (T09-112): what a series' `Shoot blast` event of a bullets blast does.
-    Bullets(crate::enemy_bullets::BulletShot),
+    Bullets {
+        /// The blast's bullets.
+        shot: crate::enemy_bullets::BulletShot,
+        /// How the blast is aimed and where it leaves from (T09-113).
+        aim: crate::aim::ShotAim,
+    },
     /// The state changes.
     ChangeState(u16),
     /// The puppet's [`ActionRunner`] took the action (an instant one, already applied, or a
@@ -142,6 +151,15 @@ pub struct ExecContext {
     /// The angle between the puppet's front and the direction to the foe, degrees, `None`
     /// without a foe (`sp_fStopAttackAngle`).
     pub foe_angle_deg: Option<f32>,
+    /// The puppet's model-to-world transform (what an attachment's model-space placement is taken
+    /// through, T09-113).
+    pub model: ss2_core::math::Mat4,
+    /// The foe's body (the player's capsule), `None` without a foe: what a blow is measured
+    /// against from its attachment.
+    pub foe_body: Option<crate::enemy_bullets::PlayerBody>,
+    /// The puppet's own fixed random number in `[0, 1)` (`en_fRnd`'s stand-in): the circling
+    /// direction a forced mover draws.
+    pub puppet_rnd: f32,
 }
 
 /// Look up what the action at `index` of the behaviour's table is.

@@ -31,7 +31,8 @@ use ss2_vfs::Vfs;
 use ss2_world::scene::LevelScene;
 
 use crate::action_select::ActionRng;
-use crate::ai::AttackKind;
+use crate::ai::{AttackGeometry, AttackKind};
+use crate::aim::{self, AimInput, Foe, Payload, ShotAim, Solution};
 use crate::damage::{Damage, Dealer, KillCredit};
 use crate::debug_viz::ImpactMarks;
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
@@ -68,6 +69,13 @@ pub const ENEMY_SHOT_HIT_RADIUS: f32 = 0.6;
 /// behaviour, and there is no reason to invent a second pair of guesses.
 const ENEMY_SHOT_BOUNCE_FACTOR: f32 = 0.5;
 const ENEMY_SHOT_MAX_BOUNCES: u32 = 8;
+
+/// What an enemy's blast launches (T09-113): a projectile class and how many, or bullets.
+#[derive(Clone, Copy, Debug)]
+enum EnemyShot {
+    Projectile(projectile::ProjectileClass, u32),
+    Bullets(BulletShot),
+}
 
 /// The scatter generator's own fixed seed (`crate::hitscan` module docs: the original's own
 /// sequence is unreproducible by design, so any seed satisfies the spec; a fixed one keeps a
@@ -572,27 +580,14 @@ impl PlaySession {
                             damage,
                             "T09-041/T09-006: enemy melee attack"
                         );
-                        // T09-003: the knockback direction is away from the attacker, towards
-                        // the player's own eye; `crate::ai` has no damage type for a melee hit
-                        // beyond `DamageType::Unset` either (module docs: T09-048 did not read a
-                        // *player*-facing damage-type reader, only the puppet-vs-puppet one of
-                        // `puppet-attacks.md` section 7, `DMT_PUNCH`) — kept exactly as T09-041
-                        // left it, never one of `crate::damage::is_impact_exempt`'s four types,
-                        // so the player still gets pushed.
-                        let direction = self
-                            .gameplay
-                            .puppet(attack.attacker)
-                            .map_or(Vec3::ZERO, |p| self.camera.position() - p.position);
-                        self.apply_damage_to_player(Damage {
-                            amount: damage,
-                            damage_type: DamageType::Unset,
-                            dealer: Dealer::World,
-                            direction,
-                            point: self.camera.position(),
-                        });
+                        self.land_enemy_blow(attack.attacker, damage, attack.geometry);
                     }
                     AttackKind::Bullets { shot } => {
-                        self.fire_enemy_bullets(attack.attacker, &shot);
+                        let aim = match attack.geometry {
+                            AttackGeometry::Shot(aim) => aim,
+                            _ => ShotAim::STAND_IN,
+                        };
+                        self.fire_enemy_shot(attack.attacker, EnemyShot::Bullets(shot), aim);
                     }
                     AttackKind::Shoot {
                         projectile,
@@ -612,6 +607,16 @@ impl PlaySession {
                         let Some(attacker) = self.gameplay.puppet(attack.attacker) else {
                             continue;
                         };
+                        // T09-113: a shot of a real blast leaves from its attachment and is
+                        // aimed by the blast's own rules.
+                        if let AttackGeometry::Shot(aim) = attack.geometry {
+                            self.fire_enemy_shot(
+                                attack.attacker,
+                                EnemyShot::Projectile(projectile, blast_count),
+                                aim,
+                            );
+                            continue;
+                        }
                         let owner = attacker.target_id();
                         let origin = attacker.position;
                         let direction = (self.camera.position() - origin)
@@ -859,106 +864,197 @@ impl PlaySession {
         }
     }
 
-    /// A puppet's blast of bullets (T09-112, [`crate::enemy_bullets`]): from the puppet's eye at
-    /// the player's eye, turned by the barrel clamp and scattered, as hit-scan rays (the first
-    /// thing each meets takes the damage: level geometry, another puppet, or the player through
-    /// [`Self::apply_damage_to_player`]) or, for a physical bullet, as projectiles. The scatter
-    /// draws come from the puppet's own seeded generator. **Stand-ins** until T09-113: the origin is the
-    /// puppet's eye and the aim the player's eye.
-    fn fire_enemy_bullets(&mut self, attacker: ss2_sim::EntityId, shot: &BulletShot) {
+    /// A melee blow of an enemy lands on the player (T09-041, T09-113): damage truncated to a
+    /// whole number as `puppet-attacks.md` section 7 step 6 has it, of the blast's damage type
+    /// (`DMT_PUNCH`), dealt by the puppet, with the blast's own kick direction (the puppet's
+    /// frame turned by `mb_fLaunchHeading` and `mb_fLaunchPitch`); the body is pushed by
+    /// `mb_fFoeKickImpulse` along it (**provisional** conversion to a velocity, the one of
+    /// [`crate::damage`]'s knockback). A blow with no geometry (a hand-built puppet) keeps the old
+    /// stand-in: no type, pushed away from the attacker.
+    fn land_enemy_blow(
+        &mut self,
+        attacker: ss2_sim::EntityId,
+        damage: f32,
+        geometry: AttackGeometry,
+    ) {
+        let eye = self.camera.position();
+        let Some(puppet) = self.gameplay.puppet(attacker) else {
+            return;
+        };
+        let owner = puppet.target_id();
+        let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+        let away = eye - puppet.position;
+        match geometry {
+            AttackGeometry::Blow(blow) => {
+                let direction = (rotation * blow.kick_direction_local())
+                    .try_normalize()
+                    .unwrap_or(away);
+                self.walker.velocity +=
+                    direction * blow.kick_impulse * crate::damage::KNOCKBACK_METRES_PER_IMPULSE;
+                self.apply_damage_to_player(Damage {
+                    amount: damage.trunc(),
+                    damage_type: blow.damage_type,
+                    dealer: Dealer::Puppet(owner),
+                    direction,
+                    point: eye,
+                });
+            }
+            _ => self.apply_damage_to_player(Damage {
+                amount: damage,
+                damage_type: DamageType::Unset,
+                dealer: Dealer::World,
+                direction: away,
+                point: eye,
+            }),
+        }
+    }
+
+    /// A puppet's blast leaves it (T09-112, T09-113): from the blast's attachment (the puppet's
+    /// eye without one), aimed by [`crate::aim`] at the player's eye (led by the player's own
+    /// velocity as the blast's prediction asks, missed by its up/down graph, barrel-clamped),
+    /// scattered over the blast's ring with the puppet's own seeded generator. Bullet rays hit at
+    /// once (the first thing each meets takes the damage: level geometry, another puppet, or the
+    /// player through [`Self::apply_damage_to_player`]); physical bullets and projectiles are
+    /// spawned into [`Self::projectiles`]. A solver that finds nothing (a foe the shot cannot
+    /// catch, a lob out of reach) fires nothing, as in the original.
+    fn fire_enemy_shot(&mut self, attacker: ss2_sim::EntityId, shot: EnemyShot, aim: ShotAim) {
         let Some(puppet) = self.gameplay.puppet_mut(attacker) else {
             return;
         };
         let owner = puppet.target_id();
         let owner_collider = puppet.collider_id();
-        tracing::debug!(
-            attacker = ?attacker,
-            count = shot.count,
-            kind = ?shot.kind,
-            "T09-112: enemy blast of bullets"
-        );
-        let origin = puppet.position + Vec3::Y * self.ai_profile.eye_height;
         let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
         let forward = rotation * Vec3::NEG_Z;
+        let origin = aim.origin.map_or_else(
+            || puppet.position + Vec3::Y * self.ai_profile.eye_height,
+            |place| place.transformed(&puppet.model_transform).position,
+        );
+        let draws = match shot {
+            EnemyShot::Bullets(b) => b.count,
+            EnemyShot::Projectile(..) => 0,
+        };
         let rng = puppet
             .blackboard
             .action_rng
             .get_or_insert_with(|| ActionRng::for_key(attacker.to_u64()));
-        let mut drawn = DrawnPairs::draw(shot.count, rng);
+        let mut drawn = DrawnPairs::draw(draws, rng);
         let eye = self.camera.position();
-        let aim = enemy_bullets::clamp_to_barrel(
-            eye - origin,
+        let input = AimInput {
+            origin,
             forward,
-            shot.decline_heading,
-            shot.decline_pitch,
-        );
-        if !shot.kind.is_ray() {
-            let class = enemy_bullets::physical_bullet_class(shot);
-            for _ in 0..shot.count {
-                let (u1, u2) = drawn.next_pair();
-                let local = crate::hitscan::pellet_local_direction(
-                    &[],
-                    (1.0, 1.0),
-                    shot.scatter.distance,
-                    shot.scatter.min,
-                    shot.scatter.max,
-                    u1,
-                    u2,
-                    0,
-                );
-                let direction = Quat::from_rotation_arc(Vec3::NEG_Z, aim) * local;
-                self.projectiles.spawn(ProjectileSpawn {
-                    class,
-                    position: origin,
-                    direction,
-                    launch_velocity: Some(shot.velocity),
-                    shooter_velocity: Vec3::ZERO,
-                    fire_power: 0.0,
-                    owner,
-                    damage_multiplier: 1.0,
-                    homing_target: None,
-                    bounce_factor: 0.0,
-                    max_bounces: 0,
-                });
-            }
-            return;
-        }
-        let feet = match self.mode {
-            Mode::Walk => self.walker.position,
-            Mode::Fly => eye - Vec3::Y * self.walk.eye_height,
-        };
-        let ctx = RayContext {
-            world: &self.physics,
-            owner,
-            owner_collider: Some(owner_collider),
-            // "Invisibility" only hides the player from the AI's eyes, a bullet still hits.
-            player: Some(PlayerBody {
-                feet,
-                radius: self.walk.radius,
-                height: self.walk.height,
+            foe: Some(Foe {
+                target: eye,
+                velocity: match self.mode {
+                    Mode::Walk => self.walker.velocity,
+                    Mode::Fly => Vec3::ZERO,
+                },
             }),
         };
-        let mut targets = self.gameplay.damage_targets_mut();
-        let rays = enemy_bullets::fire_rays(
-            shot,
-            shot.scatter,
-            origin,
-            aim,
-            &ctx,
-            &mut drawn,
-            &mut targets,
-        );
-        drop(targets);
-        for ray in rays {
-            if let RayEnd::Player(hit) = ray.end {
-                tracing::debug!(attacker = ?attacker, amount = hit.amount, "T09-112: enemy bullet hit the player");
-                self.apply_damage_to_player(Damage {
-                    amount: hit.amount,
-                    damage_type: hit.damage_type,
-                    dealer: Dealer::Puppet(hit.dealer),
-                    direction: hit.direction,
-                    point: hit.point,
-                });
+        let payload = match shot {
+            EnemyShot::Bullets(b) if b.kind.is_ray() => Payload::Ray,
+            EnemyShot::Bullets(b) => Payload::Bullet { speed: b.velocity },
+            EnemyShot::Projectile(class, _) if class.falls_under_gravity => Payload::Lob {
+                g: self.scene.gravity.length(),
+            },
+            // A projectile with no speed of its own is shot straight along the clamped aim.
+            EnemyShot::Projectile(class, _) if class.flying_speed <= 0.0 => Payload::Ray,
+            EnemyShot::Projectile(class, _) => Payload::Flat {
+                speed: class.flying_speed,
+            },
+        };
+        let Solution::Fire { direction, speed } = aim::solve(&aim.spec, aim.ratio, payload, &input)
+        else {
+            tracing::debug!(attacker = ?attacker, "T09-113: the shot has no solution, nothing fires");
+            return;
+        };
+        let frame = aim::frame_of(direction);
+        let ring = aim.spec.ring_at(aim.ratio);
+        match shot {
+            EnemyShot::Projectile(class, count) => {
+                for _ in 0..count.max(1) {
+                    self.projectiles.spawn(ProjectileSpawn {
+                        class,
+                        position: origin,
+                        direction,
+                        launch_velocity: speed,
+                        shooter_velocity: Vec3::ZERO,
+                        fire_power: 0.0,
+                        owner,
+                        damage_multiplier: 1.0,
+                        homing_target: class.homing.then_some(PLAYER_TARGET),
+                        bounce_factor: ENEMY_SHOT_BOUNCE_FACTOR,
+                        max_bounces: ENEMY_SHOT_MAX_BOUNCES,
+                    });
+                }
+            }
+            EnemyShot::Bullets(b) if !b.kind.is_ray() => {
+                let class = enemy_bullets::physical_bullet_class(&b);
+                for _ in 0..b.count {
+                    let (u1, u2) = drawn.next_pair();
+                    let local = crate::hitscan::pellet_local_direction(
+                        &[],
+                        (1.0, 1.0),
+                        ring.distance,
+                        ring.min,
+                        ring.max,
+                        u1,
+                        u2,
+                        0,
+                    );
+                    self.projectiles.spawn(ProjectileSpawn {
+                        class,
+                        position: origin,
+                        direction: frame * local,
+                        launch_velocity: Some(b.velocity),
+                        shooter_velocity: Vec3::ZERO,
+                        fire_power: 0.0,
+                        owner,
+                        damage_multiplier: 1.0,
+                        homing_target: None,
+                        bounce_factor: 0.0,
+                        max_bounces: 0,
+                    });
+                }
+            }
+            EnemyShot::Bullets(b) => {
+                let feet = match self.mode {
+                    Mode::Walk => self.walker.position,
+                    Mode::Fly => eye - Vec3::Y * self.walk.eye_height,
+                };
+                let ctx = RayContext {
+                    world: &self.physics,
+                    owner,
+                    owner_collider: Some(owner_collider),
+                    // "Invisibility" only hides the player from the AI's eyes: a bullet still hits.
+                    player: Some(PlayerBody {
+                        feet,
+                        radius: self.walk.radius,
+                        height: self.walk.height,
+                    }),
+                };
+                let mut targets = self.gameplay.damage_targets_mut();
+                let rays = enemy_bullets::fire_rays(
+                    &b,
+                    ring,
+                    origin,
+                    direction,
+                    &ctx,
+                    &mut drawn,
+                    &mut targets,
+                );
+                drop(targets);
+                for ray in rays {
+                    if let RayEnd::Player(hit) = ray.end {
+                        tracing::debug!(attacker = ?attacker, amount = hit.amount, "T09-112: enemy bullet hit the player");
+                        self.apply_damage_to_player(Damage {
+                            amount: hit.amount,
+                            damage_type: hit.damage_type,
+                            dealer: Dealer::Puppet(hit.dealer),
+                            direction: hit.direction,
+                            point: hit.point,
+                        });
+                    }
+                }
             }
         }
     }

@@ -75,8 +75,8 @@ use ss2_format_cb::{ActionKind, LocalMoveAction};
 use ss2_sim::EntityId;
 
 use crate::action_select::{ActionRng, Situation, UnitRng};
-use crate::ai::AttackEvent;
 use crate::ai::AttackKind;
+use crate::ai::{AttackEvent, AttackGeometry};
 use crate::attack_run::{self, Fire, MeleeRun, ShootRun};
 use crate::brain::{self, ExecContext, Executed, PuppetBrain};
 use crate::entities::PuppetRuntime;
@@ -257,6 +257,9 @@ pub enum Movement {
     Free,
     /// The puppet stands still.
     Halt,
+    /// The mover the running series forces on the puppet (`sp_pmcCharacterMover`) steers in the
+    /// band's place.
+    Forced(crate::movers::MoverKind),
     /// The puppet moves by this much this tick, whatever the mover wants.
     Step {
         /// The step's displacement.
@@ -688,15 +691,17 @@ impl ActionRunner {
     fn record(&mut self, fires: Vec<Fire>) {
         for fire in fires {
             self.started.push(match fire {
-                Fire::Melee { damage } => Executed::Melee { damage },
+                Fire::Melee { damage, blow } => Executed::Melee { damage, blow },
                 Fire::Shoot {
                     projectile,
                     blast_count,
+                    aim,
                 } => Executed::Shoot {
                     projectile: Some(projectile),
                     blast_count,
+                    aim,
                 },
-                Fire::Bullets { shot } => Executed::Bullets(shot),
+                Fire::Bullets { shot, aim } => Executed::Bullets { shot, aim },
             });
         }
     }
@@ -819,10 +824,10 @@ impl ActionRunner {
                 let step = run.advance(dt, ctx);
                 self.record(step.fires);
                 (
-                    if step.halt {
-                        Movement::Halt
-                    } else {
-                        Movement::Free
+                    match (step.halt, step.forced_mover) {
+                        (true, _) => Movement::Halt,
+                        (false, Some(mover)) => Movement::Forced(mover),
+                        (false, None) => Movement::Free,
                     },
                     (!step.done).then_some(Latent::Shoot(run)),
                 )
@@ -976,23 +981,27 @@ pub fn attack_events(attacker: EntityId, started: &[Executed]) -> Vec<AttackEven
     started
         .iter()
         .filter_map(|e| match *e {
-            Executed::Melee { damage } => Some(AttackEvent {
+            Executed::Melee { damage, blow } => Some(AttackEvent {
                 attacker,
                 kind: AttackKind::Melee { damage },
+                geometry: AttackGeometry::Blow(blow),
             }),
             Executed::Shoot {
                 projectile: Some(projectile),
                 blast_count,
+                aim,
             } => Some(AttackEvent {
                 attacker,
                 kind: AttackKind::Shoot {
                     projectile,
                     blast_count,
                 },
+                geometry: AttackGeometry::Shot(aim),
             }),
-            Executed::Bullets(shot) => Some(AttackEvent {
+            Executed::Bullets { shot, aim } => Some(AttackEvent {
                 attacker,
                 kind: AttackKind::Bullets { shot },
+                geometry: AttackGeometry::Shot(aim),
             }),
             _ => None,
         })

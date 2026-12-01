@@ -167,7 +167,7 @@ fn graph_of(o: &ParamObject, name: &str) -> Result<Option<Graph>> {
 
 // ---- movers -------------------------------------------------------------------------------------
 
-fn read_mover(m: &ParamObject) -> Result<Mover> {
+pub(crate) fn read_mover(m: &ParamObject) -> Result<Mover> {
     let kind = match m.class.as_str() {
         "CMCTowardsFoe" => MoverKind::TowardsFoe,
         "CMCDontMove" => MoverKind::DontMove,
