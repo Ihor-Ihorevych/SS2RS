@@ -4,9 +4,10 @@
 //! **What the original does.** A legged puppet is a rigid body of the engine's physics: its
 //! default mechanism (a named template of its model's `CMechanismTemplateHolder`) has one root part
 //! with one primitive hull, a capsule for the legged puppets read (`docs/re/wld-geometry.md`: type
-//! 2, the two floats are the full diameter and the full length), and every hull collides with every
-//! other (`docs/re/wld-physics.md`: the retail build populates no category table, so the walls, the
-//! props, the doors and the other puppets all stop it). The step, the slope and the ground are the
+//! 2, the two floats are the full diameter and the full length), and the game's table of hull
+//! categories (`docs/re/wld-physics.md`) makes a character hull collide with the `solid` hulls
+//! (every static model and every door), the props, the barrier fields and the other characters, and
+//! pass through corpses, pickups and the detector hulls. The step, the slope and the ground are the
 //! solver's business ([`crate::ground`]).
 //!
 //! **What this module is.** There is no solver here: puppets move kinematically. [`Hull`] is the
@@ -27,15 +28,19 @@
 //!   wider than that, a lizard 2.7 m across and 2 m tall, is swept as narrow as the band is tall).
 //! - The hull is **upright** whatever the template says: a part turned on its side gets the same
 //!   radius and the vertical extent of the turned shape's bounding box.
-//! - **The mesh wins over the level's static collision for a puppet that walks one of its routes.**
-//!   The 48 meshes were baked from rays and cover places the collision fills (a rock a route
-//!   crosses, the foot of a bank, a doorway under a lintel lower than the hull, a door that opens in
-//!   the original): the ray version of T09-125 stopped 20% of the retail route pairs on them, and
-//!   the hull does too (the measured causes are in the PR and in `tests/navigation_levels.rs`). A
-//!   puppet whose mover is the navigation mover ([`crate::ground::Walls::statics`] false) is
-//!   therefore stopped by props, doors, barrier fields and other puppets, not by the static level;
-//!   every other puppet (a chaser, a patrol, a puppet in a level without a mesh) is stopped by all of
-//!   them. Where a route crosses the static collision the puppet overlaps it.
+//! - **The mesh does not win over the level's static collision** (T09-135; T09-130 had a stand-in
+//!   that it did). A quarter of the retail route pairs cross static collision that the hull
+//!   cannot, and the cause is the mesh, not the collision: the original's own table of hull
+//!   categories (`docs/re/wld-physics.md`) makes a character hull collide with every `solid` hull,
+//!   the category of all of a level's static model hulls and the one the mesh baker's rays hit as
+//!   well; the original's characters in the shipped demos all but never cross our static collision (75,000
+//!   path segments of four demos, 12 crossings, all in one demo, at one house where they were
+//!   inspected); and the mesh is baked from rays grown from valid spots into merged rectangles, so it keeps no clearance for a body (16%
+//!   of the retail links have a wall, a fence, a trunk or a rock within a metre of their centre in
+//!   the body's band, the links that cross a wall from floor to ceiling end mostly in a stub of one
+//!   or two square metres). Every puppet is therefore stopped by the level; a puppet whose route
+//!   crosses a wall is held there like the original's rigid body, and the navigation mover
+//!   closes that crossing for itself and plans round it ([`crate::navigation`], `HOLD_SECONDS`).
 //! - A hit whose normal is vertical (a floor, a ceiling seen edge-on) does not stop a move: the
 //!   floor is [`crate::ground`]'s.
 //! - Dead puppets, items and fliers are not obstacles; the other puppets are handled by

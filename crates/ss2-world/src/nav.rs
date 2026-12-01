@@ -198,6 +198,13 @@ struct Candidates {
     len: usize,
 }
 
+/// Whether the pair of nodes `a`, `b` is in `avoid` (either order).
+fn is_avoided(avoid: &[(u32, u32)], a: u32, b: u32) -> bool {
+    avoid
+        .iter()
+        .any(|&(x, y)| (x == a && y == b) || (x == b && y == a))
+}
+
 impl Candidates {
     fn push(&mut self, node: u32) {
         if self.len < MAX_CANDIDATES {
@@ -437,6 +444,7 @@ impl NavGraph {
         ends: &[u32],
         step_down: f32,
         step_up: f32,
+        avoid: &[(u32, u32)],
     ) -> Option<Vec<(usize, usize)>> {
         let is_end = |node: usize| ends.contains(&(node as u32));
         if let Some(&shared) = starts.iter().find(|&&s| is_end(s as usize)) {
@@ -476,7 +484,10 @@ impl NavGraph {
             closed[current] = true;
             for (link_index, link) in self.mesh.nodes[current].links.iter().enumerate() {
                 let neighbor = link.target as usize;
-                if closed[neighbor] || !self.passable(current, link, step_down, step_up) {
+                if closed[neighbor]
+                    || !self.passable(current, link, step_down, step_up)
+                    || (!avoid.is_empty() && is_avoided(avoid, current as u32, link.target))
+                {
                     continue;
                 }
                 let tentative = g[current] + self.edge_cost(current, neighbor);
@@ -501,7 +512,7 @@ impl NavGraph {
     /// points are on the mesh but no route connects them.
     #[must_use]
     pub fn find_path(&self, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
-        let waypoints = self.waypoints(from, to, f32::INFINITY, f32::INFINITY, false)?;
+        let waypoints = self.waypoints(from, to, f32::INFINITY, f32::INFINITY, false, &[])?;
         Some(self.smooth(waypoints))
     }
 
@@ -525,7 +536,43 @@ impl NavGraph {
         step_down: f32,
         step_up: f32,
     ) -> Option<Vec<Vec3>> {
-        self.waypoints(from, to, step_down, step_up, true)
+        self.waypoints(from, to, step_down, step_up, true, &[])
+    }
+
+    /// [`Self::find_waypoints`] that does not cross the node pairs in `avoid` (either way): the
+    /// crossings a puppet found closed by the level's collision although the mesh says they can
+    /// be walked (T09-135; the mesh is baked from rays and is not clear of a body's hull, so a
+    /// link can lead through a fence or a wall). A pair names two nodes that touch; a crossing
+    /// of the route is found with [`Self::crossing_at`]. No route that avoids them gives `None`.
+    #[must_use]
+    pub fn find_waypoints_avoiding(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        step_down: f32,
+        step_up: f32,
+        avoid: &[(u32, u32)],
+    ) -> Option<Vec<Vec3>> {
+        self.waypoints(from, to, step_down, step_up, true, avoid)
+    }
+
+    /// The two nodes a route's waypoint crosses between: `waypoint` is one of the points
+    /// [`Self::find_waypoints`] returns for a link (its centre pushed 0.01 m into the next node),
+    /// the answer is `(node it leaves, node it enters)`. `None` for a point that is not a crossing
+    /// (the start, the end).
+    #[must_use]
+    pub fn crossing_at(&self, waypoint: Vec3) -> Option<(u32, u32)> {
+        let entered = self.node_at(waypoint)?;
+        // The point sits 0.01 m inside the entered node, on the line of the link's own centre.
+        let node = &self.mesh.nodes[entered];
+        node.links
+            .iter()
+            .find(|l| {
+                let d = l.direction.push();
+                let (cx, cz) = (l.point.x - d.x, l.point.z - d.z);
+                (cx - waypoint.x).abs() < 0.02 && (cz - waypoint.z).abs() < 0.02
+            })
+            .map(|l| (l.target, entered as u32))
     }
 
     /// [`Self::find_waypoints`], with the nodes under the end points either the original's own
@@ -540,6 +587,7 @@ impl NavGraph {
         step_down: f32,
         step_up: f32,
         tolerant: bool,
+        avoid: &[(u32, u32)],
     ) -> Option<Vec<Vec3>> {
         let (starts, ends) = if tolerant {
             (
@@ -559,7 +607,13 @@ impl NavGraph {
         if starts.len == 0 || ends.len == 0 || starts.meets(&ends) {
             return Some(vec![from, to]);
         }
-        let route = self.node_path(starts.as_slice(), ends.as_slice(), step_down, step_up)?;
+        let route = self.node_path(
+            starts.as_slice(),
+            ends.as_slice(),
+            step_down,
+            step_up,
+            avoid,
+        )?;
         let mut waypoints = Vec::with_capacity(route.len() + 1);
         waypoints.push(from);
         for pair in route.windows(2) {
@@ -587,6 +641,20 @@ impl NavGraph {
     /// node; a point with no node in the step limits is off the mesh (free).
     #[must_use]
     pub fn can_move(&self, a: Vec3, b: Vec3, step_down: f32, step_up: f32) -> bool {
+        self.can_move_avoiding(a, b, step_down, step_up, &[])
+    }
+
+    /// [`Self::can_move`] that fails where the walk would cross one of the node pairs in `avoid`
+    /// (either way; T09-135, [`Self::find_waypoints_avoiding`]).
+    #[must_use]
+    pub fn can_move_avoiding(
+        &self,
+        a: Vec3,
+        b: Vec3,
+        step_down: f32,
+        step_up: f32,
+        avoid: &[(u32, u32)],
+    ) -> bool {
         let (from_nodes, to_nodes) = (
             self.candidates(a, step_down, step_up),
             self.candidates(b, step_down, step_up),
@@ -611,6 +679,7 @@ impl NavGraph {
                 &to_nodes,
                 (origin, direction, length),
                 (step_down, step_up),
+                avoid,
             )
         })
     }
@@ -623,6 +692,7 @@ impl NavGraph {
         to: &Candidates,
         (origin, direction, length): ([f64; 3], [f64; 3], f64),
         (step_down, step_up): (f32, f32),
+        avoid: &[(u32, u32)],
     ) -> bool {
         let limit = length + WALK_SLACK;
         let mut previous_exit = -1.0_f64;
@@ -649,6 +719,9 @@ impl NavGraph {
                 return false;
             }
             let next = link.target as usize;
+            if !avoid.is_empty() && is_avoided(avoid, current as u32, link.target) {
+                return false;
+            }
             if to.contains(next) {
                 return true;
             }

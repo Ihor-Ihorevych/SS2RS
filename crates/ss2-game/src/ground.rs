@@ -89,9 +89,8 @@ const LOOK_AGAIN_TICKS: u8 = 20;
 pub struct Walls<'a> {
     /// The puppet's hull.
     pub hull: &'a Hull,
-    /// Whether the level's static collision stops it: a puppet that walks a route of the
-    /// navigation mesh is not stopped by it (`crate::hull` docs); props, doors and fields always
-    /// stop it.
+    /// Whether the level's static collision stops it. Every puppet in the game is stopped by it
+    /// (T09-135, `crate::hull` docs); `false` leaves it out (props and doors always stop a puppet).
     pub statics: bool,
 }
 

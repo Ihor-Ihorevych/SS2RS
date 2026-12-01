@@ -55,6 +55,17 @@
 //!   tick.
 //! * **The failure's random time** is a draw from the puppet's own key (`crate::ai_budget::mix`),
 //!   not the engine's generator, so a replay draws the same number.
+//! * **The mesh is not clear of the puppet's hull** (T09-135). The authored mesh is baked from rays
+//!   grown from valid spots into merged rectangles (`docs/re/help-digest.md`): a ray has no width and
+//!   the mesh keeps no clearance, so 16% of the links of the 48 retail meshes have a wall, a fence, a
+//!   trunk or a rock within a metre of their centre in the body's band, and most of the links that
+//!   cross a wall from floor to well above a head end in a one or two square metre stub of the
+//!   raster. The original's puppet is a rigid body that every solid hull stops (`crate::hull`), so it
+//!   meets those walls too; it has no memory of them. **Stand-in:** a puppet held by the level for
+//!   [`HOLD_SECONDS`] while it walks a path (`NavInput::held_for`) remembers the crossing of its
+//!   path nearest to it as closed ([`AVOID_SECONDS`], at most [`AVOID_MAX`] of them), and plans
+//!   again round it; a route that has to cross it fails like any other missing route (1 to 3 s,
+//!   then a new try).
 //! * Off-mesh links and dynamic obstacles are T07-052 and T07-053: not here.
 
 use ss2_core::math::Vec3;
@@ -91,6 +102,20 @@ pub const PLAN_STORM_WINDOW: f32 = 1.0;
 /// there (a puppet "arriving" a quarter of a metre short, still in the first node, finds the line
 /// to the waypoint after a one metre doorway refused and plans again and again).
 pub const GOAL_REACHED_RADIUS: f32 = 0.005;
+
+/// How long a walking puppet must be held by the level before it counts the crossing it is held at
+/// as closed (**stand-in**; the original's de-blocking waits 1.0 s, [`crate::steer`]).
+pub const HOLD_SECONDS: f32 = 0.5;
+/// How far ahead of a held puppet that walks straight at its foe the crossing it is held at is
+/// looked for, metres (**stand-in**).
+const AHEAD: f32 = 1.0;
+/// How far from one place the puppet must have got for it to be no longer held there, metres
+/// (**stand-in**).
+pub const HELD_RADIUS: f32 = 0.5;
+/// How long a crossing found closed stays closed for that puppet's paths, seconds (**stand-in**).
+pub const AVOID_SECONDS: f32 = 30.0;
+/// How many closed crossings a puppet remembers (**stand-in**); the oldest is forgotten first.
+pub const AVOID_MAX: usize = 12;
 
 /// What the path service needs of the puppet: how high it steps up and how far it drops.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -286,6 +311,9 @@ pub struct NavInput<'a> {
     pub plan_granted: bool,
     /// The puppet's own key, the seed of the failure's random time.
     pub key: u64,
+    /// How long the level's walls (and props and doors, not the other puppets) have been cutting
+    /// the puppet's moves to under half of what it wanted, seconds (0 when it moves freely).
+    pub held_for: f32,
 }
 
 /// A path being walked (`CMNavigationMovingType`'s own members).
@@ -300,6 +328,8 @@ struct Path {
     destination: Vec3,
     /// When it was made (`t0`).
     made_at: f32,
+    /// The first waypoint not yet passed (the crossings before it are behind the puppet).
+    floor: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -328,9 +358,20 @@ pub struct Navigator {
     /// When the last [`PLAN_STORM_LIMIT`] paths were made, oldest first.
     recent_plans: [f32; PLAN_STORM_LIMIT],
     last_failure: Option<FailureCause>,
+    /// Crossings (pairs of nodes) found closed by the level's collision, with the time they stop
+    /// counting.
+    avoid: Vec<((u32, u32), f32)>,
+    /// How many crossings were closed in all.
+    closed: u32,
 }
 
 impl Navigator {
+    /// How many crossings this puppet found closed by the level's collision (module docs).
+    #[must_use]
+    pub fn closed_crossings(&self) -> u32 {
+        self.closed
+    }
+
     /// How many paths this puppet has asked the path service for.
     #[must_use]
     pub fn plans(&self) -> u32 {
@@ -386,14 +427,27 @@ impl Navigator {
             mode,
             wants_plan: false,
         };
+        self.avoid.retain(|(_, until)| *until > i.now);
         match &mut self.phase {
             Phase::Idle => {
                 // The base mover's request: the line to the last seen position is not free.
-                if !i.eligible
-                    || i.graph
-                        .can_move(i.position, i.last_seen, i.limits.down, i.limits.up)
-                {
+                let avoid = self.avoid_pairs();
+                let free = i.graph.can_move_avoiding(
+                    i.position,
+                    i.last_seen,
+                    i.limits.down,
+                    i.limits.up,
+                    &avoid,
+                );
+                // A puppet the mesh lets walk on but the level holds (a chaser at a fence the
+                // mesh covers) asks for navigation too, with the crossing it is held at closed
+                // (module docs, T09-135).
+                let held = free && i.held_for >= HOLD_SECONDS && i.eligible;
+                if !i.eligible || (free && !held) {
                     return out(NavCommand::Mover, NavMode::Off);
+                }
+                if held && let Some(pair) = crossing_ahead(i) {
+                    self.close(pair, i.now);
                 }
                 self.phase = Phase::Navigating {
                     path: None,
@@ -425,6 +479,16 @@ impl Navigator {
         }
     }
 
+    /// The crossings this puppet has closed, as the path service takes them.
+    fn avoid_pairs(&self) -> Vec<(u32, u32)> {
+        self.avoid.iter().map(|(pair, _)| *pair).collect()
+    }
+
+    /// Close the crossing `pair` for this puppet's paths (module docs).
+    fn close(&mut self, pair: (u32, u32), now: f32) {
+        close_crossing(&mut self.avoid, &mut self.closed, pair, now);
+    }
+
     fn fail(&mut self, i: &NavInput<'_>, cause: FailureCause) -> NavOutput {
         self.failures += 1;
         self.last_failure = Some(cause);
@@ -441,9 +505,20 @@ impl Navigator {
 
     /// `CMNavigationMovingType::MoveCharacter`.
     fn step_mover(&mut self, i: &NavInput<'_>) -> NavOutput {
+        let avoid = self.avoid_pairs();
         let Phase::Navigating { path, held_goal } = &mut self.phase else {
             unreachable!("step_mover is called in the navigating phase only");
         };
+        // Held by the level on the way to a waypoint: the crossing nearest the puppet is closed,
+        // the path is dropped and planned again round it (module docs).
+        if i.held_for >= HOLD_SECONDS
+            && let Some(p) = path.as_ref()
+            && let Some(pair) = closed_crossing(p, i)
+        {
+            close_crossing(&mut self.avoid, &mut self.closed, pair, i.now);
+            *path = None;
+            *held_goal = None;
+        }
         let navigating = |command, wants_plan| NavOutput {
             command,
             mode: NavMode::Navigating,
@@ -454,7 +529,8 @@ impl Navigator {
         if let Some(p) = path.as_mut() {
             if horizontal_distance(i.position, p.goal) <= GOAL_REACHED_RADIUS {
                 p.index += 1;
-                if p.index < p.waypoints.len() && !recheck(p, i) {
+                p.floor = p.index;
+                if p.index < p.waypoints.len() && !recheck(p, i, &avoid) {
                     // A path that stops being walkable is planned again from where the puppet is.
                     *held_goal = None;
                     *path = None;
@@ -480,11 +556,11 @@ impl Navigator {
             if storm {
                 return self.fail(i, FailureCause::PlanStorm);
             }
-            let made = cache_path(i);
+            let made = cache_path(i, &avoid);
             let Some(mut made) = made else {
                 return self.fail(i, FailureCause::NoRoute);
             };
-            if !recheck(&mut made, i) {
+            if !recheck(&mut made, i, &avoid) {
                 return self.fail(i, FailureCause::RefusedAtOnce);
             }
             *path = Some(made);
@@ -493,7 +569,7 @@ impl Navigator {
             unreachable!("a path was made above");
         };
         // `RecheckWaypoints` again (it runs twice in the call that made the path, and every call).
-        if !recheck(p, i) {
+        if !recheck(p, i, &avoid) {
             return self.fail(i, FailureCause::LostThePath);
         }
         // The last waypoint is the foe itself: the mover has done its part.
@@ -524,10 +600,14 @@ fn horizontal_distance(a: Vec3, b: Vec3) -> f32 {
 
 /// `CachePath`: the waypoints from the puppet to the destination; `None` when the path service
 /// finds no route or one shorter than 2 waypoints.
-fn cache_path(i: &NavInput<'_>) -> Option<Path> {
-    let waypoints =
-        i.graph
-            .find_waypoints(i.position, i.destination, i.limits.down, i.limits.up)?;
+fn cache_path(i: &NavInput<'_>, avoid: &[(u32, u32)]) -> Option<Path> {
+    let waypoints = i.graph.find_waypoints_avoiding(
+        i.position,
+        i.destination,
+        i.limits.down,
+        i.limits.up,
+        avoid,
+    )?;
     if waypoints.len() < 2 {
         return None;
     }
@@ -537,13 +617,59 @@ fn cache_path(i: &NavInput<'_>) -> Option<Path> {
         index: 0,
         destination: i.destination,
         made_at: i.now,
+        floor: 1,
     })
+}
+
+fn close_crossing(
+    avoid: &mut Vec<((u32, u32), f32)>,
+    closed: &mut u32,
+    pair: (u32, u32),
+    now: f32,
+) {
+    if avoid.len() >= AVOID_MAX {
+        avoid.remove(0);
+    }
+    avoid.push((pair, now + AVOID_SECONDS));
+    *closed += 1;
+}
+
+/// The crossing a puppet that walks straight at the foe is held at: the node it stands on and the
+/// node a little way ahead of it, when they touch.
+fn crossing_ahead(i: &NavInput<'_>) -> Option<(u32, u32)> {
+    let toward = Vec3::new(
+        i.last_seen.x - i.position.x,
+        0.0,
+        i.last_seen.z - i.position.z,
+    )
+    .try_normalize()?;
+    let here = i.graph.node_at(i.position)?;
+    let ahead = i.graph.node_at(i.position + toward * AHEAD)?;
+    (here != ahead
+        && i.graph.mesh().nodes[here]
+            .links
+            .iter()
+            .any(|l| l.target as usize == ahead))
+    .then_some((here as u32, ahead as u32))
+}
+
+/// The crossing of `path` nearest to the puppet among the ones it has not passed and heads for
+/// (the first waypoint is the puppet's own start and the last the foe: neither is a crossing).
+fn closed_crossing(path: &Path, i: &NavInput<'_>) -> Option<(u32, u32)> {
+    let last_crossing = path.waypoints.len().checked_sub(2)?;
+    let top = path.index.min(last_crossing);
+    (path.floor.max(1)..=top)
+        .min_by(|&a, &b| {
+            horizontal_distance(i.position, path.waypoints[a])
+                .total_cmp(&horizontal_distance(i.position, path.waypoints[b]))
+        })
+        .and_then(|k| i.graph.crossing_at(path.waypoints[k]))
 }
 
 /// `RecheckWaypoints`: the look-ahead. Heads for the farthest of the next [`LOOK_AHEAD`]
 /// consecutive waypoints that the straight-line test accepts; `false` when not even the waypoint
 /// at the index is accepted.
-fn recheck(path: &mut Path, i: &NavInput<'_>) -> bool {
+fn recheck(path: &mut Path, i: &NavInput<'_>, avoid: &[(u32, u32)]) -> bool {
     let n = path.waypoints.len();
     let mut last: Option<usize> = None;
     for j in 0..LOOK_AHEAD {
@@ -551,10 +677,13 @@ fn recheck(path: &mut Path, i: &NavInput<'_>) -> bool {
         if k >= n {
             break;
         }
-        if !i
-            .graph
-            .can_move(i.position, path.waypoints[k], i.limits.down, i.limits.up)
-        {
+        if !i.graph.can_move_avoiding(
+            i.position,
+            path.waypoints[k],
+            i.limits.down,
+            i.limits.up,
+            avoid,
+        ) {
             break;
         }
         last = Some(k);

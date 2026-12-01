@@ -221,6 +221,20 @@ fn depth_of(physics: &QueryWorld, hull: &Hull, at: Vec3) -> f32 {
     if wall { depth } else { 0.0 }
 }
 
+/// Whether the puppet's own hull (`[0]`) and a 1 cm wide body of the same height (`[1]`) are
+/// stopped by the level's static collision on a route's straight stretches between its waypoints.
+fn route_crossings(physics: &QueryWorld, hull: &Hull, path: &[Vec3]) -> [bool; 2] {
+    let thin = Hull {
+        radius: 0.01,
+        ..*hull
+    };
+    let blocked = |hull: &Hull| {
+        path.windows(2)
+            .any(|w| hull::slide(physics, hull, UP, w[0], w[1] - w[0], true).blocked)
+    };
+    [blocked(hull), blocked(&thin)]
+}
+
 fn walk(
     graph: &NavGraph,
     physics: &QueryWorld,
@@ -281,12 +295,13 @@ fn walk(
     walk.plans = puppet.nav.plans();
     walk.failures = puppet.nav.failures();
     walk.end = format!(
-        "ended at {:?} {:?}, {} moves refused (last: {:?}), nav failure {:?}",
+        "ended at {:?} {:?}, {} moves refused (last: {:?}), nav failure {:?}, {} crossings closed",
         puppet.position,
         puppet.ground.footing(),
         puppet.ground.refused(),
         puppet.ground.last_refusal(),
-        puppet.nav.last_failure()
+        puppet.nav.last_failure(),
+        puppet.nav.closed_crossings()
     );
     walk
 }
@@ -369,6 +384,7 @@ fn puppets_walk_round_the_geometry_on_the_retail_nav_meshes() {
     let (mut off_sum, mut control_sum) = (0.0_f32, 0.0_f32);
     let mut heights = Heights::default();
     let mut not_arrived = Vec::new();
+    let mut route_crossing = [0; 2];
     eprintln!(
         "{:<26} {:>5} {:>8} {:>8} {:>6} {:>8} {:>8} {:>9} {:>9} {:>8} {:>7}",
         "level",
@@ -420,6 +436,12 @@ fn puppets_walk_round_the_geometry_on_the_retail_nav_meshes() {
                 continue;
             };
             pairs += 1;
+            for (total, crossing) in route_crossing
+                .iter_mut()
+                .zip(route_crossings(&physics, &hull, &path))
+            {
+                *total += usize::from(crossing);
+            }
             protocol_pairs += usize::from(in_protocol);
             let straight = horizontal(from, goal);
             let length = polyline_length(&path);
@@ -480,12 +502,16 @@ fn puppets_walk_round_the_geometry_on_the_retail_nav_meshes() {
          {levels_proven} levels with an arrival; by T09-045's protocol (two arrivals a level, then          stop) {protocol_arrived} of {protocol_pairs}"
     );
     eprintln!(
+        "pairs whose authored route (the A* waypoints, link centres) is stopped by the level's static collision, a straight stretch swept with the puppet's hull: {} of {pairs}; with a 1 cm wide body of the same height: {} of {pairs}",
+        route_crossing[0], route_crossing[1]
+    );
+    eprintln!(
         "puppets whose hull is up to 0.8 m round: {small_arrived} of {small_pairs} pairs arrived; the bigger ones: {} of {}",
         arrived_pairs - small_arrived,
         pairs - small_pairs
     );
     eprintln!(
-        "hull against the level's static collision (the swept capsule shrunk by 2 cm), puppets that walk a route of the mesh (the mesh wins over the static level, ss2_game::hull docs): {}
+        "hull against the level's static collision (the swept capsule shrunk by 2 cm), puppets that walk a route of the mesh (the level's static collision stops them like every other puppet, T09-135): {}
 the straight-line controls (every wall stops them): {}",
         route_stats.line(),
         control_stats.line()

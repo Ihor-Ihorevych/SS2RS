@@ -189,7 +189,7 @@ fn a_closed_door_stops_a_puppet_and_an_open_one_lets_it_through() {
     world.set_dynamic(vec![door(Vec3::new(5.0, 1.5, 0.0))]);
     let out = walk(&world, &HULL, Vec3::ZERO, Vec3::new(8.0, 0.0, 0.0));
     assert!(out.blocked && out.delta.x < 5.0, "closed: {out:?}");
-    // Even a puppet that walks a route of the mesh (no statics) is stopped by it.
+    // A slide that leaves the static level out is stopped by a door all the same.
     let out = slide(
         &world,
         &HULL,
