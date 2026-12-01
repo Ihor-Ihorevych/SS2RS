@@ -280,6 +280,15 @@ pub struct Blackboard {
     /// started (section 3.4: "a mover that is re-chosen ... starts over"; [`Self::observe_band`]
     /// resets it exactly on a band-identifier change, section 3.1's own "kept" rule).
     pub mover_started: f32,
+    /// The AI-clock time the current foe was assigned (`en_tmFoeAssigned`): the scream comes
+    /// [`crate::senses::SCREAM_DELAY`] and the puppet's own draw after it.
+    pub foe_assigned_at: f32,
+    /// `en_bScreamed`: the puppet already told the others about this foe
+    /// ([`crate::senses`] module docs, "The group scream"); cleared when a foe is assigned.
+    pub screamed: bool,
+    /// A foe a scream told this puppet about (an index into the players slice), taken the next
+    /// time it looks; [`crate::senses::threat_sound_reaction`].
+    pub heard_foe: Option<usize>,
     /// The AI-clock time the foe was last seen (not itself a `brain-movement.md` member: that
     /// spec's own movement record keeps only the last-seen *position*, module docs' "Two
     /// corrections" — this is closer to the foe *manager's* own `en_tmFoeLastSeenTime`,
@@ -336,6 +345,8 @@ impl Blackboard {
                 self.last_seen_at = now;
                 if reacquired {
                     self.mover_started = now;
+                    self.foe_assigned_at = now;
+                    self.screamed = false;
                 }
             }
             None => self.foe_seen_on_last_test = false,

@@ -40,6 +40,7 @@ pub mod projectile;
 pub mod projectile_data;
 pub mod puppet_anim;
 pub mod rules;
+pub mod senses;
 pub mod settings;
 pub mod spawn_shapes;
 pub mod spectate;
