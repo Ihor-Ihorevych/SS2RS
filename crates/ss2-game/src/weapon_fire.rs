@@ -3,14 +3,14 @@
 //! of the original `XL` T09-005): [`fire_kind`] says which of the two `weapon_index` is, and
 //! [`fire_weapon`] loads that weapon's own data and casts/spawns `count` shots' worth.
 //!
-//! **Scope.** The six hitscan weapons [`crate::hitscan_data`] already loads (the Colt, the Uzi,
-//! the minigun, the auto shotgun, the double shotgun, the sniper) and the four projectile weapons
-//! [`crate::projectile_data`] already loads (the rocket launcher, the grenade launcher, the
-//! plasma rifle, the cannon). The Serious Bomb, the beam gun, the circular saw, the Klodovik gun
-//! and the flamer are not modelled by either loader yet (their own open items,
-//! `docs/re/weapon-runtime-behaviour.md` sections 6 and open question 2) and so are not fired by
-//! this module either — [`fire_kind`] returns `None` for them, same as for an index that is not a
-//! player weapon at all.
+//! **Scope.** The six hitscan weapons [`crate::hitscan_data`] loads (the Colt, the Uzi, the minigun,
+//! the auto shotgun, the double shotgun, the sniper) and the seven projectile weapons
+//! [`crate::projectile_data`] loads (the zap gun, the rocket launcher, the grenade launcher, the
+//! plasma rifle, the Klodovik gun, the cannon, the flamer, T09-015), plus the Serious Bomb, which
+//! launches nothing ([`FireKind::SeriousBomb`]). The beam gun and the circular saw are not
+//! modelled by either loader yet (`docs/re/weapon-runtime-behaviour.md` section 6, open
+//! question 2) and so are not fired by this module — [`fire_kind`] returns `None` for them, same
+//! as for an index that is not a player weapon at all.
 //!
 //! ## The placement
 //!
@@ -56,10 +56,15 @@ use crate::projectile_data::{load_launch_velocity, load_projectile_for_weapon};
 
 /// The rocket launcher, grenade launcher, plasma rifle and cannon's own `WeaponIndex`
 /// (`crate::weapon_data::WEAPON_STEMS`), as already scoped by [`crate::projectile_data`].
+const ZAP_GUN: u16 = 1;
 const ROCKET_LAUNCHER: u16 = 6;
 const GRENADE_LAUNCHER: u16 = 7;
 const PLASMA_RIFLE: u16 = 8;
+const KLODOVIK_GUN: u16 = 9;
 const CANNON: u16 = 10;
+/// The Serious Bomb: no shot at all, a fuse and then a world-wide effect (module docs).
+pub const SERIOUS_BOMB: u16 = 11;
+const FLAMER: u16 = 16;
 
 /// Where a shot starts and which way it points (module docs: the caller's own placement,
 /// typically the player's eye).
@@ -70,6 +75,10 @@ pub struct Placement {
     /// Which way it points; only the rotation matters (`Vec3::NEG_Z` rotated by this is the aim
     /// direction, this engine's own forward convention, `ss2_core::math` module docs).
     pub orientation: Quat,
+    /// How fast the shooter is moving: added to the launch speed of a projectile whose file says
+    /// `bp_bAddShooterVelocity` (the Klodovik gun and the flamer, `docs/re/projectile-launch.md`
+    /// section 2.1).
+    pub velocity: Vec3,
 }
 
 /// Which of the two ways `weapon_index` fires; `None` for a weapon neither loader covers yet
@@ -81,6 +90,10 @@ pub enum FireKind {
     /// [`crate::projectile_data::load_projectile_for_weapon`] +
     /// [`crate::projectile::ProjectileWorld::spawn`].
     Projectile,
+    /// The Serious Bomb: paying for the shot starts a fuse; nothing is launched
+    /// ([`fire_weapon`] returns an empty outcome, the fuse and the blast are
+    /// [`crate::play::PlaySession`]'s).
+    SeriousBomb,
 }
 
 /// Which of the two ways `weapon_index` fires (module docs' own scope).
@@ -88,7 +101,9 @@ pub enum FireKind {
 pub fn fire_kind(weapon_index: u16) -> Option<FireKind> {
     match weapon_index {
         12 | 4 | 5 | 2 | 3 | 13 => Some(FireKind::Hitscan),
-        ROCKET_LAUNCHER | GRENADE_LAUNCHER | PLASMA_RIFLE | CANNON => Some(FireKind::Projectile),
+        ZAP_GUN | ROCKET_LAUNCHER | GRENADE_LAUNCHER | PLASMA_RIFLE | KLODOVIK_GUN | CANNON
+        | FLAMER => Some(FireKind::Projectile),
+        SERIOUS_BOMB => Some(FireKind::SeriousBomb),
         _ => None,
     }
 }
@@ -105,7 +120,9 @@ pub fn launch_velocity_lerp(min: f32, max: f32, power: f32) -> f32 {
 /// The fire power actually given to the projectile's own damage pairs (module docs' own
 /// fire-power split): 0 for every weapon in scope except the cannon.
 fn projectile_fire_power(weapon_index: u16, charge: f32) -> f32 {
-    if weapon_index == CANNON {
+    // The zap gun's own power is discrete (0 or 1, `WeaponMachine` already applied the rule) and
+    // reaches the projectile unchanged.
+    if weapon_index == CANNON || weapon_index == ZAP_GUN {
         charge.clamp(0.0, 1.0)
     } else {
         0.0
@@ -224,16 +241,14 @@ pub fn fire_weapon(
                     position: placement.position,
                     direction,
                     launch_velocity,
-                    // Not modelled: no weapon in this module's scope adds the shooter's own
-                    // velocity (`docs/re/projectile-launch.md` section 2.1,
-                    // `bp_bAddShooterVelocity`) — only the Klodovik gun and the flamer do, and
-                    // neither is loaded by `crate::projectile_data`.
-                    shooter_velocity: Vec3::ZERO,
+                    // Only a class with `bp_bAddShooterVelocity` (the Klodovik gun, the flamer)
+                    // uses it (`docs/re/projectile-launch.md` section 2.1).
+                    shooter_velocity: placement.velocity,
                     fire_power: projectile_fire_power(weapon_index, fire_power),
                     owner,
                     damage_multiplier,
-                    // Not modelled: target acquisition does not exist yet
-                    // (`crate::projectile` module docs).
+                    // A homing class (plasma rifle, Klodovik gun, zap gun) finds its own target
+                    // once in flight (`crate::projectile` module docs).
                     homing_target: None,
                     bounce_factor: PROVISIONAL_BOUNCE_FACTOR,
                     max_bounces: PROVISIONAL_MAX_BOUNCES,
@@ -246,6 +261,7 @@ pub fn fire_weapon(
                 kills: Vec::new(),
             })
         }
+        Some(FireKind::SeriousBomb) => Ok(FireOutcome::default()),
         None => Err(format!(
             "weapon index {weapon_index} is not fired by this module"
         )),

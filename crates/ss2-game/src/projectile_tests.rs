@@ -57,6 +57,7 @@ fn rocket_class(speed: f32) -> ProjectileClass {
         ignore_launcher_period: 0.0,
         dont_explode_period: 0.0,
         explodes_on_first_touch: true,
+        explodes_on_puppets: true,
         direct_damage: Pair::flat(50.0),
         area_damage: Pair::flat(80.0),
         damage_hotspot: Pair::flat(4.0),
@@ -67,6 +68,7 @@ fn rocket_class(speed: f32) -> ProjectileClass {
         stop_seeking_distance: 0.0,
         seeking_angular_velocity_deg: 0.0,
         min_power_seeking_ratio: 1.0,
+        seek: crate::projectile::SeekParams::default(),
     }
 }
 
@@ -83,6 +85,7 @@ fn grenade_class(life_time: f32) -> ProjectileClass {
         ignore_launcher_period: 0.0,
         dont_explode_period: 0.0,
         explodes_on_first_touch: false,
+        explodes_on_puppets: true,
         direct_damage: Pair::flat(35.0),
         area_damage: Pair::flat(100.0),
         damage_hotspot: Pair::flat(4.0),
@@ -93,6 +96,7 @@ fn grenade_class(life_time: f32) -> ProjectileClass {
         stop_seeking_distance: 0.0,
         seeking_angular_velocity_deg: 0.0,
         min_power_seeking_ratio: 1.0,
+        seek: crate::projectile::SeekParams::default(),
     }
 }
 
@@ -232,6 +236,7 @@ fn a_grenade_bounces_on_the_floor_and_eventually_explodes_at_its_life_time() {
 fn a_projectile_that_explodes_on_first_touch_never_bounces() {
     let class = ProjectileClass {
         explodes_on_first_touch: true,
+        explodes_on_puppets: true,
         ..grenade_class(5.0)
     };
     let mut world = ProjectileWorld::new();
@@ -266,6 +271,7 @@ struct TestTarget {
     collider: ColliderId,
     pos: Vec3,
     received: Option<(f32, DamageType)>,
+    enemy: bool,
 }
 
 impl TestTarget {
@@ -275,7 +281,13 @@ impl TestTarget {
             collider: ColliderId(id),
             pos,
             received: None,
+            enemy: true,
         }
+    }
+
+    fn friendly(mut self) -> Self {
+        self.enemy = false;
+        self
     }
 }
 
@@ -288,6 +300,9 @@ impl DamageTarget for TestTarget {
     }
     fn position(&self) -> Vec3 {
         self.pos
+    }
+    fn is_enemy_of_player(&self) -> bool {
+        self.enemy
     }
     fn receive_damage(&mut self, hit: DamageHit) -> bool {
         self.received = Some((hit.amount, hit.damage_type));
@@ -440,6 +455,7 @@ fn the_same_spawn_events_against_the_same_world_give_identical_flights() {
                     homing: true,
                     seeking_angular_velocity_deg: 90.0,
                     min_power_seeking_ratio: 1.0,
+                    seek: crate::projectile::SeekParams::default(),
                     stop_seeking_distance: 1.0,
                     ..rocket_class(40.0)
                 },
@@ -481,6 +497,7 @@ fn homing_turns_the_velocity_towards_the_target_within_the_turn_rate() {
         homing: true,
         seeking_angular_velocity_deg: 90.0,
         min_power_seeking_ratio: 1.0,
+        seek: crate::projectile::SeekParams::default(),
         stop_seeking_distance: 0.0,
         ..rocket_class(10.0)
     };
@@ -548,4 +565,237 @@ fn damage_type_from_raw_matches_the_binary_s_table() {
         DamageType::Other(10),
         "not in the table"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Target acquisition and steering (T09-015: `AcquireSeekTarget`/`OnStep`).
+// ---------------------------------------------------------------------------------------------
+
+/// The seeker of the Klodovik gun's file (`Klodovik.ep`: cone 45 degrees, 60 metres, 75 degrees a
+/// second, a search every 0.1 s, nothing but the angle weighed), flying at 25 m/s along -Z.
+fn seeker_class() -> ProjectileClass {
+    ProjectileClass {
+        homing: true,
+        seeking_angular_velocity_deg: 75.0,
+        min_power_seeking_ratio: 1.0,
+        seek: SeekParams {
+            frequency: 0.1,
+            prediction_ratio: 0.0,
+            cone_deg: 45.0,
+            ang_vs_dist_ratio: 0.0,
+            max_distance: 60.0,
+            more_times: false,
+        },
+        ..rocket_class(25.0)
+    }
+}
+
+/// The player, who owns every projectile `basic_spawn` makes.
+const SHOOTER: TargetId = TargetId(0);
+
+fn player_at(position: Vec3) -> Option<SeekPoint> {
+    Some(SeekPoint {
+        id: SHOOTER,
+        position,
+        velocity: Vec3::ZERO,
+    })
+}
+
+/// Fly one seeker (owner [`SHOOTER`], the player, at the origin) along -Z for `seconds` against
+/// `targets`, returning the world and the projectile's id.
+fn fly_seeker(
+    class: ProjectileClass,
+    targets: &[&TestTarget],
+    seconds: f32,
+) -> (ProjectileWorld, ProjectileId) {
+    let mut world = ProjectileWorld::new();
+    world.set_player(player_at(Vec3::ZERO));
+    let id = world.spawn(basic_spawn(class, Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0)));
+    let refs: Vec<&dyn DamageTarget> = targets.iter().map(|t| *t as &dyn DamageTarget).collect();
+    let empty = QueryWorld::new();
+    let steps = (seconds / DT).round() as u32;
+    for _ in 0..steps {
+        world.step(DT, &empty, Vec3::ZERO, &refs);
+    }
+    (world, id)
+}
+
+#[test]
+fn a_seeker_picks_the_target_nearest_its_flight_line() {
+    let ahead = TestTarget::new(1, Vec3::new(0.0, 0.0, -40.0));
+    // 14 degrees off to the side, and nearer: the angle-only score prefers the one dead ahead.
+    let side = TestTarget::new(2, Vec3::new(5.0, 0.0, -20.0));
+    let (world, id) = fly_seeker(seeker_class(), &[&ahead, &side], 0.15);
+    assert_eq!(world.homing_target(id), Some(TargetId(1)));
+}
+
+#[test]
+fn with_the_distance_weighted_fully_the_nearer_target_wins() {
+    let mut class = seeker_class();
+    class.seek.ang_vs_dist_ratio = 1.0;
+    let ahead = TestTarget::new(1, Vec3::new(0.0, 0.0, -40.0));
+    let side = TestTarget::new(2, Vec3::new(5.0, 0.0, -20.0));
+    let (world, id) = fly_seeker(class, &[&ahead, &side], 0.15);
+    assert_eq!(world.homing_target(id), Some(TargetId(2)));
+}
+
+#[test]
+fn a_target_outside_the_cone_or_the_range_is_never_picked() {
+    // 60 degrees off a 45 degree cone; and straight ahead but past the 60 metres.
+    let wide = TestTarget::new(1, Vec3::new(20.0, 0.0, -11.5));
+    let far = TestTarget::new(2, Vec3::new(0.0, 0.0, -70.0));
+    let (world, id) = fly_seeker(seeker_class(), &[&wide, &far], 0.15);
+    assert_eq!(world.homing_target(id), None);
+    let v = world.velocity(id).unwrap();
+    assert!(
+        (v - Vec3::new(0.0, 0.0, -25.0)).length() < 1e-3,
+        "flew straight: {v:?}"
+    );
+}
+
+#[test]
+fn a_seeker_never_picks_its_owner_or_a_friendly_puppet() {
+    let me = TestTarget::new(0, Vec3::new(0.0, 0.0, -20.0));
+    let friend = TestTarget::new(3, Vec3::new(0.0, 0.0, -25.0)).friendly();
+    let (world, id) = fly_seeker(seeker_class(), &[&me, &friend], 0.5);
+    assert_eq!(world.homing_target(id), None);
+}
+
+/// The turn is limited to the class's own rate: 75 degrees a second, so about 0.1 s after the
+/// first search a target 40 degrees off the flight line has pulled the heading round by roughly
+/// 7.5 degrees, and the speed never changes.
+#[test]
+fn steering_turns_at_the_class_s_rate_and_keeps_the_speed() {
+    // 40 degrees to the right of -Z, 30 metres away.
+    let angle = 40.0f32.to_radians();
+    let target = TestTarget::new(1, Vec3::new(30.0 * angle.sin(), 0.0, -30.0 * angle.cos()));
+    let (world, id) = fly_seeker(seeker_class(), &[&target], 0.2);
+    let v = world.velocity(id).unwrap();
+    assert!(
+        (v.length() - 25.0).abs() < 1e-3,
+        "speed kept: {}",
+        v.length()
+    );
+    let turned = v.normalize().dot(Vec3::NEG_Z).acos().to_degrees();
+    assert!(
+        (4.0..=11.0).contains(&turned),
+        "turned {turned} degrees, expected about 7.5"
+    );
+}
+
+/// Given time, the seeker lines up with the target and ends on it: the explosion is within a few
+/// metres of the target, not at the end of a straight 25 m/s flight.
+#[test]
+fn a_seeker_closes_in_on_its_target() {
+    let angle = 30.0f32.to_radians();
+    let target = TestTarget::new(1, Vec3::new(30.0 * angle.sin(), 0.0, -30.0 * angle.cos()));
+    let refs: [&dyn DamageTarget; 1] = [&target];
+    let mut world = ProjectileWorld::new();
+    world.set_player(player_at(Vec3::ZERO));
+    let mut class = seeker_class();
+    class.life_time = 3.0;
+    world.spawn(basic_spawn(class, Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0)));
+    let empty = QueryWorld::new();
+    let mut closest = f32::MAX;
+    for _ in 0..200 {
+        for p in world.positions() {
+            closest = closest.min((p - target.pos).length());
+        }
+        world.step(DT, &empty, Vec3::ZERO, &refs);
+    }
+    assert!(closest < 3.0, "closest approach {closest}");
+}
+
+#[test]
+fn a_seeker_gives_up_a_dead_target_and_without_seek_more_times_flies_straight() {
+    let target = TestTarget::new(1, Vec3::new(5.0, 0.0, -30.0));
+    let (mut world, id) = fly_seeker(seeker_class(), &[&target], 0.3);
+    assert_eq!(world.homing_target(id), Some(TargetId(1)));
+    // The target leaves the roster (died); the seeker keeps its heading from then on.
+    let empty = QueryWorld::new();
+    let v0 = world.velocity(id).unwrap();
+    for _ in 0..30 {
+        world.step(DT, &empty, Vec3::ZERO, &[]);
+    }
+    assert_eq!(world.velocity(id).unwrap(), v0);
+}
+
+#[test]
+fn a_seeker_with_seek_more_times_picks_a_new_target_after_losing_one() {
+    let mut class = seeker_class();
+    class.seek.more_times = true;
+    let first = TestTarget::new(1, Vec3::new(0.0, 0.0, -30.0));
+    let (mut world, id) = fly_seeker(class, &[&first], 0.2);
+    assert_eq!(world.homing_target(id), Some(TargetId(1)));
+    let second = TestTarget::new(2, Vec3::new(0.0, 0.0, -45.0));
+    let refs: [&dyn DamageTarget; 1] = [&second];
+    let empty = QueryWorld::new();
+    for _ in 0..30 {
+        world.step(DT, &empty, Vec3::ZERO, &refs);
+    }
+    assert_eq!(world.homing_target(id), Some(TargetId(2)));
+}
+
+/// A puppet's seeker looks for the player, not for other puppets.
+#[test]
+fn a_puppet_s_seeker_homes_on_the_player() {
+    let other = TestTarget::new(5, Vec3::new(0.0, 0.0, -20.0));
+    let mut world = ProjectileWorld::new();
+    world.set_player(player_at(Vec3::new(0.0, 0.0, -40.0)));
+    let id = world.spawn(ProjectileSpawn {
+        owner: TargetId(5),
+        ..basic_spawn(seeker_class(), Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0))
+    });
+    let refs: [&dyn DamageTarget; 1] = [&other];
+    let empty = QueryWorld::new();
+    for _ in 0..12 {
+        world.step(DT, &empty, Vec3::ZERO, &refs);
+    }
+    assert_eq!(world.homing_target(id), Some(SHOOTER));
+}
+
+/// `bp_fDontExplodePeriod` holds the explosion back, not the collision: a class that hits a wall
+/// inside its first second and a half bounces off it instead of flying through.
+#[test]
+fn a_young_projectile_bounces_off_a_wall_instead_of_passing_through() {
+    let mut class = grenade_class(5.0);
+    class.dont_explode_period = 1.5;
+    class.falls_under_gravity = false;
+    let mut world = ProjectileWorld::new();
+    let id = world.spawn(ProjectileSpawn {
+        launch_velocity: Some(30.0),
+        bounce_factor: 0.5,
+        max_bounces: 8,
+        ..basic_spawn(class, Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0))
+    });
+    let wall = wall_at_z(-10.0);
+    for _ in 0..40 {
+        let ended = world.step(DT, &wall, Vec3::ZERO, &[]);
+        assert!(ended.is_empty(), "too young to explode");
+    }
+    let p = world.position(id).unwrap();
+    assert!(p.z > -10.0, "never went through the wall: {p:?}");
+}
+
+/// A class that does not explode on first touch bounces off a bare wall and keeps flying until its
+/// life time (the half of `bp_bExplodesOnPuppets` that needs no puppet).
+#[test]
+fn a_bouncing_projectile_bounces_off_a_bare_wall_until_its_life_time() {
+    let class = ProjectileClass {
+        falls_under_gravity: false,
+        ..grenade_class(5.0)
+    };
+    let mut world = ProjectileWorld::new();
+    world.spawn(ProjectileSpawn {
+        launch_velocity: Some(30.0),
+        bounce_factor: 0.5,
+        max_bounces: 8,
+        ..basic_spawn(class, Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0))
+    });
+    let wall = wall_at_z(-10.0);
+    let mut ended = Vec::new();
+    for _ in 0..60 {
+        ended.extend(world.step(DT, &wall, Vec3::ZERO, &[]));
+    }
+    assert!(ended.is_empty(), "bounced, did not burst");
 }

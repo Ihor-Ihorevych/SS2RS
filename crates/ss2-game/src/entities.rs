@@ -937,6 +937,11 @@ impl DamageTarget for PuppetRuntime {
         self.position
     }
 
+    /// A homing shot of the player's only picks evil puppets (T09-015).
+    fn is_enemy_of_player(&self) -> bool {
+        self.alignment == Alignment::Evil
+    }
+
     /// Runs `hit` through [`crate::damage::receive_damage`] (module docs on the armour split,
     /// `crate::damage` module docs on the pipeline itself) and applies any resulting knockback to
     /// [`Self::position`] directly, since this engine's puppets have no velocity to apply a real

@@ -1120,3 +1120,183 @@ fn reaching_the_exit_trigger_loads_the_next_level_and_carries_the_weapon() {
         "the rocket launcher granted before the exit is still owned"
     );
 }
+
+// ---- T09-015: the weapons the first pass left out, through the whole app -------------------
+
+/// A real-install app on the test room with `weapon` equipped (owned, ammunition given, switched
+/// to) and the fire key up. Driven only through the scripted input and `receive_weapon`/ammunition
+/// grants, the way the rocket launcher test above does it.
+fn app_holding(weapon: u16, ammo: Option<(ss2_game::weapon_data::AmmoKind, u32)>) -> App {
+    const FRAME_BATCH: usize = 8;
+    let dir = ss2_testkit::game_data_dir().expect("checked by the caller");
+    let game = crate::level_session::GameData::open(&dir).expect("the real install mounts");
+    let mut a = App::new(
+        Settings::for_platform(ss2_core::settings::PlatformClass::current()),
+        None,
+        None,
+        None,
+        Levels::new(Some(game)),
+    );
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    if let Some(Phase::Playing(playing)) = &mut a.phase {
+        let weapons = playing.weapons.as_mut().expect("game data: an inventory");
+        weapons.receive_weapon(weapon);
+        // The zap gun is weaker than the Colt, so owning it does not switch to it by itself.
+        if weapon == 1 {
+            run_script(
+                &mut a,
+                [key(KeyCode::Digit2, true), key(KeyCode::Digit2, false)],
+            );
+        }
+    }
+    let current = |a: &App| match &a.phase {
+        Some(Phase::Playing(p)) => p.weapons.as_ref().and_then(PlayerWeapons::current),
+        _ => None,
+    };
+    let until = Instant::now() + Duration::from_secs(20);
+    while current(&a) != Some(weapon) {
+        assert!(Instant::now() < until, "weapon {weapon} never came up");
+        run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, FRAME_BATCH));
+    }
+    // Ammunition only counts once the weapon is held (its cap is set when it is equipped), and the
+    // bring-up has to be over before the trigger means anything.
+    if let (Some(Phase::Playing(playing)), Some((kind, count))) = (&mut a.phase, ammo) {
+        playing
+            .weapons
+            .as_mut()
+            .unwrap()
+            .ammo_mut()
+            .add(kind, count);
+    }
+    run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 90));
+    a
+}
+
+fn fire_key(a: &mut App, pressed: bool) {
+    run_script(
+        a,
+        [InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed,
+        }
+        .into()],
+    );
+}
+
+/// Run frame pairs (the first frame of a script call has no time step, the second has) until the
+/// session reports an explosion, returning its direct damage; panics after 20 s of wall time.
+fn run_until_explosion(a: &mut App) -> ss2_game::projectile::Explosion {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        assert!(Instant::now() < until, "nothing exploded");
+        run_script(a, [ScriptStep::Frame, ScriptStep::Frame]);
+        if let Some(e) = session(a).last_explosions().first() {
+            return *e;
+        }
+    }
+}
+
+/// The zap gun in the app: a tap fires the weak bolt (direct damage 14), a charge held for a
+/// second the strong one (80): the discrete power rule through the real weapon machine, the real
+/// weapon file and the real projectile file.
+#[test]
+fn the_zap_gun_fires_a_weak_bolt_when_tapped_and_a_strong_one_when_charged() {
+    let _dir = ss2_testkit::require_game_data!();
+    let mut a = app_holding(1, None);
+    fire_key(&mut a, true);
+    run_script(&mut a, [ScriptStep::Frame, ScriptStep::Frame]);
+    fire_key(&mut a, false);
+    let tap = run_until_explosion(&mut a);
+    assert_eq!(tap.direct_damage, 14.0, "{tap:?}");
+
+    let _dir = ss2_testkit::require_game_data!();
+    let mut a = app_holding(1, None);
+    fire_key(&mut a, true);
+    run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 61));
+    fire_key(&mut a, false);
+    let charged = run_until_explosion(&mut a);
+    assert_eq!(charged.direct_damage, 80.0, "{charged:?}");
+}
+
+/// The Klodovik gun in the app: a held trigger throws one 600-damage blast, spending one Klodovik.
+#[test]
+fn the_klodovik_gun_fires_its_blast_and_spends_one_klodovik() {
+    use ss2_game::weapon_data::AmmoKind;
+    let _dir = ss2_testkit::require_game_data!();
+    let mut a = app_holding(9, Some((AmmoKind::Klodovik, 3)));
+    fire_key(&mut a, true);
+    let e = run_until_explosion(&mut a);
+    fire_key(&mut a, false);
+    assert_eq!(e.direct_damage, 600.0, "{e:?}");
+    let Some(Phase::Playing(p)) = &a.phase else {
+        panic!("not playing")
+    };
+    assert!(p.weapons.as_ref().unwrap().ammo().count(AmmoKind::Klodovik) <= 2);
+}
+
+/// The flamer in the app: holding the trigger sends flames (6 heat damage each) down the room.
+#[test]
+fn the_flamer_throws_flames_while_the_trigger_is_held() {
+    use ss2_game::weapon_data::AmmoKind;
+    let _dir = ss2_testkit::require_game_data!();
+    let mut a = app_holding(16, Some((AmmoKind::Napalm, 50)));
+    fire_key(&mut a, true);
+    let e = run_until_explosion(&mut a);
+    fire_key(&mut a, false);
+    assert_eq!(e.direct_damage, 6.0, "{e:?}");
+    assert_eq!(e.damage_type, ss2_game::projectile::DamageType::Heat);
+}
+
+/// The Serious Bomb in the app: with three puppets standing in the room, the held trigger throws
+/// the bomb, nothing happens for the length of the fuse (about two seconds of simulated time), and
+/// then they are all dead and the kills are scored.
+#[test]
+fn the_serious_bomb_kills_everything_once_its_fuse_runs_out() {
+    use ss2_core::math::Vec3;
+    use ss2_game::weapon_data::AmmoKind;
+    use ss2_sim::{Record, RecordValue, Transform};
+    let _dir = ss2_testkit::require_game_data!();
+    let mut a = app_holding(11, Some((AmmoKind::SeriousBombs, 1)));
+    if let Some(Phase::Playing(p)) = &mut a.phase {
+        let eye = p.session.camera().position;
+        let records: Vec<Record> = (0..3u32)
+            .map(|i| {
+                let at = eye + Vec3::new(i as f32 * 2.0, 0.0, -6.0);
+                Record {
+                    placement: Some(Transform::from_translation([at.x, at.y, at.z])),
+                    ..Record::new(100 + i, "SLeggedCharacterEntity")
+                }
+                .member("CEntityProperties", "4", RecordValue::Text("Target".into()))
+                .member("CEntity", "1", RecordValue::Int(i64::from(100 + i)))
+                .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+                .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+                .member("SPuppetEntity", "en_slArmor", RecordValue::Int(0))
+                .member("SPuppetEntity", "en_slArmorMax", RecordValue::Int(0))
+                .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
+            })
+            .collect();
+        let report = p.session.gameplay_mut().spawn_records(&records);
+        assert_eq!(report.unknown.len(), 0);
+    }
+    let alive = |a: &App| session(a).gameplay().puppet_count();
+    assert_eq!(alive(&a), 3);
+    let time_before = session(&a).stats().time;
+
+    fire_key(&mut a, true);
+    // Half a second in, the bomb is thrown and the fuse still burns: everyone is alive.
+    run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 31));
+    assert_eq!(alive(&a), 3, "the fuse is still burning");
+    fire_key(&mut a, false);
+    let until = Instant::now() + Duration::from_secs(20);
+    while alive(&a) > 0 {
+        assert!(Instant::now() < until, "the bomb never went off");
+        run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 4));
+    }
+    let fuse = session(&a).stats().time - time_before;
+    assert!(
+        (1.9..=2.4).contains(&fuse),
+        "the bomb went off after {fuse} s of play, the fuse is 2.033 s"
+    );
+    assert_eq!(session(&a).stats().kills, 3);
+}

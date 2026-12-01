@@ -928,6 +928,7 @@ fn test_projectile(direct_damage: f32, flying_speed: f32) -> ProjectileClass {
         ignore_launcher_period: 1.0,
         dont_explode_period: 0.0,
         explodes_on_first_touch: true,
+        explodes_on_puppets: true,
         direct_damage: Pair::flat(direct_damage),
         area_damage: Pair::flat(0.0),
         damage_hotspot: Pair::flat(0.0),
@@ -938,6 +939,7 @@ fn test_projectile(direct_damage: f32, flying_speed: f32) -> ProjectileClass {
         stop_seeking_distance: 0.0,
         seeking_angular_velocity_deg: 0.0,
         min_power_seeking_ratio: 0.0,
+        seek: crate::projectile::SeekParams::default(),
     }
 }
 
@@ -1993,4 +1995,139 @@ fn a_blow_hurts_as_a_punch_dealt_by_the_puppet_and_kicks_along_its_launch_direct
     let before = s.walker.velocity;
     s.land_enemy_blow(who, 1.0, AttackGeometry::Blow(lifted));
     assert!((s.walker.velocity - before).y > 2.0);
+}
+
+// ---- T09-015: weapons ----------------------------------------------------------------------
+
+/// A player-owned shell that blows up where it is after `life` seconds: `area` splash at the blast
+/// centre with the rocket's own hot spot 4 and fall-off 10, and `owner_multiplier` on the
+/// splash that reaches the owner.
+fn splash_class(area: f32, owner_multiplier: f32, life: f32) -> ProjectileClass {
+    ProjectileClass {
+        life_time: life,
+        ignore_launcher_period: 0.0,
+        area_damage: Pair::flat(area),
+        damage_hotspot: Pair::flat(4.0),
+        damage_falloff: Pair::flat(10.0),
+        damage_type: DamageType::Impact,
+        range_damage_owner_multiplier: owner_multiplier,
+        ..test_projectile(0.0, 1.0)
+    }
+}
+
+fn launch_from_player(s: &mut PlaySession, class: ProjectileClass, ahead: f32) {
+    let cam = s.camera();
+    s.projectiles.spawn(ProjectileSpawn {
+        class,
+        position: cam.position + cam.forward() * ahead,
+        direction: cam.forward(),
+        launch_velocity: None,
+        shooter_velocity: Vec3::ZERO,
+        fire_power: 0.0,
+        owner: PLAYER_TARGET,
+        damage_multiplier: 1.0,
+        homing_target: None,
+        bounce_factor: 0.5,
+        max_bounces: 0,
+    });
+}
+
+/// The player's own splash reaches the player, scaled by the file's own owner multiplier: a rocket
+/// (0.5) bursting 3 m away, inside the 4 m hot spot, costs half of its 80 area damage; the same
+/// burst 20 m away, beyond hot spot + fall-off (14 m), costs nothing.
+#[test]
+fn a_rocket_bursting_next_to_the_player_hurts_by_half_and_far_away_not_at_all() {
+    let mut s = session();
+    assert_eq!(s.health(), crate::player::NOMINAL_HEALTH);
+    launch_from_player(&mut s, splash_class(80.0, 0.5, 0.03), 3.0);
+    for _ in 0..5 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(s.projectiles().len(), 0, "burst");
+    assert_eq!(
+        (s.health(), s.armor()),
+        (crate::player::NOMINAL_HEALTH - 40.0, 0.0),
+        "0.5 x 80 at the centre of the hot spot"
+    );
+
+    let mut far = session();
+    launch_from_player(&mut far, splash_class(80.0, 0.5, 0.03), 20.0);
+    for _ in 0..5 {
+        far.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(far.projectiles().len(), 0, "burst");
+    assert_eq!(far.health(), crate::player::NOMINAL_HEALTH, "out of reach");
+}
+
+/// A burst at the edge of the fall-off hurts in proportion: 9 m away is 5 m past the hot spot, half
+/// way through the 10 m fall-off, so half of 80, then half again for the owner.
+#[test]
+fn the_player_s_splash_damage_falls_off_with_distance_like_anyone_s() {
+    let mut s = session();
+    launch_from_player(&mut s, splash_class(80.0, 0.5, 0.03), 9.0);
+    for _ in 0..5 {
+        s.update(&PlayInput::default(), DT);
+    }
+    let lost = crate::player::NOMINAL_HEALTH - s.health();
+    assert!((lost - 20.0).abs() < 1.5, "lost {lost}, expected about 20");
+}
+
+/// T09-015: the Serious Bomb kills every living puppet in one go, and each kill is scored.
+#[test]
+fn the_serious_bomb_kills_every_living_puppet_and_scores_each() {
+    let mut s = session();
+    let cam = s.camera();
+    for (i, off) in [2.0f32, 4.0, 6.0].iter().enumerate() {
+        spawn_test_puppet(&mut s, 10 + i as u32, cam.position + cam.forward() * *off);
+    }
+    assert_eq!(s.gameplay.puppet_count(), 3);
+    assert_eq!(s.stats().kills, 0);
+    assert_eq!(s.explode_serious_bomb(), 3);
+    assert_eq!(s.gameplay.puppet_count(), 0);
+    assert_eq!(s.stats().kills, 3);
+    assert_eq!(s.explode_serious_bomb(), 0, "nothing left to kill");
+}
+
+/// T09-015: a flame that hits a puppet leaves it burning: the 6 heat damage of the hit, then 5 more
+/// every second for as long as a flame lasts (4 s), then it goes out.
+#[test]
+fn a_flame_that_touches_a_puppet_leaves_it_burning_for_five_a_second() {
+    let mut s = session();
+    let cam = s.camera();
+    let id = spawn_test_puppet(&mut s, 30, cam.position + cam.forward() * 4.0);
+    let flame = ProjectileClass {
+        damage_type: DamageType::Heat,
+        ..test_projectile(6.0, 60.0)
+    };
+    launch_from_player(&mut s, flame, 0.5);
+    let health = |s: &PlaySession| s.gameplay.puppet(id).unwrap().health;
+    let start = health(&s);
+    for _ in 0..6 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(s.projectiles().len(), 0, "the flame landed");
+    assert_eq!(start - health(&s), 6.0, "the hit itself");
+    assert!(
+        s.flames
+            .is_burning(s.gameplay.puppet(id).unwrap().target_id())
+    );
+    // Two and a half seconds on: the increments at 1 s and 2 s have landed (5 each).
+    for _ in 0..(2.5 / DT) as usize {
+        s.update(&PlayInput::default(), DT);
+    }
+    let lost = start - health(&s);
+    assert!((lost - 16.0).abs() < 0.1, "6 + 2 x 5, got {lost}");
+    // After the flame's 4 s and the entity's 7.5 s it is out, and the total stops growing.
+    for _ in 0..(8.0 / DT) as usize {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert!(
+        !s.flames
+            .is_burning(s.gameplay.puppet(id).unwrap().target_id())
+    );
+    let total = start - health(&s);
+    assert!(
+        (6.0 + 5.0 * 3.0..=6.0 + 5.0 * 4.0).contains(&total),
+        "total {total}"
+    );
 }

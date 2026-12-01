@@ -47,10 +47,16 @@
 //!   reading of "a radius, then another radius", but `docs/re/weapon-runtime-behaviour.md` section
 //!   4 says plainly the spatial shape was **not confirmed** ("low/open") — a disassembly pass or a
 //!   live measurement could show a different curve.
-//! - **Not modelled**: target acquisition (`AcquireSeekTarget`'s cone/distance scoring — there are
-//!   no enemies to score yet; a homing projectile is given its target once, at spawn, through
-//!   [`ProjectileSpawn::homing_target`], and simply stops steering once within
-//!   `stop_seeking_distance`); piercing; the random spin a model gets at creation (a rendering
+//! - **Target acquisition** (T09-015: `CBaseProjectileEntity::AcquireSeekTarget`/`OnStep`): a homing
+//!   projectile with no target given at spawn searches every `seek.frequency` seconds among the
+//!   hostile [`DamageTarget`]s (a puppet's shot: the player, [`ProjectileWorld::set_player`]) for
+//!   the best one inside its seeking cone and range and outside its own turning circles, aims ahead
+//!   of it by `seek.prediction_ratio`, and gives the target up once it is gone, closer than
+//!   `stop_seeking_distance` or behind it. The plasma rifle, the Klodovik gun and the zap gun
+//!   launch homing projectiles. **Not read**: the "has it moved" self-destruct check (a homing
+//!   projectile that covers less than a quarter of the distance it should in a quarter second
+//!   explodes; a wall touch already explodes it here).
+//! - **Not modelled**: piercing; the random spin a model gets at creation (a rendering
 //!   concern, out of scope here); puppet-only effects (`bp_bExplodesOnPuppets`); a projectile's own
 //!   health (`gpp_slHealth`, "a rocket can be shot out of the air" — no incoming-damage entry point
 //!   exists for a projectile here, since there is nothing yet to shoot one down with).
@@ -229,6 +235,9 @@ pub struct ProjectileClass {
     /// `bp_bExplodesOnFirstTouch`: `false` means the projectile bounces instead of exploding, until
     /// its life time (or its bounces, see [`ProjectileSpawn::max_bounces`]) runs out.
     pub explodes_on_first_touch: bool,
+    /// `bp_bExplodesOnPuppets`: explode when the thing touched is a puppet even though the class
+    /// bounces off everything else (the grenade, the cannon ball, the Klodovik).
+    pub explodes_on_puppets: bool,
     /// `bp_slDirectDamage`/`Max`: the hit entity's own damage pair.
     pub direct_damage: Pair,
     /// `bp_slAreaDamage`/`Max`: the area (splash) damage pair at the blast centre.
@@ -254,6 +263,30 @@ pub struct ProjectileClass {
     /// effective rate is `seeking_angular_velocity_deg * ((1 - ratio) * fire_power + ratio)`
     /// (`docs/re/projectile-classes.md` section 5.1's `OnStep`).
     pub min_power_seeking_ratio: f32,
+    /// How a homing projectile finds its target (`bp_fSeek*`, [`SeekParams`]).
+    pub seek: SeekParams,
+}
+
+/// The members of a homing projectile's file that choose a target (`docs/re/projectile-classes.md`
+/// section 4, positions 30 to 34 and 39). All zero for a file that does not home.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SeekParams {
+    /// `bp_fSeekFrequency`: seconds between two target searches while there is no live target.
+    pub frequency: f32,
+    /// `bp_fSeekPredictionRatio`: how far along the target's own velocity the projectile aims
+    /// (0 = at the target, 1 = at the point the target reaches by the time the projectile does).
+    pub prediction_ratio: f32,
+    /// `bp_fSeekingConeDeg`: half angle of the cone, around the flight direction, a target must
+    /// lie in to be picked.
+    pub cone_deg: f32,
+    /// `bp_fSeekingAngVSDistRatio`: weight of the distance score against the angle score when two
+    /// candidates are compared (0 = angle only, 1 = distance only).
+    pub ang_vs_dist_ratio: f32,
+    /// `bp_fSeekingMaxDistance`: candidates farther than this are ignored.
+    pub max_distance: f32,
+    /// `bp_bSeekMoreTimes`: pick a new target after the first one is lost (otherwise the
+    /// projectile flies straight on once its target is gone or passed).
+    pub more_times: bool,
 }
 
 /// One launch, replication-friendly by itself: a client that receives this (and the same static
@@ -372,6 +405,19 @@ pub trait DamageTarget {
     /// Where the target is right now (area-damage distance, and the point a homing projectile
     /// steers towards).
     fn position(&self) -> Vec3;
+    /// How fast the target is moving, for a homing projectile's lead (`SeekParams::prediction_ratio`).
+    /// Zero by default: this engine's puppets are moved by their own AI step, not by a velocity
+    /// the projectile could read, so a target that does not say anything is taken as standing
+    /// still (**provisional**: the aim then points at where the target is, not where it is going).
+    fn velocity(&self) -> Vec3 {
+        Vec3::ZERO
+    }
+    /// Whether a projectile launched by the player may home in on this target (the original asks
+    /// the world info `CanBeEnemyToMyAlignment` with the projectile owner's alignment). `true` by
+    /// default.
+    fn is_enemy_of_player(&self) -> bool {
+        true
+    }
     /// Apply `hit`. A simplification of the original, which calls `InflictDamage` twice for a hit
     /// that is both the direct hit and within area-damage range — [`apply_explosion`] instead sums
     /// the two into one call. Returns whether this hit was fatal, for a caller that wants kill
@@ -468,6 +514,17 @@ pub fn apply_explosion(
     kills
 }
 
+/// The player as a homing candidate or target (the player is not a [`DamageTarget`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeekPoint {
+    /// Who this is (the player's own [`TargetId`]).
+    pub id: TargetId,
+    /// Where (the eye).
+    pub position: Vec3,
+    /// How fast it is moving.
+    pub velocity: Vec3,
+}
+
 /// One live projectile's mutable state. Not public: callers only ever see a [`ProjectileId`] plus
 /// [`ProjectileWorld`]'s own read accessors.
 #[derive(Clone, Copy, Debug)]
@@ -483,33 +540,19 @@ struct Projectile {
     bounces_left: u32,
     bounce_factor: f32,
     homing_target: Option<TargetId>,
+    /// `en_bTargetMissed`: the target was lost, passed or reached; no more steering unless the
+    /// class seeks more than once.
+    target_missed: bool,
+    /// `en_bBeenLookingTowardsTarget`: the flight direction has pointed at the target at least
+    /// once; pointing away afterwards means it has been passed.
+    looking_toward: bool,
+    /// The age at which the last target search ran (`en_tmLastSeekTime`).
+    last_seek_age: f32,
 }
 
 enum StepOutcome {
     Fly,
     Explode(Option<TargetId>),
-}
-
-/// Rotate unit vector `from` at most `max_angle` (radians, non-negative) towards `to` (need not be
-/// unit or non-zero), keeping `from`'s own length out of this function's concern (the caller
-/// rescales). A zero `to` or a `from`/`to` pair closer than `max_angle` already snaps straight to
-/// `to`'s direction; a `from` exactly opposite `to` turns around an arbitrary perpendicular axis
-/// (there is no unique shortest turn in that case, but turning *some* way is still correct).
-fn turn_towards(from: Vec3, to: Vec3, max_angle: f32) -> Vec3 {
-    let from_n = from.try_normalize().unwrap_or(Vec3::Y);
-    let Some(to_n) = to.try_normalize() else {
-        return from_n;
-    };
-    let cos_angle = from_n.dot(to_n).clamp(-1.0, 1.0);
-    let angle = cos_angle.acos();
-    if angle <= max_angle || angle < 1e-6 {
-        return to_n;
-    }
-    let axis = from_n
-        .cross(to_n)
-        .try_normalize()
-        .unwrap_or_else(|| from_n.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X));
-    Quat::from_axis_angle(axis, max_angle) * from_n
 }
 
 /// `v` reflected off a unit surface `normal` (the angle of incidence equals the angle of
@@ -526,6 +569,8 @@ fn reflect(v: Vec3, normal: Vec3) -> Vec3 {
 pub struct ProjectileWorld {
     next_id: u64,
     live: Vec<Projectile>,
+    /// The player, as a homing candidate/target ([`Self::set_player`]).
+    player: Option<SeekPoint>,
 }
 
 impl ProjectileWorld {
@@ -534,7 +579,15 @@ impl ProjectileWorld {
         Self {
             next_id: 0,
             live: Vec::new(),
+            player: None,
         }
+    }
+
+    /// Tell the world where the player is and how it moves (call once per tick before
+    /// [`Self::step`]). The player is not a [`DamageTarget`], but a homing projectile fired by a
+    /// puppet has to find it, and a homing projectile fired by the player must not pick it.
+    pub fn set_player(&mut self, player: Option<SeekPoint>) {
+        self.player = player;
     }
 
     /// How many projectiles are currently flying.
@@ -561,6 +614,15 @@ impl ProjectileWorld {
     /// `id`'s current velocity, or `None` once it has exploded (or never existed).
     pub fn velocity(&self, id: ProjectileId) -> Option<Vec3> {
         self.live.iter().find(|p| p.id == id).map(|p| p.velocity)
+    }
+
+    /// The target `id` is homing on right now (found by its own search or given at spawn), or
+    /// `None` (not homing, nothing found yet, or it exploded).
+    pub fn homing_target(&self, id: ProjectileId) -> Option<TargetId> {
+        self.live
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.homing_target)
     }
 
     /// Whether `id` is still flying.
@@ -593,35 +655,174 @@ impl ProjectileWorld {
             bounces_left: event.max_bounces,
             bounce_factor: event.bounce_factor.clamp(0.0, 1.0),
             homing_target: event.homing_target,
+            target_missed: false,
+            looking_toward: false,
+            last_seek_age: 0.0,
         });
         id
     }
 
-    fn resolve_homing(p: &mut Projectile, dt: f32, targets: &[&dyn DamageTarget]) {
+    /// `AcquireSeekTarget`: the best candidate of `candidates` for `p`, or `None`.
+    ///
+    /// A candidate counts when its direction from the projectile lies inside the seeking cone
+    /// around the current flight direction, it is no farther than `seek.max_distance`, and it is
+    /// not inside either of the two circles the projectile could turn on at its current speed and
+    /// turn rate (a target that tight cannot be reached). Its score is
+    /// `distance_score * ratio + (1 - ratio) * angle_score`, with the angle score 0 at the cone's
+    /// edge and 1 dead ahead, and the distance score 1 at the projectile and 0 at the maximum
+    /// distance; the highest score above zero wins, the first one on a tie.
+    fn acquire(p: &Projectile, candidates: &[SeekPoint]) -> Option<TargetId> {
+        let speed = p.velocity.length();
+        let forward = p.velocity.try_normalize().unwrap_or(Vec3::ZERO);
+        let seek = p.class.seek;
+        let cone_cos = seek.cone_deg.to_radians().cos();
+        let turn_rate = p.class.seeking_angular_velocity_deg.to_radians();
+        let turn_radius = if turn_rate > 0.0 {
+            speed / turn_rate
+        } else {
+            0.0
+        };
+        // The two turning circles lie sideways of the flight direction (the projectile's own
+        // right axis; for a straight-up or straight-down flight any horizontal axis will do).
+        let right = forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
+        let mut best: Option<(f32, TargetId)> = None;
+        for c in candidates {
+            let to = c.position - p.position;
+            let distance = to.length();
+            let cos = if distance > 0.0 {
+                to.dot(forward) / distance
+            } else {
+                1.0
+            };
+            if cos < cone_cos || distance > seek.max_distance {
+                continue;
+            }
+            if (p.position - right * turn_radius - c.position).length() < turn_radius
+                || (p.position + right * turn_radius - c.position).length() < turn_radius
+            {
+                continue;
+            }
+            let angle_score = if cos > cone_cos {
+                ((cos - cone_cos) / (1.0 - cone_cos)).min(1.0)
+            } else {
+                0.0
+            };
+            let distance_score = if distance > 0.0 {
+                if distance < seek.max_distance {
+                    (seek.max_distance - distance) / seek.max_distance
+                } else {
+                    0.0
+                }
+            } else {
+                1.0
+            };
+            let score = distance_score * seek.ang_vs_dist_ratio
+                + (1.0 - seek.ang_vs_dist_ratio) * angle_score;
+            if score > best.map_or(0.0, |b| b.0) {
+                best = Some((score, c.id));
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    /// `CBaseProjectileEntity::OnStep`, the homing half: keep, find or lose a target and turn the
+    /// velocity (speed unchanged) towards it by at most `dt * turn rate * ((1 - ratio) * fire
+    /// power + ratio)`. Does nothing for a class that does not home.
+    fn resolve_homing(
+        p: &mut Projectile,
+        dt: f32,
+        targets: &[&dyn DamageTarget],
+        player: Option<SeekPoint>,
+    ) {
         if !p.class.homing {
             return;
         }
-        let Some(target_pos) = p
-            .homing_target
-            .and_then(|id| targets.iter().find(|t| t.target_id() == id))
-            .map(|t| t.position())
-        else {
+        let lookup = |id: TargetId| -> Option<SeekPoint> {
+            targets
+                .iter()
+                .find(|t| t.target_id() == id)
+                .map(|t| SeekPoint {
+                    id,
+                    position: t.position(),
+                    velocity: t.velocity(),
+                })
+                .or_else(|| player.filter(|pl| pl.id == id))
+        };
+        // A target that is gone (a puppet that died is no longer in `targets`) is a missed one.
+        let mut target = p.homing_target.and_then(lookup);
+        if p.homing_target.is_some() && target.is_none() {
+            p.target_missed = true;
+        }
+        if p.target_missed && !p.class.seek.more_times {
+            return;
+        }
+        if target.is_none() {
+            if p.age - p.last_seek_age < p.class.seek.frequency {
+                return;
+            }
+            p.last_seek_age = p.age;
+            // The player's own shots look for hostile puppets; a puppet's shot looks for the
+            // player.
+            let candidates: Vec<SeekPoint> = match player {
+                Some(pl) if pl.id == p.owner => targets
+                    .iter()
+                    .filter(|t| t.target_id() != p.owner && t.is_enemy_of_player())
+                    .map(|t| SeekPoint {
+                        id: t.target_id(),
+                        position: t.position(),
+                        velocity: t.velocity(),
+                    })
+                    .collect(),
+                Some(pl) => vec![pl],
+                None => Vec::new(),
+            };
+            let Some(found) = Self::acquire(p, &candidates) else {
+                return;
+            };
+            p.homing_target = Some(found);
+            target = candidates.into_iter().find(|c| c.id == found);
+        }
+        let Some(target) = target else {
             return;
         };
-        let to_target = target_pos - p.position;
-        if to_target.length() <= p.class.stop_seeking_distance {
+        let speed = p.velocity.length();
+        if speed <= 1e-4 {
+            return;
+        }
+        let forward = p.velocity / speed;
+        // Aim ahead of a moving target by the time the projectile needs to get there, scaled by
+        // `bp_fSeekPredictionRatio`.
+        let lead = target.velocity * ((target.position - p.position).length() / speed);
+        let aim = target.position + lead * p.class.seek.prediction_ratio;
+        let to_aim = aim - p.position;
+        if to_aim.length() < p.class.stop_seeking_distance {
+            p.target_missed = true;
+            return;
+        }
+        let Some(wanted) = to_aim.try_normalize() else {
+            return;
+        };
+        let dot = wanted.dot(forward);
+        if dot >= 0.0 {
+            p.looking_toward = true;
+        } else if p.looking_toward {
+            p.target_missed = true;
             return;
         }
         let ratio = p.class.min_power_seeking_ratio;
-        let turn_rate_deg =
-            p.class.seeking_angular_velocity_deg * ((1.0 - ratio) * p.fire_power + ratio);
-        let max_angle = turn_rate_deg.max(0.0).to_radians() * dt;
-        let speed = p.velocity.length();
-        if speed <= 0.0 {
-            return;
-        }
-        let new_dir = turn_towards(p.velocity, to_target, max_angle);
-        p.velocity = new_dir * speed;
+        let turn = p.class.seeking_angular_velocity_deg.to_radians()
+            * dt
+            * ((1.0 - ratio) * p.fire_power + ratio);
+        p.velocity = if dot <= turn.cos() {
+            // Further off than one step can turn: rotate towards the aim by exactly one step.
+            let axis = wanted
+                .cross(forward)
+                .try_normalize()
+                .unwrap_or_else(|| forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X));
+            Quat::from_axis_angle(axis, -turn) * forward * speed
+        } else {
+            wanted * speed
+        };
     }
 
     fn step_one(
@@ -630,15 +831,18 @@ impl ProjectileWorld {
         world: &dyn SpatialQuery,
         gravity: Vec3,
         targets: &[&dyn DamageTarget],
+        player: Option<SeekPoint>,
     ) -> StepOutcome {
         p.age += dt;
-        Self::resolve_homing(p, dt, targets);
+        Self::resolve_homing(p, dt, targets, player);
         if p.class.falls_under_gravity {
             p.velocity += gravity * dt;
         }
         let delta = p.velocity * dt;
-        let ignoring_touches = p.age < p.class.dont_explode_period;
-        let hit = if ignoring_touches || delta == Vec3::ZERO {
+        // `bp_fDontExplodePeriod` only holds the *explosion* back: the body still collides, so a
+        // grenade thrown into a wall in its first second and a half bounces off it.
+        let too_young_to_explode = p.age < p.class.dont_explode_period;
+        let hit = if delta == Vec3::ZERO {
             None
         } else {
             let exclude = if p.age <= p.class.ignore_launcher_period {
@@ -660,10 +864,13 @@ impl ProjectileWorld {
                 .collider
                 .and_then(|c| targets.iter().find(|t| t.collider_id() == c))
                 .map(|t| t.target_id());
-            if p.class.explodes_on_first_touch || p.bounces_left == 0 {
+            let bursts = p.class.explodes_on_first_touch
+                || (touched.is_some() && p.class.explodes_on_puppets)
+                || p.bounces_left == 0;
+            if bursts && !too_young_to_explode {
                 return StepOutcome::Explode(touched);
             }
-            p.bounces_left -= 1;
+            p.bounces_left = p.bounces_left.saturating_sub(1);
             p.velocity = reflect(p.velocity, h.normal) * p.bounce_factor;
         } else {
             p.position += delta;
@@ -699,7 +906,8 @@ impl ProjectileWorld {
         let mut explosions = Vec::new();
         let mut i = 0;
         while i < self.live.len() {
-            let outcome = Self::step_one(&mut self.live[i], dt, world, gravity, targets);
+            let outcome =
+                Self::step_one(&mut self.live[i], dt, world, gravity, targets, self.player);
             match outcome {
                 StepOutcome::Fly => i += 1,
                 StepOutcome::Explode(direct_hit) => {

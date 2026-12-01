@@ -34,10 +34,12 @@
 //!     is the strongest owned weapon ([`STRENGTH_ORDER`]) whose ammunition can still afford one
 //!     shot ([`crate::weapon_data::Inventory::can_use`]).
 //!
+//! The Serious Bomb's fuse state is entered by [`PlayerWeapons::step`] through
+//! [`crate::weapon_state::WeaponMachine::begin_fuse`] once the bomb's shot has been paid (T09-015).
+//!
 //! ## What this does **not** model yet
 //!
-//! Dual wielding and combo weapons (T09-037); the Serious Bomb's fuse state is reachable only
-//! through [`crate::weapon_state::WeaponMachine::begin_fuse`], which nothing here calls; weapon
+//! Dual wielding and combo weapons (T09-037); weapon
 //! pickups actually granting ownership/ammunition in the world (a future task — this module only
 //! exposes [`PlayerWeapons::receive_weapon`] for whenever that lands); the chapter-restore "which
 //! weapon does a returning player hold" rule (`docs/re/chapter-restore-players.md`, also T01-114).
@@ -442,16 +444,29 @@ impl PlayerWeapons {
             && let Some(data) = cache.get(vfs, current)
         {
             let timing = data.timing;
+            let fuse = data.fuse_duration;
             let mut ammo = data.ammo_source(&mut self.ammo);
             let events = machine.step(dt, trigger_held, &timing, &mut ammo);
             for event in events {
-                if matches!(event, WeaponEvent::Fired { .. }) {
+                let fired = matches!(event, WeaponEvent::Fired { .. });
+                if fired {
                     self.last_any_fire = Some(self.clock);
                 }
                 out.push(InventoryEvent::Weapon {
                     weapon: current,
                     event,
                 });
+                // The Serious Bomb's shot starts a fuse instead of a recoil (`CSeriousBombWeaponEntity`'s
+                // `OnFire`, `docs/re/weapon-timing.md` section 5): the weapon cannot be switched
+                // away from until `WeaponEvent::FuseBurned`.
+                if fired && let Some(duration) = fuse {
+                    for fuse_event in machine.begin_fuse(duration) {
+                        out.push(InventoryEvent::Weapon {
+                            weapon: current,
+                            event: fuse_event,
+                        });
+                    }
+                }
             }
         }
 

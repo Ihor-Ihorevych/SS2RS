@@ -242,6 +242,7 @@ pub fn physical_bullet_class(shot: &BulletShot) -> ProjectileClass {
         ignore_launcher_period: 0.1,
         dont_explode_period: 0.0,
         explodes_on_first_touch: true,
+        explodes_on_puppets: true,
         direct_damage: Pair::flat(shot.damage_dealt()),
         area_damage: Pair::flat(0.0),
         damage_hotspot: Pair::flat(0.0),
@@ -252,6 +253,7 @@ pub fn physical_bullet_class(shot: &BulletShot) -> ProjectileClass {
         stop_seeking_distance: 0.0,
         seeking_angular_velocity_deg: 0.0,
         min_power_seeking_ratio: 0.0,
+        seek: crate::projectile::SeekParams::default(),
     }
 }
 
