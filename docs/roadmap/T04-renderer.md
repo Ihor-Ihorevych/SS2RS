@@ -44,7 +44,7 @@ Phase 2; until then keep quality tiers as plain settings and avoid designs that 
 - [ ] **T04-025** · Occlusion culling (HZB/software) optional, only if profiling shows need · `L` · `P3`
 
 ## Effects & post
-- [ ] **T04-013** · Particle renderer (CPU sim → GPU draw first; GPU sim later), `.pfx` features, sorting, budgets · `L` · `P1` · Deps: T02-024
+- [~] **T04-013** [INPRG @Ihor-Ihorevych/agent · branch `T04-013-particle-renderer-cpu-sim` · 2026-12-01] · Particle renderer (CPU sim → GPU draw first; GPU sim later), `.pfx` features, sorting, budgets · `L` · `P1` · Deps: T02-024
 - [ ] **T04-012** · Post: HDR target, tonemap, bloom, color grading, vignette, motion blur?, DOF? (as used per T01-044), quality tiers · `L` · `P1`
 - [x] **T04-029** · Anti-aliasing: MSAA (mobile-friendly), FXAA, optional TAA: `ss2_render_api::anti_aliasing` (`docs/ANTI_ALIASING.md`): the plan from the setting and the device's MSAA support with graceful degradation to a lower count and to FXAA, the TAA jitter, FXAA parameters and the render-target memory for each choice; **nothing draws it: no multisampled targets, resolve, FXAA shader or TAA history/motion vectors, and TAA has no setting** (T04-029b) · `M` · `P2`
 - [ ] **T04-029b** · Draw the anti-aliasing: read the device's MSAA support from wgpu, create the multisampled targets and the resolve, write the FXAA pass, TAA with motion vectors and a history buffer, a TAA setting, and measure MSAA against FXAA on a phone's tiled GPU · `M` · `P2` · Deps: T04-029, T04-001, T04-002, T04-012
