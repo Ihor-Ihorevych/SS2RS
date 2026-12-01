@@ -1300,3 +1300,51 @@ fn the_serious_bomb_kills_everything_once_its_fuse_runs_out() {
     );
     assert_eq!(session(&a).stats().kills, 3);
 }
+
+/// The sniper zoom in the app (T09-015): the right mouse button zooms the held sniper rifle in
+/// (the main view's field of view falls from its full value to a quarter of it over 0.8 s), the
+/// weapon model is hidden, and the next press zooms out again; with any other weapon the button
+/// does nothing.
+#[test]
+fn the_right_mouse_button_zooms_the_sniper_in_and_out() {
+    use ss2_game::weapon_data::AmmoKind;
+    let _dir = ss2_testkit::require_game_data!();
+    let mut a = app_holding(13, Some((AmmoKind::SniperBullets, 5)));
+    let fov = |a: &App| match session(a).rendered_camera(16.0 / 9.0).projection {
+        ss2_render_api::Projection::Perspective { fov_y, .. } => fov_y,
+        other => panic!("not a perspective camera: {other:?}"),
+    };
+    let right = |pressed| {
+        InputEvent::MouseButton {
+            button: MouseButton::Right,
+            pressed,
+        }
+        .into()
+    };
+    let full = fov(&a);
+    run_script(&mut a, [right(true), right(false)]);
+    run_script(&mut a, [ScriptStep::Frame, ScriptStep::Frame]);
+    let start = fov(&a);
+    assert!(
+        (start / full - 0.5).abs() < 0.02,
+        "the first step is half: {}",
+        start / full
+    );
+    run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 61));
+    let zoomed = fov(&a);
+    assert!(
+        (zoomed / full - 0.25).abs() < 0.005,
+        "fully zoomed is a quarter: {}",
+        zoomed / full
+    );
+    run_script(&mut a, [right(true), right(false)]);
+    run_script(&mut a, [ScriptStep::Frame, ScriptStep::Frame]);
+    assert!((fov(&a) / full - 1.0).abs() < 1e-4, "zoomed out again");
+
+    // Another weapon has no alternative fire.
+    let mut b = app_holding(6, Some((AmmoKind::Rockets, 5)));
+    let full = fov(&b);
+    run_script(&mut b, [right(true), right(false)]);
+    run_script(&mut b, std::iter::repeat_n(ScriptStep::Frame, 10));
+    assert_eq!(fov(&b), full);
+}

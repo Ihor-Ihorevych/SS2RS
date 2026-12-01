@@ -2131,3 +2131,42 @@ fn a_flame_that_touches_a_puppet_leaves_it_burning_for_five_a_second() {
         "total {total}"
     );
 }
+
+/// T09-015: a zoomed sniper bullet does four times the damage of an unzoomed one in single player
+/// (300 against 75), through the same shot path; other weapons ignore the zoom; the zoom narrows
+/// the rendered view by its multiplier.
+#[test]
+fn a_zoomed_sniper_bullet_hits_four_times_as_hard_and_the_view_narrows() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let lost = |zoomed: bool, weapon: u16| {
+        let mut s = session();
+        let cam = s.camera();
+        let id = spawn_test_puppet(&mut s, 5, cam.position + cam.forward() * 3.0);
+        s.gameplay.puppet_mut(id).unwrap().health = 5000.0;
+        let before = s.gameplay.puppet(id).unwrap().health;
+        if zoomed {
+            s.set_sniper_zoom(0.25, 4.0);
+        }
+        let mut none: [&mut dyn DamageTarget; 0] = [];
+        s.fire_weapon_shot(weapon, 0.0, 1, false, &vfs, &mut none)
+            .unwrap();
+        before - s.gameplay.puppet(id).map_or(before, |p| p.health)
+    };
+    let plain = lost(false, 13);
+    let zoomed = lost(true, 13);
+    assert!(plain > 0.0, "the bullet hit");
+    assert_eq!(zoomed, plain * 4.0, "{plain} -> {zoomed}");
+    assert_eq!(lost(true, 12), lost(false, 12), "the Colt ignores the zoom");
+
+    let mut s = session();
+    let fov = |s: &PlaySession| match s.rendered_camera(16.0 / 9.0).projection {
+        Projection::Perspective { fov_y, .. } => fov_y,
+        other => panic!("{other:?}"),
+    };
+    let full = fov(&s);
+    s.set_sniper_zoom(0.25, 4.0);
+    assert!((fov(&s) - full * 0.25).abs() < 1e-5);
+    s.set_sniper_zoom(f32::NAN, 0.0);
+    assert_eq!(fov(&s), full, "garbage is read as not zoomed");
+}
