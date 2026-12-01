@@ -1,0 +1,672 @@
+//! The puppet's hull and its sweep (roadmap T09-130): what keeps a walking puppet out of the
+//! level's walls, props and closed doors.
+//!
+//! **What the original does.** A legged puppet is a rigid body of the engine's physics: its
+//! default mechanism (a named template of its model's `CMechanismTemplateHolder`) has one root part
+//! with one primitive hull, a capsule for the legged puppets read (`docs/re/wld-geometry.md`: type
+//! 2, the two floats are the full diameter and the full length), and every hull collides with every
+//! other (`docs/re/wld-physics.md`: the retail build populates no category table, so the walls, the
+//! props, the doors and the other puppets all stop it). The step, the slope and the ground are the
+//! solver's business ([`crate::ground`]).
+//!
+//! **What this module is.** There is no solver here: puppets move kinematically. [`Hull`] is the
+//! capsule read from the model (the **size comes from the data**), and [`slide`] is a
+//! **kinematic stand-in** that reproduces the outcome of that collision: the move is swept with
+//! the capsule against everything the physics world holds except the puppets
+//! ([`PUPPET_LAYER`]), stops at the first thing it touches and slides along it for the rest of the
+//! move (up to four contacts), the way the barrier fields keep a puppet out
+//! ([`crate::entities::BarrierSet::constrain`]) and the player's walker meets a wall.
+//!
+//! **Stand-ins, labelled.**
+//!
+//! - The swept capsule does not start at the feet: its lowest point is the puppet's step-up height
+//!   plus [`LIFT`], at most half the hull's height (the records' step-up of 2 m is more than most
+//!   enemies are tall), because what is lower is a stair or a kerb that [`crate::ground`] climbs (the
+//!   physics' own step handling is not reproduced); the capsule's top is the hull's top, a band
+//!   at least [`MIN_BAND`] tall is kept, and the radius is at most half the band's height (a hull
+//!   wider than that, a lizard 2.7 m across and 2 m tall, is swept as narrow as the band is tall).
+//! - The hull is **upright** whatever the template says: a part turned on its side gets the same
+//!   radius and the vertical extent of the turned shape's bounding box.
+//! - **The mesh wins over the level's static collision for a puppet that walks one of its routes.**
+//!   The 48 meshes were baked from rays and cover places the collision fills (a rock a route
+//!   crosses, the foot of a bank, a doorway under a lintel lower than the hull, a door that opens in
+//!   the original): the ray version of T09-125 stopped 20% of the retail route pairs on them, and
+//!   the hull does too (the measured causes are in the PR and in `tests/navigation_levels.rs`). A
+//!   puppet whose mover is the navigation mover ([`crate::ground::Walls::statics`] false) is
+//!   therefore stopped by props, doors, barrier fields and other puppets, not by the static level;
+//!   every other puppet (a chaser, a patrol, a puppet in a level without a mesh) is stopped by all of
+//!   them. Where a route crosses the static collision the puppet overlaps it.
+//! - A hit whose normal is vertical (a floor, a ceiling seen edge-on) does not stop a move: the
+//!   floor is [`crate::ground`]'s.
+//! - Dead puppets, items and fliers are not obstacles; the other puppets are handled by
+//!   [`Crowd`], not by the sweep.
+//!
+//! Sim-safe: deterministic, no clock, no hash maps.
+
+use ss2_core::math::Vec3;
+use ss2_meta::{Container, Value};
+use ss2_physics::query::{QueryFilter, Shape, SpatialQuery};
+use ss2_physics::spatial::Layers;
+
+/// The physics layer of a puppet's own collider (shots hit it, a puppet's sweep skips it: the
+/// other puppets are the [`Crowd`]'s business).
+pub const PUPPET_LAYER: Layers = Layers(1 << 2);
+
+/// The sweep stops this far from what it touched, metres.
+pub const SKIN: f32 = 0.005;
+/// The lowest point of the swept capsule is this far above the puppet's step-up height, metres.
+pub const LIFT: f32 = 0.05;
+/// The least height the swept capsule keeps, metres.
+pub const MIN_BAND: f32 = 0.3;
+/// Contacts one move slides along before the rest of it is given up.
+pub const MAX_SLIDES: usize = 4;
+/// A move shorter than this, metres, is not swept.
+const MIN_MOVE: f32 = 1e-5;
+/// A hit whose normal is more vertical than this does not stop a move (a floor or a ceiling).
+const VERTICAL_NORMAL: f32 = 0.9;
+
+/// A puppet's hull: an upright capsule round the vertical axis through its feet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hull {
+    /// The capsule's radius, metres.
+    pub radius: f32,
+    /// The lowest point above the feet, metres.
+    pub bottom: f32,
+    /// The highest point above the feet, metres.
+    pub top: f32,
+}
+
+impl Hull {
+    /// The hull of a puppet whose model could not be read (**stand-in**: 0.45 m round and 2.1 m
+    /// tall, the size of the human enemies' hulls: the barbarian's is 0.50 and 2.11).
+    pub const STAND_IN: Self = Self {
+        radius: 0.45,
+        bottom: 0.0,
+        top: 2.1,
+    };
+
+    /// The hull of the default mechanism of the model file `bytes`: the primitive hulls of the
+    /// parts of the mechanism template named `Default` (the first template when none is), merged
+    /// into one upright capsule (module docs). The template list is the model's own or, when the
+    /// model names an external `.mch` file for it, that file's (`read` fetches a file by its
+    /// path). `None` when the model has no readable template.
+    #[must_use]
+    pub fn from_model(bytes: &[u8], read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<Self> {
+        if let Some(hull) = Self::from_template_bytes(bytes) {
+            return Some(hull);
+        }
+        let container = Container::parse(bytes).ok()?;
+        let external = container.external_objects.iter().find(|e| {
+            container.external_type_name(e.type_id) == Some("CMechanismTemplateHolder")
+        })?;
+        let path = container
+            .files
+            .get(external.file_ref as usize)?
+            .path
+            .to_string();
+        Self::from_template_bytes(&read(&path)?)
+    }
+
+    /// [`Self::from_model`] without the external file: a file (a model or a `.mch`) that holds the
+    /// template list itself.
+    #[must_use]
+    pub fn from_template_bytes(bytes: &[u8]) -> Option<Self> {
+        let container = Container::parse(bytes).ok()?;
+        let decoded = container.decode_objects().ok()?;
+        let named = |id: u32| container.ident(id);
+        let holder = decoded
+            .objects
+            .iter()
+            .find(|o| decoded.types.type_name(o.type_id) == Some("CMechanismTemplateHolder"))?;
+        let Value::Struct(holder) = &holder.value else {
+            return None;
+        };
+        // The template list is the holder's own last member.
+        let Value::List(templates) = holder.values.last()? else {
+            return None;
+        };
+        let mut chosen = None;
+        for template in templates {
+            let object = decoded.object(template.as_ref_id()?)?;
+            let Value::Struct(s) = &object.value else {
+                continue;
+            };
+            let name = match s.values.first() {
+                Some(Value::Ident(id)) => named(*id),
+                _ => None,
+            };
+            if chosen.is_none() || name == Some("Default") {
+                chosen = Some(s);
+            }
+            if name == Some("Default") {
+                break;
+            }
+        }
+        let root = chosen?.values.get(2)?.as_struct()?;
+        let mut bounds = Bounds::default();
+        collect(&decoded, root, &Placement::IDENTITY, &mut bounds, 0)?;
+        bounds.hull()
+    }
+
+    /// The capsule the sweep casts for a puppet at `feet` with step-up height `step_up`: its centre,
+    /// half the length of its straight part and its radius. `band` is the most it may stand tall
+    /// above its lowest point ([`LIFT`] over the step-up height): [`f32::MAX`] for the whole hull,
+    /// [`MIN_BAND`] for the part that goes under a ceiling lower than the hull.
+    #[must_use]
+    pub fn probe(&self, feet: Vec3, step_up: f32, band: f32) -> (Vec3, f32, f32) {
+        let lowest = self.bottom.max(step_up.min(0.5 * (self.top - self.bottom))) + LIFT;
+        let top = self
+            .top
+            .max(lowest + MIN_BAND)
+            .min(lowest + band.max(MIN_BAND));
+        // The capsule stays inside its band: a hull wider than the band is tall is swept with a
+        // radius of half the band (a round-bottomed capsule that is wider than it is tall would
+        // dip under the band and scrape the terrain the floor follows).
+        let radius = self.radius.min(0.5 * (top - lowest));
+        let straight = (top - lowest - 2.0 * radius).max(0.0);
+        (
+            Vec3::new(feet.x, feet.y + (lowest + top) * 0.5, feet.z),
+            straight * 0.5,
+            radius,
+        )
+    }
+}
+
+/// A rotation (a unit quaternion, x y z w) and a translation.
+#[derive(Clone, Copy, Debug)]
+struct Placement {
+    rotation: [f32; 4],
+    translation: Vec3,
+}
+
+impl Placement {
+    const IDENTITY: Self = Self {
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        translation: Vec3::ZERO,
+    };
+
+    fn of(value: &Value) -> Option<Self> {
+        let both = value.as_struct()?;
+        let floats = |v: &Value| -> Option<Vec<f32>> {
+            v.as_struct()?
+                .values
+                .iter()
+                .map(|f| f.as_f64().map(|f| f as f32))
+                .collect()
+        };
+        let q = floats(both.values.first()?)?;
+        let t = floats(both.values.get(1)?)?;
+        if q.len() != 4 || t.len() != 3 {
+            return None;
+        }
+        Some(Self {
+            rotation: [q[0], q[1], q[2], q[3]],
+            translation: Vec3::new(t[0], t[1], t[2]),
+        })
+    }
+
+    fn rotate(&self, v: Vec3) -> Vec3 {
+        let [x, y, z, w] = self.rotation;
+        let q = Vec3::new(x, y, z);
+        let t = q.cross(v) * 2.0;
+        v + t * w + q.cross(t)
+    }
+
+    /// This placement, then `inner` inside it.
+    fn then(&self, inner: &Self) -> Self {
+        let [ax, ay, az, aw] = self.rotation;
+        let [bx, by, bz, bw] = inner.rotation;
+        Self {
+            rotation: [
+                aw * bx + ax * bw + ay * bz - az * by,
+                aw * by - ax * bz + ay * bw + az * bx,
+                aw * bz + ax * by - ay * bx + az * bw,
+                aw * bw - ax * bx - ay * by - az * bz,
+            ],
+            translation: self.translation + self.rotate(inner.translation),
+        }
+    }
+}
+
+/// The hulls of a mechanism part, added to `bounds`; a part with none of its own gives its
+/// children's (the legs and the trunk of a mech: a part with its own hull is the body, the parts
+/// under it are limbs that follow the bones). `None` when the part is not a part. A part is
+/// `(name, placement, body, joint, hulls, children, ...)`.
+fn collect(
+    decoded: &ss2_meta::Decoded,
+    part: &ss2_meta::Struct,
+    parent: &Placement,
+    bounds: &mut Bounds,
+    depth: usize,
+) -> Option<()> {
+    let place = parent.then(&Placement::of(part.values.get(1)?)?);
+    let mut own_hulls = false;
+    if let Value::List(hulls) = part.values.get(4)? {
+        own_hulls = !hulls.is_empty();
+        for entry in hulls {
+            let entry = entry.as_struct()?;
+            let Some(object) = entry
+                .values
+                .get(3)
+                .and_then(Value::as_ref_id)
+                .and_then(|id| decoded.object(id))
+            else {
+                continue;
+            };
+            let Value::Struct(hull) = &object.value else {
+                continue;
+            };
+            let own = Placement::of(hull.values.first()?)?;
+            let desc = hull.values.get(2)?.as_struct()?;
+            let kind = desc.values.first().and_then(Value::as_i64)?;
+            let float = |i: usize| desc.values.get(i).and_then(Value::as_f64).map(|v| v as f32);
+            bounds.add(&place.then(&own), kind, float(1)?, float(2)?, float(3)?);
+        }
+    }
+    if depth < 8
+        && !own_hulls
+        && let Some(Value::List(children)) = part.values.get(5)
+    {
+        for child in children {
+            if let Some(child) = child.as_struct() {
+                collect(decoded, child, &place, bounds, depth + 1)?;
+            }
+        }
+    }
+    Some(())
+}
+
+/// The box round the hulls read so far, and the widest radius.
+#[derive(Clone, Copy, Debug)]
+struct Bounds {
+    low: f32,
+    high: f32,
+    radius: f32,
+}
+
+impl Default for Bounds {
+    fn default() -> Self {
+        Self {
+            low: f32::MAX,
+            high: f32::MIN,
+            radius: 0.0,
+        }
+    }
+}
+
+impl Bounds {
+    /// Add a primitive of `kind` (0 sphere, 1 box, 2 capsule, 3 cylinder: `docs/re/wld-geometry.md`;
+    /// the three floats are full sizes) at `at`.
+    fn add(&mut self, at: &Placement, kind: i64, a: f32, b: f32, c: f32) {
+        let up = at.rotate(Vec3::Y);
+        let flat = |v: Vec3| v.x.hypot(v.z);
+        // How far the shape reaches from its own centre vertically, and its radius round the
+        // vertical axis (module docs: a shape on its side keeps its vertical extent and its own
+        // cross-section as the radius, its length is left out).
+        let (vertical, round) = match kind {
+            // A sphere's first float is its diameter.
+            0 => (a * 0.5, a * 0.5),
+            // A box: its width, height and depth.
+            1 => {
+                let (hx, hy, hz) = (a * 0.5, b * 0.5, c * 0.5);
+                let axes = [(hx, at.rotate(Vec3::X)), (hy, up), (hz, at.rotate(Vec3::Z))];
+                (
+                    axes.iter().map(|(h, u)| h * u.y.abs()).sum(),
+                    (hx + hz) * 0.5,
+                )
+            }
+            // A capsule or a cylinder: the diameter and the full length along its own up axis.
+            _ => {
+                let radius = a * 0.5;
+                let straight = (b * 0.5 - radius).max(0.0);
+                (straight * up.y.abs() + radius, radius)
+            }
+        };
+        self.low = self.low.min(at.translation.y - vertical);
+        self.high = self.high.max(at.translation.y + vertical);
+        self.radius = self.radius.max(flat(at.translation) + round);
+    }
+
+    fn hull(&self) -> Option<Hull> {
+        if self.radius.is_nan() || self.radius <= 0.0 || self.high.is_nan() || self.high <= self.low
+        {
+            return None;
+        }
+        Some(Hull {
+            radius: self.radius,
+            bottom: self.low,
+            top: self.high,
+        })
+    }
+}
+
+/// What a swept move came to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slide {
+    /// The horizontal move that is allowed.
+    pub delta: Vec3,
+    /// Whether something stopped or bent it.
+    pub blocked: bool,
+    /// The horizontal unit normal of the first thing that stopped it.
+    pub normal: Option<Vec3>,
+}
+
+fn filter(statics: bool) -> QueryFilter {
+    QueryFilter {
+        mask: Layers(!PUPPET_LAYER.0),
+        statics,
+        ..QueryFilter::default()
+    }
+}
+
+/// Where a horizontal move `flat` of the puppet at `feet` ends against what the physics world
+/// holds, with `hull`'s capsule above the step-up height `step_up` (module docs): the move
+/// itself when nothing is in the way, else the move up to the first contact and the rest slid along
+/// it, up to [`MAX_SLIDES`] contacts. A puppet that starts inside something may move away from it.
+/// `walls.statics` false leaves the level's static collision out (module docs).
+pub fn slide<S: SpatialQuery + ?Sized>(
+    physics: &S,
+    hull: &Hull,
+    step_up: f32,
+    feet: Vec3,
+    flat: Vec3,
+    statics: bool,
+) -> Slide {
+    let flat = Vec3::new(flat.x, 0.0, flat.z);
+    if flat.length() < MIN_MOVE || !flat.is_finite() || !feet.is_finite() {
+        return Slide {
+            delta: flat,
+            blocked: false,
+            normal: None,
+        };
+    }
+    let filter = filter(statics);
+    let mut at = feet;
+    let mut rest = flat;
+    let mut first = None;
+    for _ in 0..MAX_SLIDES {
+        let length = rest.length();
+        if length < MIN_MOVE {
+            break;
+        }
+        // A floor or a ceiling is no wall: the hull's upper part under a ceiling lower than it is
+        // left out, the part above the step goes on.
+        let mut found = None;
+        for band in [f32::MAX, MIN_BAND] {
+            let (centre, half_height, radius) = hull.probe(at, step_up, band);
+            let cast = physics.shapecast(
+                &Shape::Capsule {
+                    half_height,
+                    radius,
+                },
+                centre,
+                rest,
+                &filter,
+            );
+            match cast {
+                Ok(Some(hit)) if hit.normal.y.abs() > VERTICAL_NORMAL => continue,
+                other => {
+                    found = Some(other);
+                    break;
+                }
+            }
+        }
+        let Some(Ok(Some(hit))) = found else {
+            at += rest;
+            break;
+        };
+        let Some(normal) = Vec3::new(hit.normal.x, 0.0, hit.normal.z).try_normalize() else {
+            at += rest;
+            break;
+        };
+        let into = rest.dot(normal);
+        if hit.started_overlapping && into >= 0.0 {
+            // Already inside, and leaving: let it.
+            at += rest;
+            break;
+        }
+        first = first.or(Some(normal));
+        let travel = if hit.started_overlapping {
+            0.0
+        } else {
+            (hit.distance - SKIN).clamp(0.0, length)
+        };
+        let direction = rest / length;
+        at += direction * travel;
+        let left = rest - direction * travel;
+        let into = left.dot(normal);
+        rest = left - normal * into.min(0.0);
+    }
+    let delta = Vec3::new(at.x - feet.x, 0.0, at.z - feet.z);
+    Slide {
+        delta,
+        blocked: first.is_some(),
+        normal: first,
+    }
+}
+
+/// Whether the hull at `feet` overlaps anything but the puppets and the floor: its swept capsule
+/// (module docs, `band` as in [`Hull::probe`]) shrunk by `shrink` metres. `None` when the physics world cannot answer.
+pub fn overlaps<S: SpatialQuery + ?Sized>(
+    physics: &S,
+    hull: &Hull,
+    step_up: f32,
+    band: f32,
+    feet: Vec3,
+    shrink: f32,
+) -> Option<bool> {
+    let (centre, half_height, radius) = hull.probe(feet, step_up, band);
+    let mut out = Vec::new();
+    physics
+        .overlap(
+            &Shape::Capsule {
+                half_height,
+                radius: (radius - shrink).max(0.0),
+            },
+            centre,
+            &filter(true),
+            &mut out,
+        )
+        .ok()?;
+    Some(!out.is_empty())
+}
+
+/// The body of a puppet or a player as the [`Crowd`] sees it: an upright cylinder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Body {
+    /// Where its feet are.
+    pub feet: Vec3,
+    /// Its radius.
+    pub radius: f32,
+    /// Its lowest point above the feet.
+    pub bottom: f32,
+    /// Its highest point above the feet.
+    pub top: f32,
+}
+
+/// A player's body for the crowd: the walker's own capsule (`ss2_physics::controller::WalkConfig`,
+/// provisional).
+pub const PLAYER_RADIUS: f32 = 0.4;
+/// The height of the player's body for the crowd, metres.
+pub const PLAYER_HEIGHT: f32 = 1.8;
+/// How much of the sum of two radii two bodies keep apart (**stand-in**: the original's hulls touch
+/// at the full sum, a kinematic puppet that is pushed against a crowd would jam).
+pub const CROWD_SPACING: f32 = 0.85;
+/// The cell size of the crowd's grid, metres.
+const CELL: f32 = 2.0;
+/// How much of an overlap a body that stands inside another is pushed out in one tick.
+const SEPARATE_SHARE: f32 = 0.25;
+
+/// The bodies that keep each other out: a grid of the puppets as they stood when the tick began,
+/// their live positions, and the players. Broad phase by cell, so a horde costs what its
+/// neighbours cost. Puppets are added first, then the players.
+#[derive(Clone, Debug, Default)]
+pub struct Crowd {
+    bodies: Vec<Body>,
+    /// Each body's id, in the order of `bodies` (a player's is `u64::MAX`).
+    ids: Vec<u64>,
+    /// The slot of each puppet's id.
+    slots: std::collections::BTreeMap<u64, u32>,
+    /// The cell of each puppet when the tick began.
+    cells: std::collections::BTreeMap<(i32, i32), Vec<u32>>,
+    /// How many of the bodies are puppets (the rest are players).
+    players_from: usize,
+    /// The widest body's radius.
+    widest: f32,
+}
+
+fn cell_of(x: f32, z: f32) -> (i32, i32) {
+    ((x / CELL).floor() as i32, (z / CELL).floor() as i32)
+}
+
+impl Crowd {
+    /// An empty crowd.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Add puppet `id` (before any player).
+    pub fn add_puppet(&mut self, id: u64, body: Body) {
+        let slot = self.bodies.len() as u32;
+        self.cells
+            .entry(cell_of(body.feet.x, body.feet.z))
+            .or_default()
+            .push(slot);
+        self.slots.insert(id, slot);
+        self.bodies.push(body);
+        self.ids.push(id);
+        self.players_from = self.bodies.len();
+        self.widest = self.widest.max(body.radius);
+    }
+
+    /// Add a player standing at `feet`.
+    pub fn add_player(&mut self, feet: Vec3) {
+        self.bodies.push(Body {
+            feet,
+            radius: PLAYER_RADIUS,
+            bottom: 0.0,
+            top: PLAYER_HEIGHT,
+        });
+        self.ids.push(u64::MAX);
+    }
+
+    /// How many bodies the crowd holds.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.bodies.len()
+    }
+
+    /// Whether the crowd holds nobody.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bodies.is_empty()
+    }
+
+    /// Puppet `id` stands at `feet` now (call it after the puppet moved).
+    pub fn moved(&mut self, id: u64, feet: Vec3) {
+        if let Some(&slot) = self.slots.get(&id) {
+            self.bodies[slot as usize].feet = feet;
+        }
+    }
+
+    /// Where body `me` (puppet `id`) ends when it moves from `from` to `to`: it does not get closer
+    /// than [`CROWD_SPACING`] times the sum of the radii to any body whose height overlaps its own
+    /// (it slides along the one it meets), and a body that already stands inside another is pushed
+    /// out a share of the overlap a tick. Returns `to` when nobody is near.
+    #[must_use]
+    pub fn constrain(&self, id: u64, me: &Body, from: Vec3, to: Vec3) -> Vec3 {
+        // Bodies as far as both radii (spacing included) and a moved puppet's drift away.
+        let reach = (me.radius + self.widest) * CROWD_SPACING + 0.5;
+        let lo = cell_of(from.x.min(to.x) - reach, from.z.min(to.z) - reach);
+        let hi = cell_of(from.x.max(to.x) + reach, from.z.max(to.z) + reach);
+        let mut near: Vec<u32> = Vec::new();
+        for cx in lo.0..=hi.0 {
+            for cz in lo.1..=hi.1 {
+                if let Some(members) = self.cells.get(&(cx, cz)) {
+                    near.extend(
+                        members
+                            .iter()
+                            .copied()
+                            .filter(|&s| self.ids[s as usize] != id),
+                    );
+                }
+            }
+        }
+        near.extend(self.players_from as u32..self.bodies.len() as u32);
+        let mut target = to;
+        // Sliding along one body may push into the next: a few passes settle a small crowd.
+        for _ in 0..3 {
+            let before = target;
+            for &slot in &near {
+                target = self.keep_out(
+                    &self.bodies[slot as usize],
+                    self.ids[slot as usize],
+                    me,
+                    id,
+                    from,
+                    target,
+                );
+            }
+            if target == before {
+                break;
+            }
+        }
+        target
+    }
+
+    fn keep_out(
+        &self,
+        other: &Body,
+        other_id: u64,
+        me: &Body,
+        id: u64,
+        from: Vec3,
+        target: Vec3,
+    ) -> Vec3 {
+        let low = me.feet.y + me.bottom;
+        let high = me.feet.y + me.top;
+        if other.feet.y + other.top <= low || other.feet.y + other.bottom >= high {
+            return target;
+        }
+        let spacing = (me.radius + other.radius) * CROWD_SPACING;
+        let (tx, tz) = (target.x - other.feet.x, target.z - other.feet.z);
+        let (ox, oz) = (from.x - other.feet.x, from.z - other.feet.z);
+        let limit = spacing * spacing;
+        if tx * tx + tz * tz >= limit && ox * ox + oz * oz >= limit {
+            return target;
+        }
+        let before = ox.hypot(oz);
+        let away = if before > 1e-4 {
+            Vec3::new(ox / before, 0.0, oz / before)
+        } else {
+            // On top of each other: a fixed direction from the two ids.
+            let a = (id ^ other_id).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let angle = (a >> 40) as f32 / (1u64 << 24) as f32 * std::f32::consts::TAU;
+            Vec3::new(angle.cos(), 0.0, angle.sin())
+        };
+        let step = Vec3::new(target.x - from.x, 0.0, target.z - from.z);
+        let into = step.dot(away);
+        let along = if into < 0.0 { step - away * into } else { step };
+        let push = if before < spacing {
+            (spacing - before) * SEPARATE_SHARE
+        } else {
+            0.0
+        };
+        let mut next = from + along + away * push;
+        if before >= spacing {
+            // It came in from outside: the slide keeps the spacing.
+            let (nx, nz) = (next.x - other.feet.x, next.z - other.feet.z);
+            let n = nx.hypot(nz);
+            if n < spacing && n > 1e-5 {
+                next.x = other.feet.x + nx / n * spacing;
+                next.z = other.feet.z + nz / n * spacing;
+            }
+        }
+        Vec3::new(next.x, target.y, next.z)
+    }
+}
+
+#[cfg(test)]
+#[path = "hull_tests.rs"]
+mod tests;

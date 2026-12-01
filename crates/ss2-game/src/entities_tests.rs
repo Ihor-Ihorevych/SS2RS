@@ -2314,13 +2314,26 @@ fn two_hundred_puppets_plan_within_the_path_budget_and_all_arrive() {
     // foe past its edge) and so plans; the budget spread the plans over many ticks.
     assert!(planned > 100, "only {planned} puppets planned");
     assert!(last_tick_with_a_plan > 10, "the plans were not spread");
-    for id in &ids {
-        let p = world.puppet(*id).unwrap().position;
-        assert!(
-            horizontal(p, foe[0]) <= profile.attack_range + 1.5,
-            "{id:?} stopped at {p:?}"
-        );
+    // T09-130: the puppets are bodies now (they keep out of each other, `crate::hull::Crowd`), so
+    // 200 of them cannot all stand within the attack range of one point: the ones in front pack
+    // into a disc round it (bodies 0.85 m apart: about 6.3 m across the radius) and the rest
+    // queue behind them in the ring's corridor.
+    let spots: Vec<Vec3> = ids
+        .iter()
+        .map(|id| world.puppet(*id).unwrap().position)
+        .collect();
+    let near = spots
+        .iter()
+        .filter(|p| horizontal(**p, foe[0]) <= profile.attack_range + 1.5 + 7.5)
+        .count();
+    assert!(near >= 150, "only {near} of 200 reached the foe's crowd");
+    let mut closest = f32::MAX;
+    for (i, a) in spots.iter().enumerate() {
+        for b in &spots[i + 1..] {
+            closest = closest.min(horizontal(*a, *b));
+        }
     }
+    assert!(closest > 0.5, "two puppets stand {closest} m apart");
 }
 
 // ---- T09-046: tactics and patrols in `think_ai` ------------------------------------------------
@@ -5439,6 +5452,7 @@ fn a_puppet_made_later_is_equipped_from_the_resolution_cache() {
             motion: None,
             clips: None,
             death: None,
+            hull: None,
         },
     );
     let mut copy = world.build_puppet_runtime(id);

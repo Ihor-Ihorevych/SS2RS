@@ -16,11 +16,12 @@
 use ss2_core::math::Vec3;
 use ss2_game::ai::AiProfile;
 use ss2_game::entities::GameplayWorld;
+use ss2_game::hull::{self, Hull};
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{QueryFilter, QueryWorld, SpatialQuery};
 use ss2_sim::model::Transform;
 use ss2_sim::record::{MemberKey, Record, RecordValue};
-use ss2_vfs::Vfs;
+use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::collision::build_static;
 use ss2_world::load::{LoadOptions, load_level};
 use ss2_world::nav::NavGraph;
@@ -29,6 +30,18 @@ const DT: f32 = 1.0 / 60.0;
 /// Kleer's own step limits (`ma_fStepUpHeight2`, `ma_fStepDownHeight`).
 const UP: f32 = 2.0;
 const DOWN: f32 = 8.0;
+
+/// The hull of the puppet whose parameter file is `params` (read from its model's default
+/// mechanism, `Hull::from_model`), the stand-in's when it has none.
+fn hull_of(vfs: &dyn Vfs, params: Option<&str>) -> Hull {
+    params
+        .and_then(|params| {
+            let model = ss2_game::model_clips::puppet_model_path(vfs, params)?;
+            let bytes = vfs.read(&VfsPath::new(&model).ok()?).ok()?;
+            Hull::from_model(&bytes, &|file| vfs.read(&VfsPath::new(file).ok()?).ok())
+        })
+        .unwrap_or(Hull::STAND_IN)
+}
 
 fn horizontal(a: Vec3, b: Vec3) -> f32 {
     Vec3::new(a.x - b.x, 0.0, a.z - b.z).length()
@@ -61,8 +74,66 @@ fn puppet_record(id: u32, at: Vec3, navigation: bool) -> Record {
     record
 }
 
+/// How deep the puppets' hulls stood in the level's static collision.
+#[derive(Default)]
+struct Penetration {
+    walks: usize,
+    /// Walks whose puppet was placed inside geometry (left out of the rest).
+    started_inside: usize,
+    /// Walks with a tick more than 2 cm inside.
+    inside: usize,
+    /// Walks with a tick more than 10 cm inside.
+    deep: usize,
+    worst: f32,
+    /// Ticks in all, and the ticks more than 2 cm inside.
+    ticks: u64,
+    inside_ticks: u64,
+}
+
+impl Penetration {
+    fn note(&mut self, walk: &Walk, level: &str, kind: &str, from: Vec3, goal: Vec3) {
+        self.walks += 1;
+        if walk.started_inside {
+            self.started_inside += 1;
+            return;
+        }
+        self.ticks += u64::from(walk.ticks);
+        self.inside_ticks += u64::from(walk.inside_ticks);
+        self.inside += usize::from(walk.inside_ticks > 0);
+        self.worst = self.worst.max(walk.worst_depth);
+        if walk.worst_depth > 0.1 {
+            self.deep += 1;
+            eprintln!(
+                "  inside geometry ({kind}): {level} from {from:?} to {goal:?}: worst depth {:.2} m, {} ticks inside, {}",
+                walk.worst_depth, walk.inside_ticks, walk.end
+            );
+        }
+    }
+
+    fn line(&self) -> String {
+        format!(
+            "{} walks, {} placed inside geometry (left out); of the others {} had the hull more than 2 cm inside at some tick ({} more than 10 cm), {:.2}% of the {} ticks; worst depth {:.2} m",
+            self.walks,
+            self.started_inside,
+            self.inside,
+            self.deep,
+            100.0 * self.inside_ticks as f64 / self.ticks.max(1) as f64,
+            self.ticks,
+            self.worst
+        )
+    }
+}
+
 struct Walk {
     end: String,
+    /// The deepest the puppet's hull stood in the level's static collision, metres, in the ticks
+    /// after its first (a puppet that is placed inside a decoration may stay in it); 0 when the
+    /// swept capsule never overlapped by more than 2 cm.
+    worst_depth: f32,
+    /// Whether the puppet's hull overlapped the collision where it was placed.
+    started_inside: bool,
+    /// Ticks the hull overlapped the collision by more than 2 cm.
+    inside_ticks: u32,
     heights: Heights,
     arrived_at: Option<f32>,
     walked: f32,
@@ -114,9 +185,46 @@ impl Heights {
     }
 }
 
+/// How deep the hull stands in a wall of the level's static collision at `at`: 0 when it only
+/// touches (up to 2 cm) or overlaps a floor or a ceiling (a puppet goes under a ceiling lower than
+/// its hull and steps over what is below its step, `ss2_game::hull` docs), else the smallest of a
+/// few shrinks of its radius that clears it (so "0.1" means between 2 and 10 cm).
+fn depth_of(physics: &QueryWorld, hull: &Hull, at: Vec3) -> f32 {
+    let mut depth = hull.radius;
+    for shrink in [0.02_f32, 0.1, 0.25, 0.5] {
+        if hull::overlaps(physics, hull, UP, hull::MIN_BAND, at, shrink) != Some(true) {
+            depth = if shrink == 0.02 { 0.0 } else { shrink };
+            break;
+        }
+    }
+    if depth == 0.0 {
+        return 0.0;
+    }
+    let (centre, half_height, radius) = hull.probe(at, UP, hull::MIN_BAND);
+    let filter = QueryFilter {
+        dynamics: false,
+        ..QueryFilter::default()
+    };
+    let wall = physics
+        .shapecast(
+            &ss2_physics::query::Shape::Capsule {
+                half_height,
+                radius,
+            },
+            centre,
+            Vec3::X * 1e-3,
+            &filter,
+        )
+        .ok()
+        .flatten()
+        .is_none_or(|hit| hit.normal.y.abs() < 0.9);
+    if wall { depth } else { 0.0 }
+}
+
 fn walk(
     graph: &NavGraph,
     physics: &QueryWorld,
+    hull: &Hull,
     start: Vec3,
     goal: Vec3,
     navigation: bool,
@@ -128,9 +236,13 @@ fn walk(
     let report = world.spawn_records(&[puppet_record(1, start, navigation)]);
     let id = report.entities[0].1.unwrap();
     world.puppet_mut(id).unwrap().position = start;
+    world.puppet_mut(id).unwrap().hull = *hull;
     let foe = [goal];
     let mut walk = Walk {
         end: String::new(),
+        worst_depth: 0.0,
+        started_inside: depth_of(physics, hull, start) > 0.0,
+        inside_ticks: 0,
         heights: Heights::default(),
         arrived_at: None,
         walked: 0.0,
@@ -148,6 +260,11 @@ fn walk(
         if let Some(floor) = floor_under(physics, graph, position) {
             walk.heights
                 .note((position.y - floor).abs(), puppet.ground.is_falling());
+        }
+        let depth = depth_of(physics, hull, position);
+        if depth > 0.0 {
+            walk.inside_ticks += 1;
+            walk.worst_depth = walk.worst_depth.max(depth);
         }
         walk.walked += horizontal(position, last);
         last = position;
@@ -174,8 +291,10 @@ fn walk(
     walk
 }
 
-/// Puppet placements of a level that have no parent and stand on the mesh.
-fn puppet_spots(records: &[Record], graph: &NavGraph) -> Vec<Vec3> {
+/// Puppet placements of a level that have no parent and stand on the mesh, each with the hull of
+/// the puppet that is placed there.
+fn puppet_spots(vfs: &dyn Vfs, records: &[Record], graph: &NavGraph) -> Vec<(Vec3, Hull)> {
+    let mut hulls: std::collections::BTreeMap<String, Hull> = std::collections::BTreeMap::new();
     records
         .iter()
         .filter(|r| r.parent.is_none() && r.members.iter().any(|m| m.owner == "SPuppetEntity"))
@@ -184,11 +303,26 @@ fn puppet_spots(records: &[Record], graph: &NavGraph) -> Vec<Vec3> {
             r.find(&MemberKey::named("SPuppetEntity", "en_slHealth"))
                 .is_some()
         })
-        .filter_map(|r| r.placement.map(|t| Vec3::from_array(t.translation)))
+        .filter_map(|r| {
+            let at = Vec3::from_array(r.placement?.translation);
+            let params = match r.find(&MemberKey::named("SPuppetEntity", "en_pppPuppetParams")) {
+                Some(RecordValue::File(p) | RecordValue::Text(p)) if !p.is_empty() => {
+                    Some(p.clone())
+                }
+                _ => None,
+            };
+            let hull = match params {
+                Some(path) => *hulls
+                    .entry(path.clone())
+                    .or_insert_with(|| hull_of(vfs, Some(&path))),
+                None => Hull::STAND_IN,
+            };
+            Some((at, hull))
+        })
         // On the mesh's floor: within a step of the plane of the node under it (a puppet on a
         // roof 36 m above the mesh's ground has no route, and the old test let such a puppet
         // stand on the mesh by moving it there).
-        .filter(|p| {
+        .filter(|(p, _)| {
             graph
                 .node_at(*p)
                 .is_some_and(|n| (graph.mesh().nodes[n].height_at(p.x, p.z) - p.y).abs() <= UP)
@@ -228,6 +362,9 @@ fn puppets_walk_round_the_geometry_on_the_retail_nav_meshes() {
     let vfs = ss2_vfs::mount_install(&dir).unwrap();
     let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();
     let (mut with_mesh, mut pairs, mut arrived_pairs, mut levels_proven) = (0, 0, 0, 0);
+    let (mut route_stats, mut control_stats) = (Penetration::default(), Penetration::default());
+    // Pairs and arrivals of the puppets whose hull is up to 0.8 m round, and of the bigger ones.
+    let (mut small_pairs, mut small_arrived) = (0, 0);
     let (mut protocol_pairs, mut protocol_arrived) = (0, 0);
     let (mut off_sum, mut control_sum) = (0.0_f32, 0.0_f32);
     let mut heights = Heights::default();
@@ -267,15 +404,15 @@ fn puppets_walk_round_the_geometry_on_the_retail_nav_meshes() {
         let Ok(records) = ss2_sim::wld_records::world_records(&bytes) else {
             continue;
         };
-        let spots = puppet_spots(&records, &graph);
+        let spots = puppet_spots(&vfs, &records, &graph);
         // A few puppets spread over the level's list.
-        let picks: Vec<Vec3> = if spots.len() <= 6 {
+        let picks: Vec<(Vec3, Hull)> = if spots.len() <= 6 {
             spots.clone()
         } else {
             (0..6).map(|i| spots[i * (spots.len() - 1) / 5]).collect()
         };
         let mut level_arrived = 0;
-        for from in picks {
+        for (from, hull) in picks {
             // T09-045's protocol: pairs are taken until a level has two arrivals; the rest are
             // walked too and counted apart.
             let in_protocol = level_arrived < 2;
@@ -287,8 +424,8 @@ fn puppets_walk_round_the_geometry_on_the_retail_nav_meshes() {
             let straight = horizontal(from, goal);
             let length = polyline_length(&path);
             let seconds = length / 8.5 * 1.5 + 12.0;
-            let nav = walk(&graph, &physics, from, goal, true, seconds);
-            let control = walk(&graph, &physics, from, goal, false, seconds);
+            let nav = walk(&graph, &physics, &hull, from, goal, true, seconds);
+            let control = walk(&graph, &physics, &hull, from, goal, false, seconds);
             let off = 100.0 * nav.off_mesh_ticks as f32 / nav.ticks as f32;
             let control_off = 100.0 * control.off_mesh_ticks as f32 / control.ticks as f32;
             eprintln!(
@@ -306,6 +443,11 @@ fn puppets_walk_round_the_geometry_on_the_retail_nav_meshes() {
                 nav.heights.worst,
                 100.0 * nav.heights.off as f32 / nav.heights.ticks.max(1) as f32,
             );
+            let small = hull.radius <= 0.8;
+            small_pairs += usize::from(small);
+            small_arrived += usize::from(small && nav.arrived_at.is_some());
+            route_stats.note(&nav, level.id.as_str(), "route", from, goal);
+            control_stats.note(&control, level.id.as_str(), "straight", from, goal);
             heights.sum += nav.heights.sum;
             heights.worst = heights.worst.max(nav.heights.worst);
             heights.ticks += nav.heights.ticks;
@@ -336,6 +478,17 @@ fn puppets_walk_round_the_geometry_on_the_retail_nav_meshes() {
     eprintln!(
         "{with_mesh} levels with a mesh, {pairs} puppet/goal pairs, {arrived_pairs} arrived, \
          {levels_proven} levels with an arrival; by T09-045's protocol (two arrivals a level, then          stop) {protocol_arrived} of {protocol_pairs}"
+    );
+    eprintln!(
+        "puppets whose hull is up to 0.8 m round: {small_arrived} of {small_pairs} pairs arrived; the bigger ones: {} of {}",
+        arrived_pairs - small_arrived,
+        pairs - small_pairs
+    );
+    eprintln!(
+        "hull against the level's static collision (the swept capsule shrunk by 2 cm), puppets that walk a route of the mesh (the mesh wins over the static level, ss2_game::hull docs): {}
+the straight-line controls (every wall stops them): {}",
+        route_stats.line(),
+        control_stats.line()
     );
     eprintln!(
         "height over {} ticks of the navigating puppets: mean error to the floor {:.4} m, worst {:.2} m, {:.2}% of the ticks more than 5 cm off the floor, {:.2}% in a fall",
@@ -401,8 +554,9 @@ fn a_crowd_on_the_largest_mesh_plans_within_the_budget_and_a_tick_stays_cheap() 
             })
             .collect()
     };
-    let (base, goal) = puppet_spots(&records, &graph)
+    let (base, goal) = puppet_spots(&vfs, &records, &graph)
         .into_iter()
+        .map(|(spot, _)| spot)
         .filter_map(|spot| detour_goal(&graph, spot).map(|(goal, _)| (spot, goal)))
         .max_by_key(|(spot, _)| crowd_spots(*spot).len())
         .expect("a puppet with a detour on 5_1_village");
@@ -441,12 +595,37 @@ fn a_crowd_on_the_largest_mesh_plans_within_the_budget_and_a_tick_stays_cheap() 
             }
             before = total;
         }
-        let near = ids
-            .iter()
-            .filter(|id| {
-                horizontal(world.puppet(**id).unwrap().position, goal) <= profile.attack_range + 1.0
-            })
-            .count();
+        let count_near = |world: &GameplayWorld, radius: f32| {
+            ids.iter()
+                .filter(|id| horizontal(world.puppet(**id).unwrap().position, goal) <= radius)
+                .count()
+        };
+        // T09-130: the puppets are bodies (they keep out of each other), so 200 of them cannot all
+        // stand within the attack range of the foe's point: they pack into a disc round it (bodies
+        // 0.85 m apart: one body to 0.63 m2 of floor) and the rest queue behind, so "at the foe" is
+        // the attack range plus 7.5 m, and what can arrive there is what the floor there holds.
+        let zone = profile.attack_range + 1.0 + 7.5;
+        let near15 = count_near(&world, zone);
+        // The floor within the zone, by 0.5 m samples on the mesh.
+        let mut samples = 0;
+        for i in -40..=40 {
+            for j in -40..=40 {
+                let (dx, dz) = (i as f32 * 0.5, j as f32 * 0.5);
+                if dx.hypot(dz) <= zone
+                    && graph
+                        .floor_within(goal.x + dx, goal.z + dz, goal.y - 1.5, goal.y + 1.5)
+                        .is_some()
+                {
+                    samples += 1;
+                }
+            }
+        }
+        let capacity = (samples as f32 * 0.25 / 0.63) as usize;
+        // Another 45 s for the queue to move up.
+        for _ in 0..2700 {
+            world.think_ai(physics, &foe, &profile, DT);
+        }
+        let near = count_near(&world, zone);
         let failed = ids
             .iter()
             .filter(|id| world.puppet(**id).unwrap().nav.is_failed())
@@ -459,7 +638,7 @@ fn a_crowd_on_the_largest_mesh_plans_within_the_budget_and_a_tick_stays_cheap() 
         }
         eprintln!("[{label}] last failure causes: {causes:?}");
         eprintln!(
-            "[{label}] after 15 s: {near} of {} at the foe, {failed} standing after a failed plan",
+            "[{label}] {near15} of {} within {zone} m of the foe after 15 s, {near} after 60 s ({failed} then standing after a failed plan); the mesh's floor within that distance holds {capacity} bodies",
             ids.len()
         );
         times.sort();
@@ -476,8 +655,8 @@ fn a_crowd_on_the_largest_mesh_plans_within_the_budget_and_a_tick_stays_cheap() 
         assert!(most <= allowance, "{most} plans in one tick");
         assert!(before >= spots.len() as u32 / 2, "only {before} plans");
         assert!(
-            near * 10 >= ids.len() * 9,
-            "only {near} of {} reached the foe",
+            near * 5 >= ids.len().min(capacity) * 2,
+            "only {near} of {} reached the foe (room for {capacity})",
             ids.len()
         );
     }
