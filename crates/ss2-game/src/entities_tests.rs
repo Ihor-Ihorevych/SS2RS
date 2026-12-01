@@ -2119,12 +2119,206 @@ fn a_puppet_behind_a_low_wall_reaches_the_player_via_the_nav_mesh() {
         "never got close to the target: {:?}",
         world.puppet(id).unwrap().position
     );
-    // It really left the wall's own x range ([-5, 5]) while crossing its z band, rather than
-    // walking straight through the gap at x = 0 as the no-nav-mesh test above does.
+    // It really went round the wall's own x range ([-5, 5]) while crossing its z band, rather
+    // than walking straight through the gap at x = 0 as the no-nav-mesh test above does. The
+    // route's waypoints are the links' centres pushed 0.01 m into the flanking node (T09-045:
+    // the original's path is not smoothed), so it passes along the node's own edge at x = -5.
     assert!(
-        max_abs_x_in_the_gap_band > 5.0,
+        max_abs_x_in_the_gap_band > 4.9,
         "never detoured outside the wall's own x range while crossing: {max_abs_x_in_the_gap_band}"
     );
+}
+
+// ---- T09-045: the navigation mover in `think_ai` ----------------------------------------------
+
+/// A world with `graph` as its mesh and one puppet per entry of `positions`, each with the
+/// fallback stand-in brain (a melee band of 3 m, a straight-at-the-foe default mover).
+fn nav_world(
+    graph: ss2_world::nav::NavGraph,
+    positions: &[Vec3],
+    edit: impl Fn(Record) -> Record,
+) -> (GameplayWorld, Vec<EntityId>) {
+    let mut world = GameplayWorld::new();
+    world.set_nav_graph(Some(graph));
+    let records: Vec<Record> = (0..positions.len())
+        .map(|i| edit(puppet_record(4000 + i as u32, 100, 100, 0, 0)))
+        .collect();
+    let report = world.spawn_records(&records);
+    let ids: Vec<EntityId> = report.entities.iter().map(|e| e.1.unwrap()).collect();
+    for (id, &position) in ids.iter().zip(positions) {
+        world.puppet_mut(*id).unwrap().position = position;
+    }
+    (world, ids)
+}
+
+fn horizontal(a: Vec3, b: Vec3) -> f32 {
+    Vec3::new(a.x - b.x, 0.0, a.z - b.z).length()
+}
+
+/// A puppet whose line to the foe crosses a hole of the mesh asks for navigation, is on the
+/// navigation mover (`MR_NAVIGATION`) while it walks the path and is back on its band's mover
+/// (`MR_AREA`) for the last stretch; it arrives and never enters the hole.
+#[test]
+fn a_puppet_goes_round_a_hole_of_the_mesh_on_the_navigation_mover() {
+    use crate::ai::MoverReason;
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let (mut world, ids) = nav_world(
+        crate::navigation::tests::ring(),
+        &[Vec3::new(30.0, 0.0, 5.0)],
+        |r| r,
+    );
+    let id = ids[0];
+    let foe = [Vec3::new(30.0, 0.0, 55.0)];
+    let mut reasons = Vec::new();
+    let mut deepest = f32::MIN;
+    let mut arrived = None;
+    for tick in 0..1500 {
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+        let puppet = world.puppet(id).unwrap();
+        if reasons.last() != Some(&puppet.blackboard.mover_reason) {
+            reasons.push(puppet.blackboard.mover_reason);
+        }
+        let p = puppet.position;
+        deepest = deepest.max(
+            (p.x - 20.0)
+                .min(40.0 - p.x)
+                .min((p.z - 20.0).min(40.0 - p.z)),
+        );
+        if arrived.is_none() && horizontal(p, foe[0]) <= profile.attack_range + 0.5 {
+            arrived = Some(tick);
+        }
+    }
+    assert!(arrived.is_some(), "never reached the foe");
+    assert!(deepest < 0.5, "walked {deepest} m into the hole");
+    assert!(reasons.contains(&MoverReason::Navigation), "{reasons:?}");
+    assert_eq!(
+        reasons.last(),
+        Some(&MoverReason::Area),
+        "back on the band's mover: {reasons:?}"
+    );
+    assert!(world.puppet(id).unwrap().nav.plans() >= 1);
+}
+
+/// `en_bDisableNavigation` keeps a puppet on its straight line: it walks into the hole.
+#[test]
+fn a_puppet_with_navigation_disabled_walks_straight() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let (mut world, ids) = nav_world(
+        crate::navigation::tests::ring(),
+        &[Vec3::new(30.0, 0.0, 5.0)],
+        |r| {
+            r.member(
+                "SPuppetEntity",
+                "en_bDisableNavigation",
+                RecordValue::Int(1),
+            )
+        },
+    );
+    let foe = [Vec3::new(30.0, 0.0, 55.0)];
+    let mut deepest = f32::MIN;
+    for _ in 0..400 {
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+        let p = world.puppet(ids[0]).unwrap().position;
+        deepest = deepest.max(
+            (p.x - 20.0)
+                .min(40.0 - p.x)
+                .min((p.z - 20.0).min(40.0 - p.z)),
+        );
+    }
+    assert!(deepest > 5.0, "went {deepest} m into the hole");
+    assert_eq!(world.puppet(ids[0]).unwrap().nav.plans(), 0);
+}
+
+/// A foe on an island the puppet cannot reach: the puppet stands (`MR_NAVIGATION_FAILED`) and
+/// tries again after one to three seconds, over and over.
+#[test]
+fn a_foe_on_an_unreachable_island_leaves_the_puppet_standing_and_retrying() {
+    use crate::ai::MoverReason;
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let graph = ss2_world::nav::NavGraph::new(crate::navigation::tests::mesh_of(&[
+        (0, 0, 20, 20),
+        (100, 0, 20, 20),
+    ]));
+    let start = Vec3::new(10.0, 0.0, 10.0);
+    let (mut world, ids) = nav_world(graph, &[start], |r| r);
+    let foe = [Vec3::new(102.0, 0.0, 10.0)];
+    let mut standing_failed = 0;
+    for _ in 0..900 {
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+        let puppet = world.puppet(ids[0]).unwrap();
+        assert_eq!(puppet.position, start, "it never moves");
+        if puppet.blackboard.mover_reason == MoverReason::NavigationFailed {
+            standing_failed += 1;
+        }
+    }
+    let puppet = world.puppet(ids[0]).unwrap();
+    assert!(puppet.nav.failures() >= 4, "{}", puppet.nav.failures());
+    assert!(standing_failed > 600, "{standing_failed} ticks failed");
+}
+
+/// 200 puppets whose line to the foe is blocked all plan, but never more than the budget's
+/// allowance in one tick; every one of them reaches the foe round the hole.
+#[test]
+fn two_hundred_puppets_plan_within_the_path_budget_and_all_arrive() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let positions: Vec<Vec3> = (0..200)
+        .map(|i| {
+            Vec3::new(
+                4.0 + (i % 20) as f32 * 2.6,
+                0.0,
+                2.0 + (i / 20) as f32 * 1.7,
+            )
+        })
+        .collect();
+    let (mut world, ids) = nav_world(crate::navigation::tests::ring(), &positions, |r| r);
+    let foe = [Vec3::new(30.0, 0.0, 55.0)];
+    let allowance = crate::ai_budget::PathConfig::default().max_per_tick as u32;
+    let mut before = 0_u32;
+    let mut most_in_a_tick = 0;
+    let mut last_tick_with_a_plan = 0;
+    let started = std::time::Instant::now();
+    let mut slowest = std::time::Duration::ZERO;
+    for tick in 0..1800 {
+        let t0 = std::time::Instant::now();
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+        slowest = slowest.max(t0.elapsed());
+        let total: u32 = ids
+            .iter()
+            .map(|id| world.puppet(*id).unwrap().nav.plans())
+            .sum();
+        most_in_a_tick = most_in_a_tick.max(total - before);
+        if total != before {
+            last_tick_with_a_plan = tick;
+        }
+        before = total;
+    }
+    let planned = ids
+        .iter()
+        .filter(|id| world.puppet(**id).unwrap().nav.plans() >= 1)
+        .count();
+    let per_tick = started.elapsed() / 1800;
+    println!(
+        "200 puppets: {per_tick:?} per think_ai tick on average (debug build), slowest {slowest:?},          most plans in one tick {most_in_a_tick}, {planned} of 200 planned, the last plan in tick {last_tick_with_a_plan}"
+    );
+    assert!(
+        most_in_a_tick <= allowance,
+        "{most_in_a_tick} plans in one tick, the allowance is {allowance}"
+    );
+    // Most of the crowd stands where the line to the foe crosses the hole (the rest sees the
+    // foe past its edge) and so plans; the budget spread the plans over many ticks.
+    assert!(planned > 100, "only {planned} puppets planned");
+    assert!(last_tick_with_a_plan > 10, "the plans were not spread");
+    for id in &ids {
+        let p = world.puppet(*id).unwrap().position;
+        assert!(
+            horizontal(p, foe[0]) <= profile.attack_range + 1.5,
+            "{id:?} stopped at {p:?}"
+        );
+    }
 }
 
 // ---- T09-058: knock-out triggering ------------------------------------------------------------

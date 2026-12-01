@@ -47,6 +47,8 @@ pub(crate) fn walker() -> Motion {
         allowed_angle: 45.0,
         same_velocity_all_difficulties: false,
         look_cone: 90.0,
+        step_up: 2.0,
+        step_down: 8.0,
     }
 }
 

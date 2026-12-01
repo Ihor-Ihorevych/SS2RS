@@ -176,3 +176,156 @@ fn a_straight_corridor_is_smoothed_to_its_two_ends() {
     let to = Vec3::new(28.0, 0.0, 5.0);
     assert_eq!(graph.find_path(from, to), Some(vec![from, to]));
 }
+
+// ---- T09-045: the straight-line test, the unsmoothed path, the lookup grid ----------------------
+
+/// The path service's own default step limits for these tests (a puppet that steps 2 up and 8
+/// down: Kleer's `ma_fStepUpHeight2` and `ma_fStepDownHeight`).
+const UP: f32 = 2.0;
+const DOWN: f32 = 8.0;
+
+#[test]
+fn the_lookup_grid_agrees_with_a_scan_of_the_mesh() {
+    let mesh = c_shaped_mesh();
+    let graph = NavGraph::new(mesh.clone());
+    for xi in -4..34 {
+        for zi in -4..24 {
+            let (x, z) = (xi as f32 + 0.37, zi as f32 + 0.61);
+            assert_eq!(
+                graph.node_at(Vec3::new(x, 0.0, z)),
+                mesh.node_at(x, 0.0, z).map(|n| n as usize),
+                "({x}, {z})"
+            );
+        }
+    }
+    assert_eq!(graph.node_at(Vec3::new(f32::NAN, 0.0, 0.0)), None);
+    assert_eq!(NavGraph::default().node_at(Vec3::ZERO), None);
+}
+
+#[test]
+fn the_grid_picks_the_nearest_stacked_node_like_the_scan() {
+    // Two nodes on the same footprint: a ground floor at height 0 and a gallery at height 6.
+    let mut gallery = node(0, 0, 10, vec![]);
+    gallery.plane = [6.0, 0.0, 0.0];
+    let mesh = NavMesh {
+        nodes: vec![node(0, 0, 10, vec![]), gallery],
+    };
+    let graph = NavGraph::new(mesh);
+    assert_eq!(graph.node_at(Vec3::new(5.0, 0.2, 5.0)), Some(0));
+    assert_eq!(graph.node_at(Vec3::new(5.0, 5.0, 5.0)), Some(1));
+}
+
+#[test]
+fn a_line_across_the_gap_is_not_free_but_the_way_round_is() {
+    let graph = NavGraph::new(c_shaped_mesh());
+    // Straight from node 0 to node 4 crosses the gap (10..20, 0..10) where no node is.
+    assert!(!graph.can_move(
+        Vec3::new(5.0, 0.0, 5.0),
+        Vec3::new(25.0, 0.0, 5.0),
+        DOWN,
+        UP
+    ));
+    // Along the first two nodes (0 then 1, through the link at z = 10) it is free.
+    assert!(graph.can_move(
+        Vec3::new(5.0, 0.0, 5.0),
+        Vec3::new(5.0, 0.0, 15.0),
+        DOWN,
+        UP
+    ));
+    // Node 0 -> 1 -> 2: leaves node 1 through the x = 10 edge at z = 15, where its link is.
+    assert!(graph.can_move(
+        Vec3::new(5.0, 0.0, 8.0),
+        Vec3::new(15.0, 0.0, 18.0),
+        DOWN,
+        UP
+    ));
+    // Cutting the corner of the gap: leaves node 0 through x = 10 at z = 8, where node 0 has no
+    // link at all.
+    assert!(!graph.can_move(
+        Vec3::new(5.0, 0.0, 8.0),
+        Vec3::new(15.0, 0.0, 18.0 - 6.0),
+        DOWN,
+        UP
+    ));
+}
+
+#[test]
+fn a_point_off_the_mesh_or_on_the_same_node_is_always_free() {
+    let graph = NavGraph::new(c_shaped_mesh());
+    let on = Vec3::new(5.0, 0.0, 5.0);
+    assert!(graph.can_move(on, Vec3::new(500.0, 0.0, 500.0), DOWN, UP));
+    assert!(graph.can_move(Vec3::new(-50.0, 0.0, 0.0), on, DOWN, UP));
+    assert!(graph.can_move(on, Vec3::new(9.0, 0.0, 1.0), DOWN, UP));
+    assert!(NavGraph::default().can_move(on, Vec3::new(25.0, 0.0, 5.0), DOWN, UP));
+}
+
+/// Two nodes side by side with a ledge of `rise` metres between them (the second node's plane is
+/// `rise` higher, its reverse link too).
+fn ledge_mesh(rise: f32) -> NavMesh {
+    let mut high = node(
+        10,
+        0,
+        10,
+        vec![NavLink {
+            target: 0,
+            direction: NavDirection::MinusX,
+            height: rise,
+            point: Vec3::new(10.0, rise, 5.0),
+        }],
+    );
+    high.plane = [rise, 0.0, 0.0];
+    NavMesh {
+        nodes: vec![
+            node(
+                0,
+                0,
+                10,
+                vec![NavLink {
+                    target: 1,
+                    direction: NavDirection::PlusX,
+                    height: 0.0,
+                    point: Vec3::new(10.0, 0.0, 5.0),
+                }],
+            ),
+            high,
+        ],
+    }
+}
+
+#[test]
+fn a_step_beyond_the_puppets_limit_blocks_the_line_and_the_path() {
+    let low = Vec3::new(5.0, 0.0, 5.0);
+    let low_goal = |rise: f32| Vec3::new(15.0, rise, 5.0);
+    // A 1.5 m ledge is within a step up of 2: walkable both ways.
+    let near = NavGraph::new(ledge_mesh(1.5));
+    assert!(near.can_move(low, low_goal(1.5), DOWN, UP));
+    assert!(near.find_waypoints(low, low_goal(1.5), DOWN, UP).is_some());
+    // A 3 m ledge is not: neither the straight line nor any path, but coming down it is (step
+    // down 8).
+    let far = NavGraph::new(ledge_mesh(3.0));
+    assert!(!far.can_move(low, low_goal(3.0), DOWN, UP));
+    assert_eq!(far.find_waypoints(low, low_goal(3.0), DOWN, UP), None);
+    assert!(far.can_move(low_goal(3.0), low, DOWN, UP));
+    // A taller puppet's limits open it.
+    assert!(far.can_move(low, low_goal(3.0), DOWN, 4.0));
+}
+
+#[test]
+fn the_unsmoothed_path_has_one_waypoint_per_boundary_crossed() {
+    let graph = NavGraph::new(c_shaped_mesh());
+    let from = Vec3::new(5.0, 0.0, 5.0);
+    let to = Vec3::new(25.0, 0.0, 5.0);
+    let waypoints = graph.find_waypoints(from, to, DOWN, UP).unwrap();
+    // Route over nodes 0, 1, 2, 3, 4: four crossings plus the two ends.
+    assert_eq!(waypoints.len(), 6, "{waypoints:?}");
+    assert_eq!(waypoints[0], from);
+    assert_eq!(waypoints[5], to);
+    // Each crossing is the link centre pushed 0.01 m along the direction of travel.
+    assert_eq!(waypoints[1], Vec3::new(5.0, 0.0, 10.01));
+    assert_eq!(waypoints[2], Vec3::new(10.01, 0.0, 15.0));
+    assert_eq!(waypoints[3], Vec3::new(20.01, 0.0, 15.0));
+    assert_eq!(waypoints[4], Vec3::new(25.0, 0.0, 9.99));
+    // The smoothed path is the same route with the waypoints a straight line can skip removed.
+    let smoothed = graph.find_path(from, to).unwrap();
+    assert!(smoothed.len() <= waypoints.len());
+}
