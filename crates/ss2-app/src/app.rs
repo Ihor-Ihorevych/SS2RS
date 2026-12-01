@@ -1593,7 +1593,7 @@ impl App {
                 if let Some(particles) = playing.particles.as_mut() {
                     let dt = (playing.animation_time - playing.particles_clock) as f32;
                     playing.particles_clock = playing.animation_time;
-                    particles.update(playing.session.gameplay(), dt, camera.position);
+                    particles.update(playing.session.gameplay_mut(), dt, camera.position);
                     if let Some(renderer) = self.renderer.as_mut() {
                         particles.draw(renderer, self.levels.vfs(), &camera);
                     }
