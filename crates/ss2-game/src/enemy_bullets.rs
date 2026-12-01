@@ -106,8 +106,8 @@ pub struct ScatterRing {
     pub max: f32,
 }
 
-/// What one shooting blast fires when it has bullets: `CBulletFireing` and the parts of the
-/// `CSingleBlast` that decide how the bullets leave (module docs).
+/// What one shooting blast fires when it has bullets: `CBulletFireing` (module docs); how they
+/// are aimed and scattered is the blast's [`crate::aim::AimSpec`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BulletShot {
     /// `bf_ctBullets`: bullets per blast, above 0.
@@ -122,13 +122,6 @@ pub struct BulletShot {
     pub velocity: f32,
     /// `bf_fBulletReach`, the global default when not above 0.
     pub reach: f32,
-    /// `sb_fBarrelShootoutDeclineH`, degrees: the barrel's most heading away from the puppet's
-    /// front.
-    pub decline_heading: f32,
-    /// `sb_fBarrelShootoutDeclineP`, degrees: the same for the pitch.
-    pub decline_pitch: f32,
-    /// The scatter ring before any graph over consecutive shots scales it.
-    pub scatter: ScatterRing,
 }
 
 impl BulletShot {
@@ -148,7 +141,6 @@ impl BulletShot {
                 .filter(|v| *v > 0.0)
                 .unwrap_or(default)
         };
-        let f = |name: &str, default: f32| number(blast, name).map(|v| v as f32).unwrap_or(default);
         Some(Self {
             count: count as u32,
             damage: number(fireing, "bf_slBulletDamage").unwrap_or(0.0) as f32,
@@ -164,13 +156,6 @@ impl BulletShot {
             ),
             velocity: above_zero("bf_fBulletVelocity", DEFAULT_BULLET_VELOCITY),
             reach: above_zero("bf_fBulletReach", DEFAULT_BULLET_REACH),
-            decline_heading: f("sb_fBarrelShootoutDeclineH", 45.0),
-            decline_pitch: f("sb_fBarrelShootoutDeclineP", 45.0),
-            scatter: ScatterRing {
-                distance: f("sb_fScatteringDistance", 10.0),
-                min: f("sb_fMinScatteringRange", 0.0),
-                max: f("sb_fMaxScatteringRange", 0.0),
-            },
         })
     }
 
@@ -321,6 +306,29 @@ pub struct PlayerBody {
 }
 
 impl PlayerBody {
+    /// The body of a player whose eye is at `eye`, with the walker's own (provisional)
+    /// dimensions: standing, the eye `eye_height` above the feet.
+    #[must_use]
+    pub fn below_eye(eye: Vec3) -> Self {
+        let walk = ss2_physics::controller::WalkConfig::PROVISIONAL;
+        Self {
+            feet: eye - Vec3::Y * walk.eye_height,
+            radius: walk.radius,
+            height: walk.height,
+        }
+    }
+
+    /// How far `point` is from the body's surface (negative inside): a vertical capsule.
+    #[must_use]
+    pub fn distance_to(&self, point: Vec3) -> f32 {
+        let c = Capsule::new(
+            self.feet + Vec3::Y * self.radius.min(self.height * 0.5),
+            self.feet + Vec3::Y * (self.height - self.radius).max(self.radius),
+            self.radius,
+        );
+        c.signed_distance(point)
+    }
+
     /// The capsule a ray of [`RAY_RADIUS`] hits.
     fn hit_capsule(&self) -> Capsule {
         let radius = self.radius + RAY_RADIUS;

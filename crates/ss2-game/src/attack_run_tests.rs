@@ -6,6 +6,7 @@ use super::*;
 use crate::enemy_attacks::{MeleeBlast, ShootAnim};
 use crate::model_clips::{BlastEvent, Clip, ClipTable, ModelClips};
 use crate::projectile::{DamageType, Pair};
+use ss2_core::math::Vec3;
 
 // ---- helpers -------------------------------------------------------------------------------------
 
@@ -56,6 +57,7 @@ fn blast(kind: BlastKind, id: &str, seconds: f32) -> BlastEvent {
         kind,
         id: id.into(),
         seconds,
+        places: Vec::new(),
     }
 }
 
@@ -99,16 +101,8 @@ fn swing() -> MeleeSwing {
     MeleeSwing {
         animation: "Swing".into(),
         blasts: vec![
-            MeleeBlast {
-                id: "Blast".into(),
-                radius: 3.0,
-                damage: 15.0,
-            },
-            MeleeBlast {
-                id: "Blast02".into(),
-                radius: 2.0,
-                damage: 7.0,
-            },
+            MeleeBlast::new("Blast", 3.0, 15.0),
+            MeleeBlast::new("Blast02", 2.0, 7.0),
         ],
     }
 }
@@ -183,8 +177,8 @@ fn the_blow_lands_at_the_animations_event_and_the_swing_lasts_the_clip_less_the_
     let (fires, end) = run_melee(&mut run, |_| ctx());
     // The blasts of the ids the swing has, each at its event; the unknown id lands nothing.
     assert_eq!(fires.len(), 2, "{fires:?}");
-    assert_eq!(fires[0].1, Fire::Melee { damage: 15.0 });
-    assert_eq!(fires[1].1, Fire::Melee { damage: 7.0 });
+    assert!(matches!(fires[0].1, Fire::Melee { damage, .. } if damage == 15.0));
+    assert!(matches!(fires[1].1, Fire::Melee { damage, .. } if damage == 7.0));
     assert!((fires[0].0 - 0.4).abs() < 2.0 * DT, "{}", fires[0].0);
     assert!((fires[1].0 - 0.6).abs() < 2.0 * DT, "{}", fires[1].0);
     // 1.0 s clip less the 0.2 s blend.
@@ -208,9 +202,8 @@ fn a_foe_that_stepped_out_of_reach_before_the_blow_is_not_hit() {
         foe_distance: Some(3.5),
         ..ctx()
     });
-    assert_eq!(
-        fires.iter().map(|f| f.1).collect::<Vec<_>>(),
-        [Fire::Melee { damage: 15.0 }]
+    assert!(
+        matches!(fires.iter().map(|f| f.1).collect::<Vec<_>>()[..], [Fire::Melee { damage, .. }] if damage == 15.0)
     );
     // No foe at all when it lands: nobody to hit.
     let (fires, _) = run_melee(&mut start(&mut rng), |_| ExecContext {
@@ -350,11 +343,7 @@ fn series() -> ShootSeries {
         stop_angle: -1.0,
         skip_look_pause: true,
         animations: vec![anim("Fire")],
-        blasts: vec![ShootBlast {
-            id: "Blast".into(),
-            projectile: Some(projectile(40.0)),
-            bullets: None,
-        }],
+        blasts: vec![ShootBlast::new("Blast", Some(projectile(40.0)), None)],
         ..ShootSeries::default()
     }
 }
@@ -689,16 +678,8 @@ fn a_blast_that_is_not_in_the_process_fires_nothing_and_two_blasts_fire_in_event
     );
     let mut s = series();
     s.blasts = vec![
-        ShootBlast {
-            id: "Right".into(),
-            projectile: Some(projectile(11.0)),
-            bullets: None,
-        },
-        ShootBlast {
-            id: "Left".into(),
-            projectile: Some(projectile(22.0)),
-            bullets: None,
-        },
+        ShootBlast::new("Right", Some(projectile(11.0)), None),
+        ShootBlast::new("Left", Some(projectile(22.0)), None),
     ];
     let mut run =
         ShootRun::start(&process(), Some(&s), Some(&table), draw(1, true), &ctx()).unwrap();
@@ -830,4 +811,204 @@ fn the_same_series_runs_the_same_way_twice_whatever_the_step() {
     let (c, end_c) = go(1.0 / 30.0);
     assert_eq!(a.len(), c.len());
     assert!((end_a - end_c).abs() < 0.06, "{end_a} vs {end_c}");
+}
+
+// ---- the geometry of an attack (T09-113) -------------------------------------------------------
+
+fn placed(name: &str, at: Vec3) -> (String, crate::model_attach::Placement) {
+    (
+        name.to_string(),
+        crate::model_attach::Placement::new(at, ss2_core::math::Quat::IDENTITY),
+    )
+}
+
+fn blast_at(
+    kind: BlastKind,
+    id: &str,
+    seconds: f32,
+    places: Vec<(String, crate::model_attach::Placement)>,
+) -> BlastEvent {
+    BlastEvent {
+        places,
+        ..blast(kind, id, seconds)
+    }
+}
+
+#[test]
+fn a_shot_carries_the_attachment_of_its_blast_where_the_clip_has_it_at_the_event() {
+    let clips = clips(
+        vec![clip(
+            "Fire",
+            0.4,
+            vec![blast_at(
+                BlastKind::Shoot,
+                "Blast",
+                0.1,
+                vec![
+                    placed("Barrel01", Vec3::new(0.0, 1.5, -0.5)),
+                    placed("Barrel02", Vec3::new(9.0, 9.0, 9.0)),
+                ],
+            )],
+        )],
+        &[],
+        &["Fire"],
+        0.0,
+    );
+    let mut run = ShootRun::start(
+        &process(),
+        Some(&series()),
+        Some(&clips),
+        draw(1, true),
+        &ctx(),
+    )
+    .unwrap();
+    let out = run_series(&mut run, 5.0, |_| ctx());
+    let Fire::Shoot { aim, .. } = out.fires[0].1 else {
+        panic!("a projectile");
+    };
+    assert_eq!(aim.origin.unwrap().position, Vec3::new(0.0, 1.5, -0.5));
+    // A blast naming another attachment leaves from that one.
+    let mut s = series();
+    s.blasts[0].attachment = "Barrel02".into();
+    let mut run =
+        ShootRun::start(&process(), Some(&s), Some(&clips), draw(1, true), &ctx()).unwrap();
+    let out = run_series(&mut run, 5.0, |_| ctx());
+    let Fire::Shoot { aim, .. } = out.fires[0].1 else {
+        panic!("a projectile");
+    };
+    assert_eq!(aim.origin.unwrap().position, Vec3::new(9.0, 9.0, 9.0));
+    // A blast naming an attachment the model has not leaves with no origin (the caller's eye).
+    s.blasts[0].attachment = "Nowhere".into();
+    let mut run =
+        ShootRun::start(&process(), Some(&s), Some(&clips), draw(1, true), &ctx()).unwrap();
+    let out = run_series(&mut run, 5.0, |_| ctx());
+    let Fire::Shoot { aim, .. } = out.fires[0].1 else {
+        panic!("a projectile");
+    };
+    assert_eq!(aim.origin, None);
+}
+
+#[test]
+fn the_ratio_over_consecutive_shots_runs_from_the_first_shot_to_the_last() {
+    let mut run = start_series(series(), 5, true);
+    let out = run_series(&mut run, 20.0, |_| ctx());
+    let ratios: Vec<f32> = out
+        .fires
+        .iter()
+        .map(|(_, f)| match f {
+            Fire::Shoot { aim, .. } => aim.ratio,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(ratios, [0.0, 0.25, 0.5, 0.75, 1.0]);
+    // A series of one is 0, not a division by zero.
+    let mut run = start_series(series(), 1, true);
+    let out = run_series(&mut run, 20.0, |_| ctx());
+    assert!(matches!(out.fires[0].1, Fire::Shoot { aim, .. } if aim.ratio == 0.0));
+}
+
+#[test]
+fn a_blow_is_measured_from_the_attachment_to_the_foes_body_not_from_the_eye() {
+    use crate::enemy_bullets::PlayerBody;
+    // The swing's fist is 3 m in front of the model at the event; the model stands at x = 10.
+    let clips = clips(
+        vec![clip(
+            "Swing",
+            1.0,
+            vec![
+                blast_at(
+                    BlastKind::Melee,
+                    "Blast",
+                    0.4,
+                    vec![placed("Fist", Vec3::new(0.0, 1.0, -3.0))],
+                ),
+                blast_at(
+                    BlastKind::Melee,
+                    "Blast02",
+                    0.6,
+                    vec![placed("Fist", Vec3::new(0.0, 1.0, -3.0))],
+                ),
+            ],
+        )],
+        &["Swing"],
+        &[],
+        0.2,
+    );
+    let mut sw = swing();
+    sw.blasts[0].attachment = "Fist".into();
+    sw.blasts[1].attachment = "Fist".into();
+    let model = ss2_core::math::Mat4::from_translation(Vec3::new(10.0, 0.0, 0.0));
+    let body_at = |x: f32, z: f32| {
+        Some(PlayerBody {
+            feet: Vec3::new(x, 0.0, z),
+            radius: 0.4,
+            height: 2.0,
+        })
+    };
+    let land = |foe_body| {
+        let mut rng = Seq(vec![0.5], 0);
+        let mut run =
+            MeleeRun::start(&attack(), Some(&sw), Some(&clips), &mut rng, &ctx()).unwrap();
+        let (fires, _) = run_melee(&mut run, |_| ExecContext {
+            model,
+            foe_body,
+            // The old stand-in measure would say far: the eye-to-foe reach is 50 m.
+            foe_distance: Some(50.0),
+            ..ctx()
+        });
+        fires
+    };
+    // The foe stands by the fist (10, 1, -3): the 3 m blast reaches him, the 2 m blast too.
+    let near = land(body_at(10.5, -3.0));
+    assert_eq!(near.len(), 2, "{near:?}");
+    // Two metres further the 3 m blast still reaches (2.1 m from the body's surface), the 2 m
+    // one does not.
+    let edge = land(body_at(10.5, -5.5));
+    assert_eq!(edge.len(), 1, "{edge:?}");
+    assert!(
+        matches!(edge[0].1, Fire::Melee { damage, blow } if damage == 15.0 && blow.radius == 3.0)
+    );
+    // Far from the fist but with the eye close: no blow.
+    assert!(land(body_at(10.0, 20.0)).is_empty());
+}
+
+#[test]
+fn a_series_forces_its_mover_from_the_order_to_the_end_and_a_stopped_puppet_stays_stopped() {
+    use crate::movers::MoverKind;
+    let mut s = series();
+    s.forced_mover = Some(ss2_format_cb::Mover {
+        class: "CMCDontMove".into(),
+        kind: ss2_format_cb::MoverKind::DontMove,
+        speed_multiplier: 1.0,
+        look_at_foe: true,
+        moving_period_override: None,
+        auto_off_time: -1.0,
+        auto_off_distance: 0.0,
+    });
+    // The puppet may walk (the draw says it does not stop): the forced mover steers it.
+    let mut run = start_series(s.clone(), 2, false);
+    let mut forced_ticks = 0;
+    let mut last = None;
+    for _ in 0..600 {
+        let step = run.advance(DT, &ctx());
+        if step.forced_mover == Some(MoverKind::DontMove) {
+            forced_ticks += 1;
+        }
+        last = Some(step);
+        if last.as_ref().unwrap().done {
+            break;
+        }
+    }
+    let last = last.unwrap();
+    assert!(
+        last.done && last.forced_mover.is_none(),
+        "released at the end"
+    );
+    assert!(
+        forced_ticks > 40,
+        "forced for the whole series: {forced_ticks}"
+    );
+    // Without a mover record nothing is forced.
+    let mut run = start_series(series(), 1, false);
+    assert_eq!(run.advance(DT, &ctx()).forced_mover, None);
 }

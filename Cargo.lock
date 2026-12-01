@@ -3126,6 +3126,7 @@ dependencies = [
  "ss2-format-mat",
  "ss2-format-mdl",
  "ss2-format-rsc",
+ "ss2-format-skl",
  "ss2-meta",
  "ss2-physics",
  "ss2-platform-api",

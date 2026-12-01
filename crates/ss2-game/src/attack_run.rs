@@ -60,17 +60,20 @@
 //! a projectile does, as [`Fire::Bullets`] (see [`crate::enemy_bullets`]).
 //!
 //! Not modelled: the character mover a process may force for its duration (`sp_pmcCharacterMover`,
-//! 17 of 123 processes), the pitch adjustment for lobbed projectiles, the look time back to the
-//! default pose after the series, the ammunition counter (placed puppets have unlimited ammunition)
-//! and the aiming itself (a projectile is aimed at the foe by `crate::play`).
+//! 17 of 123 processes), the look time back to the default pose after the series and the
+//! ammunition counter (placed puppets have unlimited ammunition). Where a shot leaves from (the
+//! blast's attachment at the event) and how it is aimed ([`crate::aim`]) travel with the
+//! [`Fire`]; [`crate::play`] does the aiming.
 
 use crate::action_select::UnitRng;
+use crate::aim::ShotAim;
 use crate::brain::ExecContext;
 use crate::enemy_attacks::{
-    MIN_SHOOT_COOLDOWN, MeleeAttack, MeleeSwing, ShootAnim, ShootAttack, ShootBlast, ShootSeries,
-    is_unset_id,
+    Blow, MIN_SHOOT_COOLDOWN, MeleeAttack, MeleeSwing, ShootAnim, ShootAttack, ShootBlast,
+    ShootSeries, is_unset_id,
 };
 use crate::enemy_bullets::BulletShot;
+use crate::model_attach::Placement;
 use crate::model_clips::{BlastKind, PickedClip, SharedClips};
 use crate::projectile::ProjectileClass;
 
@@ -91,6 +94,8 @@ pub enum Fire {
     Melee {
         /// `mb_slDamage`.
         damage: f32,
+        /// Where the blow was measured from and what the victim's body is pushed by.
+        blow: Blow,
     },
     /// A shooting blast left the puppet.
     Shoot {
@@ -99,11 +104,15 @@ pub enum Fire {
         /// How many to launch (1 for a blast of a real clip; the stand-in series launches all the
         /// process's blasts at once).
         blast_count: u32,
+        /// How the blast is aimed and where it leaves from.
+        aim: ShotAim,
     },
     /// A shooting blast with bullets left the puppet (T09-112, [`crate::enemy_bullets`]).
     Bullets {
         /// The blast's bullets.
         shot: BulletShot,
+        /// How the blast is aimed and where it leaves from.
+        aim: ShotAim,
     },
 }
 
@@ -116,6 +125,9 @@ pub struct Step {
     pub halt: bool,
     /// The behaviour ended this tick.
     pub done: bool,
+    /// The mover the series forces on the puppet while it runs (`sp_pmcCharacterMover`), unless
+    /// the puppet is told to stand still.
+    pub forced_mover: Option<crate::movers::MoverKind>,
 }
 
 // ---- the swing -----------------------------------------------------------------------------------
@@ -126,9 +138,17 @@ pub struct MeleeRun {
     clip: Option<String>,
     elapsed: f32,
     length: f32,
-    /// `(time, radius, damage)` of every blow still to land, by time.
-    hits: Vec<(f32, f32, f32)>,
+    /// Every blow still to land, by time.
+    hits: Vec<PlannedBlow>,
     next: usize,
+}
+
+/// One blow of a swing: when it lands, for how much, and its geometry.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PlannedBlow {
+    at: f32,
+    damage: f32,
+    blow: Blow,
 }
 
 impl MeleeRun {
@@ -155,7 +175,14 @@ impl MeleeRun {
                 clip: None,
                 elapsed: 0.0,
                 length,
-                hits: vec![(length * 0.5, attack.range, attack.damage)],
+                hits: vec![PlannedBlow {
+                    at: length * 0.5,
+                    damage: attack.damage,
+                    blow: Blow {
+                        radius: attack.range,
+                        ..Blow::STAND_IN
+                    },
+                }],
                 next: 0,
             });
         };
@@ -176,7 +203,11 @@ impl MeleeRun {
             .filter(|e| e.kind == BlastKind::Melee)
             .filter_map(|e| {
                 let blast = sw.blasts.iter().find(|b| b.id == e.id)?;
-                Some((e.seconds.min(length), blast.radius, blast.damage))
+                Some(PlannedBlow {
+                    at: e.seconds.min(length),
+                    damage: blast.damage,
+                    blow: blast.blow(e.place(&blast.attachment)),
+                })
             })
             .collect();
         Some(Self {
@@ -198,23 +229,37 @@ impl MeleeRun {
     pub fn advance(&mut self, dt: f32, ctx: &ExecContext) -> Step {
         self.elapsed += dt;
         let mut fires = Vec::new();
-        while let Some(&(at, radius, damage)) = self.hits.get(self.next)
-            && at <= self.elapsed
+        while let Some(&planned) = self.hits.get(self.next)
+            && planned.at <= self.elapsed
         {
             self.next += 1;
-            if ctx
-                .foe_distance
-                .is_some_and(|d| d <= radius + ctx.melee_slack)
-            {
-                fires.push(Fire::Melee { damage });
+            if blow_reaches(&planned.blow, ctx) {
+                fires.push(Fire::Melee {
+                    damage: planned.damage,
+                    blow: planned.blow,
+                });
             }
         }
         Step {
             fires,
             halt: true,
             done: self.elapsed >= self.length,
+            forced_mover: None,
         }
     }
+}
+
+/// Whether a blow reaches the foe: the foe's body is within the blast's radius of the blast's
+/// attachment (`puppet-attacks.md` section 7 step 5). Without the attachment or the foe's body
+/// (a hand-built puppet) the old stand-in stands: the eye-to-foe reach plus
+/// [`ExecContext::melee_slack`].
+fn blow_reaches(blow: &Blow, ctx: &ExecContext) -> bool {
+    if let (Some(origin), Some(body)) = (blow.origin, ctx.foe_body) {
+        let at = origin.transformed(&ctx.model).position;
+        return body.distance_to(at) <= blow.radius;
+    }
+    ctx.foe_distance
+        .is_some_and(|d| d <= blow.radius + ctx.melee_slack)
 }
 
 // ---- the series ----------------------------------------------------------------------------------
@@ -281,11 +326,7 @@ fn stand_in_series(s: &ShootAttack) -> ShootSeries {
             scale_speed: false,
         }],
         blasts: (0..s.blast_count.max(1))
-            .map(|_| ShootBlast {
-                id: String::new(),
-                projectile: s.projectile,
-                bullets: s.bullets,
-            })
+            .map(|_| ShootBlast::new(String::new(), s.projectile, s.bullets))
             .collect(),
         ..ShootSeries::default()
     }
@@ -331,6 +372,8 @@ enum After {
 struct Event {
     at: f32,
     blast: String,
+    /// The blast's attachment, model space, with the clip posed at this event.
+    place: Option<Placement>,
 }
 
 /// A clip that loops through the series: its events recur every pass.
@@ -355,6 +398,8 @@ pub struct ShootRun {
     /// Blast events fired, which picks the next shoot animation.
     blasts_fired: usize,
     halt: bool,
+    /// `sp_pmcCharacterMover` as the movement catalogue's kind, for the whole series.
+    forced: Option<crate::movers::MoverKind>,
     phase: Phase,
     /// Seconds since the order (the wait for the distance gives up on it).
     since_order: f32,
@@ -384,6 +429,10 @@ impl ShootRun {
         if !series.shoot_unseen && !ctx.foe_visible {
             return None;
         }
+        let series_forced = series
+            .forced_mover
+            .as_ref()
+            .map(|m| crate::behavior::mover_kind_of(m, ctx.puppet_rnd));
         let mut run = Self {
             series,
             clips: clips.cloned(),
@@ -392,6 +441,7 @@ impl ShootRun {
             index: 0,
             blasts_fired: 0,
             halt: draw.stop,
+            forced: series_forced,
             phase: Phase::Done,
             since_order: 0.0,
             since_shot: None,
@@ -434,10 +484,12 @@ impl ShootRun {
                 break;
             }
         }
+        let done = matches!(self.phase, Phase::Done);
         Step {
             fires,
             halt: self.halt,
-            done: matches!(self.phase, Phase::Done),
+            done,
+            forced_mover: self.forced.filter(|_| !done),
         }
     }
 
@@ -516,7 +568,7 @@ impl ShootRun {
             for e in &events {
                 let at = k as f32 * pass + e.at;
                 if at >= from && at < to {
-                    self.fire_blast(&e.blast, fires);
+                    self.fire_blast(&e.blast, e.place, fires);
                 }
             }
         }
@@ -647,6 +699,7 @@ impl ShootRun {
                 .map(|b| Event {
                     at: 0.0,
                     blast: b.id.clone(),
+                    place: None,
                 })
                 .collect()
         } else {
@@ -657,6 +710,12 @@ impl ShootRun {
                 .map(|e| Event {
                     at: e.seconds / speed,
                     blast: e.id.clone(),
+                    place: self
+                        .series
+                        .blasts
+                        .iter()
+                        .find(|b| b.id == e.id)
+                        .and_then(|b| e.place(&b.attachment)),
                 })
                 .collect()
         };
@@ -684,24 +743,37 @@ impl ShootRun {
         while let Some(e) = self.events.get(self.next_event)
             && e.at <= until
         {
-            let blast = e.blast.clone();
+            let (blast, place) = (e.blast.clone(), e.place);
             self.next_event += 1;
-            self.fire_blast(&blast, fires);
+            self.fire_blast(&blast, place, fires);
         }
     }
 
     /// `OnAnimEventShootingBlast`: fire the blast named `id` (an unknown id does nothing).
-    fn fire_blast(&mut self, id: &str, fires: &mut Vec<Fire>) {
+    fn fire_blast(&mut self, id: &str, place: Option<Placement>, fires: &mut Vec<Fire>) {
         let Some(blast) = self.series.blasts.iter().find(|b| b.id == id) else {
             return;
         };
         self.blasts_fired += 1;
+        // The ratio over consecutive shots, `r = index / (count - 1)` (`puppet-attacks.md`
+        // section 5.1); above 1 on the last shot of a looping clip, where the graphs clamp.
+        let ratio = if self.count > 1 {
+            self.index as f32 / (self.count - 1) as f32
+        } else {
+            0.0
+        };
+        let aim = ShotAim {
+            spec: blast.aim,
+            ratio,
+            origin: place,
+        };
         if let Some(shot) = blast.bullets {
-            fires.push(Fire::Bullets { shot });
+            fires.push(Fire::Bullets { shot, aim });
         } else if let Some(projectile) = blast.projectile {
             fires.push(Fire::Shoot {
                 projectile,
                 blast_count: 1,
+                aim,
             });
         }
     }

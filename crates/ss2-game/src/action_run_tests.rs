@@ -78,6 +78,9 @@ fn ctx() -> ExecContext {
         foe_distance: Some(2.0),
         turn_time: 0.0,
         foe_angle_deg: Some(0.0),
+        model: ss2_core::math::Mat4::IDENTITY,
+        foe_body: None,
+        puppet_rnd: 0.5,
     }
 }
 
@@ -516,7 +519,7 @@ fn a_melee_member_swings_and_keeps_the_list_waiting_until_the_swing_ends() {
     assert!(ticks.iter().all(|t| t.movement == Movement::Halt));
     assert!(r.take_started().is_empty(), "before the blow");
     run_for(&mut r, &brain, &ctx(), 0.1);
-    assert_eq!(r.take_started(), [Executed::Melee { damage: 15.0 }]);
+    assert!(matches!(r.take_started()[..], [Executed::Melee { damage, .. }] if damage == 15.0));
     assert!(r.status.desired_tempo.is_none(), "the swing goes on");
     let ticks = run_for(&mut r, &brain, &ctx(), 0.6);
     assert!(ticks.iter().any(|t| t.finished));
