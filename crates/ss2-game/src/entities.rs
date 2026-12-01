@@ -133,6 +133,9 @@ pub use props_glue::PropRuntime;
 
 #[path = "entities_spawners.rs"]
 mod spawners;
+
+#[path = "entities_patrol.rs"]
+mod patrol_glue;
 pub use appear::macro_hidden_serials;
 pub use barriers::{BarrierCollision, BarrierSet, Body as BarrierBody, Mover as BarrierMover};
 pub use level_flow::{
@@ -145,6 +148,7 @@ pub use macro_anim::{
 };
 pub use macro_glue::MAX_EVENT_ROUNDS;
 pub use mover_parts::mover_child_serials;
+pub use patrol_glue::PatrolCensus;
 pub use spawners::{HOP_SECONDS, SLOT_RETRY_SECONDS, SpawnEffect, SpawnFeatureCounts, SpawnerInfo};
 use spawners::{SpawnSlots, SpawnerRuntime, SpawnerSetup};
 
@@ -544,6 +548,8 @@ pub struct PuppetRuntime {
     pub senses: Senses,
     /// The brain's navigation mover and its failure fallback (T09-045, [`crate::navigation`]).
     pub nav: Navigator,
+    /// The puppet's tactics, path markers and patrol (T09-046, [`crate::patrol`]).
+    pub patrol: crate::patrol::PatrolState,
 }
 
 /// The explosion of a puppet that died with `pdp_bExplodes` (T09-087), for the session to apply:
@@ -1681,6 +1687,15 @@ pub struct GameplayWorld {
     path_budget: crate::ai_budget::PathBudget,
     /// The tick counter the path budget ages its requests by: one per [`Self::think_ai`].
     path_tick: u64,
+    /// The level's path markers (T09-046, `crate::markers`).
+    markers: crate::markers::Markers,
+    /// The level's tactics (T09-046, `crate::tactics`).
+    tactics: BTreeMap<EntityId, crate::tactics::TacticDef>,
+    /// The entity each spawned record became, by record id: what a record's references (a puppet's
+    /// default tactic) resolve through.
+    record_entities: BTreeMap<u32, EntityId>,
+    /// How often each tactic or patrol script command ran (T09-046, `patrol_command_counts`).
+    patrol_commands: BTreeMap<&'static str, usize>,
     /// Every dead puppet still drawn, counting down its own [`CORPSE_CLEANUP_SECONDS`] budget
     /// (roadmap T09-004, module docs on [`Corpse`]); [`Self::sync_deaths`] appends to this the
     /// instant a puppet dies, [`Self::tick_corpses`] counts it down and drops it once spent.
@@ -1871,6 +1886,10 @@ impl GameplayWorld {
             nav: None,
             path_budget: crate::ai_budget::PathBudget::new(crate::ai_budget::PathConfig::default()),
             path_tick: 0,
+            markers: crate::markers::Markers::new(),
+            tactics: BTreeMap::new(),
+            record_entities: BTreeMap::new(),
+            patrol_commands: BTreeMap::new(),
             corpses: Vec::new(),
             triggers: TriggerRouter::new(),
             trigger_unsupported_targets: BTreeMap::new(),
@@ -2042,6 +2061,7 @@ impl GameplayWorld {
             moments: MomentLog::default(),
             senses: Senses::default(),
             nav: Navigator::default(),
+            patrol: crate::patrol::PatrolState::new(id.to_u64()),
         }
     }
 
@@ -2055,6 +2075,7 @@ impl GameplayWorld {
         puppet.default_state = record_text(record, "en_idDefaultState");
         puppet.senses = Senses::from_record(record);
         puppet.nav.settings = NavSettings::from_record(record);
+        self.attach_patrol(puppet, record);
         self.equip_from_cache(puppet);
     }
 
@@ -2126,6 +2147,7 @@ impl GameplayWorld {
         let report = self.model.spawn_records(records);
         for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
             let Some(id) = id else { continue };
+            self.record_entities.insert(record.id, id);
             if !record.name.is_empty() {
                 self.names.insert(id, record.name.clone());
             }
@@ -2502,6 +2524,8 @@ impl GameplayWorld {
             self.set_spawner_objects(objects);
         }
         let report = self.spawn_records(&records);
+        // T09-046: the level's path markers and tactics (their movers are objects of the file).
+        self.collect_patrol_data(wld_bytes, &records, &report);
         // T09-080: the cameras' own animation sets, from the same bytes.
         self.collect_camera_anims(wld_bytes, &records, &report);
         // T09-081: the barrier fields' collision meshes, from the same bytes.
@@ -3753,6 +3777,7 @@ impl GameplayWorld {
         let barrier_set = self.barrier_set();
         let barrier_modes = &self.barriers;
         let path_budget = &mut self.path_budget;
+        let (path_markers, tactics) = (&self.markers, &self.tactics);
         let mut macro_events: Vec<(EntityId, String)> = Vec::new();
         // T09-109: the puppets' own bodies, which do not hide a player from a puppet's sight.
         let bodies: std::collections::BTreeSet<ColliderId> =
@@ -4019,14 +4044,50 @@ impl GameplayWorld {
                 }
             }
             let action_tick = puppet.actions.tick(puppet.brain.as_ref(), &exec_ctx, dt);
+            // T09-046: the puppet's tactic and patrol (`crate::tactics`, `crate::patrol`): a
+            // pending tactic replaces any mover, the tactic's mover walks the puppet along markers
+            // or like a band mover, and the brain's patrol walks it marker to marker while it has
+            // no foe.
+            let own_collider = puppet.collider_id();
+            let patrol = puppet.patrol_tick(&patrol_glue::PatrolEnv {
+                markers: path_markers,
+                tactics,
+                now,
+                dt,
+                destination: target,
+                horizontal_distance,
+                speed: nominal,
+                forced: matches!(action_tick.movement, action_run::Movement::Forced(_)),
+                line_clear: &|a, b| clear_line(physics, a, b, own_collider),
+            });
+            macro_events.extend(
+                patrol
+                    .events
+                    .iter()
+                    .map(|name| (puppet.entity, (*name).to_string())),
+            );
+            if patrol.suppress_navigation && (puppet.nav.is_navigating() || puppet.nav.is_failed())
+            {
+                path_budget.cancel(puppet.entity.to_u64());
+                puppet.nav.reset();
+            }
             // T09-045: the brain's navigation mover (`crate::navigation`). The base mover asks for
             // navigation when the line to the foe's last seen position is not free on the nav
             // mesh; the navigation mover then walks a path of waypoints over the mesh, and a failed
             // plan leaves the puppet standing for a while.
-            let effective_mover = match action_tick.movement {
-                action_run::Movement::Forced(forced) => forced,
+            let effective_mover = match (patrol.drive, action_tick.movement) {
+                (patrol_glue::Drive::Steer(spec), _) => spec.mover,
+                (_, action_run::Movement::Forced(forced)) => forced,
                 _ => puppet.blackboard.mover,
             };
+            // Whether the running mover can ask for navigation at all (`UsesNavigation`).
+            let mover_uses_navigation = match patrol.drive {
+                patrol_glue::Drive::Free | patrol_glue::Drive::Steer(_) => {
+                    effective_mover != crate::movers::MoverKind::DontMove
+                }
+                patrol_glue::Drive::Goal(_) => patrol.uses_navigation,
+                patrol_glue::Drive::Stand => false,
+            } && !patrol.suppress_navigation;
             let nav_command = match (nav, target) {
                 // A running animation, wait or local move overrules the mover this tick (below):
                 // the navigation mover waits with its path.
@@ -4052,7 +4113,7 @@ impl GameplayWorld {
                             && puppet.medium() != Medium::Air
                             && !puppet.nav.settings.disabled
                             && puppet.senses.allowed_moving_range < 0.0
-                            && effective_mover != crate::movers::MoverKind::DontMove,
+                            && mover_uses_navigation,
                         plan_granted: granted.contains(&key),
                         key,
                     });
@@ -4093,9 +4154,45 @@ impl GameplayWorld {
                     NavCommand::Mover
                 }
             };
-            let movement_goal_override = match nav_command {
-                NavCommand::Goto(goal) => Some(goal),
-                NavCommand::Mover | NavCommand::Stand => None,
+            let movement_goal_override = match (nav_command, patrol.drive) {
+                (NavCommand::Goto(goal), _) => Some(goal),
+                (NavCommand::Mover, patrol_glue::Drive::Goal(goal)) => Some(goal),
+                _ => None,
+            };
+            // T09-046: a tactic's circle or stay-in-area mover reads its own ranges.
+            let band_ranges = (
+                matched.map(|m| m.start).unwrap_or(0.0),
+                matched.map(|m| m.end).unwrap_or(0.0),
+                puppet.blackboard.area_ratio,
+            );
+            let (band_start, band_end, area_ratio) = match patrol.drive {
+                patrol_glue::Drive::Steer(spec) if nav_command == NavCommand::Mover => {
+                    match spec.ranges {
+                        Some((inner, outer)) => {
+                            let d = horizontal_distance.unwrap_or(outer);
+                            let ratio = if d <= inner {
+                                1.0
+                            } else {
+                                (1.0 - (d - inner) / (outer - inner).max(1e-3)).clamp(0.0, 1.0)
+                            };
+                            (inner, outer, ratio)
+                        }
+                        None => band_ranges,
+                    }
+                }
+                _ => band_ranges,
+            };
+            // A tactic's or patrol's speed: the nominal speed, the band's velocity adjuster and the
+            // mover's own multipliers (`GetCurrentVelocityMultiplier`).
+            let engagement = if patrol.drive == patrol_glue::Drive::Free {
+                engagement
+            } else {
+                Engagement {
+                    chase_speed: nominal
+                        * brain_plan.as_ref().map_or(1.0, |p| p.velocity.speed)
+                        * patrol.speed_factor,
+                    ..engagement
+                }
             };
             // An attack needs a foe **seen this tick** (a puppet steering to the foe's last-seen
             // point is in range of that point, not of the foe) and, for melee, real 3-D reach:
@@ -4117,15 +4214,21 @@ impl GameplayWorld {
                 // T09-113: a shooting series may force its own mover on the puppet while it runs.
                 // T09-045: a navigation mover walks to its own waypoint instead, and a failed
                 // plan stands.
-                mover: match nav_command {
-                    NavCommand::Goto(_) => crate::movers::MoverKind::TowardsFoe,
-                    NavCommand::Stand => crate::movers::MoverKind::DontMove,
-                    NavCommand::Mover => effective_mover,
+                mover: match (nav_command, patrol.drive) {
+                    (NavCommand::Goto(_), _) => crate::movers::MoverKind::TowardsFoe,
+                    (NavCommand::Stand, _) => crate::movers::MoverKind::DontMove,
+                    (NavCommand::Mover, patrol_glue::Drive::Goal(_)) => {
+                        crate::movers::MoverKind::TowardsFoe
+                    }
+                    (NavCommand::Mover, patrol_glue::Drive::Stand) => {
+                        crate::movers::MoverKind::DontMove
+                    }
+                    (NavCommand::Mover, _) => effective_mover,
                 },
                 foe_seen_on_last_test: puppet.blackboard.foe_seen_on_last_test,
-                band_start: matched.map(|m| m.start).unwrap_or(0.0),
-                band_end: matched.map(|m| m.end).unwrap_or(0.0),
-                area_ratio: puppet.blackboard.area_ratio,
+                band_start,
+                band_end,
+                area_ratio,
                 puppet_rnd,
                 time_since_start: now - puppet.blackboard.mover_started,
                 movement_goal_override,
@@ -4314,7 +4417,10 @@ impl GameplayWorld {
                 && let Some(motion) = puppet.motion
                 && let Some(env) = motion.environment(puppet.medium())
             {
-                let mover_looks_ahead = brain_plan.as_ref().is_some_and(|p| !p.look_at_foe);
+                let mover_looks_ahead = patrol.look_at_foe.map_or_else(
+                    || brain_plan.as_ref().is_some_and(|p| !p.look_at_foe),
+                    |look| !look,
+                );
                 let (walk, look_ahead) = match action_tick.movement {
                     action_run::Movement::Free | action_run::Movement::Forced(_) => {
                         (step.heading, mover_looks_ahead)

@@ -1,0 +1,537 @@
+//! Tactics and patrols on [`GameplayWorld`] (roadmap T09-046): the level's path markers and tactics
+//! read from its records, the per-tick drive of a puppet's tactic mover and patrol, and the script
+//! commands that assign a tactic or start a patrol.
+//!
+//! Specs and the reading of the decompiled game code: [`crate::tactics`], [`crate::patrol`],
+//! [`crate::markers`]. This module is the glue:
+//!
+//! * [`GameplayWorld::collect_patrol_data`] (from `spawn_level`): every `SPathMarkerEntity`
+//!   becomes a [`PathMarker`], every `STacticEntity` a [`TacticDef`] with its mover object
+//!   (`ss2_sim::wld_records::mover_objects`); a puppet record's default tactic and auto-patrol
+//!   members are read when the puppet is made (`attach_behavior`).
+//! * [`PuppetRuntime::patrol_tick`] (from `think_ai`): one call of the brain's `MoveCharacter` as
+//!   far as tactics and patrols go: boot, the brain's patrol (a foe stops it), taking a pending
+//!   tactic, running the tactic's mover, the puppet's report that it reached its goal point,
+//!   `TacticEnded` and the next tactic.
+//! * [`GameplayWorld::patrol_action`]/[`GameplayWorld::patrol_call`]: `SetTacticEntity`,
+//!   `PatrolMarkers`, `StopPatrolingMarkers`, `ContinuePatrolingMarkers`,
+//!   `SetPatrolingSpeedMultiplier`, `SetPatrolingRotateSpeedMultiplier`,
+//!   `macDisableStopBeforePatrol` and `GetLastReachedMarker`.
+//!
+//! ## Labelled stand-ins
+//!
+//! * A script's `PatrolMarkers` that the brain refuses (the puppet has a foe, or no marker is
+//!   found) returns at once; in the original the latent call has already begun and nothing ends
+//!   it (`brain-movement.md` 5.1, "not read, low"), which would hang the script.
+//! * A forced mover (a shooting process) pauses a running tactic mover for its duration instead
+//!   of replacing it.
+
+use std::collections::BTreeMap;
+
+use ss2_core::math::{Quat, Vec3};
+use ss2_sim::EntityId;
+use ss2_sim::record::{MemberKey, Record, RecordValue};
+
+use super::{GameplayWorld, PuppetRuntime};
+use crate::macros::{ActionOutcome, MacroValue};
+use crate::markers::{Markers, PRIMITIVE_LIFT, PathMarker};
+use crate::patrol::PatrolGoal;
+use crate::tactics::{
+    MoverEnv, MoverResult, Order, PuppetCommand, SteerSpec, TacticDef, TacticMoverKind,
+};
+
+/// The script commands of a puppet's patrol and tactics (module docs).
+pub(super) const PATROL_COMMANDS: [&str; 7] = [
+    "SetTacticEntity",
+    "PatrolMarkers",
+    "StopPatrolingMarkers",
+    "ContinuePatrolingMarkers",
+    "SetPatrolingSpeedMultiplier",
+    "SetPatrolingRotateSpeedMultiplier",
+    "macDisableStopBeforePatrol",
+];
+
+/// What the level's tactics and patrols amount to (the census a data-gated test prints).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PatrolCensus {
+    /// Path markers.
+    pub markers: usize,
+    /// Markers with a next marker.
+    pub with_next: usize,
+    /// Tactics.
+    pub tactics: usize,
+    /// Tactics whose mover was read, by mover class.
+    pub movers: BTreeMap<&'static str, usize>,
+    /// Tactics with no mover.
+    pub without_mover: usize,
+    /// Tactics with a marker of their own.
+    pub with_marker: usize,
+    /// Tactics with a next tactic.
+    pub with_next_tactic: usize,
+    /// Live puppets with a default tactic.
+    pub puppets_with_default_tactic: usize,
+    /// Live puppets with auto patrol.
+    pub puppets_with_auto_patrol: usize,
+}
+
+fn find<'a>(record: &'a Record, owner: &str, name: &str) -> Option<&'a RecordValue> {
+    record.find(&MemberKey::named(owner, name))
+}
+
+fn reference(record: &Record, owner: &str, name: &str) -> Option<u32> {
+    match find(record, owner, name) {
+        Some(RecordValue::Ref(Some(id))) => Some(*id),
+        _ => None,
+    }
+}
+
+fn mover_class(kind: &TacticMoverKind) -> &'static str {
+    match kind {
+        TacticMoverKind::Ordered(_) => "CMCMarkersMovingOrdered",
+        TacticMoverKind::Random(..) => "CMCMarkersMovingRandom",
+        TacticMoverKind::ClosestToFoe(_) => "CMCMarkersMovingClosestToFoe",
+        TacticMoverKind::Diamond(_) => "CMCDiamond",
+        TacticMoverKind::Mellon(_) => "CMCMellon",
+        TacticMoverKind::Steer(_) => "a band-list mover",
+    }
+}
+
+impl GameplayWorld {
+    /// Read the level's path markers and tactics (module docs). `records` and `report` are what
+    /// `spawn_level` spawned, `wld_bytes` the file the tactics' movers are read from.
+    pub(super) fn collect_patrol_data(
+        &mut self,
+        wld_bytes: &[u8],
+        records: &[Record],
+        report: &ss2_sim::SpawnReport,
+    ) {
+        let entity_of: BTreeMap<u32, EntityId> = report
+            .entities
+            .iter()
+            .filter_map(|&(record, id)| id.map(|id| (record, id)))
+            .collect();
+        let resolve = |id: u32| entity_of.get(&id).copied();
+        let movers = ss2_sim::wld_records::mover_objects(wld_bytes).unwrap_or_default();
+        for record in records {
+            let Some(&id) = entity_of.get(&record.id) else {
+                continue;
+            };
+            match record.class.as_str() {
+                "SPathMarkerEntity" => {
+                    let placement = record.placement.unwrap_or_default();
+                    let rotation = Quat::from_xyzw(
+                        placement.rotation[0],
+                        placement.rotation[1],
+                        placement.rotation[2],
+                        placement.rotation[3],
+                    );
+                    let rotation = if rotation.is_finite() && rotation.length_squared() > 0.5 {
+                        rotation.normalize()
+                    } else {
+                        Quat::IDENTITY
+                    };
+                    let origin = Vec3::from_array(placement.translation);
+                    self.markers.insert(
+                        id,
+                        PathMarker {
+                            position: origin + rotation * Vec3::Y * PRIMITIVE_LIFT,
+                            rotation,
+                            next: reference(record, "SPathMarkerEntity", "2").and_then(resolve),
+                            back: reference(record, "SPathMarkerEntity", "4").and_then(resolve),
+                            number: match find(record, "CEntity", "1") {
+                                Some(RecordValue::Int(v)) => *v as u32,
+                                _ => 0,
+                            },
+                        },
+                    );
+                }
+                "STacticEntity" => {
+                    self.tactics
+                        .insert(id, TacticDef::from_record(record, &resolve, &movers));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Every path marker of the level.
+    #[must_use]
+    pub fn path_markers(&self) -> &Markers {
+        &self.markers
+    }
+
+    /// Tactic `id`, if it is one.
+    #[must_use]
+    pub fn tactic(&self, id: EntityId) -> Option<&TacticDef> {
+        self.tactics.get(&id)
+    }
+
+    /// Add a path marker (a level read by [`Self::spawn_level`] has its own; this is for worlds
+    /// made by hand).
+    pub fn insert_marker(&mut self, id: EntityId, marker: PathMarker) {
+        self.markers.insert(id, marker);
+    }
+
+    /// Add a tactic (see [`Self::insert_marker`]).
+    pub fn insert_tactic(&mut self, id: EntityId, tactic: TacticDef) {
+        self.tactics.insert(id, tactic);
+    }
+
+    /// Resolve a puppet record's tactic and patrol members into `puppet` (the default tactic is
+    /// the desired one at boot, `ResetDynamicMembers`).
+    pub(super) fn attach_patrol(&self, puppet: &mut PuppetRuntime, record: &Record) {
+        let entity_of = &self.record_entities;
+        puppet
+            .patrol
+            .read_record(record, &|id| entity_of.get(&id).copied());
+    }
+
+    /// What the level's markers, tactics and puppets amount to.
+    #[must_use]
+    pub fn patrol_census(&self) -> PatrolCensus {
+        let mut census = PatrolCensus {
+            markers: self.markers.len(),
+            with_next: self
+                .markers
+                .iter()
+                .filter(|(_, m)| m.next.is_some())
+                .count(),
+            tactics: self.tactics.len(),
+            ..PatrolCensus::default()
+        };
+        for def in self.tactics.values() {
+            match &def.mover {
+                Some(spec) => *census.movers.entry(mover_class(&spec.kind)).or_insert(0) += 1,
+                None => census.without_mover += 1,
+            }
+            census.with_marker += usize::from(def.marker.is_some());
+            census.with_next_tactic += usize::from(def.next.is_some());
+        }
+        for puppet in self.puppets.values() {
+            census.puppets_with_default_tactic +=
+                usize::from(puppet.patrol.default_tactic.is_some());
+            census.puppets_with_auto_patrol += usize::from(puppet.patrol.auto_patrol);
+        }
+        census
+    }
+
+    /// The patrols a script started that have ended since the last call: the latent calls to wake
+    /// (the macro host's `advance` returns them).
+    pub(super) fn take_patrol_latent_ends(&mut self) -> Vec<EntityId> {
+        let mut ended = Vec::new();
+        for puppet in self.puppets.values_mut() {
+            if puppet.patrol.take_latent_end() {
+                ended.push(puppet.entity);
+            }
+        }
+        ended
+    }
+
+    /// How often each tactic or patrol script command ran on a puppet (per target).
+    #[must_use]
+    pub fn patrol_command_counts(&self) -> &BTreeMap<&'static str, usize> {
+        &self.patrol_commands
+    }
+
+    /// The script commands of [`PATROL_COMMANDS`] on `targets`; `None` when `name` is not one of
+    /// them or a target is not a puppet with a brain, so the caller counts it as unsupported.
+    pub(super) fn patrol_action(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+        args: &[MacroValue],
+    ) -> Option<ActionOutcome> {
+        if !PATROL_COMMANDS.contains(&name)
+            || !targets
+                .iter()
+                .all(|t| self.puppets.get(t).is_some_and(|p| !p.passive))
+        {
+            return None;
+        }
+        let markers = &self.markers;
+        let command = PATROL_COMMANDS
+            .iter()
+            .find(|c| **c == name)
+            .copied()
+            .unwrap_or("?");
+        *self.patrol_commands.entry(command).or_insert(0) += targets.len();
+        let mut outcome = ActionOutcome::Done;
+        for &t in targets {
+            let Some(puppet) = self.puppets.get_mut(&t) else {
+                continue;
+            };
+            // `CEntity` flag bit 0 (the puppet is shut down): the patrol macros are ignored.
+            if puppet.hidden {
+                continue;
+            }
+            let has_foe = puppet.blackboard.foe.is_some();
+            let entity_arg = |i: usize| args.get(i).and_then(MacroValue::entity);
+            match name {
+                "SetTacticEntity" => {
+                    puppet
+                        .patrol
+                        .set_tactic(entity_arg(0).filter(|e| self.tactics.contains_key(e)));
+                }
+                "PatrolMarkers" => {
+                    let marker = entity_arg(0)
+                        .filter(|m| markers.contains(*m))
+                        .or_else(|| puppet.patrol.first_marker(markers, puppet.position));
+                    let rotate = args.get(1).is_some_and(MacroValue::truthy);
+                    if puppet
+                        .patrol
+                        .start_patrol(marker, rotate, has_foe, true, markers)
+                    {
+                        outcome = ActionOutcome::Latent(t);
+                    }
+                }
+                "StopPatrolingMarkers" => puppet.patrol.stop_patrol(),
+                "ContinuePatrolingMarkers" => {
+                    if puppet.patrol.continue_patrol(markers) {
+                        outcome = ActionOutcome::Latent(t);
+                    }
+                }
+                "SetPatrolingSpeedMultiplier" => {
+                    if let Some(MacroValue::Float(x)) = args.first() {
+                        puppet.patrol.patrol_speed = if *x > 0.0 { *x as f32 } else { 1.0 };
+                    } else if let Some(MacroValue::Int(x)) = args.first() {
+                        puppet.patrol.patrol_speed = if *x > 0 { *x as f32 } else { 1.0 };
+                    }
+                }
+                "SetPatrolingRotateSpeedMultiplier" => {
+                    if let Some(MacroValue::Float(x)) = args.first() {
+                        puppet.patrol.patrol_rotate_speed = if *x > 0.0 { *x as f32 } else { 1.0 };
+                    }
+                }
+                "macDisableStopBeforePatrol" => puppet.patrol.disable_stop_before_patrol = true,
+                _ => unreachable!("checked by PATROL_COMMANDS above"),
+            }
+        }
+        Some(outcome)
+    }
+
+    /// `GetLastReachedMarker` (a script's call on a puppet).
+    pub(super) fn patrol_call(&self, target: EntityId, name: &str) -> Option<MacroValue> {
+        if name != "GetLastReachedMarker" {
+            return None;
+        }
+        let puppet = self.puppets.get(&target)?;
+        Some(
+            puppet
+                .patrol
+                .markers
+                .last_reached
+                .map_or(MacroValue::Null, MacroValue::Entity),
+        )
+    }
+}
+
+// ---- the per-tick drive -----------------------------------------------------------------------
+
+/// What [`PuppetRuntime::patrol_tick`] reads.
+pub(super) struct PatrolEnv<'a> {
+    /// The level's markers.
+    pub markers: &'a Markers,
+    /// The level's tactics.
+    pub tactics: &'a BTreeMap<EntityId, TacticDef>,
+    /// The AI clock.
+    pub now: f32,
+    /// This tick's length.
+    pub dt: f32,
+    /// The destination point (`None` without a foe).
+    pub destination: Option<Vec3>,
+    /// The brain's horizontal distance to the foe.
+    pub horizontal_distance: Option<f32>,
+    /// The puppet's nominal speed with its own multipliers (before a mover's).
+    pub speed: f32,
+    /// A forced mover (a shooting process) is running: the tactic mover waits.
+    pub forced: bool,
+    /// Whether nothing blocks a line from a point to a point.
+    pub line_clear: &'a dyn Fn(Vec3, Vec3) -> bool,
+}
+
+/// How the puppet moves this tick, by tactic or patrol.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Drive {
+    /// Neither: the band's mover (or navigation) as usual.
+    Free,
+    /// Stand (`StopMoving`, or a mover that cannot run without a foe).
+    Stand,
+    /// Walk to a point.
+    Goal(Vec3),
+    /// Run a band-list mover with its own ranges.
+    Steer(SteerSpec),
+}
+
+/// One tick of [`PuppetRuntime::patrol_tick`].
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct PatrolTick {
+    /// How the puppet moves.
+    pub drive: Drive,
+    /// Macro events to send to the puppet, in order.
+    pub events: Vec<&'static str>,
+    /// What a tactic's mover multiplies the puppet's speed by (1 without one), the patrol's
+    /// speed multiplier included.
+    pub speed_factor: f32,
+    /// A tactic mover or patrol is running and its `mc_bLookAtFoe`.
+    pub look_at_foe: Option<bool>,
+    /// The base mover may ask for navigation (`UsesNavigation` and it needs a foe).
+    pub uses_navigation: bool,
+    /// A navigation mover this puppet had is dropped and none may start this tick (the brain's
+    /// patrol runs, or a tactic was just taken: it replaces any mover).
+    pub suppress_navigation: bool,
+}
+
+impl PatrolTick {
+    fn free() -> Self {
+        Self {
+            drive: Drive::Free,
+            events: Vec::new(),
+            speed_factor: 1.0,
+            look_at_foe: None,
+            uses_navigation: true,
+            suppress_navigation: false,
+        }
+    }
+}
+
+impl PuppetRuntime {
+    /// One call of the brain's `MoveCharacter` as far as tactics and patrols go (module docs).
+    pub(super) fn patrol_tick(&mut self, env: &PatrolEnv<'_>) -> PatrolTick {
+        let mut tick = PatrolTick::free();
+        let has_foe = self.blackboard.foe.is_some();
+        // The brain's own mover reason is the truth: a navigation or forced mover replaced the
+        // tactic's.
+        if self.blackboard.mover_reason != crate::ai::MoverReason::Tactic
+            && self.patrol.run.is_some()
+        {
+            self.patrol.run = None;
+        }
+        // `OnBoot`: auto patrol.
+        self.patrol.boot(env.markers, self.position, has_foe);
+        // The brain's patrol: a foe stops it.
+        if has_foe && self.patrol.is_patrolling() {
+            self.patrol.foe_assigned();
+        }
+        if self.patrol.is_patrolling() {
+            return self.patrol_state_tick(env, tick);
+        }
+        tick.speed_factor = self.patrol.speed_multiplier();
+        // A pending tactic replaces any mover.
+        if self.patrol.desired_tactic.is_some() {
+            let defs = |id: EntityId| env.tactics.get(&id).copied();
+            if let Some((_, true)) =
+                self.patrol
+                    .take_pending(&defs, env.markers, env.now, self.position)
+            {
+                self.blackboard.set_tactic(env.now);
+                tick.suppress_navigation = true;
+            }
+        }
+        if self.blackboard.mover_reason != crate::ai::MoverReason::Tactic || env.forced {
+            return tick;
+        }
+        let Some(mut run) = self.patrol.run.take() else {
+            // The reason says tactic but no mover is left: the brain chooses again.
+            self.blackboard.release_mover();
+            return tick;
+        };
+        let spec = *run.spec();
+        tick.look_at_foe = Some(spec.look_at_foe);
+        tick.uses_navigation = spec.uses_navigation();
+        tick.speed_factor *= spec.speed_multiplier;
+        // `brain-movement.md` 4.1: a mover that cannot work without a foe stands without one.
+        if !has_foe && !spec.can_operate_without_foe() {
+            self.patrol.run = Some(run);
+            tick.drive = Drive::Stand;
+            return tick;
+        }
+        let mover_env = MoverEnv {
+            markers: env.markers,
+            now: env.now,
+            position: self.position,
+            destination: env.destination,
+            has_foe,
+            horizontal_distance: env.horizontal_distance,
+            speed: env.speed * tick.speed_factor,
+            period: env.dt,
+            puppet_rnd: crate::enemy_attacks::deterministic_unit(self.entity),
+            line_clear: env.line_clear,
+        };
+        // The puppet's report that it reached its goal point, then the mover's own call.
+        let mut markers = self.patrol.markers;
+        let mut rng = self.patrol.rng;
+        let mut command = None;
+        if run.take_arrival(self.position) {
+            let out = run.on_goal_point_reached(&mover_env, &mut markers, &mut rng);
+            tick.events.extend(out.events);
+            command = out.command.or(command);
+        }
+        let out = run.step(&mover_env, &mut markers, &mut rng);
+        tick.events.extend(out.events.iter().copied());
+        command = out.command.or(command);
+        self.patrol.markers = markers;
+        self.patrol.rng = rng;
+        match command {
+            Some(PuppetCommand::Die) => {
+                self.health = 0.0;
+                self.accumulated_damage = super::KILL_ACCUMULATED_DAMAGE;
+                self.alive = false;
+            }
+            Some(PuppetCommand::Disappear) if self.alive && !self.hidden => {
+                self.hidden = true;
+                self.blackboard.forget();
+            }
+            Some(PuppetCommand::Disappear) | None => {}
+        }
+        if out.result == MoverResult::ReplaceMe {
+            // `TacticEnded`, the next tactic, and the band's mover again after 0.01 s.
+            tick.events.push("TacticEnded");
+            self.patrol.run = Some(run);
+            let defs = |id: EntityId| env.tactics.get(&id).copied();
+            self.patrol.end_tactic(&defs);
+            self.blackboard.release_mover();
+            tick.drive = Drive::Stand;
+            return tick;
+        }
+        tick.drive = match out.steer {
+            crate::tactics::Steer::Mover(spec) => Drive::Steer(spec),
+            crate::tactics::Steer::Goal => match run.order() {
+                Order::Goto { point, .. } => Drive::Goal(point),
+                Order::Stop => Drive::Stand,
+            },
+        };
+        self.patrol.run = Some(run);
+        tick
+    }
+
+    /// The brain's patrol state (`BS_PATROLLING_MARKERS`) this tick.
+    fn patrol_state_tick(&mut self, env: &PatrolEnv<'_>, mut tick: PatrolTick) -> PatrolTick {
+        tick.uses_navigation = false;
+        tick.suppress_navigation = true;
+        tick.speed_factor = self.patrol.speed_multiplier();
+        tick.look_at_foe = Some(false);
+        let Some(goal) = self.patrol.patrol_goal(env.markers) else {
+            tick.drive = Drive::Stand;
+            return tick;
+        };
+        let reached = {
+            let (dx, dz) = (
+                self.position.x - goal.point.x,
+                self.position.z - goal.point.z,
+            );
+            dx.hypot(dz) <= crate::tactics::GOAL_REACHED_RADIUS
+        };
+        let goal: Option<PatrolGoal> = if reached {
+            let out = self.patrol.patrol_goal_reached(env.markers);
+            tick.events.extend(out.events);
+            self.patrol.patrol_goal(env.markers)
+        } else {
+            Some(goal)
+        };
+        tick.drive = match goal {
+            Some(g) => Drive::Goal(g.point),
+            None => Drive::Stand,
+        };
+        tick
+    }
+}

@@ -237,6 +237,46 @@ pub const SPAWN_OBJECT_CLASSES: [&str; 10] = [
 /// # Errors
 /// When the file is not a world.
 pub fn spawner_objects(bytes: &[u8]) -> Result<BTreeMap<u32, Record>, WldRecordError> {
+    objects_of_classes(bytes, &SPAWN_OBJECT_CLASSES)
+}
+
+/// The classes of the movers a tactic holds (`STacticEntity.en_hmcCharacterMover`, T09-046; spec
+/// `docs/re/behavior-mover-classes.md`): the base `SMoveCharacter` and its 13 subclasses that
+/// the worlds store (`CMCMarkersMovingOrdered` 755, `CMCCircleAroundFoe` 32, `CMCDontMove` 32 ...).
+pub const MOVER_OBJECT_CLASSES: [&str; 14] = [
+    "SMoveCharacter",
+    "CMCTowardsFoe",
+    "CMCDontMove",
+    "CMCCircleAroundFoe",
+    "CMCAwayFromFoe",
+    "CMCPatternMoving",
+    "CMCStayInArea",
+    "CMCDummy",
+    "CMCAirAttack",
+    "CMCDiamond",
+    "CMCMellon",
+    "CMCMarkersMovingOrdered",
+    "CMCMarkersMovingClosestToFoe",
+    "CMCMarkersMovingRandom",
+];
+
+/// The mover objects of a world ([`MOVER_OBJECT_CLASSES`]) as records keyed by their object id,
+/// the id a tactic record's `en_hmcCharacterMover` (and a tactic property record's
+/// `ep_hmcCharacterMover`) holds. References inside them are read like [`world_records`]' own;
+/// a mover whose graph members point at graph objects keeps those as plain references.
+///
+/// # Errors
+/// When the file is not a world.
+pub fn mover_objects(bytes: &[u8]) -> Result<BTreeMap<u32, Record>, WldRecordError> {
+    objects_of_classes(bytes, &MOVER_OBJECT_CLASSES)
+}
+
+/// The non-entity objects of the given classes, keyed by object id (the shared walk of
+/// [`spawner_objects`] and [`mover_objects`]).
+fn objects_of_classes(
+    bytes: &[u8],
+    classes: &[&str],
+) -> Result<BTreeMap<u32, Record>, WldRecordError> {
     let container = Container::parse(bytes).map_err(|e| bad(e.to_string()))?;
     let decoded = container.decode_objects().map_err(|e| bad(e.to_string()))?;
     let objects: BTreeMap<u32, &Object> = decoded
@@ -275,7 +315,7 @@ pub fn spawner_objects(bytes: &[u8]) -> Result<BTreeMap<u32, Record>, WldRecordE
     let mut out = BTreeMap::new();
     for o in decoded.objects.iter().chain(&decoded.extra) {
         let class = class_of(o);
-        if !SPAWN_OBJECT_CLASSES.contains(&class) {
+        if !classes.contains(&class) {
             continue;
         }
         let Some(s) = o.value.as_struct() else {

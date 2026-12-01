@@ -12,8 +12,11 @@
 //! fallback for a puppet without a loadable `.cb`. **T09-045 adds the navigation mover**
 //! (`crate::navigation`): a mover whose straight line to the foe is not free on the level's nav
 //! mesh asks for navigation and the puppet walks a path over the mesh; without a mesh, or for a
-//! puppet that may not navigate, every mover still walks straight at its own goal point. Still
-//! missing: patrol/tactics and aggro/leash across co-op players (T09-046/047).
+//! puppet that may not navigate, every mover still walks straight at its own goal point.
+//! **T09-046 adds tactics and patrols** (`crate::tactics`, `crate::patrol`, `crate::markers`): a
+//! pending tactic replaces any mover, a tactic's marker mover walks the puppet along the level's
+//! path markers, and the brain's own patrol walks one without a foe. Still missing: aggro/leash
+//! across co-op players (T09-047).
 //!
 //! Runs once per tick from [`crate::play::PlaySession::update`], the `main-loop.md` think
 //! queue's `Phase::Ai` slot mapped onto this crate's own flat, hand-sequenced update (there is no
@@ -345,10 +348,7 @@ impl Blackboard {
         match mode {
             NavMode::Navigating => self.mover_reason = MoverReason::Navigation,
             NavMode::Failed => self.mover_reason = MoverReason::NavigationFailed,
-            NavMode::Released => {
-                self.mover_reason = MoverReason::None;
-                self.rechoose_mover = true;
-            }
+            NavMode::Released => self.release_mover(),
             NavMode::Off => {}
         }
     }
@@ -360,6 +360,31 @@ impl Blackboard {
             self.mover_reason,
             MoverReason::Navigation | MoverReason::NavigationFailed
         )
+    }
+
+    /// A tactic's mover is the brain's mover now (T09-046, `brain-movement.md` 3.3): reason
+    /// [`MoverReason::Tactic`], started at `now`. It replaces any mover, a forced or navigation
+    /// one too, and is kept until it ends, whatever the band does.
+    pub fn set_tactic(&mut self, now: f32) {
+        self.mover_reason = MoverReason::Tactic;
+        self.mover_started = now;
+    }
+
+    /// Whether the brain keeps its mover whatever the band does: the reason is not the area
+    /// (`brain-movement.md` 3.1).
+    #[must_use]
+    pub fn keeps_mover(&self) -> bool {
+        matches!(
+            self.mover_reason,
+            MoverReason::Navigation | MoverReason::NavigationFailed | MoverReason::Tactic
+        )
+    }
+
+    /// `DeleteCurrentMover`: the reason goes back to none and the band's mover is chosen again at
+    /// the next lookup.
+    pub fn release_mover(&mut self) {
+        self.mover_reason = MoverReason::None;
+        self.rechoose_mover = true;
     }
 
     /// Record this tick's sight-perception result (module docs: "the movement record"). `foe` is
@@ -419,8 +444,11 @@ impl Blackboard {
         self.foe_last_seen = Vec3::ZERO;
         self.foe_seen_on_last_test = false;
         self.band = None;
-        self.mover_reason = MoverReason::None;
-        self.rechoose_mover = false;
+        // A tactic's mover goes on without a foe (a patrol is what it is for).
+        if self.mover_reason != MoverReason::Tactic {
+            self.mover_reason = MoverReason::None;
+            self.rechoose_mover = false;
+        }
         self.mover = crate::movers::MoverKind::default();
     }
 
@@ -459,7 +487,7 @@ impl Blackboard {
         let new_id = matched.map(|m| m.id);
         // A navigation mover is kept whatever the band does (`brain-movement.md` section 3.1:
         // only the area reason is re-chosen on an area change); its end asks for a fresh choice.
-        if self.is_navigating() {
+        if self.keeps_mover() {
             self.band = new_id;
         } else if new_id != self.band || self.rechoose_mover {
             self.rechoose_mover = false;
@@ -850,7 +878,11 @@ pub fn step_moving(
     }
     let Some(target_position) = target else {
         state.phase = AiPhase::Idle;
-        return stands(false);
+        // A goal handed by a tactic's mover or a patrol (T09-046) is walked without a foe.
+        return match steering.movement_goal_override {
+            Some(goal) => walk_to(position, goal, engagement.chase_speed, dt),
+            None => stands(false),
+        };
     };
     let delta = Vec3::new(
         target_position.x - position.x,
@@ -890,15 +922,27 @@ pub fn step_moving(
     if out.stop {
         return stands(fired);
     }
-    let to_goal = Vec3::new(out.goal.x - position.x, 0.0, out.goal.z - position.z);
+    let mut moved = walk_to(position, out.goal, engagement.chase_speed, dt);
+    moved.fired = fired;
+    moved
+}
+
+/// One step of at most `speed * dt` straight towards `goal` in the horizontal plane, landing on
+/// it when it is nearer than a step.
+fn walk_to(position: Vec3, goal: Vec3, speed: f32, dt: f32) -> StepOutcome {
+    let to_goal = Vec3::new(goal.x - position.x, 0.0, goal.z - position.z);
     let to_goal_distance = to_goal.length();
     if to_goal_distance <= 1e-6 {
-        return stands(fired);
+        return StepOutcome {
+            position,
+            fired: false,
+            heading: None,
+        };
     }
-    let step_len = (engagement.chase_speed * dt).min(to_goal_distance);
+    let step_len = (speed * dt).min(to_goal_distance);
     StepOutcome {
         position: position + to_goal * (step_len / to_goal_distance),
-        fired,
+        fired: false,
         heading: Some(to_goal / to_goal_distance),
     }
 }

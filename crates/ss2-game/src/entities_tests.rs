@@ -2323,6 +2323,361 @@ fn two_hundred_puppets_plan_within_the_path_budget_and_all_arrive() {
     }
 }
 
+// ---- T09-046: tactics and patrols in `think_ai` ------------------------------------------------
+
+/// A world with markers at `(0, 0, -20 k)` for `k` = 1..=`count` linked in a chain (entities
+/// 1001...), one live puppet at the origin, and the tactic table `tactics` (entities 2001...).
+fn patrol_world(
+    count: u32,
+    tactics: &[crate::tactics::TacticDef],
+) -> (GameplayWorld, EntityId, Vec<EntityId>) {
+    use crate::markers::PathMarker;
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(5000, 100, 100, 0, 0)]);
+    let puppet = report.entities[0].1.unwrap();
+    world.puppet_mut(puppet).unwrap().position = Vec3::ZERO;
+    for k in 1..=count {
+        world.insert_marker(
+            EntityId::new(1000 + k, 0),
+            PathMarker {
+                position: Vec3::new(0.0, 0.0, -20.0 * k as f32),
+                rotation: ss2_core::math::Quat::IDENTITY,
+                next: (k < count).then(|| EntityId::new(1001 + k, 0)),
+                back: (k > 1).then(|| EntityId::new(999 + k, 0)),
+                number: 7000 + k,
+            },
+        );
+    }
+    let ids: Vec<EntityId> = (0..tactics.len() as u32)
+        .map(|i| EntityId::new(2001 + i, 0))
+        .collect();
+    for (id, tactic) in ids.iter().zip(tactics) {
+        world.insert_tactic(*id, *tactic);
+    }
+    (world, puppet, ids)
+}
+
+fn patrol_tactic(on_last: crate::tactics::OnLastMarker) -> crate::tactics::TacticDef {
+    use crate::tactics::{InitialDirection, MoverSpec, OrderedParams, TacticMoverKind};
+    crate::tactics::TacticDef {
+        mover: Some(MoverSpec {
+            kind: TacticMoverKind::Ordered(OrderedParams {
+                initial: InitialDirection::Forward,
+                change_period: -1.0,
+                wait_min: 0.0,
+                wait_max: 0.0,
+                on_last,
+            }),
+            speed_multiplier: 1.0,
+            look_at_foe: false,
+        }),
+        auto_off_time: -1.0,
+        auto_off_distance: -1.0,
+        stop_when_has_foe: false,
+        next: None,
+        marker: Some(EntityId::new(1001, 0)),
+    }
+}
+
+fn deliver_events(world: &mut GameplayWorld) {
+    for _ in 0..3 {
+        world.think_triggers(1.0 / 60.0, Vec3::new(1.0e6, 1.0e6, 1.0e6));
+    }
+}
+
+/// The default tactic is taken at the puppet's first call; its marker mover walks the puppet along
+/// the chain without a foe, sends `TacticMarkerReached` at the ordinary markers and
+/// `LastTacticMarkerReached` at the last, and the brain sends `TacticEnded` when the mover ends.
+#[test]
+fn a_puppet_with_a_default_patrol_tactic_walks_its_markers_and_the_script_hears_every_event() {
+    let (mut world, puppet, tactics) = patrol_world(
+        3,
+        &[patrol_tactic(crate::tactics::OnLastMarker::StopUsingTactic)],
+    );
+    {
+        let p = world.puppet_mut(puppet).unwrap();
+        p.patrol.default_tactic = Some(tactics[0]);
+        p.patrol.desired_tactic = Some(tactics[0]);
+    }
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let mut reasons = Vec::new();
+    for _ in 0..1500 {
+        world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+        deliver_events(&mut world);
+        let r = world.puppet(puppet).unwrap().blackboard.mover_reason;
+        if reasons.last() != Some(&r) {
+            reasons.push(r);
+        }
+    }
+    let p = world.puppet(puppet).unwrap();
+    assert!(
+        (p.position - Vec3::new(0.0, 0.0, -60.0)).length() < 0.5,
+        "stopped on the last marker: {:?}",
+        p.position
+    );
+    let events = world.named_event_counts();
+    assert_eq!(events.get("TacticMarkerReached"), Some(&2), "{events:?}");
+    assert_eq!(
+        events.get("LastTacticMarkerReached"),
+        Some(&1),
+        "{events:?}"
+    );
+    assert_eq!(events.get("TacticEnded"), Some(&1), "{events:?}");
+    assert_eq!(
+        reasons.first(),
+        Some(&crate::ai::MoverReason::Tactic),
+        "the tactic's mover runs: {reasons:?}"
+    );
+    assert!(p.patrol.current_tactic.is_none(), "and the tactic is over");
+    assert_eq!(p.patrol.markers.last_reached, Some(EntityId::new(1003, 0)));
+}
+
+/// A pending tactic replaces the band's mover even while the puppet chases a foe
+/// (`brain-movement.md` 3.1).
+#[test]
+fn a_pending_tactic_replaces_the_band_mover_of_a_puppet_with_a_foe() {
+    use crate::tactics::{MoverSpec, SteerSpec, TacticMoverKind};
+    let dont_move = crate::tactics::TacticDef {
+        mover: Some(MoverSpec {
+            kind: TacticMoverKind::Steer(SteerSpec {
+                mover: crate::movers::MoverKind::DontMove,
+                ranges: None,
+            }),
+            speed_multiplier: 1.0,
+            look_at_foe: true,
+        }),
+        auto_off_time: -1.0,
+        auto_off_distance: -1.0,
+        stop_when_has_foe: false,
+        next: None,
+        marker: None,
+    };
+    let (mut world, puppet, tactics) = patrol_world(2, &[dont_move]);
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let foe = [Vec3::new(0.0, 0.0, -60.0)];
+    for _ in 0..60 {
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+    }
+    let walking = world.puppet(puppet).unwrap().position;
+    assert!(walking.z < -4.0, "it chases the foe: {walking:?}");
+    // A script gives it the tactic.
+    let outcome = world.action_for_test(
+        MacroValue::Entity(puppet),
+        "SetTacticEntity",
+        &[MacroValue::Entity(tactics[0])],
+    );
+    assert_eq!(outcome, crate::macros::ActionOutcome::Done);
+    assert_eq!(
+        world.puppet(puppet).unwrap().patrol.desired_tactic,
+        Some(tactics[0]),
+        "the macro only sets the desired member"
+    );
+    for _ in 0..5 {
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+    }
+    let p = world.puppet(puppet).unwrap();
+    assert_eq!(p.blackboard.mover_reason, crate::ai::MoverReason::Tactic);
+    let at = p.position;
+    for _ in 0..120 {
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+    }
+    assert!(
+        (world.puppet(puppet).unwrap().position - at).length() < 0.01,
+        "the tactic's don't-move mover stands though the foe is far"
+    );
+}
+
+/// A diamond mover fans out to its side of the line to the foe, then closes in.
+#[test]
+fn a_puppet_with_a_diamond_tactic_fans_out_to_the_side_and_converges_on_the_foe() {
+    use crate::tactics::{DiamondParams, MoverSpec, TacticMoverKind};
+    let diamond = crate::tactics::TacticDef {
+        mover: Some(MoverSpec {
+            kind: TacticMoverKind::Diamond(DiamondParams {
+                allowed: 1,
+                min_offset: 10.0,
+                max_offset: 10.0,
+                random_offset: 0.0,
+                randomize_period: -1.0,
+                dispersion: 20.0,
+                focusing: 30.0,
+            }),
+            speed_multiplier: 1.25,
+            look_at_foe: true,
+        }),
+        auto_off_time: -1.0,
+        auto_off_distance: 10.0,
+        stop_when_has_foe: false,
+        next: None,
+        marker: None,
+    };
+    let (mut world, puppet, tactics) = patrol_world(1, &[diamond]);
+    {
+        let p = world.puppet_mut(puppet).unwrap();
+        p.patrol.default_tactic = Some(tactics[0]);
+        p.patrol.desired_tactic = Some(tactics[0]);
+    }
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let foe = [Vec3::new(0.0, 0.0, -90.0)];
+    let mut widest = 0.0_f32;
+    let mut nearest = f32::MAX;
+    for _ in 0..1800 {
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+        let at = world.puppet(puppet).unwrap().position;
+        widest = widest.max(at.x.abs());
+        nearest = nearest.min(horizontal(at, foe[0]));
+    }
+    assert!(widest > 5.0, "it swung out to its side: {widest}");
+    assert!(
+        nearest < 12.0,
+        "and closed in until the auto-off distance of 10 ended the tactic: {nearest}"
+    );
+    assert!(
+        world
+            .puppet(puppet)
+            .unwrap()
+            .patrol
+            .current_tactic
+            .is_none(),
+        "the tactic ended near the foe"
+    );
+}
+
+/// `PatrolMarkers` starts the brain's patrol (a latent call that ends with it); a foe stops it.
+#[test]
+fn a_script_patrol_is_latent_sends_marker_events_and_a_foe_stops_it() {
+    let (mut world, puppet, _) = patrol_world(3, &[]);
+    let marker = |k: u32| EntityId::new(1000 + k, 0);
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let outcome = world.action_for_test(
+        MacroValue::Entity(puppet),
+        "PatrolMarkers",
+        &[MacroValue::Entity(marker(1)), MacroValue::Int(0)],
+    );
+    assert_eq!(
+        outcome,
+        crate::macros::ActionOutcome::Latent(puppet),
+        "the script waits"
+    );
+    for _ in 0..1500 {
+        world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+    }
+    // The macro host reads the ended calls when the scripts tick (`WorldHost::advance`).
+    assert_eq!(world.take_patrol_latent_ends(), [puppet], "the call ends");
+    deliver_events(&mut world);
+    let events = world.named_event_counts().clone();
+    assert_eq!(events.get("MarkerReached"), Some(&3), "{events:?}");
+    assert_eq!(
+        events.get("LastPatrolMarkerReached"),
+        Some(&1),
+        "{events:?}"
+    );
+    assert!(
+        (world.puppet(puppet).unwrap().position - Vec3::new(0.0, 0.0, -60.0)).length() < 0.5,
+        "{:?}",
+        world.puppet(puppet).unwrap().position
+    );
+    // The last reached marker is a script call.
+    assert_eq!(
+        world.call_macro_for_test(MacroValue::Entity(puppet), "GetLastReachedMarker", &[]),
+        Some(MacroValue::Entity(marker(3)))
+    );
+
+    // Started again, a foe in sight ends it before the end and wakes the script.
+    let (mut world, puppet, _) = patrol_world(3, &[]);
+    world.action_for_test(
+        MacroValue::Entity(puppet),
+        "PatrolMarkers",
+        &[MacroValue::Entity(marker(1))],
+    );
+    for _ in 0..30 {
+        world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+    }
+    assert!(world.puppet(puppet).unwrap().patrol.is_patrolling());
+    world.think_ai(&physics, &[Vec3::new(5.0, 0.0, 5.0)], &profile, 1.0 / 60.0);
+    assert!(
+        !world.puppet(puppet).unwrap().patrol.is_patrolling(),
+        "a foe stops the patrol"
+    );
+    assert_eq!(world.take_patrol_latent_ends(), [puppet]);
+    // With a foe a patrol is refused and the script does not wait.
+    let outcome = world.action_for_test(
+        MacroValue::Entity(puppet),
+        "PatrolMarkers",
+        &[MacroValue::Entity(marker(1))],
+    );
+    assert_eq!(outcome, crate::macros::ActionOutcome::Done);
+}
+
+/// A puppet with the auto-patrol flag starts walking its nearest marker chain on its first think
+/// and turns on the last (`brain-movement.md` 5.4).
+#[test]
+fn an_auto_patrol_puppet_starts_patrolling_at_boot_on_its_closest_marker() {
+    let (mut world, puppet, _) = patrol_world(3, &[]);
+    world.puppet_mut(puppet).unwrap().patrol.auto_patrol = true;
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+    let p = world.puppet(puppet).unwrap();
+    assert!(p.patrol.is_patrolling());
+    assert!(p.patrol.rotate_on_last);
+    for _ in 0..1500 {
+        world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+    }
+    let p = world.puppet(puppet).unwrap();
+    assert!(!p.patrol.is_patrolling(), "it finished its chain");
+    assert!((p.position - Vec3::new(0.0, 0.0, -60.0)).length() < 0.5);
+}
+
+/// A script's tactic command on something that is not a puppet with a brain is counted
+/// unsupported; `SetTacticEntity` with an entity that is not a tactic clears the pending one.
+#[test]
+fn the_script_commands_of_a_patrol_need_a_puppet_with_a_brain() {
+    let (mut world, puppet, tactics) = patrol_world(
+        1,
+        &[patrol_tactic(crate::tactics::OnLastMarker::StayForever)],
+    );
+    let other = world
+        .spawn_records(&[Record::new(6000, "CMacroEntity")])
+        .entities[0]
+        .1
+        .unwrap();
+    assert_eq!(
+        world.action_for_test(
+            MacroValue::Entity(other),
+            "SetTacticEntity",
+            &[MacroValue::Entity(tactics[0])]
+        ),
+        crate::macros::ActionOutcome::Unsupported
+    );
+    world.action_for_test(
+        MacroValue::Entity(puppet),
+        "SetTacticEntity",
+        &[MacroValue::Entity(tactics[0])],
+    );
+    assert_eq!(
+        world.puppet(puppet).unwrap().patrol.desired_tactic,
+        Some(tactics[0])
+    );
+    world.action_for_test(
+        MacroValue::Entity(puppet),
+        "SetTacticEntity",
+        &[MacroValue::Entity(other)],
+    );
+    assert_eq!(world.puppet(puppet).unwrap().patrol.desired_tactic, None);
+    // The speed multiplier command.
+    world.action_for_test(
+        MacroValue::Entity(puppet),
+        "SetPatrolingSpeedMultiplier",
+        &[MacroValue::Float(0.5)],
+    );
+    assert_eq!(world.puppet(puppet).unwrap().patrol.patrol_speed, 0.5);
+}
+
 // ---- T09-058: knock-out triggering ------------------------------------------------------------
 
 /// A resolved profile with a knock-out record (the chicken's own numbers,
