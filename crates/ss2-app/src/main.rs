@@ -25,6 +25,7 @@ mod play_input;
 mod profiling;
 mod puppet_render;
 mod screenshot;
+mod script_anim;
 mod state;
 mod viewmodel;
 mod wizard_scene;

@@ -801,6 +801,47 @@ impl GameplayWorld {
         self.anims.playing.get(&id).map_or(&[], Vec::as_slice)
     }
 
+    /// The static model entities and characters that have at least one script clip playing
+    /// ([`Self::macro_animations`] is not empty), in id order. A renderer that poses only what a
+    /// script animates walks this instead of every entity.
+    pub fn script_animated(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.anims
+            .playing
+            .iter()
+            .filter(|(_, list)| !list.is_empty())
+            .map(|(&id, _)| id)
+    }
+
+    /// The static model entity whose serial in the level file is `serial` (`CEntity.1`), the link
+    /// from a baked placement (`ss2_world::scene::SkinnedInstance::entity`) to its entity.
+    #[must_use]
+    pub fn static_model_by_serial(&self, serial: u32) -> Option<EntityId> {
+        self.flow.static_serial.get(&serial).copied()
+    }
+
+    /// The macro clock now, in seconds: what a clip's [`MacroAnimation::started_tick`] is measured
+    /// against ([`Self::macro_tick_seconds`]).
+    #[must_use]
+    pub fn macro_clock_seconds(&self) -> f32 {
+        Self::macro_tick_seconds(self.anims.clock)
+    }
+
+    /// The blend time of a character's macro clips, seconds: its parameter file's default
+    /// animation lerp time (0.2 s when it gives none or its model was not read).
+    #[must_use]
+    pub fn macro_blend_seconds(&self, id: EntityId) -> f32 {
+        self.puppets
+            .get(&id)
+            .and_then(|p| p.params_path.as_deref())
+            .and_then(|p| self.anims.puppet_clips.get(p))
+            .map_or(
+                DEFAULT_LERP,
+                |(_, l)| {
+                    if *l >= 0.0 { *l } else { DEFAULT_LERP }
+                },
+            )
+    }
+
     /// A camera's state (`None` for any other entity).
     #[must_use]
     pub fn camera_state(&self, id: EntityId) -> Option<CameraState> {

@@ -73,6 +73,12 @@ pub(crate) struct MoverDraws {
 }
 
 impl MoverDraws {
+    /// Where placement `part` (the scene's static carried ones, then its animated ones) has its draws
+    /// in the renderer's skinned pool: `(first, count)`.
+    pub(crate) fn draw_range(&self, part: usize) -> Option<(usize, usize)> {
+        self.parts.get(part).map(|p| (p.first, p.count))
+    }
+
     /// How many placements are drawn.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
