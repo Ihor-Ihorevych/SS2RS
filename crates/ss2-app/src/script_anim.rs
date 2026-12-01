@@ -1,0 +1,545 @@
+//! Drawing the clips level scripts start (roadmap T09-106): the pose a static model or a character
+//! shows while `PlayAnim`, `PlayAnimStay`, `PlayAnimLoop`, `PlayAnimNLoops` or `PlayAnimWait` is on it.
+//!
+//! `ss2_game::entities::GameplayWorld::macro_animations` keeps the clips a script started (name,
+//! mode, start tick, offset); this module turns them into a bone palette.
+//!
+//! ## The rules (read from the engine's animation queue and the two entity classes' play functions)
+//!
+//! A model keeps a **stack of states**. A state holds the clips that play in it and a **fade time**;
+//! every script command that changes what plays (a play, a stop, the end of an `NLoops` clip) pushes a
+//! new state that **copies** the clips still alive and applies the change, so the old state keeps
+//! evolving underneath while the new one fades in.
+//!
+//! * The fade time is 0.2 s for a static model's plays and stops (`PlayAnimWait`'s own argument, the
+//!   default 0.2 s) and the character's own default animation lerp time for a character (module
+//!   `ss2_game::entities::GameplayWorld::macro_blend_seconds`).
+//! * The pose of the model is the oldest state that is fully faded in, **mixed with each newer state
+//!   by `age / fade`** (rotations along the shorter arc). A state's pose is its **base** (what the
+//!   model plays by itself: the placement's own player, a character's intent clip) with every clip of
+//!   the state laid over it in order, each **mixed in by its weight**, bone by bone, **only for the
+//!   bones the clip has keys for**.
+//! * A clip's play flag decides what happens at its end: `PlayAnimLoop`/`NLoops` repeat; `PlayAnimStay`
+//!   holds the last frame at weight 1; `PlayAnim`/`PlayAnimWait` hold it only to **fade out**: from
+//!   the clip's last frame its weight falls from 1 to 0 over the state's fade time (at once when the
+//!   fade is 0), after which the clip no longer counts and the base shows again.
+//! * A clip's time is `now - start + offset` seconds into the clip (loops wrap by the clip's
+//!   duration, the others stop at its last frame).
+//!
+//! **What this does not do:** a character's base is one clip here (the intent's) where the engine
+//! layers two (the "all" and the "body" groups) under the macro group, and the base is not
+//! cross-faded when the intent changes (the puppets never did). A camera's clips are T09-107.
+//!
+//! **Cost:** only an entity that has a script clip (or is still fading one) is evaluated; its pose is
+//! one `local_pose` per clip and one palette, the allocations the puppets' own pose already makes.
+
+use std::collections::BTreeMap;
+
+use ss2_core::math::Mat4;
+use ss2_game::entities::{GameplayWorld, MacroAnimMode, MacroAnimation};
+use ss2_render_api::skinning::BoneTransform;
+use ss2_sim::EntityId;
+use ss2_world::scene::{
+    AnimationPlayer, LevelScene, PlayMode, SkeletalAnimation, SkinnedModelData,
+};
+
+/// A static model's blend time: the engine's default for its plays and stops, seconds.
+pub(crate) const STATIC_MODEL_FADE: f32 = 0.2;
+
+/// What happens to a clip when it reaches its end (module docs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClipEnd {
+    /// Repeats.
+    Loop,
+    /// Holds the last frame at full weight.
+    Stay,
+    /// Holds the last frame while its weight fades out.
+    FadeOut,
+}
+
+impl From<MacroAnimMode> for ClipEnd {
+    fn from(mode: MacroAnimMode) -> Self {
+        match mode {
+            MacroAnimMode::Once => Self::FadeOut,
+            MacroAnimMode::Stay => Self::Stay,
+            MacroAnimMode::Loop => Self::Loop,
+        }
+    }
+}
+
+/// How far into a clip `elapsed` seconds are, and the clip's weight there: the clip time is
+/// returned as is (the pose function loops or clamps it) and the weight is 1 except for a
+/// [`ClipEnd::FadeOut`] clip past its last key, where it falls linearly over `fade` seconds.
+///
+/// `last_key` is the time of the clip's last frame (the fade starts there, not at the clip's
+/// length, which counts one more frame).
+pub(crate) fn clip_weight(end: ClipEnd, elapsed: f32, last_key: f32, fade: f32) -> f32 {
+    if end != ClipEnd::FadeOut || elapsed <= last_key {
+        return 1.0;
+    }
+    if fade <= 0.0 {
+        return 0.0;
+    }
+    (1.0 - (elapsed - last_key) / fade).clamp(0.0, 1.0)
+}
+
+/// The mix factor of a state `age` seconds old with fade time `fade`: 1 once faded in (and always
+/// for a state with no fade).
+pub(crate) fn state_factor(age: f32, fade: f32) -> f32 {
+    if fade <= 0.0 {
+        1.0
+    } else {
+        (age / fade).clamp(0.0, 1.0)
+    }
+}
+
+/// One clip in a state.
+#[derive(Clone, Debug, PartialEq)]
+struct Clip {
+    /// The name and start tick the script's clip was recognised by.
+    key: (String, u64),
+    /// Index into the model's animations.
+    anim: usize,
+    end: ClipEnd,
+    /// The app time at which the clip's own time is `offset`.
+    start: f32,
+    offset: f32,
+    /// The time of the clip's last key.
+    last_key: f32,
+}
+
+impl Clip {
+    fn elapsed(&self, now: f32) -> f32 {
+        now - self.start + self.offset
+    }
+}
+
+/// One state of the stack (module docs).
+#[derive(Clone, Debug, PartialEq)]
+struct State {
+    start: f32,
+    fade: f32,
+    clips: Vec<Clip>,
+}
+
+impl State {
+    fn faded_in(&self, now: f32) -> bool {
+        self.fade <= 0.0 || now - self.start >= self.fade
+    }
+
+    /// Whether every clip is past its fade-out (the state then shows its base alone).
+    fn all_dead(&self, now: f32) -> bool {
+        self.clips.iter().all(|c| {
+            c.end == ClipEnd::FadeOut
+                && clip_weight(c.end, c.elapsed(now), c.last_key, self.fade) <= 0.0
+        })
+    }
+}
+
+/// The stack of states of one model (module docs).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ScriptQueue {
+    states: Vec<State>,
+    /// The clips the world listed last time, to see when a command changed them.
+    observed: Vec<(String, u64)>,
+}
+
+impl ScriptQueue {
+    /// Whether anything is left to evaluate.
+    pub(crate) fn is_live(&self) -> bool {
+        !self.states.is_empty()
+    }
+
+    /// Take note of the clips the world lists for the entity now. When they differ from the last
+    /// call a new state starts (module docs): `world_now` is the macro clock, `now` the app clock
+    /// (the two are tied together at the moment a clip is first seen), `fade` the state's fade time.
+    pub(crate) fn sync(
+        &mut self,
+        model: &SkinnedModelData,
+        listed: &[MacroAnimation],
+        world_now: f32,
+        now: f32,
+        fade: f32,
+    ) {
+        let same = self.observed.len() == listed.len()
+            && self
+                .observed
+                .iter()
+                .zip(listed)
+                .all(|(o, l)| o.1 == l.started_tick && o.0 == l.clip);
+        if same {
+            return;
+        }
+        let previous = self.states.last();
+        let mut clips = Vec::with_capacity(listed.len());
+        let mut newest_start = f32::NEG_INFINITY;
+        for l in listed {
+            let key = (l.clip.clone(), l.started_tick);
+            if let Some(old) = previous.and_then(|s| s.clips.iter().find(|c| c.key == key)) {
+                clips.push(old.clone());
+                continue;
+            }
+            let Some(anim) = model
+                .animations
+                .iter()
+                .position(|a| a.name.eq_ignore_ascii_case(&l.clip))
+            else {
+                continue;
+            };
+            let age = world_now - GameplayWorld::macro_tick_seconds(l.started_tick);
+            let start = now - age.max(0.0);
+            newest_start = newest_start.max(start);
+            clips.push(Clip {
+                key,
+                anim,
+                end: l.mode.into(),
+                start,
+                offset: l.offset.max(0.0),
+                last_key: last_key_time(&model.animations[anim]),
+            });
+        }
+        self.observed = listed
+            .iter()
+            .map(|l| (l.clip.clone(), l.started_tick))
+            .collect();
+        if self.states.is_empty() && clips.is_empty() {
+            return;
+        }
+        if self.states.is_empty() {
+            // What the model showed before the first command: the base alone.
+            self.states.push(State {
+                start: f32::NEG_INFINITY,
+                fade: 0.0,
+                clips: Vec::new(),
+            });
+        }
+        // A change seen late starts its fade where the command actually happened.
+        let start = if newest_start.is_finite() {
+            newest_start
+        } else {
+            now
+        };
+        self.states.push(State { start, fade, clips });
+    }
+
+    /// The palette of the model now, or `None` when the clips leave the base pose as it is (the
+    /// caller then poses the base itself).
+    pub(crate) fn palette(
+        &mut self,
+        model: &SkinnedModelData,
+        base: &AnimationPlayer,
+        now: f32,
+    ) -> Option<Vec<Mat4>> {
+        let newest = self.states.len().checked_sub(1)?;
+        // States under the newest fully faded-in one can never show again.
+        let oldest = (0..=newest)
+            .rev()
+            .find(|&i| self.states[i].faded_in(now))
+            .unwrap_or(0);
+        self.states.drain(..oldest);
+        if self.states.len() == 1 && self.states[0].all_dead(now) {
+            self.states.clear();
+            return None;
+        }
+        let mut pose = state_pose(model, base, &self.states[0], now);
+        for state in &self.states[1..] {
+            let next = state_pose(model, base, state, now);
+            mix_pose(
+                &mut pose,
+                &next,
+                state_factor(now - state.start, state.fade),
+            );
+        }
+        model.skeleton.model_transforms(&pose).ok()
+    }
+}
+
+/// The time of the last key of `anim`'s tracks (its duration when it has none).
+fn last_key_time(anim: &SkeletalAnimation) -> f32 {
+    let last = anim
+        .tracks
+        .iter()
+        .flat_map(|t| {
+            t.translations
+                .last()
+                .map(|k| k.time)
+                .into_iter()
+                .chain(t.rotations.last().map(|k| k.time))
+        })
+        .fold(f32::NEG_INFINITY, f32::max);
+    if last.is_finite() {
+        last
+    } else {
+        anim.duration
+    }
+}
+
+/// The parent-relative pose `player` gives `model` at `time`.
+fn base_pose(model: &SkinnedModelData, player: &AnimationPlayer, time: f32) -> Vec<BoneTransform> {
+    match model.animations.get(player.animation as usize) {
+        Some(a) => {
+            let elapsed = time - player.start;
+            match player.mode {
+                PlayMode::Loop => a.local_pose(&model.skeleton, elapsed),
+                PlayMode::Once => a.local_pose_once(&model.skeleton, elapsed),
+            }
+        }
+        None => model.skeleton.rest_pose(),
+    }
+}
+
+/// A state's pose: the base with its clips laid over it.
+fn state_pose(
+    model: &SkinnedModelData,
+    base: &AnimationPlayer,
+    state: &State,
+    now: f32,
+) -> Vec<BoneTransform> {
+    let mut pose = base_pose(model, base, now);
+    for clip in &state.clips {
+        let anim = &model.animations[clip.anim];
+        let elapsed = clip.elapsed(now);
+        let weight = clip_weight(clip.end, elapsed, clip.last_key, state.fade);
+        if weight <= 0.0 {
+            continue;
+        }
+        let local = match clip.end {
+            ClipEnd::Loop => anim.local_pose(&model.skeleton, elapsed),
+            _ => anim.local_pose_once(&model.skeleton, elapsed),
+        };
+        for track in &anim.tracks {
+            let (Some(under), Some(over)) = (
+                pose.get_mut(track.bone as usize),
+                local.get(track.bone as usize),
+            ) else {
+                continue;
+            };
+            if !track.translations.is_empty() {
+                under.translation = under.translation.lerp(over.translation, weight);
+            }
+            if !track.rotations.is_empty() {
+                under.rotation = under.rotation.slerp(over.rotation, weight).normalize();
+            }
+        }
+    }
+    pose
+}
+
+/// `pose` moved towards `other` by `factor`, every bone.
+fn mix_pose(pose: &mut [BoneTransform], other: &[BoneTransform], factor: f32) {
+    if factor >= 1.0 {
+        pose.copy_from_slice(other);
+        return;
+    }
+    for (a, b) in pose.iter_mut().zip(other) {
+        a.translation = a.translation.lerp(b.translation, factor);
+        a.rotation = a.rotation.slerp(b.rotation, factor).normalize();
+    }
+}
+
+/// The script-animated entities' queues, one per entity (module docs).
+#[derive(Debug, Default)]
+pub(crate) struct ScriptAnims {
+    queues: BTreeMap<EntityId, ScriptQueue>,
+    /// Scratch for the entities to look at this frame.
+    ids: Vec<EntityId>,
+    /// Show no script clip at all (a diagnostic: `--no-clips` of a level screenshot, to put a shot
+    /// with the clips beside one without).
+    pub(crate) disabled: bool,
+}
+
+impl ScriptAnims {
+    /// The palette entity `id`'s model shows now with its script clips over `base`, `None` when
+    /// they change nothing (no clip, or every one has faded out).
+    pub(crate) fn palette(
+        &mut self,
+        world: &GameplayWorld,
+        id: EntityId,
+        model: &SkinnedModelData,
+        base: &AnimationPlayer,
+        fade: f32,
+        now: f32,
+    ) -> Option<Vec<Mat4>> {
+        let listed = world.macro_animations(id);
+        if self.disabled || (listed.is_empty() && !self.queues.contains_key(&id)) {
+            return None;
+        }
+        let queue = self.queues.entry(id).or_default();
+        queue.sync(model, listed, world.macro_clock_seconds(), now, fade);
+        let palette = queue.palette(model, base, now);
+        if !queue.is_live() && listed.is_empty() {
+            self.queues.remove(&id);
+        }
+        palette
+    }
+}
+
+/// Where one script-animated static model's draws sit in the renderer's skinned pool.
+#[derive(Clone, Copy, Debug)]
+struct StaticTarget {
+    first: usize,
+    parts: usize,
+    model: usize,
+    base: AnimationPlayer,
+    /// Where the placement stands (model to world, as baked).
+    transform: Mat4,
+}
+
+/// The level's animated placements that a static model entity stands behind, found once per level
+/// (the scene's own and the ones a mover carries).
+#[derive(Debug, Default)]
+pub(crate) struct StaticTargets {
+    by_entity: BTreeMap<EntityId, StaticTarget>,
+}
+
+impl StaticTargets {
+    /// Index `scene`'s animated placements by the static model entity of their serial: the scene's own
+    /// are drawn first in placement order, one draw per part (`crate::level_session::upload`), then
+    /// come the ones `movers` drew.
+    pub(crate) fn build(
+        scene: &LevelScene,
+        world: &GameplayWorld,
+        movers: &crate::mover_render::MoverDraws,
+    ) -> Self {
+        let mut by_entity = BTreeMap::new();
+        let mut first = 0;
+        for inst in &scene.skinned_instances {
+            let parts = scene.skinned_models[inst.model as usize].parts.len();
+            if let Some(entity) = inst.entity.and_then(|s| world.static_model_by_serial(s)) {
+                by_entity.insert(
+                    entity,
+                    StaticTarget {
+                        first,
+                        parts,
+                        model: inst.model as usize,
+                        base: inst.animation,
+                        transform: inst.transform.matrix(),
+                    },
+                );
+            }
+            first += parts;
+        }
+        let carried_before = scene.movable.instances.len();
+        for (i, inst) in scene.movable.skinned_instances.iter().enumerate() {
+            let Some(entity) = inst.entity.and_then(|s| world.static_model_by_serial(s)) else {
+                continue;
+            };
+            if let Some((first, parts)) = movers.draw_range(carried_before + i) {
+                by_entity.insert(
+                    entity,
+                    StaticTarget {
+                        first,
+                        parts,
+                        model: inst.model as usize,
+                        base: inst.animation,
+                        transform: inst.transform.matrix(),
+                    },
+                );
+            }
+        }
+        Self { by_entity }
+    }
+
+    /// Where the animated placement of static model entity `id` stands (as baked).
+    pub(crate) fn placement(&self, id: EntityId) -> Option<Mat4> {
+        self.by_entity.get(&id).map(|t| t.transform)
+    }
+
+    /// Pose every script-animated placement at `now` over its own player; returns how many were
+    /// given a script pose. Run **after** `crate::level_session::pose_skinned` and
+    /// `crate::mover_render::pose`, which pose every placement by its own player.
+    ///
+    /// # Errors
+    /// When the renderer refuses a palette.
+    pub(crate) fn pose(
+        &self,
+        scripts: &mut ScriptAnims,
+        renderer: &mut ss2_render::Renderer,
+        scene: &LevelScene,
+        world: &GameplayWorld,
+        now: f32,
+    ) -> Result<usize, String> {
+        let mut posed = 0;
+        if scripts.disabled {
+            return Ok(0);
+        }
+        let mut ids = std::mem::take(&mut scripts.ids);
+        ids.clear();
+        ids.extend(world.script_animated());
+        ids.extend(
+            scripts
+                .queues
+                .iter()
+                .filter(|(_, q)| q.is_live())
+                .map(|(&id, _)| id),
+        );
+        ids.sort_unstable();
+        ids.dedup();
+        let mut result = Ok(());
+        for &id in &ids {
+            let Some(target) = self.by_entity.get(&id) else {
+                continue;
+            };
+            if renderer.skinned_count() < target.first + target.parts {
+                continue;
+            }
+            let model = &scene.skinned_models[target.model];
+            let Some(palette) =
+                scripts.palette(world, id, model, &target.base, STATIC_MODEL_FADE, now)
+            else {
+                continue;
+            };
+            for draw in target.first..target.first + target.parts {
+                if let Err(e) = renderer.set_bone_palette(draw, &palette) {
+                    result = Err(e.to_string());
+                    break;
+                }
+            }
+            posed += 1;
+        }
+        scripts.ids = ids;
+        result.map(|()| posed)
+    }
+}
+
+/// What `crate::app` keeps per level to draw script clips: the queues and the placement index.
+#[derive(Debug, Default)]
+pub(crate) struct ScriptDraw {
+    pub(crate) anims: ScriptAnims,
+    targets: Option<StaticTargets>,
+}
+
+impl ScriptDraw {
+    /// Where the animated placement of static model entity `id` stands, once [`Self::pose_static`] has built the index.
+    pub(crate) fn placement(&self, id: EntityId) -> Option<Mat4> {
+        self.targets.as_ref()?.placement(id)
+    }
+
+    /// Forget the placement index (the level was uploaded again); queues survive.
+    pub(crate) fn reset(&mut self) {
+        self.targets = None;
+    }
+
+    /// Pose the script-animated static models over what `pose_skinned` and the movers' pose just
+    /// gave them (see [`StaticTargets::pose`]); builds the placement index the first time.
+    ///
+    /// # Errors
+    /// When the renderer refuses a palette.
+    pub(crate) fn pose_static(
+        &mut self,
+        renderer: &mut ss2_render::Renderer,
+        scene: &LevelScene,
+        world: &GameplayWorld,
+        movers: &crate::mover_render::MoverDraws,
+        now: f32,
+    ) -> Result<usize, String> {
+        let targets = self
+            .targets
+            .get_or_insert_with(|| StaticTargets::build(scene, world, movers));
+        targets.pose(&mut self.anims, renderer, scene, world, now)
+    }
+}
+
+#[cfg(test)]
+#[path = "script_anim_tests.rs"]
+mod tests;

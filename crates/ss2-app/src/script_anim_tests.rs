@@ -1,0 +1,436 @@
+//! Tests of `crate::script_anim` (T09-106): clip time to pose selection and the fade rules.
+
+use super::*;
+use ss2_core::math::Quat;
+use ss2_game::entities::GameplayWorld;
+use ss2_world::scene::{AnimKey, BoneTrack};
+
+const QUARTER_TURN: f32 = std::f32::consts::FRAC_PI_2;
+
+/// The test bar with a second animation, `Turn`: bone 1 turns a quarter about Z over one second
+/// (last key at 1 s) and the clip lasts 1.5 s (one frame more than its last key, as the loader
+/// binds a clip). Index 0 is the bar's own `Bend`.
+fn bar() -> SkinnedModelData {
+    let mut model = ss2_world::scene::test_skinned_bar();
+    model.animations.push(SkeletalAnimation {
+        name: "Turn".into(),
+        duration: 1.5,
+        tracks: vec![BoneTrack {
+            bone: 1,
+            translations: Vec::new(),
+            rotations: vec![
+                AnimKey {
+                    time: 0.0,
+                    value: Quat::IDENTITY.to_array(),
+                },
+                AnimKey {
+                    time: 1.0,
+                    value: Quat::from_rotation_z(QUARTER_TURN).to_array(),
+                },
+            ],
+        }],
+    });
+    model
+}
+
+/// The angle bone 1 is turned by in `palette`, about Z (the bar's bones stack along Y).
+fn tip_angle(palette: &[Mat4]) -> f32 {
+    let (_, rotation, _) = palette[1].to_scale_rotation_translation();
+    2.0 * rotation.z.atan2(rotation.w)
+}
+
+fn listed(clip: &str, mode: MacroAnimMode, started_tick: u64, offset: f32) -> MacroAnimation {
+    MacroAnimation {
+        clip: clip.into(),
+        mode,
+        loops: None,
+        offset,
+        seconds: Some(1.5),
+        started_tick,
+    }
+}
+
+/// The base: the bar's `Bend` held at its first frame (a placement that plays an action holds).
+fn base() -> AnimationPlayer {
+    AnimationPlayer::held(0)
+}
+
+/// A queue after the script started `mode` on `Turn` at app time `now` (macro tick 0, world clock 0).
+fn started(model: &SkinnedModelData, mode: MacroAnimMode, now: f32) -> ScriptQueue {
+    let mut q = ScriptQueue::default();
+    q.sync(model, &[listed("Turn", mode, 0, 0.0)], 0.0, now, 0.2);
+    q
+}
+
+#[test]
+fn a_clip_is_full_weight_until_its_last_frame_then_only_a_play_once_fades() {
+    for end in [ClipEnd::Loop, ClipEnd::Stay] {
+        assert_eq!(clip_weight(end, 99.0, 1.0, 0.2), 1.0);
+    }
+    assert_eq!(clip_weight(ClipEnd::FadeOut, 1.0, 1.0, 0.2), 1.0);
+    assert!((clip_weight(ClipEnd::FadeOut, 1.1, 1.0, 0.2) - 0.5).abs() < 1e-5);
+    assert_eq!(clip_weight(ClipEnd::FadeOut, 1.2, 1.0, 0.2), 0.0);
+    assert_eq!(clip_weight(ClipEnd::FadeOut, 5.0, 1.0, 0.2), 0.0);
+    // No fade time: gone as soon as it is over.
+    assert_eq!(clip_weight(ClipEnd::FadeOut, 1.01, 1.0, 0.0), 0.0);
+    assert_eq!(state_factor(0.1, 0.2), 0.5);
+    assert_eq!(state_factor(3.0, 0.2), 1.0);
+    assert_eq!(state_factor(0.0, 0.0), 1.0);
+}
+
+#[test]
+fn a_script_mode_maps_to_what_the_clip_does_at_its_end() {
+    assert_eq!(ClipEnd::from(MacroAnimMode::Once), ClipEnd::FadeOut);
+    assert_eq!(ClipEnd::from(MacroAnimMode::Stay), ClipEnd::Stay);
+    assert_eq!(ClipEnd::from(MacroAnimMode::Loop), ClipEnd::Loop);
+}
+
+#[test]
+fn without_a_clip_the_base_shows() {
+    let model = bar();
+    let mut q = ScriptQueue::default();
+    q.sync(&model, &[], 0.0, 0.0, 0.2);
+    assert!(!q.is_live());
+    assert!(q.palette(&model, &base(), 1.0).is_none());
+}
+
+#[test]
+fn a_clip_fades_in_over_the_fade_time_then_follows_its_own_time() {
+    let model = bar();
+    let mut q = started(&model, MacroAnimMode::Stay, 0.0);
+    // Just started: still the base (the bar's first frame: not turned).
+    let p0 = q.palette(&model, &base(), 0.0).unwrap();
+    assert!(tip_angle(&p0).abs() < 1e-4);
+    // A tenth of a second later the clip is 0.1 s in (0.1 of the quarter turn) and the state is
+    // halfway faded in.
+    let p = q.palette(&model, &base(), 0.1).unwrap();
+    let clip_at = QUARTER_TURN * 0.1;
+    assert!(
+        (tip_angle(&p) - clip_at * 0.5).abs() < 1e-3,
+        "{}",
+        tip_angle(&p)
+    );
+    // Faded in: exactly the clip's own pose at its time.
+    let p = q.palette(&model, &base(), 0.5).unwrap();
+    assert!((tip_angle(&p) - QUARTER_TURN * 0.5).abs() < 1e-3);
+}
+
+#[test]
+fn a_stay_clip_holds_its_last_frame_a_loop_wraps_and_a_start_offset_skips_ahead() {
+    let model = bar();
+    let mut stay = started(&model, MacroAnimMode::Stay, 0.0);
+    for now in [1.2, 7.0] {
+        let p = stay.palette(&model, &base(), now).unwrap();
+        assert!((tip_angle(&p) - QUARTER_TURN).abs() < 1e-3, "{now}");
+    }
+    // The clip lasts 1.5 s: at 1.6 s a loop is 0.1 s into its second pass.
+    let mut looped = started(&model, MacroAnimMode::Loop, 0.0);
+    let p = looped.palette(&model, &base(), 1.6).unwrap();
+    assert!(
+        (tip_angle(&p) - QUARTER_TURN * 0.1).abs() < 1e-3,
+        "{}",
+        tip_angle(&p)
+    );
+    // `PlayAnimWait(id, fade, 0.5)`: half a second in when it starts.
+    let mut q = ScriptQueue::default();
+    q.sync(
+        &model,
+        &[listed("Turn", MacroAnimMode::Stay, 0, 0.5)],
+        0.0,
+        0.0,
+        0.2,
+    );
+    let p = q.palette(&model, &base(), 0.3).unwrap();
+    assert!(
+        (tip_angle(&p) - QUARTER_TURN * 0.8).abs() < 1e-3,
+        "{}",
+        tip_angle(&p)
+    );
+}
+
+#[test]
+fn a_play_once_clip_fades_out_after_its_last_frame_and_then_the_base_shows_again() {
+    let model = bar();
+    let mut q = started(&model, MacroAnimMode::Once, 0.0);
+    // Last frame at 1 s: full pose; 0.1 s later (fade 0.2) half way back to the base.
+    let at_end = q.palette(&model, &base(), 1.0).unwrap();
+    assert!((tip_angle(&at_end) - QUARTER_TURN).abs() < 1e-3);
+    let fading = q.palette(&model, &base(), 1.1).unwrap();
+    assert!(
+        (tip_angle(&fading) - QUARTER_TURN * 0.5).abs() < 1e-3,
+        "{}",
+        tip_angle(&fading)
+    );
+    // Over: nothing left to apply, the caller poses the base, and the queue is idle.
+    assert!(q.palette(&model, &base(), 1.3).is_none());
+    assert!(!q.is_live());
+}
+
+#[test]
+fn stopping_a_clip_fades_it_out_over_the_fade_time() {
+    let model = bar();
+    let mut q = started(&model, MacroAnimMode::Stay, 0.0);
+    let held = q.palette(&model, &base(), 2.0).unwrap();
+    assert!((tip_angle(&held) - QUARTER_TURN).abs() < 1e-3);
+    // The script stops it at 2 s: the list empties, a new state fades in the base alone.
+    q.sync(&model, &[], 2.0, 2.0, 0.2);
+    let p = q.palette(&model, &base(), 2.1).unwrap();
+    assert!(
+        (tip_angle(&p) - QUARTER_TURN * 0.5).abs() < 1e-3,
+        "{}",
+        tip_angle(&p)
+    );
+    // Faded out: the base alone, so nothing to apply, and the queue drops its old states.
+    assert!(q.palette(&model, &base(), 2.3).is_none());
+    assert!(!q.is_live());
+}
+
+#[test]
+fn a_clip_the_model_does_not_have_changes_nothing() {
+    let model = bar();
+    let mut q = ScriptQueue::default();
+    q.sync(
+        &model,
+        &[listed("NoSuchClip", MacroAnimMode::Stay, 0, 0.0)],
+        0.0,
+        0.0,
+        0.2,
+    );
+    assert!(q.palette(&model, &base(), 1.0).is_none());
+}
+
+#[test]
+fn a_clip_first_seen_late_is_placed_where_its_start_tick_says() {
+    let model = bar();
+    // Started at macro tick 60 (1 s); the world is at 1.5 s when the app first looks, app clock 10.
+    let mut q = ScriptQueue::default();
+    q.sync(
+        &model,
+        &[listed("Turn", MacroAnimMode::Stay, 60, 0.0)],
+        1.5,
+        10.0,
+        0.2,
+    );
+    let p = q.palette(&model, &base(), 10.0).unwrap();
+    // 0.5 s into the clip, and the state started with the clip (0.5 s ago): fully faded in.
+    assert!(
+        (tip_angle(&p) - QUARTER_TURN * 0.5).abs() < 1e-3,
+        "{}",
+        tip_angle(&p)
+    );
+}
+
+#[test]
+fn an_unchanged_list_does_not_start_a_new_state() {
+    let model = bar();
+    let list = [listed("Turn", MacroAnimMode::Stay, 0, 0.0)];
+    let mut q = ScriptQueue::default();
+    q.sync(&model, &list, 0.0, 0.0, 0.2);
+    let states = q.states.len();
+    q.sync(&model, &list, 0.5, 0.5, 0.2);
+    assert_eq!(q.states.len(), states);
+    // The same clip started again (a new tick) is a change.
+    q.sync(
+        &model,
+        &[listed("Turn", MacroAnimMode::Stay, 30, 0.0)],
+        0.5,
+        0.5,
+        0.2,
+    );
+    assert_eq!(q.states.len(), states + 1);
+}
+
+// ---- offscreen frames of real levels (data and GPU gated) ---------------------------------------
+
+/// Decode a PNG written by `take_level_screenshot` to its RGBA bytes.
+fn read_png(path: &std::path::Path) -> Vec<u8> {
+    let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()));
+    let mut reader = decoder.read_info().unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    pixels.truncate(info.buffer_size());
+    pixels
+}
+
+/// How many pixels differ by more than a little in any channel.
+fn differing_pixels(a: &[u8], b: &[u8]) -> usize {
+    assert_eq!(a.len(), b.len());
+    (0..a.len())
+        .step_by(4)
+        .filter(|&i| (0..4).any(|c| a[i + c].abs_diff(b[i + c]) > 16))
+        .count()
+}
+
+/// A shot of `level` after its scripts ran for `script` seconds, from `eye` looking at `look`.
+/// `None` when there is no GPU adapter. The PNG also lands in `$SS2_T09_106_OUT` when it is set.
+fn shot(
+    level: &str,
+    name: &str,
+    script: f32,
+    no_clips: bool,
+    eye: [f32; 3],
+    look: [f32; 3],
+) -> Option<Vec<u8>> {
+    use ss2_render::{RenderError, Renderer};
+    match Renderer::new_offscreen((16, 16)) {
+        Err(RenderError::NoAdapter(reason)) => {
+            eprintln!("SKIPPED (no GPU adapter): {reason}");
+            return None;
+        }
+        Err(e) => panic!("{e}"),
+        Ok(_) => {}
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let dir =
+        std::env::var_os("SS2_T09_106_OUT").map_or_else(|| temp.path().to_path_buf(), Into::into);
+    let out = dir.join(format!("{name}.png"));
+    crate::level_session::take_level_screenshot(
+        level,
+        &out,
+        (480, 270),
+        None,
+        crate::cli::LevelView {
+            at: 0.0,
+            script,
+            no_clips,
+            eye: Some(eye),
+            look: Some(look),
+        },
+    )
+    .unwrap();
+    Some(read_png(&out))
+}
+
+/// `dm_branchester`'s rotating hut (a static model whose script starts the 8 s loop `Rotating` at
+/// the start): the frames at 2 s and 4 s differ from each other and from the one without clips.
+#[test]
+fn a_static_model_a_script_animates_is_drawn_through_its_clip() {
+    let _dir = ss2_testkit::require_game_data!();
+    let (eye, look) = ([30.0, 24.5, 260.3], [30.0, 21.5, 251.3]);
+    let level = "dm_branchester";
+    let Some(plain) = shot(level, "branchester_noclips_2s", 2.0, true, eye, look) else {
+        return;
+    };
+    let two = shot(level, "branchester_clips_2s", 2.0, false, eye, look).unwrap();
+    let four = shot(level, "branchester_clips_4s", 4.0, false, eye, look).unwrap();
+    let (a, b) = (
+        differing_pixels(&plain, &two),
+        differing_pixels(&two, &four),
+    );
+    eprintln!("branchester: clips vs none at 2 s differ in {a} pixels, 2 s vs 4 s in {b}");
+    assert!(a > 300, "the clip is not drawn: {a} pixels differ");
+    assert!(
+        b > 300,
+        "the clip does not move between 2 s and 4 s: {b} pixels differ"
+    );
+}
+
+/// `1_4_approachingcity`'s drop ship (a character whose script plays `Doors_Opening` at the start):
+/// a few ticks in, the shot with the clip differs from the one without.
+#[test]
+fn a_character_a_script_animates_is_drawn_through_its_clip() {
+    let _dir = ss2_testkit::require_game_data!();
+    let (eye, look) = ([-187.4, 54.0, 536.0], [-187.4, 52.5, 526.8]);
+    let level = "1_4_approachingcity";
+    let Some(plain) = shot(level, "dropship_noclips_0p05s", 0.05, true, eye, look) else {
+        return;
+    };
+    let with = shot(level, "dropship_clips_0p05s", 0.05, false, eye, look).unwrap();
+    let n = differing_pixels(&plain, &with);
+    eprintln!("drop ship: clip vs none differ in {n} pixels");
+    assert!(n > 300, "the clip is not drawn: {n} pixels differ");
+}
+
+/// Every static model a script animates in the first seconds of `2_5_land_of_giants` (one is carried
+/// by a mover) and `3_1_chifang_suburbs` finds its animated placement, and posing them with the
+/// clips gives each a palette the renderer takes.
+#[test]
+fn script_animated_placements_are_found_and_posed_including_the_movers() {
+    use ss2_render::{RenderError, Renderer};
+    let dir = ss2_testkit::require_game_data!();
+    let game = crate::level_session::GameData::open(&dir).unwrap();
+    let mut renderer = match Renderer::new_offscreen((64, 36)) {
+        Ok(r) => r,
+        Err(RenderError::NoAdapter(reason)) => {
+            eprintln!("SKIPPED (no GPU adapter): {reason}");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    for level in ["2_5_land_of_giants", "3_1_chifang_suburbs"] {
+        let info = game.find(level).unwrap();
+        let scene = game.load(info, &mut |_| {}).unwrap();
+        let bytes = game.vfs().read(&info.wld).unwrap();
+        let mut world = GameplayWorld::new();
+        world.spawn_level(&bytes).unwrap();
+        world.resolve_macro_files(game.vfs());
+        world.register_mover_parts(&scene);
+        let uploaded = crate::level_session::upload(&mut renderer, &scene).unwrap();
+        let far = ss2_core::math::Vec3::splat(1.0e6);
+        world.sync_player(0, far, true, 100.0);
+        for _ in 0..180 {
+            world.think_triggers(1.0 / 60.0, far);
+        }
+        let animated: Vec<_> = world.script_animated().collect();
+        assert!(!animated.is_empty(), "{level}: no script clip started");
+        let mut draw = ScriptDraw::default();
+        let posed = draw
+            .pose_static(&mut renderer, &scene, &world, &uploaded.movers, 2.0)
+            .unwrap();
+        let placed = animated
+            .iter()
+            .filter(|&&id| draw.placement(id).is_some())
+            .count();
+        eprintln!(
+            "{level}: {} script-animated, {placed} with an animated placement, {posed} posed",
+            animated.len()
+        );
+        assert_eq!(
+            placed,
+            animated.len(),
+            "{level}: a script-animated model has no placement"
+        );
+        assert_eq!(posed, placed, "{level}");
+    }
+}
+
+/// Frame cost: one script pose of a real model (the biggest skeleton of three levels, up to 3 clips) in microseconds.
+#[test]
+fn posing_a_script_clip_is_cheap() {
+    let dir = ss2_testkit::require_game_data!();
+    let game = crate::level_session::GameData::open(&dir).unwrap();
+    // The model with the most bones of three levels, with a clip or two to lay over its own.
+    let scenes: Vec<_> = ["dm_branchester", "3_1_chifang_suburbs", "7_1_city_part_i"]
+        .iter()
+        .map(|l| game.load(game.find(l).unwrap(), &mut |_| {}).unwrap())
+        .collect();
+    let model = scenes
+        .iter()
+        .flat_map(|s| s.skinned_models.iter())
+        .max_by_key(|m| m.skeleton.bones().len())
+        .expect("an animated model");
+    let inst = AnimationPlayer::held(model.default_animation);
+    let list: Vec<MacroAnimation> = model
+        .animations
+        .iter()
+        .take(3)
+        .map(|a| listed(&a.name, MacroAnimMode::Loop, 0, 0.0))
+        .collect();
+    let mut q = ScriptQueue::default();
+    q.sync(model, &list, 0.0, 0.0, 0.2);
+    let started = std::time::Instant::now();
+    let runs = 2000;
+    let mut bones = 0;
+    for i in 0..runs {
+        bones = q
+            .palette(model, &inst, 1.0 + i as f32 * 0.016)
+            .unwrap()
+            .len();
+    }
+    let each = started.elapsed().as_secs_f64() * 1.0e6 / f64::from(runs);
+    eprintln!(
+        "script pose of {} clips on {bones} bones: {each:.1} us each (unoptimised build)",
+        list.len()
+    );
+    assert!(each < 2000.0, "{each} us per pose");
+}
