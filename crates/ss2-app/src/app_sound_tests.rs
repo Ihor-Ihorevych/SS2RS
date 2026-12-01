@@ -441,14 +441,17 @@ fn an_enemy_that_sights_the_player_starts_a_voice() {
         p.brain.as_ref().is_some_and(|b| {
             b.def.handler.lists.iter().any(|l| {
                 l.moment == ss2_game::action_select::Moment::FoeAssigned
-                    && l.actions.iter().any(|e| match &e.kind {
-                        ss2_game::action_select::ActionKind::Act(
-                            ss2_game::enemy_attacks::AttackAction::Behavior(i),
-                        ) => b
-                            .def
-                            .action(*i)
-                            .is_some_and(|a| a.class_name() == "CBAPlaySound"),
-                        _ => false,
+                    && l.actions.iter().any(|e| {
+                        e.term.is_none()
+                            && match &e.kind {
+                                ss2_game::action_select::ActionKind::Act(
+                                    ss2_game::enemy_attacks::AttackAction::Behavior(i),
+                                ) => b
+                                    .def
+                                    .action(*i)
+                                    .is_some_and(|a| a.class_name() == "CBAPlaySound"),
+                                _ => false,
+                            }
                     })
             })
         })
@@ -467,6 +470,21 @@ fn an_enemy_that_sights_the_player_starts_a_voice() {
         }
     }
     let at = found.expect("the level has an enemy that speaks when it sees the player");
+    // T09-109: the character found speaks when it gets a foe, but only a puppet that may fight the
+    // player gets it as one (`CanBeEnemyToMyAlignment`: an NPC placed good or semi-neutral never
+    // does), so make it an enemy for this test of the voice.
+    let speaker = r
+        .session_mut()
+        .gameplay()
+        .alive_puppets()
+        .find(|p| says(p))
+        .map(|p| p.entity)
+        .unwrap();
+    r.session_mut()
+        .gameplay_mut()
+        .puppet_mut(speaker)
+        .unwrap()
+        .alignment = ss2_game::entities::Alignment::Evil;
     r.session_mut().teleport(at + Vec3::new(0.0, 1.0, 5.0));
     let mut spoke = false;
     for _ in 0..30 {
