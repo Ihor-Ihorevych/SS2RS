@@ -208,6 +208,12 @@ fn rotate_y(v: Vec3, theta: f32) -> Vec3 {
     Vec3::new(v.x * cos + v.z * sin, v.y, -v.x * sin + v.z * cos)
 }
 
+/// Rotate a horizontal vector about the vertical axis by `theta` radians (the movers' own heading
+/// convention, [`rotate_y`]), for the tactic movers of `crate::tactics`.
+pub(crate) fn rotate_heading(v: Vec3, theta: f32) -> Vec3 {
+    rotate_y(v, theta)
+}
+
 /// `blend(a, b)` = `a + (b - a) * rnd` (`behavior-mover-steering.md` section 2).
 fn blend(a: f32, b: f32, rnd: f32) -> f32 {
     a + (b - a) * rnd

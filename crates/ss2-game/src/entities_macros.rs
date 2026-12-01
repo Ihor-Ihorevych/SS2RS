@@ -250,6 +250,10 @@ impl MacroHost for WorldHost<'_> {
         if let Some(outcome) = self.world.prop_action(&targets, name, args) {
             return outcome;
         }
+        // T09-046: tactics and patrols of puppets.
+        if let Some(outcome) = self.world.patrol_action(&targets, name, args) {
+            return outcome;
+        }
         // T07-012: a door also owns a trigger area (its own detection hull, `spawn_records`
         // module docs), so it must be checked *before* the plain-detector branch below, or its
         // own `Open`/`Lock`/… commands would be misrouted into `detector_action` and refused.
@@ -284,7 +288,10 @@ impl MacroHost for WorldHost<'_> {
     }
 
     fn advance(&mut self, tick: u64) -> Vec<EntityId> {
-        self.world.flow_advance(tick)
+        let mut ended = self.world.flow_advance(tick);
+        // T09-046: the patrols a script started that have ended.
+        ended.extend(self.world.take_patrol_latent_ends());
+        ended
     }
 
     fn send_event(&mut self, object: Option<EntityId>, name: &str) {
@@ -305,6 +312,8 @@ impl MacroHost for WorldHost<'_> {
                 let target = target.entity()?;
                 self.world.macro_anim_call(target, name, args)
             }
+            // T09-046: the last marker a puppet's patrol reached.
+            "GetLastReachedMarker" => self.world.patrol_call(target.entity()?, name),
             "GetLastActivator" => {
                 let area = self.world.triggers.area(target.entity()?)?;
                 Some(
