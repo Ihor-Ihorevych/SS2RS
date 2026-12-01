@@ -190,6 +190,9 @@ pub struct CompiledBehavior {
     pub alignment: u32,
     /// `cb_fActiveRange`.
     pub active_range: f32,
+    /// `cb_fSenseRange`: a foe nearer than this is sensed through walls (T09-109,
+    /// [`crate::senses`]).
+    pub sense_range: f32,
     /// The behaviour-wide handler.
     pub handler: MomentHandler<AttackAction>,
     /// The states in file order.
@@ -259,6 +262,7 @@ impl CompiledBehavior {
             name: cb.name.clone(),
             alignment: cb.alignment,
             active_range: cb.active_range,
+            sense_range: cb.sense_range,
             handler,
             states,
             area_names: c.area_names,
