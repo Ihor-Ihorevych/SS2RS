@@ -1,0 +1,200 @@
+//! The lines the HUD shows for a while: what a level script made the player, Netricsa or a puppet say (T10-003;
+//! `docs/re/hud-classes.md` section 5, `CConversationHudElement`) and the "picked up" line
+//! (`CItemPickedHudElement`).
+//!
+//! **From the original** (`CConversationHudElement`): the lines wait in a queue; when nothing is shown the next
+//! one is taken, shown for the seconds its script gave (`stay`) and cleared; only then does the next one start.
+//! The line sits in a 400 by 60 box centred at (320, 386) of the 640 x 480 canvas, centred, in
+//! `SeriousVerdana_HD` at scale 0.175 (the three `*Conversation.tfx` files agree on all of it).
+//! `CItemPickedHudElement` keeps one line: picking up the **same item again within its effect's duration adds to
+//! the amount** shown, anything else replaces the line.
+//!
+//! **Chosen, not read** (the text effects' graphs were not decoded): a fade in of [`FADE_IN`] seconds and a fade out
+//! of [`FADE_OUT`] seconds, the stay of a line whose script gave none ([`DEFAULT_STAY`]), the stay of the pickup
+//! line ([`PICKUP_STAY`], the "full" suffix is not drawn) and its place (centred at (320, 280), the effect's move
+//! target).
+
+use std::collections::VecDeque;
+
+use crate::draw::Color;
+
+/// Who says a line (`Talker`): decides the shadow colour only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Talker {
+    /// Netricsa (`SayNetricsa`): the shadow of its `.tfx` is a dark blue (0xFF000081).
+    Netricsa,
+    /// The player (`SayPlayer`).
+    Player,
+    /// A puppet (`SayPuppet`).
+    Puppet,
+}
+
+/// Seconds a line fades in.
+pub const FADE_IN: f32 = 0.25;
+/// Seconds a line fades out at the end of its stay.
+pub const FADE_OUT: f32 = 0.5;
+/// Seconds a line stays when its script gave none.
+pub const DEFAULT_STAY: f32 = 4.0;
+/// Seconds the pickup line stays after the last pickup, and the window in which the same item adds up.
+pub const PICKUP_STAY: f32 = 2.0;
+/// Lines kept waiting; the oldest is dropped beyond this.
+pub const MAX_QUEUED: usize = 8;
+
+/// A line being shown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    /// Who says it.
+    pub talker: Talker,
+    /// The text.
+    pub text: String,
+    /// Seconds since it appeared.
+    pub age: f32,
+    /// Seconds it stays.
+    pub stay: f32,
+}
+
+impl Shown {
+    /// The opacity now, 0 to 1: a fade in, full, a fade out over the last [`FADE_OUT`] seconds.
+    pub fn opacity(&self) -> f32 {
+        fade(self.age, self.stay)
+    }
+}
+
+/// The opacity of something `age` seconds into a stay of `stay` seconds.
+pub fn fade(age: f32, stay: f32) -> f32 {
+    let fade_in = (age / FADE_IN).clamp(0.0, 1.0);
+    let fade_out = ((stay - age) / FADE_OUT).clamp(0.0, 1.0);
+    fade_in.min(fade_out)
+}
+
+/// The queue of spoken lines.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MessageLog {
+    queue: VecDeque<(Talker, String, f32)>,
+    shown: Option<Shown>,
+}
+
+impl MessageLog {
+    /// Queue a line. `stay` is the script's seconds (0 or less: [`DEFAULT_STAY`]). An empty text is ignored.
+    pub fn say(&mut self, talker: Talker, text: &str, stay: f32) {
+        let text = super::text::strip_key(text);
+        if text.trim().is_empty() {
+            return;
+        }
+        let stay = if stay.is_finite() && stay > 0.0 {
+            stay
+        } else {
+            DEFAULT_STAY
+        };
+        if self.queue.len() >= MAX_QUEUED {
+            self.queue.pop_front();
+        }
+        self.queue.push_back((talker, text.to_owned(), stay));
+    }
+
+    /// Advance `dt` seconds: age the shown line, end it when its stay is over, start the next one.
+    pub fn update(&mut self, dt: f32) {
+        if let Some(shown) = &mut self.shown {
+            shown.age += dt.max(0.0);
+            if shown.age >= shown.stay {
+                self.shown = None;
+            }
+        }
+        if self.shown.is_none()
+            && let Some((talker, text, stay)) = self.queue.pop_front()
+        {
+            self.shown = Some(Shown {
+                talker,
+                text,
+                age: 0.0,
+                stay,
+            });
+        }
+    }
+
+    /// The line being shown.
+    pub fn shown(&self) -> Option<&Shown> {
+        self.shown.as_ref()
+    }
+
+    /// Lines waiting behind the shown one.
+    pub fn waiting(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// Forget every line (a level change).
+    pub fn clear(&mut self) {
+        self.queue.clear();
+        self.shown = None;
+    }
+}
+
+/// The "picked up" line.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PickupLine {
+    name: String,
+    amount: i64,
+    /// `name` and `amount` as shown, rebuilt when an item is picked up (not every frame).
+    label: String,
+    age: f32,
+    active: bool,
+}
+
+impl PickupLine {
+    /// An item was picked up: `amount` of `name` (an amount of 0 shows the name alone). The same name within
+    /// [`PICKUP_STAY`] seconds of the last pickup adds to the amount; another name (or a line that ended)
+    /// replaces it.
+    pub fn picked(&mut self, name: &str, amount: i64) {
+        if self.active && self.age <= PICKUP_STAY && self.name == name {
+            self.amount = self.amount.saturating_add(amount);
+        } else {
+            self.name.clear();
+            self.name.push_str(name);
+            self.amount = amount;
+        }
+        self.label.clear();
+        self.label.push_str(&self.name);
+        if self.amount != 0 {
+            self.label.push(' ');
+            self.label.push_str(&self.amount.to_string());
+        }
+        self.age = 0.0;
+        self.active = true;
+    }
+
+    /// Advance `dt` seconds.
+    pub fn update(&mut self, dt: f32) {
+        if self.active {
+            self.age += dt.max(0.0);
+            if self.age >= PICKUP_STAY {
+                self.active = false;
+            }
+        }
+    }
+
+    /// The line's text (`name amount`) and its opacity, while it is up.
+    pub fn shown(&self) -> Option<(&str, f32)> {
+        self.active
+            .then(|| (self.label.as_str(), fade(self.age, PICKUP_STAY)))
+    }
+
+    /// The name and the summed amount of the line, while it is up.
+    pub fn item(&self) -> Option<(&str, i64)> {
+        self.active.then_some((self.name.as_str(), self.amount))
+    }
+
+    /// Forget the line.
+    pub fn clear(&mut self) {
+        self.active = false;
+    }
+}
+
+/// The shadow colour of a talker's line.
+pub fn shadow_of(talker: Talker) -> Color {
+    match talker {
+        // 0xFF000081 of the Netricsa effect file.
+        Talker::Netricsa => Color([0.0, 0.0, 129.0 / 255.0, 1.0]),
+        // The other two files have a transparent shadow; a black one is drawn for legibility (chosen).
+        Talker::Player | Talker::Puppet => Color([0.0, 0.0, 0.0, 1.0]),
+    }
+}

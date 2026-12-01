@@ -21,7 +21,7 @@ use ss2_core::settings::Settings;
 use ss2_render::golden::{self, Mode, Tolerance};
 use ss2_render::{
     Fill, Filter, ImageHandle, ImageRgba8, Insets, NineSliceDraw, RenderError, Renderer, UiCommand,
-    UiFrame, UvRect,
+    UiFrame, UvRect, push_hud_frame,
 };
 use ss2_ui::coop_overlays::{
     ChatBox, ChatConfig, ChatKey, ChatKind, CoopOverlays, Nameplate, PingKind, PingProjection,
@@ -29,6 +29,10 @@ use ss2_ui::coop_overlays::{
 };
 use ss2_ui::data_wizard::{DataWizard, WizardCandidate, WizardCommand, WizardInput, WizardReport};
 use ss2_ui::devconsole::{ConsoleView, Corner, FrameStats, LineKind, draw_overlay, stats_lines};
+use ss2_ui::hud::{
+    AmmoIcon, AmmoShown, BitmapFont, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, Edge, GlyphRect, Hud,
+    HudFrame, HudImage, HudResources, HudState, Talker,
+};
 use ss2_ui::lobby::{
     CharacterChoice, CharacterId, ConnectionState, ItemId, JoinRoute, LevelChoice, Lobby,
     LobbyCommand, LobbyConfig, LobbyInput, PlayerId, PlayerRow, ServerRow, ServerStatus,
@@ -1153,15 +1157,27 @@ enum Shot2d {
     Panels,
     List,
     Target,
+    /// The in-game HUD over a stand-in world, all values shown (T10-003; pictures and font made in code).
+    Hud,
+    /// The HUD hurt: low health, a flash on the left edge, a script line and a pickup line.
+    HudHurt,
 }
 
-const SHOTS_2D: [Shot2d; 3] = [Shot2d::Panels, Shot2d::List, Shot2d::Target];
+const SHOTS_2D: [Shot2d; 5] = [
+    Shot2d::Panels,
+    Shot2d::List,
+    Shot2d::Target,
+    Shot2d::Hud,
+    Shot2d::HudHurt,
+];
 
 fn word_2d(shot: Shot2d) -> &'static str {
     match shot {
         Shot2d::Panels => "panels",
         Shot2d::List => "list",
         Shot2d::Target => "target",
+        Shot2d::Hud => "hud",
+        Shot2d::HudHurt => "hud_hurt",
     }
 }
 
@@ -1286,6 +1302,8 @@ fn frame_2d(shot: Shot2d, r: &mut Renderer) -> UiFrame {
     let panel = r.create_image(&panel_image()).unwrap();
     let mut f = UiFrame::new();
     match shot {
+        // The HUD is made per size by `hud_scene`.
+        Shot2d::Hud | Shot2d::HudHurt => {}
         Shot2d::Panels => {
             let tile = r.create_image(&tile_image()).unwrap();
             label(&mut f, 80.0, 40.0, 44.0, "9-slice panels");
@@ -1531,6 +1549,11 @@ fn one_shot_2d(shot: Shot2d) {
     let frame = frame_2d(shot, &mut r);
     for size in SIZES {
         r.resize(size.0, size.1);
+        // The HUD is laid out in window pixels, so it is made again for each size.
+        let frame = match shot {
+            Shot2d::Hud | Shot2d::HudHurt => hud_scene(shot, &mut r, size),
+            _ => frame.clone(),
+        };
         let img = r.render_frame_to_image(&frame, theme::BACKGROUND).unwrap();
         check_2d(shot, size, &img);
         check_golden(&name_2d(shot, size), &img);
@@ -1545,6 +1568,11 @@ fn check_2d(shot: Shot2d, size: (u32, u32), img: &ImageRgba8) {
         size,
         "{what}: the image has the size asked for"
     );
+    if matches!(shot, Shot2d::Hud | Shot2d::HudHurt) {
+        // The HUD spreads over the whole window, bars included: it has checks of its own.
+        check_hud(shot, size, img);
+        return;
+    }
     let canvas = Canvas::fit(size.0, size.1).unwrap();
     let background = background_bytes();
     // Nothing is drawn in the bars outside the canvas.
@@ -1596,8 +1624,291 @@ fn check_2d(shot: Shot2d, size: (u32, u32), img: &ImageRgba8) {
                 "{what}: the second row is where it should be"
             );
         }
-        Shot2d::Panels | Shot2d::Target => {}
+        Shot2d::Panels | Shot2d::Target | Shot2d::Hud | Shot2d::HudHurt => {}
     }
+}
+
+// ---- the HUD (T10-003): synthetic pictures and font, drawn through `push_hud_frame` -------------------------
+
+/// The stand-in picture of a HUD role, made in code.
+fn hud_picture(image: HudImage) -> ImageRgba8 {
+    let disc = |rgb: [u8; 3]| {
+        image_from(64, 64, move |x, y| {
+            let (dx, dy) = (x as f32 - 31.5, y as f32 - 31.5);
+            if dx * dx + dy * dy < 30.0 * 30.0 {
+                [rgb[0], rgb[1], rgb[2], 255]
+            } else {
+                [0, 0, 0, 0]
+            }
+        })
+    };
+    let ring = || {
+        image_from(64, 64, |x, y| {
+            let (dx, dy) = (x as f32 - 31.5, y as f32 - 31.5);
+            let r = (dx * dx + dy * dy).sqrt();
+            let cross = (dx.abs() < 1.5 && r > 8.0) || (dy.abs() < 1.5 && r > 8.0);
+            if (r > 22.0 && r < 25.0) || cross {
+                [255, 255, 255, 255]
+            } else {
+                [0, 0, 0, 0]
+            }
+        })
+    };
+    // Brightest at the left, gone at the right, as `Hud/Damage` is.
+    let damage = || image_from(16, 64, |x, _| [255, 250, 255, (255 - x * 17) as u8]);
+    let arrow = || {
+        image_from(16, 64, |x, y| {
+            let half = (y as i32 - 32).unsigned_abs();
+            if (3..12).contains(&x) && half <= (x - 3) * 3 {
+                [255, 255, 255, 255]
+            } else {
+                [0, 0, 0, 0]
+            }
+        })
+    };
+    let transpose = |i: ImageRgba8| {
+        image_from(i.height, i.width, |x, y| {
+            let at = ((x * i.width + y) * 4) as usize;
+            [
+                i.pixels[at],
+                i.pixels[at + 1],
+                i.pixels[at + 2],
+                i.pixels[at + 3],
+            ]
+        })
+    };
+    let cap = |rgba: [u8; 4]| {
+        image_from(16, 32, move |x, y| {
+            let (dx, dy) = (x as f32, y as f32 - 15.5);
+            if dx * dx / 256.0 + dy * dy / 256.0 < 1.0 {
+                rgba
+            } else {
+                [0, 0, 0, 0]
+            }
+        })
+    };
+    match image {
+        HudImage::Health => disc([200, 30, 40]),
+        HudImage::Armor => disc([70, 110, 200]),
+        HudImage::Lives => disc([230, 200, 60]),
+        HudImage::Ammo(AmmoIcon::Rockets) => disc([60, 170, 80]),
+        HudImage::Ammo(_) => disc([160, 160, 160]),
+        HudImage::Crosshair(_) => ring(),
+        HudImage::BarFillTile => image_from(4, 32, |_, y| {
+            let v = 255 - (y as i32 - 16).unsigned_abs() as u8 * 6;
+            [v, v, v, 255]
+        }),
+        HudImage::BarFillCorner => cap([255, 255, 255, 255]),
+        HudImage::BarTile => image_from(4, 32, |x, _| [20, 20, 25, 200 - x as u8 * 40]),
+        HudImage::BarCorner => cap([20, 20, 25, 160]),
+        HudImage::DamageSide => damage(),
+        HudImage::DamageFlat => transpose(damage()),
+        HudImage::ArrowSide => arrow(),
+        HudImage::ArrowFlat => transpose(arrow()),
+        HudImage::NumberFont | HudImage::MessageFont => hud_atlas(),
+    }
+}
+
+/// A 1024 by 1024 atlas: every printable ASCII code has a 64 by 64 cell holding a 40 by 56 block with a hole
+/// pattern taken from the code's bits, so different characters look different (about the size of the real
+/// `_HD` fonts' glyphs, which the HUD scales by 0.2).
+fn hud_atlas() -> ImageRgba8 {
+    image_from(1024, 1024, |x, y| {
+        let code = (y / 64) * 16 + x / 64;
+        let (cx, cy) = (x % 64, y % 64);
+        if cx < 40 && cy < 56 && (32..127).contains(&code) {
+            let bit = (cy / 12) * 3 + cx / 14;
+            if (code >> (bit % 7)) & 1 == 1 || cx < 4 || cy < 4 {
+                return [255, 255, 255, 255];
+            }
+        }
+        [0, 0, 0, 0]
+    })
+}
+
+fn hud_font(image: HudImage) -> BitmapFont {
+    let mut glyphs = vec![GlyphRect {
+        x: 0,
+        y: 0,
+        w: 1,
+        h: 1,
+        x_offset: 0,
+        advance: 48,
+    }];
+    let mut table = vec![0u32; 128];
+    for code in 32..127u32 {
+        glyphs.push(GlyphRect {
+            x: (code % 16) * 64,
+            y: (code / 16) * 64,
+            w: if code == 32 { 0 } else { 40 },
+            h: 56,
+            x_offset: 0,
+            advance: 48,
+        });
+        table[code as usize] = glyphs.len() as u32 - 1;
+    }
+    BitmapFont::new(image, (1024, 1024), glyphs, table, 64).unwrap()
+}
+
+const HUD_ROLES: [HudImage; 15] = [
+    HudImage::Health,
+    HudImage::Armor,
+    HudImage::Lives,
+    HudImage::Ammo(AmmoIcon::Rockets),
+    HudImage::Crosshair(0),
+    HudImage::BarFillTile,
+    HudImage::BarFillCorner,
+    HudImage::BarTile,
+    HudImage::BarCorner,
+    HudImage::DamageSide,
+    HudImage::DamageFlat,
+    HudImage::ArrowSide,
+    HudImage::ArrowFlat,
+    HudImage::NumberFont,
+    HudImage::MessageFont,
+];
+
+/// The HUD of `shot` for a window of `size`, over a stand-in world, as renderer commands.
+fn hud_scene(shot: Shot2d, r: &mut Renderer, size: (u32, u32)) -> UiFrame {
+    let images: Vec<(HudImage, ImageHandle, (u32, u32))> = HUD_ROLES
+        .iter()
+        .map(|&role| {
+            let picture = hud_picture(role);
+            (
+                role,
+                r.create_image(&picture).unwrap(),
+                (picture.width, picture.height),
+            )
+        })
+        .collect();
+    let size_of = |role: HudImage| images.iter().find(|i| i.0 == role).map(|i| i.2);
+    let handle_of = |role: HudImage| images.iter().find(|i| i.0 == role).map(|i| i.1);
+    let numbers = hud_font(HudImage::NumberFont);
+    let messages = hud_font(HudImage::MessageFont);
+    let res = HudResources {
+        numbers: Some(&numbers),
+        messages: Some(&messages),
+        image_size: &size_of,
+    };
+    let mut state = HudState {
+        health: 160.0,
+        armor: 75.0,
+        ammo: Some(AmmoShown {
+            icon: AmmoIcon::Rockets,
+            count: Some(24),
+        }),
+        lives: Some(3),
+        score: Some(12_500),
+        crosshair: Some(CrosshairShown {
+            index: 0,
+            size: DEFAULT_CROSSHAIR_SIZE,
+            color: Color([1.0; 4]),
+        }),
+        ..HudState::default()
+    };
+    let mut hud = Hud::new();
+    hud.update(0.0, &state);
+    if shot == Shot2d::HudHurt {
+        state.health = 18.0;
+        state.armor = 0.0;
+        hud.update(0.0, &state);
+        hud.damage.hit(Edge::Left, 45.0);
+        hud.messages.say(
+            Talker::Netricsa,
+            "TTRS:1=Find the three coins and bring them to the cash desk.",
+            6.0,
+        );
+        hud.pickup.picked("Shells", 10);
+        // The message has faded in and the shake of the changed numbers has died out; the flash is half gone.
+        hud.update(0.3, &state);
+        hud.update(0.3, &state);
+    }
+    let mut hud_frame = HudFrame::default();
+    hud.draw(size, &state, &res, &mut hud_frame);
+    let canvas = Canvas::fit(size.0, size.1).unwrap();
+    let mut f = UiFrame::new();
+    // A stand-in world: four grey bands over the whole window (outside the canvas too).
+    let a = canvas.to_canvas(Vec2 { x: 0.0, y: 0.0 });
+    let b = canvas.to_canvas(Vec2 {
+        x: size.0 as f32,
+        y: size.1 as f32,
+    });
+    let band = (b.y - a.y) / 4.0;
+    for i in 0..4 {
+        let v = 0.18 + 0.1 * i as f32;
+        f.quad(
+            Rect {
+                x: a.x,
+                y: a.y + band * i as f32,
+                w: b.x - a.x,
+                h: band,
+            },
+            Color([v, v, v * 1.1, 1.0]),
+        );
+    }
+    push_hud_frame(&hud_frame, &canvas, &handle_of, &mut f);
+    f
+}
+
+/// The checks that need no golden: the HUD is where it should be and not where it should not.
+fn check_hud(shot: Shot2d, size: (u32, u32), img: &ImageRgba8) {
+    let what = format!("{} at {}x{}", word_2d(shot), size.0, size.1);
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    let at = |fx: f32, fy: f32| pixel(img, (w * fx) as u32, (h * fy) as u32);
+    // The health disc (red) is somewhere in the bottom-left corner, whatever the aspect ratio.
+    let red = |p: [u8; 4]| p[0] > 150 && p[1] < 80 && p[2] < 90;
+    let mut found = false;
+    for ix in 0..40 {
+        for iy in 0..20 {
+            let p = pixel(
+                img,
+                ix * size.0 / 400 + 2,
+                size.1 - 1 - iy * size.1 / 200 - 2,
+            );
+            found |= red(p);
+        }
+    }
+    assert!(
+        found,
+        "{what}: the health icon is in the bottom left corner"
+    );
+    // The crosshair ring crosses the window's middle row near `ring_r` pixels right of the centre.
+    let centre = (size.0 / 2, size.1 / 2);
+    let ring_r = (0.065 * h * 0.5 * 23.5 / 32.0) as u32;
+    let bright = |p: [u8; 4]| p[0] > 200 && p[1] > 200 && p[2] > 200;
+    assert!(
+        (ring_r.saturating_sub(2)..=ring_r + 2).any(|d| bright(pixel(img, centre.0 + d, centre.1))),
+        "{what}: the crosshair ring is around the centre"
+    );
+    // The upper left, off every element, is the stand-in world only.
+    let p = at(0.30, 0.30);
+    assert!(
+        p[0] < 120 && p[0].abs_diff(p[1]) < 20,
+        "{what}: nothing but the world at the upper left: {p:?}"
+    );
+    if shot == Shot2d::HudHurt {
+        // The flash reddens the left edge at mid height and not the right one.
+        let edge = at(0.004, 0.5);
+        assert!(
+            edge[0] > edge[2].saturating_add(20),
+            "{what}: a red flash on the left edge: {edge:?}"
+        );
+        let far = at(0.995, 0.5);
+        assert!(
+            far[0].abs_diff(far[2]) < 25,
+            "{what}: none on the right edge: {far:?}"
+        );
+    }
+}
+
+#[test]
+fn the_hud_matches_its_goldens_at_every_size() {
+    one_shot_2d(Shot2d::Hud);
+}
+
+#[test]
+fn the_hurt_hud_matches_its_goldens_at_every_size() {
+    one_shot_2d(Shot2d::HudHurt);
 }
 
 #[test]
@@ -1657,7 +1968,7 @@ fn every_2d_renderer_screen_has_a_golden_at_every_size() {
         missing.is_empty(),
         "missing goldens (run with UPDATE_GOLDEN=1): {missing:?}"
     );
-    assert_eq!(SHOTS_2D.len() * SIZES.len(), 15);
+    assert_eq!(SHOTS_2D.len() * SIZES.len(), 25);
 }
 
 /// Needs no adapter: a golden missing from the matrix is a failure even where the rendering tests skip.

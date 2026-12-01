@@ -1,0 +1,167 @@
+//! What the HUD draws, independent of any renderer: quads, pictures and text in **window pixels**, back to front.
+
+use std::borrow::Cow;
+
+use crate::draw::Color;
+use crate::geometry::{Rect, Vec2};
+
+use super::text::HAlign;
+
+/// The ammunition icons (`Textures/Interface/AmmoIcons`, one per `AmmoIndex` caption).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum AmmoIcon {
+    /// `Bullets`.
+    Bullets,
+    /// `Shells`.
+    Shells,
+    /// `Rockets`.
+    Rockets,
+    /// `Grenades`.
+    Grenades,
+    /// `Plasma`.
+    Plasma,
+    /// `Klodovik`.
+    Klodovik,
+    /// `Cannon balls`.
+    CannonBalls,
+    /// `Serious bomb`.
+    SeriousBomb,
+    /// `Sniper bullets`.
+    SniperBullets,
+    /// `Napalm`.
+    Napalm,
+    /// `Hand grenades`.
+    HandGrenades,
+    /// `Blades`.
+    Blades,
+}
+
+impl AmmoIcon {
+    /// Every icon.
+    pub const ALL: [AmmoIcon; 12] = [
+        AmmoIcon::Bullets,
+        AmmoIcon::Shells,
+        AmmoIcon::Rockets,
+        AmmoIcon::Grenades,
+        AmmoIcon::Plasma,
+        AmmoIcon::Klodovik,
+        AmmoIcon::CannonBalls,
+        AmmoIcon::SeriousBomb,
+        AmmoIcon::SniperBullets,
+        AmmoIcon::Napalm,
+        AmmoIcon::HandGrenades,
+        AmmoIcon::Blades,
+    ];
+}
+
+/// A picture the HUD draws, named by its role. The app maps each to a texture (`ss2-app`'s `hud_assets`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HudImage {
+    /// The health heart (`Hud/Health`).
+    Health,
+    /// The armour icon (`Hud/Armor`).
+    Armor,
+    /// The lives icon (`Hud/Sam_life`).
+    Lives,
+    /// The fill of a bar, a 4 by 32 strip stretched along it.
+    BarFillTile,
+    /// The rounded end of a bar's fill.
+    BarFillCorner,
+    /// The outline strip of a bar's holder.
+    BarTile,
+    /// The rounded end of a bar's holder.
+    BarCorner,
+    /// The icon of an ammunition kind.
+    Ammo(AmmoIcon),
+    /// Crosshair number `n` of the player's choice (`PlayerCrosshairs.rsc`, 0 to 19).
+    Crosshair(u8),
+    /// `Hud/Damage` as it is: brightest at its left edge, for the left and right screen edges.
+    DamageSide,
+    /// `Hud/Damage` turned a quarter (rows and columns swapped): brightest at its top edge, for the top and the
+    /// bottom of the screen.
+    DamageFlat,
+    /// `Hud/DamageDirection` as it is: the arrow points left.
+    ArrowSide,
+    /// `Hud/DamageDirection` turned a quarter: the arrow points up.
+    ArrowFlat,
+    /// The atlas of the counters' font (`SeriousZurich_HD`).
+    NumberFont,
+    /// The atlas of the message font (`SeriousVerdana_HD`).
+    MessageFont,
+}
+
+/// One drawing command, in window pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HudCmd {
+    /// A filled rectangle.
+    Quad {
+        /// Where.
+        rect: Rect,
+        /// Fill.
+        color: Color,
+    },
+    /// Part of a picture.
+    Image {
+        /// Which picture.
+        image: HudImage,
+        /// Where.
+        rect: Rect,
+        /// `[u0, v0, u1, v1]`, 0 to 1 from the top left; `u0 > u1` or `v0 > v1` mirror the picture.
+        uv: [f32; 4],
+        /// Multiplied with every texel.
+        tint: Color,
+    },
+    /// A line of text in the fallback font (when a bitmap font could not be loaded).
+    Text {
+        /// Top edge of the line; the horizontal meaning is `align`.
+        pos: Vec2,
+        /// The text.
+        text: Cow<'static, str>,
+        /// Size in pixels.
+        px: f32,
+        /// Colour.
+        color: Color,
+        /// Anchoring.
+        align: HAlign,
+    },
+}
+
+/// The HUD of one frame. [`HudFrame::clear`] keeps the capacity, so filling it again every frame does not
+/// allocate (`docs/UI_BUDGET.md`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HudFrame {
+    /// The commands, back to front.
+    pub cmds: Vec<HudCmd>,
+}
+
+impl HudFrame {
+    /// Empty the frame, keeping its capacity.
+    pub fn clear(&mut self) {
+        self.cmds.clear();
+    }
+
+    /// Whether nothing is drawn.
+    pub fn is_empty(&self) -> bool {
+        self.cmds.is_empty()
+    }
+
+    /// A picture stretched over `rect`, whole.
+    pub fn image(&mut self, image: HudImage, rect: Rect, tint: Color) {
+        self.image_uv(image, rect, [0.0, 0.0, 1.0, 1.0], tint);
+    }
+
+    /// Part of a picture.
+    pub fn image_uv(&mut self, image: HudImage, rect: Rect, uv: [f32; 4], tint: Color) {
+        self.cmds.push(HudCmd::Image {
+            image,
+            rect,
+            uv,
+            tint,
+        });
+    }
+
+    /// A filled rectangle.
+    pub fn quad(&mut self, rect: Rect, color: Color) {
+        self.cmds.push(HudCmd::Quad { rect, color });
+    }
+}

@@ -586,6 +586,56 @@ pub(crate) fn start_camera(scene: &LevelScene) -> Camera {
     }
 }
 
+/// The HUD of a level screenshot (`--hud`): the values of `shot`, the ammunition icon of its weapon, a hit and the
+/// lines the level's scripts queued, aged `shot.age` seconds, laid out for `size`.
+fn shot_hud(
+    renderer: &mut Renderer,
+    game: &GameData,
+    gameplay: &mut ss2_game::entities::GameplayWorld,
+    size: (u32, u32),
+    shot: crate::cli::HudShot,
+) -> ss2_render::UiFrame {
+    use ss2_ui::hud::{AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState};
+    let weapon = shot.weapon.unwrap_or(crate::viewmodel::DEFAULT_WEAPON);
+    let kind = ss2_game::weapon_data::WeaponDataCache::new(false)
+        .get(game.vfs(), weapon)
+        .and_then(|d| d.ammo_kind);
+    let state = HudState {
+        health: shot.health.unwrap_or(100.0),
+        armor: shot.armor.unwrap_or(0.0),
+        max_health: ss2_game::player::MAX_HEALTH,
+        max_armor: ss2_game::player::MAX_ARMOR,
+        ammo: kind.map(|kind| AmmoShown {
+            icon: crate::hud_view::ammo_icon(kind),
+            count: Some(shot.ammo.unwrap_or(40)),
+        }),
+        lives: shot.lives,
+        score: Some(shot.score.unwrap_or(0)),
+        crosshair: Some(CrosshairShown {
+            index: 0,
+            size: DEFAULT_CROSSHAIR_SIZE,
+            color: ss2_ui::Color([1.0; 4]),
+        }),
+        ..HudState::default()
+    };
+    let mut hud = crate::hud_view::HudView::new();
+    for line in gameplay.take_script_messages() {
+        hud.say(
+            crate::hud_view::talker_of(line.speaker),
+            &line.text,
+            line.stay,
+        );
+    }
+    if let Some([x, y, z, amount]) = shot.hit {
+        hud.hit(amount, Some([x, y, z]));
+    }
+    // The first frame starts the first line; then the HUD runs for `age` seconds.
+    hud.update(0.0, &state);
+    hud.update(shot.age.unwrap_or(0.6), &state);
+    hud.build(Some(renderer), Some(game.vfs()), size, &state);
+    hud.frame().clone()
+}
+
 /// `--level NAME --screenshot OUT`: load the level and render it offscreen from its start to a PNG.
 ///
 /// # Errors
@@ -786,18 +836,35 @@ pub(crate) fn take_level_screenshot(
     let blooms = scene.blooms_at(camera.position);
     renderer.set_blooms(&blooms).map_err(|e| e.to_string())?;
     // T04-049: the player's view-model weapon, the same fixed default the interactive app starts a level with.
-    let vm = crate::viewmodel::load_weapon_viewmodel(
-        &mut renderer,
-        game.vfs(),
-        crate::viewmodel::DEFAULT_WEAPON,
-    )
-    .map(|upload| crate::viewmodel::pose(&upload, 0.0, &ss2_game::player_view::PlayerView::new()));
+    let weapon = view
+        .hud
+        .and_then(|h| h.weapon)
+        .unwrap_or(crate::viewmodel::DEFAULT_WEAPON);
+    let vm =
+        crate::viewmodel::load_weapon_viewmodel(&mut renderer, game.vfs(), weapon).map(|upload| {
+            crate::viewmodel::pose(&upload, 0.0, &ss2_game::player_view::PlayerView::new())
+        });
     // No weapon in hand while a cutscene camera is the view.
     let vm = vm.filter(|_| overlay.is_none());
     renderer.set_viewmodel(vm).map_err(|e| e.to_string())?;
-    let image = renderer
-        .render_world_to_image(&camera, overlay.as_ref(), SKY)
-        .map_err(|e| e.to_string())?;
+    // T10-003: `--hud` draws the HUD over the shot, with the values the flags give and the level's own script
+    // lines queued on it (none while a cutscene camera is the view).
+    let hud_frame = match view.hud {
+        Some(shot) if overlay.is_none() => {
+            Some(shot_hud(&mut renderer, &game, &mut gameplay, size, shot))
+        }
+        _ => None,
+    };
+    let image = match &hud_frame {
+        Some(frame) => renderer.render_world_with_frame_to_image(
+            &camera,
+            &ss2_ui::DrawList::default(),
+            frame,
+            SKY,
+        ),
+        None => renderer.render_world_to_image(&camera, overlay.as_ref(), SKY),
+    }
+    .map_err(|e| e.to_string())?;
     crate::screenshot::save_png(out, &image)?;
     tracing::info!(
         level = %info.id,

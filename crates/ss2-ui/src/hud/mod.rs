@@ -1,0 +1,642 @@
+//! The in-game HUD (roadmap T10-003): health, armour, the ammunition of the weapon in hand, lives and score, the
+//! crosshair, the damage edges, the lines scripts make people say and the "picked up" line.
+//!
+//! **Where the layout comes from.** `docs/re/hud-classes.md`, `hud-classes-params.md` and `hud-classes-simple.md`
+//! describe the original's HUD: 44 elements, each with a position on a 640 x 480 canvas, an icon, a number and up
+//! to two bars, all read from `Databases/HudParams.rsc`. The numbers in this module are those of that file
+//! (`hud_params_data` in `ss2-app` checks them against the install); what the spec could not give (the bars' exact
+//! drawing, text effects, the crosshair's size) is marked **chosen** where it is used. Nothing here reads a file:
+//! `ss2-app` loads the textures and fonts and hands the HUD their sizes ([`HudResources`]).
+//!
+//! The module is renderer independent: [`Hud::draw`] fills a [`HudFrame`] of quads, pictures and text in window
+//! pixels, which the app turns into the renderer's own commands.
+
+pub mod damage;
+mod frame;
+pub mod messages;
+mod metrics;
+#[cfg(test)]
+mod tests;
+pub mod text;
+
+pub use damage::{DamageFlashes, Edge, edge_for};
+pub use frame::{AmmoIcon, HudCmd, HudFrame, HudImage};
+pub use messages::{MessageLog, PickupLine, Talker};
+pub use metrics::{HUD_H, HUD_W, HudMetrics};
+pub use text::{
+    BitmapFont, COUNT_BUF, GlyphRect, HAlign, format_count, strip_key, vital_text_value,
+};
+
+use std::borrow::Cow;
+
+use crate::draw::Color;
+use crate::geometry::{Rect, Vec2};
+
+/// The height of a bar in texels of its pictures (32) times `cshep_fBarStretchY` (0.5), in canvas units.
+const BAR_HEIGHT: f32 = 16.0;
+/// The period of the holder's strip (`hbc_fTilingHolderLength`: 10 for the health and armour bars).
+const HOLDER_TILE: f32 = 10.0;
+/// The width of a bar's rounded end in canvas units (16 texels at 0.5).
+const BAR_CAP: f32 = 8.0;
+/// The scale of the counters' font (`shbp_fiFont`, 0.2) and of the ammunition text.
+const NUMBER_SCALE: f32 = 0.2;
+/// `CCommonSimpleHudElmParams`: the number's shake frequencies, damping.
+const SHAKE_FREQ: (f32, f32) = (30.0, 42.0);
+const SHAKE_DAMP: f32 = 5.0;
+/// Seconds after which a number has stopped shaking (**chosen**: the amplitude is below 0.1 % by then).
+const SHAKE_END: f32 = 1.4;
+const WHITE: Color = Color([1.0, 1.0, 1.0, 1.0]);
+
+/// The message box (the `*Conversation.tfx` files): centre of the box, its width, and the font scale.
+const MESSAGE_CENTER: (f32, f32) = (320.0, 386.0);
+const MESSAGE_BOX: (f32, f32) = (400.0, 60.0);
+const MESSAGE_SCALE: f32 = 0.175;
+/// The pickup line (`ItemPicked.tfx`): where it is centred and its font scale.
+const PICKUP_CENTER: (f32, f32) = (320.0, 280.0);
+const PICKUP_SCALE: f32 = 0.225;
+
+/// How a simple element shows a bar: where, how long, and in which colours.
+#[derive(Clone, Copy)]
+struct BarCfg {
+    /// Offset from the element's position.
+    rel: (f32, f32),
+    /// The length of the fill when full, canvas units.
+    length: f32,
+    /// `hbc_colHolder`.
+    holder: [f32; 4],
+    /// `hbc_grPhase1`: the colour of the first bar (the lower half of the value).
+    phase1: [f32; 4],
+    /// `hbc_grPhase2`: the colour of the second bar (the upper half).
+    phase2: [f32; 4],
+}
+
+/// One simple element (`SSimpleHudElementParams` and its records).
+#[derive(Clone, Copy)]
+struct SimpleCfg {
+    pos: (f32, f32),
+    /// Text offset and the shake power (`htc_fShakePower`).
+    text: (f32, f32, f32),
+    icon: (f32, f32, f32),
+    bar: Option<BarCfg>,
+}
+
+const fn argb(c: u32) -> [f32; 4] {
+    [
+        ((c >> 16) & 0xFF) as f32 / 255.0,
+        ((c >> 8) & 0xFF) as f32 / 255.0,
+        (c & 0xFF) as f32 / 255.0,
+        ((c >> 24) & 0xFF) as f32 / 255.0,
+    ]
+}
+
+/// `SHealthSimpleHudElementParams`.
+const HEALTH: SimpleCfg = SimpleCfg {
+    pos: (5.0, 429.0),
+    text: (30.0, 7.0, 4.0),
+    icon: (0.0, 0.0, 0.2),
+    bar: Some(BarCfg {
+        rel: (24.0, 14.0),
+        length: 120.0,
+        holder: argb(0xFFFF_0000),
+        phase1: argb(0xAFFF_0000),
+        phase2: argb(0xEFFF_FFFF),
+    }),
+};
+
+/// `SArmorSimpleHudElementParams`.
+const ARMOR: SimpleCfg = SimpleCfg {
+    pos: (5.0, 397.0),
+    text: (30.0, 7.0, 4.0),
+    icon: (0.0, 0.0, 0.2),
+    bar: Some(BarCfg {
+        rel: (24.0, 14.0),
+        length: 120.0,
+        holder: argb(0xFFDF_DFDF),
+        phase1: argb(0xC300_FF22),
+        phase2: argb(0xFFFF_FFFF),
+    }),
+};
+
+/// `SLivesSimpleHudElementParams`.
+const LIVES: SimpleCfg = SimpleCfg {
+    pos: (12.0, 27.0),
+    text: (18.22, 33.9, 4.0),
+    icon: (-15.0, 0.0, 0.25),
+    bar: None,
+};
+
+/// `SRightAmmoHudElementParams` (`SAmmoHudElementParams` members): the icon sits 40 units left of and 20 above the
+/// position with a stretch of 0.2, the text at the position, **right** aligned (`ahep_haHorizontalAlign` 2).
+const AMMO_POS: (f32, f32) = (610.0, 445.0);
+const AMMO_ICON_REL: (f32, f32) = (-40.0, -20.0);
+const AMMO_ICON_STRETCH: f32 = 0.2;
+/// `SPointsSimpleHudElementParams`: the score's text, centred.
+const POINTS_POS: (f32, f32) = (320.0, 32.0);
+
+/// The positions this module draws its elements at, by the data class of the entry in `Databases/HudParams.rsc`
+/// (so a test with the install can compare them with the file).
+pub fn element_positions() -> [(&'static str, (f32, f32)); 5] {
+    [
+        ("SHealthSimpleHudElementParams", HEALTH.pos),
+        ("SArmorSimpleHudElementParams", ARMOR.pos),
+        ("SLivesSimpleHudElementParams", LIVES.pos),
+        ("SPointsSimpleHudElementParams", POINTS_POS),
+        ("SRightAmmoHudElementParams", AMMO_POS),
+    ]
+}
+
+/// The ammunition of the weapon in hand, as the HUD shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AmmoShown {
+    /// Which icon.
+    pub icon: AmmoIcon,
+    /// The quantity; `None` draws the icon alone (an unlimited weapon, `GetAmmoQuantityForWeapon` of -1).
+    pub count: Option<u32>,
+}
+
+/// The crosshair as the player chose it (`en_ptxCrosshairTexture`, `en_fCrosshairSize`, `en_colCrosshairColor`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrosshairShown {
+    /// Which of the 20 pictures (`PlayerCrosshairs.rsc`).
+    pub index: u8,
+    /// The side of the picture as a share of the window's height. **Chosen:** [`DEFAULT_CROSSHAIR_SIZE`].
+    pub size: f32,
+    /// The colour it is tinted with.
+    pub color: Color,
+}
+
+/// The crosshair's side as a share of the window height when the player chose none (**chosen**).
+pub const DEFAULT_CROSSHAIR_SIZE: f32 = 0.065;
+
+/// What the HUD shows this frame; the app fills it from the game.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HudState {
+    /// `false` draws nothing at all: a cutscene camera is the view, or no player is playing.
+    pub visible: bool,
+    /// The player's health.
+    pub health: f32,
+    /// The most the health can be (the two bars each cover half of it).
+    pub max_health: f32,
+    /// The player's armour; the armour element is shown only while it is above 0.
+    pub armor: f32,
+    /// The most the armour can be.
+    pub max_armor: f32,
+    /// The weapon in hand's ammunition, when it has any.
+    pub ammo: Option<AmmoShown>,
+    /// The lives left; `None` in a mode without lives (the element is not shown).
+    pub lives: Option<u32>,
+    /// The score; `None` shows no score.
+    pub score: Option<i64>,
+    /// The crosshair; `None` draws none (the player is dead, riding or zoomed, or turned it off).
+    pub crosshair: Option<CrosshairShown>,
+}
+
+impl Default for HudState {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            health: 100.0,
+            max_health: 200.0,
+            armor: 0.0,
+            max_armor: 200.0,
+            ammo: None,
+            lives: None,
+            score: None,
+            crosshair: None,
+        }
+    }
+}
+
+/// What the HUD needs from the loaded assets.
+pub struct HudResources<'a> {
+    /// The counters' font (`SeriousZurich_HD`); `None` draws counters in the fallback text.
+    pub numbers: Option<&'a BitmapFont>,
+    /// The messages' font (`SeriousVerdana_HD`); `None` draws messages in the fallback text.
+    pub messages: Option<&'a BitmapFont>,
+    /// The size in texels of a picture; `None` when it could not be loaded (it is then not drawn).
+    pub image_size: &'a dyn Fn(HudImage) -> Option<(u32, u32)>,
+}
+
+/// The number of values whose change shakes their text.
+const SHAKING: usize = 5;
+/// Indexes into the shake table.
+const S_HEALTH: usize = 0;
+const S_ARMOR: usize = 1;
+const S_AMMO: usize = 2;
+const S_LIVES: usize = 3;
+const S_SCORE: usize = 4;
+
+/// The HUD's own state: the shakes of changing numbers, the damage flashes and the message lines.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hud {
+    /// The lines scripts made people say.
+    pub messages: MessageLog,
+    /// The "picked up" line.
+    pub pickup: PickupLine,
+    /// The damage edges.
+    pub damage: DamageFlashes,
+    last: [Option<i64>; SHAKING],
+    since: [f32; SHAKING],
+}
+
+impl Default for Hud {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Hud {
+    /// A HUD with nothing on it.
+    pub fn new() -> Self {
+        Self {
+            messages: MessageLog::default(),
+            pickup: PickupLine::default(),
+            damage: DamageFlashes::default(),
+            last: [None; SHAKING],
+            since: [SHAKE_END; SHAKING],
+        }
+    }
+
+    /// Forget every line, flash and shake (a new level, a respawn).
+    pub fn reset(&mut self) {
+        self.messages.clear();
+        self.pickup.clear();
+        self.damage.clear();
+        self.last = [None; SHAKING];
+        self.since = [SHAKE_END; SHAKING];
+    }
+
+    /// Advance `dt` seconds with this frame's values: ages the lines and flashes and starts the shake of every
+    /// number that changed (the first value seen does not shake).
+    pub fn update(&mut self, dt: f32, state: &HudState) {
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        self.messages.update(dt);
+        self.pickup.update(dt);
+        self.damage.update(dt);
+        let now = [
+            Some(vital_text_value(state.health, state.max_health)),
+            Some(vital_text_value(state.armor, state.max_armor)),
+            state.ammo.and_then(|a| a.count).map(i64::from),
+            state.lives.map(i64::from),
+            state.score,
+        ];
+        for ((last, since), now) in self.last.iter_mut().zip(&mut self.since).zip(now) {
+            *since = (*since + dt).min(SHAKE_END);
+            if last.is_some() && now.is_some() && *last != now {
+                *since = 0.0;
+            }
+            *last = now;
+        }
+    }
+
+    /// The shake offset of number `i` in canvas units: a sine in x and y at the common frequencies whose
+    /// amplitude (`power` units at the start) dies out with the damping.
+    fn shake(&self, i: usize, power: f32) -> (f32, f32) {
+        let t = self.since[i];
+        if t >= SHAKE_END {
+            return (0.0, 0.0);
+        }
+        let amp = power * (-SHAKE_DAMP * t).exp();
+        (
+            amp * (SHAKE_FREQ.0 * t).sin(),
+            amp * (SHAKE_FREQ.1 * t).sin(),
+        )
+    }
+
+    /// Draw the HUD of `state` into `out` (cleared first) for a window of `window` pixels.
+    pub fn draw(
+        &self,
+        window: (u32, u32),
+        state: &HudState,
+        res: &HudResources<'_>,
+        out: &mut HudFrame,
+    ) {
+        out.clear();
+        let Some(m) = HudMetrics::new(window.0, window.1) else {
+            return;
+        };
+        if !state.visible {
+            return;
+        }
+        if let Some(c) = state.crosshair {
+            self.crosshair(&m, c, res, out);
+        }
+        let arrow = (res.image_size)(HudImage::ArrowSide).map(|(w, h)| (w as f32, h as f32));
+        self.damage.draw(&m, out, arrow);
+        if let Some(lives) = state.lives {
+            self.simple(
+                &m,
+                res,
+                out,
+                &LIVES,
+                S_LIVES,
+                Some(HudImage::Lives),
+                0.0,
+                0.0,
+                Some(i64::from(lives)),
+            );
+        }
+        if state.armor > 0.0 {
+            let value = vital_text_value(state.armor, state.max_armor);
+            self.simple(
+                &m,
+                res,
+                out,
+                &ARMOR,
+                S_ARMOR,
+                Some(HudImage::Armor),
+                state.armor,
+                state.max_armor,
+                Some(value),
+            );
+        }
+        let value = vital_text_value(state.health, state.max_health);
+        self.simple(
+            &m,
+            res,
+            out,
+            &HEALTH,
+            S_HEALTH,
+            Some(HudImage::Health),
+            state.health,
+            state.max_health,
+            Some(value),
+        );
+        if let Some(score) = state.score {
+            self.points(&m, res, out, score);
+        }
+        if let Some(ammo) = state.ammo {
+            self.ammo(&m, res, out, ammo);
+        }
+        self.message_lines(&m, res, out);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn simple(
+        &self,
+        m: &HudMetrics,
+        res: &HudResources<'_>,
+        out: &mut HudFrame,
+        cfg: &SimpleCfg,
+        shake_slot: usize,
+        icon: Option<HudImage>,
+        value: f32,
+        max: f32,
+        number: Option<i64>,
+    ) {
+        if let Some(image) = icon
+            && let Some((w, h)) = (res.image_size)(image)
+        {
+            let (ix, iy, stretch) = cfg.icon;
+            out.image(
+                image,
+                m.rect(
+                    cfg.pos.0 + ix,
+                    cfg.pos.1 + iy,
+                    w as f32 * stretch,
+                    h as f32 * stretch,
+                ),
+                WHITE,
+            );
+        }
+        if let Some(bar) = &cfg.bar {
+            // Two bars, each covering half of the maximum: the first the lower half, the second the upper.
+            let half = (max / 2.0).max(1.0);
+            let first = (value / half).clamp(0.0, 1.0);
+            let second = ((value - half) / half).clamp(0.0, 1.0);
+            self.bar(m, res, out, cfg.pos, bar, first, second);
+        }
+        if let Some(n) = number {
+            let (sx, sy) = self.shake(shake_slot, cfg.text.2);
+            let at = m.point(cfg.pos.0 + cfg.text.0 + sx, cfg.pos.1 + cfg.text.1 + sy);
+            number_text(m, res, out, n, at, HAlign::Left, NUMBER_SCALE, WHITE);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bar(
+        &self,
+        m: &HudMetrics,
+        res: &HudResources<'_>,
+        out: &mut HudFrame,
+        pos: (f32, f32),
+        cfg: &BarCfg,
+        first: f32,
+        second: f32,
+    ) {
+        if (res.image_size)(HudImage::BarFillTile).is_none() {
+            return;
+        }
+        let (x, y) = (pos.0 + cfg.rel.0, pos.1 + cfg.rel.1);
+        // The holder: the outline strip over the whole length, with its rounded end.
+        // The holder's strip is a 4-texel gradient meant to repeat: one copy every `HOLDER_TILE` canvas units
+        // (`hbc_fTilingHolderLength`), the last cut off.
+        let mut at = 0.0;
+        while at < cfg.length {
+            let run = HOLDER_TILE.min(cfg.length - at);
+            out.image_uv(
+                HudImage::BarTile,
+                m.rect(x + at, y, run, BAR_HEIGHT),
+                [0.0, 0.0, run / HOLDER_TILE, 1.0],
+                Color(cfg.holder),
+            );
+            at += HOLDER_TILE;
+        }
+        out.image(
+            HudImage::BarCorner,
+            m.rect(x + cfg.length, y, BAR_CAP, BAR_HEIGHT),
+            Color(cfg.holder),
+        );
+        for (fraction, color) in [(first, cfg.phase1), (second, cfg.phase2)] {
+            if fraction <= 0.0 {
+                continue;
+            }
+            let len = cfg.length * fraction;
+            out.image(
+                HudImage::BarFillTile,
+                m.rect(x, y, len, BAR_HEIGHT),
+                Color(color),
+            );
+            out.image(
+                HudImage::BarFillCorner,
+                m.rect(x + len, y, BAR_CAP, BAR_HEIGHT),
+                Color(color),
+            );
+        }
+    }
+
+    fn points(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, score: i64) {
+        let (sx, sy) = self.shake(S_SCORE, 4.0);
+        let at = m.point(POINTS_POS.0 + sx, POINTS_POS.1 + sy);
+        number_text(m, res, out, score, at, HAlign::Center, NUMBER_SCALE, WHITE);
+    }
+
+    fn ammo(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, ammo: AmmoShown) {
+        if let Some((w, h)) = (res.image_size)(HudImage::Ammo(ammo.icon)) {
+            out.image(
+                HudImage::Ammo(ammo.icon),
+                m.rect(
+                    AMMO_POS.0 + AMMO_ICON_REL.0,
+                    AMMO_POS.1 + AMMO_ICON_REL.1,
+                    w as f32 * AMMO_ICON_STRETCH,
+                    h as f32 * AMMO_ICON_STRETCH,
+                ),
+                WHITE,
+            );
+        }
+        if let Some(count) = ammo.count {
+            let (sx, sy) = self.shake(S_AMMO, 4.0);
+            let at = m.point(AMMO_POS.0 + sx, AMMO_POS.1 + sy);
+            number_text(
+                m,
+                res,
+                out,
+                i64::from(count),
+                at,
+                HAlign::Right,
+                NUMBER_SCALE,
+                WHITE,
+            );
+        }
+    }
+
+    fn crosshair(
+        &self,
+        m: &HudMetrics,
+        c: CrosshairShown,
+        res: &HudResources<'_>,
+        out: &mut HudFrame,
+    ) {
+        if (res.image_size)(HudImage::Crosshair(c.index)).is_none() {
+            return;
+        }
+        let side = (m.window.1 * c.size).max(20.0);
+        let centre = m.center();
+        out.image(
+            HudImage::Crosshair(c.index),
+            Rect {
+                x: centre.x - side / 2.0,
+                y: centre.y - side / 2.0,
+                w: side,
+                h: side,
+            },
+            c.color,
+        );
+    }
+
+    fn message_lines(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame) {
+        if let Some(shown) = self.messages.shown() {
+            let a = shown.opacity();
+            let shadow = messages::shadow_of(shown.talker);
+            paragraph(
+                m,
+                res,
+                out,
+                &shown.text,
+                MESSAGE_CENTER,
+                MESSAGE_BOX.0,
+                MESSAGE_SCALE,
+                a,
+                shadow,
+            );
+        }
+        if let Some((text, a)) = self.pickup.shown() {
+            paragraph(
+                m,
+                res,
+                out,
+                text,
+                PICKUP_CENTER,
+                400.0,
+                PICKUP_SCALE,
+                a,
+                Color([0.0, 0.0, 0.0, 1.0]),
+            );
+        }
+    }
+}
+
+/// A counter's text at `at` (window pixels, top of the line).
+#[allow(clippy::too_many_arguments)]
+fn number_text(
+    m: &HudMetrics,
+    res: &HudResources<'_>,
+    out: &mut HudFrame,
+    n: i64,
+    at: Vec2,
+    align: HAlign,
+    scale: f32,
+    color: Color,
+) {
+    let mut buf = [0u8; COUNT_BUF];
+    let text = format_count(n, &mut buf);
+    if let Some(font) = res.numbers {
+        let px = m.len(scale);
+        font.draw_line(out, text, at, px, align, color);
+    } else {
+        out.cmds.push(HudCmd::Text {
+            pos: at,
+            text: Cow::Owned(text.to_owned()),
+            px: m.len(NUMBER_FALLBACK_PX),
+            color,
+            align,
+        });
+    }
+}
+
+/// The size of a counter in the fallback font, in canvas units (**chosen**).
+const NUMBER_FALLBACK_PX: f32 = 20.0;
+/// The size of a message in the fallback font, in canvas units (**chosen**).
+const MESSAGE_FALLBACK_PX: f32 = 18.0;
+
+/// Wrapped, centred text in a box of `width` canvas units centred horizontally at `center.0`, its block centred
+/// vertically at `center.1`, faded to opacity `alpha` with a one-pixel shadow.
+#[allow(clippy::too_many_arguments)]
+fn paragraph(
+    m: &HudMetrics,
+    res: &HudResources<'_>,
+    out: &mut HudFrame,
+    text: &str,
+    center: (f32, f32),
+    width: f32,
+    scale: f32,
+    alpha: f32,
+    shadow: Color,
+) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.0 {
+        return;
+    }
+    let mid = m.point(center.0, center.1);
+    let white = Color([1.0, 1.0, 1.0, a]);
+    let shade = Color([shadow.0[0], shadow.0[1], shadow.0[2], a * 0.75]);
+    let Some(font) = res.messages else {
+        let px = m.len(MESSAGE_FALLBACK_PX);
+        out.cmds.push(HudCmd::Text {
+            pos: Vec2 {
+                x: mid.x,
+                y: mid.y - px / 2.0,
+            },
+            text: Cow::Owned(text.to_owned()),
+            px,
+            color: white,
+            align: HAlign::Center,
+        });
+        return;
+    };
+    let px = m.len(scale);
+    let max_texels = (m.len(width) / px).max(1.0) as i32;
+    let line_px = font.line_height() as f32 * px;
+    let mut lines = 0usize;
+    font.wrap(text, max_texels, |_| lines += 1);
+    let mut y = mid.y - lines as f32 * line_px / 2.0;
+    font.wrap(text, max_texels, |line| {
+        let shadow_at = Vec2 {
+            x: mid.x + 1.0,
+            y: y + 1.0,
+        };
+        font.draw_line(out, line, shadow_at, px, HAlign::Center, shade);
+        font.draw_line(out, line, Vec2 { x: mid.x, y }, px, HAlign::Center, white);
+        y += line_px;
+    });
+}

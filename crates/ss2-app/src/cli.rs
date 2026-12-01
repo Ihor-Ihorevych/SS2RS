@@ -19,6 +19,33 @@ pub struct LevelView {
     pub eye: Option<[f32; 3]>,
     /// The point the camera looks at (needs `eye`); `None` keeps the start's heading.
     pub look: Option<[f32; 3]>,
+    /// Draw the HUD over the shot (`--hud`, T10-003) with these values; `None` draws none.
+    pub hud: Option<HudShot>,
+}
+
+/// The values a level screenshot's HUD shows (`--hud`, `--health`, `--armor`, `--weapon`, `--ammo`, `--hit`, `--lives`,
+/// `--score`): the shot has no player, so the numbers a game would read from the session are given here, and the
+/// level's own script lines (`--script`) are queued on the HUD as the game does.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HudShot {
+    /// The player's health (default 100).
+    pub health: Option<f32>,
+    /// The player's armour (default 0: the armour element is not drawn).
+    pub armor: Option<f32>,
+    /// The weapon in hand (a `WeaponIndex`; default the Colt) and so the ammunition icon shown.
+    pub weapon: Option<u16>,
+    /// The ammunition of that weapon (default 40).
+    pub ammo: Option<u32>,
+    /// A hit just taken: the direction towards its source in the player's frame (`x` right, `y` up, `z` ahead)
+    /// and the damage (`--hit X,Y,Z,AMOUNT`).
+    pub hit: Option<[f32; 4]>,
+    /// The lives left (default none: no lives element).
+    pub lives: Option<u32>,
+    /// The score (default 0).
+    pub score: Option<i64>,
+    /// Seconds the HUD has been running before the shot (default 0.6): how far a line has faded in and a flash
+    /// has faded out.
+    pub age: Option<f32>,
 }
 
 fn parse_vec3(name: &str, text: &str) -> Result<[f32; 3], String> {
@@ -275,6 +302,55 @@ fn parse_level_screenshot(args: Vec<String>) -> Result<Mode, String> {
             "--no-clips" => view.no_clips = true,
             "--eye" => view.eye = Some(parse_vec3("--eye", &value("--eye")?)?),
             "--look" => view.look = Some(parse_vec3("--look", &value("--look")?)?),
+            "--hud" => {
+                view.hud.get_or_insert_with(HudShot::default);
+            }
+            "--health" => hud_float(&mut view, "--health", &value("--health")?, |h, v| {
+                h.health = Some(v)
+            })?,
+            "--armor" => hud_float(&mut view, "--armor", &value("--armor")?, |h, v| {
+                h.armor = Some(v)
+            })?,
+            "--age" => hud_float(&mut view, "--age", &value("--age")?, |h, v| h.age = Some(v))?,
+            "--weapon" => {
+                let text = value("--weapon")?;
+                let index = text.parse::<u16>().map_err(|_| {
+                    format!("invalid weapon '{text}' in --weapon: expected a weapon index, e.g. 6")
+                })?;
+                view.hud.get_or_insert_with(HudShot::default).weapon = Some(index);
+            }
+            "--ammo" => {
+                let text = value("--ammo")?;
+                let n = text
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid count '{text}' in --ammo"))?;
+                view.hud.get_or_insert_with(HudShot::default).ammo = Some(n);
+            }
+            "--lives" => {
+                let text = value("--lives")?;
+                let n = text
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid count '{text}' in --lives"))?;
+                view.hud.get_or_insert_with(HudShot::default).lives = Some(n);
+            }
+            "--score" => {
+                let text = value("--score")?;
+                let n = text
+                    .parse::<i64>()
+                    .map_err(|_| format!("invalid score '{text}' in --score"))?;
+                view.hud.get_or_insert_with(HudShot::default).score = Some(n);
+            }
+            "--hit" => {
+                let text = value("--hit")?;
+                let bad = || format!("invalid hit '{text}': expected X,Y,Z,AMOUNT, e.g. -1,0,0,30");
+                let parts: Vec<f32> = text
+                    .split(',')
+                    .map(|p| p.trim().parse::<f32>().ok().filter(|v| v.is_finite()))
+                    .collect::<Option<_>>()
+                    .ok_or_else(bad)?;
+                let hit = <[f32; 4]>::try_from(parts).map_err(|_| bad())?;
+                view.hud.get_or_insert_with(HudShot::default).hit = Some(hit);
+            }
             other => match other.strip_prefix("--data=") {
                 Some(dir) => data = Some(PathBuf::from(dir)),
                 None => return Err(format!("unknown argument '{other}'\n{USAGE}")),
@@ -292,6 +368,22 @@ fn parse_level_screenshot(args: Vec<String>) -> Result<Mode, String> {
         data,
         view,
     })
+}
+
+/// Set one number of the shot's HUD (which turns the HUD on).
+fn hud_float(
+    view: &mut LevelView,
+    name: &str,
+    text: &str,
+    set: impl FnOnce(&mut HudShot, f32),
+) -> Result<(), String> {
+    let v = text
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| format!("invalid number '{text}' in {name}"))?;
+    set(view.hud.get_or_insert_with(HudShot::default), v);
+    Ok(())
 }
 
 fn parse_size(text: &str) -> Result<(u32, u32), String> {
@@ -508,6 +600,7 @@ mod tests {
                     no_clips: true,
                     eye: Some([1.0, 2.0, 3.0]),
                     look: Some([4.0, 5.0, 6.0]),
+                    hud: None,
                 },
             })
         );

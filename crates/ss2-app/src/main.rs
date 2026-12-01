@@ -16,6 +16,10 @@ mod diagnostics;
 mod door_render;
 mod enemy_sound;
 mod game_sound;
+mod hud_assets;
+#[cfg(test)]
+mod hud_shot_tests;
+mod hud_view;
 mod input;
 mod item_render;
 mod level_session;

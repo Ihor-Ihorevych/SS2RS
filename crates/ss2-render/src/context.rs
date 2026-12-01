@@ -17,7 +17,7 @@ use crate::gpu::{self, Gpu, GpuConfig, LostSignal, RecoveryTracker, Verdict};
 use crate::images::{GpuImage, ImageStore, Recipe, Source};
 use crate::plan::{BatchKind, Plan};
 use crate::text::TextPainter;
-use crate::ui_frame::{ImageHandle, UiFrame, UiScene, replay_order, would_loop};
+use crate::ui_frame::{ImageHandle, ListAndFrame, UiFrame, UiScene, replay_order, would_loop};
 use crate::viewmodel::ViewModel;
 use crate::world::{
     MeshHandle, SkinnedDraw, SkinnedMeshHandle, SkyBatch, TextureHandle, WorldBatch, WorldGpu,
@@ -580,6 +580,18 @@ impl Renderer {
         self.render_scene(overlay, clear, Some(camera))
     }
 
+    /// Like [`Renderer::render_world`] with `list` (quads and text) and then `frame` (pictures, 9-slice, clip
+    /// rectangles and the rest of what a [`UiFrame`] holds) drawn over the world, in that order.
+    pub fn render_world_with_frame(
+        &mut self,
+        camera: &Camera,
+        list: &DrawList,
+        frame: &UiFrame,
+        clear: Color,
+    ) -> Result<(), RenderError> {
+        self.render_scene(&ListAndFrame(list, frame), clear, Some(camera))
+    }
+
     /// Like [`Renderer::render`] for a [`UiFrame`] (images, 9-slice, clip rectangles and everything else a
     /// frame can hold).
     pub fn render_frame(&mut self, frame: &UiFrame, clear: Color) -> Result<(), RenderError> {
@@ -691,6 +703,24 @@ impl Renderer {
             self.size,
             Some(camera),
         )
+    }
+
+    /// Like [`Renderer::render_world_to_image`] with `list` and then `frame` over the world (see
+    /// [`Renderer::render_world_with_frame`]).
+    pub fn render_world_with_frame_to_image(
+        &mut self,
+        camera: &Camera,
+        list: &DrawList,
+        frame: &UiFrame,
+        clear: Color,
+    ) -> Result<ImageRgba8, RenderError> {
+        if self.size.0 == 0 || self.size.1 == 0 {
+            return Err(RenderError::Device(
+                "cannot capture a zero-size framebuffer".into(),
+            ));
+        }
+        let scene = ListAndFrame(list, frame);
+        self.capture_image(Some(&scene), clear, self.size, Some(camera))
     }
 
     /// Render a capture with the current framebuffer size and return tightly packed RGBA8 pixels.

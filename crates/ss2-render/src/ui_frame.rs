@@ -142,6 +142,17 @@ impl UiScene for UiFrame {
     }
 }
 
+/// A `DrawList` and a [`UiFrame`] drawn as one scene: the list's quads and text first, then the frame's commands.
+/// What the game draws over the world: the debug text line (a `DrawList`) under the HUD (a frame of pictures).
+pub(crate) struct ListAndFrame<'a>(pub(crate) &'a DrawList, pub(crate) &'a UiFrame);
+
+impl UiScene for ListAndFrame<'_> {
+    fn visit<'b>(&'b self, f: &mut dyn FnMut(CommandRef<'b>)) {
+        self.0.visit(f);
+        self.1.visit(f);
+    }
+}
+
 impl From<&DrawList> for UiFrame {
     fn from(list: &DrawList) -> Self {
         let mut frame = UiFrame::default();
