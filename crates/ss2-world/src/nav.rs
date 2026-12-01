@@ -511,11 +511,12 @@ impl NavGraph {
     /// `step_up` and drop `step_down`. The caller's own look-ahead does what a smoothing pass would
     /// (the navigation mover's `RecheckWaypoints`). A point with no node under it, or both points
     /// on one node, gives `[from, to]`; `None` when both are on the mesh but no route within the
-    /// step limits connects them. **T09-126**: a point is on every containing node within the step
-    /// limits ([`Self::candidates`]: the original's lookup first, then the other nodes that
-    /// overlap it, such as a stub doorway inside the large node it opens onto); the search starts
-    /// from all of them and ends on the first of the end point's it reaches, so a stub does not
-    /// send a puppet back the way it came.
+    /// step limits connects them. **T09-126**: a point is on its floor's nodes, not only on the
+    /// one the original's lookup gives: the node whose plane is nearest within the step limits and
+    /// the other nodes over the point within 1.5 m of that plane (such as a stub doorway inside the
+    /// large node it opens onto); a node out of the step limits is no node under the point. The
+    /// search starts from all of them and ends on the first of the end point's it reaches, so a
+    /// stub does not send a puppet back the way it came.
     #[must_use]
     pub fn find_waypoints(
         &self,
@@ -579,10 +580,11 @@ impl NavGraph {
     /// node must contain the exit point (on the shared edge, within half the link's length of the
     /// link's centre), and the height change across the link must be within the step limits; the
     /// walk succeeds on reaching the node under `b` and fails when it would turn back to the node
-    /// it came from. **T09-126**: "the node under" a point is any of [`Self::candidates`] (the
-    /// original's lookup first, then the other nodes that contain the point within the step
-    /// limits): the walk starts from each of the first point's and ends on any of the second's, and
-    /// the points of a stub doorway and of the large node around it are on the same node.
+    /// it came from. **T09-126**: "the node under" a point is any node of its floor (the node
+    /// whose plane is nearest within the step limits and the other nodes over the point within
+    /// 1.5 m of that plane): the walk starts from each of the first point's and ends on any of the
+    /// second's, and the points of a stub doorway and of the large node around it are on the same
+    /// node; a point with no node in the step limits is off the mesh (free).
     #[must_use]
     pub fn can_move(&self, a: Vec3, b: Vec3, step_down: f32, step_up: f32) -> bool {
         let (from_nodes, to_nodes) = (
