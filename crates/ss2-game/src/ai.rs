@@ -515,6 +515,12 @@ pub enum AttackKind {
         /// `crate::enemy_attacks::ShootAttack::blast_count`.
         blast_count: u32,
     },
+    /// A blast of bullets (T09-112, [`crate::enemy_bullets`]): rays or a physical bullet, fired
+    /// from the puppet at the foe by [`crate::play::PlaySession::update`].
+    Bullets {
+        /// What the blast fires.
+        shot: crate::enemy_bullets::BulletShot,
+    },
 }
 
 /// What [`step`] needs to move and pace one puppet this tick, resolved by the caller from either

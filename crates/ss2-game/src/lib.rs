@@ -14,6 +14,7 @@ pub mod damage;
 pub mod debug_viz;
 pub mod difficulty;
 pub mod enemy_attacks;
+pub mod enemy_bullets;
 pub mod entities;
 pub mod facing;
 pub mod fall_damage;

@@ -330,6 +330,7 @@ fn process() -> ShootAttack {
         wait_after: 0.0,
         blast_count: 1,
         projectile: Some(projectile(40.0)),
+        bullets: None,
     }
 }
 
@@ -352,6 +353,7 @@ fn series() -> ShootSeries {
         blasts: vec![ShootBlast {
             id: "Blast".into(),
             projectile: Some(projectile(40.0)),
+            bullets: None,
         }],
         ..ShootSeries::default()
     }
@@ -690,10 +692,12 @@ fn a_blast_that_is_not_in_the_process_fires_nothing_and_two_blasts_fire_in_event
         ShootBlast {
             id: "Right".into(),
             projectile: Some(projectile(11.0)),
+            bullets: None,
         },
         ShootBlast {
             id: "Left".into(),
             projectile: Some(projectile(22.0)),
+            bullets: None,
         },
     ];
     let mut run =
@@ -704,7 +708,7 @@ fn a_blast_that_is_not_in_the_process_fires_nothing_and_two_blasts_fire_in_event
         .iter()
         .map(|(_, f)| match f {
             Fire::Shoot { projectile, .. } => projectile.flying_speed,
-            Fire::Melee { .. } => unreachable!(),
+            Fire::Melee { .. } | Fire::Bullets { .. } => unreachable!(),
         })
         .collect();
     assert_eq!(speeds, [22.0, 11.0], "Left then Right, the typo nothing");
