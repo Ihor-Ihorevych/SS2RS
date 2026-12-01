@@ -9,9 +9,11 @@
 //! `.cb` behaviour** (`crate::behavior`, `crate::brain`): the per-state, per-medium band lists
 //! for [`band_lookup`], the real handlers, and the band's own think period through
 //! [`step_thinking`]; the two-band melee/shoot list built from the `.ep` record is only the
-//! fallback for a puppet without a loadable `.cb`. Still missing: navmesh
-//! steering, patrol/tactics and aggro/leash across co-op players (T09-045/046/047); still **no
-//! navmesh**, so every mover below walks straight at its own goal point regardless of obstacles.
+//! fallback for a puppet without a loadable `.cb`. **T09-045 adds the navigation mover**
+//! (`crate::navigation`): a mover whose straight line to the foe is not free on the level's nav
+//! mesh asks for navigation and the puppet walks a path over the mesh; without a mesh, or for a
+//! puppet that may not navigate, every mover still walks straight at its own goal point. Still
+//! missing: patrol/tactics and aggro/leash across co-op players (T09-046/047).
 //!
 //! Runs once per tick from [`crate::play::PlaySession::update`], the `main-loop.md` think
 //! queue's `Phase::Ai` slot mapped onto this crate's own flat, hand-sequenced update (there is no
@@ -190,9 +192,9 @@ pub enum MoverReason {
     Forced,
     /// `MR_TACTIC` (3): not produced here (no tactics, T09-043+).
     Tactic,
-    /// `MR_NAVIGATION` (4): not produced here (no navmesh, T07-013/T09-045).
+    /// `MR_NAVIGATION` (4): the navigation mover is installed (`crate::navigation`, T09-045).
     Navigation,
-    /// `MR_NAVIGATION_FAILED` (5): not produced here.
+    /// `MR_NAVIGATION_FAILED` (5): a plan failed and the puppet stands (`crate::navigation`).
     NavigationFailed,
 }
 
@@ -327,9 +329,39 @@ pub struct Blackboard {
     /// The AI-clock time the current `.cb` state began (`en_tmAIStateStarted`): what the
     /// `CBAVTCurrentStateDuration` term measures.
     pub state_started: f32,
+    /// The brain deleted its mover (the navigation mover ended, `CMR_REPLACE_ME`): the band's
+    /// mover is chosen again at the next band lookup, whatever the band is
+    /// ([`Self::observe_band_with`]).
+    pub rechoose_mover: bool,
 }
 
 impl Blackboard {
+    /// What the puppet's navigation says the brain's mover is now (T09-045, `crate::navigation`,
+    /// `brain-movement.md` section 4.2): [`MoverReason::Navigation`] or
+    /// [`MoverReason::NavigationFailed`] while the navigation mover or its failure fallback runs;
+    /// when the mover ends the reason goes back to none and the band's mover is chosen again.
+    pub fn set_navigation(&mut self, mode: crate::navigation::NavMode) {
+        use crate::navigation::NavMode;
+        match mode {
+            NavMode::Navigating => self.mover_reason = MoverReason::Navigation,
+            NavMode::Failed => self.mover_reason = MoverReason::NavigationFailed,
+            NavMode::Released => {
+                self.mover_reason = MoverReason::None;
+                self.rechoose_mover = true;
+            }
+            NavMode::Off => {}
+        }
+    }
+
+    /// Whether the brain's mover is the navigation mover or its failure fallback.
+    #[must_use]
+    pub fn is_navigating(&self) -> bool {
+        matches!(
+            self.mover_reason,
+            MoverReason::Navigation | MoverReason::NavigationFailed
+        )
+    }
+
     /// Record this tick's sight-perception result (module docs: "the movement record"). `foe` is
     /// `Some((index, live_position))` only when [`choose_target_indexed`] actually saw a player
     /// this tick; `None` otherwise (out of sight this tick — not necessarily forgotten,
@@ -388,6 +420,7 @@ impl Blackboard {
         self.foe_seen_on_last_test = false;
         self.band = None;
         self.mover_reason = MoverReason::None;
+        self.rechoose_mover = false;
         self.mover = crate::movers::MoverKind::default();
     }
 
@@ -424,7 +457,12 @@ impl Blackboard {
         mover: Option<crate::movers::MoverKind>,
     ) {
         let new_id = matched.map(|m| m.id);
-        if new_id != self.band {
+        // A navigation mover is kept whatever the band does (`brain-movement.md` section 3.1:
+        // only the area reason is re-chosen on an area change); its end asks for a fresh choice.
+        if self.is_navigating() {
+            self.band = new_id;
+        } else if new_id != self.band || self.rechoose_mover {
+            self.rechoose_mover = false;
             self.band = new_id;
             self.mover_reason = if self.foe.is_some() {
                 MoverReason::Area
@@ -592,7 +630,7 @@ pub struct Steering {
     /// so the mover walks around the obstacle; the engage-range/attack-phase distance (`step`'s
     /// own `target_position`) is **not** affected, since a blocked line and "close enough to
     /// attack" are independent questions. `None` falls back to the straight line exactly as
-    /// before (module docs on `crate::movers`: "no navmesh").
+    /// before (`crate::navigation`).
     pub movement_goal_override: Option<Vec3>,
     /// Whether this puppet may attack this tick (the caller's own answer, `GameplayWorld::
     /// think_ai`): `false` unless the foe was **seen this very tick** and, for a melee attack,
@@ -1560,6 +1598,58 @@ mod tests {
         assert_eq!(bb.area_ratio, -1.0);
         assert_eq!(bb.distance_ratio, -1.0);
         assert_eq!(bb.mover, MoverKind::TowardsFoe);
+    }
+
+    /// `brain-movement.md` section 3.1 and 4.2 (T09-045): a navigation mover is kept whatever the
+    /// band does, and when it ends the band's own mover is chosen again at the next lookup.
+    #[test]
+    fn a_navigation_mover_is_kept_across_band_changes_and_replaced_by_the_bands_own_when_it_ends() {
+        use crate::navigation::NavMode;
+        let bands = [
+            Band {
+                id: BandId::Melee,
+                distance: 3.0,
+            },
+            Band {
+                id: BandId::Shoot,
+                distance: 20.0,
+            },
+        ];
+        let mut bb = Blackboard::default();
+        bb.observe_sight(Some((0, Vec3::new(5.0, 0.0, 0.0))), 1.0, 0.0);
+        bb.observe_band(band_lookup(&bands, 10.0), 10.0, 0.0, 0.0);
+        assert_eq!(bb.mover_reason, MoverReason::Area);
+        let shoot_mover = bb.mover;
+
+        bb.set_navigation(NavMode::Navigating);
+        assert_eq!(bb.mover_reason, MoverReason::Navigation);
+        assert!(bb.is_navigating());
+        // The band changes while navigating: the band is tracked, the mover and its start are not
+        // re-chosen.
+        bb.observe_band(band_lookup(&bands, 2.0), 2.0, 5.0, 0.0);
+        assert_eq!(bb.band, Some(BandId::Melee));
+        assert_eq!(bb.mover_reason, MoverReason::Navigation);
+        assert_eq!(bb.mover, shoot_mover);
+        assert_eq!(bb.mover_started, 0.0);
+
+        // A failed plan is the same: kept.
+        bb.set_navigation(NavMode::Failed);
+        assert_eq!(bb.mover_reason, MoverReason::NavigationFailed);
+        bb.observe_band(band_lookup(&bands, 10.0), 10.0, 6.0, 0.0);
+        assert_eq!(bb.mover_reason, MoverReason::NavigationFailed);
+
+        // The mover ends: the next lookup chooses the current band's mover, even though the band
+        // did not change since the last lookup.
+        bb.set_navigation(NavMode::Released);
+        assert_eq!(bb.mover_reason, MoverReason::None);
+        bb.observe_band(band_lookup(&bands, 10.0), 10.0, 7.0, 0.0);
+        assert_eq!(bb.mover_reason, MoverReason::Area);
+        assert_eq!(
+            bb.mover_started, 7.0,
+            "a fresh copy of the mover starts over"
+        );
+        assert_eq!(bb.mover, shoot_mover);
+        assert!(!bb.rechoose_mover);
     }
 
     #[test]

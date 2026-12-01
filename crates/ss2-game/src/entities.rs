@@ -89,6 +89,7 @@ use crate::mechanisms::{DoorRuntime, MoverRuntime};
 #[cfg(test)]
 use crate::mechanisms::{DoorState, MoverState};
 use crate::motion::{self, Motion};
+use crate::navigation::{NavCommand, NavInput, NavMode, NavSettings, Navigator};
 use crate::player::PlayerVitals;
 use crate::projectile::{DamageHit, DamageTarget, DamageType, TargetId};
 use crate::puppet_anim::{self, AnimIntent, AttackFireKind};
@@ -541,6 +542,8 @@ pub struct PuppetRuntime {
     /// the instance overrides of the placed record; the standard puppet until
     /// [`GameplayWorld::spawn_records`]/a spawner reads them off the record.
     pub senses: Senses,
+    /// The brain's navigation mover and its failure fallback (T09-045, [`crate::navigation`]).
+    pub nav: Navigator,
 }
 
 /// The explosion of a puppet that died with `pdp_bExplodes` (T09-087), for the session to apply:
@@ -1670,9 +1673,14 @@ pub struct GameplayWorld {
     war_sample_at: f32,
     /// The level's own authored navigation mesh (T07-051, [`Self::set_nav_graph`]), `None`
     /// without one (no reader has filled it yet, or the level has none, T07-050's own "at least
-    /// one node" rule). [`Self::think_ai`] falls back to the straight line it always used when
-    /// this is `None` (module docs on `crate::movers`: "no navmesh").
+    /// one node" rule). [`Self::think_ai`] falls back to the straight line every mover walks when
+    /// this is `None` (`crate::navigation`).
     nav: Option<ss2_world::nav::NavGraph>,
+    /// The requests for a path the navigation movers filed and the path-finding allowance per
+    /// tick (T09-045, `crate::ai_budget::PathBudget`): a horde does not search all in one tick.
+    path_budget: crate::ai_budget::PathBudget,
+    /// The tick counter the path budget ages its requests by: one per [`Self::think_ai`].
+    path_tick: u64,
     /// Every dead puppet still drawn, counting down its own [`CORPSE_CLEANUP_SECONDS`] budget
     /// (roadmap T09-004, module docs on [`Corpse`]); [`Self::sync_deaths`] appends to this the
     /// instant a puppet dies, [`Self::tick_corpses`] counts it down and drops it once spent.
@@ -1861,6 +1869,8 @@ impl GameplayWorld {
             war: WarRing::default(),
             war_sample_at: 1.0,
             nav: None,
+            path_budget: crate::ai_budget::PathBudget::new(crate::ai_budget::PathConfig::default()),
+            path_tick: 0,
             corpses: Vec::new(),
             triggers: TriggerRouter::new(),
             trigger_unsupported_targets: BTreeMap::new(),
@@ -1926,8 +1936,8 @@ impl GameplayWorld {
         }
     }
 
-    /// Set the level's own navigation mesh (T07-051): `None` clears it, so [`Self::think_ai`]
-    /// falls back to the straight line every mover already walked. Does not change the spawned
+    /// Set the level's own navigation mesh (T07-051, T09-045): `None` clears it, so
+    /// [`Self::think_ai`] falls back to the straight line every mover walks. Does not change the spawned
     /// entities or any puppet's own live state.
     pub fn set_nav_graph(&mut self, nav: Option<ss2_world::nav::NavGraph>) {
         self.nav = nav;
@@ -2031,6 +2041,7 @@ impl GameplayWorld {
             actions: ActionRunner::for_key(id.to_u64()),
             moments: MomentLog::default(),
             senses: Senses::default(),
+            nav: Navigator::default(),
         }
     }
 
@@ -2043,6 +2054,7 @@ impl GameplayWorld {
         puppet.behavior_path = record_text(record, "en_pcbCharacterBehavior");
         puppet.default_state = record_text(record, "en_idDefaultState");
         puppet.senses = Senses::from_record(record);
+        puppet.nav.settings = NavSettings::from_record(record);
         self.equip_from_cache(puppet);
     }
 
@@ -3726,10 +3738,21 @@ impl GameplayWorld {
             now,
         );
         let nav = self.nav.as_ref();
+        // T09-045: the path requests the budget answers this tick (`crate::navigation`); the
+        // others stand until their turn.
+        let granted: std::collections::BTreeSet<u64> = self
+            .path_budget
+            .take(self.path_tick)
+            .into_iter()
+            .map(|request| request.key)
+            .collect();
+        let path_tick = self.path_tick;
+        self.path_tick += 1;
         // T09-081: the enabled barrier fields, where they stand this tick; they keep the puppets
         // that they stop out (`crate::entities::BarrierSet::constrain`).
         let barrier_set = self.barrier_set();
         let barrier_modes = &self.barriers;
+        let path_budget = &mut self.path_budget;
         let mut macro_events: Vec<(EntityId, String)> = Vec::new();
         // T09-109: the puppets' own bodies, which do not hide a player from a puppet's sight.
         let bodies: std::collections::BTreeSet<ColliderId> =
@@ -3996,19 +4019,84 @@ impl GameplayWorld {
                 }
             }
             let action_tick = puppet.actions.tick(puppet.brain.as_ref(), &exec_ctx, dt);
-            // T07-051: the one mover that ever walks straight at the foe (`CMCTowardsFoe`) is
-            // rerouted onto the nav mesh's next waypoint when that straight line is blocked and
-            // a usable mesh exists; every other mover keeps aiming at its own band-relative
-            // point (circling, standing in area, ...), unaffected — those are not "walk straight
-            // at the foe" in the first place (module docs on `crate::movers`).
-            let movement_goal_override =
-                if puppet.blackboard.mover == crate::movers::MoverKind::TowardsFoe {
-                    target.and_then(|t| {
-                        nav_movement_target(nav, physics, puppet.position, t, puppet.collider_id())
-                    })
-                } else {
-                    None
-                };
+            // T09-045: the brain's navigation mover (`crate::navigation`). The base mover asks for
+            // navigation when the line to the foe's last seen position is not free on the nav
+            // mesh; the navigation mover then walks a path of waypoints over the mesh, and a failed
+            // plan leaves the puppet standing for a while.
+            let effective_mover = match action_tick.movement {
+                action_run::Movement::Forced(forced) => forced,
+                _ => puppet.blackboard.mover,
+            };
+            let nav_command = match (nav, target) {
+                // A running animation, wait or local move overrules the mover this tick (below):
+                // the navigation mover waits with its path.
+                (Some(_), Some(_))
+                    if puppet.blackboard.foe.is_some()
+                        && !matches!(
+                            action_tick.movement,
+                            action_run::Movement::Free | action_run::Movement::Forced(_)
+                        ) =>
+                {
+                    NavCommand::Mover
+                }
+                (Some(graph), Some(destination)) if puppet.blackboard.foe.is_some() => {
+                    let key = puppet.entity.to_u64();
+                    let out = puppet.nav.drive(&NavInput {
+                        graph,
+                        position: puppet.position,
+                        destination,
+                        last_seen: puppet.blackboard.foe_last_seen,
+                        now,
+                        limits: puppet.nav.settings.limits(puppet.motion.as_ref()),
+                        eligible: !puppet.fixed_mount
+                            && puppet.medium() != Medium::Air
+                            && !puppet.nav.settings.disabled
+                            && puppet.senses.allowed_moving_range < 0.0
+                            && effective_mover != crate::movers::MoverKind::DontMove,
+                        plan_granted: granted.contains(&key),
+                        key,
+                    });
+                    puppet.blackboard.set_navigation(out.mode);
+                    if out.wants_plan {
+                        // Nearer puppets are served first; waiting ages a request.
+                        let distance = horizontal_distance.unwrap_or(f32::INFINITY);
+                        let priority = if distance < 30.0 {
+                            3
+                        } else if distance < 80.0 {
+                            2
+                        } else {
+                            1
+                        };
+                        let cost = distance.min(1_000.0) as u32 / 2 + 50;
+                        // A full queue drops the request: the puppet asks again next tick.
+                        let _ = path_budget.submit(
+                            crate::ai_budget::PathRequest {
+                                key,
+                                priority,
+                                cost,
+                            },
+                            path_tick,
+                        );
+                    } else {
+                        path_budget.cancel(key);
+                    }
+                    out.command
+                }
+                _ => {
+                    if puppet.nav.is_navigating() || puppet.nav.is_failed() {
+                        path_budget.cancel(puppet.entity.to_u64());
+                        puppet.nav.reset();
+                        if puppet.blackboard.is_navigating() {
+                            puppet.blackboard.set_navigation(NavMode::Released);
+                        }
+                    }
+                    NavCommand::Mover
+                }
+            };
+            let movement_goal_override = match nav_command {
+                NavCommand::Goto(goal) => Some(goal),
+                NavCommand::Mover | NavCommand::Stand => None,
+            };
             // An attack needs a foe **seen this tick** (a puppet steering to the foe's last-seen
             // point is in range of that point, not of the foe) and, for melee, real 3-D reach:
             // the band test above is horizontal only, so without this a puppet one floor below
@@ -4027,9 +4115,12 @@ impl GameplayWorld {
             let steering = crate::ai::Steering {
                 attack_allowed,
                 // T09-113: a shooting series may force its own mover on the puppet while it runs.
-                mover: match action_tick.movement {
-                    action_run::Movement::Forced(forced) => forced,
-                    _ => puppet.blackboard.mover,
+                // T09-045: a navigation mover walks to its own waypoint instead, and a failed
+                // plan stands.
+                mover: match nav_command {
+                    NavCommand::Goto(_) => crate::movers::MoverKind::TowardsFoe,
+                    NavCommand::Stand => crate::movers::MoverKind::DontMove,
+                    NavCommand::Mover => effective_mover,
                 },
                 foe_seen_on_last_test: puppet.blackboard.foe_seen_on_last_test,
                 band_start: matched.map(|m| m.start).unwrap_or(0.0),
@@ -4384,43 +4475,6 @@ fn clear_line<S: SpatialQuery>(
         &ss2_physics::ballistics::ignore_collider(Some(own_collider)),
     )
     .is_none()
-}
-
-/// T07-051: the nav-mesh waypoint to walk towards instead of `to`, when the straight line from
-/// `from` to `to` is blocked (`ss2_physics::ballistics::ray_hit`) and `nav` has a usable mesh;
-/// `None` otherwise (no mesh, the line is already clear, or the mesh has no route — the caller
-/// then falls back to the straight line exactly as before, module docs on `crate::movers`: "no
-/// navmesh"). `own_collider` is excluded from the ray so a puppet never blocks its own path.
-fn nav_movement_target<S: SpatialQuery>(
-    nav: Option<&ss2_world::nav::NavGraph>,
-    physics: &S,
-    from: Vec3,
-    to: Vec3,
-    own_collider: ColliderId,
-) -> Option<Vec3> {
-    let nav = nav?;
-    let delta = to - from;
-    let distance = delta.length();
-    if distance <= 1e-3 {
-        return None;
-    }
-    let blocked = ss2_physics::ballistics::ray_hit(
-        physics,
-        from,
-        delta / distance,
-        distance,
-        &ss2_physics::ballistics::ignore_collider(Some(own_collider)),
-    )
-    .is_some();
-    if !blocked {
-        return None;
-    }
-    let path = nav.find_path(from, to)?;
-    // Waypoint 0 is `from` itself (`behavior-navigation-mover.md` section 2.2: "W := waypoint
-    // 1"); fall back to the last waypoint (`to`) for a 1-waypoint path, which `NavGraph::find_path`
-    // never actually returns (its shortest result is the 2-waypoint straight line), kept only so
-    // this never panics on an unexpected path shape.
-    path.get(1).or_else(|| path.last()).copied()
 }
 
 impl GameplayWorld {

@@ -135,6 +135,11 @@ pub struct Motion {
     /// `lpbp_fMaxLookAroundAngleH`, degrees: how far the foe may be from the body's heading
     /// before a standing puppet turns its body ([`crate::facing`]); 0 for an aircraft.
     pub look_cone: f32,
+    /// `ma_fStepUpHeight2`: the highest step the puppet climbs, metres (the navigation mover's
+    /// step limit, [`crate::navigation`]).
+    pub step_up: f32,
+    /// `ma_fStepDownHeight`: the farthest drop it takes, metres.
+    pub step_down: f32,
 }
 
 fn slot(medium: Medium) -> usize {
@@ -179,6 +184,12 @@ impl Motion {
             .iter()
             .filter_map(|m| m.value.as_object())
             .find(|o| o.class == "SMovingAbilities");
+        let step_up = moving
+            .and_then(|m| float(m, "SMovingAbilities", "ma_fStepUpHeight2"))
+            .unwrap_or(crate::navigation::DEFAULT_STEP_UP);
+        let step_down = moving
+            .and_then(|m| float(m, "SMovingAbilities", "ma_fStepDownHeight"))
+            .unwrap_or(crate::navigation::DEFAULT_STEP_DOWN);
         let (abilities, allowed_angle, same) = moving.map_or((0, 180.0, false), |m| {
             (
                 match m.get("SMovingAbilities", "ma_maMovingAbilities") {
@@ -243,6 +254,8 @@ impl Motion {
             allowed_angle,
             same_velocity_all_difficulties: same,
             look_cone,
+            step_up,
+            step_down,
         })
     }
 
