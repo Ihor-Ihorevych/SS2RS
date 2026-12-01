@@ -1419,6 +1419,58 @@ fn a_serious_score_pickup_multiplies_later_score_but_not_its_own() {
     );
 }
 
+/// T10-003: a hit the player takes is kept for the HUD with the direction towards its source (the
+/// reverse of the force direction), once, and taken out by `take_player_hits`; drowning, heat and cold
+/// have no direction; an invulnerable player takes no hit and so records none.
+#[test]
+fn player_hits_are_kept_for_the_hud_and_taken_once() {
+    let mut s = session();
+    let hit = |direction: Vec3, damage_type: DamageType| Damage {
+        amount: 20.0,
+        damage_type,
+        dealer: Dealer::World,
+        direction,
+        point: Vec3::ZERO,
+    };
+    assert!(s.take_player_hits().is_empty());
+    // A blow that pushes the player towards -Z came from +Z.
+    s.apply_damage_to_player(hit(Vec3::new(0.0, 0.0, -3.0), DamageType::Bullet));
+    s.apply_damage_to_player(hit(Vec3::NEG_Z, DamageType::Heat));
+    s.apply_damage_to_player(hit(Vec3::ZERO, DamageType::Bullet));
+    let hits = s.take_player_hits();
+    assert_eq!(hits.len(), 3);
+    assert!(hits[0].amount > 0.0);
+    let towards = hits[0].towards_source.expect("a direction");
+    assert!((towards - Vec3::Z).length() < 1e-5, "unit, reversed: {towards}");
+    assert_eq!(hits[1].towards_source, None, "heat has no direction");
+    assert_eq!(hits[2].towards_source, None, "no force, no direction");
+    assert!(s.take_player_hits().is_empty(), "taken once");
+
+    s.power_ups
+        .receive(PowerUpIndex::Invulnerability, s.stats().time, false);
+    s.apply_damage_to_player(hit(Vec3::NEG_Z, DamageType::Bullet));
+    assert!(s.take_player_hits().is_empty(), "invulnerable: nothing hurt");
+}
+
+/// T10-003: a session nobody drains keeps a bounded number of hits.
+#[test]
+fn undrained_player_hits_do_not_grow_without_bound() {
+    let mut s = session();
+    for _ in 0..100 {
+        s.apply_damage_to_player(Damage {
+            amount: 0.5,
+            damage_type: DamageType::Bullet,
+            dealer: Dealer::World,
+            direction: Vec3::NEG_Z,
+            point: Vec3::ZERO,
+        });
+        if !s.vitals().is_alive() {
+            s.respawn();
+        }
+    }
+    assert!(s.take_player_hits().len() <= 16);
+}
+
 /// Invulnerability (`docs/re/players-session-classes.md` section 7.2's own `IsInvulnerable`):
 /// while active, a hit that would otherwise be fatal changes nothing at all.
 #[test]

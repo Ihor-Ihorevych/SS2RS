@@ -1,0 +1,225 @@
+//! The damage indicators (T10-003; `CDamageHudElement`, `docs/re/hud-classes-special.md`, and the player puppet's
+//! `OnReceiveDamage`): a red flash along the screen edge the hit came from and an arrow pointing at it.
+//!
+//! **From the original.** The edge is chosen when the hit lands, from the direction **towards the source** in
+//! the player's own frame: the axis with the largest component wins (ties go to the next axis in the order
+//! x, y, z); on the x axis a source on the left is the **left** edge and on the right the **right** edge; on the
+//! z axis a source ahead is the **top** edge and one behind the **bottom** edge; on the y axis a source above is
+//! the top edge and below the bottom edge. A hit with no direction, and the damage types drowning, heat and cold,
+//! always flash the **bottom** edge. Each edge keeps one flash; a new hit on an edge restarts it. A flash lasts
+//! `dhep_fDuration` = 1 second and fades **linearly** to nothing; its colour runs from `0xFF79183C` (a small hit)
+//! to `0xFFFF0000` (a hit of the player's whole nominal health or more) by the share of the nominal health the hit
+//! took (at least 1 point, at most the nominal health); the arrow is drawn in `0xFF990000`. The flash band is
+//! `dhep_fWidth` = 200 canvas units wide and spans the edge's full length (640 units for the top and bottom, 480
+//! for the sides).
+//!
+//! **Chosen, not read:** the arrow's size (its texture's own 16 by 64 texels at one canvas unit per texel) and its
+//! place (the middle of the band's outer edge).
+
+use crate::draw::Color;
+use crate::geometry::Rect;
+
+use super::frame::{HudFrame, HudImage};
+use super::metrics::{HUD_H, HUD_W, HudMetrics};
+
+/// A side of the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    /// Hit from ahead (or above).
+    Top,
+    /// Hit from behind, below, or with no direction.
+    Bottom,
+    /// Hit from the left.
+    Left,
+    /// Hit from the right.
+    Right,
+}
+
+impl Edge {
+    const ALL: [Edge; 4] = [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right];
+
+    fn index(self) -> usize {
+        match self {
+            Edge::Top => 0,
+            Edge::Bottom => 1,
+            Edge::Left => 2,
+            Edge::Right => 3,
+        }
+    }
+}
+
+/// Seconds a flash lasts (`dhep_fDuration`).
+pub const FLASH_SECONDS: f32 = 1.0;
+/// The band's width in canvas units (`dhep_fWidth`).
+pub const BAND_WIDTH: f32 = 200.0;
+/// The nominal health a hit's share is measured against.
+pub const NOMINAL_HEALTH: f32 = 100.0;
+/// Canvas units between the arrow and the screen edge (chosen).
+const ARROW_MARGIN: f32 = 6.0;
+
+const COLOR_MIN: [f32; 3] = [0x79 as f32 / 255.0, 0x18 as f32 / 255.0, 0x3C as f32 / 255.0];
+const COLOR_MAX: [f32; 3] = [1.0, 0.0, 0.0];
+const COLOR_ARROW: [f32; 3] = [0x99 as f32 / 255.0, 0.0, 0.0];
+
+/// The edge a hit flashes. `towards_source` is the direction from the player to whatever hurt it, in the
+/// player's own frame: `x` to the right, `y` up, `z` **ahead**. `None` (or a zero vector) is a hit with no
+/// direction.
+pub fn edge_for(towards_source: Option<[f32; 3]>) -> Edge {
+    let Some([x, y, z]) = towards_source else {
+        return Edge::Bottom;
+    };
+    if !(x.is_finite() && y.is_finite() && z.is_finite()) {
+        return Edge::Bottom;
+    }
+    let (ax, ay, az) = (x.abs(), y.abs(), z.abs());
+    if ax == 0.0 && ay == 0.0 && az == 0.0 {
+        return Edge::Bottom;
+    }
+    if ax > ay && ax > az {
+        if x <= 0.0 { Edge::Left } else { Edge::Right }
+    } else if ay > az {
+        if y > 0.0 { Edge::Top } else { Edge::Bottom }
+    } else if z > 0.0 {
+        Edge::Top
+    } else {
+        Edge::Bottom
+    }
+}
+
+/// The flash colour of a hit of `amount` points, as red, green, blue (0 to 1).
+pub fn flash_rgb(amount: f32) -> [f32; 3] {
+    let amount = if amount.is_finite() { amount } else { 1.0 };
+    let t = (amount.clamp(1.0, NOMINAL_HEALTH) / NOMINAL_HEALTH).clamp(0.0, 1.0);
+    [
+        COLOR_MIN[0] + (COLOR_MAX[0] - COLOR_MIN[0]) * t,
+        COLOR_MIN[1] + (COLOR_MAX[1] - COLOR_MIN[1]) * t,
+        COLOR_MIN[2] + (COLOR_MAX[2] - COLOR_MIN[2]) * t,
+    ]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Flash {
+    age: f32,
+    rgb: [f32; 3],
+}
+
+/// The four edges' flashes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DamageFlashes {
+    flashes: [Option<Flash>; 4],
+}
+
+impl DamageFlashes {
+    /// A hit of `amount` points lands on `edge`: that edge's flash restarts.
+    pub fn hit(&mut self, edge: Edge, amount: f32) {
+        self.flashes[edge.index()] = Some(Flash {
+            age: 0.0,
+            rgb: flash_rgb(amount),
+        });
+    }
+
+    /// Advance `dt` seconds.
+    pub fn update(&mut self, dt: f32) {
+        for slot in &mut self.flashes {
+            if let Some(f) = slot {
+                f.age += dt.max(0.0);
+                if f.age >= FLASH_SECONDS {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    /// The opacity of `edge`'s flash now, 0 to 1 (0 when it has none).
+    pub fn opacity(&self, edge: Edge) -> f32 {
+        self.flashes[edge.index()].map_or(0.0, |f| (1.0 - f.age / FLASH_SECONDS).clamp(0.0, 1.0))
+    }
+
+    /// Whether any edge flashes.
+    pub fn any(&self) -> bool {
+        self.flashes.iter().any(Option::is_some)
+    }
+
+    /// Forget every flash (a level change, a respawn).
+    pub fn clear(&mut self) {
+        self.flashes = [None; 4];
+    }
+
+    /// Draw the flashes and their arrows. `arrow_texels` is the size of the arrow picture (`HudImage::ArrowSide`) in
+    /// texels; `None` draws no arrow.
+    pub fn draw(&self, m: &HudMetrics, out: &mut HudFrame, arrow_texels: Option<(f32, f32)>) {
+        for edge in Edge::ALL {
+            let Some(f) = self.flashes[edge.index()] else {
+                continue;
+            };
+            let a = self.opacity(edge);
+            let band = Color([f.rgb[0], f.rgb[1], f.rgb[2], a]);
+            let (image, rect, uv) = match edge {
+                Edge::Top => (
+                    HudImage::DamageFlat,
+                    m.rect(0.0, 0.0, HUD_W, BAND_WIDTH),
+                    [0.0, 0.0, 1.0, 1.0],
+                ),
+                Edge::Bottom => (
+                    HudImage::DamageFlat,
+                    m.rect(0.0, HUD_H - BAND_WIDTH, HUD_W, BAND_WIDTH),
+                    [0.0, 1.0, 1.0, 0.0],
+                ),
+                Edge::Left => (
+                    HudImage::DamageSide,
+                    m.rect(0.0, 0.0, BAND_WIDTH, HUD_H),
+                    [0.0, 0.0, 1.0, 1.0],
+                ),
+                Edge::Right => (
+                    HudImage::DamageSide,
+                    m.rect(HUD_W - BAND_WIDTH, 0.0, BAND_WIDTH, HUD_H),
+                    [1.0, 0.0, 0.0, 1.0],
+                ),
+            };
+            // The band reaches the window's own edge, not only the HUD area's.
+            out.image_uv(image, widen(m, edge, rect), uv, band);
+            if let Some((tw, th)) = arrow_texels {
+                let arrow = Color([COLOR_ARROW[0], COLOR_ARROW[1], COLOR_ARROW[2], a]);
+                // The side picture is `tw` by `th` texels and points left; the flat one is its transpose and
+                // points up. The right and bottom edges mirror them.
+                let (mid_x, mid_y) = (HUD_W / 2.0, HUD_H / 2.0);
+                let (image, rect, uv) = match edge {
+                    Edge::Left => (
+                        HudImage::ArrowSide,
+                        m.rect(ARROW_MARGIN, mid_y - th / 2.0, tw, th),
+                        [0.0, 0.0, 1.0, 1.0],
+                    ),
+                    Edge::Right => (
+                        HudImage::ArrowSide,
+                        m.rect(HUD_W - ARROW_MARGIN - tw, mid_y - th / 2.0, tw, th),
+                        [1.0, 0.0, 0.0, 1.0],
+                    ),
+                    Edge::Top => (
+                        HudImage::ArrowFlat,
+                        m.rect(mid_x - th / 2.0, ARROW_MARGIN, th, tw),
+                        [0.0, 0.0, 1.0, 1.0],
+                    ),
+                    Edge::Bottom => (
+                        HudImage::ArrowFlat,
+                        m.rect(mid_x - th / 2.0, HUD_H - ARROW_MARGIN - tw, th, tw),
+                        [0.0, 1.0, 1.0, 0.0],
+                    ),
+                };
+                out.image_uv(image, rect, uv, arrow);
+            }
+        }
+    }
+}
+
+/// `rect` stretched to the window's own side on the edge it hugs.
+fn widen(m: &HudMetrics, edge: Edge, mut rect: Rect) -> Rect {
+    match edge {
+        Edge::Left => {
+            rect.w += rect.x;
+            rect.x = 0.0;
+        }
+        Edge::Right => rect.w = m.window.0 - rect.x,
+        Edge::Top | Edge::Bottom => {}
+    }
+    rect
+}

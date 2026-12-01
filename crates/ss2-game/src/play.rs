@@ -139,6 +139,21 @@ pub struct Stats {
     pub score: i64,
 }
 
+/// One hit the player took, for a HUD's damage indicator (T10-003, `docs/re/hud-classes-special.md`'s
+/// `CDamageHudElement`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerHit {
+    /// The damage after the difficulty's multiplier and the armour, in health points.
+    pub amount: f32,
+    /// The world-space direction from the player **towards** whatever hurt it, unit length; `None` for a hit that
+    /// has no direction (no force direction, or drowning, heat and cold, which always flash the bottom edge of
+    /// the screen).
+    pub towards_source: Option<Vec3>,
+}
+
+/// Hits kept for the HUD at most; a session nobody drains does not grow.
+const MAX_PENDING_HITS: usize = 16;
+
 /// One level being played.
 pub struct PlaySession {
     scene: Arc<LevelScene>,
@@ -206,6 +221,8 @@ pub struct PlaySession {
     /// [`DEATH_MESSAGE_SECONDS`] on death, counted down by [`PlaySession::update`]'s own `dt`.
     /// Cosmetic only (module docs); does not delay the respawn itself.
     death_message: f32,
+    /// Hits the player took that no HUD has taken yet (T10-003, [`PlaySession::take_player_hits`]).
+    player_hits: Vec<PlayerHit>,
     /// The player's own keys/power-ups/lives/score (T09-016, `crate::items` module docs): unlike
     /// [`PlaySession::vitals`], this does **not** reset on [`PlaySession::respawn`] — a death does
     /// not take back a key or a power-up already taken.
@@ -271,6 +288,7 @@ impl PlaySession {
             game_mode: SinglePlayerCampaign::default(),
             deaths: 0,
             death_message: 0.0,
+            player_hits: Vec::new(),
             pickups: PlayerPickups::new(),
             kills: 0,
             play_time: 0.0,
@@ -1179,6 +1197,17 @@ impl PlaySession {
         let outcome = self
             .vitals
             .receive(self.game_mode.rules().modifiers(), &damage);
+        if outcome.scaled_amount > 0.0 && self.player_hits.len() < MAX_PENDING_HITS {
+            let directionless = matches!(
+                damage.damage_type,
+                DamageType::Drowning | DamageType::Heat | DamageType::Cold
+            );
+            let towards = (-damage.direction).try_normalize();
+            self.player_hits.push(PlayerHit {
+                amount: outcome.scaled_amount,
+                towards_source: if directionless { None } else { towards },
+            });
+        }
         if let Some(knockback) = outcome.knockback {
             self.walker.velocity += knockback;
         }
@@ -1473,6 +1502,12 @@ impl PlaySession {
     #[must_use]
     pub fn just_died(&self) -> bool {
         self.death_message > 0.0
+    }
+
+    /// The hits the player took since the last call, oldest first (T10-003): the HUD's damage edges. Taking
+    /// them empties the list; a session nobody asks keeps at most [`MAX_PENDING_HITS`] of them.
+    pub fn take_player_hits(&mut self) -> Vec<PlayerHit> {
+        std::mem::take(&mut self.player_hits)
     }
 
     /// The difficulty's own modifiers this session scales the player's incoming damage by

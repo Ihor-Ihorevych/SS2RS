@@ -121,74 +121,50 @@ fn picking_the_test_room_loads_it_and_walking_moves_through_it() {
     assert!(session(&a).grounded());
 }
 
-/// T09-006: the HUD shows the player's own health and armour numbers while playing, even
-/// headless (no window, no renderer) — `App::redraw`'s own `draw_hud` call does not depend on
-/// `self.renderer`.
+/// The HUD's own values (T10-003, `hud_state_of`) as `App::advance` last read them from the session.
+fn hud_state(a: &App) -> ss2_ui::hud::HudState {
+    match &a.phase {
+        Some(Phase::Playing(p)) => p.hud_state.clone(),
+        _ => panic!("not playing"),
+    }
+}
+
+/// T09-006, T10-003: the HUD is fed the player's own health, armour, lives and score while playing,
+/// even headless (no window, no renderer): `App::advance` reads them, drawing is the renderer's.
 #[test]
-fn the_hud_shows_health_and_armor_numbers_while_playing() {
+fn the_hud_is_fed_health_armor_lives_and_score_while_playing() {
     let mut a = app();
     a.start_level = Some(TEST_ROOM_ID.to_string());
     until_playing(&mut a);
-    run_script(&mut a, [ScriptStep::Frame]);
+    run_script(&mut a, [ScriptStep::Frame, ScriptStep::Frame]);
     assert_eq!(
         session(&a).health(),
         100.0,
         "the test room grants no chapter info"
     );
-    let texts: Vec<String> = a
-        .draw_list
-        .texts
-        .iter()
-        .map(|t| t.text.to_string())
-        .collect();
-    assert!(
-        texts
-            .iter()
-            .any(|t| t.contains("HEALTH") && t.contains("100")),
-        "{texts:?}"
-    );
-    assert!(
-        texts.iter().any(|t| t.contains("ARMOR") && t.contains('0')),
-        "{texts:?}"
-    );
-    // T09-054: the lives counter, from `PlaySession::game_mode().lives_left()` (the
-    // single-player default, `sgp_ctMaxLives`, is 3 — `ss2_game::rules` module docs).
-    assert!(
-        texts.iter().any(|t| t.contains("LIVES") && t.contains('3')),
-        "{texts:?}"
-    );
-    // T09-050: the score line, from `PlaySession::game_mode().score()` (0 for a fresh session).
-    assert!(
-        texts.iter().any(|t| t.contains("SCORE") && t.contains('0')),
-        "{texts:?}"
-    );
+    let state = hud_state(&a);
+    assert!(state.visible, "no cutscene plays");
+    assert_eq!(state.health, 100.0);
+    assert_eq!(state.armor, 0.0);
+    // T09-054: the single-player default, `sgp_ctMaxLives`, is 3 (`ss2_game::rules` module docs).
+    assert_eq!(state.lives, Some(3));
+    // T09-050: a fresh session's score is 0.
+    assert_eq!(state.score, Some(0));
+    assert!(state.crosshair.is_some(), "an alive player has a crosshair");
+    assert!(state.ammo.is_none(), "no game data: no weapon, no ammunition");
 }
 
-/// T09-050: a session's own score (`PlaySession::game_mode().add_score`, already wired and
-/// tested end to end at `ss2-game`'s own level — a real kill/pickup crediting it — the test
-/// room has neither) reaches the HUD text `App::redraw` actually draws, through the real
-/// `draw_hud` call.
+/// T09-050, T10-003: a session's own score reaches the HUD's values.
 #[test]
-fn the_hud_s_score_line_follows_the_session_s_real_score() {
+fn the_hud_s_score_follows_the_session_s_real_score() {
     let mut a = app();
     a.start_level = Some(TEST_ROOM_ID.to_string());
     until_playing(&mut a);
     if let Some(Phase::Playing(playing)) = &mut a.phase {
         playing.session.game_mode_mut().add_score(1_234);
     }
-    run_script(&mut a, [ScriptStep::Frame]);
-    let texts: Vec<String> = a
-        .draw_list
-        .texts
-        .iter()
-        .map(|t| t.text.to_string())
-        .collect();
-    assert!(
-        texts
-            .iter()
-            .any(|t| t.contains("SCORE") && t.contains("1234")),
-        "{texts:?}"
-    );
+    run_script(&mut a, [ScriptStep::Frame, ScriptStep::Frame]);
+    assert_eq!(hud_state(&a).score, Some(1_234));
 }
 
 #[test]

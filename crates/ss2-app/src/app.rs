@@ -39,6 +39,7 @@ use ss2_render::{Renderer, WorldBatch};
 use ss2_render_api::quality::{DynamicResolution, DynamicResolutionConfig, QualitySettings};
 use ss2_render_api::{DebugCategory, DebugColor, DebugDraw, Projection};
 use ss2_ui::data_wizard::WizardInput;
+use ss2_ui::hud::{AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState};
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
 use ss2_ui::{Canvas, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
 use ss2_world::collision::build_static;
@@ -47,6 +48,7 @@ use ss2_world::scene::LevelScene;
 use crate::cutscene_view::CutsceneView;
 use crate::door_render::{self, DoorDraws, DoorModelCache};
 use crate::game_sound::{AppAudio, LevelAudio};
+use crate::hud_view::{self, HudView};
 use crate::input::{WizardKeys, nav_for_button, nav_for_key};
 use crate::item_render::{self, ItemDraws, ItemModelCache};
 use crate::level_session::{SKY, WorldUpload, pose_attachments, pose_skinned, upload};
@@ -166,6 +168,8 @@ struct Playing {
     script_draw: ScriptDraw,
     /// The view of a cutscene camera while one plays (T09-107, `cutscene_view`).
     cutscene: CutsceneView,
+    /// What the HUD shows, as `App::advance` last read it from the session (T10-003).
+    hud_state: HudState,
     /// **T09-025b**: the next level's own id, once `App::advance` has resolved
     /// [`PlaySession::level_exit`] and the hold ([`LEVEL_COMPLETE_HOLD_SECONDS`]) remaining before
     /// the transition actually starts; `None` while the player has not reached the exit (or the
@@ -181,6 +185,45 @@ struct Playing {
 /// section 6's own end sequence plays outro movies and a statistics screen first (T06, split
 /// off); this is a short, silent stand-in for that pause, not a reading.
 const LEVEL_COMPLETE_HOLD_SECONDS: f32 = 1.5;
+
+/// What the HUD shows of `playing` right now (T10-003): the player's health and armour, the ammunition of the
+/// weapon in hand (`WeaponData::ammo_kind`; a weapon with none, like the Colt, shows no ammunition), lives and
+/// score, and the crosshair. Nothing is shown while a cutscene camera is the view. The crosshair is hidden while
+/// the player is dead or the sniper is zoomed (`CPlayerPuppetEntity::ShouldShowCrosshair` and the sniper's own
+/// override); the player's own choice of picture, size and colour is not stored anywhere yet, so the first
+/// picture at the default size and white is used.
+fn hud_state_of(playing: &mut Playing, vfs: Option<&dyn ss2_vfs::Vfs>) -> HudState {
+    let cutscene = playing.session.gameplay().current_camera().is_some();
+    let zoomed = playing
+        .sniper_zoom
+        .as_ref()
+        .is_some_and(SniperZoom::is_zoomed);
+    let alive = playing.session.vitals().is_alive();
+    let ammo = (|| {
+        let weapons = playing.weapons.as_ref()?;
+        let index = weapons.current()?;
+        let kind = playing.weapon_cache.get(vfs?, index)?.ammo_kind?;
+        Some(AmmoShown {
+            icon: hud_view::ammo_icon(kind),
+            count: Some(weapons.ammo().count(kind)),
+        })
+    })();
+    HudState {
+        visible: !cutscene,
+        health: playing.session.health(),
+        max_health: ss2_game::player::MAX_HEALTH,
+        armor: playing.session.armor(),
+        max_armor: ss2_game::player::MAX_ARMOR,
+        ammo,
+        lives: playing.session.game_mode().lives_left(),
+        score: Some(playing.session.game_mode().score()),
+        crosshair: (alive && !zoomed).then_some(CrosshairShown {
+            index: 0,
+            size: DEFAULT_CROSSHAIR_SIZE,
+            color: ss2_ui::Color([1.0; 4]),
+        }),
+    }
+}
 
 /// **T09-025b**: `playing`'s own state as a [`PlayerCarry`] (`docs/re/chapter-restore-players.md`
 /// §3.1's `CPlayerSave`, restated through the shape `ss2_game::campaign::carry` already has): a
@@ -248,6 +291,8 @@ struct App {
     menu: Menu,
     /// Reused every frame, so that drawing a screen allocates nothing (`docs/UI_BUDGET.md`).
     draw_list: DrawList,
+    /// The in-game HUD (T10-003): its assets, lines, flashes and the frame it draws over the world.
+    hud: HudView,
     settings_path: Option<PathBuf>,
     screenshot_dir: Option<PathBuf>,
     capture_pending: bool,
@@ -390,6 +435,7 @@ impl App {
             state: AppState::new(settings.clone()),
             menu: Menu::new(settings),
             draw_list: DrawList::default(),
+            hud: HudView::new(),
             settings_path,
             screenshot_dir,
             capture_pending: false,
@@ -468,6 +514,7 @@ impl App {
         name: String,
     ) {
         self.controls.release_all();
+        self.hud.reset();
         // Deathmatch sessions are not modeled yet, so this is always the single-player table
         // (`docs/re/weapon-pickups.md` section 2) — the saw, the zap gun and the Colt.
         let mut weapon_cache = WeaponDataCache::new(false);
@@ -575,6 +622,7 @@ impl App {
             door_built: false,
             script_draw: ScriptDraw::default(),
             cutscene: CutsceneView::default(),
+            hud_state: HudState::default(),
             exit_hold: None,
         })));
         // T09-025b: a level reached through the exit trigger carries over the player's state
@@ -923,7 +971,7 @@ impl App {
                     dt,
                 );
                 // T09-073: lines a level script made the player say (`SayNetricsa`/`SayPlayer`):
-                // this build has no text HUD for them yet, so they go to the log.
+                // queued on the HUD (T10-003), which shows each for its stay.
                 for line in playing.session.gameplay_mut().take_script_messages() {
                     tracing::info!(
                         speaker = ?line.speaker,
@@ -931,6 +979,20 @@ impl App {
                         stay = line.stay,
                         "script message"
                     );
+                    self.hud
+                        .say(hud_view::talker_of(line.speaker), &line.text, line.stay);
+                }
+                // T10-003: the hits the player took, as the edge of the screen they came from.
+                let hits = playing.session.take_player_hits();
+                if !hits.is_empty() {
+                    let camera = playing.session.camera();
+                    let (right, up, ahead) = (camera.right(), camera.up(), camera.forward());
+                    for hit in hits {
+                        let local = hit
+                            .towards_source
+                            .map(|d| [d.dot(right), d.dot(up), d.dot(ahead)]);
+                        self.hud.hit(hit.amount, local);
+                    }
                 }
                 // T09-054: with lives on by default, a game over leaves the player dead with no
                 // way to act until one of the game-over screen's own choices is picked
@@ -1091,7 +1153,13 @@ impl App {
                 // its own to grant those into).
                 for picked in playing.session.collect_pickups(playing.weapons.as_mut()) {
                     tracing::info!(effect = ?picked.effect, score = picked.score, "item picked up");
+                    self.hud.picked(&picked.effect);
                 }
+                // T10-003: what the HUD shows this frame, read once here (the shake of a changed number
+                // starts from it) and drawn by `App::redraw`.
+                let state = hud_state_of(playing, self.levels.vfs());
+                self.hud.update(dt, &state);
+                playing.hud_state = state;
             }
             _ => {}
         }
@@ -1391,16 +1459,6 @@ impl App {
                         tracing::warn!(error = %e, "viewmodel weapon not drawn");
                     }
                 }
-                // T09-006: the current weapon's own ammunition kind and count, when there is a
-                // weapon inventory and `vfs` to look its ammo kind up from (`WeaponData::
-                // ammo_kind`); `None` for the Colt/saw (no ammo kind) and without game data.
-                let current_weapon = playing.weapons.as_ref().and_then(PlayerWeapons::current);
-                let ammo_label = current_weapon.and_then(|index| {
-                    let vfs = self.levels.vfs()?;
-                    let kind = playing.weapon_cache.get(vfs, index)?.ammo_kind?;
-                    let count = playing.weapons.as_ref()?.ammo().count(kind);
-                    Some((format!("{kind:?}").to_uppercase(), count))
-                });
                 // T09-049: one (name, seconds-left) pair per active power-up
                 // (`ss2_game::play::PlaySession::active_power_ups`), for the HUD's own line.
                 let power_ups: Vec<(&str, f32)> = playing
@@ -1413,11 +1471,6 @@ impl App {
                     &mut self.draw_list,
                     &playing.name,
                     playing.session.mode() == Mode::Fly,
-                    playing.session.health(),
-                    playing.session.armor(),
-                    ammo_label.as_ref().map(|(k, c)| (k.as_str(), *c)),
-                    playing.session.game_mode().score(),
-                    playing.session.game_mode().lives_left(),
                     &power_ups,
                     playing.session.just_died(),
                     playing.exit_hold.is_some(),
@@ -1547,9 +1600,27 @@ impl App {
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_debug_lines(&debug_lines);
         }
+        // T10-003: the HUD over the world while a level plays (hidden during a cutscene: `hud_state_of`);
+        // nothing is built in any other scene, so the menu and the loading screen are as they were.
+        let window_px = self.window.as_ref().map_or((1280, 720), |w| w.size());
+        if let (Scene::Playing, Some(Phase::Playing(playing))) = (self.state.scene, &self.phase)
+            && world.is_some()
+        {
+            let vfs = self.levels.vfs();
+            self.hud
+                .build(self.renderer.as_mut(), vfs, window_px, &playing.hud_state);
+        } else {
+            self.hud.build(None, None, window_px, &HudState::default());
+        }
         let rendered = {
             profiling::profile_scope!("render");
             self.renderer.as_mut().map(|renderer| match &world {
+                Some(camera) if !self.hud.frame().is_empty() => renderer.render_world_with_frame(
+                    camera,
+                    &self.draw_list,
+                    self.hud.frame(),
+                    clear,
+                ),
                 Some(camera) => renderer.render_world(camera, &self.draw_list, clear),
                 None => renderer.render(&self.draw_list, clear),
             })
@@ -1563,6 +1634,13 @@ impl App {
             self.capture_pending = false;
             if let (Some(renderer), Some(dir)) = (&mut self.renderer, &self.screenshot_dir) {
                 let image = match &world {
+                    Some(camera) if !self.hud.frame().is_empty() => renderer
+                        .render_world_with_frame_to_image(
+                            camera,
+                            &self.draw_list,
+                            self.hud.frame(),
+                            clear,
+                        ),
                     Some(camera) => {
                         renderer.render_world_to_image(camera, Some(&self.draw_list), clear)
                     }

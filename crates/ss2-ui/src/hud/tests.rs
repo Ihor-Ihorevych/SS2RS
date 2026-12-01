@@ -1,0 +1,650 @@
+//! Tests of the HUD: layout at several aspect ratios, number formatting, message timing, the damage edges and the
+//! frame's content. They use synthetic assets only (a made-up font and picture sizes).
+
+use super::damage::{BAND_WIDTH, FLASH_SECONDS, flash_rgb};
+use super::messages::{DEFAULT_STAY, FADE_IN, FADE_OUT, MAX_QUEUED, PICKUP_STAY};
+use super::*;
+
+/// A font whose glyph for every printable ASCII character is `w` by `h` texels with advance `adv`, in a 256 by
+/// 256 atlas.
+fn font(image: HudImage, w: u32, h: u32, adv: i32) -> BitmapFont {
+    let mut glyphs = vec![GlyphRect {
+        x: 0,
+        y: 0,
+        w: 1,
+        h: 1,
+        x_offset: 0,
+        advance: adv,
+    }];
+    let mut table = vec![0u32; 128];
+    for code in 32..127u32 {
+        glyphs.push(GlyphRect {
+            x: (code % 16) * 16,
+            y: (code / 16) * 16,
+            w: if code == 32 { 0 } else { w },
+            h,
+            x_offset: 0,
+            advance: adv,
+        });
+        table[code as usize] = glyphs.len() as u32 - 1;
+    }
+    BitmapFont::new(image, (256, 256), glyphs, table, h as i32).expect("a font")
+}
+
+fn size_of(image: HudImage) -> Option<(u32, u32)> {
+    Some(match image {
+        HudImage::Health | HudImage::Armor | HudImage::Lives | HudImage::Ammo(_) => (256, 256),
+        HudImage::Crosshair(_) => (128, 128),
+        HudImage::ArrowSide | HudImage::ArrowFlat => (16, 64),
+        _ => (8, 32),
+    })
+}
+
+fn draw(hud: &Hud, window: (u32, u32), state: &HudState) -> HudFrame {
+    let numbers = font(HudImage::NumberFont, 8, 10, 9);
+    let messages = font(HudImage::MessageFont, 6, 8, 7);
+    let res = HudResources {
+        numbers: Some(&numbers),
+        messages: Some(&messages),
+        image_size: &size_of,
+    };
+    let mut out = HudFrame::default();
+    hud.draw(window, state, &res, &mut out);
+    out
+}
+
+fn images(frame: &HudFrame, wanted: HudImage) -> Vec<Rect> {
+    frame
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            HudCmd::Image { image, rect, .. } if *image == wanted => Some(*rect),
+            _ => None,
+        })
+        .collect()
+}
+
+fn count_of(frame: &HudFrame, wanted: HudImage) -> usize {
+    images(frame, wanted).len()
+}
+
+fn full_state() -> HudState {
+    HudState {
+        health: 150.0,
+        armor: 80.0,
+        ammo: Some(AmmoShown {
+            icon: AmmoIcon::Rockets,
+            count: Some(24),
+        }),
+        lives: Some(3),
+        score: Some(1200),
+        crosshair: Some(CrosshairShown {
+            index: 0,
+            size: DEFAULT_CROSSHAIR_SIZE,
+            color: Color([1.0; 4]),
+        }),
+        ..HudState::default()
+    }
+}
+
+// ---- metrics --------------------------------------------------------------------------------------------
+
+const SIZES: [(u32, u32); 6] = [
+    (800, 600),
+    (1280, 720),
+    (1920, 1080),
+    (2560, 1080),
+    (3440, 1440),
+    (1080, 1920),
+];
+
+#[test]
+fn a_window_with_no_area_has_no_metrics() {
+    assert!(HudMetrics::new(0, 100).is_none());
+    assert!(HudMetrics::new(100, 0).is_none());
+}
+
+#[test]
+fn at_four_to_three_the_canvas_is_the_window_scaled_uniformly() {
+    let m = HudMetrics::new(800, 600).unwrap();
+    assert_eq!(m.area, Rect { x: 0.0, y: 0.0, w: 800.0, h: 600.0 });
+    assert!((m.scale - 1.25).abs() < 1e-6);
+    let p = m.point(640.0, 480.0);
+    assert!((p.x - 800.0).abs() < 1e-3 && (p.y - 600.0).abs() < 1e-3);
+}
+
+#[test]
+fn widescreen_stretches_positions_but_not_sizes() {
+    let m = HudMetrics::new(1920, 1080).unwrap();
+    assert!((m.scale - 2.25).abs() < 1e-6, "sizes follow the height");
+    let p = m.point(5.0, 429.0);
+    assert!((p.x - 15.0).abs() < 1e-3, "x follows the width: {p:?}");
+    assert!((p.y - 429.0 * 2.25).abs() < 1e-3);
+}
+
+#[test]
+fn an_ultrawide_window_is_capped_at_21_to_9_and_centred() {
+    let m = HudMetrics::new(3440, 1440).unwrap();
+    assert!((m.area.w - 1440.0 * 21.0 / 9.0).abs() < 0.01);
+    assert!((m.area.x * 2.0 + m.area.w - 3440.0).abs() < 0.01, "centred");
+    assert!(m.point(0.0, 0.0).x > 0.0, "the corners stay off the far edges");
+    let narrow = HudMetrics::new(2560, 1080).unwrap();
+    assert!((narrow.area.w - 2520.0).abs() < 0.01, "2560 x 1080 is wider than 21:9 by a little");
+}
+
+#[test]
+fn a_portrait_window_keeps_the_width_and_scales_sizes_by_it() {
+    let m = HudMetrics::new(1080, 1920).unwrap();
+    assert_eq!(m.area.w, 1080.0);
+    assert!((m.scale - 1080.0 / 640.0).abs() < 1e-5);
+}
+
+#[test]
+fn the_hud_stays_inside_the_window_at_every_aspect_ratio() {
+    let hud = Hud::new();
+    for size in SIZES {
+        let frame = draw(&hud, size, &full_state());
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        for cmd in &frame.cmds {
+            if let HudCmd::Image { image, rect, .. } = cmd {
+                // The crosshair and damage bands are not anchored to a corner.
+                // (An icon may reach a few percent (up to a tenth) past an edge: its picture has a transparent margin and the
+                // data places the lives icon at x = -3.)
+                let slack = 0.1 * rect.w.max(rect.h);
+                let inside = rect.x >= -slack
+                    && rect.y >= -slack
+                    && rect.x + rect.w <= w + slack
+                    && rect.y + rect.h <= h + slack;
+                assert!(inside, "{image:?} {rect:?} outside {size:?}");
+            }
+        }
+        assert!(count_of(&frame, HudImage::Health) == 1, "{size:?}");
+    }
+}
+
+#[test]
+fn health_is_in_the_left_corner_and_ammunition_in_the_right_at_every_ratio() {
+    let hud = Hud::new();
+    for size in SIZES {
+        let m = HudMetrics::new(size.0, size.1).unwrap();
+        let frame = draw(&hud, size, &full_state());
+        let heart = images(&frame, HudImage::Health)[0];
+        let ammo = images(&frame, HudImage::Ammo(AmmoIcon::Rockets))[0];
+        assert!(heart.x < m.area.x + m.area.w * 0.1, "{size:?}: {heart:?}");
+        assert!(heart.y > m.area.h * 0.8, "bottom left: {heart:?}");
+        assert!(ammo.x > m.area.x + m.area.w * 0.8, "{size:?}: {ammo:?}");
+        assert!(ammo.x + ammo.w < m.area.x + m.area.w, "icon inside: {ammo:?}");
+    }
+}
+
+// ---- numbers --------------------------------------------------------------------------------------------
+
+#[test]
+fn counts_format_as_plain_decimal_in_a_stack_buffer() {
+    let mut buf = [0u8; COUNT_BUF];
+    assert_eq!(format_count(0, &mut buf), "0");
+    assert_eq!(format_count(12_500, &mut buf), "12500");
+    assert_eq!(format_count(-7, &mut buf), "-7");
+    assert_eq!(format_count(i64::MAX, &mut buf), "9223372036854775807");
+    assert_eq!(format_count(i64::MIN, &mut buf), "-9223372036854775808");
+}
+
+#[test]
+fn a_vital_shows_its_value_rounded_up_and_limited() {
+    assert_eq!(vital_text_value(100.0, 200.0), 100);
+    assert_eq!(vital_text_value(0.4, 200.0), 1, "alive shows at least 1");
+    assert_eq!(vital_text_value(0.0, 200.0), 0);
+    assert_eq!(vital_text_value(-5.0, 200.0), 0);
+    assert_eq!(vital_text_value(250.0, 200.0), 200, "limited to the maximum");
+    assert_eq!(vital_text_value(f32::NAN, 200.0), 0);
+    assert_eq!(vital_text_value(10.0, f32::NAN), 0);
+}
+
+#[test]
+fn a_localization_key_is_stripped_from_a_line() {
+    assert_eq!(strip_key("TTRS:797DB9D6=OK you need to spin"), "OK you need to spin");
+    assert_eq!(strip_key("TTRS:a=b=c"), "b=c", "only the first = splits");
+    assert_eq!(strip_key("plain"), "plain");
+    assert_eq!(strip_key("TTRS:nokey"), "nokey");
+}
+
+// ---- bitmap text ----------------------------------------------------------------------------------------
+
+#[test]
+fn a_line_is_one_picture_per_visible_glyph_laid_out_by_the_advance() {
+    let f = font(HudImage::NumberFont, 8, 10, 9);
+    let mut out = HudFrame::default();
+    f.draw_line(&mut out, "12 3", Vec2 { x: 100.0, y: 50.0 }, 2.0, HAlign::Left, Color([1.0; 4]));
+    let xs: Vec<f32> = out
+        .cmds
+        .iter()
+        .map(|c| match c {
+            HudCmd::Image { rect, .. } => rect.x,
+            _ => panic!("only pictures"),
+        })
+        .collect();
+    assert_eq!(xs, vec![100.0, 118.0, 154.0], "the space draws nothing but advances");
+    assert_eq!(f.width("12 3"), 36);
+    let mut right = HudFrame::default();
+    f.draw_line(&mut right, "12", Vec2 { x: 100.0, y: 0.0 }, 1.0, HAlign::Right, Color([1.0; 4]));
+    let HudCmd::Image { rect, .. } = &right.cmds[0] else { panic!() };
+    assert_eq!(rect.x, 82.0, "a right-aligned line of width 18 starts 18 left of the anchor");
+}
+
+#[test]
+fn text_wraps_at_spaces_and_a_long_word_keeps_its_own_line() {
+    let f = font(HudImage::MessageFont, 6, 8, 7);
+    let lines = |text: &str, max: i32| {
+        let mut v = Vec::new();
+        f.wrap(text, max, |l| v.push(l.to_owned()));
+        v
+    };
+    assert_eq!(lines("aaa bbb ccc", 100), vec!["aaa bbb ccc"]);
+    assert_eq!(lines("aaa bbb ccc", 27), vec!["aaa", "bbb", "ccc"]);
+    assert_eq!(lines("aaa bbb ccc", 55), vec!["aaa bbb", "ccc"]);
+    assert_eq!(lines("abcdefghij", 21), vec!["abc", "def", "ghi", "j"], "a word wider than the box is cut");
+    assert_eq!(lines("one\ntwo", 100), vec!["one", "two"]);
+    assert_eq!(lines("", 100), vec![""]);
+}
+
+#[test]
+fn glyph_pictures_use_the_atlas_rectangle() {
+    let f = font(HudImage::NumberFont, 8, 10, 9);
+    let mut out = HudFrame::default();
+    f.draw_line(&mut out, "A", Vec2::default(), 1.0, HAlign::Left, Color([1.0; 4]));
+    let HudCmd::Image { uv, .. } = &out.cmds[0] else { panic!() };
+    // 'A' is 65: column 1, row 4 of the 16 by 16 grid.
+    assert_eq!(*uv, [16.0 / 256.0, 64.0 / 256.0, 24.0 / 256.0, 74.0 / 256.0]);
+}
+
+// ---- messages -------------------------------------------------------------------------------------------
+
+#[test]
+fn a_line_is_shown_for_its_stay_and_the_next_waits_for_it() {
+    let mut log = MessageLog::default();
+    log.say(Talker::Netricsa, "first", 2.0);
+    log.say(Talker::Player, "second", 1.0);
+    assert!(log.shown().is_none(), "nothing before the first update");
+    log.update(0.0);
+    assert_eq!(log.shown().unwrap().text, "first");
+    assert_eq!(log.waiting(), 1);
+    log.update(1.9);
+    assert_eq!(log.shown().unwrap().text, "first", "still within its stay");
+    log.update(0.2);
+    assert_eq!(log.shown().unwrap().text, "second", "taken the moment the first ends");
+    log.update(1.0);
+    assert!(log.shown().is_none() && log.waiting() == 0);
+}
+
+#[test]
+fn a_line_without_a_stay_gets_the_default_and_an_empty_line_is_ignored() {
+    let mut log = MessageLog::default();
+    log.say(Talker::Puppet, "hi", 0.0);
+    log.say(Talker::Puppet, "   ", 3.0);
+    log.say(Talker::Puppet, "TTRS:1=", 3.0);
+    log.update(0.0);
+    assert_eq!(log.shown().unwrap().stay, DEFAULT_STAY);
+    assert_eq!(log.waiting(), 0);
+}
+
+#[test]
+fn only_the_newest_lines_are_kept_when_too_many_wait() {
+    let mut log = MessageLog::default();
+    for i in 0..MAX_QUEUED + 4 {
+        log.say(Talker::Player, &format!("line {i}"), 1.0);
+    }
+    assert_eq!(log.waiting(), MAX_QUEUED);
+    log.update(0.0);
+    assert_eq!(log.shown().unwrap().text, "line 4", "the oldest were dropped");
+}
+
+#[test]
+fn a_line_fades_in_holds_and_fades_out() {
+    let mut log = MessageLog::default();
+    log.say(Talker::Player, "x", 3.0);
+    log.update(0.0);
+    assert_eq!(log.shown().unwrap().opacity(), 0.0);
+    log.update(FADE_IN / 2.0);
+    assert!((log.shown().unwrap().opacity() - 0.5).abs() < 1e-5);
+    log.update(1.0);
+    assert_eq!(log.shown().unwrap().opacity(), 1.0);
+    log.update(3.0 - FADE_IN / 2.0 - 1.0 - FADE_OUT / 2.0);
+    assert!((log.shown().unwrap().opacity() - 0.5).abs() < 1e-4);
+}
+
+#[test]
+fn picking_up_the_same_item_again_adds_up_and_another_replaces_the_line() {
+    let mut line = PickupLine::default();
+    assert!(line.shown().is_none());
+    line.picked("Shells", 10);
+    line.update(1.0);
+    line.picked("Shells", 5);
+    assert_eq!(line.item(), Some(("Shells", 15)));
+    assert_eq!(line.shown().map(|(t, _)| t), Some("Shells 15"));
+    line.picked("Health", 25);
+    assert_eq!(line.item(), Some(("Health", 25)));
+    line.update(PICKUP_STAY + 0.1);
+    assert!(line.shown().is_none(), "gone after its stay");
+    line.picked("Health", 25);
+    assert_eq!(line.item().unwrap().1, 25, "a line that ended starts over");
+    line.picked("Key", 0);
+    assert_eq!(line.shown().map(|(t, _)| t), Some("Key"), "no amount, no number");
+}
+
+// ---- damage edges ---------------------------------------------------------------------------------------
+
+#[test]
+fn the_edge_of_a_hit_follows_the_largest_axis_in_the_players_frame() {
+    // x right, y up, z ahead.
+    assert_eq!(edge_for(Some([0.0, 0.0, 1.0])), Edge::Top, "from ahead");
+    assert_eq!(edge_for(Some([0.0, 0.0, -1.0])), Edge::Bottom, "from behind");
+    assert_eq!(edge_for(Some([-1.0, 0.0, 0.2])), Edge::Left);
+    assert_eq!(edge_for(Some([1.0, 0.1, -0.2])), Edge::Right);
+    assert_eq!(edge_for(Some([0.1, 1.0, 0.3])), Edge::Top, "from above");
+    assert_eq!(edge_for(Some([0.1, -1.0, 0.3])), Edge::Bottom, "from below");
+    assert_eq!(edge_for(Some([1.0, 1.0, 0.0])), Edge::Top, "a tie between x and y goes to y");
+    assert_eq!(edge_for(None), Edge::Bottom, "no direction");
+    assert_eq!(edge_for(Some([0.0, 0.0, 0.0])), Edge::Bottom);
+    assert_eq!(edge_for(Some([f32::NAN, 0.0, 1.0])), Edge::Bottom);
+}
+
+#[test]
+fn a_flash_runs_from_dark_crimson_to_red_with_the_share_of_health_hit() {
+    let small = flash_rgb(1.0);
+    let big = flash_rgb(100.0);
+    assert!((small[0] - 0x79 as f32 / 255.0).abs() < 0.01);
+    assert_eq!(big, [1.0, 0.0, 0.0]);
+    assert_eq!(flash_rgb(5000.0), big, "limited to the nominal health");
+    assert_eq!(flash_rgb(0.0), flash_rgb(1.0), "at least one point");
+    let mid = flash_rgb(50.0);
+    assert!(mid[0] > small[0] && mid[0] < big[0]);
+}
+
+#[test]
+fn a_flash_fades_linearly_over_a_second_and_a_new_hit_restarts_its_edge() {
+    let mut f = DamageFlashes::default();
+    assert!(!f.any());
+    f.hit(Edge::Left, 30.0);
+    assert_eq!(f.opacity(Edge::Left), 1.0);
+    assert_eq!(f.opacity(Edge::Right), 0.0);
+    f.update(FLASH_SECONDS / 2.0);
+    assert!((f.opacity(Edge::Left) - 0.5).abs() < 1e-5);
+    f.hit(Edge::Left, 30.0);
+    assert_eq!(f.opacity(Edge::Left), 1.0, "restarted");
+    f.update(FLASH_SECONDS + 0.01);
+    assert!(!f.any(), "gone after a second");
+}
+
+/// The most commands one frame of the full HUD may hold (`docs/UI_BUDGET.md`): glyphs of the counters and
+/// one message line with its shadow dominate.
+const MAX_COMMANDS: usize = 400;
+
+// ---- drawing --------------------------------------------------------------------------------------------
+
+#[test]
+fn a_hidden_hud_draws_nothing() {
+    let mut hud = Hud::new();
+    hud.damage.hit(Edge::Top, 50.0);
+    hud.messages.say(Talker::Player, "hello", 3.0);
+    hud.update(0.5, &full_state());
+    let state = HudState {
+        visible: false,
+        ..full_state()
+    };
+    assert!(draw(&hud, (1280, 720), &state).is_empty());
+}
+
+#[test]
+fn health_armor_ammunition_lives_score_and_crosshair_are_drawn() {
+    let hud = Hud::new();
+    let frame = draw(&hud, (1280, 720), &full_state());
+    assert_eq!(count_of(&frame, HudImage::Health), 1);
+    assert_eq!(count_of(&frame, HudImage::Armor), 1);
+    assert_eq!(count_of(&frame, HudImage::Lives), 1);
+    assert_eq!(count_of(&frame, HudImage::Ammo(AmmoIcon::Rockets)), 1);
+    let crosshair = images(&frame, HudImage::Crosshair(0));
+    assert_eq!(crosshair.len(), 1);
+    let c = crosshair[0];
+    assert!((c.x + c.w / 2.0 - 640.0).abs() < 0.01 && (c.y + c.h / 2.0 - 360.0).abs() < 0.01, "centred: {c:?}");
+    // Digits: "150" "80" "24" "3" "1200".
+    assert_eq!(count_of(&frame, HudImage::NumberFont), 3 + 2 + 2 + 1 + 4);
+}
+
+#[test]
+fn armour_is_drawn_only_above_zero_and_ammunition_only_when_there_is_a_weapon_with_some() {
+    let hud = Hud::new();
+    let state = HudState {
+        armor: 0.0,
+        ammo: None,
+        lives: None,
+        crosshair: None,
+        ..full_state()
+    };
+    let frame = draw(&hud, (1280, 720), &state);
+    assert_eq!(count_of(&frame, HudImage::Armor), 0);
+    assert_eq!(count_of(&frame, HudImage::Ammo(AmmoIcon::Rockets)), 0);
+    assert_eq!(count_of(&frame, HudImage::Lives), 0);
+    assert_eq!(count_of(&frame, HudImage::Crosshair(0)), 0);
+    assert_eq!(count_of(&frame, HudImage::Health), 1);
+    let unlimited = HudState {
+        ammo: Some(AmmoShown {
+            icon: AmmoIcon::Bullets,
+            count: None,
+        }),
+        ..state
+    };
+    let frame = draw(&hud, (1280, 720), &unlimited);
+    assert_eq!(count_of(&frame, HudImage::Ammo(AmmoIcon::Bullets)), 1, "the icon alone");
+}
+
+/// The width of the fills of the first bar of `frame` (the health bar: the armour is absent).
+fn fill_widths(frame: &HudFrame) -> Vec<f32> {
+    images(frame, HudImage::BarFillTile).iter().map(|r| r.w).collect()
+}
+
+#[test]
+fn the_bars_follow_the_value_in_two_halves() {
+    let hud = Hud::new();
+    let at = |health: f32| {
+        let state = HudState {
+            health,
+            armor: 0.0,
+            ..HudState::default()
+        };
+        fill_widths(&draw(&hud, (1280, 720), &state))
+    };
+    let full_half = 120.0 * HudMetrics::new(1280, 720).unwrap().scale;
+    assert!(at(0.0).is_empty(), "no fill at 0");
+    let w = at(50.0);
+    assert_eq!(w.len(), 1);
+    assert!((w[0] - full_half / 2.0).abs() < 0.01, "half of the first bar at a quarter of 200: {w:?}");
+    let w = at(100.0);
+    assert!((w[0] - full_half).abs() < 0.01 && w.len() == 1, "the first bar is full at half of the maximum");
+    let w = at(150.0);
+    assert_eq!(w.len(), 2, "the second bar starts over 100");
+    assert!((w[1] - full_half / 2.0).abs() < 0.01);
+    let w = at(200.0);
+    assert!((w[1] - full_half).abs() < 0.01, "both full at the maximum");
+}
+
+#[test]
+fn a_changed_number_shakes_and_then_settles() {
+    let mut hud = Hud::new();
+    let mut state = HudState::default();
+    hud.update(0.016, &state);
+    let still = draw(&hud, (1280, 720), &state);
+    state.health = 80.0;
+    hud.update(0.016, &state);
+    hud.update(0.016, &state);
+    let shaking = draw(&hud, (1280, 720), &state);
+    let digit_x = |f: &HudFrame| match f.cmds.iter().find(|c| matches!(c, HudCmd::Image { image: HudImage::NumberFont, .. })) {
+        Some(HudCmd::Image { rect, .. }) => (rect.x, rect.y),
+        _ => panic!("no digit"),
+    };
+    assert_ne!(digit_x(&still), digit_x(&shaking), "the number moved when it changed");
+    for _ in 0..200 {
+        hud.update(0.016, &state);
+    }
+    let settled = draw(&hud, (1280, 720), &state);
+    state.health = 80.0;
+    let again = draw(&hud, (1280, 720), &state);
+    assert_eq!(digit_x(&settled), digit_x(&again), "no shake without a change");
+}
+
+#[test]
+fn the_first_value_seen_does_not_shake() {
+    let mut hud = Hud::new();
+    let state = full_state();
+    hud.update(0.0, &state);
+    let a = draw(&hud, (1280, 720), &state);
+    hud.update(5.0, &state);
+    let b = draw(&hud, (1280, 720), &state);
+    assert_eq!(a, b);
+}
+
+#[test]
+fn a_damage_flash_draws_a_band_and_an_arrow_on_its_edge_and_fades() {
+    let mut hud = Hud::new();
+    let state = HudState::default();
+    hud.damage.hit(Edge::Left, 40.0);
+    let frame = draw(&hud, (1280, 720), &state);
+    let band = images(&frame, HudImage::DamageSide);
+    assert_eq!(band.len(), 1);
+    assert_eq!(band[0].x, 0.0, "the left band reaches the window's edge");
+    let m = HudMetrics::new(1280, 720).unwrap();
+    assert!((band[0].w - m.len(BAND_WIDTH)).abs() < 0.5 || band[0].w >= m.len(BAND_WIDTH));
+    assert_eq!(images(&frame, HudImage::ArrowSide).len(), 1);
+    let alpha = |f: &HudFrame| match f.cmds.iter().find(|c| matches!(c, HudCmd::Image { image: HudImage::DamageSide, .. })) {
+        Some(HudCmd::Image { tint, .. }) => tint.0[3],
+        _ => panic!(),
+    };
+    let a0 = alpha(&frame);
+    hud.update(0.5, &state);
+    let a1 = alpha(&draw(&hud, (1280, 720), &state));
+    assert!(a0 > a1 && a1 > 0.0, "{a0} {a1}");
+    hud.update(1.0, &state);
+    assert!(images(&draw(&hud, (1280, 720), &state), HudImage::DamageSide).is_empty());
+    // The right edge mirrors the picture.
+    hud.damage.hit(Edge::Right, 40.0);
+    let frame = draw(&hud, (1280, 720), &state);
+    let Some(HudCmd::Image { uv, .. }) = frame.cmds.iter().find(|c| matches!(c, HudCmd::Image { image: HudImage::DamageSide, .. })) else { panic!() };
+    assert!(uv[0] > uv[2], "mirrored: {uv:?}");
+}
+
+#[test]
+fn a_message_is_drawn_centred_in_its_box_and_hides_when_over() {
+    let mut hud = Hud::new();
+    let state = HudState::default();
+    hud.messages.say(Talker::Netricsa, "TTRS:1=Find three coins", 2.0);
+    hud.update(0.0, &state);
+    hud.update(0.5, &state);
+    let frame = draw(&hud, (1280, 720), &state);
+    let glyphs = count_of(&frame, HudImage::MessageFont);
+    assert_eq!(glyphs, 2 * "Find three coins".chars().filter(|c| *c != ' ').count(), "text and its shadow");
+    let xs: Vec<f32> = images(&frame, HudImage::MessageFont).iter().map(|r| r.x).collect();
+    let (lo, hi) = (xs.iter().cloned().fold(f32::MAX, f32::min), xs.iter().cloned().fold(f32::MIN, f32::max));
+    assert!(((lo + hi) / 2.0 - 640.0).abs() < 40.0, "centred on the window: {lo} {hi}");
+    hud.update(2.0, &state);
+    assert_eq!(count_of(&draw(&hud, (1280, 720), &state), HudImage::MessageFont), 0);
+}
+
+#[test]
+fn the_pickup_line_shows_name_and_amount() {
+    let mut hud = Hud::new();
+    let state = HudState::default();
+    hud.pickup.picked("Shells", 10);
+    hud.update(0.5, &state);
+    let frame = draw(&hud, (1280, 720), &state);
+    assert_eq!(count_of(&frame, HudImage::MessageFont), 2 * "Shells10".len(), "name, amount, and shadows");
+    // No text in the fallback font and none that owns a string: a warm frame allocates nothing.
+    assert!(frame.cmds.iter().all(|c| !matches!(c, HudCmd::Text { .. })));
+}
+
+#[test]
+fn without_fonts_counters_and_messages_use_the_fallback_text() {
+    let mut hud = Hud::new();
+    let state = full_state();
+    hud.messages.say(Talker::Player, "hello", 3.0);
+    hud.update(0.0, &state);
+    hud.update(0.5, &state);
+    let res = HudResources {
+        numbers: None,
+        messages: None,
+        image_size: &size_of,
+    };
+    let mut out = HudFrame::default();
+    hud.draw((1280, 720), &state, &res, &mut out);
+    let texts: Vec<String> = out
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            HudCmd::Text { text, .. } => Some(text.to_string()),
+            _ => None,
+        })
+        .collect();
+    for want in ["150", "80", "24", "3", "1200", "hello"] {
+        assert!(texts.iter().any(|t| t == want), "{want} in {texts:?}");
+    }
+}
+
+#[test]
+fn a_picture_that_did_not_load_is_not_drawn_and_the_rest_is() {
+    let hud = Hud::new();
+    let none = |image: HudImage| match image {
+        HudImage::Health => None,
+        other => size_of(other),
+    };
+    let numbers = font(HudImage::NumberFont, 8, 10, 9);
+    let res = HudResources {
+        numbers: Some(&numbers),
+        messages: None,
+        image_size: &none,
+    };
+    let mut out = HudFrame::default();
+    hud.draw((1280, 720), &full_state(), &res, &mut out);
+    assert_eq!(count_of(&out, HudImage::Health), 0);
+    assert_eq!(count_of(&out, HudImage::Armor), 1);
+}
+
+#[test]
+fn drawing_again_reuses_the_frame_and_allocates_no_more() {
+    let mut hud = Hud::new();
+    let state = full_state();
+    hud.messages.say(Talker::Player, "some words for a line", 30.0);
+    hud.damage.hit(Edge::Top, 20.0);
+    let numbers = font(HudImage::NumberFont, 8, 10, 9);
+    let messages = font(HudImage::MessageFont, 6, 8, 7);
+    let res = HudResources {
+        numbers: Some(&numbers),
+        messages: Some(&messages),
+        image_size: &size_of,
+    };
+    let mut out = HudFrame::default();
+    // Warm up: the message fades in, so the first frames hold fewer commands than the steady state.
+    for _ in 0..40 {
+        hud.update(0.016, &state);
+        hud.draw((1280, 720), &state, &res, &mut out);
+    }
+    let capacity = out.cmds.capacity();
+    assert!(out.cmds.len() <= MAX_COMMANDS, "{} commands exceed the budget of {MAX_COMMANDS}", out.cmds.len());
+    assert!(out.cmds.iter().all(|c| !matches!(c, HudCmd::Text { .. })), "bitmap text only: no owned strings");
+    for _ in 0..500 {
+        hud.update(0.016, &state);
+        hud.draw((1280, 720), &state, &res, &mut out);
+        assert_eq!(out.cmds.capacity(), capacity, "the frame does not keep growing");
+    }
+}
+
+#[test]
+fn reset_forgets_lines_flashes_and_shakes() {
+    let mut hud = Hud::new();
+    let state = full_state();
+    hud.messages.say(Talker::Player, "x", 3.0);
+    hud.pickup.picked("Health", 5);
+    hud.damage.hit(Edge::Top, 5.0);
+    hud.update(0.1, &state);
+    hud.reset();
+    let frame = draw(&hud, (1280, 720), &state);
+    assert_eq!(count_of(&frame, HudImage::MessageFont), 0);
+    assert_eq!(count_of(&frame, HudImage::DamageFlat), 0);
+}

@@ -264,6 +264,7 @@ fn shot(
             no_clips,
             eye: Some(eye),
             look: Some(look),
+            hud: None,
         },
     )
 }

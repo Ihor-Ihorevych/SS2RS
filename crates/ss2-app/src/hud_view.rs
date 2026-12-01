@@ -1,0 +1,321 @@
+//! The HUD of a level as the app runs it (T10-003): the `ss2_ui::hud::Hud`, its loaded assets and the frames it
+//! draws into, plus the glue from the game's own state to what the HUD shows.
+//!
+//! The flow, once per frame: [`HudView::update`] (in `App::advance`) ages the lines and flashes and starts the
+//! shake of a number that changed; [`HudView::build`] (in `App::redraw`) loads the assets the first time (and a
+//! crosshair the first time it is wanted), lays the HUD out for the window and fills [`HudView::frame`], the
+//! `UiFrame` the renderer draws over the world. Events reach the HUD through [`HudView::say`],
+//! [`HudView::picked`] and [`HudView::hit`].
+
+use ss2_game::items::ItemEffect;
+use ss2_game::weapon_data::AmmoKind;
+use ss2_render::{Renderer, UiFrame};
+use ss2_ui::hud::{AmmoIcon, Edge, Hud, HudFrame, HudState, Talker, edge_for};
+use ss2_ui::Canvas;
+use ss2_vfs::Vfs;
+
+use crate::hud_assets::HudAssets;
+
+/// The HUD, its assets and its frames.
+pub(crate) struct HudView {
+    hud: Hud,
+    assets: Option<HudAssets>,
+    frame: HudFrame,
+    ui: UiFrame,
+}
+
+impl HudView {
+    pub(crate) fn new() -> Self {
+        Self {
+            hud: Hud::new(),
+            assets: None,
+            frame: HudFrame::default(),
+            ui: UiFrame::new(),
+        }
+    }
+
+    /// A new level: forget every line, flash and shake.
+    pub(crate) fn reset(&mut self) {
+        self.hud.reset();
+    }
+
+    /// A script made someone say a line.
+    pub(crate) fn say(&mut self, talker: Talker, text: &str, stay: f32) {
+        self.hud.messages.say(talker, text, stay);
+    }
+
+    /// The player picked something up.
+    pub(crate) fn picked(&mut self, effect: &ItemEffect) {
+        if let Some((name, amount)) = pickup_label(effect) {
+            self.hud.pickup.picked(&name, amount);
+        }
+    }
+
+    /// The player was hurt: `amount` points from the direction `towards_source` in the player's own frame
+    /// (`x` right, `y` up, `z` ahead), or from none.
+    pub(crate) fn hit(&mut self, amount: f32, towards_source: Option<[f32; 3]>) {
+        let edge: Edge = edge_for(towards_source);
+        self.hud.damage.hit(edge, amount);
+    }
+
+    /// Advance the HUD by `dt` seconds with this frame's values.
+    pub(crate) fn update(&mut self, dt: f32, state: &HudState) {
+        self.hud.update(dt, state);
+    }
+
+    /// Lay the HUD out for a window of `window` pixels and fill [`HudView::frame`]; `renderer` and `vfs` are what
+    /// the assets load from the first time (and a crosshair the first time it is wanted). With no renderer the
+    /// frame stays empty.
+    pub(crate) fn build(
+        &mut self,
+        renderer: Option<&mut Renderer>,
+        vfs: Option<&dyn Vfs>,
+        window: (u32, u32),
+        state: &HudState,
+    ) {
+        self.frame.clear();
+        self.ui.clear();
+        let (Some(renderer), Some(vfs)) = (renderer, vfs) else {
+            return;
+        };
+        let assets = self
+            .assets
+            .get_or_insert_with(|| HudAssets::load(renderer, vfs));
+        if let Some(c) = state.crosshair
+            && state.visible
+            && assets.crosshair_loadable(c.index)
+        {
+            assets.ensure_crosshair(renderer, vfs, c.index);
+        }
+        let size_of = |image| assets.image_size(image);
+        let res = assets.resources(&size_of);
+        self.hud.draw(window, state, &res, &mut self.frame);
+        if let Some(canvas) = Canvas::fit(window.0, window.1) {
+            assets.fill_frame(&self.frame, &canvas, &mut self.ui);
+        }
+    }
+
+    /// The renderer's commands for this frame (empty when the HUD is hidden).
+    pub(crate) fn frame(&self) -> &UiFrame {
+        &self.ui
+    }
+}
+
+/// The icon of an ammunition kind.
+pub(crate) fn ammo_icon(kind: AmmoKind) -> AmmoIcon {
+    match kind {
+        AmmoKind::Bullets => AmmoIcon::Bullets,
+        AmmoKind::Shells => AmmoIcon::Shells,
+        AmmoKind::Rockets => AmmoIcon::Rockets,
+        AmmoKind::Grenades => AmmoIcon::Grenades,
+        AmmoKind::Plasma => AmmoIcon::Plasma,
+        AmmoKind::Klodovik => AmmoIcon::Klodovik,
+        AmmoKind::CannonBalls => AmmoIcon::CannonBalls,
+        AmmoKind::SeriousBombs => AmmoIcon::SeriousBomb,
+        AmmoKind::SniperBullets => AmmoIcon::SniperBullets,
+        AmmoKind::Napalm => AmmoIcon::Napalm,
+        AmmoKind::HandGrenades => AmmoIcon::HandGrenades,
+    }
+}
+
+/// The name and amount the "picked up" line shows for an effect; `None` for one that has no line (a treasure
+/// only adds score). **Chosen:** the names are the English words of the effect, not the items' own localized
+/// names (`docs/re/item-classes.md` leaves their source open).
+pub(crate) fn pickup_label(effect: &ItemEffect) -> Option<(String, i64)> {
+    Some(match effect {
+        ItemEffect::Health { amount, .. } => ("Health".to_owned(), amount.round() as i64),
+        ItemEffect::Armor { amount, .. } => ("Armor".to_owned(), amount.round() as i64),
+        ItemEffect::Treasure { .. } => return None,
+        ItemEffect::Life => ("Extra life".to_owned(), 0),
+        ItemEffect::PowerUp(index) => (index.hud_name().to_owned(), 0),
+        ItemEffect::Key => ("Key".to_owned(), 0),
+        ItemEffect::Ammo { kind, amount } => (ammo_name(*kind).to_owned(), i64::from(*amount)),
+        ItemEffect::Weapon { .. } => ("Weapon".to_owned(), 0),
+    })
+}
+
+fn ammo_name(kind: AmmoKind) -> &'static str {
+    match kind {
+        AmmoKind::Bullets => "Bullets",
+        AmmoKind::Shells => "Shells",
+        AmmoKind::Rockets => "Rockets",
+        AmmoKind::Grenades => "Grenades",
+        AmmoKind::Plasma => "Plasma",
+        AmmoKind::Klodovik => "Klodovik",
+        AmmoKind::CannonBalls => "Cannon balls",
+        AmmoKind::SeriousBombs => "Serious bomb",
+        AmmoKind::SniperBullets => "Sniper bullets",
+        AmmoKind::Napalm => "Napalm",
+        AmmoKind::HandGrenades => "Hand grenades",
+    }
+}
+
+/// A speaker of `ss2_game` as the HUD's talker.
+pub(crate) fn talker_of(speaker: ss2_game::entities::Speaker) -> Talker {
+    match speaker {
+        ss2_game::entities::Speaker::Netricsa => Talker::Netricsa,
+        ss2_game::entities::Speaker::Player => Talker::Player,
+        ss2_game::entities::Speaker::Puppet => Talker::Puppet,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ss2_format_ep::ParamValue;
+    use ss2_format_rsc::ResourceDatabase;
+    use ss2_vfs::VfsPath;
+
+    fn pair(value: &ParamValue) -> Option<(f32, f32)> {
+        let o = value.as_object()?;
+        Some((
+            o.find("1")?.as_f64()? as f32,
+            o.find("2")?.as_f64()? as f32,
+        ))
+    }
+
+    /// The layout numbers of `ss2_ui::hud` are those of the install's `Databases/HudParams.rsc` (the spec,
+    /// `docs/re/hud-classes-params.md`, and the file agree; this checks the file, not the spec).
+    #[test]
+    fn the_hud_positions_are_those_of_hudparams_rsc() {
+        let dir = ss2_testkit::require_game_data!();
+        let game = crate::level_session::GameData::open(&dir).expect("the install mounts");
+        let path = VfsPath::new("content/serioussam2/databases/hudparams.rsc").unwrap();
+        let db = ResourceDatabase::from_bytes(&game.vfs().read(&path).unwrap()).unwrap();
+        let entries = db
+            .root
+            .get("CHudElementsParamsDatabase", "1")
+            .and_then(ParamValue::as_list)
+            .expect("the list of 44 entries");
+        assert_eq!(entries.len(), 44);
+        for (class, want) in ss2_ui::hud::element_positions() {
+            let entry = entries
+                .iter()
+                .filter_map(ParamValue::as_object)
+                .find(|o| o.class == class)
+                .unwrap_or_else(|| panic!("no entry of class {class}"));
+            let at = entry
+                .get("SHudElementParams", "1")
+                .and_then(pair)
+                .unwrap_or_else(|| panic!("{class} has no position"));
+            assert_eq!(at, want, "{class}");
+        }
+        // The ammunition entry: icon 40 left and 20 above the position, right aligned (2), stretch 0.2.
+        let ammo = entries
+            .iter()
+            .filter_map(ParamValue::as_object)
+            .find(|o| o.class == "SRightAmmoHudElementParams")
+            .unwrap();
+        assert_eq!(
+            ammo.get("SAmmoHudElementParams", "1").and_then(pair),
+            Some((-40.0, -20.0))
+        );
+        assert_eq!(
+            ammo.get("SAmmoHudElementParams", "ahep_haHorizontalAlign")
+                .and_then(ParamValue::as_i64),
+            Some(2)
+        );
+    }
+
+    /// Every picture and both fonts the HUD names are in the install and decode.
+    #[test]
+    fn the_hud_assets_load_from_the_install() {
+        let dir = ss2_testkit::require_game_data!();
+        let game = crate::level_session::GameData::open(&dir).expect("the install mounts");
+        let mut renderer = match Renderer::new_offscreen((64, 64)) {
+            Ok(r) => r,
+            Err(ss2_render::RenderError::NoAdapter(reason)) => {
+                eprintln!("SKIPPED (no GPU adapter): {reason}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let mut assets = HudAssets::load(&mut renderer, game.vfs());
+        assert!(assets.numbers.is_some() && assets.messages.is_some(), "both fonts");
+        use ss2_ui::hud::HudImage as I;
+        for image in [
+            I::Health,
+            I::Armor,
+            I::Lives,
+            I::BarFillTile,
+            I::BarFillCorner,
+            I::BarTile,
+            I::BarCorner,
+            I::DamageSide,
+            I::DamageFlat,
+            I::ArrowSide,
+            I::ArrowFlat,
+            I::NumberFont,
+            I::MessageFont,
+        ] {
+            assert!(assets.image_size(image).is_some(), "{image:?}");
+        }
+        for icon in AmmoIcon::ALL {
+            assert!(assets.image_size(I::Ammo(icon)).is_some(), "{icon:?}");
+        }
+        // The damage band is 16 by 64 and its turned copy 64 by 16.
+        assert_eq!(assets.image_size(I::DamageSide), Some((16, 64)));
+        assert_eq!(assets.image_size(I::DamageFlat), Some((64, 16)));
+        assert!(assets.crosshair_loadable(0));
+        assets.ensure_crosshair(&mut renderer, game.vfs(), 0);
+        assert!(assets.image_size(I::Crosshair(0)).is_some());
+    }
+
+    /// The cost of a full HUD frame with the real pictures and fonts: draw calls (consecutive commands on one
+    /// picture are one call), commands, and that a warm frame needs no growth of its buffers.
+    #[test]
+    fn a_full_hud_frame_is_a_few_draw_calls_and_does_not_grow() {
+        use ss2_ui::hud::{AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE};
+        let dir = ss2_testkit::require_game_data!();
+        let game = crate::level_session::GameData::open(&dir).expect("the install mounts");
+        let mut renderer = match Renderer::new_offscreen((1280, 720)) {
+            Ok(r) => r,
+            Err(ss2_render::RenderError::NoAdapter(reason)) => {
+                eprintln!("SKIPPED (no GPU adapter): {reason}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let state = HudState {
+            health: 150.0,
+            armor: 60.0,
+            ammo: Some(AmmoShown {
+                icon: AmmoIcon::Rockets,
+                count: Some(24),
+            }),
+            lives: Some(3),
+            score: Some(12_500),
+            crosshair: Some(CrosshairShown {
+                index: 0,
+                size: DEFAULT_CROSSHAIR_SIZE,
+                color: ss2_ui::Color([1.0; 4]),
+            }),
+            ..HudState::default()
+        };
+        let mut view = HudView::new();
+        view.say(Talker::Netricsa, "TTRS:1=A line of the level's script that wraps over two lines of the box.", 60.0);
+        view.hit(30.0, Some([-1.0, 0.0, 0.0]));
+        view.update(0.0, &state);
+        view.update(0.5, &state);
+        view.build(Some(&mut renderer), Some(game.vfs()), (1280, 720), &state);
+        let commands = view.frame().commands().len();
+        let canvas = Canvas::fit(1280, 720).unwrap();
+        let calls = view
+            .frame()
+            .draw_call_count(&canvas, (1280, 720), &|h| renderer.image_size(h));
+        eprintln!("HUD frame: {commands} commands, {calls} draw calls");
+        assert!(commands > 100 && commands <= 400, "{commands}");
+        assert!(calls <= 60, "{calls} draw calls");
+        let capacity = view.frame.cmds.capacity();
+        let started = std::time::Instant::now();
+        for _ in 0..2000 {
+            view.update(0.016, &state);
+            view.build(Some(&mut renderer), Some(game.vfs()), (1280, 720), &state);
+        }
+        eprintln!(
+            "HUD update + build: {:.1} us per frame (CPU, includes the move into renderer commands)",
+            started.elapsed().as_secs_f64() * 1e6 / 2000.0
+        );
+        assert_eq!(view.frame.cmds.capacity(), capacity, "the HUD frame does not grow");
+    }
+}

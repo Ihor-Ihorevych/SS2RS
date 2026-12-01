@@ -1,0 +1,282 @@
+//! The HUD's pictures and fonts, loaded through the VFS and uploaded to the renderer (T10-003).
+//!
+//! `ss2-ui`'s HUD names a picture by its role ([`HudImage`]); this module knows which of the install's textures
+//! that is, decodes it (`ss2_format_tex`), uploads it (`Renderer::create_image`) and remembers its size, and
+//! turns the HUD's pixel-space frame into the renderer's own `UiFrame`. Nothing here runs per frame except
+//! [`HudAssets::fill_frame`], which allocates nothing once the frame has its capacity: every file is read once, in
+//! [`HudAssets::load`] (and [`HudAssets::ensure_crosshair`], the first frame a crosshair is wanted).
+//!
+//! A texture that cannot be read or decoded is logged and left out: the HUD skips what it has no size for, so a
+//! missing file never stops the frame.
+
+use std::collections::HashMap;
+
+use ss2_format_fnt::Font;
+use ss2_format_rsc::ResourceDatabase;
+use ss2_format_tex::Texture;
+use ss2_render::{ImageHandle, ImageRgba8, Renderer, UiFrame, push_hud_frame};
+use ss2_ui::hud::{AmmoIcon, BitmapFont, GlyphRect, HudFrame, HudImage, HudResources};
+use ss2_ui::Canvas;
+use ss2_vfs::{Vfs, VfsPath};
+
+const HUD: &str = "content/serioussam2/textures/interface/hud";
+const AMMO: &str = "content/serioussam2/textures/interface/ammoicons";
+const NUMBER_FONT: &str = "content/serioussam2/fonts/seriouszurich_hd.fnt";
+const MESSAGE_FONT: &str = "content/serioussam2/fonts/seriousverdana_hd.fnt";
+const CROSSHAIRS: &str = "content/serioussam2/databases/playercrosshairs.rsc";
+
+/// The texture file of an ammunition icon (`AmmoIndex` caption, blanks as underscores).
+fn ammo_file(icon: AmmoIcon) -> &'static str {
+    match icon {
+        AmmoIcon::Bullets => "bullets",
+        AmmoIcon::Shells => "shells",
+        AmmoIcon::Rockets => "rockets",
+        AmmoIcon::Grenades => "grenades",
+        AmmoIcon::Plasma => "plasma",
+        AmmoIcon::Klodovik => "klodovik",
+        AmmoIcon::CannonBalls => "cannon_balls",
+        AmmoIcon::SeriousBomb => "serious_bomb",
+        AmmoIcon::SniperBullets => "sniper_bullets",
+        AmmoIcon::Napalm => "napalm",
+        AmmoIcon::HandGrenades => "hand_grenades",
+        AmmoIcon::Blades => "blades",
+    }
+}
+
+/// Decode a `.tex` of the install to RGBA8.
+fn read_texture(vfs: &dyn Vfs, path: &str) -> Result<ImageRgba8, String> {
+    let vpath = VfsPath::new(path).map_err(|e| format!("{path}: {e}"))?;
+    let bytes = vfs.read(&vpath).map_err(|e| format!("{path}: {e}"))?;
+    let tex = Texture::from_bytes(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    to_image(&tex)
+}
+
+fn to_image(tex: &Texture) -> Result<ImageRgba8, String> {
+    let rgba = tex.decode_level(0).map_err(|e| e.to_string())?;
+    Ok(ImageRgba8 {
+        width: rgba.width,
+        height: rgba.height,
+        pixels: rgba.pixels,
+    })
+}
+
+/// `image` with rows and columns swapped: pixel `(x, y)` goes to `(y, x)`.
+pub(crate) fn transpose(image: &ImageRgba8) -> ImageRgba8 {
+    let (w, h) = (image.width as usize, image.height as usize);
+    let mut pixels = vec![0u8; image.pixels.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let from = (y * w + x) * 4;
+            let to = (x * h + y) * 4;
+            pixels[to..to + 4].copy_from_slice(&image.pixels[from..from + 4]);
+        }
+    }
+    ImageRgba8 {
+        width: image.height,
+        height: image.width,
+        pixels,
+    }
+}
+
+/// Make a [`BitmapFont`] of a `.fnt` file and upload its atlas as `role`.
+fn load_font(
+    renderer: &mut Renderer,
+    vfs: &dyn Vfs,
+    path: &str,
+    role: HudImage,
+) -> Result<(BitmapFont, ImageHandle, (u32, u32)), String> {
+    let vpath = VfsPath::new(path).map_err(|e| format!("{path}: {e}"))?;
+    let bytes = vfs.read(&vpath).map_err(|e| format!("{path}: {e}"))?;
+    let font = Font::from_bytes(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    let atlas = to_image(&font.atlas)?;
+    let size = (atlas.width, atlas.height);
+    let handle = renderer.create_image(&atlas).map_err(|e| e.to_string())?;
+    let glyphs = font
+        .glyphs
+        .iter()
+        .map(|g| GlyphRect {
+            x: g.x,
+            y: g.y,
+            w: g.width,
+            h: g.height,
+            x_offset: g.x_offset,
+            advance: g.advance,
+        })
+        .collect();
+    let bitmap = BitmapFont::new(role, size, glyphs, font.code_table.clone(), font.line_height)
+        .ok_or_else(|| format!("{path}: no glyphs"))?;
+    Ok((bitmap, handle, size))
+}
+
+/// The HUD's loaded pictures and fonts.
+pub(crate) struct HudAssets {
+    images: HashMap<HudImage, (ImageHandle, (u32, u32))>,
+    /// The counters' font.
+    pub(crate) numbers: Option<BitmapFont>,
+    /// The messages' font.
+    pub(crate) messages: Option<BitmapFont>,
+    /// The 20 crosshair files of `PlayerCrosshairs.rsc`, in order.
+    crosshair_files: Vec<String>,
+}
+
+impl HudAssets {
+    /// Load every picture and both fonts the HUD uses (everything but the crosshairs, which load when wanted).
+    pub(crate) fn load(renderer: &mut Renderer, vfs: &dyn Vfs) -> Self {
+        let mut assets = Self {
+            images: HashMap::new(),
+            numbers: None,
+            messages: None,
+            crosshair_files: crosshair_files(vfs),
+        };
+        let hud = |name: &str| format!("{HUD}/{name}.tex");
+        let simple = [
+            (HudImage::Health, hud("health")),
+            (HudImage::Armor, hud("armor")),
+            (HudImage::Lives, hud("sam_life")),
+            (HudImage::BarFillTile, hud("barfilltile")),
+            (HudImage::BarFillCorner, hud("barfillcorner")),
+            (HudImage::BarTile, hud("bartile")),
+            (HudImage::BarCorner, hud("barcorner")),
+        ];
+        for (role, path) in simple {
+            assets.add_texture(renderer, vfs, role, &path);
+        }
+        for icon in AmmoIcon::ALL {
+            let path = format!("{AMMO}/{}.tex", ammo_file(icon));
+            assets.add_texture(renderer, vfs, HudImage::Ammo(icon), &path);
+        }
+        // The damage band and arrow: the file as it is (left and right edges) and turned a quarter (top and
+        // bottom), because the renderer draws no rotated pictures.
+        for (side, flat, name) in [
+            (HudImage::DamageSide, HudImage::DamageFlat, "damage"),
+            (HudImage::ArrowSide, HudImage::ArrowFlat, "damagedirection"),
+        ] {
+            match read_texture(vfs, &hud(name)) {
+                Ok(image) => {
+                    assets.add_image(renderer, side, &image);
+                    assets.add_image(renderer, flat, &transpose(&image));
+                }
+                Err(e) => tracing::warn!("HUD picture not loaded: {e}"),
+            }
+        }
+        for (path, role, slot) in [
+            (NUMBER_FONT, HudImage::NumberFont, true),
+            (MESSAGE_FONT, HudImage::MessageFont, false),
+        ] {
+            match load_font(renderer, vfs, path, role) {
+                Ok((font, handle, size)) => {
+                    assets.images.insert(role, (handle, size));
+                    if slot {
+                        assets.numbers = Some(font);
+                    } else {
+                        assets.messages = Some(font);
+                    }
+                }
+                Err(e) => tracing::warn!("HUD font not loaded, the fallback text is used: {e}"),
+            }
+        }
+        tracing::info!(
+            images = assets.images.len(),
+            numbers = assets.numbers.is_some(),
+            messages = assets.messages.is_some(),
+            crosshairs = assets.crosshair_files.len(),
+            "HUD assets loaded"
+        );
+        assets
+    }
+
+    fn add_texture(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs, role: HudImage, path: &str) {
+        match read_texture(vfs, path) {
+            Ok(image) => self.add_image(renderer, role, &image),
+            Err(e) => tracing::warn!("HUD picture not loaded: {e}"),
+        }
+    }
+
+    fn add_image(&mut self, renderer: &mut Renderer, role: HudImage, image: &ImageRgba8) {
+        match renderer.create_image(image) {
+            Ok(handle) => {
+                self.images
+                    .insert(role, (handle, (image.width, image.height)));
+            }
+            Err(e) => tracing::warn!(error = %e, "HUD picture not uploaded"),
+        }
+    }
+
+    /// Load crosshair number `index` if it is not yet (a file that cannot be read is logged once and left out).
+    pub(crate) fn ensure_crosshair(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs, index: u8) {
+        let role = HudImage::Crosshair(index);
+        if self.images.contains_key(&role) {
+            return;
+        }
+        let Some(path) = self.crosshair_files.get(usize::from(index)).cloned() else {
+            return;
+        };
+        // Insert a placeholder-less marker by trying once: on failure the key stays absent and the next frame
+        // would try again, so remember the failure by an empty path.
+        match read_texture(vfs, &path) {
+            Ok(image) => self.add_image(renderer, role, &image),
+            Err(e) => {
+                tracing::warn!("crosshair {index} not loaded: {e}");
+                self.crosshair_files[usize::from(index)].clear();
+            }
+        }
+    }
+
+    /// Whether crosshair `index` could still be loaded (it has a file that has not failed).
+    pub(crate) fn crosshair_loadable(&self, index: u8) -> bool {
+        self.crosshair_files
+            .get(usize::from(index))
+            .is_some_and(|p| !p.is_empty())
+    }
+
+    /// The size in texels of a picture; `None` when it did not load.
+    pub(crate) fn image_size(&self, image: HudImage) -> Option<(u32, u32)> {
+        self.images.get(&image).map(|(_, size)| *size)
+    }
+
+    /// The HUD's view of the assets, to hand to `Hud::draw` with `size_of` as the size lookup.
+    pub(crate) fn resources<'a>(
+        &'a self,
+        size_of: &'a dyn Fn(HudImage) -> Option<(u32, u32)>,
+    ) -> HudResources<'a> {
+        HudResources {
+            numbers: self.numbers.as_ref(),
+            messages: self.messages.as_ref(),
+            image_size: size_of,
+        }
+    }
+
+    /// Turn the HUD's frame (window pixels) into the renderer's commands (canvas units), appending to `out`.
+    /// A command whose picture did not load is skipped.
+    pub(crate) fn fill_frame(&self, hud: &HudFrame, canvas: &Canvas, out: &mut UiFrame) {
+        push_hud_frame(
+            hud,
+            canvas,
+            &|image| self.images.get(&image).map(|(handle, _)| *handle),
+            out,
+        );
+    }
+}
+
+/// The 20 crosshair texture paths of `PlayerCrosshairs.rsc`, in the order the file lists them (empty when it
+/// cannot be read).
+fn crosshair_files(vfs: &dyn Vfs) -> Vec<String> {
+    let Ok(path) = VfsPath::new(CROSSHAIRS) else {
+        return Vec::new();
+    };
+    let Ok(bytes) = vfs.read(&path) else {
+        return Vec::new();
+    };
+    match ResourceDatabase::from_bytes(&bytes) {
+        Ok(db) => db
+            .referenced_files()
+            .into_iter()
+            .filter(|f| f.to_ascii_lowercase().ends_with(".tex"))
+            .map(str::to_owned)
+            .collect(),
+        Err(e) => {
+            tracing::warn!(error = %e, "PlayerCrosshairs.rsc not read");
+            Vec::new()
+        }
+    }
+}

@@ -271,25 +271,16 @@ impl Loading {
 
 const HINT: Color = Color([0.85, 0.85, 0.9, 1.0]);
 
-/// The line of help over the game (the level, the mode and the keys), plus a minimal gameplay
-/// HUD (T09-006): the player's current health and armour, the current weapon's ammunition count
-/// when `ammo` names one, a score line (T09-050, `ss2_game::play::PlaySession::game_mode`'s own
-/// `score()`) and a lives counter (T09-054, the same `game_mode`'s `lives_left()`; `None` while
-/// the mode plays without lives), a power-ups line (T09-049, `ss2_game::play::PlaySession::
-/// active_power_ups`: one `NAME Ns` entry per active power-up, empty line when none are active —
-/// `power_ups` is already that call's own result, this function draws it and does not touch the
-/// session), and a "YOU DIED" line while `just_died` (cosmetic only — the respawn has already
-/// happened by the time this is drawn, `ss2_game::play::PlaySession::just_died`).
-#[allow(clippy::too_many_arguments)]
+/// The developer text over the game: the line of help (the level, the mode and the keys), the power-ups line
+/// (T09-049, `ss2_game::play::PlaySession::active_power_ups`: one `NAME Ns` entry per active power-up, nothing
+/// when none are active; T09-060 replaces it with icons), a "YOU DIED" line while `just_died` (cosmetic only: the
+/// respawn has already happened by the time this is drawn, `ss2_game::play::PlaySession::just_died`) and a
+/// "LEVEL COMPLETE" line during the exit hold (T09-025b). Health, armour, ammunition, lives and score are the
+/// HUD's own (T10-003, `ss2_ui::hud`), drawn as the original draws them.
 pub(crate) fn draw_hud(
     out: &mut DrawList,
     level: &str,
     flying: bool,
-    health: f32,
-    armor: f32,
-    ammo: Option<(&str, u32)>,
-    score: i64,
-    lives: Option<u32>,
     power_ups: &[(&str, f32)],
     just_died: bool,
     level_complete: bool,
@@ -308,27 +299,9 @@ pub(crate) fn draw_hud(
         color: HINT,
         align: TextAlign::Left,
     });
-    let mut vitals = match ammo {
-        Some((kind, count)) => format!("HEALTH {health:.0}   ARMOR {armor:.0}   {kind} {count}"),
-        None => format!("HEALTH {health:.0}   ARMOR {armor:.0}"),
-    };
-    vitals.push_str(&format!("   SCORE {score}"));
-    if let Some(lives) = lives {
-        vitals.push_str(&format!("   LIVES {lives}"));
-    }
-    out.texts.push(TextRun {
-        pos: Vec2 {
-            x: 24.0,
-            y: CANVAS_H - 96.0,
-        },
-        text: Cow::Owned(vitals),
-        size: 30.0,
-        color: theme::TEXT,
-        align: TextAlign::Left,
-    });
     // T09-049: one "NAME Ns" entry per active power-up (`docs/re/hud-classes-simple.md`'s own
     // `CPowerUpHudElement`: "the remaining seconds as text") — nothing drawn while none are
-    // active, same convention as the lives counter above.
+    // active.
     if !power_ups.is_empty() {
         let line = power_ups
             .iter()
@@ -453,227 +426,64 @@ mod tests {
     }
 
     #[test]
-    fn the_hud_names_the_level_and_the_mode() {
+    fn the_debug_text_names_the_level_and_the_mode() {
         let mut list = DrawList::default();
-        draw_hud(
-            &mut list,
-            "Jungle",
-            true,
-            100.0,
-            0.0,
-            None,
-            0,
-            None,
-            &[],
-            false,
-            false,
-        );
+        draw_hud(&mut list, "Jungle", true, &[], false, false);
         assert!(list.texts[0].text.contains("Jungle") && list.texts[0].text.contains("FLY"));
-        draw_hud(
-            &mut list,
-            "Jungle",
-            false,
-            100.0,
-            0.0,
-            None,
-            0,
-            None,
-            &[],
-            false,
-            false,
-        );
-        assert_eq!(list.texts.len(), 2, "cleared first, plus the vitals line");
+        draw_hud(&mut list, "Jungle", false, &[], false, false);
+        assert_eq!(list.texts.len(), 1, "cleared first, the help line only");
         assert!(list.texts[0].text.contains("WALK"));
     }
 
     #[test]
-    fn the_hud_shows_health_armor_and_ammo_and_a_death_message_when_asked() {
+    fn the_debug_text_has_no_vitals_the_hud_draws_them() {
         let mut list = DrawList::default();
-        draw_hud(
-            &mut list,
-            "Jungle",
-            false,
-            83.0,
-            17.0,
-            Some(("ROCKETS", 12)),
-            0,
-            None,
-            &[],
-            false,
-            false,
-        );
-        let vitals = &list.texts[1].text;
+        draw_hud(&mut list, "Jungle", false, &[], false, false);
         assert!(
-            vitals.contains("83")
-                && vitals.contains("17")
-                && vitals.contains("ROCKETS")
-                && vitals.contains("12")
-        );
-        assert_eq!(list.texts.len(), 2, "no death message yet");
-
-        draw_hud(
-            &mut list,
-            "Jungle",
-            false,
-            0.0,
-            0.0,
-            None,
-            0,
-            None,
-            &[],
-            true,
-            false,
-        );
-        assert!(
-            list.texts.iter().any(|t| t.text == "YOU DIED"),
-            "a death message is drawn while just_died"
+            list.texts
+                .iter()
+                .all(|t| !t.text.contains("HEALTH") && !t.text.contains("ARMOR")),
+            "health and armour are drawn by `ss2_ui::hud`"
         );
     }
 
-    /// T09-054: the HUD's lives counter, from `PlaySession::game_mode().lives_left()`.
     #[test]
-    fn the_hud_shows_a_lives_count_when_the_mode_tracks_one() {
+    fn a_death_message_is_drawn_while_just_died() {
         let mut list = DrawList::default();
-        draw_hud(
-            &mut list,
-            "Jungle",
-            false,
-            100.0,
-            0.0,
-            None,
-            0,
-            Some(2),
-            &[],
-            false,
-            false,
-        );
-        let vitals = &list.texts[1].text;
-        assert!(vitals.contains("LIVES") && vitals.contains('2'), "{vitals}");
-
-        draw_hud(
-            &mut list,
-            "Jungle",
-            false,
-            100.0,
-            0.0,
-            None,
-            0,
-            None,
-            &[],
-            false,
-            false,
-        );
-        let vitals = &list.texts[1].text;
-        assert!(
-            !vitals.contains("LIVES"),
-            "no lives line without a count: {vitals}"
-        );
+        draw_hud(&mut list, "Jungle", false, &[], true, false);
+        assert!(list.texts.iter().any(|t| t.text == "YOU DIED"));
+        draw_hud(&mut list, "Jungle", false, &[], false, false);
+        assert!(!list.texts.iter().any(|t| t.text == "YOU DIED"));
     }
 
-    /// T09-050: the HUD's score line, from `PlaySession::game_mode().score()`.
+    /// T09-049: the power-up line, from `PlaySession::active_power_ups`.
     #[test]
-    fn the_hud_shows_the_score() {
+    fn the_debug_text_shows_active_power_ups_with_seconds_left() {
         let mut list = DrawList::default();
         draw_hud(
             &mut list,
             "Jungle",
             false,
-            100.0,
-            0.0,
-            None,
-            12_345,
-            None,
-            &[],
-            false,
-            false,
-        );
-        let vitals = &list.texts[1].text;
-        assert!(
-            vitals.contains("SCORE") && vitals.contains("12345"),
-            "{vitals}"
-        );
-    }
-
-    /// T09-049: the HUD's power-up line, from `PlaySession::active_power_ups`.
-    #[test]
-    fn the_hud_shows_active_power_ups_with_seconds_left() {
-        let mut list = DrawList::default();
-        draw_hud(
-            &mut list,
-            "Jungle",
-            false,
-            100.0,
-            0.0,
-            None,
-            0,
-            None,
             &[("SPEED", 42.4), ("INVULNERABILITY", 7.9)],
             false,
             false,
         );
-        let line = &list.texts[2].text;
+        let line = &list.texts[1].text;
         assert!(
             line.contains("SPEED") && line.contains("42s") && line.contains("INVULNERABILITY"),
             "{line}"
         );
-
-        draw_hud(
-            &mut list,
-            "Jungle",
-            false,
-            100.0,
-            0.0,
-            None,
-            0,
-            None,
-            &[],
-            false,
-            false,
-        );
-        assert_eq!(
-            list.texts.len(),
-            2,
-            "no power-up line at all when none are active"
-        );
+        draw_hud(&mut list, "Jungle", false, &[], false, false);
+        assert_eq!(list.texts.len(), 1, "no power-up line when none are active");
     }
 
     /// T09-025b: the "LEVEL COMPLETE" message while the exit-trigger hold runs.
     #[test]
-    fn the_hud_shows_a_level_complete_message_when_asked() {
+    fn a_level_complete_message_is_drawn_when_asked() {
         let mut list = DrawList::default();
-        draw_hud(
-            &mut list,
-            "Jungle",
-            false,
-            100.0,
-            0.0,
-            None,
-            0,
-            None,
-            &[],
-            false,
-            true,
-        );
-        assert!(
-            list.texts.iter().any(|t| t.text == "LEVEL COMPLETE"),
-            "a level-complete message is drawn while level_complete"
-        );
-        draw_hud(
-            &mut list,
-            "Jungle",
-            false,
-            100.0,
-            0.0,
-            None,
-            0,
-            None,
-            &[],
-            false,
-            false,
-        );
-        assert!(
-            !list.texts.iter().any(|t| t.text == "LEVEL COMPLETE"),
-            "no level-complete message without it"
-        );
+        draw_hud(&mut list, "Jungle", false, &[], false, true);
+        assert!(list.texts.iter().any(|t| t.text == "LEVEL COMPLETE"));
+        draw_hud(&mut list, "Jungle", false, &[], false, false);
+        assert!(!list.texts.iter().any(|t| t.text == "LEVEL COMPLETE"));
     }
 }
