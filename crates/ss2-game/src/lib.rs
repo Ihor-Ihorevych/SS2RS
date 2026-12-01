@@ -9,6 +9,7 @@ pub mod aim;
 pub mod attack_run;
 pub mod behavior;
 pub mod brain;
+pub mod camera_shot;
 pub mod campaign;
 pub mod cheats;
 pub mod damage;

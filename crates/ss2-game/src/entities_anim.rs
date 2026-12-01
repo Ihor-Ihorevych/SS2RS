@@ -49,10 +49,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ss2_sim::{EntityId, Record, SpawnReport, ThinkQueue, due_tick_after};
+use ss2_format_ans::Animation;
+use ss2_sim::{EntityId, Record, SpawnReport, ThinkQueue, Transform, due_tick_after};
 use ss2_vfs::Vfs;
 
 use super::{GameplayWorld, MemberKey, TRIGGER_TICK_HZ};
+use crate::camera_shot::{CameraDefaults, CameraShot, sample_camera};
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::model_clips::{ModelClips, SetCache};
 use crate::triggers::GameEvent;
@@ -75,6 +77,9 @@ const THINK_CAMERA_END: u32 = 3;
 
 /// The event a camera raises when it leaves the playing state.
 const EVENT_CAMERA_FINISHED: &str = "AnimationFinished";
+/// The event a user break raises (`UserBreak1`/`UserBreak2`; the original raises two events, only
+/// this one is named in the scripts' data).
+const EVENT_CAMERA_USER_BREAK: &str = "UserBreak";
 
 const STATIC_MODEL_CLASS: &str = "CStaticModelEntity";
 const CAMERA_CLASS: &str = "SCameraEntity";
@@ -114,6 +119,21 @@ pub enum CameraState {
     Idle,
     /// Playing its animation.
     Playing,
+}
+
+/// The world's current camera (see [`GameplayWorld::current_camera`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CurrentCamera {
+    /// The camera entity.
+    pub entity: EntityId,
+    /// The macro tick its clip started at: `GameplayWorld::macro_tick_seconds` of it is the
+    /// clip's time 0.
+    pub started_tick: u64,
+    /// Whether the clip it plays is one of its animations (else it shows nothing: the clip
+    /// "can't be found" in the original and the camera plays out its wait).
+    pub clip_known: bool,
+    /// Whether a user break stops it (`EnableUserBreak`).
+    pub user_break: bool,
 }
 
 /// What [`GameplayWorld::resolve_animation_lengths`] did.
@@ -167,6 +187,16 @@ struct Camera {
     /// The clip the current play asked for.
     asked: String,
     user_break: bool,
+    /// The camera's own animations (T09-107), sampled by [`GameplayWorld::camera_shot`].
+    animations: Arc<[Animation]>,
+    /// What the shot falls back to and how the path is composed.
+    defaults: CameraDefaults,
+    /// The macro tick the current play started its clip at (`MovingStarted`), and which of
+    /// `animations` it plays.
+    started_tick: u64,
+    playing_clip: Option<usize>,
+    /// `en_bLastCameraInterrupted`: a user break cut the last play short.
+    interrupted: bool,
 }
 
 /// The state of the animation commands in one [`GameplayWorld`].
@@ -185,6 +215,9 @@ pub(super) struct MacroAnims {
     /// `en_idLatentAnim`: the clip the pending think removes when it fires.
     latent_clip: BTreeMap<EntityId, String>,
     cameras: BTreeMap<EntityId, Camera>,
+    /// The world's current camera (`CWorldInfoEntity`'s handle): set when a camera starts playing,
+    /// cleared when that camera stops.
+    current_camera: Option<EntityId>,
     report: AnimationReport,
     /// What the last [`GameplayWorld::resolve_animation_lengths`] did.
     lengths: AnimationLengths,
@@ -224,6 +257,29 @@ impl GameplayWorld {
                             Some(ss2_sim::RecordValue::Text(t)) => t.clone(),
                             _ => String::new(),
                         };
+                    let flag = |n: &str| {
+                        matches!(
+                            record.find(&MemberKey::named("SCameraProperties", n)),
+                            Some(ss2_sim::RecordValue::Int(v)) if *v != 0
+                        )
+                    };
+                    let number = |n: &str, default: f32| match record
+                        .find(&MemberKey::named("SCameraProperties", n))
+                    {
+                        Some(ss2_sim::RecordValue::Float(v)) if v.is_finite() => *v as f32,
+                        Some(ss2_sim::RecordValue::Int(v)) => *v as f32,
+                        _ => default,
+                    };
+                    let defaults = CameraDefaults {
+                        placement: self
+                            .model
+                            .world_transform(id)
+                            .unwrap_or(Transform::IDENTITY),
+                        relative: flag("3"),
+                        use_target: flag("6"),
+                        fov: number("4", 90.0),
+                        aspect: number("7", 16.0 / 9.0),
+                    };
                     self.anims.cameras.insert(
                         id,
                         Camera {
@@ -232,6 +288,11 @@ impl GameplayWorld {
                             state: CameraState::Idle,
                             asked: String::new(),
                             user_break: true,
+                            animations: Arc::from(Vec::new()),
+                            defaults,
+                            started_tick: 0,
+                            playing_clip: None,
+                            interrupted: false,
                         },
                     );
                 }
@@ -256,6 +317,7 @@ impl GameplayWorld {
                 continue;
             };
             if let Some(camera) = self.anims.cameras.get_mut(&id) {
+                camera.animations = set.animations.iter().cloned().collect();
                 camera.clips = Some(
                     set.animations
                         .iter()
@@ -337,6 +399,40 @@ impl GameplayWorld {
     pub fn set_camera_clips(&mut self, id: EntityId, clips: Vec<(String, f32)>) {
         if let Some(camera) = self.anims.cameras.get_mut(&id) {
             camera.clips = Some(clips);
+        }
+    }
+
+    /// Give camera `id` its animations (the clips' lengths follow from them): what the world
+    /// bytes give at [`Self::spawn_level`] ([`Self::set_camera_clips`] sets the lengths alone).
+    pub fn set_camera_animations(&mut self, id: EntityId, animations: Vec<Animation>) {
+        let clips: Vec<(String, f32)> = animations
+            .iter()
+            .map(|a| {
+                let frames = (i64::from(a.last_frame) - i64::from(a.first_frame) + 1).max(0);
+                (a.name.clone(), frames as f32 * a.seconds_per_frame)
+            })
+            .collect();
+        if let Some(camera) = self.anims.cameras.get_mut(&id) {
+            camera.animations = animations.into();
+            camera.clips = Some(clips);
+        }
+    }
+
+    /// Start camera `id` on `clip` as a script's `PlayAnimWait` does, without the script's wait
+    /// (for tests and tools that drive a camera directly). `false` when `id` is no camera. The
+    /// clip starts one step later, on the next [`Self::think_triggers`].
+    pub fn play_camera(&mut self, id: EntityId, clip: &str) -> bool {
+        if !self.anims.cameras.contains_key(&id) {
+            return false;
+        }
+        self.camera_command(id, "PlayAnimWait", &[MacroValue::Str(clip.to_string())]);
+        true
+    }
+
+    /// `EnableUserBreak`/`DisableUserBreak` of camera `id`, directly.
+    pub fn set_camera_user_break(&mut self, id: EntityId, enabled: bool) {
+        if let Some(camera) = self.anims.cameras.get_mut(&id) {
+            camera.user_break = enabled;
         }
     }
 
@@ -646,6 +742,11 @@ impl GameplayWorld {
                     .map_or_else(|| camera.default_clip.clone(), str::to_string);
                 camera.asked = asked;
                 camera.state = CameraState::Playing;
+                camera.interrupted = false;
+                camera.playing_clip = None;
+                // `StartMoving`: the camera registers as the world's current one at once (a
+                // camera already current is replaced).
+                self.anims.current_camera = Some(id);
                 self.think_in(id, THINK_HOP, THINK_CAMERA_START);
                 true
             }
@@ -660,6 +761,23 @@ impl GameplayWorld {
         if camera.state != CameraState::Playing {
             return;
         }
+        let clip = camera
+            .animations
+            .iter()
+            .position(|a| a.name == camera.asked)
+            .or_else(|| {
+                camera
+                    .animations
+                    .iter()
+                    .position(|a| a.name.eq_ignore_ascii_case(&camera.asked))
+            });
+        if let Some(camera) = self.anims.cameras.get_mut(&id) {
+            camera.started_tick = due_tick;
+            camera.playing_clip = clip;
+        }
+        let Some(camera) = self.anims.cameras.get(&id) else {
+            return;
+        };
         let length = match &camera.clips {
             Some(clips) => clips
                 .iter()
@@ -701,6 +819,11 @@ impl GameplayWorld {
             return;
         }
         camera.state = CameraState::Idle;
+        camera.playing_clip = None;
+        // `UnsetCamera`: only the current camera is unset.
+        if self.anims.current_camera == Some(id) {
+            self.anims.current_camera = None;
+        }
         self.anims.thinks.clear(id);
         self.triggers.send_after(
             GameEvent::Named {
@@ -813,7 +936,7 @@ impl GameplayWorld {
     }
 
     /// The static model entity whose serial in the level file is `serial` (`CEntity.1`), the link
-    /// from a baked placement (`ss2_world::scene::SkinnedInstance::entity`) to its entity.
+    /// from a baked placement ([`ss2_world::scene::SkinnedInstance::entity`]) to its entity.
     #[must_use]
     pub fn static_model_by_serial(&self, serial: u32) -> Option<EntityId> {
         self.flow.static_serial.get(&serial).copied()
@@ -836,10 +959,68 @@ impl GameplayWorld {
             .and_then(|p| self.anims.puppet_clips.get(p))
             .map_or(
                 DEFAULT_LERP,
-                |(_, l)| {
-                    if *l >= 0.0 { *l } else { DEFAULT_LERP }
-                },
+                |(_, l)| if *l >= 0.0 { *l } else { DEFAULT_LERP },
             )
+    }
+
+    /// The world's current camera while it plays a clip (module `crate::camera_shot`): the view
+    /// every player sees instead of their own. `None` while no camera plays.
+    #[must_use]
+    pub fn current_camera(&self) -> Option<CurrentCamera> {
+        let id = self.anims.current_camera?;
+        let camera = self.anims.cameras.get(&id)?;
+        (camera.state == CameraState::Playing).then_some(CurrentCamera {
+            entity: id,
+            started_tick: camera.started_tick,
+            clip_known: camera.playing_clip.is_some(),
+            user_break: camera.user_break,
+        })
+    }
+
+    /// What camera `id` shows `elapsed` seconds into the clip it plays now (`None` when it is not
+    /// playing, or the clip is not one of its animations).
+    #[must_use]
+    pub fn camera_shot(&self, id: EntityId, elapsed: f32) -> Option<CameraShot> {
+        let camera = self.anims.cameras.get(&id)?;
+        if camera.state != CameraState::Playing {
+            return None;
+        }
+        let anim = camera.animations.get(camera.playing_clip?)?;
+        Some(sample_camera(anim, elapsed, &camera.defaults))
+    }
+
+    /// `UserBreak1`/`UserBreak2` of the camera: while it plays it records that the last play was
+    /// interrupted and raises the event `UserBreak` (sent to the camera); when user break is
+    /// enabled (`EnableUserBreak`, on at the start) it then stops at once like `Stop`. Returns
+    /// whether the camera stopped. Nothing happens while the camera is idle.
+    pub fn camera_user_break(&mut self, id: EntityId) -> bool {
+        let Some(camera) = self.anims.cameras.get_mut(&id) else {
+            return false;
+        };
+        if camera.state != CameraState::Playing {
+            return false;
+        }
+        camera.interrupted = true;
+        let stop = camera.user_break;
+        self.triggers.send_after(
+            GameEvent::Named {
+                name: EVENT_CAMERA_USER_BREAK.to_string(),
+                object: Some(id),
+            },
+            0.0,
+            TRIGGER_TICK_HZ,
+        );
+        if stop {
+            self.camera_stop(id);
+        }
+        stop
+    }
+
+    /// Whether the last play of camera `id` was cut short by a user break
+    /// (`LastAnimationWasInterrupted`).
+    #[must_use]
+    pub fn camera_was_interrupted(&self, id: EntityId) -> bool {
+        self.anims.cameras.get(&id).is_some_and(|c| c.interrupted)
     }
 
     /// A camera's state (`None` for any other entity).

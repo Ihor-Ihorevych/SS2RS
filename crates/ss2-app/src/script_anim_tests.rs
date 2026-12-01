@@ -242,27 +242,10 @@ fn an_unchanged_list_does_not_start_a_new_state() {
 
 // ---- offscreen frames of real levels (data and GPU gated) ---------------------------------------
 
-/// Decode a PNG written by `take_level_screenshot` to its RGBA bytes.
-fn read_png(path: &std::path::Path) -> Vec<u8> {
-    let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()));
-    let mut reader = decoder.read_info().unwrap();
-    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
-    let info = reader.next_frame(&mut pixels).unwrap();
-    pixels.truncate(info.buffer_size());
-    pixels
-}
-
-/// How many pixels differ by more than a little in any channel.
-fn differing_pixels(a: &[u8], b: &[u8]) -> usize {
-    assert_eq!(a.len(), b.len());
-    (0..a.len())
-        .step_by(4)
-        .filter(|&i| (0..4).any(|c| a[i + c].abs_diff(b[i + c]) > 16))
-        .count()
-}
+use crate::test_frames::{differing_pixels, shot_view};
 
 /// A shot of `level` after its scripts ran for `script` seconds, from `eye` looking at `look`.
-/// `None` when there is no GPU adapter. The PNG also lands in `$SS2_T09_106_OUT` when it is set.
+/// `None` when there is no GPU adapter.
 fn shot(
     level: &str,
     name: &str,
@@ -271,24 +254,10 @@ fn shot(
     eye: [f32; 3],
     look: [f32; 3],
 ) -> Option<Vec<u8>> {
-    use ss2_render::{RenderError, Renderer};
-    match Renderer::new_offscreen((16, 16)) {
-        Err(RenderError::NoAdapter(reason)) => {
-            eprintln!("SKIPPED (no GPU adapter): {reason}");
-            return None;
-        }
-        Err(e) => panic!("{e}"),
-        Ok(_) => {}
-    }
-    let temp = tempfile::tempdir().unwrap();
-    let dir =
-        std::env::var_os("SS2_T09_106_OUT").map_or_else(|| temp.path().to_path_buf(), Into::into);
-    let out = dir.join(format!("{name}.png"));
-    crate::level_session::take_level_screenshot(
+    shot_view(
         level,
-        &out,
+        name,
         (480, 270),
-        None,
         crate::cli::LevelView {
             at: 0.0,
             script,
@@ -297,8 +266,6 @@ fn shot(
             look: Some(look),
         },
     )
-    .unwrap();
-    Some(read_png(&out))
 }
 
 /// `dm_branchester`'s rotating hut (a static model whose script starts the 8 s loop `Rotating` at

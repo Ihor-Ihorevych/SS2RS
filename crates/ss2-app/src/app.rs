@@ -37,13 +37,14 @@ use ss2_platform_api::{
 };
 use ss2_render::{Renderer, WorldBatch};
 use ss2_render_api::quality::{DynamicResolution, DynamicResolutionConfig, QualitySettings};
-use ss2_render_api::{DebugCategory, DebugColor, DebugDraw};
+use ss2_render_api::{DebugCategory, DebugColor, DebugDraw, Projection};
 use ss2_ui::data_wizard::WizardInput;
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
 use ss2_ui::{Canvas, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
 use ss2_world::collision::build_static;
 use ss2_world::scene::LevelScene;
 
+use crate::cutscene_view::CutsceneView;
 use crate::door_render::{self, DoorDraws, DoorModelCache};
 use crate::game_sound::{AppAudio, LevelAudio};
 use crate::input::{WizardKeys, nav_for_button, nav_for_key};
@@ -163,6 +164,8 @@ struct Playing {
     door_built: bool,
     /// The clips level scripts started on static models and characters (T09-106, `script_anim`).
     script_draw: ScriptDraw,
+    /// The view of a cutscene camera while one plays (T09-107, `cutscene_view`).
+    cutscene: CutsceneView,
     /// **T09-025b**: the next level's own id, once `App::advance` has resolved
     /// [`PlaySession::level_exit`] and the hold ([`LEVEL_COMPLETE_HOLD_SECONDS`]) remaining before
     /// the transition actually starts; `None` while the player has not reached the exit (or the
@@ -571,6 +574,7 @@ impl App {
             door_draws: DoorDraws::default(),
             door_built: false,
             script_draw: ScriptDraw::default(),
+            cutscene: CutsceneView::default(),
             exit_hold: None,
         })));
         // T09-025b: a level reached through the exit trigger carries over the player's state
@@ -735,6 +739,11 @@ impl App {
     /// Input while a level is being played: Esc and Start pause, a click takes the mouse back (after focus was
     /// lost), F12 still takes a screenshot, everything else goes to the controls.
     fn play_input(&mut self, input: InputEvent) {
+        // T09-107: the keys and buttons that skip a cutscene (`cutscene_view::is_skip_input`) also
+        // do whatever they do in play.
+        if crate::cutscene_view::is_skip_input(&input) {
+            self.skip_cutscene();
+        }
         match input {
             InputEvent::Key {
                 key: KeyCode::Escape,
@@ -781,6 +790,20 @@ impl App {
                 }
             }
             other => self.controls.on_event(&other),
+        }
+    }
+
+    /// `UserBreak` of the camera that plays (T09-107): the world stops it when user break is enabled
+    /// (`EnableUserBreak`, on by default) and returns the player's view.
+    fn skip_cutscene(&mut self) {
+        let Some(Phase::Playing(playing)) = &mut self.phase else {
+            return;
+        };
+        if let Some(current) = playing.session.gameplay().current_camera() {
+            playing
+                .session
+                .gameplay_mut()
+                .camera_user_break(current.entity);
         }
     }
 
@@ -1472,7 +1495,33 @@ impl App {
                         w as f32 / (h.max(1) as f32)
                     })
                     .unwrap_or(4.0 / 3.0);
-                let camera = playing.session.rendered_camera(aspect);
+                let mut camera = playing.session.rendered_camera(aspect);
+                // T09-107: while a cutscene camera plays its shot is the view, with the letterbox
+                // and the fade over it; the HUD and the weapon in hand are not drawn.
+                let window = self.window.as_ref().map_or((1280.0, 720.0), |w| {
+                    let (w, h) = w.size();
+                    (w as f32, h as f32)
+                });
+                let near = match camera.projection {
+                    Projection::Perspective { near, .. } => near,
+                    Projection::Orthographic { .. } => 0.1,
+                };
+                if let Some(shot) = playing.cutscene.frame(
+                    playing.session.gameplay(),
+                    playing.animation_time as f32,
+                    window,
+                    near,
+                ) {
+                    camera = shot.camera;
+                    if let Some(canvas) = ss2_ui::Canvas::fit(window.0 as u32, window.1 as u32) {
+                        shot.draw_into(&canvas, &mut self.draw_list);
+                    }
+                    if let Some(renderer) = self.renderer.as_mut()
+                        && let Err(e) = renderer.set_viewmodel(None)
+                    {
+                        tracing::warn!(error = %e, "viewmodel weapon not hidden");
+                    }
+                }
                 fog = playing.session.scene().fog_at(camera.position);
                 blooms = playing.session.scene().blooms_at(camera.position);
                 world = Some(camera);
