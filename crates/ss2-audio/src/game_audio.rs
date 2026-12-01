@@ -5,9 +5,10 @@
 //! * **Playing a sound that is not (yet) loaded, or never will be, is silent and not an error**: [`Audio::play`] returns a voice that is
 //!   not [`playing`](Audio::is_playing) (its id is from a range the engine never hands out, so it cannot be mistaken for a real voice).
 //!   Only invalid [`PlayParams`] are an error.
-//! * **Music** is one looping voice on [`Bus::Music`]: a new track stops the old one with the crossfade as its fade-out and starts at once at
-//!   full volume (**no fade-in yet**, T06-005 builds the music system). A track the bank streams ([`SoundStatus::Streamed`]) is remembered as the
-//!   current music but is silent until the streaming voice exists.
+//! * **Music**, two ways. [`Audio::play_music`] is the generic contract: one looping voice on [`Bus::Music`], a new track stops the old one with the
+//!   crossfade as its fade-out and starts at once at full volume; a track the bank streams ([`SoundStatus::Streamed`]) is remembered as the current music
+//!   but is silent. **The game's music is [`GameAudio::update_music`]** (T06-005, `docs/MUSIC.md`): the slots of the game's music state machine, played
+//!   by `crate::music` as streamed voices on the music bus, with the fades the game computes.
 //! * Everything else forwards to the engine: voices, the listener, the bus volumes, suspending on a lost focus.
 //!
 //! The volumes start where the engine puts them (all 1); the app sets the shipped defaults ([`DEFAULT_MASTER_VOLUME`] and friends).
@@ -47,6 +48,8 @@ use ss2_vfs::Vfs;
 
 use crate::bank::{BankConfig, SoundBank, SoundStatus};
 use crate::engine::{AudioEngine, EngineStatus};
+use crate::music::{MusicPlayer, MusicSlot, MusicStats};
+use crate::stream::StreamConfig;
 
 /// The master volume the original's shipped start-up script sets (`sfx_fMasterVolume`).
 pub const DEFAULT_MASTER_VOLUME: f32 = 0.3;
@@ -72,6 +75,8 @@ pub struct GameAudio {
     engine: Arc<AudioEngine>,
     bank: SoundBank,
     music: Option<Music>,
+    /// The game's dynamic music: streamed voices for the state machine's slots (T06-005).
+    player: Option<MusicPlayer>,
     refused: u64,
 }
 
@@ -79,11 +84,15 @@ impl GameAudio {
     /// Take over `engine` and load sounds for it from `vfs`.
     pub fn new(engine: AudioEngine, vfs: Arc<dyn Vfs>, config: BankConfig) -> Self {
         let engine = Arc::new(engine);
+        let player = MusicPlayer::new(Arc::clone(&vfs), StreamConfig::default())
+            .map_err(|e| tracing::warn!("audio: the music player did not start: {e}"))
+            .ok();
         let bank = SoundBank::new(vfs, engine.clone(), config);
         Self {
             engine,
             bank,
             music: None,
+            player,
             refused: 0,
         }
     }
@@ -115,11 +124,40 @@ impl GameAudio {
         self.engine.stop_all(ms(fade));
         self.bank.clear();
         self.music = None;
+        if let Some(player) = &mut self.player {
+            player.stop_all(&self.engine, ms(fade));
+        }
+    }
+
+    /// Bring the dynamic music in step with the game's slots (`ss2_game::music::MusicView`, mapped by the app): streamed voices on the
+    /// music bus, started, held, resumed and set to their volume as the slots say (`crate::music`). Returns the slots whose track (one
+    /// that does not loop) has played to its end.
+    pub fn update_music(&mut self, slots: &[MusicSlot]) -> Vec<usize> {
+        match &mut self.player {
+            Some(player) => player.update(&self.engine, slots),
+            None => Vec::new(),
+        }
+    }
+
+    /// What the music player's streams hold.
+    pub fn music_stats(&self) -> MusicStats {
+        self.player
+            .as_ref()
+            .map(MusicPlayer::stats)
+            .unwrap_or_default()
+    }
+
+    /// The music player, to look at.
+    pub fn music_player(&self) -> Option<&MusicPlayer> {
+        self.player.as_ref()
     }
 
     /// Load sounds from `vfs` from now on (another game folder was chosen); the sounds and voices of the old one are dropped.
     pub fn set_vfs(&mut self, vfs: Arc<dyn Vfs>) {
         self.end_level(Duration::ZERO);
+        if let Some(player) = &mut self.player {
+            player.set_vfs(Arc::clone(&vfs));
+        }
         self.bank.set_vfs(vfs);
     }
 

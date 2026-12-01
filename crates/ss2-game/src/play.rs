@@ -482,6 +482,8 @@ impl PlaySession {
         // today, same as the level-exit check just above. T09-070: this also boots (first call)
         // and ticks the level's macro scripts (`crate::macros` module docs).
         self.gameplay.think_triggers(dt, self.feet());
+        // T06-005: the world's music follows the fights (after the scripts, which may force a track).
+        self.gameplay.step_music(dt);
         // T07-012: advance every door's and animated mover's own state machine
         // (`crate::mechanisms` module docs) — before the collider rebuild just below, so a door
         // that just finished opening this frame already shows as non-blocking to this frame's own

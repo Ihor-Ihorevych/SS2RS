@@ -42,6 +42,7 @@ use crate::device::{
 use crate::mixer::{Mixer, MixerConfig, MixerStats, SampleBuffer};
 use crate::resample::Resampler;
 use crate::ring::{RingWriter, frame_ring};
+use crate::stream::StreamReader;
 
 /// The mixing rate of the original's sound library at start-up.
 pub const ORIGINAL_MIX_RATE: u32 = 44_100;
@@ -149,6 +150,8 @@ enum Command {
     AddSound(SoundId, SampleBuffer),
     RemoveSound(SoundId),
     Play(VoiceId, SoundId, PlayParams),
+    PlayStream(VoiceId, Box<StreamReader>, PlayParams),
+    Pause(VoiceId, bool),
     Stop(VoiceId, f32),
     StopAll(f32),
     Update(VoiceId, VoiceUpdate),
@@ -327,6 +330,38 @@ impl AudioEngine {
                 "the audio engine has stopped".to_owned(),
             ))
         }
+    }
+
+    /// Start a voice that plays a stream (`crate::stream`: music, long speech); it sounds from the next block once the stream's worker has
+    /// opened the file, and ends when a non-looping stream is over or the file could not be read. `Err` for invalid parameters, or when
+    /// the engine has stopped.
+    pub fn play_stream(&self, stream: StreamReader, params: &PlayParams) -> Result<VoiceId> {
+        params.validate()?;
+        let voice = VoiceId(self.shared.next_voice.fetch_add(1, Ordering::Relaxed));
+        let params = *params;
+        let mut stream = Some(stream);
+        let sent = self.send(|live| {
+            live.voices.insert(voice, live.sent);
+            Command::PlayStream(
+                voice,
+                Box::new(stream.take().expect("the closure runs once")),
+                params,
+            )
+        });
+        if sent {
+            Ok(voice)
+        } else {
+            lock(&self.shared.live).voices.remove(&voice);
+            Err(Error::invalid(
+                "play",
+                "the audio engine has stopped".to_owned(),
+            ))
+        }
+    }
+
+    /// Hold a voice where it is (it fades out over one block first) or let it go on. A held stream voice takes nothing from its stream.
+    pub fn set_voice_paused(&self, voice: VoiceId, paused: bool) {
+        self.send(|_| Command::Pause(voice, paused));
     }
 
     /// Stop a voice, fading out over `fade_ms` (at least the declick time). A finished voice is ignored.
@@ -524,6 +559,12 @@ impl Engine {
                     tracing::debug!("audio: play refused: {e}");
                 }
             }
+            Command::PlayStream(voice, stream, params) => {
+                if let Err(e) = self.mixer.play_stream_as(voice, *stream, &params) {
+                    tracing::debug!("audio: stream play refused: {e}");
+                }
+            }
+            Command::Pause(voice, paused) => self.mixer.set_paused(voice, paused),
             Command::Stop(voice, fade) => self.mixer.stop(voice, fade),
             Command::StopAll(fade) => self.mixer.stop_all(fade),
             Command::Update(voice, update) => {

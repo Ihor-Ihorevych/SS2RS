@@ -5,8 +5,9 @@
 //! * **Resolve once, play whenever.** An id is valid before its sound has loaded, and for a sound that never will (a missing file, a broken
 //!   one): the game never has to handle "not loaded", playing such a sound is silent. [`SoundBank::status`] says what became of it.
 //! * **Decoded or streamed** ([`DeliveryPolicy`]): a sound that decoded to 16 bits would take more than 4 MiB (about 47 seconds of mono at
-//!   44.1 kHz) is [`Streamed`](SoundStatus::Streamed), the rest are decoded whole and held by the engine. **The streaming voice itself is not
-//!   built** (T06-002c): a streamed sound is recorded as such, reads no more than its headers, and is silent when played.
+//!   44.1 kHz) is [`Streamed`](SoundStatus::Streamed), the rest are decoded whole and held by the engine. A streamed sound is recorded as such, reads
+//!   no more than its headers, and is silent when played through [`Audio::play`](ss2_audio_api::Audio::play): **the game's music does not come
+//!   through the bank** but through `crate::music`, which opens the tracks for streaming itself (T06-005, `docs/MUSIC.md`).
 //! * **Mono and stereo** only (the mixer's limit); the install has nothing else. Other channel counts are [`Failed`](SoundStatus::Failed).
 //! * **A level's sounds** are dropped together with [`SoundBank::clear`] (its ids are never handed out again, so a stale one is silent).
 //!
@@ -91,7 +92,7 @@ pub enum SoundStatus {
         /// 1 or 2.
         channels: u8,
     },
-    /// Too big to hold decoded ([`DeliveryPolicy`]): needs the streaming voice (T06-002c); silent until then.
+    /// Too big to hold decoded ([`DeliveryPolicy`]): played by streaming (`crate::stream`, as the music is), not by `Audio::play`; silent there.
     Streamed {
         /// Frames per channel, when the headers say.
         frames: Option<u64>,

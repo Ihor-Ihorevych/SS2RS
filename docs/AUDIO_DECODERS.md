@@ -45,7 +45,7 @@ On the real install all **1,868 `.wav` load and none is streamed** (the largest 
 
 ## Not covered (follow-ups T06-005, T06-009, T06-028)
 
-- **Streaming WAV** and **seeking** in Vorbis (T06-009's prefetch and loop points need `seek_absgp_pg`); only Vorbis has a piece-at-a-time reader today.
+- **Streaming WAV** (only Vorbis has a piece-at-a-time reader). Streaming Vorbis from the archive, looping and **seeking** (exact, by rewinding and decoding forward) are `ss2_audio::stream` (T06-005/T06-009, `docs/MUSIC.md`); `.preload` lists and prefetching are not done.
 - **The game does not call the bank yet** (T06-017b gives the mixer an `impl Audio` on top of it, T06-024 hands that to the app).
 - **Other codecs** (Microsoft ADPCM, A-law, µ-law) are refused; the game does not use them, a mod might.
 - **Sample-rate conversion** (a 22.05 kHz sound to a 48 kHz device) belongs to the mixer and the output device (T06-001).

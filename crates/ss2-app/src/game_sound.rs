@@ -25,14 +25,15 @@ use std::time::Duration;
 
 use std::sync::Arc;
 
-use ss2_audio::GameAudio;
 use ss2_audio::bank::SoundStatus;
+use ss2_audio::{GameAudio, MusicSlot};
 use ss2_audio_api::{
     Audio, Bus, Listener, PlayParams, Priority, SoundId, Spatial, VoiceId, VoiceUpdate,
 };
 use ss2_core::math::Vec3;
 use ss2_core::settings::Settings;
 use ss2_game::entities::{StaticSoundCommand, StaticSoundSetup};
+use ss2_game::music::MusicType;
 use ss2_game::play::PlaySession;
 use ss2_render_api::Camera;
 use ss2_sim::EntityId;
@@ -485,6 +486,42 @@ impl WeaponAudio {
     }
 }
 
+// ---- the dynamic music ---------------------------------------------------------------------------------------------------------------------
+
+/// What the game's music state machine wants, as the audio crate's slots.
+fn music_slots(view: &ss2_game::music::MusicView) -> Vec<MusicSlot> {
+    view.slots
+        .iter()
+        .map(|s| MusicSlot {
+            path: s.sound.clone(),
+            generation: s.generation,
+            paused: s.paused,
+            gain: s.gain,
+            looped: s.looped,
+        })
+        .collect()
+}
+
+/// Once a frame: play the music state machine's slots (`ss2_audio::MusicPlayer`) and tell it which tracks ended.
+fn update_music(audio: &mut GameAudio, session: &mut PlaySession) {
+    let slots = music_slots(&session.gameplay().music_view());
+    for index in audio.update_music(&slots) {
+        if let Some(kind) = MusicType::ALL.get(index) {
+            session.gameplay_mut().music_track_finished(*kind);
+        }
+    }
+}
+
+/// With no sound system a track that plays once is over at once (the music state machine goes on).
+fn finish_silent_tracks(session: &mut PlaySession) {
+    let view = session.gameplay().music_view();
+    for (kind, slot) in MusicType::ALL.iter().zip(&view.slots) {
+        if slot.sound.is_some() && !slot.looped {
+            session.gameplay_mut().music_track_finished(*kind);
+        }
+    }
+}
+
 // ---- what the app holds -------------------------------------------------------------------------------------------------------------------
 
 /// How long a level's sounds fade out when it ends.
@@ -653,8 +690,10 @@ impl AppAudio {
         // The enemies' behaviour sounds are drained even with no sound system, so they never pile up.
         let said = session.gameplay_mut().drain_sound_requests();
         let Some(audio) = &mut self.audio else {
+            finish_silent_tracks(session);
             return;
         };
+        update_music(audio, session);
         if let Err(why) = audio.set_listener(&listener_from(&session.camera())) {
             tracing::debug!("listener not set: {why}");
         }

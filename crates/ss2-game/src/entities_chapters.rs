@@ -143,6 +143,7 @@ impl GameplayWorld {
     /// gets `Finished` (`SetCurrentChapter` from the first chapter, section 3 step 19), it gets
     /// `Started`, then `Booted`. Called once, right after the macro boot.
     pub(super) fn start_first_chapter(&mut self) {
+        self.boot_music();
         let Some(target) = self.chapters.start.or(self.chapters.first) else {
             return;
         };

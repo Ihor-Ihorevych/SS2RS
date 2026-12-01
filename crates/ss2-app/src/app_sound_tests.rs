@@ -38,6 +38,8 @@ fn rig(dir: &std::path::Path, level: &str) -> Rig {
     );
     app.sound = AppAudio::new(Some(audio));
     app.start_level = Some(level.to_owned());
+    // These tests listen to the level's sound entities and the player's weapon: the level's music (T06-005, `app_music_tests`) is turned off.
+    app.state.settings.music_volume = 0.0;
     Rig { app, device }
 }
 

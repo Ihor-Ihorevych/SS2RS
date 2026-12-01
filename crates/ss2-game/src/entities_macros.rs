@@ -234,6 +234,10 @@ impl MacroHost for WorldHost<'_> {
         if targets.is_empty() {
             return ActionOutcome::Unsupported;
         }
+        // T06-005: `SetMusic`/`ForceMusic`/`SetMusicVolume` of the world-info entity.
+        if let Some(outcome) = self.world.music_action(&targets, name, args) {
+            return outcome;
+        }
         // T09-073: the level-flow commands (latent mover animations, objectives, beacons, …).
         if let Some(outcome) = self.world.level_flow_action(&targets, name, args) {
             return outcome;

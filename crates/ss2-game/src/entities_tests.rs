@@ -3848,7 +3848,7 @@ mod macro_census {
 
     use ss2_sim::wld_macro::{BoolExpr, MacroBlock, MacroProgram, MacroStatement, ObjExpr};
 
-    const SUPPORTED_ACTIONS: [&str; 37] = [
+    const SUPPORTED_ACTIONS: [&str; 40] = [
         "Recharge",
         "Deactivate",
         "RegisterCustomDetection",
@@ -3892,6 +3892,10 @@ mod macro_census {
         // T09-076 (puppets and static models):
         "ReportDamage",
         "BeInvulnerable",
+        // T06-005 (the world-info entity's music):
+        "SetMusic",
+        "ForceMusic",
+        "SetMusicVolume",
     ];
     const SUPPORTED_CALLS: [&str; 17] = [
         "GetLastActivator",
@@ -5737,4 +5741,150 @@ fn a_death_noticed_by_sync_deaths_is_not_lost() {
         1,
         "kept for the session"
     );
+}
+
+// ---- the world's music (T06-005) ------------------------------------------------------------------------------------------------------
+
+fn world_info_record(id: u32) -> Record {
+    Record::new(id, "CWorldInfoEntity")
+        .member(
+            "CWorldInfoProperties",
+            "ep_pbsRelaxingMusic",
+            RecordValue::File("music/relax.ogg".into()),
+        )
+        .member(
+            "CWorldInfoProperties",
+            "ep_fRelaxingMusicVol",
+            RecordValue::Float(0.75),
+        )
+        .member(
+            "CWorldInfoProperties",
+            "ep_pbsFightMusic",
+            RecordValue::File("music/fight.ogg".into()),
+        )
+        .member(
+            "CWorldInfoProperties",
+            "ep_pbsWarMusic",
+            RecordValue::Ref(None),
+        )
+        .member(
+            "CWorldInfoProperties",
+            "ep_fContinuePlayAfterFight",
+            RecordValue::Float(3.0),
+        )
+}
+
+/// An evil puppet that has a foe turns the music into a fight, and it relaxes three seconds after the foe is gone (the foe is forgotten
+/// after 60 s unseen): the music state machine through the real AI step.
+#[test]
+fn an_evil_puppet_with_a_foe_makes_the_music_a_fight() {
+    use crate::music::MusicType;
+
+    let open = QueryWorld::new();
+    let profile = AiProfile::default();
+    let mut world = GameplayWorld::new();
+    let records = [world_info_record(1), puppet_record(210, 100, 100, 0, 0)];
+    let report = world.spawn_records(&records);
+    world.collect_music(&records, &report);
+    let id = report.entities[1].1.unwrap();
+    world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
+    world.boot_music();
+    assert_eq!(world.music().current(), Some(MusicType::Relaxing));
+    assert_eq!(
+        world.music_view().slots[0].sound.as_deref(),
+        Some("music/relax.ogg")
+    );
+    assert!((world.music().slot_volume(MusicType::Relaxing) - 0.75).abs() < 1e-6);
+
+    // Nobody in sight: calm.
+    for _ in 0..180 {
+        world.think_ai(&open, &[], &profile, 1.0 / 60.0);
+        world.step_music(1.0 / 60.0);
+    }
+    assert!(!world.puppet_with_foe_exists());
+    assert_eq!(world.music().current(), Some(MusicType::Relaxing));
+    assert!(
+        (world.music_view().slots[0].gain - 0.75).abs() < 1e-4,
+        "faded in to its own volume"
+    );
+
+    // The player comes into sight: the puppet has a foe and the music is the fight, in the very step.
+    let target = [Vec3::new(0.0, 0.0, -20.0)];
+    world.think_ai(&open, &target, &profile, 1.0 / 60.0);
+    world.step_music(1.0 / 60.0);
+    assert!(world.puppet_with_foe_exists());
+    assert_eq!(world.music().current(), Some(MusicType::Fight));
+    assert_eq!(
+        world.music_view().slots[2].sound.as_deref(),
+        Some("music/fight.ogg")
+    );
+
+    // A puppet of the good side does not count, nor one without a behaviour: only evil ones with a foe.
+    world.puppet_mut(id).unwrap().alignment = Alignment::Good;
+    assert!(!world.puppet_with_foe_exists());
+    world.puppet_mut(id).unwrap().alignment = Alignment::Evil;
+    world.puppet_mut(id).unwrap().health = 9_000.0;
+    assert!(
+        !world.puppet_with_foe_exists(),
+        "8,000 health and more is not an enemy"
+    );
+}
+
+/// The three script actions go to the world-info entity only, with the original's argument rules.
+#[test]
+fn the_music_script_actions_go_to_the_world_info_entity() {
+    use crate::macros::MacroValue;
+    use crate::music::MusicType;
+
+    let mut world = GameplayWorld::new();
+    let records = [world_info_record(1), puppet_record(210, 100, 100, 0, 0)];
+    let report = world.spawn_records(&records);
+    world.collect_music(&records, &report);
+    let info = report.entities[0].1.unwrap();
+    let puppet = report.entities[1].1.unwrap();
+    world.boot_music();
+    let s = |v: &str| MacroValue::Str(v.to_owned());
+    // Not the world-info entity: not ours.
+    assert!(
+        world
+            .music_action(&[puppet], "ForceMusic", &[s("Tense")])
+            .is_none()
+    );
+    // The world-info entity: refused names are not ours either.
+    assert!(world.music_action(&[info], "Start", &[]).is_none());
+    assert!(
+        world
+            .music_action(&[info], "SetMusic", &[s("Event"), s("music/jingle.ogg")])
+            .is_some()
+    );
+    assert_eq!(
+        world.music().slot_sound(MusicType::Event),
+        Some("music/jingle.ogg")
+    );
+    assert!(
+        world
+            .music_action(&[info], "ForceMusic", &[s("Event")])
+            .is_some()
+    );
+    assert_eq!(world.music().current(), Some(MusicType::Event));
+    assert_eq!(
+        world.music_view().slots[4].sound.as_deref(),
+        Some("music/jingle.ogg")
+    );
+    // A given but unset sound variable does nothing at all.
+    assert!(
+        world
+            .music_action(&[info], "ForceMusic", &[s("Fight"), MacroValue::Null])
+            .is_some()
+    );
+    assert_eq!(world.music().current(), Some(MusicType::Event));
+    assert!(
+        world
+            .music_action(&[info], "SetMusicVolume", &[s("Event"), MacroValue::Int(1)])
+            .is_some()
+    );
+    assert!((world.music().slot_volume(MusicType::Event) - 1.0).abs() < 1e-6);
+    world.music_track_finished(MusicType::Event);
+    world.step_music(0.05);
+    assert_eq!(world.music().current(), Some(MusicType::Relaxing));
 }
