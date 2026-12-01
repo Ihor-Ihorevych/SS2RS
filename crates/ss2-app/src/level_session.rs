@@ -632,14 +632,29 @@ pub(crate) fn take_level_screenshot(
                 if view.at > 0.0 {
                     gameplay.play_all_movers(view.at);
                 }
-                let (after_puppets, _puppet_draws, puppet_report) = crate::puppet_render::rebuild(
-                    &mut renderer,
-                    game.vfs(),
-                    &gameplay,
-                    &mut crate::puppet_render::PuppetModelCache::new(),
-                    &uploaded.base_skinned,
-                    0.0,
-                );
+                // T09-106: `--script S` runs the level's scripts that long (the player stands at the
+                // start), so the clips they start on static models and characters can be photographed.
+                if view.script > 0.0 {
+                    gameplay.resolve_enemy_attacks(game.vfs(), &ss2_game::ai::AiProfile::default());
+                    gameplay.resolve_macro_files(game.vfs());
+                    let feet = scene.start().position;
+                    gameplay.sync_player(0, feet, true, 100.0);
+                    let steps = (view.script * 60.0).round() as u32;
+                    for _ in 0..steps {
+                        gameplay.think_triggers(1.0 / 60.0, feet);
+                        gameplay.think_mechanisms(1.0 / 60.0);
+                    }
+                }
+                let mut puppet_cache = crate::puppet_render::PuppetModelCache::new();
+                let (after_puppets, mut puppet_draws, puppet_report) =
+                    crate::puppet_render::rebuild(
+                        &mut renderer,
+                        game.vfs(),
+                        &gameplay,
+                        &mut puppet_cache,
+                        &uploaded.base_skinned,
+                        0.0,
+                    );
                 // T07-055: the same per-door model resolution the interactive app runs, appended
                 // right after the puppets into the one skinned pool (`door_render` module docs),
                 // so a screenshot actually shows the level's doors too, not only its enemies and
@@ -653,12 +668,49 @@ pub(crate) fn take_level_screenshot(
                 );
                 gameplay.set_door_collision(true);
                 renderer.set_skinned(draws).map_err(|e| e.to_string())?;
+                // The animation clock of a shot is the script time (0 without `--script`).
+                pose_skinned(&mut renderer, &scene, view.script)?;
                 crate::mover_render::pose(
                     &mut renderer,
                     &mut uploaded.movers,
                     &scene,
                     &gameplay,
-                    0.0,
+                    view.script,
+                )?;
+                let mut script_draw = crate::script_anim::ScriptDraw::default();
+                script_draw.anims.disabled = view.no_clips;
+                script_draw.pose_static(
+                    &mut renderer,
+                    &scene,
+                    &gameplay,
+                    &uploaded.movers,
+                    view.script,
+                )?;
+                if view.script > 0.0 {
+                    for id in gameplay.script_animated() {
+                        let at = script_draw
+                            .placement(id)
+                            .map(|m| m.w_axis.truncate())
+                            .or_else(|| {
+                                gameplay
+                                    .puppet(id)
+                                    .map(|p| p.model_transform.w_axis.truncate())
+                            });
+                        let clips: Vec<String> = gameplay
+                            .macro_animations(id)
+                            .iter()
+                            .map(|a| format!("{} {:?} {:?}", a.clip, a.mode, a.seconds))
+                            .collect();
+                        eprintln!("script clip: {id:?} at {at:?}: {clips:?}");
+                    }
+                }
+                crate::puppet_render::pose(
+                    &mut renderer,
+                    &mut puppet_draws,
+                    &puppet_cache,
+                    &gameplay,
+                    &mut script_draw.anims,
+                    view.script,
                 )?;
                 puppets_total = puppet_report.total;
                 puppets_resolved = puppet_report.resolved;

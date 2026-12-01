@@ -90,6 +90,7 @@ use ss2_world::load::{LoadOptions, load_standalone_model};
 use ss2_world::scene::{AnimationPlayer, PlayMode, SkinnedModelData};
 
 use crate::level_session::alpha_cutoff;
+use crate::script_anim::ScriptAnims;
 
 /// Position of `SPuppetBodyParams` among `SPuppetParams`'s own 18 declared members (module docs;
 /// `ep-schema.md`'s `SPuppetParams.2`).
@@ -427,6 +428,9 @@ struct Slot {
     living_intent: Option<AnimIntent>,
     /// The `.cb` animation id `player` plays while the intent is [`AnimIntent::Scripted`].
     scripted: Option<String>,
+    /// The palette a level script's clip gives the puppet this frame (T09-106,
+    /// `crate::script_anim`), `None` when no script clip shows; its held models follow it too.
+    script_palette: Option<Vec<Mat4>>,
 }
 
 /// What is drawn for every spawned puppet with a resolved model, this build (module docs):
@@ -540,6 +544,7 @@ pub(crate) fn rebuild(
                 player,
                 living_intent: Some(puppet.anim),
                 scripted,
+                script_palette: None,
             },
         );
         report.resolved += 1;
@@ -574,6 +579,7 @@ pub(crate) fn rebuild(
                 player,
                 living_intent: None,
                 scripted: None,
+                script_palette: None,
             },
         );
     }
@@ -598,6 +604,7 @@ pub(crate) fn pose(
     draws: &mut PuppetDraws,
     cache: &PuppetModelCache,
     world: &GameplayWorld,
+    scripts: &mut ScriptAnims,
     time: f32,
 ) -> Result<(), String> {
     for (&id, slot) in &mut draws.slots {
@@ -628,10 +635,30 @@ pub(crate) fn pose(
                 slot.scripted = scripted;
             }
         }
-        let palette = model.skinned.palette_of(&slot.player, time);
+        // T09-106: a clip a level script started shows over the puppet's own animation.
+        slot.script_palette = if slot.living_intent.is_some() {
+            scripts.palette(
+                world,
+                id,
+                &model.skinned,
+                &slot.player,
+                world.macro_blend_seconds(id),
+                time,
+            )
+        } else {
+            None
+        };
+        let own;
+        let palette: &[Mat4] = match &slot.script_palette {
+            Some(p) => p,
+            None => {
+                own = model.skinned.palette_of(&slot.player, time);
+                &own
+            }
+        };
         for i in 0..slot.parts {
             renderer
-                .set_bone_palette(slot.first + i, &palette)
+                .set_bone_palette(slot.first + i, palette)
                 .map_err(|e| e.to_string())?;
         }
     }
@@ -671,10 +698,16 @@ pub(crate) fn attachment_batches(
         if model.held.is_empty() {
             continue;
         }
-        let palette = model.skinned.palette_of(&slot.player, time);
+        let own;
+        let palette: &[Mat4] = match &slot.script_palette {
+            Some(p) => p,
+            None => {
+                own = model.skinned.palette_of(&slot.player, time);
+                &own
+            }
+        };
         for held in &model.held {
-            let Some(world) =
-                attachment_transform(slot.transform, &palette, held.bone, held.offset)
+            let Some(world) = attachment_transform(slot.transform, palette, held.bone, held.offset)
             else {
                 continue;
             };
@@ -902,6 +935,7 @@ mod tests {
             player: model.default_player(),
             living_intent: living.then_some(AnimIntent::Idle),
             scripted: None,
+            script_palette: None,
         };
 
         assert_eq!(moved_transform(&slot(true), world.puppet(id)), None);
@@ -1089,6 +1123,7 @@ mod tests {
                 player,
                 living_intent: None,
                 scripted: None,
+                script_palette: None,
             },
         );
         let batches = attachment_batches(&draws, &cache, 0.5);

@@ -4,12 +4,17 @@ use ss2_core::cli::{LaunchOptions, Parsed, Role, parse_launch_options};
 use ss2_ui::ScreenId;
 use std::path::PathBuf;
 
-/// `--at S`, `--eye X,Y,Z`, `--look X,Y,Z` of a level screenshot (T07-059): a diagnostic to see a mover's children at
-/// two moments, not part of play.
+/// `--at S`, `--script S`, `--eye X,Y,Z`, `--look X,Y,Z` of a level screenshot (T07-059): a diagnostic to see a
+/// mover's children (or what the level's scripts animate) at two moments, not part of play.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LevelView {
     /// Seconds every mover plays its animation (looping) before the shot; 0 shoots the level as spawned.
     pub at: f32,
+    /// Seconds the level's scripts run before the shot (T09-106): clips they start on static models and
+    /// characters are posed at that time; 0 shoots the level without running its scripts.
+    pub script: f32,
+    /// Draw no clip a script started (`--no-clips`, with `--script`): the same shot without them, to compare.
+    pub no_clips: bool,
     /// The camera position; `None` stands at the level's start.
     pub eye: Option<[f32; 3]>,
     /// The point the camera looks at (needs `eye`); `None` keeps the start's heading.
@@ -257,6 +262,17 @@ fn parse_level_screenshot(args: Vec<String>) -> Result<Mode, String> {
                         format!("invalid time '{text}' in --at: expected seconds, e.g. 12.5")
                     })?;
             }
+            "--script" => {
+                let text = value("--script")?;
+                view.script = text
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .ok_or_else(|| {
+                        format!("invalid time '{text}' in --script: expected seconds, e.g. 4.5")
+                    })?;
+            }
+            "--no-clips" => view.no_clips = true,
             "--eye" => view.eye = Some(parse_vec3("--eye", &value("--eye")?)?),
             "--look" => view.look = Some(parse_vec3("--look", &value("--look")?)?),
             other => match other.strip_prefix("--data=") {
@@ -473,6 +489,9 @@ mod tests {
                 "w.png",
                 "--at",
                 "2.5",
+                "--script",
+                "4",
+                "--no-clips",
                 "--eye",
                 "1,2,3",
                 "--look",
@@ -485,6 +504,8 @@ mod tests {
                 data: None,
                 view: LevelView {
                     at: 2.5,
+                    script: 4.0,
+                    no_clips: true,
                     eye: Some([1.0, 2.0, 3.0]),
                     look: Some([4.0, 5.0, 6.0]),
                 },
@@ -492,6 +513,7 @@ mod tests {
         );
         assert!(parse(&["--level", "x", "--screenshot", "a.png", "--look", "1,2,3"]).is_err());
         assert!(parse(&["--level", "x", "--screenshot", "a.png", "--at", "-1"]).is_err());
+        assert!(parse(&["--level", "x", "--screenshot", "a.png", "--script", "-1"]).is_err());
         assert!(parse(&["--level", "x", "--screenshot", "a.png", "--eye", "1,2"]).is_err());
         assert!(parse(&["--level", "x", "--screenshot"]).is_err(), "no path");
         assert!(

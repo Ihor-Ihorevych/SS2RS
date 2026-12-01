@@ -53,6 +53,7 @@ use crate::mover_render;
 use crate::play::{Levels, Loading, draw_hud};
 use crate::play_input::PlayControls;
 use crate::puppet_render::{self, PuppetDraws, PuppetModelCache};
+use crate::script_anim::ScriptDraw;
 use crate::state::{AppState, Effects, Scene};
 use crate::viewmodel::{self, WeaponViewModel};
 use crate::wizard_scene::{Outcome, SceneMaker, WizardScene};
@@ -160,6 +161,8 @@ struct Playing {
     /// it once (doors never spawn or despawn mid-level, `ss2_game::mechanisms` module docs, so
     /// unlike puppets/items there is no per-frame count to watch).
     door_built: bool,
+    /// The clips level scripts started on static models and characters (T09-106, `script_anim`).
+    script_draw: ScriptDraw,
     /// **T09-025b**: the next level's own id, once `App::advance` has resolved
     /// [`PlaySession::level_exit`] and the hold ([`LEVEL_COMPLETE_HOLD_SECONDS`]) remaining before
     /// the transition actually starts; `None` while the player has not reached the exit (or the
@@ -567,6 +570,7 @@ impl App {
             door_batches: Vec::new(),
             door_draws: DoorDraws::default(),
             door_built: false,
+            script_draw: ScriptDraw::default(),
             exit_hold: None,
         })));
         // T09-025b: a level reached through the exit trigger carries over the player's state
@@ -1127,6 +1131,7 @@ impl App {
                             playing.door_batches = Vec::new();
                             playing.door_draws = DoorDraws::default();
                             playing.door_built = false;
+                            playing.script_draw.reset();
                         }
                         Err(e) => {
                             self.failure = Some(format!("cannot upload {}: {e}", playing.name));
@@ -1267,6 +1272,19 @@ impl App {
                 {
                     tracing::warn!(error = %e, "carried placements not posed");
                 }
+                // T09-106: a static model a level script animates shows its clip over its own pose.
+                if let Some(renderer) = self.renderer.as_mut()
+                    && let Some(world) = playing.world.as_ref()
+                    && let Err(e) = playing.script_draw.pose_static(
+                        renderer,
+                        playing.session.scene(),
+                        playing.session.gameplay(),
+                        &world.movers,
+                        playing.animation_time as f32,
+                    )
+                {
+                    tracing::warn!(error = %e, "script clips not posed");
+                }
                 // The puppets' held models (their weapons) go with the items as `extra` world
                 // batches, posed on their bones every frame (`puppet_render::attachment_batches`).
                 let held = puppet_render::attachment_batches(
@@ -1302,6 +1320,7 @@ impl App {
                         &mut playing.puppet_draws,
                         &playing.puppet_cache,
                         playing.session.gameplay(),
+                        &mut playing.script_draw.anims,
                         playing.animation_time as f32,
                     )
                 {
