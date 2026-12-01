@@ -92,6 +92,7 @@ use crate::motion::{self, Motion};
 use crate::player::PlayerVitals;
 use crate::projectile::{DamageHit, DamageTarget, DamageType, TargetId};
 use crate::puppet_anim::{self, AnimIntent, AttackFireKind};
+use crate::senses::{self, Senses};
 use crate::triggers::{GameEvent, TriggerArea, TriggerRouter};
 use crate::weapon_switch::PlayerWeapons;
 use ss2_format_cb::{Medium, VelocityAdjuster};
@@ -120,6 +121,9 @@ mod macro_anim;
 
 #[path = "entities_queries.rs"]
 mod queries;
+
+#[path = "entities_senses.rs"]
+mod senses_glue;
 
 #[path = "entities_spawners.rs"]
 mod spawners;
@@ -528,6 +532,10 @@ pub struct PuppetRuntime {
     /// for their `Damage` moment, the last-damage record the health term reads, the state change a
     /// think point still has to apply.
     pub moments: MomentLog,
+    /// What the foe manager senses with (T09-109, [`crate::senses`]): the threat sensitivity and
+    /// the instance overrides of the placed record; the standard puppet until
+    /// [`GameplayWorld::spawn_records`]/a spawner reads them off the record.
+    pub senses: Senses,
 }
 
 /// The explosion of a puppet that died with `pdp_bExplodes` (T09-087), for the session to apply:
@@ -1998,6 +2006,7 @@ impl GameplayWorld {
             turning: facing::Turning::default(),
             actions: ActionRunner::for_key(id.to_u64()),
             moments: MomentLog::default(),
+            senses: Senses::default(),
         }
     }
 
@@ -2009,6 +2018,7 @@ impl GameplayWorld {
     fn attach_behavior(&self, puppet: &mut PuppetRuntime, record: &Record) {
         puppet.behavior_path = record_text(record, "en_pcbCharacterBehavior");
         puppet.default_state = record_text(record, "en_idDefaultState");
+        puppet.senses = Senses::from_record(record);
         self.equip_from_cache(puppet);
     }
 
@@ -3660,12 +3670,23 @@ impl GameplayWorld {
         let enemy_speed =
             self.spawn_effective.modifiers().enemy_speed().thousandths() as f32 / 1000.0;
         let perception = profile.perception();
+        // T09-109: the screams due this tick (`crate::senses` module docs).
+        self.group_screams(
+            physics,
+            player_positions,
+            &perception,
+            profile.eye_height,
+            now,
+        );
         let nav = self.nav.as_ref();
         // T09-081: the enabled barrier fields, where they stand this tick; they keep the puppets
         // that they stop out (`crate::entities::BarrierSet::constrain`).
         let barrier_set = self.barrier_set();
         let barrier_modes = &self.barriers;
         let mut macro_events: Vec<(EntityId, String)> = Vec::new();
+        // T09-109: the puppets' own bodies, which do not hide a player from a puppet's sight.
+        let bodies: std::collections::BTreeSet<ColliderId> =
+            self.puppets.values().map(|p| p.collider_id).collect();
         for puppet in self.puppets.values_mut().filter(|p| p.present()) {
             if puppet.ko_restart_gate > 0.0 {
                 puppet.ko_restart_gate = (puppet.ko_restart_gate - dt).max(0.0);
@@ -3699,21 +3720,57 @@ impl GameplayWorld {
                 continue;
             }
             let eye = puppet.position + Vec3::Y * profile.eye_height;
-            let seen = crate::ai::choose_target_indexed(
-                &perception,
-                eye,
-                Vec3::NEG_Z,
-                puppet.collider_id(),
-                physics,
-                player_positions,
-            );
+            // T09-109: the foe manager's senses (`crate::senses`): who the puppet may fight, what
+            // it senses and sees, and the foe a scream told it about.
+            let sight = {
+                let looker = senses::Looker {
+                    senses: &puppet.senses,
+                    ranges: puppet
+                        .brain
+                        .as_ref()
+                        .map_or(senses::Ranges::UNLIMITED, |b| senses::Ranges {
+                            active: b.def.active_range,
+                            sense: b.def.sense_range,
+                        }),
+                    position: puppet.position,
+                    eye,
+                    forward: puppet_forward(puppet),
+                    own_collider: puppet.collider_id(),
+                    bodies: &bodies,
+                };
+                let heard = puppet.blackboard.heard_foe.take();
+                let may_fight =
+                    senses::can_be_enemy_to_alignment(puppet.alignment, Alignment::Good);
+                let tracked = puppet
+                    .blackboard
+                    .foe
+                    .and_then(|i| player_positions.get(i).map(|&p| (i, p)))
+                    .and_then(|(i, p)| senses::track_foe(&looker, &perception, physics, i, p));
+                tracked.or_else(|| {
+                    if !may_fight {
+                        return None;
+                    }
+                    heard
+                        .and_then(|i| player_positions.get(i).map(|&p| (i, p)))
+                        .map(|(index, position)| senses::Sight {
+                            index,
+                            position,
+                            line_of_sight: false,
+                        })
+                        .or_else(|| {
+                            senses::look_for_foe(&looker, &perception, physics, player_positions)
+                        })
+                })
+            };
+            // T09-086: the foe manager's switches (`CBAPlayerAssigning`, `CBALoseFoe`).
+            let sight = puppet.actions.filter_sight(sight, now);
+            let sight_los = sight.is_some_and(|s| s.line_of_sight);
+            let seen = sight.map(|s| (s.index, s.position));
             let health_ratio = if puppet.max_health > 0.0 {
                 (puppet.health / puppet.max_health).clamp(0.0, 1.0)
             } else {
                 0.0
             };
-            // T09-086: the foe manager's switches (`CBAPlayerAssigning`, `CBALoseFoe`).
-            let seen = puppet.actions.filter_sight(seen, now);
             puppet.blackboard.observe_sight(seen, health_ratio, now);
             if puppet.blackboard.should_forget(now) {
                 puppet.blackboard.forget();
@@ -3734,7 +3791,7 @@ impl GameplayWorld {
                 .blackboard
                 .foe
                 .and_then(|i| player_positions.get(i).copied());
-            let foe_visible = seen.is_some()
+            let foe_visible = sight_los
                 || foe_position.is_some_and(|p| clear_line(physics, eye, p, puppet.collider_id()));
             let foe_flat = foe_position
                 .map(|p| Vec3::new(p.x - puppet.position.x, 0.0, p.z - puppet.position.z))

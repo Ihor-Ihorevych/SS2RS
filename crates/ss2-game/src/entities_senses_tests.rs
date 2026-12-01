@@ -1,0 +1,171 @@
+use ss2_core::math::Vec3;
+use ss2_physics::query::QueryWorld;
+use ss2_sim::{EntityId, Record, RecordValue, Transform};
+
+use crate::ai::AiProfile;
+use crate::entities::GameplayWorld;
+
+fn puppet(id: u32, at: Vec3, extra: &[(&str, i64)]) -> Record {
+    puppet_of(id, at, 1, extra)
+}
+
+fn puppet_of(id: u32, at: Vec3, alignment: i64, extra: &[(&str, i64)]) -> Record {
+    let mut record = Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(id, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slArmor", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_slArmorMax", RecordValue::Int(0))
+    .member(
+        "SPuppetEntity",
+        "en_baAlignment",
+        RecordValue::Int(alignment),
+    );
+    for &(name, value) in extra {
+        record = record.member("SPuppetEntity", name, RecordValue::Int(value));
+    }
+    record
+}
+
+fn world_of(records: &[Record]) -> (GameplayWorld, Vec<EntityId>) {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(records);
+    let ids = report.entities.iter().map(|&(_, id)| id.unwrap()).collect();
+    for (record, &id) in records.iter().zip(&ids) {
+        let at = record.placement.unwrap().translation;
+        world.puppet_mut(id).unwrap().position = Vec3::from_array(at);
+    }
+    (world, ids)
+}
+
+fn run(world: &mut GameplayWorld, player: Vec3, seconds: f32) {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    for _ in 0..(seconds * 60.0).round() as usize {
+        let _ = world.think_ai(&physics, &[player], &profile, 1.0 / 60.0);
+    }
+}
+
+fn foe_of(world: &GameplayWorld, id: EntityId) -> Option<usize> {
+    world.puppet(id).unwrap().blackboard.foe
+}
+
+/// `Demo_0002`'s kamikaze group: placed with sensitivity 8, a player 120 units away is its foe
+/// from the first tick, where the standard puppet (sight 100) stands idle.
+#[test]
+fn a_puppet_that_sees_through_walls_has_a_distant_player_as_its_foe_at_once() {
+    let (mut world, ids) = world_of(&[
+        puppet(1, Vec3::ZERO, &[("1300", 8)]),
+        puppet(2, Vec3::new(0.0, 0.0, 5.0), &[("1300", 5)]),
+    ]);
+    run(&mut world, Vec3::new(120.0, 0.0, 0.0), 0.1);
+    assert_eq!(foe_of(&world, ids[0]), Some(0));
+    assert_eq!(foe_of(&world, ids[1]), None, "the standard puppet sees 100");
+}
+
+#[test]
+fn a_puppet_that_never_looks_keeps_no_foe() {
+    let (mut world, ids) = world_of(&[puppet(1, Vec3::ZERO, &[("1300", 1)])]);
+    run(&mut world, Vec3::new(5.0, 0.0, 0.0), 0.5);
+    assert_eq!(foe_of(&world, ids[0]), None);
+}
+
+/// A neutral puppet is nobody's enemy (`CanBeEnemyToMyAlignment`): a player beside it is no foe.
+#[test]
+fn a_neutral_puppet_takes_no_player_as_its_foe() {
+    let (mut world, ids) = world_of(&[
+        puppet_of(1, Vec3::ZERO, 2, &[("1300", 8)]),
+        puppet(2, Vec3::new(0.0, 0.0, 3.0), &[("1300", 8)]),
+    ]);
+    run(&mut world, Vec3::new(10.0, 0.0, 0.0), 0.2);
+    assert_eq!(foe_of(&world, ids[0]), None);
+    assert_eq!(foe_of(&world, ids[1]), Some(0));
+}
+
+/// The scream: after its foe is a second or two old a puppet tells the ones within 100 units that
+/// are looking for a foe, who take the player as theirs when a clear line reaches it, though
+/// they are farther than their own sight from it.
+#[test]
+fn a_puppet_that_has_had_its_foe_a_while_wakes_the_group_around_it() {
+    let player = Vec3::new(140.0, 0.0, 0.0);
+    let (mut world, ids) = world_of(&[
+        // The screamer sees through walls: the player is its foe at once.
+        puppet(1, Vec3::new(100.0, 0.0, 0.0), &[("1300", 8)]),
+        // About 85 from the screamer, 110 from the player: beyond its own sight of 100.
+        puppet(2, Vec3::new(30.0, 0.0, 0.0), &[("1300", 5)]),
+        // The same, but it ignores threat sounds.
+        puppet(
+            3,
+            Vec3::new(30.0, 0.0, 1.0),
+            &[("1300", 5), ("en_bDisableThreatSoundCheck", 1)],
+        ),
+        // 150 from the screamer: out of earshot.
+        puppet(4, Vec3::new(-50.0, 0.0, 0.0), &[("1300", 5)]),
+    ]);
+    run(&mut world, player, 0.8);
+    assert_eq!(foe_of(&world, ids[0]), Some(0));
+    for id in &ids[1..] {
+        assert_eq!(foe_of(&world, *id), None, "nobody has screamed yet");
+    }
+    run(&mut world, player, 1.5);
+    assert_eq!(foe_of(&world, ids[1]), Some(0), "the hearer joins");
+    assert_eq!(foe_of(&world, ids[2]), None, "the sound check is off");
+    assert_eq!(foe_of(&world, ids[3]), None, "out of earshot");
+}
+
+/// Data-gated census of the senses the retail worlds place (`brain_senses_verify.py` counts the
+/// same members): every placed puppet record reads, the sensitivities add up, and the kamikaze of
+/// `Demo_0002`'s village is placed with sensitivity 8 (sees through walls).
+#[test]
+fn the_retail_worlds_place_their_puppets_with_the_senses_the_spec_counts() {
+    use crate::senses::{Senses, Sensitivity};
+    use ss2_sim::record::MemberKey;
+    use ss2_vfs::Vfs;
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let mut by_sensitivity = [0_usize; 9];
+    let (mut placed, mut kamikaze, mut kamikaze_see_through) = (0, 0, 0);
+    let (mut sound_off, mut sense_override, mut fov_override) = (0, 0, 0);
+    for level in &ss2_vfs::levels::discover_levels(&vfs).unwrap() {
+        let Ok(bytes) = vfs.read(&level.wld) else {
+            continue;
+        };
+        let Ok(records) = ss2_sim::wld_records::world_records(&bytes) else {
+            continue;
+        };
+        for record in &records {
+            let params = match record.find(&MemberKey::named("SPuppetEntity", "en_pppPuppetParams"))
+            {
+                Some(RecordValue::File(p) | RecordValue::Text(p)) => p.clone(),
+                _ => continue,
+            };
+            let senses = Senses::from_record(record);
+            placed += 1;
+            by_sensitivity[usize::from(senses.sensitivity.raw())] += 1;
+            sound_off += usize::from(senses.sound_check_disabled);
+            sense_override += usize::from(senses.sense_range >= 0.0);
+            fov_override += usize::from(senses.fov_override >= 0.0);
+            if params.ends_with("/Kamikaze.ep") {
+                kamikaze += 1;
+                kamikaze_see_through +=
+                    usize::from(senses.sensitivity == Sensitivity::SeeThroughWalls);
+            }
+        }
+    }
+    eprintln!(
+        "T09-109: {placed} placed puppets; by sensitivity {:?}; sound check off {sound_off}, \
+         instance sense range {sense_override}, field of view override {fov_override}; \
+         {kamikaze_see_through} of {kamikaze} Kamikaze see through walls",
+        &by_sensitivity[1..]
+    );
+    assert!(placed > 2000);
+    assert_eq!(by_sensitivity.iter().sum::<usize>(), placed);
+    assert!(
+        by_sensitivity[8] > 0 && by_sensitivity[6] > 0,
+        "the long and see-through sighted exist"
+    );
+    assert!(kamikaze > 0 && kamikaze_see_through > 0);
+}
