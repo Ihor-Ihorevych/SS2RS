@@ -17,9 +17,10 @@
 //! `CMCAirAttack` or the three marker movers (patrol/tactics are T09-046, navmesh is T09-045, and
 //! none of the six is in this task's own roadmap line).
 //!
-//! **No navmesh** (`behavior-mover-steering.md` section 1.2/1.4's own navigation request): every
-//! mover below always aims in a straight line at its own goal point; a blocked line is simply
-//! walked into (existing movement and collision only, the roadmap line's own "still no navmesh").
+//! **No navigation in this module** (`behavior-mover-steering.md` section 1.2/1.4's own request
+//! for navigation): every mover below aims in a straight line at its own goal point. The request
+//! itself, and the navigation mover that answers it (T09-045), are `crate::navigation`'s: the
+//! caller asks it first each tick and only runs [`steer`] when navigation leaves the mover alone.
 //!
 //! **No tactics, no `.cb` reader, so always the band branch**: `CMCCircleAroundFoe`'s and
 //! `CMCStayInArea`'s own "tactic mover" case (`behavior-mover-steering.md` sections 3 and 4: a
@@ -149,8 +150,8 @@ pub struct MoverContext {
 }
 
 /// One mover's own goal this tick (`behavior-mover-steering.md`'s own `ValidateAndSetGoalPoint`
-/// outcome, simplified: no allowed-moving-range clip, no navigation request — module docs: "no
-/// navmesh").
+/// outcome, simplified: no allowed-moving-range clip, no navigation request — module docs: "No
+/// navigation in this module").
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SteerOutput {
     /// The point to move toward. `y` is left at the context's own `position.y` (no 3-D altitude
@@ -167,7 +168,7 @@ pub struct SteerOutput {
 
 /// Run `mover`'s own `MoveCharacter` (module docs). `ctx.destination` must already be
 /// [`crate::ai::Blackboard::steer_target`]'s result — this function never looks the foe up
-/// itself, and never asks for navigation (module docs: "no navmesh").
+/// itself, and never asks for navigation (module docs: "No navigation in this module").
 #[must_use]
 pub fn steer(mover: &MoverKind, ctx: &MoverContext) -> SteerOutput {
     match *mover {
