@@ -56,6 +56,9 @@
 //!    `sp_idReloadAnimation`), `sp_fWaitAfterShooting`, and the puppet is back in its default
 //!    state a tick later: the generic behaviour has finished.
 //!
+//! A blast of **bullets** (`bf_ctBullets` above 0, 22 blasts, T09-112) leaves at the same event as
+//! a projectile does, as [`Fire::Bullets`] (see [`crate::enemy_bullets`]).
+//!
 //! Not modelled: the character mover a process may force for its duration (`sp_pmcCharacterMover`,
 //! 17 of 123 processes), the pitch adjustment for lobbed projectiles, the look time back to the
 //! default pose after the series, the ammunition counter (placed puppets have unlimited ammunition)
@@ -67,6 +70,7 @@ use crate::enemy_attacks::{
     MIN_SHOOT_COOLDOWN, MeleeAttack, MeleeSwing, ShootAnim, ShootAttack, ShootBlast, ShootSeries,
     is_unset_id,
 };
+use crate::enemy_bullets::BulletShot;
 use crate::model_clips::{BlastKind, PickedClip, SharedClips};
 use crate::projectile::ProjectileClass;
 
@@ -95,6 +99,11 @@ pub enum Fire {
         /// How many to launch (1 for a blast of a real clip; the stand-in series launches all the
         /// process's blasts at once).
         blast_count: u32,
+    },
+    /// A shooting blast with bullets left the puppet (T09-112, [`crate::enemy_bullets`]).
+    Bullets {
+        /// The blast's bullets.
+        shot: BulletShot,
     },
 }
 
@@ -275,6 +284,7 @@ fn stand_in_series(s: &ShootAttack) -> ShootSeries {
             .map(|_| ShootBlast {
                 id: String::new(),
                 projectile: s.projectile,
+                bullets: s.bullets,
             })
             .collect(),
         ..ShootSeries::default()
@@ -686,7 +696,9 @@ impl ShootRun {
             return;
         };
         self.blasts_fired += 1;
-        if let Some(projectile) = blast.projectile {
+        if let Some(shot) = blast.bullets {
+            fires.push(Fire::Bullets { shot });
+        } else if let Some(projectile) = blast.projectile {
             fires.push(Fire::Shoot {
                 projectile,
                 blast_count: 1,

@@ -964,6 +964,7 @@ fn a_ranged_enemy_launches_a_real_projectile_that_damages_the_player_on_arrival(
             wait_after: 0.0,
             blast_count: 1,
             projectile: Some(test_projectile(40.0, 180.0)),
+            bullets: None,
         }),
         knockout: None,
     });
@@ -996,6 +997,72 @@ fn a_ranged_enemy_launches_a_real_projectile_that_damages_the_player_on_arrival(
         "the full direct-damage amount, no armour to split it with"
     );
     assert_eq!(s.deaths(), 0);
+}
+
+fn bullet_shooter(s: &mut PlaySession, id: u32, bullets: u32, facing_the_player: bool) {
+    let cam = s.camera();
+    let at = cam.position + cam.forward() * 3.0;
+    let who = spawn_test_puppet(s, id, at);
+    let puppet = s.gameplay.puppet_mut(who).unwrap();
+    if facing_the_player {
+        puppet.model_transform *= ss2_core::math::Mat4::from_rotation_y(std::f32::consts::PI);
+    }
+    puppet.attack = Some(EnemyAttackProfile {
+        chase_speed: 0.0,
+        melee: None,
+        shoot: Some(ShootAttack {
+            start_distance: -1.0,
+            wait_before: 0.0,
+            aim_time: 0.0,
+            wait_after: 0.0,
+            blast_count: 1,
+            projectile: None,
+            bullets: Some(crate::enemy_bullets::BulletShot {
+                count: bullets,
+                damage: 7.0,
+                damage_type: DamageType::Bullet,
+                kind: crate::enemy_bullets::BulletKind::RayStaticTrail,
+                velocity: 80.0,
+                reach: 160.0,
+                decline_heading: 45.0,
+                decline_pitch: 45.0,
+                scatter: crate::enemy_bullets::ScatterRing {
+                    distance: 10.0,
+                    min: 0.0,
+                    max: 0.0,
+                },
+            }),
+        }),
+        knockout: None,
+    });
+}
+
+/// T09-112 end to end: a shooter whose blast has bullets (the stand-in series path) hurts the
+/// player with a ray at once, one bullet's damage per bullet, as the original's hit-scan does.
+#[test]
+fn an_enemy_blast_of_bullets_hits_the_player_with_one_ray_per_bullet() {
+    let mut s = session();
+    bullet_shooter(&mut s, 90, 2, true);
+    assert_eq!(s.health(), crate::player::NOMINAL_HEALTH);
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.projectiles().len(), 0, "a ray bullet is no projectile");
+    // Two bullets of 7 at the difficulty's player multiplier (1 at the default): 14 off.
+    assert_eq!(
+        (s.health(), s.armor()),
+        (crate::player::NOMINAL_HEALTH - 14.0, 0.0),
+        "two bullets of 7 landed"
+    );
+}
+
+/// The barrel's decline: a puppet that looks away from the player cannot turn its gun round
+/// further than 45 degrees, so its bullets miss.
+#[test]
+fn a_gun_cannot_fire_further_round_than_its_decline() {
+    let mut s = session();
+    bullet_shooter(&mut s, 91, 2, false);
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.health(), crate::player::NOMINAL_HEALTH);
+    assert_eq!(s.armor(), 0.0);
 }
 
 /// A melee-capable enemy's own resolved record (not the shared `AiProfile`) sets the damage a

@@ -104,6 +104,7 @@ use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
 use ss2_sim::EntityId;
 
 use crate::ai::AiProfile;
+use crate::enemy_bullets::BulletShot;
 use crate::projectile::ProjectileClass;
 use crate::projectile_data::load_projectile_class;
 use crate::weapon_data::nth_member;
@@ -145,9 +146,10 @@ pub struct ShootAttack {
     pub wait_after: f32,
     /// How many blasts `sp_csbBlasts` lists (at least 1).
     pub blast_count: u32,
-    /// The first blast's own projectile class, already loaded (`None` for a bullets-only blast —
-    /// not modelled here, a follow-up).
+    /// The first blast's own projectile class, already loaded (`None` for a bullets-only blast).
     pub projectile: Option<ProjectileClass>,
+    /// The first blast's bullets (`None` for a blast that launches a projectile instead).
+    pub bullets: Option<BulletShot>,
 }
 
 impl ShootAttack {
@@ -215,8 +217,11 @@ pub struct ShootAnim {
 pub struct ShootBlast {
     /// `sb_idBlast`.
     pub id: String,
-    /// `sb_pgppProjectileParams` loaded (`None`: a bullets-only blast, not modelled).
+    /// `sb_pgppProjectileParams` loaded (`None`: a blast with bullets, or with neither).
     pub projectile: Option<ProjectileClass>,
+    /// `sb_bfcBulletFireing` when it fires bullets (`bf_ctBullets` above 0): 22 of the 168 blasts
+    /// ([`crate::enemy_bullets`]); never together with a projectile in the data.
+    pub bullets: Option<BulletShot>,
 }
 
 /// The whole of a shooting process (`CShootingProcess`) that its series of shots needs: the gates,
@@ -555,6 +560,7 @@ fn shoot_series_of(sp: &ParamObject, vfs: &dyn Vfs) -> ShootSeries {
                     .and_then(ParamValue::as_file)
                     .and_then(|p| VfsPath::new(p).ok())
                     .and_then(|path| load_projectile_class(vfs, &path).ok()),
+                bullets: BulletShot::from_blast(b),
             })
             .collect(),
     }
@@ -651,6 +657,10 @@ fn shoot_process_of(sp: &ParamObject, vfs: &dyn Vfs) -> ShootAttack {
         .and_then(ParamValue::as_list)
         .unwrap_or(&[]);
     let blast_count = (blasts.len() as u32).max(1);
+    let bullets = blasts
+        .first()
+        .and_then(ParamValue::as_object)
+        .and_then(BulletShot::from_blast);
     let projectile = blasts
         .first()
         .and_then(ParamValue::as_object)
@@ -665,6 +675,7 @@ fn shoot_process_of(sp: &ParamObject, vfs: &dyn Vfs) -> ShootAttack {
         wait_after,
         blast_count,
         projectile,
+        bullets,
     }
 }
 

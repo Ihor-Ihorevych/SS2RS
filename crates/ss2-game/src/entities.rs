@@ -903,9 +903,13 @@ impl ResolveFiles {
 enum PendingAttack {
     /// The resolved melee damage.
     Melee(f32),
-    /// The first blast's own resolved projectile class (`None` for a bullets-only blast, not
-    /// modelled, module docs on `crate::enemy_attacks`) and the blast count.
-    Shoot(Option<crate::projectile::ProjectileClass>, u32),
+    /// The first blast's own resolved projectile class (`None` for a blast with bullets), the
+    /// blast count and the first blast's bullets (T09-112).
+    Shoot(
+        Option<crate::projectile::ProjectileClass>,
+        u32,
+        Option<crate::enemy_bullets::BulletShot>,
+    ),
     /// An action of a real `.cb` behaviour that fires no attack event (T09-063: a state change,
     /// or nothing yet chosen); what a behaviour's melee/shoot actions fire is resolved into the
     /// two variants above by `crate::brain::execute`.
@@ -3869,6 +3873,7 @@ impl GameplayWorld {
                                 PendingAttack::Shoot(
                                     shoot.and_then(|s| s.projectile),
                                     shoot.map_or(1, |s| s.blast_count),
+                                    shoot.and_then(|s| s.bullets),
                                 ),
                                 shoot.map_or(profile.attack_cooldown, |s| s.cooldown()),
                             )
@@ -4081,6 +4086,7 @@ impl GameplayWorld {
                     PendingAttack::Shoot(
                         shoot.and_then(|s| s.projectile),
                         shoot.map_or(1, |s| s.blast_count),
+                        shoot.and_then(|s| s.bullets),
                     )
                 }
                 Some(AttackAction::Behavior(_)) => {
@@ -4103,10 +4109,15 @@ impl GameplayWorld {
                             kind: AttackKind::Melee { damage },
                         });
                     }
-                    // A shoot process whose first blast has no resolved projectile (a
-                    // bullets-only blast, not modelled here) paces itself but fires nothing
-                    // visible — left to a follow-up (module docs on `crate::enemy_attacks`).
-                    PendingAttack::Shoot(Some(projectile), blast_count) => {
+                    // A first blast with bullets fires them (T09-112); one with neither a
+                    // projectile nor bullets paces itself and fires nothing.
+                    PendingAttack::Shoot(_, _, Some(shot)) => {
+                        events.push(AttackEvent {
+                            attacker: puppet.entity,
+                            kind: AttackKind::Bullets { shot },
+                        });
+                    }
+                    PendingAttack::Shoot(Some(projectile), blast_count, None) => {
                         events.push(AttackEvent {
                             attacker: puppet.entity,
                             kind: AttackKind::Shoot {
@@ -4115,7 +4126,7 @@ impl GameplayWorld {
                             },
                         });
                     }
-                    PendingAttack::Shoot(None, _) | PendingAttack::Brain => {}
+                    PendingAttack::Shoot(None, _, None) | PendingAttack::Brain => {}
                 }
             }
             // T09-086: what the actions did to the puppet (list members' blows and shots, state

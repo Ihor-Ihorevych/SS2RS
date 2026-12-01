@@ -696,6 +696,7 @@ impl ActionRunner {
                     projectile: Some(projectile),
                     blast_count,
                 },
+                Fire::Bullets { shot } => Executed::Bullets(shot),
             });
         }
     }
@@ -988,6 +989,10 @@ pub fn attack_events(attacker: EntityId, started: &[Executed]) -> Vec<AttackEven
                     projectile,
                     blast_count,
                 },
+            }),
+            Executed::Bullets(shot) => Some(AttackEvent {
+                attacker,
+                kind: AttackKind::Bullets { shot },
             }),
             _ => None,
         })
