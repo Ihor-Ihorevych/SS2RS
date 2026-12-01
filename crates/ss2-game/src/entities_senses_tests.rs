@@ -169,3 +169,48 @@ fn the_retail_worlds_place_their_puppets_with_the_senses_the_spec_counts() {
     );
     assert!(kamikaze > 0 && kamikaze_see_through > 0);
 }
+
+/// Data-gated: the alignment the placed record gives a puppet against the one of its `.cb`. The foe
+/// search asks the puppet's own (`CanBecomeMyEnemy`), so a puppet with an evil behaviour placed as
+/// anything else would never take the player as a foe: print how often that happens.
+#[test]
+fn the_placed_alignments_of_the_puppets_with_a_behaviour_agree_with_their_behaviours() {
+    use ss2_sim::record::MemberKey;
+    use ss2_vfs::Vfs;
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let mut table: std::collections::BTreeMap<(u32, i64), usize> =
+        std::collections::BTreeMap::new();
+    let mut cache: std::collections::BTreeMap<String, Option<u32>> =
+        std::collections::BTreeMap::new();
+    for level in &ss2_vfs::levels::discover_levels(&vfs).unwrap() {
+        let Ok(bytes) = vfs.read(&level.wld) else {
+            continue;
+        };
+        let Ok(records) = ss2_sim::wld_records::world_records(&bytes) else {
+            continue;
+        };
+        for r in &records {
+            let (
+                Some(RecordValue::File(cb) | RecordValue::Text(cb)),
+                Some(RecordValue::Int(placed)),
+            ) = (
+                r.find(&MemberKey::named(
+                    "SPuppetEntity",
+                    "en_pcbCharacterBehavior",
+                )),
+                r.find(&MemberKey::named("SPuppetEntity", "en_baAlignment")),
+            )
+            else {
+                continue;
+            };
+            let behaviour = cache
+                .entry(cb.clone())
+                .or_insert_with(|| crate::behavior::load(&vfs, cb).ok().map(|d| d.alignment))
+                .unwrap_or(99);
+            *table.entry((behaviour, *placed)).or_default() += 1;
+        }
+    }
+    eprintln!("T09-109: (behaviour alignment, placed alignment) -> puppets: {table:?}");
+    assert!(!table.is_empty());
+}

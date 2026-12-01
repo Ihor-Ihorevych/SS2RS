@@ -139,7 +139,7 @@ struct Playing {
     /// (`ss2_game::entities` module docs), only get picked up, so a changed count always means
     /// fewer — `item_render::rebuild` is cheap to call again (its own cache hits avoid re-reading
     /// or re-uploading anything already resolved).
-    item_count_at_build: Option<usize>,
+    item_count_at_build: Option<(usize, u64)>,
     /// Door models resolved and uploaded so far (T07-055), keyed by their own model path; reset
     /// (along with `door_batches`, `door_draws` and `door_built`) whenever the level (re-)uploads,
     /// same convention as `puppet_cache`/`item_cache`.
@@ -1176,7 +1176,11 @@ impl App {
                 // batches every frame it resends the world at all (items never move, so they need
                 // no re-posing of their own).
                 if let Some(renderer) = self.renderer.as_mut() {
-                    let items_left = playing.session.gameplay().item_count();
+                    // T09-084: a prop that broke changes the draw as an item picked up does.
+                    let items_left = (
+                        playing.session.gameplay().item_count(),
+                        playing.session.gameplay().props_revision(),
+                    );
                     if playing.item_count_at_build != Some(items_left) {
                         if let Some(vfs) = self.levels.vfs() {
                             let (batches, item_draws, report) = item_render::rebuild(

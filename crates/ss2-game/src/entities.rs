@@ -125,6 +125,11 @@ mod queries;
 #[path = "entities_senses.rs"]
 mod senses_glue;
 
+#[path = "entities_props.rs"]
+mod props_glue;
+
+pub use props_glue::PropRuntime;
+
 #[path = "entities_spawners.rs"]
 mod spawners;
 pub use appear::macro_hidden_serials;
@@ -1147,6 +1152,8 @@ pub struct GameClasses {
     pub door: ClassId,
     /// `SAnimatedMoverEntity` (T07-012, `crate::mechanisms` module docs).
     pub mover: ClassId,
+    /// `SPropEntity` (T09-084, `crate::props` module docs): the placed crates and barrels.
+    pub prop: ClassId,
 }
 
 fn base_desc(name: &str) -> ClassDesc {
@@ -1447,6 +1454,8 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
         classes.register(spec)?
     };
 
+    let prop = classes.register(bind_common(ClassSpec::new(base_desc("SPropEntity"))))?;
+
     Ok(GameClasses {
         world_info,
         player_start,
@@ -1458,6 +1467,7 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
         locator,
         door,
         mover,
+        prop,
     })
 }
 
@@ -1718,6 +1728,12 @@ pub struct GameplayWorld {
     delayed_spawns: Vec<spawners::DelayedSpawn>,
     /// Puppet to the death spawner it fires when it dies (`SPuppetEntity.en_henDeathSpawner`).
     death_spawners: BTreeMap<EntityId, EntityId>,
+    /// The placed props (T09-084, [`PropRuntime`]).
+    props: BTreeMap<EntityId, PropRuntime>,
+    /// What each model a prop shows says about breaking (`None`: it does not read).
+    prop_models: BTreeMap<String, Option<crate::props::ModelDestruction>>,
+    /// Changes whenever the props' draw changes.
+    props_revision: u64,
     /// The death spawners that have fired (`en_bDeathSpawningEnded`).
     death_spawned: std::collections::BTreeSet<EntityId>,
     /// Every record of the level spawned, by record id (T09-075: where a link names a record).
@@ -1868,6 +1884,9 @@ impl GameplayWorld {
             spawn_effect_files: BTreeMap::new(),
             delayed_spawns: Vec::new(),
             death_spawners: BTreeMap::new(),
+            props: BTreeMap::new(),
+            prop_models: BTreeMap::new(),
+            props_revision: 0,
             death_spawned: std::collections::BTreeSet::new(),
             entity_of_record: BTreeMap::new(),
             slots: SpawnSlots::default(),
@@ -2448,6 +2467,8 @@ impl GameplayWorld {
         }
         // The chapter chain: the first chapter and each chapter's next (`chapters` module docs).
         self.collect_chapters(records, &report);
+        // T09-084: the live placed props (crates, barrels) get health, damage and a death spawner.
+        self.register_props(records, &report);
         // T09-075: the puppets' death spawners (needs the spawner setups just collected).
         self.collect_death_spawners(records, &report);
         self.collect_level_flow(records, &report);
@@ -2537,6 +2558,13 @@ impl GameplayWorld {
             .values_mut()
             .filter(|p| p.present())
             .map(|p| p as &mut dyn DamageTarget)
+            // T09-084: the props take damage too.
+            .chain(
+                self.props
+                    .values_mut()
+                    .filter(|p| p.present())
+                    .map(|p| p as &mut dyn DamageTarget),
+            )
             .collect()
     }
 
@@ -2549,6 +2577,12 @@ impl GameplayWorld {
             .values()
             .filter(|p| p.present())
             .map(|p| p as &dyn DamageTarget)
+            .chain(
+                self.props
+                    .values()
+                    .filter(|p| p.present())
+                    .map(|p| p as &dyn DamageTarget),
+            )
             .collect()
     }
 
@@ -2560,6 +2594,9 @@ impl GameplayWorld {
     /// destroying it (module docs on [`CORPSE_CLEANUP_SECONDS`]).
     pub fn sync_deaths(&mut self) -> usize {
         self.note_deaths();
+        // T09-084: the props the last hits broke (their death spawners fire here, so the
+        // spawnee exists before the colliders are rebuilt).
+        let broken = self.process_prop_breaks();
         let dead: Vec<EntityId> = self
             .puppets
             .iter()
@@ -2597,7 +2634,7 @@ impl GameplayWorld {
             self.roster_serial += 1;
         }
         self.puppets.retain(|_, p| p.alive);
-        gone
+        gone + broken
     }
 
     /// Look at the puppets that died since the last call: one whose death record explodes and
@@ -2672,6 +2709,8 @@ impl GameplayWorld {
                 position: p.position,
                 material: PhysMaterialId::default(),
             })
+            // T09-084: the props' own boxes, below.
+            .chain(self.prop_colliders())
             // T07-012: a closed (or mid-swing) door's own box collider, module docs on
             // [`Self::door_colliders`] — the same `QueryWorld::set_dynamic` call a caller already
             // makes from this method clears a door's collision once it is fully open.
@@ -3200,6 +3239,7 @@ impl GameplayWorld {
         if !dt.is_finite() || dt < 0.0 {
             return;
         }
+        self.tick_props(dt);
         for door in self.doors.values_mut() {
             door.tick(dt);
         }
@@ -3500,6 +3540,8 @@ impl GameplayWorld {
         fallback: &AiProfile,
     ) -> EnemyAttackCounts {
         let mut counts = EnemyAttackCounts::default();
+        // T09-084: what the models of the props (and of their substitutes) say about breaking.
+        self.resolve_props(vfs);
         // T09-063: each file is read once however many puppets share it, and the spawners'
         // templates are resolved too (they are data, not puppets, but every copy a spawner
         // makes later is equipped from the same cache, `Self::equip_from_cache`).
