@@ -21,6 +21,7 @@ use ss2_game::debug_viz;
 use ss2_game::entities::level_id_from_next_level_path;
 use ss2_game::play::{Mode, PlaySession};
 use ss2_game::rules::GameMode;
+use ss2_game::sniper_zoom::{self, SniperZoom};
 use ss2_game::weapon_data::{self, AmmoKind, WeaponDataCache};
 use ss2_game::weapon_state::WeaponEvent;
 use ss2_game::weapon_switch::{
@@ -101,6 +102,9 @@ struct Playing {
     /// `(weapon, renderer generation)` [`viewmodel`] was loaded for; a mismatch (a switch finished, or a device
     /// rebuild that dropped every GPU handle) means it must be loaded again.
     viewmodel_loaded_for: Option<(u16, u64)>,
+    /// The sniper rifle's zoom (T09-015): loaded from the sniper's file the first time the right
+    /// mouse button asks for it while the sniper is held; `None` until then.
+    sniper_zoom: Option<SniperZoom>,
     /// Debug visuals for live shots (T09-039): a cross per live projectile and a fading mark per
     /// hitscan/explosion impact, redrawn fresh from `session`'s own state every frame in
     /// `App::redraw`. Kept here, not on `App`, so leaving the level drops it along with
@@ -550,6 +554,7 @@ impl App {
             weapon_cache,
             viewmodel: None,
             viewmodel_loaded_for: None,
+            sniper_zoom: None,
             debug_draw,
             puppet_cache: PuppetModelCache::new(),
             puppet_draws: PuppetDraws::default(),
@@ -743,6 +748,10 @@ impl App {
                 repeat,
             } => self.key_pressed(KeyCode::F12, repeat),
             InputEvent::MouseButton {
+                button: MouseButton::Right,
+                pressed: true,
+            } => self.toggle_sniper_zoom(),
+            InputEvent::MouseButton {
                 button: MouseButton::Left,
                 pressed: true,
             } => {
@@ -768,6 +777,29 @@ impl App {
                 }
             }
             other => self.controls.on_event(&other),
+        }
+    }
+
+    /// The alternative-fire button (T09-015): while the sniper rifle is held it toggles the zoom
+    /// ([`SniperZoom`]); with any other weapon it does nothing (none of the others has an
+    /// alternative fire).
+    fn toggle_sniper_zoom(&mut self) {
+        let Some(Phase::Playing(playing)) = &mut self.phase else {
+            return;
+        };
+        if playing.weapons.as_ref().and_then(PlayerWeapons::current) != Some(sniper_zoom::SNIPER) {
+            return;
+        }
+        if playing.sniper_zoom.is_none() {
+            playing.sniper_zoom = self
+                .levels
+                .vfs()
+                .and_then(|vfs| sniper_zoom::load_zoom_params(vfs, false).ok())
+                .map(SniperZoom::new);
+        }
+        if let Some(zoom) = playing.sniper_zoom.as_mut() {
+            let zoomed = zoom.toggle();
+            tracing::info!(zoomed, "sniper zoom");
         }
     }
 
@@ -952,6 +984,19 @@ impl App {
                 // `ss2_game::weapon_fire` — there is no GPU debug-draw pass to put a marker on
                 // yet, `docs/DEBUG_DRAW.md`; see T09-035's own follow-up task for the visuals).
                 let fire_held = self.controls.fire_held();
+                // T09-015: the sniper zoom ramps while zoomed and ends with the weapon (a switch away
+                // puts it down: `weapon-view.md` section 6), and the session applies what it says.
+                let holds_sniper = playing.weapons.as_ref().and_then(PlayerWeapons::current)
+                    == Some(sniper_zoom::SNIPER);
+                if let Some(zoom) = playing.sniper_zoom.as_mut() {
+                    if !holds_sniper {
+                        zoom.deactivate();
+                    }
+                    zoom.step(dt);
+                    playing
+                        .session
+                        .set_sniper_zoom(zoom.fov_multiplier(), zoom.damage_scale());
+                }
                 if let Some(vfs) = self.levels.vfs()
                     && let Some(weapons) = playing.weapons.as_mut()
                 {
@@ -1290,9 +1335,15 @@ impl App {
                         playing.viewmodel_loaded_for = None;
                     }
                     let view = playing.session.view();
+                    // The sniper draws no weapon model while zoomed (`weapon-view.md` section 6).
+                    let zoomed = playing
+                        .sniper_zoom
+                        .as_ref()
+                        .is_some_and(SniperZoom::is_zoomed);
                     let vm = playing
                         .viewmodel
                         .as_ref()
+                        .filter(|_| !zoomed)
                         .map(|u| viewmodel::pose(u, playing.animation_time as f32, &view));
                     if let Err(e) = renderer.set_viewmodel(vm) {
                         tracing::warn!(error = %e, "viewmodel weapon not drawn");

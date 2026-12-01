@@ -44,6 +44,7 @@ pub mod puppet_anim;
 pub mod rules;
 pub mod senses;
 pub mod settings;
+pub mod sniper_zoom;
 pub mod spawn_shapes;
 pub mod spectate;
 pub mod triggers;

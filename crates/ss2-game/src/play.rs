@@ -164,6 +164,10 @@ pub struct PlaySession {
     projectiles: ProjectileWorld,
     /// Every puppet the flamer has set on fire (T09-015, `crate::flames`).
     flames: Flames,
+    /// The sniper zoom's view multiplier and bullet damage scale (T09-015,
+    /// [`Self::set_sniper_zoom`]); 1 and 1 when not zoomed.
+    zoom_fov_multiplier: f32,
+    zoom_damage_scale: f32,
     /// This frame's own scatter sequence (`crate::hitscan` module docs); kept across shots so a
     /// held trigger's own pellets do not all land in the same spot.
     scatter_rng: ScatterLcg,
@@ -255,6 +259,8 @@ impl PlaySession {
             last_fall_damage: None,
             projectiles: ProjectileWorld::new(),
             flames: Flames::new(),
+            zoom_fov_multiplier: 1.0,
+            zoom_damage_scale: 1.0,
             scatter_rng: ScatterLcg::new(SCATTER_SEED),
             last_explosions: Vec::new(),
             last_kills: Vec::new(),
@@ -1256,6 +1262,16 @@ impl PlaySession {
             .set_position(feet + Vec3::Y * self.walk.eye_height);
     }
 
+    /// The sniper zoom's state for this frame (T09-015, [`crate::sniper_zoom::SniperZoom`]): the
+    /// main view's field-of-view multiplier ([`Self::rendered_camera`]) and the factor a sniper
+    /// bullet's damage is multiplied by ([`Self::fire_weapon_shot`]). `1.0, 1.0` is "not zoomed";
+    /// a non-finite or non-positive value is taken as 1.
+    pub fn set_sniper_zoom(&mut self, fov_multiplier: f32, damage_scale: f32) {
+        let ok = |v: f32| if v.is_finite() && v > 0.0 { v } else { 1.0 };
+        self.zoom_fov_multiplier = ok(fov_multiplier);
+        self.zoom_damage_scale = ok(damage_scale);
+    }
+
     /// How fast the player is moving (zero when flying with the free camera): what a homing
     /// projectile leads and what a weapon that adds the shooter's velocity (the Klodovik gun, the
     /// flamer) adds.
@@ -1280,7 +1296,7 @@ impl PlaySession {
         let mut camera = self.camera();
         if let Projection::Perspective { near, .. } = camera.projection {
             camera.projection = Projection::Perspective {
-                fov_y: main_view_fov_y(aspect),
+                fov_y: main_view_fov_y(aspect) * self.zoom_fov_multiplier,
                 near,
             };
         }
@@ -1589,6 +1605,12 @@ impl PlaySession {
             power_ups::damage_multiplier(deathmatch)
         } else {
             1.0
+        };
+        // T09-015: a zoomed sniper bullet does the file's zoomed damage, not the plain damage.
+        let damage_multiplier = if weapon_index == crate::sniper_zoom::SNIPER {
+            damage_multiplier * self.zoom_damage_scale
+        } else {
+            damage_multiplier
         };
         // T09-001: the session's own puppets are always in the fight, on top of whatever
         // `targets` the caller tracks itself (disjoint fields of `self`, borrowed separately so
