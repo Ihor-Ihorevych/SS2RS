@@ -18,7 +18,7 @@ PC first; mobile audio/memory work is Phase 2.
 
 ## Content behavior (needs specs)
 - [ ] **T06-004** · Sound collections (`.scs`): random variants, pitch/volume jitter, material-based impact/footstep selection · `M` · `P1` · Deps: T01-013
-- [ ] **T06-005** · Music system: streaming playback, crossfades, level-state-driven layers/cues, loop points · `L` · `P1`
+- [~] **T06-005** [INPRG @Ihor-Ihorevych/agent · branch `T06-005-music-system-streaming-playback` · 2026-12-01] · Music system: streaming playback, crossfades, level-state-driven layers/cues, loop points · `L` · `P1`
 - [ ] **T06-016** · Weapon/enemy audio event hooks from animation events (fire, reload, step) · the player's weapons' Fire-animation sound events are played (T06-024); reload and other events, enemies and footsteps remain · `M` · `P1` · Deps: T02-016
 - [x] **T06-015** · Replicated audio events API for co-op (who hears what; one-shots vs loops; late-joiner behavior): `ss2_audio_api::replication` (`docs/AUDIO_REPLICATION.md`): `AudioEvent` with a validated byte form, `AudioReplicator` (scopes, earshot, loops as state with hysteresis, late joiners get the loops in range and no one-shots) and `AudioEventPlayer`; **no transport sends it, nothing produces the events, no per-tick emitter updates** (T06-015b) · `M` · `P1` · Deps: T08-012
 - [ ] **T06-015b** · Use the replicated audio events: send them over the transport (reliable and ordered for loops, unreliable for one-shots; a periodic refresh of each client's known loops), build the `SoundRef` table from the level's sound list, call the replicator from weapons, enemies and ambient emitters, per-tick emitter updates, occlusion and congestion priorities · `M` · `P1` · Deps: T06-015, T08-007
