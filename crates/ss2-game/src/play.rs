@@ -296,6 +296,8 @@ impl PlaySession {
             player_count: 1,
             coop_scaling: CoopScaling::NONE,
         };
+        // T09-125: a puppet without a floor falls by the level's own gravity.
+        session.gameplay.set_gravity(session.scene.gravity);
         session.respawn();
         session
     }

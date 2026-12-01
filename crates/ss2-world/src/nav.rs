@@ -240,6 +240,28 @@ impl NavGraph {
         best.map(|(index, _)| index as usize)
     }
 
+    /// The highest floor of the mesh under `(x, z)` whose height lies in `low..=high`: the plane
+    /// of every node containing the point is a candidate (stub nodes overlap a larger node, and
+    /// the storeys of a level stack), and the highest one within reach of a body at that height
+    /// is the one it stands on. `None` when no node covers the point within the range. Looked up
+    /// through the cell grid (T09-125: a puppet without a collision floor under it falls back on
+    /// the mesh's own plane).
+    #[must_use]
+    pub fn floor_within(&self, x: f32, z: f32, low: f32, high: f32) -> Option<f32> {
+        let mut best: Option<f32> = None;
+        for &index in self.grid.candidates(x, z) {
+            let node = &self.mesh.nodes[index as usize];
+            if !node.contains_xz(x, z) {
+                continue;
+            }
+            let height = node.height_at(x, z);
+            if (low..=high).contains(&height) && best.is_none_or(|b| height > b) {
+                best = Some(height);
+            }
+        }
+        best
+    }
+
     fn center(&self, i: usize) -> Vec3 {
         self.mesh.nodes[i].center()
     }

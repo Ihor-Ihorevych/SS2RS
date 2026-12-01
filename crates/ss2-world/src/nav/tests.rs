@@ -329,3 +329,38 @@ fn the_unsmoothed_path_has_one_waypoint_per_boundary_crossed() {
     let smoothed = graph.find_path(from, to).unwrap();
     assert!(smoothed.len() <= waypoints.len());
 }
+
+/// T09-125: the floors under a point are the planes of every node containing it, and the highest
+/// one in the range is the one a body stands on.
+#[test]
+fn the_floor_under_a_point_is_the_highest_plane_in_reach() {
+    // A 10x10 floor at 0 and, over the same square, a stub 1x1 node at 1.5 and a storey at 6.
+    let mut floor = node(0, 0, 10, Vec::new());
+    floor.plane = [0.0, 0.0, 0.0];
+    let mut stub = node(4, 4, 1, Vec::new());
+    stub.plane = [1.5, 0.0, 0.0];
+    let mut upper = node(0, 0, 10, Vec::new());
+    upper.plane = [6.0, 0.0, 0.0];
+    let graph = NavGraph::new(NavMesh {
+        nodes: vec![floor, stub, upper],
+    });
+    // Nothing is under a point off the mesh.
+    assert_eq!(graph.floor_within(20.0, 20.0, -100.0, 100.0), None);
+    // From a puppet at 0.5 with a step of 2 up and 8 down: the stub (1.5) is the highest within
+    // reach, the storey at 6 is not.
+    assert_eq!(
+        graph.floor_within(4.5, 4.5, 0.5 - 8.0, 0.5 + 2.0),
+        Some(1.5)
+    );
+    // Off the stub the floor at 0 is the only one in reach.
+    assert_eq!(
+        graph.floor_within(1.5, 1.5, 0.5 - 8.0, 0.5 + 2.0),
+        Some(0.0)
+    );
+    // From the storey: its own plane, then the lower ones down to the reach.
+    assert_eq!(
+        graph.floor_within(1.5, 1.5, 6.0 - 8.0, 6.0 + 2.0),
+        Some(6.0)
+    );
+    assert_eq!(graph.floor_within(1.5, 1.5, 100.0, 200.0), None);
+}

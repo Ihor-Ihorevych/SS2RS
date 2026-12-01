@@ -76,6 +76,67 @@ struct Ours {
     brain: bool,
 }
 
+/// How far our enemies' heights are from the original's (T09-125): for every step, each of our
+/// ground enemies is paired with the original's enemy of the same kind nearest to it on the ground
+/// plane, if one stands within [`HEIGHT_PAIR_RADIUS`] of it, and the difference of their heights is
+/// kept.
+#[derive(Default)]
+struct HeightGap {
+    /// The signed differences (ours minus the original's), metres.
+    gaps: Vec<f32>,
+}
+
+/// How near on the ground plane an original enemy must be to stand for one of ours, metres.
+const HEIGHT_PAIR_RADIUS: f32 = 3.0;
+
+impl HeightGap {
+    fn note(&mut self, tl: &Timeline, t: i64, session: &PlaySession) {
+        for p in session
+            .gameplay()
+            .alive_puppets()
+            .filter(|p| p.walks_on_ground() && role_of(p.params_path.as_deref()) == Role::Enemy)
+        {
+            let kind = short(p.params_path.as_deref());
+            let nearest = tl
+                .puppets()
+                .filter(|e| {
+                    e.role() == Role::Enemy
+                        && e.alive_at(t)
+                        && e.params_name().is_some_and(|n| n == kind)
+                })
+                .filter_map(|e| e.position_at(t))
+                .map(|q| {
+                    let d = Vec3::new(q[0] - p.position.x, 0.0, q[2] - p.position.z).length();
+                    (d, q[1])
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((d, y)) = nearest
+                && d <= HEIGHT_PAIR_RADIUS
+            {
+                self.gaps.push(p.position.y - y);
+            }
+        }
+    }
+
+    /// The report's line: how many pairs, the mean and worst gap and the 90th percentile.
+    fn describe(&self) -> String {
+        if self.gaps.is_empty() {
+            return "Enemy heights: no enemy of ours stood within 3 units of an original enemy of its kind.".to_string();
+        }
+        let n = self.gaps.len() as f32;
+        let mean_abs = self.gaps.iter().map(|g| g.abs()).sum::<f32>() / n;
+        let mean = self.gaps.iter().sum::<f32>() / n;
+        let mut sorted: Vec<f32> = self.gaps.iter().map(|g| g.abs()).collect();
+        sorted.sort_by(f32::total_cmp);
+        let p90 = sorted[(sorted.len() * 9 / 10).min(sorted.len() - 1)];
+        let worst = sorted[sorted.len() - 1];
+        format!(
+            "Enemy heights (T09-125): {} (step, enemy) pairs where one of our ground enemies stood within {HEIGHT_PAIR_RADIUS} units (ground plane) of an original enemy of its kind: mean height gap {mean:+.3} (ours minus the original's), mean absolute gap {mean_abs:.3}, 90th percentile {p90:.3}, worst {worst:.3} units.",
+            self.gaps.len()
+        )
+    }
+}
+
 /// Runs the comparison and returns the report's text. `data` is the game folder (`--data`, else
 /// `SS2_DATA_DIR`).
 pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<String, String> {
@@ -136,6 +197,7 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
         .collect();
     let mut next_mark = 0usize;
     let mut by_kind: Vec<(f64, BTreeMap<String, [usize; 3]>)> = Vec::new();
+    let mut heights = HeightGap::default();
     for &t in &tl.step_times {
         let secs = tl.seconds(t);
         let mut dt = (tl.seconds(t) - tl.seconds(prev_t)) as f32;
@@ -181,6 +243,7 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
                 e.died = Some(secs);
             }
         }
+        heights.note(&tl, t, &session);
         let count = |role: Role| {
             ours.iter()
                 .filter(|e| e.died.is_none() && role_of(e.params.as_deref()) == role)
@@ -339,6 +402,12 @@ Our level was started at chapter `{chapter}` (the chapter nearest the original p
 Of the {} enemies we saw alive, {} ran their real `.cb` behaviour (bands, weighted actions, the band's own think period) and the rest the two-band melee/shoot stand-in.",
         enemies.clone().count(),
         enemies.filter(|e| e.brain).count()
+    );
+    let _ = writeln!(
+        report,
+        "
+{}",
+        heights.describe()
     );
     report.push_str(&scripts_section(session.gameplay()));
     for (file, text) in [
