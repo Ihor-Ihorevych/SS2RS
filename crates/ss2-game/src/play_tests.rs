@@ -483,7 +483,9 @@ fn spawn_test_puppet(s: &mut PlaySession, id: u32, at: Vec3) -> ss2_sim::EntityI
 fn a_visible_puppet_chases_the_player_and_stops_at_attack_range() {
     let mut s = session();
     let cam = s.camera();
+    // On the floor (T09-125: a puppet placed at the eyes' height falls to it).
     let ahead = cam.position + cam.forward() * 6.0;
+    let ahead = Vec3::new(ahead.x, s.feet().y, ahead.z);
     let id = spawn_test_puppet(&mut s, 1, ahead);
 
     for _ in 0..600 {
@@ -498,7 +500,8 @@ fn a_visible_puppet_chases_the_player_and_stops_at_attack_range() {
         AiPhase::Attack,
         "6 m at 8.5 m/s must be well within 600 ticks (10 s)"
     );
-    let distance = (puppet.position - s.camera().position).length();
+    let flat = |p: Vec3| Vec3::new(p.x, 0.0, p.z);
+    let distance = (flat(puppet.position) - flat(s.camera().position)).length();
     let max_overshoot = s.ai_profile().chase_speed * DT + 0.05;
     assert!(
         (distance - s.ai_profile().attack_range).abs() < max_overshoot,

@@ -514,6 +514,10 @@ pub struct PuppetRuntime {
     /// A fixed mount (`STurretCharacterEntity`, [`crate::turret`]): the brain turns the gun, but
     /// the puppet never changes place.
     pub fixed_mount: bool,
+    /// A walker (`SLeggedCharacterEntity`): the only class that stands on the level's floor
+    /// (T09-125, [`crate::ground`]); aircraft, hovercraft and rolling balls keep their height (a
+    /// hovercraft's own hover height and a ball's rolling are not modelled).
+    pub legged: bool,
     /// The puppet has no behaviour file (`ep_pcbCharacterBehavior` is empty: `docs/re/
     /// brain-assignment.md` section 4): its brain has no think loop, so it never looks for a foe,
     /// moves or attacks on its own (22 of the 164 placed turrets, 40 of the 52 placed puppets
@@ -550,6 +554,8 @@ pub struct PuppetRuntime {
     pub nav: Navigator,
     /// The puppet's tactics, path markers and patrol (T09-046, [`crate::patrol`]).
     pub patrol: crate::patrol::PatrolState,
+    /// How it stands on the level's floor (T09-125, [`crate::ground`]).
+    pub ground: crate::ground::Ground,
 }
 
 /// The explosion of a puppet that died with `pdp_bExplodes` (T09-087), for the session to apply:
@@ -583,6 +589,13 @@ impl PuppetRuntime {
         } else {
             self.accumulated_damage.saturating_add(amount as i32)
         };
+    }
+
+    /// Whether the floor under the puppet is the level's business ([`crate::ground`]): a puppet
+    /// that walks, not a fixed mount and not one in the air medium (a flier, an aircraft).
+    #[must_use]
+    pub fn walks_on_ground(&self) -> bool {
+        self.legged && !self.fixed_mount && self.medium() != Medium::Air
     }
 
     /// Alive and not hidden by a script: the puppets that are drawn, hit, targeted and thinking.
@@ -1188,6 +1201,9 @@ fn transform_matrix(t: &Transform) -> Mat4 {
     Mat4::from_rotation_translation(Quat::from_xyzw(x, y, z, w), Vec3::from_array(t.translation))
 }
 
+/// The class of the walkers (`PuppetRuntime::legged`).
+const LEGGED_CLASS: &str = "SLeggedCharacterEntity";
+
 /// The five concrete puppet movement classes placed in the retail data
 /// (`docs/re/wld-entities.md`: "Characters (puppets)", 2,328 entities).
 const PUPPET_LEAVES: &[&str] = &[
@@ -1687,6 +1703,9 @@ pub struct GameplayWorld {
     path_budget: crate::ai_budget::PathBudget,
     /// The tick counter the path budget ages its requests by: one per [`Self::think_ai`].
     path_tick: u64,
+    /// The magnitude of the level's gravity, metres per second squared: what pulls a puppet that
+    /// has no floor under it down (T09-125, [`crate::ground`]).
+    gravity: f32,
     /// The level's path markers (T09-046, `crate::markers`).
     markers: crate::markers::Markers,
     /// The level's tactics (T09-046, `crate::tactics`).
@@ -1886,6 +1905,7 @@ impl GameplayWorld {
             nav: None,
             path_budget: crate::ai_budget::PathBudget::new(crate::ai_budget::PathConfig::default()),
             path_tick: 0,
+            gravity: crate::ground::DEFAULT_GRAVITY,
             markers: crate::markers::Markers::new(),
             tactics: BTreeMap::new(),
             record_entities: BTreeMap::new(),
@@ -1960,6 +1980,18 @@ impl GameplayWorld {
     /// entities or any puppet's own live state.
     pub fn set_nav_graph(&mut self, nav: Option<ss2_world::nav::NavGraph>) {
         self.nav = nav;
+    }
+
+    /// Set the level's gravity (T09-125): the pull on a puppet that has no floor under it is the
+    /// magnitude of its vertical part; a non-finite or zero gravity keeps the default of the retail
+    /// levels ([`crate::ground::DEFAULT_GRAVITY`]).
+    pub fn set_gravity(&mut self, gravity: Vec3) {
+        let pull = gravity.y.abs();
+        self.gravity = if pull.is_finite() && pull > 0.0 {
+            pull
+        } else {
+            crate::ground::DEFAULT_GRAVITY
+        };
     }
 
     /// The registered classes.
@@ -2052,6 +2084,7 @@ impl GameplayWorld {
             anim: AnimIntent::default(),
             pain_pulse: false,
             fixed_mount: self.is_fixed_mount(id),
+            legged: self.has_class(id, LEGGED_CLASS),
             passive: false,
             turn_rate: None,
             hidden: false,
@@ -2062,6 +2095,7 @@ impl GameplayWorld {
             senses: Senses::default(),
             nav: Navigator::default(),
             patrol: crate::patrol::PatrolState::new(id.to_u64()),
+            ground: crate::ground::Ground::default(),
         }
     }
 
@@ -2097,13 +2131,18 @@ impl GameplayWorld {
 
     /// Whether the entity `id` is a placed turret ([`PuppetRuntime::fixed_mount`]).
     fn is_fixed_mount(&self, id: EntityId) -> bool {
+        self.has_class(id, crate::turret::TURRET_CLASS)
+    }
+
+    /// Whether the entity `id` is of the class called `class`.
+    fn has_class(&self, id: EntityId, class: &str) -> bool {
         let registry = self.model.world().registry();
         self.model
             .world()
             .class_of(id)
             .ok()
             .and_then(|c| registry.class_name(c))
-            .is_some_and(|name| name == crate::turret::TURRET_CLASS)
+            .is_some_and(|name| name == class)
     }
 
     /// Build an [`ItemRuntime`] for an already-spawned entity `id`, `None` for a class
@@ -3776,6 +3815,12 @@ impl GameplayWorld {
         // that they stop out (`crate::entities::BarrierSet::constrain`).
         let barrier_set = self.barrier_set();
         let barrier_modes = &self.barriers;
+        // T09-125: the floor under the puppets (`crate::ground`).
+        let ground_env = crate::ground::GroundEnv {
+            physics,
+            nav,
+            gravity: self.gravity,
+        };
         let path_budget = &mut self.path_budget;
         let (path_markers, tactics) = (&self.markers, &self.tactics);
         let mut macro_events: Vec<(EntityId, String)> = Vec::new();
@@ -3802,6 +3847,7 @@ impl GameplayWorld {
                     puppet.pain_pulse = false;
                     puppet.moments.discard_hits();
                     puppet.actions.interrupt();
+                    settle_in_place(&mut self.model, puppet, &ground_env, dt);
                     continue;
                 }
                 puppet.ko = KnockOutState::None;
@@ -3812,6 +3858,7 @@ impl GameplayWorld {
                 let pain = std::mem::take(&mut puppet.pain_pulse);
                 let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
                 puppet.anim = puppet_anim::resolve_intent(false, pain, None, 0.0, run_threshold);
+                settle_in_place(&mut self.model, puppet, &ground_env, dt);
                 continue;
             }
             let eye = puppet.position + Vec3::Y * profile.eye_height;
@@ -4490,8 +4537,34 @@ impl GameplayWorld {
                     &BarrierBody::puppet(barrier_modes.mode_of(puppet.entity)),
                 )
             };
+            // T09-125: the floor under the place the puppet goes to, its step up and down, its
+            // fall (`crate::ground`); the horizontal speed is what the animation sees.
+            let new_position = if puppet.walks_on_ground() {
+                let limits = puppet.nav.settings.ground_limits(puppet.motion.as_ref());
+                // In a level with a navigation mesh the mesh is the walkable space, by its authors'
+                // word, and routes avoid the walls (the level's collision is not the whole truth
+                // of a doorway: a door the original opens, a decoration); the wall probe is for a
+                // level without one.
+                let walls = nav.is_none();
+                puppet.ground.resolve_with(
+                    &ground_env,
+                    &limits,
+                    walls,
+                    puppet.position,
+                    new_position,
+                    dt,
+                )
+            } else {
+                new_position
+            };
             let speed = if dt > 0.0 {
-                (new_position - puppet.position).length() / dt
+                Vec3::new(
+                    new_position.x - puppet.position.x,
+                    0.0,
+                    new_position.z - puppet.position.z,
+                )
+                .length()
+                    / dt
             } else {
                 0.0
             };
@@ -4522,20 +4595,7 @@ impl GameplayWorld {
                     }
                 }
             }
-            if new_position != puppet.position || turned != 0.0 {
-                let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
-                let rotation = (Quat::from_rotation_y(turned) * rotation).normalize();
-                let transform = Transform::new(rotation.to_array(), new_position.to_array());
-                if self
-                    .model
-                    .set_world_transform(puppet.entity, transform)
-                    .is_ok()
-                {
-                    puppet.position = new_position;
-                    puppet.model_transform =
-                        Mat4::from_rotation_translation(rotation, new_position);
-                }
-            }
+            place_puppet(&mut self.model, puppet, new_position, turned);
         }
         // T09-086: `CBAThrowMacroEvent`: the named event, with the puppet as its object.
         for (entity, name) in macro_events {
@@ -4549,6 +4609,44 @@ impl GameplayWorld {
         }
         events
     }
+}
+
+/// Move `puppet` to `new_position` and turn it by `turned` radians about the vertical axis, in its
+/// own record and in the entity model; nothing happens when it neither moves nor turns.
+fn place_puppet(
+    model: &mut EntityModel<SimpleWorld>,
+    puppet: &mut PuppetRuntime,
+    new_position: Vec3,
+    turned: f32,
+) {
+    if new_position == puppet.position && turned == 0.0 {
+        return;
+    }
+    let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+    let rotation = (Quat::from_rotation_y(turned) * rotation).normalize();
+    let transform = Transform::new(rotation.to_array(), new_position.to_array());
+    if model.set_world_transform(puppet.entity, transform).is_ok() {
+        puppet.position = new_position;
+        puppet.model_transform = Mat4::from_rotation_translation(rotation, new_position);
+    }
+}
+
+/// A puppet that does not walk this tick (a passive one, one that is knocked out) still settles on
+/// the floor under it and falls when it has none (T09-125, [`crate::ground`]).
+fn settle_in_place<S: SpatialQuery>(
+    model: &mut EntityModel<SimpleWorld>,
+    puppet: &mut PuppetRuntime,
+    env: &crate::ground::GroundEnv<'_, S>,
+    dt: f32,
+) {
+    if !puppet.walks_on_ground() || puppet.ground.is_settled_at(puppet.position) {
+        return;
+    }
+    let limits = puppet.nav.settings.ground_limits(puppet.motion.as_ref());
+    let at = puppet
+        .ground
+        .resolve(env, &limits, puppet.position, puppet.position, dt);
+    place_puppet(model, puppet, at, 0.0);
 }
 
 /// The unit horizontal direction a puppet faces (its model's own forward, the negative Z axis).
