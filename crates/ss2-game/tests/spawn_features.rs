@@ -54,10 +54,14 @@ fn spawner_features_are_resolved_over_the_retail_worlds() {
         linked_death += records
             .iter()
             .filter(|r| {
-                matches!(
-                    r.find(&MemberKey::named("SPuppetEntity", "en_henDeathSpawner")),
-                    Some(RecordValue::Ref(Some(_)))
-                )
+                // T09-084: a placed prop names its death spawner too (`SPropEntity`, 839 of
+                // them), and the world links it like a puppet's (18 puppet records name one).
+                ["SPuppetEntity", "SPropEntity"].iter().any(|owner| {
+                    matches!(
+                        r.find(&MemberKey::named(owner, "en_henDeathSpawner")),
+                        Some(RecordValue::Ref(Some(_)))
+                    )
+                })
             })
             .count();
         origin_differs += world.spawner_origin_differs_from_template();
@@ -123,6 +127,6 @@ fn spawner_features_are_resolved_over_the_retail_worlds() {
     assert_eq!(
         total.death_spawner_links + death_templates,
         linked_death,
-        "every puppet record that names a death spawner is linked to it, live or as a template"
+        "every puppet and prop record that names a death spawner is linked to it, live or as a template"
     );
 }

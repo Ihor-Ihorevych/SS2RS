@@ -559,6 +559,14 @@ pub struct PuppetRuntime {
     pub patrol: crate::patrol::PatrolState,
     /// How it stands on the level's floor (T09-125, [`crate::ground`]).
     pub ground: crate::ground::Ground,
+    /// Its hull, the capsule that keeps it out of walls, props, doors and other puppets (T09-130,
+    /// [`crate::hull`]): read from its model's default mechanism by
+    /// [`GameplayWorld::resolve_enemy_attacks`], [`crate::hull::Hull::STAND_IN`] until then.
+    pub hull: crate::hull::Hull,
+    /// Its feelers and de-blocking (T09-130, [`crate::steer`]).
+    pub steer: crate::steer::Steering,
+    /// The record's two switches of the steering (`en_bDisableFeelers`, `en_bDisableDeblocking`).
+    pub steer_switches: crate::steer::Switches,
 }
 
 /// The explosion of a puppet that died with `pdp_bExplodes` (T09-087), for the session to apply:
@@ -721,6 +729,8 @@ struct ResolvedPuppet {
     clips: Option<crate::model_clips::SharedClips>,
     /// What its death does ([`enemy_attacks::resolve_death`], T09-087).
     death: Option<enemy_attacks::DeathExplosion>,
+    /// The hull of its model's default mechanism (T09-130, [`crate::hull`]).
+    hull: Option<crate::hull::Hull>,
 }
 
 impl ResolvedPuppet {
@@ -734,6 +744,9 @@ impl ResolvedPuppet {
         }
         puppet.motion = self.motion;
         puppet.death = self.death;
+        if let Some(hull) = self.hull {
+            puppet.hull = hull;
+        }
         puppet.actions.set_clips(self.clips.clone());
         // The speed other readers (the animation's walk/run split) see is the one of the puppet's
         // own medium, not always the land record's.
@@ -779,6 +792,8 @@ struct ResolveFiles {
     clip_tables: BTreeMap<(String, String), Option<crate::model_clips::SharedClips>>,
     /// The death records (T09-087).
     deaths: BTreeMap<String, Option<enemy_attacks::DeathExplosion>>,
+    /// The hull of each parameter file's model (T09-130).
+    hulls: BTreeMap<String, Option<crate::hull::Hull>>,
 }
 
 impl ResolveFiles {
@@ -845,6 +860,15 @@ impl ResolveFiles {
                 .entry(path.to_string())
                 .or_insert_with(|| enemy_attacks::resolve_death(vfs, path))
         });
+        let hull = params.and_then(|path| {
+            *self.hulls.entry(path.to_string()).or_insert_with(|| {
+                let model = crate::model_clips::puppet_model_path(vfs, path)?;
+                let bytes = vfs.read(&ss2_vfs::VfsPath::new(&model).ok()?).ok()?;
+                crate::hull::Hull::from_model(&bytes, &|file| {
+                    vfs.read(&ss2_vfs::VfsPath::new(file).ok()?).ok()
+                })
+            })
+        });
         ResolvedPuppet {
             attack,
             speed_range,
@@ -853,6 +877,7 @@ impl ResolveFiles {
             motion,
             clips,
             death,
+            hull,
         }
     }
 }
@@ -1063,6 +1088,13 @@ fn is_dormant_template(record: &Record, owner: &str) -> bool {
 
 /// The text of `SPuppetEntity.<name>` in a placed or template record (a file reference or an
 /// identifier), `None` when it is absent, null or empty (T09-063).
+fn record_flag(record: &Record, name: &str) -> bool {
+    matches!(
+        record.find(&MemberKey::named("SPuppetEntity", name)),
+        Some(RecordValue::Int(v)) if *v != 0
+    )
+}
+
 fn record_text(record: &Record, name: &str) -> Option<String> {
     match record.find(&MemberKey::named("SPuppetEntity", name)) {
         Some(RecordValue::Text(p) | RecordValue::File(p)) if !p.is_empty() => Some(p.clone()),
@@ -2102,6 +2134,9 @@ impl GameplayWorld {
             nav: Navigator::default(),
             patrol: crate::patrol::PatrolState::new(id.to_u64()),
             ground: crate::ground::Ground::default(),
+            hull: crate::hull::Hull::STAND_IN,
+            steer: crate::steer::Steering::for_key(id.to_u64()),
+            steer_switches: crate::steer::Switches::default(),
         }
     }
 
@@ -2115,6 +2150,10 @@ impl GameplayWorld {
         puppet.default_state = record_text(record, "en_idDefaultState");
         puppet.senses = Senses::from_record(record);
         puppet.nav.settings = NavSettings::from_record(record);
+        puppet.steer_switches = crate::steer::Switches {
+            feelers: !record_flag(record, "en_bDisableFeelers"),
+            deblocking: !record_flag(record, "en_bDisableDeblocking"),
+        };
         self.attach_patrol(puppet, record);
         self.equip_from_cache(puppet);
     }
@@ -2785,7 +2824,7 @@ impl GameplayWorld {
             .filter(|p| p.present())
             .map(|p| DynamicCollider {
                 id: p.collider_id,
-                layers: Layers::BODY,
+                layers: crate::hull::PUPPET_LAYER,
                 shape: Shape::Sphere {
                     radius: PUPPET_COLLIDER_RADIUS,
                 },
@@ -3829,6 +3868,24 @@ impl GameplayWorld {
             nav,
             gravity: self.gravity,
         };
+        // T09-130: the puppets that keep each other out, and the players ([`crate::hull::Crowd`]).
+        let mut crowd = crate::hull::Crowd::new();
+        for puppet in self.puppets.values().filter(|p| p.present()) {
+            if puppet.walks_on_ground() {
+                crowd.add_puppet(
+                    puppet.entity.to_u64(),
+                    crate::hull::Body {
+                        feet: puppet.position,
+                        radius: puppet.hull.radius,
+                        bottom: puppet.hull.bottom,
+                        top: puppet.hull.top,
+                    },
+                );
+            }
+        }
+        for &player in player_positions {
+            crowd.add_player(player);
+        }
         let path_budget = &mut self.path_budget;
         let (path_markers, tactics) = (&self.markers, &self.tactics);
         let mut macro_events: Vec<(EntityId, String)> = Vec::new();
@@ -4536,6 +4593,84 @@ impl GameplayWorld {
             // the gun turns towards the foe instead (`crate::turret`).
             let new_position = if puppet.fixed_mount {
                 puppet.position
+            } else if puppet.walks_on_ground() {
+                // T09-130: the feelers and the de-blocking turn the step, then the hull keeps the
+                // puppet out of the barrier fields, the other puppets and the level's solid
+                // things, and the floor under the place it goes to is looked for (T09-125,
+                // `crate::ground`); the horizontal speed is what the animation sees.
+                let limits = puppet.nav.settings.ground_limits(puppet.motion.as_ref());
+                let hull = puppet.hull;
+                let from = puppet.position;
+                // A puppet on a route of the mesh is not stopped by the level's static collision
+                // (`crate::hull` docs).
+                let statics = puppet.blackboard.mover_reason != crate::ai::MoverReason::Navigation;
+                let me = crate::hull::Body {
+                    feet: from,
+                    radius: hull.radius,
+                    bottom: hull.bottom,
+                    top: hull.top,
+                };
+                let key = puppet.entity.to_u64();
+                let wanted = new_position - from;
+                let steered = {
+                    let crowd = &crowd;
+                    let mut clear = |direction: Vec3, reach: f32| {
+                        let swept = crate::hull::slide(
+                            physics,
+                            &hull,
+                            limits.step_up,
+                            from,
+                            direction * reach,
+                            statics,
+                        );
+                        if swept.delta.length() + 0.05 < reach {
+                            return false;
+                        }
+                        let goes = from + direction * reach;
+                        let kept = crowd.constrain(key, &me, from, goes);
+                        (kept - goes).length() < 0.05
+                    };
+                    puppet.steer.adjust(
+                        puppet.steer_switches,
+                        from,
+                        wanted,
+                        dt,
+                        puppet.ground.last_block(),
+                        &mut clear,
+                    )
+                };
+                let target = Vec3::new(from.x + steered.x, new_position.y, from.z + steered.z);
+                let target = if barrier_set.is_empty() {
+                    target
+                } else {
+                    barrier_set.constrain(
+                        from,
+                        target,
+                        &BarrierBody::puppet_sized(
+                            barrier_modes.mode_of(puppet.entity),
+                            hull.radius,
+                            hull.top,
+                        ),
+                    )
+                };
+                let target = crowd.constrain(key, &me, from, target);
+                let landed = puppet.ground.resolve_with(
+                    &ground_env,
+                    &limits,
+                    Some(crate::ground::Walls {
+                        hull: &hull,
+                        statics,
+                    }),
+                    from,
+                    target,
+                    dt,
+                );
+                crowd.moved(key, landed);
+                // Held: a wall, a body or a field cut the move to under half of what was wanted.
+                let want = Vec3::new(wanted.x, 0.0, wanted.z).length();
+                let got = Vec3::new(landed.x - from.x, 0.0, landed.z - from.z).length();
+                puppet.steer.note_move(want > 1e-4 && got < 0.5 * want);
+                landed
             } else if barrier_set.is_empty() {
                 new_position
             } else {
@@ -4544,26 +4679,6 @@ impl GameplayWorld {
                     new_position,
                     &BarrierBody::puppet(barrier_modes.mode_of(puppet.entity)),
                 )
-            };
-            // T09-125: the floor under the place the puppet goes to, its step up and down, its
-            // fall (`crate::ground`); the horizontal speed is what the animation sees.
-            let new_position = if puppet.walks_on_ground() {
-                let limits = puppet.nav.settings.ground_limits(puppet.motion.as_ref());
-                // In a level with a navigation mesh the mesh is the walkable space, by its authors'
-                // word, and routes avoid the walls (the level's collision is not the whole truth
-                // of a doorway: a door the original opens, a decoration); the wall probe is for a
-                // level without one.
-                let walls = nav.is_none();
-                puppet.ground.resolve_with(
-                    &ground_env,
-                    &limits,
-                    walls,
-                    puppet.position,
-                    new_position,
-                    dt,
-                )
-            } else {
-                new_position
             };
             let speed = if dt > 0.0 {
                 Vec3::new(

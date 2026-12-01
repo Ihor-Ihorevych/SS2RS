@@ -278,24 +278,44 @@ fn a_puppet_walks_up_a_staircase_within_its_step_height() {
 
 #[test]
 fn a_step_above_the_limit_stops_the_puppet_and_a_lower_one_does_not() {
+    let radius = Hull::STAND_IN.radius;
     let mut level = Level::default();
     level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
     level.block(Vec3::new(5.0, -1.0, -50.0), Vec3::new(50.0, 3.0, 50.0));
     let world = level.world();
     let (ground, trace) = walk(&world, None, &LIMITS, Vec3::new(0.0, 0.0, 0.0), 8.0, 3.0);
     assert!(
-        trace.end().x < 5.0 - BODY_RADIUS + 0.01,
+        trace.end().x < 5.0 - radius + 0.01,
         "stopped at the 3 m wall: {:?}",
         trace.end()
     );
     assert!(
-        trace.end().x > 5.0 - BODY_RADIUS - 8.0 * DT - 0.01,
+        trace.end().x > 5.0 - radius - 8.0 * DT - 0.02,
         "and not short of it: {:?}",
         trace.end()
     );
     assert!(trace.end().y.abs() < 1e-4, "{:?}", trace.end());
     assert!(ground.refused() > 0);
-    // The same block, 1.5 m high: a step.
+    // The same block, 1 m high: a step.
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
+    level.block(Vec3::new(5.0, -1.0, -50.0), Vec3::new(50.0, 1.0, 50.0));
+    let (_, trace) = walk(
+        &level.world(),
+        None,
+        &LIMITS,
+        Vec3::new(0.0, 0.0, 0.0),
+        8.0,
+        3.0,
+    );
+    assert!(trace.end().x > 15.0, "{:?}", trace.end());
+    assert!(
+        (trace.end().y - 1.0).abs() < 1e-3,
+        "on top of the step: {:?}",
+        trace.end()
+    );
+    // 1.5 m: the floor rule would climb it (the record's step is 2 m) but it is higher than half
+    // the 2.1 m hull, so the hull's wall rule stops the puppet at it (`crate::hull`).
     let mut level = Level::default();
     level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
     level.block(Vec3::new(5.0, -1.0, -50.0), Vec3::new(50.0, 1.5, 50.0));
@@ -307,17 +327,15 @@ fn a_step_above_the_limit_stops_the_puppet_and_a_lower_one_does_not() {
         8.0,
         3.0,
     );
-    assert!(trace.end().x > 15.0, "{:?}", trace.end());
-    assert!(
-        (trace.end().y - 1.5).abs() < 1e-3,
-        "on top of the step: {:?}",
-        trace.end()
-    );
-    // And the 1.5 m block against a puppet that steps up 1.0 m only.
+    assert!(trace.end().x < 5.0, "{:?}", trace.end());
+    // And a 1.0 m block against a puppet that steps up 0.5 m only.
     let low = Limits {
-        step_up: 1.0,
+        step_up: 0.5,
         ..LIMITS
     };
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
+    level.block(Vec3::new(5.0, -1.0, -50.0), Vec3::new(50.0, 1.0, 50.0));
     let (_, trace) = walk(
         &level.world(),
         None,
@@ -347,7 +365,7 @@ fn a_puppet_slides_along_a_wall_it_walks_into_at_an_angle() {
         let to = at + Vec3::new(1.0, 0.0, 1.0).normalize() * 8.0 * DT;
         at = ground.resolve(&env, &LIMITS, at, to, DT);
     }
-    assert!(at.x < 5.0 - BODY_RADIUS + 0.01, "{at:?}");
+    assert!(at.x < 5.0 - Hull::STAND_IN.radius + 0.01, "{at:?}");
     assert!(at.z > 8.0, "it kept going along the wall: {at:?}");
 }
 
@@ -561,6 +579,12 @@ fn puppet_record(id: u32, at: Vec3) -> Record {
     .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
 }
 
+/// `record` with senses through walls: the foe is a point the puppet is told about, not an enemy
+/// it must see past the wall that is in the way.
+fn sensing(record: Record) -> Record {
+    record.member("SPuppetEntity", "1300", RecordValue::Int(8))
+}
+
 fn think(world: &mut GameplayWorld, physics: &QueryWorld, foe: Vec3, seconds: f32) {
     let profile = AiProfile::default();
     for _ in 0..(seconds / DT).round() as usize {
@@ -754,13 +778,13 @@ fn a_standing_puppet_costs_no_floor_query() {
         after_settling,
         "a puppet that stays does not ask again"
     );
-    // Walking asks twice a tick: the wall probe and the floor.
+    // Walking asks once a tick: the floor (the walls are a sweep, not a ray).
     let before = counting.rays.get();
     for _ in 0..10 {
         let to = at + Vec3::X * 0.1;
         at = ground.resolve(&env, &LIMITS, at, to, DT);
     }
-    assert_eq!(counting.rays.get() - before, 20);
+    assert_eq!(counting.rays.get() - before, 10);
 }
 
 /// T09-125: the heights a puppet walks by on the ground are the step limits of the navigation
@@ -800,4 +824,155 @@ fn the_ground_limits_are_the_steps_and_the_allowed_fall_with_the_instance_overri
     );
     // The deepest ledge it walks off is the larger of the step down and the fall.
     assert_eq!(limits.walk_off(), 3.0);
+}
+
+// ---- T09-130: the hull through think_ai ---------------------------------------------------
+
+/// A hull the tests give a puppet: 0.5 m round, 2 m tall.
+fn hulled(world: &mut GameplayWorld, id: ss2_sim::EntityId) {
+    world.puppet_mut(id).unwrap().hull = Hull {
+        radius: 0.5,
+        bottom: 0.0,
+        top: 2.0,
+    };
+}
+
+#[test]
+fn a_puppet_chasing_a_foe_behind_a_wall_stops_at_the_wall_and_slides_along_it() {
+    let mut level = Level::default();
+    level.floor(0.0, (-100.0, 100.0), (-100.0, 100.0));
+    level.block(Vec3::new(5.0, -1.0, -3.0), Vec3::new(6.0, 4.0, 3.0));
+    let physics = level.world();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[sensing(puppet_record(1, Vec3::new(0.0, 0.0, 0.5)))]);
+    let id = report.entities[0].1.unwrap();
+    hulled(&mut world, id);
+    // The foe stands behind the wall, a little to the side: the puppet runs at the wall, then
+    // slides along it and round its end.
+    let foe = Vec3::new(12.0, 0.0, -1.0);
+    let mut worst: f32 = 0.0;
+    for _ in 0..720 {
+        world.think_ai(&physics, &[foe], &AiProfile::default(), DT);
+        let p = world.puppet(id).unwrap().position;
+        // Inside the wall's box (grown by the radius less a hair) is never where it stands.
+        let (dx, dz) = (
+            (5.0 - p.x).max(p.x - 6.0).max(0.0),
+            (-3.0 - p.z).max(p.z - 3.0).max(0.0),
+        );
+        assert!(dx.hypot(dz) > 0.4, "inside the wall at {p:?}");
+        worst = worst.max(p.x);
+    }
+    assert!(worst > 6.0, "it got round the wall's end: {worst}");
+    assert!(world.puppet(id).unwrap().ground.refused() > 0);
+}
+
+#[test]
+fn a_puppet_cannot_walk_through_a_closed_door_and_walks_through_an_open_one() {
+    let physics_floor = flat_level();
+    let door = ss2_physics::query::DynamicCollider {
+        id: ss2_physics::query::ColliderId(900),
+        layers: ss2_physics::spatial::Layers::BODY,
+        shape: ss2_physics::query::Shape::Box {
+            half_extents: Vec3::new(0.2, 1.5, 80.0),
+        },
+        position: Vec3::new(6.0, 1.5, 0.0),
+        material: PhysMaterialId(0),
+    };
+    let mut physics = {
+        // The floor of `flat_level`, and the door as a moving collider.
+        let mut level = Level::default();
+        level.floor(0.0, (-100.0, 100.0), (-100.0, 100.0));
+        level.world()
+    };
+    let _ = physics_floor;
+    physics.set_dynamic(vec![door]);
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[sensing(puppet_record(1, Vec3::new(0.0, 0.0, 0.0)))]);
+    let id = report.entities[0].1.unwrap();
+    hulled(&mut world, id);
+    let foe = Vec3::new(14.0, 0.0, 0.0);
+    think(&mut world, &physics, foe, 4.0);
+    let at = world.puppet(id).unwrap().position;
+    assert!(
+        at.x < 6.0 - 0.2 - 0.45,
+        "stopped by the closed door: {at:?}"
+    );
+    // The door opens (its collider goes): the puppet goes through.
+    physics.set_dynamic(Vec::new());
+    think(&mut world, &physics, foe, 4.0);
+    assert!(world.puppet(id).unwrap().position.x > 8.0);
+}
+
+#[test]
+fn two_puppets_chasing_the_same_foe_do_not_end_up_inside_each_other() {
+    let physics = flat_level();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        puppet_record(1, Vec3::new(0.0, 0.0, 0.0)),
+        puppet_record(2, Vec3::new(0.1, 0.0, 0.05)),
+        puppet_record(3, Vec3::new(0.0, 0.0, 0.2)),
+    ]);
+    let ids: Vec<_> = report.entities.iter().map(|e| e.1.unwrap()).collect();
+    for id in &ids {
+        hulled(&mut world, *id);
+    }
+    let foe = Vec3::new(20.0, 0.0, 0.0);
+    think(&mut world, &physics, foe, 6.0);
+    let spots: Vec<Vec3> = ids
+        .iter()
+        .map(|id| world.puppet(*id).unwrap().position)
+        .collect();
+    for i in 0..spots.len() {
+        for j in i + 1..spots.len() {
+            let gap = Vec3::new(spots[i].x - spots[j].x, 0.0, spots[i].z - spots[j].z).length();
+            assert!(
+                gap >= 0.85 - 0.02,
+                "{i} and {j} stand {gap} m apart: {spots:?}"
+            );
+        }
+    }
+    assert!(
+        spots.iter().all(|p| p.x > 5.0),
+        "they all chased: {spots:?}"
+    );
+}
+
+#[test]
+fn the_feelers_and_the_de_blocking_get_a_puppet_round_a_post_and_their_switches_stop_that() {
+    // A post (a 0.4 m square pillar) right on the line to the foe: sliding along it does not help
+    // a puppet that walks at its middle.
+    let mut level = Level::default();
+    level.floor(0.0, (-100.0, 100.0), (-100.0, 100.0));
+    level.block(Vec3::new(4.0, -1.0, -0.2), Vec3::new(4.4, 4.0, 0.2));
+    let physics = level.world();
+    let foe = Vec3::new(12.0, 0.0, 0.0);
+    let run = |record: Record| {
+        let mut world = GameplayWorld::new();
+        let report = world.spawn_records(&[sensing(record)]);
+        let id = report.entities[0].1.unwrap();
+        hulled(&mut world, id);
+        think(&mut world, &physics, foe, 8.0);
+        let p = world.puppet(id).unwrap();
+        (
+            p.position,
+            p.steer.deblock_count(),
+            p.steer.feeler_count(),
+            p.steer_switches,
+        )
+    };
+    let (at, deblocks, feelers, switches) = run(puppet_record(1, Vec3::ZERO));
+    assert!(switches.feelers && switches.deblocking);
+    assert!(at.x > 8.0, "it got round the post: {at:?}");
+    assert!(deblocks + feelers > 0, "by steering: {deblocks} {feelers}");
+    let off = puppet_record(1, Vec3::ZERO)
+        .member("SPuppetEntity", "en_bDisableFeelers", RecordValue::Int(1))
+        .member(
+            "SPuppetEntity",
+            "en_bDisableDeblocking",
+            RecordValue::Int(1),
+        );
+    let (at, deblocks, feelers, switches) = run(off);
+    assert!(!switches.feelers && !switches.deblocking);
+    assert!(at.x < 4.0, "it stays at the post: {at:?}");
+    assert_eq!((deblocks, feelers), (0, 0));
 }
