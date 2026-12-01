@@ -108,6 +108,9 @@ mod chapters;
 #[path = "entities_level_flow.rs"]
 mod level_flow;
 
+#[path = "entities_music.rs"]
+mod music_glue;
+
 #[path = "entities_mover_parts.rs"]
 mod mover_parts;
 
@@ -1693,6 +1696,8 @@ pub struct GameplayWorld {
     war: WarRing,
     /// The AI-clock time of the next war-measure sample.
     war_sample_at: f32,
+    /// The world's dynamic music (T06-005, `crate::music`).
+    music: music_glue::MusicState,
     /// The level's own authored navigation mesh (T07-051, [`Self::set_nav_graph`]), `None`
     /// without one (no reader has filled it yet, or the level has none, T07-050's own "at least
     /// one node" rule). [`Self::think_ai`] falls back to the straight line every mover walks when
@@ -1902,6 +1907,7 @@ impl GameplayWorld {
             ai_time: 0.0,
             war: WarRing::default(),
             war_sample_at: 1.0,
+            music: music_glue::MusicState::default(),
             nav: None,
             path_budget: crate::ai_budget::PathBudget::new(crate::ai_budget::PathConfig::default()),
             path_tick: 0,
@@ -2563,6 +2569,8 @@ impl GameplayWorld {
             self.set_spawner_objects(objects);
         }
         let report = self.spawn_records(&records);
+        // T06-005: the level's music records.
+        self.collect_music(&records, &report);
         // T09-046: the level's path markers and tactics (their movers are objects of the file).
         self.collect_patrol_data(wld_bytes, &records, &report);
         // T09-080: the cameras' own animation sets, from the same bytes.

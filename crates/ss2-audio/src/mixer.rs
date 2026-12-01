@@ -18,14 +18,21 @@
 //! same samples on one machine and build (across architectures the samples may differ in the last bits: golden tests compare with a tolerance, see
 //! [`crate::compare()`]). Stale voice ids are harmless: operations on a finished voice do nothing.
 //!
-//! Not here: decoding (`decode`), the output device and its thread (`engine`, T06-001), streaming from archives, music layers (T06-005), reverb (T06-007), the Doppler effect,
+//! * **Streamed voices** (`Mixer::play_stream_as`, T06-005) play from a queue that the decoder thread of `crate::stream` fills: the mixer takes what is there
+//!   and plays silence, not moving the voice on, when the queue is dry (counted in [`MixerStats::stream_underruns`]). A voice can be held
+//!   (`Mixer::set_paused`: it fades out over one block, then takes nothing and does not move) and let go again.
+//!
+//! Not here: decoding (`decode`), the output device and its thread (`engine`, T06-001), reverb (T06-007), the Doppler effect,
 //! occlusion, the original game's attenuation curves (T06-003: the default is linear) and `impl Audio` for the mixer (it needs sound resolution by path).
+//! The music's rules are the game's (`ss2_game::music`); `crate::music` plays them.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ss2_audio_api::{Bus, Listener, PlayParams, Priority, SoundId, VoiceId, VoiceUpdate};
 use ss2_core::{Error, Result};
+
+use crate::stream::StreamReader;
 
 /// Decoded audio: interleaved `f32` frames of 1 (mono) or 2 (stereo) channels.
 #[derive(Clone, Debug, PartialEq)]
@@ -127,6 +134,8 @@ pub struct MixerStats {
     pub clipped_samples: u64,
     /// Output frames rendered in total.
     pub frames: u64,
+    /// Blocks in which a streamed voice found its decoded audio missing (the decoder thread was late) and played silence instead.
+    pub stream_underruns: u64,
 }
 
 /// What a voice is doing, for tests and tools.
@@ -140,8 +149,16 @@ pub struct VoiceState {
     pub stopping: bool,
 }
 
+/// Where a voice's samples come from.
+enum Source {
+    /// Decoded audio held whole.
+    Buffer(SampleBuffer),
+    /// Decoded a piece at a time by the stream worker (`crate::stream`).
+    Stream(Box<StreamReader>),
+}
+
 struct Voice {
-    buffer: SampleBuffer,
+    source: Source,
     params: PlayParams,
     cursor: f64,
     virtualized: bool,
@@ -149,6 +166,26 @@ struct Voice {
     stop: Option<(u64, u64)>,
     gain: [f32; 2],
     fresh: bool,
+    /// A pause was asked for: the voice fades out over its next block and then holds its place.
+    pause_asked: bool,
+    /// The pause is complete: the voice is not mixed and does not move.
+    paused: bool,
+}
+
+impl Voice {
+    fn new(source: Source, params: PlayParams) -> Self {
+        Self {
+            source,
+            params,
+            cursor: 0.0,
+            virtualized: false,
+            stop: None,
+            gain: [0.0; 2],
+            fresh: true,
+            pause_asked: false,
+            paused: false,
+        }
+    }
 }
 
 /// The mixer. See the module documentation.
@@ -254,19 +291,50 @@ impl Mixer {
             ));
         }
         self.next_voice = self.next_voice.max(id.0.saturating_add(1));
-        self.voices.insert(
-            id,
-            Voice {
-                buffer,
-                params: *params,
-                cursor: 0.0,
-                virtualized: false,
-                stop: None,
-                gain: [0.0; 2],
-                fresh: true,
-            },
-        );
+        self.voices
+            .insert(id, Voice::new(Source::Buffer(buffer), *params));
         Ok(id)
+    }
+
+    /// Start a voice that plays a stream (`crate::stream`) under an id the caller chose. The voice waits, silent, until the worker has
+    /// opened the file, and ends when a non-looping stream is over or the file could not be read. `Err` for invalid parameters, a
+    /// voice id that is 0 or taken, or too many voices alive.
+    pub fn play_stream_as(
+        &mut self,
+        id: VoiceId,
+        stream: StreamReader,
+        params: &PlayParams,
+    ) -> Result<VoiceId> {
+        params.validate()?;
+        if self.voices.len() >= MAX_VOICES_ALIVE {
+            return Err(Error::invalid("play", "too many voices".to_owned()));
+        }
+        if id.0 == 0 || self.voices.contains_key(&id) {
+            return Err(Error::invalid(
+                "play",
+                format!("voice id {} is taken", id.0),
+            ));
+        }
+        self.next_voice = self.next_voice.max(id.0.saturating_add(1));
+        self.voices
+            .insert(id, Voice::new(Source::Stream(Box::new(stream)), *params));
+        Ok(id)
+    }
+
+    /// Hold a voice where it is (fading it out over one block first), or let it go on. A paused streamed voice takes nothing from its
+    /// stream. Does nothing for a finished voice.
+    pub fn set_paused(&mut self, voice: VoiceId, paused: bool) {
+        if let Some(v) = self.voices.get_mut(&voice) {
+            v.pause_asked = paused;
+            if !paused {
+                v.paused = false;
+            }
+        }
+    }
+
+    /// Whether a voice is held (the pause has completed).
+    pub fn is_paused(&self, voice: VoiceId) -> bool {
+        self.voices.get(&voice).is_some_and(|v| v.paused)
     }
 
     /// Stop a voice, fading out over `fade_ms` milliseconds (at least the declick time). Does nothing for a finished voice.
@@ -439,14 +507,19 @@ impl Mixer {
         let mut candidates: Vec<Candidate> = Vec::with_capacity(self.voices.len());
         let mut any_voice_bus_audible = false;
         for (id, v) in &self.voices {
+            if v.paused {
+                continue;
+            }
             let (distance_gain, pan) = self.spatialize(&v.params);
             let level = v.params.volume * distance_gain * self.bus_gain(v.params.bus);
             let angle = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+            // A voice that is being paused ramps to silence over this block, and is held after it.
+            let held = if v.pause_asked { 0.0 } else { 1.0 };
             candidates.push(Candidate {
                 id: *id,
                 priority: v.params.priority,
                 audibility: level,
-                gains: [level * angle.cos(), level * angle.sin()],
+                gains: [level * angle.cos() * held, level * angle.sin() * held],
             });
         }
         // Pass 2: who is mixed. Critical voices always; the others by priority, loudness, age, up to the limit; the silent ones never.
@@ -496,10 +569,18 @@ impl Mixer {
         // Pass 3: mix the audible voices, advance the others.
         let mut finished: Vec<VoiceId> = Vec::new();
         let (mut audible_count, mut virtual_count) = (0usize, 0usize);
+        let mixer_rate = f64::from(self.cfg.sample_rate);
         for (id, v) in &mut self.voices {
-            let src_frames = v.buffer.frames();
-            let step = f64::from(v.params.pitch) * f64::from(v.buffer.rate)
-                / f64::from(self.cfg.sample_rate);
+            if v.paused {
+                // Held: nothing is mixed and nothing moves; a stop still runs its course.
+                if let Some((left, _)) = v.stop.as_mut() {
+                    *left = left.saturating_sub(frames as u64);
+                    if *left == 0 {
+                        finished.push(*id);
+                    }
+                }
+                continue;
+            }
             let target = audible.get(id).copied();
             v.virtualized = target.is_none();
             let mixing = target.is_some();
@@ -514,50 +595,37 @@ impl Mixer {
                 v.gain = [0.0; 2];
                 v.fresh = false;
             }
-            let from = v.gain;
-            let channels = usize::from(v.buffer.channels);
-            let mut done = false;
-            for f in 0..frames {
-                if v.cursor >= src_frames as f64 {
-                    if v.params.looped && src_frames > 0 {
-                        v.cursor -= src_frames as f64;
-                    } else {
-                        done = true;
-                        break;
-                    }
+            let ctx = BlockCtx {
+                frames,
+                mixer_rate,
+                mixing,
+                from: v.gain,
+                target,
+                suspend_from,
+                suspend_to,
+            };
+            let mut waiting = false;
+            let done = match &mut v.source {
+                Source::Buffer(buffer) => {
+                    mix_buffer(buffer, &v.params, &mut v.cursor, &mut v.stop, &ctx, out)
                 }
-                if mixing {
-                    let t = (f + 1) as f32 / frames as f32;
-                    let mut fade = 1.0;
-                    if let Some((left, total)) = v.stop.as_mut() {
-                        fade = *left as f32 / *total as f32;
-                        *left = left.saturating_sub(1);
-                    }
-                    let suspend = suspend_from + (suspend_to - suspend_from) * t;
-                    let gl = (from[0] + (target[0] - from[0]) * t) * fade * suspend;
-                    let gr = (from[1] + (target[1] - from[1]) * t) * fade * suspend;
-                    let i = v.cursor as usize;
-                    let frac = (v.cursor - i as f64) as f32;
-                    let next = if i + 1 < src_frames {
-                        i + 1
-                    } else if v.params.looped {
-                        0
-                    } else {
-                        i
-                    };
-                    let sample = |frame: usize, ch: usize| {
-                        v.buffer.samples[frame * channels + ch.min(channels - 1)]
-                    };
-                    let l = sample(i, 0) * (1.0 - frac) + sample(next, 0) * frac;
-                    let r = sample(i, 1) * (1.0 - frac) + sample(next, 1) * frac;
-                    out[2 * f] += l * gl;
-                    out[2 * f + 1] += r * gr;
-                } else if let Some((left, _)) = v.stop.as_mut() {
-                    *left = left.saturating_sub(1);
+                Source::Stream(stream) => {
+                    let block =
+                        mix_stream(stream, &v.params, &mut v.cursor, &mut v.stop, &ctx, out);
+                    waiting = block.waiting;
+                    self.stats.stream_underruns += u64::from(block.starved);
+                    block.ended
                 }
-                v.cursor += step;
+            };
+            if waiting {
+                // A stream whose file is not open yet has made no sound: it fades in when it has some.
+                v.fresh = true;
+            } else {
+                v.gain = target;
             }
-            v.gain = target;
+            if v.pause_asked {
+                v.paused = true;
+            }
             if done || v.stop.is_some_and(|(left, _)| left == 0) {
                 finished.push(*id);
             }
@@ -574,6 +642,159 @@ impl Mixer {
         self.stats.audible = audible_count;
         self.stats.virtualized = virtual_count;
         self.stats.frames += frames as u64;
+    }
+}
+
+/// What one block of one voice needs to know.
+struct BlockCtx {
+    frames: usize,
+    mixer_rate: f64,
+    mixing: bool,
+    from: [f32; 2],
+    target: [f32; 2],
+    suspend_from: f32,
+    suspend_to: f32,
+}
+
+impl BlockCtx {
+    /// The gains of output frame `f`: the ramp across the block, the stop's fade and the suspend ramp. Advances the stop fade.
+    fn gains(&self, f: usize, stop: &mut Option<(u64, u64)>) -> [f32; 2] {
+        let t = (f + 1) as f32 / self.frames as f32;
+        let mut fade = 1.0;
+        if let Some((left, total)) = stop.as_mut() {
+            fade = *left as f32 / *total as f32;
+            *left = left.saturating_sub(1);
+        }
+        let suspend = self.suspend_from + (self.suspend_to - self.suspend_from) * t;
+        [
+            (self.from[0] + (self.target[0] - self.from[0]) * t) * fade * suspend,
+            (self.from[1] + (self.target[1] - self.from[1]) * t) * fade * suspend,
+        ]
+    }
+}
+
+/// One block of a voice that plays a decoded buffer. Returns whether the voice has ended.
+fn mix_buffer(
+    buffer: &SampleBuffer,
+    params: &PlayParams,
+    cursor: &mut f64,
+    stop: &mut Option<(u64, u64)>,
+    ctx: &BlockCtx,
+    out: &mut [f32],
+) -> bool {
+    let src_frames = buffer.frames();
+    let step = f64::from(params.pitch) * f64::from(buffer.rate) / ctx.mixer_rate;
+    let channels = usize::from(buffer.channels);
+    for f in 0..ctx.frames {
+        if *cursor >= src_frames as f64 {
+            if params.looped && src_frames > 0 {
+                *cursor -= src_frames as f64;
+            } else {
+                return true;
+            }
+        }
+        if ctx.mixing {
+            let [gl, gr] = ctx.gains(f, stop);
+            let i = *cursor as usize;
+            let frac = (*cursor - i as f64) as f32;
+            let next = if i + 1 < src_frames {
+                i + 1
+            } else if params.looped {
+                0
+            } else {
+                i
+            };
+            let sample =
+                |frame: usize, ch: usize| buffer.samples[frame * channels + ch.min(channels - 1)];
+            let l = sample(i, 0) * (1.0 - frac) + sample(next, 0) * frac;
+            let r = sample(i, 1) * (1.0 - frac) + sample(next, 1) * frac;
+            out[2 * f] += l * gl;
+            out[2 * f + 1] += r * gr;
+        } else if let Some((left, _)) = stop.as_mut() {
+            *left = left.saturating_sub(1);
+        }
+        *cursor += step;
+    }
+    false
+}
+
+/// What a block of a streamed voice came to.
+#[derive(Default)]
+struct StreamBlock {
+    /// The stream is over, or failed: the voice ends.
+    ended: bool,
+    /// The file is not open yet: nothing sounded.
+    waiting: bool,
+    /// The queue ran dry.
+    starved: bool,
+}
+
+/// One block of a voice that plays a stream. The decoded frames come from the stream's queue; when it is dry (or the file is not open
+/// yet) the block is silent and the voice does not move on.
+fn mix_stream(
+    stream: &mut StreamReader,
+    params: &PlayParams,
+    cursor: &mut f64,
+    stop: &mut Option<(u64, u64)>,
+    ctx: &BlockCtx,
+    out: &mut [f32],
+) -> StreamBlock {
+    let Some((rate, channels)) = stream.format() else {
+        // Not open yet: wait, unless it never will be.
+        if stream.failed() {
+            return StreamBlock {
+                ended: true,
+                ..StreamBlock::default()
+            };
+        }
+        if let Some((left, _)) = stop.as_mut() {
+            *left = left.saturating_sub(ctx.frames as u64);
+        }
+        return StreamBlock {
+            waiting: true,
+            ..StreamBlock::default()
+        };
+    };
+    let channels = usize::from(channels);
+    let step = f64::from(params.pitch) * f64::from(rate) / ctx.mixer_rate;
+    let last = (*cursor + step * ctx.frames as f64) as u64 + 2;
+    let over = stream.fill_to(last, channels);
+    let mut starved = false;
+    let mut ended = false;
+    for f in 0..ctx.frames {
+        let i = *cursor as u64;
+        let have_end = stream.available_end(channels);
+        if i >= have_end {
+            if over {
+                ended = true;
+            } else {
+                starved = true;
+            }
+            break;
+        }
+        if ctx.mixing {
+            let [gl, gr] = ctx.gains(f, stop);
+            let frac = (*cursor - i as f64) as f32;
+            let next = if i + 1 < have_end { i + 1 } else { i };
+            let l = stream.sample(i, 0, channels) * (1.0 - frac)
+                + stream.sample(next, 0, channels) * frac;
+            let r = stream.sample(i, 1, channels) * (1.0 - frac)
+                + stream.sample(next, 1, channels) * frac;
+            out[2 * f] += l * gl;
+            out[2 * f + 1] += r * gr;
+        } else if let Some((left, _)) = stop.as_mut() {
+            *left = left.saturating_sub(1);
+        }
+        *cursor += step;
+    }
+    if starved {
+        stream.note_underrun();
+    }
+    stream.release_before(*cursor as u64, channels);
+    StreamBlock {
+        ended,
+        waiting: false,
+        starved,
     }
 }
 
