@@ -143,8 +143,8 @@ pub use level_flow::{
     StaticSoundMode, StaticSoundSetup,
 };
 pub use macro_anim::{
-    AnimationLengths, AnimationReport, AnimationUse, CameraState, MacroAnimMode, MacroAnimation,
-    UNRESOLVED_ANIM_SECONDS,
+    AnimationLengths, AnimationReport, AnimationUse, CameraState, CurrentCamera, MacroAnimMode,
+    MacroAnimation, UNRESOLVED_ANIM_SECONDS,
 };
 pub use macro_glue::MAX_EVENT_ROUNDS;
 pub use mover_parts::mover_child_serials;

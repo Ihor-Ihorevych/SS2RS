@@ -757,6 +757,30 @@ pub(crate) fn take_level_screenshot(
             }
         }
     }
+    // T09-107: with `--script S`, a cutscene camera that plays at that moment is the view (the letterbox
+    // and fade drawn over it) unless `--eye` places the camera.
+    let mut overlay = None;
+    if view.script > 0.0 && view.eye.is_none() {
+        let near = match camera.projection {
+            ss2_render_api::Projection::Perspective { near, .. } => near,
+            ss2_render_api::Projection::Orthographic { .. } => 0.1,
+        };
+        let window = (size.0 as f32, size.1 as f32);
+        if let Some(shot) = crate::cutscene_view::CutsceneView::default().frame(
+            &gameplay,
+            view.script,
+            window,
+            near,
+        ) {
+            camera = shot.camera;
+            if let Some(canvas) = ss2_ui::Canvas::fit(size.0, size.1) {
+                let mut list = ss2_ui::DrawList::default();
+                shot.draw_into(&canvas, &mut list);
+                overlay = Some(list);
+            }
+            eprintln!("cutscene camera {:?} is the view", shot.entity);
+        }
+    }
     let fog = scene.fog_at(camera.position);
     renderer.set_fog(fog).map_err(|e| e.to_string())?;
     let blooms = scene.blooms_at(camera.position);
@@ -768,9 +792,11 @@ pub(crate) fn take_level_screenshot(
         crate::viewmodel::DEFAULT_WEAPON,
     )
     .map(|upload| crate::viewmodel::pose(&upload, 0.0, &ss2_game::player_view::PlayerView::new()));
+    // No weapon in hand while a cutscene camera is the view.
+    let vm = vm.filter(|_| overlay.is_none());
     renderer.set_viewmodel(vm).map_err(|e| e.to_string())?;
     let image = renderer
-        .render_world_to_image(&camera, None, SKY)
+        .render_world_to_image(&camera, overlay.as_ref(), SKY)
         .map_err(|e| e.to_string())?;
     crate::screenshot::save_png(out, &image)?;
     tracing::info!(
