@@ -54,6 +54,7 @@ fn tables() -> AttackTables {
                 wait_after: 0.0,
                 blast_count: 2,
                 projectile: Some(projectile()),
+                bullets: None,
             },
         )],
         ..AttackTables::default()

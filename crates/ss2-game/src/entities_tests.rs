@@ -1661,6 +1661,7 @@ fn melee_and_shoot_profile() -> EnemyAttackProfile {
             wait_after: 0.0,
             blast_count: 1,
             projectile: Some(no_gravity_projectile(40.0)),
+            bullets: None,
         }),
         knockout: None,
     }

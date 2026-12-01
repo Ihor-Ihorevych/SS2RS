@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use ss2_format_cb::ActionKind;
 use ss2_game::action_select::{ActionRng, UnitRng};
-use ss2_game::attack_run::{MeleeRun, ShootDraw, ShootRun};
+use ss2_game::attack_run::{Fire, MeleeRun, ShootDraw, ShootRun};
 use ss2_game::behavior;
 use ss2_game::brain::ExecContext;
 use ss2_game::enemy_attacks::{is_unset_id, resolve_tables};
@@ -68,6 +68,11 @@ fn the_swings_and_shots_of_every_retail_enemy_resolve_to_real_times() {
     let mut series_known = 0usize;
     let mut series_resolved = 0usize;
     let mut series_with_shot = 0usize;
+    // T09-112: series whose blasts have bullets, how many of them fire, and the bullets they
+    // fire (count of the blast times the events the clips carry).
+    let mut series_with_bullets = 0usize;
+    let mut series_bullets_fired = 0usize;
+    let mut bullets_fired = 0usize;
     let mut unresolved: Vec<String> = Vec::new();
     let mut enemies = 0usize;
     println!(
@@ -199,12 +204,19 @@ fn the_swings_and_shots_of_every_retail_enemy_resolve_to_real_times() {
             };
             let mut seconds = 0.0;
             let mut fired = 0usize;
+            let mut bullet_blasts = 0usize;
             let mut rng = ActionRng::for_key(2);
             let _ = rng.next_unit();
             let mut done = false;
             while seconds < 60.0 {
                 seconds += DT;
                 let step = run.advance(DT, &ctx());
+                for fire in &step.fires {
+                    if let Fire::Bullets { shot } = fire {
+                        bullet_blasts += 1;
+                        bullets_fired += shot.count as usize;
+                    }
+                }
                 fired += step.fires.len();
                 if step.done {
                     done = true;
@@ -222,9 +234,23 @@ fn the_swings_and_shots_of_every_retail_enemy_resolve_to_real_times() {
                 })
                 .count();
             series_resolved += usize::from(done);
+            if series.blasts.iter().any(|b| b.bullets.is_some()) {
+                series_with_bullets += 1;
+                if bullet_blasts > 0 {
+                    series_bullets_fired += 1;
+                } else {
+                    unresolved.push(format!(
+                        "{name}: shoot {id}: its bullet blasts fire nothing (no shoot event)"
+                    ));
+                }
+            }
             if fired > 0 {
                 series_with_shot += 1;
-            } else if series.blasts.iter().any(|b| b.projectile.is_some()) {
+            } else if series
+                .blasts
+                .iter()
+                .any(|b| b.projectile.is_some() || b.bullets.is_some())
+            {
                 unresolved.push(format!(
                     "{name}: shoot {id}: no shoot event in {} of its {} clips",
                     series.animations.len() - carrying,
@@ -241,7 +267,7 @@ fn the_swings_and_shots_of_every_retail_enemy_resolve_to_real_times() {
         }
     }
     println!(
-        "\n{enemies} enemies with a real behaviour; swings: {swings_resolved}/{swings_total} resolve to a clip, {swings_with_blow} with a blow; series: {series_known}/{series_total} are in the enemy's records, {series_resolved} run to their end, {series_with_shot} fire a projectile"
+        "\n{enemies} enemies with a real behaviour; swings: {swings_resolved}/{swings_total} resolve to a clip, {swings_with_blow} with a blow; series: {series_known}/{series_total} are in the enemy's records, {series_resolved} run to their end, {series_with_shot} fire a projectile or bullets; {series_bullets_fired}/{series_with_bullets} series with bullet blasts fire them ({bullets_fired} bullets over their shot counts)"
     );
     println!("unresolved ({}):", unresolved.len());
     for u in &unresolved {
@@ -253,6 +279,10 @@ fn the_swings_and_shots_of_every_retail_enemy_resolve_to_real_times() {
         "most swings resolve"
     );
     assert_eq!(series_resolved, series_known, "every series ends");
+    assert_eq!(
+        series_bullets_fired, series_with_bullets,
+        "every series with bullet blasts fires bullets"
+    );
     assert!(
         series_with_shot * 10 >= series_known * 8,
         "most series fire a projectile"

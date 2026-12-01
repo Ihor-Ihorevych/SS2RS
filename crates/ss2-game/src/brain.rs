@@ -93,6 +93,8 @@ pub enum Executed {
         /// How many to launch.
         blast_count: u32,
     },
+    /// A shot of bullets (T09-112): what a series' `Shoot blast` event of a bullets blast does.
+    Bullets(crate::enemy_bullets::BulletShot),
     /// The state changes.
     ChangeState(u16),
     /// The puppet's [`ActionRunner`] took the action (an instant one, already applied, or a

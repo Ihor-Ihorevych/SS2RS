@@ -46,6 +46,7 @@ fn shoot(start_distance: f32, wait_before: f32, aim_time: f32, wait_after: f32) 
         wait_after,
         blast_count: 1,
         projectile: None,
+        bullets: None,
     }
 }
 
