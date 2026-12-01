@@ -46,6 +46,15 @@ use ss2_format_ep::ParamTree;
 
 const WHAT: &str = ".cb character behavior";
 
+/// Read one mover object (`CMoveCharacter` subclass) of another file: a shooting process of an
+/// `.ep` file names one (`sp_pmcCharacterMover`) that the brain forces for the series.
+///
+/// # Errors
+/// [`ss2_core::Error::Invalid`] when a member the model needs is missing or of the wrong type.
+pub fn mover_from_object(object: &ss2_format_ep::ParamObject) -> Result<Mover> {
+    read::read_mover(object)
+}
+
 impl CharacterBehavior {
     /// Read a `.cb` file.
     ///

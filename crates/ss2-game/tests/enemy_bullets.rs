@@ -71,11 +71,11 @@ fn every_bullet_blast_of_every_enemy_resolves_with_the_records_numbers() {
                         .collect::<String>(),
                     shot.reach,
                     shot.velocity,
-                    shot.decline_heading,
-                    shot.decline_pitch,
-                    shot.scatter.distance,
-                    shot.scatter.min,
-                    shot.scatter.max,
+                    blast.aim.decline_heading,
+                    blast.aim.decline_pitch,
+                    blast.aim.scatter.distance,
+                    blast.aim.scatter.min,
+                    blast.aim.scatter.max,
                 );
                 assert!(shot.count > 0 && shot.count <= 6, "{name}: count");
                 assert!(shot.damage > 0.0, "{name}: damage");

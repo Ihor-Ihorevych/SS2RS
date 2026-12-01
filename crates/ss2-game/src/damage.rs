@@ -235,7 +235,7 @@ const SOFT_IMPACT_SCALE: f32 = 0.25;
 
 /// **Provisional** (module docs): turns the clamped impulse magnitude into a position offset in
 /// metres.
-const KNOCKBACK_METRES_PER_IMPULSE: f32 = 1.0 / 500.0;
+pub const KNOCKBACK_METRES_PER_IMPULSE: f32 = 1.0 / 500.0;
 
 /// Recovers the raw, pre-metres impulse magnitude a [`ReceiveOutcome::knockback`] vector was
 /// built from (the inverse of this module's own metres-per-impulse conversion) — the same units

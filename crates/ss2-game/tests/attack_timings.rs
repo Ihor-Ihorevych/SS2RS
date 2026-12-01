@@ -70,6 +70,12 @@ fn the_swings_and_shots_of_every_retail_enemy_resolve_to_real_times() {
     let mut series_with_shot = 0usize;
     // T09-112: series whose blasts have bullets, how many of them fire, and the bullets they
     // fire (count of the blast times the events the clips carry).
+    // T09-113: how many of the shots and blows that fire have their blast's attachment placed
+    // (the clip posed at the event), and how many name one the model has none of.
+    let (mut shots_placed, mut shots_unplaced) = (0usize, 0usize);
+    let (mut blows_placed, mut blows_unplaced) = (0usize, 0usize);
+    let mut unplaced_names: BTreeSet<String> = BTreeSet::new();
+    let mut farthest_origin = 0.0_f32;
     let mut series_with_bullets = 0usize;
     let mut series_bullets_fired = 0usize;
     let mut bullets_fired = 0usize;
@@ -163,6 +169,16 @@ fn the_swings_and_shots_of_every_retail_enemy_resolve_to_real_times() {
                 seconds += DT;
                 let step = run.advance(DT, &ctx());
                 blows += step.fires.len();
+                for fire in &step.fires {
+                    if let Fire::Melee { blow, .. } = fire {
+                        if blow.origin.is_some() {
+                            blows_placed += 1;
+                        } else {
+                            blows_unplaced += 1;
+                            unplaced_names.insert(format!("{name} melee {id}"));
+                        }
+                    }
+                }
                 if step.done || seconds > 60.0 {
                     break;
                 }
@@ -212,9 +228,20 @@ fn the_swings_and_shots_of_every_retail_enemy_resolve_to_real_times() {
                 seconds += DT;
                 let step = run.advance(DT, &ctx());
                 for fire in &step.fires {
-                    if let Fire::Bullets { shot } = fire {
+                    if let Fire::Bullets { shot, .. } = fire {
                         bullet_blasts += 1;
                         bullets_fired += shot.count as usize;
+                    }
+                    let aim = match fire {
+                        Fire::Shoot { aim, .. } | Fire::Bullets { aim, .. } => aim,
+                        Fire::Melee { .. } => continue,
+                    };
+                    if let Some(place) = aim.origin {
+                        farthest_origin = farthest_origin.max(place.position.length());
+                        shots_placed += 1;
+                    } else {
+                        shots_unplaced += 1;
+                        unplaced_names.insert(format!("{name} shoot {id}"));
                     }
                 }
                 fired += step.fires.len();
@@ -269,6 +296,12 @@ fn the_swings_and_shots_of_every_retail_enemy_resolve_to_real_times() {
     println!(
         "\n{enemies} enemies with a real behaviour; swings: {swings_resolved}/{swings_total} resolve to a clip, {swings_with_blow} with a blow; series: {series_known}/{series_total} are in the enemy's records, {series_resolved} run to their end, {series_with_shot} fire a projectile or bullets; {series_bullets_fired}/{series_with_bullets} series with bullet blasts fire them ({bullets_fired} bullets over their shot counts)"
     );
+    println!(
+        "origins: {shots_placed} shots and {blows_placed} blows start at their blast's attachment, {shots_unplaced} shots and {blows_unplaced} blows have none (start at the eye)"
+    );
+    for u in &unplaced_names {
+        println!("  no attachment: {u}");
+    }
     println!("unresolved ({}):", unresolved.len());
     for u in &unresolved {
         println!("  {u}");
@@ -279,6 +312,22 @@ fn the_swings_and_shots_of_every_retail_enemy_resolve_to_real_times() {
         "most swings resolve"
     );
     assert_eq!(series_resolved, series_known, "every series ends");
+    // The bosses' models are hundreds of metres across (Kwongo's cannons, the pyramid's).
+    println!("farthest origin from its model's origin: {farthest_origin:.1} m");
+    assert!(
+        farthest_origin < 300.0,
+        "an attachment far from its model: {farthest_origin}"
+    );
+    assert!(
+        shots_placed * 10 >= (shots_placed + shots_unplaced) * 8,
+        "most shots have an origin: {shots_placed} of {}",
+        shots_placed + shots_unplaced
+    );
+    assert!(
+        blows_placed * 10 >= (blows_placed + blows_unplaced) * 7,
+        "most blows have an origin: {blows_placed} of {}",
+        blows_placed + blows_unplaced
+    );
     assert_eq!(
         series_bullets_fired, series_with_bullets,
         "every series with bullet blasts fires bullets"

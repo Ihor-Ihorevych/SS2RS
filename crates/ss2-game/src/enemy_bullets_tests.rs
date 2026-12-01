@@ -13,13 +13,12 @@ const FIRE: BulletShot = BulletShot {
     kind: BulletKind::RayStaticTrail,
     velocity: DEFAULT_BULLET_VELOCITY,
     reach: 160.0,
-    decline_heading: 45.0,
-    decline_pitch: 45.0,
-    scatter: ScatterRing {
-        distance: 10.0,
-        min: 0.0,
-        max: 0.0,
-    },
+};
+
+const NO_SCATTER: ScatterRing = ScatterRing {
+    distance: 10.0,
+    min: 0.0,
+    max: 0.0,
 };
 
 const OWNER: TargetId = TargetId(7);
@@ -156,23 +155,13 @@ fn params_with(bullets: i64, kind: i64, velocity: f64, reach: f64) -> ParamObjec
 }
 
 #[test]
-fn a_blast_record_gives_count_damage_type_and_the_barrel_and_scatter_numbers() {
+fn a_blast_record_gives_count_damage_type_and_reach() {
     let shot = BulletShot::from_blast(&params_with(6, 1, -1.0, 800.0)).unwrap();
     assert_eq!(shot.count, 6);
     assert_eq!(shot.damage, 10.0);
     assert_eq!(shot.damage_type, DamageType::Bullet);
     assert_eq!(shot.kind, BulletKind::RayStaticTrail);
     assert_eq!(shot.reach, 800.0);
-    assert_eq!(shot.decline_heading, 20.0);
-    assert_eq!(shot.decline_pitch, 90.0);
-    assert_eq!(
-        shot.scatter,
-        ScatterRing {
-            distance: 25.0,
-            min: 1.0,
-            max: 3.0
-        }
-    );
 }
 
 #[test]
@@ -281,7 +270,7 @@ fn a_ray_bullet_with_no_scatter_flies_straight_for_its_reach_and_meets_nothing()
     let mut rng = ScatterLcg::new(1);
     let rays = fire_rays(
         &FIRE,
-        FIRE.scatter,
+        NO_SCATTER,
         Vec3::ZERO,
         Vec3::NEG_Z,
         &ctx(&world, None),
@@ -303,7 +292,7 @@ fn level_geometry_stops_a_ray_before_the_player_behind_it() {
     let mut rng = ScatterLcg::new(1);
     let rays = fire_rays(
         &FIRE,
-        FIRE.scatter,
+        NO_SCATTER,
         Vec3::ZERO,
         Vec3::NEG_Z,
         &ctx(&world, Some(player_at(-20.0))),
@@ -322,7 +311,7 @@ fn a_ray_that_reaches_the_player_deals_the_damage_of_one_bullet_each() {
     let mut rng = ScatterLcg::new(1);
     let rays = fire_rays(
         &FIRE,
-        FIRE.scatter,
+        NO_SCATTER,
         Vec3::ZERO,
         Vec3::NEG_Z,
         &ctx(&world, Some(player_at(-20.0))),
@@ -352,7 +341,7 @@ fn a_ray_shorter_than_the_distance_to_the_player_misses() {
     };
     let rays = fire_rays(
         &short,
-        short.scatter,
+        NO_SCATTER,
         Vec3::ZERO,
         Vec3::NEG_Z,
         &ctx(&world, Some(player_at(-20.0))),
@@ -370,7 +359,7 @@ fn the_ray_is_thick_for_the_player_by_half_a_metre() {
     for (offset, hit) in [(0.8, true), (1.0, false)] {
         let rays = fire_rays(
             &BulletShot { count: 1, ..FIRE },
-            FIRE.scatter,
+            NO_SCATTER,
             Vec3::new(offset, -0.5, 0.0),
             Vec3::NEG_Z,
             &ctx(&world, Some(player_at(-20.0))),
@@ -403,7 +392,7 @@ fn another_puppet_in_the_way_takes_the_hit_as_the_owners() {
     let mut rng = ScatterLcg::new(1);
     let rays = fire_rays(
         &FIRE,
-        FIRE.scatter,
+        NO_SCATTER,
         Vec3::ZERO,
         Vec3::NEG_Z,
         &ctx(&world, Some(player_at(-20.0))),
@@ -444,7 +433,7 @@ fn a_shooter_never_hits_itself() {
     let mut rng = ScatterLcg::new(1);
     let rays = fire_rays(
         &FIRE,
-        FIRE.scatter,
+        NO_SCATTER,
         Vec3::ZERO,
         Vec3::NEG_Z,
         &ctx(&world, None),
@@ -458,21 +447,18 @@ fn a_shooter_never_hits_itself() {
 #[test]
 fn the_scatter_stays_inside_the_ring_and_is_the_same_for_the_same_seed() {
     // D 10, radii 1..3: every ray is between atan(0.1) and atan(0.3) off the aim.
-    let shot = BulletShot {
-        count: 200,
-        scatter: ScatterRing {
-            distance: 10.0,
-            min: 1.0,
-            max: 3.0,
-        },
-        ..FIRE
+    let shot = BulletShot { count: 200, ..FIRE };
+    let ring = ScatterRing {
+        distance: 10.0,
+        min: 1.0,
+        max: 3.0,
     };
     let world = QueryWorld::new();
     let run = |seed| {
         let mut rng = ScatterLcg::new(seed);
         fire_rays(
             &shot,
-            shot.scatter,
+            ring,
             Vec3::ZERO,
             Vec3::NEG_Z,
             &ctx(&world, None),
@@ -501,7 +487,7 @@ fn a_ray_follows_the_aim_it_is_given() {
     let aim = Vec3::new(1.0, 0.5, -2.0).normalize();
     let rays = fire_rays(
         &BulletShot { count: 1, ..FIRE },
-        FIRE.scatter,
+        NO_SCATTER,
         Vec3::ZERO,
         aim,
         &ctx(&world, None),
