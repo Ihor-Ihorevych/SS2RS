@@ -33,6 +33,7 @@ fn data(
         ammo_kind,
         ammo_cap: cap,
         ammo_cost: cost,
+        fuse_duration: None,
     }
 }
 
@@ -376,4 +377,72 @@ fn stepping_is_deterministic() {
         (pw.current(), events)
     }
     assert_eq!(run(), run());
+}
+
+/// T09-015, data-gated: the Serious Bomb. One shot costs one bomb and starts a fuse the length of
+/// the bomb model's `Fire` animation (2.033 s in the retail install); nothing else fires and the
+/// weapon cannot be switched away from while it burns; when it runs out the machine reports
+/// `FuseBurned` once and the held trigger can throw the next bomb.
+#[test]
+fn the_serious_bomb_burns_its_fuse_and_blocks_switching_until_it_is_out() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let mut cache = WeaponDataCache::new(false);
+    let mut owned = OwnedWeapons::EMPTY;
+    owned.insert(12);
+    let mut pw = PlayerWeapons::new(owned, AutoChangeWeapon::Off, 11, &mut cache, &vfs);
+    assert_eq!(pw.current(), Some(11));
+    pw.ammo_mut().add(AmmoKind::SeriousBombs, 2);
+
+    let dt = 0.01f32;
+    let mut elapsed = 0.0f32;
+    let mut fired_at = None;
+    let mut burned_at = None;
+    let mut fired = 0;
+    let mut fired_at_burn = None;
+    for _ in 0..400 {
+        let events = pw.step(dt, true, &mut cache, &vfs);
+        elapsed += dt;
+        for e in events {
+            match e {
+                InventoryEvent::Weapon {
+                    weapon: 11,
+                    event: WeaponEvent::Fired { count: 1, .. },
+                } => {
+                    fired += 1;
+                    fired_at.get_or_insert(elapsed);
+                }
+                InventoryEvent::Weapon {
+                    weapon: 11,
+                    event: WeaponEvent::FuseBurned,
+                } => {
+                    burned_at.get_or_insert(elapsed);
+                    fired_at_burn.get_or_insert(fired);
+                }
+                _ => {}
+            }
+        }
+        if fired == 1 && burned_at.is_none() {
+            // Mid-fuse: a request to switch is held back, and the second bomb is not thrown.
+            let _ = pw.request_switch(SwitchRequest::Index(12), &mut cache, &vfs);
+            assert_eq!(pw.current(), Some(11), "no switching while the fuse burns");
+            assert_eq!(pw.ammo().count(AmmoKind::SeriousBombs), 1, "one bomb spent");
+        }
+        if burned_at.is_some() {
+            break;
+        }
+    }
+    let fired_at = fired_at.expect("the bomb is thrown at once");
+    let burned_at = burned_at.expect("the fuse runs out");
+    assert!(fired_at <= 2.0 * dt, "thrown on the first tick: {fired_at}");
+    let fuse = burned_at - fired_at;
+    assert!(
+        (fuse - 2.033).abs() < 3.0 * dt,
+        "the fuse is the Fire animation's 2.033 s, got {fuse}"
+    );
+    assert_eq!(
+        fired_at_burn,
+        Some(1),
+        "exactly one bomb thrown during the fuse"
+    );
 }

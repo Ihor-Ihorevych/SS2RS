@@ -90,6 +90,9 @@ pub const WEAPON_STEMS: &[(u16, &str)] = &[
     (16, "Flamer"),
 ];
 
+/// The Serious Bomb's `WeaponIndex` ([`WeaponData::fuse_duration`]).
+pub const SERIOUS_BOMB_INDEX: u16 = 11;
+
 /// Every player weapon index `load_weapon` can load (the 16 entries of [`WEAPON_STEMS`]; index 14,
 /// combo weapons, has no weapon entity class at all, `docs/re/weapon-classes.md` section 6.2's own
 /// closing line).
@@ -503,6 +506,10 @@ pub struct WeaponData {
     pub ammo_cap: u32,
     /// Ammunition spent per shot (0 when `ammo_kind` is `None`).
     pub ammo_cost: u32,
+    /// How long the Serious Bomb's fuse burns: the length of the model's `Fire` animation
+    /// (`docs/re/weapon-timing.md` section 1: the fuse state's duration is a fixed animation's
+    /// length; the retail bomb model's `Fire` is 2.033 s). `None` for every other weapon.
+    pub fuse_duration: Option<f32>,
 }
 
 impl WeaponData {
@@ -627,6 +634,7 @@ pub fn load_weapon(vfs: &dyn Vfs, index: u16, deathmatch: bool) -> Result<Weapon
         ammo_kind: fixed.ammo,
         ammo_cap: fixed.cap,
         ammo_cost: fixed.cost,
+        fuse_duration: (index == SERIOUS_BOMB_INDEX).then_some(recoil_anim_duration),
     })
 }
 

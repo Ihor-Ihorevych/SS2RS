@@ -148,3 +148,86 @@ fn a_loaded_rocket_flies_and_explodes_in_a_real_world() {
     );
     assert!((explosions[0].direct_damage - 50.0).abs() < 1e-3);
 }
+
+const ZAP_GUN: u16 = 1;
+const KLODOVIK_GUN: u16 = 9;
+const FLAMER: u16 = 16;
+
+/// T09-015: the zap gun's bolt (`docs/re/weapons.md`: speed 75 unused because the weapon passes a
+/// launch velocity, direct damage 14 at power 0 and 80 at power 1, no splash), read as a homing
+/// projectile with the seeking numbers of its own file.
+#[test]
+fn the_zap_gun_s_own_projectile_is_a_homing_bolt() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let class = load_projectile_for_weapon(&vfs, ZAP_GUN, false).unwrap();
+    assert_eq!(class.direct_damage.at_zero, 14.0);
+    assert_eq!(class.direct_damage.at_one, 80.0);
+    assert_eq!(class.area_damage, Pair::flat(0.0));
+    assert_eq!(class.damage_type, DamageType::Plasma);
+    assert!(class.homing && !class.falls_under_gravity);
+    assert_eq!(class.life_time, 5.0);
+    assert_eq!(class.seek.cone_deg, 10.0);
+    assert_eq!(class.seek.max_distance, 75.0);
+    assert_eq!(class.seek.frequency, 0.1);
+    assert_eq!(class.seek.prediction_ratio, 0.8);
+    assert_eq!(class.seeking_angular_velocity_deg, 45.0);
+    assert!(!class.add_shooter_velocity);
+    assert_eq!(
+        load_launch_velocity(&vfs, ZAP_GUN, false).unwrap(),
+        (40.0, 25.0)
+    );
+}
+
+/// T09-015: the Klodovik gun's projectile: direct 600, area 100 with a 8 + 16 hot spot and
+/// fall-off, homing in a 45 degree cone out to 60 metres, carries the shooter's velocity.
+#[test]
+fn the_klodovik_gun_s_own_projectile_matches_the_spec() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let class = load_projectile_for_weapon(&vfs, KLODOVIK_GUN, false).unwrap();
+    assert_eq!(class.direct_damage.at_zero, 600.0);
+    assert_eq!(class.area_damage.at_zero, 100.0);
+    assert_eq!(class.damage_hotspot.at_zero, 8.0);
+    assert_eq!(class.damage_falloff.at_zero, 16.0);
+    assert_eq!(class.damage_type, DamageType::Impact);
+    assert_eq!(class.flying_speed, 25.0);
+    assert_eq!(class.life_time, 6.0);
+    assert!(class.homing && class.add_shooter_velocity);
+    assert_eq!(class.seek.cone_deg, 45.0);
+    assert_eq!(class.seek.max_distance, 60.0);
+    assert_eq!(class.seeking_angular_velocity_deg, 75.0);
+    assert!(!class.explodes_on_first_touch || class.life_time > 0.0);
+    assert_eq!(
+        load_launch_velocity(&vfs, KLODOVIK_GUN, false).unwrap(),
+        (0.0, 0.0)
+    );
+}
+
+/// T09-015: the flamer's flame (`docs/re/projectile-launch.md` section 8: one `Flamer.ep` per
+/// shot, 30 m/s plus the owner's velocity, direct damage 6, life 1 s, heat damage).
+#[test]
+fn the_flamer_s_own_projectile_matches_the_spec() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let class = load_projectile_for_weapon(&vfs, FLAMER, false).unwrap();
+    assert_eq!(class.direct_damage.at_zero, 6.0);
+    assert_eq!(class.area_damage, Pair::flat(0.0));
+    assert_eq!(class.damage_type, DamageType::Heat);
+    assert_eq!(class.flying_speed, 30.0);
+    assert_eq!(class.life_time, 1.0);
+    assert!(class.add_shooter_velocity && !class.homing);
+}
+
+/// T09-015: the plasma rifle's ray homes too (cone 10 degrees, 40 metres, 40 degrees a second).
+#[test]
+fn the_plasma_rifle_s_ray_homes_in_a_narrow_cone() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let class = load_projectile_for_weapon(&vfs, PLASMA_RIFLE, false).unwrap();
+    assert!(class.homing);
+    assert_eq!(class.seek.cone_deg, 10.0);
+    assert_eq!(class.seek.max_distance, 40.0);
+    assert_eq!(class.seeking_angular_velocity_deg, 40.0);
+    assert_eq!(class.seek.frequency, 0.2);
+}

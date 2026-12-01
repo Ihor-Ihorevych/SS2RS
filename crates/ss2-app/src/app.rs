@@ -958,6 +958,16 @@ impl App {
                     let events = weapons.step(dt, fire_held, &mut playing.weapon_cache, vfs);
                     let time = playing.animation_time as f32;
                     for event in events {
+                        // T09-015: the Serious Bomb's fuse ran out: everything that lives dies.
+                        if let InventoryEvent::Weapon {
+                            event: WeaponEvent::FuseBurned,
+                            ..
+                        } = event
+                        {
+                            let killed = playing.session.explode_serious_bomb();
+                            tracing::info!(killed, "the Serious Bomb went off");
+                            continue;
+                        }
                         if let InventoryEvent::Weapon {
                             weapon,
                             event: WeaponEvent::Fired { count, fire_power },

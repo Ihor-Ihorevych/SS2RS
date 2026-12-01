@@ -38,6 +38,7 @@ use crate::debug_viz::ImpactMarks;
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
 use crate::enemy_bullets::{self, BulletShot, DrawnPairs, PlayerBody, RayContext, RayEnd};
 use crate::entities::{GameplayError, GameplayWorld};
+use crate::flames::Flames;
 use crate::freefly::{FreeFlyCamera, FreeFlyConfig, FreeFlyInput};
 use crate::hitscan::{ScatterLcg, ScatterRng};
 use crate::items::{ItemEffect, PickedUp, PlayerPickups, PowerUpIndex};
@@ -161,6 +162,8 @@ pub struct PlaySession {
     /// every [`PlaySession::update`] against [`PlaySession::physics`] — there are no puppets yet,
     /// so the only things a shot can hit are the level's own walls.
     projectiles: ProjectileWorld,
+    /// Every puppet the flamer has set on fire (T09-015, `crate::flames`).
+    flames: Flames,
     /// This frame's own scatter sequence (`crate::hitscan` module docs); kept across shots so a
     /// held trigger's own pellets do not all land in the same spot.
     scatter_rng: ScatterLcg,
@@ -251,6 +254,7 @@ impl PlaySession {
             view: PlayerView::new(),
             last_fall_damage: None,
             projectiles: ProjectileWorld::new(),
+            flames: Flames::new(),
             scatter_rng: ScatterLcg::new(SCATTER_SEED),
             last_explosions: Vec::new(),
             last_kills: Vec::new(),
@@ -481,6 +485,12 @@ impl PlaySession {
         // puppets (`projectile::apply_explosion`) once the read-only borrow above has ended.
         self.last_explosions = if dt > 0.0 {
             let targets = self.gameplay.damage_target_refs();
+            // T09-015: a homing projectile of a puppet finds the player, one of the player's does not.
+            self.projectiles.set_player(Some(projectile::SeekPoint {
+                id: PLAYER_TARGET,
+                position: self.camera.position(),
+                velocity: self.player_velocity(),
+            }));
             self.projectiles
                 .step(dt, &self.physics, self.scene.gravity, &targets)
         } else {
@@ -502,6 +512,29 @@ impl PlaySession {
             // here to look up. T09-049: `Self::scored` applies "serious score" on top.
             for kill in &self.last_kills {
                 let score = self.gameplay.kill_score_of(kill.victim);
+                self.game_mode.add_score(self.scored(score));
+                self.kills += 1;
+            }
+            if self.gameplay.sync_deaths() > 0 {
+                self.physics.set_dynamic(self.gameplay.colliders());
+            }
+            self.hurt_player_with_own_explosions();
+            // T09-015: a flamer projectile that touched a puppet leaves it burning (only the
+            // flamer's file deals `DMT_HEAT`, `docs/re/weapon-runtime-behaviour.md` section 3).
+            for explosion in &self.last_explosions {
+                if explosion.damage_type == projectile::DamageType::Heat
+                    && let Some(hit) = explosion.direct_hit
+                {
+                    self.flames.ignite(hit.target);
+                }
+            }
+        }
+        if !self.flames.is_empty() && dt > 0.0 {
+            let mut targets = self.gameplay.damage_targets_mut();
+            let burned = self.flames.step(dt, PLAYER_TARGET, &mut targets);
+            drop(targets);
+            for victim in &burned {
+                let score = self.gameplay.kill_score_of(*victim);
                 self.game_mode.add_score(self.scored(score));
                 self.kills += 1;
             }
@@ -1059,6 +1092,76 @@ impl PlaySession {
         }
     }
 
+    /// T09-015: the splash of the player's own projectiles reaches the player too, scaled by the
+    /// projectile file's own `bp_fRangeDamageOwnerMultiplier` (rocket 0.5, grenade 0.25, cannon
+    /// ball 0.2, Klodovik 0.1, plasma and zap 1; `docs/re/projectile-classes.md` section 5.1,
+    /// `OnExplode`'s "with `bp_fRangeDamageOwnerMultiplier` for the owner"). Measured from the eye,
+    /// and the direct-hit term never applies (the player is no collider a projectile can touch).
+    fn hurt_player_with_own_explosions(&mut self) {
+        let eye = self.camera.position();
+        let explosions: Vec<Explosion> = self
+            .last_explosions
+            .iter()
+            .copied()
+            .filter(|e| e.owner == PLAYER_TARGET)
+            .collect();
+        for explosion in explosions {
+            let distance = (eye - explosion.position).length();
+            let amount = projectile::area_damage_at(
+                distance,
+                explosion.damage_hotspot,
+                explosion.damage_falloff,
+                explosion.area_damage,
+            ) * explosion.range_damage_owner_multiplier;
+            if amount > 0.0 {
+                self.apply_damage_to_player(Damage {
+                    amount,
+                    damage_type: explosion.damage_type,
+                    dealer: Dealer::Puppet(PLAYER_TARGET),
+                    direction: (eye - explosion.position)
+                        .try_normalize()
+                        .unwrap_or(Vec3::ZERO),
+                    point: explosion.position,
+                });
+            }
+        }
+    }
+
+    /// The Serious Bomb goes off (T09-015, `CSeriousBombWeaponEntity::Explode`, run when the weapon
+    /// machine reports [`crate::weapon_state::WeaponEvent::FuseBurned`]): every living puppet is
+    /// hit by a [`projectile::DamageType::SeriousBomb`] hit of the largest amount there is, which
+    /// only a puppet told to be invulnerable shrugs off. Kills are scored like any other
+    /// (`GetKillScore` per victim) and the dead leave the roster at once. Returns how many puppets
+    /// died. The white-out glare (`ggp_fSeriousBombGlarePeriod`, 1 s) is the HUD's and is not
+    /// modelled here.
+    pub fn explode_serious_bomb(&mut self) -> usize {
+        let centre = self.camera.position();
+        let mut kills = Vec::new();
+        for target in self.gameplay.damage_targets_mut() {
+            let id = target.target_id();
+            let point = target.position();
+            let hit = projectile::DamageHit {
+                amount: crate::entities::KILL_SENTINEL,
+                damage_type: projectile::DamageType::SeriousBomb,
+                dealer: PLAYER_TARGET,
+                direction: (point - centre).try_normalize().unwrap_or(Vec3::ZERO),
+                point,
+            };
+            if target.receive_damage(hit) {
+                kills.push(id);
+            }
+        }
+        for victim in &kills {
+            let score = self.gameplay.kill_score_of(*victim);
+            self.game_mode.add_score(self.scored(score));
+            self.kills += 1;
+        }
+        if self.gameplay.sync_deaths() > 0 {
+            self.physics.set_dynamic(self.gameplay.colliders());
+        }
+        kills.len()
+    }
+
     fn apply_damage_to_player(&mut self, damage: Damage) {
         if self.is_power_up_active(PowerUpIndex::Invulnerability) {
             return;
@@ -1151,6 +1254,16 @@ impl PlaySession {
         self.walker = Walker::new(feet);
         self.camera
             .set_position(feet + Vec3::Y * self.walk.eye_height);
+    }
+
+    /// How fast the player is moving (zero when flying with the free camera): what a homing
+    /// projectile leads and what a weapon that adds the shooter's velocity (the Klodovik gun, the
+    /// flamer) adds.
+    fn player_velocity(&self) -> Vec3 {
+        match self.mode {
+            Mode::Walk => self.walker.velocity,
+            Mode::Fly => Vec3::ZERO,
+        }
     }
 
     /// The camera to render from, with no field-of-view override and none of this frame's
@@ -1468,6 +1581,7 @@ impl PlaySession {
         let placement = Placement {
             position: camera.position,
             orientation: camera.rotation,
+            velocity: self.player_velocity(),
         };
         // T09-049: the player's own outgoing-damage multiplier while "serious damage" is active
         // (`crate::power_ups::damage_multiplier`'s own single-player/deathmatch split).

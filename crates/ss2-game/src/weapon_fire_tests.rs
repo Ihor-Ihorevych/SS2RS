@@ -9,16 +9,24 @@ use ss2_physics::query::{PhysMaterialId, QueryWorld};
 use ss2_physics::spatial::TriMesh;
 
 #[test]
-fn fire_kind_covers_exactly_the_six_hitscan_and_four_projectile_weapons() {
+fn fire_kind_covers_the_hitscan_projectile_and_bomb_weapons_only() {
     for i in [12u16, 4, 5, 2, 3, 13] {
         assert_eq!(fire_kind(i), Some(FireKind::Hitscan), "index {i}");
     }
-    for i in [ROCKET_LAUNCHER, GRENADE_LAUNCHER, PLASMA_RIFLE, CANNON] {
+    for i in [
+        ZAP_GUN,
+        ROCKET_LAUNCHER,
+        GRENADE_LAUNCHER,
+        PLASMA_RIFLE,
+        KLODOVIK_GUN,
+        CANNON,
+        FLAMER,
+    ] {
         assert_eq!(fire_kind(i), Some(FireKind::Projectile), "index {i}");
     }
-    // Not in scope: the circular saw, the Klodovik gun, the Serious Bomb, the combo slot, the
-    // beam gun and the flamer (module docs).
-    for i in [0u16, 9, 11, 14, 15, 16] {
+    assert_eq!(fire_kind(SERIOUS_BOMB), Some(FireKind::SeriousBomb));
+    // Not in scope yet: the circular saw, the combo slot and the beam gun (module docs).
+    for i in [0u16, 14, 15, 17, 9999] {
         assert_eq!(fire_kind(i), None, "index {i}");
     }
 }
@@ -74,10 +82,19 @@ fn resolve_launch_velocity_is_none_only_when_both_members_are_zero() {
 /// unchanged.
 #[test]
 fn only_the_cannon_passes_its_charge_through_to_the_projectile() {
-    for weapon in [ROCKET_LAUNCHER, GRENADE_LAUNCHER, PLASMA_RIFLE] {
+    for weapon in [
+        ROCKET_LAUNCHER,
+        GRENADE_LAUNCHER,
+        PLASMA_RIFLE,
+        KLODOVIK_GUN,
+        FLAMER,
+    ] {
         assert_eq!(projectile_fire_power(weapon, 0.7), 0.0, "weapon {weapon}");
     }
     assert_eq!(projectile_fire_power(CANNON, 0.7), 0.7);
+    // The zap gun's discrete power (0 or 1) passes through as well.
+    assert_eq!(projectile_fire_power(ZAP_GUN, 1.0), 1.0);
+    assert_eq!(projectile_fire_power(ZAP_GUN, 0.0), 0.0);
     // Clamped like every other fire power.
     assert_eq!(projectile_fire_power(CANNON, 1.5), 1.0);
     assert_eq!(projectile_fire_power(CANNON, -0.5), 0.0);
@@ -93,6 +110,7 @@ fn an_unrecognised_weapon_index_is_refused() {
     let placement = Placement {
         position: Vec3::ZERO,
         orientation: Quat::IDENTITY,
+        velocity: Vec3::ZERO,
     };
     let result = fire_weapon(
         9999,
@@ -139,6 +157,7 @@ fn dispatching_the_same_hitscan_shot_twice_with_the_same_seed_gives_the_same_res
     let placement = Placement {
         position: Vec3::ZERO,
         orientation: Quat::IDENTITY,
+        velocity: Vec3::ZERO,
     };
     let run = || {
         let mut projectiles = ProjectileWorld::new();
@@ -178,6 +197,7 @@ fn a_rocket_launched_through_the_dispatch_explodes_at_a_wall_after_distance_over
     let placement = Placement {
         position: Vec3::ZERO,
         orientation: Quat::IDENTITY,
+        velocity: Vec3::ZERO,
     };
     let mut no_targets: [&mut dyn DamageTarget; 0] = [];
     let outcome = fire_weapon(
@@ -235,6 +255,7 @@ fn a_grenade_launched_at_half_charge_uses_the_charge_s_own_speed() {
     let placement = Placement {
         position: Vec3::ZERO,
         orientation: Quat::IDENTITY,
+        velocity: Vec3::ZERO,
     };
     let mut no_targets: [&mut dyn DamageTarget; 0] = [];
     let outcome = fire_weapon(
@@ -257,4 +278,133 @@ fn a_grenade_launched_at_half_charge_uses_the_charge_s_own_speed() {
     let speed = projectiles.velocity(id).unwrap().length();
     // Test vector 1: charge 0.5 -> launch speed 70.
     assert!((speed - 70.0).abs() < 1.0, "{speed}");
+}
+
+/// Fire `weapon` once at `fire_power` through the dispatch with the shooter moving at `velocity`,
+/// against a wall `wall_z` away, and return the projectile's launch velocity and the explosion it
+/// ends in (T09-015 helper).
+fn launch_and_explode(
+    vfs: &dyn Vfs,
+    weapon: u16,
+    fire_power: f32,
+    velocity: Vec3,
+    wall_z: f32,
+) -> (Vec3, crate::projectile::Explosion) {
+    let world = flat_wall(wall_z);
+    let mut projectiles = ProjectileWorld::new();
+    let mut rng = ScatterLcg::new(1);
+    let placement = Placement {
+        position: Vec3::ZERO,
+        orientation: Quat::IDENTITY,
+        velocity,
+    };
+    let mut no_targets: [&mut dyn DamageTarget; 0] = [];
+    let outcome = fire_weapon(
+        weapon,
+        fire_power,
+        1,
+        placement,
+        TargetId(0),
+        None,
+        1.0,
+        false,
+        &mut rng,
+        vfs,
+        &world,
+        &mut projectiles,
+        &mut no_targets,
+    )
+    .unwrap();
+    assert_eq!(outcome.spawned.len(), 1, "weapon {weapon}");
+    let launch = projectiles.velocity(outcome.spawned[0]).unwrap();
+    for _ in 0..3600 {
+        if let Some(e) = projectiles
+            .step(1.0 / 60.0, &world, Vec3::ZERO, &[])
+            .into_iter()
+            .next()
+        {
+            return (launch, e);
+        }
+    }
+    panic!("weapon {weapon}'s projectile never exploded");
+}
+
+/// The zap gun (`docs/re/projectile-launch.md` test vector 3): a tap is power 0 (launch speed 40,
+/// direct damage 14), a full charge power 1 (speed 25, direct damage 80, `lerp(40, 25, power)`),
+/// and the bolt's own file carries no splash.
+#[test]
+fn the_zap_gun_launches_at_its_two_powers_with_their_own_speed_and_damage() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let (tap_v, tap) = launch_and_explode(&vfs, ZAP_GUN, 0.0, Vec3::ZERO, -20.0);
+    assert!((tap_v.length() - 40.0).abs() < 1e-3, "{tap_v:?}");
+    assert_eq!(tap.direct_damage, 14.0);
+    assert_eq!(tap.area_damage, 0.0);
+    let (full_v, full) = launch_and_explode(&vfs, ZAP_GUN, 1.0, Vec3::ZERO, -20.0);
+    assert!((full_v.length() - 25.0).abs() < 1e-3, "{full_v:?}");
+    assert_eq!(full.direct_damage, 80.0);
+    assert_eq!(full.damage_type, crate::projectile::DamageType::Plasma);
+}
+
+/// The Klodovik gun (`projectile-launch.md` section 8): speed 25 from the file (launch velocity
+/// -1), plus the shooter's own velocity because its file says `bp_bAddShooterVelocity`; fire
+/// power 0 so direct 600 and area 100.
+#[test]
+fn the_klodovik_gun_adds_the_shooter_s_velocity_and_hits_for_600() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let (still, _) = launch_and_explode(&vfs, KLODOVIK_GUN, 0.0, Vec3::ZERO, -300.0);
+    assert!((still.length() - 25.0).abs() < 1e-3, "{still:?}");
+    let (moving, _) =
+        launch_and_explode(&vfs, KLODOVIK_GUN, 0.0, Vec3::new(0.0, 0.0, -10.0), -300.0);
+    assert!((moving.length() - 35.0).abs() < 1e-3, "{moving:?}");
+    // A wall close enough to hit before the 6 s life time: direct 600 and area 100 at power 0.
+    let (_, e) = launch_and_explode(&vfs, KLODOVIK_GUN, 0.0, Vec3::ZERO, -60.0);
+    assert_eq!(e.direct_damage, 600.0);
+    assert_eq!(e.area_damage, 100.0);
+}
+
+/// The flamer: one flame per shot at 30 m/s plus the shooter's velocity, direct damage 6 of
+/// heat and no splash, and it goes out after its 1 s life when nothing is in the way.
+#[test]
+fn the_flamer_throws_a_flame_at_thirty_metres_a_second_plus_the_shooter() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let (v, e) = launch_and_explode(&vfs, FLAMER, 0.0, Vec3::new(0.0, 0.0, -5.0), -20.0);
+    assert!((v.length() - 35.0).abs() < 1e-3, "{v:?}");
+    assert_eq!(e.direct_damage, 6.0);
+    assert_eq!(e.area_damage, 0.0);
+    assert_eq!(e.damage_type, crate::projectile::DamageType::Heat);
+}
+
+/// The bomb launches nothing and hits no pellet (its blast is the session's).
+#[test]
+fn the_serious_bomb_shot_launches_nothing() {
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let world = QueryWorld::new();
+    let mut projectiles = ProjectileWorld::new();
+    let mut rng = ScatterLcg::new(1);
+    let placement = Placement {
+        position: Vec3::ZERO,
+        orientation: Quat::IDENTITY,
+        velocity: Vec3::ZERO,
+    };
+    let outcome = fire_weapon(
+        SERIOUS_BOMB,
+        0.0,
+        1,
+        placement,
+        TargetId(0),
+        None,
+        1.0,
+        false,
+        &mut rng,
+        &vfs,
+        &world,
+        &mut projectiles,
+        &mut [],
+    )
+    .unwrap();
+    assert_eq!(outcome, FireOutcome::default());
+    assert!(projectiles.is_empty());
 }

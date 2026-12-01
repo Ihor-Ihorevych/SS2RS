@@ -70,6 +70,7 @@ fn configure_inventory_sets_the_weapon_s_own_cap_and_is_a_no_op_for_no_ammo_kind
         ammo_kind: Some(AmmoKind::Rockets),
         ammo_cap: 50,
         ammo_cost: 1,
+        fuse_duration: None,
     };
     let mut inv = Inventory::new();
     data.configure_inventory(&mut inv);
@@ -80,6 +81,7 @@ fn configure_inventory_sets_the_weapon_s_own_cap_and_is_a_no_op_for_no_ammo_kind
         ammo_kind: None,
         ammo_cap: 0,
         ammo_cost: 0,
+        fuse_duration: None,
     };
     let mut inv2 = Inventory::new();
     colt.configure_inventory(&mut inv2);

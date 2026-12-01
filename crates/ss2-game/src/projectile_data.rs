@@ -28,7 +28,7 @@
 use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_vfs::{Vfs, VfsPath};
 
-use crate::projectile::{DamageType, Pair, ProjectileClass};
+use crate::projectile::{DamageType, Pair, ProjectileClass, SeekParams};
 use crate::weapon_data::{nth_member, weapon_params_path};
 
 const PARAMS_OWNER: &str = "SBaseProjectileParams";
@@ -69,6 +69,7 @@ pub fn load_projectile_class(vfs: &dyn Vfs, path: &VfsPath) -> Result<Projectile
         ignore_launcher_period: num(25).unwrap_or(0.0) as f32,
         dont_explode_period: num(26).unwrap_or(0.0) as f32,
         explodes_on_first_touch: int(27).unwrap_or(1) != 0,
+        explodes_on_puppets: int(28).unwrap_or(1) != 0,
         direct_damage: pair(12, 13),
         area_damage: pair(16, 17),
         damage_hotspot: pair(20, 21),
@@ -79,6 +80,14 @@ pub fn load_projectile_class(vfs: &dyn Vfs, path: &VfsPath) -> Result<Projectile
         stop_seeking_distance: num(35).unwrap_or(0.0) as f32,
         seeking_angular_velocity_deg: num(36).unwrap_or(0.0) as f32,
         min_power_seeking_ratio: num(40).unwrap_or(1.0) as f32,
+        seek: SeekParams {
+            frequency: num(30).unwrap_or(0.0) as f32,
+            prediction_ratio: num(31).unwrap_or(0.0) as f32,
+            cone_deg: num(32).unwrap_or(0.0) as f32,
+            ang_vs_dist_ratio: num(33).unwrap_or(0.0) as f32,
+            max_distance: num(34).unwrap_or(0.0) as f32,
+            more_times: int(39).unwrap_or(0) != 0,
+        },
     })
 }
 

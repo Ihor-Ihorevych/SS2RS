@@ -19,6 +19,7 @@ pub mod enemy_bullets;
 pub mod entities;
 pub mod facing;
 pub mod fall_damage;
+pub mod flames;
 pub mod freefly;
 pub mod hitscan;
 pub mod hitscan_data;
