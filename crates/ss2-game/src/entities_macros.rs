@@ -567,6 +567,8 @@ impl GameplayWorld {
         // T09-080: with every program in, the static models they play animations on get their
         // models' clip lengths.
         self.resolve_animation_lengths(vfs);
+        // T09-075: the external spawn effect configurations the spawners name.
+        self.resolve_spawn_effects(vfs);
     }
 
     /// What [`Self::load_macros`] (and the `.mac` files provided since) found.

@@ -35,13 +35,17 @@
 //! Not modelled yet (T09-075): multi-spawner templates, formations, launchers, spawn effects and
 //! sources, death spawners.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ss2_core::math::Vec3;
+use ss2_core::math::{Quat, Vec3};
 use ss2_sim::{EntityId, MemberKey, Record, RecordValue, Transform, World};
 
 use super::{GameplayWorld, MAX_SPAWNS_PER_THINK};
 use crate::difficulty::Effective;
+use crate::spawn_shapes::{
+    Formation, Launcher, MarkerList, Placement, Shape, SpawnCtx, choose_template, upright,
+};
 
 /// What one `SetState` hop costs, in simulation seconds: the original runs each state function on
 /// a step of its own (module docs), and its demos were recorded at about 51 steps per second.
@@ -87,6 +91,99 @@ pub(super) struct SpawnerSetup {
     /// short-circuit, section 6).
     pub(super) limit_type: i32,
     pub(super) template: Arc<Record>,
+    /// Where and how the copies are placed (T09-075).
+    pub(super) extras: Arc<SpawnExtras>,
+}
+
+/// What decides where a spawner's copies appear and what they are (T09-075; spec
+/// `docs/re/spawner-spawn-side.md`): its own placement (`en_qvOwnerProperties`, `.60`), the
+/// formation (`en_hfFormation`, `.54`) and launcher (`en_hlcLauncher`, `.32`) it names, the
+/// templates of a multi-spawner, its random base (`.100`) and the group-spawner flag.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct SpawnExtras {
+    /// The spawner's own placement, when its record stores one.
+    pub(super) origin: Option<Placement>,
+    pub(super) formation: Option<Formation>,
+    pub(super) launcher: Option<Launcher>,
+    pub(super) multi: Option<MultiTemplates>,
+    /// `en_fRndBase`.
+    pub(super) rnd: f32,
+    /// `en_bGroupSpawner`: the formation gets the group size, not the total, as its count.
+    pub(super) group_spawner: bool,
+    /// `en_sfcSpawnEffectConfig`.
+    pub(super) effect: EffectConfig,
+}
+
+/// A spawner's spawn effect configuration (`CSpawnEffectConfiguration`, spec section 6).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) enum EffectConfig {
+    /// No configuration: the spawnee is made at once.
+    #[default]
+    None,
+    /// Stored in the level.
+    Inline(SpawnEffect),
+    /// An external `.sfc` file, read by [`GameplayWorld::resolve_spawn_effects`].
+    File(String),
+}
+
+/// What of a `CSpawnEffectConfiguration` decides when the spawnee appears: with an effect, a sound
+/// or a carrying projectile the spawnee is made `sfx_fSpawnDelay` seconds after it was counted
+/// (the original's `CSpawnDelayerEntity`); with none of them it is made at once. The effect itself
+/// (particles, sound, the projectile's flight) is not modelled: no renderer or projectile exists
+/// for them, so a projectile-carried spawnee also appears after the delay.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpawnEffect {
+    /// `sfx_fSpawnDelay`, seconds.
+    pub delay: f32,
+    /// An effect, a sound or a projectile is configured.
+    pub active: bool,
+}
+
+/// A spawnee whose spawn effect is still playing (the original's spawn delayer).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct DelayedSpawn {
+    due: f64,
+    spawner: EntityId,
+    template: Arc<Record>,
+    origin: Placement,
+    velocity: Vec3,
+    launched: bool,
+}
+
+/// The templates a multi-spawner chooses among (`CMultiSpawnerProperties`, spec section 10): the
+/// ones that exist and are marked as multi-spawner templates, with their weights.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct MultiTemplates {
+    pub(super) templates: Vec<(Arc<Record>, u32)>,
+    /// `ep_bRandomizeTemplateOrder`.
+    pub(super) randomise: bool,
+    /// The multi-spawner's own `ep_fRndBase`.
+    pub(super) rnd: f32,
+}
+
+/// How many of a level's spawners have each placement feature resolved (diagnostics and the
+/// data-gated census, [`GameplayWorld::spawn_feature_counts`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpawnFeatureCounts {
+    /// Every recognised spawner.
+    pub spawners: usize,
+    /// Spawners with a formation: line, V, pie slice, rectangle, markers.
+    pub formations: [usize; 5],
+    /// Spawners with a launcher: cone, markers.
+    pub launchers: [usize; 2],
+    /// Multi-spawners with at least one usable template, and their templates in all.
+    pub multi_spawners: usize,
+    /// The templates of those.
+    pub multi_templates: usize,
+    /// Spawners with a spawn effect configuration stored in the level.
+    pub inline_effects: usize,
+    /// Spawners with an external `.sfc` configuration.
+    pub file_effects: usize,
+    /// Spawners whose configuration delays the spawnee (needs [`GameplayWorld::resolve_spawn_effects`]
+    /// for the external ones).
+    pub delaying_effects: usize,
+    /// Placed puppets linked to a death spawner.
+    pub death_spawner_links: usize,
 }
 
 /// One spawner's design numbers and progress, for diagnostics ([`GameplayWorld::spawner_infos`]).
@@ -187,6 +284,7 @@ pub(super) struct SpawnerRuntime {
     position: Vec3,
     rotation: [f32; 4],
     pub(super) kind: SpawnerKind,
+    extras: Arc<SpawnExtras>,
     state: State,
     /// What runs next and at which spawner-clock time (seconds): the original's one pending think.
     think: Option<(Think, f64)>,
@@ -489,6 +587,7 @@ impl GameplayWorld {
             position: setup.position,
             rotation: setup.rotation,
             kind,
+            extras: Arc::clone(&setup.extras),
             state: State::Idle,
             think: None,
             total,
@@ -584,11 +683,31 @@ impl GameplayWorld {
     /// or when the copy itself is refused (module docs on `Self::spawn_copy`).
     pub fn trigger_spawner_spawn_one(&mut self, spawner: EntityId) -> Option<EntityId> {
         let setup = self.spawner_setups.get(&spawner)?;
-        let template = Arc::clone(&setup.template);
-        let (position, rotation) = (setup.position, setup.rotation);
-        let id = self.spawn_copy(&template, position, rotation)?;
-        self.last_spawned.insert(spawner, id);
-        self.raise_spawner_event("SpawneeAvailable", spawner);
+        let (template, extras) = (Arc::clone(&setup.template), Arc::clone(&setup.extras));
+        let base = extras.origin.unwrap_or(Placement {
+            rotation: Quat::from_xyzw(
+                setup.rotation[0],
+                setup.rotation[1],
+                setup.rotation[2],
+                setup.rotation[3],
+            ),
+            position: setup.position,
+        });
+        // Each `SpawnOne` counts as a spawn for the formation's slot (`en_ctSpawned`).
+        let k = self.spawn_one_count.entry(spawner).or_insert(0);
+        let index = *k as usize;
+        *k += 1;
+        let total = setup.ct_total.max(1) as usize;
+        let group = setup.ct_group.max(1) as usize;
+        let (template, origin, velocity) =
+            self.plan_spawn(&extras, &template, base, index, total, group);
+        let id = self.make_spawnee(
+            spawner,
+            &template,
+            origin,
+            velocity,
+            extras.launcher.is_some(),
+        )?;
         Some(id)
     }
 
@@ -662,6 +781,9 @@ impl GameplayWorld {
             puppet.passive = super::has_no_behavior(template);
             self.attach_behavior(&mut puppet, template);
             self.puppets.insert(id, puppet);
+            if let Some(spawner) = self.death_spawner_of(template) {
+                self.death_spawners.insert(id, spawner);
+            }
             self.roster_serial += 1;
         } else if let Some(item) = self.build_item_runtime(id) {
             self.items.insert(id, item);
@@ -749,6 +871,7 @@ impl GameplayWorld {
     /// `GroupKilled` every `en_ctGroup`-th, `AllKilled` at the scaled total): this engine scales
     /// counts through [`Effective::spawn_count`], not a literal multiplier.
     pub fn credit_spawnee_death(&mut self, spawnee: EntityId) {
+        self.launch_velocities.remove(&spawnee);
         let Some(spawner) = self.spawned_by.remove(&spawnee) else {
             return;
         };
@@ -783,6 +906,7 @@ impl GameplayWorld {
     /// (`spawner-state-machine.md` section 8). [`Self::collect_pickups`] calls this for every item
     /// it grants; does nothing for an id nothing here ever spawned.
     pub fn credit_spawnee_pick(&mut self, spawnee: EntityId) {
+        self.launch_velocities.remove(&spawnee);
         let Some(spawner) = self.spawned_by.remove(&spawnee) else {
             return;
         };
@@ -831,6 +955,7 @@ impl GameplayWorld {
         // spreads that over real steps (one spawn per three), this engine over calls: once a call
         // has made `MAX_SPAWNS_PER_THINK` spawnees the rest resume on the next one (a due think
         // keeps its due time, so nothing is skipped or double-counted).
+        self.finish_delayed_spawns(end, &mut made);
         let mut i = 0;
         'spawners: while i < self.spawners.len() {
             while let Some((think, due)) = self.spawners[i].think {
@@ -872,13 +997,34 @@ impl GameplayWorld {
     /// spawnee, raise `SpawneeAvailable`, count it, and run `CommonEntryPoint` again.
     fn spawn_one(&mut self, i: usize, now: f64, made: &mut Vec<EntityId>) {
         let rt = &self.spawners[i];
-        let (spawner, template, position, rotation) = (
-            rt.entity,
-            Arc::clone(&rt.template),
-            rt.position,
-            rt.rotation,
-        );
-        let Some(id) = self.spawn_copy(&template, position, rotation) else {
+        let (spawner, extras, template) =
+            (rt.entity, Arc::clone(&rt.extras), Arc::clone(&rt.template));
+        let base = extras.origin.unwrap_or(Placement {
+            rotation: Quat::from_xyzw(
+                rt.rotation[0],
+                rt.rotation[1],
+                rt.rotation[2],
+                rt.rotation[3],
+            ),
+            position: rt.position,
+        });
+        let (k, total, group) = (rt.spawned as usize, rt.total as usize, rt.group as usize);
+        let (template, origin, velocity) =
+            self.plan_spawn(&extras, &template, base, k, total, group);
+        let launched = extras.launcher.is_some();
+        if let Some(delay) = self.effect_delay(&extras) {
+            // The spawn effect plays first: the spawnee is counted now and made `delay` later.
+            self.delayed_spawns.push(DelayedSpawn {
+                due: now + f64::from(delay),
+                spawner,
+                template,
+                origin,
+                velocity,
+                launched,
+            });
+        } else if let Some(id) = self.make_spawnee(spawner, &template, origin, velocity, launched) {
+            made.push(id);
+        } else {
             // `CancelSpawningInProgress` (section 5): hand the slot and the lag back, and retry at
             // the next step of the procedure rather than abandon the run.
             let (limit_type, lag) = (self.spawners[i].limit_type, self.spawners[i].lag_factor);
@@ -886,11 +1032,7 @@ impl GameplayWorld {
             self.wake_first_waiting(limit_type);
             self.spawners[i].common_entry(now);
             return;
-        };
-        made.push(id);
-        self.spawned_by.insert(id, spawner);
-        self.last_spawned.insert(spawner, id);
-        self.raise_spawner_event("SpawneeAvailable", spawner);
+        }
         // `CountOneSpawned`: the handlers above may have changed the runtime, so look it up again.
         let Some(i) = self.runtime_index(spawner) else {
             return;
@@ -913,6 +1055,605 @@ impl GameplayWorld {
         };
         self.spawners[i].after_spawn_events();
         self.spawners[i].common_entry(now);
+    }
+}
+
+/// Reading a spawner's placement objects from the level's records (T09-075).
+fn float(record: &Record, owner: &str, name: &str) -> f32 {
+    match record.find(&MemberKey::named(owner, name)) {
+        Some(RecordValue::Float(v)) => *v as f32,
+        Some(RecordValue::Int(v)) => *v as f32,
+        _ => 0.0,
+    }
+}
+
+fn flag(record: &Record, owner: &str, name: &str) -> bool {
+    matches!(record.find(&MemberKey::named(owner, name)), Some(RecordValue::Int(v)) if *v != 0)
+}
+
+fn reference(record: &Record, owner: &str, name: &str) -> Option<u32> {
+    match record.find(&MemberKey::named(owner, name)) {
+        Some(RecordValue::Ref(Some(id))) => Some(*id),
+        _ => None,
+    }
+}
+
+fn floats(values: &[ss2_sim::RecordMember]) -> Vec<f32> {
+    values
+        .iter()
+        .map(|m| match &m.value {
+            RecordValue::Float(v) => *v as f32,
+            RecordValue::Int(v) => *v as f32,
+            _ => 0.0,
+        })
+        .collect()
+}
+
+/// A stored `QuatVect` (a quaternion then a position, each a structure) as a placement.
+fn quat_vect(value: &RecordValue) -> Option<Placement> {
+    let RecordValue::Struct(parts) = value else {
+        return None;
+    };
+    let (RecordValue::Struct(q), RecordValue::Struct(p)) =
+        (&parts.first()?.value, &parts.get(1)?.value)
+    else {
+        return None;
+    };
+    let (q, p) = (floats(q), floats(p));
+    if q.len() < 4 || p.len() < 3 {
+        return None;
+    }
+    Some(Placement {
+        rotation: Quat::from_xyzw(q[0], q[1], q[2], q[3]).normalize(),
+        position: Vec3::new(p[0], p[1], p[2]),
+    })
+}
+
+/// A record's placement in the world: its own, under its parents' (a record's `placement` is
+/// relative to its parent).
+fn world_placement(records: &[Record], id: u32) -> Option<Placement> {
+    let mut chain = Vec::new();
+    let mut at = Some(id);
+    while let Some(current) = at {
+        if chain.len() > 16 {
+            return None;
+        }
+        let record = records.iter().find(|r| r.id == current)?;
+        chain.push(record.placement?);
+        at = record.parent;
+    }
+    let mut world = Placement::at(Vec3::ZERO);
+    for t in chain.into_iter().rev() {
+        let rotation =
+            Quat::from_xyzw(t.rotation[0], t.rotation[1], t.rotation[2], t.rotation[3]).normalize();
+        world = Placement {
+            rotation: world.rotation * rotation,
+            position: world.local_point(Vec3::from_array(t.translation)),
+        };
+    }
+    Some(world)
+}
+
+/// `CWeightedFormationMarkers`: its items that name a marker with a placement, in list order.
+fn marker_list(value: &RecordValue, records: &[Record]) -> MarkerList {
+    let mut list = MarkerList {
+        items: Vec::new(),
+        randomise: false,
+        closest_to_player: false,
+    };
+    let RecordValue::Struct(parts) = value else {
+        return list;
+    };
+    if let Some(RecordValue::List(items)) = parts.first().map(|m| &m.value) {
+        for item in items {
+            let RecordValue::Struct(fields) = item else {
+                continue;
+            };
+            // The marker's entity, or its saved record (never both: spec section 3).
+            let marker = fields.iter().take(2).find_map(|f| match f.value {
+                RecordValue::Ref(Some(id)) => Some(id),
+                _ => None,
+            });
+            let weight = match fields.get(2).map(|f| &f.value) {
+                Some(RecordValue::Int(w)) => (*w).max(0) as u32,
+                _ => 1,
+            };
+            if let Some(at) = marker.and_then(|id| world_placement(records, id)) {
+                list.items.push((at, weight));
+            }
+        }
+    }
+    list.randomise = matches!(parts.get(1).map(|m| &m.value), Some(RecordValue::Int(v)) if *v != 0);
+    list.closest_to_player =
+        matches!(parts.get(2).map(|m| &m.value), Some(RecordValue::Int(v)) if *v != 0);
+    list
+}
+
+fn first_struct(record: &Record) -> Option<&RecordValue> {
+    record
+        .members
+        .iter()
+        .find(|m| matches!(m.value, RecordValue::Struct(_)))
+        .map(|m| &m.value)
+}
+
+/// A formation object as a [`Formation`].
+fn formation_of(object: &Record, records: &[Record]) -> Option<Formation> {
+    let shape = match object.class.as_str() {
+        "CLineFormation" => Shape::Line {
+            length: float(object, "CLineFormation", "1"),
+        },
+        "CVFormation" => Shape::V {
+            length: float(object, "CVFormation", "1"),
+            angle: float(object, "CVFormation", "2"),
+        },
+        "CPieSliceFormation" => Shape::PieSlice {
+            inner: float(object, "CPieSliceFormation", "1"),
+            outer: float(object, "CPieSliceFormation", "2"),
+            width: float(object, "CPieSliceFormation", "3"),
+        },
+        "CRectFormation" => Shape::Rect {
+            width_a: float(object, "CRectFormation", "1"),
+            width_b: float(object, "CRectFormation", "2"),
+            depth_a: float(object, "CRectFormation", "3"),
+            depth_b: float(object, "CRectFormation", "4"),
+        },
+        "CMarkersFormation" => Shape::Markers(marker_list(
+            object
+                .find(&MemberKey::named("CMarkersFormation", "1"))
+                .or_else(|| first_struct(object))?,
+            records,
+        )),
+        _ => return None,
+    };
+    Some(Formation {
+        shape,
+        reverse: flag(object, "CFormation", "1"),
+        permute: flag(object, "CFormation", "2"),
+        random: flag(object, "CFormation", "5"),
+    })
+}
+
+/// A launcher object as a [`Launcher`].
+fn launcher_of(object: &Record, records: &[Record]) -> Option<Launcher> {
+    match object.class.as_str() {
+        "SRelativeRandomConeLauncher" => Some(Launcher::Cone {
+            min_pitch: float(object, "SRelativeRandomConeLauncher", "1"),
+            max_pitch: float(object, "SRelativeRandomConeLauncher", "2"),
+            angle_h: float(object, "SRelativeRandomConeLauncher", "3"),
+            min_velocity: float(object, "SRelativeRandomConeLauncher", "4"),
+            max_velocity: float(object, "SRelativeRandomConeLauncher", "5"),
+        }),
+        "SMarkersLauncher" => {
+            let power = match object.find(&MemberKey::named("SMarkersLauncher", "1")) {
+                Some(RecordValue::Float(p)) => *p as f32,
+                _ => 1.0,
+            };
+            Some(Launcher::Markers {
+                power,
+                list: marker_list(first_struct(object)?, records),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// A `CSpawnEffectConfiguration` object as a [`SpawnEffect`].
+fn effect_of(object: &Record) -> SpawnEffect {
+    let set = |name: &str| {
+        matches!(
+            object.find(&MemberKey::named("CSpawnEffectConfiguration", name)),
+            Some(RecordValue::Ref(Some(_)) | RecordValue::File(_))
+        )
+    };
+    SpawnEffect {
+        delay: float(object, "CSpawnEffectConfiguration", "sfx_fSpawnDelay"),
+        active: set("sfxc_pefEffect") || set("sfxc_pbsSound") || set("sfxc_pgppProjectileParams"),
+    }
+}
+
+/// The delay and the "has an effect, a sound or a projectile" of an external `.sfc` file.
+fn read_sfc(bytes: &[u8]) -> Option<SpawnEffect> {
+    let container = ss2_meta::Container::parse(bytes).ok()?;
+    let decoded = container.decode_objects().ok()?;
+    for o in decoded.objects.iter().chain(&decoded.extra) {
+        if decoded.types.type_name(o.type_id) != Some("CSpawnEffectConfiguration") {
+            continue;
+        }
+        let st = o.value.as_struct()?;
+        let member = |name: &str| decoded.types.member(st, "CSpawnEffectConfiguration", name);
+        let present = |name: &str| matches!(member(name), Some(ss2_meta::Value::Ref(Some(_))));
+        return Some(SpawnEffect {
+            delay: member("sfx_fSpawnDelay")
+                .and_then(ss2_meta::Value::as_f64)
+                .unwrap_or(0.0) as f32,
+            active: present("sfxc_pefEffect")
+                || present("sfxc_pbsSound")
+                || present("sfxc_pgppProjectileParams"),
+        });
+    }
+    None
+}
+
+/// Whether a puppet record is marked as a multi-spawner template (`en_bMultiSpawnerTemplate`).
+fn is_multi_template(record: &Record) -> bool {
+    flag(record, "SPuppetEntity", "40") || flag(record, "SPropEntity", "52")
+}
+
+impl GameplayWorld {
+    /// The objects a spawner points at that are not entities (formations, launchers, a
+    /// multi-spawner's template list), read from the level by [`Self::spawn_level`]
+    /// (`ss2_sim::wld_records::spawner_objects`), keyed by object id. Set before
+    /// [`Self::spawn_records`] to give its spawners formations and launchers.
+    pub fn set_spawner_objects(&mut self, objects: BTreeMap<u32, Record>) {
+        self.spawner_objects = objects;
+    }
+
+    /// The placement extras of one spawner `record` whose template is `template` (module docs on
+    /// [`SpawnExtras`]), resolved against this level's `records`.
+    pub(super) fn build_spawn_extras(
+        &self,
+        record: &Record,
+        template: &Record,
+        records: &[Record],
+    ) -> SpawnExtras {
+        let object = |id: Option<u32>| id.and_then(|id| self.spawner_objects.get(&id));
+        let formation = object(reference(record, "SSpawnerEntity", "54"))
+            .and_then(|o| formation_of(o, records));
+        let launcher =
+            object(reference(record, "SSpawnerEntity", "32")).and_then(|o| launcher_of(o, records));
+        let multi = reference(template, "SMultiSpawnerProperties", "2")
+            .and_then(|id| self.spawner_objects.get(&id))
+            .map(|provider| {
+                let mut templates = Vec::new();
+                if let Some(RecordValue::List(items)) =
+                    provider.find(&MemberKey::named("CSpawnTemplateProvider", "1"))
+                {
+                    for item in items {
+                        let RecordValue::Ref(Some(id)) = item else {
+                            continue;
+                        };
+                        let Some(weighted) = self.spawner_objects.get(id) else {
+                            continue;
+                        };
+                        let weight =
+                            match weighted.find(&MemberKey::named("CWeightedSpawnTemplate", "3")) {
+                                Some(RecordValue::Int(w)) => (*w).max(0) as u32,
+                                _ => 1,
+                            };
+                        // `.4` is the template entity, `.2` a copy of its record.
+                        let owner = reference(weighted, "CWeightedSpawnTemplate", "4")
+                            .or_else(|| reference(weighted, "CWeightedSpawnTemplate", "2"))
+                            .and_then(|id| records.iter().find(|r| r.id == id));
+                        if let Some(owner) = owner
+                            && is_multi_template(owner)
+                        {
+                            templates.push((Arc::new(owner.clone()), weight));
+                        }
+                    }
+                }
+                MultiTemplates {
+                    templates,
+                    randomise: flag(template, "SMultiSpawnerProperties", "3"),
+                    rnd: float(template, "SMultiSpawnerProperties", "4"),
+                }
+            });
+        SpawnExtras {
+            origin: record
+                .find(&MemberKey::named("SSpawnerEntity", "60"))
+                .and_then(quat_vect),
+            formation,
+            launcher,
+            multi,
+            rnd: float(record, "SSpawnerEntity", "100"),
+            group_spawner: flag(record, "SSpawnerEntity", "en_bGroupSpawner"),
+            effect: match record.find(&MemberKey::named(
+                "SSpawnerEntity",
+                "en_sfcSpawnEffectConfig",
+            )) {
+                Some(RecordValue::File(path)) if !path.is_empty() => {
+                    EffectConfig::File(path.clone())
+                }
+                Some(RecordValue::Ref(Some(id))) => self
+                    .spawner_objects
+                    .get(id)
+                    .map_or(EffectConfig::None, |o| EffectConfig::Inline(effect_of(o))),
+                _ => EffectConfig::None,
+            },
+        }
+    }
+
+    /// Read the external `.sfc` spawn effect configurations the level's spawners name
+    /// (`EffectConfig::File`); called by [`Self::resolve_macro_files`], the one resolve pass the
+    /// app already runs after loading a level. A file that does not read counts as no configuration.
+    pub fn resolve_spawn_effects(&mut self, vfs: &dyn ss2_vfs::Vfs) {
+        let paths: std::collections::BTreeSet<String> = self
+            .spawner_setups
+            .values()
+            .filter_map(|s| match &s.extras.effect {
+                EffectConfig::File(p) => Some(p.clone()),
+                _ => None,
+            })
+            .collect();
+        for path in paths {
+            if self.spawn_effect_files.contains_key(&path) {
+                continue;
+            }
+            let bytes = ss2_vfs::VfsPath::new(&path)
+                .ok()
+                .and_then(|p| vfs.read(&p).ok());
+            let effect = bytes.as_deref().and_then(read_sfc);
+            self.spawn_effect_files.insert(
+                path,
+                effect.unwrap_or(SpawnEffect {
+                    delay: 0.0,
+                    active: false,
+                }),
+            );
+        }
+    }
+
+    /// How long after it is counted a spawnee of `extras` is made, or `None` for at once.
+    fn effect_delay(&self, extras: &SpawnExtras) -> Option<f32> {
+        let effect = match &extras.effect {
+            EffectConfig::None => return None,
+            EffectConfig::Inline(e) => *e,
+            EffectConfig::File(path) => *self.spawn_effect_files.get(path)?,
+        };
+        // The delayer's think is at least one hop away (`max(sfx_fSpawnDelay, 0.00001)`).
+        effect.active.then(|| effect.delay.max(HOP_SECONDS))
+    }
+
+    /// Make the spawnee a spawner planned: the copy, its launch velocity, its spawner link and
+    /// `SpawneeAvailable` (`SpawnOneSpawnee`, spec section 9).
+    fn make_spawnee(
+        &mut self,
+        spawner: EntityId,
+        template: &Record,
+        origin: Placement,
+        velocity: Vec3,
+        launched: bool,
+    ) -> Option<EntityId> {
+        let id = self.spawn_copy(
+            template,
+            origin.position,
+            [
+                origin.rotation.x,
+                origin.rotation.y,
+                origin.rotation.z,
+                origin.rotation.w,
+            ],
+        )?;
+        if launched {
+            self.launch_velocities.insert(id, velocity);
+        }
+        self.spawned_by.insert(id, spawner);
+        self.last_spawned.insert(spawner, id);
+        self.raise_spawner_event("SpawneeAvailable", spawner);
+        Some(id)
+    }
+
+    /// `DeathSpawn(placement)` (`spawner-state-machine.md` section 11): a dying puppet, destroyed
+    /// prop or static model with a death spawner calls it. Once only (`en_bDeathSpawningEnded`);
+    /// the spawnee is made at `at`, no formation, the launcher's velocity for index 0, and no
+    /// counting, events of the counting kind or states (only `SpawneeAvailable`, of
+    /// `SpawnOneSpawnee`). Returns the spawnee, or `None` for an unknown spawner, a second call, or
+    /// a spawn effect that delays it (a death spawner's configuration is ignored: the original
+    /// plays the effect at the death, and no spawn delayer is kept for it here).
+    pub fn death_spawn(&mut self, spawner: EntityId, at: Placement) -> Option<EntityId> {
+        let setup = self.spawner_setups.get(&spawner)?;
+        if !self.death_spawned.insert(spawner) {
+            return None;
+        }
+        let template = Arc::clone(&setup.template);
+        let extras = SpawnExtras {
+            formation: None,
+            multi: None,
+            ..(*setup.extras).clone()
+        };
+        let (template, origin, velocity) = self.plan_spawn(&extras, &template, at, 0, 0, 0);
+        self.make_spawnee(
+            spawner,
+            &template,
+            origin,
+            velocity,
+            extras.launcher.is_some(),
+        )
+    }
+
+    /// Link every placed puppet that names a death spawner (`SPuppetEntity.en_henDeathSpawner`) to
+    /// it, from the records just spawned; [`Self::sync_deaths`] fires it when the puppet dies.
+    pub(super) fn collect_death_spawners(
+        &mut self,
+        records: &[Record],
+        report: &ss2_sim::SpawnReport,
+    ) {
+        self.entity_of_record = report
+            .entities
+            .iter()
+            .filter_map(|&(oid, e)| Some((oid, e?)))
+            .collect();
+        for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
+            let Some(id) = id else { continue };
+            if self.puppets.contains_key(&id)
+                && let Some(spawner) = self.death_spawner_of(record)
+            {
+                self.death_spawners.insert(id, spawner);
+            }
+        }
+    }
+
+    /// The death spawner a puppet record names (`SPuppetEntity.en_henDeathSpawner`), when it is a
+    /// spawner of this level.
+    pub(super) fn death_spawner_of(&self, record: &Record) -> Option<EntityId> {
+        reference(record, "SPuppetEntity", "en_henDeathSpawner")
+            .and_then(|oid| self.entity_of_record.get(&oid))
+            .filter(|s| self.spawner_setups.contains_key(s))
+            .copied()
+    }
+
+    /// How many puppet records of the level name a death spawner, live or a spawner's template
+    /// (the census test).
+    #[must_use]
+    pub fn death_spawner_templates(&self) -> usize {
+        self.spawner_setups
+            .values()
+            .filter(|s| self.death_spawner_of(&s.template).is_some())
+            .count()
+    }
+
+    /// What the level's spawners have resolved ([`SpawnFeatureCounts`]).
+    #[must_use]
+    pub fn spawn_feature_counts(&self) -> SpawnFeatureCounts {
+        let mut c = SpawnFeatureCounts {
+            spawners: self.spawner_setups.len(),
+            death_spawner_links: self.death_spawners.len(),
+            ..SpawnFeatureCounts::default()
+        };
+        for setup in self.spawner_setups.values() {
+            let e = &setup.extras;
+            if let Some(f) = &e.formation {
+                let kind = match f.shape {
+                    Shape::Line { .. } => 0,
+                    Shape::V { .. } => 1,
+                    Shape::PieSlice { .. } => 2,
+                    Shape::Rect { .. } => 3,
+                    Shape::Markers(_) => 4,
+                };
+                c.formations[kind] += 1;
+            }
+            match e.launcher {
+                Some(Launcher::Cone { .. }) => c.launchers[0] += 1,
+                Some(Launcher::Markers { .. }) => c.launchers[1] += 1,
+                None => {}
+            }
+            if let Some(m) = &e.multi
+                && !m.templates.is_empty()
+            {
+                c.multi_spawners += 1;
+                c.multi_templates += m.templates.len();
+            }
+            match &e.effect {
+                EffectConfig::None => {}
+                EffectConfig::Inline(_) => c.inline_effects += 1,
+                EffectConfig::File(_) => c.file_effects += 1,
+            }
+            if self.effect_delay(e).is_some() {
+                c.delaying_effects += 1;
+            }
+        }
+        c
+    }
+
+    /// How many spawners store an own placement (`en_qvOwnerProperties`) more than half a unit away
+    /// from where their template stands (the census test: the placement the copies start from).
+    #[must_use]
+    pub fn spawner_origin_differs_from_template(&self) -> usize {
+        self.spawner_setups
+            .values()
+            .filter(|s| {
+                s.extras
+                    .origin
+                    .is_some_and(|o| (o.position - s.position).length() > 0.5)
+            })
+            .count()
+    }
+
+    /// How many placed puppets have a death spawner (diagnostics, the census test).
+    #[must_use]
+    pub fn death_spawner_links(&self) -> usize {
+        self.death_spawners.len()
+    }
+
+    /// Fire the death spawner of puppet `id`, which has just died at `at` (called by
+    /// [`Self::sync_deaths`]).
+    pub(super) fn fire_death_spawner(&mut self, id: EntityId, at: Placement) {
+        if let Some(spawner) = self.death_spawners.remove(&id) {
+            let _ = self.death_spawn(spawner, at);
+        }
+    }
+
+    /// Make every spawnee whose spawn effect has played by `end` (module docs on
+    /// [`SpawnEffect`]), in due order.
+    fn finish_delayed_spawns(&mut self, end: f64, made: &mut Vec<EntityId>) {
+        if self.delayed_spawns.is_empty() {
+            return;
+        }
+        let mut due: Vec<DelayedSpawn> = Vec::new();
+        self.delayed_spawns.retain(|d| {
+            if d.due <= end {
+                due.push(d.clone());
+                false
+            } else {
+                true
+            }
+        });
+        due.sort_by(|a, b| a.due.total_cmp(&b.due));
+        for d in due {
+            if let Some(id) =
+                self.make_spawnee(d.spawner, &d.template, d.origin, d.velocity, d.launched)
+            {
+                made.push(id);
+            }
+        }
+    }
+
+    /// Where spawnee number `k` of `total` (a group of `group`) of `extras` appears and what it
+    /// is: the template the multi-spawner chooses (or `template`), the formation's placement
+    /// around the spawner's origin, the launcher's velocity, the upright orientation
+    /// (`SpawnSourceAndSpawnEffect` steps 2 to 4, `SpawnOneSpawnee` steps 1 and 2).
+    fn plan_spawn(
+        &mut self,
+        extras: &SpawnExtras,
+        template: &Arc<Record>,
+        base: Placement,
+        k: usize,
+        total: usize,
+        group: usize,
+    ) -> (Arc<Record>, Placement, Vec3) {
+        let closest = self
+            .closest_player(base.position, f32::MAX)
+            .and_then(|id| self.players.get(&id))
+            .map(|p| p.position);
+        let ctx = SpawnCtx {
+            table: &self.spawn_table,
+            rnd: extras.rnd,
+            closest,
+            gravity: self.spawn_gravity,
+        };
+        let mut origin = base;
+        if let Some(formation) = &extras.formation {
+            let count = if extras.group_spawner { group } else { total };
+            origin = formation.placement(&ctx, &mut self.spawn_fresh, base, k, count);
+        }
+        let mut velocity = Vec3::ZERO;
+        if let Some(launcher) = &extras.launcher {
+            velocity = launcher.velocity(&ctx, origin, std::f32::consts::FRAC_PI_4, k, total);
+            // A markers launcher also turns the spawnee to the marker's orientation.
+            if let Launcher::Markers { list, .. } = launcher
+                && let Some(marker) = list.placement(ctx.table, ctx.rnd, k, total, closest)
+            {
+                origin.rotation = marker.rotation;
+            }
+        }
+        let chosen = extras
+            .multi
+            .as_ref()
+            .and_then(|m| {
+                let weights: Vec<u32> = m.templates.iter().map(|(_, w)| *w).collect();
+                choose_template(&self.spawn_table, &weights, m.randomise, m.rnd, k, total)
+                    .map(|i| Arc::clone(&m.templates[i].0))
+            })
+            .unwrap_or_else(|| Arc::clone(template));
+        origin.rotation = upright(origin.rotation);
+        (chosen, origin, velocity)
+    }
+
+    /// The velocity the launcher gave `spawnee` when it was made (zero without a launcher): state
+    /// only, a puppet in this engine has no velocity to carry it (T09-075 follow-up).
+    #[must_use]
+    pub fn launch_velocity(&self, spawnee: EntityId) -> Option<Vec3> {
+        self.launch_velocities.get(&spawnee).copied()
     }
 }
 
