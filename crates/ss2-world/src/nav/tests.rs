@@ -364,3 +364,139 @@ fn the_floor_under_a_point_is_the_highest_plane_in_reach() {
     );
     assert_eq!(graph.floor_within(1.5, 1.5, 100.0, 200.0), None);
 }
+
+/// T09-126: two big nodes side by side, `A` (0..10) and `B` (10..30), linked both ways at x = 10,
+/// and a 1x1 stub `S` at (10, 10) inside `B`'s first column with a link back to `A` and nothing
+/// else (the retail meshes' "doorway" nodes), its plane a hair under `B`'s.
+fn stub_mesh(stub_plane: f32) -> NavGraph {
+    let mut a = node(0, 0, 10, Vec::new());
+    a.depth = 20;
+    a.links = vec![link(1, NavDirection::PlusX, Vec3::new(10.0, 0.0, 10.0))];
+    let mut b = node(10, 0, 20, Vec::new());
+    b.links = vec![link(0, NavDirection::MinusX, Vec3::new(10.0, 0.0, 10.0))];
+    let mut stub = node(10, 10, 1, Vec::new());
+    stub.plane = [stub_plane, 0.0, 0.0];
+    stub.links = vec![link(
+        0,
+        NavDirection::MinusX,
+        Vec3::new(10.0, stub_plane, 10.5),
+    )];
+    NavGraph::new(NavMesh {
+        nodes: vec![a, b, stub],
+    })
+}
+
+#[test]
+fn a_point_on_a_stub_doorway_is_on_the_large_node_around_it_too() {
+    let graph = stub_mesh(-0.1);
+    // The puppet stands on the stub's plane: the original's lookup says the stub.
+    let on_stub = Vec3::new(10.5, -0.1, 10.5);
+    assert_eq!(graph.node_at(on_stub), Some(2));
+    let goal = Vec3::new(25.0, 0.0, 10.0);
+    // The stub's only link leads back to A, so a search from it alone goes back and round; with the
+    // node it overlaps as a start too, the goal in B needs no route at all.
+    assert_eq!(
+        graph.find_waypoints(on_stub, goal, 8.0, 2.0),
+        Some(vec![on_stub, goal])
+    );
+    assert!(graph.can_move(on_stub, goal, 8.0, 2.0));
+    // The original's single lookups (what `find_path` keeps) take the detour through A.
+    let detour = graph.waypoints(on_stub, goal, 8.0, 2.0, false).unwrap();
+    assert_eq!(
+        detour.len(),
+        4,
+        "from, the stub's link, A's link, to: {detour:?}"
+    );
+    // A goal in A: from the stub the way is the link back (the stub is a valid start), the search
+    // does not need the large node.
+    let west = Vec3::new(2.0, 0.0, 10.0);
+    let path = graph.find_waypoints(on_stub, west, 8.0, 2.0).unwrap();
+    assert_eq!(path.first(), Some(&on_stub));
+    assert_eq!(path.last(), Some(&west));
+}
+
+#[test]
+fn a_node_outside_the_step_limits_is_not_a_candidate() {
+    // A stub whose plane is 5 m under the floor: B's plane is 5 m above a puppet on the stub.
+    let graph = stub_mesh(-5.0);
+    let on_stub = Vec3::new(10.5, -5.0, 10.5);
+    assert_eq!(graph.node_at(on_stub), Some(2));
+    let goal = Vec3::new(25.0, 0.0, 10.0);
+    // The step up of 2 does not reach B's plane (5 m above the puppet): the puppet is on the stub
+    // alone, and there is no way for it (the link back climbs 5 m).
+    assert_eq!(graph.find_waypoints(on_stub, goal, 8.0, 2.0), None);
+    // With a step up of 6 the climb back is allowed, and B (5 m over the stub: another floor, not
+    // the stub's own) is still not where the puppet is: it takes the way round through A.
+    assert_eq!(
+        graph
+            .find_waypoints(on_stub, goal, 8.0, 6.0)
+            .map(|p| p.len()),
+        Some(4)
+    );
+}
+
+#[test]
+fn the_candidates_are_the_nearest_node_in_reach_and_the_others_of_its_floor() {
+    // Six stacked 10x10 nodes at 0, 0.2, 0.5, 1.5, 3.0 and 9.0: the lookup of a point at 0.1 is the
+    // node at 0 (nearest, 0.1 against 0.1 for 0.2: the lower index wins), and the nodes within
+    // 1.5 m of its plane follow by distance (four at most); the node at 3.0 is another floor and
+    // out of the step up of 2, 9.0 is another floor too.
+    let mut nodes = Vec::new();
+    for plane in [0.0, 0.2, 0.5, 1.5, 3.0, 9.0] {
+        let mut n = node(0, 0, 10, Vec::new());
+        n.plane = [plane, 0.0, 0.0];
+        nodes.push(n);
+    }
+    let graph = NavGraph::new(NavMesh { nodes });
+    let p = Vec3::new(5.0, 0.1, 5.0);
+    assert_eq!(graph.node_at(p), Some(0));
+    let found = graph.candidates(p, 8.0, 2.0);
+    assert_eq!(
+        found.as_slice(),
+        &[0, 1, 2, 3],
+        "its own floor: within 1.5 of the plane at 0"
+    );
+    let found = graph.candidates(p, 0.15, 0.15);
+    assert_eq!(
+        found.as_slice(),
+        &[0, 1],
+        "only 0 and 0.2 are within 15 cm of the point"
+    );
+    // With no limit at all the first is the original's lookup.
+    assert_eq!(
+        graph.candidates(p, f32::INFINITY, f32::INFINITY).as_slice()[0],
+        0
+    );
+    assert_eq!(
+        graph.candidates(Vec3::new(50.0, 0.0, 50.0), 8.0, 2.0).len,
+        0
+    );
+    // A puppet standing on the storey at 9.0 has that floor, not the ones 9 m under it.
+    let up = Vec3::new(5.0, 9.0, 5.0);
+    assert_eq!(graph.candidates(up, 8.0, 2.0).as_slice(), &[5]);
+}
+
+#[test]
+fn a_lone_node_far_above_or_below_a_point_is_not_a_node_under_it() {
+    // One 10x10 node at 20 m: the original's lookup returns it for a point at 0 (a lone node is
+    // returned whatever its height); a body that cannot climb 20 m is not on it, so a walk from
+    // there is off the mesh and free, and no route is searched.
+    let mut roof = node(0, 0, 10, Vec::new());
+    roof.plane = [20.0, 0.0, 0.0];
+    let graph = NavGraph::new(NavMesh { nodes: vec![roof] });
+    let under = Vec3::new(5.0, 0.0, 5.0);
+    assert_eq!(graph.node_at(under), Some(0));
+    assert_eq!(graph.candidates(under, 8.0, 2.0).len, 0);
+    assert!(graph.can_move(under, Vec3::new(50.0, 0.0, 5.0), 8.0, 2.0));
+    assert_eq!(
+        graph.find_waypoints(under, Vec3::new(50.0, 0.0, 5.0), 8.0, 2.0),
+        Some(vec![under, Vec3::new(50.0, 0.0, 5.0)])
+    );
+    // On the roof itself it is the node under the point.
+    assert_eq!(
+        graph
+            .candidates(Vec3::new(5.0, 20.0, 5.0), 8.0, 2.0)
+            .as_slice(),
+        &[0]
+    );
+}
