@@ -119,6 +119,9 @@ pub struct NavSettings {
     pub instance_step_up: f32,
     /// `en_fInstanceStepDown`: the same for the drop.
     pub instance_step_down: f32,
+    /// `en_fCustomFallHeightAllowed`: replaces the parameter file's allowed fall when not
+    /// negative (T09-125, [`crate::ground`]).
+    pub custom_fall_height: f32,
 }
 
 impl Default for NavSettings {
@@ -127,6 +130,7 @@ impl Default for NavSettings {
             disabled: false,
             instance_step_up: -1.0,
             instance_step_down: -1.0,
+            custom_fall_height: -1.0,
         }
     }
 }
@@ -146,6 +150,7 @@ impl NavSettings {
             disabled: matches!(find("en_bDisableNavigation"), Some(RecordValue::Int(v)) if *v != 0),
             instance_step_up: float("en_fInstanceStepUp"),
             instance_step_down: float("en_fInstanceStepDown"),
+            custom_fall_height: float("en_fCustomFallHeightAllowed"),
         }
     }
 
@@ -171,6 +176,25 @@ impl NavSettings {
                 motion.map(|m| m.step_down),
                 DEFAULT_STEP_DOWN,
             ),
+        }
+    }
+}
+
+impl NavSettings {
+    /// The heights the puppet walks by on the ground ([`crate::ground`]): the step limits of
+    /// [`Self::limits`] and the allowed fall (the instance value when it is not negative, else the
+    /// parameter file's, else the labelled default).
+    #[must_use]
+    pub fn ground_limits(&self, motion: Option<&crate::motion::Motion>) -> crate::ground::Limits {
+        let steps = self.limits(motion);
+        crate::ground::Limits {
+            step_up: steps.up,
+            step_down: steps.down,
+            fall: if self.custom_fall_height >= 0.0 {
+                self.custom_fall_height
+            } else {
+                motion.map_or(crate::ground::DEFAULT_FALL_HEIGHT, |m| m.fall_height)
+            },
         }
     }
 }

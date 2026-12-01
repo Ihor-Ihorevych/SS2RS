@@ -140,6 +140,10 @@ pub struct Motion {
     pub step_up: f32,
     /// `ma_fStepDownHeight`: the farthest drop it takes, metres.
     pub step_down: f32,
+    /// `ma_fAllowedFallHeight`: the fall that costs nothing, metres (10,000 where the record
+    /// puts no limit); with the step-down height it bounds the ledge a puppet walks off
+    /// ([`crate::ground`]).
+    pub fall_height: f32,
 }
 
 fn slot(medium: Medium) -> usize {
@@ -190,6 +194,9 @@ impl Motion {
         let step_down = moving
             .and_then(|m| float(m, "SMovingAbilities", "ma_fStepDownHeight"))
             .unwrap_or(crate::navigation::DEFAULT_STEP_DOWN);
+        let fall_height = moving
+            .and_then(|m| float(m, "SMovingAbilities", "ma_fAllowedFallHeight"))
+            .unwrap_or(crate::ground::DEFAULT_FALL_HEIGHT);
         let (abilities, allowed_angle, same) = moving.map_or((0, 180.0, false), |m| {
             (
                 match m.get("SMovingAbilities", "ma_maMovingAbilities") {
@@ -256,6 +263,7 @@ impl Motion {
             look_cone,
             step_up,
             step_down,
+            fall_height,
         })
     }
 

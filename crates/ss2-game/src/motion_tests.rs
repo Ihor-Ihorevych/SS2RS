@@ -49,6 +49,7 @@ pub(crate) fn walker() -> Motion {
         look_cone: 90.0,
         step_up: 2.0,
         step_down: 8.0,
+        fall_height: 2.5,
     }
 }
 
