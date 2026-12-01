@@ -31,6 +31,7 @@ pub mod model_attach;
 pub mod model_clips;
 pub mod motion;
 pub mod movers;
+pub mod navigation;
 pub mod physics_debug;
 pub mod play;
 pub mod player;

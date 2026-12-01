@@ -1,5 +1,6 @@
 //! Pathfinding over a level's authored navigation mesh (roadmap T07-051, slice (b) of T07-013's
-//! split; `ss2_format_wld::NavMesh`, T07-050).
+//! split; `ss2_format_wld::NavMesh`, T07-050; the straight-line test and the unsmoothed path of
+//! the navigation mover are T09-045).
 //!
 //! [`NavGraph::find_path`] is an A* search over the mesh's nodes and links, per
 //! `docs/re/behavior-navigation-mover.md` section 3.4: entry costs are the sum of the absolute
@@ -9,10 +10,16 @@
 //! `wld-navigation.md` link chain. The returned waypoints are the link centres of the route
 //! (each pushed slightly into the next node, section 3.4's own push table), smoothed by a
 //! simple string-pull (module docs on [`NavGraph::find_path`]: not the exact funnel/straight-line
-//! test the original uses — the data does not specify one, section 3.6 is open).
+//! test the original uses).
 //!
-//! Sim-safe (`AGENTS.md` §2): no `HashMap`/`HashSet`, deterministic — the A* open/closed sets are
-//! plain `Vec`s indexed by node, and ties in the open list are broken by the lower node index.
+//! The navigation mover of the brain (`ss2_game::navigation`) uses the other two entry points:
+//! [`NavGraph::find_waypoints`] (the same search with the puppet's step limits, **unsmoothed**: the
+//! mover's own look-ahead does the smoothing) and [`NavGraph::can_move`] (the exact node-by-node
+//! straight-line test of section 3.5, which is also what a mover's "is the line to the foe free"
+//! question asks: it is a test against the mesh, not against collision geometry).
+//!
+//! Sim-safe (`AGENTS.md` §2): no `HashMap`/`HashSet`, deterministic — the A* sets are plain
+//! `Vec`s indexed by node, and ties in the open list are broken by the lower node index.
 //!
 //! ```
 //! use ss2_core::math::Vec3;
@@ -58,21 +65,136 @@
 //! assert_eq!(path.last(), Some(&Vec3::new(15.0, 0.0, 5.0)));
 //! ```
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
 use ss2_core::Result;
 use ss2_core::math::Vec3;
 pub use ss2_format_wld::{NavDirection, NavLink, NavMesh, NavNode};
+
+/// The tolerance with which a segment's exit point must lie on a link's own edge line
+/// (`behavior-navigation-mover.md` section 3.5: "within 1e-5").
+const LINK_EDGE_TOLERANCE: f64 = 1e-5;
+
+/// How far past its own length a walked segment's exit may lie (section 3.5: "the segment length
+/// plus 0.1").
+const WALK_SLACK: f64 = 0.1;
+
+/// The most cells the node-lookup grid may have; the cell size doubles until the mesh fits.
+const MAX_GRID_CELLS: usize = 1 << 16;
+
+/// A uniform grid over the mesh: the nodes overlapping each cell, in ascending node order (so a
+/// lookup that picks "the first of equal height distance" agrees with a linear scan). It stands in
+/// for the original's quadtree `CNavigationGrid` (`wld-navigation.md`), which is not read: a
+/// lookup here is a bucket scan, not a mesh scan.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Grid {
+    origin_x: i32,
+    origin_z: i32,
+    cell: i32,
+    columns: usize,
+    rows: usize,
+    /// `start[c]..start[c + 1]` indexes `nodes` for cell `c`.
+    start: Vec<u32>,
+    nodes: Vec<u32>,
+}
+
+impl Grid {
+    fn build(mesh: &NavMesh) -> Self {
+        if mesh.nodes.is_empty() {
+            return Self::default();
+        }
+        let min_x = mesh.nodes.iter().map(|n| n.x).min().unwrap_or(0);
+        let min_z = mesh.nodes.iter().map(|n| n.z).min().unwrap_or(0);
+        let max_x = mesh
+            .nodes
+            .iter()
+            .map(|n| n.x + i32::from(n.width))
+            .max()
+            .unwrap_or(0);
+        let max_z = mesh
+            .nodes
+            .iter()
+            .map(|n| n.z + i32::from(n.depth))
+            .max()
+            .unwrap_or(0);
+        let (width, depth) = (
+            (max_x - min_x).max(1) as usize,
+            (max_z - min_z).max(1) as usize,
+        );
+        let mut cell = 4_i32;
+        while width.div_ceil(cell as usize) * depth.div_ceil(cell as usize) > MAX_GRID_CELLS {
+            cell *= 2;
+        }
+        let columns = width.div_ceil(cell as usize);
+        let rows = depth.div_ceil(cell as usize);
+        let range = |lo: i32, size: u16, origin: i32, count: usize| {
+            let first = ((lo - origin) / cell) as usize;
+            let last = (((lo + i32::from(size) - 1 - origin) / cell) as usize).min(count - 1);
+            first..=last
+        };
+        let mut counts = vec![0_u32; columns * rows + 1];
+        for node in &mesh.nodes {
+            for row in range(node.z, node.depth, min_z, rows) {
+                for column in range(node.x, node.width, min_x, columns) {
+                    counts[row * columns + column + 1] += 1;
+                }
+            }
+        }
+        for i in 1..counts.len() {
+            counts[i] += counts[i - 1];
+        }
+        let mut fill = counts.clone();
+        let mut nodes = vec![0_u32; counts[counts.len() - 1] as usize];
+        for (index, node) in mesh.nodes.iter().enumerate() {
+            for row in range(node.z, node.depth, min_z, rows) {
+                for column in range(node.x, node.width, min_x, columns) {
+                    let slot = &mut fill[row * columns + column];
+                    nodes[*slot as usize] = index as u32;
+                    *slot += 1;
+                }
+            }
+        }
+        Self {
+            origin_x: min_x,
+            origin_z: min_z,
+            cell,
+            columns,
+            rows,
+            start: counts,
+            nodes,
+        }
+    }
+
+    /// The nodes whose cell contains `(x, z)`.
+    fn candidates(&self, x: f32, z: f32) -> &[u32] {
+        if self.columns == 0 || !x.is_finite() || !z.is_finite() {
+            return &[];
+        }
+        let cell = i64::from(self.cell);
+        let column = ((x.floor() as i64) - i64::from(self.origin_x)).div_euclid(cell);
+        let row = ((z.floor() as i64) - i64::from(self.origin_z)).div_euclid(cell);
+        if column < 0 || row < 0 || column as usize >= self.columns || row as usize >= self.rows {
+            return &[];
+        }
+        let cell = row as usize * self.columns + column as usize;
+        &self.nodes[self.start[cell] as usize..self.start[cell + 1] as usize]
+    }
+}
 
 /// A pathfinding graph built from an authored [`NavMesh`] (T07-050).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NavGraph {
     mesh: NavMesh,
+    grid: Grid,
 }
 
 impl NavGraph {
     /// Build a graph from an already-read mesh.
     #[must_use]
     pub fn new(mesh: NavMesh) -> Self {
-        Self { mesh }
+        let grid = Grid::build(&mesh);
+        Self { mesh, grid }
     }
 
     /// Read `bytes` as a `.wld` world ([`ss2_format_wld::World::from_bytes`]) and build a graph
@@ -90,6 +212,32 @@ impl NavGraph {
     #[must_use]
     pub fn node_count(&self) -> usize {
         self.mesh.nodes.len()
+    }
+
+    /// The mesh this graph searches.
+    #[must_use]
+    pub fn mesh(&self) -> &NavMesh {
+        &self.mesh
+    }
+
+    /// The node under `p` (`behavior-navigation-mover.md` section 3.2, the same rule as
+    /// [`NavMesh::node_at`]): none, the only containing node, or of several stacked ones the one
+    /// whose plane height is nearest `p.y`, the first of equal distance winning. Looked up through
+    /// the cell grid, not a scan of the mesh.
+    #[must_use]
+    pub fn node_at(&self, p: Vec3) -> Option<usize> {
+        let mut best: Option<(u32, f32)> = None;
+        for &index in self.grid.candidates(p.x, p.z) {
+            let node = &self.mesh.nodes[index as usize];
+            if !node.contains_xz(p.x, p.z) {
+                continue;
+            }
+            let dy = (node.height_at(p.x, p.z) - p.y).abs();
+            if best.is_none_or(|(_, best_dy)| dy < best_dy) {
+                best = Some((index, dy));
+            }
+        }
+        best.map(|(index, _)| index as usize)
     }
 
     fn center(&self, i: usize) -> Vec3 {
@@ -111,57 +259,111 @@ impl NavGraph {
         (ca.x - cb.x).abs() + (ca.y - cb.y).abs() + (ca.z - cb.z).abs()
     }
 
-    /// A* from node `start` to node `end` over the mesh's own links; `None` with no route.
-    /// Deterministic: a tie in `g + h` is broken by the lower node index, never by insertion
-    /// order (array-indexed open/closed sets, no hashing).
-    fn node_path(&self, start: usize, end: usize) -> Option<Vec<usize>> {
+    /// The length of the shared edge segment of `link` leaving `owner` (`wld-navigation.md`: "the
+    /// segment of the link is the overlap of the two sides").
+    fn link_length(&self, owner: usize, link: &NavLink) -> f64 {
+        let (a, b) = (
+            &self.mesh.nodes[owner],
+            &self.mesh.nodes[link.target as usize],
+        );
+        let overlap =
+            |a0: i32, a1: i32, b0: i32, b1: i32| f64::from((a1.min(b1) - a0.max(b0)).max(0));
+        match link.direction {
+            NavDirection::PlusX | NavDirection::MinusX => {
+                overlap(a.z, a.z + i32::from(a.depth), b.z, b.z + i32::from(b.depth))
+            }
+            NavDirection::PlusZ | NavDirection::MinusZ => {
+                overlap(a.x, a.x + i32::from(a.width), b.x, b.x + i32::from(b.width))
+            }
+        }
+    }
+
+    /// The height change when `link` of node `owner` is crossed: the height the neighbour's own
+    /// reverse link has at the crossing minus this link's, or the neighbour's plane at the
+    /// crossing when it has no reverse link. Positive is a climb.
+    ///
+    /// Which two heights the original compares is open (`behavior-navigation-mover.md` section
+    /// 3.6); in the decompiled straight-line test it is the heights of two link points, read here
+    /// as this link and its reverse.
+    fn crossing_height_change(&self, owner: usize, link: &NavLink) -> f32 {
+        let target = &self.mesh.nodes[link.target as usize];
+        let reverse = target.links.iter().find(|l| {
+            l.target as usize == owner
+                && (l.point.x - link.point.x).abs() < 1e-3
+                && (l.point.z - link.point.z).abs() < 1e-3
+        });
+        let far = reverse.map_or_else(
+            || target.height_at(link.point.x, link.point.z),
+            |l| l.height,
+        );
+        far - link.height
+    }
+
+    /// Whether `link` of `owner` may be crossed with these step limits (section 3.4: the height
+    /// change is at most `step_up` upwards and at most `step_down` downwards).
+    fn passable(&self, owner: usize, link: &NavLink, step_down: f32, step_up: f32) -> bool {
+        let change = self.crossing_height_change(owner, link);
+        !((change > 0.0 && change > step_up) || (change < 0.0 && -change > step_down))
+    }
+
+    /// A* from node `start` to node `end` over the mesh's own links, as the list of
+    /// `(node, link index used to enter it)` from `start` to `end`; `None` with no route. Links a
+    /// puppet with these step limits cannot cross are not followed. Deterministic: entries are
+    /// ordered by `g + h` and then by the lower node index, never by insertion order (a heap of
+    /// array-indexed entries, no hashing).
+    fn node_path(
+        &self,
+        start: usize,
+        end: usize,
+        step_down: f32,
+        step_up: f32,
+    ) -> Option<Vec<(usize, usize)>> {
         if start == end {
-            return Some(vec![start]);
+            return Some(vec![(start, usize::MAX)]);
         }
         let n = self.node_count();
         let end_center = self.center(end);
         let mut g = vec![f32::INFINITY; n];
-        let mut came_from = vec![usize::MAX; n];
+        let mut came_from = vec![(usize::MAX, usize::MAX); n];
         let mut closed = vec![false; n];
-        let mut open = vec![start];
+        // `g + h` is never negative, so the bits of the float order like the float.
+        let mut open: BinaryHeap<Reverse<(u32, u32)>> = BinaryHeap::new();
         g[start] = 0.0;
-        while !open.is_empty() {
-            let mut best_pos = 0;
-            let mut best_key = (g[open[0]] + self.heuristic(open[0], end_center), open[0]);
-            for (pos, &node) in open.iter().enumerate().skip(1) {
-                let key = (g[node] + self.heuristic(node, end_center), node);
-                if key < best_key {
-                    best_pos = pos;
-                    best_key = key;
-                }
-            }
-            let current = open.swap_remove(best_pos);
-            if current == end {
-                let mut path = vec![end];
-                let mut at = end;
-                while at != start {
-                    at = came_from[at];
-                    path.push(at);
-                }
-                path.reverse();
-                return Some(path);
-            }
+        open.push(Reverse((
+            self.heuristic(start, end_center).to_bits(),
+            start as u32,
+        )));
+        while let Some(Reverse((_, node))) = open.pop() {
+            let current = node as usize;
             if closed[current] {
                 continue;
             }
+            if current == end {
+                // Each entry carries the link that was taken *into* it, so the link that leaves
+                // entry `i` is the one stored with entry `i + 1`, owned by entry `i`'s node.
+                let mut route = vec![(end, came_from[end].1)];
+                let mut at = end;
+                while at != start {
+                    at = came_from[at].0;
+                    route.push((at, came_from[at].1));
+                }
+                route.reverse();
+                return Some(route);
+            }
             closed[current] = true;
-            for link in &self.mesh.nodes[current].links {
+            for (link_index, link) in self.mesh.nodes[current].links.iter().enumerate() {
                 let neighbor = link.target as usize;
-                if closed[neighbor] {
+                if closed[neighbor] || !self.passable(current, link, step_down, step_up) {
                     continue;
                 }
                 let tentative = g[current] + self.edge_cost(current, neighbor);
                 if tentative < g[neighbor] {
                     g[neighbor] = tentative;
-                    came_from[neighbor] = current;
-                    if !open.contains(&neighbor) {
-                        open.push(neighbor);
-                    }
+                    came_from[neighbor] = (current, link_index);
+                    open.push(Reverse((
+                        (tentative + self.heuristic(neighbor, end_center)).to_bits(),
+                        neighbor as u32,
+                    )));
                 }
             }
         }
@@ -176,48 +378,139 @@ impl NavGraph {
     /// points are on the mesh but no route connects them.
     #[must_use]
     pub fn find_path(&self, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
-        let start = self.mesh.node_at(from.x, from.y, from.z);
-        let end = self.mesh.node_at(to.x, to.y, to.z);
-        let (Some(start), Some(end)) = (start, end) else {
+        let waypoints = self.find_waypoints(from, to, f32::INFINITY, f32::INFINITY)?;
+        Some(self.smooth(waypoints))
+    }
+
+    /// The path service's `FindPath` (`behavior-navigation-mover.md` section 3.3 and 3.4): the
+    /// waypoints from `from` to `to` **unsmoothed** — `from`, one point per node boundary crossed
+    /// (the link's centre pushed 0.01 m into the next node), `to` — for a puppet that can climb
+    /// `step_up` and drop `step_down`. The caller's own look-ahead does what a smoothing pass would
+    /// (the navigation mover's `RecheckWaypoints`). A point with no node under it, or both points
+    /// on one node, gives `[from, to]`; `None` when both are on the mesh but no route within the
+    /// step limits connects them.
+    #[must_use]
+    pub fn find_waypoints(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        step_down: f32,
+        step_up: f32,
+    ) -> Option<Vec<Vec3>> {
+        let (Some(start), Some(end)) = (self.node_at(from), self.node_at(to)) else {
             return Some(vec![from, to]);
         };
         if start == end {
             return Some(vec![from, to]);
         }
-        let node_path = self.node_path(start as usize, end as usize)?;
-        let mut waypoints = Vec::with_capacity(node_path.len() + 1);
+        let route = self.node_path(start, end, step_down, step_up)?;
+        let mut waypoints = Vec::with_capacity(route.len() + 1);
         waypoints.push(from);
-        for pair in node_path.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            let link = self.mesh.nodes[a]
-                .links
-                .iter()
-                .find(|l| l.target as usize == b)
-                .expect("node_path only ever follows a link that is really there");
+        for pair in route.windows(2) {
+            let (owner, _) = pair[0];
+            let link = &self.mesh.nodes[owner].links[pair[1].1];
             waypoints.push(link.point + link.direction.push());
         }
         waypoints.push(to);
-        Some(self.smooth(waypoints))
+        Some(waypoints)
+    }
+
+    /// The path service's straight-line test, `CanMoveFromPointAToPointB`
+    /// (`behavior-navigation-mover.md` section 3.5): whether a puppet that can climb `step_up` and
+    /// drop `step_down` can walk the segment `a..b` over connected mesh nodes. True when either
+    /// end has no node under it (a point off the mesh is "free") or both ends share one node.
+    /// Otherwise the segment is walked node by node: its exit from the current node's rectangle
+    /// must lie within the segment (plus 0.1) and not before the previous exit, a link of that
+    /// node must contain the exit point (on the shared edge, within half the link's length of the
+    /// link's centre), and the height change across the link must be within the step limits; the
+    /// walk succeeds on reaching the node under `b` and fails when it would turn back to the node
+    /// it came from.
+    #[must_use]
+    pub fn can_move(&self, a: Vec3, b: Vec3, step_down: f32, step_up: f32) -> bool {
+        let (Some(from_node), Some(to_node)) = (self.node_at(a), self.node_at(b)) else {
+            return true;
+        };
+        if from_node == to_node {
+            return true;
+        }
+        let origin = [f64::from(a.x), f64::from(a.y), f64::from(a.z)];
+        let delta = [
+            f64::from(b.x) - origin[0],
+            f64::from(b.y) - origin[1],
+            f64::from(b.z) - origin[2],
+        ];
+        let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+        if length <= 0.0 {
+            return true;
+        }
+        let direction = [delta[0] / length, delta[1] / length, delta[2] / length];
+        let limit = length + WALK_SLACK;
+        let mut previous_exit = -1.0_f64;
+        let mut previous_node = usize::MAX;
+        let mut current = from_node;
+        // A walk cannot visit a node twice without turning back, so the node count bounds it.
+        for _ in 0..=self.node_count() {
+            let node = &self.mesh.nodes[current];
+            let Some(exit) = rectangle_exit(node, origin, direction) else {
+                return false;
+            };
+            if exit.t > limit || exit.t < previous_exit {
+                return false;
+            }
+            let (px, pz) = exit.point(node, origin, direction);
+            let Some(link) = node
+                .links
+                .iter()
+                .find(|l| self.link_contains(current, l, px, pz))
+            else {
+                return false;
+            };
+            if !self.passable(current, link, step_down, step_up) {
+                return false;
+            }
+            let next = link.target as usize;
+            if next == to_node {
+                return true;
+            }
+            if next == previous_node {
+                return false;
+            }
+            previous_node = current;
+            previous_exit = exit.t;
+            current = next;
+        }
+        false
+    }
+
+    /// Whether the point `(px, pz)` on the edge of `owner` lies in the segment of `link`: on the
+    /// edge line (within [`LINK_EDGE_TOLERANCE`]) and within half the link's length of its centre.
+    fn link_contains(&self, owner: usize, link: &NavLink, px: f64, pz: f64) -> bool {
+        let half = 0.5 * self.link_length(owner, link);
+        let (lx, lz) = (f64::from(link.point.x), f64::from(link.point.z));
+        if (lx - px).abs() > LINK_EDGE_TOLERANCE {
+            (lz - pz).abs() < LINK_EDGE_TOLERANCE && (lx - px).abs() < half
+        } else {
+            (lz - pz).abs() < half
+        }
     }
 
     /// Whether the straight segment `a..b` stays on *some* mapped nav node the whole way, by
-    /// sampling it (a simplified stand-in for `CanMoveFromPointAToPointB`'s own node-by-node walk
-    /// and step-height gate, module docs: "not the exact funnel"). It never accepts a segment
-    /// that leaves the mesh, so smoothing only ever pulls a path tighter, never off the mesh.
+    /// sampling it (a simplified stand-in for [`Self::can_move`]'s node-by-node walk, kept for
+    /// [`Self::find_path`]'s smoothing). It never accepts a segment that leaves the mesh, so
+    /// smoothing only ever pulls a path tighter, never off the mesh.
     ///
     /// The sample count scales with the segment's own length (one sample at least every 0.25 m,
     /// capped at 400) rather than a fixed count: a fixed handful of samples over a long segment
     /// can straddle a narrow gap (a thin wall, a 1 m door frame) without ever landing inside it,
     /// wrongly calling the segment clear. This is still a sampled approximation, not an exact
-    /// walk, so an unusually thin obstacle could in principle still be missed; T07-052/T07-054's
-    /// own performance work is the place to replace it with the exact node-by-node test.
+    /// walk, so an unusually thin obstacle could in principle still be missed.
     fn on_mesh(&self, a: Vec3, b: Vec3) -> bool {
         let length = (b - a).length();
         let samples = ((length / 0.25).ceil() as i32).clamp(2, 400);
         for i in 0..=samples {
             let t = i as f32 / samples as f32;
             let p = a + (b - a) * t;
-            if self.mesh.node_at(p.x, p.y, p.z).is_none() {
+            if self.node_at(p).is_none() {
                 return false;
             }
         }
@@ -242,6 +535,86 @@ impl NavGraph {
         }
         out
     }
+}
+
+/// Where a ray leaves a node's rectangle.
+struct Exit {
+    /// The ray parameter of the exit.
+    t: f64,
+    /// Whether the ray leaves through a side of constant x (else of constant z).
+    through_x: bool,
+    /// Whether it leaves through the high side of that axis.
+    high: bool,
+}
+
+impl Exit {
+    /// The exit point in the ground plane, with the coordinate of the edge crossed snapped onto the
+    /// edge (the original works in `f32` and compares within 1e-5; the walk here is in `f64`).
+    fn point(&self, node: &NavNode, origin: [f64; 3], direction: [f64; 3]) -> (f64, f64) {
+        let mut x = origin[0] + direction[0] * self.t;
+        let mut z = origin[2] + direction[2] * self.t;
+        if self.through_x {
+            x = f64::from(node.x)
+                + if self.high {
+                    f64::from(node.width)
+                } else {
+                    0.0
+                };
+        } else {
+            z = f64::from(node.z)
+                + if self.high {
+                    f64::from(node.depth)
+                } else {
+                    0.0
+                };
+        }
+        (x, z)
+    }
+}
+
+/// Where the ray `origin + direction * t` leaves the rectangle of `node` in the ground plane (the
+/// box is unlimited in height); `None` when the ray misses the rectangle, or lies outside it along
+/// an axis it does not move on.
+fn rectangle_exit(node: &NavNode, origin: [f64; 3], direction: [f64; 3]) -> Option<Exit> {
+    let axes = [
+        (
+            f64::from(node.x),
+            f64::from(node.x) + f64::from(node.width),
+            origin[0],
+            direction[0],
+        ),
+        (
+            f64::from(node.z),
+            f64::from(node.z) + f64::from(node.depth),
+            origin[2],
+            direction[2],
+        ),
+    ];
+    let mut near = f64::NEG_INFINITY;
+    let mut exit: Option<Exit> = None;
+    for (axis, (lo, hi, o, d)) in axes.into_iter().enumerate() {
+        if d.abs() < 1e-12 {
+            if o < lo || o > hi {
+                return None;
+            }
+            continue;
+        }
+        let (t_lo, t_hi) = ((lo - o) / d, (hi - o) / d);
+        let (enter, leave) = if t_lo <= t_hi {
+            (t_lo, t_hi)
+        } else {
+            (t_hi, t_lo)
+        };
+        near = near.max(enter);
+        if exit.as_ref().is_none_or(|e| leave < e.t) {
+            exit = Some(Exit {
+                t: leave,
+                through_x: axis == 0,
+                high: d > 0.0,
+            });
+        }
+    }
+    exit.filter(|e| e.t >= near)
 }
 
 #[cfg(test)]
