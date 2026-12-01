@@ -1507,7 +1507,7 @@ impl PlaySession {
     }
 
     /// The hits the player took since the last call, oldest first (T10-003): the HUD's damage edges. Taking
-    /// them empties the list; a session nobody asks keeps at most [`MAX_PENDING_HITS`] of them.
+    /// them empties the list; a session nobody asks keeps at most 16 of them.
     pub fn take_player_hits(&mut self) -> Vec<PlayerHit> {
         std::mem::take(&mut self.player_hits)
     }

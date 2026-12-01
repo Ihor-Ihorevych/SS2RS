@@ -23,16 +23,16 @@ use ss2_render::{
     Fill, Filter, ImageHandle, ImageRgba8, Insets, NineSliceDraw, RenderError, Renderer, UiCommand,
     UiFrame, UvRect, push_hud_frame,
 };
-use ss2_ui::hud::{
-    AmmoIcon, AmmoShown, BitmapFont, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, Edge, GlyphRect, Hud,
-    HudFrame, HudImage, HudResources, HudState, Talker,
-};
 use ss2_ui::coop_overlays::{
     ChatBox, ChatConfig, ChatKey, ChatKind, CoopOverlays, Nameplate, PingKind, PingProjection,
     Projected, ScoreEntry, VoiceSample,
 };
 use ss2_ui::data_wizard::{DataWizard, WizardCandidate, WizardCommand, WizardInput, WizardReport};
 use ss2_ui::devconsole::{ConsoleView, Corner, FrameStats, LineKind, draw_overlay, stats_lines};
+use ss2_ui::hud::{
+    AmmoIcon, AmmoShown, BitmapFont, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, Edge, GlyphRect, Hud,
+    HudFrame, HudImage, HudResources, HudState, Talker,
+};
 use ss2_ui::lobby::{
     CharacterChoice, CharacterId, ConnectionState, ItemId, JoinRoute, LevelChoice, Lobby,
     LobbyCommand, LobbyConfig, LobbyInput, PlayerId, PlayerRow, ServerRow, ServerStatus,
@@ -1868,7 +1868,10 @@ fn check_hud(shot: Shot2d, size: (u32, u32), img: &ImageRgba8) {
             found |= red(p);
         }
     }
-    assert!(found, "{what}: the health icon is in the bottom left corner");
+    assert!(
+        found,
+        "{what}: the health icon is in the bottom left corner"
+    );
     // The crosshair ring crosses the window's middle row near `ring_r` pixels right of the centre.
     let centre = (size.0 / 2, size.1 / 2);
     let ring_r = (0.065 * h * 0.5 * 23.5 / 32.0) as u32;

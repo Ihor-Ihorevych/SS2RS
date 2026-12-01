@@ -305,14 +305,18 @@ fn parse_level_screenshot(args: Vec<String>) -> Result<Mode, String> {
             "--hud" => {
                 view.hud.get_or_insert_with(HudShot::default);
             }
-            "--health" => hud_float(&mut view, "--health", &value("--health")?, |h, v| h.health = Some(v))?,
-            "--armor" => hud_float(&mut view, "--armor", &value("--armor")?, |h, v| h.armor = Some(v))?,
+            "--health" => hud_float(&mut view, "--health", &value("--health")?, |h, v| {
+                h.health = Some(v)
+            })?,
+            "--armor" => hud_float(&mut view, "--armor", &value("--armor")?, |h, v| {
+                h.armor = Some(v)
+            })?,
             "--age" => hud_float(&mut view, "--age", &value("--age")?, |h, v| h.age = Some(v))?,
             "--weapon" => {
                 let text = value("--weapon")?;
-                let index = text
-                    .parse::<u16>()
-                    .map_err(|_| format!("invalid weapon '{text}' in --weapon: expected a weapon index, e.g. 6"))?;
+                let index = text.parse::<u16>().map_err(|_| {
+                    format!("invalid weapon '{text}' in --weapon: expected a weapon index, e.g. 6")
+                })?;
                 view.hud.get_or_insert_with(HudShot::default).weapon = Some(index);
             }
             "--ammo" => {

@@ -620,7 +620,11 @@ fn shot_hud(
     };
     let mut hud = crate::hud_view::HudView::new();
     for line in gameplay.take_script_messages() {
-        hud.say(crate::hud_view::talker_of(line.speaker), &line.text, line.stay);
+        hud.say(
+            crate::hud_view::talker_of(line.speaker),
+            &line.text,
+            line.stay,
+        );
     }
     if let Some([x, y, z, amount]) = shot.hit {
         hud.hit(amount, Some([x, y, z]));
@@ -836,15 +840,19 @@ pub(crate) fn take_level_screenshot(
         .hud
         .and_then(|h| h.weapon)
         .unwrap_or(crate::viewmodel::DEFAULT_WEAPON);
-    let vm = crate::viewmodel::load_weapon_viewmodel(&mut renderer, game.vfs(), weapon)
-    .map(|upload| crate::viewmodel::pose(&upload, 0.0, &ss2_game::player_view::PlayerView::new()));
+    let vm =
+        crate::viewmodel::load_weapon_viewmodel(&mut renderer, game.vfs(), weapon).map(|upload| {
+            crate::viewmodel::pose(&upload, 0.0, &ss2_game::player_view::PlayerView::new())
+        });
     // No weapon in hand while a cutscene camera is the view.
     let vm = vm.filter(|_| overlay.is_none());
     renderer.set_viewmodel(vm).map_err(|e| e.to_string())?;
     // T10-003: `--hud` draws the HUD over the shot, with the values the flags give and the level's own script
     // lines queued on it (none while a cutscene camera is the view).
     let hud_frame = match view.hud {
-        Some(shot) if overlay.is_none() => Some(shot_hud(&mut renderer, &game, &mut gameplay, size, shot)),
+        Some(shot) if overlay.is_none() => {
+            Some(shot_hud(&mut renderer, &game, &mut gameplay, size, shot))
+        }
         _ => None,
     };
     let image = match &hud_frame {

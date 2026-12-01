@@ -95,8 +95,16 @@ fn the_hud_draws_and_follows_health_armor_and_ammunition_at_16_by_9_and_4_by_3()
             region_diff(&full, &weak, size, BOTTOM_LEFT) > 100,
             "{tag}: less health changes the bars and the number"
         );
-        assert_eq!(region_diff(&full, &weak, size, BOTTOM_RIGHT), 0, "{tag}: not the ammunition");
-        assert_eq!(region_diff(&full, &weak, size, QUIET), 0, "{tag}: not the world");
+        assert_eq!(
+            region_diff(&full, &weak, size, BOTTOM_RIGHT),
+            0,
+            "{tag}: not the ammunition"
+        );
+        assert_eq!(
+            region_diff(&full, &weak, size, QUIET),
+            0,
+            "{tag}: not the world"
+        );
         let low_ammo = shot(
             &format!("hud_ammo_{tag}"),
             size,
@@ -114,7 +122,11 @@ fn the_hud_draws_and_follows_health_armor_and_ammunition_at_16_by_9_and_4_by_3()
             region_diff(&full, &low_ammo, size, BOTTOM_RIGHT) > 10,
             "{tag}: the ammunition number changes"
         );
-        assert_eq!(region_diff(&full, &low_ammo, size, BOTTOM_LEFT), 0, "{tag}: not the health");
+        assert_eq!(
+            region_diff(&full, &low_ammo, size, BOTTOM_LEFT),
+            0,
+            "{tag}: not the health"
+        );
         let no_armor = shot(
             &format!("hud_noarmor_{tag}"),
             size,
@@ -182,8 +194,14 @@ fn a_hit_flashes_the_edge_it_came_from_and_a_script_line_is_shown_for_its_stay()
         right += red(&hurt, w - 5, y);
         left_before += red(&late, 4, y);
     }
-    assert!(left > left_before + 10 * (h as i32 / 2), "the left edge is redder: {left} against {left_before}");
-    assert!(left > right + 10 * (h as i32 / 2), "and the right one is not: {left} against {right}");
+    assert!(
+        left > left_before + 10 * (h as i32 / 2),
+        "the left edge is redder: {left} against {left_before}"
+    );
+    assert!(
+        left > right + 10 * (h as i32 / 2),
+        "and the right one is not: {left} against {right}"
+    );
 }
 
 #[test]
@@ -199,5 +217,8 @@ fn a_cutscene_hides_the_hud() {
         return;
     };
     let with = shot("hud_cutscene_on", size, during(true)).unwrap();
-    assert_eq!(without, with, "the cutscene frame is the same with the HUD on");
+    assert_eq!(
+        without, with,
+        "the cutscene frame is the same with the HUD on"
+    );
 }

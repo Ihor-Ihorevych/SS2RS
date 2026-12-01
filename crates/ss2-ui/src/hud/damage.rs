@@ -57,7 +57,11 @@ pub const NOMINAL_HEALTH: f32 = 100.0;
 /// Canvas units between the arrow and the screen edge (chosen).
 const ARROW_MARGIN: f32 = 6.0;
 
-const COLOR_MIN: [f32; 3] = [0x79 as f32 / 255.0, 0x18 as f32 / 255.0, 0x3C as f32 / 255.0];
+const COLOR_MIN: [f32; 3] = [
+    0x79 as f32 / 255.0,
+    0x18 as f32 / 255.0,
+    0x3C as f32 / 255.0,
+];
 const COLOR_MAX: [f32; 3] = [1.0, 0.0, 0.0];
 const COLOR_ARROW: [f32; 3] = [0x99 as f32 / 255.0, 0.0, 0.0];
 

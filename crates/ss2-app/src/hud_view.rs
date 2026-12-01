@@ -10,8 +10,8 @@
 use ss2_game::items::ItemEffect;
 use ss2_game::weapon_data::AmmoKind;
 use ss2_render::{Renderer, UiFrame};
-use ss2_ui::hud::{AmmoIcon, Edge, Hud, HudFrame, HudState, Talker, edge_for};
 use ss2_ui::Canvas;
+use ss2_ui::hud::{AmmoIcon, Edge, Hud, HudFrame, HudState, Talker, edge_for};
 use ss2_vfs::Vfs;
 
 use crate::hud_assets::HudAssets;
@@ -168,10 +168,7 @@ mod tests {
 
     fn pair(value: &ParamValue) -> Option<(f32, f32)> {
         let o = value.as_object()?;
-        Some((
-            o.find("1")?.as_f64()? as f32,
-            o.find("2")?.as_f64()? as f32,
-        ))
+        Some((o.find("1")?.as_f64()? as f32, o.find("2")?.as_f64()? as f32))
     }
 
     /// The layout numbers of `ss2_ui::hud` are those of the install's `Databases/HudParams.rsc` (the spec,
@@ -231,7 +228,10 @@ mod tests {
             Err(e) => panic!("{e}"),
         };
         let mut assets = HudAssets::load(&mut renderer, game.vfs());
-        assert!(assets.numbers.is_some() && assets.messages.is_some(), "both fonts");
+        assert!(
+            assets.numbers.is_some() && assets.messages.is_some(),
+            "both fonts"
+        );
         use ss2_ui::hud::HudImage as I;
         for image in [
             I::Health,
@@ -293,7 +293,11 @@ mod tests {
             ..HudState::default()
         };
         let mut view = HudView::new();
-        view.say(Talker::Netricsa, "TTRS:1=A line of the level's script that wraps over two lines of the box.", 60.0);
+        view.say(
+            Talker::Netricsa,
+            "TTRS:1=A line of the level's script that wraps over two lines of the box.",
+            60.0,
+        );
         view.hit(30.0, Some([-1.0, 0.0, 0.0]));
         view.update(0.0, &state);
         view.update(0.5, &state);
@@ -316,6 +320,10 @@ mod tests {
             "HUD update + build: {:.1} us per frame (CPU, includes the move into renderer commands)",
             started.elapsed().as_secs_f64() * 1e6 / 2000.0
         );
-        assert_eq!(view.frame.cmds.capacity(), capacity, "the HUD frame does not grow");
+        assert_eq!(
+            view.frame.cmds.capacity(),
+            capacity,
+            "the HUD frame does not grow"
+        );
     }
 }

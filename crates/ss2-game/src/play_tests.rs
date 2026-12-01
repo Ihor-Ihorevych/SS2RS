@@ -1444,7 +1444,10 @@ fn player_hits_are_kept_for_the_hud_and_taken_once() {
     assert_eq!(hits.len(), 3);
     assert!(hits[0].amount > 0.0);
     let towards = hits[0].towards_source.expect("a direction");
-    assert!((towards - Vec3::Z).length() < 1e-5, "unit, reversed: {towards}");
+    assert!(
+        (towards - Vec3::Z).length() < 1e-5,
+        "unit, reversed: {towards}"
+    );
     assert_eq!(hits[1].towards_source, None, "heat has no direction");
     assert_eq!(hits[2].towards_source, None, "no force, no direction");
     assert!(s.take_player_hits().is_empty(), "taken once");
@@ -1452,7 +1455,10 @@ fn player_hits_are_kept_for_the_hud_and_taken_once() {
     s.power_ups
         .receive(PowerUpIndex::Invulnerability, s.stats().time, false);
     s.apply_damage_to_player(hit(Vec3::NEG_Z, DamageType::Bullet));
-    assert!(s.take_player_hits().is_empty(), "invulnerable: nothing hurt");
+    assert!(
+        s.take_player_hits().is_empty(),
+        "invulnerable: nothing hurt"
+    );
 }
 
 /// T10-003: a session nobody drains keeps a bounded number of hits.

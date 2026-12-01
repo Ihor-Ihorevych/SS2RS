@@ -15,15 +15,17 @@ pub mod damage;
 mod frame;
 pub mod messages;
 mod metrics;
-pub mod text;
 #[cfg(test)]
 mod tests;
+pub mod text;
 
 pub use damage::{DamageFlashes, Edge, edge_for};
 pub use frame::{AmmoIcon, HudCmd, HudFrame, HudImage};
 pub use messages::{MessageLog, PickupLine, Talker};
 pub use metrics::{HUD_H, HUD_W, HudMetrics};
-pub use text::{BitmapFont, COUNT_BUF, GlyphRect, HAlign, format_count, strip_key, vital_text_value};
+pub use text::{
+    BitmapFont, COUNT_BUF, GlyphRect, HAlign, format_count, strip_key, vital_text_value,
+};
 
 use std::borrow::Cow;
 
@@ -278,12 +280,12 @@ impl Hud {
             state.lives.map(i64::from),
             state.score,
         ];
-        for i in 0..SHAKING {
-            self.since[i] = (self.since[i] + dt).min(SHAKE_END);
-            if self.last[i].is_some() && now[i].is_some() && self.last[i] != now[i] {
-                self.since[i] = 0.0;
+        for ((last, since), now) in self.last.iter_mut().zip(&mut self.since).zip(now) {
+            *since = (*since + dt).min(SHAKE_END);
+            if last.is_some() && now.is_some() && *last != now {
+                *since = 0.0;
             }
-            self.last[i] = now[i];
+            *last = now;
         }
     }
 
@@ -295,7 +297,10 @@ impl Hud {
             return (0.0, 0.0);
         }
         let amp = power * (-SHAKE_DAMP * t).exp();
-        (amp * (SHAKE_FREQ.0 * t).sin(), amp * (SHAKE_FREQ.1 * t).sin())
+        (
+            amp * (SHAKE_FREQ.0 * t).sin(),
+            amp * (SHAKE_FREQ.1 * t).sin(),
+        )
     }
 
     /// Draw the HUD of `state` into `out` (cleared first) for a window of `window` pixels.
@@ -319,14 +324,44 @@ impl Hud {
         let arrow = (res.image_size)(HudImage::ArrowSide).map(|(w, h)| (w as f32, h as f32));
         self.damage.draw(&m, out, arrow);
         if let Some(lives) = state.lives {
-            self.simple(&m, res, out, &LIVES, S_LIVES, Some(HudImage::Lives), 0.0, 0.0, Some(i64::from(lives)));
+            self.simple(
+                &m,
+                res,
+                out,
+                &LIVES,
+                S_LIVES,
+                Some(HudImage::Lives),
+                0.0,
+                0.0,
+                Some(i64::from(lives)),
+            );
         }
         if state.armor > 0.0 {
             let value = vital_text_value(state.armor, state.max_armor);
-            self.simple(&m, res, out, &ARMOR, S_ARMOR, Some(HudImage::Armor), state.armor, state.max_armor, Some(value));
+            self.simple(
+                &m,
+                res,
+                out,
+                &ARMOR,
+                S_ARMOR,
+                Some(HudImage::Armor),
+                state.armor,
+                state.max_armor,
+                Some(value),
+            );
         }
         let value = vital_text_value(state.health, state.max_health);
-        self.simple(&m, res, out, &HEALTH, S_HEALTH, Some(HudImage::Health), state.health, state.max_health, Some(value));
+        self.simple(
+            &m,
+            res,
+            out,
+            &HEALTH,
+            S_HEALTH,
+            Some(HudImage::Health),
+            state.health,
+            state.max_health,
+            Some(value),
+        );
         if let Some(score) = state.score {
             self.points(&m, res, out, score);
         }
@@ -407,14 +442,26 @@ impl Hud {
             );
             at += HOLDER_TILE;
         }
-        out.image(HudImage::BarCorner, m.rect(x + cfg.length, y, BAR_CAP, BAR_HEIGHT), Color(cfg.holder));
+        out.image(
+            HudImage::BarCorner,
+            m.rect(x + cfg.length, y, BAR_CAP, BAR_HEIGHT),
+            Color(cfg.holder),
+        );
         for (fraction, color) in [(first, cfg.phase1), (second, cfg.phase2)] {
             if fraction <= 0.0 {
                 continue;
             }
             let len = cfg.length * fraction;
-            out.image(HudImage::BarFillTile, m.rect(x, y, len, BAR_HEIGHT), Color(color));
-            out.image(HudImage::BarFillCorner, m.rect(x + len, y, BAR_CAP, BAR_HEIGHT), Color(color));
+            out.image(
+                HudImage::BarFillTile,
+                m.rect(x, y, len, BAR_HEIGHT),
+                Color(color),
+            );
+            out.image(
+                HudImage::BarFillCorner,
+                m.rect(x + len, y, BAR_CAP, BAR_HEIGHT),
+                Color(color),
+            );
         }
     }
 
@@ -440,11 +487,26 @@ impl Hud {
         if let Some(count) = ammo.count {
             let (sx, sy) = self.shake(S_AMMO, 4.0);
             let at = m.point(AMMO_POS.0 + sx, AMMO_POS.1 + sy);
-            number_text(m, res, out, i64::from(count), at, HAlign::Right, NUMBER_SCALE, WHITE);
+            number_text(
+                m,
+                res,
+                out,
+                i64::from(count),
+                at,
+                HAlign::Right,
+                NUMBER_SCALE,
+                WHITE,
+            );
         }
     }
 
-    fn crosshair(&self, m: &HudMetrics, c: CrosshairShown, res: &HudResources<'_>, out: &mut HudFrame) {
+    fn crosshair(
+        &self,
+        m: &HudMetrics,
+        c: CrosshairShown,
+        res: &HudResources<'_>,
+        out: &mut HudFrame,
+    ) {
         if (res.image_size)(HudImage::Crosshair(c.index)).is_none() {
             return;
         }
@@ -466,10 +528,30 @@ impl Hud {
         if let Some(shown) = self.messages.shown() {
             let a = shown.opacity();
             let shadow = messages::shadow_of(shown.talker);
-            paragraph(m, res, out, &shown.text, MESSAGE_CENTER, MESSAGE_BOX.0, MESSAGE_SCALE, a, shadow);
+            paragraph(
+                m,
+                res,
+                out,
+                &shown.text,
+                MESSAGE_CENTER,
+                MESSAGE_BOX.0,
+                MESSAGE_SCALE,
+                a,
+                shadow,
+            );
         }
         if let Some((text, a)) = self.pickup.shown() {
-            paragraph(m, res, out, text, PICKUP_CENTER, 400.0, PICKUP_SCALE, a, Color([0.0, 0.0, 0.0, 1.0]));
+            paragraph(
+                m,
+                res,
+                out,
+                text,
+                PICKUP_CENTER,
+                400.0,
+                PICKUP_SCALE,
+                a,
+                Color([0.0, 0.0, 0.0, 1.0]),
+            );
         }
     }
 }
@@ -531,7 +613,10 @@ fn paragraph(
     let Some(font) = res.messages else {
         let px = m.len(MESSAGE_FALLBACK_PX);
         out.cmds.push(HudCmd::Text {
-            pos: Vec2 { x: mid.x, y: mid.y - px / 2.0 },
+            pos: Vec2 {
+                x: mid.x,
+                y: mid.y - px / 2.0,
+            },
             text: Cow::Owned(text.to_owned()),
             px,
             color: white,
@@ -546,7 +631,10 @@ fn paragraph(
     font.wrap(text, max_texels, |_| lines += 1);
     let mut y = mid.y - lines as f32 * line_px / 2.0;
     font.wrap(text, max_texels, |line| {
-        let shadow_at = Vec2 { x: mid.x + 1.0, y: y + 1.0 };
+        let shadow_at = Vec2 {
+            x: mid.x + 1.0,
+            y: y + 1.0,
+        };
         font.draw_line(out, line, shadow_at, px, HAlign::Center, shade);
         font.draw_line(out, line, Vec2 { x: mid.x, y }, px, HAlign::Center, white);
         y += line_px;

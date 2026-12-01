@@ -15,8 +15,8 @@ use ss2_format_fnt::Font;
 use ss2_format_rsc::ResourceDatabase;
 use ss2_format_tex::Texture;
 use ss2_render::{ImageHandle, ImageRgba8, Renderer, UiFrame, push_hud_frame};
-use ss2_ui::hud::{AmmoIcon, BitmapFont, GlyphRect, HudFrame, HudImage, HudResources};
 use ss2_ui::Canvas;
+use ss2_ui::hud::{AmmoIcon, BitmapFont, GlyphRect, HudFrame, HudImage, HudResources};
 use ss2_vfs::{Vfs, VfsPath};
 
 const HUD: &str = "content/serioussam2/textures/interface/hud";
@@ -103,8 +103,14 @@ fn load_font(
             advance: g.advance,
         })
         .collect();
-    let bitmap = BitmapFont::new(role, size, glyphs, font.code_table.clone(), font.line_height)
-        .ok_or_else(|| format!("{path}: no glyphs"))?;
+    let bitmap = BitmapFont::new(
+        role,
+        size,
+        glyphs,
+        font.code_table.clone(),
+        font.line_height,
+    )
+    .ok_or_else(|| format!("{path}: no glyphs"))?;
     Ok((bitmap, handle, size))
 }
 

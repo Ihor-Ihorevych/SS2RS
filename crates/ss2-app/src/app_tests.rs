@@ -151,7 +151,10 @@ fn the_hud_is_fed_health_armor_lives_and_score_while_playing() {
     // T09-050: a fresh session's score is 0.
     assert_eq!(state.score, Some(0));
     assert!(state.crosshair.is_some(), "an alive player has a crosshair");
-    assert!(state.ammo.is_none(), "no game data: no weapon, no ammunition");
+    assert!(
+        state.ammo.is_none(),
+        "no game data: no weapon, no ammunition"
+    );
 }
 
 /// T09-050, T10-003: a session's own score reaches the HUD's values.

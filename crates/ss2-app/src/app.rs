@@ -1612,19 +1612,16 @@ impl App {
         } else {
             self.hud.build(None, None, window_px, &HudState::default());
         }
-        let rendered = {
-            profiling::profile_scope!("render");
-            self.renderer.as_mut().map(|renderer| match &world {
-                Some(camera) if !self.hud.frame().is_empty() => renderer.render_world_with_frame(
-                    camera,
-                    &self.draw_list,
-                    self.hud.frame(),
-                    clear,
-                ),
-                Some(camera) => renderer.render_world(camera, &self.draw_list, clear),
-                None => renderer.render(&self.draw_list, clear),
-            })
-        };
+        let rendered =
+            {
+                profiling::profile_scope!("render");
+                self.renderer.as_mut().map(|renderer| match &world {
+                    Some(camera) if !self.hud.frame().is_empty() => renderer
+                        .render_world_with_frame(camera, &self.draw_list, self.hud.frame(), clear),
+                    Some(camera) => renderer.render_world(camera, &self.draw_list, clear),
+                    None => renderer.render(&self.draw_list, clear),
+                })
+            };
         if let Some(Err(e)) = rendered {
             self.failure = Some(format!("rendering failed: {e}"));
             self.exit = true;
