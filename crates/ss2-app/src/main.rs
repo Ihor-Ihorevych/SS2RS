@@ -3,6 +3,7 @@
 mod app;
 mod audio_out;
 mod cli;
+mod cutscene_view;
 mod data_location;
 #[cfg(test)]
 mod data_location_tests;
@@ -27,6 +28,8 @@ mod puppet_render;
 mod screenshot;
 mod script_anim;
 mod state;
+#[cfg(test)]
+mod test_frames;
 mod viewmodel;
 mod wizard_scene;
 

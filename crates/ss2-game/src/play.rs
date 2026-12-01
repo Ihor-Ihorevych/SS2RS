@@ -1171,7 +1171,11 @@ impl PlaySession {
     }
 
     fn apply_damage_to_player(&mut self, damage: Damage) {
-        if self.is_power_up_active(PowerUpIndex::Invulnerability) {
+        // `IsInvulnerable` and `DisablesForceImpulses` of the player brain are both true while the
+        // world has a current camera (T09-107): nothing hurts or pushes a player during a cutscene.
+        if self.is_power_up_active(PowerUpIndex::Invulnerability)
+            || self.gameplay.current_camera().is_some()
+        {
             return;
         }
         let outcome = self
