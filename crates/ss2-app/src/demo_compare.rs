@@ -121,6 +121,12 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
     let mut prev_t = tl.step_times.first().copied().unwrap_or(tl.start_time);
     let mut placed: Option<[f32; 3]> = None;
     let deaths = recorded_deaths(&tl);
+    let deleted = recorded_deletions(&tl);
+    let (props_placed, props_with_health) = {
+        let (placed, health, _) = session.gameplay().prop_census();
+        (placed, health)
+    };
+    let mut props_broken = 0usize;
     let mut mirrored = 0usize;
     // Where the per-kind table of the report looks (seconds into the recording).
     let marks: Vec<f64> = CHECKPOINTS
@@ -150,6 +156,7 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
             session.teleport(Vec3::from(p));
         }
         mirrored += mirror_deaths(&mut session, &deaths, since, t);
+        props_broken += mirror_prop_breaks(&mut session, &deleted, relevance, since, t);
         for e in ours.iter_mut() {
             e.seen = false;
         }
@@ -287,6 +294,12 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
 {mirrored} of the original's {} enemy deaths ({recorded} recorded, {} enemies that vanished close to the player) were mirrored on ours (our nearest live enemy of the same kind is killed when the original's dies), so the scripts' kill counts can follow the original's.",
         deaths.len(),
         deaths.len() - recorded,
+    );
+    let _ = writeln!(
+        report,
+        "
+Props (T09-084): {props_placed} placed, {props_with_health} with health from their model, {} left in the end; {props_broken} of the level entities the original deleted close to its player were our props and were broken (their death spawners fire).",
+        session.gameplay().prop_count(),
     );
     if let Some(chapter) = &chapter_name {
         let _ = writeln!(
@@ -767,6 +780,73 @@ pub(crate) fn mirror_deaths(
     // Settle the deaths now: the spawners credit them and the scripts count them (`OneKilled`).
     let _ = session.gameplay_mut().sync_deaths();
     mirrored
+}
+
+/// A level entity the original deleted during the recording, which may be one of our props that
+/// it broke (T09-084).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Deleted {
+    /// When it was deleted, in the demo's time units.
+    pub at: i64,
+    /// Its id in the level file (`CEntity.1`).
+    pub serial: u32,
+    /// Where the original's player was then.
+    pub player: Option<Vec3>,
+}
+
+/// Every level entity of the recording that was deleted, in time order (the recording does not
+/// say which of them are props: [`mirror_prop_breaks`] matches them against ours).
+pub(crate) fn recorded_deletions(tl: &Timeline) -> Vec<Deleted> {
+    let player = tl.player();
+    let mut out: Vec<Deleted> = tl
+        .entities
+        .iter()
+        .filter(|e| e.role() == Role::Other)
+        .filter_map(|e| {
+            let (serial, at) = (e.level_id?, e.deleted_at?);
+            Some(Deleted {
+                at,
+                serial,
+                player: player.and_then(|p| p.position_at(at)).map(Vec3::from),
+            })
+        })
+        .collect();
+    out.sort_by_key(|d| d.at);
+    out
+}
+
+/// Break our prop for each entity the original deleted in `(since, until]` that is one of ours and
+/// was within [`VANISH_SHARE`] of `streaming` units of its player (a prop the original streamed
+/// out of relevance is not a broken one): the replay never shoots, so a crate that hid a death
+/// spawner's spawnee (`Demo_0001`'s `Lizard`) would never open. Returns how many were broken.
+pub(crate) fn mirror_prop_breaks(
+    session: &mut PlaySession,
+    deleted: &[Deleted],
+    streaming: f32,
+    since: i64,
+    until: i64,
+) -> usize {
+    let mut broken = 0;
+    for d in deleted.iter().filter(|d| d.at > since && d.at <= until) {
+        let world = session.gameplay();
+        let Some(id) = world.prop_by_serial(d.serial) else {
+            continue;
+        };
+        let close = match (d.player, world.prop(id)) {
+            (Some(player), Some(prop)) => {
+                (prop.position - player).length() <= streaming * VANISH_SHARE
+            }
+            _ => false,
+        };
+        if close && session.gameplay_mut().break_prop(id, false) {
+            broken += 1;
+        }
+    }
+    if broken > 0 {
+        // Settle the breaks now: the death spawners fire and their spawnees exist at once.
+        let _ = session.gameplay_mut().sync_deaths();
+    }
+    broken
 }
 
 /// Append the named events our scripts received since the last call to `events` at time `secs`.

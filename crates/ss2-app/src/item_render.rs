@@ -304,9 +304,20 @@ pub(crate) fn rebuild(
     let mut instances: BTreeMap<String, Vec<Mat4>> = BTreeMap::new();
     let mut entities: BTreeMap<String, Vec<EntityId>> = BTreeMap::new();
     let mut report = ItemModelReport::default();
-    for item in world.alive_items() {
+    // T09-084: the placed props (crates, barrels) are drawn the same way, at their own placement
+    // with their stretch, as the model they show now (a broken one shows its substitute, a gone
+    // one is not here).
+    let drawn = world
+        .alive_items()
+        .map(|i| (i.model_path.as_ref(), i.model_transform, i.entity))
+        .chain(
+            world
+                .alive_props()
+                .map(|p| (p.model_path.as_ref(), p.model_transform, p.entity)),
+        );
+    for (model_path, transform, entity) in drawn {
         report.total += 1;
-        let Some(model_path) = &item.model_path else {
+        let Some(model_path) = model_path else {
             continue;
         };
         instances
@@ -315,11 +326,8 @@ pub(crate) fn rebuild(
                 order.push(model_path.clone());
                 Vec::new()
             })
-            .push(item.model_transform);
-        entities
-            .entry(model_path.clone())
-            .or_default()
-            .push(item.entity);
+            .push(transform);
+        entities.entry(model_path.clone()).or_default().push(entity);
     }
 
     let mut batches = Vec::new();

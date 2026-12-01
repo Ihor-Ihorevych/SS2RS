@@ -246,6 +246,10 @@ impl MacroHost for WorldHost<'_> {
         if let Some(outcome) = self.world.state_action(&targets, name, args) {
             return outcome;
         }
+        // T09-084: `DestroyOnePhase` on props.
+        if let Some(outcome) = self.world.prop_action(&targets, name, args) {
+            return outcome;
+        }
         // T07-012: a door also owns a trigger area (its own detection hull, `spawn_records`
         // module docs), so it must be checked *before* the plain-detector branch below, or its
         // own `Open`/`Lock`/… commands would be misrouted into `detector_action` and refused.

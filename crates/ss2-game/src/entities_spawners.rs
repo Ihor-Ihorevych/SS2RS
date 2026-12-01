@@ -787,6 +787,19 @@ impl GameplayWorld {
             self.roster_serial += 1;
         } else if let Some(item) = self.build_item_runtime(id) {
             self.items.insert(id, item);
+        } else if self
+            .model
+            .world()
+            .class_of(id)
+            .is_ok_and(|c| c == self.classes.prop)
+            && let Some(prop) = self.build_prop_runtime(id, template)
+        {
+            // T09-084: a spawner's prop.
+            self.props.insert(id, prop);
+            self.props_revision += 1;
+            if let Some(spawner) = self.death_spawner_of(template) {
+                self.death_spawners.insert(id, spawner);
+            }
         }
         Some(id)
     }
@@ -1475,7 +1488,7 @@ impl GameplayWorld {
             .collect();
         for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
             let Some(id) = id else { continue };
-            if self.puppets.contains_key(&id)
+            if (self.puppets.contains_key(&id) || self.props.contains_key(&id))
                 && let Some(spawner) = self.death_spawner_of(record)
             {
                 self.death_spawners.insert(id, spawner);
@@ -1487,6 +1500,7 @@ impl GameplayWorld {
     /// spawner of this level.
     pub(super) fn death_spawner_of(&self, record: &Record) -> Option<EntityId> {
         reference(record, "SPuppetEntity", "en_henDeathSpawner")
+            .or_else(|| reference(record, "SPropEntity", "en_henDeathSpawner"))
             .and_then(|oid| self.entity_of_record.get(&oid))
             .filter(|s| self.spawner_setups.contains_key(s))
             .copied()
