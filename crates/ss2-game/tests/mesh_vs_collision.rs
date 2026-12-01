@@ -151,7 +151,7 @@ fn the_meshs_links_cross_walls_mostly_in_stubs() {
         for node in &graph.mesh().nodes {
             for link in &node.links {
                 n += 1;
-                if n % 8 != 0 {
+                if !n.is_multiple_of(8) {
                     continue;
                 }
                 let target = &graph.mesh().nodes[link.target as usize];
