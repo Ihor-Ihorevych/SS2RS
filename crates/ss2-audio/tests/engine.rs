@@ -51,8 +51,12 @@ fn wait_for(secs: f64, what: &str, mut cond: impl FnMut() -> bool) {
 }
 
 /// Let a manual device play until it has captured `frames` frames.
+///
+/// The pace is one 256-frame block per poll, so the time this takes is set by how long the
+/// runner's 2 ms sleep really lasts: 192,000 frames at 96 kHz are 750 polls, which a loaded macOS
+/// runner (sleeps of 13 ms and more) did not finish in 10 s. The limit only has to catch a hang.
 fn play_until(dev: &NullDevice, frames: usize) {
-    wait_for(10.0, "the device to capture enough frames", || {
+    wait_for(120.0, "the device to capture enough frames", || {
         dev.consume(256);
         dev.captured_frames() >= frames
     });
