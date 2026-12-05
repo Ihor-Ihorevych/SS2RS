@@ -11,7 +11,8 @@
 //!
 //! Output, into the folder given by `--out` (default `demo-compare/<demo name>` under the working
 //! directory): `steps.csv`, `original_entities.csv`, `our_entities.csv`, `our_events.csv` (every
-//! named event our level scripts received: detector areas, spawners, chapters) and `report.md`.
+//! named event our level scripts received: detector areas, spawners, chapters), `pickups.csv` (what
+//! our player took) and `report.md`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -27,6 +28,8 @@ use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::collision::build_static;
 use ss2_world::load::{LoadOptions, load_level};
+
+use crate::demo_pickups;
 
 /// Seconds into the recording at which the report lists the enemies alive per kind.
 const CHECKPOINTS: [f64; 8] = [0.3, 2.0, 5.0, 10.0, 20.0, 30.0, 45.0, 60.0];
@@ -177,8 +180,10 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
     let mut ours: Vec<Ours> = Vec::new();
     let mut index = BTreeMap::new();
     let mut steps = String::from(
-        "t_s,orig_x,orig_y,orig_z,our_x,our_y,our_z,our_drop,orig_enemies_alive,our_enemies_alive,orig_npcs_alive,our_npcs_alive,orig_enemies_appeared,our_enemies_appeared,our_health,our_enemies_in_range,orig_health,orig_armor\n",
+        "t_s,orig_x,orig_y,orig_z,our_x,our_y,our_z,our_drop,orig_enemies_alive,our_enemies_alive,orig_npcs_alive,our_npcs_alive,orig_enemies_appeared,our_enemies_appeared,our_health,our_enemies_in_range,orig_health,orig_armor,our_armor\n",
     );
+    // What our player takes on the original's path, as the app's own loop collects it.
+    let mut taken = Vec::new();
     let mut prev_t = tl.step_times.first().copied().unwrap_or(tl.start_time);
     let mut placed: Option<[f32; 3]> = None;
     let deaths = recorded_deaths(&tl);
@@ -216,6 +221,9 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
         placed = player.position_at(t);
         if let Some(p) = placed {
             session.teleport(Vec3::from(p));
+            for picked in session.collect_pickups(None) {
+                taken.push((secs, picked.effect));
+            }
         }
         mirrored += mirror_deaths(&mut session, &deaths, since, t);
         props_broken += mirror_prop_breaks(&mut session, &deleted, relevance, since, t);
@@ -287,7 +295,7 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
         let o = placed.unwrap_or([f32::NAN; 3]);
         let _ = writeln!(
             steps,
-            "{secs:.4},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{drop:.3},{},{},{},{},{appeared_orig},{appeared_ours},{:.1},{in_range},{},{}",
+            "{secs:.4},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{drop:.3},{},{},{},{},{appeared_orig},{appeared_ours},{:.1},{in_range},{},{},{:.1}",
             o[0],
             o[1],
             o[2],
@@ -301,6 +309,7 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
             session.health(),
             player.health_at(t).map_or(String::new(), |h| h.to_string()),
             player.armor_at(t).unwrap_or(0),
+            session.armor(),
         );
     }
 
@@ -409,9 +418,11 @@ Of the {} enemies we saw alive, {} ran their real `.cb` behaviour (bands, weight
 {}",
         heights.describe()
     );
+    report.push_str(&demo_pickups::section(&steps, &taken));
     report.push_str(&scripts_section(session.gameplay()));
     for (file, text) in [
         ("steps.csv", &steps),
+        ("pickups.csv", &demo_pickups::csv(&taken)),
         ("original_entities.csv", &orig_csv),
         ("our_entities.csv", &ours_csv),
         ("our_events.csv", &events),

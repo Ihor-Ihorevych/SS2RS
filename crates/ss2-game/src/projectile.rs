@@ -952,13 +952,28 @@ impl ProjectileWorld {
         radius: f32,
         exclude_owner: TargetId,
     ) -> Option<Explosion> {
-        let index = self
+        self.detonate_where(exclude_owner, |at| {
+            ((at - point).length() <= radius).then_some(point)
+        })
+    }
+
+    /// [`Self::detonate_near`] for a target that is not a point: ends the first live projectile
+    /// not owned by `exclude_owner` for whose position `touch` answers with the place of the
+    /// touch, which becomes the [`Explosion`]'s `position`.
+    pub fn detonate_where(
+        &mut self,
+        exclude_owner: TargetId,
+        touch: impl Fn(Vec3) -> Option<Vec3>,
+    ) -> Option<Explosion> {
+        let (index, at) = self
             .live
             .iter()
-            .position(|p| p.owner != exclude_owner && (p.position - point).length() <= radius)?;
+            .enumerate()
+            .filter(|(_, p)| p.owner != exclude_owner)
+            .find_map(|(i, p)| Some((i, touch(p.position)?)))?;
         let p = self.live.swap_remove(index);
         Some(Explosion {
-            position: point,
+            position: at,
             owner: p.owner,
             direct_hit: None,
             direct_damage: p.class.direct_damage.lerp(p.fire_power) * p.damage_multiplier,

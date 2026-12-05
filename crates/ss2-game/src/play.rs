@@ -43,6 +43,7 @@ use crate::freefly::{FreeFlyCamera, FreeFlyConfig, FreeFlyInput};
 use crate::hitscan::{ScatterLcg, ScatterRng};
 use crate::items::{ItemEffect, PickedUp, PlayerPickups, PowerUpIndex};
 use crate::player::{self, PlayerVitals};
+use crate::player_hull::PlayerHull;
 use crate::player_view::{PlayerView, PlayerViewInput, main_view_fov_y};
 use crate::power_ups::{self, PowerUpTimers};
 use crate::projectile::{
@@ -57,7 +58,8 @@ use crate::weapon_switch::PlayerWeapons;
 /// level spawns can ever collide with it).
 pub const PLAYER_TARGET: TargetId = TargetId(0);
 
-/// How close a puppet-owned projectile must come to the player's own (camera) position before
+/// How close a puppet-owned projectile must come to the axis of the player's hull
+/// ([`PlayerHull::axis_distance`]: 0.1 m off its surface) before
 /// [`PlaySession::update`] treats it as a hit (T09-048, `crate::projectile::ProjectileWorld::detonate_near`'s
 /// own module docs on why this is a proximity check rather than a swept touch — the player is not
 /// a [`ss2_physics::query::DynamicCollider`] of this session's own collision world at all, exactly
@@ -475,6 +477,7 @@ impl PlaySession {
         // the macro queries a script runs this same tick (`GetClosestPlayer`,
         // `GetAllPlayersInRange`, `GetCharacters`, `IsInside`) must see this frame's position, not
         // last frame's.
+        self.gameplay.set_player_hull(0, self.player_hull());
         self.gameplay
             .sync_player(0, self.feet(), self.vitals.is_alive(), self.health());
         // T09-021: the level's own trigger areas and delayed event sends (`crate::triggers`
@@ -577,14 +580,13 @@ impl PlaySession {
         // docs: "the player is not a `DynamicCollider` of this session's own collision world"),
         // so arrival here is a proximity check instead (`ProjectileWorld::detonate_near`'s own
         // module docs), not a second physics sweep.
-        while let Some(explosion) = self.projectiles.detonate_near(
-            self.camera.position(),
-            ENEMY_SHOT_HIT_RADIUS,
-            PLAYER_TARGET,
-        ) {
+        let hull = self.player_hull();
+        while let Some(explosion) = self.projectiles.detonate_where(PLAYER_TARGET, |at| {
+            (hull.axis_distance(at) <= ENEMY_SHOT_HIT_RADIUS).then_some(at)
+        }) {
             self.impact_marks.record(explosion.position);
-            // The explosion's own `position` is the player's position (by construction, module
-            // docs on `detonate_near`), so the area-damage term at distance 0 is just its own
+            // The explosion's own `position` is the place of the touch on the player (by
+            // construction, `ProjectileWorld::detonate_where`), so the area-damage term at distance 0 is just its own
             // full value: this is "both the direct hit and the area damage at the same point",
             // the same sum `projectile::apply_explosion` would give a `DamageTarget` standing
             // exactly where it was touched.
@@ -842,8 +844,8 @@ impl PlaySession {
     /// at the fall-off distance, truncated to a whole number. The record is a `DMT_EXPLOSION` hit
     /// dealt by the puppet. The impulse of the record is not applied (no bodies to push).
     ///
-    /// **Stand-ins**: the player is the three points of a vertical line from the eye to the feet
-    /// (no hull is modelled); a puppet is its one position; the rays start 0.2 m above the
+    /// The player is the three points of its hull ([`PlayerHull::blast_points`]).
+    /// **Stand-ins**: a puppet is its one position; the rays start 0.2 m above the
     /// puppet's feet (the original starts at its placement, whose origin is on the ground here).
     fn apply_death_explosions(&mut self) {
         /// Where the casts start above the exploding puppet's own origin, metres.
@@ -873,12 +875,11 @@ impl PlaySession {
                         Some(hit) => victim.is_some() && hit.collider == victim,
                     }
                 };
-            // The player: the nearest of its three points that the blast reaches.
-            let eye = self.camera.position();
-            let height = self.walk.eye_height;
-            let nearest = [0.0, 0.5, 1.0]
+            // The player: the nearest of its hull's three points that the blast reaches.
+            let nearest = self
+                .player_hull()
+                .blast_points()
                 .into_iter()
-                .map(|f| eye - Vec3::Y * (height * f))
                 .filter(|p| (*p - centre).length() <= e.falloff)
                 .filter(|p| reaches(&self.physics, *p, None))
                 .map(|p| ((p - centre).length(), p))
@@ -1078,20 +1079,13 @@ impl PlaySession {
                 }
             }
             EnemyShot::Bullets(b) => {
-                let feet = match self.mode {
-                    Mode::Walk => self.walker.position,
-                    Mode::Fly => eye - Vec3::Y * self.walk.eye_height,
-                };
+                let body = PlayerBody::of(&self.player_hull());
                 let ctx = RayContext {
                     world: &self.physics,
                     owner,
                     owner_collider: Some(owner_collider),
                     // "Invisibility" only hides the player from the AI's eyes: a bullet still hits.
-                    player: Some(PlayerBody {
-                        feet,
-                        radius: self.walk.radius,
-                        height: self.walk.height,
-                    }),
+                    player: Some(body),
                 };
                 let mut targets = self.gameplay.damage_targets_mut();
                 let rays = enemy_bullets::fire_rays(
@@ -1123,10 +1117,11 @@ impl PlaySession {
     /// T09-015: the splash of the player's own projectiles reaches the player too, scaled by the
     /// projectile file's own `bp_fRangeDamageOwnerMultiplier` (rocket 0.5, grenade 0.25, cannon
     /// ball 0.2, Klodovik 0.1, plasma and zap 1; `docs/re/projectile-classes.md` section 5.1,
-    /// `OnExplode`'s "with `bp_fRangeDamageOwnerMultiplier` for the owner"). Measured from the eye,
+    /// `OnExplode`'s "with `bp_fRangeDamageOwnerMultiplier` for the owner"). Measured to the
+    /// nearest of the hull's three points ([`PlayerHull::blast_points`], as for any range damage),
     /// and the direct-hit term never applies (the player is no collider a projectile can touch).
     fn hurt_player_with_own_explosions(&mut self) {
-        let eye = self.camera.position();
+        let points = self.player_hull().blast_points();
         let explosions: Vec<Explosion> = self
             .last_explosions
             .iter()
@@ -1134,7 +1129,15 @@ impl PlaySession {
             .filter(|e| e.owner == PLAYER_TARGET)
             .collect();
         for explosion in explosions {
-            let distance = (eye - explosion.position).length();
+            let [first, rest @ ..] = points;
+            let point = rest.into_iter().fold(first, |best, p| {
+                if (p - explosion.position).length() < (best - explosion.position).length() {
+                    p
+                } else {
+                    best
+                }
+            });
+            let distance = (point - explosion.position).length();
             let amount = projectile::area_damage_at(
                 distance,
                 explosion.damage_hotspot,
@@ -1146,7 +1149,7 @@ impl PlaySession {
                     amount,
                     damage_type: explosion.damage_type,
                     dealer: Dealer::Puppet(PLAYER_TARGET),
-                    direction: (eye - explosion.position)
+                    direction: (point - explosion.position)
                         .try_normalize()
                         .unwrap_or(Vec3::ZERO),
                     point: explosion.position,
@@ -1358,6 +1361,18 @@ impl PlaySession {
         self.walker.position
     }
 
+    /// The player's hull this tick, what items, shots and blasts touch ([`crate::player_hull`]):
+    /// on the walker's feet, crouched with it; flying, a standing hull hung from the camera.
+    #[must_use]
+    pub fn player_hull(&self) -> PlayerHull {
+        match self.mode {
+            Mode::Walk => PlayerHull::posed(self.walker.position, self.walker.crouched()),
+            Mode::Fly => {
+                PlayerHull::standing(self.camera.position() - Vec3::Y * self.walk.eye_height)
+            }
+        }
+    }
+
     /// Whether the walker stands on ground.
     pub fn grounded(&self) -> bool {
         self.walker.grounded
@@ -1471,13 +1486,10 @@ impl PlaySession {
     /// (incremented inside [`crate::items::try_apply`]) stays its own separate counter, same as
     /// before this task.
     pub fn collect_pickups(&mut self, weapons: Option<&mut PlayerWeapons>) -> Vec<PickedUp> {
-        let player_position = self.camera.position();
-        let picked = self.gameplay.collect_pickups(
-            player_position,
-            &mut self.vitals,
-            &mut self.pickups,
-            weapons,
-        );
+        let hull = self.player_hull();
+        let picked =
+            self.gameplay
+                .collect_pickups(&hull, &mut self.vitals, &mut self.pickups, weapons);
         for p in &picked {
             self.game_mode.add_score(self.scored(i64::from(p.score)));
             if let ItemEffect::PowerUp(index) = p.effect {

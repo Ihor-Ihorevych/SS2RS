@@ -47,6 +47,7 @@ use ss2_physics::geometry::{Capsule, Ray};
 use ss2_physics::query::{ColliderId, QueryFilter, SpatialQuery};
 
 use crate::hitscan::{ScatterRng, pellet_local_direction};
+use crate::player_hull::{PLAYER_HULL_RADIUS, PlayerHull};
 use crate::projectile::{DamageHit, DamageTarget, DamageType, Pair, ProjectileClass, TargetId};
 
 /// `bp_fDefaultBulletVelocity` of `CBulletParameters` (`GlobalGameParameters.rsc`, 80; the spec
@@ -296,28 +297,34 @@ impl ScatterRng for DrawnPairs {
 
 // ---- ray bullets ------------------------------------------------------------------------------
 
-/// The player as a target of a ray: a vertical capsule from the feet up.
+/// The player as a target of a ray or a blow: a vertical capsule from the feet up.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayerBody {
     /// Where the feet are.
     pub feet: Vec3,
-    /// The body's radius (the walker's).
+    /// The body's radius.
     pub radius: f32,
-    /// The body's height (the walker's, shorter while crouched).
+    /// The body's height (shorter while crouched).
     pub height: f32,
 }
 
 impl PlayerBody {
-    /// The body of a player whose eye is at `eye`, with the walker's own (provisional)
-    /// dimensions: standing, the eye `eye_height` above the feet.
+    /// The body of the player's hull ([`crate::player_hull`]).
+    #[must_use]
+    pub fn of(hull: &PlayerHull) -> Self {
+        Self {
+            feet: hull.feet,
+            radius: PLAYER_HULL_RADIUS,
+            height: hull.height,
+        }
+    }
+
+    /// The body of a standing player whose eye is at `eye`: the walker's eye height above the
+    /// feet.
     #[must_use]
     pub fn below_eye(eye: Vec3) -> Self {
         let walk = ss2_physics::controller::WalkConfig::PROVISIONAL;
-        Self {
-            feet: eye - Vec3::Y * walk.eye_height,
-            radius: walk.radius,
-            height: walk.height,
-        }
+        Self::of(&PlayerHull::standing(eye - Vec3::Y * walk.eye_height))
     }
 
     /// How far `point` is from the body's surface (negative inside): a vertical capsule.

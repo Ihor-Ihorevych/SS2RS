@@ -8,6 +8,7 @@ mod data_location;
 #[cfg(test)]
 mod data_location_tests;
 mod demo_compare;
+mod demo_pickups;
 mod demo_view;
 mod demo_view_model;
 mod demo_view_sim;

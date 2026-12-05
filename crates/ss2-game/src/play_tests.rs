@@ -2231,3 +2231,88 @@ fn a_zoomed_sniper_bullet_hits_four_times_as_hard_and_the_view_narrows() {
     s.set_sniper_zoom(f32::NAN, 0.0);
     assert_eq!(fov(&s), full, "garbage is read as not zoomed");
 }
+
+// ---- what touches the player's hull ---------------------------------------------------------
+
+/// A projectile of a puppet flying level past the player at `height` above its feet.
+fn shot_past(s: &mut PlaySession, height: f32) {
+    let cam = s.camera();
+    let at = s.feet() + Vec3::Y * height;
+    s.projectiles.spawn(ProjectileSpawn {
+        class: test_projectile(30.0, 12.0),
+        position: at + cam.forward() * 2.0,
+        direction: -cam.forward(),
+        launch_velocity: None,
+        shooter_velocity: Vec3::ZERO,
+        fire_power: 0.0,
+        owner: TargetId(777),
+        damage_multiplier: 1.0,
+        homing_target: None,
+        bounce_factor: 0.0,
+        max_bounces: 0,
+    });
+    for _ in 0..30 {
+        s.update(&PlayInput::default(), DT);
+    }
+}
+
+/// An enemy's shot hits the player's body, not only what passes by its eye: at the shins and the
+/// waist, and not over the head.
+#[test]
+fn an_enemy_projectile_hits_the_player_s_body_from_the_shins_to_the_head() {
+    for (height, hit) in [(0.3, true), (1.0, true), (2.1, true), (2.8, false)] {
+        let mut s = session();
+        run(&mut s, &PlayInput::default(), 0.5);
+        shot_past(&mut s, height);
+        assert_eq!(
+            s.health() < crate::player::NOMINAL_HEALTH,
+            hit,
+            "at {height} m: health {}",
+            s.health()
+        );
+    }
+}
+
+/// The player's own blast at its feet is at no distance from its hull: the full owner share, as
+/// anywhere else within the hot spot, and it still reaches a player it is 11 m below the feet of
+/// (hot spot 4, fall-off 10: measured to the feet, not to the eye 1.95 m higher).
+#[test]
+fn the_player_s_own_blast_is_measured_to_the_nearest_point_of_its_hull() {
+    let mut s = session();
+    run(&mut s, &PlayInput::default(), 0.5);
+    let feet = s.feet();
+    s.last_explosions = vec![Explosion {
+        position: feet - Vec3::Y * 9.0,
+        owner: PLAYER_TARGET,
+        direct_hit: None,
+        direct_damage: 0.0,
+        area_damage: 80.0,
+        damage_hotspot: 4.0,
+        damage_falloff: 10.0,
+        damage_type: DamageType::Impact,
+        range_damage_owner_multiplier: 0.5,
+        direct_damage_owner_multiplier: 1.0,
+    }];
+    s.hurt_player_with_own_explosions();
+    let lost = crate::player::NOMINAL_HEALTH - s.health();
+    // 9 m from the feet: half way down the fall-off.
+    assert!((lost - 20.0).abs() <= 1.0, "lost {lost}");
+}
+
+/// The puppets keep out of the player's body where it stands, also one shorter than the player's
+/// eye is high.
+#[test]
+fn a_short_puppet_is_kept_out_of_the_player_s_body() {
+    let mut s = session();
+    run(&mut s, &PlayInput::default(), 0.5);
+    let beside = s.feet() + Vec3::new(0.2, 0.0, 0.0);
+    let id = spawn_test_puppet(&mut s, 90, beside);
+    s.gameplay.puppet_mut(id).unwrap().hull = crate::hull::Hull {
+        radius: 0.45,
+        bottom: 0.0,
+        top: 1.5,
+    };
+    run(&mut s, &PlayInput::default(), 2.0);
+    let at = s.gameplay().puppet(id).unwrap().position - s.feet();
+    assert!(at.x.hypot(at.z) > 0.7, "still inside the player: {at}");
+}
