@@ -212,6 +212,7 @@ fn the_retail_props_collide_with_their_mechanisms_hulls() {
     let (mut stored_total, mut matched, mut props_all, mut turned) = (0, 0, 0, 0);
     let mut unmatched: BTreeMap<String, usize> = BTreeMap::new();
     let mut beyond = [0_usize; 5];
+    let (mut fixed, mut fixed_props) = (0, 0);
     let mut larger = 0;
     let (mut rays, mut beside) = (0, 0);
     let mut ratios = Vec::new();
@@ -242,7 +243,9 @@ fn the_retail_props_collide_with_their_mechanisms_hulls() {
                 hanging.push(format!("{} {:.1}", info.id, prop.position));
             }
             sticks += usize::from(prop.braces().is_some());
+            fixed_props += usize::from(prop.hulls().iter().any(|h| !h.body));
             for h in prop.hulls() {
+                fixed += usize::from(!h.body);
                 let kind = match h.kind {
                     HullKind::Sphere { .. } => "sphere",
                     HullKind::Box { .. } => "box",
@@ -298,6 +301,7 @@ fn the_retail_props_collide_with_their_mechanisms_hulls() {
     let at = |q: f32| ratios[((ratios.len() - 1) as f32 * q) as usize];
     println!("{live} live props in {worlds} worlds; {resolved} take the hulls of their mechanism");
     println!("hulls by kind {kinds:?}, {turned} boxes and capsules turned off the world's axes");
+    println!("{fixed} hulls of {fixed_props} props are fixed parts, which stop the walking player");
     println!("without: {missing:#?}");
     println!(
         "stored mechanisms: {matched} of {stored_total} primitive hulls are computed within 5 cm; \

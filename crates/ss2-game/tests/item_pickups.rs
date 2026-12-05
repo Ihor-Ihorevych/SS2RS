@@ -276,7 +276,8 @@ fn every_item_of_the_campaign_comes_to_rest_where_a_standing_player_takes_it() {
         }
         moving += world.moving_item_count();
         // What lies on or in a prop out of reach: hit the props round it as the game's player
-        // could (a crate breaks; a prop that cannot be hurt stays) and let the items fall again.
+        // could (a crate breaks, a hanging platform swings down, any other prop that cannot be
+        // hurt stays) and let the items fall again.
         let high: Vec<Vec3> = world
             .alive_items()
             .filter(|i| {
@@ -408,8 +409,8 @@ fn every_item_of_the_campaign_comes_to_rest_where_a_standing_player_takes_it() {
         .iter()
         .filter(|((origin, _), _)| *origin == "placed")
         .fold((0, 0), |sum, (_, c)| (sum.0 + c.items, sum.1 + c.settled));
-    assert_eq!(placed, (221, 217), "placed items, taken at rest");
-    assert_eq!((total.items, total.settled), (1500, 1486));
+    assert_eq!(placed, (221, 220), "placed items, taken at rest");
+    assert_eq!((total.items, total.settled), (1500, 1490));
     let mut left: BTreeMap<&str, usize> = BTreeMap::new();
     for u in &unreached {
         *left.entry(u.split(' ').next().unwrap()).or_default() += 1;
@@ -418,13 +419,7 @@ fn every_item_of_the_campaign_comes_to_rest_where_a_standing_player_takes_it() {
 }
 
 /// The items no standing player takes, by level.
-const OUT_OF_REACH: [(&str, usize); 8] = [
-    // On a hanging platform 24 m up. Its model cannot be hurt; in the original it is a hinged
-    // rigid body, which is not simulated here (T09-145). The same in `1_5_city_suburbs` (two
-    // items, 7 m up) and `2_4_woodstock`.
-    ("1_1_jungle", 1),
-    ("1_5_city_suburbs", 2),
-    ("2_4_woodstock", 1),
+const OUT_OF_REACH: [(&str, usize); 5] = [
     // On what is left of a broken television, which cannot be hurt: 2.3 m over the floor, so a
     // hop takes it.
     ("1_6_inside_temple", 1),

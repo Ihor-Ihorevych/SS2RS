@@ -7,7 +7,7 @@
 //! over the approach speed never passes the contact and converges on it. Rays are solved in the
 //! solid's own frame.
 
-use crate::geometry::{Capsule, Obb, Ray, RayHit, closest_on_segment};
+use crate::geometry::{Aabb, Capsule, Obb, Ray, RayHit, closest_on_segment};
 use ss2_core::math::{Quat, Vec3};
 
 /// A gap smaller than this is a touch.
@@ -18,8 +18,8 @@ const DEPTH: f32 = 1e-5;
 const GRAZE: f32 = 1e-6;
 /// The most advances of one cast.
 const ADVANCES: usize = 64;
-/// The steps of the search along a probe's axis.
-const SEARCH: usize = 48;
+/// The steps of the search along a probe's axis (each keeps two thirds of it).
+const SEARCH: usize = 30;
 
 /// A convex solid placed in the world.
 #[derive(Clone, Copy, Debug)]
@@ -110,6 +110,23 @@ fn cylinder_probe(half_height: f32, radius: f32, p: Vec3) -> (f32, Vec3) {
 }
 
 impl Solid {
+    /// The axis-aligned box around the solid.
+    fn bounds(&self) -> Aabb {
+        match *self {
+            Self::Box(b) => b.bounding_aabb(),
+            Self::Cylinder {
+                center,
+                rotation,
+                half_height,
+                radius,
+            } => Aabb::from_center_half(center, cylinder_reach(rotation, half_height, radius)),
+            Self::Capsule(k) => Aabb::new(
+                k.a.min(k.b) - Vec3::splat(k.radius),
+                k.a.max(k.b) + Vec3::splat(k.radius),
+            ),
+        }
+    }
+
     /// The signed distance from `p` to the surface (negative inside) and the outward normal.
     pub(crate) fn probe(&self, p: Vec3) -> (f32, Vec3) {
         match *self {
@@ -169,7 +186,16 @@ impl Solid {
     pub(crate) fn sweep(&self, a: Vec3, b: Vec3, radius: f32, delta: Vec3) -> Option<Contact> {
         let length = delta.length();
         let direction = delta.try_normalize().unwrap_or(Vec3::ZERO);
+        // Nothing is met before the probe's own box reaches the solid's: most casts end here, and
+        // the rest start their advance there.
+        let bounds = self.bounds();
+        let reach = (b - a).abs() * 0.5 + Vec3::splat(radius + TOUCH);
+        let grown = Aabb::new(bounds.min - reach, bounds.max + reach);
+        let middle = (a + b) * 0.5;
         let mut travel = 0.0_f32;
+        if !grown.contains_point(middle) {
+            travel = grown.raycast(&Ray::new(middle, delta)?, length)?.t;
+        }
         for step in 0..ADVANCES {
             let shift = direction * travel;
             let (d, on_axis, normal) = self.probe_segment(a + shift, b + shift);
@@ -180,7 +206,7 @@ impl Solid {
                 normal,
                 overlapping,
             };
-            if step == 0 && gap < -DEPTH {
+            if step == 0 && travel == 0.0 && gap < -DEPTH {
                 return Some(contact(true));
             }
             let approach = -direction.dot(normal);
