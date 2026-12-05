@@ -1,0 +1,471 @@
+//! What the data says the effects of a fight look like (roadmap T04-054): device-free readers that turn the names of
+//! [`crate::combat_fx`]'s events into `.pfx` files. Presentation data only; nothing here is part of the game's rules.
+//!
+//! **Where each effect comes from** (read in the decompiled game module and checked against the data; where it
+//! differs from the roadmap's wording, this is what the code and the data say):
+//!
+//! * **A projectile's trail and explosion** are the events `Flying` and `Explosion` of the particle scheme in its
+//!   **model's** custom data (`CBaseProjectileEntity::GetTrailEffect` and `SpawnExplosion`; both names are fixed in
+//!   the code). `bp_idEffectType` does **not** select them: it names the event of the touched surface's material
+//!   that a bursting projectile also plays (`CollisionCheck`; `Dust` in 3 files, empty in the rest).
+//! * **A hitscan pellet** plays the `BulletHit` event of the material it meets (`hitscan-shot.md` section 5.1): the
+//!   physical material of the level's collision surface, or of a puppet's default mechanism.
+//! * **An exploding death** (`CPuppetEntity::DoExplode`) plays the event `Explode` of the puppet model's particle
+//!   scheme (no retail puppet model has it) and destroys the entity, which plays the effects of the model's
+//!   destruction configuration: its particle effects are read here (debris is T09-065's).
+//! * **A burning puppet** carries the global parameters' `ffp_pefPuppetFlame` on its bones (`CFlameEntity::AddFlame`),
+//!   each flame sized `graph(puppet size) x random(min, max)`.
+
+use std::collections::BTreeMap;
+
+use ss2_core::math::{Quat, Vec3};
+use ss2_format_ep::{EntityParams, ParamValue};
+use ss2_format_mat::{ParticleScheme, PhysicalMaterial, SchemeRef};
+use ss2_format_rsc::{Graph, ResourceDatabase};
+use ss2_vfs::{EntryKind, Vfs, VfsPath};
+
+use crate::weapon_data::{nth_member, player_weapon_indices, weapon_params_path};
+
+/// The event of a projectile model's particle scheme that is its trail.
+pub const TRAIL_EVENT: &str = "Flying";
+/// The event that is its explosion.
+pub const EXPLOSION_EVENT: &str = "Explosion";
+/// The event of a puppet model's particle scheme played when it explodes.
+pub const DEATH_EVENT: &str = "Explode";
+/// The event of a surface material a pellet plays.
+pub const BULLET_HIT_EVENT: &str = "BulletHit";
+
+/// Where the projectile parameter files are.
+const PROJECTILE_ROOT: &str = "Content/SeriousSam2/Databases/GenericProjectiles";
+/// The global game parameters (the flames').
+const GLOBAL_PARAMS: &str = "Content/SeriousSam2/Databases/GlobalGameParameters.rsc";
+/// Deepest chain of base schemes followed.
+const MAX_BASES: usize = 8;
+
+/// One effect an event may play.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Weighted {
+    /// Relative probability.
+    pub weight: i64,
+    /// The `.pfx` file.
+    pub effect: String,
+    /// The stretch it is played at.
+    pub scale: f32,
+}
+
+/// One of `alternatives` by weight, `roll` choosing; `None` when there is none with a weight.
+#[must_use]
+pub fn pick(alternatives: &[Weighted], roll: u64) -> Option<&Weighted> {
+    let weight = |a: &Weighted| u64::try_from(a.weight).unwrap_or(0);
+    let total: u64 = alternatives.iter().map(weight).sum();
+    let mut left = roll.checked_rem(total)?;
+    for a in alternatives {
+        if left < weight(a) {
+            return Some(a);
+        }
+        left -= weight(a);
+    }
+    None
+}
+
+fn read(vfs: &dyn Vfs, path: &str) -> Result<Vec<u8>, String> {
+    let vpath = VfsPath::new(path).map_err(|e| format!("{path}: {e}"))?;
+    vfs.read(&vpath).map_err(|e| format!("{path}: {e}"))
+}
+
+/// The effects event `name` plays in `scheme` or in its bases (a `.scp` file is read through `vfs`).
+fn event_effects(
+    vfs: &dyn Vfs,
+    scheme: &SchemeRef<ParticleScheme>,
+    name: &str,
+    depth: usize,
+) -> Vec<Weighted> {
+    if depth > MAX_BASES {
+        return Vec::new();
+    }
+    let file;
+    let scheme = match scheme {
+        SchemeRef::None => return Vec::new(),
+        SchemeRef::Embedded(s) => s.as_ref(),
+        SchemeRef::External(path) => {
+            match read(vfs, path)
+                .and_then(|b| ParticleScheme::from_bytes(&b).map_err(|e| format!("{path}: {e}")))
+            {
+                Ok(s) => {
+                    file = s;
+                    &file
+                }
+                Err(e) => {
+                    tracing::warn!("particle scheme: {e}");
+                    return Vec::new();
+                }
+            }
+        }
+    };
+    match scheme.event(name) {
+        Some(e) => e
+            .alternatives
+            .iter()
+            .filter_map(|a| {
+                Some(Weighted {
+                    weight: a.weight,
+                    effect: a.effect.clone()?,
+                    scale: 1.0,
+                })
+            })
+            .collect(),
+        None => event_effects(vfs, &scheme.base, name, depth + 1),
+    }
+}
+
+/// What one projectile parameter file's projectile looks like.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectileVisual {
+    /// The projectile's model.
+    pub model: String,
+    /// Its trail (empty: none).
+    pub trail: Vec<Weighted>,
+    /// Its explosion (empty: none).
+    pub explosion: Vec<Weighted>,
+    /// The model's stretch at fire power 0 and 1 (`bp_fStretch`, `bp_fStretchMax`): the trail is stretched by it.
+    pub stretch: (f32, f32),
+    /// `bp_idEffectType`: the event of the touched surface's material it also plays; empty for none.
+    pub surface_event: String,
+}
+
+impl ProjectileVisual {
+    /// The trail's stretch at fire power `power`.
+    #[must_use]
+    pub fn stretch_at(&self, power: f32) -> f32 {
+        let (zero, one) = self.stretch;
+        let s = zero + (one - zero) * power.clamp(0.0, 1.0);
+        if s.is_finite() && s > 0.0 { s } else { 1.0 }
+    }
+}
+
+/// What the projectile of the parameter file at `path` looks like.
+///
+/// # Errors
+/// The file or its model cannot be read or decoded, or it names no model.
+pub fn projectile_visual(vfs: &dyn Vfs, path: &str) -> Result<ProjectileVisual, String> {
+    const OWNER: &str = "SBaseProjectileParams";
+    let ep = EntityParams::from_bytes(&read(vfs, path)?).map_err(|e| format!("{path}: {e}"))?;
+    let member = |pos| nth_member(&ep.root, OWNER, pos);
+    let model = member(0)
+        .and_then(ParamValue::as_file)
+        .ok_or_else(|| format!("{path}: no bp_pmcModel"))?
+        .to_string();
+    let number = |pos, default: f32| {
+        member(pos)
+            .and_then(ParamValue::as_f64)
+            .map_or(default, |v| v as f32)
+    };
+    let zero = number(7, 1.0);
+    // A maximum of 0 is "the same" (the data's pairs, `projectile-classes.md` section 4).
+    let one = Some(number(8, zero)).filter(|v| *v > 0.0).unwrap_or(zero);
+    let surface_event = match member(41) {
+        Some(ParamValue::Ident(i)) => i.clone(),
+        _ => String::new(),
+    };
+    let scheme = ParticleScheme::of_model(&read(vfs, &model)?)
+        .map_err(|e| format!("{model}: particle scheme: {e}"))?;
+    Ok(ProjectileVisual {
+        trail: event_effects(vfs, &scheme, TRAIL_EVENT, 0),
+        explosion: event_effects(vfs, &scheme, EXPLOSION_EVENT, 0),
+        model,
+        stretch: (zero, one),
+        surface_event,
+    })
+}
+
+/// Every projectile parameter file there is: those under the projectile database folder and those the player's
+/// weapons name, each once, sorted.
+#[must_use]
+pub fn projectile_files(vfs: &dyn Vfs) -> Vec<String> {
+    let mut found: BTreeMap<String, String> = BTreeMap::new();
+    let mut add = |path: &str| {
+        found
+            .entry(path.to_ascii_lowercase())
+            .or_insert_with(|| path.to_string());
+    };
+    let mut folders: Vec<VfsPath> = VfsPath::new(PROJECTILE_ROOT).into_iter().collect();
+    while let Some(folder) = folders.pop() {
+        for entry in vfs.list(&folder).unwrap_or_default() {
+            let Ok(path) = folder.join(&entry.name) else {
+                continue;
+            };
+            if entry.kind == EntryKind::Dir {
+                folders.push(path);
+            } else if path.extension() == Some("ep") {
+                add(path.as_str());
+            }
+        }
+    }
+    for index in player_weapon_indices() {
+        for deathmatch in [false, true] {
+            let Some(path) = weapon_params_path(index, deathmatch) else {
+                continue;
+            };
+            let Some(ep) = vfs
+                .read(&path)
+                .ok()
+                .and_then(|b| EntityParams::from_bytes(&b).ok())
+            else {
+                continue;
+            };
+            if let Some(projectile) =
+                nth_member(&ep.root, "SBaseWeaponParams", 21).and_then(ParamValue::as_file)
+            {
+                add(projectile);
+            }
+        }
+    }
+    found.into_values().collect()
+}
+
+/// What the events of a physical material play.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SurfaceEffects {
+    /// Event name (lower case) to its effects.
+    events: BTreeMap<String, Vec<Weighted>>,
+}
+
+impl SurfaceEffects {
+    /// The effects of a material given by hand: each event and what it plays.
+    #[must_use]
+    pub fn from_events<'a>(events: impl IntoIterator<Item = (&'a str, Vec<Weighted>)>) -> Self {
+        Self {
+            events: events
+                .into_iter()
+                .map(|(name, effects)| (name.to_ascii_lowercase(), effects))
+                .collect(),
+        }
+    }
+
+    /// What `event` plays (empty: nothing; names compare without regard to case).
+    #[must_use]
+    pub fn event(&self, event: &str) -> &[Weighted] {
+        self.events
+            .get(&event.to_ascii_lowercase())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Every effect file any event names.
+    pub fn files(&self) -> impl Iterator<Item = &str> {
+        self.events.values().flatten().map(|w| w.effect.as_str())
+    }
+}
+
+/// What the physical material at `path` (`.mat`) plays.
+///
+/// # Errors
+/// The material cannot be read or decoded.
+pub fn surface_effects(vfs: &dyn Vfs, path: &str) -> Result<SurfaceEffects, String> {
+    let material =
+        PhysicalMaterial::from_bytes(&read(vfs, path)?).map_err(|e| format!("{path}: {e}"))?;
+    let mut names = Vec::new();
+    collect_events(vfs, &material.particle_scheme, &mut names, 0);
+    let events = names
+        .into_iter()
+        .map(|n| {
+            let effects = event_effects(vfs, &material.particle_scheme, &n, 0);
+            (n.to_ascii_lowercase(), effects)
+        })
+        .collect();
+    Ok(SurfaceEffects { events })
+}
+
+/// The event names of `scheme` and its embedded bases.
+fn collect_events(
+    vfs: &dyn Vfs,
+    scheme: &SchemeRef<ParticleScheme>,
+    out: &mut Vec<String>,
+    depth: usize,
+) {
+    if depth > MAX_BASES {
+        return;
+    }
+    let mut of = |s: &ParticleScheme| {
+        out.extend(s.events.iter().map(|e| e.name.clone()));
+        collect_events(vfs, &s.base, out, depth + 1);
+    };
+    match scheme {
+        SchemeRef::None => {}
+        SchemeRef::Embedded(s) => of(s),
+        SchemeRef::External(path) => {
+            if let Ok(s) = read(vfs, path)
+                .and_then(|b| ParticleScheme::from_bytes(&b).map_err(|e| e.to_string()))
+            {
+                of(&s);
+            }
+        }
+    }
+}
+
+/// One effect of an exploding death: one of the alternatives, at a placement in the model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BurstEffect {
+    /// What may play, each with its stretch.
+    pub alternatives: Vec<Weighted>,
+    /// Where in the model.
+    pub translation: Vec3,
+    /// Turned how.
+    pub rotation: Quat,
+}
+
+/// What a puppet looks like when shot and when it explodes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PuppetEffects {
+    /// Its model.
+    pub model: String,
+    /// The physical material of its default mechanism (what a pellet meets).
+    pub surface: Option<String>,
+    /// What plays when it explodes.
+    pub death: Vec<BurstEffect>,
+    /// Its model's height at stretch 1, metres (the flames' size grows with it).
+    pub height: f32,
+}
+
+/// What the puppet of the parameter file at `params_path` looks like when shot and when it explodes.
+///
+/// # Errors
+/// The file names no readable model.
+pub fn puppet_effects(vfs: &dyn Vfs, params_path: &str) -> Result<PuppetEffects, String> {
+    let model = crate::model_clips::puppet_model_path(vfs, params_path)
+        .ok_or_else(|| format!("{params_path}: no puppet model"))?;
+    let bytes = read(vfs, &model)?;
+    let surface = ss2_format_mdl::mechanism_material(&bytes, &|path| read(vfs, path).ok());
+    let mut death = Vec::new();
+    match ParticleScheme::of_model(&bytes) {
+        Ok(scheme) => {
+            let alternatives = event_effects(vfs, &scheme, DEATH_EVENT, 0);
+            if !alternatives.is_empty() {
+                death.push(BurstEffect {
+                    alternatives,
+                    translation: Vec3::ZERO,
+                    rotation: Quat::IDENTITY,
+                });
+            }
+        }
+        Err(e) => tracing::warn!(model, "particle scheme: {e}"),
+    }
+    let configs = ss2_format_mdl::destruction_particles(&bytes)
+        .map_err(|e| format!("{model}: destruction: {e}"))?;
+    if let Some(config) = configs.into_iter().find(|c| c.is_for_pc()) {
+        // A distribution on a bone is played at its offset from the model: no enemy or animal model has one.
+        death.extend(config.particles.into_iter().filter_map(|p| {
+            let alternatives: Vec<Weighted> = p
+                .alternatives
+                .into_iter()
+                .filter_map(|a| {
+                    Some(Weighted {
+                        weight: a.weight,
+                        effect: a.effect?,
+                        scale: a.scale,
+                    })
+                })
+                .collect();
+            (!alternatives.is_empty()).then_some(BurstEffect {
+                alternatives,
+                translation: p.translation,
+                rotation: p.rotation,
+            })
+        }));
+    }
+    let height = crate::props::read_model(&bytes).map_or(0.0, |m| m.max.y - m.min.y);
+    Ok(PuppetEffects {
+        model,
+        surface,
+        death,
+        height: if height.is_finite() {
+            height.max(0.0)
+        } else {
+            0.0
+        },
+    })
+}
+
+/// How the flames on a burning puppet look (`ggp_ffpFlamerFlameParams`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlameLook {
+    /// `ffp_pefPuppetFlame`.
+    pub effect: String,
+    /// `ffp_fMinFlameSize`.
+    pub min_size: f32,
+    /// `ffp_fMaxFlameSize`.
+    pub max_size: f32,
+    /// The value of `ffp_ghFlameSizeMultiplierOverPuppetSize`.
+    pub multiplier: f32,
+    /// The points of its graph over the puppet's size.
+    pub graph: Vec<[f32; 2]>,
+}
+
+impl FlameLook {
+    /// The stretch of a flame on a puppet of `size` metres, `roll` (0 to 1) choosing between the smallest and the
+    /// largest. The graph is read between its points in a straight line (**chosen**: the shape of a step-up graph
+    /// between points is not read here), flat outside them.
+    #[must_use]
+    pub fn size(&self, size: f32, roll: f32) -> f32 {
+        let graph = match self.graph.as_slice() {
+            [] => 1.0,
+            points => {
+                let mut value = points[0][1];
+                for pair in points.windows(2) {
+                    let ([x0, y0], [x1, y1]) = (pair[0], pair[1]);
+                    if size >= x1 {
+                        value = y1;
+                    } else if size > x0 && x1 > x0 {
+                        value = y0 + (y1 - y0) * (size - x0) / (x1 - x0);
+                    }
+                }
+                value
+            }
+        };
+        let own = self.min_size + (self.max_size - self.min_size) * roll.clamp(0.0, 1.0);
+        let s = self.multiplier * graph * own;
+        if s.is_finite() && s > 0.0 { s } else { 1.0 }
+    }
+}
+
+/// How the flames look, from the global game parameters.
+///
+/// # Errors
+/// The file cannot be read or has no flame parameters.
+pub fn flame_look(vfs: &dyn Vfs) -> Result<FlameLook, String> {
+    const OWNER: &str = "CFlamerFlameParams";
+    let db = ResourceDatabase::from_bytes(&read(vfs, GLOBAL_PARAMS)?)
+        .map_err(|e| format!("{GLOBAL_PARAMS}: {e}"))?;
+    let flame = db
+        .root
+        .find("ggp_ffpFlamerFlameParams")
+        .and_then(ParamValue::as_object)
+        .ok_or("no ggp_ffpFlamerFlameParams")?;
+    let member = |pos| nth_member(flame, OWNER, pos);
+    let number = |pos, default: f32| {
+        member(pos)
+            .and_then(ParamValue::as_f64)
+            .map_or(default, |v| v as f32)
+    };
+    let holder = member(5).and_then(ParamValue::as_object);
+    Ok(FlameLook {
+        effect: member(0)
+            .and_then(ParamValue::as_file)
+            .ok_or("no ffp_pefPuppetFlame")?
+            .to_string(),
+        min_size: number(3, 1.0),
+        max_size: number(4, 1.0),
+        multiplier: holder
+            .and_then(|h| h.find("gh_fValue"))
+            .and_then(ParamValue::as_f64)
+            .map_or(1.0, |v| v as f32),
+        graph: holder
+            .and_then(|h| h.find("gh_pgrGraph"))
+            .and_then(Graph::from_value)
+            .map(|g| g.points)
+            .unwrap_or_default(),
+    })
+}
+
+#[cfg(test)]
+#[path = "combat_fx_data_tests.rs"]
+mod tests;

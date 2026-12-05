@@ -12,6 +12,8 @@ pub mod brain;
 pub mod camera_shot;
 pub mod campaign;
 pub mod cheats;
+pub mod combat_fx;
+pub mod combat_fx_data;
 pub mod damage;
 pub mod debug_viz;
 pub mod difficulty;

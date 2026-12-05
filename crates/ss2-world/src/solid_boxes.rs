@@ -212,6 +212,7 @@ mod tests {
             positions,
             indices,
             from_collision_mesh: true,
+            surfaces: crate::scene::CollisionSurfaces::default(),
         }
     }
 

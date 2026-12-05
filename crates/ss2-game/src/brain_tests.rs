@@ -15,6 +15,7 @@ use crate::projectile::{DamageType, Pair};
 
 fn projectile() -> ProjectileClass {
     ProjectileClass {
+        source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: false,
         homing: false,
         add_shooter_velocity: false,

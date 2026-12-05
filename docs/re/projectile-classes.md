@@ -158,7 +158,7 @@ All 94 files of `Databases/GenericProjectiles` (and the two world-embedded defin
 | 38 | named | `bp_fSeekMovedCheckDistanceRatio` | the distance share that counts as "moved" (read) | 0.25 (91) | medium |
 | 39 | named | `bp_bSeekMoreTimes` | acquire a new target again after losing one | 0 (93), 1 (1) | medium |
 | 40 | `24` | `bp_fMinPowerSeekingRatio` | the turn rate at fire power 0 as a share of the full one: the rate is `(1 - ratio) x firepower + ratio` (read) | 1 (89), 0.5 (4), 0.25 (1) | medium |
-| 41 | named | `bp_idEffectType` | identifier choosing the explosion and trail effects in the model's effect scheme (`SpawnExplosion`, `GetTrailEffect`; read) | values 0 (91), 1 (3) (`empty`, `Dust` in `ep-schema.md`) | medium |
+| 41 | named | `bp_idEffectType` | **Corrected by T04-054 (medium):** the event of the **touched surface's material** that a bursting projectile also plays (`CollisionCheck`). It does **not** choose the explosion and trail effects: `SpawnExplosion` looks up the fixed event `Explosion` and `GetTrailEffect` the fixed event `Flying` in the model's particle and sound schemes (the names read as machine code; the 94 files' models name exactly these) | values 0 (91), 1 (3) (`empty`, `Dust` in `ep-schema.md`) | medium |
 | 42 | `30` | `bp_fFlyingSoundFallOff` | the flying sound's fall-off distance; **-1 = the global default 30** (read) | -1 (32), 60 (27), 75 (17), up to 800 | medium |
 | 43 | `31` | `bp_fFlyingSoundHotSpot` | its hot spot; -1 = the global default 1 | 0 (49), -1 (32), 50, 10, 15 | medium |
 | 44 | `32` | `bp_fExplodeSoundFallOff` | the explosion sound's fall-off; -1 = the global default 90 | -1 (58), 100 (18), 75, 150, 200 | medium |

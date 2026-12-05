@@ -191,6 +191,25 @@ impl ParticleScheme {
         Self::from_object(&container, &decoded, root, 0)
     }
 
+    /// The particle scheme in a model's custom data (`.mdl` bytes; `CModelConfiguration.16`'s
+    /// `CSamCustomModelData.1`): none, an external `.scp`, or the scheme itself. A projectile's
+    /// model names its trail (`Flying`) and its explosion (`Explosion`) here.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] for a file that is not a format-8 `.mdl` or whose scheme does not decode.
+    pub fn of_model(bytes: &[u8]) -> Result<SchemeRef<Self>> {
+        let (container, decoded) = decode(bytes)?;
+        let root = root_id(&decoded, "CModelConfiguration")?;
+        let model: RawModelCustom = decoded.typed(root)?;
+        let Some(custom) = model.custom.0 else {
+            return Ok(SchemeRef::None);
+        };
+        let custom: RawCustomParticles = decoded.typed(custom)?;
+        scheme_ref(&container, &decoded, custom.particles, |c, d, id| {
+            Self::from_object(c, d, id, 0)
+        })
+    }
+
     fn from_object(c: &Container<'_>, d: &Decoded, id: u32, depth: usize) -> Result<Self> {
         if depth > MAX_DEPTH {
             return Err(bad("base schemes are nested too deeply"));
@@ -518,6 +537,13 @@ struct RawModelCustom {
 struct RawCustomSchemes {
     #[meta(owner = "CSamCustomModelData", name = "3")]
     animations: ObjectRef,
+}
+
+#[derive(MetaDeserialize)]
+#[meta(class = "CSamCustomModelData")]
+struct RawCustomParticles {
+    #[meta(owner = "CSamCustomModelData", name = "1")]
+    particles: ObjectRef,
 }
 
 fn bad(detail: impl Into<String>) -> Error {
@@ -1031,6 +1057,66 @@ mod tests {
                 .as_deref(),
             Some("Content/Test/Sounds/hit.wav")
         );
+    }
+
+    /// A model whose custom data holds a particle scheme with the events a projectile model has.
+    fn model_with_particle_scheme() -> Vec<u8> {
+        let mut b = MetaBuilder::new();
+        let pfx = b.file_ref("Content/Test/Effects/boom.pfx", 0);
+        b.external_type(101, "CEffect");
+        types(&mut b);
+        b.type_block(TypeBlock::pointer(33, "CSamCustomModelData*", 34));
+        b.type_block(TypeBlock::class(
+            34,
+            "CSamCustomModelData",
+            1,
+            5,
+            None,
+            &[("1", 23)],
+        ));
+        b.type_block(TypeBlock::class(
+            35,
+            "CModelConfiguration",
+            1,
+            5,
+            None,
+            &[("16", 33)],
+        ));
+        let explosion = b.identifier("Explosion");
+        b.external_object(10, pfx, 1, 101);
+        b.object(0, 7, ObjectBytes::new().i32(1).finish());
+        b.object(1, 35, ObjectBytes::new().object_ref(Some(2)).finish());
+        b.object(2, 34, ObjectBytes::new().object_ref(Some(3)).finish());
+        b.object(
+            3,
+            24,
+            ObjectBytes::new()
+                .i32(-1)
+                .object_ref(None)
+                .array_header(b"STAR", 1)
+                .u32(explosion)
+                .array_header(b"STAR", 1)
+                .i32(1)
+                .object_ref(Some(10))
+                .i32(0)
+                .object_ref(None)
+                .finish(),
+        );
+        b.build().unwrap()
+    }
+
+    #[test]
+    fn a_model_s_particle_scheme_is_read_from_its_custom_data() {
+        let s = ParticleScheme::of_model(&model_with_particle_scheme()).unwrap();
+        let s = s.embedded().unwrap();
+        assert_eq!(
+            s.event("explosion").unwrap().alternatives[0]
+                .effect
+                .as_deref(),
+            Some("Content/Test/Effects/boom.pfx")
+        );
+        assert!(s.event("Flying").is_none());
+        assert!(ParticleScheme::of_model(&sound_scheme_file()).is_err());
     }
 
     #[test]

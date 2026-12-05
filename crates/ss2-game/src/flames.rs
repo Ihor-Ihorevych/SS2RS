@@ -14,8 +14,8 @@
 //! the entity lifetime 7.5 s and the most flames 5. They are restated here, not read at run time,
 //! like the other global-parameter numbers this crate keeps (`crate::power_ups`).
 //!
-//! **Not modelled.** The effect and the burning sound (the renderer's and the mixer's), the
-//! per-bone placement and size of each flame, and the cases where a puppet cannot burn (immune
+//! **Not modelled.** The burning sound (the mixer's; the flames' effect, placed on the bones, is the
+//! app's from [`Flames::burning`], T04-054), and the cases where a puppet cannot burn (immune
 //! puppets, a puppet in water: "not resolved" in the spec) — every hit puppet burns here. The first
 //! damage application comes one increment after the ignition (the spec does not say whether the
 //! original applies one at once).
@@ -85,6 +85,11 @@ impl Flames {
     #[must_use]
     pub fn flame_count(&self, target: TargetId) -> usize {
         self.burning.get(&target).map_or(0, |b| b.flames.len())
+    }
+
+    /// Every burning puppet and how many flames it carries (for the presentation, T04-054).
+    pub fn burning(&self) -> impl Iterator<Item = (TargetId, usize)> + '_ {
+        self.burning.iter().map(|(&id, b)| (id, b.flames.len()))
     }
 
     /// A flamer projectile hit `target` (`CFlameEntity::AddFlame`): the first hit creates the

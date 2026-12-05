@@ -34,6 +34,7 @@ use ss2_world::scene::LevelScene;
 use crate::action_select::ActionRng;
 use crate::ai::{AttackGeometry, AttackKind};
 use crate::aim::{self, AimInput, Foe, Payload, ShotAim, Solution};
+use crate::combat_fx::{self, BurningPuppet, CombatFx, FxQueue};
 use crate::damage::{Damage, Dealer, KillCredit};
 use crate::debug_viz::ImpactMarks;
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
@@ -180,6 +181,8 @@ pub struct PlaySession {
     /// every [`PlaySession::update`] against [`PlaySession::physics`] — there are no puppets yet,
     /// so the only things a shot can hit are the level's own walls.
     projectiles: ProjectileWorld,
+    /// What the fight looks like, waiting for the presentation ([`PlaySession::take_combat_fx`]).
+    fx: FxQueue,
     /// Every puppet the flamer has set on fire (T09-015, `crate::flames`).
     flames: Flames,
     /// The sniper zoom's view multiplier and bullet damage scale (T09-015,
@@ -280,6 +283,7 @@ impl PlaySession {
             view: PlayerView::new(),
             last_fall_damage: None,
             projectiles: ProjectileWorld::new(),
+            fx: FxQueue::default(),
             flames: Flames::new(),
             zoom_fov_multiplier: 1.0,
             zoom_damage_scale: 1.0,
@@ -563,6 +567,10 @@ impl PlaySession {
                     && let Some(hit) = explosion.direct_hit
                 {
                     self.flames.ignite(hit.target);
+                    if let Some(entity) = self.gameplay.puppet_of_target(hit.target) {
+                        let point = explosion.position;
+                        self.fx.push(CombatFx::Ignite { entity, point });
+                    }
                 }
             }
         }
@@ -1715,6 +1723,25 @@ impl PlaySession {
         &self.impact_marks
     }
 
+    /// What happened in the fight since the last call, for the presentation to draw ([`crate::combat_fx`]):
+    /// pellets that met a surface, flames that took hold, projectiles that burst and puppets that exploded as they
+    /// died. Presentation only: taking them changes nothing in the game.
+    pub fn take_combat_fx(&mut self) -> Vec<CombatFx> {
+        for burst in self.projectiles.take_bursts() {
+            self.fx.push(CombatFx::Burst(burst));
+        }
+        for death in self.gameplay.take_death_bursts() {
+            self.fx.push(CombatFx::Death(death));
+        }
+        self.fx.take()
+    }
+
+    /// The puppets burning right now (T09-015c's flames), for the presentation.
+    #[must_use]
+    pub fn burning_puppets(&self) -> Vec<BurningPuppet> {
+        self.gameplay.burning_puppets(self.flames.burning())
+    }
+
     /// Fire `weapon_index`'s shot (T09-035: `WeaponEvent::Fired`'s own `count`/`fire_power`,
     /// `crate::weapon_fire` module docs for the fire-power split) from the player's own eye
     /// ([`PlaySession::camera`]'s placement — [`crate::weapon_fire`] module docs on why this is
@@ -1783,6 +1810,13 @@ impl PlaySession {
             &mut all_targets,
         )?;
         drop(all_targets);
+        // T04-054: what the pellets met, while the colliders are still those the shot saw.
+        combat_fx::hitscan_impacts(
+            &outcome.hitscan,
+            &self.physics,
+            &self.gameplay,
+            &mut self.fx,
+        );
         // T09-050: credit each hitscan/projectile-launch kill's own `GetKillScore` *before*
         // `sync_deaths` destroys the puppet below (`Self::update`'s own module comment, same
         // reason: `kill_score_of` needs the puppet still here).

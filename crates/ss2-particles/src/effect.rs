@@ -67,9 +67,12 @@ pub enum Orientation {
     Owner,
     /// 2: along the owner's velocity.
     Velocity,
-    /// 3 (310) and 4 (98): along a direction the owner gives the effect (a hit's surface normal, a launch direction);
-    /// the owner's orientation while it gives none.
+    /// 3 (310): along the surface normal the owner gives the effect (a hit's, an explosion's); the owner's
+    /// orientation while it gives none.
     Direction,
+    /// 4 (98): along the direction of travel mirrored in that surface (the way sparks glance off); the owner's
+    /// orientation while it gives none.
+    Reflected,
 }
 
 impl Orientation {
@@ -78,7 +81,8 @@ impl Orientation {
         match v {
             0 => Self::World,
             2 => Self::Velocity,
-            3 | 4 => Self::Direction,
+            3 => Self::Direction,
+            4 => Self::Reflected,
             _ => Self::Owner,
         }
     }

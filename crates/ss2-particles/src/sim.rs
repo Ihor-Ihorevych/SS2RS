@@ -61,8 +61,18 @@ pub struct Owner {
     pub placement: Placement,
     /// The owner's velocity (emitters that inherit it add it to their particles; [`Orientation::Velocity`] faces it).
     pub velocity: Vec3,
-    /// A direction the owner gives the effect (a hit's normal, a shot's direction), for [`Orientation::Direction`].
+    /// The surface normal the owner gives the effect (a hit's, an explosion's), for [`Orientation::Direction`].
     pub direction: Option<Vec3>,
+    /// The direction of travel mirrored in that surface, for [`Orientation::Reflected`].
+    pub reflected: Option<Vec3>,
+}
+
+/// The rotation looking down `dir`, `otherwise` when there is none.
+fn along(dir: Option<Vec3>, otherwise: Quat) -> Quat {
+    match dir {
+        Some(d) if d.length_squared() > 0.0 => look_along(d),
+        _ => otherwise,
+    }
 }
 
 /// The engine's heading-pitch-banking rotation (radians): heading about +Y, then pitch about +X, then banking about
@@ -383,10 +393,8 @@ impl EffectInstance {
                         owner.placement.rotation
                     }
                 }
-                Orientation::Direction => match owner.direction {
-                    Some(d) if d.length_squared() > 0.0 => look_along(d),
-                    _ => owner.placement.rotation,
-                },
+                Orientation::Direction => along(owner.direction, owner.placement.rotation),
+                Orientation::Reflected => along(owner.reflected, owner.placement.rotation),
             };
             let base = Placement {
                 position: owner.placement.position,

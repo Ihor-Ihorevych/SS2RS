@@ -15,7 +15,9 @@
 //! [`AnimSetSource::Unreadable`]). Each mesh instance's **mesh modifiers** (`CMeshInstance.2`,
 //! [`MeshModifier`]) are read too: they give the surfaces of the mesh, by name, the material an
 //! external `.bmf` does not carry ([`Model::modifier_for`]). Attachment children, physics, destruction, custom data and the
-//! editor records after `EDOB` are not read.
+//! editor records after `EDOB` are not part of [`Model`]; [`destruction_particles`] and [`mechanism_material`] read, on
+//! their own, the particle effects of the destruction configurations and the physical material of the default
+//! mechanism.
 //!
 //! ```ignore
 //! let model = ss2_format_mdl::Model::from_bytes(&bytes)?;
@@ -39,6 +41,12 @@ use ss2_format_bmf::{Aabb, Lod, MaterialRef, Mesh, PLATFORM_PC, Surface};
 use ss2_format_mtr::Material;
 use ss2_format_skl::Skeleton;
 use ss2_meta::{Container, Decoded, FromValue, MetaDeserialize, ObjectRef, Value};
+
+mod effects;
+pub use effects::{
+    DestructionConfig, DestructionParticles, WeightedParticles, destruction_particles,
+    mechanism_material,
+};
 
 const WHAT: &str = ".mdl model";
 

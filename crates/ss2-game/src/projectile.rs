@@ -65,6 +65,7 @@ use ss2_core::math::{Quat, Vec3};
 use ss2_physics::ballistics::{ignore_collider, sweep_hit};
 use ss2_physics::query::{ColliderId, SpatialQuery};
 
+use crate::combat_fx::{ProjectileBurst, ProjectileContact, ProjectileSource, ProjectileView};
 use crate::damage::{Dealer, KillCredit};
 
 /// The sphere this module casts each step to detect a touch against the world. **Provisional**
@@ -214,6 +215,9 @@ impl Pair {
 /// loads one from the install). Pure data: `Copy`, no handles, replication-friendly by itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ProjectileClass {
+    /// Which parameter file the class was read from, for the presentation to find the model's effects
+    /// ([`crate::combat_fx`]); [`ProjectileSource::NONE`] for a class made by hand. Nothing in the flight uses it.
+    pub source: ProjectileSource,
     /// `bp_ulFlags == PF_FALLING` (1): the body's gravity is on, so it falls like a thrown object.
     pub falls_under_gravity: bool,
     /// `bp_ulFlags == PF_SEEK_TARGET` (2): steers towards [`ProjectileSpawn::homing_target`] every
@@ -569,7 +573,7 @@ struct Projectile {
 
 enum StepOutcome {
     Fly,
-    Explode(Option<TargetId>),
+    Explode(Option<TargetId>, Option<ProjectileContact>),
 }
 
 /// `v` reflected off a unit surface `normal` (the angle of incidence equals the angle of
@@ -588,6 +592,9 @@ pub struct ProjectileWorld {
     live: Vec<Projectile>,
     /// The player, as a homing candidate/target ([`Self::set_player`]).
     player: Option<SeekPoint>,
+    /// The projectiles that burst and were not yet taken ([`Self::take_bursts`]), for the presentation only; at
+    /// most [`crate::combat_fx::MAX_QUEUED`], the oldest dropped.
+    bursts: std::collections::VecDeque<ProjectileBurst>,
 }
 
 impl ProjectileWorld {
@@ -597,7 +604,39 @@ impl ProjectileWorld {
             next_id: 0,
             live: Vec::new(),
             player: None,
+            bursts: std::collections::VecDeque::new(),
         }
+    }
+
+    /// Every live projectile as the presentation sees it (its trail follows these).
+    pub fn views(&self) -> impl Iterator<Item = ProjectileView> + '_ {
+        self.live.iter().map(|p| ProjectileView {
+            id: p.id,
+            source: p.class.source,
+            position: p.position,
+            velocity: p.velocity,
+            fire_power: p.fire_power,
+        })
+    }
+
+    /// The bursts since the last call, oldest first (presentation only: what to draw where a projectile ended).
+    pub fn take_bursts(&mut self) -> Vec<ProjectileBurst> {
+        std::mem::take(&mut self.bursts).into()
+    }
+
+    /// Note that `p` ended against `contact` (`None`: in the open).
+    fn note_burst(&mut self, p: &Projectile, position: Vec3, contact: Option<ProjectileContact>) {
+        if self.bursts.len() >= crate::combat_fx::MAX_QUEUED {
+            self.bursts.pop_front();
+        }
+        self.bursts.push_back(ProjectileBurst {
+            id: p.id,
+            source: p.class.source,
+            fire_power: p.fire_power,
+            position,
+            direction: p.velocity.try_normalize().unwrap_or(Vec3::NEG_Z),
+            contact,
+        });
     }
 
     /// Tell the world where the player is and how it moves (call once per tick before
@@ -885,7 +924,13 @@ impl ProjectileWorld {
                 || (touched.is_some() && p.class.explodes_on_puppets)
                 || p.bounces_left == 0;
             if bursts && !too_young_to_explode {
-                return StepOutcome::Explode(touched);
+                let contact = ProjectileContact {
+                    point: h.point,
+                    normal: h.normal,
+                    material: h.material,
+                    collider: h.collider,
+                };
+                return StepOutcome::Explode(touched, Some(contact));
             }
             p.bounces_left = p.bounces_left.saturating_sub(1);
             p.velocity = reflect(p.velocity, h.normal) * p.bounce_factor;
@@ -896,7 +941,7 @@ impl ProjectileWorld {
         // world (a slow grenade settling on a floor, say) would otherwise never reach this check,
         // since every step would take the touch/bounce branch above and `return` before it.
         if p.age >= p.class.life_time {
-            return StepOutcome::Explode(None);
+            return StepOutcome::Explode(None, None);
         }
         StepOutcome::Fly
     }
@@ -927,8 +972,9 @@ impl ProjectileWorld {
                 Self::step_one(&mut self.live[i], dt, world, gravity, targets, self.player);
             match outcome {
                 StepOutcome::Fly => i += 1,
-                StepOutcome::Explode(direct_hit) => {
+                StepOutcome::Explode(direct_hit, contact) => {
                     let p = self.live.swap_remove(i);
+                    self.note_burst(&p, p.position, contact);
                     explosions.push(Explosion {
                         position: p.position,
                         owner: p.owner,
@@ -989,6 +1035,7 @@ impl ProjectileWorld {
             .filter(|(_, p)| p.owner != exclude_owner)
             .find_map(|(i, p)| Some((i, touch(p.position)?)))?;
         let p = self.live.swap_remove(index);
+        self.note_burst(&p, at, None);
         Some(Explosion {
             position: at,
             owner: p.owner,

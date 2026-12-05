@@ -672,6 +672,31 @@ pub(crate) fn pose(
     Ok(())
 }
 
+/// Where the bones of the living puppet `id` are in the world as it is drawn at `time` seconds (T04-054: its flames
+/// sit on them); empty when it is not drawn with a model.
+pub(crate) fn bone_positions(
+    draws: &PuppetDraws,
+    cache: &PuppetModelCache,
+    id: EntityId,
+    time: f32,
+) -> Vec<Vec3> {
+    let Some(slot) = draws.slots.get(&id) else {
+        return Vec::new();
+    };
+    let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
+        return Vec::new();
+    };
+    let own;
+    let palette: &[Mat4] = match &slot.script_palette {
+        Some(p) => p,
+        None => {
+            own = model.skinned.palette_of(&slot.player, time);
+            &own
+        }
+    };
+    crate::combat_particles::bone_points(slot.transform, palette)
+}
+
 /// The `.cb` animation a puppet plays now, when its intent is [`AnimIntent::Scripted`].
 fn scripted_id(puppet: &PuppetRuntime) -> Option<String> {
     (puppet.anim == AnimIntent::Scripted)
