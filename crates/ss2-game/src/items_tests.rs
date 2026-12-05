@@ -409,6 +409,7 @@ fn a_long_narrow_hull_is_touched_along_its_whole_length() {
         radius: 0.5,
         bottom: 0.0,
         top: 2.0,
+        reach: 0.5,
     };
     let item = lying_at(Vec3::ZERO);
     let beside = |x: f32| PlayerHull::standing(Vec3::new(x, 0.0, 0.0));

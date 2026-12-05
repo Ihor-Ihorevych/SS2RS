@@ -2364,6 +2364,7 @@ fn a_short_puppet_is_kept_out_of_the_player_s_body() {
         radius: 0.45,
         bottom: 0.0,
         top: 1.5,
+        reach: 0.45,
     };
     run(&mut s, &PlayInput::default(), 2.0);
     let at = s.gameplay().puppet(id).unwrap().position - s.feet();

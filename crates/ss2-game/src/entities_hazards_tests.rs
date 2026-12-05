@@ -47,6 +47,7 @@ fn a_killer_kills_the_puppet_whose_hull_reaches_it_and_hurts_the_player() {
         radius: 0.5,
         bottom: 0.0,
         top: 2.5,
+        reach: 0.5,
     };
     let player = PlayerHull::standing(Vec3::new(1.0, 2.0, 0.0));
     let hits = world.step_killers(Some(player), 0.02);
