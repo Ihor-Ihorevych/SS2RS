@@ -217,6 +217,7 @@ mod tests {
     /// Every picture and both fonts the HUD names are in the install and decode.
     #[test]
     fn the_hud_assets_load_from_the_install() {
+        let _gpu = crate::test_frames::gpu_guard();
         let dir = ss2_testkit::require_game_data!();
         let game = crate::level_session::GameData::open(&dir).expect("the install mounts");
         let mut renderer = match Renderer::new_offscreen((64, 64)) {
@@ -265,6 +266,7 @@ mod tests {
     /// picture are one call), commands, and that a warm frame needs no growth of its buffers.
     #[test]
     fn a_full_hud_frame_is_a_few_draw_calls_and_does_not_grow() {
+        let _gpu = crate::test_frames::gpu_guard();
         use ss2_ui::hud::{AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE};
         let dir = ss2_testkit::require_game_data!();
         let game = crate::level_session::GameData::open(&dir).expect("the install mounts");

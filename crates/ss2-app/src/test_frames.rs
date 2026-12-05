@@ -3,6 +3,19 @@
 //! there to look at.
 
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// One test at a time may own a GPU device. Tests that make and destroy devices while others do
+/// the same in this process hung the whole run: the parallel unit tests stopped for hours with
+/// the game data present, every test thread among them, those that touch no GPU too (the test
+/// threads could no longer start or end). `ss2-render`'s own tests hold the same kind of lock
+/// (`gpu_test_guard`). **Every test that creates a renderer, directly or through a level
+/// screenshot, takes this first**, so that it is released after the renderer is dropped. Not
+/// reentrant: never taken in a helper.
+pub(crate) fn gpu_guard() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Decode a PNG written by `take_level_screenshot` to its RGBA bytes.
 pub(crate) fn read_png(path: &Path) -> Vec<u8> {

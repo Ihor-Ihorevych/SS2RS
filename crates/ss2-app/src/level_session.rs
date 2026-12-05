@@ -997,6 +997,7 @@ mod tests {
 
     #[test]
     fn the_test_room_uploads_one_batch_per_part_and_draws() {
+        let _gpu = crate::test_frames::gpu_guard();
         let mut renderer = match Renderer::new_offscreen((160, 90)) {
             Ok(r) => r,
             Err(RenderError::NoAdapter(reason)) => {
@@ -1090,6 +1091,7 @@ mod tests {
 
     #[test]
     fn an_animated_placement_is_posed_by_its_animation() {
+        let _gpu = crate::test_frames::gpu_guard();
         let mut renderer = match Renderer::new_offscreen((160, 90)) {
             Ok(r) => r,
             Err(RenderError::NoAdapter(reason)) => {
@@ -1133,6 +1135,7 @@ mod tests {
     /// *that* rebuild drops it. Skips without `SS2_DATA_DIR` or a GPU adapter.
     #[test]
     fn enemies_are_drawn_and_a_dead_one_s_corpse_outlives_it_then_is_cleaned_up() {
+        let _gpu = crate::test_frames::gpu_guard();
         use ss2_game::entities::GameplayWorld;
         use ss2_game::projectile::{DamageHit, DamageTarget, DamageType, TargetId};
 
@@ -1245,6 +1248,7 @@ mod tests {
     /// adapter.
     #[test]
     fn items_are_drawn_and_a_picked_up_one_s_model_is_removed() {
+        let _gpu = crate::test_frames::gpu_guard();
         use ss2_game::entities::GameplayWorld;
         use ss2_game::items::PlayerPickups;
         use ss2_game::player::PlayerVitals;
@@ -1319,6 +1323,7 @@ mod tests {
 
     #[test]
     fn a_real_level_renders_from_its_start() {
+        let _gpu = crate::test_frames::gpu_guard();
         let dir = ss2_testkit::require_game_data!();
         let out = tempfile::tempdir().unwrap();
         let path = out.path().join("dock.png");
