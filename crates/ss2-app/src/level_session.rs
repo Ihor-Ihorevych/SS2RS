@@ -783,6 +783,11 @@ pub(crate) fn take_level_screenshot(
                 doors_resolved = door_report.resolved;
                 // T09-061: the same per-item model resolution the interactive app runs, so a
                 // screenshot actually shows the level's item pickups too, not only its enemies.
+                // T09-115: where they have come to rest a few seconds into the level.
+                if let Ok(mut physics) = ss2_world::collision::build_static(&scene) {
+                    physics.set_dynamic(gameplay.colliders());
+                    gameplay.settle_items(&physics, 20.0);
+                }
                 let (item_batches, _item_draws, item_report) = crate::item_render::rebuild(
                     &mut renderer,
                     game.vfs(),
@@ -1287,7 +1292,8 @@ mod tests {
             .position;
         let mut vitals = PlayerVitals::spawn(1.0, 0.0);
         let mut pickups = PlayerPickups::new();
-        world.collect_pickups(drawn_position, &mut vitals, &mut pickups, None);
+        let standing = ss2_game::player_hull::PlayerHull::standing(drawn_position);
+        world.collect_pickups(&standing, &mut vitals, &mut pickups, None);
         assert!(
             world.alive_items().all(|i| i.entity != drawn_id),
             "the picked-up item is no longer in the world"

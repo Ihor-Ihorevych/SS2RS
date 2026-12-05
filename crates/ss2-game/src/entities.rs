@@ -80,6 +80,7 @@ use crate::damage::{self, DamageReceiver, Dealer};
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
 use crate::enemy_attacks::{self, AttackAction, EnemyAttackCounts, EnemyAttackProfile};
 use crate::facing;
+use crate::hull::Hull;
 use crate::items::{self, ItemEffect, PickedUp, PlayerPickups};
 use crate::kill_score;
 #[cfg(test)]
@@ -91,10 +92,11 @@ use crate::mechanisms::{DoorState, MoverState};
 use crate::motion::{self, Motion};
 use crate::navigation::{NavCommand, NavInput, NavMode, NavSettings, Navigator};
 use crate::player::PlayerVitals;
+use crate::player_hull::{PLAYER_HULL_HEIGHT, PlayerHull};
 use crate::projectile::{DamageHit, DamageTarget, DamageType, TargetId};
 use crate::puppet_anim::{self, AnimIntent, AttackFireKind};
 use crate::senses::{self, Senses};
-use crate::triggers::{GameEvent, TriggerArea, TriggerRouter};
+use crate::triggers::{GameEvent, Toucher, TriggerArea, TriggerRouter};
 use crate::weapon_switch::PlayerWeapons;
 use ss2_format_cb::{Medium, VelocityAdjuster};
 use ss2_vfs::Vfs;
@@ -131,6 +133,20 @@ mod senses_glue;
 
 #[path = "entities_props.rs"]
 mod props_glue;
+
+// The items' pickup hulls and bodies.
+#[path = "entities_items.rs"]
+mod item_hulls;
+
+// Killers and freezing zones.
+#[path = "entities_hazards.rs"]
+mod hazard_glue;
+
+pub use hazard_glue::KillerHits;
+
+// Thrown puppets.
+#[path = "entities_flight.rs"]
+mod flight;
 
 pub use props_glue::PropRuntime;
 
@@ -169,7 +185,7 @@ pub const PUPPET_COLLIDER_RADIUS: f32 = 0.6;
 /// ambient spawners cannot stall a single frame.
 pub const MAX_SPAWNS_PER_THINK: usize = 64;
 
-/// **T09-025b, Chosen** (like [`PUPPET_COLLIDER_RADIUS`] and `items::ITEM_PICKUP_RADIUS`): the
+/// **T09-025b, Chosen** (like [`PUPPET_COLLIDER_RADIUS`]): the
 /// original tests a real hull/trigger-volume overlap for a level-change chapter's `OnTrigger`
 /// (`docs/re/mechanism-classes-world-info.md` section 2's `CChapterInfoEntity::OnTrigger`); no
 /// trigger-volume shape is read by this slice, so a flat sphere around the chapter's own
@@ -1176,10 +1192,11 @@ pub struct ItemRuntime {
     /// The spawned entity (T09-061: `ss2-app`'s own key into its per-item draw slot, the same
     /// role [`PuppetRuntime::entity`] plays for a puppet).
     pub entity: EntityId,
-    /// Where the item is (world placement at spawn; items never move).
+    /// Where the item is now: its placement, then wherever [`Self::body`] carried it
+    /// ([`GameplayWorld::step_items`]).
     pub position: Vec3,
-    /// The same spawn placement as [`Self::position`], as a model-to-world matrix (T09-061, same
-    /// convention as [`PuppetRuntime::model_transform`]).
+    /// The placement at [`Self::position`] as a model-to-world matrix (T09-061, same
+    /// convention as [`PuppetRuntime::model_transform`]); the drawn model and the pickup hull.
     pub model_transform: Mat4,
     /// `SBaseItemEntity.en_strBodyPath` (T09-061, `docs/re/item-classes.md` section 3: "the model
     /// path... the class constructor sets a per-class path; the generic item takes it from its
@@ -1192,6 +1209,14 @@ pub struct ItemRuntime {
     /// crate has no VFS or GPU): [`crate::debug_viz::draw_items`] keeps the debug box for whatever
     /// that fails to resolve or load.
     pub model_path: Option<String>,
+    /// `en_bNoGravity`: the item hangs where it is placed or made (unless thrown). Any other item
+    /// falls to the floor ([`crate::free_body`]).
+    pub no_gravity: bool,
+    /// Its body: what it is doing and how fast it moves.
+    pub body: crate::free_body::FreeBody,
+    /// The pickup hull of the item's model ([`items::STANDARD_ITEM_HULL`] until
+    /// [`GameplayWorld::resolve_item_hulls`] has read it).
+    pub hull: Hull,
     effect: ItemEffect,
 }
 
@@ -1399,11 +1424,15 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
         // the item's own model path, already resolved to a plain file reference by
         // `ss2_sim::record::to_property` the same way `params_path` reads a puppet's `.ep` link.
         let desc = base_desc("SBaseItemEntity")
-            .property(PropertyDesc::new("model_path", PropertyType::Text));
-        let spec = bind_common(ClassSpec::new(desc)).bind(
-            "model_path",
-            MemberKey::named("SBaseItemEntity", "en_strBodyPath"),
-        );
+            .property(PropertyDesc::new("model_path", PropertyType::Text))
+            .property(PropertyDesc::new("no_gravity", PropertyType::Bool));
+        // `.202` is `en_bNoGravity` (`docs/re/item-classes.md` section 3).
+        let spec = bind_common(ClassSpec::new(desc))
+            .bind(
+                "model_path",
+                MemberKey::named("SBaseItemEntity", "en_strBodyPath"),
+            )
+            .bind("no_gravity", MemberKey::named("SBaseItemEntity", "202"));
         classes.register(spec)?
     };
     for name in ITEM_LEAVES {
@@ -1664,10 +1693,12 @@ struct MoverEnvelope {
 /// `SLocatorEntity` (T09-071, `docs/re/mechanism-classes-triggers.md`): a named volume `IsInside`
 /// tests a point against. `ep_vStretch` is the volume's **full size** (T09-076, read from the
 /// original's own `OnCreate`/`IsInside`: the box is drawn at that size and a sphere's radius is
-/// half of its x component), and the box follows the locator's rotation. **Not modelled**: the
-/// real test is between the probed entity's own *bounding box* and the volume, and a locator's
-/// child locators also count ([`LocatorVolume::contains`]) - this slice tests the probed entity's
-/// single placement point (no retail locator has a child: every placement's parent is null).
+/// half of its x component), and the box follows the locator's rotation. The real test is between
+/// the probed entity's own *bounding box* and the volume: a player and a puppet are tested that
+/// way ([`LocatorVolume::touches_box`] with the box of its hull; the original's puppet box is its
+/// model's); **not modelled**: any other entity's box (it is tested as its single placement
+/// point, [`LocatorVolume::contains`]) and a locator's child locators (no retail locator has a
+/// child: every placement's parent is null).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LocatorVolume {
     /// The volume's own placement (this entity's world position; `en_penParent` is null in every
@@ -1696,6 +1727,42 @@ impl LocatorVolume {
             let half = self.stretch * 0.5;
             local.x.abs() <= half.x && local.y.abs() <= half.y && local.z.abs() <= half.z
         }
+    }
+
+    /// `IsInside` of an entity whose axis-aligned bounding box runs from `low` to `high`: whether
+    /// the box overlaps the rotated box, or comes closer than half of `stretch.x` to the centre
+    /// of a sphere.
+    #[must_use]
+    pub fn touches_box(&self, low: Vec3, high: Vec3) -> bool {
+        if self.sphere {
+            let nearest = self.position.clamp(low, high);
+            return (nearest - self.position).length() < self.stretch.x * 0.5;
+        }
+        // Two boxes are apart exactly when one of the 15 separating axes keeps them apart.
+        let own = [
+            self.rotation * Vec3::X,
+            self.rotation * Vec3::Y,
+            self.rotation * Vec3::Z,
+        ];
+        let half = self.stretch * 0.5;
+        let other_half = (high - low) * 0.5;
+        let between = (low + high) * 0.5 - self.position;
+        let world = [Vec3::X, Vec3::Y, Vec3::Z];
+        let crossed = own
+            .iter()
+            .flat_map(|a| world.iter().map(move |b| a.cross(*b)));
+        own.iter()
+            .copied()
+            .chain(world)
+            .chain(crossed)
+            .filter(|axis| axis.length_squared() > 1e-8)
+            .all(|axis| {
+                let reach = half.x * own[0].dot(axis).abs()
+                    + half.y * own[1].dot(axis).abs()
+                    + half.z * own[2].dot(axis).abs()
+                    + other_half.dot(axis.abs());
+                between.dot(axis).abs() <= reach
+            })
     }
 }
 
@@ -1808,8 +1875,20 @@ pub struct GameplayWorld {
     spawn_fresh: crate::spawn_shapes::SpawnRng,
     /// The world's gravity for a markers launcher's throw (the level's own is `(0, -30, 0)`).
     spawn_gravity: f32,
+    /// The level's killers (module `hazard_glue`).
+    killers: BTreeMap<EntityId, crate::hazards::Killer>,
+    /// The level's freezing and healing boxes.
+    zones: Vec<crate::hazards::Zone>,
+    /// The simulation seconds the killers have run.
+    hazard_clock: f64,
+    /// When each item a player touches without needing it last said so (module `item_hulls`).
+    refused_items: BTreeMap<EntityId, f64>,
+    /// The puppets in the air on their launch (module `flight`).
+    flights: BTreeMap<EntityId, flight::Flight>,
     /// What each launched spawnee left its spawner with ([`Self::launch_velocity`]).
     launch_velocities: BTreeMap<EntityId, Vec3>,
+    /// The items picked of each spawner that runs no procedure.
+    picked_without_procedure: BTreeMap<EntityId, u32>,
     /// How many `SpawnOne` calls each spawner has answered: the slot index of its formation.
     spawn_one_count: BTreeMap<EntityId, u32>,
     /// The external `.sfc` spawn effect configurations read so far, by path.
@@ -1827,6 +1906,8 @@ pub struct GameplayWorld {
     prop_models: BTreeMap<String, Option<crate::props::ModelDestruction>>,
     /// Changes whenever the props' draw changes.
     props_revision: u64,
+    /// Counts the item steps that moved an item ([`Self::items_revision`]).
+    items_revision: u64,
     /// The death spawners that have fired (`en_bDeathSpawningEnded`).
     death_spawned: std::collections::BTreeSet<EntityId>,
     /// Every record of the level spawned, by record id (T09-075: where a link names a record).
@@ -1865,6 +1946,11 @@ pub struct GameplayWorld {
     /// `GameplayWorld` nothing has wired a `PlaySession` into (most tests) answers every player
     /// query with "no players" rather than a stale or invented one.
     players: BTreeMap<EntityId, PlayerRecord>,
+    /// The pickup hulls read from the item models, by model path
+    /// ([`Self::resolve_item_hulls`]).
+    item_hulls: BTreeMap<String, Hull>,
+    /// Each player's hull as the session last reported it ([`Self::set_player_hull`]).
+    player_hulls: BTreeMap<EntityId, PlayerHull>,
     /// Every spawned `SLocatorEntity` (T09-071, [`LocatorVolume`] module docs): `IsInside`'s own
     /// real target.
     locators: BTreeMap<EntityId, LocatorVolume>,
@@ -1980,7 +2066,13 @@ impl GameplayWorld {
             ),
             spawn_fresh: crate::spawn_shapes::SpawnRng::new(crate::spawn_shapes::SPAWN_TABLE_SEED),
             spawn_gravity: 30.0,
+            killers: BTreeMap::new(),
+            zones: Vec::new(),
+            hazard_clock: 0.0,
+            refused_items: BTreeMap::new(),
+            flights: BTreeMap::new(),
             launch_velocities: BTreeMap::new(),
+            picked_without_procedure: BTreeMap::new(),
             spawn_one_count: BTreeMap::new(),
             spawn_effect_files: BTreeMap::new(),
             effect_events: Vec::new(),
@@ -1989,6 +2081,7 @@ impl GameplayWorld {
             props: BTreeMap::new(),
             prop_models: BTreeMap::new(),
             props_revision: 0,
+            items_revision: 0,
             death_spawned: std::collections::BTreeSet::new(),
             entity_of_record: BTreeMap::new(),
             slots: SpawnSlots::default(),
@@ -2006,6 +2099,8 @@ impl GameplayWorld {
             dormant_item_templates: 0,
             dormant_prop_templates: 0,
             players: BTreeMap::new(),
+            item_hulls: BTreeMap::new(),
+            player_hulls: BTreeMap::new(),
             locators: BTreeMap::new(),
             doors: BTreeMap::new(),
             door_placements: BTreeMap::new(),
@@ -2235,11 +2330,22 @@ impl GameplayWorld {
         );
         let model_transform = transform_matrix(&transform);
         let model_path = self.property_text(id, "model_path");
+        let no_gravity = matches!(
+            self.model.get(id, "no_gravity"),
+            Ok(PropertyValue::Bool(true))
+        );
+        let hull = model_path
+            .as_ref()
+            .and_then(|path| self.item_hulls.get(path).copied())
+            .unwrap_or(items::STANDARD_ITEM_HULL);
         Some(ItemRuntime {
             entity: id,
             position,
             model_transform,
             model_path,
+            body: crate::free_body::FreeBody::new(position, no_gravity),
+            no_gravity,
+            hull,
             effect,
         })
     }
@@ -2638,6 +2744,8 @@ impl GameplayWorld {
         self.collect_camera_anims(wld_bytes, &records, &report);
         // T09-081: the barrier fields' collision meshes, from the same bytes.
         self.attach_barrier_geometry(wld_bytes);
+        // T09-142: the killers' volumes and the freezing zones.
+        self.collect_hazards(wld_bytes, &records, &report);
         // T09-070: the level's macro entities and programs, booted on the first think.
         self.load_macros(wld_bytes, &report);
         // T07-057: every mover's own envelope (module docs, `crate::mechanisms`), resolved from
@@ -2945,7 +3053,9 @@ impl GameplayWorld {
     // `crate::triggers` module docs: design, scope, the once/multi and activator-filter rules.
 
     /// One tick of the trigger/event system (`crate::triggers::TriggerRouter::think`): tests
-    /// every normal-mode trigger area's entry against `player_position` — tagged with
+    /// every normal-mode trigger area's entry against the hull of a player whose feet are at
+    /// `player_position` ([`crate::player_hull`], crouched as [`Self::set_player_hull`] last
+    /// said) — tagged with
     /// [`player_entity_id`]`(0)` as its own activator, T09-071, regardless of whether a caller
     /// ever called [`Self::sync_player`] — and every live puppet's own position (a puppet never
     /// activates a `players_only` area, module docs on `crate::triggers`), then delivers whatever
@@ -2964,13 +3074,17 @@ impl GameplayWorld {
         // T09-070: the chapter boot runs every macro entity once, before the first trigger test.
         self.boot_macros();
         self.flush_damage_reports();
-        let mut touchers: Vec<(EntityId, Vec3, bool)> =
-            vec![(player_entity_id(0), player_position, true)];
+        let player = player_entity_id(0);
+        let crouched = self.player_crouched(player);
+        let mut touchers = vec![Toucher::player(
+            player,
+            &PlayerHull::posed(player_position, crouched),
+        )];
         touchers.extend(
             self.puppets
                 .values()
                 .filter(|p| p.present())
-                .map(|p| (p.entity, p.position, false)),
+                .map(|p| Toucher::puppet(p.entity, &p.hull, p.position)),
         );
         let report = self.triggers.think(dt, TRIGGER_TICK_HZ, &touchers);
         self.classify_delivered(&report.delivered);
@@ -2997,6 +3111,28 @@ impl GameplayWorld {
             },
         );
         id
+    }
+
+    /// Where `slot`'s hull really is this tick and whether it is crouched, from
+    /// [`crate::play::PlaySession::update`]: what keeps the puppets out of the player
+    /// ([`Self::think_ai`]), and the posture of the player's touches.
+    pub fn set_player_hull(&mut self, slot: u32, hull: PlayerHull) {
+        self.player_hulls.insert(player_entity_id(slot), hull);
+    }
+
+    /// `id`'s hull as scripts and triggers test it: standing on the player record's position
+    /// ([`Self::sync_player`]), in the posture [`Self::set_player_hull`] last gave. `None` for
+    /// anything but a tracked player.
+    #[must_use]
+    pub fn player_hull(&self, id: EntityId) -> Option<PlayerHull> {
+        let record = self.players.get(&id)?;
+        Some(PlayerHull::posed(record.position, self.player_crouched(id)))
+    }
+
+    fn player_crouched(&self, id: EntityId) -> bool {
+        self.player_hulls
+            .get(&id)
+            .is_some_and(|h| h.height < PLAYER_HULL_HEIGHT)
     }
 
     /// Every player this world currently tracks, by its own [`EntityId`] (T09-071; multiplayer-
@@ -3548,6 +3684,27 @@ impl GameplayWorld {
         self.locators.iter().map(|(&id, l)| (id, l))
     }
 
+    /// `IsInside(player)` against the locator spawned as `id`
+    /// ([`LocatorVolume::touches_box`] of the hull's box); `None` when `id` is not a spawned
+    /// locator.
+    #[must_use]
+    pub fn locator_has_player(&self, id: EntityId, player: &PlayerHull) -> Option<bool> {
+        let (low, high) = player.bounds();
+        self.locators.get(&id).map(|l| l.touches_box(low, high))
+    }
+
+    /// `IsInside(puppet)` against the locator spawned as `id` ([`LocatorVolume::touches_box`] of
+    /// the puppet's hull's box); `None` when `id` is not a spawned locator or `puppet` not a
+    /// live puppet.
+    #[must_use]
+    pub fn locator_has_puppet(&self, id: EntityId, puppet: EntityId) -> Option<bool> {
+        let puppet = self.puppet(puppet)?;
+        let side = Vec3::new(puppet.hull.radius, 0.0, puppet.hull.radius);
+        let low = puppet.position - side + Vec3::Y * puppet.hull.bottom;
+        let high = puppet.position + side + Vec3::Y * puppet.hull.top;
+        self.locators.get(&id).map(|l| l.touches_box(low, high))
+    }
+
     /// `IsInside(point)` against the locator spawned as `id` ([`LocatorVolume::contains`]);
     /// `None` when `id` is not a spawned locator.
     #[must_use]
@@ -3626,17 +3783,18 @@ impl GameplayWorld {
         self.items.len()
     }
 
-    /// Touch every item pickup within [`items::ITEM_PICKUP_RADIUS`] of `player_position`
-    /// (`crate::items` module docs: a provisional sphere, not a real hull overlap) against
+    /// Touch every item pickup whose hull `player`'s hull reaches ([`items::touches_item`]) with
     /// `vitals`/`pickups`/`weapons` (`items::try_apply`'s own pickup test and effect), destroying
     /// (deferred, like [`Self::sync_deaths`]) and dropping from this world's own item roster exactly the ones
     /// actually granted — the rest (refused at the cap, or an ammunition/weapon pickup with no
-    /// `weapons` supplied yet) are left untouched for a later call. Does nothing at all while
+    /// `weapons` supplied yet) are left untouched for a later call. A taken item raises `Picked`;
+    /// one that is not needed raises it too, and its spawner `OnePicked`
+    /// (module `item_hulls`). Does nothing at all while
     /// `vitals` is not alive (`item-classes.md` section 5 rule 1: only a living player puppet's
     /// hull touches an item).
     pub fn collect_pickups(
         &mut self,
-        player_position: Vec3,
+        player: &PlayerHull,
         vitals: &mut PlayerVitals,
         pickups: &mut PlayerPickups,
         mut weapons: Option<&mut PlayerWeapons>,
@@ -3646,25 +3804,40 @@ impl GameplayWorld {
             return out;
         }
         let mut granted = Vec::new();
+        let mut refused = Vec::new();
         for (&id, item) in &self.items {
-            if !items::within_pickup_radius(item.position, player_position) {
+            if !items::touches_item(item.model_transform, &item.hull, player) {
                 continue;
             }
-            if let Some(picked) =
-                items::try_apply(item.effect, vitals, pickups, weapons.as_deref_mut())
-            {
-                granted.push(id);
-                out.push(picked);
+            // Without somewhere to put it, an ammunition or weapon pickup was not asked.
+            let asked = weapons.is_some()
+                || !matches!(
+                    item.effect,
+                    ItemEffect::Ammo { .. } | ItemEffect::Weapon { .. }
+                );
+            match items::try_apply(item.effect, vitals, pickups, weapons.as_deref_mut()) {
+                Some(picked) => {
+                    granted.push(id);
+                    out.push(picked);
+                }
+                None if asked => refused.push(id),
+                None => {}
             }
         }
         if !granted.is_empty() {
             for id in &granted {
                 self.items.remove(id);
-                let _ = self.model.destroy(*id);
+                self.refused_items.remove(id);
                 // T09-083: an item a spawner made counts as picked for it and its scripts.
                 self.credit_spawnee_pick(*id);
+                // T09-142: and the item itself says so (`item-classes.md` section 5 rule 3).
+                self.raise_spawner_event("Picked", *id);
+                let _ = self.model.destroy(*id);
             }
             self.model.flush_destroyed();
+        }
+        for id in refused {
+            self.touch_unneeded_item(id);
         }
         out
     }
@@ -3686,6 +3859,7 @@ impl GameplayWorld {
         let mut counts = EnemyAttackCounts::default();
         // T09-084: what the models of the props (and of their substitutes) say about breaking.
         self.resolve_props(vfs);
+        self.resolve_item_hulls(vfs);
         // T09-063: each file is read once however many puppets share it, and the spawners'
         // templates are resolved too (they are data, not puppets, but every copy a spawner
         // makes later is equipped from the same cache, `Self::equip_from_cache`).
@@ -3905,8 +4079,11 @@ impl GameplayWorld {
                 );
             }
         }
-        for &player in player_positions {
-            crowd.add_player(player);
+        // A player's position here is what the puppets look at (its eye); the body they keep out
+        // of stands on its feet.
+        for (slot, &position) in (0u32..).zip(player_positions) {
+            let hull = self.player_hulls.get(&player_entity_id(slot));
+            crowd.add_player(hull.map_or(position, |h| h.feet));
         }
         let path_budget = &mut self.path_budget;
         let (path_markers, tactics) = (&self.markers, &self.tactics);
@@ -4041,9 +4218,19 @@ impl GameplayWorld {
                 melee_slack: MELEE_REACH_SLACK,
                 puppet_rnd,
                 model: puppet.model_transform,
-                // T09-113: the foe's body, hung from the eye the AI is given (the walker's own
-                // provisional dimensions: `WalkConfig::PROVISIONAL`).
-                foe_body: foe_position.map(crate::enemy_bullets::PlayerBody::below_eye),
+                // T09-113: the foe's body: the player's hull as the session reported it
+                // ([`Self::set_player_hull`]), else a standing one hung from the eye the AI is
+                // given.
+                foe_body: puppet.blackboard.foe.and_then(|i| {
+                    let eye = *player_positions.get(i)?;
+                    let hull = u32::try_from(i)
+                        .ok()
+                        .and_then(|slot| self.player_hulls.get(&player_entity_id(slot)));
+                    Some(hull.map_or_else(
+                        || crate::enemy_bullets::PlayerBody::below_eye(eye),
+                        crate::enemy_bullets::PlayerBody::of,
+                    ))
+                }),
                 now,
                 closest_player: crate::ai::closest_index(puppet.position, player_positions),
                 mover_is_area: puppet.blackboard.mover_reason == crate::ai::MoverReason::Area,

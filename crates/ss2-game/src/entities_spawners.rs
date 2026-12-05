@@ -110,6 +110,8 @@ pub(super) struct SpawnExtras {
     pub(super) rnd: f32,
     /// `en_bGroupSpawner`: the formation gets the group size, not the total, as its count.
     pub(super) group_spawner: bool,
+    /// `en_bAutoFallDown`: a spawnee is put on the ground below its spawn before it is launched.
+    pub(super) auto_fall: bool,
     /// `en_sfcSpawnEffectConfig`.
     pub(super) effect: EffectConfig,
 }
@@ -163,8 +165,28 @@ pub(super) struct DelayedSpawn {
     spawner: EntityId,
     template: Arc<Record>,
     origin: Placement,
+    launch: Launch,
+}
+
+/// How a new spawnee leaves its spawner (`SpawnOneSpawnee` rule 8).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Launch {
+    /// The velocity the launcher gave it (zero without one).
     velocity: Vec3,
+    /// A launcher gave that velocity.
     launched: bool,
+    /// The spawner's `en_bAutoFallDown`.
+    auto_fall: bool,
+}
+
+impl Launch {
+    fn of(extras: &SpawnExtras, velocity: Vec3) -> Self {
+        Self {
+            velocity,
+            launched: extras.launcher.is_some(),
+            auto_fall: extras.auto_fall,
+        }
+    }
 }
 
 /// The templates a multi-spawner chooses among (`CMultiSpawnerProperties`, spec section 10): the
@@ -188,6 +210,8 @@ pub struct SpawnFeatureCounts {
     pub formations: [usize; 5],
     /// Spawners with a launcher: cone, markers.
     pub launchers: [usize; 2],
+    /// Spawners with `en_bAutoFallDown`.
+    pub auto_fall: usize,
     /// Multi-spawners with at least one usable template, and their templates in all.
     pub multi_spawners: usize,
     /// The templates of those.
@@ -718,14 +742,7 @@ impl GameplayWorld {
         let group = setup.ct_group.max(1) as usize;
         let (template, origin, velocity) =
             self.plan_spawn(&extras, &template, base, index, total, group);
-        let id = self.make_spawnee(
-            spawner,
-            &template,
-            origin,
-            velocity,
-            extras.launcher.is_some(),
-        )?;
-        Some(id)
+        self.make_spawnee(spawner, &template, origin, Launch::of(&extras, velocity))
     }
 
     /// This world's own difficulty/co-op/player-count scaling for a spawner a level script
@@ -941,11 +958,33 @@ impl GameplayWorld {
             return;
         };
         let Some(i) = self.runtime_index(spawner) else {
+            // T09-142: a spawner with no procedure running (`SpawnOne`, a death spawner) counts
+            // its picks as any other does.
+            self.count_pick_without_procedure(spawner);
             return;
         };
         let limit_type = self.spawners[i].limit_type;
         self.count_one_gone(spawner, ["OnePicked", "GroupPicked", "AllPicked"]);
         self.wake_first_waiting(limit_type);
+    }
+
+    /// [`Self::count_one_gone`] of a pick for a spawner no script has started: its counter is kept
+    /// aside, its group and total are its record's.
+    fn count_pick_without_procedure(&mut self, spawner: EntityId) {
+        let Some(setup) = self.spawner_setups.get(&spawner) else {
+            return;
+        };
+        let (total, group) = (setup.ct_total.max(1) as u32, setup.ct_group.max(1) as u32);
+        let picked = self.picked_without_procedure.entry(spawner).or_insert(0);
+        *picked += 1;
+        let picked = *picked;
+        self.raise_spawner_event("OnePicked", spawner);
+        if picked.is_multiple_of(group) {
+            self.raise_spawner_event("GroupPicked", spawner);
+        }
+        if picked >= total {
+            self.raise_spawner_event("AllPicked", spawner);
+        }
     }
 
     /// The counting of `OnSpawneeKilled`/`OnSpawneePicked` (section 4): the counter and the three
@@ -1041,7 +1080,7 @@ impl GameplayWorld {
         let (k, total, group) = (rt.spawned as usize, rt.total as usize, rt.group as usize);
         let (template, origin, velocity) =
             self.plan_spawn(&extras, &template, base, k, total, group);
-        let launched = extras.launcher.is_some();
+        let launch = Launch::of(&extras, velocity);
         if let Some(delay) = self.effect_delay(&extras) {
             if let Some(effect) = self.effect_file(&extras) {
                 self.effect_events.push(EffectEvent {
@@ -1057,10 +1096,9 @@ impl GameplayWorld {
                 spawner,
                 template,
                 origin,
-                velocity,
-                launched,
+                launch,
             });
-        } else if let Some(id) = self.make_spawnee(spawner, &template, origin, velocity, launched) {
+        } else if let Some(id) = self.make_spawnee(spawner, &template, origin, launch) {
             made.push(id);
         } else {
             // `CancelSpawningInProgress` (section 5): hand the slot and the lag back, and retry at
@@ -1422,6 +1460,7 @@ impl GameplayWorld {
             multi,
             rnd: float(record, "SSpawnerEntity", "100"),
             group_spawner: flag(record, "SSpawnerEntity", "en_bGroupSpawner"),
+            auto_fall: flag(record, "SSpawnerEntity", "70"),
             effect: match record.find(&MemberKey::named(
                 "SSpawnerEntity",
                 "en_sfcSpawnEffectConfig",
@@ -1506,15 +1545,14 @@ impl GameplayWorld {
         std::mem::take(&mut self.effect_events)
     }
 
-    /// Make the spawnee a spawner planned: the copy, its launch velocity, its spawner link and
+    /// Make the spawnee a spawner planned: the copy, its launch, its spawner link and
     /// `SpawneeAvailable` (`SpawnOneSpawnee`, spec section 9).
     fn make_spawnee(
         &mut self,
         spawner: EntityId,
         template: &Record,
         origin: Placement,
-        velocity: Vec3,
-        launched: bool,
+        launch: Launch,
     ) -> Option<EntityId> {
         let id = self.spawn_copy(
             template,
@@ -1526,9 +1564,13 @@ impl GameplayWorld {
                 origin.rotation.w,
             ],
         )?;
-        if launched {
-            self.launch_velocities.insert(id, velocity);
+        if launch.launched {
+            self.launch_velocities.insert(id, launch.velocity);
         }
+        if let Some(item) = self.items.get_mut(&id) {
+            item.body.launch(launch.velocity, launch.auto_fall);
+        }
+        self.launch_puppet(id, launch.velocity, launch.auto_fall);
         self.spawned_by.insert(id, spawner);
         self.last_spawned.insert(spawner, id);
         self.raise_spawner_event("SpawneeAvailable", spawner);
@@ -1554,13 +1596,7 @@ impl GameplayWorld {
             ..(*setup.extras).clone()
         };
         let (template, origin, velocity) = self.plan_spawn(&extras, &template, at, 0, 0, 0);
-        self.make_spawnee(
-            spawner,
-            &template,
-            origin,
-            velocity,
-            extras.launcher.is_some(),
-        )
+        self.make_spawnee(spawner, &template, origin, Launch::of(&extras, velocity))
     }
 
     /// Link every placed puppet that names a death spawner (`SPuppetEntity.en_henDeathSpawner`) to
@@ -1630,6 +1666,7 @@ impl GameplayWorld {
                 Some(Launcher::Markers { .. }) => c.launchers[1] += 1,
                 None => {}
             }
+            c.auto_fall += usize::from(e.auto_fall);
             if let Some(m) = &e.multi
                 && !m.templates.is_empty()
             {
@@ -1693,9 +1730,7 @@ impl GameplayWorld {
         });
         due.sort_by(|a, b| a.due.total_cmp(&b.due));
         for d in due {
-            if let Some(id) =
-                self.make_spawnee(d.spawner, &d.template, d.origin, d.velocity, d.launched)
-            {
+            if let Some(id) = self.make_spawnee(d.spawner, &d.template, d.origin, d.launch) {
                 made.push(id);
             }
         }
@@ -1752,8 +1787,8 @@ impl GameplayWorld {
         (chosen, origin, velocity)
     }
 
-    /// The velocity the launcher gave `spawnee` when it was made (zero without a launcher): state
-    /// only, a puppet in this engine has no velocity to carry it (T09-075 follow-up).
+    /// The velocity the launcher gave `spawnee` when it was made (zero without a launcher); an
+    /// item flies off with it ([`crate::free_body`]).
     #[must_use]
     pub fn launch_velocity(&self, spawnee: EntityId) -> Option<Vec3> {
         self.launch_velocities.get(&spawnee).copied()

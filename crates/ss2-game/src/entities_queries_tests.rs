@@ -38,6 +38,8 @@ fn static_model(id: u32, position: [f32; 3]) -> Record {
     .member("CEntity", "1", RecordValue::Int(id.into()))
 }
 
+use crate::player_hull::PlayerHull;
+
 const NO_TURN: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 fn locator_at(
@@ -724,4 +726,71 @@ fn the_queries_are_deterministic_across_two_fresh_runs() {
         ]
     }
     assert_eq!(run(), run());
+}
+
+#[test]
+fn is_inside_probes_a_player_with_the_box_of_its_hull() {
+    let mut world = GameplayWorld::new();
+    let s = std::f32::consts::FRAC_PI_8;
+    let ents = spawn(
+        &mut world,
+        &[
+            // A box whose lowest face is 1 m above the ground.
+            locator_at(1, [0.0, 2.0, 0.0], NO_TURN, [2.0; 3], false),
+            // A sphere of radius 1 beside the player's feet.
+            locator_at(2, [1.4, 0.0, 0.0], NO_TURN, [2.0; 3], true),
+            // A thin box turned an eighth of a turn, its corner reaching towards the player.
+            locator_at(
+                3,
+                [1.8, 1.0, 0.0],
+                [0.0, s.sin(), 0.0, s.cos()],
+                [2.0, 1.0, 2.0],
+                false,
+            ),
+            // Out of reach, over the head.
+            locator_at(4, [0.0, 3.5, 0.0], NO_TURN, [2.0; 3], false),
+        ],
+    );
+    let player = world.sync_player(0, Vec3::ZERO, true, 100.0);
+    let mut inside = |l: usize| call(&mut world, e(ents[l]), "IsInside", &[e(player)]);
+    assert_eq!(inside(0), Some(MacroValue::Bool(true)));
+    assert_eq!(inside(1), Some(MacroValue::Bool(true)));
+    assert_eq!(inside(2), Some(MacroValue::Bool(true)));
+    assert_eq!(inside(3), Some(MacroValue::Bool(false)));
+    // The feet alone are in none of the first and the last.
+    assert_eq!(world.locator_is_inside(ents[0], Vec3::ZERO), Some(false));
+    // Crouched (1.5 m) the player still reaches the first box, from its lowest face at 1 m.
+    world.set_player_hull(0, PlayerHull::posed(Vec3::ZERO, true));
+    assert_eq!(
+        call(&mut world, e(ents[0]), "IsInside", &[e(player)]),
+        Some(MacroValue::Bool(true))
+    );
+}
+
+/// T09-142: a puppet is inside a locator when its hull's box is, not only its placement.
+#[test]
+fn is_inside_probes_a_puppet_with_its_hull_s_box() {
+    let mut world = GameplayWorld::new();
+    let ents = spawn(
+        &mut world,
+        &[
+            locator_at(1, [0.0, 3.0, 0.0], NO_TURN, [2.0, 2.0, 2.0], false),
+            puppet_at(2, [0.0, 0.0, 0.0], 100),
+        ],
+    );
+    let (volume, puppet) = (ents[0], ents[1]);
+    world.puppet_mut(puppet).unwrap().hull = crate::hull::Hull {
+        radius: 0.5,
+        bottom: 0.0,
+        top: 2.5,
+    };
+    assert_eq!(
+        call(&mut world, e(volume), "IsInside", &[e(puppet)]),
+        Some(MacroValue::Bool(true))
+    );
+    world.puppet_mut(puppet).unwrap().hull.top = 1.5;
+    assert_eq!(
+        call(&mut world, e(volume), "IsInside", &[e(puppet)]),
+        Some(MacroValue::Bool(false))
+    );
 }

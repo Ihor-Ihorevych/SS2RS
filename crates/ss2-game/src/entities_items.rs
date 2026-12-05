@@ -1,0 +1,160 @@
+//! The items' pickup hulls (`crate::items` module docs) and their bodies (`crate::free_body`): a
+//! child of `entities`.
+
+use ss2_core::math::{Mat4, Vec3};
+use ss2_physics::query::SpatialQuery;
+use ss2_sim::{EntityId, MemberKey, Record, RecordValue};
+use ss2_vfs::{Vfs, VfsPath};
+
+use super::GameplayWorld;
+use crate::hull::Hull;
+
+/// The model path a spawner's item template names.
+fn template_model(record: &Record) -> Option<String> {
+    ["en_strBodyPath"].iter().find_map(|name| {
+        match record.find(&MemberKey::named("SBaseItemEntity", name)) {
+            Some(RecordValue::File(p) | RecordValue::Text(p)) if !p.is_empty() => Some(p.clone()),
+            _ => None,
+        }
+    })
+}
+
+/// An item moved by less than this has not moved, metres.
+const MOVED: f32 = 1e-4;
+
+impl GameplayWorld {
+    /// Move every item whose body has something to do by `dt` seconds under the level's gravity
+    /// against `physics` ([`crate::free_body`]): the placed items fall from where the level put
+    /// them, a spawner's fall or fly from where they were made. The item's place, the matrix
+    /// its model and pickup hull follow and its entity's placement move together. Part of
+    /// [`crate::play::PlaySession::update`], after the tick's moving colliders are in place.
+    pub fn step_items<S: SpatialQuery + ?Sized>(&mut self, physics: &S, dt: f32) {
+        let gravity = self.gravity;
+        let mut moved = Vec::new();
+        for (&id, item) in &mut self.items {
+            if !item.body.is_awake() {
+                continue;
+            }
+            let middle = item
+                .model_transform
+                .transform_vector3(Vec3::Y * ((item.hull.bottom + item.hull.top) * 0.5));
+            let to = item.body.step(
+                physics,
+                &item.hull,
+                middle,
+                item.position,
+                gravity,
+                item.no_gravity,
+                dt,
+            );
+            let shift = to - item.position;
+            if shift.length() > MOVED {
+                item.position = to;
+                item.model_transform = Mat4::from_translation(shift) * item.model_transform;
+                moved.push((id, to));
+            }
+        }
+        if moved.is_empty() {
+            return;
+        }
+        self.items_revision += 1;
+        for (id, to) in moved {
+            if let Ok(mut transform) = self.model.world_transform(id) {
+                transform.translation = to.to_array();
+                let _ = self.model.set_world_transform(id, transform);
+            }
+        }
+    }
+
+    /// Run the items' bodies until none is falling or flying, at most `seconds` of simulation:
+    /// the level as it looks a few seconds after its start (stills, censuses and tests; the game
+    /// steps them tick by tick with [`Self::step_items`]).
+    pub fn settle_items<S: SpatialQuery + ?Sized>(&mut self, physics: &S, seconds: f32) {
+        const STEP: f32 = 1.0 / 60.0;
+        let mut time = 0.0;
+        while time < seconds {
+            self.step_items(physics, STEP);
+            time += STEP;
+            if self.moving_item_count() == 0 {
+                break;
+            }
+        }
+    }
+
+    /// A living player touches the item `id` without needing it: the item raises `Picked` and its
+    /// spawner `OnePicked`, though nothing is taken or counted (`item-classes.md` section 5
+    /// rule 1). The original says so on every step the touch lasts; here at most once in
+    /// [`super::spawners::HOP_SECONDS`] of the level's time, its step.
+    pub(super) fn touch_unneeded_item(&mut self, id: EntityId) {
+        let now = self.spawner_time();
+        let step = f64::from(super::spawners::HOP_SECONDS);
+        if self
+            .refused_items
+            .get(&id)
+            .is_some_and(|&last| now - last < step - 1e-6)
+        {
+            return;
+        }
+        self.refused_items.insert(id, now);
+        self.raise_spawner_event("Picked", id);
+        if let Some(&spawner) = self.spawned_by.get(&id) {
+            self.raise_spawner_event("OnePicked", spawner);
+        }
+    }
+
+    /// Changes every time an item moves, so that whoever draws the items knows to draw them
+    /// again.
+    #[must_use]
+    pub fn items_revision(&self) -> u64 {
+        self.items_revision
+    }
+
+    /// How many items are still falling or flying.
+    #[must_use]
+    pub fn moving_item_count(&self) -> usize {
+        self.items
+            .values()
+            .filter(|i| {
+                matches!(
+                    i.body.motion(),
+                    crate::free_body::Motion::Loose | crate::free_body::Motion::Moving
+                )
+            })
+            .count()
+    }
+
+    /// Read the pickup hull of every item model the level's items and spawner templates name
+    /// (the default mechanism's, [`Hull::from_model`]) and give it to the items; copies made
+    /// later get it from the same cache. A model that cannot be read leaves its items the
+    /// standard ball ([`crate::items::STANDARD_ITEM_HULL`]). Returns how many models gave a hull.
+    /// Part of [`Self::resolve_enemy_attacks`], the resolve pass the app runs after loading.
+    pub fn resolve_item_hulls(&mut self, vfs: &dyn Vfs) -> usize {
+        let mut wanted: std::collections::BTreeSet<String> = self
+            .items
+            .values()
+            .filter_map(|i| i.model_path.clone())
+            .chain(
+                self.spawner_setups
+                    .values()
+                    .filter_map(|s| template_model(&s.template)),
+            )
+            .collect();
+        wanted.retain(|path| !self.item_hulls.contains_key(path));
+        let read = |path: &str| vfs.read(&VfsPath::new(path).ok()?).ok();
+        for path in wanted {
+            if let Some(hull) = read(&path).and_then(|bytes| Hull::from_model(&bytes, &read)) {
+                self.item_hulls.insert(path, hull);
+            }
+        }
+        for item in self.items.values_mut() {
+            if let Some(hull) = item
+                .model_path
+                .as_ref()
+                .and_then(|p| self.item_hulls.get(p))
+            {
+                item.hull = *hull;
+            }
+        }
+        self.item_hulls.len()
+    }
+}

@@ -49,12 +49,83 @@
 //! counts".
 //!
 //! **Shapes**: an area is the detector's own primitive ([`AreaShape`]: sphere, box, cylinder or
-//! capsule, turned with the detector), tested against the toucher's position.
+//! capsule, turned with the detector). The original's touch is a contact between that hull and the
+//! toucher's: the player is tested with its own hull ([`crate::player_hull`], a capsule 1 m across
+//! standing on the feet), so a volume that starts above the ground is entered by walking under
+//! it. A puppet is tested with its model's hull ([`Toucher::puppet`]; a hull wider than it is
+//! tall is a ball of its radius round its middle, **simplification**).
 
 use std::collections::BTreeMap;
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_sim::{Audience, BusConfig, EntityId, EventBus, due_tick_after};
+
+use crate::player_hull::{PLAYER_HULL_RADIUS, PlayerHull};
+
+/// How many times [`TriggerArea::touches`] narrows down the point of a toucher's axis nearest to
+/// the volume (each takes a third off: 32 of them leave less than a millionth of its length).
+const NEAREST_STEPS: usize = 32;
+
+/// One thing that may touch a trigger area this tick: everything within `radius` of the line
+/// between the two ends of `axis` (equal ends and no radius: a point).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Toucher {
+    /// Whose it is.
+    pub entity: EntityId,
+    /// The ends of the capsule's straight part.
+    pub axis: (Vec3, Vec3),
+    /// The capsule's radius.
+    pub radius: f32,
+    /// Whether it is a player (a `players_only` area tests nothing else).
+    pub is_player: bool,
+}
+
+impl Toucher {
+    /// The one point `at`.
+    #[must_use]
+    pub const fn point(entity: EntityId, at: Vec3, is_player: bool) -> Self {
+        Self {
+            entity,
+            axis: (at, at),
+            radius: 0.0,
+            is_player,
+        }
+    }
+
+    /// A puppet's hull: the upright capsule `hull` on a puppet whose feet are at `feet`.
+    #[must_use]
+    pub fn puppet(entity: EntityId, hull: &crate::hull::Hull, feet: Vec3) -> Self {
+        let middle = (hull.bottom + hull.top) * 0.5;
+        let half = ((hull.top - hull.bottom) * 0.5 - hull.radius).max(0.0);
+        Self {
+            entity,
+            axis: (
+                feet + Vec3::Y * (middle - half),
+                feet + Vec3::Y * (middle + half),
+            ),
+            radius: hull.radius.max(0.0),
+            is_player: false,
+        }
+    }
+
+    /// A player's hull.
+    #[must_use]
+    pub fn player(entity: EntityId, hull: &PlayerHull) -> Self {
+        Self {
+            entity,
+            axis: hull.axis(),
+            radius: PLAYER_HULL_RADIUS,
+            is_player: true,
+        }
+    }
+}
+
+impl From<(EntityId, Vec3, bool)> for Toucher {
+    /// `(entity, point, is_player)`.
+    fn from((entity, at, is_player): (EntityId, Vec3, bool)) -> Self {
+        Self::point(entity, at, is_player)
+    }
+}
 
 /// The gameplay event vocabulary this slice delivers (module docs).
 #[derive(Clone, Debug, PartialEq)]
@@ -239,9 +310,69 @@ impl TriggerArea {
     }
 }
 
+impl TriggerArea {
+    /// How far `point` is from the volume, metres: nothing inside it.
+    #[must_use]
+    pub fn distance_to(&self, point: Vec3) -> f32 {
+        let d = point - self.position;
+        match self.shape {
+            AreaShape::Sphere => (d.length() - self.radius).max(0.0),
+            AreaShape::Box {
+                half_extents,
+                rotation,
+            } => {
+                let l = rotation.inverse() * d;
+                (l - l.clamp(-half_extents, half_extents)).length()
+            }
+            AreaShape::Cylinder {
+                radius,
+                half_height,
+                capsule,
+                rotation,
+            } => {
+                let l = rotation.inverse() * d;
+                if capsule {
+                    let axis = Vec3::new(0.0, l.y.clamp(-half_height, half_height), 0.0);
+                    ((l - axis).length() - radius).max(0.0)
+                } else {
+                    let radial = (l.x.hypot(l.z) - radius).max(0.0);
+                    let along = (l.y.abs() - half_height).max(0.0);
+                    radial.hypot(along)
+                }
+            }
+        }
+    }
+
+    /// Whether `toucher`'s capsule (a point: [`Self::contains`]) touches the volume.
+    #[must_use]
+    pub fn touches(&self, toucher: &Toucher) -> bool {
+        let (a, b) = toucher.axis;
+        if a == b && toucher.radius <= 0.0 {
+            return self.contains(a);
+        }
+        // Too far off to touch, whatever the shape.
+        let reach = self.radius + toucher.radius + (b - a).length() * 0.5;
+        if (a.lerp(b, 0.5) - self.position).length_squared() > reach * reach {
+            return false;
+        }
+        // Every shape is convex, so the distance to it falls and then rises along the axis.
+        let (mut low, mut high) = (0.0_f32, 1.0_f32);
+        for _ in 0..NEAREST_STEPS {
+            let third = (high - low) / 3.0;
+            let (first, second) = (low + third, high - third);
+            if self.distance_to(a.lerp(b, first)) <= self.distance_to(a.lerp(b, second)) {
+                high = second;
+            } else {
+                low = first;
+            }
+        }
+        self.distance_to(a.lerp(b, (low + high) * 0.5)) <= toucher.radius
+    }
+}
+
 /// A detector with no recorded primitive (module docs on [`TriggerArea::radius`]): the provisional
 /// constant, matching the magnitude of this crate's other stand-in trigger radii
-/// (`crate::entities::LEVEL_EXIT_RADIUS`, `crate::items::ITEM_PICKUP_RADIUS`).
+/// (`crate::entities::LEVEL_EXIT_RADIUS`, `crate::entities::PUPPET_COLLIDER_RADIUS`).
 pub const DEFAULT_TRIGGER_RADIUS: f32 = 1.5;
 
 impl TriggerArea {
@@ -275,7 +406,13 @@ impl TriggerArea {
 /// player (module docs), a caller passes `None` for the common case, so this only actually
 /// changes anything when the point is inside.
 pub fn enter_point(area: &mut TriggerArea, point: Vec3, activator: Option<EntityId>) -> bool {
-    if area.custom || !area.contains(point) {
+    let inside = area.contains(point);
+    enter(area, inside, activator)
+}
+
+/// [`enter_point`] once it is known whether the toucher is `inside`.
+fn enter(area: &mut TriggerArea, inside: bool, activator: Option<EntityId>) -> bool {
+    if area.custom || !inside {
         return false;
     }
     area.last_activator = activator;
@@ -489,25 +626,46 @@ impl TriggerRouter {
     }
 
     /// One tick: advance the clock by `dt` seconds at `tick_hz` ticks per second, test every
-    /// normal-mode area's entry against every one of `touchers` — `(id, point, is_player)`, in
-    /// the order given — skipping a non-player toucher entirely on a `players_only` area (module
+    /// normal-mode area's entry against every one of `touchers` — [`Toucher`]s, in
+    /// the order given — and every custom-mode area against those registered with it
+    /// (`"CustomDetection"`), skipping a non-player toucher entirely on a `players_only` area (module
     /// docs), raise `"Activated"` and a [`GameEvent::Trigger`] (with `source` the toucher that
     /// actually activated it) for each newly-activated one, then deliver everything due
     /// (including any delayed send scheduled earlier, module docs on determinism).
-    pub fn think(
+    pub fn think<T: Copy + Into<Toucher>>(
         &mut self,
         dt: f32,
         tick_hz: u32,
-        touchers: &[(EntityId, Vec3, bool)],
+        touchers: &[T],
     ) -> TriggerTickReport {
         self.tick = due_tick_after(self.tick, dt.max(0.0), tick_hz.max(1));
         let mut newly_activated = 0;
         for (&id, area) in &mut self.areas {
-            for &(toucher, point, is_player) in touchers {
-                if area.players_only && !is_player {
+            for &toucher in touchers {
+                let toucher: Toucher = toucher.into();
+                // T09-142: a custom-mode area is touched by the entities a script registered
+                // with it, whatever `ep_bPlayersOnly` says, each once.
+                if area.custom {
+                    if area.registered.contains(&toucher.entity)
+                        && area.touches(&toucher)
+                        && touch_custom(area, toucher.entity)
+                    {
+                        self.bus.emit(
+                            GameEvent::Named {
+                                name: "CustomDetection".to_string(),
+                                object: Some(id),
+                            },
+                            Audience::Local,
+                        );
+                    }
                     continue;
                 }
-                if enter_point(area, point, Some(toucher)) {
+                if area.players_only && !toucher.is_player {
+                    continue;
+                }
+                let inside = area.touches(&toucher);
+                let toucher = toucher.entity;
+                if enter(area, inside, Some(toucher)) {
                     newly_activated += 1;
                     if let Some(target) = area.target {
                         self.bus.emit(
@@ -541,6 +699,52 @@ mod tests {
 
     fn eid(i: u32) -> EntityId {
         EntityId::new(i, 0)
+    }
+
+    #[test]
+    fn a_custom_area_detects_a_registered_toucher_that_walks_in_once() {
+        let mut router = TriggerRouter::new();
+        let mut area = TriggerArea::new(Vec3::ZERO, 2.0);
+        area.custom = true;
+        area.players_only = true;
+        router.add_area(eid(9), area);
+        let named = |report: &TriggerTickReport| {
+            report
+                .delivered
+                .iter()
+                .filter(|e| matches!(e, GameEvent::Named { name, .. } if name == "CustomDetection"))
+                .count()
+        };
+        let inside = [(eid(1), Vec3::ZERO, false)];
+        assert_eq!(named(&router.think(0.1, 60, &inside)), 0, "not registered");
+        router.register_custom(eid(9), eid(1));
+        let outside = [(eid(1), Vec3::new(9.0, 0.0, 0.0), false)];
+        assert_eq!(named(&router.think(0.1, 60, &outside)), 0);
+        assert_eq!(named(&router.think(0.1, 60, &inside)), 1);
+        assert_eq!(named(&router.think(0.1, 60, &inside)), 0, "removed");
+        assert_eq!(router.area(eid(9)).unwrap().last_activator, Some(eid(1)));
+    }
+
+    #[test]
+    fn a_puppet_enters_an_area_with_its_hull_not_only_its_feet() {
+        // A ball of 1 m round a point 2.5 m up.
+        let mut area = TriggerArea::new(Vec3::new(0.0, 2.5, 0.0), 1.0);
+        let hull = crate::hull::Hull {
+            radius: 0.5,
+            bottom: 0.0,
+            top: 2.0,
+        };
+        assert!(!area.contains(Vec3::ZERO));
+        assert!(area.touches(&Toucher::puppet(eid(1), &hull, Vec3::ZERO)));
+        assert!(!area.touches(&Toucher::puppet(eid(1), &hull, Vec3::new(2.0, 0.0, 0.0))));
+        // A hull wider than tall reaches sideways by its radius.
+        let wide = crate::hull::Hull {
+            radius: 1.4,
+            bottom: 0.0,
+            top: 2.0,
+        };
+        area = TriggerArea::new(Vec3::new(2.3, 1.0, 0.0), 1.0);
+        assert!(area.touches(&Toucher::puppet(eid(1), &wide, Vec3::ZERO)));
     }
 
     // ---- pure trigger-area logic -----------------------------------------------------------
@@ -595,6 +799,38 @@ mod tests {
             AreaShape::from_primitive(1, [1.0, 0.0, 1.0], Quat::IDENTITY).is_none(),
             "a flat box is no volume"
         );
+    }
+
+    #[test]
+    fn a_player_s_hull_enters_what_its_feet_do_not() {
+        let player =
+            |x: f32| Toucher::player(eid(0), &PlayerHull::standing(Vec3::new(x, 0.0, 0.0)));
+        // A box 2 m wide and 1 m high whose lowest face is 1.5 m above the ground.
+        let mut area = TriggerArea::new(Vec3::new(0.0, 2.0, 0.0), 1.0);
+        (area.shape, area.radius) =
+            AreaShape::from_primitive(1, [2.0, 1.0, 2.0], Quat::IDENTITY).unwrap();
+        assert!(!area.contains(Vec3::ZERO));
+        assert!(area.touches(&player(0.0)), "walked under");
+        // Half a metre of body beside its face, no more.
+        assert!(area.touches(&player(1.49)));
+        assert!(!area.touches(&player(1.51)));
+        // Above the head (2.2 m) nothing.
+        area.position.y = 2.8;
+        assert!(!area.touches(&player(0.0)));
+        // A ball and a capsule on the ground beside the player.
+        for kind in [0, 2, 3] {
+            let mut area = TriggerArea::new(Vec3::new(0.0, 1.0, 0.0), 1.0);
+            (area.shape, area.radius) =
+                AreaShape::from_primitive(kind, [2.0, 2.0, 0.0], Quat::IDENTITY).unwrap();
+            assert!(area.touches(&player(1.49)), "{kind}");
+            assert!(!area.touches(&player(1.51)), "{kind}");
+        }
+        // A point toucher (a puppet) is still its one point.
+        let mut area = TriggerArea::new(Vec3::ZERO, 1.0);
+        assert!(area.touches(&Toucher::point(eid(1), Vec3::new(0.9, 0.0, 0.0), false)));
+        assert!(!area.touches(&Toucher::point(eid(1), Vec3::new(1.1, 0.0, 0.0), false)));
+        area.custom = true;
+        assert!(!enter_point(&mut area, Vec3::ZERO, None));
     }
 
     #[test]

@@ -28,11 +28,18 @@
 //! [`crate::player::PlayerVitals::is_alive`] is false, matching this exactly (**high**: a direct
 //! reading, not an inference).
 //!
-//! **Touch radius** ([`ITEM_PICKUP_RADIUS`]): the original tests a real hull-vs-hull overlap
-//! (`OnHullTouched`), which this slice does not reproduce (no item collision hull is read from any
-//! model). **Provisional**, like `crate::entities::PUPPET_COLLIDER_RADIUS`: a flat sphere around
-//! the player's own position, generous enough to cover a walking player's collision radius plus a
-//! small item model, not a measured number.
+//! **Touch** ([`touches_item`]): the original's touch is a contact between the item's hull and
+//! the player's. An item's hull is the one of its model's default mechanism: for every class
+//! item (health, armour, ammunition, weapons, treasure, power-ups, the extra life) a ball 2 m
+//! across whose centre is **1 m above the item's origin** ([`STANDARD_ITEM_HULL`]; high, checked
+//! by `tests/item_pickups.rs`), while a generic story item shows the model its record names,
+//! whose hull may be a narrower capsule (a key, a coin) or something else:
+//! [`crate::entities::GameplayWorld::resolve_item_hulls`] reads it from the file, and an item
+//! whose model was not read keeps the standard ball. The player's hull is a capsule on its feet
+//! ([`crate::player_hull`]). So an item lying on the floor is taken by walking within 1.5 m of
+//! it, and one in the air up to the player's own height above the floor. An item with gravity
+//! (`en_bNoGravity` 0) falls to the floor from where it was placed or made, and a spawner's
+//! launcher throws it ([`crate::free_body`]); the hull goes with it.
 //!
 //! **Score** ([`try_apply`]'s own return): `item-classes.md` section 5 rule 7's table (ammunition
 //! 5, power-up 50, weapon pickup 100, extra life 1,000, health/armour/treasure their own amount,
@@ -61,15 +68,25 @@
 //! `CGenericItemEntity`) are likewise only counted — what a key unlocks is level-script
 //! territory, still open.
 
-use ss2_core::math::Vec3;
+use ss2_core::math::{Mat4, Vec3};
 
+use crate::hull::Hull;
 use crate::player::{MAX_ARMOR, MAX_HEALTH, PlayerVitals};
+use crate::player_hull::PlayerHull;
 use crate::weapon_data::{AmmoKind, ammo_cap};
 use crate::weapon_switch::PlayerWeapons;
 
-/// Provisional (module docs): the player is close enough to touch an item within this radius of
-/// its own placement.
-pub const ITEM_PICKUP_RADIUS: f32 = 1.0;
+/// The pickup hull of every class item's model (module docs): a ball of radius 1 m round the
+/// point 1 m above the origin, as the box [`Hull`] states it.
+pub const STANDARD_ITEM_HULL: Hull = Hull {
+    radius: 1.0,
+    bottom: 0.0,
+    top: 2.0,
+};
+
+/// How many times [`touches_item`] narrows down the point of a long hull nearest to the player
+/// (each takes a third off).
+const NEAREST_STEPS: usize = 32;
 
 /// `item-classes.md` section 5 rule 7: an ammunition pickup's own score.
 const AMMO_SCORE: u32 = 5;
@@ -505,13 +522,38 @@ pub fn try_apply(
     Some(PickedUp { effect, score })
 }
 
-/// Squared-distance touch test (module docs: a provisional sphere, not a real hull overlap).
+/// The two ends of the straight part of `hull` on an item placed by `model_transform`: the
+/// hull is everything within its radius of the line between them (one point: a ball).
 #[must_use]
-pub(crate) fn within_pickup_radius(item_position: Vec3, player_position: Vec3) -> bool {
-    if !item_position.is_finite() || !player_position.is_finite() {
+pub fn item_hull_axis(model_transform: Mat4, hull: &Hull) -> (Vec3, Vec3) {
+    let middle = (hull.bottom + hull.top) * 0.5;
+    let half = ((hull.top - hull.bottom) * 0.5 - hull.radius).max(0.0);
+    let at = |height: f32| model_transform.transform_point3(Vec3::Y * height);
+    (at(middle - half), at(middle + half))
+}
+
+/// Whether `player`'s hull touches the pickup hull of an item placed by `model_transform`
+/// (module docs).
+#[must_use]
+pub fn touches_item(model_transform: Mat4, hull: &Hull, player: &PlayerHull) -> bool {
+    let (a, b) = item_hull_axis(model_transform, hull);
+    if !(a.is_finite() && b.is_finite()) {
         return false;
     }
-    (item_position - player_position).length_squared() <= ITEM_PICKUP_RADIUS * ITEM_PICKUP_RADIUS
+    // The distance to the player's axis (a convex body) falls and then rises along the item's.
+    let (mut low, mut high) = (0.0_f32, 1.0_f32);
+    if a != b {
+        for _ in 0..NEAREST_STEPS {
+            let third = (high - low) / 3.0;
+            let (first, second) = (low + third, high - third);
+            if player.axis_distance(a.lerp(b, first)) <= player.axis_distance(a.lerp(b, second)) {
+                high = second;
+            } else {
+                low = first;
+            }
+        }
+    }
+    player.touches_sphere(a.lerp(b, (low + high) * 0.5), hull.radius)
 }
 
 #[cfg(test)]
