@@ -299,7 +299,15 @@ fn every_item_of_the_campaign_comes_to_rest_where_a_standing_player_takes_it() {
             .collect();
         if !near.is_empty() {
             blast_props(&mut world, &near);
-            physics.set_dynamic(world.colliders());
+            // The platforms the blasts let go swing down while the items fall (T09-145).
+            for _ in 0..600 {
+                let swung = world.swing_hanging(DT);
+                physics.set_dynamic(world.colliders());
+                world.step_items(&physics, DT);
+                if !swung {
+                    break;
+                }
+            }
             world.settle_items(&physics, 60.0);
         }
         let all: Vec<(ItemRuntime, ItemEffect)> = world

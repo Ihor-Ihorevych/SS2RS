@@ -1,19 +1,69 @@
 //! The roster of placed props (T09-084, [`crate::props`] module docs): `SPropEntity` crates and
 //! barrels that have health from their model, take damage, break, fire their death spawner and
-//! leave the shot collision and the draw when they are gone.
+//! leave the collision and the draw when they are gone. Their collision is their mechanism's
+//! hulls ([`crate::prop_hulls`], T09-145); the hanging platforms are let go by a hit
+//! ([`crate::hanging`], a stand-in).
 
 use ss2_core::math::{Mat4, Quat, Vec3};
-use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, Shape};
+use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId};
 use ss2_physics::spatial::Layers;
-use ss2_sim::{EntityId, MemberKey, Record, RecordValue};
-use ss2_vfs::Vfs;
+use ss2_sim::{EntityId, MemberKey, Record, RecordValue, SpawnReport};
+use ss2_vfs::{Vfs, VfsPath};
 
 use super::GameplayWorld;
+use crate::hanging::{Brace, Swing};
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::play::PLAYER_TARGET;
-use crate::projectile::{DamageHit, DamageTarget, TargetId};
-use crate::props::{self, Accumulator, Custom, Placed, Substitute};
+use crate::projectile::{DamageHit, DamageTarget, DamageType, TargetId};
+use crate::prop_hulls::{self, DEFAULT_MECHANISM, NoHull, PlacedHull, PropMechanism};
+use crate::props::{self, Accumulator, Custom, Substitute};
 use crate::spawn_shapes::Placement;
+
+/// The layers of a hull the original can move: shots and blasts meet it.
+const MOVABLE_LAYERS: Layers = Layers::BODY;
+/// The layers of a hull of a fixed part: the walking player is stopped by it too. (A hull with a
+/// body blocks the player in the original as well and is pushed by it: T09-124.)
+const FIXED_LAYERS: Layers = Layers(Layers::BODY.0 | Layers::PLATFORM.0);
+
+/// A tie of the level between two things, one of them a prop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PropJoint {
+    /// One end; `None`: the world.
+    pub a: Option<EntityId>,
+    /// The other end; `None`: the world.
+    pub b: Option<EntityId>,
+    /// Where the joint is.
+    pub anchor: Vec3,
+    /// A motor of the level drives [`Self::a`].
+    pub motor: bool,
+}
+
+/// A prop's hanging slab (module docs of [`crate::hanging`]).
+#[derive(Clone, Debug)]
+struct Hanging {
+    /// The name of the model's bone the slab moves.
+    bone: String,
+    swing: Swing,
+}
+
+/// Where a joint entity's record puts the joint: its placement member, else its placement.
+fn joint_place(record: &Record) -> Vec3 {
+    if let Some(RecordValue::Struct(members)) =
+        record.find(&MemberKey::named("CTestJointEntity", "7"))
+        && let Some(RecordValue::Struct(at)) = members.get(1).map(|m| &m.value)
+    {
+        let part = |i: usize| match at.get(i).map(|m| &m.value) {
+            Some(RecordValue::Float(v)) => Some(*v as f32),
+            _ => None,
+        };
+        if let (Some(x), Some(y), Some(z)) = (part(0), part(1), part(2)) {
+            return Vec3::new(x, y, z);
+        }
+    }
+    record
+        .placement
+        .map_or(Vec3::ZERO, |t| Vec3::from_array(t.translation))
+}
 
 /// One placed prop (module docs).
 #[derive(Clone, Debug)]
@@ -34,8 +84,12 @@ pub struct PropRuntime {
     /// The model it shows now: its own, then a substitute after a break; `None` when the record
     /// names none.
     pub model_path: Option<String>,
-    /// Model-to-world, with the stretch.
+    /// Model-to-world, with the stretch (a stick that has swung with its platform included).
     pub model_transform: Mat4,
+    /// Model-to-world where the level put the prop.
+    rest_transform: Mat4,
+    /// The mechanism template its record names.
+    pub mechanism: String,
     /// The damage sum ([`crate::props::Accumulator`]).
     pub accumulator: Accumulator,
     /// The prop is gone (hidden, no collision): its last phase broke.
@@ -43,8 +97,16 @@ pub struct PropRuntime {
     /// A hit broke it and [`GameplayWorld::sync_deaths`] has not yet made the break: whether
     /// every remaining phase goes at once.
     pending_break: Option<bool>,
-    /// The collision box of the model it shows now (module docs, stand-ins).
-    collider: Option<Placed>,
+    /// The hulls of the model it shows now, where they are ([`crate::prop_hulls`]).
+    hulls: Vec<PlacedHull>,
+    /// The same, where the level put the prop.
+    rest_hulls: Vec<PlacedHull>,
+    /// Its slab, when it is a hanging platform.
+    hanging: Option<Hanging>,
+    /// The platform it is the stick of, and how it is tied to it.
+    brace: Option<(EntityId, Brace)>,
+    /// A hit that bears on a platform has met it since the last [`GameplayWorld::sync_deaths`].
+    struck: bool,
     /// What the model it shows now says about taking damage; `None` for a model that does not
     /// read or has no destruction data (the prop is then unhurtable).
     custom: Option<Custom>,
@@ -61,6 +123,53 @@ impl PropRuntime {
     #[must_use]
     pub fn break_pending(&self) -> bool {
         self.pending_break.is_some()
+    }
+
+    /// The hulls it collides with, where they are now; none for a model without the mechanism it
+    /// names.
+    #[must_use]
+    pub fn hulls(&self) -> &[PlacedHull] {
+        &self.hulls
+    }
+
+    /// The swing of a hanging platform's slab ([`crate::hanging`]).
+    #[must_use]
+    pub fn swing(&self) -> Option<&Swing> {
+        self.hanging.as_ref().map(|h| &h.swing)
+    }
+
+    /// The platform this prop is the stick of.
+    #[must_use]
+    pub fn braces(&self) -> Option<EntityId> {
+        self.brace.map(|(platform, _)| platform)
+    }
+
+    /// For a platform whose slab has swung: the name of the bone of its model that the slab is
+    /// drawn with, and that part's model-to-world. The rest of the model stays at
+    /// [`Self::model_transform`].
+    #[must_use]
+    pub fn swung_part(&self) -> Option<(&str, Mat4)> {
+        let h = self.hanging.as_ref()?;
+        (h.swing.angle() > 0.0).then(|| (h.bone.as_str(), h.swing.motion() * self.model_transform))
+    }
+
+    /// Whether `hit` meets the hanging slab rather than the fixed bracket: a blast does, any
+    /// other hit by the part its point is nearer to.
+    fn meets_slab(&self, hit: &DamageHit) -> bool {
+        if matches!(
+            hit.damage_type,
+            DamageType::Explosion | DamageType::Shockwave
+        ) {
+            return true;
+        }
+        let nearest = |hinged: bool| {
+            self.hulls
+                .iter()
+                .filter(|h| h.hinged == hinged)
+                .map(|h| h.distance(hit.point))
+                .fold(f32::MAX, f32::min)
+        };
+        nearest(true) <= nearest(false)
     }
 }
 
@@ -81,8 +190,9 @@ fn float(record: &Record, owner: &str, name: &str) -> Option<f32> {
 
 impl GameplayWorld {
     /// Register every live placed prop of `records` (a spawner's template props are dormant:
-    /// [`Self::dormant_prop_templates`]).
-    pub(super) fn register_props(&mut self, records: &[Record], report: &ss2_sim::SpawnReport) {
+    /// [`Self::dormant_prop_templates`]) and the level's ties between them.
+    pub(super) fn register_props(&mut self, records: &[Record], report: &SpawnReport) {
+        self.collect_prop_joints(records, report);
         for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
             let Some(id) = id else { continue };
             if !record.members.iter().any(|m| m.owner == "SPropEntity")
@@ -113,6 +223,11 @@ impl GameplayWorld {
         };
         let model_path =
             text(record, "SPropEntity", "200").or_else(|| text(record, "SPropProperties", "2"));
+        let mechanism = text(record, "SPropEntity", "7")
+            .or_else(|| text(record, "SPropProperties", "10"))
+            .unwrap_or_else(|| DEFAULT_MECHANISM.to_string());
+        let model_transform =
+            Mat4::from_scale_rotation_translation(Vec3::splat(stretch), rotation, position);
         let mut prop = PropRuntime {
             entity: id,
             target_id: TargetId(id.to_u64() + 1),
@@ -122,62 +237,264 @@ impl GameplayWorld {
             rotation,
             stretch,
             model_path,
-            model_transform: Mat4::from_scale_rotation_translation(
-                Vec3::splat(stretch),
-                rotation,
-                position,
-            ),
+            model_transform,
+            rest_transform: model_transform,
+            mechanism,
             accumulator: Accumulator::FRESH,
             destroyed: false,
             pending_break: None,
-            collider: None,
+            hulls: Vec::new(),
+            rest_hulls: Vec::new(),
+            hanging: None,
+            brace: None,
+            struck: false,
             custom: None,
         };
         self.fit_prop(&mut prop);
         Some(prop)
     }
 
-    /// The box and the health of the model the prop shows now, once its destruction data is
-    /// known.
+    /// The hulls and the health of the model the prop shows now, once its model has been read.
     fn fit_prop(&self, prop: &mut PropRuntime) {
         let data = prop
             .model_path
             .as_ref()
             .and_then(|p| self.prop_models.get(p))
             .and_then(Option::as_ref);
-        prop.collider = data
-            .map(|d| Placed::collider(d.min, d.max, prop.rotation, prop.position, prop.stretch));
         prop.custom = data.and_then(|d| d.custom.clone());
+        prop.rest_hulls = match self.mechanism_of(prop) {
+            Some(Ok(m)) => m
+                .hulls
+                .iter()
+                .map(|h| h.place(prop.position, prop.rotation, prop.stretch))
+                .collect(),
+            _ => Vec::new(),
+        };
+        prop.hulls.clone_from(&prop.rest_hulls);
     }
 
-    /// Read the destruction data of every model the props show (and of the substitutes they turn
-    /// into) from `vfs`: health, body type, substitute and bounding box. Called by
-    /// [`Self::resolve_enemy_attacks`]; props whose model does not read stay unhurtable and
-    /// without a collider. Returns how many distinct models read.
-    pub(super) fn resolve_props(&mut self, vfs: &dyn Vfs) -> usize {
-        let mut wanted: Vec<String> = self
-            .props
-            .values()
-            .filter_map(|p| p.model_path.clone())
-            // A spawner's prop template shows its model once it is made.
-            .chain(self.spawner_setups.values().filter_map(|s| {
-                text(&s.template, "SPropEntity", "200")
-                    .or_else(|| text(&s.template, "SPropProperties", "2"))
-            }))
+    fn mechanism_of(&self, prop: &PropRuntime) -> Option<Result<&PropMechanism, NoHull>> {
+        let key = (prop.model_path.clone()?, prop.mechanism.clone());
+        self.prop_mechanisms
+            .get(&key)
+            .map(|m| m.as_ref().map_err(|&e| e))
+    }
+
+    /// What the mechanism of the model prop `id` shows gave: its template, or why there is none.
+    /// `None` before [`Self::resolve_props`] and for a prop whose record names no model.
+    #[must_use]
+    pub fn prop_mechanism(&self, id: EntityId) -> Option<Result<&PropMechanism, NoHull>> {
+        self.mechanism_of(self.props.get(&id)?)
+    }
+
+    /// The level's ties that name something by record: the test joints (which are what ties the
+    /// sticks to the hanging platforms) and the motor entities.
+    fn collect_prop_joints(&mut self, records: &[Record], report: &SpawnReport) {
+        let ids: std::collections::BTreeMap<u32, EntityId> = records
+            .iter()
+            .zip(&report.entities)
+            .filter_map(|(r, &(_, id))| Some((r.id, id?)))
             .collect();
-        let mut read = 0;
-        while let Some(path) = wanted.pop() {
-            if self.prop_models.contains_key(&path) {
+        let end = |record: &Record, owner: &str, name: &str| match record
+            .find(&MemberKey::named(owner, name))
+        {
+            Some(RecordValue::Ref(Some(to))) => ids.get(to).copied(),
+            _ => None,
+        };
+        for record in records {
+            let has = |owner: &str| record.members.iter().any(|m| m.owner == owner);
+            let joint = if has("CTestJointEntity") {
+                PropJoint {
+                    a: end(record, "CTestJointEntity", "3"),
+                    b: end(record, "CTestJointEntity", "5"),
+                    anchor: joint_place(record),
+                    motor: false,
+                }
+            } else if has("CGenericMotorEntity") {
+                PropJoint {
+                    a: end(record, "CGenericMotorEntity", "3"),
+                    b: None,
+                    anchor: Vec3::ZERO,
+                    motor: true,
+                }
+            } else {
                 continue;
+            };
+            if joint.a.is_some() || joint.b.is_some() {
+                self.prop_joints.push(joint);
             }
-            let data = props::read_path(vfs, &path);
-            if let Some(d) = &data {
-                read += 1;
-                if let Substitute::Model(next) = &d.substitute {
-                    wanted.push(next.clone());
+        }
+    }
+
+    /// Set up the swing of every prop whose mechanism is the hanging shape and that the level
+    /// neither ties to the world nor drives, and the sticks tied to them ([`crate::hanging`]).
+    fn hang_props(&mut self) {
+        let ids: Vec<EntityId> = self.props.keys().copied().collect();
+        for id in ids {
+            let Some(prop) = self.props.get(&id) else {
+                continue;
+            };
+            let Some(Ok(mechanism)) = self.mechanism_of(prop) else {
+                continue;
+            };
+            let Some(hinge) = &mechanism.hinge else {
+                continue;
+            };
+            let held = self.prop_joints.iter().any(|j| {
+                (j.a == Some(id) || j.b == Some(id)) && (j.motor || j.a.is_none() || j.b.is_none())
+            });
+            // The slab: the largest hull on the hinge.
+            let size = |h: &PlacedHull| {
+                let half = h.bounds().half_extents();
+                half.x * half.y * half.z
+            };
+            let slab = prop
+                .rest_hulls
+                .iter()
+                .filter(|h| h.hinged)
+                .max_by(|a, b| size(a).total_cmp(&size(b)));
+            let Some(slab) = slab.filter(|_| !held) else {
+                continue;
+            };
+            let Some(swing) = Swing::new(
+                prop.position + prop.rotation * (hinge.pivot * prop.stretch),
+                prop.rotation * hinge.axis,
+                hinge.max,
+                slab,
+            ) else {
+                continue;
+            };
+            let hanging = Hanging {
+                bone: hinge.part.clone(),
+                swing,
+            };
+            let sticks: Vec<(EntityId, Brace)> = self
+                .prop_joints
+                .iter()
+                .filter_map(|j| {
+                    let other = match (j.a, j.b) {
+                        (Some(a), Some(b)) if a == id => b,
+                        (Some(a), Some(b)) if b == id => a,
+                        _ => return None,
+                    };
+                    let stick = self.props.get(&other)?;
+                    let middle = prop_hulls::bounds_of(&stick.rest_hulls)?.center();
+                    Some((other, Brace::new(j.anchor, middle)?))
+                })
+                .collect();
+            if let Some(prop) = self.props.get_mut(&id) {
+                prop.hanging = Some(hanging);
+            }
+            for (stick, brace) in sticks {
+                if let Some(prop) = self.props.get_mut(&stick) {
+                    prop.brace = Some((id, brace));
                 }
             }
-            self.prop_models.insert(path, data);
+        }
+    }
+
+    /// Let go of every platform whose slab or stick a hit has met, or whose stick is gone.
+    fn release_hanging(&mut self) {
+        let mut release = Vec::new();
+        for (&id, prop) in &mut self.props {
+            if prop.struck && prop.hanging.is_some() {
+                release.push(id);
+            }
+            if (prop.struck || prop.destroyed)
+                && let Some((platform, _)) = prop.brace
+            {
+                release.push(platform);
+            }
+            prop.struck = false;
+        }
+        for id in release {
+            if let Some(h) = self.props.get_mut(&id).and_then(|p| p.hanging.as_mut()) {
+                h.swing.release();
+            }
+        }
+    }
+
+    /// Swing the released platforms and their sticks on by `dt` seconds under the level's
+    /// gravity ([`crate::hanging`]; part of [`Self::think_mechanisms`]). Returns whether anything
+    /// moved.
+    pub fn swing_hanging(&mut self, dt: f32) -> bool {
+        self.release_hanging();
+        let gravity = self.gravity;
+        let mut moved = std::collections::BTreeMap::new();
+        for (&id, prop) in &mut self.props {
+            let Some(h) = &mut prop.hanging else {
+                continue;
+            };
+            if prop.destroyed || !h.swing.tick(dt, gravity) {
+                continue;
+            }
+            prop.hulls = prop
+                .rest_hulls
+                .iter()
+                .map(|r| if r.hinged { h.swing.carry(r) } else { *r })
+                .collect();
+            moved.insert(id, h.swing);
+        }
+        if moved.is_empty() {
+            return false;
+        }
+        for prop in self.props.values_mut() {
+            if let Some((platform, brace)) = prop.brace
+                && let Some(swing) = moved.get(&platform)
+            {
+                prop.hulls = prop
+                    .rest_hulls
+                    .iter()
+                    .map(|r| brace.carry(swing, r))
+                    .collect();
+                prop.model_transform = brace.motion(swing) * prop.rest_transform;
+            }
+        }
+        self.props_revision += 1;
+        true
+    }
+
+    /// Read what every model the props show (and every substitute they turn into) says about
+    /// them from `vfs`: health, body type and substitute ([`crate::props`]), and the hulls of the
+    /// mechanism the prop names ([`crate::prop_hulls`]); then hang the platforms
+    /// ([`crate::hanging`]). Called by [`Self::resolve_enemy_attacks`]; props whose model does
+    /// not read stay unhurtable and without a collider. Returns how many distinct models read.
+    pub(super) fn resolve_props(&mut self, vfs: &dyn Vfs) -> usize {
+        let mut wanted: Vec<(String, String)> = self
+            .props
+            .values()
+            .filter_map(|p| Some((p.model_path.clone()?, p.mechanism.clone())))
+            // A spawner's prop template shows its model once it is made.
+            .chain(self.spawner_setups.values().filter_map(|s| {
+                let model = text(&s.template, "SPropEntity", "200")
+                    .or_else(|| text(&s.template, "SPropProperties", "2"))?;
+                let mechanism = text(&s.template, "SPropEntity", "7")
+                    .or_else(|| text(&s.template, "SPropProperties", "10"))
+                    .unwrap_or_else(|| DEFAULT_MECHANISM.to_string());
+                Some((model, mechanism))
+            }))
+            .collect();
+        let file = |path: &str| vfs.read(&VfsPath::new(path).ok()?).ok();
+        let mut read = 0;
+        while let Some(key) = wanted.pop() {
+            if self.prop_mechanisms.contains_key(&key) {
+                continue;
+            }
+            let (path, mechanism) = (&key.0, &key.1);
+            if !self.prop_models.contains_key(path) {
+                let data = props::read_path(vfs, path);
+                read += usize::from(data.is_some());
+                self.prop_models.insert(path.clone(), data);
+            }
+            if let Some(Some(d)) = self.prop_models.get(path)
+                && let Substitute::Model(next) = &d.substitute
+            {
+                wanted.push((next.clone(), mechanism.clone()));
+            }
+            let hulls = file(path).map_or(Err(NoHull::Unreadable), |bytes| {
+                PropMechanism::read(&bytes, mechanism, &file)
+            });
+            self.prop_mechanisms.insert(key, hulls);
         }
         let ids: Vec<EntityId> = self.props.keys().copied().collect();
         for id in ids {
@@ -186,6 +503,7 @@ impl GameplayWorld {
                 self.props.insert(id, prop);
             }
         }
+        self.hang_props();
         self.props_revision += 1;
         read
     }
@@ -253,11 +571,12 @@ impl GameplayWorld {
         (self.props.len(), with_health, with_spawner)
     }
 
-    /// Age every prop's damage sum.
+    /// Age every prop's damage sum and swing the released platforms on.
     pub(super) fn tick_props(&mut self, dt: f32) {
         for prop in self.props.values_mut() {
             prop.accumulator.tick(dt);
         }
+        self.swing_hanging(dt);
     }
 
     /// Break the prop `id` as if a hit had (a script, or a recording that shows it broken):
@@ -292,17 +611,14 @@ impl GameplayWorld {
         Some(ActionOutcome::Done)
     }
 
-    /// The boxes shots and blasts hit: one per prop still there that has a model box.
+    /// The hulls of the props still there, as moving colliders; a prop's hulls share its id.
     pub(super) fn prop_colliders(&self) -> impl Iterator<Item = DynamicCollider> + '_ {
-        self.props.values().filter(|p| p.present()).filter_map(|p| {
-            let c = p.collider?;
-            Some(DynamicCollider {
+        self.props.values().filter(|p| p.present()).flat_map(|p| {
+            p.hulls.iter().map(|h| DynamicCollider {
                 id: p.collider_id,
-                layers: Layers::BODY,
-                shape: Shape::Box {
-                    half_extents: c.half_extents,
-                },
-                position: c.center,
+                layers: if h.body { MOVABLE_LAYERS } else { FIXED_LAYERS },
+                shape: h.shape(),
+                position: h.position,
                 material: PhysMaterialId::default(),
             })
         })
@@ -360,6 +676,7 @@ impl GameplayWorld {
         if made > 0 {
             self.props_revision += 1;
         }
+        self.release_hanging();
         made
     }
 }
@@ -374,13 +691,21 @@ impl DamageTarget for PropRuntime {
     }
 
     fn position(&self) -> Vec3 {
-        self.collider.map_or(self.position, |c| c.center)
+        prop_hulls::bounds_of(&self.hulls).map_or(self.position, |b| b.center())
     }
 
     /// The damage rule of [`crate::props`]; a prop is never a kill (no score, no kill count).
     fn receive_damage(&mut self, hit: DamageHit) -> bool {
         if self.destroyed {
             return false;
+        }
+        // The stand-in's release (`crate::hanging`): the original's impulse wakes the body.
+        if hit.amount > 0.0
+            && (self.brace.is_some()
+                || (self.hanging.as_ref().is_some_and(|h| !h.swing.released())
+                    && self.meets_slab(&hit)))
+        {
+            self.struck = true;
         }
         let Some(custom) = self.custom.clone() else {
             return false;

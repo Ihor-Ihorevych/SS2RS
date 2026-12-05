@@ -1,9 +1,14 @@
-use ss2_core::math::Vec3;
+use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::query::{QueryFilter, QueryWorld, SpatialQuery};
+use ss2_physics::spatial::{Layers, TriMesh};
 use ss2_sim::{EntityId, Record, RecordValue, Transform};
 
 use super::*;
+use crate::free_body::FreeBody;
+use crate::items::{STANDARD_ITEM_HULL, touches_item};
+use crate::player_hull::PlayerHull;
 use crate::projectile::DamageType;
+use crate::prop_hulls::{DEFAULT_MECHANISM, HingeTemplate, HullKind, PropMechanism, TemplateHull};
 use crate::props::{Custom, ModelDestruction};
 
 const CRATE: &str = "Models/Crate.mdl";
@@ -44,6 +49,24 @@ fn world_with(
         world
             .prop_models
             .insert((*path).to_string(), Some(d.clone()));
+        // A mechanism of one box the size of the model's box.
+        let hull = TemplateHull {
+            kind: HullKind::Box {
+                half: (d.max - d.min) * 0.5,
+            },
+            position: (d.max + d.min) * 0.5,
+            rotation: ss2_core::math::Quat::IDENTITY,
+            part: "Main".to_string(),
+            body: true,
+            hinged: false,
+        };
+        world.prop_mechanisms.insert(
+            ((*path).to_string(), DEFAULT_MECHANISM.to_string()),
+            Ok(PropMechanism {
+                hulls: vec![hull],
+                hinge: None,
+            }),
+        );
     }
     let all: Vec<EntityId> = world.props.keys().copied().collect();
     for id in all {
@@ -346,4 +369,270 @@ fn a_script_destroys_one_phase_of_a_prop_and_an_argument_takes_them_all() {
         "every phase at once"
     );
     assert_eq!(world.prop_count(), 0);
+}
+
+const PLATFORM: &str = "Models/Platform.mdl";
+const STICK: &str = "Models/Stick.mdl";
+
+fn hull(kind: HullKind, position: Vec3, rotation: Quat, part: &str, hinged: bool) -> TemplateHull {
+    TemplateHull {
+        kind,
+        position,
+        rotation,
+        part: part.to_string(),
+        body: part != "Main",
+        hinged,
+    }
+}
+
+/// A platform at (0, 10, 0): a fixed bracket on the +X side of the hinge and a slab 4 long towards
+/// -X; a stick of health 20 from the slab's free end down to a foot under the bracket, tied to the
+/// slab by `joint`.
+fn hanging_world(joint: &[Record]) -> (GameplayWorld, EntityId, EntityId) {
+    let platform =
+        prop(1, [0.0, 10.0, 0.0]).member("SPropEntity", "200", RecordValue::File(PLATFORM.into()));
+    let platform = Record {
+        members: platform
+            .members
+            .into_iter()
+            .filter(|m| !matches!(&m.value, RecordValue::File(p) if p == CRATE))
+            .collect(),
+        ..platform
+    };
+    let stick = prop(2, [-2.0, 8.0, 0.0]);
+    let stick = Record {
+        members: stick
+            .members
+            .into_iter()
+            .filter(|m| !matches!(&m.value, RecordValue::File(p) if p == CRATE))
+            .collect(),
+        ..stick
+    }
+    .member("SPropEntity", "200", RecordValue::File(STICK.into()));
+    let mut records = vec![platform, stick];
+    records.extend_from_slice(joint);
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&records);
+    let platform = report.entities[0].1.unwrap();
+    let stick = report.entities[1].1.unwrap();
+    world.set_gravity(Vec3::new(0.0, -30.0, 0.0));
+    let along = Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
+    world.prop_mechanisms.insert(
+        (PLATFORM.into(), DEFAULT_MECHANISM.into()),
+        Ok(PropMechanism {
+            hulls: vec![
+                hull(
+                    HullKind::Box {
+                        half: Vec3::new(0.4, 1.0, 1.0),
+                    },
+                    Vec3::new(0.6, 0.0, 0.0),
+                    Quat::IDENTITY,
+                    "Main",
+                    false,
+                ),
+                hull(
+                    HullKind::Box {
+                        half: Vec3::new(2.0, 0.15, 2.0),
+                    },
+                    Vec3::new(-2.0, 0.0, 0.0),
+                    Quat::IDENTITY,
+                    "Platform",
+                    true,
+                ),
+            ],
+            hinge: Some(HingeTemplate {
+                part: "Platform".into(),
+                pivot: Vec3::ZERO,
+                axis: Vec3::Z,
+                min: 0.0,
+                max: std::f32::consts::FRAC_PI_2,
+            }),
+        }),
+    );
+    world.prop_mechanisms.insert(
+        (STICK.into(), DEFAULT_MECHANISM.into()),
+        Ok(PropMechanism {
+            hulls: vec![hull(
+                HullKind::Capsule {
+                    half_length: 2.6,
+                    radius: 0.2,
+                },
+                Vec3::ZERO,
+                // Its upper end towards -X.
+                along,
+                "Stick",
+                false,
+            )],
+            hinge: None,
+        }),
+    );
+    world.prop_models.insert(PLATFORM.into(), None);
+    world
+        .prop_models
+        .insert(STICK.into(), Some(data(20, 0, Substitute::None)));
+    let all: Vec<EntityId> = world.props.keys().copied().collect();
+    for id in all {
+        let mut p = world.props.remove(&id).unwrap();
+        world.fit_prop(&mut p);
+        world.props.insert(id, p);
+    }
+    world.hang_props();
+    (world, platform, stick)
+}
+
+fn tie(a: Option<u32>, b: Option<u32>) -> Record {
+    Record {
+        placement: Some(Transform::from_translation([-3.8, 9.8, 0.0])),
+        ..Record::new(50, "CTestJointEntity")
+    }
+    .member("CTestJointEntity", "3", RecordValue::Ref(a))
+    .member("CTestJointEntity", "5", RecordValue::Ref(b))
+}
+
+fn shot_at(world: &mut GameplayWorld, id: EntityId, amount: f32, point: Vec3) {
+    for target in world.damage_targets_mut() {
+        if target.target_id() == TargetId(id.to_u64() + 1) {
+            target.receive_damage(DamageHit {
+                amount,
+                damage_type: DamageType::Piercing,
+                dealer: PLAYER_TARGET,
+                direction: Vec3::Y,
+                point,
+            });
+        }
+    }
+    world.sync_deaths();
+}
+
+fn released(world: &GameplayWorld, id: EntityId) -> bool {
+    world.prop(id).unwrap().swing().unwrap().released()
+}
+
+#[test]
+fn a_hit_on_the_slab_lets_a_hanging_platform_go_and_one_on_the_bracket_does_not() {
+    let (mut world, platform, stick) = hanging_world(&[tie(Some(2), Some(1))]);
+    assert_eq!(world.prop(stick).unwrap().braces(), Some(platform));
+    let layers: Vec<Layers> = world.colliders().iter().map(|c| c.layers).collect();
+    assert_eq!(
+        layers
+            .iter()
+            .filter(|l| l.0 & Layers::PLATFORM.0 != 0)
+            .count(),
+        1,
+        "the fixed bracket stops the walker; the slab and the stick, which have bodies, do not"
+    );
+    for _ in 0..60 {
+        world.think_mechanisms(1.0 / 60.0);
+    }
+    assert!(
+        !released(&world, platform),
+        "it holds until something hits it"
+    );
+    shot_at(&mut world, platform, 40.0, Vec3::new(1.0, 10.0, 0.0));
+    assert!(!released(&world, platform), "the bracket is fixed");
+    shot_at(&mut world, platform, 40.0, Vec3::new(-2.0, 9.85, 0.0));
+    assert!(released(&world, platform));
+    let revision = world.props_revision();
+    for _ in 0..120 {
+        world.think_mechanisms(1.0 / 60.0);
+    }
+    assert!(world.props_revision() > revision, "drawn again");
+    let p = world.prop(platform).unwrap();
+    let (bone, moved) = p.swung_part().unwrap();
+    assert_eq!(bone, "Platform");
+    // The slab's free end hangs under the hinge.
+    let end = moved.transform_point3(
+        p.model_transform
+            .inverse()
+            .transform_point3(Vec3::new(-4.0, 10.0, 0.0)),
+    );
+    assert!((end - Vec3::new(0.0, 6.0, 0.0)).length() < 1e-3, "{end}");
+    let slab = p.hulls().iter().find(|h| h.hinged).unwrap();
+    assert!((slab.position - Vec3::new(0.0, 8.0, 0.0)).length() < 1e-3);
+    // The stick hangs from that end.
+    let hanging = world.prop(stick).unwrap().hulls()[0];
+    assert!((hanging.rotation * Vec3::Y).y.abs() > 0.99, "{hanging:?}");
+}
+
+#[test]
+fn a_hit_on_the_stick_or_its_breaking_lets_the_platform_go() {
+    let (mut world, platform, stick) = hanging_world(&[tie(Some(2), Some(1))]);
+    shot_at(&mut world, stick, 5.0, Vec3::new(-2.0, 8.0, 0.0));
+    assert!(world.prop(stick).unwrap().present(), "5 does not break it");
+    assert!(released(&world, platform));
+
+    let (mut world, platform, stick) = hanging_world(&[tie(Some(2), Some(1))]);
+    world.break_prop(stick, false);
+    world.sync_deaths();
+    assert!(!world.prop(stick).unwrap().present());
+    assert!(released(&world, platform));
+    world.think_mechanisms(1.0 / 60.0);
+    assert!(world.prop(platform).unwrap().swing().unwrap().angle() > 0.0);
+}
+
+#[test]
+fn a_platform_the_level_ties_to_the_world_or_drives_is_held() {
+    let (world, platform, stick) = hanging_world(&[tie(None, Some(1))]);
+    assert!(world.prop(platform).unwrap().swing().is_none());
+    assert!(world.prop(stick).unwrap().braces().is_none());
+    let motor = Record::new(60, "CGenericMotorEntity").member(
+        "CGenericMotorEntity",
+        "3",
+        RecordValue::Ref(Some(1)),
+    );
+    let (world, platform, _) = hanging_world(&[motor]);
+    assert!(world.prop(platform).unwrap().swing().is_none());
+    let (world, platform, _) = hanging_world(&[]);
+    assert!(
+        world.prop(platform).unwrap().swing().is_some(),
+        "with no tie at all it hangs"
+    );
+}
+
+/// An item lying on the slab falls to the floor when the platform is hit, where a player standing
+/// on the floor takes it; and two runs are bit for bit the same.
+#[test]
+fn what_lies_on_a_hit_platform_falls_to_the_floor_and_can_be_taken() {
+    let run = || {
+        let (mut world, platform, _) = hanging_world(&[tie(Some(2), Some(1))]);
+        let floor = TriMesh::new(
+            &[
+                Vec3::new(-20.0, 0.0, -20.0),
+                Vec3::new(20.0, 0.0, -20.0),
+                Vec3::new(20.0, 0.0, 20.0),
+                Vec3::new(-20.0, 0.0, 20.0),
+            ],
+            &[0, 2, 1, 0, 3, 2],
+        )
+        .unwrap();
+        let mut physics = QueryWorld::new();
+        physics
+            .set_static(floor, vec![Default::default(); 2])
+            .unwrap();
+        let hull = STANDARD_ITEM_HULL;
+        let middle = Vec3::Y * ((hull.bottom + hull.top) * 0.5);
+        let mut at = Vec3::new(-2.0, 11.0, 0.0);
+        let mut body = FreeBody::new(at, false);
+        let mut step = |world: &mut GameplayWorld, at: &mut Vec3, body: &mut FreeBody| {
+            world.think_mechanisms(1.0 / 60.0);
+            physics.set_dynamic(world.colliders());
+            *at = body.step(&physics, &hull, middle, *at, 30.0, false, 1.0 / 60.0);
+        };
+        for _ in 0..120 {
+            step(&mut world, &mut at, &mut body);
+        }
+        assert!((at.y - 10.15).abs() < 0.05, "it lies on the slab: {at}");
+        let feet = |at: Vec3| PlayerHull::standing(Vec3::new(at.x, 0.0, at.z));
+        assert!(!touches_item(Mat4::from_translation(at), &hull, &feet(at)));
+        shot_at(&mut world, platform, 40.0, Vec3::new(-3.0, 9.85, 0.0));
+        let mut trace = Vec::new();
+        for _ in 0..600 {
+            step(&mut world, &mut at, &mut body);
+            trace.push(at.to_array().map(f32::to_bits));
+        }
+        assert!(at.y < 0.1, "on the floor: {at}");
+        assert!(touches_item(Mat4::from_translation(at), &hull, &feet(at)));
+        trace
+    };
+    assert_eq!(run(), run());
 }

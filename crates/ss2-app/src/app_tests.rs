@@ -1503,3 +1503,232 @@ fn a_power_up_placed_in_the_air_falls_and_is_walked_onto() {
     );
     assert_eq!(s.mode(), Mode::Walk, "on foot");
 }
+
+/// T09-145 in the app's own loop: the weapon `1_1_jungle` places on a hanging platform. A Colt
+/// shot beside the platform (inside the 15 m box the prop collided with before) leaves it level;
+/// a shot into the slab lets it swing down, the weapon falls and the player takes it.
+#[test]
+fn the_jungle_platform_is_shot_down_in_the_app_s_own_loop_and_its_weapon_taken() {
+    use ss2_core::math::Vec3;
+    use ss2_game::items::ItemEffect;
+    use ss2_game::play::Mode;
+    use ss2_physics::geometry::Ray;
+    use ss2_physics::query::{ColliderId, QueryFilter, SpatialQuery};
+
+    let dir = ss2_testkit::require_game_data!();
+    let game = crate::level_session::GameData::open(&dir).expect("the real install mounts");
+    let mut a = App::new(
+        Settings::for_platform(ss2_core::settings::PlatformClass::current()),
+        None,
+        None,
+        None,
+        Levels::new(Some(game)),
+    );
+    a.start_level = Some("1_1_jungle".to_string());
+    until_playing(&mut a);
+    run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 240));
+
+    let world = session(&a).gameplay();
+    let platform = world
+        .alive_props()
+        .find(|p| p.swing().is_some())
+        .expect("the jungle hangs a platform");
+    let id = platform.entity;
+    let collider = ColliderId(id.to_u64());
+    let slab = platform
+        .hulls()
+        .iter()
+        .find(|h| h.hinged)
+        .expect("its slab")
+        .position;
+    let at_start = platform.position;
+    let (weapon, effect, lay) = world
+        .alive_items()
+        .zip(world.item_effects())
+        .filter(|(i, _)| {
+            let d = i.position - slab;
+            d.x.hypot(d.z) < 4.0 && d.y > -1.0 && d.y < 3.0
+        })
+        .find_map(|(i, e)| match e {
+            ItemEffect::Weapon { index, .. } => Some((i.entity, index, i.position)),
+            _ => None,
+        })
+        .expect("a weapon lies on the platform");
+    println!("platform at {at_start:.2}, slab centre {slab:.2}, weapon {effect} lies at {lay:.2}");
+
+    // Somewhere on the ground from which a ray to the slab meets the platform first.
+    let scene = session(&a).scene().clone();
+    let mut physics = ss2_world::collision::build_static(&scene).unwrap();
+    physics.set_dynamic(world.colliders());
+    let statics = QueryFilter {
+        dynamics: false,
+        ..QueryFilter::default()
+    };
+    let eye_height = 1.7;
+    let mut stand = None;
+    'search: for r in [8.0_f32, 12.0, 16.0, 22.0, 30.0] {
+        for k in 0..24 {
+            let angle = k as f32 * std::f32::consts::TAU / 24.0;
+            let from = slab + Vec3::new(angle.cos() * r, 3.0, angle.sin() * r);
+            let Some(floor) =
+                physics.raycast(&Ray::new(from, Vec3::NEG_Y).unwrap(), 60.0, &statics)
+            else {
+                continue;
+            };
+            let eye = floor.point + Vec3::Y * eye_height;
+            let hit = physics.raycast(
+                &Ray::new(eye, slab - eye).unwrap(),
+                100.0,
+                &QueryFilter::default(),
+            );
+            if floor.normal.y > 0.9 && hit.is_some_and(|h| h.collider == Some(collider)) {
+                stand = Some((floor.point, eye));
+                break 'search;
+            }
+        }
+    }
+    let (feet, eye) = stand.expect("a place to shoot from");
+    println!("shooting from feet {feet:.2}");
+
+    // Beside the platform: 5.5 m along its width from the slab's middle, inside the model's box
+    // (7.5 m round the prop at this stretch), outside every hull.
+    let along = (slab - at_start).cross(Vec3::Y).normalize();
+    let beside = [1.0_f32, -1.0]
+        .map(|s| slab + along * 5.5 * s)
+        .into_iter()
+        .find(|&p| {
+            (p - at_start).abs().max_element() < 7.5
+                && physics
+                    .raycast(
+                        &Ray::new(eye, p - eye).unwrap(),
+                        200.0,
+                        &QueryFilter::default(),
+                    )
+                    .is_none_or(|h| h.collider != Some(collider))
+        })
+        .expect("a shot beside the platform");
+    // One pull of the trigger at `at`; whether a shot left its mark in the world.
+    let fire = |a: &mut App, at: Vec3| {
+        let Some(Phase::Playing(playing)) = &mut a.phase else {
+            panic!("not playing")
+        };
+        playing.session.teleport(feet);
+        playing.session.set_vitals(100.0, 100.0);
+        let mut fired = false;
+        for pressed in [true, false] {
+            let Some(Phase::Playing(playing)) = &mut a.phase else {
+                panic!("not playing")
+            };
+            playing.session.look_at(at);
+            run_script(
+                a,
+                [InputEvent::MouseButton {
+                    button: MouseButton::Left,
+                    pressed,
+                }
+                .into()],
+            );
+            for _ in 0..20 {
+                run_script(a, std::iter::repeat_n(ScriptStep::Frame, 2));
+                fired |= !session(a).impact_marks().is_empty();
+            }
+        }
+        fired
+    };
+    // The marks of earlier shots fade first.
+    run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 120));
+    assert!(session(&a).impact_marks().is_empty());
+    assert!(fire(&mut a, beside), "the Colt fired");
+    let swing = |a: &App| *session(a).gameplay().prop(id).unwrap().swing().unwrap();
+    println!(
+        "after the shot beside it: released {}",
+        swing(&a).released()
+    );
+    assert!(
+        !swing(&a).released(),
+        "a shot beside the platform passes it"
+    );
+
+    for _ in 0..5 {
+        if swing(&a).released() {
+            break;
+        }
+        assert!(fire(&mut a, slab), "the Colt fired");
+    }
+    assert!(swing(&a).released(), "a shot into the slab lets it go");
+    run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 300));
+    let swung = swing(&a);
+    assert!(
+        (swung.angle() - swung.limit).abs() < 1e-4,
+        "{}",
+        swung.angle()
+    );
+    let now = session(&a)
+        .gameplay()
+        .alive_items()
+        .find(|i| i.entity == weapon)
+        .expect("the weapon is still there")
+        .position;
+    println!(
+        "the platform swung to {:.2} rad; the weapon fell from {lay:.2} to {now:.2}",
+        swung.angle()
+    );
+    assert!(now.y < lay.y - 10.0, "it fell: {now}");
+
+    // Walk onto it from three metres off, from whichever side the ground allows.
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("not playing")
+    };
+    let owned = playing.weapons.as_ref().unwrap().owned().contains(effect);
+    assert!(!owned, "the player does not have it yet");
+    let present = |a: &App| {
+        session(a)
+            .gameplay()
+            .alive_items()
+            .any(|i| i.entity == weapon)
+    };
+    let mut physics = ss2_world::collision::build_static(&scene).unwrap();
+    physics.set_dynamic(session(&a).gameplay().colliders());
+    let mut frames = 0;
+    for k in 0..8 {
+        let angle = k as f32 * std::f32::consts::TAU / 8.0;
+        let from = now + Vec3::new(angle.cos() * 3.0, 1.5, angle.sin() * 3.0);
+        let Some(floor) = physics.raycast(&Ray::new(from, Vec3::NEG_Y).unwrap(), 4.0, &statics)
+        else {
+            continue;
+        };
+        let Some(Phase::Playing(playing)) = &mut a.phase else {
+            panic!("not playing")
+        };
+        playing.session.teleport(floor.point + Vec3::Y * 0.1);
+        let eye = playing.session.camera().position;
+        playing.session.look_at(Vec3::new(now.x, eye.y, now.z));
+        run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 20));
+        if !present(&a) {
+            break;
+        }
+        run_script(&mut a, [key(KeyCode::W, true)]);
+        for _ in 0..40 {
+            run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 2));
+            frames += 2;
+            if !present(&a) {
+                break;
+            }
+        }
+        run_script(&mut a, [key(KeyCode::W, false)]);
+        if !present(&a) {
+            break;
+        }
+    }
+    let s = session(&a);
+    println!(
+        "the weapon taken with the feet at {:.2} after {frames} frames of walking",
+        s.feet()
+    );
+    assert!(!present(&a), "the weapon was taken: feet {}", s.feet());
+    assert_eq!(s.mode(), Mode::Walk, "on foot");
+    let Some(Phase::Playing(playing)) = &a.phase else {
+        panic!("not playing")
+    };
+    assert!(playing.weapons.as_ref().unwrap().owned().contains(effect));
+}

@@ -114,6 +114,28 @@ fn draw_shape(debug: &mut DebugDraw, shape: &Shape, at: Vec3, color: DebugColor)
             let up = Vec3::new(0.0, half_height, 0.0);
             draw_capsule(debug, &Capsule::new(at - up, at + up, radius), color);
         }
+        Shape::TurnedBox {
+            half_extents,
+            rotation,
+        } => draw_obb(debug, &Obb::new(at, half_extents, rotation), color),
+        // A cylinder is shown as the box around it in its own frame.
+        Shape::Cylinder {
+            half_height,
+            radius,
+            rotation,
+        } => draw_obb(
+            debug,
+            &Obb::new(at, Vec3::new(radius, half_height, radius), rotation),
+            color,
+        ),
+        Shape::TurnedCapsule {
+            half_height,
+            radius,
+            rotation,
+        } => {
+            let up = rotation * Vec3::new(0.0, half_height, 0.0);
+            draw_capsule(debug, &Capsule::new(at - up, at + up, radius), color);
+        }
     }
 }
 

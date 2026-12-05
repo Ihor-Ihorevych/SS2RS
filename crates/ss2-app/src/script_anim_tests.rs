@@ -265,6 +265,7 @@ fn shot(
             no_particles: false,
             eye: Some(eye),
             look: Some(look),
+            shoot: None,
             hud: None,
         },
     )

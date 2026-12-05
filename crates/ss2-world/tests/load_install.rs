@@ -1424,3 +1424,53 @@ fn enemy_surfaces_get_their_materials_from_modifiers_and_master_surfaces() {
         }
     }
 }
+
+/// T09-145: the hanging platform's model parts into the bracket and the slab its `Platform` bone
+/// moves, and no triangle is lost or doubled.
+#[test]
+fn the_hanging_platform_s_model_parts_by_its_slab_s_bone() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let path = VfsPath::new(
+        "Content/SeriousSam2/Models/Levels/01_Mdigbo/Objects/Platform_01/Platform.mdl",
+    )
+    .unwrap();
+    let options = LoadOptions {
+        max_texture_size: 4,
+    };
+    let whole = ss2_world::load::load_standalone_model(&vfs, &path, &options).unwrap();
+    let (rest, moved) =
+        ss2_world::load::load_model_parted_by_bone(&vfs, &path, "Platform", &options).unwrap();
+    let count = |parts: &[ss2_world::scene::ModelPart]| {
+        parts
+            .iter()
+            .map(|p| p.mesh.indices.len() / 3)
+            .sum::<usize>()
+    };
+    // The reach along the model's X of what the triangles use.
+    let reach = |parts: &[ss2_world::scene::ModelPart]| {
+        parts
+            .iter()
+            .flat_map(|p| {
+                p.mesh
+                    .indices
+                    .iter()
+                    .map(|&i| p.mesh.vertices[i as usize].position[0])
+            })
+            .fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)))
+    };
+    let (still, slab) = (count(&rest.model.parts), count(&moved));
+    println!(
+        "platform: {} triangles, {still} stay (x {:?}), {slab} move (x {:?})",
+        count(&whole.model.parts),
+        reach(&rest.model.parts),
+        reach(&moved)
+    );
+    assert!(still > 0 && slab > 0);
+    assert_eq!(still + slab, count(&whole.model.parts));
+    for part in moved.iter().chain(&rest.model.parts) {
+        assert!((part.material as usize) < rest.materials.len());
+        part.mesh.validate().unwrap();
+    }
+    assert!(ss2_world::load::load_model_parted_by_bone(&vfs, &path, "Nothing", &options).is_err());
+}

@@ -41,6 +41,10 @@
 //! the same "one mesh, one batch, many instances" convention `crate::level_session::upload`
 //! already uses for the level's own static models.
 //!
+//! **A swung platform** (T09-145, `ss2_game::hanging`): a prop whose slab has swung is drawn in two:
+//! the triangles the slab's bone moves at the slab's place and the rest where the prop stands
+//! (`ss2_world::load::load_model_parted_by_bone`).
+//!
 //! **Moved and removed**: an item is drawn at its body's place
 //! (`ItemRuntime::model_transform`, the same matrix its pickup hull follows). When one falls or
 //! is thrown ([`ss2_game::entities::GameplayWorld::items_revision`]) or is picked up or made
@@ -58,7 +62,9 @@ use ss2_render::{MeshHandle, Renderer, TextureHandle, WorldBatch};
 use ss2_render_api::scene_data::{MaterialData, TextureData};
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
-use ss2_world::load::{LoadOptions, load_standalone_model};
+use ss2_world::load::{
+    LoadOptions, StandaloneModel, load_model_parted_by_bone, load_standalone_model,
+};
 use ss2_world::scene::ModelData;
 
 use crate::level_session::alpha_cutoff;
@@ -176,6 +182,17 @@ fn load_and_upload(renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) -> 
             return None;
         }
     };
+    upload(renderer, model_path, built, prop.local_offset)
+}
+
+/// Upload a loaded model's textures and meshes; `None` (with a logged reason) when it has no parts
+/// or an upload fails.
+fn upload(
+    renderer: &mut Renderer,
+    model_path: &str,
+    built: StandaloneModel,
+    local_offset: Mat4,
+) -> Option<ItemModel> {
     for line in &built.skipped {
         tracing::debug!(model = model_path, "skipped: {line}");
     }
@@ -221,8 +238,48 @@ fn load_and_upload(renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) -> 
         meshes,
         textures,
         materials: built.materials,
-        local_offset: prop.local_offset,
+        local_offset,
     })
+}
+
+/// The model of a swung platform, uploaded as the part that stays and the part the bone `bone`
+/// moves (module docs).
+fn load_parted(
+    renderer: &mut Renderer,
+    vfs: &dyn Vfs,
+    model_path: &str,
+    bone: &str,
+) -> Option<[ItemModel; 2]> {
+    let path = VfsPath::new(model_path).ok()?;
+    let (rest, moved) = match load_model_parted_by_bone(vfs, &path, bone, &LoadOptions::default()) {
+        Ok(parted) => parted,
+        Err(e) => {
+            tracing::warn!(model = model_path, bone, error = %e, "platform not drawn in parts");
+            return None;
+        }
+    };
+    let mut moving = rest.clone();
+    moving.model.parts = moved;
+    Some([
+        upload(renderer, model_path, rest, Mat4::IDENTITY)?,
+        upload(renderer, model_path, moving, Mat4::IDENTITY)?,
+    ])
+}
+
+/// One batch per part of `model`, each instanced at `instances`.
+fn push_batches(batches: &mut Vec<WorldBatch>, model: &ItemModel, instances: &[Mat4]) {
+    let placed: Vec<Mat4> = instances.iter().map(|t| *t * model.local_offset).collect();
+    for (part, mesh) in model.model.parts.iter().zip(&model.meshes) {
+        let material = model.materials[part.material as usize];
+        batches.push(WorldBatch {
+            mesh: *mesh,
+            texture: material.base_texture.map(|t| model.textures[t as usize]),
+            tint: material.base_color,
+            alpha_cutoff: alpha_cutoff(&material),
+            instances: placed.clone(),
+            lightmap: None,
+        });
+    }
 }
 
 /// Resolved/uploaded item models, keyed by the item's own model path (module docs): shared by
@@ -231,6 +288,8 @@ fn load_and_upload(renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) -> 
 #[derive(Default)]
 pub(crate) struct ItemModelCache {
     models: BTreeMap<String, Option<ItemModel>>,
+    /// The swung platforms' models in their two parts, by (model, bone).
+    parted: BTreeMap<(String, String), Option<[ItemModel; 2]>>,
 }
 
 impl ItemModelCache {
@@ -253,6 +312,22 @@ impl ItemModelCache {
             self.models.insert(model_path.to_string(), model);
         }
         self.models.get(model_path).and_then(Option::as_ref)
+    }
+
+    /// The model `model_path` in its two parts about the bone `bone`, loaded the first time.
+    fn get_or_load_parted(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        model_path: &str,
+        bone: &str,
+    ) -> Option<&[ItemModel; 2]> {
+        let key = (model_path.to_string(), bone.to_string());
+        if !self.parted.contains_key(&key) {
+            let parted = load_parted(renderer, vfs, model_path, bone);
+            self.parted.insert(key.clone(), parted);
+        }
+        self.parted.get(&key).and_then(Option::as_ref)
     }
 }
 
@@ -311,6 +386,8 @@ pub(crate) fn rebuild(
         .chain(
             world
                 .alive_props()
+                // A swung platform is drawn in parts, below.
+                .filter(|p| p.swung_part().is_none())
                 .map(|p| (p.model_path.as_ref(), p.model_transform, p.entity)),
         );
     for (model_path, transform, entity) in drawn {
@@ -334,23 +411,25 @@ pub(crate) fn rebuild(
         let Some(model) = cache.get_or_load(renderer, vfs, model_path) else {
             continue;
         };
-        let group_instances: Vec<Mat4> = instances[model_path]
-            .iter()
-            .map(|t| *t * model.local_offset)
-            .collect();
-        for (part, mesh) in model.model.parts.iter().zip(&model.meshes) {
-            let material = model.materials[part.material as usize];
-            batches.push(WorldBatch {
-                mesh: *mesh,
-                texture: material.base_texture.map(|t| model.textures[t as usize]),
-                tint: material.base_color,
-                alpha_cutoff: alpha_cutoff(&material),
-                instances: group_instances.clone(),
-                lightmap: None,
-            });
-        }
+        push_batches(&mut batches, model, &instances[model_path]);
         resolved.extend(entities[model_path].iter().copied());
         report.resolved += entities[model_path].len();
+    }
+    for prop in world.alive_props() {
+        let (Some((bone, swung)), Some(model_path)) = (prop.swung_part(), &prop.model_path) else {
+            continue;
+        };
+        report.total += 1;
+        if let Some([rest, moving]) = cache.get_or_load_parted(renderer, vfs, model_path, bone) {
+            push_batches(&mut batches, rest, &[prop.model_transform]);
+            push_batches(&mut batches, moving, &[swung]);
+        } else if let Some(model) = cache.get_or_load(renderer, vfs, model_path) {
+            push_batches(&mut batches, model, &[prop.model_transform]);
+        } else {
+            continue;
+        }
+        resolved.insert(prop.entity);
+        report.resolved += 1;
     }
     (batches, ItemDraws { resolved }, report)
 }
