@@ -1,0 +1,284 @@
+//! The body record of a puppet parameter file and the puppet's **size** (roadmap T09-147;
+//! `docs/re/brain-line-of-sight.md` section 3, `docs/re/puppet-record-members.md` section 4).
+//!
+//! A puppet is made at its **stretch** (`GetPuppetStretch`): the parameter file's `pbp_fStretch`
+//! times the placed puppet's `en_fStretch` (barbarian 2.25, Kleer 0.75, `tank_monster` 12). The
+//! original gives that scale to the model renderable (and so to every attachment slot and held
+//! model on it) and to the mechanism (its hulls), and multiplies the eye point and the look-at
+//! points of the body record by it. [`PuppetBody`] is the data half; what a spawned puppet does
+//! with it is here too, as methods of [`PuppetRuntime`], so that every user of a puppet's size
+//! asks one place:
+//!
+//! | what | method |
+//! |---|---|
+//! | the scale itself | [`PuppetRuntime::puppet_stretch`] |
+//! | model space to the world (drawing, attachment slots, attack origins) | [`PuppetRuntime::world_from_model`] |
+//! | the eye point (sight, scream, the fallback shot origin) | [`PuppetRuntime::eye_point`] |
+//! | where a homing shot steers | [`PuppetRuntime::shoot_target`] |
+//! | the hull (collision) | [`PuppetRuntime::hull`], scaled when the files are resolved |
+//! | what a shot meets and the points a blast measures to | [`PuppetRuntime::hit_volumes`], [`PuppetRuntime::blast_points`] |
+//!
+//! # What a shot meets
+//!
+//! Every primitive hull of every part of the model's default mechanism
+//! ([`crate::hull::primitives_from_model`]), stretched and turned with the puppet: the body the
+//! puppet collides with is only the first parts that have hulls ([`crate::hull::Hull`]: a
+//! turret's base plate, the feet of a boss), while a shot meets the barrel and the head too.
+//! **Approximations**, because the physics world holds upright capsules, spheres and
+//! axis-aligned boxes only: an upright capsule is exact, a tilted or lying one is a row of
+//! spheres along its length, a box is the axis-aligned box round it, and the parts stand at their
+//! rest placement (the bones that move hulls, `pbp_bBonesMoveHulls`, are not followed). A puppet
+//! whose model gives no hulls is met by the capsule of its [`PuppetRuntime::hull`].
+//!
+//! [`PuppetRuntime::model_transform`] itself stays the **placement** (rotation and position, no
+//! scale), as the original keeps the placement and the stretch apart.
+//!
+//! Not scaled, because the original does not scale them: a blast's radius, speeds and damage, the
+//! numbers of a death explosion, the behaviour's band distances.
+//!
+//! Sim-safe: deterministic, no clock, no hash maps.
+
+use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
+use ss2_physics::query::Shape;
+use ss2_vfs::{Vfs, VfsPath};
+
+use crate::entities::PuppetRuntime;
+use crate::hull::Primitive;
+use crate::weapon_data::nth_member;
+
+/// Position of `SPuppetBodyParams` among `SPuppetParams`'s own members (`ep-schema.md`).
+const BODY_PARAMS_POS: usize = 1;
+
+/// The body record's numbers that depend on the puppet's size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PuppetBody {
+    /// `pbp_fStretch`: the parameter file's own scale (0.5 to 30 in the retail files).
+    pub stretch: f32,
+    /// `pbp_vViewOrigin`: the standing eye point above the placement, in model units (x and z are
+    /// 0 and y is 1.5 in most files).
+    pub view_origin: Vec3,
+    /// `pbp_vShootTarget`: the point others aim at to hit this puppet, in model units.
+    pub shoot_target: Vec3,
+}
+
+impl PuppetBody {
+    /// Read the body record of a parameter file's root; `None` without one.
+    #[must_use]
+    pub fn from_params(params: &EntityParams) -> Option<Self> {
+        let body = nth_member(&params.root, "SPuppetParams", BODY_PARAMS_POS)?.as_object()?;
+        let stretch = body
+            .get("SPuppetBodyParams", "1")
+            .and_then(ParamValue::as_f64)
+            .map(|v| v as f32)
+            .filter(|s| s.is_finite() && *s > 0.0)?;
+        Some(Self {
+            stretch,
+            view_origin: vector(body, "3")?,
+            shoot_target: vector(body, "6")?,
+        })
+    }
+
+    /// Read the body record of the parameter file at `path`.
+    #[must_use]
+    pub fn read(vfs: &dyn Vfs, path: &str) -> Option<Self> {
+        let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
+        Self::from_params(&EntityParams::from_bytes(&bytes).ok()?)
+    }
+}
+
+/// A `Vector3f` member of the body record.
+fn vector(body: &ParamObject, name: &str) -> Option<Vec3> {
+    let v = body.get("SPuppetBodyParams", name)?.as_object()?;
+    let part = |n: &str| {
+        v.get("Vector3f", n)
+            .and_then(ParamValue::as_f64)
+            .map(|v| v as f32)
+            .filter(|v| v.is_finite())
+    };
+    Some(Vec3::new(part("1")?, part("2")?, part("3")?))
+}
+
+/// A stretch that can scale something: a positive finite number, else 1.
+fn usable(stretch: f32) -> f32 {
+    if stretch.is_finite() && stretch > 0.0 {
+        stretch
+    } else {
+        1.0
+    }
+}
+
+impl PuppetRuntime {
+    /// `GetPuppetStretch`: the parameter file's `pbp_fStretch` (1 until the file is resolved, and
+    /// without one) times the placed puppet's `en_fStretch` ([`Self::stretch`]).
+    #[must_use]
+    pub fn puppet_stretch(&self) -> f32 {
+        usable(self.body.map_or(1.0, |b| b.stretch) * usable(self.stretch))
+    }
+
+    /// Model space to the world: the placement ([`Self::model_transform`]) and the stretch. What
+    /// the model is drawn with, its held models with it, and what takes a model-space attachment
+    /// slot into the world.
+    #[must_use]
+    pub fn world_from_model(&self) -> Mat4 {
+        world_from_model(self.model_transform, self.puppet_stretch())
+    }
+
+    /// A point of the body record, stretched and turned with the placement.
+    fn body_point(&self, local: Vec3) -> Vec3 {
+        let (_, rotation, _) = self.model_transform.to_scale_rotation_translation();
+        self.position + rotation * (local * self.puppet_stretch())
+    }
+
+    /// `GetViewOrigin`: where the puppet's eyes are, `pbp_vViewOrigin` times the stretch above its
+    /// placement. A puppet whose parameter file is not resolved has them `fallback_height` (a
+    /// stand-in, [`crate::ai::AiProfile::eye_height`]) times the stretch above its placement. The
+    /// sitting and the legged pose variants (crouch, swim, dive) are not modelled.
+    #[must_use]
+    pub fn eye_point(&self, fallback_height: f32) -> Vec3 {
+        match self.body {
+            Some(b) => self.body_point(b.view_origin),
+            None => self.position + Vec3::Y * (fallback_height * self.puppet_stretch()),
+        }
+    }
+
+    /// `GetViewTarget(LRP_SHOOT)`: the point a shot steers at, the renderable's position plus the
+    /// stretch times `pbp_vShootTarget`, **not** turned. The placement without a body record.
+    #[must_use]
+    pub fn shoot_target(&self) -> Vec3 {
+        self.body.map_or(self.position, |b| {
+            self.position + b.shoot_target * self.puppet_stretch()
+        })
+    }
+
+    /// What a shot, a projectile or another puppet's blast line meets (module docs, "What a
+    /// shot meets"): shapes and where their centres are in the world, at least one.
+    #[must_use]
+    pub fn hit_volumes(&self) -> Vec<(Vec3, Shape)> {
+        let (_, rotation, _) = self.model_transform.to_scale_rotation_translation();
+        let stretch = self.puppet_stretch();
+        let mut out = Vec::with_capacity(self.solids.len().max(1));
+        for solid in self.solids.iter() {
+            shapes_of(solid, self.position, rotation, stretch, &mut out);
+        }
+        if out.is_empty() {
+            out.push(self.hull_volume());
+        }
+        out
+    }
+
+    /// The upright volume of the [`hull`](Self::hull) (already at its stretch): a capsule; a
+    /// body wider than it is tall (a lizard) is a box of its own height, so that nothing above or
+    /// below it is hit.
+    fn hull_volume(&self) -> (Vec3, Shape) {
+        let hull = &self.hull;
+        let half = ((hull.top - hull.bottom) * 0.5).max(0.0);
+        let centre = self.position + Vec3::Y * (hull.bottom + half);
+        let shape = if hull.radius <= half {
+            Shape::Capsule {
+                half_height: half - hull.radius,
+                radius: hull.radius,
+            }
+        } else {
+            Shape::Box {
+                half_extents: Vec3::new(hull.radius, half, hull.radius),
+            }
+        };
+        (centre, shape)
+    }
+
+    /// The lowest and the highest point of what a shot meets ([`Self::hit_volumes`]), metres
+    /// above the placement.
+    #[must_use]
+    pub fn hit_extent(&self) -> (f32, f32) {
+        self.hit_volumes()
+            .iter()
+            .map(|(centre, shape)| {
+                let half = match *shape {
+                    Shape::Sphere { radius } => radius,
+                    Shape::Capsule {
+                        half_height,
+                        radius,
+                    } => half_height + radius,
+                    Shape::Box { half_extents } => half_extents.y,
+                };
+                let height = centre.y - self.position.y;
+                (height - half, height + half)
+            })
+            .fold((f32::MAX, f32::MIN), |(low, high), (a, b)| {
+                (low.min(a), high.max(b))
+            })
+    }
+
+    /// The three points a blast measures its distance to: the two ends and the middle of what a
+    /// shot meets, on the vertical axis through the placement (the original's range damage
+    /// measures to those of a hull's longest axis, as for the player,
+    /// [`crate::player_hull::PlayerHull::blast_points`]; the nearest sets the damage). A body
+    /// lying along the ground is measured on its vertical axis all the same.
+    #[must_use]
+    pub fn blast_points(&self) -> [Vec3; 3] {
+        let (low, high) = self.hit_extent();
+        [low, (low + high) * 0.5, high].map(|height| self.position + Vec3::Y * height)
+    }
+}
+
+/// The most spheres a tilted capsule is made of, less one.
+const MAX_SEGMENTS: usize = 8;
+/// A capsule whose axis is at least this vertical is taken as upright.
+const UPRIGHT: f32 = 0.99;
+
+/// The physics shapes of one primitive hull of a puppet at `position`, turned by `rotation` and
+/// made at `stretch` (module docs, "What a shot meets").
+fn shapes_of(
+    solid: &Primitive,
+    position: Vec3,
+    rotation: Quat,
+    stretch: f32,
+    out: &mut Vec<(Vec3, Shape)>,
+) {
+    let centre = position + rotation * (solid.centre * stretch);
+    let [a, b, c] = solid.size.map(|s| (s * stretch).abs());
+    match solid.kind {
+        0 => out.push((centre, Shape::Sphere { radius: a * 0.5 })),
+        1 => {
+            let half = [a * 0.5, b * 0.5, c * 0.5];
+            let half_extents = solid
+                .axes
+                .iter()
+                .zip(half)
+                .map(|(axis, h)| (rotation * *axis).abs() * h)
+                .sum();
+            out.push((centre, Shape::Box { half_extents }));
+        }
+        _ => {
+            let radius = a * 0.5;
+            let straight = (b * 0.5 - radius).max(0.0);
+            let axis = rotation * solid.axes[1];
+            if straight <= 0.0 {
+                out.push((centre, Shape::Sphere { radius }));
+            } else if axis.y.abs() >= UPRIGHT {
+                out.push((
+                    centre,
+                    Shape::Capsule {
+                        half_height: straight,
+                        radius,
+                    },
+                ));
+            } else {
+                // Spheres no farther apart than their radius.
+                let segments =
+                    ((2.0 * straight / radius.max(1e-3)).ceil() as usize).clamp(1, MAX_SEGMENTS);
+                for i in 0..=segments {
+                    let along = straight * (2.0 * i as f32 / segments as f32 - 1.0);
+                    out.push((centre + axis * along, Shape::Sphere { radius }));
+                }
+            }
+        }
+    }
+}
+
+/// `placement` (rotation and position) with `stretch`: model space to the world.
+#[must_use]
+pub fn world_from_model(placement: Mat4, stretch: f32) -> Mat4 {
+    placement * Mat4::from_scale(Vec3::splat(usable(stretch)))
+}

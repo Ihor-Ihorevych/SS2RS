@@ -1,12 +1,9 @@
 use super::*;
+use crate::hull::PUPPET_LAYER;
 use ss2_physics::query::{DynamicCollider, PhysMaterialId, QueryWorld, Shape};
 use ss2_physics::spatial::{Layers, TriMesh};
 use ss2_physics::visibility::SightParams;
 use ss2_sim::RecordMember;
-
-fn no_bodies() -> BTreeSet<ColliderId> {
-    BTreeSet::new()
-}
 
 fn base() -> Perception {
     Perception {
@@ -45,7 +42,7 @@ const COMMON: Ranges = Ranges {
 };
 
 /// A puppet at the origin facing -Z, its eye 1 unit up.
-fn looker<'a>(senses: &'a Senses, ranges: Ranges, bodies: &'a BTreeSet<ColliderId>) -> Looker<'a> {
+fn looker(senses: &Senses, ranges: Ranges) -> Looker<'_> {
     Looker {
         senses,
         ranges,
@@ -53,13 +50,11 @@ fn looker<'a>(senses: &'a Senses, ranges: Ranges, bodies: &'a BTreeSet<ColliderI
         eye: Vec3::Y,
         forward: Vec3::NEG_Z,
         own_collider: ColliderId(0),
-        bodies,
     }
 }
 
 fn found(senses: &Senses, ranges: Ranges, world: &QueryWorld, player: Vec3) -> Option<Sight> {
-    let bodies = no_bodies();
-    look_for_foe(&looker(senses, ranges, &bodies), &base(), world, &[player])
+    look_for_foe(&looker(senses, ranges), &base(), world, &[player])
 }
 
 #[test]
@@ -246,18 +241,16 @@ fn the_nearest_of_several_players_is_the_foe() {
     let world = QueryWorld::new();
     let s = senses(Sensitivity::Standard);
     let players = [Vec3::new(0.0, 0.0, -60.0), Vec3::new(0.0, 0.0, -30.0)];
-    let bodies = no_bodies();
-    let sight = look_for_foe(&looker(&s, COMMON, &bodies), &base(), &world, &players).unwrap();
+    let sight = look_for_foe(&looker(&s, COMMON), &base(), &world, &players).unwrap();
     assert_eq!(sight.index, 1);
 }
 
 #[test]
 fn a_puppet_that_has_a_foe_needs_only_a_clear_line_to_keep_it() {
     let far = Vec3::new(0.0, 0.0, -180.0);
-    let bodies = no_bodies();
     let tracked = |world: &QueryWorld, sensitivity: Sensitivity| {
         let s = senses(sensitivity);
-        track_foe(&looker(&s, COMMON, &bodies), &base(), world, 0, far)
+        track_foe(&looker(&s, COMMON), &base(), world, 0, far)
     };
     assert!(
         tracked(&QueryWorld::new(), Sensitivity::Standard).is_some(),
@@ -271,10 +264,10 @@ fn a_puppet_that_has_a_foe_needs_only_a_clear_line_to_keep_it() {
     assert!(!through.line_of_sight);
 }
 
-fn body(id: u64, at: Vec3) -> DynamicCollider {
+fn body(id: u64, at: Vec3, layers: Layers) -> DynamicCollider {
     DynamicCollider {
         id: ColliderId(id),
-        layers: Layers::BODY,
+        layers,
         shape: Shape::Sphere { radius: 0.6 },
         position: at,
         material: PhysMaterialId(0),
@@ -282,33 +275,34 @@ fn body(id: u64, at: Vec3) -> DynamicCollider {
 }
 
 /// `Demo_0002`'s pile: neighbours within a unit of the eye did not let a puppet see the player
-/// beside it. A body does not block the line; another kind of dynamic collider still does.
+/// beside it. A puppet's body does not block the line; another kind of dynamic collider still does.
 #[test]
 fn a_crowd_does_not_hide_a_player_from_its_members() {
     let player = Vec3::new(0.0, 0.0, -20.0);
-    let mut world = QueryWorld::new();
-    world.set_dynamic(vec![
-        body(1, Vec3::new(0.0, 1.0, -1.0)),
-        body(2, Vec3::new(0.0, 1.0, -5.0)),
-    ]);
-    let bodies: BTreeSet<ColliderId> = [ColliderId(1), ColliderId(2)].into();
     let s = senses(Sensitivity::Standard);
-    let sees = |world: &QueryWorld, bodies: &BTreeSet<ColliderId>| {
-        look_for_foe(&looker(&s, COMMON, bodies), &base(), world, &[player]).is_some()
+    let sees = |bodies: Vec<DynamicCollider>| {
+        let mut world = QueryWorld::new();
+        world.set_dynamic(bodies);
+        look_for_foe(&looker(&s, COMMON), &base(), &world, &[player]).is_some()
     };
+    let near = Vec3::new(0.0, 1.0, -1.0);
+    let far = Vec3::new(0.0, 1.0, -5.0);
     assert!(
-        !sees(&world, &no_bodies()),
-        "an opaque neighbour blocks the line"
+        !sees(vec![body(1, near, Layers::BODY)]),
+        "an opaque neighbour of another kind blocks the line"
     );
-    assert!(sees(&world, &bodies), "a puppet's body does not");
-
-    // A door (a body-layer collider that is no puppet) still blocks.
-    let mut with_door = QueryWorld::new();
-    with_door.set_dynamic(vec![
-        body(1, Vec3::new(0.0, 1.0, -1.0)),
-        body(9, Vec3::new(0.0, 1.0, -10.0)),
-    ]);
-    assert!(!sees(&with_door, &bodies));
+    assert!(
+        sees(vec![
+            body(1, near, PUPPET_LAYER),
+            body(2, far, PUPPET_LAYER)
+        ]),
+        "a puppet's body does not"
+    );
+    // A door (a body-layer collider that is no puppet) behind a puppet still blocks.
+    assert!(!sees(vec![
+        body(1, near, PUPPET_LAYER),
+        body(9, Vec3::new(0.0, 1.0, -10.0), Layers::BODY)
+    ]));
 }
 
 /// The alignment table of `brain-senses.md` section 7 (not symmetric).

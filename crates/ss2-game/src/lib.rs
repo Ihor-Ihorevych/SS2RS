@@ -51,6 +51,7 @@ pub mod projectile;
 pub mod projectile_data;
 pub mod props;
 pub mod puppet_anim;
+pub mod puppet_body;
 pub mod rules;
 pub mod senses;
 pub mod settings;

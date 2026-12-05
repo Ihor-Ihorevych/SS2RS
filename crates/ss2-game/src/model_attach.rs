@@ -19,7 +19,9 @@
 //!
 //! **Not exact**: an attached model is placed at *its own* rest pose (a held gun that has an
 //! animation of its own is not animated); a skeleton stored as an external `.rsc` (10 models) is
-//! not read and its slots hang at the model's origin; the model's scale, if any, is not applied.
+//! not read and its slots hang at the model's origin. Everything here is in **model space**: the
+//! puppet's stretch comes in with the matrix a placement is taken through
+//! ([`crate::entities::PuppetRuntime::world_from_model`], T09-147).
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_ans::Animation;

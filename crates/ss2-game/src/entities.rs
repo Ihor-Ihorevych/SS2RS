@@ -173,11 +173,6 @@ pub use spawners::{
 };
 use spawners::{SpawnSlots, SpawnerRuntime, SpawnerSetup};
 
-/// The puppet's own collision test shape, a sphere (**provisional**, like
-/// `crate::projectile::PROBE_RADIUS`): no puppet bounding-box or capsule data is read by this
-/// slice (no AI, no mechanism), so a fixed radius stands in for "can a shot touch this puppet".
-pub const PUPPET_COLLIDER_RADIUS: f32 = 0.6;
-
 /// How many spawnees [`GameplayWorld::think_spawners`] will make in a single call before
 /// spreading the rest over the next one (module docs there, T09-018) — **Chosen**, not a
 /// reading: large enough that no ordinary level (section 2's modal spawner totals are 1 to a
@@ -185,7 +180,7 @@ pub const PUPPET_COLLIDER_RADIUS: f32 = 0.6;
 /// ambient spawners cannot stall a single frame.
 pub const MAX_SPAWNS_PER_THINK: usize = 64;
 
-/// **T09-025b, Chosen** (like [`PUPPET_COLLIDER_RADIUS`]): the
+/// **T09-025b, Chosen**: the
 /// original tests a real hull/trigger-volume overlap for a level-change chapter's `OnTrigger`
 /// (`docs/re/mechanism-classes-world-info.md` section 2's `CChapterInfoEntity::OnTrigger`); no
 /// trigger-volume shape is read by this slice, so a flat sphere around the chapter's own
@@ -405,6 +400,9 @@ pub struct Corpse {
     /// The same placement as [`Self::position`], as a model-to-world matrix (`ss2-app`'s own
     /// draw convention, `crate::entities::PuppetRuntime::model_transform`'s module docs).
     pub model_transform: Mat4,
+    /// The puppet's stretch at the moment of death ([`PuppetRuntime::puppet_stretch`]): the
+    /// corpse is as big as the puppet was.
+    pub stretch: f32,
     /// Its own `.ep` path (`crate::entities::PuppetRuntime::params_path`'s module docs): `ss2-app`
     /// resolves the same model from it a corpse draws with, one `PuppetModelCache` entry shared
     /// with every living puppet (and every other corpse) that names the same file.
@@ -419,6 +417,13 @@ impl Corpse {
     #[must_use]
     pub fn remaining(&self) -> f32 {
         self.remaining
+    }
+
+    /// Model space to the world, with the stretch: what the corpse is drawn with
+    /// ([`PuppetRuntime::world_from_model`]).
+    #[must_use]
+    pub fn world_from_model(&self) -> Mat4 {
+        crate::puppet_body::world_from_model(self.model_transform, self.stretch)
     }
 }
 
@@ -586,8 +591,16 @@ pub struct PuppetRuntime {
     /// The record's two switches of the steering (`en_bDisableFeelers`, `en_bDisableDeblocking`).
     pub steer_switches: crate::steer::Switches,
     /// The placed record's `en_fStretch` (1 when it has none): with the parameter file's
-    /// `pbp_fStretch` it scales the puppet's hull (T09-134; the drawn model is not scaled yet).
+    /// `pbp_fStretch` it makes the puppet's size, [`Self::puppet_stretch`].
     pub stretch: f32,
+    /// The body record of its parameter file ([`crate::puppet_body`], T09-147): the file's
+    /// stretch, the eye point and the shoot target. `None` until
+    /// [`GameplayWorld::resolve_enemy_attacks`] reads it.
+    pub body: Option<crate::puppet_body::PuppetBody>,
+    /// Every primitive hull of its model's default mechanism, at stretch 1: what a shot meets
+    /// ([`PuppetRuntime::hit_volumes`], T09-147). Empty until
+    /// [`GameplayWorld::resolve_enemy_attacks`] reads the model.
+    pub solids: std::sync::Arc<[crate::hull::Primitive]>,
 }
 
 /// The explosion of a puppet that died with `pdp_bExplodes` (T09-087), for the session to apply:
@@ -752,6 +765,10 @@ struct ResolvedPuppet {
     death: Option<enemy_attacks::DeathExplosion>,
     /// The hull of its model's default mechanism (T09-130, [`crate::hull`]).
     hull: Option<crate::hull::Hull>,
+    /// The body record of its parameter file (T09-147, [`crate::puppet_body`]).
+    body: Option<crate::puppet_body::PuppetBody>,
+    /// Every primitive hull of its model's default mechanism (T09-147, what a shot meets).
+    solids: std::sync::Arc<[crate::hull::Primitive]>,
 }
 
 impl ResolvedPuppet {
@@ -765,10 +782,13 @@ impl ResolvedPuppet {
         }
         puppet.motion = self.motion;
         puppet.death = self.death;
-        if let Some(hull) = self.hull {
-            // The model and its mechanism are made at the puppet's stretch (T09-134).
-            puppet.hull = hull.scaled(puppet.motion.map_or(1.0, |m| m.stretch) * puppet.stretch);
-        }
+        puppet.body = self.body;
+        puppet.solids = self.solids.clone();
+        // The model and its mechanism are made at the puppet's stretch (T09-134, T09-147).
+        puppet.hull = self
+            .hull
+            .unwrap_or(crate::hull::Hull::STAND_IN)
+            .scaled(puppet.puppet_stretch());
         puppet.actions.set_clips(self.clips.clone());
         // The speed other readers (the animation's walk/run split) see is the one of the puppet's
         // own medium, not always the land record's.
@@ -814,8 +834,10 @@ struct ResolveFiles {
     clip_tables: BTreeMap<(String, String), Option<crate::model_clips::SharedClips>>,
     /// The death records (T09-087).
     deaths: BTreeMap<String, Option<enemy_attacks::DeathExplosion>>,
-    /// The hull of each parameter file's model (T09-130).
-    hulls: BTreeMap<String, Option<crate::hull::Hull>>,
+    /// The hull of each parameter file's model (T09-130) and every primitive hull of it (T09-147).
+    hulls: BTreeMap<String, ModelHulls>,
+    /// The body record of each parameter file (T09-147).
+    bodies: BTreeMap<String, Option<crate::puppet_body::PuppetBody>>,
 }
 
 impl ResolveFiles {
@@ -882,14 +904,17 @@ impl ResolveFiles {
                 .entry(path.to_string())
                 .or_insert_with(|| enemy_attacks::resolve_death(vfs, path))
         });
-        let hull = params.and_then(|path| {
-            *self.hulls.entry(path.to_string()).or_insert_with(|| {
-                let model = crate::model_clips::puppet_model_path(vfs, path)?;
-                let bytes = vfs.read(&ss2_vfs::VfsPath::new(&model).ok()?).ok()?;
-                crate::hull::Hull::from_model(&bytes, &|file| {
-                    vfs.read(&ss2_vfs::VfsPath::new(file).ok()?).ok()
-                })
-            })
+        let (hull, solids) = params.map_or_else(ModelHulls::default, |path| {
+            self.hulls
+                .entry(path.to_string())
+                .or_insert_with(|| model_hulls(vfs, path))
+                .clone()
+        });
+        let body = params.and_then(|path| {
+            *self
+                .bodies
+                .entry(path.to_string())
+                .or_insert_with(|| crate::puppet_body::PuppetBody::read(vfs, path))
         });
         ResolvedPuppet {
             attack,
@@ -900,8 +925,30 @@ impl ResolveFiles {
             clips,
             death,
             hull,
+            body,
+            solids,
         }
     }
+}
+
+/// What a puppet model's default mechanism gives: the hull it collides with and every primitive
+/// hull of it.
+type ModelHulls = (
+    Option<crate::hull::Hull>,
+    std::sync::Arc<[crate::hull::Primitive]>,
+);
+
+/// [`ModelHulls`] of the model of parameter file `params`.
+fn model_hulls(vfs: &dyn Vfs, params: &str) -> ModelHulls {
+    let read = |file: &str| vfs.read(&ss2_vfs::VfsPath::new(file).ok()?).ok();
+    let Some(bytes) = crate::model_clips::puppet_model_path(vfs, params).and_then(|m| read(&m))
+    else {
+        return ModelHulls::default();
+    };
+    (
+        crate::hull::Hull::from_model(&bytes, &read),
+        crate::hull::primitives_from_model(&bytes, &read).into(),
+    )
 }
 
 impl ResolveFiles {
@@ -1004,6 +1051,14 @@ impl DamageTarget for PuppetRuntime {
 
     fn position(&self) -> Vec3 {
         self.position
+    }
+
+    fn aim_point(&self) -> Vec3 {
+        self.shoot_target()
+    }
+
+    fn blast_points(&self) -> [Vec3; 3] {
+        PuppetRuntime::blast_points(self)
     }
 
     /// A homing shot of the player's only picks evil puppets (T09-015).
@@ -2243,6 +2298,8 @@ impl GameplayWorld {
             steer: crate::steer::Steering::for_key(id.to_u64()),
             steer_switches: crate::steer::Switches::default(),
             stretch: 1.0,
+            body: None,
+            solids: Default::default(),
         }
     }
 
@@ -2868,6 +2925,7 @@ impl GameplayWorld {
                     entity: *id,
                     position: p.position,
                     model_transform: p.model_transform,
+                    stretch: p.puppet_stretch(),
                     params_path: p.params_path.clone(),
                     remaining: CORPSE_CLEANUP_SECONDS,
                 });
@@ -2937,22 +2995,24 @@ impl GameplayWorld {
         before - self.corpses.len()
     }
 
-    /// Every living puppet's own physics stand-in (module docs: a sphere,
-    /// [`PUPPET_COLLIDER_RADIUS`]), for `QueryWorld::set_dynamic` so a hitscan ray or a
-    /// projectile's shape-cast can actually touch one.
+    /// Every living puppet's own hit volumes ([`PuppetRuntime::hit_volumes`]: the hulls of its
+    /// mechanism at its stretch), for `QueryWorld::set_dynamic` so a hitscan ray or a projectile's shape-cast
+    /// can actually touch one, with the props', doors' and movers' colliders.
     #[must_use]
     pub fn colliders(&self) -> Vec<DynamicCollider> {
         self.puppets
             .values()
             .filter(|p| p.present())
-            .map(|p| DynamicCollider {
-                id: p.collider_id,
-                layers: crate::hull::PUPPET_LAYER,
-                shape: Shape::Sphere {
-                    radius: PUPPET_COLLIDER_RADIUS,
-                },
-                position: p.position,
-                material: PhysMaterialId::default(),
+            .flat_map(|p| {
+                p.hit_volumes()
+                    .into_iter()
+                    .map(|(position, shape)| DynamicCollider {
+                        id: p.collider_id,
+                        layers: crate::hull::PUPPET_LAYER,
+                        shape,
+                        position,
+                        material: PhysMaterialId::default(),
+                    })
             })
             // T09-084: the props' own boxes, below.
             .chain(self.prop_colliders())
@@ -2985,6 +3045,13 @@ impl GameplayWorld {
     /// or load.
     pub fn alive_puppets(&self) -> impl Iterator<Item = &PuppetRuntime> + '_ {
         self.puppets.values().filter(|p| p.present())
+    }
+
+    /// The living puppet placed by the level record `record` (its id in the world file), if it
+    /// is one and is still alive.
+    #[must_use]
+    pub fn puppet_of_record(&self, record: u32) -> Option<&PuppetRuntime> {
+        self.puppet(*self.record_entities.get(&record)?)
     }
 
     /// The puppet spawned from record/entity `id`, if it is still alive.
@@ -4081,9 +4148,6 @@ impl GameplayWorld {
         let path_budget = &mut self.path_budget;
         let (path_markers, tactics) = (&self.markers, &self.tactics);
         let mut macro_events: Vec<(EntityId, String)> = Vec::new();
-        // T09-109: the puppets' own bodies, which do not hide a player from a puppet's sight.
-        let bodies: std::collections::BTreeSet<ColliderId> =
-            self.puppets.values().map(|p| p.collider_id).collect();
         for puppet in self.puppets.values_mut().filter(|p| p.present()) {
             if puppet.ko_restart_gate > 0.0 {
                 puppet.ko_restart_gate = (puppet.ko_restart_gate - dt).max(0.0);
@@ -4118,7 +4182,8 @@ impl GameplayWorld {
                 settle_in_place(&mut self.model, puppet, &ground_env, dt);
                 continue;
             }
-            let eye = puppet.position + Vec3::Y * profile.eye_height;
+            // `GetViewOrigin`: the body record's eye point at the puppet's stretch (T09-147).
+            let eye = puppet.eye_point(profile.eye_height);
             // T09-109: the foe manager's senses (`crate::senses`): who the puppet may fight, what
             // it senses and sees, and the foe a scream told it about.
             let sight = {
@@ -4135,7 +4200,6 @@ impl GameplayWorld {
                     eye,
                     forward: puppet_forward(puppet),
                     own_collider: puppet.collider_id(),
-                    bodies: &bodies,
                 };
                 let heard = puppet.blackboard.heard_foe.take();
                 let may_fight =
@@ -4199,7 +4263,9 @@ impl GameplayWorld {
                 horizontal_distance,
                 reach_distance: seen.map(|(_, foe)| (foe - eye).length()),
                 foe_visible,
-                foe_distance: foe_position.map(|p| (p - eye).length()),
+                // Measured from the nearest point of the line from its feet to its eyes: a
+                // big puppet's eyes are many metres up (T09-147).
+                foe_distance: foe_position.map(|p| distance_to_segment(p, puppet.position, eye)),
                 turn_time: 0.0,
                 foe_angle_deg: foe_flat.map(|d| {
                     puppet_forward(puppet)
@@ -4210,7 +4276,7 @@ impl GameplayWorld {
                 }),
                 melee_slack: MELEE_REACH_SLACK,
                 puppet_rnd,
-                model: puppet.model_transform,
+                model: puppet.world_from_model(),
                 // T09-113: the foe's body: the player's hull as the session reported it
                 // ([`Self::set_player_hull`]), else a standing one hung from the eye the AI is
                 // given.
@@ -4984,6 +5050,17 @@ fn puppet_forward(puppet: &PuppetRuntime) -> Vec3 {
         .unwrap_or(Vec3::NEG_Z)
 }
 
+/// The distance from `point` to the segment from `a` to `b`.
+fn distance_to_segment(point: Vec3, a: Vec3, b: Vec3) -> f32 {
+    let along = b - a;
+    let t = if along.length_squared() > 1e-12 {
+        ((point - a).dot(along) / along.length_squared()).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (a + along * t - point).length()
+}
+
 /// Whether nothing blocks the straight line from `from` to `to`, not even another puppet
 /// (`CanSeeFoe`'s line of sight, T09-087); `own_collider` is left out of the cast.
 fn clear_line<S: SpatialQuery>(
@@ -5037,3 +5114,7 @@ impl GameplayWorld {
 #[cfg(test)]
 #[path = "entities_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "entities_size_tests.rs"]
+mod size_tests;
