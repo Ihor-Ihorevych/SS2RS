@@ -86,7 +86,6 @@ fn input<'a>(graph: &'a NavGraph, position: Vec3, destination: Vec3, now: f32) -
         eligible: true,
         plan_granted: true,
         key: 7,
-        held_for: 0.0,
     }
 }
 
@@ -438,95 +437,24 @@ fn a_path_that_keeps_being_dropped_fails_instead_of_planning_again_and_again() {
 }
 
 #[test]
-fn a_puppet_held_by_the_level_closes_the_crossing_nearest_it_and_plans_round_it() {
-    // The ring of [`ring`]: from the south node to the north one there are two ways, by the west
-    // node and by the east node.
+fn a_puppet_that_stands_held_keeps_its_path_and_plans_no_new_one() {
+    // T09-141: the original's navigation mover knows nothing of a wall that holds its puppet (it
+    // plans again only when the destination moves): the steering's feelers and de-blocking are
+    // what act. A puppet that stays where it is for seconds keeps its path, its goal and its
+    // single plan.
     let graph = ring();
     let (from, foe) = (Vec3::new(30.0, 0.0, 5.0), Vec3::new(30.0, 0.0, 55.0));
     let mut nav = Navigator::default();
     let _ = nav.drive(&input(&graph, from, foe, 0.0));
     let _ = nav.drive(&input(&graph, from, foe, 0.02));
-    let (waypoints, _) = nav.path().expect("a path");
-    let first_way = waypoints.to_vec();
-    let side = |w: &[Vec3]| w.iter().skip(1).map(|p| p.x < 30.0).next();
-    // Walking the path, not held: nothing is closed.
-    let _ = nav.drive(&input(&graph, from, foe, 0.04));
-    assert_eq!(nav.closed_crossings(), 0);
-    // Held for half a second: the crossing nearest the puppet is closed and a new path is asked
-    // for; granted, it goes the other way round.
-    let out = nav.drive(&NavInput {
-        held_for: HOLD_SECONDS,
-        plan_granted: false,
-        ..input(&graph, from, foe, 0.06)
-    });
-    assert_eq!(nav.closed_crossings(), 1);
-    assert!(out.wants_plan, "the path was dropped: {out:?}");
-    let out = nav.drive(&input(&graph, from, foe, 0.08));
-    assert!(!out.wants_plan);
-    let (waypoints, _) = nav.path().expect("a path round it");
-    assert_ne!(
-        side(&first_way),
-        side(waypoints),
-        "{first_way:?} against {waypoints:?}"
-    );
-    // A closed crossing is forgotten after AVOID_SECONDS.
-    let _ = nav.drive(&input(&graph, from, foe, AVOID_SECONDS + 1.0));
-    assert!(nav.avoid.is_empty());
-}
-
-#[test]
-fn a_puppet_whose_every_route_crosses_a_closed_crossing_fails_like_one_without_a_route() {
-    let graph = ring();
-    let (from, foe) = (Vec3::new(30.0, 0.0, 5.0), Vec3::new(30.0, 0.0, 55.0));
-    let mut nav = Navigator::default();
-    let _ = nav.drive(&input(&graph, from, foe, 0.0));
-    let _ = nav.drive(&input(&graph, from, foe, 0.02));
-    // Held on the first way, then held on the other one.
-    for now in [0.04, 0.08] {
-        let _ = nav.drive(&NavInput {
-            held_for: 1.0,
-            plan_granted: false,
-            ..input(&graph, from, foe, now)
-        });
-        let _ = nav.drive(&input(&graph, from, foe, now + 0.02));
+    let (waypoints, index) = nav.path().map(|(w, i)| (w.to_vec(), i)).expect("a path");
+    for k in 2..300 {
+        let out = nav.drive(&input(&graph, from, foe, k as f32 * 0.02));
+        assert!(!out.wants_plan, "tick {k}: {out:?}");
     }
-    assert_eq!(nav.closed_crossings(), 2);
-    assert!(nav.is_failed(), "no way round is left");
-    assert_eq!(nav.last_failure(), Some(FailureCause::NoRoute));
-}
-
-#[test]
-fn a_chaser_the_mesh_lets_walk_on_but_the_level_holds_asks_for_navigation_round_the_crossing() {
-    // Two ways from the west room to the east one (a 2 x 2 block); the line is free on the mesh.
-    let graph = NavGraph::new(mesh_of(&[
-        (0, 0, 10, 10),
-        (10, 0, 10, 10),
-        (0, 10, 10, 10),
-        (10, 10, 10, 10),
-    ]));
-    let (from, foe) = (Vec3::new(5.0, 0.0, 5.0), Vec3::new(15.0, 0.0, 5.5));
-    assert!(graph.can_move(from, foe, 8.0, 2.0));
-    let mut nav = Navigator::default();
-    assert_eq!(nav.drive(&input(&graph, from, foe, 0.0)).mode, NavMode::Off);
-    // Held at the fence between the two rooms for half a second.
-    let held = NavInput {
-        held_for: HOLD_SECONDS,
-        ..input(&graph, Vec3::new(9.5, 0.0, 5.0), foe, 0.1)
-    };
-    let out = nav.drive(&held);
-    assert_eq!(out.mode, NavMode::Navigating);
-    assert!(out.wants_plan);
-    assert_eq!(nav.closed_crossings(), 1);
-    // The path goes by the other pair of rooms, not through the closed crossing.
-    let out = nav.drive(&input(&graph, Vec3::new(9.5, 0.0, 5.0), foe, 0.12));
-    let (waypoints, _) = nav.path().unwrap_or_else(|| {
-        panic!(
-            "a path round the closed crossing: {out:?} {:?}",
-            nav.last_failure()
-        )
-    });
-    assert!(
-        waypoints.iter().any(|p| p.z > 10.0 - 0.5),
-        "it goes round by the north rooms: {waypoints:?}"
+    assert_eq!(nav.plans(), 1);
+    assert_eq!(
+        nav.path().map(|(w, i)| (w.to_vec(), i)),
+        Some((waypoints, index))
     );
 }

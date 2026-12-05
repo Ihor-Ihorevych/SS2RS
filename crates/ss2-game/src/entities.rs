@@ -585,11 +585,6 @@ pub struct PuppetRuntime {
     pub steer: crate::steer::Steering,
     /// The record's two switches of the steering (`en_bDisableFeelers`, `en_bDisableDeblocking`).
     pub steer_switches: crate::steer::Switches,
-    /// How long the level's walls, props and doors have held the puppet's moves to under half of
-    /// what it wanted, seconds (T09-135: the navigation mover closes the crossing it is held at).
-    pub level_held: f32,
-    /// Where [`Self::level_held`] counts from: the puppet has not got half a metre from it.
-    pub level_held_at: Vec3,
     /// The placed record's `en_fStretch` (1 when it has none): with the parameter file's
     /// `pbp_fStretch` it scales the puppet's hull (T09-134; the drawn model is not scaled yet).
     pub stretch: f32,
@@ -2247,8 +2242,6 @@ impl GameplayWorld {
             hull: crate::hull::Hull::STAND_IN,
             steer: crate::steer::Steering::for_key(id.to_u64()),
             steer_switches: crate::steer::Switches::default(),
-            level_held: 0.0,
-            level_held_at: Vec3::ZERO,
             stretch: 1.0,
         }
     }
@@ -4437,7 +4430,6 @@ impl GameplayWorld {
                             && mover_uses_navigation,
                         plan_granted: granted.contains(&key),
                         key,
-                        held_for: puppet.level_held,
                     });
                     puppet.blackboard.set_navigation(out.mode);
                     if out.wants_plan {
@@ -4863,9 +4855,7 @@ impl GameplayWorld {
                         ),
                     )
                 };
-                let before_crowd = target;
                 let target = crowd.constrain(key, &me, from, target);
-                let crowd_cut = (target - before_crowd).length() > 1e-3;
                 let landed = puppet.ground.resolve_with(
                     &ground_env,
                     &limits,
@@ -4883,16 +4873,6 @@ impl GameplayWorld {
                 let got = Vec3::new(landed.x - from.x, 0.0, landed.z - from.z).length();
                 let held = want > 1e-4 && got < 0.5 * want;
                 puppet.steer.note_move(held);
-                // Held by the level (a wall, a prop, a door; not only by other puppets): the time
-                // the puppet's moves kept meeting it within half a metre of one place.
-                if horizontal_distance_of(landed, puppet.level_held_at)
-                    > crate::navigation::HELD_RADIUS
-                {
-                    puppet.level_held = 0.0;
-                    puppet.level_held_at = landed;
-                } else if puppet.ground.last_block().is_some() && want > 1e-4 && !crowd_cut {
-                    puppet.level_held += dt;
-                }
                 landed
             } else if barrier_set.is_empty() {
                 new_position
@@ -4955,10 +4935,6 @@ impl GameplayWorld {
         }
         events
     }
-}
-
-fn horizontal_distance_of(a: Vec3, b: Vec3) -> f32 {
-    Vec3::new(a.x - b.x, 0.0, a.z - b.z).length()
 }
 
 /// Move `puppet` to `new_position` and turn it by `turned` radians about the vertical axis, in its

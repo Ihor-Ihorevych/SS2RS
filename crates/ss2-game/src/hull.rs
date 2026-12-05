@@ -45,8 +45,9 @@
 //!   of the retail links have a wall, a fence, a trunk or a rock within a metre of their centre in
 //!   the body's band, the links that cross a wall from floor to ceiling end mostly in a stub of one
 //!   or two square metres). Every puppet is therefore stopped by the level; a puppet whose route
-//!   crosses a wall is held there like the original's rigid body, and the navigation mover
-//!   closes that crossing for itself and plans round it ([`crate::navigation`], `HOLD_SECONDS`).
+//!   crosses a wall is held there like the original's rigid body, with only its feelers and
+//!   de-blocking to get it away ([`crate::steer`]; the original's navigation has no memory of a
+//!   wall, [`crate::navigation`], T09-141).
 //! - A hit whose normal is vertical (a floor, a ceiling seen edge-on) does not stop a move: the
 //!   floor is [`crate::ground`]'s.
 //! - Dead puppets, items and fliers are not obstacles; the other puppets are handled by
