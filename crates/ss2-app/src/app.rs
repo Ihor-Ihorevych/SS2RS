@@ -1111,6 +1111,8 @@ impl App {
                     let events = weapons.step(dt, fire_held, &mut playing.weapon_cache, vfs);
                     let time = playing.animation_time as f32;
                     for event in events {
+                        // T09-015g: the sounds no animation event names (the saw's).
+                        self.sound.weapon_event(&mut playing.sounds, vfs, &event);
                         // T09-015: the Serious Bomb's fuse ran out: everything that lives dies.
                         if let InventoryEvent::Weapon {
                             event: WeaponEvent::FuseBurned,

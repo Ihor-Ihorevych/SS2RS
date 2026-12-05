@@ -973,6 +973,10 @@ pub(crate) fn take_level_screenshot(
 }
 
 #[cfg(test)]
+#[path = "weapon_frames_tests.rs"]
+mod weapon_frames;
+
+#[cfg(test)]
 #[path = "fight_frames_tests.rs"]
 mod fight_frames;
 

@@ -6,7 +6,8 @@
 //! server, a comparison run) does not grow.
 //!
 //! * a **projectile** that bursts ([`ProjectileBurst`]) and every live one ([`ProjectileView`], its trail follows);
-//! * a **hitscan pellet** that meets a surface ([`SurfaceImpact`]);
+//! * a **hitscan pellet** that meets a surface ([`SurfaceImpact`]), and a weapon that touches one
+//!   ([`CombatFx::Touch`]);
 //! * a **puppet that explodes** as it dies ([`DeathBurst`], `pdp_bExplodes`);
 //! * a **flame** that takes hold of a puppet ([`CombatFx::Ignite`]) and which puppets burn ([`BurningPuppet`]).
 
@@ -149,6 +150,14 @@ pub enum CombatFx {
     Impact(SurfaceImpact),
     /// A puppet exploded as it died.
     Death(DeathBurst),
+    /// A weapon touched a surface and plays that material's `event` (the circular saw's
+    /// `ChainSaw`, [`crate::weapon_contact`]).
+    Touch {
+        /// The event of the material's particle scheme.
+        event: &'static str,
+        /// The surface, where and from which way.
+        impact: SurfaceImpact,
+    },
     /// A flame took hold of a puppet at `point`.
     Ignite {
         /// The puppet.

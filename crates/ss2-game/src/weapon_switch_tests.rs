@@ -24,6 +24,7 @@ fn data(
             charging_auto_fire_time: 0.0,
             spin_up_flag: false,
             spin_up_time: 0.0,
+            spin_down_time: 0.0,
             boring_anim_duration: None,
             fires_to_reload: 0,
             reload_anim_duration: 0.0,

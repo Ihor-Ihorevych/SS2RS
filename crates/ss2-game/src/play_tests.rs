@@ -2414,6 +2414,105 @@ fn the_session_runs_the_killers_and_the_freezing_zones() {
     assert_eq!(s.freezing_ratio(), 0.0, "a respawn thaws");
 }
 
+/// A synthetic evil puppet of `health` points `at`.
+fn target_record(at: Vec3, health: i64) -> Record {
+    Record {
+        placement: Some(Transform::from_translation([at.x, at.y, at.z])),
+        ..Record::new(1, "SLeggedCharacterEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text("Target".into()))
+    .member("CEntity", "1", RecordValue::Int(1))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(health))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(health))
+    .member("SPuppetEntity", "en_slArmor", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_slArmorMax", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
+}
+
+/// T09-015g end to end on the retail weapon files: the held trigger drives the saw's own machine
+/// ([`PlayerWeapons`]), every firing is a cut through [`PlaySession::fire_weapon_shot`], and a
+/// puppet in front loses ten points a ray a cut until it dies; the contacts and the shake follow.
+#[test]
+fn a_held_saw_cuts_the_enemy_in_front_until_it_dies() {
+    use crate::weapon_data::WeaponDataCache;
+    use crate::weapon_state::WeaponEvent;
+    use crate::weapon_switch::{AutoChangeWeapon, InventoryEvent, PlayerWeapons, starting_weapons};
+
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+
+    let mut s = session();
+    run(&mut s, &PlayInput::default(), 0.5);
+    let eye = s.camera().position;
+    let report = s
+        .gameplay
+        .spawn_records(&[target_record(eye + s.camera().forward() * 2.0, 600)]);
+    let id = report.entities[0].1.expect("the puppet spawned");
+    s.physics.set_dynamic(s.gameplay.colliders());
+    // Its parameter file says what it is made of: only then has the touch a surface.
+    s.gameplay.puppet_mut(id).unwrap().params_path = Some("p/target.ep".into());
+    let health = |s: &PlaySession| s.gameplay.puppet(id).map(|p| p.health);
+
+    let mut cache = WeaponDataCache::new(false);
+    let mut weapons = PlayerWeapons::new(
+        starting_weapons(false),
+        AutoChangeWeapon::Off,
+        0,
+        &mut cache,
+        &vfs,
+    );
+    let mut cuts = Vec::new();
+    let mut first_cut_at = None;
+    let mut shaken = false;
+    for step in 0..600u32 {
+        // The AI must not walk the target away: nothing but the weapon is stepped.
+        s.saw_shake.advance(DT);
+        for event in weapons.step(DT, true, &mut cache, &vfs) {
+            if let InventoryEvent::Weapon {
+                weapon,
+                event: WeaponEvent::Fired { count, fire_power },
+            } = event
+            {
+                first_cut_at.get_or_insert(step);
+                let before = health(&s);
+                let outcome = s
+                    .fire_weapon_shot(weapon, fire_power, count, false, &vfs, &mut [])
+                    .expect("the saw cuts");
+                assert_eq!(outcome.cuts.len(), count as usize);
+                let rays = outcome.cuts[0]
+                    .hits
+                    .iter()
+                    .filter(|h| h.target.is_some())
+                    .count();
+                assert!(rays >= 1, "the target is in front: {:?}", outcome.cuts);
+                if let (Some(before), Some(after)) = (before, health(&s)) {
+                    assert_eq!(before - after, 10.0 * rays as f32, "ten a ray");
+                }
+                cuts.push(rays);
+                shaken |= s.rendered_camera(1.0).position != s.camera().position;
+            }
+        }
+        if health(&s).is_none() {
+            break;
+        }
+    }
+    let first = first_cut_at.expect("it cut") as f32 * DT;
+    assert!((0.55..=0.65).contains(&first), "first cut after {first} s");
+    assert_eq!(health(&s), None, "dead after {} cuts", cuts.len());
+    assert_eq!(s.stats().kills, 1);
+    assert!(shaken);
+    let contacts = s.take_weapon_contacts();
+    assert!(contacts.len() >= cuts.len() - 1, "{}", contacts.len());
+    assert_eq!(contacts[0].event, "ChainSaw");
+    assert!(s.take_weapon_contacts().is_empty(), "taken once");
+    let touches = s
+        .take_combat_fx()
+        .into_iter()
+        .filter(|fx| matches!(fx, crate::combat_fx::CombatFx::Touch { .. }))
+        .count();
+    assert_eq!(touches, contacts.len(), "the particles get the same");
+}
+
 // ---- T04-054: what a fight looks like, as events ------------------------------------------------
 
 /// A class read from a file, as the presentation can look it up.

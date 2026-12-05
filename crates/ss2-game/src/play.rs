@@ -34,6 +34,7 @@ use ss2_world::scene::LevelScene;
 use crate::action_select::ActionRng;
 use crate::ai::{AttackGeometry, AttackKind};
 use crate::aim::{self, AimInput, Foe, Payload, ShotAim, Solution};
+use crate::circular_saw::{SawCut, SawShake};
 use crate::combat_fx::{self, BurningPuppet, CombatFx, FxQueue};
 use crate::damage::{Damage, Dealer, KillCredit};
 use crate::debug_viz::ImpactMarks;
@@ -52,6 +53,7 @@ use crate::projectile::{
     self, DamageTarget, DamageType, Explosion, ProjectileSpawn, ProjectileWorld, TargetId,
 };
 use crate::rules::{DeathOutcome, GameMode, SinglePlayerCampaign};
+use crate::weapon_contact::{self, Touched, WeaponContact};
 use crate::weapon_fire::{self, FireOutcome, Placement};
 use crate::weapon_switch::PlayerWeapons;
 
@@ -189,6 +191,10 @@ pub struct PlaySession {
     /// [`Self::set_sniper_zoom`]); 1 and 1 when not zoomed.
     zoom_fov_multiplier: f32,
     zoom_damage_scale: f32,
+    /// The circular saw's view shake (T09-015g, `crate::circular_saw`).
+    saw_shake: SawShake,
+    /// What the saw's middle ray met and nobody has taken yet ([`Self::take_weapon_contacts`]).
+    weapon_contacts: Vec<WeaponContact>,
     /// This frame's own scatter sequence (`crate::hitscan` module docs); kept across shots so a
     /// held trigger's own pellets do not all land in the same spot.
     scatter_rng: ScatterLcg,
@@ -285,6 +291,8 @@ impl PlaySession {
             projectiles: ProjectileWorld::new(),
             fx: FxQueue::default(),
             flames: Flames::new(),
+            saw_shake: SawShake::default(),
+            weapon_contacts: Vec::new(),
             zoom_fov_multiplier: 1.0,
             zoom_damage_scale: 1.0,
             scatter_rng: ScatterLcg::new(SCATTER_SEED),
@@ -469,6 +477,7 @@ impl PlaySession {
         }
         // T09-050: sim seconds played so far (`Self::stats`) — not wall-clock time.
         self.play_time += dt;
+        self.saw_shake.advance(dt);
         // T09-025b: arm the level exit once the player stands outside every exit trigger.
         if !self.exit_armed && self.gameplay.level_exit_at(self.feet()).is_none() {
             self.exit_armed = true;
@@ -1442,8 +1451,29 @@ impl PlaySession {
             };
         }
         camera.position += camera.up() * self.view.camera_damping_offset();
+        // T09-015g: the circular saw shakes the eye while it cuts.
+        let shake = self.saw_shake.offset(f64::from(self.play_time));
+        camera.position += camera.right() * shake.x + camera.up() * shake.y;
         camera.rotation *= Quat::from_rotation_z(-self.view.camera_roll());
         camera
+    }
+
+    /// A weapon touched something: queue the `event` of the touched material for the particles
+    /// and for the sound (presentation only, [`crate::weapon_contact`]).
+    fn touched(&mut self, event: &'static str, touched: Touched) {
+        if let Some(contact) = weapon_contact::contact(&self.gameplay, event, touched) {
+            self.fx.push(CombatFx::Touch {
+                event,
+                impact: contact.impact.clone(),
+            });
+            weapon_contact::push(&mut self.weapon_contacts, contact);
+        }
+    }
+
+    /// Take what the circular saw has met since the last call (T09-015g,
+    /// [`crate::weapon_contact`]): for the sound; nothing in the game changes.
+    pub fn take_weapon_contacts(&mut self) -> Vec<WeaponContact> {
+        std::mem::take(&mut self.weapon_contacts)
     }
 
     /// This frame's camera sway/damping and weapon walk-bob state (T09-008), for the app to apply
@@ -1810,6 +1840,11 @@ impl PlaySession {
             &mut all_targets,
         )?;
         drop(all_targets);
+        // T09-015g: what the saw's middle ray met, for the effect and the sound of its surface
+        // (while the colliders are still those the cut saw).
+        for hit in outcome.cuts.iter().filter_map(SawCut::middle) {
+            self.touched(weapon_contact::SAW_EVENT, hit.touched());
+        }
         // T04-054: what the pellets met, while the colliders are still those the shot saw.
         combat_fx::hitscan_impacts(
             &outcome.hitscan,
@@ -1834,6 +1869,13 @@ impl PlaySession {
         // marker itself.
         for hit in &outcome.hitscan {
             self.impact_marks.record(hit.point);
+        }
+        // T09-015g: each cut shakes the view.
+        for cut in &outcome.cuts {
+            self.saw_shake.note(cut);
+            if let Some(hit) = cut.middle() {
+                self.impact_marks.record(hit.point);
+            }
         }
         Ok(outcome)
     }

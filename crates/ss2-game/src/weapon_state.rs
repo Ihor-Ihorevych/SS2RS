@@ -51,11 +51,10 @@
 //!
 //! ## Split off, by design
 //!
-//! - The minigun/circular-saw spin-velocity ramp itself (`MoveWeaponParts`'s acceleration curve,
-//!   the vibration at full spin, section 6) is a view/effects concern, like `player_view.rs`'s own
-//!   split-off charge/recoil shake. [`SpinFiring`] only tracks whether `spin_up_time` has elapsed
-//!   since entry (enough to gate the first shot's timing correctly) — no velocity value is
-//!   exposed.
+//! - The minigun/circular-saw spin ramp (`MoveWeaponParts`, section 6) is kept only as far as the
+//!   rules need it: the speed rises while spin-firing, falls otherwise (and a new press starts from
+//!   the speed left), and shots fire at full speed only. [`WeaponMachine::spin_ratio`] reads it;
+//!   turning the model's part and the jitter at full speed are view concerns.
 //! - Which shot a weapon fires (hitscan or projectile, damage, scatter) is T09-035; this module
 //!   only counts "fired N shots at fire power P" ([`WeaponEvent::Fired`]).
 //! - Ammunition *kind*, *cost* and *cap* are T09-034's data; this module calls a caller-supplied
@@ -137,9 +136,13 @@ pub struct WeaponTimingParams {
     pub charging_auto_fire_time: f32,
     /// The spin-up flag (minigun, circular saw).
     pub spin_up_flag: bool,
-    /// `bwp_fSpinUpTime`: how long after entering [`WeaponState::SpinFiring`] the first shot can
-    /// fire.
+    /// `bwp_fSpinUpTime`: how long the part takes from rest to full speed; a shot fires only at
+    /// full speed.
     pub spin_up_time: f32,
+    /// `bwp_fSpinDownTime`: how long the part takes from full speed to rest once the weapon is no
+    /// longer spin-firing; pressing again meanwhile spins up from the speed it still has. 0 (or
+    /// less) stops it at once.
+    pub spin_down_time: f32,
     /// The boring animation's own length, or `None` when the weapon has none (the boring state is
     /// then entered and stays until the next explicit transition, `docs/re/weapon-timing.md`
     /// section 3's `SetState` quirk — not externally different here, since nothing reads an
@@ -272,7 +275,8 @@ pub struct WeaponMachine {
     last_fire_power: f32,
     /// Set while [`WeaponState::Charging`], the `now` the charge began.
     charge_start: Option<f64>,
-    /// Seconds since entering [`WeaponState::SpinFiring`] (reset at entry).
+    /// How far the spinning part has spun up, in seconds of spin-up (`en_fSpinningVelocityDeg`
+    /// as a time: 0 at rest, `spin_up_time` at full speed).
     spin_elapsed: f32,
     deleted: bool,
 }
@@ -305,6 +309,21 @@ impl WeaponMachine {
     /// The current state.
     pub fn state(&self) -> WeaponState {
         self.state
+    }
+
+    /// The spinning part's speed as a share of full speed, 0 to 1 (0 for a weapon without a
+    /// spin-up; 1 for a spin-up weapon with no spin-up time while it is spin-firing).
+    #[must_use]
+    pub fn spin_ratio(&self, params: &WeaponTimingParams) -> f32 {
+        if !params.spin_up_flag {
+            0.0
+        } else if params.spin_up_time > 0.0 {
+            (self.spin_elapsed / params.spin_up_time).clamp(0.0, 1.0)
+        } else if self.state == WeaponState::SpinFiring {
+            1.0
+        } else {
+            0.0
+        }
     }
 
     /// Seed the "time since any weapon last fired" clock right after construction
@@ -419,7 +438,7 @@ impl WeaponMachine {
         // WS_SPIN_FIRING"), so its own cadence needs a per-tick check here; every other state's
         // continuation is handled above, through the scheduled recoil end.
         if self.state == WeaponState::SpinFiring {
-            self.spin_elapsed += dt;
+            self.spin_elapsed = (self.spin_elapsed + dt).min(params.spin_up_time.max(0.0));
             if self.spin_elapsed >= params.spin_up_time {
                 let d = recoil_duration(params, self.last_fire_power);
                 let should_fire = match self.last_fire_time {
@@ -430,9 +449,21 @@ impl WeaponMachine {
                     self.do_firings_from_last_fire_time(0.0, params, ammo, &mut events);
                 }
             }
+        } else {
+            self.spin_down(dt, params);
         }
 
         events
+    }
+
+    /// The part slows at a steady rate whenever the weapon is not spin-firing
+    /// (`docs/re/weapon-timing.md` section 6, `MoveWeaponParts`).
+    fn spin_down(&mut self, dt: f32, params: &WeaponTimingParams) {
+        self.spin_elapsed = if params.spin_down_time > 0.0 {
+            (self.spin_elapsed - dt * params.spin_up_time.max(0.0) / params.spin_down_time).max(0.0)
+        } else {
+            0.0
+        };
     }
 
     /// `BringUp`. `immediate` (`BringUp(nonzero)`) skips straight to [`WeaponState::Idle`] (the
@@ -523,7 +554,6 @@ impl WeaponMachine {
             self.scheduled_end = Some(self.now + dur as f64);
         } else if params.spin_up_flag {
             self.transition(WeaponState::SpinFiring, events);
-            self.spin_elapsed = 0.0;
         } else {
             self.do_firings_from_last_fire_time(0.0, params, ammo, events);
         }
