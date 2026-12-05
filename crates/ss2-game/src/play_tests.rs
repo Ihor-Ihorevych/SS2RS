@@ -919,6 +919,7 @@ use crate::projectile::{Pair, ProjectileClass};
 /// fixture).
 fn test_projectile(direct_damage: f32, flying_speed: f32) -> ProjectileClass {
     ProjectileClass {
+        source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: false,
         homing: false,
         add_shooter_velocity: false,
@@ -2065,6 +2066,7 @@ fn a_blow_hurts_as_a_punch_dealt_by_the_puppet_and_kicks_along_its_launch_direct
 /// splash that reaches the owner.
 fn splash_class(area: f32, owner_multiplier: f32, life: f32) -> ProjectileClass {
     ProjectileClass {
+        source: crate::combat_fx::ProjectileSource::NONE,
         life_time: life,
         ignore_launcher_period: 0.0,
         area_damage: Pair::flat(area),
@@ -2157,6 +2159,7 @@ fn a_flame_that_touches_a_puppet_leaves_it_burning_for_five_a_second() {
     let cam = s.camera();
     let id = spawn_test_puppet(&mut s, 30, cam.position + cam.forward() * 4.0);
     let flame = ProjectileClass {
+        source: crate::combat_fx::ProjectileSource::NONE,
         damage_type: DamageType::Heat,
         ..test_projectile(6.0, 60.0)
     };
@@ -2326,6 +2329,7 @@ fn an_enemy_projectile_bursting_on_the_level_hurts_a_player_beside_it() {
     // Into the floor three metres to the side: it never comes near the player's hull.
     let from = s.feet() + Vec3::new(3.0, 2.0, 0.0);
     let class = ProjectileClass {
+        source: crate::combat_fx::ProjectileSource::NONE,
         area_damage: Pair::flat(25.0),
         damage_hotspot: Pair::flat(5.0),
         damage_falloff: Pair::flat(5.0),
@@ -2445,6 +2449,8 @@ fn a_held_saw_cuts_the_enemy_in_front_until_it_dies() {
         .spawn_records(&[target_record(eye + s.camera().forward() * 2.0, 600)]);
     let id = report.entities[0].1.expect("the puppet spawned");
     s.physics.set_dynamic(s.gameplay.colliders());
+    // Its parameter file says what it is made of: only then has the touch a surface.
+    s.gameplay.puppet_mut(id).unwrap().params_path = Some("p/target.ep".into());
     let health = |s: &PlaySession| s.gameplay.puppet(id).map(|p| p.health);
 
     let mut cache = WeaponDataCache::new(false);
@@ -2497,6 +2503,152 @@ fn a_held_saw_cuts_the_enemy_in_front_until_it_dies() {
     assert!(shaken);
     let contacts = s.take_weapon_contacts();
     assert!(contacts.len() >= cuts.len() - 1, "{}", contacts.len());
-    assert_eq!(contacts[0].kind.event(), "ChainSaw");
+    assert_eq!(contacts[0].event, "ChainSaw");
     assert!(s.take_weapon_contacts().is_empty(), "taken once");
+    let touches = s
+        .take_combat_fx()
+        .into_iter()
+        .filter(|fx| matches!(fx, crate::combat_fx::CombatFx::Touch { .. }))
+        .count();
+    assert_eq!(touches, contacts.len(), "the particles get the same");
+}
+
+// ---- T04-054: what a fight looks like, as events ------------------------------------------------
+
+/// A class read from a file, as the presentation can look it up.
+fn sourced_class(name: &str) -> ProjectileClass {
+    ProjectileClass {
+        source: crate::combat_fx::ProjectileSource::of(name),
+        ..test_projectile(6.0, 30.0)
+    }
+}
+
+#[test]
+fn a_projectile_is_seen_while_it_flies_and_its_burst_is_queued_once() {
+    use crate::combat_fx::{CombatFx, ProjectileSource};
+
+    let mut s = session();
+    launch_from_player(&mut s, sourced_class("a/rocket.ep"), 0.5);
+    s.update(&PlayInput::default(), DT);
+    let views: Vec<_> = s.projectiles().views().collect();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].source, ProjectileSource::of("A/Rocket.EP"));
+    assert!((views[0].velocity.length() - 30.0).abs() < 1e-3);
+    assert!(s.take_combat_fx().is_empty(), "nothing burst yet");
+    // Into the room's wall.
+    run(&mut s, &PlayInput::default(), 2.0);
+    assert_eq!(
+        s.projectiles().views().count(),
+        0,
+        "the trail has nothing left to follow"
+    );
+    let fx = s.take_combat_fx();
+    let [CombatFx::Burst(burst)] = fx.as_slice() else {
+        panic!("one burst: {fx:?}");
+    };
+    assert_eq!(burst.id, views[0].id);
+    let contact = burst.contact.expect("it touched the wall");
+    assert!(contact.collider.is_none(), "the static level");
+    assert!(
+        contact.normal.dot(burst.direction) < 0.0,
+        "the wall faces the shot"
+    );
+    assert!(s.take_combat_fx().is_empty(), "once");
+}
+
+#[test]
+fn a_death_that_explodes_is_queued_once_and_a_quiet_death_not_at_all() {
+    use crate::combat_fx::CombatFx;
+
+    let mut s = session();
+    let loud = exploder(&mut s, 90, 6.0);
+    let at = s.feet() + s.camera().forward() * 3.0;
+    let quiet = passive_puppet(&mut s, 91, at);
+    for id in [loud, quiet] {
+        s.gameplay.puppet_mut(id).unwrap().params_path = Some("p/kleer.ep".into());
+    }
+    kill(&mut s, loud);
+    kill(&mut s, quiet);
+    run(&mut s, &PlayInput::default(), 0.2);
+    let deaths: Vec<_> = s
+        .take_combat_fx()
+        .into_iter()
+        .filter_map(|e| match e {
+            CombatFx::Death(d) => Some(d),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(deaths.len(), 1, "{deaths:?}");
+    assert_eq!(deaths[0].entity, loud);
+    assert_eq!(deaths[0].params_path, "p/kleer.ep");
+    run(&mut s, &PlayInput::default(), 0.2);
+    assert!(s.take_combat_fx().is_empty(), "once");
+}
+
+#[test]
+fn a_flame_taking_hold_is_queued_and_the_puppet_burns_until_the_flame_is_out() {
+    use crate::combat_fx::CombatFx;
+
+    let mut s = session();
+    let cam = s.camera();
+    let id = spawn_test_puppet(&mut s, 30, cam.position + cam.forward() * 4.0);
+    assert!(s.burning_puppets().is_empty());
+    let flame = ProjectileClass {
+        damage_type: DamageType::Heat,
+        ..test_projectile(6.0, 60.0)
+    };
+    launch_from_player(&mut s, flame, 0.5);
+    for _ in 0..6 {
+        s.update(&PlayInput::default(), DT);
+    }
+    let ignited = s
+        .take_combat_fx()
+        .into_iter()
+        .filter(|e| matches!(e, CombatFx::Ignite { entity, .. } if *entity == id))
+        .count();
+    assert_eq!(ignited, 1);
+    let burning = s.burning_puppets();
+    assert_eq!(burning.len(), 1);
+    assert_eq!((burning[0].entity, burning[0].flames), (id, 1));
+    run(&mut s, &PlayInput::default(), 8.0);
+    assert!(s.burning_puppets().is_empty(), "the flame went out");
+}
+
+#[test]
+fn taking_the_effects_or_not_leaves_the_game_the_same() {
+    let play = |take: bool| {
+        let mut s = session();
+        let cam = s.camera();
+        let id = spawn_test_puppet(&mut s, 30, cam.position + cam.forward() * 5.0);
+        launch_from_player(&mut s, sourced_class("a/rocket.ep"), 0.5);
+        let mut trace = Vec::new();
+        for _ in 0..90 {
+            s.update(&PlayInput::default(), DT);
+            if take {
+                let _ = s.take_combat_fx();
+                let _ = s.burning_puppets();
+            }
+            trace.push((
+                s.health().to_bits(),
+                s.gameplay.puppet(id).map(|p| p.health.to_bits()),
+                s.projectiles().len(),
+                s.feet().to_array().map(f32::to_bits),
+            ));
+        }
+        trace
+    };
+    assert_eq!(play(true), play(false));
+}
+
+#[test]
+fn a_session_nobody_watches_does_not_grow() {
+    use crate::combat_fx::MAX_QUEUED;
+
+    let mut s = session();
+    for _ in 0..MAX_QUEUED + 40 {
+        launch_from_player(&mut s, test_projectile(1.0, 30.0), 0.5);
+    }
+    run(&mut s, &PlayInput::default(), 3.0);
+    assert_eq!(s.projectiles().len(), 0);
+    assert_eq!(s.take_combat_fx().len(), MAX_QUEUED);
 }

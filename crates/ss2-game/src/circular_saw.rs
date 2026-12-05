@@ -42,6 +42,7 @@ use crate::projectile::{
     ProjectileWorld, TargetId,
 };
 use crate::projectile_data::load_projectile_for_weapon_file;
+use crate::weapon_contact::Touched;
 use crate::weapon_data::{nth_member, weapon_params_path};
 use crate::weapon_fire::Placement;
 
@@ -183,6 +184,20 @@ pub struct SawRayHit {
     pub target: Option<TargetId>,
     /// Whether this ray's damage killed it.
     pub killed: bool,
+}
+
+impl SawRayHit {
+    /// This hit as a contact with a surface ([`crate::weapon_contact`]).
+    #[must_use]
+    pub fn touched(&self) -> Touched {
+        Touched {
+            point: self.point,
+            normal: self.normal,
+            direction: self.direction,
+            material: self.material,
+            collider: self.collider,
+        }
+    }
 }
 
 /// What one cut did.

@@ -28,6 +28,7 @@
 use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_vfs::{Vfs, VfsPath};
 
+use crate::combat_fx::ProjectileSource;
 use crate::projectile::{DamageType, Pair, ProjectileClass, SeekParams};
 use crate::weapon_data::{nth_member, weapon_params_path};
 
@@ -61,6 +62,7 @@ pub fn load_projectile_class(vfs: &dyn Vfs, path: &VfsPath) -> Result<Projectile
     let flags = int(1).unwrap_or(0);
     let life_time = num(24).ok_or_else(|| format!("{}: no bp_fLifeTime", path.as_str()))? as f32;
     Ok(ProjectileClass {
+        source: ProjectileSource::of(path.as_str()),
         falls_under_gravity: flags == 1,
         homing: flags == 2,
         add_shooter_velocity: int(3).unwrap_or(0) != 0,

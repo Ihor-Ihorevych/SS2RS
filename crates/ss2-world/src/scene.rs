@@ -45,6 +45,20 @@ pub struct CollisionData {
     /// for the fallback (the coarsest PC render level of detail of a model without one) and for
     /// procedural geometry.
     pub from_collision_mesh: bool,
+    /// What the triangles are made of (T04-054): the physical materials of the collision mesh's surfaces.
+    pub surfaces: CollisionSurfaces,
+}
+
+/// The physical materials of a collision mesh (`bmf.md`, "Collision mesh": the surface table's material
+/// attributes), for what a hit on a triangle looks and sounds like ([`crate::collision::physical_materials`]).
+/// Empty for a model without a collision mesh of its own and for procedural geometry.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CollisionSurfaces {
+    /// The `.mat` files used.
+    pub materials: Vec<String>,
+    /// One entry per triangle: 0 for no material, else 1 plus an index into `materials`. Empty: no triangle has
+    /// one.
+    pub triangles: Vec<u16>,
 }
 
 impl CollisionData {
@@ -1117,6 +1131,7 @@ impl LevelScene {
             positions: vertices.iter().map(|v| Vec3::from(v.position)).collect(),
             indices: indices.clone(),
             from_collision_mesh: false,
+            surfaces: CollisionSurfaces::default(),
         };
         Self {
             name: "test room".to_string(),
@@ -1220,6 +1235,7 @@ pub fn test_skinned_bar() -> SkinnedModelData {
         positions: vertices.iter().map(|v| Vec3::from(v.position)).collect(),
         indices: indices.clone(),
         from_collision_mesh: false,
+        surfaces: CollisionSurfaces::default(),
     };
     let turn = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2).to_array();
     let key = |time: f32, value: [f32; 4]| AnimKey { time, value };

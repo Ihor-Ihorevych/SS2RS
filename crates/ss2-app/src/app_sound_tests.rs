@@ -570,6 +570,12 @@ fn the_saw_cuts_a_target_and_its_engine_and_cutting_reach_the_output() {
         ..Record::new(900, "SLeggedCharacterEntity")
     }
     .member("CEntity", "1", RecordValue::Int(900))
+    // A Kleer's parameters: its model says it is flesh.
+    .member(
+        "SPuppetEntity",
+        "en_pppPuppetParams",
+        RecordValue::File("Content/SeriousSam2/Databases/Puppets/Enemies/Kleer.ep".into()),
+    )
     .member("SPuppetEntity", "en_slHealth", RecordValue::Int(2000))
     .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(2000))
     .member("SPuppetEntity", "en_slArmor", RecordValue::Int(0))
@@ -594,6 +600,11 @@ fn the_saw_cuts_a_target_and_its_engine_and_cutting_reach_the_output() {
     let (state, playing) = saw(&r);
     assert_eq!(state.cutting, SawSound::Loop);
     assert_eq!(playing, [true, true]);
+    let touching = match &r.app.phase {
+        Some(Phase::Playing(p)) => p.sounds.contacts_playing(r.audio()),
+        _ => panic!("not playing"),
+    };
+    assert!(touching > 0, "the target's surface is heard");
     let mark = r.device.captured_frames();
     r.play(0.5);
     let cutting_rms = rms(&r.left()[mark..]);

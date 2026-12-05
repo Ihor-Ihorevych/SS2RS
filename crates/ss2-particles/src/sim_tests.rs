@@ -474,3 +474,40 @@ fn frame_cost_with_thousands_of_particles() {
     );
     assert!(sys.live_particles() > 4000);
 }
+
+#[test]
+fn orientation_3_faces_the_surface_normal_and_4_the_mirrored_travel() {
+    let owner = Owner {
+        direction: Some(Vec3::X),
+        reflected: Some(Vec3::Z),
+        ..Owner::default()
+    };
+    for (raw, expected) in [(3, Vec3::X), (4, Vec3::Z), (0, Vec3::NEG_Z)] {
+        let mut pe = particle_effect(machine(10.0, 5.0, 2.0));
+        pe.orientation = raw;
+        let mut sys = ParticleSystem::new(SystemConfig::default());
+        let h = sys.spawn(Arc::new(effect(1, 10.0, pe)), owner, 1.0, 1, true, false);
+        run(&mut sys, 0.5);
+        let p = sys.instance(h).unwrap().emitters()[0].particles[0];
+        assert!(
+            (p.direction - expected).length() < 1e-4,
+            "orientation {raw}: {:?}",
+            p.direction
+        );
+    }
+    // Without either, the owner's own orientation.
+    let mut pe = particle_effect(machine(10.0, 5.0, 2.0));
+    pe.orientation = 4;
+    let mut sys = ParticleSystem::new(SystemConfig::default());
+    let h = sys.spawn(
+        Arc::new(effect(1, 10.0, pe)),
+        owner_at(Vec3::ZERO),
+        1.0,
+        1,
+        true,
+        false,
+    );
+    run(&mut sys, 0.5);
+    let p = sys.instance(h).unwrap().emitters()[0].particles[0];
+    assert!((p.direction - Vec3::NEG_Z).length() < 1e-4);
+}

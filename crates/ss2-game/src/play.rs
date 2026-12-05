@@ -34,7 +34,8 @@ use ss2_world::scene::LevelScene;
 use crate::action_select::ActionRng;
 use crate::ai::{AttackGeometry, AttackKind};
 use crate::aim::{self, AimInput, Foe, Payload, ShotAim, Solution};
-use crate::circular_saw::SawShake;
+use crate::circular_saw::{SawCut, SawShake};
+use crate::combat_fx::{self, BurningPuppet, CombatFx, FxQueue};
 use crate::damage::{Damage, Dealer, KillCredit};
 use crate::debug_viz::ImpactMarks;
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
@@ -52,7 +53,7 @@ use crate::projectile::{
     self, DamageTarget, DamageType, Explosion, ProjectileSpawn, ProjectileWorld, TargetId,
 };
 use crate::rules::{DeathOutcome, GameMode, SinglePlayerCampaign};
-use crate::weapon_contact::{self, WeaponContact};
+use crate::weapon_contact::{self, Touched, WeaponContact};
 use crate::weapon_fire::{self, FireOutcome, Placement};
 use crate::weapon_switch::PlayerWeapons;
 
@@ -182,6 +183,8 @@ pub struct PlaySession {
     /// every [`PlaySession::update`] against [`PlaySession::physics`] — there are no puppets yet,
     /// so the only things a shot can hit are the level's own walls.
     projectiles: ProjectileWorld,
+    /// What the fight looks like, waiting for the presentation ([`PlaySession::take_combat_fx`]).
+    fx: FxQueue,
     /// Every puppet the flamer has set on fire (T09-015, `crate::flames`).
     flames: Flames,
     /// The sniper zoom's view multiplier and bullet damage scale (T09-015,
@@ -286,6 +289,7 @@ impl PlaySession {
             view: PlayerView::new(),
             last_fall_damage: None,
             projectiles: ProjectileWorld::new(),
+            fx: FxQueue::default(),
             flames: Flames::new(),
             saw_shake: SawShake::default(),
             weapon_contacts: Vec::new(),
@@ -572,6 +576,10 @@ impl PlaySession {
                     && let Some(hit) = explosion.direct_hit
                 {
                     self.flames.ignite(hit.target);
+                    if let Some(entity) = self.gameplay.puppet_of_target(hit.target) {
+                        let point = explosion.position;
+                        self.fx.push(CombatFx::Ignite { entity, point });
+                    }
                 }
             }
         }
@@ -1450,8 +1458,20 @@ impl PlaySession {
         camera
     }
 
+    /// A weapon touched something: queue the `event` of the touched material for the particles
+    /// and for the sound (presentation only, [`crate::weapon_contact`]).
+    fn touched(&mut self, event: &'static str, touched: Touched) {
+        if let Some(contact) = weapon_contact::contact(&self.gameplay, event, touched) {
+            self.fx.push(CombatFx::Touch {
+                event,
+                impact: contact.impact.clone(),
+            });
+            weapon_contact::push(&mut self.weapon_contacts, contact);
+        }
+    }
+
     /// Take what the circular saw has met since the last call (T09-015g,
-    /// [`crate::weapon_contact`]): for the presentation, nothing in the game changes.
+    /// [`crate::weapon_contact`]): for the sound; nothing in the game changes.
     pub fn take_weapon_contacts(&mut self) -> Vec<WeaponContact> {
         std::mem::take(&mut self.weapon_contacts)
     }
@@ -1733,6 +1753,25 @@ impl PlaySession {
         &self.impact_marks
     }
 
+    /// What happened in the fight since the last call, for the presentation to draw ([`crate::combat_fx`]):
+    /// pellets that met a surface, flames that took hold, projectiles that burst and puppets that exploded as they
+    /// died. Presentation only: taking them changes nothing in the game.
+    pub fn take_combat_fx(&mut self) -> Vec<CombatFx> {
+        for burst in self.projectiles.take_bursts() {
+            self.fx.push(CombatFx::Burst(burst));
+        }
+        for death in self.gameplay.take_death_bursts() {
+            self.fx.push(CombatFx::Death(death));
+        }
+        self.fx.take()
+    }
+
+    /// The puppets burning right now (T09-015c's flames), for the presentation.
+    #[must_use]
+    pub fn burning_puppets(&self) -> Vec<BurningPuppet> {
+        self.gameplay.burning_puppets(self.flames.burning())
+    }
+
     /// Fire `weapon_index`'s shot (T09-035: `WeaponEvent::Fired`'s own `count`/`fire_power`,
     /// `crate::weapon_fire` module docs for the fire-power split) from the player's own eye
     /// ([`PlaySession::camera`]'s placement — [`crate::weapon_fire`] module docs on why this is
@@ -1801,6 +1840,18 @@ impl PlaySession {
             &mut all_targets,
         )?;
         drop(all_targets);
+        // T09-015g: what the saw's middle ray met, for the effect and the sound of its surface
+        // (while the colliders are still those the cut saw).
+        for hit in outcome.cuts.iter().filter_map(SawCut::middle) {
+            self.touched(weapon_contact::SAW_EVENT, hit.touched());
+        }
+        // T04-054: what the pellets met, while the colliders are still those the shot saw.
+        combat_fx::hitscan_impacts(
+            &outcome.hitscan,
+            &self.physics,
+            &self.gameplay,
+            &mut self.fx,
+        );
         // T09-050: credit each hitscan/projectile-launch kill's own `GetKillScore` *before*
         // `sync_deaths` destroys the puppet below (`Self::update`'s own module comment, same
         // reason: `kill_score_of` needs the puppet still here).
@@ -1819,13 +1870,11 @@ impl PlaySession {
         for hit in &outcome.hitscan {
             self.impact_marks.record(hit.point);
         }
-        // T09-015g: each cut shakes the view, and what its middle ray met is kept for the
-        // presentation.
+        // T09-015g: each cut shakes the view.
         for cut in &outcome.cuts {
             self.saw_shake.note(cut);
             if let Some(hit) = cut.middle() {
                 self.impact_marks.record(hit.point);
-                weapon_contact::push(&mut self.weapon_contacts, WeaponContact::of_saw(hit));
             }
         }
         Ok(outcome)

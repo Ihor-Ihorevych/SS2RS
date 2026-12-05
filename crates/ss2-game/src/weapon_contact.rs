@@ -1,67 +1,80 @@
-//! What the weapons that touch rather than shoot have met (the circular saw, T09-015g), kept for
-//! the presentation: the original plays the event of the touched surface's material for each, an
-//! effect and a sound ([`ContactKind::event`]). Presentation only: nothing in the game reads
-//! these back, and the queue is bounded, so a session nobody watches does not grow.
+//! What the weapons that touch rather than shoot have met (the circular saw, T09-015g): the
+//! original plays the event of the touched surface's material for each (`samSpawnEffectForMaterial`:
+//! an effect and a sound). The effect goes to the particles with the other effects of a fight
+//! ([`crate::combat_fx::CombatFx::Touch`]); the same contact is kept here for the sound.
+//! Presentation only: nothing in the game reads any of it back, and the queue is bounded, so a
+//! session nobody listens to does not grow.
 
 use ss2_core::math::Vec3;
 use ss2_physics::query::{ColliderId, PhysMaterialId};
 
-use crate::circular_saw::SawRayHit;
-use crate::projectile::TargetId;
+use crate::combat_fx::{Surface, SurfaceImpact};
+use crate::entities::GameplayWorld;
 
 /// The most contacts kept; beyond it the oldest is dropped.
 pub const MAX_CONTACTS: usize = 256;
 
-/// Which weapon touched.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ContactKind {
-    /// The circular saw's middle ray.
-    Saw,
+/// The material event of the circular saw.
+pub const SAW_EVENT: &str = "ChainSaw";
+
+/// One touch of a weapon on a surface.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeaponContact {
+    /// The name of the event of the surface material's schemes that it plays.
+    pub event: &'static str,
+    /// The surface met, where and from which way.
+    pub impact: SurfaceImpact,
 }
 
-impl ContactKind {
-    /// The name of the event of a material's particle and sound schemes that it plays.
-    #[must_use]
-    pub const fn event(self) -> &'static str {
-        match self {
-            Self::Saw => "ChainSaw",
-        }
+/// The surface a weapon's ray met: the static level's material, or a puppet's. `None` for any
+/// other collider (a door, a mover, a prop: no material is known for them), the same rule as a
+/// pellet's ([`crate::combat_fx::hitscan_impacts`]). Call it while the colliders are still those
+/// the weapon saw.
+#[must_use]
+pub fn surface_of(
+    gameplay: &GameplayWorld,
+    collider: Option<ColliderId>,
+    material: PhysMaterialId,
+) -> Option<Surface> {
+    match collider {
+        None => Some(Surface::World(material)),
+        Some(collider) => gameplay
+            .puppet_params_of_collider(collider)
+            .map(|path| Surface::Puppet(path.to_string())),
     }
 }
 
-/// One touch.
+/// What a ray met, as the weapons report it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct WeaponContact {
-    /// Which weapon.
-    pub kind: ContactKind,
+pub struct Touched {
     /// Where.
     pub point: Vec3,
     /// The surface's normal there.
     pub normal: Vec3,
-    /// Which way the weapon's ray ran (unit).
+    /// Which way the ray ran (unit).
     pub direction: Vec3,
-    /// The static level's physical material (0 for a moving collider or none known).
+    /// The static level's physical material.
     pub material: PhysMaterialId,
-    /// The moving collider touched; `None` for the static level.
+    /// The moving collider met; `None` for the static level.
     pub collider: Option<ColliderId>,
-    /// The damageable thing touched, if it was one.
-    pub target: Option<TargetId>,
 }
 
-impl WeaponContact {
-    /// The contact of a saw ray.
-    #[must_use]
-    pub fn of_saw(hit: &SawRayHit) -> Self {
-        Self {
-            kind: ContactKind::Saw,
-            point: hit.point,
-            normal: hit.normal,
-            direction: hit.direction,
-            material: hit.material,
-            collider: hit.collider,
-            target: hit.target,
-        }
-    }
+/// The contact of `event` for what a ray met, if its surface is one that has a material.
+#[must_use]
+pub fn contact(
+    gameplay: &GameplayWorld,
+    event: &'static str,
+    touched: Touched,
+) -> Option<WeaponContact> {
+    surface_of(gameplay, touched.collider, touched.material).map(|surface| WeaponContact {
+        event,
+        impact: SurfaceImpact {
+            surface,
+            point: touched.point,
+            normal: touched.normal,
+            direction: touched.direction,
+        },
+    })
 }
 
 /// Add `contact` to `queue`, dropping the oldest when it is full.

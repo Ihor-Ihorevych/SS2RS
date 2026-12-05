@@ -12,6 +12,8 @@ use ss2_render::{RenderError, Renderer};
 use ss2_sim::{EntityId, Record, RecordValue, Transform};
 
 use super::{GameData, SKY, WorldUpload, data_dir, pose_skinned, upload};
+use crate::combat_particles::Fight;
+use crate::particles_view::LevelParticles;
 use crate::puppet_render::{self, PuppetModelCache};
 use crate::test_frames::{differing_pixels, gpu_guard, read_png};
 use crate::viewmodel::{self, WeaponViewModel};
@@ -29,6 +31,7 @@ struct Stage {
     weapons: PlayerWeapons,
     weapon_cache: WeaponDataCache,
     viewmodel: WeaponViewModel,
+    particles: LevelParticles,
     time: f32,
 }
 
@@ -63,7 +66,10 @@ impl Stage {
         );
         let viewmodel = viewmodel::load_weapon_viewmodel(&mut renderer, game.vfs(), weapon)
             .expect("the weapon's model");
+        let mut particles = LevelParticles::load(session.gameplay(), game.vfs());
+        particles.load_fight(&scene, session.gameplay(), game.vfs());
         Some(Self {
+            particles,
             game,
             renderer,
             uploaded,
@@ -122,8 +128,22 @@ impl Stage {
                         .unwrap();
                 }
             }
+            self.effects();
         }
         fired
+    }
+
+    /// One frame of the fight's effects, as the app plays them.
+    fn effects(&mut self) {
+        let fight = Fight {
+            events: self.session.take_combat_fx(),
+            projectiles: self.session.projectiles().views().collect(),
+            burning: Vec::new(),
+            bones: &|_| Vec::new(),
+        };
+        self.particles.fight(fight, self.game.vfs());
+        let eye = self.session.camera().position;
+        self.particles.update(self.session.gameplay_mut(), DT, eye);
     }
 
     /// The player's view now, with the weapon in hand.
@@ -156,6 +176,8 @@ impl Stage {
                 &self.session.view(),
             )))
             .unwrap();
+        self.particles
+            .draw(&mut self.renderer, Some(self.game.vfs()), &camera);
         self.renderer
             .set_fog(self.session.scene().fog_at(camera.position))
             .unwrap();
@@ -198,8 +220,13 @@ fn the_saw_is_drawn_cutting_a_kleer() {
     let cutting = stage.picture("saw_cutting");
     let contacts = stage.session.take_weapon_contacts();
     eprintln!(
-        "saw: {fired} cuts, Kleer health {before} -> {after}, {} contacts of the middle ray",
-        contacts.len()
+        "saw: {fired} cuts, Kleer health {before} -> {after}, {} contacts of the middle ray,          {} particles alive",
+        contacts.len(),
+        stage.particles.live_particles()
+    );
+    assert!(
+        stage.particles.live_particles() > 0,
+        "the touch throws up an effect"
     );
     assert!(fired >= 12, "{fired}");
     assert!(

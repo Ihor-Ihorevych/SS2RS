@@ -49,6 +49,7 @@ fn floor_world() -> QueryWorld {
 /// rocket launcher).
 fn rocket_class(speed: f32) -> ProjectileClass {
     ProjectileClass {
+        source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: false,
         homing: false,
         add_shooter_velocity: false,
@@ -77,6 +78,7 @@ fn rocket_class(speed: f32) -> ProjectileClass {
 /// 0).
 fn grenade_class(life_time: f32) -> ProjectileClass {
     ProjectileClass {
+        source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: true,
         homing: false,
         add_shooter_velocity: false,
@@ -159,6 +161,7 @@ fn a_rocket_flies_straight_and_explodes_at_the_wall_at_the_right_time() {
 #[test]
 fn with_no_wall_the_rocket_flies_until_its_life_time() {
     let class = ProjectileClass {
+        source: crate::combat_fx::ProjectileSource::NONE,
         life_time: 1.0,
         ..rocket_class(60.0)
     };
@@ -235,6 +238,7 @@ fn a_grenade_bounces_on_the_floor_and_eventually_explodes_at_its_life_time() {
 #[test]
 fn a_projectile_that_explodes_on_first_touch_never_bounces() {
     let class = ProjectileClass {
+        source: crate::combat_fx::ProjectileSource::NONE,
         explodes_on_first_touch: true,
         explodes_on_puppets: true,
         ..grenade_class(5.0)
@@ -452,6 +456,7 @@ fn the_same_spawn_events_against_the_same_world_give_identical_flights() {
             homing_target: Some(TargetId(100)),
             ..basic_spawn(
                 ProjectileClass {
+                    source: crate::combat_fx::ProjectileSource::NONE,
                     homing: true,
                     seeking_angular_velocity_deg: 90.0,
                     min_power_seeking_ratio: 1.0,
@@ -494,6 +499,7 @@ fn the_same_spawn_events_against_the_same_world_give_identical_flights() {
 #[test]
 fn homing_turns_the_velocity_towards_the_target_within_the_turn_rate() {
     let class = ProjectileClass {
+        source: crate::combat_fx::ProjectileSource::NONE,
         homing: true,
         seeking_angular_velocity_deg: 90.0,
         min_power_seeking_ratio: 1.0,
@@ -575,6 +581,7 @@ fn damage_type_from_raw_matches_the_binary_s_table() {
 /// second, a search every 0.1 s, nothing but the angle weighed), flying at 25 m/s along -Z.
 fn seeker_class() -> ProjectileClass {
     ProjectileClass {
+        source: crate::combat_fx::ProjectileSource::NONE,
         homing: true,
         seeking_angular_velocity_deg: 75.0,
         min_power_seeking_ratio: 1.0,
@@ -782,6 +789,7 @@ fn a_young_projectile_bounces_off_a_wall_instead_of_passing_through() {
 #[test]
 fn a_bouncing_projectile_bounces_off_a_bare_wall_until_its_life_time() {
     let class = ProjectileClass {
+        source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: false,
         ..grenade_class(5.0)
     };

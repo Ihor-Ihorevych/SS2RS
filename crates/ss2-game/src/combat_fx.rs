@@ -1,0 +1,242 @@
+//! What a fight looks like, as events (roadmap T04-054): the gameplay notes **what happened where**, and a
+//! presentation layer (the app's particle wiring) decides what to draw for it from the data ([`crate::combat_fx_data`]).
+//!
+//! **Presentation only.** Nothing in the game reads any of this back: taking the events or never taking them changes
+//! no outcome, and every queue is bounded ([`MAX_QUEUED`], the oldest dropped), so a session nobody watches (a
+//! server, a comparison run) does not grow.
+//!
+//! * a **projectile** that bursts ([`ProjectileBurst`]) and every live one ([`ProjectileView`], its trail follows);
+//! * a **hitscan pellet** that meets a surface ([`SurfaceImpact`]), and a weapon that touches one
+//!   ([`CombatFx::Touch`]);
+//! * a **puppet that explodes** as it dies ([`DeathBurst`], `pdp_bExplodes`);
+//! * a **flame** that takes hold of a puppet ([`CombatFx::Ignite`]) and which puppets burn ([`BurningPuppet`]).
+
+use std::collections::VecDeque;
+
+use ss2_core::math::{Mat4, Vec3};
+use ss2_physics::ballistics::{ignore_collider, ray_hit};
+use ss2_physics::query::{ColliderId, PhysMaterialId, SpatialQuery};
+use ss2_sim::EntityId;
+
+use crate::entities::GameplayWorld;
+use crate::hitscan::HitscanHit;
+use crate::projectile::ProjectileId;
+
+/// The most events (or bursts) a queue holds; beyond it the oldest is dropped.
+pub const MAX_QUEUED: usize = 512;
+
+/// Which projectile parameter file a [`crate::projectile::ProjectileClass`] was read from: a hash of its path
+/// (compared without regard to case), so the class stays a plain value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProjectileSource(pub u64);
+
+impl ProjectileSource {
+    /// A class made by hand: nothing to look up.
+    pub const NONE: Self = Self(0);
+
+    /// The source of the file at `path`.
+    #[must_use]
+    pub fn of(path: &str) -> Self {
+        // FNV-1a, 64 bits.
+        let hash = path.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            let b = if b == b'\\' { b'/' } else { b };
+            (h ^ u64::from(b.to_ascii_lowercase())).wrapping_mul(0x0100_0000_01b3)
+        });
+        Self(hash.max(1))
+    }
+}
+
+/// A live projectile as the presentation sees it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProjectileView {
+    /// Which one.
+    pub id: ProjectileId,
+    /// Its parameter file.
+    pub source: ProjectileSource,
+    /// Where it is.
+    pub position: Vec3,
+    /// How fast it flies, and which way.
+    pub velocity: Vec3,
+    /// Its fire power, 0 to 1 (its model's stretch grows with it).
+    pub fire_power: f32,
+}
+
+/// What a bursting projectile touched.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProjectileContact {
+    /// The point touched.
+    pub point: Vec3,
+    /// The surface's normal there.
+    pub normal: Vec3,
+    /// The static triangle's physical material (`ss2_world::collision::physical_materials`).
+    pub material: PhysMaterialId,
+    /// The dynamic collider touched; `None` for the static level.
+    pub collider: Option<ColliderId>,
+}
+
+/// A projectile that burst.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProjectileBurst {
+    /// Which one.
+    pub id: ProjectileId,
+    /// Its parameter file.
+    pub source: ProjectileSource,
+    /// Its fire power, 0 to 1.
+    pub fire_power: f32,
+    /// Where it was.
+    pub position: Vec3,
+    /// Which way it flew (unit).
+    pub direction: Vec3,
+    /// What it touched; `None` when it burst in the open (its life time ran out, or it reached the player).
+    pub contact: Option<ProjectileContact>,
+}
+
+/// The surface a shot met.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Surface {
+    /// The static level: the triangle's physical material (0: none known).
+    World(PhysMaterialId),
+    /// A puppet: its parameter file, whose model says what it is made of.
+    Puppet(String),
+}
+
+/// A hitscan pellet that met a surface.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SurfaceImpact {
+    /// What it met.
+    pub surface: Surface,
+    /// Where.
+    pub point: Vec3,
+    /// The surface's normal there.
+    pub normal: Vec3,
+    /// Which way the pellet flew (unit).
+    pub direction: Vec3,
+}
+
+/// A puppet that exploded as it died.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeathBurst {
+    /// The puppet (already gone from the roster by the time this is read).
+    pub entity: EntityId,
+    /// Its parameter file.
+    pub params_path: String,
+    /// Where its model stood (model to world, with its stretch).
+    pub transform: Mat4,
+    /// Its stretch.
+    pub stretch: f32,
+}
+
+/// A puppet that burns.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BurningPuppet {
+    /// The puppet.
+    pub entity: EntityId,
+    /// Its parameter file.
+    pub params_path: Option<String>,
+    /// Where it stands.
+    pub transform: Mat4,
+    /// Its stretch.
+    pub stretch: f32,
+    /// How many flames it carries.
+    pub flames: usize,
+}
+
+/// One thing of a fight to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CombatFx {
+    /// A projectile burst.
+    Burst(ProjectileBurst),
+    /// A hitscan pellet met a surface.
+    Impact(SurfaceImpact),
+    /// A puppet exploded as it died.
+    Death(DeathBurst),
+    /// A weapon touched a surface and plays that material's `event` (the circular saw's
+    /// `ChainSaw`, [`crate::weapon_contact`]).
+    Touch {
+        /// The event of the material's particle scheme.
+        event: &'static str,
+        /// The surface, where and from which way.
+        impact: SurfaceImpact,
+    },
+    /// A flame took hold of a puppet at `point`.
+    Ignite {
+        /// The puppet.
+        entity: EntityId,
+        /// Where the flame hit it.
+        point: Vec3,
+    },
+}
+
+/// The events waiting for the presentation, bounded (module docs).
+#[derive(Clone, Debug, Default)]
+pub struct FxQueue(VecDeque<CombatFx>);
+
+impl FxQueue {
+    /// Add `event`, dropping the oldest when [`MAX_QUEUED`] wait.
+    pub fn push(&mut self, event: CombatFx) {
+        if self.0.len() >= MAX_QUEUED {
+            self.0.pop_front();
+        }
+        self.0.push_back(event);
+    }
+
+    /// How many wait.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether none waits.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Everything waiting, oldest first.
+    pub fn take(&mut self) -> Vec<CombatFx> {
+        std::mem::take(&mut self.0).into()
+    }
+}
+
+/// How far past a pellet's own end point the second cast looks, metres.
+const SLACK: f32 = 0.05;
+
+/// The surfaces the pellets `hits` of one shot met, queued: for each pellet the ray is cast once more (a pure query)
+/// to learn the surface's normal and material. Call it while the colliders are still those the shot saw (before the
+/// dead are taken out). A pellet that met nothing, or a collider that is neither the level nor a puppet (a door, a
+/// mover or a prop: no material is known for them), queues nothing.
+pub fn hitscan_impacts(
+    hits: &[HitscanHit],
+    world: &dyn SpatialQuery,
+    gameplay: &GameplayWorld,
+    queue: &mut FxQueue,
+) {
+    for hit in hits {
+        let Some(met) = ray_hit(
+            world,
+            hit.origin,
+            hit.direction,
+            hit.distance + SLACK,
+            &ignore_collider(None),
+        ) else {
+            continue;
+        };
+        let surface = match met.collider {
+            None => Surface::World(met.material),
+            Some(collider) => match gameplay.puppet_params_of_collider(collider) {
+                Some(path) => Surface::Puppet(path.to_string()),
+                None => continue,
+            },
+        };
+        queue.push(CombatFx::Impact(SurfaceImpact {
+            surface,
+            point: met.point,
+            normal: met.normal,
+            direction: hit.direction,
+        }));
+    }
+}
+
+#[cfg(test)]
+#[path = "combat_fx_tests.rs"]
+mod tests;

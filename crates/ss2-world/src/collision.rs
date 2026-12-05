@@ -25,6 +25,33 @@ use ss2_physics::spatial::TriMesh;
 
 use crate::scene::{CollisionData, LevelScene};
 
+/// The physical materials (`.mat` paths) the collision of `scene`'s models names, each once (compared without
+/// regard to case), in model order. A static triangle of [`build_static`]'s world has the material id 1 plus its
+/// material's place here, or 0 for none; the list does not depend on which instances are placed, so it stays right
+/// after [`LevelScene::detach_entities`].
+#[must_use]
+pub fn physical_materials(scene: &LevelScene) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let collisions = scene
+        .models
+        .iter()
+        .filter_map(|m| m.collision.as_ref())
+        .chain(
+            scene
+                .skinned_models
+                .iter()
+                .filter_map(|m| m.collision.as_ref()),
+        );
+    for c in collisions {
+        for path in &c.surfaces.materials {
+            if !out.iter().any(|m| m.eq_ignore_ascii_case(path)) {
+                out.push(path.clone());
+            }
+        }
+    }
+    out
+}
+
 /// Build the static collision world of `scene`.
 ///
 /// # Errors
@@ -67,7 +94,7 @@ pub fn build_static(scene: &LevelScene) -> Result<QueryWorld> {
             placed.push((what, &model.name, c, inst.transform.matrix()));
         }
     }
-    for (what, name, c, m) in placed {
+    for &(ref what, name, c, m) in &placed {
         let base = u32::try_from(positions.len())
             .map_err(|_| bad("more vertices than a u32 index reaches".to_string()))?;
         if let Some(x) = c.indices.iter().find(|x| **x as usize >= c.positions.len()) {
@@ -80,7 +107,28 @@ pub fn build_static(scene: &LevelScene) -> Result<QueryWorld> {
         indices.extend(c.indices.iter().map(|x| base + x));
     }
     let mesh = TriMesh::new(&positions, &indices).map_err(|e| bad(e.to_string()))?;
-    let materials = vec![PhysMaterialId(0); mesh.triangle_count()];
+    // The physical material of each triangle: 1 plus its place in `physical_materials`, 0 for none.
+    let table = physical_materials(scene);
+    let mut materials = Vec::with_capacity(mesh.triangle_count());
+    for (_, _, c, _) in &placed {
+        let ids: Vec<PhysMaterialId> = c
+            .surfaces
+            .materials
+            .iter()
+            .map(|path| {
+                let at = table.iter().position(|m| m.eq_ignore_ascii_case(path));
+                PhysMaterialId(at.and_then(|i| u16::try_from(i + 1).ok()).unwrap_or(0))
+            })
+            .collect();
+        materials.extend((0..c.indices.len() / 3).map(|t| {
+            let local = c.surfaces.triangles.get(t).copied().unwrap_or(0);
+            usize::from(local)
+                .checked_sub(1)
+                .and_then(|i| ids.get(i).copied())
+                .unwrap_or_default()
+        }));
+    }
+    materials.resize(mesh.triangle_count(), PhysMaterialId(0));
     let mut world = QueryWorld::new();
     world
         .set_static(mesh, materials)
@@ -93,6 +141,34 @@ mod tests {
     use super::*;
     use ss2_physics::geometry::Ray;
     use ss2_physics::query::{QueryFilter, Shape, SpatialQuery};
+
+    #[test]
+    fn a_static_triangle_carries_its_physical_material() {
+        let mut room = LevelScene::test_room();
+        let collision = room.models[0].collision.as_mut().unwrap();
+        let triangles = collision.indices.len() / 3;
+        collision.surfaces.materials = vec!["Content/Test/Stone.mat".into()];
+        collision.surfaces.triangles = vec![1; triangles];
+        assert_eq!(physical_materials(&room), ["Content/Test/Stone.mat"]);
+        let world = build_static(&room).unwrap();
+        let down = Ray::new(Vec3::new(0.0, 5.0, 6.0), Vec3::NEG_Y).unwrap();
+        let hit = world
+            .raycast(&down, 100.0, &QueryFilter::default())
+            .unwrap();
+        assert_eq!(hit.material, PhysMaterialId(1));
+        // A triangle without one stays 0.
+        room.models[0]
+            .collision
+            .as_mut()
+            .unwrap()
+            .surfaces
+            .triangles = vec![0; triangles];
+        let world = build_static(&room).unwrap();
+        let hit = world
+            .raycast(&down, 100.0, &QueryFilter::default())
+            .unwrap();
+        assert_eq!(hit.material, PhysMaterialId(0));
+    }
 
     fn down_from(x: f32, z: f32, world: &QueryWorld) -> Option<f32> {
         let ray = Ray::new(Vec3::new(x, 10.0, z), Vec3::NEG_Y).unwrap();

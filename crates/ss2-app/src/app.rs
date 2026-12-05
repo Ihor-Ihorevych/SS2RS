@@ -601,11 +601,13 @@ impl App {
             self.levels.vfs(),
             weapons.as_ref().and_then(PlayerWeapons::current),
         );
-        // T04-013: the level's effect entities and their `.pfx` files, read once here.
-        let particles = self
-            .levels
-            .vfs()
-            .map(|vfs| LevelParticles::load(session.gameplay(), vfs));
+        // T04-013: the level's effect entities and their `.pfx` files, read once here, with those of its fights
+        // (T04-054).
+        let particles = self.levels.vfs().map(|vfs| {
+            let mut particles = LevelParticles::load(session.gameplay(), vfs);
+            particles.load_fight(session.scene(), session.gameplay(), vfs);
+            particles
+        });
         self.phase = Some(Phase::Playing(Box::new(Playing {
             session,
             sounds,
@@ -1601,6 +1603,22 @@ impl App {
                 if let Some(particles) = playing.particles.as_mut() {
                     let dt = (playing.animation_time - playing.particles_clock) as f32;
                     playing.particles_clock = playing.animation_time;
+                    // T04-054: explosions, trails, impacts, death bursts and flames.
+                    let events = playing.session.take_combat_fx();
+                    if let Some(vfs) = self.levels.vfs() {
+                        let (draws, cache) = (&playing.puppet_draws, &playing.puppet_cache);
+                        let time = playing.animation_time as f32;
+                        let bones = |p: &ss2_game::combat_fx::BurningPuppet| {
+                            puppet_render::bone_positions(draws, cache, p.entity, time)
+                        };
+                        let fight = crate::combat_particles::Fight {
+                            events,
+                            projectiles: playing.session.projectiles().views().collect(),
+                            burning: playing.session.burning_puppets(),
+                            bones: &bones,
+                        };
+                        particles.fight(fight, vfs);
+                    }
                     particles.update(playing.session.gameplay_mut(), dt, camera.position);
                     if let Some(renderer) = self.renderer.as_mut() {
                         particles.draw(renderer, self.levels.vfs(), &camera);
