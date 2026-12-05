@@ -724,3 +724,57 @@ fn an_auto_fall_spawner_puts_its_spawnee_on_the_ground_at_once() {
     assert!(world.puppet(made).unwrap().position.y.abs() < 1e-3);
     assert!(!world.is_in_flight(made));
 }
+
+#[test]
+fn a_touched_item_that_is_not_needed_says_so_without_being_counted() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        raised_spawner(0.0, 201, &[]),
+        health_item(201, [5.0, 0.0, 0.0]).member(
+            "SBaseItemEntity",
+            "30",
+            RecordValue::Ref(Some(100)),
+        ),
+    ]);
+    let id = report.entities[0].1.unwrap();
+    let item = world.trigger_spawner_spawn_one(id).expect("an item");
+    let player = crate::player_hull::PlayerHull::standing(Vec3::new(5.0, 0.0, 0.0));
+    let mut vitals = crate::player::PlayerVitals::spawn(100.0, 0.0);
+    vitals.heal(1_000.0);
+    let mut pickups = crate::items::PlayerPickups::new();
+    let named = |world: &GameplayWorld, name: &str| {
+        world.named_event_counts().get(name).copied().unwrap_or(0)
+    };
+    // Touching twice within a step of the level's time says it once.
+    for _ in 0..2 {
+        assert!(
+            world
+                .collect_pickups(&player, &mut vitals, &mut pickups, None)
+                .is_empty()
+        );
+    }
+    assert_eq!(
+        (named(&world, "Picked"), named(&world, "OnePicked")),
+        (1, 1)
+    );
+    assert_eq!(named(&world, "AllPicked"), 0, "nothing is counted");
+    // Still touching a step later: again.
+    world.think_spawners(0.05);
+    world.collect_pickups(&player, &mut vitals, &mut pickups, None);
+    assert_eq!(named(&world, "Picked"), 2);
+    assert!(world.alive_items().any(|i| i.entity == item));
+    // Needed: taken, with the item's own `Picked` and the spawner's counted events.
+    let mut hurt = crate::player::PlayerVitals::spawn(40.0, 0.0);
+    assert_eq!(
+        world
+            .collect_pickups(&player, &mut hurt, &mut pickups, None)
+            .len(),
+        1
+    );
+    // (A spawner no script started counts the pick too: its one item is all it has.)
+    assert_eq!(
+        (named(&world, "Picked"), named(&world, "OnePicked")),
+        (3, 3)
+    );
+    assert_eq!(named(&world, "AllPicked"), 1);
+}

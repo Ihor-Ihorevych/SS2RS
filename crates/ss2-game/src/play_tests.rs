@@ -2273,17 +2273,11 @@ fn an_enemy_projectile_hits_the_player_s_body_from_the_shins_to_the_head() {
     }
 }
 
-/// The player's own blast at its feet is at no distance from its hull: the full owner share, as
-/// anywhere else within the hot spot, and it still reaches a player it is 11 m below the feet of
-/// (hot spot 4, fall-off 10: measured to the feet, not to the eye 1.95 m higher).
-#[test]
-fn the_player_s_own_blast_is_measured_to_the_nearest_point_of_its_hull() {
-    let mut s = session();
-    run(&mut s, &PlayInput::default(), 0.5);
-    let feet = s.feet();
-    s.last_explosions = vec![Explosion {
-        position: feet - Vec3::Y * 9.0,
-        owner: PLAYER_TARGET,
+/// A burst of `owner` at `position`: 80 area damage, hot spot 4, fall-off 10, half for the owner.
+fn burst(owner: TargetId, position: Vec3) -> Explosion {
+    Explosion {
+        position,
+        owner,
         direct_hit: None,
         direct_damage: 0.0,
         area_damage: 80.0,
@@ -2292,11 +2286,70 @@ fn the_player_s_own_blast_is_measured_to_the_nearest_point_of_its_hull() {
         damage_type: DamageType::Impact,
         range_damage_owner_multiplier: 0.5,
         direct_damage_owner_multiplier: 1.0,
-    }];
-    s.hurt_player_with_own_explosions();
+    }
+}
+
+/// The player's own blast is measured to the nearest point of its hull: 9 m over the head (hot
+/// spot 4, fall-off 10) is half way down the fall-off, and the owner takes its share of that.
+#[test]
+fn the_player_s_own_blast_is_measured_to_the_nearest_point_of_its_hull() {
+    let mut s = session();
+    run(&mut s, &PlayInput::default(), 0.5);
+    let head = s.feet() + Vec3::Y * crate::player_hull::PLAYER_HULL_HEIGHT;
+    s.last_explosions = vec![burst(PLAYER_TARGET, head + Vec3::Y * 9.0)];
+    s.hurt_player_with_explosions();
     let lost = crate::player::NOMINAL_HEALTH - s.health();
-    // 9 m from the feet: half way down the fall-off.
-    assert!((lost - 20.0).abs() <= 1.0, "lost {lost}");
+    assert!((lost - 20.0).abs() < 0.5, "lost {lost}");
+}
+
+/// T09-142: an enemy's burst reaches the player in full, and no burst reaches through the floor.
+#[test]
+fn an_enemy_s_burst_splashes_the_player_but_not_through_the_floor() {
+    let mut s = session();
+    run(&mut s, &PlayInput::default(), 0.5);
+    let feet = s.feet();
+    s.last_explosions = vec![burst(TargetId(777), feet - Vec3::Y * 3.0)];
+    s.hurt_player_with_explosions();
+    assert_eq!(s.health(), crate::player::NOMINAL_HEALTH, "under the floor");
+    s.last_explosions = vec![burst(TargetId(777), feet + Vec3::new(3.0, 0.5, 0.0))];
+    s.hurt_player_with_explosions();
+    let lost = crate::player::NOMINAL_HEALTH - s.health();
+    assert!((lost - 80.0).abs() < 0.5, "lost {lost}");
+}
+
+/// T09-142: an enemy projectile that bursts on the level beside the player hurts it, through the
+/// session's own tick.
+#[test]
+fn an_enemy_projectile_bursting_on_the_level_hurts_a_player_beside_it() {
+    let mut s = session();
+    run(&mut s, &PlayInput::default(), 0.5);
+    // Into the floor three metres to the side: it never comes near the player's hull.
+    let from = s.feet() + Vec3::new(3.0, 2.0, 0.0);
+    let class = ProjectileClass {
+        area_damage: Pair::flat(25.0),
+        damage_hotspot: Pair::flat(5.0),
+        damage_falloff: Pair::flat(5.0),
+        ..test_projectile(0.0, 12.0)
+    };
+    s.projectiles.spawn(ProjectileSpawn {
+        class,
+        position: from,
+        direction: Vec3::NEG_Y,
+        launch_velocity: None,
+        shooter_velocity: Vec3::ZERO,
+        fire_power: 0.0,
+        owner: TargetId(777),
+        damage_multiplier: 1.0,
+        homing_target: None,
+        bounce_factor: 0.0,
+        max_bounces: 0,
+    });
+    run(&mut s, &PlayInput::default(), 0.5);
+    assert!(
+        s.health() < crate::player::NOMINAL_HEALTH,
+        "health {}",
+        s.health()
+    );
 }
 
 /// The puppets keep out of the player's body where it stands, also one shorter than the player's
@@ -2315,4 +2368,43 @@ fn a_short_puppet_is_kept_out_of_the_player_s_body() {
     run(&mut s, &PlayInput::default(), 2.0);
     let at = s.gameplay().puppet(id).unwrap().position - s.feet();
     assert!(at.x.hypot(at.z) > 0.7, "still inside the player: {at}");
+}
+
+/// T09-142: through the session's tick a lethal killer round the player kills it, and a freezing
+/// box it stands in freezes it.
+#[test]
+fn the_session_runs_the_killers_and_the_freezing_zones() {
+    let mut s = session();
+    run(&mut s, &PlayInput::default(), 0.5);
+    s.gameplay.insert_zone(crate::hazards::Zone {
+        min: Vec3::splat(-500.0),
+        max: Vec3::splat(500.0),
+        to_local: ss2_core::math::Mat4::IDENTITY,
+        healing: false,
+    });
+    run(&mut s, &PlayInput::default(), 6.0);
+    assert!(
+        (s.freezing_ratio() - 0.1).abs() < 0.01,
+        "{}",
+        s.freezing_ratio()
+    );
+    let at = s.feet();
+    let report = s.gameplay.spawn_records(&[ss2_sim::Record {
+        placement: Some(ss2_sim::Transform::from_translation(at.to_array())),
+        ..ss2_sim::Record::new(991, "SKillerEntity")
+    }
+    .member(
+        "CEntityProperties",
+        "4",
+        ss2_sim::RecordValue::Text("K".into()),
+    )
+    .member("CEntity", "1", ss2_sim::RecordValue::Int(991))]);
+    s.gameplay.insert_killer(
+        report.entities[0].1.expect("spawned"),
+        crate::hazards::Killer::new(0, [4.0, 0.0, 0.0], ss2_core::math::Mat4::IDENTITY),
+    );
+    let deaths = s.deaths();
+    s.update(&PlayInput::default(), DT);
+    assert!(s.deaths() > deaths, "killed");
+    assert_eq!(s.freezing_ratio(), 0.0, "a respawn thaws");
 }

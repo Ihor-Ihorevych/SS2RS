@@ -766,3 +766,31 @@ fn is_inside_probes_a_player_with_the_box_of_its_hull() {
         Some(MacroValue::Bool(true))
     );
 }
+
+/// T09-142: a puppet is inside a locator when its hull's box is, not only its placement.
+#[test]
+fn is_inside_probes_a_puppet_with_its_hull_s_box() {
+    let mut world = GameplayWorld::new();
+    let ents = spawn(
+        &mut world,
+        &[
+            locator_at(1, [0.0, 3.0, 0.0], NO_TURN, [2.0, 2.0, 2.0], false),
+            puppet_at(2, [0.0, 0.0, 0.0], 100),
+        ],
+    );
+    let (volume, puppet) = (ents[0], ents[1]);
+    world.puppet_mut(puppet).unwrap().hull = crate::hull::Hull {
+        radius: 0.5,
+        bottom: 0.0,
+        top: 2.5,
+    };
+    assert_eq!(
+        call(&mut world, e(volume), "IsInside", &[e(puppet)]),
+        Some(MacroValue::Bool(true))
+    );
+    world.puppet_mut(puppet).unwrap().hull.top = 1.5;
+    assert_eq!(
+        call(&mut world, e(volume), "IsInside", &[e(puppet)]),
+        Some(MacroValue::Bool(false))
+    );
+}

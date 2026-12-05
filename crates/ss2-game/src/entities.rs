@@ -138,6 +138,12 @@ mod props_glue;
 #[path = "entities_items.rs"]
 mod item_hulls;
 
+// Killers and freezing zones.
+#[path = "entities_hazards.rs"]
+mod hazard_glue;
+
+pub use hazard_glue::KillerHits;
+
 // Thrown puppets.
 #[path = "entities_flight.rs"]
 mod flight;
@@ -1684,10 +1690,11 @@ struct MoverEnvelope {
 /// tests a point against. `ep_vStretch` is the volume's **full size** (T09-076, read from the
 /// original's own `OnCreate`/`IsInside`: the box is drawn at that size and a sphere's radius is
 /// half of its x component), and the box follows the locator's rotation. The real test is between
-/// the probed entity's own *bounding box* and the volume: a player is tested that way
-/// ([`LocatorVolume::touches_box`] with its hull's box); **not modelled**: any other entity's box
-/// (it is tested as its single placement point, [`LocatorVolume::contains`]) and a locator's child
-/// locators (no retail locator has a child: every placement's parent is null).
+/// the probed entity's own *bounding box* and the volume: a player and a puppet are tested that
+/// way ([`LocatorVolume::touches_box`] with the box of its hull; the original's puppet box is its
+/// model's); **not modelled**: any other entity's box (it is tested as its single placement
+/// point, [`LocatorVolume::contains`]) and a locator's child locators (no retail locator has a
+/// child: every placement's parent is null).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LocatorVolume {
     /// The volume's own placement (this entity's world position; `en_penParent` is null in every
@@ -1864,10 +1871,20 @@ pub struct GameplayWorld {
     spawn_fresh: crate::spawn_shapes::SpawnRng,
     /// The world's gravity for a markers launcher's throw (the level's own is `(0, -30, 0)`).
     spawn_gravity: f32,
+    /// The level's killers (module `hazard_glue`).
+    killers: BTreeMap<EntityId, crate::hazards::Killer>,
+    /// The level's freezing and healing boxes.
+    zones: Vec<crate::hazards::Zone>,
+    /// The simulation seconds the killers have run.
+    hazard_clock: f64,
+    /// When each item a player touches without needing it last said so (module `item_hulls`).
+    refused_items: BTreeMap<EntityId, f64>,
     /// The puppets in the air on their launch (module `flight`).
     flights: BTreeMap<EntityId, flight::Flight>,
     /// What each launched spawnee left its spawner with ([`Self::launch_velocity`]).
     launch_velocities: BTreeMap<EntityId, Vec3>,
+    /// The items picked of each spawner that runs no procedure.
+    picked_without_procedure: BTreeMap<EntityId, u32>,
     /// How many `SpawnOne` calls each spawner has answered: the slot index of its formation.
     spawn_one_count: BTreeMap<EntityId, u32>,
     /// The external `.sfc` spawn effect configurations read so far, by path.
@@ -2045,8 +2062,13 @@ impl GameplayWorld {
             ),
             spawn_fresh: crate::spawn_shapes::SpawnRng::new(crate::spawn_shapes::SPAWN_TABLE_SEED),
             spawn_gravity: 30.0,
+            killers: BTreeMap::new(),
+            zones: Vec::new(),
+            hazard_clock: 0.0,
+            refused_items: BTreeMap::new(),
             flights: BTreeMap::new(),
             launch_velocities: BTreeMap::new(),
+            picked_without_procedure: BTreeMap::new(),
             spawn_one_count: BTreeMap::new(),
             spawn_effect_files: BTreeMap::new(),
             effect_events: Vec::new(),
@@ -2713,6 +2735,8 @@ impl GameplayWorld {
         self.collect_camera_anims(wld_bytes, &records, &report);
         // T09-081: the barrier fields' collision meshes, from the same bytes.
         self.attach_barrier_geometry(wld_bytes);
+        // T09-142: the killers' volumes and the freezing zones.
+        self.collect_hazards(wld_bytes, &records, &report);
         // T09-070: the level's macro entities and programs, booted on the first think.
         self.load_macros(wld_bytes, &report);
         // T07-057: every mover's own envelope (module docs, `crate::mechanisms`), resolved from
@@ -3051,7 +3075,7 @@ impl GameplayWorld {
             self.puppets
                 .values()
                 .filter(|p| p.present())
-                .map(|p| Toucher::point(p.entity, p.position, false)),
+                .map(|p| Toucher::puppet(p.entity, &p.hull, p.position)),
         );
         let report = self.triggers.think(dt, TRIGGER_TICK_HZ, &touchers);
         self.classify_delivered(&report.delivered);
@@ -3660,6 +3684,18 @@ impl GameplayWorld {
         self.locators.get(&id).map(|l| l.touches_box(low, high))
     }
 
+    /// `IsInside(puppet)` against the locator spawned as `id` ([`LocatorVolume::touches_box`] of
+    /// the puppet's hull's box); `None` when `id` is not a spawned locator or `puppet` not a
+    /// live puppet.
+    #[must_use]
+    pub fn locator_has_puppet(&self, id: EntityId, puppet: EntityId) -> Option<bool> {
+        let puppet = self.puppet(puppet)?;
+        let side = Vec3::new(puppet.hull.radius, 0.0, puppet.hull.radius);
+        let low = puppet.position - side + Vec3::Y * puppet.hull.bottom;
+        let high = puppet.position + side + Vec3::Y * puppet.hull.top;
+        self.locators.get(&id).map(|l| l.touches_box(low, high))
+    }
+
     /// `IsInside(point)` against the locator spawned as `id` ([`LocatorVolume::contains`]);
     /// `None` when `id` is not a spawned locator.
     #[must_use]
@@ -3742,7 +3778,9 @@ impl GameplayWorld {
     /// `vitals`/`pickups`/`weapons` (`items::try_apply`'s own pickup test and effect), destroying
     /// (deferred, like [`Self::sync_deaths`]) and dropping from this world's own item roster exactly the ones
     /// actually granted — the rest (refused at the cap, or an ammunition/weapon pickup with no
-    /// `weapons` supplied yet) are left untouched for a later call. Does nothing at all while
+    /// `weapons` supplied yet) are left untouched for a later call. A taken item raises `Picked`;
+    /// one that is not needed raises it too, and its spawner `OnePicked`
+    /// (module `item_hulls`). Does nothing at all while
     /// `vitals` is not alive (`item-classes.md` section 5 rule 1: only a living player puppet's
     /// hull touches an item).
     pub fn collect_pickups(
@@ -3757,25 +3795,40 @@ impl GameplayWorld {
             return out;
         }
         let mut granted = Vec::new();
+        let mut refused = Vec::new();
         for (&id, item) in &self.items {
             if !items::touches_item(item.model_transform, &item.hull, player) {
                 continue;
             }
-            if let Some(picked) =
-                items::try_apply(item.effect, vitals, pickups, weapons.as_deref_mut())
-            {
-                granted.push(id);
-                out.push(picked);
+            // Without somewhere to put it, an ammunition or weapon pickup was not asked.
+            let asked = weapons.is_some()
+                || !matches!(
+                    item.effect,
+                    ItemEffect::Ammo { .. } | ItemEffect::Weapon { .. }
+                );
+            match items::try_apply(item.effect, vitals, pickups, weapons.as_deref_mut()) {
+                Some(picked) => {
+                    granted.push(id);
+                    out.push(picked);
+                }
+                None if asked => refused.push(id),
+                None => {}
             }
         }
         if !granted.is_empty() {
             for id in &granted {
                 self.items.remove(id);
-                let _ = self.model.destroy(*id);
+                self.refused_items.remove(id);
                 // T09-083: an item a spawner made counts as picked for it and its scripts.
                 self.credit_spawnee_pick(*id);
+                // T09-142: and the item itself says so (`item-classes.md` section 5 rule 3).
+                self.raise_spawner_event("Picked", *id);
+                let _ = self.model.destroy(*id);
             }
             self.model.flush_destroyed();
+        }
+        for id in refused {
+            self.touch_unneeded_item(id);
         }
         out
     }

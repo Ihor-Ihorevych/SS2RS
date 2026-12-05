@@ -52,7 +52,8 @@
 //! capsule, turned with the detector). The original's touch is a contact between that hull and the
 //! toucher's: the player is tested with its own hull ([`crate::player_hull`], a capsule 1 m across
 //! standing on the feet), so a volume that starts above the ground is entered by walking under
-//! it. A puppet is still tested as the one point of its placement (**simplification**).
+//! it. A puppet is tested with its model's hull ([`Toucher::puppet`]; a hull wider than it is
+//! tall is a ball of its radius round its middle, **simplification**).
 
 use std::collections::BTreeMap;
 
@@ -88,6 +89,22 @@ impl Toucher {
             axis: (at, at),
             radius: 0.0,
             is_player,
+        }
+    }
+
+    /// A puppet's hull: the upright capsule `hull` on a puppet whose feet are at `feet`.
+    #[must_use]
+    pub fn puppet(entity: EntityId, hull: &crate::hull::Hull, feet: Vec3) -> Self {
+        let middle = (hull.bottom + hull.top) * 0.5;
+        let half = ((hull.top - hull.bottom) * 0.5 - hull.radius).max(0.0);
+        Self {
+            entity,
+            axis: (
+                feet + Vec3::Y * (middle - half),
+                feet + Vec3::Y * (middle + half),
+            ),
+            radius: hull.radius.max(0.0),
+            is_player: false,
         }
     }
 
@@ -664,6 +681,28 @@ mod tests {
 
     fn eid(i: u32) -> EntityId {
         EntityId::new(i, 0)
+    }
+
+    #[test]
+    fn a_puppet_enters_an_area_with_its_hull_not_only_its_feet() {
+        // A ball of 1 m round a point 2.5 m up.
+        let mut area = TriggerArea::new(Vec3::new(0.0, 2.5, 0.0), 1.0);
+        let hull = crate::hull::Hull {
+            radius: 0.5,
+            bottom: 0.0,
+            top: 2.0,
+        };
+        assert!(!area.contains(Vec3::ZERO));
+        assert!(area.touches(&Toucher::puppet(eid(1), &hull, Vec3::ZERO)));
+        assert!(!area.touches(&Toucher::puppet(eid(1), &hull, Vec3::new(2.0, 0.0, 0.0))));
+        // A hull wider than tall reaches sideways by its radius.
+        let wide = crate::hull::Hull {
+            radius: 1.4,
+            bottom: 0.0,
+            top: 2.0,
+        };
+        area = TriggerArea::new(Vec3::new(2.3, 1.0, 0.0), 1.0);
+        assert!(area.touches(&Toucher::puppet(eid(1), &wide, Vec3::ZERO)));
     }
 
     // ---- pure trigger-area logic -----------------------------------------------------------

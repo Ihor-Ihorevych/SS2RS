@@ -3,7 +3,7 @@
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_physics::query::SpatialQuery;
-use ss2_sim::{MemberKey, Record, RecordValue};
+use ss2_sim::{EntityId, MemberKey, Record, RecordValue};
 use ss2_vfs::{Vfs, VfsPath};
 
 use super::GameplayWorld;
@@ -78,6 +78,27 @@ impl GameplayWorld {
             if self.moving_item_count() == 0 {
                 break;
             }
+        }
+    }
+
+    /// A living player touches the item `id` without needing it: the item raises `Picked` and its
+    /// spawner `OnePicked`, though nothing is taken or counted (`item-classes.md` section 5
+    /// rule 1). The original says so on every step the touch lasts; here at most once in
+    /// [`super::spawners::HOP_SECONDS`] of the level's time, its step.
+    pub(super) fn touch_unneeded_item(&mut self, id: EntityId) {
+        let now = self.spawner_time();
+        let step = f64::from(super::spawners::HOP_SECONDS);
+        if self
+            .refused_items
+            .get(&id)
+            .is_some_and(|&last| now - last < step - 1e-6)
+        {
+            return;
+        }
+        self.refused_items.insert(id, now);
+        self.raise_spawner_event("Picked", id);
+        if let Some(&spawner) = self.spawned_by.get(&id) {
+            self.raise_spawner_event("OnePicked", spawner);
         }
     }
 
