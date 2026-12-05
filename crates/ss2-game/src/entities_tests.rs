@@ -1394,6 +1394,12 @@ fn spawning_the_same_records_twice_gives_the_same_roster() {
 // ---- item pickups (T09-016) -----------------------------------------------------------------
 
 use crate::items::PlayerPickups;
+use crate::player_hull::PlayerHull;
+
+/// A player standing at (`x`, 0, `z`).
+fn standing(x: f32, z: f32) -> PlayerHull {
+    PlayerHull::standing(Vec3::new(x, 0.0, z))
+}
 use crate::player::PlayerVitals;
 use crate::weapon_data::AmmoKind;
 use crate::weapon_switch::{AutoChangeWeapon, OwnedWeapons, PlayerWeapons};
@@ -1419,7 +1425,7 @@ fn a_recognised_item_class_is_tracked_touched_and_removed_on_pickup() {
 
     let mut vitals = PlayerVitals::spawn(50.0, 0.0);
     let mut pickups = PlayerPickups::new();
-    let picked = world.collect_pickups(Vec3::new(0.2, 0.0, 0.0), &mut vitals, &mut pickups, None);
+    let picked = world.collect_pickups(&standing(0.2, 0.0), &mut vitals, &mut pickups, None);
     assert_eq!(picked.len(), 1);
     assert_eq!(vitals.health(), 75.0, "health M heals 25");
     assert_eq!(world.item_count(), 0, "the item is gone once granted");
@@ -1443,7 +1449,7 @@ fn an_item_out_of_touch_range_is_left_alone() {
     world.spawn_records(&[item_record(1, "SHealthItemMEntity", [0.0, 0.0, 0.0])]);
     let mut vitals = PlayerVitals::spawn(50.0, 0.0);
     let mut pickups = PlayerPickups::new();
-    let picked = world.collect_pickups(Vec3::new(10.0, 0.0, 0.0), &mut vitals, &mut pickups, None);
+    let picked = world.collect_pickups(&standing(10.0, 0.0), &mut vitals, &mut pickups, None);
     assert!(picked.is_empty());
     assert_eq!(world.item_count(), 1);
     assert_eq!(vitals.health(), 50.0);
@@ -1455,7 +1461,7 @@ fn touching_an_item_refused_at_the_cap_leaves_it_in_place() {
     world.spawn_records(&[item_record(1, "SHealthItemMEntity", [0.0, 0.0, 0.0])]);
     let mut vitals = PlayerVitals::spawn(crate::player::MAX_HEALTH, 0.0);
     let mut pickups = PlayerPickups::new();
-    let picked = world.collect_pickups(Vec3::ZERO, &mut vitals, &mut pickups, None);
+    let picked = world.collect_pickups(&standing(0.0, 0.0), &mut vitals, &mut pickups, None);
     assert!(picked.is_empty(), "already at the health cap");
     assert_eq!(world.item_count(), 1, "refused, not removed");
 }
@@ -1468,7 +1474,7 @@ fn collect_pickups_does_nothing_while_the_player_is_dead() {
     let dead = vitals.apply_damage(DifficultyTable::PC.get(Difficulty::Normal), 999.0);
     assert!(dead);
     let mut pickups = PlayerPickups::new();
-    let picked = world.collect_pickups(Vec3::ZERO, &mut vitals, &mut pickups, None);
+    let picked = world.collect_pickups(&standing(0.0, 0.0), &mut vitals, &mut pickups, None);
     assert!(
         picked.is_empty(),
         "a dead player's hull touches nothing (rule 1)"
@@ -1483,12 +1489,17 @@ fn an_ammo_pickup_waits_for_a_weapons_argument_then_applies() {
     let mut vitals = PlayerVitals::spawn(100.0, 0.0);
     let mut pickups = PlayerPickups::new();
 
-    let picked = world.collect_pickups(Vec3::ZERO, &mut vitals, &mut pickups, None);
+    let picked = world.collect_pickups(&standing(0.0, 0.0), &mut vitals, &mut pickups, None);
     assert!(picked.is_empty(), "no PlayerWeapons supplied yet");
     assert_eq!(world.item_count(), 1, "left in the world, not refused");
 
     let mut weapons = no_weapons_player();
-    let picked = world.collect_pickups(Vec3::ZERO, &mut vitals, &mut pickups, Some(&mut weapons));
+    let picked = world.collect_pickups(
+        &standing(0.0, 0.0),
+        &mut vitals,
+        &mut pickups,
+        Some(&mut weapons),
+    );
     assert_eq!(picked.len(), 1);
     assert_eq!(weapons.ammo().count(AmmoKind::Rockets), 8);
     assert_eq!(world.item_count(), 0);
@@ -1501,7 +1512,12 @@ fn a_weapon_pickup_grants_the_weapon_and_removes_the_item() {
     let mut vitals = PlayerVitals::spawn(100.0, 0.0);
     let mut pickups = PlayerPickups::new();
     let mut weapons = no_weapons_player();
-    let picked = world.collect_pickups(Vec3::ZERO, &mut vitals, &mut pickups, Some(&mut weapons));
+    let picked = world.collect_pickups(
+        &standing(0.0, 0.0),
+        &mut vitals,
+        &mut pickups,
+        Some(&mut weapons),
+    );
     assert_eq!(picked.len(), 1);
     assert!(weapons.owned().contains(4));
     assert_eq!(weapons.ammo().count(AmmoKind::Bullets), 100);
@@ -1522,8 +1538,12 @@ fn collecting_pickups_from_the_same_spawn_twice_is_deterministic() {
         let mut vitals = PlayerVitals::spawn(50.0, 10.0);
         let mut pickups = PlayerPickups::new();
         let mut weapons = no_weapons_player();
-        let picked =
-            world.collect_pickups(Vec3::ZERO, &mut vitals, &mut pickups, Some(&mut weapons));
+        let picked = world.collect_pickups(
+            &standing(0.0, 0.0),
+            &mut vitals,
+            &mut pickups,
+            Some(&mut weapons),
+        );
         (
             picked.len(),
             vitals.health(),

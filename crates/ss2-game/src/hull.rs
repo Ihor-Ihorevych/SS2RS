@@ -489,11 +489,10 @@ pub struct Body {
     pub top: f32,
 }
 
-/// A player's body for the crowd: the walker's own capsule (`ss2_physics::controller::WalkConfig`,
-/// provisional).
-pub const PLAYER_RADIUS: f32 = 0.4;
+/// A player's body for the crowd: the standing hull of [`crate::player_hull`].
+pub const PLAYER_RADIUS: f32 = crate::player_hull::PLAYER_HULL_RADIUS;
 /// The height of the player's body for the crowd, metres.
-pub const PLAYER_HEIGHT: f32 = 1.8;
+pub const PLAYER_HEIGHT: f32 = crate::player_hull::PLAYER_HULL_HEIGHT;
 /// How much of the sum of two radii two bodies keep apart (**stand-in**: the original's hulls touch
 /// at the full sum, a kinematic puppet that is pushed against a crowd would jam).
 pub const CROWD_SPACING: f32 = 0.85;

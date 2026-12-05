@@ -1287,7 +1287,8 @@ mod tests {
             .position;
         let mut vitals = PlayerVitals::spawn(1.0, 0.0);
         let mut pickups = PlayerPickups::new();
-        world.collect_pickups(drawn_position, &mut vitals, &mut pickups, None);
+        let standing = ss2_game::player_hull::PlayerHull::standing(drawn_position);
+        world.collect_pickups(&standing, &mut vitals, &mut pickups, None);
         assert!(
             world.alive_items().all(|i| i.entity != drawn_id),
             "the picked-up item is no longer in the world"

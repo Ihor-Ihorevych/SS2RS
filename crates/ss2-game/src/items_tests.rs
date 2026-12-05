@@ -1,4 +1,5 @@
 use super::*;
+use crate::player_hull::PlayerHull;
 use crate::weapon_switch::{AutoChangeWeapon, OwnedWeapons};
 use ss2_vfs::MemoryVfs;
 
@@ -341,14 +342,80 @@ fn applying_the_same_sequence_of_effects_is_deterministic() {
     assert_eq!(run(), run());
 }
 
-// ---- touch radius -------------------------------------------------------------------------
+// ---- the touch ------------------------------------------------------------------------------
+
+/// Whether `player` touches a class item placed by `item`.
+fn touches(item: Mat4, player: &PlayerHull) -> bool {
+    touches_item(item, &STANDARD_ITEM_HULL, player)
+}
+
+/// The placement of an item lying at `at`, upright.
+fn lying_at(at: Vec3) -> Mat4 {
+    Mat4::from_translation(at)
+}
 
 #[test]
-fn the_touch_radius_is_a_flat_sphere_around_the_player() {
-    assert!(within_pickup_radius(Vec3::ZERO, Vec3::new(0.5, 0.0, 0.0)));
-    assert!(!within_pickup_radius(Vec3::ZERO, Vec3::new(5.0, 0.0, 0.0)));
-    assert!(!within_pickup_radius(
-        Vec3::new(f32::NAN, 0.0, 0.0),
-        Vec3::ZERO
+fn an_item_on_the_floor_is_touched_by_a_player_walking_over_it() {
+    let item = lying_at(Vec3::ZERO);
+    assert_eq!(
+        item_hull_axis(item, &STANDARD_ITEM_HULL),
+        (Vec3::Y, Vec3::Y)
+    );
+    // Right on it, and up to the two radii beside it.
+    assert!(touches(item, &PlayerHull::standing(Vec3::ZERO)));
+    assert!(touches(
+        item,
+        &PlayerHull::standing(Vec3::new(1.49, 0.0, 0.0))
     ));
+    assert!(!touches(
+        item,
+        &PlayerHull::standing(Vec3::new(1.51, 0.0, 0.0))
+    ));
+    // Crouched too.
+    assert!(touches(item, &PlayerHull::posed(Vec3::ZERO, true)));
+    assert!(!touches(
+        item,
+        &PlayerHull::standing(Vec3::new(f32::NAN, 0.0, 0.0))
+    ));
+}
+
+#[test]
+fn an_item_in_the_air_is_touched_up_to_the_player_s_own_height() {
+    let at = |y: f32| lying_at(Vec3::new(0.0, y, 0.0));
+    let standing = PlayerHull::standing(Vec3::ZERO);
+    assert!(touches(at(2.19), &standing));
+    assert!(!touches(at(2.21), &standing));
+    // A crouched player is shorter.
+    let crouched = PlayerHull::posed(Vec3::ZERO, true);
+    assert!(touches(at(1.49), &crouched));
+    assert!(!touches(at(1.51), &crouched));
+    // Under the floor the player stands on: the item's hull reaches 2 m up from its origin.
+    assert!(touches(at(-1.9), &standing));
+    assert!(!touches(at(-2.1), &standing));
+}
+
+#[test]
+fn the_hull_turns_with_the_item() {
+    // Lying on its side, the ball is beside the origin, not above it.
+    let item = Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_2);
+    let (centre, _) = item_hull_axis(item, &STANDARD_ITEM_HULL);
+    assert!((centre - Vec3::X).length() < 1e-5);
+}
+
+#[test]
+fn a_long_narrow_hull_is_touched_along_its_whole_length() {
+    // A key's hull: 1 m across, 2 m long, on the floor.
+    let key = crate::hull::Hull {
+        radius: 0.5,
+        bottom: 0.0,
+        top: 2.0,
+    };
+    let item = lying_at(Vec3::ZERO);
+    let beside = |x: f32| PlayerHull::standing(Vec3::new(x, 0.0, 0.0));
+    assert!(touches_item(item, &key, &beside(0.99)));
+    assert!(!touches_item(item, &key, &beside(1.01)));
+    // Lying flat along x, it reaches further that way.
+    let flat = Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_2);
+    assert!(touches_item(flat, &key, &beside(2.3)));
+    assert!(!touches_item(flat, &key, &beside(2.5)));
 }

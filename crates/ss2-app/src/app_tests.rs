@@ -1327,3 +1327,102 @@ fn the_right_mouse_button_zooms_the_sniper_in_and_out() {
     run_script(&mut b, std::iter::repeat_n(ScriptStep::Frame, 10));
     assert_eq!(fov(&b), full);
 }
+
+/// The app's own play path on `1_1_jungle`: a health item lies on the ground, the player holds
+/// W towards it on foot, and the health goes up. (The jungle places no health item itself: its
+/// spawner makes this one, as the level's script would.)
+#[test]
+fn walking_onto_a_health_item_in_the_jungle_raises_the_health() {
+    use ss2_game::entities::GameplayWorld;
+    use ss2_game::items::ItemEffect;
+    use ss2_game::play::Mode;
+
+    let dir = ss2_testkit::require_game_data!();
+    let game = crate::level_session::GameData::open(&dir).expect("the real install mounts");
+    let mut a = App::new(
+        Settings::for_platform(ss2_core::settings::PlatformClass::current()),
+        None,
+        None,
+        None,
+        Levels::new(Some(game)),
+    );
+    a.start_level = Some("1_1_jungle".to_string());
+    until_playing(&mut a);
+    run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 4));
+
+    // The spawner that makes a health item, found in a second world spawned from the same bytes
+    // (entity ids follow the file).
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("not playing")
+    };
+    let mut probe = GameplayWorld::new();
+    let spawners: Vec<_> = probe
+        .spawn_level(&playing.wld_bytes)
+        .unwrap()
+        .entities
+        .iter()
+        .filter_map(|&(_, id)| id)
+        .filter(|&id| {
+            let made = probe.trigger_spawner_spawn_one(id);
+            made.is_some_and(|made| {
+                probe
+                    .alive_items()
+                    .zip(probe.item_effects())
+                    .any(|(i, e)| i.entity == made && matches!(e, ItemEffect::Health { .. }))
+            })
+        })
+        .collect();
+    let spawner = *spawners.first().expect("the jungle spawns health");
+    let made = playing
+        .session
+        .gameplay_mut()
+        .trigger_spawner_spawn_one(spawner)
+        .expect("the spawner makes its item");
+    let item = playing
+        .session
+        .gameplay()
+        .alive_items()
+        .find(|i| i.entity == made)
+        .expect("an item")
+        .position;
+
+    // Four metres back from it, against the way the camera faces.
+    let forward = playing.session.camera().forward();
+    let forward = ss2_core::math::Vec3::new(forward.x, 0.0, forward.z).normalize();
+    let start = item - forward * 4.0 + ss2_core::math::Vec3::Y * 0.5;
+    playing.session.teleport(start);
+    run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 30));
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("not playing")
+    };
+    playing.session.set_vitals(40.0, 0.0);
+    let present = |a: &App| {
+        session(a)
+            .gameplay()
+            .alive_items()
+            .any(|i| i.entity == made)
+    };
+    assert!(present(&a), "not taken from four metres away");
+    assert_eq!(session(&a).mode(), Mode::Walk);
+
+    run_script(&mut a, [key(KeyCode::W, true)]);
+    let mut frames = 0;
+    while present(&a) && frames < 120 {
+        run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 2));
+        frames += 2;
+    }
+    let s = session(&a);
+    println!(
+        "item at {item:.2}, picked up with the feet at {:.2} after {frames} frames of walking; health {}",
+        s.feet(),
+        s.health()
+    );
+    assert!(!present(&a), "the item was taken");
+    assert!(s.health() > 40.0, "health {}", s.health());
+    assert_eq!(s.mode(), Mode::Walk, "on foot");
+    assert!(
+        s.feet().y > item.y - 0.5,
+        "on the ground, not under it: {} {item}",
+        s.feet()
+    );
+}
