@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- The circular saw works: it spins up, cuts what is in front of you while you hold the trigger (up close it cuts three times as hard), shakes the view, and its engine and cutting can be heard (T09-015g).
 - Enemies are drawn at their real size (a bull soldier twice a man's, a Kleer three quarters of it, the
   giant spiders and tanks many times over), and what you shoot, what sees you and where their blows and
   shots come from agree with what is on the screen: shots now hit the whole body, head and turret barrel

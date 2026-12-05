@@ -1,0 +1,238 @@
+//! Offscreen frames of the circular saw at work on a real level (T09-015g; data and GPU gated,
+//! `SS2_FRAMES_OUT` keeps the PNGs): the play session and the held weapon's own machine stepped
+//! as the app steps them, then a picture from the player's rendered camera with the weapon in
+//! hand.
+
+use ss2_core::math::Vec3;
+use ss2_game::play::{PlayInput, PlaySession};
+use ss2_game::weapon_data::WeaponDataCache;
+use ss2_game::weapon_state::WeaponEvent;
+use ss2_game::weapon_switch::{AutoChangeWeapon, InventoryEvent, PlayerWeapons, starting_weapons};
+use ss2_render::{RenderError, Renderer};
+use ss2_sim::{EntityId, Record, RecordValue, Transform};
+
+use super::{GameData, SKY, WorldUpload, data_dir, pose_skinned, upload};
+use crate::combat_particles::Fight;
+use crate::particles_view::LevelParticles;
+use crate::puppet_render::{self, PuppetModelCache};
+use crate::test_frames::{differing_pixels, gpu_guard, read_png};
+use crate::viewmodel::{self, WeaponViewModel};
+
+const DT: f32 = 1.0 / 60.0;
+const SIZE: (u32, u32) = (960, 540);
+const KLEER: &str = "Content/SeriousSam2/Databases/Puppets/Enemies/Kleer.ep";
+
+struct Stage {
+    game: GameData,
+    renderer: Renderer,
+    uploaded: WorldUpload,
+    session: PlaySession,
+    cache: PuppetModelCache,
+    weapons: PlayerWeapons,
+    weapon_cache: WeaponDataCache,
+    viewmodel: WeaponViewModel,
+    particles: LevelParticles,
+    time: f32,
+}
+
+impl Stage {
+    /// `level` as the app plays it with `weapon` in hand; `None` without a GPU adapter.
+    fn new(level: &str, weapon: u16) -> Option<Self> {
+        match Renderer::new_offscreen((16, 16)) {
+            Err(RenderError::NoAdapter(reason)) => {
+                eprintln!("SKIPPED (no GPU adapter): {reason}");
+                return None;
+            }
+            Err(e) => panic!("{e}"),
+            Ok(_) => {}
+        }
+        let game = GameData::open(&data_dir(None).unwrap()).unwrap();
+        let info = game.find(level).expect("the level").clone();
+        let scene = game.load(&info, &mut |_| {}).unwrap();
+        let physics = ss2_world::collision::build_static(&scene).unwrap();
+        let mut session = PlaySession::new(scene.clone(), physics);
+        let wld = game.vfs().read(&info.wld).unwrap();
+        session.spawn_gameplay_entities(&wld).unwrap();
+        let mut renderer = Renderer::new_offscreen(SIZE).unwrap();
+        let uploaded = upload(&mut renderer, &scene).unwrap();
+        renderer.set_world(uploaded.static_batches.clone()).unwrap();
+        let mut weapon_cache = WeaponDataCache::new(false);
+        let weapons = PlayerWeapons::new(
+            starting_weapons(false),
+            AutoChangeWeapon::Off,
+            weapon,
+            &mut weapon_cache,
+            game.vfs(),
+        );
+        let viewmodel = viewmodel::load_weapon_viewmodel(&mut renderer, game.vfs(), weapon)
+            .expect("the weapon's model");
+        let mut particles = LevelParticles::load(session.gameplay(), game.vfs());
+        particles.load_fight(&scene, session.gameplay(), game.vfs());
+        Some(Self {
+            particles,
+            game,
+            renderer,
+            uploaded,
+            session,
+            cache: PuppetModelCache::new(),
+            weapons,
+            weapon_cache,
+            viewmodel,
+            time: 0.0,
+        })
+    }
+
+    /// A Kleer that only stands there, `at`, with `health`.
+    fn kleer(&mut self, at: Vec3, health: i64) -> EntityId {
+        let record = Record {
+            placement: Some(Transform::from_translation([at.x, at.y, at.z])),
+            ..Record::new(900_001, "SLeggedCharacterEntity")
+        }
+        .member("CEntity", "1", RecordValue::Int(900_001))
+        .member(
+            "SPuppetEntity",
+            "en_pppPuppetParams",
+            RecordValue::File(KLEER.into()),
+        )
+        .member("SPuppetEntity", "en_slHealth", RecordValue::Int(health))
+        .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(health))
+        .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
+        .member(
+            "SPuppetProperties",
+            "ep_pcbCharacterBehavior",
+            RecordValue::Ref(None),
+        );
+        let report = self.session.gameplay_mut().spawn_records(&[record]);
+        let entity = report.entities[0].1.expect("the Kleer spawned");
+        self.session.resolve_enemy_attacks(self.game.vfs());
+        entity
+    }
+
+    /// Step the play and the weapon for `seconds` with the trigger `held`; the number of firings.
+    fn run(&mut self, seconds: f32, held: bool) -> u32 {
+        let mut fired = 0;
+        for _ in 0..(seconds / DT).round() as u32 {
+            self.session.update(&PlayInput::default(), DT);
+            self.time += DT;
+            let vfs = self.game.vfs();
+            for event in self.weapons.step(DT, held, &mut self.weapon_cache, vfs) {
+                if let InventoryEvent::Weapon {
+                    weapon,
+                    event: WeaponEvent::Fired { count, fire_power },
+                } = event
+                {
+                    fired += count;
+                    self.viewmodel.note_fired(self.time);
+                    self.session
+                        .fire_weapon_shot(weapon, fire_power, count, false, vfs, &mut [])
+                        .unwrap();
+                }
+            }
+            self.effects();
+        }
+        fired
+    }
+
+    /// One frame of the fight's effects, as the app plays them.
+    fn effects(&mut self) {
+        let fight = Fight {
+            events: self.session.take_combat_fx(),
+            projectiles: self.session.projectiles().views().collect(),
+            burning: Vec::new(),
+            bones: &|_| Vec::new(),
+        };
+        self.particles.fight(fight, self.game.vfs());
+        let eye = self.session.camera().position;
+        self.particles.update(self.session.gameplay_mut(), DT, eye);
+    }
+
+    /// The player's view now, with the weapon in hand.
+    fn picture(&mut self, name: &str) -> Vec<u8> {
+        let (draws, mut puppet_draws, _) = puppet_render::rebuild(
+            &mut self.renderer,
+            self.game.vfs(),
+            self.session.gameplay(),
+            &mut self.cache,
+            &self.uploaded.base_skinned,
+            self.time,
+        );
+        self.renderer.set_skinned(draws).unwrap();
+        pose_skinned(&mut self.renderer, self.session.scene(), self.time).unwrap();
+        let mut anims = crate::script_anim::ScriptDraw::default();
+        puppet_render::pose(
+            &mut self.renderer,
+            &mut puppet_draws,
+            &self.cache,
+            self.session.gameplay(),
+            &mut anims.anims,
+            self.time,
+        )
+        .unwrap();
+        let camera = self.session.rendered_camera(SIZE.0 as f32 / SIZE.1 as f32);
+        self.renderer
+            .set_viewmodel(Some(viewmodel::pose(
+                &self.viewmodel,
+                self.time,
+                &self.session.view(),
+            )))
+            .unwrap();
+        self.particles
+            .draw(&mut self.renderer, Some(self.game.vfs()), &camera);
+        self.renderer
+            .set_fog(self.session.scene().fog_at(camera.position))
+            .unwrap();
+        let image = self
+            .renderer
+            .render_world_to_image(&camera, None, SKY)
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = std::env::var_os("SS2_FRAMES_OUT")
+            .map_or_else(|| temp.path().to_path_buf(), std::path::PathBuf::from);
+        let out = dir.join(format!("{name}.png"));
+        crate::screenshot::save_png(&out, &image).unwrap();
+        read_png(&out)
+    }
+
+    /// Where a puppet `ahead` metres in front of the player stands.
+    fn ahead(&self, ahead: f32) -> Vec3 {
+        let forward = self.session.camera().forward();
+        let flat = Vec3::new(forward.x, 0.0, forward.z).normalize();
+        self.session.feet() + flat * ahead
+    }
+}
+
+#[test]
+fn the_saw_is_drawn_cutting_a_kleer() {
+    let _dir = ss2_testkit::require_game_data!();
+    let _gpu = gpu_guard();
+    let Some(mut stage) = Stage::new("1_1_jungle", 0) else {
+        return;
+    };
+    stage.run(0.5, false);
+    let at = stage.ahead(1.8);
+    let kleer = stage.kleer(at, 5000);
+    stage.run(0.3, false);
+    let health = |s: &Stage| s.session.gameplay().puppet(kleer).map(|p| p.health);
+    let before = health(&stage).expect("the Kleer");
+    let idle = stage.picture("saw_idle");
+    let fired = stage.run(1.6, true);
+    let after = health(&stage).expect("still standing");
+    let cutting = stage.picture("saw_cutting");
+    let contacts = stage.session.take_weapon_contacts();
+    eprintln!(
+        "saw: {fired} cuts, Kleer health {before} -> {after}, {} contacts of the middle ray,          {} particles alive",
+        contacts.len(),
+        stage.particles.live_particles()
+    );
+    assert!(
+        stage.particles.live_particles() > 0,
+        "the touch throws up an effect"
+    );
+    assert!(fired >= 12, "{fired}");
+    assert!(
+        before - after >= 10.0 * (fired as f32 - 1.0),
+        "{before} {after}"
+    );
+    assert!(!contacts.is_empty());
+    assert!(differing_pixels(&idle, &cutting) > 100);
+}

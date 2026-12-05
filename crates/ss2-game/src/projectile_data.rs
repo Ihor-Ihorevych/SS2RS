@@ -109,8 +109,20 @@ pub fn load_projectile_for_weapon(
 ) -> Result<ProjectileClass, String> {
     let weapon_path = weapon_params_path(weapon_index, deathmatch)
         .ok_or_else(|| format!("weapon index {weapon_index} has no parameter file"))?;
+    load_projectile_for_weapon_file(vfs, &weapon_path)
+}
+
+/// [`load_projectile_for_weapon`] for a weapon file that no weapon index names (the circular
+/// saw's blades, [`crate::circular_saw`]).
+///
+/// # Errors
+/// As [`load_projectile_for_weapon`].
+pub fn load_projectile_for_weapon_file(
+    vfs: &dyn Vfs,
+    weapon_path: &VfsPath,
+) -> Result<ProjectileClass, String> {
     let bytes = vfs
-        .read(&weapon_path)
+        .read(weapon_path)
         .map_err(|e| format!("{}: {e}", weapon_path.as_str()))?;
     let weapon_params =
         EntityParams::from_bytes(&bytes).map_err(|e| format!("{}: {e}", weapon_path.as_str()))?;

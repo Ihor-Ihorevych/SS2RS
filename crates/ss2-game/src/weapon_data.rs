@@ -9,6 +9,7 @@
 //! **Where each number comes from, by source:**
 //! - **The `.ep` files, by position** (`docs/re/weapon-classes.md` section 4.0's member-order
 //!   rule, section 4.1's table): `fires_to_reload` (position 3), `charging_time` (4),
+//!   `spin_down_time` (19),
 //!   `charging_auto_fire_time` (5), `min_recoil_duration` (6), `max_recoil_duration` (7),
 //!   `reload_duration_override` (8) and `spin_up_time` (18) of `SBaseWeaponParams`, the same base
 //!   class every one of the 17 weapon files derives from — read the same way
@@ -53,16 +54,16 @@
 //!   not model) — `WEAPON_FIXED` below is that table, restated from the same section.
 //!
 //! **Not loaded here:** damage, damage type and scatter (T09-035, the shot itself); the
-//! projectile-weapon launch-velocity pair (`bwp_fLaunchVelocityMin`/`Max`, also T09-035); spin-down
-//! time and spin speed (view/effects, split off the same way `weapon_state`'s own module docs
-//! split off the spin-velocity ramp); anything about the Serious Bomb, the beam gun's damage tick
-//! or the circular saw's cutting volume beyond their shared base-class timings (all `docs/re/
-//! weapon-classes.md` section 4.3's open T01-120 items).
+//! projectile-weapon launch-velocity pair (`bwp_fLaunchVelocityMin`/`Max`, also T09-035); spin
+//! speed (view); anything about the Serious Bomb or the beam gun's damage tick beyond their
+//! shared base-class timings (`docs/re/weapon-classes.md` section 4.3's open T01-120 items); the
+//! saw's cut is [`crate::circular_saw`].
 
 use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
 
+use crate::circular_saw::{CIRCULAR_SAW, CUT_PERIOD};
 use crate::weapon_state::{AmmoSource, WeaponTimingParams};
 
 /// `WeaponIndex` to the stem of its two `.ep` files (`EntityParams/<stem>Weapon.ep`,
@@ -595,6 +596,14 @@ pub fn load_weapon(vfs: &dyn Vfs, index: u16, deathmatch: bool) -> Result<Weapon
     let charging_auto_fire_time = num(5).unwrap_or(0.0) as f32;
     let reload_duration_override = num(8).unwrap_or(0.0) as f32;
     let spin_up_time = num(18).unwrap_or(0.0) as f32;
+    let spin_down_time = num(19).unwrap_or(0.0) as f32;
+    // The saw's recoil duration is its entity's own member, not the file's (both 0 there):
+    // `crate::circular_saw::CUT_PERIOD`.
+    let (min_recoil_duration, max_recoil_duration) = if index == CIRCULAR_SAW {
+        (CUT_PERIOD, CUT_PERIOD)
+    } else {
+        (min_recoil_duration, max_recoil_duration)
+    };
 
     let model_path_str = nth_member(&params.root, OWNER, 0)
         .and_then(ParamValue::as_file)
@@ -623,6 +632,7 @@ pub fn load_weapon(vfs: &dyn Vfs, index: u16, deathmatch: bool) -> Result<Weapon
         charging_auto_fire_time,
         spin_up_flag: fixed.spin_up,
         spin_up_time,
+        spin_down_time,
         boring_anim_duration,
         fires_to_reload,
         reload_anim_duration,

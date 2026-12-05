@@ -223,6 +223,14 @@ impl CombatParticles {
             match event {
                 CombatFx::Burst(burst) => self.burst(&burst, play),
                 CombatFx::Impact(impact) => self.impact(&impact, play),
+                CombatFx::Touch { event, impact } => self.surface_effect(
+                    &impact.surface,
+                    event,
+                    impact.point,
+                    impact.normal,
+                    impact.direction,
+                    play,
+                ),
                 CombatFx::Death(death) => self.death(&death, play),
                 CombatFx::Ignite { entity, point } => {
                     self.ignitions.insert(entity, point);
