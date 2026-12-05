@@ -281,7 +281,8 @@ impl GameplayWorld {
     }
 
     /// What the mechanism of the model prop `id` shows gave: its template, or why there is none.
-    /// `None` before [`Self::resolve_props`] and for a prop whose record names no model.
+    /// `None` before [`Self::resolve_enemy_attacks`] has read the models and for a prop whose record
+    /// names no model.
     #[must_use]
     pub fn prop_mechanism(&self, id: EntityId) -> Option<Result<&PropMechanism, NoHull>> {
         self.mechanism_of(self.props.get(&id)?)
