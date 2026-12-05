@@ -1109,6 +1109,7 @@ mod tests {
     /// Barbarian puppet adds that model's parts as world batches, placed near the puppet.
     #[test]
     fn a_barbarian_puppet_draws_its_held_weapon() {
+        let _gpu = crate::test_frames::gpu_guard();
         let dir = ss2_testkit::require_game_data!();
         let vfs = ss2_vfs::mount_install(&dir).unwrap();
         let mut renderer = match Renderer::new_offscreen((64, 64)) {

@@ -362,6 +362,7 @@ mod tests {
     /// moved place once its mover has moved (headless GPU test; skips without an adapter).
     #[test]
     fn a_carried_placement_is_drawn_where_its_mover_has_carried_it() {
+        let _gpu = crate::test_frames::gpu_guard();
         use ss2_render::RenderError;
         use ss2_sim::{Record, Transform};
         let mut renderer = match Renderer::new_offscreen((160, 90)) {

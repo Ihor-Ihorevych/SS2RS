@@ -44,6 +44,7 @@ const QUIET: (f32, f32, f32, f32) = (0.30, 0.10, 0.45, 0.35);
 
 #[test]
 fn the_hud_draws_and_follows_health_armor_and_ammunition_at_16_by_9_and_4_by_3() {
+    let _gpu = crate::test_frames::gpu_guard();
     let _dir = ss2_testkit::require_game_data!();
     for size in [(640, 360), (640, 480)] {
         let tag = format!("{}x{}", size.0, size.1);
@@ -149,6 +150,7 @@ fn the_hud_draws_and_follows_health_armor_and_ammunition_at_16_by_9_and_4_by_3()
 
 #[test]
 fn a_hit_flashes_the_edge_it_came_from_and_a_script_line_is_shown_for_its_stay() {
+    let _gpu = crate::test_frames::gpu_guard();
     let _dir = ss2_testkit::require_game_data!();
     let size = (640, 360);
     let base = |f: &dyn Fn(&mut HudShot)| {
@@ -206,6 +208,7 @@ fn a_hit_flashes_the_edge_it_came_from_and_a_script_line_is_shown_for_its_stay()
 
 #[test]
 fn a_cutscene_hides_the_hud() {
+    let _gpu = crate::test_frames::gpu_guard();
     let _dir = ss2_testkit::require_game_data!();
     let size = (640, 480);
     let during = |hud_on: bool| LevelView {

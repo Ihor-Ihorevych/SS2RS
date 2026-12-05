@@ -923,6 +923,7 @@ fn ctrl_v_pastes_the_clipboard_into_the_path_field_at_the_cursor_without_new_lin
 
 #[test]
 fn a_default_tier_is_picked_from_the_adapter_and_fed_to_the_renderer_as_the_render_scale() {
+    let _gpu = crate::test_frames::gpu_guard();
     let mut a = app();
     let renderer = match ss2_render::Renderer::new_offscreen((64, 64)) {
         Ok(r) => r,
@@ -950,6 +951,7 @@ fn a_default_tier_is_picked_from_the_adapter_and_fed_to_the_renderer_as_the_rend
 
 #[test]
 fn a_long_real_frame_lowers_the_renderer_s_render_scale_through_dynamic_resolution() {
+    let _gpu = crate::test_frames::gpu_guard();
     let mut a = app();
     let renderer = match ss2_render::Renderer::new_offscreen((64, 64)) {
         Ok(r) => r,
@@ -994,6 +996,7 @@ fn a_long_real_frame_lowers_the_renderer_s_render_scale_through_dynamic_resoluti
 
 #[test]
 fn with_dynamic_resolution_off_the_renderer_follows_the_quality_setting_s_render_scale_exactly() {
+    let _gpu = crate::test_frames::gpu_guard();
     let mut a = app();
     let renderer = match ss2_render::Renderer::new_offscreen((64, 64)) {
         Ok(r) => r,

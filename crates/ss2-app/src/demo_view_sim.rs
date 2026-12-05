@@ -285,6 +285,7 @@ mod tests {
     /// `SS2_DATA_DIR` or a GPU adapter.
     #[test]
     fn a_demo_moment_renders_to_a_picture_with_both_sides_in_it() {
+        let _gpu = crate::test_frames::gpu_guard();
         use crate::demo_view_model::Controls;
         use crate::demo_view_stage::Stage;
         let dir = ss2_testkit::require_game_data!();
