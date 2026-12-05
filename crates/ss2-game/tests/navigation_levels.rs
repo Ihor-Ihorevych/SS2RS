@@ -300,7 +300,7 @@ fn walk(
     walk.plans = puppet.nav.plans();
     walk.failures = puppet.nav.failures();
     walk.end = format!(
-        "ended at {:?} {:?}, {} moves refused (last: {:?}), {} auto-jumps (last refused: {:?}), first inside {:?}, nav failure {:?}, {} crossings closed",
+        "ended at {:?} {:?}, {} moves refused (last: {:?}), {} auto-jumps (last refused: {:?}), first inside {:?}, nav failure {:?}",
         puppet.position,
         puppet.ground.footing(),
         puppet.ground.refused(),
@@ -309,7 +309,6 @@ fn walk(
         puppet.ground.last_no_climb(),
         walk.first_inside,
         puppet.nav.last_failure(),
-        puppet.nav.closed_crossings()
     );
     walk
 }
