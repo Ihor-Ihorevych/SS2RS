@@ -251,7 +251,7 @@ impl MeleeRun {
 
 /// Whether a blow reaches the foe: the foe's body is within the blast's radius of the blast's
 /// attachment (`puppet-attacks.md` section 7 step 5). Without the attachment or the foe's body
-/// (a hand-built puppet) the old stand-in stands: the eye-to-foe reach plus
+/// (a hand-built puppet) the old stand-in stands: the puppet-to-foe reach plus
 /// [`ExecContext::melee_slack`].
 fn blow_reaches(blow: &Blow, ctx: &ExecContext) -> bool {
     if let (Some(origin), Some(body)) = (blow.origin, ctx.foe_body) {

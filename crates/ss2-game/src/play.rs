@@ -64,8 +64,8 @@ pub const PLAYER_TARGET: TargetId = TargetId(0);
 /// [`PlaySession::update`] treats it as a hit (T09-048, `crate::projectile::ProjectileWorld::detonate_near`'s
 /// own module docs on why this is a proximity check rather than a swept touch — the player is not
 /// a [`ss2_physics::query::DynamicCollider`] of this session's own collision world at all, exactly
-/// as [`PlaySession::fire_weapon_shot`]'s own docs already say of the player's own shots). Matches
-/// `crate::entities::PUPPET_COLLIDER_RADIUS`, not a reading.
+/// as [`PlaySession::fire_weapon_shot`]'s own docs already say of the player's own shots). A stand-in,
+/// not a reading.
 pub const ENEMY_SHOT_HIT_RADIUS: f32 = 0.6;
 
 /// Reused from `crate::weapon_fire`'s own provisional bounce numbers (module docs there: neither
@@ -912,11 +912,19 @@ impl PlaySession {
                 if target.target_id() == blast.dealer {
                     continue;
                 }
-                let at = target.position();
-                let distance = (at - centre).length();
-                if distance > e.falloff || !reaches(physics, at, Some(target.collider_id())) {
+                // The nearest of the target's blast points that the blast reaches (T09-147: a
+                // big puppet is met by its body, not only by the point of its placement).
+                let nearest = target
+                    .blast_points()
+                    .into_iter()
+                    .filter(|p| (*p - centre).length() <= e.falloff)
+                    .filter(|p| reaches(physics, *p, Some(target.collider_id())))
+                    .map(|p| (p - centre).length())
+                    .min_by(f32::total_cmp);
+                let Some(distance) = nearest else {
                     continue;
-                }
+                };
+                let at = target.position();
                 let amount = (e.damage * e.scale_at(distance)).trunc();
                 if amount >= 1.0 {
                     target.receive_damage(projectile::DamageHit {
@@ -996,9 +1004,10 @@ impl PlaySession {
         let owner_collider = puppet.collider_id();
         let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
         let forward = rotation * Vec3::NEG_Z;
+        // The blast's attachment on the model at the puppet's stretch, else its eye (T09-147).
         let origin = aim.origin.map_or_else(
-            || puppet.position + Vec3::Y * self.ai_profile.eye_height,
-            |place| place.transformed(&puppet.model_transform).position,
+            || puppet.eye_point(self.ai_profile.eye_height),
+            |place| place.transformed(&puppet.world_from_model()).position,
         );
         let draws = match shot {
             EnemyShot::Bullets(b) => b.count,

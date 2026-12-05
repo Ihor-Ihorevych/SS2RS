@@ -1,0 +1,296 @@
+//! T09-147: everything about a puppet's size agrees: the matrix it is drawn with, its hull, eye,
+//! attack origins, hit volume, blast points and corpse.
+
+use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_physics::ballistics::{ignore_collider, ray_hit};
+use ss2_physics::query::{PhysMaterialId, QueryWorld, Shape};
+use ss2_physics::spatial::TriMesh;
+use ss2_physics::visibility::{Perception, SightParams};
+use ss2_sim::{Record, RecordValue, Transform};
+
+use super::*;
+use crate::hull::{Hull, Primitive};
+use crate::model_attach::Placement;
+use crate::puppet_body::PuppetBody;
+
+/// The parameter file's stretch and the placed puppet's: together 3.
+const FILE_STRETCH: f32 = 2.0;
+const PLACED_STRETCH: f32 = 1.5;
+const AT: Vec3 = Vec3::new(1.0, 2.0, 3.0);
+
+fn puppet(id: u32, stretch: f32) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(AT.to_array())),
+        ..Record::new(id, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
+    .member(
+        "SPuppetEntity",
+        "en_fStretch",
+        RecordValue::Float(stretch.into()),
+    )
+}
+
+fn body() -> PuppetBody {
+    PuppetBody {
+        stretch: FILE_STRETCH,
+        view_origin: Vec3::new(0.0, 1.5, 0.0),
+        shoot_target: Vec3::new(0.0, 1.2, 0.0),
+    }
+}
+
+/// A world with one puppet of `placed` stretch, equipped as the file resolution equips it: the
+/// model's hull is the barbarian-sized stand-in.
+fn world(placed: f32, file: PuppetBody) -> (GameplayWorld, EntityId) {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet(1, placed)]);
+    let id = report.entities[0].1.unwrap();
+    let resolved = ResolvedPuppet {
+        attack: EnemyAttackProfile::fallback(&AiProfile::default()),
+        speed_range: None,
+        brain: None,
+        behavior_failed: false,
+        motion: None,
+        clips: None,
+        death: None,
+        hull: Some(Hull::STAND_IN),
+        body: Some(file),
+        solids: Default::default(),
+    };
+    resolved.apply(world.puppet_mut(id).unwrap(), 0.0);
+    (world, id)
+}
+
+fn close(a: Vec3, b: Vec3) -> bool {
+    (a - b).length() < 1e-4
+}
+
+#[test]
+fn the_model_the_hull_the_eye_and_the_hit_volume_scale_together() {
+    let (world, id) = world(PLACED_STRETCH, body());
+    let p = world.puppet(id).unwrap();
+    let s = FILE_STRETCH * PLACED_STRETCH;
+    assert!((p.puppet_stretch() - s).abs() < 1e-6);
+    // The drawn model: a model as tall as its hull is drawn from the feet to the hull's top.
+    let drawn = p.world_from_model();
+    assert!(close(drawn.transform_point3(Vec3::ZERO), AT));
+    assert!(close(
+        drawn.transform_point3(Vec3::Y * Hull::STAND_IN.top),
+        AT + Vec3::Y * p.hull.top
+    ));
+    assert!((p.hull.top - Hull::STAND_IN.top * s).abs() < 1e-5);
+    assert!((p.hull.radius - Hull::STAND_IN.radius * s).abs() < 1e-5);
+    // The placement itself is not scaled.
+    let (scale, ..) = p.model_transform.to_scale_rotation_translation();
+    assert!(close(scale, Vec3::ONE));
+    // The eye and the shoot target.
+    assert!(close(p.eye_point(1.0), AT + Vec3::Y * 1.5 * s));
+    assert!(close(p.shoot_target(), AT + Vec3::Y * 1.2 * s));
+    assert!(close(p.aim_point(), p.shoot_target()));
+    // An attack origin (a model-space attachment slot) goes out with the model.
+    let barrel = Placement::new(Vec3::new(0.5, 1.0, -1.0), Quat::IDENTITY);
+    assert!(close(
+        barrel.transformed(&p.world_from_model()).position,
+        AT + Vec3::new(0.5, 1.0, -1.0) * s
+    ));
+    // Without a model's part list the hit volume is the hull.
+    let [(centre, shape)] = p.hit_volumes()[..] else {
+        panic!("one volume");
+    };
+    let Shape::Capsule {
+        half_height,
+        radius,
+    } = shape
+    else {
+        panic!("an upright body: {shape:?}");
+    };
+    assert!((centre.y + half_height + radius - (AT.y + p.hull.top)).abs() < 1e-4);
+    assert!((centre.y - half_height - radius - (AT.y + p.hull.bottom)).abs() < 1e-4);
+    assert!((radius - p.hull.radius).abs() < 1e-6);
+    assert!(close(p.blast_points()[2], AT + Vec3::Y * p.hull.top));
+}
+
+#[test]
+fn a_puppet_without_a_body_record_keeps_the_stand_in_eye_at_its_placed_stretch() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet(1, 4.0)]);
+    let p = world.puppet(report.entities[0].1.unwrap()).unwrap();
+    assert!((p.puppet_stretch() - 4.0).abs() < 1e-6);
+    assert!(close(p.eye_point(1.0), AT + Vec3::Y * 4.0));
+    assert!(close(p.shoot_target(), AT));
+}
+
+#[test]
+fn a_wide_low_body_is_a_box_of_its_own_height() {
+    let (mut world, id) = world(1.0, body());
+    let p = world.puppet_mut(id).unwrap();
+    p.hull = Hull {
+        radius: 1.34,
+        bottom: 0.0,
+        top: 1.99,
+        reach: 1.34,
+    };
+    let (centre, shape) = p.hit_volumes()[0];
+    let Shape::Box { half_extents } = shape else {
+        panic!("{shape:?}");
+    };
+    assert!((centre.y + half_extents.y - (AT.y + 1.99)).abs() < 1e-5);
+    assert!((half_extents.x - 1.34).abs() < 1e-6);
+}
+
+/// A mechanism's parts are what a shot meets: each stretched and turned with the puppet, a lying
+/// capsule as a row of spheres along it.
+#[test]
+fn the_parts_of_a_mechanism_scale_and_turn_with_the_puppet() {
+    let (mut world, id) = world(PLACED_STRETCH, body());
+    let s = FILE_STRETCH * PLACED_STRETCH;
+    let part = |kind, centre: Vec3, axis_y: Vec3, size| Primitive {
+        kind,
+        centre,
+        axes: [Vec3::X, axis_y, Vec3::X.cross(axis_y)],
+        size,
+    };
+    let p = world.puppet_mut(id).unwrap();
+    p.solids = vec![
+        // A base plate, and a barrel lying forward above it.
+        part(1, Vec3::new(0.0, 0.25, 0.0), Vec3::Y, [2.0, 0.5, 2.0]),
+        part(2, Vec3::new(0.0, 2.0, -1.0), Vec3::NEG_Z, [0.5, 2.5, 0.0]),
+    ]
+    .into();
+    let volumes = p.hit_volumes();
+    let (centre, shape) = volumes[0];
+    assert!(close(centre, AT + Vec3::Y * 0.25 * s));
+    assert_eq!(
+        shape,
+        Shape::Box {
+            half_extents: Vec3::new(1.0, 0.25, 1.0) * s
+        }
+    );
+    // The barrel: spheres from one end of its straight part to the other.
+    assert!(volumes.len() > 3);
+    assert!(close(volumes[1].0, AT + Vec3::new(0.0, 2.0, 0.0) * s));
+    assert!(close(
+        volumes[volumes.len() - 1].0,
+        AT + Vec3::new(0.0, 2.0, -2.0) * s
+    ));
+    let (low, high) = p.hit_extent();
+    assert!(
+        low.abs() < 1e-4 && (high - 2.25 * s).abs() < 1e-4,
+        "{low} {high}"
+    );
+    // A shot at the barrel hits, one over it misses, one between the plate and the barrel misses.
+    assert!(shot_hits(&world, id, 2.0 * s));
+    assert!(!shot_hits(&world, id, 2.25 * s + 0.1));
+    assert!(!shot_hits(&world, id, 1.0 * s));
+    assert_eq!(world.colliders().len(), volumes.len());
+}
+
+/// Whether a shot straight at the puppet's axis, `height` above its feet, meets it.
+fn shot_hits(world: &GameplayWorld, id: EntityId, height: f32) -> bool {
+    let mut physics = QueryWorld::new();
+    physics.set_dynamic(world.colliders());
+    let from = AT + Vec3::new(0.0, height, 40.0);
+    let collider = world.puppet(id).unwrap().collider_id();
+    ray_hit(&physics, from, Vec3::NEG_Z, 80.0, &ignore_collider(None))
+        .is_some_and(|h| h.collider == Some(collider))
+}
+
+#[test]
+fn a_shot_at_a_big_enemys_head_hits_and_one_above_it_misses() {
+    let (big, id) = world(PLACED_STRETCH, body());
+    let top = big.puppet(id).unwrap().hull.top;
+    assert!(top > 6.0, "three times 2.1 m: {top}");
+    assert!(shot_hits(&big, id, 0.3), "the legs");
+    assert!(shot_hits(&big, id, top - 0.25), "the head");
+    assert!(!shot_hits(&big, id, top + 0.1), "over the head");
+    // The same shot at the head's height passes over a puppet of stretch 1.
+    let (small, id) = world(
+        1.0,
+        PuppetBody {
+            stretch: 1.0,
+            ..body()
+        },
+    );
+    assert!(!shot_hits(&small, id, top - 0.25));
+    assert!(shot_hits(&small, id, 1.8));
+}
+
+#[test]
+fn a_big_puppets_eyes_see_over_a_wall_a_small_ones_do_not() {
+    // A wall 3 m high across the line to a player's eye 20 m away.
+    let z = AT.z - 5.0;
+    let y = AT.y;
+    let corners = [
+        Vec3::new(-50.0, y, z),
+        Vec3::new(50.0, y, z),
+        Vec3::new(50.0, y + 3.0, z),
+        Vec3::new(-50.0, y + 3.0, z),
+    ];
+    let mut physics = QueryWorld::new();
+    physics
+        .set_static(
+            TriMesh::new(&corners, &[0, 1, 2, 0, 2, 3]).unwrap(),
+            vec![PhysMaterialId(0); 2],
+        )
+        .unwrap();
+    let player = AT + Vec3::new(0.0, 1.95, -20.0);
+    let sees = |placed: f32| {
+        let (world, id) = world(placed, body());
+        let p = world.puppet(id).unwrap();
+        let look = crate::senses::Looker {
+            senses: &p.senses,
+            ranges: crate::senses::Ranges::UNLIMITED,
+            position: p.position,
+            eye: p.eye_point(1.0),
+            forward: Vec3::NEG_Z,
+            own_collider: p.collider_id(),
+        };
+        let base = Perception {
+            min_cos: -1.0,
+            sight: SightParams::default(),
+        };
+        crate::senses::can_see(&look, &base, &physics, player)
+    };
+    assert!(!sees(0.5), "eyes 1.5 m up");
+    assert!(sees(PLACED_STRETCH * 2.0), "eyes 9 m up");
+}
+
+#[test]
+fn a_blast_at_a_big_puppets_head_reaches_it() {
+    let (mut world, id) = world(PLACED_STRETCH, body());
+    let top = world.puppet(id).unwrap().hull.top;
+    let before = world.puppet(id).unwrap().health;
+    let explosion = crate::projectile::Explosion {
+        position: AT + Vec3::new(0.0, top + 1.0, 0.0),
+        owner: crate::play::PLAYER_TARGET,
+        damage_type: DamageType::Explosion,
+        direct_hit: None,
+        direct_damage: 0.0,
+        area_damage: 50.0,
+        damage_hotspot: 2.0,
+        damage_falloff: 2.0,
+        direct_damage_owner_multiplier: 1.0,
+        range_damage_owner_multiplier: 1.0,
+    };
+    let mut targets = world.damage_targets_mut();
+    crate::projectile::apply_explosion(&explosion, &mut targets);
+    drop(targets);
+    assert!(
+        world.puppet(id).is_none_or(|p| p.health < before),
+        "a metre over its head, {top} m above its placement"
+    );
+}
+
+#[test]
+fn a_corpse_is_as_big_as_the_puppet_was() {
+    let (mut world, id) = world(PLACED_STRETCH, body());
+    let drawn: Mat4 = world.puppet(id).unwrap().world_from_model();
+    world.puppet_mut(id).unwrap().alive = false;
+    world.sync_deaths();
+    let corpse = world.corpses().next().unwrap();
+    assert!((corpse.stretch - FILE_STRETCH * PLACED_STRETCH).abs() < 1e-6);
+    assert!(corpse.world_from_model().abs_diff_eq(drawn, 1e-5));
+}

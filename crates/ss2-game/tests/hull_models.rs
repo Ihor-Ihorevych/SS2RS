@@ -54,7 +54,7 @@ fn every_enemy_model_has_a_readable_default_hull() {
                     h.top,
                     motion.map(|m| m.jump_speed),
                     motion.map(|m| m.jump_slope),
-                    motion.map(|m| m.stretch)
+                    ss2_game::puppet_body::PuppetBody::read(&vfs, path).map(|b| b.stretch)
                 );
                 assert!(h.reach >= h.radius, "{path}: {h:?}");
                 assert!(h.radius > 0.05 && h.radius < 20.0, "{path}: {h:?}");

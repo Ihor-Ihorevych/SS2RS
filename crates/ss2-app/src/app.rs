@@ -1516,7 +1516,7 @@ impl App {
                         .session
                         .gameplay()
                         .alive_puppets()
-                        .map(|p| (p.position, playing.puppet_draws.has_model(p.entity))),
+                        .map(|p| (p.position, p.hull, playing.puppet_draws.has_model(p.entity))),
                     DebugColor::GREEN,
                 );
                 // T09-016/T09-061: a debug box per still-in-the-world item whose model

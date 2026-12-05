@@ -211,7 +211,12 @@ impl Stage {
                 continue;
             };
             let rotation = Quat::from_rotation_y(state.yaw);
-            let transform = Mat4::from_rotation_translation(rotation, state.pos);
+            // The model at the puppet's stretch (T09-147).
+            let transform = Mat4::from_scale_rotation_translation(
+                Vec3::splat(ghost.stretch),
+                rotation,
+                state.pos,
+            );
             if let Some(slot) = slot {
                 let (intent, time) = pose_of(&state, anim_clock);
                 puppet_render::place_ghost(renderer, &self.cache, slot, transform, intent, time)?;
@@ -236,7 +241,7 @@ impl Stage {
             if controls.labels && near && !hide_player {
                 self.debug.label(
                     DebugCategory::Gameplay,
-                    state.pos + Vec3::Y * 2.4,
+                    state.pos + Vec3::Y * (2.4 * ghost.stretch),
                     &label_text(ghost, &state, is_player, model, t),
                     colour,
                 );

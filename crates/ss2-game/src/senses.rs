@@ -68,14 +68,14 @@
 //! delay, the rank and 2 s rules, the 20 s player switch). Every puppet still looks on every think
 //! tick of [`crate::entities::GameplayWorld::think_ai`].
 
-use std::collections::BTreeSet;
-
 use ss2_core::math::Vec3;
 use ss2_physics::query::{ColliderId, SpatialQuery};
+use ss2_physics::spatial::Layers;
 use ss2_physics::visibility::{Perception, Sight as Line, line_of_sight as cast_line};
 use ss2_sim::{MemberKey, Record, RecordValue};
 
 use crate::entities::Alignment;
+use crate::hull::PUPPET_LAYER;
 
 /// `ggp_fStandardSeeDistance`.
 pub const STANDARD_SEE_DISTANCE: f32 = 100.0;
@@ -303,9 +303,6 @@ pub struct Looker<'a> {
     pub forward: Vec3,
     /// Its own collider, which never blocks its own view.
     pub own_collider: ColliderId,
-    /// The colliders of the puppets' bodies: a crowd does not hide its own members from the
-    /// player (module docs, "What blocks a line").
-    pub bodies: &'a BTreeSet<ColliderId>,
 }
 
 /// Whether a clear line (module docs, "What blocks a line") joins the puppet's eyes and `target`.
@@ -319,12 +316,6 @@ pub fn can_see<S: SpatialQuery>(
     line_of_sight(look, base, physics, target)
 }
 
-/// How far a body's collider is crossed at most (the puppets' collider is a sphere of
-/// [`crate::entities::PUPPET_COLLIDER_RADIUS`]).
-const BODY_CROSSING: f32 = 2.0 * crate::entities::PUPPET_COLLIDER_RADIUS + 0.01;
-/// How many bodies one line passes at most.
-const MAX_BODIES_CROSSED: usize = 8;
-
 fn line_of_sight<S: SpatialQuery>(
     look: &Looker<'_>,
     base: &Perception,
@@ -335,28 +326,9 @@ fn line_of_sight<S: SpatialQuery>(
     // No range and no cone: a clear line is all the question asks.
     params.max_distance = f32::MAX;
     params.filter.exclude = Some(look.own_collider);
-    let mut from = look.eye;
-    for _ in 0..MAX_BODIES_CROSSED {
-        match cast_line(physics, from, target, None, &params) {
-            Line::Clear => return true,
-            // A puppet's body in the way is not a wall: the line goes on behind it.
-            Line::Blocked {
-                distance,
-                by: Some(by),
-            } if look.bodies.contains(&by) => {
-                let Some(dir) = (target - from).try_normalize() else {
-                    return true;
-                };
-                let step = distance + BODY_CROSSING;
-                if step >= (target - from).length() {
-                    return true;
-                }
-                from += dir * step;
-            }
-            _ => return false,
-        }
-    }
-    false
+    // The puppets' bodies are not walls (module docs, "What blocks a line").
+    params.filter.mask = Layers(params.filter.mask.0 & !PUPPET_LAYER.0);
+    cast_line(physics, look.eye, target, None, &params) == Line::Clear
 }
 
 /// The foe manager's looking state (module docs): the nearest of `players` the puppet takes as its
