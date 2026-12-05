@@ -104,7 +104,8 @@ pub(crate) fn section(steps: &str, taken: &[(f64, ItemEffect)]) -> String {
         let original: Vec<usize> = (0..rises.len())
             .filter(|&i| rises[i].vital == vital)
             .collect();
-        let gained: f64 = original.iter().map(|&i| rises[i].amount).sum();
+        // (`fold`, not `sum`: an empty sum of floats is -0.)
+        let gained = original.iter().fold(0.0, |all, &i| all + rises[i].amount);
         let found = original.iter().filter(|&&i| ours[i].is_some()).count();
         let mine: Vec<f64> = taken
             .iter()
@@ -116,7 +117,7 @@ pub(crate) fn section(steps: &str, taken: &[(f64, ItemEffect)]) -> String {
             vital.name(),
             original.len(),
             mine.len(),
-            mine.iter().sum::<f64>(),
+            mine.iter().fold(0.0, |all, a| all + a),
         );
     }
     let other = taken.iter().filter(|(_, e)| raises(*e).is_none()).count();
