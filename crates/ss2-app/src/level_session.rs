@@ -636,6 +636,41 @@ fn shot_hud(
     hud.frame().clone()
 }
 
+/// `--shoot` of a level screenshot (T09-145): a player's bullet from `eye` towards `at`, which the prop it
+/// meets takes, as a shot of the game's would.
+fn shoot_a_prop(
+    scene: &LevelScene,
+    gameplay: &mut ss2_game::entities::GameplayWorld,
+    eye: Vec3,
+    at: Vec3,
+) {
+    use ss2_physics::query::{QueryFilter, SpatialQuery};
+    let Ok(mut physics) = ss2_world::collision::build_static(scene) else {
+        return;
+    };
+    physics.set_dynamic(gameplay.colliders());
+    let hit = ss2_physics::geometry::Ray::new(eye, at - eye)
+        .and_then(|ray| physics.raycast(&ray, 1_000.0, &QueryFilter::default()));
+    let Some(hit) = hit else {
+        eprintln!("--shoot met nothing");
+        return;
+    };
+    let direction = (at - eye).normalize_or_zero();
+    for target in gameplay.damage_targets_mut() {
+        if Some(target.collider_id()) == hit.collider {
+            target.receive_damage(ss2_game::projectile::DamageHit {
+                amount: 40.0,
+                damage_type: ss2_game::projectile::DamageType::Piercing,
+                dealer: ss2_game::play::PLAYER_TARGET,
+                direction,
+                point: hit.point,
+            });
+        }
+    }
+    gameplay.sync_deaths();
+    eprintln!("--shoot hit {:?} at {:.2}", hit.collider, hit.point);
+}
+
 /// `--level NAME --screenshot OUT`: load the level and render it offscreen from its start to a PNG.
 ///
 /// # Errors
@@ -703,6 +738,9 @@ pub(crate) fn take_level_screenshot(
                         ));
                     }
                     let seen_from = view.eye.map_or(feet, Vec3::from_array);
+                    if let (Some(eye), Some(at)) = (view.eye, view.shoot) {
+                        shoot_a_prop(&scene, &mut gameplay, Vec3::from_array(eye), at.into());
+                    }
                     for _ in 0..steps {
                         gameplay.think_triggers(1.0 / 60.0, feet);
                         gameplay.think_mechanisms(1.0 / 60.0);

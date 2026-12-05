@@ -1,0 +1,120 @@
+use super::*;
+
+/// A slab 4 long hinged at its end at (0, 10, 0), level towards -X.
+fn slab() -> PlacedHull {
+    PlacedHull {
+        kind: HullKind::Box {
+            half: Vec3::new(2.0, 0.15, 2.5),
+        },
+        position: Vec3::new(-2.0, 10.0, 0.0),
+        rotation: Quat::IDENTITY,
+        body: true,
+        hinged: true,
+    }
+}
+
+fn swing() -> Swing {
+    Swing::new(
+        Vec3::new(0.0, 10.0, 0.0),
+        Vec3::Z,
+        std::f32::consts::FRAC_PI_2,
+        &slab(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_held_slab_stays_level_and_a_released_one_swings_down_to_the_limit() {
+    let mut s = swing();
+    assert!(!s.tick(1.0, 30.0));
+    assert_eq!(s.angle(), 0.0);
+    assert!(s.release());
+    assert!(!s.release(), "only once");
+    assert!(s.tick(0.1, 30.0));
+    let early = s.angle();
+    assert!(early > 0.01 && early < 0.2, "it starts gently: {early}");
+    for _ in 0..120 {
+        s.tick(1.0 / 60.0, 30.0);
+    }
+    assert!((s.angle() - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    assert!(!s.tick(0.1, 30.0), "it stops at the limit");
+    // The slab hangs straight under the hinge.
+    let hanging = s.carry(&slab());
+    assert!(
+        (hanging.position - Vec3::new(0.0, 8.0, 0.0)).length() < 1e-4,
+        "{hanging:?}"
+    );
+    assert!(hanging.bounds().half_extents().y > 1.9);
+    let end = s.motion().transform_point3(Vec3::new(-4.0, 10.0, 0.0));
+    assert!((end - Vec3::new(0.0, 6.0, 0.0)).length() < 1e-4, "{end}");
+}
+
+/// The time to the limit is that of a physical pendulum: found here by integrating the energy
+/// balance, which shares nothing with the stepper.
+#[test]
+fn the_swing_takes_a_pendulum_s_time() {
+    let gravity = 30.0_f32;
+    // k² about the hinge: the arm squared and the slab's own (4² + 0.3²) / 12.
+    let k2 = 4.0 + (16.0 + 0.09) / 12.0;
+    let mut expected = 0.0_f32;
+    let steps = 200_000;
+    for i in 0..steps {
+        // Midpoint rule over the angle; the speed from the fall of the centre of mass.
+        let a = (i as f32 + 0.5) / steps as f32 * std::f32::consts::FRAC_PI_2;
+        let speed = (2.0 * gravity * 2.0 * a.sin() / k2).sqrt();
+        expected += std::f32::consts::FRAC_PI_2 / steps as f32 / speed;
+    }
+    let mut s = swing();
+    s.release();
+    let mut time = 0.0;
+    while s.angle() < s.limit {
+        s.tick(1.0 / 60.0, gravity);
+        time += 1.0 / 60.0;
+        assert!(time < 5.0);
+    }
+    // The pendulum starts from rest, where the integral has its singularity: a few steps' room.
+    assert!((time - expected).abs() < 0.08, "{time} against {expected}");
+}
+
+#[test]
+fn two_swings_with_the_same_ticks_are_identical() {
+    let run = || {
+        let mut s = swing();
+        s.release();
+        (0..50)
+            .map(|i| {
+                s.tick(if i % 3 == 0 { 0.033 } else { 0.016 }, 30.0);
+                s.angle().to_bits()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(run(), run());
+}
+
+#[test]
+fn a_hinge_gravity_does_not_turn_is_no_swing() {
+    // The axis turned the other way: gravity holds the slab against its lower limit.
+    assert!(Swing::new(Vec3::new(0.0, 10.0, 0.0), Vec3::NEG_Z, 1.5, &slab()).is_none());
+    // A turntable.
+    assert!(Swing::new(Vec3::new(0.0, 10.0, 0.0), Vec3::Y, 1.5, &slab()).is_none());
+}
+
+#[test]
+fn the_stick_stays_tied_to_the_slab_s_end_and_comes_to_hang_from_it() {
+    // Tied at the slab's far end, leaning back to a foot below the hinge.
+    let anchor = Vec3::new(-4.0, 10.0, 0.0);
+    let middle = Vec3::new(-2.0, 8.0, 0.0);
+    let brace = Brace::new(anchor, middle).unwrap();
+    let mut s = swing();
+    assert!(brace.motion(&s).abs_diff_eq(Mat4::IDENTITY, 1e-5));
+    s.release();
+    for _ in 0..200 {
+        s.tick(1.0 / 60.0, 30.0);
+    }
+    let now_anchor = brace.motion(&s).transform_point3(anchor);
+    assert!((now_anchor - s.motion().transform_point3(anchor)).length() < 1e-4);
+    let now_middle = brace.motion(&s).transform_point3(middle);
+    let down = (now_middle - now_anchor).normalize();
+    assert!((down - Vec3::NEG_Y).length() < 1e-3, "{down}");
+    assert!(((now_middle - now_anchor).length() - (middle - anchor).length()).abs() < 1e-4);
+}

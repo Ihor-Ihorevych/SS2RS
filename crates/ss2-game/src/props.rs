@@ -36,13 +36,13 @@
 //!
 //! # Stand-ins
 //!
-//! * The collision of a prop is an axis-aligned box around its model's bounding box
-//!   ([`Placed::collider`]), on the layer a shot hits; a prop does not block the walking player (it
-//!   is a rigid body in the original: T07-007).
+//! * A prop collides with the hulls of its model's mechanism where the level put it
+//!   ([`crate::prop_hulls`], T09-145). Only a hull of a fixed part stops the walking player; a hull
+//!   with a body blocks and is pushed in the original (T09-124).
 //! * A substitute model stored inside the model file (4 of 224) cannot be drawn here: the prop is
 //!   hidden for it.
 
-use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_core::math::Vec3;
 use ss2_format_mdl::Model;
 use ss2_meta::{Container, Decoded, Struct, Value};
 use ss2_vfs::{Vfs, VfsPath};
@@ -328,40 +328,6 @@ impl Accumulator {
             return true;
         }
         false
-    }
-}
-
-/// A prop's placement turned into a collider (module docs, stand-ins).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Placed {
-    /// The box's centre in the world.
-    pub center: Vec3,
-    /// Its half extents.
-    pub half_extents: Vec3,
-}
-
-impl Placed {
-    /// The axis-aligned box around the model box `min`..`max` placed by `rotation`, `translation`
-    /// and the uniform `stretch`.
-    #[must_use]
-    pub fn collider(min: Vec3, max: Vec3, rotation: Quat, translation: Vec3, stretch: f32) -> Self {
-        let m = Mat4::from_scale_rotation_translation(Vec3::splat(stretch), rotation, translation);
-        let mut lo = Vec3::splat(f32::MAX);
-        let mut hi = Vec3::splat(f32::MIN);
-        for i in 0..8 {
-            let corner = Vec3::new(
-                if i & 1 == 0 { min.x } else { max.x },
-                if i & 2 == 0 { min.y } else { max.y },
-                if i & 4 == 0 { min.z } else { max.z },
-            );
-            let p = m.transform_point3(corner);
-            lo = lo.min(p);
-            hi = hi.max(p);
-        }
-        Self {
-            center: (lo + hi) * 0.5,
-            half_extents: ((hi - lo) * 0.5).max(Vec3::splat(0.05)),
-        }
     }
 }
 

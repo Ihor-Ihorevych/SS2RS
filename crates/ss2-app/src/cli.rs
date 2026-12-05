@@ -21,6 +21,10 @@ pub struct LevelView {
     pub eye: Option<[f32; 3]>,
     /// The point the camera looks at (needs `eye`); `None` keeps the start's heading.
     pub look: Option<[f32; 3]>,
+    /// A player's bullet fired from the eye towards this point before the scripts run (`--shoot X,Y,Z`, with
+    /// `--eye` and `--script`, T09-145): the prop it meets takes it, so a platform it lets go has swung by
+    /// the time of the shot.
+    pub shoot: Option<[f32; 3]>,
     /// Draw the HUD over the shot (`--hud`, T10-003) with these values; `None` draws none.
     pub hud: Option<HudShot>,
 }
@@ -305,6 +309,7 @@ fn parse_level_screenshot(args: Vec<String>) -> Result<Mode, String> {
             "--no-particles" => view.no_particles = true,
             "--eye" => view.eye = Some(parse_vec3("--eye", &value("--eye")?)?),
             "--look" => view.look = Some(parse_vec3("--look", &value("--look")?)?),
+            "--shoot" => view.shoot = Some(parse_vec3("--shoot", &value("--shoot")?)?),
             "--hud" => {
                 view.hud.get_or_insert_with(HudShot::default);
             }
@@ -605,6 +610,7 @@ mod tests {
                     no_particles: true,
                     eye: Some([1.0, 2.0, 3.0]),
                     look: Some([4.0, 5.0, 6.0]),
+                    shoot: None,
                     hud: None,
                 },
             })

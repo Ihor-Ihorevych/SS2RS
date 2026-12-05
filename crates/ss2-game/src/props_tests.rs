@@ -100,21 +100,3 @@ fn damage_adds_up_only_within_the_window_and_breaks_above_the_health() {
     a.tick(0.2);
     assert!(!a.receive(60, 100));
 }
-
-#[test]
-fn a_rotated_prop_gets_the_box_around_its_rotated_model() {
-    let min = Vec3::new(-1.0, 0.0, -2.0);
-    let max = Vec3::new(1.0, 2.0, 2.0);
-    let flat = Placed::collider(min, max, Quat::IDENTITY, Vec3::new(10.0, 0.0, 0.0), 1.0);
-    assert!((flat.center - Vec3::new(10.0, 1.0, 0.0)).length() < 1e-5);
-    assert!((flat.half_extents - Vec3::new(1.0, 1.0, 2.0)).length() < 1e-5);
-    // A quarter turn about Y swaps the footprint; a stretch of 2 doubles it.
-    let turned = Placed::collider(
-        min,
-        max,
-        Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
-        Vec3::ZERO,
-        2.0,
-    );
-    assert!((turned.half_extents - Vec3::new(4.0, 2.0, 2.0)).length() < 1e-4);
-}

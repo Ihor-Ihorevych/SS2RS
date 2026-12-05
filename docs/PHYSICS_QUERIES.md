@@ -51,7 +51,11 @@ sorted), then moving colliders by id.
 | `overlap` sphere | yes (the materials of the triangles in range) | sphere, capsule, box |
 | `overlap` box, capsule | yes (T07-004b) | sphere, capsule, box |
 
-Capsules stand along Y; boxes are axis aligned (rotated ones are T07-046). Every combination is answered; a future one an
+Capsules stand along Y; boxes are axis aligned. **Turned shapes** (`TurnedBox`, `Cylinder`, `TurnedCapsule`; T09-145, RFC 0007
+amendment 2) are moving colliders only: rays, sphere and capsule casts and sphere and capsule overlaps meet them; as probes, and to a
+box probe that reaches one, the answer is `Unsupported` (T07-046). Their casts search along the probe's axis and advance by the gap
+over the approach speed, which converges on the contact for convex shapes. One id may name several colliders (a body of several
+hulls); `overlap` lists it once. Every other combination is answered; a future one an
 implementation cannot answer correctly is **refused with `QueryError::Unsupported`**, never answered wrongly. Bad sizes, NaN and
 infinities give `QueryError::BadInput` (a ray cast with a bad length just hits nothing).
 
@@ -118,7 +122,8 @@ exit` against `enter > exit` differs only when the box touches an edge for a sin
 
 ## Not covered
 
-- **Rotated boxes and capsules** in `Shape` (ragdolls, vehicles): T07-046. The triangle-level capsule sweep already takes any direction.
+- **Rotated boxes and capsules as probes** and against the static world (ragdolls, vehicles): T07-046. As moving colliders they exist
+  (amendment 2). The triangle-level capsule sweep already takes any direction.
 - **The material table** that says what a `PhysMaterialId` means (T07-009), the **entity mapping** for `ColliderId` (the simulation's job,
   T08-002) and **lag compensation** (built as a library: `docs/LAG_COMPENSATION.md`).
 - **Threads:** queries are `&self`, but running them in parallel is not tested.

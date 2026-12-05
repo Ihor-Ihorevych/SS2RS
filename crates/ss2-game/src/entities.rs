@@ -1959,6 +1959,13 @@ pub struct GameplayWorld {
     props: BTreeMap<EntityId, PropRuntime>,
     /// What each model a prop shows says about breaking (`None`: it does not read).
     prop_models: BTreeMap<String, Option<crate::props::ModelDestruction>>,
+    /// The hulls of each (model, mechanism name) a prop shows, or why there is none (T09-145).
+    prop_mechanisms: BTreeMap<
+        (String, String),
+        Result<crate::prop_hulls::PropMechanism, crate::prop_hulls::NoHull>,
+    >,
+    /// The level's ties that name a prop: test joints and motors (T09-145).
+    prop_joints: Vec<props_glue::PropJoint>,
     /// Changes whenever the props' draw changes.
     props_revision: u64,
     /// Counts the item steps that moved an item ([`Self::items_revision`]).
@@ -2136,6 +2143,8 @@ impl GameplayWorld {
             death_spawners: BTreeMap::new(),
             props: BTreeMap::new(),
             prop_models: BTreeMap::new(),
+            prop_mechanisms: BTreeMap::new(),
+            prop_joints: Vec::new(),
             props_revision: 0,
             items_revision: 0,
             death_spawned: std::collections::BTreeSet::new(),

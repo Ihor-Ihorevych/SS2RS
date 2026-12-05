@@ -24,8 +24,9 @@
 //! ([`crate::hull::primitives_from_model`]), stretched and turned with the puppet: the body the
 //! puppet collides with is only the first parts that have hulls ([`crate::hull::Hull`]: a
 //! turret's base plate, the feet of a boss), while a shot meets the barrel and the head too.
-//! **Approximations**, because the physics world holds upright capsules, spheres and
-//! axis-aligned boxes only: an upright capsule is exact, a tilted or lying one is a row of
+//! **Approximations**, made when the physics world held upright capsules, spheres and
+//! axis-aligned boxes only (turned shapes exist since T09-145; using them here is T09-151): an
+//! upright capsule is exact, a tilted or lying one is a row of
 //! spheres along its length, a box is the axis-aligned box round it, and the parts stand at their
 //! rest placement (the bones that move hulls, `pbp_bBonesMoveHulls`, are not followed). A puppet
 //! whose model gives no hulls is met by the capsule of its [`PuppetRuntime::hull`].
@@ -201,6 +202,24 @@ impl PuppetRuntime {
                         radius,
                     } => half_height + radius,
                     Shape::Box { half_extents } => half_extents.y,
+                    // Turned shapes (T09-145): not made here, measured all the same.
+                    Shape::TurnedBox {
+                        half_extents,
+                        rotation,
+                    } => (rotation.inverse() * Vec3::Y).abs().dot(half_extents),
+                    Shape::Cylinder {
+                        half_height,
+                        radius,
+                        rotation,
+                    } => {
+                        let up = (rotation * Vec3::Y).y;
+                        up.abs() * half_height + radius * (1.0 - up * up).max(0.0).sqrt()
+                    }
+                    Shape::TurnedCapsule {
+                        half_height,
+                        radius,
+                        rotation,
+                    } => (rotation * Vec3::Y).y.abs() * half_height + radius,
                 };
                 let height = centre.y - self.position.y;
                 (height - half, height + half)

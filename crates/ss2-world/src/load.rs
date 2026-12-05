@@ -437,6 +437,54 @@ pub fn load_standalone_model(
     })
 }
 
+/// The model at `path` built static as [`load_standalone_model`] builds it, with the triangles that the
+/// bone named `bone` of its skeleton moves parted from the rest (T09-145: a model whose parts a
+/// mechanism moves apart, like a hanging platform's slab and its bracket). The returned model holds
+/// the rest; the list holds the bone's parts, whose material indices name the same `materials`.
+/// Both are in the model's own space at the bind pose.
+///
+/// # Errors
+/// As [`load_standalone_model`], and when the model has no skeleton with a bone of that name or no
+/// triangle follows it.
+pub fn load_model_parted_by_bone(
+    vfs: &dyn Vfs,
+    path: &VfsPath,
+    bone: &str,
+    options: &LoadOptions,
+) -> Result<(StandaloneModel, Vec<ModelPart>)> {
+    let mut loader = Loader {
+        vfs,
+        skipped: Vec::new(),
+        materials: Vec::new(),
+        material_ids: BTreeMap::new(),
+        texture_paths: Vec::new(),
+        texture_ids: BTreeMap::new(),
+        mtr_cache: BTreeMap::new(),
+        skeleton_cache: BTreeMap::new(),
+        anim_cache: BTreeMap::new(),
+        report: LightmapReport::default(),
+    };
+    let invalid = |e: String| Error::invalid("parted model", format!("{}: {e}", path.as_str()));
+    let (rest, moved) = loader.parted(path, bone).map_err(invalid)?;
+    let paths = std::mem::take(&mut loader.texture_paths);
+    let textures = paths
+        .iter()
+        .map(|p| loader.texture(p, options.max_texture_size))
+        .collect();
+    let model = StandaloneModel {
+        model: ModelData {
+            name: path.as_str().to_string(),
+            parts: rest,
+            collision: None,
+        },
+        skinned: None,
+        materials: loader.materials,
+        textures,
+        skipped: loader.skipped,
+    };
+    Ok((model, moved))
+}
+
 /// Where a model comes from: one key per distinct model of a load.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ModelKey {
@@ -1131,6 +1179,129 @@ impl Loader<'_> {
             }
             MeshSource::None => Err("the model has no mesh".to_string()),
         }
+    }
+
+    /// The parts of the model at `path`, parted into those the bone named `bone` does not move and
+    /// those it does ([`load_model_parted_by_bone`]).
+    fn parted(
+        &mut self,
+        path: &VfsPath,
+        bone: &str,
+    ) -> std::result::Result<(Vec<ModelPart>, Vec<ModelPart>), String> {
+        let bytes = self.vfs.read(path).map_err(|e| e.to_string())?;
+        let model = Model::from_bytes(&bytes).map_err(|e| e.to_string())?;
+        let name = path.as_str();
+        match model.mesh() {
+            MeshSource::Embedded(mesh) => {
+                let idents = file_idents(&bytes);
+                self.part_mesh(name, &model, mesh, &idents, &|id| model.material(id), bone)
+            }
+            MeshSource::External(raw) => {
+                let bmf = VfsPath::new(raw).map_err(|e| format!("mesh path `{raw}`: {e}"))?;
+                let bytes = self
+                    .vfs
+                    .read(&bmf)
+                    .map_err(|e| format!("mesh `{}`: {e}", bmf.as_str()))?;
+                let (mesh, materials, _, idents) =
+                    read_bmf(&bytes).map_err(|e| format!("mesh `{}`: {e}", bmf.as_str()))?;
+                let lookup = |id: u32| {
+                    materials
+                        .binary_search_by_key(&id, |m| m.id)
+                        .ok()
+                        .map(|i| &materials[i])
+                };
+                self.part_mesh(name, &model, &mesh, &idents, &lookup, bone)
+            }
+            MeshSource::None => Err("the model has no mesh".to_string()),
+        }
+    }
+
+    fn part_mesh<'m>(
+        &mut self,
+        name: &str,
+        model: &Model,
+        mesh: &Mesh,
+        idents: &[String],
+        embedded: &dyn Fn(u32) -> Option<&'m Material>,
+        bone: &str,
+    ) -> std::result::Result<(Vec<ModelPart>, Vec<ModelPart>), String> {
+        let lod = mesh
+            .lods
+            .iter()
+            .find(|l| l.is_for_pc())
+            .ok_or("no level of detail is for the PC")?;
+        let skeleton = match &model.skeleton {
+            SkeletonSource::Embedded(s) => s.clone(),
+            SkeletonSource::External(raw) => self
+                .external_skeleton(raw, name)
+                .ok_or("the skeleton cannot be read")?,
+            _ => return Err("the model has no readable skeleton".to_string()),
+        };
+        let skeleton = skeleton
+            .lods()
+            .first()
+            .ok_or_else(|| "the skeleton has no level of detail".to_string())
+            .and_then(skin::skeleton_data)?;
+        let joint = skeleton
+            .index_of_name(bone)
+            .ok_or_else(|| format!("no bone `{bone}`"))?;
+        let materials = self.surface_materials(name, model, lod, embedded);
+        let (parts, _, _) = skin::skinned_parts(&lod.surfaces, &skeleton, idents, None, |i| {
+            self.material(materials[i].as_ref())
+        });
+        let (mut rest, mut moved) = (Vec::new(), Vec::new());
+        for part in parts {
+            let follows: Vec<bool> = part
+                .mesh
+                .vertices
+                .iter()
+                .map(|v| {
+                    let total: f32 = v.weights.iter().sum();
+                    let own: f32 = v
+                        .joints
+                        .iter()
+                        .zip(v.weights)
+                        .filter(|(j, _)| usize::from(**j) == joint)
+                        .map(|(_, w)| w)
+                        .sum();
+                    total > 0.0 && own * 2.0 > total
+                })
+                .collect();
+            // A triangle goes with the bone when most of its corners do.
+            for wanted in [false, true] {
+                let mut mesh = MeshData {
+                    vertices: part
+                        .mesh
+                        .vertices
+                        .iter()
+                        .map(|v| MeshVertex {
+                            position: v.position,
+                            normal: v.normal,
+                            uv: v.uv,
+                        })
+                        .collect(),
+                    indices: Vec::new(),
+                    lightmap_uvs: None,
+                };
+                for t in part.mesh.indices.as_chunks::<3>().0 {
+                    let count = t.iter().filter(|&&i| follows[i as usize]).count();
+                    if (count >= 2) == wanted {
+                        mesh.indices.extend_from_slice(t);
+                    }
+                }
+                if !mesh.indices.is_empty() {
+                    let out = if wanted { &mut moved } else { &mut rest };
+                    out.push(ModelPart {
+                        mesh,
+                        material: part.material,
+                    });
+                }
+            }
+        }
+        if moved.is_empty() {
+            return Err(format!("no triangle follows the bone `{bone}`"));
+        }
+        Ok((rest, moved))
     }
 
     /// The parts (and collision) of `mesh`, the first mesh instance of `model`; `embedded` finds

@@ -1395,6 +1395,14 @@ impl PlaySession {
             .set_position(feet + Vec3::Y * self.walk.eye_height);
     }
 
+    /// Turn the view so that it looks at `point` from where the eyes are now (a test or a
+    /// diagnostic that aims a shot).
+    pub fn look_at(&mut self, point: Vec3) {
+        if point.is_finite() {
+            self.camera.look_at(point);
+        }
+    }
+
     /// The sniper zoom's state for this frame (T09-015, [`crate::sniper_zoom::SniperZoom`]): the
     /// main view's field-of-view multiplier ([`Self::rendered_camera`]) and the factor a sniper
     /// bullet's damage is multiplied by ([`Self::fire_weapon_shot`]). `1.0, 1.0` is "not zoomed";
