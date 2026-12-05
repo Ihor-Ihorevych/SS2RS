@@ -11,14 +11,15 @@ use ss2_game::entities::{GameplayWorld, ItemRuntime};
 use ss2_game::free_body::Motion;
 use ss2_game::hull::Hull;
 use ss2_game::items::{ItemEffect, STANDARD_ITEM_HULL, touches_item};
-use ss2_game::play::{PlayInput, PlaySession};
+use ss2_game::play::{PLAYER_TARGET, PlayInput, PlaySession};
 use ss2_game::player_hull::{
     PLAYER_HULL_CROUCH_HEIGHT, PLAYER_HULL_HEIGHT, PLAYER_HULL_RADIUS, PlayerHull,
 };
+use ss2_game::projectile::{DamageHit, DamageType};
 use ss2_game::triggers::Toucher;
 use ss2_meta::{Container, Value};
 use ss2_physics::geometry::Ray;
-use ss2_physics::query::{QueryFilter, QueryWorld, SpatialQuery};
+use ss2_physics::query::{ColliderId, QueryFilter, QueryWorld, SpatialQuery};
 use ss2_sim::{EntityId, SpawnReport};
 use ss2_vfs::levels::discover_levels;
 use ss2_vfs::{Vfs, VfsPath};
@@ -202,6 +203,26 @@ fn reach_from_beside(
     })
 }
 
+/// Hit the props `near` with the player's blasts, once for every phase a prop may have. A prop
+/// whose model gives it no health takes nothing and stays.
+fn blast_props(world: &mut GameplayWorld, near: &[ColliderId]) {
+    for _ in 0..8 {
+        for target in world.damage_targets_mut() {
+            if near.contains(&target.collider_id()) {
+                let point = target.position();
+                target.receive_damage(DamageHit {
+                    amount: 100_000.0,
+                    damage_type: DamageType::Explosion,
+                    dealer: PLAYER_TARGET,
+                    direction: Vec3::ZERO,
+                    point,
+                });
+            }
+        }
+        world.sync_deaths();
+    }
+}
+
 /// Every item of every campaign level, placed ones and one copy from every item spawner, after the
 /// items' bodies have come to rest, against a player standing on the floor under each.
 #[test]
@@ -254,8 +275,8 @@ fn every_item_of_the_campaign_comes_to_rest_where_a_standing_player_takes_it() {
             }
         }
         moving += world.moving_item_count();
-        // What lies on or in a prop out of reach: break the props round it (the game's player
-        // shoots the crate or the hanging nest) and let the items fall again.
+        // What lies on or in a prop out of reach: hit the props round it as the game's player
+        // could (a crate breaks; a prop that cannot be hurt stays) and let the items fall again.
         let high: Vec<Vec3> = world
             .alive_items()
             .filter(|i| {
@@ -267,21 +288,17 @@ fn every_item_of_the_campaign_comes_to_rest_where_a_standing_player_takes_it() {
             })
             .map(|i| i.position)
             .collect();
-        let near: Vec<EntityId> = world
+        let near: Vec<ColliderId> = world
             .alive_props()
             .filter(|p| {
                 let at = p.model_transform.w_axis.truncate();
                 high.iter()
                     .any(|h| Vec2::new(h.x - at.x, h.z - at.z).length() < 6.0)
             })
-            .map(|p| p.entity)
+            .map(|p| ColliderId(p.entity.to_u64()))
             .collect();
-        let mut broke = false;
-        for prop in near {
-            broke |= world.break_prop(prop, true);
-        }
-        if broke {
-            world.sync_deaths();
+        if !near.is_empty() {
+            blast_props(&mut world, &near);
             physics.set_dynamic(world.colliders());
             world.settle_items(&physics, 60.0);
         }
@@ -379,13 +396,39 @@ fn every_item_of_the_campaign_comes_to_rest_where_a_standing_player_takes_it() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
     assert_eq!(moving, 0);
-    assert!(
-        total.settled * 100 > total.items * 95,
-        "{} of {}",
-        total.settled,
-        total.items
-    );
+    let placed = table
+        .iter()
+        .filter(|((origin, _), _)| *origin == "placed")
+        .fold((0, 0), |sum, (_, c)| (sum.0 + c.items, sum.1 + c.settled));
+    assert_eq!(placed, (221, 217), "placed items, taken at rest");
+    assert_eq!((total.items, total.settled), (1500, 1486));
+    let mut left: BTreeMap<&str, usize> = BTreeMap::new();
+    for u in &unreached {
+        *left.entry(u.split(' ').next().unwrap()).or_default() += 1;
+    }
+    assert_eq!(left, BTreeMap::from(OUT_OF_REACH), "{unreached:#?}");
 }
+
+/// The items no standing player takes, by level.
+const OUT_OF_REACH: [(&str, usize); 8] = [
+    // On a hanging platform 24 m up. Its model cannot be hurt; in the original it is a hinged
+    // rigid body, which is not simulated here (T09-145). The same in `1_5_city_suburbs` (two
+    // items, 7 m up) and `2_4_woodstock`.
+    ("1_1_jungle", 1),
+    ("1_5_city_suburbs", 2),
+    ("2_4_woodstock", 1),
+    // On what is left of a broken television, which cannot be hurt: 2.3 m over the floor, so a
+    // hop takes it.
+    ("1_6_inside_temple", 1),
+    // No gravity, 5.3 m over the floor.
+    ("3_3_chaolin_chambers", 6),
+    // No gravity, 11.8 m over the floor.
+    ("5_1_village", 1),
+    // No collision under it: it keeps its place.
+    ("5_6_skyislands", 1),
+    // No gravity, over nothing.
+    ("7_2_city_part_ii", 1),
+];
 
 /// The floors of the column through (`x`, `z`) between `top` and `bottom`, from the top down.
 fn floors_in_column(physics: &QueryWorld, x: f32, z: f32, top: f32, bottom: f32) -> Vec<f32> {
