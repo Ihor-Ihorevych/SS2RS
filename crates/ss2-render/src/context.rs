@@ -1339,6 +1339,19 @@ impl Renderer {
         self.world.set_particles(&self.device, &self.queue, frame)
     }
 
+    /// Draw `frame`'s particles in the viewmodel pass from the next frame on (roadmap T04-050: a weapon's muzzle
+    /// flash and smoke): their positions are in that pass's own camera space (that of [`ViewModel`]'s draws), they are drawn
+    /// after the weapon, depth-tested against it without writing depth, batch by batch in the frame's order. Nothing
+    /// is drawn while no view model is set. Call it every frame (an empty frame draws none); they are dropped with
+    /// the world. Nothing changes if it returns an error (a stale or unknown texture).
+    pub fn set_viewmodel_particles(
+        &mut self,
+        frame: &ss2_render_api::particles::ParticleFrame<TextureHandle>,
+    ) -> Result<(), RenderError> {
+        self.world
+            .set_viewmodel_particles(&self.device, &self.queue, frame)
+    }
+
     /// Draw `lines` (typically `DebugDraw::lines()`, roadmap T04-018b, `docs/DEBUG_DRAW.md`) from the next frame
     /// on, in the debug-overlay stage after the world's own geometry: a depth-tested line
     /// ([`ss2_render_api::DebugLine::depth_test`]) is hidden behind whatever the world and skinned draws put in

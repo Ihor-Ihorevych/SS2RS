@@ -120,10 +120,16 @@ pub struct AttachmentChild {
     pub name: String,
     /// The parent bone's id in the model's skeleton, LOD 0 (`.2`).
     pub parent_bone: u32,
+    /// The name of the parent bone: `.2` as an identifier of the **model's** table (empty when it has none). For a
+    /// skeleton stored in the model this names the bone whose id is [`Self::parent_bone`]; an external skeleton's
+    /// ids index its own file's table, so there only the name finds the bone.
+    pub parent_name: String,
     /// The slot's rotation relative to the parent bone (`.3`, a `QuatVect`).
     pub rotation: Quat,
     /// The slot's translation relative to the parent bone (`.3`).
     pub translation: Vec3,
+    /// The stretch of what fills the slot (`.4.1`): (1, 1, 1) when it is as its file has it.
+    pub scale: Vec3,
     /// What fills the slot (`.4.3`).
     pub model: AttachedModel,
     /// Whether the slot starts hidden (`.5`): 0 shown (the class's own default), 1 hidden. Most
@@ -290,7 +296,7 @@ struct RawQuaternion {
     w: f32,
 }
 
-#[derive(MetaDeserialize)]
+#[derive(MetaDeserialize, Default)]
 struct RawVector3f {
     #[meta(owner = "Vector3f", name = "1")]
     x: f32,
@@ -310,6 +316,8 @@ struct RawQuatVect {
 
 #[derive(MetaDeserialize)]
 struct RawModelInstance {
+    #[meta(owner = "CModelInstance", name = "1", default)]
+    scale: RawVector3f,
     #[meta(owner = "CModelInstance", name = "3", default)]
     model: ObjectRef,
 }
@@ -556,12 +564,26 @@ impl Model {
                 Some(AttachmentChild {
                     name,
                     parent_bone: raw.parent_bone,
+                    parent_name: container
+                        .ident(raw.parent_bone)
+                        .unwrap_or_default()
+                        .to_owned(),
                     rotation: rotation.normalize(),
                     translation: Vec3::new(
                         raw.placement.translation.x,
                         raw.placement.translation.y,
                         raw.placement.translation.z,
                     ),
+                    scale: {
+                        let s = &raw.instance.scale;
+                        let s = Vec3::new(s.x, s.y, s.z);
+                        // Absent (all zero) or broken: as the file has it.
+                        if s.is_finite() && s != Vec3::ZERO {
+                            s
+                        } else {
+                            Vec3::ONE
+                        }
+                    },
                     model,
                     hidden: raw.hidden,
                 })

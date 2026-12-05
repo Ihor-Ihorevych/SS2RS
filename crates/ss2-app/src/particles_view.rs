@@ -275,7 +275,7 @@ fn read_effect(vfs: &dyn Vfs, path: &str) -> Result<Effect, String> {
 }
 
 /// A particle texture as RGBA8 (the first mip level).
-fn read_texture(vfs: &dyn Vfs, path: &str) -> Result<TextureData, String> {
+pub(crate) fn read_texture(vfs: &dyn Vfs, path: &str) -> Result<TextureData, String> {
     let vpath = VfsPath::new(path).map_err(|e| e.to_string())?;
     let bytes = vfs.read(&vpath).map_err(|e| e.to_string())?;
     let tex = Texture::from_bytes(&bytes).map_err(|e| e.to_string())?;

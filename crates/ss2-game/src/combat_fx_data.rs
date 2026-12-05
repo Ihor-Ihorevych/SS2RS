@@ -118,6 +118,16 @@ fn event_effects(
     }
 }
 
+/// The effects event `name` of the particle scheme of the model file `bytes` plays (a weapon's or a puppet's
+/// animation asks for it by name); empty when the model has no such event.
+///
+/// # Errors
+/// The model's scheme does not decode.
+pub fn model_effects(vfs: &dyn Vfs, bytes: &[u8], name: &str) -> Result<Vec<Weighted>, String> {
+    let scheme = ParticleScheme::of_model(bytes).map_err(|e| format!("particle scheme: {e}"))?;
+    Ok(event_effects(vfs, &scheme, name, 0))
+}
+
 /// What one projectile parameter file's projectile looks like.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectileVisual {
