@@ -260,6 +260,7 @@ fn city_shot(name: &str, script: f32) -> Option<Vec<u8>> {
 /// the player's view again.
 #[test]
 fn a_levels_early_cutscene_takes_the_view_shows_the_letterbox_and_returns_it() {
+    let _gpu = crate::test_frames::gpu_guard();
     use crate::test_frames::{differing_pixels, pixel};
     let _dir = ss2_testkit::require_game_data!();
     let Some(before) = city_shot("cutscene_before_1s", 1.0) else {

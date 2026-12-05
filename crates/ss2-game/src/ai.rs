@@ -71,8 +71,9 @@
 //! *does* resolve its own record no longer uses [`AiProfile::chase_speed`]/`attack_range`/
 //! `attack_damage` at all — [`Engagement`] carries whichever numbers actually apply to it this
 //! tick (T09-048). [`AiProfile::attack_cooldown`] (1 s) and [`AiProfile::eye_height`] (1 m) have
-//! no source at all: a placeholder pace and a person-sized guess, like
-//! `crate::entities::PUPPET_COLLIDER_RADIUS`.
+//! no source at all: a placeholder pace and a person-sized guess. A puppet whose parameter file
+//! is resolved has its eyes where its body record puts them, at its stretch
+//! (`crate::entities::PuppetRuntime::eye_point`, T09-147).
 //!
 //! ## Damage
 //!
@@ -523,7 +524,8 @@ pub struct AiProfile {
     /// The cosine of half the field of view (`ss2_physics::visibility::in_cone`); `-1.0` is the
     /// data's own global 360 degree default ("rejects nothing").
     pub min_cos: f32,
-    /// Eye height above the puppet's own placement, metres (not read from data).
+    /// Eye height above the placement of a puppet without a body record, metres at stretch 1
+    /// (not read from data).
     pub eye_height: f32,
     /// Straight-line chase speed, metres/second (module docs: Kleer's own `pep_fSpeedMin`).
     pub chase_speed: f32,

@@ -645,6 +645,7 @@ mod tests {
     /// `SS2_DATA_DIR` or a GPU adapter.
     #[test]
     fn rebuild_draws_at_least_one_real_door_s_model() {
+        let _gpu = crate::test_frames::gpu_guard();
         let dir = ss2_testkit::require_game_data!();
         let vfs = ss2_vfs::mount_install(&dir).unwrap();
         let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();

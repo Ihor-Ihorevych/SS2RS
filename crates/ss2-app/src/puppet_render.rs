@@ -69,8 +69,13 @@
 //! caller sends them with the world. A hidden slot (most of them: muzzle flashes and the like,
 //! shown later by game code) or an empty one is not drawn.
 //!
+//! **Size** (roadmap T09-147): every draw here is placed by `PuppetRuntime::world_from_model`
+//! (`Corpse::world_from_model`): the placement and the puppet's stretch, the same the hull, the
+//! eyes and the attack origins are made at. Held models hang on the same matrix, so they scale
+//! with their puppet.
+//!
 //! **Position follows the AI**: [`pose`] moves a living puppet's draw to its current
-//! `model_transform` every frame it has changed (`set_skinned_transform`), as well as re-posing the
+//! placement every frame it has changed (`set_skinned_transform`), as well as re-posing the
 //! animation clip; a corpse's draw stays where the puppet died.
 
 use std::collections::BTreeMap;
@@ -528,7 +533,9 @@ pub(crate) fn rebuild(
             continue;
         };
         let first = draws.len();
-        let parts = push_draws(&mut draws, model, puppet.model_transform);
+        // T09-147: the model at the puppet's stretch, as its hull is.
+        let transform = puppet.world_from_model();
+        let parts = push_draws(&mut draws, model, transform);
         let scripted = scripted_id(puppet);
         let player = match &scripted {
             Some(id) => start_scripted_player(&model.skinned, id, time),
@@ -539,7 +546,7 @@ pub(crate) fn rebuild(
             Slot {
                 first,
                 parts,
-                transform: puppet.model_transform,
+                transform,
                 ep_path: ep_path.clone(),
                 player,
                 living_intent: Some(puppet.anim),
@@ -557,7 +564,7 @@ pub(crate) fn rebuild(
             continue;
         };
         let first = draws.len();
-        let parts = push_draws(&mut draws, model, corpse.model_transform);
+        let parts = push_draws(&mut draws, model, corpse.world_from_model());
         // The death clip's own `start` is anchored on how long ago this corpse actually died
         // (`Corpse::remaining`'s own docs), not on `time` itself — `rebuild` may run a frame or
         // two after the death tick that created it (the same tuple-changed trigger that brings a
@@ -574,7 +581,7 @@ pub(crate) fn rebuild(
             Slot {
                 first,
                 parts,
-                transform: corpse.model_transform,
+                transform: corpse.world_from_model(),
                 ep_path: ep_path.clone(),
                 player,
                 living_intent: None,
@@ -677,7 +684,7 @@ fn scripted_id(puppet: &PuppetRuntime) -> Option<String> {
 /// is gone, or one that stands still).
 fn moved_transform(slot: &Slot, puppet: Option<&PuppetRuntime>) -> Option<Mat4> {
     slot.living_intent?;
-    let transform = puppet?.model_transform;
+    let transform = puppet?.world_from_model();
     (transform != slot.transform).then_some(transform)
 }
 
@@ -952,6 +959,14 @@ mod tests {
         );
         world.puppet_mut(id).unwrap().model_transform = turned;
         assert_eq!(moved_transform(&slot(true), world.puppet(id)), Some(turned));
+        // T09-147: a stretched puppet is drawn at its stretch: the draw's matrix scales it about
+        // its feet.
+        world.puppet_mut(id).unwrap().stretch = 3.0;
+        let drawn = moved_transform(&slot(true), world.puppet(id)).expect("redrawn");
+        assert_eq!(drawn.transform_point3(Vec3::ZERO), position);
+        assert!(
+            (drawn.transform_point3(Vec3::Y * 2.0) - (position + Vec3::Y * 6.0)).length() < 1e-5
+        );
     }
 
     #[test]
@@ -1094,6 +1109,7 @@ mod tests {
     /// Barbarian puppet adds that model's parts as world batches, placed near the puppet.
     #[test]
     fn a_barbarian_puppet_draws_its_held_weapon() {
+        let _gpu = crate::test_frames::gpu_guard();
         let dir = ss2_testkit::require_game_data!();
         let vfs = ss2_vfs::mount_install(&dir).unwrap();
         let mut renderer = match Renderer::new_offscreen((64, 64)) {

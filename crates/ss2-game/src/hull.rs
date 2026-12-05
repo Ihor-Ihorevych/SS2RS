@@ -33,7 +33,8 @@
 //!   [`Hull::reach`] (a rhino, the tanks' treads, the T-Mech): the upper band is swept at the feet
 //!   and again that far ahead along the move, the front of a body that faces where it walks.
 //! - The hull is made at the puppet's **stretch** (`GetPuppetStretch`: `pbp_fStretch` times the
-//!   placed `en_fStretch`, [`Hull::scaled`]); the drawn model is not scaled yet.
+//!   placed `en_fStretch`, [`Hull::scaled`]), the same the model is drawn at
+//!   ([`crate::puppet_body`]).
 //! - **The mesh does not win over the level's static collision** (T09-135; T09-130 had a stand-in
 //!   that it did). A quarter of the retail route pairs cross static collision that the hull
 //!   cannot, and the cause is the mesh, not the collision: the original's own table of hull
@@ -141,58 +142,17 @@ impl Hull {
         if let Some(hull) = Self::from_template_bytes(bytes) {
             return Some(hull);
         }
-        let container = Container::parse(bytes).ok()?;
-        let external = container.external_objects.iter().find(|e| {
-            container.external_type_name(e.type_id) == Some("CMechanismTemplateHolder")
-        })?;
-        let path = container
-            .files
-            .get(external.file_ref as usize)?
-            .path
-            .to_string();
-        Self::from_template_bytes(&read(&path)?)
+        Self::from_template_bytes(&external_templates(bytes, read)?)
     }
 
     /// [`Self::from_model`] without the external file: a file (a model or a `.mch`) that holds the
     /// template list itself.
     #[must_use]
     pub fn from_template_bytes(bytes: &[u8]) -> Option<Self> {
-        let container = Container::parse(bytes).ok()?;
-        let decoded = container.decode_objects().ok()?;
-        let named = |id: u32| container.ident(id);
-        let holder = decoded
-            .objects
-            .iter()
-            .find(|o| decoded.types.type_name(o.type_id) == Some("CMechanismTemplateHolder"))?;
-        let Value::Struct(holder) = &holder.value else {
-            return None;
-        };
-        // The template list is the holder's last list member (its last member in most models;
-        // `Tank_General` and `Tank_Monster` store one more pointer after it).
-        let templates = holder.values.iter().rev().find_map(|v| match v {
-            Value::List(list) => Some(list),
-            _ => None,
-        })?;
-        let mut chosen = None;
-        for template in templates {
-            let object = decoded.object(template.as_ref_id()?)?;
-            let Value::Struct(s) = &object.value else {
-                continue;
-            };
-            let name = match s.values.first() {
-                Some(Value::Ident(id)) => named(*id),
-                _ => None,
-            };
-            if chosen.is_none() || name == Some("Default") {
-                chosen = Some(s);
-            }
-            if name == Some("Default") {
-                break;
-            }
-        }
-        let root = chosen?.values.get(2)?.as_struct()?;
         let mut bounds = Bounds::default();
-        collect(&decoded, root, &Placement::IDENTITY, &mut bounds, 0)?;
+        walk_default_template(bytes, false, &mut |at, kind, size| {
+            bounds.add(at, kind, size[0], size[1], size[2]);
+        })?;
         bounds.hull()
     }
 
@@ -242,6 +202,109 @@ impl Hull {
             radius,
         ))
     }
+}
+
+/// Visit the primitive hulls of the mechanism template named `Default` (the first template when
+/// none is) of the file `bytes`: those of the first parts that have any, from the root down
+/// (`whole` false: the body the puppet collides with), or every part's (`whole` true: what a shot
+/// can meet). `None` when the file has no readable template.
+fn walk_default_template(
+    bytes: &[u8],
+    whole: bool,
+    visit: &mut dyn FnMut(&Placement, i64, [f32; 3]),
+) -> Option<()> {
+    let container = Container::parse(bytes).ok()?;
+    let decoded = container.decode_objects().ok()?;
+    let named = |id: u32| container.ident(id);
+    let holder = decoded
+        .objects
+        .iter()
+        .find(|o| decoded.types.type_name(o.type_id) == Some("CMechanismTemplateHolder"))?;
+    let Value::Struct(holder) = &holder.value else {
+        return None;
+    };
+    // The template list is the holder's last list member (its last member in most models;
+    // `Tank_General` and `Tank_Monster` store one more pointer after it).
+    let templates = holder.values.iter().rev().find_map(|v| match v {
+        Value::List(list) => Some(list),
+        _ => None,
+    })?;
+    let mut chosen = None;
+    for template in templates {
+        let object = decoded.object(template.as_ref_id()?)?;
+        let Value::Struct(s) = &object.value else {
+            continue;
+        };
+        let name = match s.values.first() {
+            Some(Value::Ident(id)) => named(*id),
+            _ => None,
+        };
+        if chosen.is_none() || name == Some("Default") {
+            chosen = Some(s);
+        }
+        if name == Some("Default") {
+            break;
+        }
+    }
+    let root = chosen?.values.get(2)?.as_struct()?;
+    collect(&decoded, root, &Placement::IDENTITY, whole, visit, 0)
+}
+
+/// The external template file (`.mch`) a model names for its mechanisms.
+fn external_templates(bytes: &[u8], read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let container = Container::parse(bytes).ok()?;
+    let external = container
+        .external_objects
+        .iter()
+        .find(|e| container.external_type_name(e.type_id) == Some("CMechanismTemplateHolder"))?;
+    let path = container
+        .files
+        .get(external.file_ref as usize)?
+        .path
+        .to_string();
+    read(&path)
+}
+
+/// One primitive hull of a part of a puppet's default mechanism, in model space at stretch 1 and
+/// the rest placement (T09-147: what a shot meets, [`crate::puppet_body`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Primitive {
+    /// 0 sphere, 1 box, 2 capsule, 3 cylinder (`docs/re/wld-geometry.md`).
+    pub kind: i64,
+    /// Its centre.
+    pub centre: Vec3,
+    /// Its own axes (x, y, z) in model space; a capsule's length lies along the second.
+    pub axes: [Vec3; 3],
+    /// Its three sizes, full ones: a sphere's diameter; a box's width, height and depth; a
+    /// capsule's or a cylinder's diameter and length.
+    pub size: [f32; 3],
+}
+
+/// Every primitive hull of every part of the default mechanism of the model file `bytes` (its
+/// own template list or its external one, as [`Hull::from_model`]); empty when none is readable.
+#[must_use]
+pub fn primitives_from_model(
+    bytes: &[u8],
+    read: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Vec<Primitive> {
+    fn of(bytes: &[u8]) -> Option<Vec<Primitive>> {
+        let mut out = Vec::new();
+        walk_default_template(bytes, true, &mut |at, kind, size| {
+            let usable = at.translation.is_finite() && size.iter().all(|s| s.is_finite());
+            if usable && size[0] > 0.0 {
+                out.push(Primitive {
+                    kind,
+                    centre: at.translation,
+                    axes: [Vec3::X, Vec3::Y, Vec3::Z].map(|a| at.rotate(a)),
+                    size,
+                });
+            }
+        })?;
+        (!out.is_empty()).then_some(out)
+    }
+    of(bytes)
+        .or_else(|| of(&external_templates(bytes, read)?))
+        .unwrap_or_default()
 }
 
 /// A rotation (a unit quaternion, x y z w) and a translation.
@@ -300,15 +363,16 @@ impl Placement {
     }
 }
 
-/// The hulls of a mechanism part, added to `bounds`; a part with none of its own gives its
+/// The hulls of a mechanism part, given to `visit`; a part with none of its own gives its
 /// children's (the legs and the trunk of a mech: a part with its own hull is the body, the parts
-/// under it are limbs that follow the bones). `None` when the part is not a part. A part is
-/// `(name, placement, body, joint, hulls, children, ...)`.
+/// under it are limbs that follow the bones), and with `whole` every part gives them too. `None`
+/// when the part is not a part. A part is `(name, placement, body, joint, hulls, children, ...)`.
 fn collect(
     decoded: &ss2_meta::Decoded,
     part: &ss2_meta::Struct,
     parent: &Placement,
-    bounds: &mut Bounds,
+    whole: bool,
+    visit: &mut dyn FnMut(&Placement, i64, [f32; 3]),
     depth: usize,
 ) -> Option<()> {
     let place = parent.then(&Placement::of(part.values.get(1)?)?);
@@ -336,16 +400,16 @@ fn collect(
             let desc = hull.values.get(2)?.as_struct()?;
             let kind = desc.values.first().and_then(Value::as_i64)?;
             let float = |i: usize| desc.values.get(i).and_then(Value::as_f64).map(|v| v as f32);
-            bounds.add(&place.then(&own), kind, float(1)?, float(2)?, float(3)?);
+            visit(&place.then(&own), kind, [float(1)?, float(2)?, float(3)?]);
         }
     }
     if depth < 8
-        && !own_hulls
+        && (whole || !own_hulls)
         && let Some(Value::List(children)) = part.values.get(5)
     {
         for child in children {
             if let Some(child) = child.as_struct() {
-                collect(decoded, child, &place, bounds, depth + 1)?;
+                collect(decoded, child, &place, whole, visit, depth + 1)?;
             }
         }
     }

@@ -275,6 +275,7 @@ fn shot(
 /// the start): the frames at 2 s and 4 s differ from each other and from the one without clips.
 #[test]
 fn a_static_model_a_script_animates_is_drawn_through_its_clip() {
+    let _gpu = crate::test_frames::gpu_guard();
     let _dir = ss2_testkit::require_game_data!();
     let (eye, look) = ([30.0, 24.5, 260.3], [30.0, 21.5, 251.3]);
     let level = "dm_branchester";
@@ -299,6 +300,7 @@ fn a_static_model_a_script_animates_is_drawn_through_its_clip() {
 /// a few ticks in, the shot with the clip differs from the one without.
 #[test]
 fn a_character_a_script_animates_is_drawn_through_its_clip() {
+    let _gpu = crate::test_frames::gpu_guard();
     let _dir = ss2_testkit::require_game_data!();
     let (eye, look) = ([-187.4, 54.0, 536.0], [-187.4, 52.5, 526.8]);
     let level = "1_4_approachingcity";
@@ -316,6 +318,7 @@ fn a_character_a_script_animates_is_drawn_through_its_clip() {
 /// clips gives each a palette the renderer takes.
 #[test]
 fn script_animated_placements_are_found_and_posed_including_the_movers() {
+    let _gpu = crate::test_frames::gpu_guard();
     use ss2_render::{RenderError, Renderer};
     let dir = ss2_testkit::require_game_data!();
     let game = crate::level_session::GameData::open(&dir).unwrap();

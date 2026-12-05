@@ -524,6 +524,7 @@ mod tests {
     /// renderer accepts (`Renderer::set_viewmodel`). Skips without `SS2_DATA_DIR` or a GPU adapter.
     #[test]
     fn the_app_builds_a_viewmodel_for_the_default_weapon() {
+        let _gpu = crate::test_frames::gpu_guard();
         let dir = ss2_testkit::require_game_data!();
         let vfs = ss2_vfs::mount_install(&dir).unwrap();
         let mut renderer = match Renderer::new_offscreen((160, 90)) {

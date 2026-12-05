@@ -161,6 +161,7 @@ fn a_worker_that_dies_quits_instead_of_hanging() {
 /// to be looked at (they are not compared: the goldens of the screens themselves are `ss2-ui`'s).
 #[test]
 fn the_wizard_screens_render_offscreen() {
+    let _gpu = crate::test_frames::gpu_guard();
     let mut renderer = match Renderer::new_offscreen((640, 360)) {
         Ok(r) => r,
         Err(RenderError::NoAdapter(reason)) => {

@@ -66,6 +66,8 @@ pub(crate) struct Ghost {
     pub side: Side,
     /// Enemy, NPC, player...
     pub role: Role,
+    /// How big it is drawn: the puppet's stretch (T09-147), 1 where it is not known.
+    pub stretch: f32,
     /// The parameter file (`Content/.../BullSoldier.ep`) the model comes from.
     pub params: Option<String>,
     /// The short name for labels.
@@ -166,6 +168,7 @@ impl Ghost {
         Ghost {
             side: Side::Original,
             role: e.role(),
+            stretch: 1.0,
             params: e.params.clone(),
             name: e.params_name().unwrap_or("?").to_string(),
             appears: tl.seconds(e.created_at),
@@ -437,6 +440,7 @@ mod tests {
         Ghost {
             side: Side::Original,
             role: Role::Enemy,
+            stretch: 1.0,
             params: None,
             name: "Test".to_string(),
             appears: track[0].0,

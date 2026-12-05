@@ -8,6 +8,7 @@ use crate::test_frames::{differing_pixels, pixel, shot_view};
 /// burns on top of it, brighter and redder than the dusk behind; without them there is only the torch's stick.
 #[test]
 fn a_level_effect_entity_is_drawn() {
+    let _gpu = crate::test_frames::gpu_guard();
     let _dir = ss2_testkit::require_game_data!();
     let view = |no_particles| LevelView {
         no_particles,
