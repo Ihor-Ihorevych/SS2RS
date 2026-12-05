@@ -16,8 +16,8 @@
 //! "the model has no mesh") — only a one-bone skeleton (`ItemHolder`) and one visible
 //! (`hidden: false`) attachment child naming the real prop `.mdl` (e.g. `Health/Large.mdl`,
 //! `docs/re/mdl.md`'s "Attachment children"). [`resolve_prop_model`] reads the wrapper, finds
-//! that child, and [`load_and_upload`] loads *it* instead — the wrapper's own bone transform
-//! composed with the child's own slot offset becomes [`ItemModel::local_offset`], applied on top
+//! that child, and [`load_and_upload`] loads *it* instead — where the child's slot is on its bone
+//! of the wrapper's skeleton becomes [`ItemModel::local_offset`], applied on top
 //! of the item's own world placement so the prop sits exactly where the wrapper's skeleton would
 //! have put it. A wrapper whose own `.mdl` *does* have a mesh (none observed in the retail data,
 //! but not excluded) is tried directly first, with an identity offset, before falling back to the
@@ -56,8 +56,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ss2_core::math::Mat4;
-use ss2_format_mdl::{AttachedModel, Model, SkeletonSource};
+use ss2_format_mdl::{AttachedModel, Model};
 use ss2_game::entities::GameplayWorld;
+use ss2_game::model_attach::slot_at_rest;
 use ss2_render::{MeshHandle, Renderer, TextureHandle, WorldBatch};
 use ss2_render_api::scene_data::{MaterialData, TextureData};
 use ss2_sim::EntityId;
@@ -81,18 +82,6 @@ struct ItemModel {
     local_offset: Mat4,
 }
 
-/// `bone`'s own bind-pose transform (parent-relative rotation/translation, module docs): for the
-/// wrapper's one-bone skeleton, this already *is* the bone's transform in the wrapper's own model
-/// space (a root bone has no parent to compose with).
-fn bone_transform(bone: &ss2_format_skl::Bone) -> Mat4 {
-    Mat4::from_rotation_translation(bone.local_rotation, bone.local_translation)
-}
-
-/// An attachment child's own slot transform relative to its parent bone (module docs).
-fn child_transform(child: &ss2_format_mdl::AttachmentChild) -> Mat4 {
-    Mat4::from_rotation_translation(child.rotation, child.translation)
-}
-
 /// What [`resolve_prop_model`] found to load (module docs): the real prop model's own path, and
 /// the wrapper-to-prop offset to apply on top of an item's own world placement.
 struct PropModel {
@@ -102,8 +91,8 @@ struct PropModel {
 
 /// Read the wrapper `.mdl` at `model_path` and find its real visible prop model (module docs):
 /// first the wrapper's own mesh, if it has one (identity offset); otherwise its first visible
-/// (`hidden: false`) attachment child naming an external model, offset by the wrapper's own bone
-/// transform composed with the child's own slot transform. `None` (with a logged reason) when
+/// (`hidden: false`) attachment child naming an external model, offset to where its slot is on the
+/// wrapper ([`ss2_game::model_attach::slot_at_rest`]). `None` (with a logged reason) when
 /// the wrapper cannot be read or parsed, has a mesh of its own (so no indirection applies) but no
 /// resolvable attachment either, or every attachment is hidden or unresolved.
 fn resolve_prop_model(vfs: &dyn Vfs, model_path: &str) -> Option<PropModel> {
@@ -134,23 +123,16 @@ fn resolve_prop_model(vfs: &dyn Vfs, model_path: &str) -> Option<PropModel> {
             local_offset: Mat4::IDENTITY,
         });
     }
-    let bone_offset = match &model.skeleton {
-        SkeletonSource::Embedded(skeleton) => skeleton
-            .lods()
-            .first()
-            .and_then(|lod| lod.bones().first())
-            .map(bone_transform)
-            .unwrap_or(Mat4::IDENTITY),
-        _ => Mat4::IDENTITY,
-    };
     for child in &model.children {
         if child.hidden {
             continue;
         }
-        if let AttachedModel::External(child_path) = &child.model {
+        if let AttachedModel::External(child_path) = &child.model
+            && let Some(local_offset) = slot_at_rest(vfs, &model, child)
+        {
             return Some(PropModel {
                 path: child_path.clone(),
-                local_offset: bone_offset * child_transform(child),
+                local_offset,
             });
         }
     }

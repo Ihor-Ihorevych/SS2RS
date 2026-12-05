@@ -19,23 +19,22 @@
 //!
 //! **Chosen here**: the random angle (a counter); gravity and rising act along the view's own up axis (the effects
 //! live in the view, they do not stay behind in the world when the player turns); a flare's colour is doubled like
-//! every particle's; a slot that names no bone of the skeleton (the cannon's `Muzzle`) is placed on the model
-//! itself.
+//! every particle's.
 //!
-//! **A slot's bone is found by name** (`AttachmentChild::parent_name`): the weapon models' skeletons are external
-//! files, whose bone ids are not the numbers the model stores (by id, the Colt's muzzle would sit on its `Hand` bone
-//! and the minigun's behind the eye). The level's held models and the puppets' shot origins still go by id
-//! (roadmap T04-059).
+//! **A slot's bone is found by its name** (`AttachmentChild::parent_among`, as for every slot of every model): the
+//! weapon models' skeletons are external files, whose bone ids are not the numbers the model stores (by id, the
+//! Colt's muzzle would sit on its `Hand` bone and the minigun's behind the eye). A slot that names no bone (the
+//! cannon's `Muzzle`) is on the model itself.
 //!
 //! **Presentation only**: it is told of shots and reads the view model's pose; nothing reaches the game.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_core::math::{Mat4, Vec3};
 use ss2_format_ans::{AnimEvent, AnimSet, Animation, EventValue};
 use ss2_format_fx::pfx::Effect;
-use ss2_format_mdl::{AnimSetSource, AttachedModel, MeshSource, Model};
+use ss2_format_mdl::{AnimSetSource, AttachedModel, AttachmentChild, MeshSource, Model};
 use ss2_format_mtr::Param;
 use ss2_game::combat_fx_data;
 use ss2_particles::{EffectHandle, Owner, ParticleSystem, Placement, SystemConfig};
@@ -84,16 +83,8 @@ pub(crate) struct Flare {
 /// A slot of a view model that a shot uses.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ShotSlot {
-    /// Its name.
-    pub(crate) name: String,
-    /// The name of the bone it sits on (empty: the model itself).
-    pub(crate) bone: String,
-    /// Its placement on the bone.
-    pub(crate) rotation: Quat,
-    /// Its place on the bone.
-    pub(crate) translation: Vec3,
-    /// The stretch of what fills it.
-    pub(crate) scale: Vec3,
+    /// The model's own slot: its name, bone, placement on the bone and the stretch of what fills it.
+    pub(crate) child: AttachmentChild,
     /// What a flash of it looks like; `None` for an empty slot.
     pub(crate) flare: Option<Flare>,
 }
@@ -271,7 +262,7 @@ pub(crate) fn weapon_shots(
             continue;
         }
         let Some(slot_name) = slot_name else { continue };
-        let slot = match shots.slots.iter().position(|s| s.name == slot_name) {
+        let slot = match shots.slots.iter().position(|s| s.child.name == slot_name) {
             Some(i) => i,
             None => {
                 let Some(child) = model.children.iter().find(|c| c.name == slot_name) else {
@@ -289,11 +280,7 @@ pub(crate) fn weapon_shots(
                     _ => None,
                 };
                 shots.slots.push(ShotSlot {
-                    name: child.name.clone(),
-                    bone: child.parent_name.clone(),
-                    rotation: child.rotation,
-                    translation: child.translation,
-                    scale: child.scale,
+                    child: child.clone(),
                     flare,
                 });
                 shots.slots.len() - 1
@@ -506,7 +493,7 @@ impl Muzzle {
                 let flare = slot.flare.as_ref()?;
                 let place = model.slot_matrix(slot, time)?
                     * Mat4::from_rotation_z(roll)
-                    * Mat4::from_scale(slot.scale);
+                    * Mat4::from_scale(slot.child.scale);
                 Some(FlashDraw {
                     texture: flare.texture.clone(),
                     blend: flare.blend,

@@ -17,15 +17,19 @@
 //! animation-time placement of every attack event of every clip is worked out at level load
 //! ([`crate::model_clips`]) so the simulation reads no file and poses no skeleton while it runs.
 //!
+//! **A slot's bone is found by its name** (`AttachmentChild::parent_among`, T04-059): the skeleton may be stored
+//! in the model, in a `.skl` or in a `.rsc` file, and only the name means the same in all three. A slot that names
+//! no bone sits on the model's origin; one that names a bone its skeleton does not have is not made, as in the
+//! original.
+//!
 //! **Not exact**: an attached model is placed at *its own* rest pose (a held gun that has an
-//! animation of its own is not animated); a skeleton stored as an external `.rsc` (10 models) is
-//! not read and its slots hang at the model's origin. Everything here is in **model space**: the
+//! animation of its own is not animated) and without the slot's stretch. Everything here is in **model space**: the
 //! puppet's stretch comes in with the matrix a placement is taken through
 //! ([`crate::entities::PuppetRuntime::world_from_model`], T09-147).
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_ans::Animation;
-use ss2_format_mdl::{AttachedModel, Model, SkeletonSource};
+use ss2_format_mdl::{AttachedModel, AttachmentChild, Model, SkeletonSource, SlotParent};
 use ss2_format_skl::Skeleton;
 use ss2_render_api::skinning::{BoneTransform, SkeletonBone, SkeletonData};
 use ss2_vfs::{Vfs, VfsPath};
@@ -111,8 +115,53 @@ fn skeleton_data(skeleton: &Skeleton) -> Option<SkeletonData> {
         .ok()
 }
 
+/// The skeleton of `model`, embedded or an external file read through `vfs` (`.skl` or `.rsc`).
+fn model_skeleton(vfs: &dyn Vfs, model: &Model) -> Option<SkeletonData> {
+    match &model.skeleton {
+        SkeletonSource::Embedded(s) => skeleton_data(s),
+        SkeletonSource::External(path) => VfsPath::new(path)
+            .ok()
+            .and_then(|p| vfs.read(&p).ok())
+            .and_then(|b| Skeleton::parse(&b).ok())
+            .and_then(|s| skeleton_data(&s)),
+        _ => None,
+    }
+}
+
+/// The bone (an index into `skeleton`, `None`: the model's origin) `child` sits on; `None` when it names a bone
+/// that is not there, so the slot does not exist (module docs).
+fn slot_bone(child: &AttachmentChild, skeleton: Option<&SkeletonData>) -> Option<Option<usize>> {
+    let names = skeleton
+        .into_iter()
+        .flat_map(|s| (0..s.bones().len()).map(|i| s.bone_name(i).unwrap_or_default()));
+    match child.parent_among(names) {
+        SlotParent::Origin => Some(None),
+        SlotParent::Bone(i) => Some(Some(i)),
+        SlotParent::Missing => None,
+    }
+}
+
+/// The slot's offset from what it sits on.
+fn slot_offset(child: &AttachmentChild) -> Mat4 {
+    Mat4::from_rotation_translation(child.rotation, child.translation)
+}
+
+/// Where `child`, a slot of `model`, is in the model's own space with its skeleton at rest; `None` when the slot
+/// does not exist (it names a bone that is not there). For a caller that holds the child itself, where several
+/// slots share a name (an item's wrapper model).
+#[must_use]
+pub fn slot_at_rest(vfs: &dyn Vfs, model: &Model, child: &AttachmentChild) -> Option<Mat4> {
+    let skeleton = model_skeleton(vfs, model);
+    let Some(bone) = slot_bone(child, skeleton.as_ref())? else {
+        return Some(slot_offset(child));
+    };
+    let skeleton = skeleton?;
+    let rest = skeleton.model_transforms(&skeleton.rest_pose()).ok()?;
+    Some(*rest.get(bone)? * slot_offset(child))
+}
+
 impl AttachmentRig {
-    /// The rig of `model`: its skeleton (embedded, or an external `.skl` through `vfs`) and its
+    /// The rig of `model`: its skeleton (embedded, or an external file through `vfs`) and its
     /// slots, followed into the models that fill them.
     #[must_use]
     pub fn from_model(vfs: &dyn Vfs, model: &Model) -> Self {
@@ -120,27 +169,18 @@ impl AttachmentRig {
     }
 
     fn build(vfs: &dyn Vfs, model: &Model, depth: usize) -> Self {
-        let skeleton = match &model.skeleton {
-            SkeletonSource::Embedded(s) => skeleton_data(s),
-            SkeletonSource::External(path) if path.to_ascii_lowercase().ends_with(".skl") => {
-                VfsPath::new(path)
-                    .ok()
-                    .and_then(|p| vfs.read(&p).ok())
-                    .and_then(|b| Skeleton::parse(&b).ok())
-                    .and_then(|s| skeleton_data(&s))
-            }
-            _ => None,
-        };
+        let skeleton = model_skeleton(vfs, model);
         let rest = skeleton.as_ref().map_or_else(Vec::new, |s| {
             s.model_transforms(&s.rest_pose()).unwrap_or_default()
         });
         let slots = model
             .children
             .iter()
-            .map(|c| Slot {
+            .filter_map(|c| Some((c, slot_bone(c, skeleton.as_ref())?)))
+            .map(|(c, bone)| Slot {
                 name: c.name.clone(),
-                bone: skeleton.as_ref().and_then(|s| s.index_of(c.parent_bone)),
-                offset: Mat4::from_rotation_translation(c.rotation, c.translation),
+                bone,
+                offset: slot_offset(c),
                 held: match &c.model {
                     AttachedModel::External(path) if depth < MAX_DEPTH => VfsPath::new(path)
                         .ok()
@@ -236,6 +276,17 @@ impl AttachmentRig {
                 }
             }
         }
+    }
+
+    /// The model's own slots, in the file's order, each with the name of the bone it sits on (`None`: the
+    /// model's origin). Slots that do not exist (module docs) are not among them.
+    pub fn slot_bones(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.slots.iter().map(|s| {
+            let bone = s
+                .bone
+                .and_then(|b| self.skeleton.as_ref().and_then(|sk| sk.bone_name(b)));
+            (s.name.as_str(), bone)
+        })
     }
 
     /// Whether the rig has the attachment `name` (ignoring ASCII case).

@@ -145,3 +145,26 @@ fn origin_slots_stay_put_and_a_placement_goes_through_a_transform() {
     );
     assert!((w.forward() - Vec3::Z).length() < 1e-4, "{:?}", w.forward());
 }
+
+#[test]
+fn a_model_s_slot_sits_on_the_bone_it_names_or_does_not_exist() {
+    let child = |parent_bone: u32, parent_name: &str| AttachmentChild {
+        name: "Barrel01".into(),
+        parent_bone,
+        parent_name: parent_name.into(),
+        rotation: Quat::IDENTITY,
+        translation: Vec3::new(0.0, 0.0, -1.0),
+        scale: Vec3::ONE,
+        model: AttachedModel::None,
+        hidden: true,
+    };
+    let skeleton = skeleton();
+    // The number 1 is the root's id here: the name decides.
+    assert_eq!(slot_bone(&child(1, "Arm"), Some(&skeleton)), Some(Some(1)));
+    // No bone named: the model's origin, with a skeleton or without.
+    assert_eq!(slot_bone(&child(0, ""), Some(&skeleton)), Some(None));
+    assert_eq!(slot_bone(&child(0, ""), None), Some(None));
+    // A bone that is not there: no slot.
+    assert_eq!(slot_bone(&child(2, "Tail"), Some(&skeleton)), None);
+    assert_eq!(slot_bone(&child(2, "Arm"), None), None);
+}

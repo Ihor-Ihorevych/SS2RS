@@ -46,6 +46,7 @@
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_ep::{EntityParams, ParamValue};
+use ss2_format_mdl::SlotParent;
 use ss2_game::player_view::PlayerView;
 use ss2_game::weapon_data::{nth_member, weapon_paths};
 use ss2_platform_api::KeyCode;
@@ -214,16 +215,14 @@ impl ViewModelSlots for Posed<'_> {
         let weapon = upload
             .view
             .transform(self.view.weapon_offset(upload.view.bobbing_mul));
-        let offset = Mat4::from_rotation_translation(slot.rotation, slot.translation);
-        // A slot that names no bone of the skeleton is the model's own ([`crate::muzzle`]).
+        let offset = Mat4::from_rotation_translation(slot.child.rotation, slot.child.translation);
         let skeleton = &upload.skinned.skeleton;
-        let bone = (0..skeleton.bones().len()).find(|&i| {
-            skeleton
-                .bone_name(i)
-                .is_some_and(|n| !n.is_empty() && n.eq_ignore_ascii_case(&slot.bone))
-        });
-        let Some(bone) = bone else {
-            return Some(weapon * offset);
+        let names = (0..skeleton.bones().len()).map(|i| skeleton.bone_name(i).unwrap_or_default());
+        let bone = match slot.child.parent_among(names) {
+            SlotParent::Bone(bone) => bone,
+            // The slot is the model's own ([`crate::muzzle`]).
+            SlotParent::Origin => return Some(weapon * offset),
+            SlotParent::Missing => return None,
         };
         let palette = upload.skinned.palette_of(&upload.player_at(time), time);
         attachment_transform(weapon, &palette, bone, offset)
