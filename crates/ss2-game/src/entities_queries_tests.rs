@@ -783,6 +783,7 @@ fn is_inside_probes_a_puppet_with_its_hull_s_box() {
         radius: 0.5,
         bottom: 0.0,
         top: 2.5,
+        reach: 0.5,
     };
     assert_eq!(
         call(&mut world, e(volume), "IsInside", &[e(puppet)]),

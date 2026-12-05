@@ -82,6 +82,7 @@ pub const STANDARD_ITEM_HULL: Hull = Hull {
     radius: 1.0,
     bottom: 0.0,
     top: 2.0,
+    reach: 1.0,
 };
 
 /// How many times [`touches_item`] narrows down the point of a long hull nearest to the player

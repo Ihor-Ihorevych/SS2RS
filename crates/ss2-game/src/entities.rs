@@ -590,6 +590,9 @@ pub struct PuppetRuntime {
     pub level_held: f32,
     /// Where [`Self::level_held`] counts from: the puppet has not got half a metre from it.
     pub level_held_at: Vec3,
+    /// The placed record's `en_fStretch` (1 when it has none): with the parameter file's
+    /// `pbp_fStretch` it scales the puppet's hull (T09-134; the drawn model is not scaled yet).
+    pub stretch: f32,
 }
 
 /// The explosion of a puppet that died with `pdp_bExplodes` (T09-087), for the session to apply:
@@ -768,7 +771,8 @@ impl ResolvedPuppet {
         puppet.motion = self.motion;
         puppet.death = self.death;
         if let Some(hull) = self.hull {
-            puppet.hull = hull;
+            // The model and its mechanism are made at the puppet's stretch (T09-134).
+            puppet.hull = hull.scaled(puppet.motion.map_or(1.0, |m| m.stretch) * puppet.stretch);
         }
         puppet.actions.set_clips(self.clips.clone());
         // The speed other readers (the animation's walk/run split) see is the one of the puppet's
@@ -2245,6 +2249,7 @@ impl GameplayWorld {
             steer_switches: crate::steer::Switches::default(),
             level_held: 0.0,
             level_held_at: Vec3::ZERO,
+            stretch: 1.0,
         }
     }
 
@@ -2258,6 +2263,10 @@ impl GameplayWorld {
         puppet.default_state = record_text(record, "en_idDefaultState");
         puppet.senses = Senses::from_record(record);
         puppet.nav.settings = NavSettings::from_record(record);
+        puppet.stretch = match record.find(&MemberKey::any("en_fStretch")) {
+            Some(RecordValue::Float(v)) if v.is_finite() && *v > 0.0 => *v as f32,
+            _ => 1.0,
+        };
         puppet.steer_switches = crate::steer::Switches {
             feelers: !record_flag(record, "en_bDisableFeelers"),
             deblocking: !record_flag(record, "en_bDisableDeblocking"),
@@ -4819,7 +4828,7 @@ impl GameplayWorld {
                         let swept = crate::hull::slide(
                             physics,
                             &hull,
-                            limits.step_up,
+                            limits.climb(ground_env.gravity),
                             from,
                             direction * reach,
                             statics,

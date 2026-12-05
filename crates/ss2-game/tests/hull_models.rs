@@ -1,7 +1,8 @@
 //! Data-gated (skips without `SS2_DATA_DIR`): the hulls of the retail puppets (roadmap T09-130).
 //!
 //! Every enemy parameter file's model is read for the default mechanism's primitive hull
-//! (`ss2_game::hull::Hull::from_model_bytes`). Run with `--nocapture` for the table.
+//! (`ss2_game::hull::Hull::from_model_bytes`), with the jump that sets what it climbs (T09-134).
+//! Run with `--nocapture` for the table.
 
 use ss2_game::hull::Hull;
 use ss2_vfs::{Vfs, VfsPath};
@@ -44,10 +45,18 @@ fn every_enemy_model_has_a_readable_default_hull() {
                 read += 1;
                 smallest = smallest.min(h.radius);
                 largest = largest.max(h.radius);
+                let motion = ss2_game::motion::Motion::read(&vfs, path);
                 eprintln!(
-                    "{path}: radius {:.2} bottom {:.2} top {:.2}",
-                    h.radius, h.bottom, h.top
+                    "{path}: radius {:.2} reach {:.2} bottom {:.2} top {:.2}; jump {:?} m/s, slope {:?}, stretch {:?}",
+                    h.radius,
+                    h.reach,
+                    h.bottom,
+                    h.top,
+                    motion.map(|m| m.jump_speed),
+                    motion.map(|m| m.jump_slope),
+                    motion.map(|m| m.stretch)
                 );
+                assert!(h.reach >= h.radius, "{path}: {h:?}");
                 assert!(h.radius > 0.05 && h.radius < 20.0, "{path}: {h:?}");
                 assert!(h.top > h.bottom, "{path}: {h:?}");
             }
@@ -58,5 +67,7 @@ fn every_enemy_model_has_a_readable_default_hull() {
         "{read} of {} enemy files have a hull (radius {smallest:.2} to {largest:.2} m); without: {none:?}",
         files.len()
     );
-    assert!(read * 10 >= files.len() * 8, "{read} of {}", files.len());
+    // T09-134: the tank models' older layouts (a pointer after the template list, a shape
+    // template with four members) are read too.
+    assert_eq!(read, files.len(), "without a hull: {none:?}");
 }
