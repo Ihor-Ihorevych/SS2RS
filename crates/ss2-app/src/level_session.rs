@@ -935,6 +935,10 @@ pub(crate) fn take_level_screenshot(
 }
 
 #[cfg(test)]
+#[path = "fight_frames_tests.rs"]
+mod fight_frames;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use ss2_render::RenderError;

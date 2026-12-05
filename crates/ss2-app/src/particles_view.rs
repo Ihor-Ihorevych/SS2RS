@@ -7,7 +7,9 @@
 //! queued events empties a queue kept for this layer alone).
 //!
 //! The effect files are read once at level load (one per distinct `.pfx`, the spawn effects' among them), their
-//! textures once on first use (and again after a GPU device rebuild); nothing is read from disk during a frame.
+//! textures once on first use (and again after a GPU device rebuild); nothing is read from disk during a frame for
+//! the level's own effects. The effects of a fight (T04-054: [`crate::combat_particles`]) play through the same
+//! system.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -23,6 +25,12 @@ use ss2_render_api::particles::{ParticleBatch, ParticleFrame};
 use ss2_render_api::scene_data::{TexelFormat, TextureData};
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
+use ss2_world::scene::LevelScene;
+
+use crate::combat_particles::{CombatParticles, Fight, Play};
+
+/// Effect files read so far, by lower-case path (`None`: it could not be read).
+pub(crate) type EffectFiles = BTreeMap<String, Option<Arc<Effect>>>;
 
 /// One effect entity and what this layer last applied of its state.
 struct EntityEffect {
@@ -36,8 +44,10 @@ struct EntityEffect {
 pub(crate) struct LevelParticles {
     system: ParticleSystem,
     entities: Vec<EntityEffect>,
-    /// Every effect file read at level load, by lower-case path (`None`: it could not be read).
-    files: BTreeMap<String, Option<Arc<Effect>>>,
+    /// Every effect file read so far.
+    files: EffectFiles,
+    /// The effects of the fights.
+    combat: CombatParticles,
     /// Seeds the next one-shot effect's random numbers.
     next_seed: u64,
     /// One per texture key of the system; `None` until loaded (or when it cannot be: drawn white).
@@ -53,7 +63,7 @@ impl LevelParticles {
     /// per entity; files that cannot be read are logged and skipped.
     pub(crate) fn load(gameplay: &GameplayWorld, vfs: &dyn Vfs) -> Self {
         let mut system = ParticleSystem::new(SystemConfig::default());
-        let mut files: BTreeMap<String, Option<Arc<Effect>>> = BTreeMap::new();
+        let mut files = EffectFiles::new();
         let mut entities = Vec::new();
         for path in gameplay.spawn_effect_particle_files() {
             load_file(&mut files, vfs, &path);
@@ -85,12 +95,49 @@ impl LevelParticles {
             system,
             entities,
             files,
+            combat: CombatParticles::default(),
             next_seed: 1 << 32,
             textures: Vec::new(),
             textures_for: None,
             frame: ParticleFrame::default(),
             gpu: ParticleFrame::default(),
         }
+    }
+
+    /// Read what the fights of `scene`, whose enemies `gameplay` spawned, can need ([`CombatParticles::load`]).
+    pub(crate) fn load_fight(
+        &mut self,
+        scene: &LevelScene,
+        gameplay: &GameplayWorld,
+        vfs: &dyn Vfs,
+    ) {
+        let mut play = Play {
+            system: &mut self.system,
+            files: &mut self.files,
+            vfs,
+        };
+        let puppets = gameplay
+            .puppet_kinds()
+            .into_iter()
+            .map(|(params, _)| params);
+        self.combat.load(scene, puppets, &mut play);
+    }
+
+    /// Draw what the gameplay says of the fight this frame ([`CombatParticles::update`]); call it before
+    /// [`Self::update`], which steps the effects.
+    pub(crate) fn fight(&mut self, fight: Fight<'_>, vfs: &dyn Vfs) {
+        let mut play = Play {
+            system: &mut self.system,
+            files: &mut self.files,
+            vfs,
+        };
+        self.combat.update(fight, &mut play);
+    }
+
+    /// The effects of the fights.
+    #[cfg(test)]
+    pub(crate) fn combat(&self) -> &CombatParticles {
+        &self.combat
     }
 
     /// Start the one-shot effects the game queued, apply the effect entities' state changes since the last frame, move
@@ -208,11 +255,7 @@ fn owner_of(gameplay: &GameplayWorld, id: EntityId) -> Owner {
 }
 
 /// The effect at `path`, read the first time it is asked for (a failure is logged once and remembered).
-fn load_file(
-    files: &mut BTreeMap<String, Option<Arc<Effect>>>,
-    vfs: &dyn Vfs,
-    path: &str,
-) -> Option<Arc<Effect>> {
+pub(crate) fn load_file(files: &mut EffectFiles, vfs: &dyn Vfs, path: &str) -> Option<Arc<Effect>> {
     files
         .entry(path.to_ascii_lowercase())
         .or_insert_with(|| match read_effect(vfs, path) {

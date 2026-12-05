@@ -263,8 +263,9 @@ use ss2_render_api::skinning::{BoneTransform, SkeletonData};
 use ss2_vfs::{Vfs, VfsPath};
 
 use crate::scene::{
-    Attachment, BloomVolume, CollisionData, HazeVolume, Instance, LevelScene, LoadProgress,
-    LoadStage, ModelData, ModelPart, SkinnedInstance, SkinnedModelData, SkyData, SpawnPoint,
+    Attachment, BloomVolume, CollisionData, CollisionSurfaces, HazeVolume, Instance, LevelScene,
+    LoadProgress, LoadStage, ModelData, ModelPart, SkinnedInstance, SkinnedModelData, SkyData,
+    SpawnPoint,
 };
 
 /// How to load a level.
@@ -1787,7 +1788,36 @@ fn collision_from_mesh(mesh: &CollisionMesh) -> CollisionData {
         positions: mesh.positions.iter().map(|p| Vec3::from(*p)).collect(),
         indices: mesh.triangles.iter().flatten().copied().collect(),
         from_collision_mesh: true,
+        surfaces: surfaces_of_mesh(mesh),
     }
+}
+
+/// The physical material of every triangle of `mesh` (its surface table; only external `.mat` files).
+fn surfaces_of_mesh(mesh: &CollisionMesh) -> CollisionSurfaces {
+    let mut out = CollisionSurfaces::default();
+    let triangles: Vec<u16> = (0..mesh.triangle_count())
+        .map(|t| {
+            let Some(MaterialRef::External(path)) = mesh.surface_of(t).map(|s| &s.material) else {
+                return 0;
+            };
+            if !path.to_ascii_lowercase().ends_with(".mat") {
+                return 0;
+            }
+            let found = out
+                .materials
+                .iter()
+                .position(|m| m.eq_ignore_ascii_case(path))
+                .unwrap_or_else(|| {
+                    out.materials.push(path.clone());
+                    out.materials.len() - 1
+                });
+            u16::try_from(found + 1).unwrap_or(0)
+        })
+        .collect();
+    if !out.materials.is_empty() {
+        out.triangles = triangles;
+    }
+    out
 }
 
 /// All triangles of one level of detail as collision (the fallback).

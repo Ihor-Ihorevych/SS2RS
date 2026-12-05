@@ -1,0 +1,580 @@
+//! Offscreen frames of fights on real levels (roadmap T04-054; data and GPU gated, `SS2_FRAMES_OUT` keeps the PNGs):
+//! the same steps the interactive app takes each frame (the play session, the fight's effects, the particle system,
+//! the puppets' poses), then a picture from a chosen camera, with the effects and without them.
+
+use ss2_core::math::{Quat, Vec2, Vec3};
+use ss2_game::combat_fx::BurningPuppet;
+use ss2_game::play::{PlayInput, PlaySession};
+use ss2_render::{RenderError, Renderer};
+use ss2_render_api::Camera;
+use ss2_render_api::particles::ParticleFrame;
+use ss2_sim::{Record, RecordValue, Transform};
+
+use super::{GameData, SKY, WorldUpload, pose_skinned, upload};
+use crate::particles_view::LevelParticles;
+use crate::puppet_render::{self, PuppetDraws, PuppetModelCache};
+use crate::test_frames::differing_pixels;
+
+const DT: f32 = 1.0 / 60.0;
+const KLEER: &str = "Content/SeriousSam2/Databases/Puppets/Enemies/Kleer.ep";
+const SIZE: (u32, u32) = (640, 360);
+
+pub(super) struct Stage {
+    pub(super) game: GameData,
+    pub(super) renderer: Renderer,
+    uploaded: WorldUpload,
+    pub(super) session: PlaySession,
+    cache: PuppetModelCache,
+    draws: PuppetDraws,
+    anims: crate::script_anim::ScriptDraw,
+    pub(super) particles: LevelParticles,
+    pub(super) time: f32,
+    /// Seconds spent in the effects' own steps, and how many frames.
+    pub(super) effect_seconds: f64,
+    pub(super) frames: u32,
+}
+
+impl Stage {
+    /// The level `level` as the app plays it; `None` without a GPU adapter.
+    pub(super) fn new(level: &str) -> Option<Self> {
+        match Renderer::new_offscreen((16, 16)) {
+            Err(RenderError::NoAdapter(reason)) => {
+                eprintln!("SKIPPED (no GPU adapter): {reason}");
+                return None;
+            }
+            Err(e) => panic!("{e}"),
+            Ok(_) => {}
+        }
+        let game = GameData::open(&super::data_dir(None).unwrap()).unwrap();
+        let info = game.find(level).expect("the level").clone();
+        let scene = game.load(&info, &mut |_| {}).unwrap();
+        let physics = ss2_world::collision::build_static(&scene).unwrap();
+        let mut session = PlaySession::new(scene.clone(), physics);
+        let wld = game.vfs().read(&info.wld).unwrap();
+        session.spawn_gameplay_entities(&wld).unwrap();
+        session.resolve_enemy_attacks(game.vfs());
+        let mut renderer = Renderer::new_offscreen(SIZE).unwrap();
+        let uploaded = upload(&mut renderer, &scene).unwrap();
+        renderer.set_world(uploaded.static_batches.clone()).unwrap();
+        let mut particles = LevelParticles::load(session.gameplay(), game.vfs());
+        let started = std::time::Instant::now();
+        particles.load_fight(&scene, session.gameplay(), game.vfs());
+        eprintln!(
+            "fight effects read in {:.0} ms",
+            started.elapsed().as_secs_f64() * 1e3
+        );
+        let mut stage = Self {
+            game,
+            renderer,
+            uploaded,
+            session,
+            cache: PuppetModelCache::new(),
+            draws: PuppetDraws::default(),
+            anims: crate::script_anim::ScriptDraw::default(),
+            particles,
+            time: 0.0,
+            effect_seconds: 0.0,
+            frames: 0,
+        };
+        stage.puppets();
+        Some(stage)
+    }
+
+    /// Rebuild and pose the puppets' draws.
+    fn puppets(&mut self) {
+        let (draws, puppet_draws, _) = puppet_render::rebuild(
+            &mut self.renderer,
+            self.game.vfs(),
+            self.session.gameplay(),
+            &mut self.cache,
+            &self.uploaded.base_skinned,
+            self.time,
+        );
+        self.draws = puppet_draws;
+        self.renderer.set_skinned(draws).unwrap();
+        pose_skinned(&mut self.renderer, self.session.scene(), self.time).unwrap();
+        puppet_render::pose(
+            &mut self.renderer,
+            &mut self.draws,
+            &self.cache,
+            self.session.gameplay(),
+            &mut self.anims.anims,
+            self.time,
+        )
+        .unwrap();
+    }
+
+    /// One frame of play and of the effects, seen from `eye`.
+    pub(super) fn tick(&mut self, input: &PlayInput, eye: Vec3) {
+        self.session.update(input, DT);
+        self.time += DT;
+        let events = self.session.take_combat_fx();
+        let started = std::time::Instant::now();
+        {
+            let (draws, cache, time) = (&self.draws, &self.cache, self.time);
+            let bones =
+                |p: &BurningPuppet| puppet_render::bone_positions(draws, cache, p.entity, time);
+            let fight = crate::combat_particles::Fight {
+                events,
+                projectiles: self.session.projectiles().views().collect(),
+                burning: self.session.burning_puppets(),
+                bones: &bones,
+            };
+            self.particles.fight(fight, self.game.vfs());
+        }
+        self.particles.update(self.session.gameplay_mut(), DT, eye);
+        self.effect_seconds += started.elapsed().as_secs_f64();
+        self.frames += 1;
+    }
+
+    pub(super) fn run(&mut self, seconds: f32, eye: Vec3) {
+        for _ in 0..(seconds / DT).round().max(1.0) as u32 {
+            self.tick(&PlayInput::default(), eye);
+        }
+    }
+
+    /// Turn the player to look along `forward`.
+    pub(super) fn aim(&mut self, forward: Vec3) {
+        let forward = forward.normalize();
+        let sensitivity = ss2_game::freefly::FreeFlyConfig::default().sensitivity;
+        for _ in 0..4 {
+            let now = self.session.camera().forward();
+            let yaw = |f: Vec3| (-f.x).atan2(-f.z);
+            let pitch = |f: Vec3| f.y.clamp(-1.0, 1.0).asin();
+            let mut turn = yaw(forward) - yaw(now);
+            turn -= std::f32::consts::TAU * (turn / std::f32::consts::TAU).round();
+            let look = Vec2::new(-turn, -(pitch(forward) - pitch(now))) / sensitivity;
+            self.session.update(
+                &PlayInput {
+                    look,
+                    ..PlayInput::default()
+                },
+                0.0,
+            );
+        }
+    }
+
+    pub(super) fn fire(&mut self, weapon: u16) {
+        self.session
+            .fire_weapon_shot(weapon, 0.0, 1, false, self.game.vfs(), &mut [])
+            .unwrap();
+    }
+
+    /// The picture from `camera`, with the particles or without; kept as `name.png` when asked.
+    pub(super) fn picture(&mut self, camera: &Camera, name: &str, particles: bool) -> Vec<u8> {
+        self.puppets();
+        if particles {
+            self.particles
+                .draw(&mut self.renderer, Some(self.game.vfs()), camera);
+        } else {
+            self.renderer
+                .set_particles(&ParticleFrame::default())
+                .unwrap();
+        }
+        self.renderer
+            .set_fog(self.session.scene().fog_at(camera.position))
+            .unwrap();
+        let image = self
+            .renderer
+            .render_world_to_image(camera, None, SKY)
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = std::env::var_os("SS2_FRAMES_OUT")
+            .map_or_else(|| temp.path().to_path_buf(), std::path::PathBuf::from);
+        let out = dir.join(format!("{name}.png"));
+        crate::screenshot::save_png(&out, &image).unwrap();
+        crate::test_frames::read_png(&out)
+    }
+
+    /// Where the level's geometry is first met from `from` along `direction`.
+    pub(super) fn wall(&self, from: Vec3, direction: Vec3, far: f32) -> Option<f32> {
+        let scene = self.session.scene();
+        let physics = ss2_world::collision::build_static(scene).unwrap();
+        ss2_physics::ballistics::ray_hit(
+            &physics,
+            from,
+            direction.normalize(),
+            far,
+            &ss2_physics::ballistics::ignore_collider(None),
+        )
+        .map(|h| h.distance)
+    }
+
+    /// A level heading from the player's eye along which the level is first met between `near` and `far` metres
+    /// when looking `down` radians below the horizon.
+    pub(super) fn open_heading(&self, down: f32, near: f32, far: f32) -> Option<(Vec3, f32)> {
+        let eye = self.session.camera().position;
+        (0..72).find_map(|i| {
+            let yaw = i as f32 * 5.0_f32.to_radians();
+            let f = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-down) * Vec3::NEG_Z;
+            let d = self.wall(eye, f, far)?;
+            (d >= near).then_some((f, d))
+        })
+    }
+
+    /// A puppet of the kind `params` standing at `at` with `health`.
+    pub(super) fn puppet(
+        &mut self,
+        id: u32,
+        params: &str,
+        at: Vec3,
+        health: i64,
+    ) -> ss2_sim::EntityId {
+        let record = Record {
+            placement: Some(Transform::from_translation([at.x, at.y, at.z])),
+            ..Record::new(id, "SLeggedCharacterEntity")
+        }
+        .member("CEntity", "1", RecordValue::Int(id.into()))
+        .member(
+            "SPuppetEntity",
+            "en_pppPuppetParams",
+            RecordValue::File(params.into()),
+        )
+        .member("SPuppetEntity", "en_slHealth", RecordValue::Int(health))
+        .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(health))
+        .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
+        // No behaviour file: it only stands there to be looked at.
+        .member(
+            "SPuppetProperties",
+            "ep_pcbCharacterBehavior",
+            RecordValue::Ref(None),
+        );
+        let report = self.session.gameplay_mut().spawn_records(&[record]);
+        let entity = report.entities[0].1.expect("the puppet spawned");
+        self.session.resolve_enemy_attacks(self.game.vfs());
+        self.puppets();
+        let spawned = self.session.gameplay().puppet(entity).expect("a puppet");
+        assert!(
+            self.draws.has_model(entity),
+            "{params} at {}",
+            spawned.position
+        );
+        entity
+    }
+}
+
+pub(super) fn looking(from: Vec3, at: Vec3) -> Camera {
+    let forward = (at - from).normalize_or_zero();
+    let yaw = (-forward.x).atan2(-forward.z);
+    let pitch = forward.y.clamp(-1.0, 1.0).asin();
+    Camera {
+        position: from,
+        rotation: Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch),
+        ..Camera::default()
+    }
+}
+
+/// `1_1_jungle`: a rocket into the ground ahead (its trail on the way, its explosion), shotgun pellets into the
+/// ground, a Kleer set on fire by the flamer and then blown apart.
+#[test]
+fn a_fight_on_a_real_level_is_drawn() {
+    let _gpu = crate::test_frames::gpu_guard();
+    let _dir = ss2_testkit::require_game_data!();
+    let level = std::env::var("SS2_FIGHT_LEVEL").unwrap_or_else(|_| "1_1_jungle".into());
+    let Some(mut stage) = Stage::new(&level) else {
+        return;
+    };
+    // The walker settles on the ground.
+    let eye = stage.session.camera().position;
+    stage.run(1.0, eye);
+    let eye = stage.session.camera().position;
+
+    // A rocket.
+    let (aim, distance) = stage
+        .open_heading(0.12, 14.0, 60.0)
+        .expect("an open heading with ground ahead");
+    eprintln!("rocket: from {eye} along {aim}, {distance:.1} m to the level");
+    stage.aim(aim);
+    let side = aim.cross(Vec3::Y).normalize();
+    let target = eye + aim * distance;
+    stage.fire(6);
+    stage.run(0.35_f32.min(distance / 30.0 * 0.7), eye);
+    let head = stage
+        .session
+        .projectiles()
+        .views()
+        .next()
+        .map(|v| v.position);
+    let mid = eye.lerp(head.unwrap_or(target), 0.6);
+    let from = [side, -side]
+        .into_iter()
+        .map(|s| mid + s * 7.0 + Vec3::Y * 1.5)
+        .find(|p| {
+            let d = mid - *p;
+            stage.wall(*p, d, d.length()).is_none()
+        })
+        .unwrap_or(eye + side * 1.5 + Vec3::Y);
+    let cam = looking(from, mid);
+    let with = stage.picture(&cam, "rocket_trail", true);
+    let without = stage.picture(&cam, "rocket_trail_none", false);
+    let trail = differing_pixels(&with, &without);
+    let first = stage.picture(
+        &stage.session.rendered_camera(16.0 / 9.0),
+        "rocket_trail_eye",
+        true,
+    );
+    drop(first);
+    // To the burst.
+    let mut steps = 0;
+    while !stage.session.projectiles().is_empty() && steps < 300 {
+        stage.tick(&PlayInput::default(), eye);
+        steps += 1;
+    }
+    stage.run(0.12, eye);
+    let from = [side, -side]
+        .into_iter()
+        .map(|s| target - aim * 7.0 + s * 4.0 + Vec3::Y * 2.5)
+        .find(|p| {
+            let d = target + Vec3::Y * 0.5 - *p;
+            stage.wall(*p, d, d.length() - 0.5).is_none()
+        })
+        .unwrap_or(target - aim * 9.0 + Vec3::Y * 3.0);
+    let cam = looking(from, target + Vec3::Y * 0.5);
+    let with = stage.picture(&cam, "rocket_explosion", true);
+    let without = stage.picture(&cam, "rocket_explosion_none", false);
+    let explosion = differing_pixels(&with, &without);
+    let cam = stage.session.rendered_camera(16.0 / 9.0);
+    stage.picture(&cam, "rocket_explosion_eye", true);
+    stage.run(0.5, eye);
+    stage.picture(&cam, "rocket_explosion_eye_later", true);
+    stage.run(6.0, eye);
+
+    // Shotgun pellets into the ground a few metres ahead.
+    let (aim, distance) = stage
+        .open_heading(0.3, 3.0, 12.0)
+        .expect("ground a few metres ahead");
+    stage.aim(aim);
+    stage.fire(3);
+    stage.run(0.1, eye);
+    let target = eye + aim * distance;
+    let cam = looking(eye + aim.cross(Vec3::Y).normalize() * 1.0, target);
+    let with = stage.picture(&cam, "wall_impact", true);
+    let without = stage.picture(&cam, "wall_impact_none", false);
+    let impacts = differing_pixels(&with, &without);
+    stage.run(4.0, eye);
+
+    // A Kleer a few metres ahead, set on fire.
+    let (aim, _) = stage
+        .open_heading(0.0, 12.0, 200.0)
+        .unwrap_or((aim, distance));
+    let flat = Vec3::new(aim.x, 0.0, aim.z).normalize();
+    let feet = stage.session.feet();
+    let at = feet + flat * 7.0;
+    let kleer = stage.puppet(900_001, KLEER, at, 10_000);
+    stage.run(0.05, eye);
+    for _ in 0..20 {
+        let target = stage
+            .session
+            .gameplay()
+            .puppet(kleer)
+            .map(|p| p.position + Vec3::Y * 1.2)
+            .expect("the Kleer");
+        stage.aim(target - stage.session.camera().position);
+        stage.fire(16);
+        stage.run(0.05, eye);
+        if stage
+            .session
+            .burning_puppets()
+            .iter()
+            .any(|b| b.flames >= 4)
+        {
+            break;
+        }
+    }
+    // The flamer's own stream is gone a moment later; the flames on the puppet stay.
+    stage.run(0.9, eye);
+    let burning = stage.session.burning_puppets();
+    eprintln!(
+        "burning: {:?}; flames drawn {}",
+        burning.iter().map(|b| b.flames).collect::<Vec<_>>(),
+        stage.particles.combat().live_flames()
+    );
+    let at = stage
+        .session
+        .gameplay()
+        .puppet(kleer)
+        .map_or(target, |p| p.position + Vec3::Y * 1.2);
+    let eye_now = stage.session.camera().position;
+    let toward = (at - eye_now).normalize();
+    let cam = looking(
+        at - toward * 4.0 + toward.cross(Vec3::Y).normalize() * 1.0,
+        at,
+    );
+    let with = stage.picture(&cam, "burning_enemy", true);
+    let without = stage.picture(&cam, "burning_enemy_none", false);
+    let flames = differing_pixels(&with, &without);
+
+    // Blown apart: a second one with next to no health, shot.
+    stage.run(8.0, eye);
+    let eye_now = stage.session.camera().position;
+    let (aim, _) = stage
+        .open_heading(0.0, 12.0, 200.0)
+        .unwrap_or((aim, distance));
+    let flat = Vec3::new(aim.x, 0.0, aim.z).normalize();
+    let side_of = flat.cross(Vec3::Y);
+    let victim = stage.puppet(
+        900_002,
+        KLEER,
+        stage.session.feet() + flat * 5.0 + side_of,
+        1,
+    );
+    stage.run(0.2, eye);
+    let at = stage
+        .session
+        .gameplay()
+        .puppet(victim)
+        .map(|p| p.position + Vec3::Y * 1.2)
+        .expect("the second Kleer");
+    let toward = (at - eye_now).normalize();
+    let cam = looking(
+        at - toward * 4.0 + toward.cross(Vec3::Y).normalize() * 1.0,
+        at,
+    );
+    stage.picture(&cam, "death_before", true);
+    let mut shots = 0;
+    while stage.session.gameplay().puppet(victim).is_some() && shots < 20 {
+        stage.aim(at - stage.session.camera().position);
+        stage.fire(3);
+        shots += 1;
+        if stage.session.gameplay().puppet(victim).is_some() {
+            stage.run(0.5, eye);
+        }
+    }
+    stage.run(0.15, eye);
+    let with = stage.picture(&cam, "death_burst", true);
+    let without = stage.picture(&cam, "death_burst_none", false);
+    let death = differing_pixels(&with, &without);
+    stage.run(0.4, eye);
+    stage.picture(&cam, "death_burst_later", true);
+
+    eprintln!(
+        "pixels differing with the effects: trail {trail}, explosion {explosion}, impacts {impacts}, \
+         flames {flames}, death burst {death}; {} frames, {:.3} ms of effects a frame",
+        stage.frames,
+        stage.effect_seconds * 1e3 / f64::from(stage.frames)
+    );
+    assert!(trail > 50, "no trail: {trail}");
+    assert!(explosion > 500, "no explosion: {explosion}");
+    assert!(impacts > 50, "no impacts: {impacts}");
+    assert!(flames > 200, "no flames: {flames}");
+    assert!(death > 200, "no death burst: {death}");
+    heavy(&mut stage);
+}
+
+/// Data-gated census: of the triangles that collide in real levels, how many carry a physical material (what a
+/// pellet's hit plays), and which materials they are (`--nocapture` prints it).
+#[test]
+fn most_triangles_of_real_levels_have_a_physical_material() {
+    let _dir = ss2_testkit::require_game_data!();
+    let game = GameData::open(&super::data_dir(None).unwrap()).unwrap();
+    for level in [
+        "1_1_jungle",
+        "2_1_swamp",
+        "4_1_wasteland",
+        "7_1_city_part_i",
+    ] {
+        let Some(info) = game.find(level) else {
+            continue;
+        };
+        let scene = game.load(info, &mut |_| {}).unwrap();
+        let (mut all, mut with) = (0usize, 0usize);
+        let placed = scene
+            .instances
+            .iter()
+            .filter(|i| i.collidable)
+            .filter_map(|i| scene.models[i.model as usize].collision.as_ref())
+            .chain(
+                scene
+                    .skinned_instances
+                    .iter()
+                    .filter(|i| i.collidable)
+                    .filter_map(|i| scene.skinned_models[i.model as usize].collision.as_ref()),
+            );
+        for c in placed {
+            all += c.indices.len() / 3;
+            with += c.surfaces.triangles.iter().filter(|t| **t != 0).count();
+        }
+        let materials: Vec<String> = ss2_world::collision::physical_materials(&scene)
+            .iter()
+            .map(|p| p.rsplit('/').next().unwrap_or(p).to_string())
+            .collect();
+        println!("{level}: {with} of {all} colliding triangles have a material: {materials:?}");
+        assert!(with * 2 > all, "{level}: {with} of {all}");
+    }
+}
+
+/// A heavy fight: rockets and shotgun blasts as fast as they can be asked for among six burning Kleers; the cost of
+/// the effects' own work a frame, and of drawing a frame with and without them.
+fn heavy(stage: &mut Stage) {
+    stage.run(10.0, stage.session.camera().position);
+    let eye = stage.session.camera().position;
+    let (aim, _) = stage
+        .open_heading(0.0, 12.0, 200.0)
+        .expect("an open heading");
+    let flat = Vec3::new(aim.x, 0.0, aim.z).normalize();
+    let side = flat.cross(Vec3::Y);
+    let feet = stage.session.feet();
+    let kleers: Vec<_> = (0..6)
+        .map(|i| {
+            let at =
+                feet + flat * (7.0 + (i / 3) as f32 * 2.0) + side * ((i % 3) as f32 - 1.0) * 2.0;
+            stage.puppet(900_100 + i, KLEER, at, 1_000_000)
+        })
+        .collect();
+    let mut peak = 0;
+    let (mut worst, started_frames, started_seconds) = (0.0f64, stage.frames, stage.effect_seconds);
+    for frame in 0..240u32 {
+        let kleer = kleers[(frame / 8) as usize % kleers.len()];
+        let at = stage.session.gameplay().puppet(kleer).map(|p| p.position);
+        if let Some(at) = at {
+            stage.aim(at + Vec3::Y - stage.session.camera().position);
+        }
+        match frame % 8 {
+            0 => stage.fire(16),
+            2 => stage.fire(3),
+            4 if frame % 24 == 4 => stage.fire(6),
+            _ => {}
+        }
+        let before = stage.effect_seconds;
+        stage.tick(&PlayInput::default(), eye);
+        worst = worst.max(stage.effect_seconds - before);
+        peak = peak.max(stage.particles.live_particles());
+    }
+    let frames = f64::from(stage.frames - started_frames);
+    let effects = (stage.effect_seconds - started_seconds) * 1e3 / frames;
+    let flames = stage.particles.combat().live_flames();
+    let cam = stage.session.rendered_camera(16.0 / 9.0);
+    let mut time = |particles: bool| {
+        stage.picture(&cam, "heavy_fight", particles);
+        if particles {
+            stage
+                .particles
+                .draw(&mut stage.renderer, Some(stage.game.vfs()), &cam);
+        }
+        let started = std::time::Instant::now();
+        for _ in 0..30 {
+            if particles {
+                stage
+                    .particles
+                    .draw(&mut stage.renderer, Some(stage.game.vfs()), &cam);
+            }
+            stage
+                .renderer
+                .render_world_to_image(&cam, None, SKY)
+                .unwrap();
+        }
+        started.elapsed().as_secs_f64() * 1e3 / 30.0
+    };
+    let without = time(false);
+    let with = time(true);
+    stage.picture(&cam, "heavy_fight", true);
+    eprintln!(
+        "heavy fight: {frames:.0} frames, effects {effects:.3} ms a frame (worst {:.3}), peak {peak} particles, \
+         {} now, {flames} flames; a {}x{} frame with read-back {with:.2} ms with particles, {without:.2} ms without",
+        worst * 1e3,
+        stage.particles.live_particles(),
+        SIZE.0,
+        SIZE.1
+    );
+    assert!(peak > 500);
+}

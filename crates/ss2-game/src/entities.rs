@@ -113,6 +113,9 @@ mod level_flow;
 #[path = "entities_music.rs"]
 mod music_glue;
 
+#[path = "entities_fx.rs"]
+mod fx_glue;
+
 #[path = "entities_mover_parts.rs"]
 mod mover_parts;
 
@@ -1900,6 +1903,8 @@ pub struct GameplayWorld {
     resolved_cache: BTreeMap<(String, Option<String>), ResolvedPuppet>,
     /// Death explosions noticed and not yet applied ([`Self::take_death_explosions`]).
     pending_explosions: Vec<PuppetExplosion>,
+    /// The exploding deaths not yet taken by the presentation ([`Self::take_death_bursts`]).
+    death_bursts: Vec<crate::combat_fx::DeathBurst>,
     /// The level's macro interpreter (T09-070, `crate::macros` module docs).
     macros: MacroRuntime,
     /// Macro entities read at spawn, waiting for the chapter boot (`macro_glue`).
@@ -2104,6 +2109,7 @@ impl GameplayWorld {
             named_event_counts: BTreeMap::new(),
             resolved_cache: BTreeMap::new(),
             pending_explosions: Vec::new(),
+            death_bursts: Vec::new(),
             macros: MacroRuntime::new(TRIGGER_TICK_HZ),
             macro_pending: Vec::new(),
             macro_load: MacroLoadReport::default(),
@@ -2953,6 +2959,7 @@ impl GameplayWorld {
             if let Some(explosion) = puppet.death
                 && puppet.accumulated_damage >= explosion.threshold
             {
+                fx_glue::note_death_burst(&mut self.death_bursts, puppet);
                 self.pending_explosions.push(PuppetExplosion {
                     entity: puppet.entity,
                     dealer: puppet.target_id,
