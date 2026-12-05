@@ -7,10 +7,9 @@
 //! the auto shotgun, the double shotgun, the sniper) and the seven projectile weapons
 //! [`crate::projectile_data`] loads (the zap gun, the rocket launcher, the grenade launcher, the
 //! plasma rifle, the Klodovik gun, the cannon, the flamer, T09-015), the circular saw's cut
-//! ([`crate::circular_saw`]), plus the Serious Bomb, which launches nothing
-//! ([`FireKind::SeriousBomb`]). The beam gun is not modelled yet (T09-015h) and so is not fired
-//! by this module — [`fire_kind`] returns `None` for it, same as for an index that is not a
-//! player weapon at all.
+//! ([`crate::circular_saw`]), the beam gun's damage tick ([`crate::beam_gun`]), plus the
+//! Serious Bomb, which launches nothing ([`FireKind::SeriousBomb`]). For an index that is not a
+//! player weapon [`fire_kind`] returns `None`.
 //!
 //! ## The placement
 //!
@@ -48,6 +47,7 @@ use ss2_core::math::{Quat, Vec3};
 use ss2_physics::query::{ColliderId, SpatialQuery};
 use ss2_vfs::Vfs;
 
+use crate::beam_gun::{self, BEAM_GUN, BeamTick};
 use crate::circular_saw::{self, CIRCULAR_SAW, SawCut};
 use crate::damage::{Dealer, KillCredit};
 use crate::hitscan::{HitscanHit, ScatterRng, fire_hitscan};
@@ -100,6 +100,8 @@ pub enum FireKind {
     /// The circular saw: every shot is one cut of the volume in front
     /// ([`crate::circular_saw::cut`]).
     CircularSaw,
+    /// The beam gun: every shot is one damage tick of the beam ([`crate::beam_gun::tick`]).
+    Beam,
 }
 
 /// Which of the two ways `weapon_index` fires (module docs' own scope).
@@ -111,6 +113,7 @@ pub fn fire_kind(weapon_index: u16) -> Option<FireKind> {
         | FLAMER => Some(FireKind::Projectile),
         SERIOUS_BOMB => Some(FireKind::SeriousBomb),
         CIRCULAR_SAW => Some(FireKind::CircularSaw),
+        BEAM_GUN => Some(FireKind::Beam),
         _ => None,
     }
 }
@@ -164,6 +167,8 @@ pub struct FireOutcome {
     pub spawned: Vec<ProjectileId>,
     /// Every cut of the circular saw this call made (empty for every other weapon).
     pub cuts: Vec<SawCut>,
+    /// Every damage tick of the beam gun this call made (empty for every other weapon).
+    pub beams: Vec<BeamTick>,
     /// Every puppet a hitscan pellet of this call killed (T09-003; always empty for a projectile
     /// weapon — a projectile's own kills, if any, only happen later, when
     /// [`crate::projectile::ProjectileWorld::step`]/[`crate::projectile::apply_explosion`]
@@ -270,6 +275,38 @@ pub fn fire_weapon(
             })
         }
         Some(FireKind::SeriousBomb) => Ok(FireOutcome::default()),
+        Some(FireKind::Beam) => {
+            let params = beam_gun::load_beam_params(vfs, deathmatch)?;
+            let beams: Vec<BeamTick> = (0..shots)
+                .map(|_| {
+                    beam_gun::tick(
+                        &params,
+                        placement,
+                        owner,
+                        owner_exclude,
+                        damage_multiplier,
+                        world,
+                        targets,
+                    )
+                })
+                .collect();
+            let kills = beams
+                .iter()
+                .flat_map(|b| &b.hits)
+                .filter(|h| h.killed)
+                .filter_map(|h| h.target)
+                .map(|victim| KillCredit {
+                    victim,
+                    dealer: Dealer::Puppet(owner),
+                    damage_type: DamageType::Plasma,
+                })
+                .collect();
+            Ok(FireOutcome {
+                beams,
+                kills,
+                ..FireOutcome::default()
+            })
+        }
         Some(FireKind::CircularSaw) => {
             let params = circular_saw::load_saw_params(vfs, deathmatch)?;
             let cuts: Vec<SawCut> = (0..shots)

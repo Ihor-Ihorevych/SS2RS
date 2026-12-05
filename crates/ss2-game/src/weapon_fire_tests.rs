@@ -26,8 +26,9 @@ fn fire_kind_covers_the_hitscan_projectile_and_bomb_weapons_only() {
     }
     assert_eq!(fire_kind(SERIOUS_BOMB), Some(FireKind::SeriousBomb));
     assert_eq!(fire_kind(CIRCULAR_SAW), Some(FireKind::CircularSaw));
-    // Not in scope yet: the combo slot and the beam gun (module docs).
-    for i in [14u16, 15, 17, 9999] {
+    assert_eq!(fire_kind(BEAM_GUN), Some(FireKind::Beam));
+    // Not player weapons: the combo slot and indices past the table.
+    for i in [14u16, 17, 9999] {
         assert_eq!(fire_kind(i), None, "index {i}");
     }
 }

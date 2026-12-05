@@ -49,6 +49,16 @@
 //! [`PuttingDown`]: WeaponState::PuttingDown
 //! [`WaitFuseToBurn`]: WeaponState::WaitFuseToBurn
 //!
+//! ## The beam ([`BeamTiming`], T09-015h)
+//!
+//! The beam gun spin-fires with two clocks instead of a shot cadence (`CBeamGunWeaponEntity`:
+//! `OnStep`, `FireStart`, `FireStop`, `DoDamage`): at full speed the beam comes on
+//! ([`WeaponEvent::BeamStarted`]) and deals its first damage tick at once, then one
+//! [`WeaponEvent::Fired`] every damage period (no catch-up after a long step); ammunition is
+//! drained one unit at the first tick after each drain period and once more when the trigger is
+//! let go, which is noticed at the next due tick ([`WeaponEvent::BeamStopped`]). Out of
+//! ammunition or put away, it goes off without that unit.
+//!
 //! ## Split off, by design
 //!
 //! - The minigun/circular-saw spin ramp (`MoveWeaponParts`, section 6) is kept only as far as the
@@ -105,6 +115,25 @@ pub enum WeaponState {
 /// literal constant for every weapon and every game mode.
 pub const BORING_THRESHOLD_S: f32 = 5.0;
 
+/// The timers of a weapon that fires a continuous beam (the beam gun, T09-015h): damage and
+/// ammunition run on their own clocks while the beam is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BeamTiming {
+    /// `bwp_fDamageFrequency`: seconds between two damage ticks.
+    pub damage_period: f32,
+    /// `bwp_fDrainAmmoFrequency`: seconds between two units of ammunition.
+    pub drain_period: f32,
+}
+
+/// A beam that is on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BeamRun {
+    /// When the next damage tick is due (`en_tmNextDamage`).
+    next_damage: f64,
+    /// A unit of ammunition is drained at the first tick after this (`en_tmNextAmmoDrain`).
+    next_drain: f64,
+}
+
 /// A weapon's timing numbers, as plain data (no model; T09-034 loads these from the `.ep` files).
 /// Every duration here is seconds; every flag is `docs/re/weapon-classes.md`'s own reading of the
 /// weapon's default-constructor flags. `Default` is a weapon with all-zero timings and no flags
@@ -157,6 +186,9 @@ pub struct WeaponTimingParams {
     pub reload_duration_override: f32,
     /// The discrete-power rule (zap gun only): a fire power below 1.0 becomes exactly 0.0.
     pub discrete_power: bool,
+    /// The beam gun's two clocks; `None` for every weapon that fires shots. Only read while
+    /// spin-firing, so it goes with [`spin_up_flag`](Self::spin_up_flag).
+    pub beam: Option<BeamTiming>,
 }
 
 /// `GetRecoilDuration` (`docs/re/weapon-timing.md` invariant 3): the recoil animation's own length
@@ -221,6 +253,15 @@ pub enum WeaponEvent {
     Reloaded,
     /// The Serious Bomb's fuse ran out (`Explode`, minus the actual explosion — T09-035).
     FuseBurned,
+    /// The beam came on (the beam gun's `FireStart`); its damage ticks are
+    /// [`Fired`](Self::Fired) events of one shot each.
+    BeamStarted,
+    /// The beam went off.
+    BeamStopped {
+        /// The trigger was let go (`FireStop`, which drains one more unit and is heard);
+        /// `false` when the gun was put away or ran dry.
+        released: bool,
+    },
 }
 
 /// What a weapon asks of its ammunition, once per idle/boring tick and once per shot attempt.
@@ -278,6 +319,8 @@ pub struct WeaponMachine {
     /// How far the spinning part has spun up, in seconds of spin-up (`en_fSpinningVelocityDeg`
     /// as a time: 0 at rest, `spin_up_time` at full speed).
     spin_elapsed: f32,
+    /// The beam, while it is on.
+    beam: Option<BeamRun>,
     deleted: bool,
 }
 
@@ -302,6 +345,7 @@ impl WeaponMachine {
             last_fire_power: 0.0,
             charge_start: None,
             spin_elapsed: 0.0,
+            beam: None,
             deleted: false,
         }
     }
@@ -309,6 +353,12 @@ impl WeaponMachine {
     /// The current state.
     pub fn state(&self) -> WeaponState {
         self.state
+    }
+
+    /// Whether the beam is on.
+    #[must_use]
+    pub fn beam_is_on(&self) -> bool {
+        self.beam.is_some()
     }
 
     /// The spinning part's speed as a share of full speed, 0 to 1 (0 for a weapon without a
@@ -397,7 +447,9 @@ impl WeaponMachine {
                     self.scheduled_end = None;
                     self.do_firings_from_last_fire_time(charge, params, ammo, &mut events);
                 }
-                WeaponState::SpinFiring => {
+                // A beam that is on sees the release at its next damage tick
+                // ([`Self::step_beam`]).
+                WeaponState::SpinFiring if self.beam.is_none() => {
                     self.transition(WeaponState::Idle, &mut events);
                 }
                 _ => {}
@@ -438,8 +490,14 @@ impl WeaponMachine {
         // WS_SPIN_FIRING"), so its own cadence needs a per-tick check here; every other state's
         // continuation is handled above, through the scheduled recoil end.
         if self.state == WeaponState::SpinFiring {
-            self.spin_elapsed = (self.spin_elapsed + dt).min(params.spin_up_time.max(0.0));
-            if self.spin_elapsed >= params.spin_up_time {
+            if trigger_held {
+                self.spin_elapsed = (self.spin_elapsed + dt).min(params.spin_up_time.max(0.0));
+            } else {
+                self.spin_down(dt, params);
+            }
+            if let Some(beam) = params.beam {
+                self.step_beam(beam, trigger_held, params, ammo, &mut events);
+            } else if self.spin_elapsed >= params.spin_up_time {
                 let d = recoil_duration(params, self.last_fire_power);
                 let should_fire = match self.last_fire_time {
                     None => true,
@@ -454,6 +512,79 @@ impl WeaponMachine {
         }
 
         events
+    }
+
+    /// One step of a spin-firing beam weapon (`CBeamGunWeaponEntity::OnStep`/`DoDamage`). The
+    /// beam comes on once the part is at full speed and damages at once; while it is on nothing
+    /// happens between damage ticks, not even the release. At a due tick the order is: no
+    /// ammunition left ends it; a released trigger ends it and drains one more unit; otherwise a
+    /// unit is drained if its time has passed, and the tick is dealt.
+    fn step_beam<A: AmmoSource>(
+        &mut self,
+        beam: BeamTiming,
+        trigger_held: bool,
+        params: &WeaponTimingParams,
+        ammo: &mut A,
+        events: &mut Vec<WeaponEvent>,
+    ) {
+        let drain_period = f64::from(beam.drain_period.max(0.0));
+        let run = match self.beam {
+            Some(run) => run,
+            None => {
+                if !trigger_held || self.spin_elapsed < params.spin_up_time {
+                    return;
+                }
+                if !ammo.can_fire() {
+                    self.transition(WeaponState::CantFire, events);
+                    return;
+                }
+                events.push(WeaponEvent::BeamStarted);
+                BeamRun {
+                    next_damage: self.now,
+                    next_drain: self.now + drain_period,
+                }
+            }
+        };
+        self.beam = Some(run);
+        if self.now < run.next_damage {
+            return;
+        }
+        if !ammo.can_fire() {
+            self.stop_beam(false, events);
+            self.transition(WeaponState::CantFire, events);
+            return;
+        }
+        if !trigger_held {
+            ammo.consume_shot();
+            self.stop_beam(true, events);
+            self.transition(WeaponState::Idle, events);
+            return;
+        }
+        let mut next_drain = run.next_drain;
+        if self.now > next_drain {
+            if !ammo.consume_shot() {
+                self.stop_beam(true, events);
+                self.transition(WeaponState::Idle, events);
+                return;
+            }
+            next_drain = self.now + drain_period;
+        }
+        self.last_fire_power = 0.0;
+        self.last_fire_time = Some(self.now);
+        events.push(WeaponEvent::Fired {
+            count: 1,
+            fire_power: 0.0,
+        });
+        self.beam = Some(BeamRun {
+            next_damage: self.now + f64::from(beam.damage_period.max(0.0)),
+            next_drain,
+        });
+    }
+
+    fn stop_beam(&mut self, released: bool, events: &mut Vec<WeaponEvent>) {
+        if self.beam.take().is_some() {
+            events.push(WeaponEvent::BeamStopped { released });
+        }
     }
 
     /// The part slows at a steady rate whenever the weapon is not spin-firing
@@ -503,6 +634,8 @@ impl WeaponMachine {
         if self.deleted || (!forced && !self.can_be_changed()) {
             return events;
         }
+        // The beam gun's `PutDown` takes the beam away first.
+        self.stop_beam(false, &mut events);
         self.transition(WeaponState::PuttingDown, &mut events);
         self.scheduled_end = Some(self.now + params.activate_duration.max(0.0) as f64);
         events
