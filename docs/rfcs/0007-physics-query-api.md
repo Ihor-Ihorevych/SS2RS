@@ -65,6 +65,22 @@ Additive, with one exception for code that builds a `Hit` by hand:
 
 Rotated boxes and capsules (the second open question) are left to T07-046, when ragdolls and vehicles need them.
 
+## Amendment 2 (T09-145): turned shapes as moving colliders
+
+The collision of the game's props is made of primitive hulls: of the 3,093 in the campaign and deathmatch worlds, 685 are cylinders
+and 1,769 of the 2,354 boxes and capsules are turned off the world's axes. So part of the second open question is answered now, for moving colliders only.
+
+- **`Shape::TurnedBox { half_extents, rotation }`, `Shape::Cylinder { half_height, radius, rotation }` and
+  `Shape::TurnedCapsule { half_height, radius, rotation }`.** New variants: code that matches `Shape` exhaustively must name them (in the
+  workspace: the physics debug drawing and two test helpers, updated in the same change). `rotation` must be a unit quaternion, else
+  `QueryError::BadInput`.
+- **They are answered as moving colliders** by `raycast`, `raycast_all`, sphere and upright capsule casts and sphere and upright capsule
+  overlaps. As the probe of a cast or an overlap they are refused (`Unsupported`), and so is a **box probe** that reaches one: no caller
+  needs either, and a wrong answer would be worse than none.
+- **One `ColliderId` may name several colliders** (a body of several hulls). `overlap` lists an id once; `raycast_all` reports each
+  collider it enters.
+- **Left to T07-046:** turned shapes as probes, against the static world, and box probes against them.
+
 ## Alternatives considered
 
 - **Return a list of all hits** instead of the nearest: more general (penetration, piercing bullets) but every caller then sorts and filters. A `raycast_all` can be added without changing these calls.
@@ -80,6 +96,6 @@ New code only: `ss2_physics::query` (and `spatial`, `geometry`, which it builds 
 ## Open questions
 
 - ~~Should a hit carry the **triangle index**?~~ Yes: Amendment 1.
-- Rotated boxes and capsules: needed for ragdolls and vehicles (T07-008, T07-022); decided when those start.
+- Rotated boxes and capsules: moving colliders since Amendment 2; as probes, for ragdolls and vehicles (T07-008, T07-022), decided when those start.
 - ~~`raycast_all` (piercing)~~: Amendment 1.
 - Whether queries need a **time** argument for lag compensation (T08-010 rewinds colliders to a past tick: probably a second `QueryWorld` built from the history, not a parameter).

@@ -31,9 +31,9 @@
 //!   let it fall out of the world, and here such a place is more likely a gap in the collision.
 //!   One that is thrown and falls [`FALL_GIVE_UP`] below where it started is put back there.
 //! - Items do not collide with each other.
-//! - A moving collider here is a box round a model (a prop, a mover's part). An item made well
-//!   inside one (the weapon in the jungle's hanging nest) stays there until that thing is gone,
-//!   where the original's item would lie on the model's own hull in it.
+//! - A mover's part collides as a box round its model (a prop collides as its mechanism's hulls,
+//!   [`crate::prop_hulls`]). An item made well inside a moving collider stays there until that
+//!   thing is gone, where the original's item would lie on the model's own hull in it.
 //! - A body that cannot be moved out of what it is in rests where it was before the step.
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
@@ -374,7 +374,7 @@ fn inside<S: SpatialQuery + ?Sized>(physics: &S, shape: &Shape, centre: Vec3) ->
             half_height,
             radius: (radius - INSIDE).max(0.0),
         },
-        other @ Shape::Box { .. } => other,
+        other => other,
     };
     let dynamics = QueryFilter {
         statics: false,
