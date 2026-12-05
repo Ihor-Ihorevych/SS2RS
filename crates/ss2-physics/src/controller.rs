@@ -115,9 +115,12 @@ impl WalkConfig {
     /// The single-player player's stored constants (T01-410, `docs/re/player-movement-constants.md`; confidence as
     /// that page gives it) with guesses where it has none; **not** measurements of the running game (T01-024).
     pub const PROVISIONAL: Self = Self {
-        // Guess: the collision body is not resolved (T01-057).
-        radius: 0.4,
-        // Guess, chosen to stay above the eyes.
+        // The player's own hull, from its mechanism file (data, high: a capsule 1 m across on the
+        // feet; `ss2_game::player_hull`).
+        radius: 0.5,
+        // **Not** that hull's 2.2 m: this controller keeps its distance from a ceiling, and a
+        // long passage of `7_2_City_Part_II` has 2.19 m of room over its floor in the level's
+        // collision, which a 2.2 m body cannot enter (T09-142).
         height: 2.1,
         // Stored standing view height (high); whether the model stretch of 0.9 applies on top is open.
         eye_height: 1.95,
@@ -137,9 +140,8 @@ impl WalkConfig {
         air_accel: 47.0,
         // Stored jump speed (high).
         jump_speed: 10.0,
-        // Guess: no crouch body height is in the data (collision shape is open, T01-410's own
-        // "Collision shape" section); tall enough to clear the stored crouch eye height below.
-        crouch_height: 1.2,
+        // The `Crouch` template of the same file (data, high).
+        crouch_height: 1.5,
         // Stored crouch view height (high; `pbp_fViewHeightCrouch`, `docs/re/player-movement-constants.md`).
         crouch_eye_height: 0.7,
         // `GetSpeedMultiplier`'s sprint factor (code, medium; `docs/re/player-movement-constants.md`),

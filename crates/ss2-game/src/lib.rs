@@ -24,6 +24,7 @@ pub mod flames;
 pub mod free_body;
 pub mod freefly;
 pub mod ground;
+pub mod hazards;
 pub mod hitscan;
 pub mod hitscan_data;
 pub mod hull;

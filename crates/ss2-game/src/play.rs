@@ -24,7 +24,8 @@ use std::sync::Arc;
 
 use ss2_core::math::{Quat, Vec2, Vec3};
 use ss2_physics::controller::{WalkConfig, WalkInput, Walker};
-use ss2_physics::query::QueryWorld;
+use ss2_physics::geometry::Ray;
+use ss2_physics::query::{QueryWorld, SpatialQuery};
 use ss2_render_api::{Camera, Projection};
 use ss2_sim::SpawnReport;
 use ss2_vfs::Vfs;
@@ -206,6 +207,8 @@ pub struct PlaySession {
     gameplay: GameplayWorld,
     /// The shared, provisional AI numbers every puppet uses (T09-041, `crate::ai` module docs).
     ai_profile: crate::ai::AiProfile,
+    /// How frozen the player is (T09-142, `crate::hazards`).
+    freezing: crate::hazards::Freezing,
     /// The player's own health and armour (T09-006, `crate::player` module docs): reset by
     /// [`PlaySession::respawn`] from the level's nearest `CChapterInfoEntity`, or the module's
     /// own defaults without one.
@@ -286,6 +289,7 @@ impl PlaySession {
             impact_marks: ImpactMarks::new(),
             gameplay: GameplayWorld::new(),
             ai_profile: crate::ai::AiProfile::default(),
+            freezing: crate::hazards::Freezing::default(),
             vitals: PlayerVitals::spawn(player::NOMINAL_HEALTH, player::DEFAULT_START_ARMOR),
             game_mode: SinglePlayerCampaign::default(),
             deaths: 0,
@@ -551,7 +555,7 @@ impl PlaySession {
             if self.gameplay.sync_deaths() > 0 {
                 self.physics.set_dynamic(self.gameplay.colliders());
             }
-            self.hurt_player_with_own_explosions();
+            self.hurt_player_with_explosions();
             // T09-015: a flamer projectile that touched a puppet leaves it burning (only the
             // flamer's file deals `DMT_HEAT`, `docs/re/weapon-runtime-behaviour.md` section 3).
             for explosion in &self.last_explosions {
@@ -822,6 +826,7 @@ impl PlaySession {
                 );
             }
         }
+        self.step_hazards(dt);
     }
 
     /// Run one already-addressed [`Damage`] through T09-003's unified pipeline
@@ -1118,41 +1123,49 @@ impl PlaySession {
         }
     }
 
-    /// T09-015: the splash of the player's own projectiles reaches the player too, scaled by the
-    /// projectile file's own `bp_fRangeDamageOwnerMultiplier` (rocket 0.5, grenade 0.25, cannon
-    /// ball 0.2, Klodovik 0.1, plasma and zap 1; `docs/re/projectile-classes.md` section 5.1,
-    /// `OnExplode`'s "with `bp_fRangeDamageOwnerMultiplier` for the owner"). Measured to the
-    /// nearest of the hull's three points ([`PlayerHull::blast_points`], as for any range damage),
-    /// and the direct-hit term never applies (the player is no collider a projectile can touch).
-    fn hurt_player_with_own_explosions(&mut self) {
+    /// The area damage of every projectile that burst this tick on the level, on a puppet or by
+    /// itself reaches the player too (T09-015 the player's own, T09-142 an enemy's): the range
+    /// damage of the original, measured to the nearest of the hull's three points
+    /// ([`PlayerHull::blast_points`]) that a ray from the blast reaches (the ray meets the level,
+    /// its doors, movers and props, not the characters: `wld-physics.md`'s range-damage ray). The
+    /// player's own is scaled by the projectile file's `bp_fRangeDamageOwnerMultiplier` (rocket
+    /// 0.5, grenade 0.25, cannon ball 0.2, Klodovik 0.1, plasma and zap 1;
+    /// `docs/re/projectile-classes.md` section 5.1). A direct hit never comes this way (the
+    /// player is no collider a projectile can touch: [`PlaySession::update`] finds a shot that
+    /// reaches the hull, and ends it there).
+    fn hurt_player_with_explosions(&mut self) {
         let points = self.player_hull().blast_points();
-        let explosions: Vec<Explosion> = self
-            .last_explosions
-            .iter()
-            .copied()
-            .filter(|e| e.owner == PLAYER_TARGET)
-            .collect();
+        let explosions: Vec<Explosion> = self.last_explosions.clone();
         for explosion in explosions {
-            let [first, rest @ ..] = points;
-            let point = rest.into_iter().fold(first, |best, p| {
-                if (p - explosion.position).length() < (best - explosion.position).length() {
-                    p
-                } else {
-                    best
-                }
-            });
-            let distance = (point - explosion.position).length();
+            let own = explosion.owner == PLAYER_TARGET;
+            let reached = points
+                .into_iter()
+                .map(|p| ((p - explosion.position).length(), p))
+                .filter(|&(distance, _)| {
+                    distance < explosion.damage_hotspot + explosion.damage_falloff
+                        || distance <= explosion.damage_hotspot
+                })
+                .filter(|&(_, p)| self.blast_reaches(explosion.position, p))
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            let Some((distance, point)) = reached else {
+                continue;
+            };
+            let multiplier = if own {
+                explosion.range_damage_owner_multiplier
+            } else {
+                1.0
+            };
             let amount = projectile::area_damage_at(
                 distance,
                 explosion.damage_hotspot,
                 explosion.damage_falloff,
                 explosion.area_damage,
-            ) * explosion.range_damage_owner_multiplier;
+            ) * multiplier;
             if amount > 0.0 {
                 self.apply_damage_to_player(Damage {
                     amount,
                     damage_type: explosion.damage_type,
-                    dealer: Dealer::Puppet(PLAYER_TARGET),
+                    dealer: Dealer::Puppet(explosion.owner),
                     direction: (point - explosion.position)
                         .try_normalize()
                         .unwrap_or(Vec3::ZERO),
@@ -1160,6 +1173,64 @@ impl PlaySession {
                 });
             }
         }
+    }
+
+    /// Whether a ray of range damage from `centre` gets to `to`: nothing solid but characters in
+    /// the way.
+    fn blast_reaches(&self, centre: Vec3, to: Vec3) -> bool {
+        let delta = to - centre;
+        let distance = delta.length();
+        let Some(ray) = Ray::new(centre, delta).filter(|_| distance > 1e-3) else {
+            return true;
+        };
+        self.physics
+            .raycast(&ray, distance, &crate::free_body::solid_filter())
+            .is_none()
+    }
+
+    /// T09-142: the level's killers against the player and the puppets, then the freezing zones
+    /// against the player (`crate::hazards`). A flying (debug) camera is no player to them.
+    fn step_hazards(&mut self, dt: f32) {
+        let player = (self.mode == Mode::Walk && self.vitals.is_alive() && dt > 0.0)
+            .then(|| self.player_hull());
+        let hits = self.gameplay.step_killers(player, dt);
+        if hits.puppets_killed > 0 && self.gameplay.sync_deaths() > 0 {
+            self.physics.set_dynamic(self.gameplay.colliders());
+        }
+        let Some(hull) = player else {
+            return;
+        };
+        let at = hull.feet;
+        let deaths = self.deaths;
+        for (amount, damage_type) in hits.player {
+            self.apply_damage_to_player(Damage {
+                amount,
+                damage_type,
+                dealer: Dealer::World,
+                direction: Vec3::ZERO,
+                point: at,
+            });
+            // A death ends it: what is left does not follow the player to its respawn.
+            if self.deaths != deaths {
+                return;
+            }
+        }
+        let cold = self.gameplay.player_is_freezing(&hull);
+        if self.freezing.step(cold, dt) {
+            self.apply_damage_to_player(Damage {
+                amount: 1.0,
+                damage_type: DamageType::Cold,
+                dealer: Dealer::World,
+                direction: Vec3::ZERO,
+                point: at,
+            });
+        }
+    }
+
+    /// How frozen the player is, from 0 to 1 (`crate::hazards`).
+    #[must_use]
+    pub fn freezing_ratio(&self) -> f32 {
+        self.freezing.ratio()
     }
 
     /// The Serious Bomb goes off (T09-015, `CSeriousBombWeaponEntity::Explode`, run when the weapon
@@ -1261,6 +1332,7 @@ impl PlaySession {
                 (p.start_health, p.start_armor)
             });
         self.vitals = PlayerVitals::spawn(start_health, start_armor);
+        self.freezing = crate::hazards::Freezing::default();
         self.exit_armed = false;
     }
 

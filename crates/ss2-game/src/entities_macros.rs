@@ -411,6 +411,15 @@ impl MacroHost for WorldHost<'_> {
                     let toucher = crate::triggers::Toucher::player(probe, &hull);
                     return Some(MacroValue::Bool(area?.touches(&toucher)));
                 }
+                // T09-142: a puppet too is probed with its bounding box, here its hull's.
+                if let Some(puppet) = self.world.puppet(probe) {
+                    let toucher =
+                        crate::triggers::Toucher::puppet(probe, &puppet.hull, puppet.position);
+                    if let Some(inside) = self.world.locator_has_puppet(target_id, probe) {
+                        return Some(MacroValue::Bool(inside));
+                    }
+                    return Some(MacroValue::Bool(area?.touches(&toucher)));
+                }
                 if let Some(inside) = self.world.locator_is_inside(target_id, pos) {
                     return Some(MacroValue::Bool(inside));
                 }

@@ -52,7 +52,8 @@
 //! capsule, turned with the detector). The original's touch is a contact between that hull and the
 //! toucher's: the player is tested with its own hull ([`crate::player_hull`], a capsule 1 m across
 //! standing on the feet), so a volume that starts above the ground is entered by walking under
-//! it. A puppet is still tested as the one point of its placement (**simplification**).
+//! it. A puppet is tested with its model's hull ([`Toucher::puppet`]; a hull wider than it is
+//! tall is a ball of its radius round its middle, **simplification**).
 
 use std::collections::BTreeMap;
 
@@ -88,6 +89,22 @@ impl Toucher {
             axis: (at, at),
             radius: 0.0,
             is_player,
+        }
+    }
+
+    /// A puppet's hull: the upright capsule `hull` on a puppet whose feet are at `feet`.
+    #[must_use]
+    pub fn puppet(entity: EntityId, hull: &crate::hull::Hull, feet: Vec3) -> Self {
+        let middle = (hull.bottom + hull.top) * 0.5;
+        let half = ((hull.top - hull.bottom) * 0.5 - hull.radius).max(0.0);
+        Self {
+            entity,
+            axis: (
+                feet + Vec3::Y * (middle - half),
+                feet + Vec3::Y * (middle + half),
+            ),
+            radius: hull.radius.max(0.0),
+            is_player: false,
         }
     }
 
@@ -610,7 +627,8 @@ impl TriggerRouter {
 
     /// One tick: advance the clock by `dt` seconds at `tick_hz` ticks per second, test every
     /// normal-mode area's entry against every one of `touchers` — [`Toucher`]s, in
-    /// the order given — skipping a non-player toucher entirely on a `players_only` area (module
+    /// the order given — and every custom-mode area against those registered with it
+    /// (`"CustomDetection"`), skipping a non-player toucher entirely on a `players_only` area (module
     /// docs), raise `"Activated"` and a [`GameEvent::Trigger`] (with `source` the toucher that
     /// actually activated it) for each newly-activated one, then deliver everything due
     /// (including any delayed send scheduled earlier, module docs on determinism).
@@ -625,10 +643,27 @@ impl TriggerRouter {
         for (&id, area) in &mut self.areas {
             for &toucher in touchers {
                 let toucher: Toucher = toucher.into();
+                // T09-142: a custom-mode area is touched by the entities a script registered
+                // with it, whatever `ep_bPlayersOnly` says, each once.
+                if area.custom {
+                    if area.registered.contains(&toucher.entity)
+                        && area.touches(&toucher)
+                        && touch_custom(area, toucher.entity)
+                    {
+                        self.bus.emit(
+                            GameEvent::Named {
+                                name: "CustomDetection".to_string(),
+                                object: Some(id),
+                            },
+                            Audience::Local,
+                        );
+                    }
+                    continue;
+                }
                 if area.players_only && !toucher.is_player {
                     continue;
                 }
-                let inside = !area.custom && area.touches(&toucher);
+                let inside = area.touches(&toucher);
                 let toucher = toucher.entity;
                 if enter(area, inside, Some(toucher)) {
                     newly_activated += 1;
@@ -664,6 +699,52 @@ mod tests {
 
     fn eid(i: u32) -> EntityId {
         EntityId::new(i, 0)
+    }
+
+    #[test]
+    fn a_custom_area_detects_a_registered_toucher_that_walks_in_once() {
+        let mut router = TriggerRouter::new();
+        let mut area = TriggerArea::new(Vec3::ZERO, 2.0);
+        area.custom = true;
+        area.players_only = true;
+        router.add_area(eid(9), area);
+        let named = |report: &TriggerTickReport| {
+            report
+                .delivered
+                .iter()
+                .filter(|e| matches!(e, GameEvent::Named { name, .. } if name == "CustomDetection"))
+                .count()
+        };
+        let inside = [(eid(1), Vec3::ZERO, false)];
+        assert_eq!(named(&router.think(0.1, 60, &inside)), 0, "not registered");
+        router.register_custom(eid(9), eid(1));
+        let outside = [(eid(1), Vec3::new(9.0, 0.0, 0.0), false)];
+        assert_eq!(named(&router.think(0.1, 60, &outside)), 0);
+        assert_eq!(named(&router.think(0.1, 60, &inside)), 1);
+        assert_eq!(named(&router.think(0.1, 60, &inside)), 0, "removed");
+        assert_eq!(router.area(eid(9)).unwrap().last_activator, Some(eid(1)));
+    }
+
+    #[test]
+    fn a_puppet_enters_an_area_with_its_hull_not_only_its_feet() {
+        // A ball of 1 m round a point 2.5 m up.
+        let mut area = TriggerArea::new(Vec3::new(0.0, 2.5, 0.0), 1.0);
+        let hull = crate::hull::Hull {
+            radius: 0.5,
+            bottom: 0.0,
+            top: 2.0,
+        };
+        assert!(!area.contains(Vec3::ZERO));
+        assert!(area.touches(&Toucher::puppet(eid(1), &hull, Vec3::ZERO)));
+        assert!(!area.touches(&Toucher::puppet(eid(1), &hull, Vec3::new(2.0, 0.0, 0.0))));
+        // A hull wider than tall reaches sideways by its radius.
+        let wide = crate::hull::Hull {
+            radius: 1.4,
+            bottom: 0.0,
+            top: 2.0,
+        };
+        area = TriggerArea::new(Vec3::new(2.3, 1.0, 0.0), 1.0);
+        assert!(area.touches(&Toucher::puppet(eid(1), &wide, Vec3::ZERO)));
     }
 
     // ---- pure trigger-area logic -----------------------------------------------------------

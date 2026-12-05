@@ -958,11 +958,33 @@ impl GameplayWorld {
             return;
         };
         let Some(i) = self.runtime_index(spawner) else {
+            // T09-142: a spawner with no procedure running (`SpawnOne`, a death spawner) counts
+            // its picks as any other does.
+            self.count_pick_without_procedure(spawner);
             return;
         };
         let limit_type = self.spawners[i].limit_type;
         self.count_one_gone(spawner, ["OnePicked", "GroupPicked", "AllPicked"]);
         self.wake_first_waiting(limit_type);
+    }
+
+    /// [`Self::count_one_gone`] of a pick for a spawner no script has started: its counter is kept
+    /// aside, its group and total are its record's.
+    fn count_pick_without_procedure(&mut self, spawner: EntityId) {
+        let Some(setup) = self.spawner_setups.get(&spawner) else {
+            return;
+        };
+        let (total, group) = (setup.ct_total.max(1) as u32, setup.ct_group.max(1) as u32);
+        let picked = self.picked_without_procedure.entry(spawner).or_insert(0);
+        *picked += 1;
+        let picked = *picked;
+        self.raise_spawner_event("OnePicked", spawner);
+        if picked.is_multiple_of(group) {
+            self.raise_spawner_event("GroupPicked", spawner);
+        }
+        if picked >= total {
+            self.raise_spawner_event("AllPicked", spawner);
+        }
     }
 
     /// The counting of `OnSpawneeKilled`/`OnSpawneePicked` (section 4): the counter and the three

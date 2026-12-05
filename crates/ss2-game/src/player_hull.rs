@@ -6,8 +6,9 @@
 //! original's touches (items, detector areas) are contacts between that hull and the other
 //! entity's, never a test of one point of the player.
 //!
-//! **Not the walker's capsule**: [`ss2_physics::controller::WalkConfig`] moves the player through
-//! the level with its own, still provisional, size; only the tests here use the data's.
+//! The walker ([`ss2_physics::controller::WalkConfig::PROVISIONAL`]) moves the player through
+//! the level with the same radius and crouched height; standing it is 0.1 m shorter (its docs say
+//! why).
 //!
 //! Sim-safe: plain arithmetic.
 
