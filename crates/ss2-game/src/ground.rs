@@ -32,11 +32,29 @@
 //!   degrees, a **stand-in**: the record's slope is only for jumping) that rises more than that
 //!   allowance above the feet is a wall or a decoration (a trunk, a rock, the rim of a bank), and
 //!   the probe sees through it: climbing it step after step would walk a puppet up a wall.
-//! - **A step above the limit.** What the puppet's hull ([`crate::hull`]) runs into above its
-//!   step-up height stops it: the move is swept with the hull's capsule (the size comes from the
-//!   puppet's model), stops short of the wall by the hull's radius and slides along it. A puppet
-//!   that is not given a hull ([`Ground::resolve_with`] with `None`) walks through walls; the
-//!   floor rules above still hold.
+//! - **What the legs climb: the auto-jump** (T09-134, read in the decompiled game code,
+//!   `CLeggedPuppetEntity::AutoJump` and the contact handler that feeds it; the constants it lost
+//!   were read from the game module's data). The original has **no step-up**: the record's
+//!   `ma_fStepUpHeight2` is only the path service's gate on a link. A legged puppet's rigid body
+//!   rides over what its round bottom rides ([`hull::RIDE`]); a face of the static level higher
+//!   than that, met while it walks on the ground, is climbed only by a jump: three rays from its
+//!   feet (up as high as its full jump, `jump^2 / 2g`, 1.67 m for the retail 10 m/s in a gravity
+//!   of 30; towards the face 1.5 times as far as the face; down as far again) must find room,
+//!   and a top no steeper than its jump slope, or nothing (a drop beyond: a full jump). Its speed
+//!   reaches that top times 1.1, at most the full jump; a second auto-jump waits 1 s; a prop is
+//!   never jumped onto. So a crate, a rock or a step up to the jump's height is climbed by a hop,
+//!   a fence or a wall thinner than about half the puppet's radius (the ray down lands beyond it,
+//!   on the puppet's own floor) and anything taller than the jump hold it. The shipped demos show
+//!   the same: every rise onto something is a ballistic hop (`ss2-app`'s `demo_climbs` test).
+//!   [`Limits::climb`] is that height; [`Ground::jumps`] counts the jumps.
+//! - **A step above the limit.** What the puppet's hull ([`crate::hull`]) runs into stops it: the
+//!   move is swept with the hull's capsule (the size comes from the puppet's model, at its
+//!   stretch), its upper band above the climb height and its lower band from [`hull::RIDE`] up,
+//!   stops short of the wall by the hull's radius and slides along it, unless the auto-jump takes
+//!   the puppet up. A jump's way up is swept too (a ceiling stops it), and a step in the air that
+//!   would leave the hull inside a wall goes straight up or down instead. A puppet that is not
+//!   given a hull ([`Ground::resolve_with`] with `None`) walks through walls; the floor rules
+//!   above still hold.
 //! - **A ledge.** A drop deeper than the stairs' allowance is a fall: the puppet goes on with its
 //!   move, gravity ([`crate::entities::GameplayWorld::set_gravity`], the level's own) pulls it and it
 //!   lands on the floor it reaches ([`Ground::last_fall`] keeps the height it fell). A puppet
@@ -47,7 +65,12 @@
 //! - **Not touched**: fliers and aircraft (the air medium), fixed mounts, and a puppet that
 //!   nothing knows a floor for (it keeps the height it has, as before this module).
 //!
-//! **Stand-ins, labelled**: the climbable slope (45 degrees), the stairs' drop allowance; a floor is
+//! **Stand-ins, labelled**: the climbable slope (45 degrees), the stairs' drop allowance, what the
+//! hull rides over without a jump ([`hull::RIDE`]), the auto-jump's rays starting 2 cm over the
+//! feet and the ray down reaching 2 cm under them (the original's start at the puppet's origin and
+//! end at its height: whether the floor right there is met decides between holding a puppet at a
+//! thin fence and a full jump over it; taken as met), the retry delay of a failed jump test
+//! ([`CLIMB_RETRY`]), the solver's push out of a wall; a floor is
 //! the static world only (a platform or a door under a puppet is not one, T07-056 carries riders);
 //! the air control of a fall (the horizontal move goes on while it falls); no pose or animation for
 //! a fall (the animation intent is the run or the idle of the horizontal speed). The walls are
@@ -108,12 +131,20 @@ impl<'a> Walls<'a> {
 /// What the puppet's record says about heights.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Limits {
-    /// `ma_fStepUpHeight2`: the highest step climbed.
+    /// `ma_fStepUpHeight2`: the highest step of a link of the mesh the navigation sends the
+    /// puppet up (the path service's gate, [`crate::navigation`]); the floor under a moved
+    /// puppet is looked for from this high over its feet. What the puppet's legs climb is
+    /// [`Self::climb`] (T09-134).
     pub step_up: f32,
     /// `ma_fStepDownHeight`: the deepest drop the navigation sends the puppet down.
     pub step_down: f32,
     /// `ma_fAllowedFallHeight`: the drop that costs nothing.
     pub fall: f32,
+    /// `lpbp_fJumpUpVelocity` (times the jump multiplier, 1 here): the vertical speed of the
+    /// auto-jump at its fullest, metres per second.
+    pub jump: f32,
+    /// The cosine of `lpbp_fMaxValidSlopeForJump`: the steepest surface the auto-jump lands on.
+    pub jump_slope_cos: f32,
 }
 
 impl Limits {
@@ -121,6 +152,15 @@ impl Limits {
     #[must_use]
     pub fn walk_off(&self) -> f32 {
         self.step_down.max(self.fall).clamp(0.0, SEARCH_DEPTH)
+    }
+
+    /// The highest the puppet climbs under gravity `gravity` (m/s2): the top of its full
+    /// auto-jump, `jump^2 / (2 g)` (1.67 m for the retail 10 m/s and 30 m/s2).
+    #[must_use]
+    pub fn climb(&self, gravity: f32) -> f32 {
+        let g = gravity.max(1.0);
+        let jump = self.jump.max(0.0);
+        (jump * jump / (2.0 * g)).min(SEARCH_DEPTH)
     }
 }
 
@@ -132,9 +172,32 @@ impl Default for Limits {
             step_up: crate::navigation::DEFAULT_STEP_UP,
             step_down: crate::navigation::DEFAULT_STEP_DOWN,
             fall: DEFAULT_FALL_HEIGHT,
+            jump: crate::motion::DEFAULT_JUMP_SPEED,
+            jump_slope_cos: DEFAULT_JUMP_SLOPE_COS,
         }
     }
 }
+
+/// The cosine of the jump slope of a puppet without a record (60 degrees).
+pub const DEFAULT_JUMP_SLOPE_COS: f32 = 0.5;
+/// The auto-jump's look ahead: the top it lands on is looked for this many times the distance of
+/// the face it touched, beyond the puppet's feet (read: 1.5).
+pub const JUMP_LOOK_AHEAD: f32 = 1.5;
+/// The auto-jump's speed is the one that reaches the top found, times this (read: 1.1), at most
+/// the full jump.
+pub const JUMP_OVERSHOOT: f32 = 1.1;
+/// A top less than this above the feet is not jumped onto, metres (read: 0.01).
+pub const JUMP_LEAST: f32 = 0.01;
+/// Seconds after a jump before the next auto-jump (read: the wall touched is forgotten for 1 s).
+pub const JUMP_COOLDOWN: f32 = 1.0;
+/// Seconds a puppet whose auto-jump test failed waits before it tests again (**stand-in**, a
+/// cost bound: the original tests every step it touches the wall).
+pub const CLIMB_RETRY: f32 = 0.25;
+/// The auto-jump's rays start this far over the feet and the ray down goes this much further than
+/// the jump's height, metres (**stand-in**: the original's rays start at the puppet's origin, its
+/// feet, and the ray down ends at their height, so the ground the puppet stands on is found when
+/// it lies beyond a thin fence; a ray from exactly the floor may or may not meet it).
+const JUMP_RAY_LIFT: f32 = 0.02;
 
 /// The gravity of the retail levels, metres per second squared (`(0, -30, 0)`, `wld-root.md`).
 pub const DEFAULT_GRAVITY: f32 = 30.0;
@@ -176,6 +239,22 @@ pub enum Refusal {
     Ledge,
     /// No floor in reach where the collision has one under the puppet's feet.
     Hole,
+}
+
+/// Why the auto-jump did not take a puppet over the face it walked into (diagnostics, T09-134).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoClimb {
+    /// The face is not the level's static collision (a prop, a door, a field).
+    NotStatic,
+    /// Something over the puppet is lower than the jump.
+    Ceiling,
+    /// The face is taller than the jump.
+    TooTall,
+    /// No top beyond the face higher than the feet (a fence or a wall thinner than the look
+    /// ahead, with the ground the puppet stands on beyond it).
+    NoTop,
+    /// The top is steeper than the jump slope.
+    Steep,
 }
 
 /// What the world offers one resolve: the level's collision, the mesh and the gravity.
@@ -285,6 +364,14 @@ pub struct Ground {
     cause: Option<Refusal>,
     /// The horizontal normal of the wall the last move met, when it met one.
     block: Option<Vec3>,
+    /// Seconds since the last auto-jump.
+    since_jump: f32,
+    /// Seconds before a failed auto-jump test is tried again.
+    climb_wait: f32,
+    /// How many auto-jumps the puppet made (diagnostics).
+    jumps: u32,
+    /// Why the last auto-jump test failed (diagnostics).
+    no_climb: Option<NoClimb>,
 }
 
 impl Default for Ground {
@@ -297,6 +384,10 @@ impl Default for Ground {
             refused: 0,
             cause: None,
             block: None,
+            since_jump: JUMP_COOLDOWN,
+            climb_wait: 0.0,
+            jumps: 0,
+            no_climb: None,
         }
     }
 }
@@ -332,6 +423,18 @@ impl Ground {
     #[must_use]
     pub fn last_refusal(&self) -> Option<Refusal> {
         self.cause
+    }
+
+    /// How many auto-jumps the puppet made so far (diagnostics, T09-134).
+    #[must_use]
+    pub fn jumps(&self) -> u32 {
+        self.jumps
+    }
+
+    /// Why the last auto-jump test failed, if one did (diagnostics, T09-134).
+    #[must_use]
+    pub fn last_no_climb(&self) -> Option<NoClimb> {
+        self.no_climb
     }
 
     /// How many moves a wall or an edge refused so far.
@@ -392,6 +495,10 @@ impl Ground {
         dt: f32,
     ) -> Vec3 {
         self.block = None;
+        if dt.is_finite() && dt > 0.0 {
+            self.since_jump = (self.since_jump + dt).min(JUMP_COOLDOWN);
+            self.climb_wait = (self.climb_wait - dt).max(0.0);
+        }
         let mut flat = Vec3::new(to.x - from.x, 0.0, to.z - from.z);
         if !flat.is_finite() {
             return from;
@@ -407,19 +514,56 @@ impl Ground {
         }
         if moved && let Some(Walls { hull, statics }) = walls {
             flat = self.clip(env, hull, statics, limits, from, flat);
-            if standing && flat.length() <= MOVE_EPSILON {
+            if matches!(self.footing, Footing::Standing(_)) && flat.length() <= MOVE_EPSILON {
                 // Stopped dead by a wall: it stands where it is.
                 return from;
             }
         }
         let target = Vec3::new(from.x + flat.x, from.y, from.z + flat.z);
         match self.footing {
-            Footing::Falling { speed, peak } => self.fall(env, from, target, speed, peak, dt),
+            Footing::Falling { speed, peak } => {
+                let before = *self;
+                let landed = self.fall(env, from, target, speed, peak, dt);
+                // A step in the air that would put the hull inside a wall (a jump over the low part
+                // of a face into a niche under a higher one, a fall past a ledge's lip) goes
+                // straight up or down instead (**stand-in** for the solver pushing the body out).
+                let overlaps = |at: Vec3| {
+                    walls.is_some_and(|w| {
+                        hull::overlaps(
+                            env.physics,
+                            w.hull,
+                            limits.climb(env.gravity),
+                            hull::MIN_BAND,
+                            at,
+                            0.02,
+                        ) == Some(true)
+                    })
+                };
+                let inside = moved
+                    && (landed.x != from.x || landed.z != from.z)
+                    && overlaps(landed)
+                    && !overlaps(from);
+                if inside {
+                    *self = before;
+                    let below = Vec3::new(from.x, target.y, from.z);
+                    self.fall(env, from, below, speed, peak, dt)
+                } else if let (Some(w), Footing::Falling { peak, .. }) = (walls, self.footing)
+                    && landed.y > from.y
+                {
+                    // Going up (a jump): the hull stops under what is over it.
+                    self.rise_under(env, w.hull, limits, from, landed, peak)
+                } else {
+                    landed
+                }
+            }
             Footing::Standing(_) | Footing::Unknown => self.walk(env, limits, from, target, dt),
         }
     }
 
-    /// `flat`, the move the mover asked for, after the level's walls.
+    /// `flat`, the move the mover asked for, after the level's walls: the hull's upper band, then
+    /// its lower band along what is left; a face of the static level that a standing puppet
+    /// touches is climbed by the auto-jump when the original's would ([`Self::auto_jump`]),
+    /// else it is a wall.
     fn clip<S: SpatialQuery + ?Sized>(
         &mut self,
         env: &GroundEnv<'_, S>,
@@ -429,13 +573,110 @@ impl Ground {
         from: Vec3,
         flat: Vec3,
     ) -> Vec3 {
-        let swept = hull::slide(env.physics, hull, limits.step_up, from, flat, statics);
-        if swept.blocked {
-            self.refused += 1;
-            self.cause = Some(Refusal::Wall);
-            self.block = swept.normal;
+        let climb = limits.climb(env.gravity);
+        let upper = hull::slide(env.physics, hull, climb, from, flat, statics);
+        let lower = hull::slide_low(env.physics, hull, climb, from, upper.delta, statics);
+        if !upper.blocked && !lower.blocked {
+            return lower.delta;
         }
-        swept.delta
+        if matches!(self.footing, Footing::Standing(_))
+            && self.since_jump >= JUMP_COOLDOWN
+            && self.climb_wait <= 0.0
+        {
+            // The face touched: the lower band's, else the upper one's; only the static level
+            // (the original's auto-jump leaves props alone).
+            let touched = [lower, upper].into_iter().find(|s| s.blocked);
+            if touched.is_some_and(|s| !s.contact_static) {
+                self.no_climb = Some(NoClimb::NotStatic);
+            }
+            if let Some(contact) = touched.filter(|s| s.contact_static).and_then(|s| s.contact) {
+                match self.auto_jump(env, limits, from, flat, contact) {
+                    Ok(speed) => {
+                        self.footing = Footing::Falling {
+                            speed,
+                            peak: from.y,
+                        };
+                        self.since_jump = 0.0;
+                        self.jumps += 1;
+                        return lower.delta;
+                    }
+                    Err(why) => {
+                        self.no_climb = why;
+                        self.climb_wait = CLIMB_RETRY;
+                    }
+                }
+            }
+        }
+        self.refused += 1;
+        self.cause = Some(Refusal::Wall);
+        self.block = if upper.blocked {
+            upper.normal
+        } else {
+            lower.normal
+        };
+        lower.delta
+    }
+
+    /// The original's auto-jump (T09-134, read in the decompiled game code): a standing puppet
+    /// that walks into a face of the level it touched at `contact` jumps when a ray straight up
+    /// from its feet as long as its full jump's height, a ray from there towards the face
+    /// [`JUMP_LOOK_AHEAD`] times as far as the face, and a ray down from there as long as the
+    /// jump's height find: nothing, nothing, and either nothing (a full jump: the ground beyond is
+    /// lower) or a top no steeper than its jump slope at least [`JUMP_LEAST`] over its feet (a
+    /// jump that reaches that top, times [`JUMP_OVERSHOOT`]). A wall taller than the jump, a
+    /// ceiling over the puppet, a fence thinner than about half the puppet's radius (the ray down
+    /// lands beyond it, on the ground the puppet stands on) give no jump. Returns the speed of the
+    /// jump.
+    fn auto_jump<S: SpatialQuery + ?Sized>(
+        &self,
+        env: &GroundEnv<'_, S>,
+        limits: &Limits,
+        from: Vec3,
+        flat: Vec3,
+        contact: Vec3,
+    ) -> Result<f32, Option<NoClimb>> {
+        let towards = Vec3::new(contact.x - from.x, 0.0, contact.z - from.z);
+        let distance = towards.length();
+        let direction = towards.try_normalize().ok_or(None)?;
+        // The face is ahead of the move.
+        if flat.try_normalize().ok_or(None)?.dot(direction) < JUMP_LEAST || limits.jump <= 0.0 {
+            return Err(None);
+        }
+        let height = limits.climb(env.gravity);
+        let gravity = env.gravity.max(1.0);
+        let filter = QueryFilter {
+            mask: ss2_physics::spatial::Layers(!hull::PUPPET_LAYER.0),
+            ..QueryFilter::default()
+        };
+        let feet = from + Vec3::Y * JUMP_RAY_LIFT;
+        let clear = |origin: Vec3, direction: Vec3, length: f32| {
+            Ray::new(origin, direction)
+                .is_none_or(|ray| env.physics.raycast(&ray, length, &filter).is_none())
+        };
+        if !clear(feet, Vec3::Y, height) {
+            return Err(Some(NoClimb::Ceiling));
+        }
+        let up = feet + Vec3::Y * height;
+        let reach = distance * JUMP_LOOK_AHEAD;
+        if !clear(up, direction, reach) {
+            return Err(Some(NoClimb::TooTall));
+        }
+        let over = up + direction * reach;
+        let Some(hit) = Ray::new(over, Vec3::NEG_Y).and_then(|ray| {
+            env.physics
+                .raycast(&ray, height + 2.0 * JUMP_RAY_LIFT, &filter)
+        }) else {
+            return Ok(limits.jump);
+        };
+        if hit.normal.y < limits.jump_slope_cos {
+            return Err(Some(NoClimb::Steep));
+        }
+        let top = (height + JUMP_RAY_LIFT - hit.distance).clamp(0.0, height);
+        if top < JUMP_LEAST {
+            return Err(Some(NoClimb::NoTop));
+        }
+        let share = ((2.0 * gravity * top).sqrt() / limits.jump * JUMP_OVERSHOOT).clamp(0.0, 1.0);
+        Ok(limits.jump * share)
     }
 
     /// A move of a puppet on the ground or of one that has no floor yet.
@@ -490,6 +731,45 @@ impl Ground {
             peak: from.y,
         };
         self.fall(env, from, target, 0.0, from.y, dt)
+    }
+
+    /// A puppet rising from `from` to `to` (a jump) with `hull`: the move up is swept with the
+    /// hull's upper capsule and stops under a ceiling, where the jump's speed is lost.
+    fn rise_under<S: SpatialQuery + ?Sized>(
+        &mut self,
+        env: &GroundEnv<'_, S>,
+        hull: &Hull,
+        limits: &Limits,
+        from: Vec3,
+        to: Vec3,
+        peak: f32,
+    ) -> Vec3 {
+        let (centre, half_height, radius) = hull.probe(
+            Vec3::new(to.x, from.y, to.z),
+            limits.climb(env.gravity),
+            f32::MAX,
+        );
+        let up = to.y - from.y;
+        let filter = QueryFilter {
+            mask: ss2_physics::spatial::Layers(!hull::PUPPET_LAYER.0),
+            ..QueryFilter::default()
+        };
+        let cast = env.physics.shapecast(
+            &ss2_physics::query::Shape::Capsule {
+                half_height,
+                radius,
+            },
+            centre,
+            Vec3::Y * up,
+            &filter,
+        );
+        match cast {
+            Ok(Some(hit)) if !hit.started_overlapping && hit.normal.y < -0.5 => {
+                self.footing = Footing::Falling { speed: 0.0, peak };
+                Vec3::new(to.x, from.y + (hit.distance - hull::SKIN).max(0.0), to.z)
+            }
+            _ => to,
+        }
     }
 
     /// One tick of a fall: gravity, then the floor the puppet reaches, if any.

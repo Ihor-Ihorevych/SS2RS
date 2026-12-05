@@ -75,6 +75,7 @@ const HULL: Hull = Hull {
     radius: 0.5,
     bottom: 0.0,
     top: 2.0,
+    reach: 0.5,
 };
 const STEP: f32 = 0.5;
 
@@ -155,11 +156,13 @@ fn a_doorway_narrower_than_the_hull_stops_it_and_a_slimmer_puppet_goes_through()
         radius: 0.7,
         bottom: 0.0,
         top: 3.0,
+        reach: 0.7,
     };
     let narrow = Hull {
         radius: 0.4,
         bottom: 0.0,
         top: 1.8,
+        reach: 0.4,
     };
     let ahead = Vec3::new(9.0, 0.0, 0.0);
     let out = walk(&world, &wide, Vec3::ZERO, ahead);
@@ -320,6 +323,7 @@ fn a_hull_probe_stays_inside_its_band() {
         radius: 0.7,
         bottom: 0.0,
         top: 3.0,
+        reach: 0.7,
     };
     let (centre, half, radius) = kleer.probe(Vec3::ZERO, 2.0, f32::MAX);
     assert!((centre.y - (1.55 + 3.0) * 0.5).abs() < 1e-4, "{centre:?}");
@@ -329,6 +333,7 @@ fn a_hull_probe_stays_inside_its_band() {
         radius: 1.34,
         bottom: 0.0,
         top: 2.0,
+        reach: 1.34,
     };
     let (centre, _, radius) = lizard.probe(Vec3::ZERO, 2.0, f32::MAX);
     assert!(radius <= 0.5 + 1e-4, "{radius}");
@@ -336,4 +341,92 @@ fn a_hull_probe_stays_inside_its_band() {
         centre.y - radius >= 1.0,
         "the capsule dips under its band: {centre:?}"
     );
+}
+
+#[test]
+fn the_lower_band_meets_a_kerb_the_upper_one_passes_and_lets_a_ramp_and_a_low_rim_by() {
+    // A 0.5 m kerb: under the upper band (it starts at half the 2 m hull), in the lower one.
+    let mut level = Boxes::default();
+    level.block(Vec3::new(5.0, -1.0, -20.0), Vec3::new(6.0, 0.5, 20.0));
+    let world = level.world();
+    assert!(!walk(&world, &HULL, Vec3::ZERO, Vec3::new(8.0, 0.0, 0.0)).blocked);
+    let low = slide_low(
+        &world,
+        &HULL,
+        2.0,
+        Vec3::ZERO,
+        Vec3::new(8.0, 0.0, 0.0),
+        true,
+    );
+    assert!(low.blocked, "{low:?}");
+    // The lower band is at most half its height round (0.45 m here).
+    assert!((low.delta.x - (5.0 - 0.45)).abs() < 0.02, "{low:?}");
+    assert!(low.contact_static);
+    let contact = low.contact.unwrap();
+    assert!((contact.x - 5.0).abs() < 0.02, "{contact:?}");
+    // A 0.05 m rim: under the lower band, the floor's.
+    let mut level = Boxes::default();
+    level.block(Vec3::new(5.0, -1.0, -20.0), Vec3::new(6.0, 0.05, 20.0));
+    let world = level.world();
+    assert!(
+        !slide_low(
+            &world,
+            &HULL,
+            2.0,
+            Vec3::ZERO,
+            Vec3::new(8.0, 0.0, 0.0),
+            true
+        )
+        .blocked
+    );
+    // A 30 degree ramp: walkable, not a face.
+    let mut level = Boxes::default();
+    let rise = 10.0 * 30.0_f32.to_radians().tan();
+    level.quad(
+        Vec3::new(2.0, 0.0, -20.0),
+        Vec3::new(2.0, 0.0, 20.0),
+        Vec3::new(12.0, rise, 20.0),
+        Vec3::new(12.0, rise, -20.0),
+    );
+    let world = level.world();
+    assert!(
+        !slide_low(
+            &world,
+            &HULL,
+            2.0,
+            Vec3::ZERO,
+            Vec3::new(3.0, 0.0, 0.0),
+            true
+        )
+        .blocked
+    );
+}
+
+#[test]
+fn a_long_body_meets_a_wall_with_its_front() {
+    let mut level = Boxes::default();
+    level.block(Vec3::new(5.0, -1.0, -20.0), Vec3::new(6.0, 4.0, 20.0));
+    let world = level.world();
+    let long = Hull { reach: 1.5, ..HULL };
+    let out = walk(&world, &long, Vec3::ZERO, Vec3::new(8.0, 0.0, 0.0));
+    assert!(out.blocked);
+    assert!((out.delta.x - (5.0 - 1.5)).abs() < 0.02, "{out:?}");
+    // Its width passes a gap a round hull of its length would not: a 1.2 m doorway.
+    let mut level = Boxes::default();
+    level.block(Vec3::new(5.0, -1.0, -20.0), Vec3::new(6.0, 4.0, -0.6));
+    level.block(Vec3::new(5.0, -1.0, 0.6), Vec3::new(6.0, 4.0, 20.0));
+    let world = level.world();
+    let out = walk(&world, &long, Vec3::ZERO, Vec3::new(8.0, 0.0, 0.0));
+    assert!(!out.blocked, "{out:?}");
+}
+
+#[test]
+fn a_hull_scales_with_the_puppets_stretch() {
+    let big = HULL.scaled(2.0);
+    assert_eq!(
+        (big.radius, big.bottom, big.top, big.reach),
+        (1.0, 0.0, 4.0, 1.0)
+    );
+    assert_eq!(HULL.scaled(0.0), HULL);
+    assert_eq!(HULL.scaled(f32::NAN), HULL);
 }

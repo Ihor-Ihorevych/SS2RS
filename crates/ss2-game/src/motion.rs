@@ -144,7 +144,23 @@ pub struct Motion {
     /// puts no limit); with the step-down height it bounds the ledge a puppet walks off
     /// ([`crate::ground`]).
     pub fall_height: f32,
+    /// `lpbp_fJumpUpVelocity`: the vertical speed of a full jump, metres per second (10, 11 or 15
+    /// in the retail files; [`DEFAULT_JUMP_SPEED`] for a puppet that is not legged). What a puppet
+    /// climbs is what this jump reaches ([`crate::ground`], T09-134).
+    pub jump_speed: f32,
+    /// `lpbp_fMaxValidSlopeForJump`, degrees: the steepest surface a jump starts from or lands on
+    /// (60 or 70 in the retail files).
+    pub jump_slope: f32,
+    /// `pbp_fStretch` (`SPuppetBodyParams.1`): the parameter file's own scale of the model; the
+    /// placed puppet's `en_fStretch` multiplies it (`GetPuppetStretch`, T09-134).
+    pub stretch: f32,
 }
+
+/// `lpbp_fJumpUpVelocity` of a puppet without a legged body record (the human enemies' value:
+/// the player's jumps in the shipped demos leave the ground at 9.6 to 10 m/s).
+pub const DEFAULT_JUMP_SPEED: f32 = 10.0;
+/// `lpbp_fMaxValidSlopeForJump` of a puppet without a legged body record, degrees.
+pub const DEFAULT_JUMP_SLOPE: f32 = 60.0;
 
 fn slot(medium: Medium) -> usize {
     match medium {
@@ -247,13 +263,19 @@ impl Motion {
             }
             _ => return None,
         };
-        let look_cone = root
+        let body = root
             .members
             .iter()
             .filter_map(|m| m.value.as_object())
-            .find(|o| o.class == "SLeggedPuppetBodyParams")
-            .and_then(|b| float(b, "SLeggedPuppetBodyParams", "lpbp_fMaxLookAroundAngleH"))
-            .unwrap_or(0.0);
+            .find(|o| o.class == "SLeggedPuppetBodyParams" || o.class == "SPuppetBodyParams");
+        let legged_body = |name: &str| body.and_then(|b| float(b, "SLeggedPuppetBodyParams", name));
+        let look_cone = legged_body("lpbp_fMaxLookAroundAngleH").unwrap_or(0.0);
+        let jump_speed = legged_body("lpbp_fJumpUpVelocity").unwrap_or(DEFAULT_JUMP_SPEED);
+        let jump_slope = legged_body("lpbp_fMaxValidSlopeForJump").unwrap_or(DEFAULT_JUMP_SLOPE);
+        let stretch = body
+            .and_then(|b| float(b, "SPuppetBodyParams", "1"))
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .unwrap_or(1.0);
         Some(Self {
             model,
             environments,
@@ -264,6 +286,9 @@ impl Motion {
             step_up,
             step_down,
             fall_height,
+            jump_speed,
+            jump_slope,
+            stretch,
         })
     }
 

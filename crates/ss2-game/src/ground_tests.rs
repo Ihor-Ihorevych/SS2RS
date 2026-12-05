@@ -94,6 +94,8 @@ const LIMITS: Limits = Limits {
     step_up: 2.0,
     step_down: 8.0,
     fall: 2.5,
+    jump: 10.0,
+    jump_slope_cos: 0.5,
 };
 
 /// What a walk along +x left behind.
@@ -250,7 +252,9 @@ fn a_puppet_walks_down_a_staircase_and_never_falls() {
 }
 
 #[test]
-fn a_puppet_walks_up_a_staircase_within_its_step_height() {
+fn a_puppet_walks_up_a_staircase_by_its_auto_jumps() {
+    // Risers of 0.3 m are faces the hull meets (above what its round bottom rides over): the
+    // puppet hops up them by the auto-jump, at most one jump a second (T09-134).
     let mut level = Level::default();
     level.floor(0.0, (-20.0, 0.0), (-10.0, 10.0));
     for k in 0..10 {
@@ -260,13 +264,13 @@ fn a_puppet_walks_up_a_staircase_within_its_step_height() {
         );
     }
     level.block(Vec3::new(5.0, -1.0, -10.0), Vec3::new(40.0, 3.0, 10.0));
-    let (_, trace) = walk(
+    let (ground, trace) = walk(
         &level.world(),
         None,
         &LIMITS,
         Vec3::new(-3.0, 0.0, 0.0),
         4.0,
-        5.0,
+        12.0,
     );
     assert!(
         (trace.end().y - 3.0).abs() < 1e-3,
@@ -274,10 +278,37 @@ fn a_puppet_walks_up_a_staircase_within_its_step_height() {
         trace.end()
     );
     assert!(trace.end().x > 10.0, "it walked on: {:?}", trace.end());
+    assert!(ground.jumps() >= 2, "{} jumps", ground.jumps());
+    // Risers of 0.1 m are walked without a jump.
+    let mut level = Level::default();
+    level.floor(0.0, (-20.0, 0.0), (-10.0, 10.0));
+    for k in 0..10 {
+        level.block(
+            Vec3::new(0.3 * k as f32, -1.0, -10.0),
+            Vec3::new(0.3 * (k + 1) as f32, 0.1 * (k + 1) as f32, 10.0),
+        );
+    }
+    level.block(Vec3::new(3.0, -1.0, -10.0), Vec3::new(40.0, 1.0, 10.0));
+    let (ground, trace) = walk(
+        &level.world(),
+        None,
+        &LIMITS,
+        Vec3::new(-3.0, 0.0, 0.0),
+        4.0,
+        3.0,
+    );
+    assert!((trace.end().y - 1.0).abs() < 1e-3, "{:?}", trace.end());
+    assert_eq!(ground.jumps(), 0);
+    assert!(
+        trace
+            .footings
+            .iter()
+            .all(|f| matches!(f, Footing::Standing(_)))
+    );
 }
 
 #[test]
-fn a_step_above_the_limit_stops_the_puppet_and_a_lower_one_does_not() {
+fn a_wall_above_the_jump_stops_the_puppet_and_a_lower_step_is_jumped_onto() {
     let radius = Hull::STAND_IN.radius;
     let mut level = Level::default();
     level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
@@ -314,12 +345,27 @@ fn a_step_above_the_limit_stops_the_puppet_and_a_lower_one_does_not() {
         "on top of the step: {:?}",
         trace.end()
     );
-    // 1.5 m: the floor rule would climb it (the record's step is 2 m) but it is higher than half
-    // the 2.1 m hull, so the hull's wall rule stops the puppet at it (`crate::hull`).
+    // 1.5 m: higher than half the 2.1 m hull, but under the 1.67 m a 10 m/s jump reaches in a
+    // gravity of 30: the auto-jump takes the puppet onto it (T09-134).
     let mut level = Level::default();
     level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
     level.block(Vec3::new(5.0, -1.0, -50.0), Vec3::new(50.0, 1.5, 50.0));
-    let (_, trace) = walk(
+    let (ground, trace) = walk(
+        &level.world(),
+        None,
+        &LIMITS,
+        Vec3::new(0.0, 0.0, 0.0),
+        8.0,
+        3.0,
+    );
+    assert!(trace.end().x > 10.0, "{:?}", trace.end());
+    assert!((trace.end().y - 1.5).abs() < 1e-3, "{:?}", trace.end());
+    assert_eq!(ground.jumps(), 1);
+    // 1.8 m: above the jump.
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
+    level.block(Vec3::new(5.0, -1.0, -50.0), Vec3::new(50.0, 1.8, 50.0));
+    let (ground, trace) = walk(
         &level.world(),
         None,
         &LIMITS,
@@ -328,9 +374,10 @@ fn a_step_above_the_limit_stops_the_puppet_and_a_lower_one_does_not() {
         3.0,
     );
     assert!(trace.end().x < 5.0, "{:?}", trace.end());
-    // And a 1.0 m block against a puppet that steps up 0.5 m only.
+    assert_eq!(ground.jumps(), 0);
+    // And a 1.0 m block against a puppet whose jump (4 m/s) reaches 0.27 m only.
     let low = Limits {
-        step_up: 0.5,
+        jump: 4.0,
         ..LIMITS
     };
     let mut level = Level::default();
@@ -346,6 +393,79 @@ fn a_step_above_the_limit_stops_the_puppet_and_a_lower_one_does_not() {
     );
     assert!(trace.end().x < 5.0, "{:?}", trace.end());
     assert!(trace.end().y.abs() < 1e-4, "{:?}", trace.end());
+}
+
+#[test]
+fn a_fence_thinner_than_the_jump_looks_ahead_holds_the_puppet_and_a_deep_rock_does_not() {
+    // A 1 m fence 0.1 m thick: the auto-jump's ray down lands beyond it, on the ground the
+    // puppet stands on, so there is no top to jump onto (T09-134, the original's rule).
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
+    level.block(Vec3::new(5.0, -1.0, -50.0), Vec3::new(5.1, 1.0, 50.0));
+    let (ground, trace) = walk(
+        &level.world(),
+        None,
+        &LIMITS,
+        Vec3::new(0.0, 0.0, 0.0),
+        8.0,
+        3.0,
+    );
+    assert!(trace.end().x < 5.0, "held at the fence: {:?}", trace.end());
+    assert_eq!(ground.jumps(), 0);
+    assert_eq!(ground.last_refusal(), Some(Refusal::Wall));
+    // A 0.6 m kerb, also only 0.1 m deep, with the ground beyond 1 m lower: the ray down finds
+    // nothing and a full jump takes the puppet over.
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 5.0), (-50.0, 50.0));
+    level.floor(-1.0, (5.0, 50.0), (-50.0, 50.0));
+    level.block(Vec3::new(5.0, -1.0, -50.0), Vec3::new(5.1, 0.6, 50.0));
+    let (ground, trace) = walk(
+        &level.world(),
+        None,
+        &LIMITS,
+        Vec3::new(0.0, 0.0, 0.0),
+        8.0,
+        3.0,
+    );
+    assert!(trace.end().x > 10.0, "over the kerb: {:?}", trace.end());
+    assert!((trace.end().y + 1.0).abs() < 1e-3, "{:?}", trace.end());
+    assert_eq!(ground.jumps(), 1);
+    // A 0.8 m rock 2 m deep: climbed.
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
+    level.block(Vec3::new(5.0, -1.0, -50.0), Vec3::new(7.0, 0.8, 50.0));
+    let (ground, trace) = walk(
+        &level.world(),
+        None,
+        &LIMITS,
+        Vec3::new(0.0, 0.0, 0.0),
+        8.0,
+        3.0,
+    );
+    assert!(trace.end().x > 10.0, "{:?}", trace.end());
+    assert!(ground.jumps() >= 1);
+}
+
+#[test]
+fn a_ceiling_over_the_puppet_stops_the_jump() {
+    // A 1 m step with a ceiling 1.6 m over the ground before it (the hull goes under it, its
+    // upper part is left out): the ray up is blocked.
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
+    level.block(Vec3::new(5.0, -1.0, -50.0), Vec3::new(50.0, 1.0, 50.0));
+    level.block(Vec3::new(-50.0, 1.6, -50.0), Vec3::new(5.0, 4.0, 50.0));
+    let (ground, trace) = walk(
+        &level.world(),
+        None,
+        &LIMITS,
+        Vec3::new(0.0, 0.0, 0.0),
+        8.0,
+        3.0,
+    );
+    assert!(trace.end().x < 5.0, "{:?}", trace.end());
+    assert_eq!(ground.jumps(), 0);
+    // A gravity of 30 and a jump of 10 m/s reach 1.67 m.
+    assert!((LIMITS.climb(DEFAULT_GRAVITY) - 10.0 * 10.0 / 60.0).abs() < 1e-5);
 }
 
 #[test]
@@ -678,6 +798,9 @@ fn aircraft_motion() -> Motion {
         step_up: 2.0,
         step_down: 8.0,
         fall_height: 10_000.0,
+        jump_speed: crate::motion::DEFAULT_JUMP_SPEED,
+        jump_slope: crate::motion::DEFAULT_JUMP_SLOPE,
+        stretch: 1.0,
     }
 }
 
@@ -834,6 +957,7 @@ fn hulled(world: &mut GameplayWorld, id: ss2_sim::EntityId) {
         radius: 0.5,
         bottom: 0.0,
         top: 2.0,
+        reach: 0.5,
     };
 }
 

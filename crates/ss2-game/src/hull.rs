@@ -20,14 +20,20 @@
 //!
 //! **Stand-ins, labelled.**
 //!
-//! - The swept capsule does not start at the feet: its lowest point is the puppet's step-up height
-//!   plus [`LIFT`], at most half the hull's height (the records' step-up of 2 m is more than most
-//!   enemies are tall), because what is lower is a stair or a kerb that [`crate::ground`] climbs (the
-//!   physics' own step handling is not reproduced); the capsule's top is the hull's top, a band
-//!   at least [`MIN_BAND`] tall is kept, and the radius is at most half the band's height (a hull
+//! - The hull is swept in **two bands** (T09-134). The upper one starts at the height the puppet
+//!   climbs (its auto-jump's reach, [`crate::ground::Limits::climb`]) plus [`LIFT`], at most half
+//!   the hull's height, and ends at the hull's top; what it meets is a wall unless the auto-jump
+//!   takes the puppet over it. The lower one ([`slide_low`]) goes from [`RIDE`] up to the upper
+//!   one; what it meets is a face the auto-jump climbs or a wall, but a surface no steeper than
+//!   the walkable slope (a ramp, a rim the round bottom rides over) is the floor's. A band at
+//!   least [`MIN_BAND`] tall is kept, and the radius is at most half the band's height (a hull
 //!   wider than that, a lizard 2.7 m across and 2 m tall, is swept as narrow as the band is tall).
-//! - The hull is **upright** whatever the template says: a part turned on its side gets the same
-//!   radius and the vertical extent of the turned shape's bounding box.
+//! - The hull is **upright** whatever the template says. A part turned on its side gets the
+//!   radius of its cross-section and the vertical extent of the turned shape; its length is
+//!   [`Hull::reach`] (a rhino, the tanks' treads, the T-Mech): the upper band is swept at the feet
+//!   and again that far ahead along the move, the front of a body that faces where it walks.
+//! - The hull is made at the puppet's **stretch** (`GetPuppetStretch`: `pbp_fStretch` times the
+//!   placed `en_fStretch`, [`Hull::scaled`]); the drawn model is not scaled yet.
 //! - **The mesh does not win over the level's static collision** (T09-135; T09-130 had a stand-in
 //!   that it did). A quarter of the retail route pairs cross static collision that the hull
 //!   cannot, and the cause is the mesh, not the collision: the original's own table of hull
@@ -70,6 +76,12 @@ const MIN_MOVE: f32 = 1e-5;
 /// A hit whose normal is more vertical than this does not stop a move (a floor or a ceiling).
 const VERTICAL_NORMAL: f32 = 0.9;
 
+/// What the hull walks over without a jump, metres above the feet (**stand-in**: the smallest
+/// step the original's characters were seen to hop onto in the shipped demos is 0.14 m; what is
+/// lower the rigid body's round bottom rides over). Above it the lower band ([`slide_low`]) meets
+/// a face, and the puppet climbs it only by the original's auto-jump ([`crate::ground`]).
+pub const RIDE: f32 = 0.1;
+
 /// A puppet's hull: an upright capsule round the vertical axis through its feet.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hull {
@@ -79,6 +91,12 @@ pub struct Hull {
     pub bottom: f32,
     /// The highest point above the feet, metres.
     pub top: f32,
+    /// How far the body reaches from the vertical axis through its feet, its length included
+    /// (T09-134): the radius for an upright body, more for one with a part lying on its side (a
+    /// rhino, a tank's treads, the T-Mech). The sweep puts the capsule this much minus the radius
+    /// ahead along the move (the original's body faces where it walks), so the front of a long
+    /// body meets a wall and its width passes a gap.
+    pub reach: f32,
 }
 
 impl Hull {
@@ -88,7 +106,29 @@ impl Hull {
         radius: 0.45,
         bottom: 0.0,
         top: 2.1,
+        reach: 0.45,
     };
+
+    /// This hull scaled by `stretch` (`GetPuppetStretch`: the parameter file's `pbp_fStretch`
+    /// times the placed puppet's `en_fStretch`; the original makes the model and its mechanism
+    /// at that scale). A stretch that is not a positive number leaves the hull as it is.
+    #[must_use]
+    pub fn scaled(&self, stretch: f32) -> Self {
+        if !stretch.is_finite() || stretch <= 0.0 {
+            return *self;
+        }
+        Self {
+            radius: self.radius * stretch,
+            bottom: self.bottom * stretch,
+            top: self.top * stretch,
+            reach: self.reach * stretch,
+        }
+    }
+
+    /// How far ahead of the feet the swept capsule's axis stands (module docs, [`Self::reach`]).
+    fn ahead(&self) -> f32 {
+        (self.reach - self.radius).max(0.0)
+    }
 
     /// The hull of the default mechanism of the model file `bytes`: the primitive hulls of the
     /// parts of the mechanism template named `Default` (the first template when none is), merged
@@ -126,10 +166,12 @@ impl Hull {
         let Value::Struct(holder) = &holder.value else {
             return None;
         };
-        // The template list is the holder's own last member.
-        let Value::List(templates) = holder.values.last()? else {
-            return None;
-        };
+        // The template list is the holder's last list member (its last member in most models;
+        // `Tank_General` and `Tank_Monster` store one more pointer after it).
+        let templates = holder.values.iter().rev().find_map(|v| match v {
+            Value::List(list) => Some(list),
+            _ => None,
+        })?;
         let mut chosen = None;
         for template in templates {
             let object = decoded.object(template.as_ref_id()?)?;
@@ -153,13 +195,14 @@ impl Hull {
         bounds.hull()
     }
 
-    /// The capsule the sweep casts for a puppet at `feet` with step-up height `step_up`: its centre,
-    /// half the length of its straight part and its radius. `band` is the most it may stand tall
-    /// above its lowest point ([`LIFT`] over the step-up height): [`f32::MAX`] for the whole hull,
+    /// The capsule the sweep casts for a puppet at `feet` that climbs `climb` metres (its
+    /// auto-jump's reach, [`crate::ground::Limits::climb`]): its centre, half the length of its
+    /// straight part and its radius. `band` is the most it may stand tall above its lowest point
+    /// ([`LIFT`] over the climb, at most half the hull): [`f32::MAX`] for the whole hull,
     /// [`MIN_BAND`] for the part that goes under a ceiling lower than the hull.
     #[must_use]
-    pub fn probe(&self, feet: Vec3, step_up: f32, band: f32) -> (Vec3, f32, f32) {
-        let lowest = self.bottom.max(step_up.min(0.5 * (self.top - self.bottom))) + LIFT;
+    pub fn probe(&self, feet: Vec3, climb: f32, band: f32) -> (Vec3, f32, f32) {
+        let lowest = self.upper_bottom(climb);
         let top = self
             .top
             .max(lowest + MIN_BAND)
@@ -174,6 +217,29 @@ impl Hull {
             straight * 0.5,
             radius,
         )
+    }
+
+    /// The lowest point of the upper band above the feet.
+    fn upper_bottom(&self, climb: f32) -> f32 {
+        self.bottom.max(climb.min(0.5 * (self.top - self.bottom))) + LIFT
+    }
+
+    /// The capsule of the lower band ([`slide_low`]): from [`RIDE`] (plus [`LIFT`]) above the feet
+    /// up to the upper band's lowest point; `None` when the two leave no room for it.
+    #[must_use]
+    pub fn probe_low(&self, feet: Vec3, climb: f32) -> Option<(Vec3, f32, f32)> {
+        let lowest = self.bottom.max(0.0) + RIDE + LIFT;
+        let top = self.upper_bottom(climb);
+        if top - lowest < 0.05 {
+            return None;
+        }
+        let radius = self.radius.min(0.5 * (top - lowest));
+        let straight = (top - lowest - 2.0 * radius).max(0.0);
+        Some((
+            Vec3::new(feet.x, feet.y + (lowest + top) * 0.5, feet.z),
+            straight * 0.5,
+            radius,
+        ))
     }
 }
 
@@ -250,11 +316,15 @@ fn collect(
         own_hulls = !hulls.is_empty();
         for entry in hulls {
             let entry = entry.as_struct()?;
+            // The shape's primitive hull is the member that points at a `CPrimitiveHullTemplate`:
+            // most models store the shape with five members (the hull fourth), the tank models
+            // `Tank_General` and `Tank_Monster` an older layout with four (the hull third).
             let Some(object) = entry
                 .values
-                .get(3)
-                .and_then(Value::as_ref_id)
-                .and_then(|id| decoded.object(id))
+                .iter()
+                .filter_map(Value::as_ref_id)
+                .filter_map(|id| decoded.object(id))
+                .find(|o| decoded.types.type_name(o.type_id) == Some("CPrimitiveHullTemplate"))
             else {
                 continue;
             };
@@ -287,6 +357,8 @@ struct Bounds {
     low: f32,
     high: f32,
     radius: f32,
+    /// The farthest the shapes reach from the vertical axis, their length included.
+    far: f32,
 }
 
 impl Default for Bounds {
@@ -295,6 +367,7 @@ impl Default for Bounds {
             low: f32::MAX,
             high: f32::MIN,
             radius: 0.0,
+            far: 0.0,
         }
     }
 }
@@ -330,6 +403,33 @@ impl Bounds {
         self.low = self.low.min(at.translation.y - vertical);
         self.high = self.high.max(at.translation.y + vertical);
         self.radius = self.radius.max(flat(at.translation) + round);
+        // How far the shape reaches from the vertical axis through the feet, its length included
+        // (a capsule or a cylinder on its side, a box turned any way).
+        let far = match kind {
+            0 => flat(at.translation) + a * 0.5,
+            1 => {
+                let (hx, hy, hz) = (a * 0.5, b * 0.5, c * 0.5);
+                let (ux, uz) = (at.rotate(Vec3::X), at.rotate(Vec3::Z));
+                let mut far = 0.0_f32;
+                for sx in [-1.0, 1.0] {
+                    for sy in [-1.0, 1.0] {
+                        for sz in [-1.0, 1.0] {
+                            let corner =
+                                at.translation + ux * (hx * sx) + up * (hy * sy) + uz * (hz * sz);
+                            far = far.max(flat(corner));
+                        }
+                    }
+                }
+                far
+            }
+            _ => {
+                let radius = a * 0.5;
+                let straight = (b * 0.5 - radius).max(0.0);
+                flat(at.translation + up * straight).max(flat(at.translation - up * straight))
+                    + radius
+            }
+        };
+        self.far = self.far.max(far);
     }
 
     fn hull(&self) -> Option<Hull> {
@@ -341,6 +441,7 @@ impl Bounds {
             radius: self.radius,
             bottom: self.low,
             top: self.high,
+            reach: self.far.max(self.radius),
         })
     }
 }
@@ -354,6 +455,19 @@ pub struct Slide {
     pub blocked: bool,
     /// The horizontal unit normal of the first thing that stopped it.
     pub normal: Option<Vec3>,
+    /// Where the first thing that stopped it was touched.
+    pub contact: Option<Vec3>,
+    /// Whether that thing is the level's static collision (not a prop, a door or a field).
+    pub contact_static: bool,
+}
+
+/// Which part of the hull a sweep casts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Band {
+    /// From the climb height (at most half the hull) to the top, put ahead by the body's length.
+    Upper,
+    /// From [`RIDE`] to the upper band ([`slide_low`]).
+    Lower,
 }
 
 fn filter(statics: bool) -> QueryFilter {
@@ -365,57 +479,140 @@ fn filter(statics: bool) -> QueryFilter {
 }
 
 /// Where a horizontal move `flat` of the puppet at `feet` ends against what the physics world
-/// holds, with `hull`'s capsule above the step-up height `step_up` (module docs): the move
-/// itself when nothing is in the way, else the move up to the first contact and the rest slid along
-/// it, up to [`MAX_SLIDES`] contacts. A puppet that starts inside something may move away from it.
-/// `walls.statics` false leaves the level's static collision out (module docs).
+/// holds, with `hull`'s capsule above its climb height `climb` (module docs): the move itself
+/// when nothing is in the way, else the move up to the first contact and the rest slid along it,
+/// up to [`MAX_SLIDES`] contacts. A puppet that starts inside something may move away from it.
+/// `statics` false leaves the level's static collision out (module docs).
 pub fn slide<S: SpatialQuery + ?Sized>(
     physics: &S,
     hull: &Hull,
-    step_up: f32,
+    climb: f32,
     feet: Vec3,
     flat: Vec3,
     statics: bool,
 ) -> Slide {
+    sweep(physics, hull, climb, feet, flat, statics, Band::Upper)
+}
+
+/// [`slide`] for the hull's lower band (T09-134): from [`RIDE`] above the feet up to the upper
+/// band. A face met there is what the original's puppet climbs by its auto-jump or is held by
+/// ([`crate::ground`]); a surface no steeper than the walkable slope (a ramp, the rim of a kerb
+/// the round bottom rides over) is the floor rule's and does not stop the move.
+pub fn slide_low<S: SpatialQuery + ?Sized>(
+    physics: &S,
+    hull: &Hull,
+    climb: f32,
+    feet: Vec3,
+    flat: Vec3,
+    statics: bool,
+) -> Slide {
+    sweep(physics, hull, climb, feet, flat, statics, Band::Lower)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sweep<S: SpatialQuery + ?Sized>(
+    physics: &S,
+    hull: &Hull,
+    climb: f32,
+    feet: Vec3,
+    flat: Vec3,
+    statics: bool,
+    part: Band,
+) -> Slide {
     let flat = Vec3::new(flat.x, 0.0, flat.z);
+    let free = Slide {
+        delta: flat,
+        blocked: false,
+        normal: None,
+        contact: None,
+        contact_static: false,
+    };
     if flat.length() < MIN_MOVE || !flat.is_finite() || !feet.is_finite() {
-        return Slide {
-            delta: flat,
-            blocked: false,
-            normal: None,
-        };
+        return free;
     }
     let filter = filter(statics);
     let mut at = feet;
     let mut rest = flat;
-    let mut first = None;
+    let mut first: Option<(Vec3, Vec3, bool)> = None;
     for _ in 0..MAX_SLIDES {
         let length = rest.length();
         if length < MIN_MOVE {
             break;
         }
-        // A floor or a ceiling is no wall: the hull's upper part under a ceiling lower than it is
-        // left out, the part above the step goes on.
-        let mut found = None;
-        for band in [f32::MAX, MIN_BAND] {
-            let (centre, half_height, radius) = hull.probe(at, step_up, band);
-            let cast = physics.shapecast(
-                &Shape::Capsule {
-                    half_height,
-                    radius,
-                },
-                centre,
-                rest,
-                &filter,
-            );
-            match cast {
-                Ok(Some(hit)) if hit.normal.y.abs() > VERTICAL_NORMAL => continue,
-                other => {
-                    found = Some(other);
-                    break;
+        let direction = rest / length;
+        let found = match part {
+            Band::Upper => {
+                // A floor or a ceiling is no wall: the hull's upper part under a ceiling lower
+                // than it is left out, the part above the climb goes on.
+                // A long body is swept at its feet and at its front (the nearer contact wins).
+                let ahead = direction * hull.ahead();
+                let offsets: &[Vec3] = if hull.ahead() > 0.01 {
+                    &[Vec3::ZERO, ahead]
+                } else {
+                    &[Vec3::ZERO]
+                };
+                let mut found = None;
+                for band in [f32::MAX, MIN_BAND] {
+                    let (centre, half_height, radius) = hull.probe(at, climb, band);
+                    let shape = Shape::Capsule {
+                        half_height,
+                        radius,
+                    };
+                    let mut cast: Result<
+                        Option<ss2_physics::query::Hit>,
+                        ss2_physics::query::QueryError,
+                    > = Ok(None);
+                    for offset in offsets {
+                        match physics.shapecast(&shape, centre + *offset, rest, &filter) {
+                            Ok(Some(hit)) => {
+                                let nearer = match &cast {
+                                    Ok(Some(best)) => hit.distance < best.distance,
+                                    _ => true,
+                                };
+                                if nearer {
+                                    cast = Ok(Some(hit));
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                cast = Err(e);
+                                break;
+                            }
+                        }
+                    }
+                    match cast {
+                        Ok(Some(hit)) if hit.normal.y.abs() > VERTICAL_NORMAL => continue,
+                        other => {
+                            found = Some(other);
+                            break;
+                        }
+                    }
                 }
+                found
             }
-        }
+            Band::Lower => hull
+                .probe_low(at, climb)
+                .map(|(centre, half_height, radius)| {
+                    match physics.shapecast(
+                        &Shape::Capsule {
+                            half_height,
+                            radius,
+                        },
+                        centre,
+                        rest,
+                        &filter,
+                    ) {
+                        // A walkable slope or a rim the round bottom rides over is the floor's.
+                        Ok(Some(hit))
+                            if hit.normal.y > crate::ground::CLIMBABLE_COS
+                                || hit.normal.y < -VERTICAL_NORMAL =>
+                        {
+                            Ok(None)
+                        }
+                        other => other,
+                    }
+                }),
+        };
         let Some(Ok(Some(hit))) = found else {
             at += rest;
             break;
@@ -430,13 +627,12 @@ pub fn slide<S: SpatialQuery + ?Sized>(
             at += rest;
             break;
         }
-        first = first.or(Some(normal));
+        first = first.or(Some((normal, hit.point, hit.collider.is_none())));
         let travel = if hit.started_overlapping {
             0.0
         } else {
             (hit.distance - SKIN).clamp(0.0, length)
         };
-        let direction = rest / length;
         at += direction * travel;
         let left = rest - direction * travel;
         let into = left.dot(normal);
@@ -446,7 +642,9 @@ pub fn slide<S: SpatialQuery + ?Sized>(
     Slide {
         delta,
         blocked: first.is_some(),
-        normal: first,
+        normal: first.map(|f| f.0),
+        contact: first.map(|f| f.1),
+        contact_static: first.is_some_and(|f| f.2),
     }
 }
 

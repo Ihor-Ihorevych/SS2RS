@@ -733,6 +733,7 @@ mod tests {
             radius: 0.5,
             bottom: 0.0,
             top: 2.0,
+            reach: 0.5,
         };
         assert!(!area.contains(Vec3::ZERO));
         assert!(area.touches(&Toucher::puppet(eid(1), &hull, Vec3::ZERO)));
@@ -742,6 +743,7 @@ mod tests {
             radius: 1.4,
             bottom: 0.0,
             top: 2.0,
+            reach: 1.4,
         };
         area = TriggerArea::new(Vec3::new(2.3, 1.0, 0.0), 1.0);
         assert!(area.touches(&Toucher::puppet(eid(1), &wide, Vec3::ZERO)));

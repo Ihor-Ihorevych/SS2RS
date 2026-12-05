@@ -50,6 +50,9 @@ pub(crate) fn walker() -> Motion {
         step_up: 2.0,
         step_down: 8.0,
         fall_height: 2.5,
+        jump_speed: 10.0,
+        jump_slope: 60.0,
+        stretch: 1.0,
     }
 }
 

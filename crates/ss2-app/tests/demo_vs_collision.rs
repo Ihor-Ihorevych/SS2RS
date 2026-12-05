@@ -65,6 +65,7 @@ fn the_originals_characters_do_not_cross_our_static_collision() {
                         radius: PLAYER.0,
                         bottom: 0.0,
                         top: PLAYER.1,
+                        reach: PLAYER.0,
                     },
                     PLAYER.2,
                 )
