@@ -53,13 +53,14 @@ use crate::input::{WizardKeys, nav_for_button, nav_for_key};
 use crate::item_render::{self, ItemDraws, ItemModelCache};
 use crate::level_session::{SKY, WorldUpload, pose_attachments, pose_skinned, upload};
 use crate::mover_render;
+use crate::muzzle::{Muzzle, ViewModelSlots};
 use crate::particles_view::LevelParticles;
 use crate::play::{Levels, Loading, draw_hud};
 use crate::play_input::PlayControls;
 use crate::puppet_render::{self, PuppetDraws, PuppetModelCache};
 use crate::script_anim::ScriptDraw;
 use crate::state::{AppState, Effects, Scene};
-use crate::viewmodel::{self, WeaponViewModel};
+use crate::viewmodel::{self, Posed, WeaponViewModel};
 use crate::wizard_scene::{Outcome, SceneMaker, WizardScene};
 use crate::{profiling, screenshot};
 
@@ -182,6 +183,8 @@ struct Playing {
     /// The level's particle effects (T04-013, `particles_view`): its effect entities, stepped and drawn every frame
     /// from the gameplay state; `None` without game data.
     particles: Option<LevelParticles>,
+    /// What the weapon's shots show at its muzzle (T04-050).
+    muzzle: Muzzle,
     /// The `animation_time` the particles were last stepped to.
     particles_clock: f64,
 }
@@ -638,6 +641,7 @@ impl App {
             hud_state: HudState::default(),
             exit_hold: None,
             particles,
+            muzzle: Muzzle::default(),
             particles_clock: 0.0,
         })));
         // T09-025b: a level reached through the exit trigger carries over the player's state
@@ -1129,6 +1133,9 @@ impl App {
                                 .weapon_fired(&mut playing.sounds, vfs, weapon, count);
                             if let Some(vm) = playing.viewmodel.as_mut() {
                                 vm.note_fired(time);
+                                // T04-050: what the shot shows at the muzzle.
+                                let view = playing.session.view();
+                                playing.muzzle.fired(&Posed { model: vm, view }, time);
                             }
                             match playing.session.fire_weapon_shot(
                                 weapon,
@@ -1463,6 +1470,7 @@ impl App {
                             })
                         });
                         playing.viewmodel_loaded_for = loaded_for;
+                        playing.muzzle.clear();
                     } else if current.is_none() {
                         playing.viewmodel = None;
                         playing.viewmodel_loaded_for = None;
@@ -1481,6 +1489,24 @@ impl App {
                     if let Err(e) = renderer.set_viewmodel(vm) {
                         tracing::warn!(error = %e, "viewmodel weapon not drawn");
                     }
+                    // T04-050: the muzzle's flash and effects, with the weapon as it is posed; nothing of them
+                    // while no weapon is drawn.
+                    let time = playing.animation_time as f32;
+                    let posed = playing
+                        .viewmodel
+                        .as_ref()
+                        .filter(|_| !zoomed)
+                        .map(|model| Posed { model, view });
+                    match &posed {
+                        Some(posed) => playing.muzzle.update(posed, time),
+                        None => playing.muzzle.clear(),
+                    }
+                    playing.muzzle.draw(
+                        renderer,
+                        self.levels.vfs(),
+                        posed.as_ref().map(|p| p as &dyn ViewModelSlots),
+                        time,
+                    );
                 }
                 // T09-049: one (name, seconds-left) pair per active power-up
                 // (`ss2_game::play::PlaySession::active_power_ups`), for the HUD's own line.

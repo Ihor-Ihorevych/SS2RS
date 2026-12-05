@@ -22,6 +22,7 @@ mod author.
 
 - Fighting looks like fighting: rockets, grenades and enemy shots leave trails and explode, your bullets throw up
   chips, grass or blood where they land, enemies burst when they die and burn visibly under the flamer.
+- Your weapons flash and smoke at the muzzle when you fire.
 - Pre-alpha foundations: Cargo workspace, CI (build, test, lint, license and dependency policy,
   proprietary-content guard, DCO), clean-room process and contribution workflow (T00-001..013).
 - Contracts between the major systems, each with a mock so work can proceed in parallel: virtual

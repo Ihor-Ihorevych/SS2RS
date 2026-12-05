@@ -55,7 +55,7 @@ fn placement() -> RelativePlacement {
 
 /// A point emitter on its owner: `rate` still particles a second living `life` seconds, for `duration` seconds
 /// (`life_type` 0 once, 1 looping).
-fn effect(life_type: u32, duration: f32, rate: f32, life: f32) -> Effect {
+pub(crate) fn effect(life_type: u32, duration: f32, rate: f32, life: f32) -> Effect {
     let white = Gradient {
         keys: vec![ColorKey {
             position: 0.0,

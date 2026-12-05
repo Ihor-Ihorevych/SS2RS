@@ -359,3 +359,79 @@ fn an_invalid_viewmodel_is_refused_and_nothing_changes() {
         .unwrap();
     assert!(!img.pixels.chunks(4).any(|p| p == RED_PX));
 }
+
+/// T04-050: the viewmodel pass's particles are drawn over the weapon where they are in front of it, hidden where it
+/// covers them, seen through the pass's own field of view, and not at all without a view model.
+#[test]
+fn viewmodel_particles_are_drawn_with_the_weapon() {
+    use ss2_render_api::particles::{ParticleBlend, ParticleFrame};
+
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen() else {
+        return;
+    };
+    let skeleton = one_bone();
+    let mesh = r.create_skinned_mesh(&quad(&skeleton, 0.2)).unwrap();
+    let vm = ViewModel {
+        draws: vec![viewmodel_draw(
+            mesh,
+            &skeleton,
+            Mat4::from_translation(Vec3::new(0.0, 0.0, -2.0)),
+        )],
+        fov_x_at_4_3: 1.0,
+        near: 0.1,
+    };
+    // Two small additive green squares: one in front of the weapon at its centre, one behind it to its left.
+    let mut frame = ParticleFrame::default();
+    for (x, y, z) in [
+        (0.04f32, 0.0f32, -1.0f32),
+        (-0.15, 0.0, -3.0),
+        (0.5, 0.0, -2.0),
+    ] {
+        let h = 0.04;
+        frame.push_quad(
+            None,
+            ParticleBlend::Additive,
+            [
+                [x - h, y + h, z],
+                [x - h, y - h, z],
+                [x + h, y - h, z],
+                [x + h, y + h, z],
+            ],
+            [0.0, 0.0, 1.0, 1.0],
+            [0, 255, 0, 255],
+        );
+    }
+    r.set_viewmodel_particles(&frame).unwrap();
+    let without = r
+        .render_world_to_image(&Camera::default(), None, SKY)
+        .unwrap();
+    let front = Vec3::new(0.04, 0.0, -1.0);
+    assert!(
+        viewmodel_at(&without, &vm, front)[1] < 200,
+        "nothing without a view model"
+    );
+    r.set_viewmodel(Some(vm.clone())).unwrap();
+    let with = r
+        .render_world_to_image(&Camera::default(), None, SKY)
+        .unwrap();
+    let lit = viewmodel_at(&with, &vm, front);
+    assert!(
+        lit[0] > 200 && lit[1] > 200,
+        "added over the weapon: {lit:?}"
+    );
+    let hidden = viewmodel_at(&with, &vm, Vec3::new(-0.15, 0.0, -3.0));
+    assert!(
+        hidden[1] < 20 && hidden[0] > 200,
+        "hidden behind the weapon: {hidden:?}"
+    );
+    let beside = viewmodel_at(&with, &vm, Vec3::new(0.5, 0.0, -2.0));
+    assert!(beside[1] > 200, "beside the weapon: {beside:?}");
+    // An empty frame draws none again.
+    r.set_viewmodel_particles(&ParticleFrame::default())
+        .unwrap();
+    let after = r
+        .render_world_to_image(&Camera::default(), None, SKY)
+        .unwrap();
+    assert!(viewmodel_at(&after, &vm, front)[1] < 20);
+}

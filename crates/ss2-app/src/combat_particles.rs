@@ -595,4 +595,4 @@ pub(crate) fn bone_points(transform: Mat4, bones: &[Mat4]) -> Vec<Vec3> {
 
 #[cfg(test)]
 #[path = "combat_particles_tests.rs"]
-mod tests;
+pub(crate) mod tests;

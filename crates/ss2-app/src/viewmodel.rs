@@ -52,11 +52,13 @@ use ss2_platform_api::KeyCode;
 use ss2_render::{Renderer, SkinnedDraw, SkinnedMeshHandle, TextureHandle, ViewModel};
 use ss2_render_api::Aabb;
 use ss2_render_api::scene_data::{MaterialData, TextureData};
+use ss2_render_api::skinning::attachment_transform;
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
 use ss2_world::scene::{AnimationPlayer, PlayMode, SkinnedModelData};
 
 use crate::level_session::alpha_cutoff;
+use crate::muzzle::{ShotSlot, ViewModelSlots, WeaponShots};
 
 /// The weapon a fresh level shows (module docs: a fixed, simplified choice): the Colt, one of the three default
 /// weapons (`docs/re/weapon-pickups.md` section 2: circular saw, zap gun, Colt) and the only one of the three
@@ -190,9 +192,68 @@ pub(crate) struct WeaponViewModel {
     /// [`note_fired`](WeaponViewModel::note_fired) is then a no-op and [`pose`] always shows the
     /// idle pose).
     fire: Option<(u32, f32)>,
+    /// What a shot shows at the muzzle (T04-050, [`crate::muzzle`]).
+    shots: WeaponShots,
+}
+
+/// A view model as it is posed this frame: what the muzzle's effects read of it.
+pub(crate) struct Posed<'a> {
+    /// The weapon.
+    pub(crate) model: &'a WeaponViewModel,
+    /// The player's walk bob and damping.
+    pub(crate) view: PlayerView,
+}
+
+impl ViewModelSlots for Posed<'_> {
+    fn shots(&self) -> &WeaponShots {
+        &self.model.shots
+    }
+
+    fn slot_matrix(&self, slot: &ShotSlot, time: f32) -> Option<Mat4> {
+        let upload = self.model;
+        let weapon = upload
+            .view
+            .transform(self.view.weapon_offset(upload.view.bobbing_mul));
+        let offset = Mat4::from_rotation_translation(slot.rotation, slot.translation);
+        // A slot that names no bone of the skeleton is the model's own ([`crate::muzzle`]).
+        let skeleton = &upload.skinned.skeleton;
+        let bone = (0..skeleton.bones().len()).find(|&i| {
+            skeleton
+                .bone_name(i)
+                .is_some_and(|n| !n.is_empty() && n.eq_ignore_ascii_case(&slot.bone))
+        });
+        let Some(bone) = bone else {
+            return Some(weapon * offset);
+        };
+        let palette = upload.skinned.palette_of(&upload.player_at(time), time);
+        attachment_transform(weapon, &palette, bone, offset)
+    }
 }
 
 impl WeaponViewModel {
+    /// What a shot shows at the muzzle.
+    #[cfg(test)]
+    pub(crate) fn shots(&self) -> &WeaponShots {
+        &self.shots
+    }
+
+    /// The animation player in force at `time`: the shot's "Fire" while it runs, else the idle one.
+    fn player_at(&self, time: f32) -> AnimationPlayer {
+        let fire_finished = match self.fire {
+            Some((animation, duration)) => {
+                self.player.mode == PlayMode::Once
+                    && self.player.animation == animation
+                    && time - self.player.start >= duration
+            }
+            None => false,
+        };
+        if fire_finished {
+            self.skinned.default_player()
+        } else {
+            self.player
+        }
+    }
+
     /// A shot just fired (T09-036, `ss2_game::weapon_state::WeaponEvent::Fired`): start this
     /// weapon's own "Fire" animation playing once from `time`, if it has one.
     pub(crate) fn note_fired(&mut self, time: f32) {
@@ -279,7 +340,20 @@ pub(crate) fn load_weapon_viewmodel(
         .enumerate()
         .find(|(_, a)| a.name.to_ascii_lowercase().starts_with("fire"))
         .map(|(i, a)| (i as u32, a.duration));
+    let shots = fire
+        .and_then(|(i, _)| skinned.animations.get(i as usize))
+        .map(|a| crate::muzzle::weapon_shots(vfs, &model_path, &a.name))
+        .transpose()
+        .unwrap_or_else(|e| {
+            tracing::warn!(weapon = index, error = %e, "muzzle effects not read");
+            None
+        })
+        .unwrap_or_default();
+    for what in &shots.missing {
+        tracing::warn!(weapon = index, what, "muzzle effect not found");
+    }
     Some(WeaponViewModel {
+        shots,
         skinned,
         meshes,
         textures,
@@ -298,19 +372,7 @@ pub(crate) fn load_weapon_viewmodel(
 /// [`ss2_game::player_view::PlayerView::weapon_offset`], scaled by this weapon's own
 /// `bwrp_fBobbingMul`), and its [`ViewModel`] numbers, for [`Renderer::set_viewmodel`].
 pub(crate) fn pose(upload: &WeaponViewModel, time: f32, view: &PlayerView) -> ViewModel {
-    let fire_finished = match upload.fire {
-        Some((animation, duration)) => {
-            upload.player.mode == PlayMode::Once
-                && upload.player.animation == animation
-                && time - upload.player.start >= duration
-        }
-        None => false,
-    };
-    let player = if fire_finished {
-        upload.skinned.default_player()
-    } else {
-        upload.player
-    };
+    let player = upload.player_at(time);
     let palette = upload.skinned.palette_of(&player, time);
     let transform = upload
         .view
