@@ -220,6 +220,10 @@ impl NavSettings {
             } else {
                 motion.map_or(crate::ground::DEFAULT_FALL_HEIGHT, |m| m.fall_height)
             },
+            jump: motion.map_or(crate::motion::DEFAULT_JUMP_SPEED, |m| m.jump_speed),
+            jump_slope_cos: motion.map_or(crate::ground::DEFAULT_JUMP_SLOPE_COS, |m| {
+                m.jump_slope.to_radians().cos()
+            }),
         }
     }
 }

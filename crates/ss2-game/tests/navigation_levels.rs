@@ -135,6 +135,8 @@ struct Walk {
     /// Ticks the hull overlapped the collision by more than 2 cm.
     inside_ticks: u32,
     heights: Heights,
+    /// Where the hull first stood more than 2 cm inside, and at which tick.
+    first_inside: Option<(u32, Vec3)>,
     arrived_at: Option<f32>,
     walked: f32,
     ticks: u32,
@@ -226,6 +228,7 @@ fn depth_of(physics: &QueryWorld, hull: &Hull, at: Vec3) -> f32 {
 fn route_crossings(physics: &QueryWorld, hull: &Hull, path: &[Vec3]) -> [bool; 2] {
     let thin = Hull {
         radius: 0.01,
+        reach: 0.01,
         ..*hull
     };
     let blocked = |hull: &Hull| {
@@ -258,6 +261,7 @@ fn walk(
         started_inside: depth_of(physics, hull, start) > 0.0,
         inside_ticks: 0,
         heights: Heights::default(),
+        first_inside: None,
         arrived_at: None,
         walked: 0.0,
         ticks: 0,
@@ -277,6 +281,7 @@ fn walk(
         }
         let depth = depth_of(physics, hull, position);
         if depth > 0.0 {
+            walk.first_inside.get_or_insert((tick, position));
             walk.inside_ticks += 1;
             walk.worst_depth = walk.worst_depth.max(depth);
         }
@@ -295,11 +300,14 @@ fn walk(
     walk.plans = puppet.nav.plans();
     walk.failures = puppet.nav.failures();
     walk.end = format!(
-        "ended at {:?} {:?}, {} moves refused (last: {:?}), nav failure {:?}, {} crossings closed",
+        "ended at {:?} {:?}, {} moves refused (last: {:?}), {} auto-jumps (last refused: {:?}), first inside {:?}, nav failure {:?}, {} crossings closed",
         puppet.position,
         puppet.ground.footing(),
         puppet.ground.refused(),
         puppet.ground.last_refusal(),
+        puppet.ground.jumps(),
+        puppet.ground.last_no_climb(),
+        walk.first_inside,
         puppet.nav.last_failure(),
         puppet.nav.closed_crossings()
     );
@@ -327,12 +335,20 @@ fn puppet_spots(vfs: &dyn Vfs, records: &[Record], graph: &NavGraph) -> Vec<(Vec
                 _ => None,
             };
             let hull = match params {
-                Some(path) => *hulls
-                    .entry(path.clone())
-                    .or_insert_with(|| hull_of(vfs, Some(&path))),
+                Some(path) => *hulls.entry(path.clone()).or_insert_with(|| {
+                    // At the parameter file's stretch, as the game makes it (T09-134).
+                    let stretch =
+                        ss2_game::motion::Motion::read(vfs, &path).map_or(1.0, |m| m.stretch);
+                    hull_of(vfs, Some(&path)).scaled(stretch)
+                }),
                 None => Hull::STAND_IN,
             };
-            Some((at, hull))
+            // And the placed puppet's own stretch.
+            let own = match r.find(&MemberKey::any("en_fStretch")) {
+                Some(RecordValue::Float(v)) if *v > 0.0 => *v as f32,
+                _ => 1.0,
+            };
+            Some((at, hull.scaled(own)))
         })
         // On the mesh's floor: within a step of the plane of the node under it (a puppet on a
         // roof 36 m above the mesh's ground has no route, and the old test let such a puppet
