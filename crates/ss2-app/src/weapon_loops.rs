@@ -1,8 +1,15 @@
-//! The sounds of the weapons that no animation event names (T09-015g): the circular saw's engine
-//! and cutting, whose six files the saw's own parameter file names, and what the touched surface
-//! sounds like ([`ContactAudio`]: the material's sound scheme has the same event names as its
-//! effects, and the saw's `ChainSaw` is placed at the contact with the saw range of the global
-//! material sound ranges).
+//! The sounds of the weapons that no animation event names (T09-015g, T09-015h): the circular
+//! saw's engine and cutting, whose six files the saw's own parameter file names; the beam gun's
+//! start, loop and stop, three events of its view model's sound scheme that its file and the code
+//! name ([`BeamAudio`]); and what the touched surface sounds like ([`ContactAudio`]: the
+//! material's sound scheme has the same event names as its effects, and `ChainSaw` and `BeamHit`
+//! are placed at the contact with the saw range of the global material sound ranges).
+//!
+//! **The beam's rules** (`CBeamGunWeaponEntity`'s `FireStart`, `FireStop` and `OnStep`): as the
+//! beam comes on the start sound plays and the loop starts on a source of its own in the same
+//! step (the original computes the start sound's length for the loop but only tests that the time
+//! is set; read in the machine code); letting the trigger go stops the loop and plays the stop
+//! sound; putting the gun away stops the loop without it.
 //!
 //! **The rules** (read in the decompiled `CCircularSawWeaponEntity`: `SetEngineState`,
 //! `SetCuttingState` and who calls them). The saw has two sound sources, one for the engine and
@@ -20,18 +27,21 @@ use std::time::Duration;
 
 use ss2_audio_api::{Audio, PlayParams, Priority, SoundId, Spatial, VoiceId};
 use ss2_core::math::Vec3;
+use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_format_mat::PhysicalMaterial;
+use ss2_game::beam_gun::{BEAM_GUN, load_beam_params};
 use ss2_game::circular_saw::{CIRCULAR_SAW, load_saw_params};
 use ss2_game::combat_fx::Surface;
 use ss2_game::combat_fx_data;
 use ss2_game::weapon_contact::WeaponContact;
+use ss2_game::weapon_data::{nth_member, weapon_paths};
 use ss2_game::weapon_state::{WeaponEvent, WeaponState};
 use ss2_game::weapon_switch::InventoryEvent;
 use ss2_physics::query::PhysMaterialId;
 use ss2_vfs::{Vfs, VfsPath};
 
 use crate::game_sound::{SoundRng, vary_pitch};
-use crate::model_sounds::{Alternative, event_alternatives};
+use crate::model_sounds::{Alternative, event_alternatives, model_scheme};
 
 /// `msr_fSawHotSpot` and `msr_fSawFallOff` of the global parameters' material sound ranges
 /// (`docs/re/helper-classes-params.md`): full volume to the first, silent past the second.
@@ -99,7 +109,10 @@ impl SawSoundState {
                 WeaponEvent::BroughtUp => self.engine = SawSound::Loop,
                 WeaponEvent::Fired { .. } => self.cutting = SawSound::Loop,
                 WeaponEvent::PutDown => return Self::default(),
-                WeaponEvent::Reloaded | WeaponEvent::FuseBurned => {}
+                WeaponEvent::Reloaded
+                | WeaponEvent::FuseBurned
+                | WeaponEvent::BeamStarted
+                | WeaponEvent::BeamStopped { .. } => {}
             },
             InventoryEvent::Weapon { .. } => {}
         }
@@ -205,6 +218,144 @@ impl SawAudio {
     }
 }
 
+/// The beam gun's three events: start, loop, stop.
+type BeamChoices = [Vec<(SoundId, Alternative)>; 3];
+
+/// The beam gun's two sources: its loop's own, and the one the start and the stop play on.
+pub(crate) struct BeamAudio {
+    /// `None` until read.
+    sounds: Option<BeamChoices>,
+    once: Option<VoiceId>,
+    looped: Option<VoiceId>,
+    rng: SoundRng,
+}
+
+impl Default for BeamAudio {
+    fn default() -> Self {
+        Self {
+            sounds: None,
+            once: None,
+            looped: None,
+            rng: SoundRng::new(0xBEA4_0015),
+        }
+    }
+}
+
+/// The alternatives of the beam gun's start, loop and stop events in its view model's scheme.
+fn beam_choices(audio: &mut dyn Audio, vfs: &dyn Vfs) -> Result<BeamChoices, String> {
+    let beam = load_beam_params(vfs, false)?;
+    let (path, _) = weapon_paths(BEAM_GUN).ok_or("no parameter files")?;
+    let bytes = vfs.read(&path).map_err(|e| format!("{path}: {e}"))?;
+    let params = EntityParams::from_bytes(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    let model = nth_member(&params.root, "SBaseWeaponParams", 0)
+        .and_then(ParamValue::as_file)
+        .ok_or("no first-person model")?;
+    let model = VfsPath::new(model).map_err(|e| e.to_string())?;
+    let bytes = vfs.read(&model).map_err(|e| format!("{model}: {e}"))?;
+    let scheme = model_scheme(&bytes).map_err(|e| format!("{model}: {e}"))?;
+    Ok(
+        [beam.start_event, beam.loop_event, beam.stop_event].map(|event| {
+            event_alternatives(vfs, &scheme, &event)
+                .into_iter()
+                .map(|a| (audio.resources().sound(&a.path), a))
+                .collect()
+        }),
+    )
+}
+
+impl BeamAudio {
+    /// Read the gun's sounds and ask the bank for them.
+    pub(crate) fn prepare(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs) {
+        if self.sounds.is_none() {
+            self.sounds = Some(beam_choices(audio, vfs).unwrap_or_else(|why| {
+                tracing::warn!("no beam gun sounds: {why}");
+                BeamChoices::default()
+            }));
+        }
+    }
+
+    /// Something happened to the player's weapons (module docs).
+    pub(crate) fn observe(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, event: &InventoryEvent) {
+        match *event {
+            InventoryEvent::Weapon {
+                weapon: BEAM_GUN,
+                event: WeaponEvent::BeamStarted,
+            } => {
+                self.prepare(audio, vfs);
+                self.play(audio, 0);
+                self.play(audio, 1);
+            }
+            InventoryEvent::Weapon {
+                weapon: BEAM_GUN,
+                event: WeaponEvent::BeamStopped { released },
+            } => {
+                self.silence_loop(audio);
+                if released {
+                    self.play(audio, 2);
+                }
+            }
+            InventoryEvent::Weapon {
+                weapon: BEAM_GUN,
+                event: WeaponEvent::PutDown,
+            } => self.silence_loop(audio),
+            InventoryEvent::SwitchBroughtUp { to, .. } if to != BEAM_GUN => {
+                self.silence_loop(audio);
+            }
+            _ => {}
+        }
+    }
+
+    fn silence_loop(&mut self, audio: &mut dyn Audio) {
+        if let Some(old) = self.looped.take() {
+            audio.stop(old, CUT);
+        }
+    }
+
+    /// Play event `which` (0 start, 1 loop, 2 stop) on its source.
+    fn play(&mut self, audio: &mut dyn Audio, which: usize) {
+        let roll = self.rng.next_f32();
+        let u = self.rng.next_f32();
+        let Some(sounds) = &self.sounds else { return };
+        let Some((sound, chosen)) = pick(&sounds[which], roll) else {
+            return;
+        };
+        let mut params = PlayParams::sfx()
+            .with_volume(chosen.volume)
+            .with_pitch(vary_pitch(chosen.pitch, chosen.variation, u).clamp(0.1, 4.0))
+            .with_priority(Priority::HIGH);
+        params.looped = which == 1;
+        let sound = *sound;
+        let source = if which == 1 {
+            &mut self.looped
+        } else {
+            &mut self.once
+        };
+        if let Some(old) = source.take() {
+            audio.stop(old, CUT);
+        }
+        match audio.play(sound, &params) {
+            Ok(voice) => *source = Some(voice),
+            Err(why) => tracing::warn!("beam gun sound not played: {why}"),
+        }
+    }
+
+    /// Which sources have a voice playing: the start or stop one, the loop.
+    #[cfg(test)]
+    pub(crate) fn playing(&self, audio: &dyn Audio) -> [bool; 2] {
+        [self.once, self.looped].map(|v| v.is_some_and(|v| audio.is_playing(v)))
+    }
+}
+
+/// One of `choices` by weight, `roll` (0 to 1) choosing.
+fn pick(choices: &[(SoundId, Alternative)], roll: f32) -> Option<&(SoundId, Alternative)> {
+    let total: u32 = choices.iter().map(|(_, a)| a.weight).sum();
+    let mut left = roll * total as f32;
+    choices.iter().find(|(_, a)| {
+        left -= a.weight as f32;
+        left < 0.0
+    })
+}
+
 /// What one event of one material plays.
 type Choices = Vec<(SoundId, Alternative)>;
 
@@ -296,12 +447,7 @@ impl ContactAudio {
         let roll = self.rng.next_f32();
         let u = self.rng.next_f32();
         let choices = self.choices(audio, vfs, &material, contact.event);
-        let total: u32 = choices.iter().map(|(_, a)| a.weight).sum();
-        let mut left = roll * total as f32;
-        let Some((sound, chosen)) = choices.iter().find(|(_, a)| {
-            left -= a.weight as f32;
-            left < 0.0
-        }) else {
+        let Some((sound, chosen)) = pick(choices, roll) else {
             return;
         };
         let (sound, params) = (*sound, contact_params(chosen, contact.impact.point, u));

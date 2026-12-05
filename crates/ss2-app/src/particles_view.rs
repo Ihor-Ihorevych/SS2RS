@@ -68,6 +68,10 @@ impl LevelParticles {
         for path in gameplay.spawn_effect_particle_files() {
             load_file(&mut files, vfs, &path);
         }
+        // T09-015h: and the beam gun's miss effect, which the weapon starts the same way.
+        for path in ss2_game::beam_gun::effect_files(vfs) {
+            load_file(&mut files, vfs, &path);
+        }
         for setup in gameplay.particle_effects() {
             let effect = load_file(&mut files, vfs, &setup.effect);
             let Some(effect) = effect else { continue };

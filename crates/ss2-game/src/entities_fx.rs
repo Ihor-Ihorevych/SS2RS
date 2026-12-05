@@ -2,7 +2,7 @@
 //! which exploded as they died, what a collider belongs to, and which burn. Presentation only: nothing here changes
 //! the game.
 
-use super::{GameplayWorld, PuppetRuntime};
+use super::{EffectEvent, GameplayWorld, PuppetRuntime};
 use crate::combat_fx::{BurningPuppet, DeathBurst, MAX_QUEUED};
 use crate::projectile::{DamageTarget, TargetId};
 use ss2_physics::query::ColliderId;
@@ -29,6 +29,16 @@ impl GameplayWorld {
     /// the explosion is [`Self::take_death_explosions`]').
     pub fn take_death_bursts(&mut self) -> Vec<DeathBurst> {
         std::mem::take(&mut self.death_bursts)
+    }
+
+    /// Queue a one-shot effect for the presentation ([`Self::take_effect_events`]): a weapon's
+    /// (T09-015h, the beam's miss effect). Bounded like the other presentation queues, the
+    /// oldest dropped, so a session nobody watches does not grow.
+    pub fn queue_effect(&mut self, event: EffectEvent) {
+        if self.effect_events.len() >= MAX_QUEUED {
+            self.effect_events.remove(0);
+        }
+        self.effect_events.push(event);
     }
 
     /// The parameter file of the puppet whose collider is `collider`.

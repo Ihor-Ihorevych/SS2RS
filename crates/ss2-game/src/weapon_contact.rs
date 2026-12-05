@@ -1,4 +1,5 @@
-//! What the weapons that touch rather than shoot have met (the circular saw, T09-015g): the
+//! What the weapons that touch rather than shoot have met (the circular saw, T09-015g, and the
+//! beam gun, T09-015h): the
 //! original plays the event of the touched surface's material for each (`samSpawnEffectForMaterial`:
 //! an effect and a sound). The effect goes to the particles with the other effects of a fight
 //! ([`crate::combat_fx::CombatFx::Touch`]); the same contact is kept here for the sound.
@@ -16,6 +17,9 @@ pub const MAX_CONTACTS: usize = 256;
 
 /// The material event of the circular saw.
 pub const SAW_EVENT: &str = "ChainSaw";
+
+/// The material event of the beam (the beam gun's file names it, `bwp_idHitMaterialEffect`).
+pub const BEAM_EVENT: &str = "BeamHit";
 
 /// One touch of a weapon on a surface.
 #[derive(Clone, Debug, PartialEq)]

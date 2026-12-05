@@ -55,16 +55,18 @@
 //!
 //! **Not loaded here:** damage, damage type and scatter (T09-035, the shot itself); the
 //! projectile-weapon launch-velocity pair (`bwp_fLaunchVelocityMin`/`Max`, also T09-035); spin
-//! speed (view); anything about the Serious Bomb or the beam gun's damage tick beyond their
-//! shared base-class timings (`docs/re/weapon-classes.md` section 4.3's open T01-120 items); the
-//! saw's cut is [`crate::circular_saw`].
+//! speed (view); anything about the Serious Bomb beyond its shared base-class timings
+//! (`docs/re/weapon-classes.md` section 4.3's open T01-120 items); the saw's cut is
+//! [`crate::circular_saw`], the beam's tick [`crate::beam_gun`] (only its two periods are read
+//! here).
 
 use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
 
+use crate::beam_gun::{BEAM_GUN, load_beam_params};
 use crate::circular_saw::{CIRCULAR_SAW, CUT_PERIOD};
-use crate::weapon_state::{AmmoSource, WeaponTimingParams};
+use crate::weapon_state::{AmmoSource, BeamTiming, WeaponTimingParams};
 
 /// `WeaponIndex` to the stem of its two `.ep` files (`EntityParams/<stem>Weapon.ep`,
 /// `EntityParams/<stem>WeaponRendering.ep`, and, for this module, `EntityParams/
@@ -621,6 +623,17 @@ pub fn load_weapon(vfs: &dyn Vfs, index: u16, deathmatch: bool) -> Result<Weapon
     let reload_anim_duration = anim_duration_exact(&skinned.animations, "Reload").unwrap_or(0.0);
     let recoil_anim_duration = anim_duration_prefix(&skinned.animations, "Fire").unwrap_or(0.0);
 
+    // The beam gun's two clocks (`SBeamGunWeaponParams` positions 1 and 4).
+    let beam = if index == BEAM_GUN {
+        let beam = load_beam_params(vfs, deathmatch)?;
+        Some(BeamTiming {
+            damage_period: beam.damage_period,
+            drain_period: beam.drain_period,
+        })
+    } else {
+        None
+    };
+
     let timing = WeaponTimingParams {
         activate_duration,
         min_recoil_duration,
@@ -630,7 +643,9 @@ pub fn load_weapon(vfs: &dyn Vfs, index: u16, deathmatch: bool) -> Result<Weapon
         scalable_recoil: false,
         charging_time,
         charging_auto_fire_time,
-        spin_up_flag: fixed.spin_up,
+        // The beam gun waits for its part's full speed too, though the original reaches the
+        // wait through its recoil state rather than the spin-up flag.
+        spin_up_flag: fixed.spin_up || beam.is_some(),
         spin_up_time,
         spin_down_time,
         boring_anim_duration,
@@ -638,6 +653,7 @@ pub fn load_weapon(vfs: &dyn Vfs, index: u16, deathmatch: bool) -> Result<Weapon
         reload_anim_duration,
         reload_duration_override,
         discrete_power: fixed.discrete_power,
+        beam,
     };
     Ok(WeaponData {
         timing,

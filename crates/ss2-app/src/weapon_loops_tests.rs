@@ -128,3 +128,56 @@ fn the_retail_saw_s_sources_play_one_sound_each() {
     sources.observe(&mut audio, &vfs, &saw(WeaponEvent::PutDown));
     assert_eq!(audio.playing_count(), 0);
 }
+
+fn beam(event: WeaponEvent) -> InventoryEvent {
+    InventoryEvent::Weapon {
+        weapon: BEAM_GUN,
+        event,
+    }
+}
+
+/// The beam gun's sources on the retail files (data-gated): the start and the loop together as
+/// the beam comes on, the stop sound only for a released trigger, silence for a put-away gun.
+#[test]
+fn the_retail_beam_gun_s_sources_follow_the_beam() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let mut audio = NullAudio::new();
+    let mut sources = BeamAudio::default();
+    sources.observe(&mut audio, &vfs, &beam(WeaponEvent::BeamStarted));
+    assert_eq!(sources.playing(&audio), [true, true]);
+    let looped =
+        |audio: &NullAudio, voice: Option<VoiceId>| audio.voice(voice.unwrap()).unwrap().1.looped;
+    assert!(!looped(&audio, sources.once));
+    assert!(looped(&audio, sources.looped));
+    let start = sources.once;
+    sources.observe(
+        &mut audio,
+        &vfs,
+        &beam(WeaponEvent::BeamStopped { released: true }),
+    );
+    assert_eq!(sources.playing(&audio), [true, false], "the stop sound");
+    assert_ne!(sources.once, start);
+
+    sources.observe(&mut audio, &vfs, &beam(WeaponEvent::BeamStarted));
+    let stop_count = audio.calls().len();
+    sources.observe(
+        &mut audio,
+        &vfs,
+        &beam(WeaponEvent::BeamStopped { released: false }),
+    );
+    assert!(!sources.playing(&audio)[1]);
+    assert_eq!(
+        audio.calls().len(),
+        stop_count + 1,
+        "only the loop is stopped"
+    );
+    for (choices, name) in sources.sounds.as_ref().unwrap().iter().zip([
+        "BeamFire_Start.wav",
+        "BeamFire_Loop.wav",
+        "BeamFire_Stop.wav",
+    ]) {
+        assert_eq!(choices.len(), 1);
+        assert!(choices[0].1.path.ends_with(name), "{}", choices[0].1.path);
+    }
+}

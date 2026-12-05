@@ -695,6 +695,12 @@ impl DamageTarget for PropRuntime {
         prop_hulls::bounds_of(&self.hulls).map_or(self.position, |b| b.center())
     }
 
+    /// A prop lets the beam through while its model has a health of 0 or more to break
+    /// ([`crate::beam_gun`]).
+    fn stops_beam(&self) -> bool {
+        !self.custom.as_ref().is_some_and(|c| c.health >= 0)
+    }
+
     /// The damage rule of [`crate::props`]; a prop is never a kill (no score, no kill count).
     fn receive_damage(&mut self, hit: DamageHit) -> bool {
         if self.destroyed {

@@ -7,6 +7,7 @@ pub mod ai_budget;
 pub mod ai_moments;
 pub mod aim;
 pub mod attack_run;
+pub mod beam_gun;
 pub mod behavior;
 pub mod brain;
 pub mod camera_shot;

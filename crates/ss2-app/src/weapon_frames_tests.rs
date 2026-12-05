@@ -1,5 +1,5 @@
-//! Offscreen frames of the circular saw at work on a real level (T09-015g; data and GPU gated,
-//! `SS2_FRAMES_OUT` keeps the PNGs): the play session and the held weapon's own machine stepped
+//! Offscreen frames of the circular saw and the beam gun at work on a real level (T09-015g,
+//! T09-015h; data and GPU gated, `SS2_FRAMES_OUT` keeps the PNGs): the play session and the held weapon's own machine stepped
 //! as the app steps them, then a picture from the player's rendered camera with the weapon in
 //! hand.
 
@@ -9,6 +9,7 @@ use ss2_game::weapon_data::WeaponDataCache;
 use ss2_game::weapon_state::WeaponEvent;
 use ss2_game::weapon_switch::{AutoChangeWeapon, InventoryEvent, PlayerWeapons, starting_weapons};
 use ss2_render::{RenderError, Renderer};
+use ss2_render_api::Camera;
 use ss2_sim::{EntityId, Record, RecordValue, Transform};
 
 use super::{GameData, SKY, WorldUpload, data_dir, pose_skinned, upload};
@@ -32,6 +33,8 @@ struct Stage {
     weapon_cache: WeaponDataCache,
     viewmodel: WeaponViewModel,
     particles: LevelParticles,
+    /// Where the effects are watched from, when not from the player's eye.
+    eye: Option<Vec3>,
     time: f32,
 }
 
@@ -70,6 +73,7 @@ impl Stage {
         particles.load_fight(&scene, session.gameplay(), game.vfs());
         Some(Self {
             particles,
+            eye: None,
             game,
             renderer,
             uploaded,
@@ -142,12 +146,18 @@ impl Stage {
             bones: &|_| Vec::new(),
         };
         self.particles.fight(fight, self.game.vfs());
-        let eye = self.session.camera().position;
+        let eye = self.eye.unwrap_or(self.session.camera().position);
         self.particles.update(self.session.gameplay_mut(), DT, eye);
     }
 
     /// The player's view now, with the weapon in hand.
     fn picture(&mut self, name: &str) -> Vec<u8> {
+        let camera = self.session.rendered_camera(SIZE.0 as f32 / SIZE.1 as f32);
+        self.picture_from(camera, true, name)
+    }
+
+    /// The level from `camera`, with the weapon in hand when `held`.
+    fn picture_from(&mut self, camera: Camera, held: bool, name: &str) -> Vec<u8> {
         let (draws, mut puppet_draws, _) = puppet_render::rebuild(
             &mut self.renderer,
             self.game.vfs(),
@@ -168,14 +178,9 @@ impl Stage {
             self.time,
         )
         .unwrap();
-        let camera = self.session.rendered_camera(SIZE.0 as f32 / SIZE.1 as f32);
-        self.renderer
-            .set_viewmodel(Some(viewmodel::pose(
-                &self.viewmodel,
-                self.time,
-                &self.session.view(),
-            )))
-            .unwrap();
+        let weapon =
+            held.then(|| viewmodel::pose(&self.viewmodel, self.time, &self.session.view()));
+        self.renderer.set_viewmodel(weapon).unwrap();
         self.particles
             .draw(&mut self.renderer, Some(self.game.vfs()), &camera);
         self.renderer
@@ -235,4 +240,72 @@ fn the_saw_is_drawn_cutting_a_kleer() {
     );
     assert!(!contacts.is_empty());
     assert!(differing_pixels(&idle, &cutting) > 100);
+}
+
+#[test]
+fn the_beam_gun_is_drawn_burning_a_kleer_and_missing() {
+    use ss2_game::weapon_data::AmmoKind;
+    let _dir = ss2_testkit::require_game_data!();
+    let _gpu = gpu_guard();
+    let Some(mut stage) = Stage::new("1_1_jungle", 15) else {
+        return;
+    };
+    stage.weapons.ammo_mut().add(AmmoKind::Plasma, 300);
+    stage.run(0.5, false);
+    let at = stage.ahead(5.0);
+    let kleer = stage.kleer(at, 5000);
+    stage.run(0.3, false);
+    // Aim at the middle of it.
+    let middle = stage
+        .session
+        .gameplay()
+        .puppet(kleer)
+        .expect("the Kleer")
+        .position
+        + Vec3::Y;
+    stage.session.look_at(middle);
+    let health = |s: &Stage| s.session.gameplay().puppet(kleer).map(|p| p.health);
+    let before = health(&stage).expect("the Kleer");
+    let idle = stage.picture("beam_idle");
+    let ticks = stage.run(1.2, true);
+    let after = health(&stage).expect("still standing");
+    let burning = stage.picture("beam_hit");
+    let contacts = stage.session.take_weapon_contacts();
+    eprintln!(
+        "beam: {ticks} ticks, Kleer health {before} -> {after}, {} contacts, {} particles alive",
+        contacts.len(),
+        stage.particles.live_particles()
+    );
+    assert!(ticks >= 12, "{ticks}");
+    assert_eq!(before - after, 14.0 * ticks as f32);
+    assert!(stage.particles.live_particles() > 0);
+    assert!(differing_pixels(&idle, &burning) > 100);
+
+    // Into the open sky: nothing is met and the miss effect plays at the end of the range, seen
+    // here from four metres short of it.
+    stage.run(0.5, false);
+    let eye = stage.session.camera().position;
+    let forward = stage.session.camera().forward();
+    stage
+        .session
+        .look_at(eye + Vec3::new(forward.x, 0.8, forward.z));
+    stage.run(0.1, false);
+    let aim = stage.session.camera();
+    let end = aim.position + aim.forward() * 100.0;
+    let near = Camera {
+        position: end - aim.forward() * 4.0,
+        ..aim
+    };
+    stage.eye = Some(near.position);
+    stage.run(3.0, false);
+    let clear = stage.picture_from(near, false, "beam_miss_before");
+    stage.run(1.0, true);
+    let missing = stage.picture_from(near, false, "beam_miss");
+    let changed = differing_pixels(&clear, &missing);
+    eprintln!("beam into the sky: {changed} pixels changed at the end of the beam");
+    assert!(
+        stage.session.take_weapon_contacts().is_empty(),
+        "nothing met"
+    );
+    assert!(changed > 100, "the miss effect: {changed}");
 }

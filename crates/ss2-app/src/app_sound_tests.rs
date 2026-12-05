@@ -635,3 +635,90 @@ fn the_saw_cuts_a_target_and_its_engine_and_cutting_reach_the_output() {
     );
     assert_eq!(playing, [false, false]);
 }
+
+/// The beam gun in the app (T09-015h, data-gated), in the test room on the null device: after the
+/// spin-up the start sound and the loop play while the target ahead loses fourteen points a tick
+/// and the plasma drains, and the release stops the loop and plays the stop sound. **Nobody
+/// listens to this.**
+#[test]
+fn the_beam_gun_burns_a_target_and_its_start_loop_and_stop_reach_the_output() {
+    use ss2_game::weapon_data::AmmoKind;
+    use ss2_sim::{Record, RecordValue, Transform};
+
+    let dir = ss2_testkit::require_game_data!();
+    let mut r = rig(&dir, TEST_ROOM_ID);
+    r.until_playing();
+    r.play(0.3);
+    fn weapons(r: &mut Rig) -> &mut PlayerWeapons {
+        match &mut r.app.phase {
+            Some(Phase::Playing(p)) => p.weapons.as_mut().expect("an inventory"),
+            _ => panic!("not playing"),
+        }
+    }
+    // Stronger than the Colt, so receiving it switches to it.
+    weapons(&mut r).receive_weapon(15);
+    // Its plasma has to be there before the bring-up ends, or the empty gun is put away again;
+    // the cap for it is set as the gun is equipped.
+    let until = Instant::now() + Duration::from_secs(20);
+    while weapons(&mut r).current() != Some(15) {
+        assert!(Instant::now() < until, "the beam gun never came up");
+        run_script(&mut r.app, [ScriptStep::Frame, ScriptStep::Frame]);
+    }
+    weapons(&mut r).ammo_mut().add(AmmoKind::Plasma, 200);
+    r.play(2.0);
+    assert_eq!(weapons(&mut r).current(), Some(15));
+
+    let eye = r.session_mut().camera().position;
+    let ahead = r.session_mut().camera().forward();
+    let at = eye + ahead * 4.0;
+    let record = Record {
+        placement: Some(Transform::from_translation([at.x, at.y, at.z])),
+        ..Record::new(900, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(900))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(5000))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(5000))
+    .member("SPuppetEntity", "en_slArmor", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_slArmorMax", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
+    .member(
+        "SPuppetProperties",
+        "ep_pcbCharacterBehavior",
+        RecordValue::Ref(None),
+    );
+    let report = r.session_mut().gameplay_mut().spawn_records(&[record]);
+    let target = report.entities[0].1.expect("the target spawned");
+    let health = |r: &mut Rig| r.session_mut().gameplay().puppet(target).map(|p| p.health);
+    let playing = |r: &Rig| match &r.app.phase {
+        Some(Phase::Playing(p)) => p.sounds.beam_playing(r.audio()),
+        _ => panic!("not playing"),
+    };
+    r.play(0.3);
+    assert_eq!(health(&mut r), Some(5000.0));
+    assert_eq!(playing(&r), [false, false]);
+    let mark = r.device.captured_frames();
+    assert_eq!(rms(&r.left()[mark.saturating_sub(4_800)..]), 0.0, "quiet");
+
+    mouse(&mut r.app, true);
+    r.play(1.5);
+    assert!(playing(&r)[1], "the loop");
+    let mark = r.device.captured_frames();
+    r.play(0.5);
+    let beam_rms = rms(&r.left()[mark..]);
+    let plasma = weapons(&mut r).ammo().count(AmmoKind::Plasma);
+    mouse(&mut r.app, false);
+    r.play(0.2);
+    assert_eq!(playing(&r), [true, false], "the stop sound, no loop");
+    let burnt = 5000.0 - health(&mut r).expect("still standing");
+    let spent = 200 - weapons(&mut r).ammo().count(AmmoKind::Plasma);
+    eprintln!(
+        "beam: {burnt} health burnt and {spent} plasma spent in about 1.8 s of beam; rms {beam_rms:.4}"
+    );
+    assert!(burnt >= 200.0 && burnt % 14.0 == 0.0, "{burnt}");
+    assert!((12..=22).contains(&spent), "{spent}");
+    assert!(plasma < 200);
+    assert!(beam_rms > 0.001, "{beam_rms}");
+    r.play(1.5);
+    assert_eq!(5000.0 - health(&mut r).unwrap(), burnt, "nothing after");
+    assert_eq!(playing(&r), [false, false]);
+}
