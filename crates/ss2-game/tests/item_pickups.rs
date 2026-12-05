@@ -5,9 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ss2_core::math::Vec3;
+use ss2_core::math::{Vec2, Vec3};
 use ss2_game::ai::AiProfile;
 use ss2_game::entities::{GameplayWorld, ItemRuntime};
+use ss2_game::free_body::Motion;
 use ss2_game::hull::Hull;
 use ss2_game::items::{ItemEffect, STANDARD_ITEM_HULL, touches_item};
 use ss2_game::play::{PlayInput, PlaySession};
@@ -16,7 +17,6 @@ use ss2_game::player_hull::{
 };
 use ss2_game::triggers::Toucher;
 use ss2_meta::{Container, Value};
-use ss2_physics::controller::WalkConfig;
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{QueryFilter, QueryWorld, SpatialQuery};
 use ss2_sim::{EntityId, SpawnReport};
@@ -146,22 +146,66 @@ fn kind(effect: ItemEffect) -> &'static str {
     }
 }
 
-/// The rule the game had: a ball of 1 m round the item's origin against the player's eye.
-fn old_rule(item: Vec3, feet: Vec3) -> bool {
-    (item - (feet + Vec3::Y * WalkConfig::PROVISIONAL.eye_height)).length() <= 1.0
-}
-
 #[derive(Default)]
 struct Count {
     items: usize,
-    old: usize,
-    new: usize,
+    made: usize,
+    settled: usize,
 }
 
-/// Every item of every campaign level, placed ones and one copy from every item spawner, against a
-/// player standing on the floor under it.
+/// Whether a player standing on the floor under an item with the model-to-world matrix `matrix`
+/// at `at` touches it, and that floor: the static level first; else a mover, a door or a prop
+/// under it; else a floor the item lies a little under.
+fn standing_reach(
+    physics: &QueryWorld,
+    at: Vec3,
+    matrix: ss2_core::math::Mat4,
+    hull: &Hull,
+) -> Option<(bool, f32)> {
+    let floor = floor_under(physics, at)
+        .or_else(|| {
+            let ray = Ray::new(at + Vec3::Y * 0.3, Vec3::NEG_Y)?;
+            let all = QueryFilter {
+                mask: ss2_physics::spatial::Layers(!ss2_game::hull::PUPPET_LAYER.0),
+                ..QueryFilter::default()
+            };
+            physics.raycast(&ray, 200.0, &all).map(|h| h.point.y)
+        })
+        .or_else(|| floor_below(physics, at + Vec3::Y * 2.5, 2.5))?;
+    let feet = Vec3::new(at.x, floor, at.z);
+    Some((
+        touches_item(matrix, hull, &PlayerHull::standing(feet)),
+        floor,
+    ))
+}
+
+/// A floor beside `at` (within 1.4 m of it, no more than 3 m under it) from which a standing
+/// player touches the item: an item resting on an edge, against a wall or in a hollow is taken from
+/// the ground next to it.
+fn reach_from_beside(
+    physics: &QueryWorld,
+    at: Vec3,
+    matrix: ss2_core::math::Mat4,
+    hull: &Hull,
+) -> bool {
+    (0..16).any(|i| {
+        let angle = i as f32 * std::f32::consts::TAU / 16.0;
+        [0.5, 1.0, 1.4].into_iter().any(|r| {
+            let from = at + Vec3::new(angle.cos() * r, 1.5, angle.sin() * r);
+            floors_in_column(physics, from.x, from.z, from.y, at.y - 3.0)
+                .into_iter()
+                .any(|y| {
+                    let feet = Vec3::new(from.x, y, from.z);
+                    touches_item(matrix, hull, &PlayerHull::standing(feet))
+                })
+        })
+    })
+}
+
+/// Every item of every campaign level, placed ones and one copy from every item spawner, after the
+/// items' bodies have come to rest, against a player standing on the floor under each.
 #[test]
-fn every_item_of_the_campaign_lying_within_reach_of_its_floor_is_taken_by_a_standing_player() {
+fn every_item_of_the_campaign_comes_to_rest_where_a_standing_player_takes_it() {
     let dir = ss2_testkit::require_game_data!();
     let vfs = ss2_vfs::mount_install(&dir).unwrap();
     let levels = discover_levels(&vfs).unwrap();
@@ -171,22 +215,75 @@ fn every_item_of_the_campaign_lying_within_reach_of_its_floor_is_taken_by_a_stan
     let mut table: BTreeMap<(&str, &str), Count> = BTreeMap::new();
     let mut unreached = Vec::new();
     let mut wrong = Vec::new();
+    let (mut moving, mut thrown, mut beside) = (0usize, 0usize, 0usize);
+    let mut fell = Vec::new();
     let campaign = levels.iter().filter(|l| l.group != "multiplayer");
     for info in campaign {
         let scene = load_level(&vfs, &info.wld, &options, &mut |_| {}).unwrap();
         let mut physics = build_static(&scene).unwrap();
         let bytes = vfs.read(&info.wld).unwrap();
         let mut world = GameplayWorld::new();
+        world.set_gravity(scene.gravity);
         let report = world.spawn_level(&bytes).unwrap();
         world.resolve_enemy_attacks(&vfs, &AiProfile::default());
         world.register_mover_parts(&scene);
         physics.set_dynamic(world.colliders());
-        let mut seen = BTreeSet::new();
-        let placed: Vec<EntityId> = world.alive_items().map(|i| i.entity).collect();
+        let placed: BTreeSet<EntityId> = world.alive_items().map(|i| i.entity).collect();
         for &(_, id) in &report.entities {
             if let Some(id) = id {
                 let _ = world.trigger_spawner_spawn_one(id);
             }
+        }
+        // The spawner items' puppets and props are in the way of nothing that is measured here;
+        // the colliders stay the level's own.
+        let made: BTreeMap<EntityId, ItemRuntime> =
+            world.alive_items().map(|i| (i.entity, i.clone())).collect();
+        thrown += made
+            .values()
+            .filter(|i| i.body.velocity() != Vec3::ZERO)
+            .count();
+        world.settle_items(&physics, 60.0);
+        for i in world.alive_items() {
+            if matches!(i.body.motion(), Motion::Loose | Motion::Moving) {
+                println!(
+                    "still moving: {} {:.2?} v {:.2?}",
+                    info.id,
+                    i.position,
+                    i.body.velocity()
+                );
+            }
+        }
+        moving += world.moving_item_count();
+        // What lies on or in a prop out of reach: break the props round it (the game's player
+        // shoots the crate or the hanging nest) and let the items fall again.
+        let high: Vec<Vec3> = world
+            .alive_items()
+            .filter(|i| {
+                matches!(
+                    i.body.motion(),
+                    Motion::Held(_) | Motion::Resting { on_moving: true }
+                ) && !standing_reach(&physics, i.position, i.model_transform, &i.hull)
+                    .is_some_and(|r| r.0)
+            })
+            .map(|i| i.position)
+            .collect();
+        let near: Vec<EntityId> = world
+            .alive_props()
+            .filter(|p| {
+                let at = p.model_transform.w_axis.truncate();
+                high.iter()
+                    .any(|h| Vec2::new(h.x - at.x, h.z - at.z).length() < 6.0)
+            })
+            .map(|p| p.entity)
+            .collect();
+        let mut broke = false;
+        for prop in near {
+            broke |= world.break_prop(prop, true);
+        }
+        if broke {
+            world.sync_deaths();
+            physics.set_dynamic(world.colliders());
+            world.settle_items(&physics, 60.0);
         }
         let all: Vec<(ItemRuntime, ItemEffect)> = world
             .alive_items()
@@ -194,7 +291,10 @@ fn every_item_of_the_campaign_lying_within_reach_of_its_floor_is_taken_by_a_stan
             .zip(world.item_effects())
             .collect();
         for (item, effect) in all {
-            assert!(seen.insert(item.entity));
+            // (A broken prop's death spawner may have made more; they are not counted.)
+            let Some(was) = made.get(&item.entity) else {
+                continue;
+            };
             let origin = if placed.contains(&item.entity) {
                 "placed"
             } else {
@@ -202,82 +302,87 @@ fn every_item_of_the_campaign_lying_within_reach_of_its_floor_is_taken_by_a_stan
             };
             let count = table.entry((origin, kind(effect))).or_default();
             count.items += 1;
+            count.made += usize::from(
+                standing_reach(&physics, was.position, was.model_transform, &was.hull)
+                    .is_some_and(|r| r.0),
+            );
+            if (was.position - item.position).length() > 20.0 {
+                fell.push(format!(
+                    "{} {origin} {} {:.1?} -> {:.1?}",
+                    info.id,
+                    kind(effect),
+                    was.position,
+                    item.position
+                ));
+            }
             let at = item.position;
-            // The static level first; else a mover or a door under it; else a floor the item
-            // lies a little under.
-            let floor = floor_under(&physics, at)
-                .or_else(|| {
-                    let ray = Ray::new(at + Vec3::Y * 0.3, Vec3::NEG_Y)?;
-                    let all = QueryFilter::default();
-                    physics.raycast(&ray, 200.0, &all).map(|h| h.point.y)
-                })
-                .or_else(|| floor_below(&physics, at + Vec3::Y * 2.5, 2.5));
             let gravity = if item.no_gravity {
                 "no gravity"
             } else {
-                "falls in the original"
+                "gravity"
             };
-            let Some(floor) = floor else {
-                unreached.push(format!(
-                    "{} {origin} {} at {at:.1?}: no floor under it ({gravity})",
-                    info.id,
-                    kind(effect)
-                ));
-                continue;
-            };
-            let feet = Vec3::new(at.x, floor, at.z);
-            let height = at.y - floor;
-            count.old += usize::from(old_rule(at, feet));
-            if touches_item(
-                item.model_transform,
-                &item.hull,
-                &PlayerHull::standing(feet),
-            ) {
-                count.new += 1;
-            } else {
-                unreached.push(format!(
-                    "{} {origin} {} at {at:.1?}: {height:.2} m above its floor ({gravity})",
-                    info.id,
-                    kind(effect)
-                ));
-                // Anything within a standing player's reach of its floor must be taken.
-                if (-1.5..=2.0).contains(&height) {
-                    wrong.push(unreached.last().unwrap().clone());
+            let place = format!(
+                "{} {origin} {} made at {:.1?}, now {at:.1?}, {:?}",
+                info.id,
+                kind(effect),
+                was.position,
+                item.body.motion()
+            );
+            match standing_reach(&physics, at, item.model_transform, &item.hull) {
+                Some((true, _)) => count.settled += 1,
+                _ if reach_from_beside(&physics, at, item.model_transform, &item.hull) => {
+                    count.settled += 1;
+                    beside += 1;
                 }
+                Some((false, floor)) => {
+                    let height = at.y - floor;
+                    unreached.push(format!(
+                        "{place}: {height:.2} m above its floor ({gravity})"
+                    ));
+                    // Anything within a standing player's reach of its floor must be taken.
+                    if (-1.5..=2.0).contains(&height) {
+                        wrong.push(unreached.last().unwrap().clone());
+                    }
+                }
+                None => unreached.push(format!("{place}: no floor under it ({gravity})")),
             }
         }
     }
-    println!("| items | kind | count | taken before | taken after |\n|---|---|---|---|---|");
+    println!("| items | kind | count | taken where made | taken at rest |\n|---|---|---|---|---|");
     let mut total = Count::default();
     for ((origin, kind), c) in &table {
         println!(
             "| {origin} | {kind} | {} | {} | {} |",
-            c.items, c.old, c.new
+            c.items, c.made, c.settled
         );
         total.items += c.items;
-        total.old += c.old;
-        total.new += c.new;
+        total.made += c.made;
+        total.settled += c.settled;
     }
     println!(
         "| all | all | {} | {} | {} |",
-        total.items, total.old, total.new
+        total.items, total.made, total.settled
     );
-    let falling = unreached
-        .iter()
-        .filter(|u| u.contains("falls in the original"))
-        .count();
     println!(
-        "\n{} items a player standing under them does not reach ({falling} of them have gravity in the original and fall to the floor there, T09-115):",
+        "\n{thrown} thrown by a launcher; {moving} still moving after 60 s; {beside} of the taken ones only from the ground beside them"
+    );
+    println!("\n{} moved more than 20 m:", fell.len());
+    for f in &fell {
+        println!("  {f}");
+    }
+    println!(
+        "\n{} items a player standing under them does not reach:",
         unreached.len()
     );
     for u in &unreached {
         println!("  {u}");
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(moving, 0);
     assert!(
-        total.new * 10 > total.items * 8,
+        total.settled * 100 > total.items * 95,
         "{} of {}",
-        total.new,
+        total.settled,
         total.items
     );
 }

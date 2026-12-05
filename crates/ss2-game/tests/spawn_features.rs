@@ -85,6 +85,7 @@ fn spawner_features_are_resolved_over_the_retail_worlds() {
         }
         total.launchers[0] += c.launchers[0];
         total.launchers[1] += c.launchers[1];
+        total.auto_fall += c.auto_fall;
         total.multi_spawners += c.multi_spawners;
         total.multi_templates += c.multi_templates;
         total.inline_effects += c.inline_effects;
@@ -92,6 +93,7 @@ fn spawner_features_are_resolved_over_the_retail_worlds() {
         total.delaying_effects += c.delaying_effects;
         total.death_spawner_links += c.death_spawner_links;
     }
+    println!("TOTAL auto fall down={}", total.auto_fall);
     println!(
         "TOTAL spawners={} formations (line, V, pie, rect, markers)={:?} of {linked_formations} linked; \
          launchers (cone, markers)={:?} of {linked_launchers} linked; multi-spawners with templates={} \
@@ -118,6 +120,10 @@ fn spawner_features_are_resolved_over_the_retail_worlds() {
     assert_eq!(
         launchers, linked_launchers,
         "every launcher a spawner names is resolved"
+    );
+    assert_eq!(
+        total.auto_fall, 717,
+        "the spawners that put their spawnee on the ground (`spawner-spawn-side.md` section 9)"
     );
     assert!(total.multi_spawners > 0 && total.multi_templates >= total.multi_spawners);
     assert!(
