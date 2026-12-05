@@ -27,6 +27,7 @@ mod item_render;
 mod level_session;
 mod model_sounds;
 mod mover_render;
+mod muzzle;
 mod particles_view;
 mod play;
 mod play_input;

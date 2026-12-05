@@ -622,3 +622,129 @@ fn heavy(stage: &mut Stage) {
     );
     assert!(peak > 500);
 }
+
+/// The muzzle flash on a real level (T04-050): the Colt, the double shotgun, the minigun and the plasma rifle at the
+/// start of `1_1_jungle`, before the shot, in the shot's frame and a few frames later.
+#[test]
+fn a_shot_flashes_at_the_weapon_s_muzzle() {
+    use crate::muzzle::{Muzzle, ViewModelSlots};
+    use crate::viewmodel::{self, Posed, WeaponViewModel};
+
+    /// One displayed frame of the weapon and its muzzle at `time`, as the app draws it.
+    fn frame(
+        stage: &mut Stage,
+        model: &WeaponViewModel,
+        muzzle: &mut Muzzle,
+        time: f32,
+        name: &str,
+    ) -> Vec<u8> {
+        let view = stage.session.view();
+        stage
+            .renderer
+            .set_viewmodel(Some(viewmodel::pose(model, time, &view)))
+            .unwrap();
+        let posed = Posed { model, view };
+        muzzle.update(&posed, time);
+        muzzle.draw(
+            &mut stage.renderer,
+            Some(stage.game.vfs()),
+            Some(&posed as &dyn ViewModelSlots),
+            time,
+        );
+        let camera = stage.session.rendered_camera(16.0 / 9.0);
+        stage.picture(&camera, name, true)
+    }
+
+    let _gpu = crate::test_frames::gpu_guard();
+    let _dir = ss2_testkit::require_game_data!();
+    let Some(mut stage) = Stage::new("1_1_jungle") else {
+        return;
+    };
+    let eye = stage.session.camera().position;
+    stage.run(1.0, eye);
+    for (weapon, name) in [
+        (12u16, "colt"),
+        (3, "double_shotgun"),
+        (5, "minigun"),
+        (8, "plasma_rifle"),
+    ] {
+        let mut model =
+            viewmodel::load_weapon_viewmodel(&mut stage.renderer, stage.game.vfs(), weapon)
+                .expect("the weapon's view model");
+        let mut muzzle = Muzzle::default();
+        let start = stage.time;
+        let before = frame(
+            &mut stage,
+            &model,
+            &mut muzzle,
+            start,
+            &format!("muzzle_{name}_before"),
+        );
+        model.note_fired(start + DT);
+        let view = stage.session.view();
+        muzzle.fired(
+            &Posed {
+                model: &model,
+                view,
+            },
+            start + DT,
+        );
+        // The frame the animation's events fall due in, then the effects some frames on.
+        let shot = frame(
+            &mut stage,
+            &model,
+            &mut muzzle,
+            start + DT,
+            &format!("muzzle_{name}_shot"),
+        );
+        let mut later = Vec::new();
+        for i in 2..=8 {
+            later = frame(
+                &mut stage,
+                &model,
+                &mut muzzle,
+                start + DT * i as f32,
+                &format!("muzzle_{name}_later"),
+            );
+        }
+        let flash = differing_pixels(&before, &shot);
+        let after = differing_pixels(&before, &later);
+        eprintln!("{name}: {flash} pixels differ in the shot's frame, {after} seven frames later");
+        assert!(flash > 300, "{name}: no flash: {flash}");
+        // The cost of the muzzle's own work, firing twenty times a second for two seconds.
+        let (mut spent, mut peak) = (0.0f64, 0usize);
+        for i in 0..120u32 {
+            let time = start + 1.0 + DT * i as f32;
+            let view = stage.session.view();
+            if i % 3 == 0 {
+                model.note_fired(time);
+                muzzle.fired(
+                    &Posed {
+                        model: &model,
+                        view,
+                    },
+                    time,
+                );
+            }
+            let posed = Posed {
+                model: &model,
+                view,
+            };
+            let started = std::time::Instant::now();
+            muzzle.update(&posed, time);
+            muzzle.draw(
+                &mut stage.renderer,
+                Some(stage.game.vfs()),
+                Some(&posed as &dyn ViewModelSlots),
+                time,
+            );
+            spent += started.elapsed().as_secs_f64();
+            peak = peak.max(muzzle.live_particles());
+        }
+        eprintln!(
+            "{name}: rapid fire {:.3} ms a frame of muzzle work, peak {peak} particles",
+            spent * 1e3 / 120.0
+        );
+        stage.renderer.set_viewmodel(None).unwrap();
+    }
+}

@@ -1,0 +1,319 @@
+//! The muzzle on a made-up view model (no game files, no device), and the census of the retail weapons' shots (data
+//! gated; `--nocapture` prints it).
+
+use std::sync::Arc;
+
+use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_format_fx::pfx::Effect;
+
+use super::*;
+use crate::combat_particles::tests::effect;
+
+/// A view model whose slots sit where the test puts them.
+struct Fake {
+    shots: WeaponShots,
+    at: Vec3,
+}
+
+impl ViewModelSlots for Fake {
+    fn shots(&self) -> &WeaponShots {
+        &self.shots
+    }
+
+    fn slot_matrix(&self, slot: &ShotSlot, _time: f32) -> Option<Mat4> {
+        Some(Mat4::from_translation(self.at + slot.translation))
+    }
+}
+
+fn slot(name: &str, flare: bool) -> ShotSlot {
+    ShotSlot {
+        name: name.into(),
+        bone: "Body".into(),
+        rotation: Quat::IDENTITY,
+        translation: Vec3::new(0.0, 0.1, -0.5),
+        scale: Vec3::new(2.0, 2.0, 0.5),
+        flare: flare.then(|| {
+            let corner = |x: f32, y: f32| Corner {
+                position: Vec3::new(x, y, -1.0),
+                uv: [0.5, 0.5],
+            };
+            Flare {
+                blend: ParticleBlend::Additive,
+                color: [10, 20, 30, 255],
+                texture: None,
+                corners: vec![corner(0.1, 0.0), corner(-0.1, 0.0), corner(0.0, 0.1)],
+            }
+        }),
+    }
+}
+
+/// A flash and an attached smoke at the shot, and a smoke left behind a tenth of a second later.
+fn fake() -> Fake {
+    // 40 particles a second for 0.2 s, each living 0.2 s.
+    let smoke: Arc<Effect> = Arc::new(effect(0, 0.2, 40.0, 0.2));
+    let mut effects = EffectFiles::new();
+    effects.insert("smoke.pfx".into(), Some(smoke));
+    let action = |attached| ShotAction::Effect {
+        path: "Smoke.pfx".into(),
+        attached,
+    };
+    Fake {
+        shots: WeaponShots {
+            slots: vec![slot("Muzzle", true), slot("Barrel01", false)],
+            events: vec![
+                ShotEvent {
+                    delay: 0.0,
+                    slot: 0,
+                    action: ShotAction::Flash,
+                },
+                ShotEvent {
+                    delay: 0.0,
+                    slot: 1,
+                    action: action(true),
+                },
+                ShotEvent {
+                    delay: 0.1,
+                    slot: 0,
+                    action: action(false),
+                },
+            ],
+            effects,
+            missing: Vec::new(),
+        },
+        at: Vec3::ZERO,
+    }
+}
+
+#[test]
+fn a_flash_lasts_one_frame_and_the_effects_play_when_their_event_is_due() {
+    let mut model = fake();
+    let mut muzzle = Muzzle::default();
+    muzzle.update(&model, 1.0);
+    assert!(muzzle.flashes().is_empty() && muzzle.effect_count() == 0);
+    muzzle.fired(&model, 1.0);
+    muzzle.update(&model, 1.0);
+    assert_eq!(muzzle.flashes().len(), 1);
+    assert_eq!(muzzle.effect_count(), 1, "the later one waits");
+    // The flare is the slot's: turned about its own length, stretched, in the slot's place.
+    let flares = muzzle.flares(&model, 1.0);
+    assert_eq!(flares.len(), 1);
+    assert_eq!(flares[0].vertices.len(), 3);
+    assert_eq!(flares[0].blend, ParticleBlend::Additive);
+    for v in &flares[0].vertices {
+        assert_eq!(v.color, [10, 20, 30, 255]);
+        // Stretched by (2, 2, 0.5) about the slot at (0, 0.1, -0.5): all 0.5 further ahead, 0.2 off its axis.
+        assert!((v.position[2] + 1.0).abs() < 1e-5, "{:?}", v.position);
+        let off = Vec3::new(v.position[0], v.position[1] - 0.1, 0.0).length();
+        assert!((off - 0.2).abs() < 1e-5, "{off}");
+    }
+    muzzle.update(&model, 1.016);
+    assert!(muzzle.flashes().is_empty(), "one frame");
+    muzzle.update(&model, 1.11);
+    assert_eq!(muzzle.effect_count(), 2);
+    // The attached smoke follows its slot; the other stays where it started.
+    model.at = Vec3::new(3.0, 0.0, 0.0);
+    muzzle.update(&model, 1.15);
+    muzzle.update(&model, 1.17);
+    muzzle
+        .system
+        .build_frame(&Camera::default(), &mut muzzle.quads);
+    let xs: Vec<f32> = muzzle
+        .quads
+        .vertices
+        .iter()
+        .map(|v| v.position[0])
+        .collect();
+    assert!(
+        xs.iter().any(|x| *x > 2.0),
+        "new particles at the slot's new place"
+    );
+    assert!(xs.iter().any(|x| *x < 1.0), "old ones where they were");
+    let mut t = 1.17;
+    while t < 2.5 {
+        t += 0.016;
+        muzzle.update(&model, t);
+    }
+    assert_eq!((muzzle.effect_count(), muzzle.system.len()), (0, 0));
+}
+
+#[test]
+fn another_weapon_forgets_the_shot_and_rapid_fire_stays_bounded() {
+    let model = fake();
+    let mut muzzle = Muzzle::default();
+    muzzle.fired(&model, 0.0);
+    muzzle.clear();
+    muzzle.update(&model, 1.0);
+    assert!(muzzle.flashes().is_empty() && muzzle.effect_count() == 0);
+    for i in 0..400 {
+        let t = 2.0 + i as f32 * 0.005;
+        muzzle.fired(&model, t);
+        muzzle.update(&model, t);
+        assert_eq!(muzzle.flashes().len(), 1, "one flare however many shots");
+        assert!(muzzle.effect_count() <= MAX_EFFECTS);
+        assert!(muzzle.system.live_particles() <= BUDGET);
+    }
+}
+
+/// Data-gated census (roadmap T04-050): what each weapon's `Fire` animation shows at the muzzle.
+#[test]
+fn the_shots_of_the_retail_weapons() {
+    use ss2_format_ep::{EntityParams, ParamValue};
+    use ss2_game::weapon_data::{nth_member, player_weapon_indices, weapon_paths};
+    use ss2_world::load::{LoadOptions, load_standalone_model};
+
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let mut flashing = Vec::new();
+    let mut quiet = Vec::new();
+    for index in player_weapon_indices() {
+        let (params, _) = weapon_paths(index).unwrap();
+        let ep = EntityParams::from_bytes(&vfs.read(&params).unwrap()).unwrap();
+        let Some(path) = nth_member(&ep.root, "SBaseWeaponParams", 0).and_then(ParamValue::as_file)
+        else {
+            println!("weapon {index}: no first-person model");
+            continue;
+        };
+        let built =
+            load_standalone_model(&vfs, &VfsPath::new(path).unwrap(), &LoadOptions::default())
+                .unwrap();
+        let Some(skinned) = built.skinned else {
+            println!("weapon {index} {path}: no animated build");
+            continue;
+        };
+        // The animation the view model plays on a shot.
+        let Some(fire) = skinned
+            .animations
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase().starts_with("fire"))
+        else {
+            println!("weapon {index} {}: no Fire animation", name_of(path));
+            quiet.push(index);
+            continue;
+        };
+        let shots = weapon_shots(&vfs, path, &fire.name).unwrap();
+        let slots: Vec<String> = shots
+            .slots
+            .iter()
+            .map(|s| {
+                format!(
+                    "{}{}",
+                    s.name,
+                    if s.flare.is_some() { " (flare)" } else { "" }
+                )
+            })
+            .collect();
+        let events: Vec<String> = shots
+            .events
+            .iter()
+            .map(|e| match &e.action {
+                ShotAction::Flash => format!("flash at {:.3} s", e.delay),
+                ShotAction::Effect { path, .. } => format!("{} at {:.3} s", name_of(path), e.delay),
+            })
+            .collect();
+        println!(
+            "weapon {index} {} `{}`: slots {slots:?}; {events:?}; missing {:?}",
+            name_of(path),
+            fire.name,
+            shots.missing
+        );
+        assert!(shots.missing.is_empty(), "{path}: {:?}", shots.missing);
+        for slot in &shots.slots {
+            if let Some(flare) = &slot.flare {
+                println!(
+                    "    flare in {}: {} triangles, {:?}, colour {:?}, texture {:?}, stretch {}",
+                    slot.name,
+                    flare.corners.len() / 3,
+                    flare.blend,
+                    flare.color,
+                    flare.texture.as_deref().map(name_of),
+                    slot.scale
+                );
+                assert_eq!(flare.blend, ParticleBlend::Additive, "{path}");
+                assert!(flare.texture.is_some(), "{path}");
+            }
+            let named = (0..skinned.skeleton.bones().len()).any(|i| {
+                skinned
+                    .skeleton
+                    .bone_name(i)
+                    .is_some_and(|n| n.eq_ignore_ascii_case(&slot.bone))
+            });
+            println!(
+                "    slot {} on bone `{}`{}",
+                slot.name,
+                slot.bone,
+                if named {
+                    ""
+                } else {
+                    " (no such bone: on the model)"
+                }
+            );
+            // Only the cannon's muzzle names none.
+            assert!(named || slot.bone.is_empty(), "{path}: {}", slot.name);
+        }
+        if shots.flashes() {
+            flashing.push(index);
+        } else {
+            quiet.push(index);
+        }
+    }
+    println!("weapons with a flash: {flashing:?}; without: {quiet:?}");
+    // The Colt, both shotguns, the Uzi, the minigun and the sniper rifle among them.
+    for index in [12, 2, 3, 4, 5, 13] {
+        assert!(flashing.contains(&index), "weapon {index}");
+    }
+}
+
+fn name_of(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Data-gated: at the shot every flashing weapon's muzzle is ahead of the eye, below it and near the middle of the
+/// view: where a gun's mouth is (by the bone ids the model stores, the minigun's would be behind the eye).
+#[test]
+fn every_retail_muzzle_is_in_front_of_the_eye() {
+    use ss2_game::player_view::PlayerView;
+    use ss2_game::weapon_data::player_weapon_indices;
+
+    let _gpu = crate::test_frames::gpu_guard();
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let mut renderer = match ss2_render::Renderer::new_offscreen((16, 16)) {
+        Ok(r) => r,
+        Err(ss2_render::RenderError::NoAdapter(reason)) => {
+            eprintln!("SKIPPED (no GPU adapter): {reason}");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    let mut seen = 0;
+    for index in player_weapon_indices() {
+        let Some(mut model) = crate::viewmodel::load_weapon_viewmodel(&mut renderer, &vfs, index)
+        else {
+            continue;
+        };
+        if !model.shots().flashes() {
+            continue;
+        }
+        model.note_fired(1.0);
+        let posed = crate::viewmodel::Posed {
+            model: &model,
+            view: PlayerView::new(),
+        };
+        for slot in &posed.shots().slots {
+            if slot.flare.is_none() {
+                continue;
+            }
+            let at = posed
+                .slot_matrix(slot, 1.001)
+                .unwrap()
+                .transform_point3(Vec3::ZERO);
+            println!("weapon {index}: muzzle at {at}");
+            assert!(
+                at.z < -0.3 && at.z > -4.0 && at.x.abs() < 0.8 && at.y < 0.3 && at.y > -0.8,
+                "weapon {index}: {at}"
+            );
+        }
+        seen += 1;
+    }
+    assert_eq!(seen, 8);
+}

@@ -1,0 +1,603 @@
+//! What a shot shows at the weapon's muzzle (roadmap T04-050): the flare of the view model's `Muzzle` slot and the
+//! particle effects its `Fire` animation asks for, both in the viewmodel pass's own camera space.
+//!
+//! **The original's rule** (read in the decompiled game module and the data). The shot starts the weapon model's
+//! `Fire` animation, whose events do the rest:
+//!
+//! * `CRenderMuzzleFlashAnimEvent` names a slot of the model (an attachment child, hidden, filled with a flare
+//!   model such as `Flare02.mdl`): the game shows a copy of it, turned by a random angle about its own length, and
+//!   takes it away at the weapon's next step (`OnAnimEventRenderMuzzleFlash`, `HideMuzzleFlash`). A step is one
+//!   frame (`main-loop.md`), so a flash is seen for **one frame**.
+//! * `CSamEffectAnimEvent` plays an event of the model's own particle scheme at a slot, attached to it
+//!   (`CPlayerWeaponEffectForOneHandAnimEvent` the same for one hand only; every weapon here is held in the right).
+//!   The scheme event `Bullets` (the minigun's thrown casings) is left to T04-051.
+//!
+//! The flare's mesh, texture, colour and blend (additive for both retail flares) are read from its model. It is
+//! drawn as triangles of the viewmodel pass's particle layer
+//! ([`ss2_render::Renderer::set_viewmodel_particles`]); the effects run in a particle system of their own whose
+//! space is that pass's camera space.
+//!
+//! **Chosen here**: the random angle (a counter); gravity and rising act along the view's own up axis (the effects
+//! live in the view, they do not stay behind in the world when the player turns); a flare's colour is doubled like
+//! every particle's; a slot that names no bone of the skeleton (the cannon's `Muzzle`) is placed on the model
+//! itself.
+//!
+//! **A slot's bone is found by name** (`AttachmentChild::parent_name`): the weapon models' skeletons are external
+//! files, whose bone ids are not the numbers the model stores (by id, the Colt's muzzle would sit on its `Hand` bone
+//! and the minigun's behind the eye). The level's held models and the puppets' shot origins still go by id
+//! (roadmap T04-059).
+//!
+//! **Presentation only**: it is told of shots and reads the view model's pose; nothing reaches the game.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_format_ans::{AnimEvent, AnimSet, Animation, EventValue};
+use ss2_format_fx::pfx::Effect;
+use ss2_format_mdl::{AnimSetSource, AttachedModel, MeshSource, Model};
+use ss2_format_mtr::Param;
+use ss2_game::combat_fx_data;
+use ss2_particles::{EffectHandle, Owner, ParticleSystem, Placement, SystemConfig};
+use ss2_render::{Renderer, TextureHandle};
+use ss2_render_api::Camera;
+use ss2_render_api::particles::{ParticleBatch, ParticleBlend, ParticleFrame, ParticleVertex};
+use ss2_vfs::{Vfs, VfsPath};
+
+use crate::particles_view::{EffectFiles, load_file, read_texture};
+
+/// The animation event that flashes a slot.
+const FLASH_EVENT: &str = "CRenderMuzzleFlashAnimEvent";
+/// The animation event that plays an effect of the model's scheme at a slot.
+const EFFECT_EVENT: &str = "CSamEffectAnimEvent";
+/// The same, for the weapon of one hand.
+const ONE_HAND_EVENT: &str = "CPlayerWeaponEffectForOneHandAnimEvent";
+/// `PlayerHand` of the right hand (the left's is 0).
+const RIGHT_HAND: i64 = 1;
+/// The scheme event of thrown casings (T04-051's).
+const CASINGS: &str = "Bullets";
+/// The most particles of the muzzle's effects at once.
+const BUDGET: usize = 2_000;
+/// The most effects of the muzzle at once (the oldest is dropped).
+const MAX_EFFECTS: usize = 48;
+
+/// One triangle corner of a flare, in the flare model's own space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Corner {
+    pub(crate) position: Vec3,
+    pub(crate) uv: [f32; 2],
+}
+
+/// What the flare in a slot looks like.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Flare {
+    /// How its model blends.
+    pub(crate) blend: ParticleBlend,
+    /// Its material's colour (RGBA).
+    pub(crate) color: [u8; 4],
+    /// Its material's base texture.
+    pub(crate) texture: Option<String>,
+    /// Its triangles, three corners each.
+    pub(crate) corners: Vec<Corner>,
+}
+
+/// A slot of a view model that a shot uses.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ShotSlot {
+    /// Its name.
+    pub(crate) name: String,
+    /// The name of the bone it sits on (empty: the model itself).
+    pub(crate) bone: String,
+    /// Its placement on the bone.
+    pub(crate) rotation: Quat,
+    /// Its place on the bone.
+    pub(crate) translation: Vec3,
+    /// The stretch of what fills it.
+    pub(crate) scale: Vec3,
+    /// What a flash of it looks like; `None` for an empty slot.
+    pub(crate) flare: Option<Flare>,
+}
+
+/// What one event of the `Fire` animation does.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ShotAction {
+    /// Flash the slot's flare for a frame.
+    Flash,
+    /// Play the effect file, attached to the slot or left where the slot was.
+    Effect {
+        /// The `.pfx`.
+        path: String,
+        /// Whether it follows the slot.
+        attached: bool,
+    },
+}
+
+/// One event of a shot.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ShotEvent {
+    /// Seconds after the shot.
+    pub(crate) delay: f32,
+    /// The slot, an index into [`WeaponShots::slots`].
+    pub(crate) slot: usize,
+    /// What happens there.
+    pub(crate) action: ShotAction,
+}
+
+/// What every shot of one weapon shows.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WeaponShots {
+    /// The slots the events name.
+    pub(crate) slots: Vec<ShotSlot>,
+    /// The events.
+    pub(crate) events: Vec<ShotEvent>,
+    /// Their effect files, read with the model.
+    pub(crate) effects: EffectFiles,
+    /// What was named but not found, for the log and the census.
+    pub(crate) missing: Vec<String>,
+}
+
+impl WeaponShots {
+    /// Whether a shot flashes a flare.
+    #[cfg(test)]
+    pub(crate) fn flashes(&self) -> bool {
+        self.events.iter().any(|e| {
+            e.action == ShotAction::Flash
+                && self.slots.get(e.slot).is_some_and(|s| s.flare.is_some())
+        })
+    }
+}
+
+fn read(vfs: &dyn Vfs, path: &str) -> Result<Vec<u8>, String> {
+    let vpath = VfsPath::new(path).map_err(|e| format!("{path}: {e}"))?;
+    vfs.read(&vpath).map_err(|e| format!("{path}: {e}"))
+}
+
+/// The animation called `name` among the animation sets of `model`.
+fn animation(vfs: &dyn Vfs, model: &Model, name: &str) -> Result<Option<Animation>, String> {
+    for source in &model.anim_sets {
+        let set = match source {
+            AnimSetSource::Embedded(set) => set.clone(),
+            AnimSetSource::External(path) => {
+                AnimSet::from_bytes(&read(vfs, path)?).map_err(|e| format!("{path}: {e}"))?
+            }
+            AnimSetSource::Unreadable(_) | AnimSetSource::None => continue,
+        };
+        if let Some(a) = set.animations.into_iter().find(|a| a.name == name) {
+            return Ok(Some(a));
+        }
+    }
+    Ok(None)
+}
+
+/// The flare of the model at `path`: its triangles and its first PC material's blend, colour and texture.
+fn flare_of(vfs: &dyn Vfs, path: &str) -> Result<Flare, String> {
+    let model = Model::from_bytes(&read(vfs, path)?).map_err(|e| format!("{path}: {e}"))?;
+    let config = model
+        .materials
+        .iter()
+        .flat_map(|m| &m.configs)
+        .find(|c| c.platform_mask & 1 != 0);
+    let blend = match config.and_then(|c| c.common_param(1)) {
+        Some(Param::BlendType(code)) => ParticleBlend::from_gfu(*code),
+        _ => ParticleBlend::Additive,
+    };
+    let color = match config.and_then(|c| c.param(1)) {
+        Some(Param::Color(argb)) => {
+            let [a, r, g, b] = argb.to_be_bytes();
+            [r, g, b, a]
+        }
+        _ => [128, 128, 128, 255],
+    };
+    let texture = config
+        .and_then(|c| c.base_color_texture())
+        .map(str::to_string);
+    let MeshSource::Embedded(mesh) = model.mesh() else {
+        return Err(format!("{path}: the flare's mesh is not in its model"));
+    };
+    let lod = mesh
+        .lods
+        .iter()
+        .find(|l| l.is_for_pc())
+        .ok_or_else(|| format!("{path}: no mesh for the PC"))?;
+    let mut corners = Vec::new();
+    for surface in &lod.surfaces {
+        let uv = surface.uv_sets.first();
+        for &[first, second, third] in surface.indices.as_chunks::<3>().0 {
+            let corner = |i: u16| {
+                Some(Corner {
+                    position: Vec3::from(*surface.positions.get(usize::from(i))?),
+                    uv: uv
+                        .and_then(|set| set.get(usize::from(i)))
+                        .copied()
+                        .unwrap_or([0.0, 0.0]),
+                })
+            };
+            if let (Some(a), Some(b), Some(c)) = (corner(first), corner(second), corner(third)) {
+                corners.extend([a, b, c]);
+            }
+        }
+    }
+    if corners.is_empty() {
+        return Err(format!("{path}: the flare has no triangles"));
+    }
+    Ok(Flare {
+        blend,
+        color,
+        texture,
+        corners,
+    })
+}
+
+/// The whole number an event member holds.
+fn number(event: &AnimEvent, name: &str) -> Option<i64> {
+    match event.param(name)? {
+        EventValue::Int(v) => Some(*v),
+        _ => None,
+    }
+}
+
+/// What the shots of the view model at `model_path` show, from the events of its animation `fire`.
+///
+/// # Errors
+/// The model or its animation sets cannot be read.
+pub(crate) fn weapon_shots(
+    vfs: &dyn Vfs,
+    model_path: &str,
+    fire: &str,
+) -> Result<WeaponShots, String> {
+    let bytes = read(vfs, model_path)?;
+    let model = Model::from_bytes(&bytes).map_err(|e| format!("{model_path}: {e}"))?;
+    let mut shots = WeaponShots::default();
+    let Some(animation) = animation(vfs, &model, fire)? else {
+        return Ok(shots);
+    };
+    for event in &animation.events {
+        let (slot_name, effect_name) = match event.class.as_str() {
+            FLASH_EVENT => (event.name_param("rmfae_idAttachment"), None),
+            EFFECT_EVENT | ONE_HAND_EVENT => {
+                if event.class == ONE_HAND_EVENT
+                    && number(event, "pwehae_phPlayerHand") != Some(RIGHT_HAND)
+                {
+                    continue;
+                }
+                let Some(effect) = event.name_param("seae_idEffect") else {
+                    continue;
+                };
+                (event.name_param("seae_idLocationAttachment"), Some(effect))
+            }
+            _ => continue,
+        };
+        if effect_name == Some(CASINGS) {
+            continue;
+        }
+        let Some(slot_name) = slot_name else { continue };
+        let slot = match shots.slots.iter().position(|s| s.name == slot_name) {
+            Some(i) => i,
+            None => {
+                let Some(child) = model.children.iter().find(|c| c.name == slot_name) else {
+                    shots.missing.push(format!("slot {slot_name}"));
+                    continue;
+                };
+                let flare = match &child.model {
+                    AttachedModel::External(path) => match flare_of(vfs, path) {
+                        Ok(f) => Some(f),
+                        Err(e) => {
+                            shots.missing.push(e);
+                            None
+                        }
+                    },
+                    _ => None,
+                };
+                shots.slots.push(ShotSlot {
+                    name: child.name.clone(),
+                    bone: child.parent_name.clone(),
+                    rotation: child.rotation,
+                    translation: child.translation,
+                    scale: child.scale,
+                    flare,
+                });
+                shots.slots.len() - 1
+            }
+        };
+        let action = match effect_name {
+            None => ShotAction::Flash,
+            Some(name) => {
+                let alternatives = combat_fx_data::model_effects(vfs, &bytes, name)?;
+                let Some(chosen) = alternatives.first() else {
+                    shots.missing.push(format!("scheme event {name}"));
+                    continue;
+                };
+                let path = chosen.effect.clone();
+                if load_file(&mut shots.effects, vfs, &path).is_none() {
+                    shots.missing.push(path);
+                    continue;
+                }
+                ShotAction::Effect {
+                    path,
+                    attached: number(event, "seae_bAttachedToParent") != Some(0),
+                }
+            }
+        };
+        let frames = event.frame - animation.first_frame as f32;
+        shots.events.push(ShotEvent {
+            delay: (frames * animation.seconds_per_frame).max(0.0),
+            slot,
+            action,
+        });
+    }
+    Ok(shots)
+}
+
+/// What the muzzle's effects read of the view model as it is posed now.
+pub(crate) trait ViewModelSlots {
+    /// What its shots show.
+    fn shots(&self) -> &WeaponShots;
+    /// The slot's placement in the viewmodel pass's camera space at `time`.
+    fn slot_matrix(&self, slot: &ShotSlot, time: f32) -> Option<Mat4>;
+}
+
+/// The triangles of one flash, in the viewmodel pass's camera space.
+struct FlashDraw {
+    texture: Option<String>,
+    blend: ParticleBlend,
+    vertices: Vec<ParticleVertex>,
+}
+
+/// A shot waiting to show what it shows.
+#[derive(Clone, Copy, Debug)]
+struct Pending {
+    due: f32,
+    event: usize,
+}
+
+/// The muzzle of the weapon in the player's hands.
+pub(crate) struct Muzzle {
+    system: ParticleSystem,
+    pending: Vec<Pending>,
+    /// Running effects, oldest first, each with the slot it follows.
+    effects: Vec<(EffectHandle, Option<usize>)>,
+    /// This frame's flashes: the slot and its angle.
+    flashes: Vec<(usize, f32)>,
+    /// The time of the last update.
+    last: Option<f32>,
+    rolls: u64,
+    /// The effects' textures by path (`None`: it could not be loaded), for one world generation.
+    textures: BTreeMap<String, Option<TextureHandle>>,
+    textures_for: Option<u64>,
+    quads: ParticleFrame<u32>,
+}
+
+impl Default for Muzzle {
+    fn default() -> Self {
+        Self {
+            system: ParticleSystem::new(SystemConfig {
+                budget: BUDGET,
+                per_emitter_cap: BUDGET / 2,
+            }),
+            pending: Vec::new(),
+            effects: Vec::new(),
+            flashes: Vec::new(),
+            last: None,
+            rolls: 0,
+            textures: BTreeMap::new(),
+            textures_for: None,
+            quads: ParticleFrame::default(),
+        }
+    }
+}
+
+/// An angle in 0 to 2 pi for choice `n` (SplitMix64's mixer).
+fn angle(n: u64) -> f32 {
+    let mut z = n.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    (z >> 40) as f32 / (1u32 << 24) as f32 * std::f32::consts::TAU
+}
+
+fn owner_of(matrix: Mat4) -> Option<Owner> {
+    let (_, rotation, position) = matrix.to_scale_rotation_translation();
+    (position.is_finite() && rotation.is_finite()).then(|| Owner {
+        placement: Placement { position, rotation },
+        ..Owner::default()
+    })
+}
+
+impl Muzzle {
+    /// Another weapon is in hand (or none): forget what the last one showed.
+    pub(crate) fn clear(&mut self) {
+        self.system.clear();
+        self.pending.clear();
+        self.effects.clear();
+        self.flashes.clear();
+    }
+
+    /// The weapon of `model` fired at `time`.
+    pub(crate) fn fired(&mut self, model: &dyn ViewModelSlots, time: f32) {
+        for (i, event) in model.shots().events.iter().enumerate() {
+            self.pending.push(Pending {
+                due: time + event.delay,
+                event: i,
+            });
+        }
+    }
+
+    /// Move to `time`: start what is due, move the effects with their slots, step them. The flashes are those due
+    /// since the last call, and last only until the next.
+    pub(crate) fn update(&mut self, model: &dyn ViewModelSlots, time: f32) {
+        let dt = self.last.map_or(0.0, |last| (time - last).clamp(0.0, 0.25));
+        self.last = Some(time);
+        self.flashes.clear();
+        let shots = model.shots();
+        let (due, waiting): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|p| p.due <= time);
+        self.pending = waiting;
+        for pending in due {
+            let Some(event) = shots.events.get(pending.event) else {
+                continue;
+            };
+            let Some(slot) = shots.slots.get(event.slot) else {
+                continue;
+            };
+            self.rolls += 1;
+            match &event.action {
+                ShotAction::Flash => {
+                    if !self.flashes.iter().any(|(s, _)| *s == event.slot) {
+                        self.flashes.push((event.slot, angle(self.rolls)));
+                    }
+                }
+                ShotAction::Effect { path, attached } => {
+                    let Some(owner) = model.slot_matrix(slot, time).and_then(owner_of) else {
+                        continue;
+                    };
+                    let Some(effect) = effect_of(&shots.effects, path) else {
+                        continue;
+                    };
+                    while self.effects.len() >= MAX_EFFECTS {
+                        let (oldest, _) = self.effects.remove(0);
+                        self.system.remove(oldest);
+                    }
+                    let handle = self
+                        .system
+                        .spawn(effect, owner, 1.0, self.rolls, true, true);
+                    self.effects.push((handle, attached.then_some(event.slot)));
+                }
+            }
+        }
+        self.effects
+            .retain(|(h, _)| self.system.instance(*h).is_some());
+        for (handle, slot) in &self.effects {
+            let owner = slot
+                .and_then(|s| shots.slots.get(s))
+                .and_then(|s| model.slot_matrix(s, time))
+                .and_then(owner_of);
+            if let Some(owner) = owner {
+                self.system.set_owner(*handle, owner);
+            }
+        }
+        self.system.update(dt, Vec3::ZERO);
+    }
+
+    /// The flashes of this frame, as slots and angles.
+    #[cfg(test)]
+    pub(crate) fn flashes(&self) -> &[(usize, f32)] {
+        &self.flashes
+    }
+
+    /// How many particles are alive.
+    #[cfg(test)]
+    pub(crate) fn live_particles(&self) -> usize {
+        self.system.live_particles()
+    }
+
+    /// The effects running.
+    #[cfg(test)]
+    pub(crate) fn effect_count(&self) -> usize {
+        self.effects.len()
+    }
+
+    /// The triangles of this frame's flashes.
+    fn flares(&self, model: &dyn ViewModelSlots, time: f32) -> Vec<FlashDraw> {
+        self.flashes
+            .iter()
+            .filter_map(|&(index, roll)| {
+                let slot = model.shots().slots.get(index)?;
+                let flare = slot.flare.as_ref()?;
+                let place = model.slot_matrix(slot, time)?
+                    * Mat4::from_rotation_z(roll)
+                    * Mat4::from_scale(slot.scale);
+                Some(FlashDraw {
+                    texture: flare.texture.clone(),
+                    blend: flare.blend,
+                    vertices: flare
+                        .corners
+                        .iter()
+                        .map(|c| ParticleVertex {
+                            position: place.transform_point3(c.position).to_array(),
+                            uv: c.uv,
+                            color: flare.color,
+                        })
+                        .collect(),
+                })
+            })
+            .collect()
+    }
+
+    /// The texture at `path` on the GPU, loaded the first time (a failure is logged once: drawn white).
+    fn texture(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: Option<&dyn Vfs>,
+        path: &str,
+    ) -> Option<TextureHandle> {
+        *self
+            .textures
+            .entry(path.to_ascii_lowercase())
+            .or_insert_with(|| {
+                vfs.ok_or_else(|| "no game data".to_string())
+                    .and_then(|vfs| read_texture(vfs, path))
+                    .and_then(|data| renderer.create_texture(&data).map_err(|e| e.to_string()))
+                    .map_err(|e| {
+                        tracing::warn!(texture = %path, error = %e, "muzzle texture not loaded");
+                    })
+                    .ok()
+            })
+    }
+
+    /// Hand this frame's flashes and particles to the viewmodel pass of `renderer`.
+    pub(crate) fn draw(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: Option<&dyn Vfs>,
+        model: Option<&dyn ViewModelSlots>,
+        time: f32,
+    ) {
+        let generation = renderer.world_generation();
+        if self.textures_for != Some(generation) {
+            self.textures.clear();
+            self.textures_for = Some(generation);
+        }
+        let mut out = ParticleFrame::default();
+        if let Some(model) = model {
+            // The pass's own camera space: an eye at the origin looking down -Z.
+            self.system.build_frame(&Camera::default(), &mut self.quads);
+            out.vertices.extend_from_slice(&self.quads.vertices);
+            for b in self.quads.batches.clone() {
+                let path = b
+                    .texture
+                    .and_then(|k| self.system.textures().get(k as usize))
+                    .cloned();
+                let texture = path.and_then(|p| self.texture(renderer, vfs, &p));
+                out.batches.push(ParticleBatch {
+                    texture,
+                    blend: b.blend,
+                    vertices: b.vertices,
+                });
+            }
+            // The flares last: they are in front of their own smoke.
+            for flash in self.flares(model, time) {
+                let texture = flash.texture.and_then(|p| self.texture(renderer, vfs, &p));
+                let start = out.vertices.len() as u32;
+                out.vertices.extend(flash.vertices);
+                out.batches.push(ParticleBatch {
+                    texture,
+                    blend: flash.blend,
+                    vertices: start..out.vertices.len() as u32,
+                });
+            }
+        }
+        if let Err(e) = renderer.set_viewmodel_particles(&out) {
+            tracing::warn!(error = %e, "muzzle flash not drawn");
+            self.textures_for = None;
+        }
+    }
+}
+
+fn effect_of(files: &EffectFiles, path: &str) -> Option<Arc<Effect>> {
+    files.get(&path.to_ascii_lowercase()).cloned().flatten()
+}
+
+#[cfg(test)]
+#[path = "muzzle_tests.rs"]
+mod tests;

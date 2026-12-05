@@ -221,6 +221,8 @@ pub(crate) struct WorldGpu {
     /// The particle pass (T04-013): drawn in this same render pass after the opaque geometry, depth-tested, no depth
     /// write.
     particles: ParticlesGpu,
+    /// The particles of the viewmodel pass, in its own camera space ([`WorldGpu::set_viewmodel_particles`], T04-050).
+    viewmodel_particles: ParticlesGpu,
 }
 
 impl WorldGpu {
@@ -543,6 +545,7 @@ impl WorldGpu {
                 .contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
             debug_lines: DebugLinesGpu::new(device, format),
             particles: ParticlesGpu::new(device, format),
+            viewmodel_particles: ParticlesGpu::new(device, format),
         }
     }
 
@@ -569,6 +572,7 @@ impl WorldGpu {
         self.viewmodel_fov_near = None;
         self.viewmodel_draws.clear();
         self.particles.clear();
+        self.viewmodel_particles.clear();
         self.generation += 1;
     }
 
@@ -1100,6 +1104,27 @@ impl WorldGpu {
         queue: &wgpu::Queue,
         frame: &ss2_render_api::particles::ParticleFrame<TextureHandle>,
     ) -> Result<(), RenderError> {
+        self.set_particle_frame(device, queue, frame, false)
+    }
+
+    /// Replace the particles of the viewmodel pass (T04-050): positions in that pass's camera space. Nothing changes
+    /// if a texture handle is stale or unknown.
+    pub(crate) fn set_viewmodel_particles(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &ss2_render_api::particles::ParticleFrame<TextureHandle>,
+    ) -> Result<(), RenderError> {
+        self.set_particle_frame(device, queue, frame, true)
+    }
+
+    fn set_particle_frame(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &ss2_render_api::particles::ParticleFrame<TextureHandle>,
+        viewmodel: bool,
+    ) -> Result<(), RenderError> {
         for h in frame.batches.iter().filter_map(|b| b.texture) {
             self.texture(h)?;
         }
@@ -1116,7 +1141,12 @@ impl WorldGpu {
                 None => (None, &self.white, b.blend, b.vertices.clone()),
             })
             .collect();
-        self.particles.set(device, queue, &frame.vertices, &batches);
+        let pass = if viewmodel {
+            &mut self.viewmodel_particles
+        } else {
+            &mut self.particles
+        };
+        pass.set(device, queue, &frame.vertices, &batches);
         Ok(())
     }
 
@@ -1389,6 +1419,9 @@ impl WorldGpu {
             0,
             bytemuck::cast_slice(&uniform),
         );
+        // The pass's particles see through the same camera (its view matrix is the identity).
+        self.viewmodel_particles
+            .update_camera(queue, camera.view_projection(aspect));
         let Some((depth, _)) = &self.viewmodel_depth else {
             return;
         };
@@ -1428,6 +1461,8 @@ impl WorldGpu {
             pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..mesh.index_count, 0, 0..1);
         }
+        // After the weapon, depth-tested against it without writing depth (T04-050).
+        self.viewmodel_particles.encode(&mut pass);
     }
 }
 
