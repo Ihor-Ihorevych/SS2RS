@@ -35,12 +35,14 @@ use ss2_core::settings::Settings;
 use ss2_game::entities::{StaticSoundCommand, StaticSoundSetup};
 use ss2_game::music::MusicType;
 use ss2_game::play::PlaySession;
+use ss2_game::weapon_switch::InventoryEvent;
 use ss2_render_api::Camera;
 use ss2_sim::EntityId;
 use ss2_vfs::Vfs;
 
 use crate::enemy_sound::EnemyAudio;
 use crate::model_sounds::{Alternative, fire_cues};
+use crate::weapon_loops::SawAudio;
 
 /// How long a sound that is cut off by another on its source fades out.
 const CUT: Duration = Duration::from_millis(15);
@@ -533,6 +535,8 @@ const LEVEL_LOAD_WAIT: Duration = Duration::from_secs(5);
 pub(crate) struct LevelAudio {
     level: LevelSounds,
     weapons: WeaponAudio,
+    /// The circular saw's engine and cutting (T09-015g, `crate::weapon_loops`).
+    saw: SawAudio,
     /// The sounds the enemies' behaviours make (T09-079, `crate::enemy_sound`).
     enemies: EnemyAudio,
 }
@@ -542,6 +546,12 @@ impl LevelAudio {
     #[cfg(test)]
     pub(crate) fn playing(&self, audio: &dyn Audio) -> usize {
         self.level.playing(audio)
+    }
+
+    /// What the saw's two sources are at and which have a voice playing.
+    #[cfg(test)]
+    pub(crate) fn saw(&self, audio: &dyn Audio) -> (crate::weapon_loops::SawSoundState, [bool; 2]) {
+        self.saw.status(audio)
     }
 
     /// How many enemy voices are playing now.
@@ -638,6 +648,7 @@ impl AppAudio {
         weapon: Option<u16>,
     ) -> LevelAudio {
         let mut weapons = WeaponAudio::new();
+        let mut saw = SawAudio::default();
         let mut enemies = EnemyAudio::new();
         let level = match &mut self.audio {
             Some(audio) => {
@@ -645,6 +656,9 @@ impl AppAudio {
                 let level = LevelSounds::register(audio, session.gameplay().static_sounds());
                 if let (Some(vfs), Some(weapon)) = (vfs, weapon) {
                     weapons.prepare(audio, vfs, weapon);
+                }
+                if let Some(vfs) = vfs {
+                    saw.prepare(audio, vfs);
                 }
                 if let Some(vfs) = vfs {
                     enemies.prepare(audio, vfs, session.gameplay());
@@ -663,11 +677,21 @@ impl AppAudio {
             }
             None => LevelSounds::empty(),
         };
-        LevelAudio {
+        let mut sounds = LevelAudio {
             level,
             weapons,
+            saw,
             enemies,
+        };
+        // A level that starts with the saw in hand has its engine running.
+        if let (Some(vfs), Some(to)) = (vfs, weapon) {
+            self.weapon_event(
+                &mut sounds,
+                vfs,
+                &InventoryEvent::SwitchBroughtUp { from: None, to },
+            );
         }
+        sounds
     }
 
     /// A level ended (left, restarted, or another one is loading): its voices fade out and its sounds are dropped.
@@ -730,6 +754,19 @@ impl AppAudio {
                 sounds.enemies.say(audio, vfs, request);
             }
             sounds.enemies.sync(audio, vfs, session.gameplay());
+        }
+    }
+
+    /// Something happened to the player's weapons (call for every event, before anything else is
+    /// done with it): the sounds no animation event names follow it.
+    pub(crate) fn weapon_event(
+        &mut self,
+        sounds: &mut LevelAudio,
+        vfs: &dyn Vfs,
+        event: &InventoryEvent,
+    ) {
+        if let Some(audio) = &mut self.audio {
+            sounds.saw.observe(audio, vfs, event);
         }
     }
 

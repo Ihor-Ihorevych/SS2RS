@@ -501,3 +501,126 @@ fn an_enemy_that_sights_the_player_starts_a_voice() {
     }
     assert!(spoke, "no enemy voice started within 3 s");
 }
+
+/// Press and release `code` in one script.
+fn tap(app: &mut App, code: ss2_platform_api::KeyCode) {
+    let key = |pressed| -> ScriptStep {
+        InputEvent::Key {
+            key: code,
+            pressed,
+            repeat: false,
+        }
+        .into()
+    };
+    run_script(app, [key(true), ScriptStep::Frame, key(false)]);
+}
+
+fn mouse(app: &mut App, pressed: bool) {
+    run_script(
+        app,
+        [InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed,
+        }
+        .into()],
+    );
+}
+
+/// The circular saw in the app (T09-015g, data-gated), in the test room on the null device: its
+/// engine runs once it is in hand, a held trigger plays the cutting's start and then its loop
+/// while the target in front loses ten points a ray a cut, the release plays the cutting's stop,
+/// and putting the saw away silences both sources. **Nobody listens to this.**
+#[test]
+fn the_saw_cuts_a_target_and_its_engine_and_cutting_reach_the_output() {
+    use crate::weapon_loops::SawSound;
+    use ss2_platform_api::KeyCode;
+    use ss2_sim::{Record, RecordValue, Transform};
+
+    let dir = ss2_testkit::require_game_data!();
+    let mut r = rig(&dir, TEST_ROOM_ID);
+    r.until_playing();
+    r.play(0.5);
+    let saw = |r: &Rig| match &r.app.phase {
+        Some(Phase::Playing(p)) => p.sounds.saw(r.audio()),
+        _ => panic!("not playing"),
+    };
+    // The saw is the first owned weapon.
+    tap(&mut r.app, KeyCode::Digit1);
+    r.play(1.5);
+    let (state, playing) = saw(&r);
+    assert_eq!(
+        (state.engine, state.cutting),
+        (SawSound::Loop, SawSound::Silent)
+    );
+    assert_eq!(playing, [true, false]);
+    let mark = r.device.captured_frames();
+    r.play(0.5);
+    let idle_rms = rms(&r.left()[mark..]);
+    assert!(
+        idle_rms > 0.001,
+        "the engine reaches the output: {idle_rms}"
+    );
+
+    // A target two metres ahead that only stands there.
+    let eye = r.session_mut().camera().position;
+    let ahead = r.session_mut().camera().forward();
+    let at = eye + ahead * 2.0;
+    let record = Record {
+        placement: Some(Transform::from_translation([at.x, at.y, at.z])),
+        ..Record::new(900, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(900))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(2000))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(2000))
+    .member("SPuppetEntity", "en_slArmor", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_slArmorMax", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
+    .member(
+        "SPuppetProperties",
+        "ep_pcbCharacterBehavior",
+        RecordValue::Ref(None),
+    );
+    let report = r.session_mut().gameplay_mut().spawn_records(&[record]);
+    let target = report.entities[0].1.expect("the target spawned");
+    let health = |r: &mut Rig| r.session_mut().gameplay().puppet(target).map(|p| p.health);
+    r.play(0.3);
+    assert_eq!(health(&mut r), Some(2000.0), "not cut without the trigger");
+
+    mouse(&mut r.app, true);
+    r.play(0.25);
+    assert_eq!(saw(&r).0.cutting, SawSound::Start, "spinning up");
+    assert_eq!(health(&mut r), Some(2000.0), "nothing before full speed");
+    r.play(1.5);
+    let (state, playing) = saw(&r);
+    assert_eq!(state.cutting, SawSound::Loop);
+    assert_eq!(playing, [true, true]);
+    let mark = r.device.captured_frames();
+    r.play(0.5);
+    let cutting_rms = rms(&r.left()[mark..]);
+    mouse(&mut r.app, false);
+    r.play(0.1);
+    let cut = 2000.0 - health(&mut r).expect("still standing");
+    assert_eq!(saw(&r).0.cutting, SawSound::Stop);
+    eprintln!(
+        "saw: {cut} health cut in about 1.5 s of cutting; rms {idle_rms:.4} idling, {cutting_rms:.4} cutting"
+    );
+    // 10 a ray a cut, at most 20 cuts a second and three rays.
+    assert!(cut >= 150.0 && cut % 10.0 == 0.0, "{cut}");
+    assert!(cutting_rms > idle_rms, "{cutting_rms} {idle_rms}");
+    r.play(1.5);
+    assert_eq!(
+        2000.0 - health(&mut r).unwrap(),
+        cut,
+        "no cuts after the release"
+    );
+
+    // Away to the Colt: both sources fall silent.
+    tap(&mut r.app, KeyCode::Digit3);
+    r.play(1.5);
+    let (state, playing) = saw(&r);
+    assert_eq!(
+        (state.engine, state.cutting),
+        (SawSound::Silent, SawSound::Silent)
+    );
+    assert_eq!(playing, [false, false]);
+}

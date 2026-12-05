@@ -37,6 +37,7 @@ mod state;
 #[cfg(test)]
 mod test_frames;
 mod viewmodel;
+mod weapon_loops;
 mod wizard_scene;
 
 use std::process::ExitCode;

@@ -6,11 +6,11 @@
 //! **Scope.** The six hitscan weapons [`crate::hitscan_data`] loads (the Colt, the Uzi, the minigun,
 //! the auto shotgun, the double shotgun, the sniper) and the seven projectile weapons
 //! [`crate::projectile_data`] loads (the zap gun, the rocket launcher, the grenade launcher, the
-//! plasma rifle, the Klodovik gun, the cannon, the flamer, T09-015), plus the Serious Bomb, which
-//! launches nothing ([`FireKind::SeriousBomb`]). The beam gun and the circular saw are not
-//! modelled by either loader yet (`docs/re/weapon-runtime-behaviour.md` section 6, open
-//! question 2) and so are not fired by this module — [`fire_kind`] returns `None` for them, same
-//! as for an index that is not a player weapon at all.
+//! plasma rifle, the Klodovik gun, the cannon, the flamer, T09-015), the circular saw's cut
+//! ([`crate::circular_saw`]), plus the Serious Bomb, which launches nothing
+//! ([`FireKind::SeriousBomb`]). The beam gun is not modelled yet (T09-015h) and so is not fired
+//! by this module — [`fire_kind`] returns `None` for it, same as for an index that is not a
+//! player weapon at all.
 //!
 //! ## The placement
 //!
@@ -48,10 +48,13 @@ use ss2_core::math::{Quat, Vec3};
 use ss2_physics::query::{ColliderId, SpatialQuery};
 use ss2_vfs::Vfs;
 
+use crate::circular_saw::{self, CIRCULAR_SAW, SawCut};
 use crate::damage::{Dealer, KillCredit};
 use crate::hitscan::{HitscanHit, ScatterRng, fire_hitscan};
 use crate::hitscan_data::load_hitscan_for_weapon;
-use crate::projectile::{DamageTarget, ProjectileId, ProjectileSpawn, ProjectileWorld, TargetId};
+use crate::projectile::{
+    DamageTarget, DamageType, ProjectileId, ProjectileSpawn, ProjectileWorld, TargetId,
+};
 use crate::projectile_data::{load_launch_velocity, load_projectile_for_weapon};
 
 /// The rocket launcher, grenade launcher, plasma rifle and cannon's own `WeaponIndex`
@@ -94,6 +97,9 @@ pub enum FireKind {
     /// ([`fire_weapon`] returns an empty outcome, the fuse and the blast are
     /// [`crate::play::PlaySession`]'s).
     SeriousBomb,
+    /// The circular saw: every shot is one cut of the volume in front
+    /// ([`crate::circular_saw::cut`]).
+    CircularSaw,
 }
 
 /// Which of the two ways `weapon_index` fires (module docs' own scope).
@@ -104,6 +110,7 @@ pub fn fire_kind(weapon_index: u16) -> Option<FireKind> {
         ZAP_GUN | ROCKET_LAUNCHER | GRENADE_LAUNCHER | PLASMA_RIFLE | KLODOVIK_GUN | CANNON
         | FLAMER => Some(FireKind::Projectile),
         SERIOUS_BOMB => Some(FireKind::SeriousBomb),
+        CIRCULAR_SAW => Some(FireKind::CircularSaw),
         _ => None,
     }
 }
@@ -155,6 +162,8 @@ pub struct FireOutcome {
     pub hitscan: Vec<HitscanHit>,
     /// The id of every projectile spawned this call (empty for a hitscan weapon).
     pub spawned: Vec<ProjectileId>,
+    /// Every cut of the circular saw this call made (empty for every other weapon).
+    pub cuts: Vec<SawCut>,
     /// Every puppet a hitscan pellet of this call killed (T09-003; always empty for a projectile
     /// weapon — a projectile's own kills, if any, only happen later, when
     /// [`crate::projectile::ProjectileWorld::step`]/[`crate::projectile::apply_explosion`]
@@ -225,8 +234,8 @@ pub fn fire_weapon(
                 .collect();
             Ok(FireOutcome {
                 hitscan,
-                spawned: Vec::new(),
                 kills,
+                ..FireOutcome::default()
             })
         }
         Some(FireKind::Projectile) => {
@@ -256,12 +265,43 @@ pub fn fire_weapon(
                 spawned.push(id);
             }
             Ok(FireOutcome {
-                hitscan: Vec::new(),
                 spawned,
-                kills: Vec::new(),
+                ..FireOutcome::default()
             })
         }
         Some(FireKind::SeriousBomb) => Ok(FireOutcome::default()),
+        Some(FireKind::CircularSaw) => {
+            let params = circular_saw::load_saw_params(vfs, deathmatch)?;
+            let cuts: Vec<SawCut> = (0..shots)
+                .map(|_| {
+                    circular_saw::cut(
+                        &params,
+                        placement,
+                        owner,
+                        owner_exclude,
+                        damage_multiplier,
+                        world,
+                        targets,
+                    )
+                })
+                .collect();
+            let kills = cuts
+                .iter()
+                .flat_map(|c| &c.hits)
+                .filter(|h| h.killed)
+                .filter_map(|h| h.target)
+                .map(|victim| KillCredit {
+                    victim,
+                    dealer: Dealer::Puppet(owner),
+                    damage_type: DamageType::Cutting,
+                })
+                .collect();
+            Ok(FireOutcome {
+                cuts,
+                kills,
+                ..FireOutcome::default()
+            })
+        }
         None => Err(format!(
             "weapon index {weapon_index} is not fired by this module"
         )),
