@@ -22,13 +22,32 @@ fn quad(corners: [Vec3; 4]) -> QueryWorld {
 /// A floor 100 m across at height `y` whose height rises by `slope` metres per metre of x.
 fn floor(y: f32, slope: f32) -> QueryWorld {
     let at = |x: f32, z: f32| Vec3::new(x, y + slope * x, z);
-    quad([at(-50.0, -50.0), at(-50.0, 50.0), at(50.0, 50.0), at(50.0, -50.0)])
+    quad([
+        at(-50.0, -50.0),
+        at(-50.0, 50.0),
+        at(50.0, 50.0),
+        at(50.0, -50.0),
+    ])
 }
 
-fn run(body: &mut FreeBody, world: &QueryWorld, mut at: Vec3, no_gravity: bool, seconds: f32) -> Vec3 {
+fn run(
+    body: &mut FreeBody,
+    world: &QueryWorld,
+    mut at: Vec3,
+    no_gravity: bool,
+    seconds: f32,
+) -> Vec3 {
     let mut time = 0.0;
     while time < seconds {
-        at = body.step(world, &STANDARD_ITEM_HULL, MIDDLE, at, GRAVITY, no_gravity, DT);
+        at = body.step(
+            world,
+            &STANDARD_ITEM_HULL,
+            MIDDLE,
+            at,
+            GRAVITY,
+            no_gravity,
+            DT,
+        );
         time += DT;
     }
     at
@@ -44,11 +63,17 @@ fn an_item_with_gravity_falls_to_the_floor_and_is_picked_up_there() {
     let mut body = FreeBody::new(start, false);
     // Half way: in the air, falling.
     let half = run(&mut body, &world, start, false, 0.4);
-    assert!((half.y - (8.0 - 0.5 * GRAVITY * 0.4 * 0.4)).abs() < 0.3, "{half}");
+    assert!(
+        (half.y - (8.0 - 0.5 * GRAVITY * 0.4 * 0.4)).abs() < 0.3,
+        "{half}"
+    );
     assert_eq!(body.motion(), Motion::Moving);
     let rest = run(&mut body, &world, half, false, 2.0);
     assert!(rest.y.abs() < 0.02, "{rest}");
-    assert!((rest.x - 1.0).abs() < 1e-3 && (rest.z - 2.0).abs() < 1e-3, "{rest}");
+    assert!(
+        (rest.x - 1.0).abs() < 1e-3 && (rest.z - 2.0).abs() < 1e-3,
+        "{rest}"
+    );
     assert_eq!(body.motion(), Motion::Resting { on_moving: false });
     assert!(!body.is_awake());
     assert!(touches_item(matrix(rest), &STANDARD_ITEM_HULL, &standing));
@@ -80,7 +105,11 @@ fn an_item_placed_on_or_a_little_into_the_floor_stays_on_it() {
         let mut body = FreeBody::new(start, false);
         let rest = run(&mut body, &world, start, false, 1.0);
         assert!((-0.01..0.06).contains(&rest.y), "{height}: {rest}");
-        assert_eq!(body.motion(), Motion::Resting { on_moving: false }, "{height}");
+        assert_eq!(
+            body.motion(),
+            Motion::Resting { on_moving: false },
+            "{height}"
+        );
     }
 }
 
@@ -111,7 +140,10 @@ fn a_thrown_item_follows_its_arc_and_lands() {
     body.launch(velocity, false);
     // The top of the arc: after v/g = 0.5 s, v^2 / 2g = 3.75 m up and 2 m on.
     let top = run(&mut body, &world, start, false, 0.5);
-    assert!((top.y - 3.75).abs() < 0.2 && (top.x - 2.0).abs() < 0.15, "{top}");
+    assert!(
+        (top.y - 3.75).abs() < 0.2 && (top.x - 2.0).abs() < 0.15,
+        "{top}"
+    );
     let rest = run(&mut body, &world, top, false, 3.0);
     assert!(rest.y.abs() < 0.02, "{rest}");
     // It lands after 1 s at x = 4; the landing's friction (as much as the 15 m/s it fell

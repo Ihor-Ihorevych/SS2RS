@@ -210,6 +210,8 @@ pub struct SpawnFeatureCounts {
     pub formations: [usize; 5],
     /// Spawners with a launcher: cone, markers.
     pub launchers: [usize; 2],
+    /// Spawners with `en_bAutoFallDown`.
+    pub auto_fall: usize,
     /// Multi-spawners with at least one usable template, and their templates in all.
     pub multi_spawners: usize,
     /// The templates of those.
@@ -1436,7 +1438,7 @@ impl GameplayWorld {
             multi,
             rnd: float(record, "SSpawnerEntity", "100"),
             group_spawner: flag(record, "SSpawnerEntity", "en_bGroupSpawner"),
-            auto_fall: flag(record, "SSpawnerEntity", "en_bAutoFallDown"),
+            auto_fall: flag(record, "SSpawnerEntity", "70"),
             effect: match record.find(&MemberKey::named(
                 "SSpawnerEntity",
                 "en_sfcSpawnEffectConfig",
@@ -1642,6 +1644,7 @@ impl GameplayWorld {
                 Some(Launcher::Markers { .. }) => c.launchers[1] += 1,
                 None => {}
             }
+            c.auto_fall += usize::from(e.auto_fall);
             if let Some(m) = &e.multi
                 && !m.templates.is_empty()
             {

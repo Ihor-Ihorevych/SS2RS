@@ -598,10 +598,16 @@ const FRAME: f32 = 1.0 / 60.0;
 
 /// A cone launcher straight up at 12 m/s.
 fn straight_up() -> (u32, Record) {
-    let members: Vec<RecordMember> = [("1", 90.0), ("2", 90.0), ("3", 0.0), ("4", 12.0), ("5", 12.0)]
-        .into_iter()
-        .map(|(n, v)| RecordMember::new("SRelativeRandomConeLauncher", n, RecordValue::Float(v)))
-        .collect();
+    let members: Vec<RecordMember> = [
+        ("1", 90.0),
+        ("2", 90.0),
+        ("3", 0.0),
+        ("4", 12.0),
+        ("5", 12.0),
+    ]
+    .into_iter()
+    .map(|(n, v)| RecordMember::new("SRelativeRandomConeLauncher", n, RecordValue::Float(v)))
+    .collect();
     let mut launcher = Record::new(910, "SRelativeRandomConeLauncher");
     launcher.members = members;
     (910, launcher)
@@ -703,7 +709,7 @@ fn a_spawned_puppet_is_thrown_stays_targetable_and_lands() {
 fn an_auto_fall_spawner_puts_its_spawnee_on_the_ground_at_once() {
     let mut world = GameplayWorld::new();
     let report = world.spawn_records(&[
-        raised_spawner(9.0, 200, &[("en_bAutoFallDown", RecordValue::Int(1))]),
+        raised_spawner(9.0, 200, &[("70", RecordValue::Int(1))]),
         with_member(
             puppet(200),
             "SPuppetEntity",

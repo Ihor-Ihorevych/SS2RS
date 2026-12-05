@@ -1467,7 +1467,10 @@ fn a_power_up_placed_in_the_air_falls_and_is_walked_onto() {
     run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 240));
     let (item, drawn) = height(&a).expect("still there");
     assert!(item.y < -43.0, "it fell to the ground: {item}");
-    assert!((drawn - item).length() < 1e-3, "drawn where it lies: {drawn} {item}");
+    assert!(
+        (drawn - item).length() < 1e-3,
+        "drawn where it lies: {drawn} {item}"
+    );
     assert!(session(&a).gameplay().items_revision() > revision);
 
     // Four metres back from it, against the way the camera faces.
@@ -1493,6 +1496,10 @@ fn a_power_up_placed_in_the_air_falls_and_is_walked_onto() {
         "power-up placed at {placed:.1}, lying at {item:.2}, taken with the feet at {:.2} after {frames} frames of walking",
         s.feet()
     );
-    assert!(height(&a).is_none(), "the item was taken: feet {}", s.feet());
+    assert!(
+        height(&a).is_none(),
+        "the item was taken: feet {}",
+        s.feet()
+    );
     assert_eq!(s.mode(), Mode::Walk, "on foot");
 }

@@ -37,9 +37,9 @@
 //! [`crate::entities::GameplayWorld::resolve_item_hulls`] reads it from the file, and an item
 //! whose model was not read keeps the standard ball. The player's hull is a capsule on its feet
 //! ([`crate::player_hull`]). So an item lying on the floor is taken by walking within 1.5 m of
-//! it, and one in the air up to the player's own height above the floor. **Not modelled**: an
-//! item's body falling under gravity (`en_bNoGravity` 0) or being thrown by its spawner's
-//! launcher; an item stays where it was placed or made (T09-115).
+//! it, and one in the air up to the player's own height above the floor. An item with gravity
+//! (`en_bNoGravity` 0) falls to the floor from where it was placed or made, and a spawner's
+//! launcher throws it ([`crate::free_body`]); the hull goes with it.
 //!
 //! **Score** ([`try_apply`]'s own return): `item-classes.md` section 5 rule 7's table (ammunition
 //! 5, power-up 50, weapon pickup 100, extra life 1,000, health/armour/treasure their own amount,

@@ -8,8 +8,8 @@ use std::sync::Arc;
 use ss2_core::math::{Vec2, Vec3};
 use ss2_game::ai::AiProfile;
 use ss2_game::entities::{GameplayWorld, ItemRuntime};
-use ss2_game::hull::Hull;
 use ss2_game::free_body::Motion;
+use ss2_game::hull::Hull;
 use ss2_game::items::{ItemEffect, STANDARD_ITEM_HULL, touches_item};
 use ss2_game::play::{PlayInput, PlaySession};
 use ss2_game::player_hull::{
@@ -236,10 +236,8 @@ fn every_item_of_the_campaign_comes_to_rest_where_a_standing_player_takes_it() {
         }
         // The spawner items' puppets and props are in the way of nothing that is measured here;
         // the colliders stay the level's own.
-        let made: BTreeMap<EntityId, ItemRuntime> = world
-            .alive_items()
-            .map(|i| (i.entity, i.clone()))
-            .collect();
+        let made: BTreeMap<EntityId, ItemRuntime> =
+            world.alive_items().map(|i| (i.entity, i.clone())).collect();
         thrown += made
             .values()
             .filter(|i| i.body.velocity() != Vec3::ZERO)
@@ -247,7 +245,12 @@ fn every_item_of_the_campaign_comes_to_rest_where_a_standing_player_takes_it() {
         world.settle_items(&physics, 60.0);
         for i in world.alive_items() {
             if matches!(i.body.motion(), Motion::Loose | Motion::Moving) {
-                println!("still moving: {} {:.2?} v {:.2?}", info.id, i.position, i.body.velocity());
+                println!(
+                    "still moving: {} {:.2?} v {:.2?}",
+                    info.id,
+                    i.position,
+                    i.body.velocity()
+                );
             }
         }
         moving += world.moving_item_count();
@@ -256,9 +259,11 @@ fn every_item_of_the_campaign_comes_to_rest_where_a_standing_player_takes_it() {
         let high: Vec<Vec3> = world
             .alive_items()
             .filter(|i| {
-                matches!(i.body.motion(), Motion::Held(_) | Motion::Resting { on_moving: true })
-                    && !standing_reach(&physics, i.position, i.model_transform, &i.hull)
-                        .is_some_and(|r| r.0)
+                matches!(
+                    i.body.motion(),
+                    Motion::Held(_) | Motion::Resting { on_moving: true }
+                ) && !standing_reach(&physics, i.position, i.model_transform, &i.hull)
+                    .is_some_and(|r| r.0)
             })
             .map(|i| i.position)
             .collect();
