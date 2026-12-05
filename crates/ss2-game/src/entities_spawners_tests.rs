@@ -574,3 +574,147 @@ fn a_spawn_effect_faces_the_launch_velocity_or_the_origin() {
         "the origin's own forward"
     );
 }
+
+// ---- T09-115: what a spawner made falls, flies and lands ------------------------------------
+
+/// A floor 200 m across at height 0.
+fn ground() -> ss2_physics::query::QueryWorld {
+    let corner = |x: f32, z: f32| Vec3::new(x, 0.0, z);
+    let corners = [
+        corner(-100.0, -100.0),
+        corner(-100.0, 100.0),
+        corner(100.0, 100.0),
+        corner(100.0, -100.0),
+    ];
+    let mesh = ss2_physics::spatial::TriMesh::new(&corners, &[0, 1, 2, 0, 2, 3]).unwrap();
+    let mut world = ss2_physics::query::QueryWorld::new();
+    world
+        .set_static(mesh, vec![ss2_physics::query::PhysMaterialId::default(); 2])
+        .unwrap();
+    world
+}
+
+const FRAME: f32 = 1.0 / 60.0;
+
+/// A cone launcher straight up at 12 m/s.
+fn straight_up() -> (u32, Record) {
+    let members: Vec<RecordMember> = [("1", 90.0), ("2", 90.0), ("3", 0.0), ("4", 12.0), ("5", 12.0)]
+        .into_iter()
+        .map(|(n, v)| RecordMember::new("SRelativeRandomConeLauncher", n, RecordValue::Float(v)))
+        .collect();
+    let mut launcher = Record::new(910, "SRelativeRandomConeLauncher");
+    launcher.members = members;
+    (910, launcher)
+}
+
+fn health_item(id: u32, at: [f32; 3]) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(at)),
+        ..Record::new(id, "SHealthItemMEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text("Health".into()))
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+}
+
+/// A spawner at (5, `height`, 0) of `template` with the extra members.
+fn raised_spawner(height: f32, template: u32, extra: &[(&str, RecordValue)]) -> Record {
+    let mut r = spawner(100, template, &Spec::new(1, 1));
+    r.placement = Some(Transform::from_translation([5.0, height, 0.0]));
+    for (name, value) in extra {
+        r = with_member(r, "SSpawnerEntity", name, value.clone());
+    }
+    r
+}
+
+#[test]
+fn a_spawned_item_is_thrown_and_lands() {
+    let mut world = GameplayWorld::new();
+    world.set_spawner_objects([straight_up()].into());
+    let report = world.spawn_records(&[
+        raised_spawner(0.0, 201, &[("32", RecordValue::Ref(Some(910)))]),
+        health_item(201, [5.0, 0.0, 0.0]).member(
+            "SBaseItemEntity",
+            "30",
+            RecordValue::Ref(Some(100)),
+        ),
+    ]);
+    let id = report.entities[0].1.unwrap();
+    assert_eq!(world.item_count(), 0, "the template is dormant");
+    let item = world.trigger_spawner_spawn_one(id).expect("an item");
+    let floor = ground();
+    let height = |world: &GameplayWorld| {
+        let i = world.alive_items().find(|i| i.entity == item).unwrap();
+        assert!(
+            (i.model_transform.w_axis.truncate() - i.position).length() < 1e-4,
+            "the drawn model and the pickup hull go with the item"
+        );
+        i.position.y
+    };
+    let mut top = 0.0_f32;
+    let revision = world.items_revision();
+    for _ in 0..120 {
+        world.step_items(&floor, FRAME);
+        top = top.max(height(&world));
+    }
+    // 12^2 / (2 * 30) = 2.4 m up.
+    assert!((top - 2.4).abs() < 0.1, "{top}");
+    assert!(height(&world).abs() < 0.02, "{}", height(&world));
+    assert!(world.items_revision() > revision);
+    assert_eq!(world.moving_item_count(), 0);
+}
+
+#[test]
+fn a_spawned_puppet_is_thrown_stays_targetable_and_lands() {
+    let mut world = GameplayWorld::new();
+    world.set_spawner_objects([straight_up()].into());
+    let report = world.spawn_records(&[
+        raised_spawner(0.0, 200, &[("32", RecordValue::Ref(Some(910)))]),
+        with_member(
+            puppet(200),
+            "SPuppetEntity",
+            "30",
+            RecordValue::Ref(Some(100)),
+        ),
+    ]);
+    let id = report.entities[0].1.unwrap();
+    let made = world.trigger_spawner_spawn_one(id).expect("a puppet");
+    assert!(world.is_in_flight(made));
+    let floor = ground();
+    let y = |world: &GameplayWorld| world.puppet(made).expect("live").position.y;
+    let mut top = 0.0_f32;
+    let mut frames = 0;
+    while world.is_in_flight(made) && frames < 120 {
+        world.step_flights(&floor, FRAME);
+        top = top.max(y(&world));
+        frames += 1;
+        if frames == 20 {
+            // In the air it is as present as ever: drawn, hit and thinking.
+            assert!(y(&world) > 1.5);
+            assert!(world.colliders().iter().any(|c| c.position.y > 1.5));
+        }
+    }
+    assert!((top - 2.4).abs() < 0.1, "{top}");
+    // 2 * 12 / 30 = 0.8 s of flight.
+    assert!((45..=51).contains(&frames), "{frames}");
+    assert!(y(&world).abs() < 0.05, "{}", y(&world));
+}
+
+#[test]
+fn an_auto_fall_spawner_puts_its_spawnee_on_the_ground_at_once() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        raised_spawner(9.0, 200, &[("en_bAutoFallDown", RecordValue::Int(1))]),
+        with_member(
+            puppet(200),
+            "SPuppetEntity",
+            "30",
+            RecordValue::Ref(Some(100)),
+        ),
+    ]);
+    let id = report.entities[0].1.unwrap();
+    let made = world.trigger_spawner_spawn_one(id).expect("a puppet");
+    assert!((world.puppet(made).unwrap().position.y - 9.0).abs() < 1e-3);
+    world.step_flights(&ground(), FRAME);
+    assert!(world.puppet(made).unwrap().position.y.abs() < 1e-3);
+    assert!(!world.is_in_flight(made));
+}

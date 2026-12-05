@@ -500,6 +500,8 @@ impl PlaySession {
         // (`GameplayWorld::colliders`) moves between blocking and clear every tick it is active.
         let _ = self.gameplay.think_spawners(dt);
         self.physics.set_dynamic(self.gameplay.colliders());
+        // T09-115: the items fall to the floor and a spawner's throw carries them.
+        self.gameplay.step_items(&self.physics, dt);
         // T09-039: age last frame's marks by this frame's own sim `dt` *before* this frame's own
         // explosions (below) add fresh ones at age 0 — otherwise a mark recorded this frame would
         // immediately lose part of its own first second.
@@ -713,6 +715,8 @@ impl PlaySession {
             // places that settled deaths: a maintain-group spawner refilled, and a script
             // counting `OneKilled`, only after the player happened to fire.
             let _ = self.gameplay.sync_deaths();
+            // T09-115: a thrown puppet follows its arc, whatever its legs just did.
+            self.gameplay.step_flights(&self.physics, dt);
             self.physics.set_dynamic(self.gameplay.colliders());
         }
         // T09-087: what the puppets that died by now blow up in (a Kamikaze that reached the

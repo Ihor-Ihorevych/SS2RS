@@ -41,10 +41,10 @@
 //! the same "one mesh, one batch, many instances" convention `crate::level_session::upload`
 //! already uses for the level's own static models.
 //!
-//! **Removed on pickup**: an item never moves — [`ss2_game::entities::GameplayWorld::
-//! collect_pickups`] already destroys the entity (deferred) the moment it is granted, so the
-//! caller only has to notice [`ss2_game::entities::GameplayWorld::item_count`] changing (the same
-//! signal `crate::puppet_render`'s own caller uses for a dead puppet) and call [`rebuild`] again,
+//! **Moved and removed**: an item is drawn at its body's place
+//! (`ItemRuntime::model_transform`, the same matrix its pickup hull follows). When one falls or
+//! is thrown ([`ss2_game::entities::GameplayWorld::items_revision`]) or is picked up or made
+//! ([`ss2_game::entities::GameplayWorld::item_count`]), the caller calls [`rebuild`] again,
 //! which replaces the whole item batch set from whatever
 //! [`ss2_game::entities::GameplayWorld::alive_items`] reports now — a picked-up item's instance
 //! is simply not in that next build.
@@ -285,9 +285,7 @@ pub(crate) struct ItemModelReport {
 /// level's own static models). Items are grouped by their own model path first (`world`'s own
 /// order within a group), so two placements of the same `.mdl` share one batch per part instead
 /// of one each. Called once right after a level (or a GPU device rebuild) comes up, and again
-/// every time an item is picked up (the caller notices by `GameplayWorld::item_count()`
-/// changing) — never on a frame where nothing changed, since the whole world draw list would
-/// otherwise be resent for nothing.
+/// when an item is made, picked up or moves (module docs).
 ///
 /// # Errors
 /// Never: a model this module cannot resolve or load just falls back to the debug box (module

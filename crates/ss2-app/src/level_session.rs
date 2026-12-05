@@ -783,6 +783,11 @@ pub(crate) fn take_level_screenshot(
                 doors_resolved = door_report.resolved;
                 // T09-061: the same per-item model resolution the interactive app runs, so a
                 // screenshot actually shows the level's item pickups too, not only its enemies.
+                // T09-115: where they have come to rest a few seconds into the level.
+                if let Ok(mut physics) = ss2_world::collision::build_static(&scene) {
+                    physics.set_dynamic(gameplay.colliders());
+                    gameplay.settle_items(&physics, 20.0);
+                }
                 let (item_batches, _item_draws, item_report) = crate::item_render::rebuild(
                     &mut renderer,
                     game.vfs(),

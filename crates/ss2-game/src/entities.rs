@@ -134,9 +134,13 @@ mod senses_glue;
 #[path = "entities_props.rs"]
 mod props_glue;
 
-// The pickup hulls of the item models.
+// The items' pickup hulls and bodies.
 #[path = "entities_items.rs"]
 mod item_hulls;
+
+// Thrown puppets.
+#[path = "entities_flight.rs"]
+mod flight;
 
 pub use props_glue::PropRuntime;
 
@@ -1178,10 +1182,11 @@ pub struct ItemRuntime {
     /// The spawned entity (T09-061: `ss2-app`'s own key into its per-item draw slot, the same
     /// role [`PuppetRuntime::entity`] plays for a puppet).
     pub entity: EntityId,
-    /// Where the item is (world placement at spawn; items never move).
+    /// Where the item is now: its placement, then wherever [`Self::body`] carried it
+    /// ([`GameplayWorld::step_items`]).
     pub position: Vec3,
-    /// The same spawn placement as [`Self::position`], as a model-to-world matrix (T09-061, same
-    /// convention as [`PuppetRuntime::model_transform`]).
+    /// The placement at [`Self::position`] as a model-to-world matrix (T09-061, same
+    /// convention as [`PuppetRuntime::model_transform`]); the drawn model and the pickup hull.
     pub model_transform: Mat4,
     /// `SBaseItemEntity.en_strBodyPath` (T09-061, `docs/re/item-classes.md` section 3: "the model
     /// path... the class constructor sets a per-class path; the generic item takes it from its
@@ -1194,9 +1199,11 @@ pub struct ItemRuntime {
     /// crate has no VFS or GPU): [`crate::debug_viz::draw_items`] keeps the debug box for whatever
     /// that fails to resolve or load.
     pub model_path: Option<String>,
-    /// `en_bNoGravity`: the original's item hangs where it is placed or made. Any other item has
-    /// a body there that falls to the floor, which is not modelled (T09-115): it stays in the air.
+    /// `en_bNoGravity`: the item hangs where it is placed or made (unless thrown). Any other item
+    /// falls to the floor ([`crate::free_body`]).
     pub no_gravity: bool,
+    /// Its body: what it is doing and how fast it moves.
+    pub body: crate::free_body::FreeBody,
     /// The pickup hull of the item's model ([`items::STANDARD_ITEM_HULL`] until
     /// [`GameplayWorld::resolve_item_hulls`] has read it).
     pub hull: Hull,
@@ -1857,6 +1864,8 @@ pub struct GameplayWorld {
     spawn_fresh: crate::spawn_shapes::SpawnRng,
     /// The world's gravity for a markers launcher's throw (the level's own is `(0, -30, 0)`).
     spawn_gravity: f32,
+    /// The puppets in the air on their launch (module `flight`).
+    flights: BTreeMap<EntityId, flight::Flight>,
     /// What each launched spawnee left its spawner with ([`Self::launch_velocity`]).
     launch_velocities: BTreeMap<EntityId, Vec3>,
     /// How many `SpawnOne` calls each spawner has answered: the slot index of its formation.
@@ -1876,6 +1885,8 @@ pub struct GameplayWorld {
     prop_models: BTreeMap<String, Option<crate::props::ModelDestruction>>,
     /// Changes whenever the props' draw changes.
     props_revision: u64,
+    /// Counts the item steps that moved an item ([`Self::items_revision`]).
+    items_revision: u64,
     /// The death spawners that have fired (`en_bDeathSpawningEnded`).
     death_spawned: std::collections::BTreeSet<EntityId>,
     /// Every record of the level spawned, by record id (T09-075: where a link names a record).
@@ -2034,6 +2045,7 @@ impl GameplayWorld {
             ),
             spawn_fresh: crate::spawn_shapes::SpawnRng::new(crate::spawn_shapes::SPAWN_TABLE_SEED),
             spawn_gravity: 30.0,
+            flights: BTreeMap::new(),
             launch_velocities: BTreeMap::new(),
             spawn_one_count: BTreeMap::new(),
             spawn_effect_files: BTreeMap::new(),
@@ -2043,6 +2055,7 @@ impl GameplayWorld {
             props: BTreeMap::new(),
             prop_models: BTreeMap::new(),
             props_revision: 0,
+            items_revision: 0,
             death_spawned: std::collections::BTreeSet::new(),
             entity_of_record: BTreeMap::new(),
             slots: SpawnSlots::default(),
@@ -2299,6 +2312,7 @@ impl GameplayWorld {
             position,
             model_transform,
             model_path,
+            body: crate::free_body::FreeBody::new(position, no_gravity),
             no_gravity,
             hull,
             effect,

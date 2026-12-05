@@ -143,12 +143,12 @@ struct Playing {
     /// Which still-in-the-world item draws with a real model right now (T09-061);
     /// `crate::debug_viz::draw_items` falls back to the debug box for every other item.
     item_draws: ItemDraws,
-    /// How many items were still in the world the last time [`item_render::rebuild`] ran; `None`
-    /// forces a rebuild (a fresh upload, or the very first frame). Items never spawn mid-level
-    /// (`ss2_game::entities` module docs), only get picked up, so a changed count always means
-    /// fewer — `item_render::rebuild` is cheap to call again (its own cache hits avoid re-reading
-    /// or re-uploading anything already resolved).
-    item_count_at_build: Option<(usize, u64)>,
+    /// What the items and props were the last time [`item_render::rebuild`] ran: how many items,
+    /// the props' revision and the items' revision (one falling or thrown moves); `None` forces
+    /// a rebuild (a fresh upload, or the very first frame). `item_render::rebuild` is cheap to
+    /// call again (its own cache hits avoid re-reading or re-uploading anything already
+    /// resolved).
+    item_count_at_build: Option<(usize, u64, u64)>,
     /// Door models resolved and uploaded so far (T07-055), keyed by their own model path; reset
     /// (along with `door_batches`, `door_draws` and `door_built`) whenever the level (re-)uploads,
     /// same convention as `puppet_cache`/`item_cache`.
@@ -1324,16 +1324,16 @@ impl App {
                     }
                 }
                 // T09-061: resolve every still-in-the-world item's own static model, falling back
-                // to `debug_viz::draw_items`'s box for any left unresolved. Items never spawn
-                // mid-level either, only get picked up, so a changed count means fewer — rebuilt
-                // into `item_batches`, which `pose_attachments` below resends as its own `extra`
-                // batches every frame it resends the world at all (items never move, so they need
-                // no re-posing of their own).
+                // to `debug_viz::draw_items`'s box for any left unresolved. Rebuilt into
+                // `item_batches` when one is made, picked up or moves (T09-115), which
+                // `pose_attachments` below resends as its own `extra` batches every frame it
+                // resends the world at all.
                 if let Some(renderer) = self.renderer.as_mut() {
                     // T09-084: a prop that broke changes the draw as an item picked up does.
                     let items_left = (
                         playing.session.gameplay().item_count(),
                         playing.session.gameplay().props_revision(),
+                        playing.session.gameplay().items_revision(),
                     );
                     if playing.item_count_at_build != Some(items_left) {
                         if let Some(vfs) = self.levels.vfs() {
@@ -1343,11 +1343,17 @@ impl App {
                                 playing.session.gameplay(),
                                 &mut playing.item_cache,
                             );
-                            tracing::info!(
-                                total = report.total,
-                                resolved = report.resolved,
-                                "item models bound"
-                            );
+                            // Items on the move rebuild every frame: say it only when
+                            // what there is to draw changes.
+                            if playing.item_count_at_build.map(|b| (b.0, b.1))
+                                != Some((items_left.0, items_left.1))
+                            {
+                                tracing::info!(
+                                    total = report.total,
+                                    resolved = report.resolved,
+                                    "item models bound"
+                                );
+                            }
                             playing.item_batches = batches;
                             playing.item_draws = item_draws;
                         }
