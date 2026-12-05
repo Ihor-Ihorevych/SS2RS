@@ -17,6 +17,7 @@ use crate::test_frames::differing_pixels;
 
 const DT: f32 = 1.0 / 60.0;
 const KLEER: &str = "Content/SeriousSam2/Databases/Puppets/Enemies/Kleer.ep";
+const ZOMBIE: &str = "Content/SeriousSam2/Databases/Puppets/Enemies/ZombieSoldier.ep";
 const SIZE: (u32, u32) = (640, 360);
 
 pub(super) struct Stage {
@@ -352,6 +353,21 @@ fn a_fight_on_a_real_level_is_drawn() {
     let without = stage.picture(&cam, "wall_impact_none", false);
     let impacts = differing_pixels(&with, &without);
     stage.run(4.0, eye);
+    // And into a wall: the nearest the player faces at eye height.
+    if let Some((aim, distance)) = stage.open_heading(0.0, 2.5, 12.0) {
+        stage.aim(aim);
+        stage.fire(3);
+        stage.run(0.1, eye);
+        let target = eye + aim * distance;
+        let cam = looking(
+            target - aim * 2.5 + aim.cross(Vec3::Y).normalize() * 0.8,
+            target,
+        );
+        eprintln!("a wall {distance:.1} m ahead");
+        stage.picture(&cam, "wall_impact_upright", true);
+        stage.picture(&cam, "wall_impact_upright_none", false);
+        stage.run(4.0, eye);
+    }
 
     // A Kleer a few metres ahead, set on fire.
     let (aim, _) = stage
@@ -403,6 +419,34 @@ fn a_fight_on_a_real_level_is_drawn() {
     let with = stage.picture(&cam, "burning_enemy", true);
     let without = stage.picture(&cam, "burning_enemy_none", false);
     let flames = differing_pixels(&with, &without);
+
+    // A pellet hit on flesh: a zombie, shot once.
+    {
+        stage.run(8.0, eye);
+        let (aim, _) = stage
+            .open_heading(0.0, 12.0, 200.0)
+            .expect("an open heading");
+        let flat = Vec3::new(aim.x, 0.0, aim.z).normalize();
+        let at = stage.session.feet() + flat * 5.0 - flat.cross(Vec3::Y) * 1.5;
+        let zombie = stage.puppet(900_003, ZOMBIE, at, 10_000);
+        stage.run(0.2, eye);
+        let at = stage
+            .session
+            .gameplay()
+            .puppet(zombie)
+            .map(|p| p.position + Vec3::Y * 1.1)
+            .expect("the zombie");
+        stage.aim(at - stage.session.camera().position);
+        stage.fire(3);
+        stage.run(0.08, eye);
+        let toward = (at - stage.session.camera().position).normalize();
+        let cam = looking(
+            at - toward * 3.0 + toward.cross(Vec3::Y).normalize() * 1.2,
+            at,
+        );
+        stage.picture(&cam, "enemy_hit", true);
+        stage.picture(&cam, "enemy_hit_none", false);
+    }
 
     // Blown apart: a second one with next to no health, shot.
     stage.run(8.0, eye);
