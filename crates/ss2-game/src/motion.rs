@@ -151,9 +151,6 @@ pub struct Motion {
     /// `lpbp_fMaxValidSlopeForJump`, degrees: the steepest surface a jump starts from or lands on
     /// (60 or 70 in the retail files).
     pub jump_slope: f32,
-    /// `pbp_fStretch` (`SPuppetBodyParams.1`): the parameter file's own scale of the model; the
-    /// placed puppet's `en_fStretch` multiplies it (`GetPuppetStretch`, T09-134).
-    pub stretch: f32,
 }
 
 /// `lpbp_fJumpUpVelocity` of a puppet without a legged body record (the human enemies' value:
@@ -272,10 +269,6 @@ impl Motion {
         let look_cone = legged_body("lpbp_fMaxLookAroundAngleH").unwrap_or(0.0);
         let jump_speed = legged_body("lpbp_fJumpUpVelocity").unwrap_or(DEFAULT_JUMP_SPEED);
         let jump_slope = legged_body("lpbp_fMaxValidSlopeForJump").unwrap_or(DEFAULT_JUMP_SLOPE);
-        let stretch = body
-            .and_then(|b| float(b, "SPuppetBodyParams", "1"))
-            .filter(|s| s.is_finite() && *s > 0.0)
-            .unwrap_or(1.0);
         Some(Self {
             model,
             environments,
@@ -288,7 +281,6 @@ impl Motion {
             fall_height,
             jump_speed,
             jump_slope,
-            stretch,
         })
     }
 

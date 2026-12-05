@@ -75,6 +75,27 @@ pub(crate) fn load(demo_path: &Path, data: &Path) -> Result<Loaded, String> {
     let deaths = demo_compare::recorded_deaths(&tl);
 
     let mut ghosts = originals(&tl);
+    // T09-147: the originals at their size: the parameter file's stretch times, for a placed
+    // puppet, its record's (a spawned one's own record is not in the demo, so the file's alone).
+    for (ghost, entity) in ghosts
+        .iter_mut()
+        .zip(tl.puppets().filter(|e| e.role() != Role::OtherPuppet))
+    {
+        // The player's ghost is only ever a box: left at its own size.
+        if entity.role() == Role::Player {
+            continue;
+        }
+        let file = ghost
+            .params
+            .as_deref()
+            .and_then(|p| ss2_game::puppet_body::PuppetBody::read(vfs.as_ref(), p))
+            .map_or(1.0, |b| b.stretch);
+        let placed = entity
+            .level_id
+            .and_then(|id| session.gameplay().puppet_of_record(id))
+            .map_or(1.0, |p| p.stretch);
+        ghost.stretch = file * placed;
+    }
     let mut ours: Vec<Ghost> = Vec::new();
     let mut index: BTreeMap<EntityId, usize> = BTreeMap::new();
     let mut our_vitals = Vec::with_capacity(tl.step_times.len());
@@ -104,6 +125,7 @@ pub(crate) fn load(demo_path: &Path, data: &Path) -> Result<Loaded, String> {
                 let name = demo_compare::short(p.params_path.as_deref());
                 ours.push(Ghost {
                     side: Side::Ours,
+                    stretch: p.puppet_stretch(),
                     role: demo_compare::role_of(p.params_path.as_deref()),
                     params: p.params_path.clone(),
                     name,

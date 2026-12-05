@@ -188,7 +188,11 @@ fn spawning_a_puppet_record_builds_its_damage_roster_entry_at_its_world_placemen
 
     let colliders = world.colliders();
     assert_eq!(colliders.len(), 1);
-    assert_eq!(colliders[0].position, puppet.position);
+    // Its hit volume is its hull, standing on its placement (T09-147).
+    assert_eq!(
+        colliders[0].position,
+        puppet.position + Vec3::Y * (puppet.hull.top * 0.5)
+    );
 }
 
 #[test]
@@ -5490,6 +5494,8 @@ fn a_puppet_made_later_is_equipped_from_the_resolution_cache() {
             clips: None,
             death: None,
             hull: None,
+            body: None,
+            solids: Default::default(),
         },
     );
     let mut copy = world.build_puppet_runtime(id);

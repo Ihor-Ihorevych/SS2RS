@@ -688,8 +688,10 @@ pub(crate) fn take_level_screenshot(
                 }
                 // T09-106: `--script S` runs the level's scripts that long (the player stands at the
                 // start), so the clips they start on static models and characters can be photographed.
+                // T09-147: what the files say of the puppets, their size among it, as the
+                // interactive app has it before it draws a level.
+                gameplay.resolve_enemy_attacks(game.vfs(), &ss2_game::ai::AiProfile::default());
                 if view.script > 0.0 {
-                    gameplay.resolve_enemy_attacks(game.vfs(), &ss2_game::ai::AiProfile::default());
                     gameplay.resolve_macro_files(game.vfs());
                     let feet = scene.start().position;
                     gameplay.sync_player(0, feet, true, 100.0);

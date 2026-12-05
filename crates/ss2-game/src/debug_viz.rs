@@ -22,6 +22,7 @@
 use ss2_core::math::Vec3;
 use ss2_render_api::{Aabb, DebugCategory, DebugColor, DebugDraw};
 
+use crate::hull::Hull;
 use crate::projectile::ProjectileWorld;
 
 const CATEGORY: DebugCategory = DebugCategory::Gameplay;
@@ -58,24 +59,21 @@ pub fn draw_projectiles(debug: &mut DebugDraw, projectiles: &ProjectileWorld, co
     }
 }
 
-/// Half the size of a puppet's debug box, metres (roadmap T09-001: a stand-in for a real model,
-/// matching [`crate::entities::PUPPET_COLLIDER_RADIUS`]'s own provisional size).
-const PUPPET_BOX_HALF: f32 = crate::entities::PUPPET_COLLIDER_RADIUS;
-
-/// A debug box at every spawned puppet's own position, for whichever puppet `has_model` is
-/// `false` for: `ss2-app` (T09-040) resolves and draws a real model for a puppet whose own `.ep`
+/// A debug box round the hull of every spawned puppet, at its stretch, for whichever puppet
+/// `has_model` is `false` for: `ss2-app` (T09-040) resolves and draws a real model for a puppet whose own `.ep`
 /// file (`crate::entities::PuppetRuntime::params_path`) names one it can load, and passes `true`
 /// for exactly those; this box is the fallback for the rest (no path at all, or a model this
 /// crate could not resolve or upload) — never both for the same puppet.
 pub fn draw_puppets(
     debug: &mut DebugDraw,
-    puppets: impl Iterator<Item = (Vec3, bool)>,
+    puppets: impl Iterator<Item = (Vec3, Hull, bool)>,
     color: DebugColor,
 ) {
-    for (position, has_model) in puppets {
+    for (position, hull, has_model) in puppets {
         if !has_model {
-            let half = Vec3::splat(PUPPET_BOX_HALF);
-            debug.aabb(CATEGORY, Aabb::new(position - half, position + half), color);
+            let low = position + Vec3::new(-hull.radius, hull.bottom, -hull.radius);
+            let high = position + Vec3::new(hull.radius, hull.top, hull.radius);
+            debug.aabb(CATEGORY, Aabb::new(low, high), color);
         }
     }
 }
@@ -402,7 +400,11 @@ mod tests {
         let mut d = on();
         draw_puppets(
             &mut d,
-            [(Vec3::new(1.0, 2.0, 3.0), false), (Vec3::ZERO, true)].into_iter(),
+            [
+                (Vec3::new(1.0, 2.0, 3.0), Hull::STAND_IN, false),
+                (Vec3::ZERO, Hull::STAND_IN, true),
+            ]
+            .into_iter(),
             DebugColor::GREEN,
         );
         // `aabb` draws 12 edges; the puppet with a model (drawn by `ss2-app` instead, module
@@ -411,7 +413,7 @@ mod tests {
         let mut off = DebugDraw::new(10_000, 16);
         draw_puppets(
             &mut off,
-            [(Vec3::ZERO, false)].into_iter(),
+            [(Vec3::ZERO, Hull::STAND_IN, false)].into_iter(),
             DebugColor::GREEN,
         );
         assert_eq!(

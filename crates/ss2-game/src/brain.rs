@@ -142,8 +142,9 @@ pub struct ExecContext {
     /// The puppet can see its foe (`CanSeeFoe(0)`: a line of sight to the foe itself, not the
     /// perception cone): what a melee swing and a shot need to start.
     pub foe_visible: bool,
-    /// Distance from the puppet's eye to the foe's real position (whether or not it is seen
-    /// now), `None` without a foe: what a swing's blow is measured by.
+    /// Distance from the puppet (the line from its feet to its eyes) to the foe's real position
+    /// (whether or not it is seen now), `None` without a foe: what a swing's blow is measured
+    /// by when it has no attachment geometry.
     pub foe_distance: Option<f32>,
     /// Seconds the puppet needs to turn from where it looks to the foe (`GetMatchDesiredLookTime`),
     /// 0 when it cannot turn or has no foe.
@@ -151,8 +152,8 @@ pub struct ExecContext {
     /// The angle between the puppet's front and the direction to the foe, degrees, `None`
     /// without a foe (`sp_fStopAttackAngle`).
     pub foe_angle_deg: Option<f32>,
-    /// The puppet's model-to-world transform (what an attachment's model-space placement is taken
-    /// through, T09-113).
+    /// The puppet's model-to-world transform with its stretch (what an attachment's model-space
+    /// placement is taken through, T09-113, T09-147).
     pub model: ss2_core::math::Mat4,
     /// The foe's body (the player's capsule), `None` without a foe: what a blow is measured
     /// against from its attachment.

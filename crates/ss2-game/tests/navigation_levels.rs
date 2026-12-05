@@ -336,8 +336,8 @@ fn puppet_spots(vfs: &dyn Vfs, records: &[Record], graph: &NavGraph) -> Vec<(Vec
             let hull = match params {
                 Some(path) => *hulls.entry(path.clone()).or_insert_with(|| {
                     // At the parameter file's stretch, as the game makes it (T09-134).
-                    let stretch =
-                        ss2_game::motion::Motion::read(vfs, &path).map_or(1.0, |m| m.stretch);
+                    let stretch = ss2_game::puppet_body::PuppetBody::read(vfs, &path)
+                        .map_or(1.0, |b| b.stretch);
                     hull_of(vfs, Some(&path)).scaled(stretch)
                 }),
                 None => Hull::STAND_IN,

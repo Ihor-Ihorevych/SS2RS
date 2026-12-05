@@ -402,9 +402,26 @@ pub trait DamageTarget {
     /// `collider` back to a target and for excluding the owner's own body
     /// ([`ProjectileClass::ignore_launcher_period`]).
     fn collider_id(&self) -> ColliderId;
-    /// Where the target is right now (area-damage distance, and the point a homing projectile
-    /// steers towards).
+    /// Where the target is right now (its placement).
     fn position(&self) -> Vec3;
+    /// The point a homing projectile steers towards (`GetViewTarget(LRP_SHOOT)`: a puppet's
+    /// shoot target at its stretch, T09-147). The position unless the target says otherwise.
+    fn aim_point(&self) -> Vec3 {
+        self.position()
+    }
+    /// The points a blast measures its distance to, the nearest setting the area damage (the
+    /// original's range damage measures to the two ends and the middle of a hull). The position
+    /// alone unless the target says otherwise.
+    fn blast_points(&self) -> [Vec3; 3] {
+        [self.position(); 3]
+    }
+    /// The distance from a blast at `centre` to the nearest of [`Self::blast_points`].
+    fn blast_distance(&self, centre: Vec3) -> f32 {
+        self.blast_points()
+            .iter()
+            .map(|p| (*p - centre).length())
+            .fold(f32::INFINITY, f32::min)
+    }
     /// How fast the target is moving, for a homing projectile's lead (`SeekParams::prediction_ratio`).
     /// Zero by default: this engine's puppets are moved by their own AI step, not by a velocity
     /// the projectile could read, so a target that does not say anything is taken as standing
@@ -477,7 +494,7 @@ pub fn apply_explosion(
             amount += explosion.direct_damage * mult;
         }
         let area = area_damage_at(
-            (t.position() - explosion.position).length(),
+            t.blast_distance(explosion.position),
             explosion.damage_hotspot,
             explosion.damage_falloff,
             explosion.area_damage,
@@ -743,7 +760,7 @@ impl ProjectileWorld {
                 .find(|t| t.target_id() == id)
                 .map(|t| SeekPoint {
                     id,
-                    position: t.position(),
+                    position: t.aim_point(),
                     velocity: t.velocity(),
                 })
                 .or_else(|| player.filter(|pl| pl.id == id))
@@ -769,7 +786,7 @@ impl ProjectileWorld {
                     .filter(|t| t.target_id() != p.owner && t.is_enemy_of_player())
                     .map(|t| SeekPoint {
                         id: t.target_id(),
-                        position: t.position(),
+                        position: t.aim_point(),
                         velocity: t.velocity(),
                     })
                     .collect(),

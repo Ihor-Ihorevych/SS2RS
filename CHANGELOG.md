@@ -10,6 +10,13 @@ mod author.
 
 ## [Unreleased]
 
+### Fixed
+
+- Enemies are drawn at their real size (a bull soldier twice a man's, a Kleer three quarters of it, the
+  giant spiders and tanks many times over), and what you shoot, what sees you and where their blows and
+  shots come from agree with what is on the screen: shots now hit the whole body, head and turret barrel
+  included, not a ball at the feet.
+
 ### Added
 
 - Pre-alpha foundations: Cargo workspace, CI (build, test, lint, license and dependency policy,
