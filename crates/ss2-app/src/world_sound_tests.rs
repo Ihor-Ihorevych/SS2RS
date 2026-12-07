@@ -90,6 +90,13 @@ fn the_retail_fight_is_heard() {
     let broke = fight.playing(&audio)[1];
     assert!(broke > 0, "the pot");
 
+    let spawned = WorldSound::Spawned {
+        sound: "Content/SeriousSam2/Sounds/Vehicles/SpawnPods/SpawnGround03.wav".to_owned(),
+        position: Vec3::ZERO,
+    };
+    fight.world(&mut audio, &vfs, &[spawned]);
+    assert_eq!(fight.spawning(&audio), 1);
+
     let death = CombatFx::Death(DeathBurst {
         entity: EntityId::new(1, 0),
         params_path: "Content/SeriousSam2/Databases/Puppets/Enemies/SciFi_Grunt.ep".to_owned(),

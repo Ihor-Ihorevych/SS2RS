@@ -8,6 +8,7 @@
 //!   [`IMPACTS_PER_FRAME`] of one frame's.
 //! * A **puppet that explodes** plays `Explode` of its model's scheme and the sounds of its model's destruction
 //!   configuration; a **prop phase that breaks** plays its destruction sounds.
+//! * A **spawn effect** plays its sound where the enemy is about to appear.
 //!
 //! Presentation only: it reads the gameplay's events (`ss2_game::combat_fx`, `ss2_game::world_sounds`).
 
@@ -174,6 +175,7 @@ pub(crate) struct FightAudio {
     impacts: ContactAudio,
     bursts: Voices,
     breaks: Voices,
+    spawns: Voices,
     destruction: BTreeMap<String, Destruction>,
     rng: SoundRng,
 }
@@ -188,6 +190,7 @@ impl FightAudio {
             impacts: ContactAudio::with_range(materials, BULLET_RANGE),
             bursts: Voices::new(BURST_VOICES),
             breaks: Voices::new(BURST_VOICES),
+            spawns: Voices::new(BURST_VOICES),
             destruction: BTreeMap::new(),
             rng: SoundRng::new(0xF16_0030),
         }
@@ -277,12 +280,17 @@ impl FightAudio {
         }
     }
 
-    /// What the gameplay says broke.
+    /// What the gameplay says broke or appeared.
     pub(crate) fn world(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, events: &[WorldSound]) {
         for event in events {
             match event {
                 WorldSound::Broke { model, position } => {
                     self.broke(audio, vfs, model, *position);
+                }
+                WorldSound::Spawned { sound, position } => {
+                    let sound = audio.resources().sound(sound);
+                    let params = placed(PlayParams::sfx(), *position, PUPPET_RANGE);
+                    self.spawns.play(audio, sound, &params);
                 }
                 WorldSound::PickedUp { .. }
                 | WorldSound::Player { .. }
@@ -405,6 +413,12 @@ impl FightAudio {
             self.breaks
                 .play(audio, sound, &placed(params, position, range));
         }
+    }
+
+    /// Spawn sounds playing now.
+    #[cfg(test)]
+    pub(crate) fn spawning(&self, audio: &dyn Audio) -> usize {
+        self.spawns.playing(audio)
     }
 
     /// Explosions, breaking sounds, flying loops and pellet impacts playing now.

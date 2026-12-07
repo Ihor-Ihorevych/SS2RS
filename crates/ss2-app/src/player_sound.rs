@@ -109,7 +109,7 @@ impl PlayerAudio {
                         },
                     );
                 }
-                WorldSound::Broke { .. } => {}
+                WorldSound::Broke { .. } | WorldSound::Spawned { .. } => {}
             }
         }
     }
