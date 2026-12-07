@@ -79,6 +79,8 @@ pub enum Mode {
         forget_data: bool,
         /// `--debug-shots`: draw the debug marks of shots over the game.
         debug_shots: bool,
+        /// `--combo-weapons`: the session's combo weapons option (T09-037).
+        combo_weapons: bool,
     },
     /// Print the usage text and exit.
     Help,
@@ -413,6 +415,7 @@ fn parse_size(text: &str) -> Result<(u32, u32), String> {
 pub const APP_HELP: &str = concat!(
     "  --forget-data          forget the remembered game folder and choose it again\n",
     "  --debug-shots          draw debug marks where shots hit and burst\n",
+    "  --combo-weapons        allow a different weapon in each hand (Left Alt, Z)\n",
 );
 
 /// Parse the arguments after the program name.
@@ -423,6 +426,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Mode, Strin
             options: LaunchOptions::default(),
             forget_data: false,
             debug_shots: false,
+            combo_weapons: false,
         });
     };
     match first.as_str() {
@@ -481,21 +485,23 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Mode, Strin
             if all.iter().any(|a| a == "--screenshot") {
                 return parse_level_screenshot(all);
             }
-            // `--forget-data` and `--debug-shots` belong to the app alone; everything else is a launch option shared
-            // with ss2-server.
+            // `--forget-data`, `--debug-shots` and `--combo-weapons` belong to the app alone; everything else is a
+            // launch option shared with ss2-server.
             let forgets = all.iter().filter(|a| *a == "--forget-data").count();
             if forgets > 1 {
                 return Err("--forget-data given twice".to_owned());
             }
             let debug_shots = all.iter().any(|a| a == "--debug-shots");
+            let combo_weapons = all.iter().any(|a| a == "--combo-weapons");
             let all = all
                 .into_iter()
-                .filter(|a| a != "--forget-data" && a != "--debug-shots");
+                .filter(|a| a != "--forget-data" && a != "--debug-shots" && a != "--combo-weapons");
             match parse_launch_options(Role::Client, all).map_err(|e| e.to_string())? {
                 Parsed::Run(options) => Ok(Mode::Window {
                     options: *options,
                     forget_data: forgets == 1,
                     debug_shots,
+                    combo_weapons,
                 }),
                 Parsed::Help => Ok(Mode::Help),
                 Parsed::Version => Ok(Mode::Version),
@@ -521,7 +527,8 @@ mod tests {
             Ok(Mode::Window {
                 options: LaunchOptions::default(),
                 forget_data: false,
-                debug_shots: false
+                debug_shots: false,
+                combo_weapons: false
             })
         );
     }

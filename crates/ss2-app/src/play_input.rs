@@ -34,6 +34,8 @@ pub(crate) struct PlayControls {
     /// The left mouse button, held (T09-036: the weapon's own fire key; `crate::app::App::play_input`
     /// also recaptures the cursor on the same press, independently of this).
     fire_held: bool,
+    /// The right mouse button, held: the left hand's fire with combo weapons (T09-037).
+    alt_fire_held: bool,
 }
 
 impl PlayControls {
@@ -99,6 +101,12 @@ impl PlayControls {
             } => {
                 self.fire_held = pressed;
             }
+            InputEvent::MouseButton {
+                button: MouseButton::Right,
+                pressed,
+            } => {
+                self.alt_fire_held = pressed;
+            }
             _ => {}
         }
     }
@@ -106,6 +114,16 @@ impl PlayControls {
     /// The fire key, held (T09-036).
     pub(crate) fn fire_held(&self) -> bool {
         self.fire_held
+    }
+
+    /// The alternative fire key, held.
+    pub(crate) fn alt_fire_held(&self) -> bool {
+        self.alt_fire_held
+    }
+
+    /// The choose-left-weapon key (Left Alt), held.
+    pub(crate) fn choose_left_held(&self) -> bool {
+        self.keys.contains(&KeyCode::AltLeft)
     }
 
     /// Forget everything held (pausing, losing focus).

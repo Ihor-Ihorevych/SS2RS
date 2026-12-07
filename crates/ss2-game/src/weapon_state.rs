@@ -455,6 +455,21 @@ impl WeaponMachine {
         params: &WeaponTimingParams,
         ammo: &mut A,
     ) -> Vec<WeaponEvent> {
+        self.step_gated(dt, trigger_held, true, params, ammo)
+    }
+
+    /// [`step`](Self::step) for one of two weapons held together: while `may_start` is `false`
+    /// the held trigger does not start firing from rest (`CanFireFromWeaponNow`). A trigger held
+    /// through the recoil fires again at its end whatever `may_start` says, as in the original,
+    /// so two weapons keep the phase they started with.
+    pub fn step_gated<A: AmmoSource>(
+        &mut self,
+        dt: f32,
+        trigger_held: bool,
+        may_start: bool,
+        params: &WeaponTimingParams,
+        ammo: &mut A,
+    ) -> Vec<WeaponEvent> {
         let mut events = Vec::new();
         if self.deleted || !dt.is_finite() || dt <= 0.0 {
             return events;
@@ -487,6 +502,8 @@ impl WeaponMachine {
         }
         self.trigger_was_held = trigger_held;
 
+        let in_recoil = self.state == WeaponState::Recoil;
+
         // The one pending think: bring-up, put-down, boring, reload, recoil or fuse end.
         if let Some(end) = self.scheduled_end
             && self.now >= end
@@ -507,7 +524,9 @@ impl WeaponMachine {
             if !ammo.can_fire() {
                 self.transition(WeaponState::CantFire, &mut events);
             } else if trigger_held {
-                self.call_fire_start(params, ammo, &mut events);
+                if may_start || in_recoil {
+                    self.call_fire_start(params, ammo, &mut events);
+                }
             } else if self.state == WeaponState::Idle
                 && let Some(t) = self.last_fire_time
                 && (self.now - t) as f32 > BORING_THRESHOLD_S

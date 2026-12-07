@@ -131,6 +131,8 @@ const LIVES: SimpleCfg = SimpleCfg {
 /// `SRightAmmoHudElementParams` (`SAmmoHudElementParams` members): the icon sits 40 units left of and 20 above the
 /// position with a stretch of 0.2, the text at the position, **right** aligned (`ahep_haHorizontalAlign` 2).
 const AMMO_POS: (f32, f32) = (610.0, 445.0);
+/// `SLeftAmmoHudElementParams`: the same element for the left hand's weapon (T09-037).
+const LEFT_AMMO_POS: (f32, f32) = (510.0, 445.0);
 const AMMO_ICON_REL: (f32, f32) = (-40.0, -20.0);
 const AMMO_ICON_STRETCH: f32 = 0.2;
 /// `SPointsSimpleHudElementParams`: the score's text, centred.
@@ -138,7 +140,7 @@ const POINTS_POS: (f32, f32) = (320.0, 32.0);
 
 /// The positions this module draws its elements at, by the data class of the entry in `Databases/HudParams.rsc`
 /// (so a test with the install can compare them with the file).
-pub fn element_positions() -> [(&'static str, (f32, f32)); 6] {
+pub fn element_positions() -> [(&'static str, (f32, f32)); 7] {
     [
         ("SHorizontalWeaponsListHudElementParams", weapons::POSITION),
         ("SHealthSimpleHudElementParams", HEALTH.pos),
@@ -146,6 +148,7 @@ pub fn element_positions() -> [(&'static str, (f32, f32)); 6] {
         ("SLivesSimpleHudElementParams", LIVES.pos),
         ("SPointsSimpleHudElementParams", POINTS_POS),
         ("SRightAmmoHudElementParams", AMMO_POS),
+        ("SLeftAmmoHudElementParams", LEFT_AMMO_POS),
     ]
 }
 
@@ -187,6 +190,8 @@ pub struct HudState {
     pub max_armor: f32,
     /// The weapon in hand's ammunition, when it has any.
     pub ammo: Option<AmmoShown>,
+    /// The left hand's ammunition, when it holds a weapon with another kind than the right's.
+    pub left_ammo: Option<AmmoShown>,
     /// The lives left; `None` in a mode without lives (the element is not shown).
     pub lives: Option<u32>,
     /// The score; `None` shows no score.
@@ -206,6 +211,7 @@ impl Default for HudState {
             armor: 0.0,
             max_armor: 200.0,
             ammo: None,
+            left_ammo: None,
             lives: None,
             score: None,
             crosshair: None,
@@ -373,7 +379,10 @@ impl Hud {
             self.points(&m, res, out, score);
         }
         if let Some(ammo) = state.ammo {
-            self.ammo(&m, res, out, ammo);
+            self.ammo(&m, res, out, ammo, AMMO_POS);
+        }
+        if let Some(ammo) = state.left_ammo {
+            self.ammo(&m, res, out, ammo, LEFT_AMMO_POS);
         }
         if let Some(list) = &state.weapons {
             weapons::draw(&m, res, out, list);
@@ -481,13 +490,20 @@ impl Hud {
         number_text(m, res, out, score, at, HAlign::Center, NUMBER_SCALE, WHITE);
     }
 
-    fn ammo(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, ammo: AmmoShown) {
+    fn ammo(
+        &self,
+        m: &HudMetrics,
+        res: &HudResources<'_>,
+        out: &mut HudFrame,
+        ammo: AmmoShown,
+        pos: (f32, f32),
+    ) {
         if let Some((w, h)) = (res.image_size)(HudImage::Ammo(ammo.icon)) {
             out.image(
                 HudImage::Ammo(ammo.icon),
                 m.rect(
-                    AMMO_POS.0 + AMMO_ICON_REL.0,
-                    AMMO_POS.1 + AMMO_ICON_REL.1,
+                    pos.0 + AMMO_ICON_REL.0,
+                    pos.1 + AMMO_ICON_REL.1,
                     w as f32 * AMMO_ICON_STRETCH,
                     h as f32 * AMMO_ICON_STRETCH,
                 ),
@@ -496,7 +512,7 @@ impl Hud {
         }
         if let Some(count) = ammo.count {
             let (sx, sy) = self.shake(S_AMMO, 4.0);
-            let at = m.point(AMMO_POS.0 + sx, AMMO_POS.1 + sy);
+            let at = m.point(pos.0 + sx, pos.1 + sy);
             number_text(
                 m,
                 res,

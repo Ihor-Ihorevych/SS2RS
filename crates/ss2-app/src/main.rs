@@ -90,7 +90,14 @@ fn main() -> ExitCode {
             options,
             forget_data,
             debug_shots,
-        } => launch(&options, forget_data, debug_shots, paths.as_ref()),
+            combo_weapons,
+        } => launch(
+            &options,
+            forget_data,
+            debug_shots,
+            combo_weapons,
+            paths.as_ref(),
+        ),
         cli::Mode::Smoke { frames } => {
             // The engine runs on the headless device, so the smoke run covers the mixer thread too.
             let audio = audio_out::start_headless(None);
@@ -104,6 +111,7 @@ fn main() -> ExitCode {
                 data_store: None,
                 audio,
                 debug_shots: false,
+                combo_weapons: false,
             })
         }
         cli::Mode::PlaySound(request) => {
@@ -143,6 +151,7 @@ fn launch(
     options: &ss2_core::cli::LaunchOptions,
     forget_data: bool,
     debug_shots: bool,
+    combo_weapons: bool,
     paths: Option<&ss2_platform_api::PlatformPaths>,
 ) -> Result<(), String> {
     if options.connect.is_some() || options.listen {
@@ -207,5 +216,6 @@ fn launch(
         data_store: store,
         audio,
         debug_shots,
+        combo_weapons,
     })
 }

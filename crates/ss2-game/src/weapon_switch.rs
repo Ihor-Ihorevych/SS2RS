@@ -25,12 +25,25 @@
 //! The Serious Bomb's fuse state is entered by [`PlayerWeapons::step`] through
 //! [`crate::weapon_state::WeaponMachine::begin_fuse`] once the bomb's shot has been paid (T09-015).
 //!
+//! ## Two weapons (T09-037)
+//!
+//! - The Uzi and the Colt ([`is_doubled`]) are held **one in each hand** whenever they are chosen:
+//!   no key or pickup is needed. Each hand has its own [`WeaponMachine`]; both draw from the same
+//!   ammunition. [`InventoryEvent::Left`] is the left hand's machine.
+//! - Two equal weapons share the trigger and alternate, the right first, the other starting
+//!   `bwp_fDoubleWeaponFireDelay` later (`CanFireFromWeaponNow`).
+//! - With the session's combo weapons on ([`PlayerWeapons::set_combo_weapons`], off by default)
+//!   the player may switch combo wielding on ([`PlayerWeapons::toggle_dual_wielding`]), choose the
+//!   left hand's weapon while holding a key ([`PlayerWeapons::hold_choose_left`]) and fire each
+//!   hand with its own button ([`PlayerWeapons::set_alt_trigger`]).
+//!
 //! ## What this does **not** model yet
 //!
-//! Dual wielding and combo weapons (T09-037), the radial weapon menu and the chapter-restore "which
-//! weapon does a returning player hold" rule (`docs/re/chapter-restore-players.md`, also T01-114).
+//! The combo weapons pickup (no world places it), the radial weapon menu and the chapter-restore
+//! "which weapon does a returning player hold" rule (`docs/re/chapter-restore-players.md`, also
+//! T01-114).
 
-use crate::weapon_data::{Inventory, WeaponDataCache, ammo_cap};
+use crate::weapon_data::{Inventory, SERIOUS_BOMB_INDEX, WeaponDataCache, ammo_cap};
 use crate::weapon_slots::{SLOT_COUNT, SlotWeapon, WeaponSelection, slot_weapons};
 use crate::weapon_state::{ChargeClock, WeaponEvent, WeaponMachine, WeaponState};
 use ss2_vfs::Vfs;
@@ -40,6 +53,34 @@ pub const LIST_STAY_SECONDS: f64 = 2.0;
 
 /// The circular saw, which can always fire.
 const SAW: u16 = 0;
+
+/// The Uzi.
+const UZI: u16 = 4;
+/// The Colt.
+const COLT: u16 = 12;
+
+/// Whether `index` is held in both hands whenever it is chosen: the Uzi and the Colt
+/// (`docs/re/weapon-pickups.md` section 2, `samGetDefaultDoubleWeaponFlags`).
+#[must_use]
+pub fn is_doubled(index: u16) -> bool {
+    matches!(index, UZI | COLT)
+}
+
+/// Which hand a weapon is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hand {
+    /// The hand every weapon is held in.
+    Right,
+    /// The second hand of a doubled or combo weapon.
+    Left,
+}
+
+/// The second weapon.
+#[derive(Debug)]
+struct LeftHand {
+    weapon: u16,
+    machine: WeaponMachine,
+}
 
 /// The fixed strength order (`docs/re/weapon-pickups.md` section 2, `samGetWeaponStrengthIndex`),
 /// weakest first, by `WeaponIndex`. Index 14 (combo weapons) is in the table (rank 15) even though
@@ -166,6 +207,13 @@ pub enum InventoryEvent {
         /// The event itself (`crate::weapon_state::WeaponEvent`).
         event: WeaponEvent,
     },
+    /// The same for the weapon in the left hand (T09-037).
+    Left {
+        /// Which weapon's machine this is.
+        weapon: u16,
+        /// The event itself.
+        event: WeaponEvent,
+    },
     /// The new weapon's bring-up began. `from` is `None` only for the very first weapon a session
     /// ever equips (module docs: no put-down, and no bring-up delay either — there is nothing to
     /// watch yet, so it simply appears already idle).
@@ -179,8 +227,8 @@ pub enum InventoryEvent {
 
 /// The player's weapon inventory: which weapons are [`owned`](Self::owned), which one is
 /// [`current`](Self::current), the switch still [`pending`](Self::is_switching) if any, and the
-/// ammunition every weapon's own [`crate::weapon_state::AmmoSource`] draws from. Exactly one
-/// [`WeaponMachine`] exists at a time — switching puts the old one down and only then creates a
+/// ammunition every weapon's own [`crate::weapon_state::AmmoSource`] draws from. Each hand has at
+/// most one [`WeaponMachine`] — switching puts the old one down and only then creates a
 /// fresh one for the new weapon (module docs: this *is* "creating/deleting a weapon entity on
 /// bring-up/put-down", there being no separate entity here to create or delete beyond the
 /// machine itself and the app's own view-model upload).
@@ -209,6 +257,21 @@ pub struct PlayerWeapons {
     list_shown_at: Option<f64>,
     /// The number key last pressed, forgotten once the list is gone.
     pressed_slot: Option<u8>,
+    /// The weapon in the left hand.
+    left: Option<LeftHand>,
+    /// When, on `clock`, the weapon now in each hand (right, left) last fired.
+    last_shot: [Option<f64>; 2],
+    /// The session's combo weapons option.
+    combo: bool,
+    /// The player's combo wielding switch.
+    dual_switch: bool,
+    /// The weapon wanted in the left hand while combo wielding.
+    left_chosen: Option<u16>,
+    /// The choose-left-weapon key is down, and whether it takes the number keys now.
+    choose_held: bool,
+    choosing_left: bool,
+    /// The left hand's own fire button (combo wielding only).
+    alt_trigger: bool,
 }
 
 impl PlayerWeapons {
@@ -238,10 +301,180 @@ impl PlayerWeapons {
             ammo: Inventory::new(),
             list_shown_at: None,
             pressed_slot: None,
+            left: None,
+            last_shot: [None; 2],
+            combo: false,
+            dual_switch: false,
+            left_chosen: None,
+            choose_held: false,
+            choosing_left: false,
+            alt_trigger: false,
         };
         let mut discarded = Vec::new();
         this.equip(start, cache, vfs, &mut discarded);
+        this.arrange_left(true, cache, vfs, &mut discarded);
         this
+    }
+
+    /// The weapon in the left hand, if there is one.
+    #[must_use]
+    pub fn left_weapon(&self) -> Option<u16> {
+        self.left.as_ref().map(|l| l.weapon)
+    }
+
+    /// The left hand's machine.
+    #[must_use]
+    pub fn left_machine(&self) -> Option<&WeaponMachine> {
+        self.left.as_ref().map(|l| &l.machine)
+    }
+
+    /// Set the session's combo weapons option (`sgp_bUseComboWeapons`).
+    pub fn set_combo_weapons(&mut self, enabled: bool) {
+        self.combo = enabled;
+        if !enabled {
+            self.dual_switch = false;
+            self.choosing_left = false;
+            self.left_chosen = None;
+        }
+    }
+
+    /// Whether the two hands fire with their own buttons (combo wielding).
+    #[must_use]
+    pub fn fires_separately(&self) -> bool {
+        self.combo && self.dual_switch
+    }
+
+    /// The left hand's own fire button, used while [`fires_separately`](Self::fires_separately).
+    pub fn set_alt_trigger(&mut self, held: bool) {
+        self.alt_trigger = held;
+    }
+
+    /// Switch combo wielding on or off (`ToggleDualWielding`); on, a hand that is empty gets a
+    /// second copy of the weapon held. Ignored (`false`) without the combo weapons option, with
+    /// the Serious Bomb in hand and while either weapon is busy.
+    pub fn toggle_dual_wielding(&mut self) -> bool {
+        let rest = |m: &WeaponMachine| matches!(m.state(), WeaponState::Idle | WeaponState::Boring);
+        if !self.combo
+            || self.current == Some(SERIOUS_BOMB_INDEX)
+            || self.machine.as_ref().is_some_and(|m| !rest(m))
+            || self.left.as_ref().is_some_and(|l| !rest(&l.machine))
+        {
+            return false;
+        }
+        self.dual_switch = !self.dual_switch;
+        self.left_chosen = if self.dual_switch {
+            self.left_weapon().or(self.current)
+        } else {
+            None
+        };
+        self.choosing_left &= self.dual_switch;
+        true
+    }
+
+    /// The choose-left-weapon key: while it is held the number keys, next and previous choose the
+    /// left hand's weapon. Pressing it switches combo wielding on first. Safe to call every frame.
+    pub fn hold_choose_left(&mut self, held: bool) {
+        if held == self.choose_held {
+            return;
+        }
+        self.choose_held = held;
+        if !held {
+            self.choosing_left = false;
+            return;
+        }
+        if !self.dual_switch {
+            self.toggle_dual_wielding();
+        }
+        self.choosing_left = self.dual_switch
+            && self.current != Some(SERIOUS_BOMB_INDEX)
+            && self.left.as_ref().is_none_or(|l| {
+                matches!(
+                    l.machine.state(),
+                    WeaponState::Idle | WeaponState::Boring | WeaponState::BringingUp
+                )
+            });
+    }
+
+    /// Whether the weapon in `hand` may start firing now (`CanFireFromWeaponNow`,
+    /// `docs/re/weapon-view.md` section 5): always with combo wielding or two different weapons;
+    /// two equal ones take turns, `delay` apart, the right hand first.
+    fn may_fire(&self, hand: Hand, delay: f32) -> bool {
+        if self.fires_separately() {
+            return true;
+        }
+        let (Some(left), Some(right)) = (self.left.as_ref(), self.machine.as_ref()) else {
+            return true;
+        };
+        if Some(left.weapon) != self.current {
+            return true;
+        }
+        let [right_shot, left_shot] = self.last_shot;
+        let (mine, theirs, partner) = match hand {
+            Hand::Right => (right_shot, left_shot, &left.machine),
+            Hand::Left => (left_shot, right_shot, right),
+        };
+        // The slack keeps a delay of whole ticks from slipping by one.
+        let since =
+            |at: Option<f64>| at.is_none_or(|at| self.clock - at >= f64::from(delay) - 1.0e-6);
+        let later = if mine > theirs { mine } else { theirs };
+        if partner.state() == WeaponState::Reload && since(later) {
+            return true;
+        }
+        if mine > theirs {
+            return false;
+        }
+        if hand == Hand::Left && mine.is_none() && theirs.is_none() {
+            return false;
+        }
+        since(theirs)
+    }
+
+    /// The weapon the left hand should hold.
+    fn left_target(&self) -> Option<u16> {
+        let right = self.pending_to.or(self.current)?;
+        if self.fires_separately() {
+            self.left_chosen.filter(|_| right != SERIOUS_BOMB_INDEX)
+        } else {
+            is_doubled(right).then_some(right)
+        }
+    }
+
+    /// Put the left weapon away when it is no longer wanted and bring up the one that is. `at_once`
+    /// is the first weapon of a session, which just appears.
+    fn arrange_left(
+        &mut self,
+        at_once: bool,
+        cache: &mut WeaponDataCache,
+        vfs: &dyn Vfs,
+        out: &mut Vec<InventoryEvent>,
+    ) {
+        let target = self.left_target();
+        if let Some(left) = self.left.as_mut() {
+            let weapon = left.weapon;
+            if left.machine.is_deleted() {
+                self.left = None;
+            } else if Some(weapon) != target
+                && left.machine.state() != WeaponState::PuttingDown
+                && let Some(data) = cache.get(vfs, weapon)
+            {
+                for event in left.machine.begin_put_down(&data.timing, false) {
+                    out.push(InventoryEvent::Left { weapon, event });
+                }
+            }
+        }
+        if self.left.is_none()
+            && let Some(weapon) = target
+            && let Some(data) = cache.get(vfs, weapon)
+        {
+            data.configure_inventory(&mut self.ammo);
+            let mut machine = WeaponMachine::new();
+            machine.seed_boring_clock(self.last_any_fire.map(|t| (self.clock - t) as f32));
+            for event in machine.begin_bring_up(&data.timing, at_once) {
+                out.push(InventoryEvent::Left { weapon, event });
+            }
+            self.left = Some(LeftHand { weapon, machine });
+            self.last_shot[1] = None;
+        }
     }
 
     /// The owned-weapon set.
@@ -338,6 +571,9 @@ impl PlayerWeapons {
         cache: &mut WeaponDataCache,
         vfs: &dyn Vfs,
     ) -> Result<u16, SwitchDenied> {
+        if self.choosing_left {
+            return self.request_left(req, cache, vfs);
+        }
         // The list marks the number pressed even when the key then changes nothing.
         if let SwitchRequest::Slot(n) = req
             && (1..=SLOT_COUNT).contains(&usize::from(n))
@@ -361,9 +597,31 @@ impl PlayerWeapons {
         Ok(to)
     }
 
-    /// The weapon the inventory will end up holding once every request so far is carried out:
-    /// the newest request, else the weapon being switched to, else the one held.
+    /// [`request_switch`](Self::request_switch) while the left hand's weapon is being chosen.
+    fn request_left(
+        &mut self,
+        req: SwitchRequest,
+        cache: &mut WeaponDataCache,
+        vfs: &dyn Vfs,
+    ) -> Result<u16, SwitchDenied> {
+        if let SwitchRequest::Slot(n) = req {
+            self.pressed_slot = Some(n);
+        }
+        let to = self.resolve(req, cache, vfs)?;
+        // The Serious Bomb takes both hands.
+        if to == SERIOUS_BOMB_INDEX {
+            return Err(SwitchDenied::Busy);
+        }
+        self.left_chosen = Some(to);
+        Ok(to)
+    }
+
+    /// The weapon the chosen hand will end up holding once every request so far is carried out:
+    /// for the right hand the newest request, else the weapon being switched to, else the one held.
     fn heading(&self) -> Option<u16> {
+        if self.choosing_left {
+            return self.left_chosen;
+        }
         self.desired.or(self.pending_to).or(self.current)
     }
 
@@ -435,14 +693,19 @@ impl PlayerWeapons {
                 let at = if up { from + step } else { from + count - step };
                 STRENGTH_ORDER[at % count]
             })
-            .find(|&w| self.usable(w, cache, vfs))
+            // The left hand never takes the Serious Bomb.
+            .find(|&w| {
+                !(self.choosing_left && w == SERIOUS_BOMB_INDEX) && self.usable(w, cache, vfs)
+            })
             .ok_or(SwitchDenied::Empty)
     }
 
     /// Whether the weapon list is on screen.
     fn list_up(&self) -> bool {
-        self.list_shown_at
-            .is_some_and(|at| self.clock - at <= LIST_STAY_SECONDS)
+        self.choosing_left
+            || self
+                .list_shown_at
+                .is_some_and(|at| self.clock - at <= LIST_STAY_SECONDS)
     }
 
     /// What the on-screen weapon list shows now, or `None` while it is not up. It comes up when a
@@ -544,23 +807,27 @@ impl PlayerWeapons {
             }
         }
 
+        self.arrange_left(false, cache, vfs, &mut out);
+
         if !self.list_up() {
             self.pressed_slot = None;
         }
 
         // Step the held weapon (put-down, bring-up, or ordinary idle/firing) with this tick.
         if let Some(current) = self.current
-            && let Some(machine) = self.machine.as_mut()
             && let Some(data) = cache.get(vfs, current)
+            && let may_start = self.may_fire(Hand::Right, data.double_fire_delay)
+            && let Some(machine) = self.machine.as_mut()
         {
             let timing = data.timing;
             let fuse = data.fuse_duration;
             let mut ammo = data.ammo_source(&mut self.ammo);
-            let events = machine.step(dt, trigger_held, &timing, &mut ammo);
+            let events = machine.step_gated(dt, trigger_held, may_start, &timing, &mut ammo);
             for event in events {
                 let fired = matches!(event, WeaponEvent::Fired { .. });
                 if fired {
                     self.last_any_fire = Some(self.clock);
+                    self.last_shot[0] = Some(self.clock);
                 }
                 out.push(InventoryEvent::Weapon {
                     weapon: current,
@@ -577,6 +844,31 @@ impl PlayerWeapons {
                         });
                     }
                 }
+            }
+        }
+
+        // Then the left one, which shares the trigger unless the hands fire separately.
+        let left_trigger = if self.fires_separately() {
+            self.alt_trigger
+        } else {
+            trigger_held
+        };
+        if let Some(weapon) = self.left_weapon()
+            && let Some(data) = cache.get(vfs, weapon)
+            && let may_start = self.may_fire(Hand::Left, data.double_fire_delay)
+            && let Some(left) = self.left.as_mut()
+        {
+            let timing = data.timing;
+            let mut ammo = data.ammo_source(&mut self.ammo);
+            for event in left
+                .machine
+                .step_gated(dt, left_trigger, may_start, &timing, &mut ammo)
+            {
+                if matches!(event, WeaponEvent::Fired { .. }) {
+                    self.last_any_fire = Some(self.clock);
+                    self.last_shot[1] = Some(self.clock);
+                }
+                out.push(InventoryEvent::Left { weapon, event });
             }
         }
 
@@ -619,6 +911,7 @@ impl PlayerWeapons {
         let events = machine.begin_bring_up(&timing, immediate);
         self.machine = Some(machine);
         self.current = Some(to);
+        self.last_shot[0] = None;
         out.push(InventoryEvent::SwitchBroughtUp { from, to });
         for event in events {
             out.push(InventoryEvent::Weapon { weapon: to, event });

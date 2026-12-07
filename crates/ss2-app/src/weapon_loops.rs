@@ -119,7 +119,7 @@ impl SawSoundState {
                 | WeaponEvent::BeamStarted
                 | WeaponEvent::BeamStopped { .. } => {}
             },
-            InventoryEvent::Weapon { .. } => {}
+            InventoryEvent::Weapon { .. } | InventoryEvent::Left { .. } => {}
         }
         self
     }
@@ -415,7 +415,7 @@ impl ChargeAudio {
                 }
             }
             InventoryEvent::SwitchBroughtUp { .. } => self.silence(audio),
-            InventoryEvent::Weapon { .. } => {}
+            InventoryEvent::Weapon { .. } | InventoryEvent::Left { .. } => {}
         }
     }
 

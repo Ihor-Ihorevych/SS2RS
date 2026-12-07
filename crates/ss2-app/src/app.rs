@@ -26,7 +26,7 @@ use ss2_game::sniper_zoom::{self, SniperZoom};
 use ss2_game::weapon_data::{self, AmmoKind, WeaponDataCache};
 use ss2_game::weapon_state::WeaponEvent;
 use ss2_game::weapon_switch::{
-    AutoChangeWeapon, InventoryEvent, PlayerWeapons, SwitchRequest, starting_weapons,
+    AutoChangeWeapon, Hand, InventoryEvent, PlayerWeapons, SwitchRequest, starting_weapons,
 };
 use ss2_physics::query::QueryWorld;
 use ss2_platform::clipboard::SystemClipboard;
@@ -109,6 +109,10 @@ struct Playing {
     /// `None` while it has not been loaded yet, could not be loaded (`viewmodel::load_weapon_viewmodel` logs
     /// why), or there is no current weapon at all.
     viewmodel: Option<WeaponViewModel>,
+    /// The same for the left hand's weapon (T09-037), and what it was loaded for.
+    left_viewmodel: Option<WeaponViewModel>,
+    left_loaded_for: Option<(u16, u64)>,
+    left_muzzle: Muzzle,
     /// `(weapon, renderer generation)` [`viewmodel`] was loaded for; a mismatch (a switch finished, or a device
     /// rebuild that dropped every GPU handle) means it must be loaded again.
     viewmodel_loaded_for: Option<(u16, u64)>,
@@ -235,6 +239,19 @@ fn hud_state_of(
             count: Some(weapons.ammo().count(kind)),
         })
     })();
+    // T09-037: the left hand's, only when it uses another kind than the right's.
+    let left_ammo = (|| {
+        ammo?;
+        let weapons = playing.weapons.as_ref()?;
+        let vfs = vfs?;
+        let right = playing.weapon_cache.get(vfs, weapons.current()?)?.ammo_kind;
+        let left = weapons.left_weapon()?;
+        let kind = playing.weapon_cache.get(vfs, left)?.ammo_kind?;
+        (Some(kind) != right).then(|| AmmoShown {
+            icon: hud_view::ammo_icon(kind),
+            count: Some(weapons.ammo().count(kind)),
+        })
+    })();
     // T09-185: the weapon list, gone with the weapon itself (a ride, a prop in hand, death).
     let weapon_list = (|| {
         if riding || !alive {
@@ -251,6 +268,7 @@ fn hud_state_of(
         armor: playing.session.armor(),
         max_armor: ss2_game::player::MAX_ARMOR,
         ammo,
+        left_ammo,
         lives: playing.session.game_mode().lives_left(),
         score: Some(playing.session.game_mode().score()),
         crosshair: (alive && !zoomed).then_some(CrosshairShown {
@@ -376,6 +394,8 @@ struct App {
     pending_carry: Option<PlayerCarry>,
     /// `--debug-shots`: draw the debug marks of shots over the game ([`draw_shot_marks`]). Off by default.
     debug_shots: bool,
+    /// `--combo-weapons`: the session's combo weapons option (T09-037). Off by default.
+    combo_weapons: bool,
 }
 
 /// The debug marks of shots (T09-039), drawn only when `switched_on` (T04-060): a yellow cross on every live
@@ -431,6 +451,8 @@ pub(crate) struct RunOptions<'a> {
     pub audio: Option<GameAudio>,
     /// `--debug-shots`: draw the debug marks of shots.
     pub debug_shots: bool,
+    /// `--combo-weapons`: a different weapon may be held in each hand.
+    pub combo_weapons: bool,
 }
 
 /// Run the interactive app.
@@ -456,6 +478,7 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     app.sound = AppAudio::new(options.audio);
     app.start_level = options.start_level;
     app.debug_shots = options.debug_shots;
+    app.combo_weapons = options.combo_weapons;
     app.wizard = options.wizard;
     app.choose_folder = options.data_store.map(|store| -> SceneMaker {
         Box::new(move || WizardScene::for_system(crate::wizard_scene::from_menu(), store.clone()))
@@ -519,6 +542,7 @@ impl App {
                 .expect("the default dynamic-resolution config and ceiling are valid"),
             pending_carry: None,
             debug_shots: false,
+            combo_weapons: false,
         }
     }
 
@@ -576,14 +600,17 @@ impl App {
         // Deathmatch sessions are not modeled yet, so this is always the single-player table
         // (`docs/re/weapon-pickups.md` section 2) — the saw, the zap gun and the Colt.
         let mut weapon_cache = WeaponDataCache::new(false);
+        let combo_weapons = self.combo_weapons;
         let weapons = self.levels.vfs().map(|vfs| {
-            PlayerWeapons::new(
+            let mut weapons = PlayerWeapons::new(
                 starting_weapons(false),
                 AutoChangeWeapon::OnlyIfStronger,
                 viewmodel::DEFAULT_WEAPON,
                 &mut weapon_cache,
                 vfs,
-            )
+            );
+            weapons.set_combo_weapons(combo_weapons);
+            weapons
         });
         // T09-039: no console exists yet to drive `r_debug gameplay` (`docs/DEBUG_DRAW.md`'s own
         // "not wired into ss2-app itself"), so this overlay is simply left on for the whole
@@ -672,6 +699,9 @@ impl App {
             weapon_cache,
             viewmodel: None,
             viewmodel_loaded_for: None,
+            left_viewmodel: None,
+            left_loaded_for: None,
+            left_muzzle: Muzzle::default(),
             sniper_zoom: None,
             debug_draw,
             puppet_cache: PuppetModelCache::new(),
@@ -881,7 +911,29 @@ impl App {
             InputEvent::MouseButton {
                 button: MouseButton::Right,
                 pressed: true,
-            } => self.toggle_sniper_zoom(),
+            } => {
+                self.toggle_sniper_zoom();
+                // Also the left hand's fire with combo weapons (T09-037).
+                self.controls.on_event(&input);
+            }
+            // T09-037: the combo weapons keys (nothing without the option).
+            InputEvent::Key {
+                key: KeyCode::Z,
+                pressed: true,
+                repeat: false,
+            } => self.toggle_dual_wielding(),
+            InputEvent::Key {
+                key: KeyCode::AltLeft,
+                pressed,
+                ..
+            } => {
+                self.controls.on_event(&input);
+                if let Some(Phase::Playing(playing)) = &mut self.phase
+                    && let Some(weapons) = playing.weapons.as_mut()
+                {
+                    weapons.hold_choose_left(pressed);
+                }
+            }
             InputEvent::MouseButton {
                 button: MouseButton::Left,
                 pressed: true,
@@ -938,6 +990,14 @@ impl App {
         if playing.weapons.as_ref().and_then(PlayerWeapons::current) != Some(sniper_zoom::SNIPER) {
             return;
         }
+        // With combo weapons the button fires the left hand.
+        if playing
+            .weapons
+            .as_ref()
+            .is_some_and(PlayerWeapons::fires_separately)
+        {
+            return;
+        }
         if playing.sniper_zoom.is_none() {
             playing.sniper_zoom = self
                 .levels
@@ -948,6 +1008,25 @@ impl App {
         if let Some(zoom) = playing.sniper_zoom.as_mut() {
             let zoomed = zoom.toggle();
             tracing::info!(zoomed, "sniper zoom");
+        }
+    }
+
+    /// The combo weapons key (T09-037); ignored while riding, carrying or zoomed.
+    fn toggle_dual_wielding(&mut self) {
+        let Some(Phase::Playing(playing)) = &mut self.phase else {
+            return;
+        };
+        if playing.session.riding().is_some()
+            || playing.session.hands_busy()
+            || playing
+                .sniper_zoom
+                .as_ref()
+                .is_some_and(SniperZoom::is_zoomed)
+        {
+            return;
+        }
+        if let Some(weapons) = playing.weapons.as_mut() {
+            weapons.toggle_dual_wielding();
         }
     }
 
@@ -1166,6 +1245,12 @@ impl App {
                 if let Some(vfs) = self.levels.vfs()
                     && let Some(weapons) = playing.weapons.as_mut()
                 {
+                    weapons.hold_choose_left(self.controls.choose_left_held());
+                    weapons.set_alt_trigger(
+                        self.controls.alt_fire_held()
+                            && playing.session.riding().is_none()
+                            && !playing.session.hands_busy(),
+                    );
                     let events = weapons.step(dt, fire_held, &mut playing.weapon_cache, vfs);
                     let time = playing.animation_time as f32;
                     for event in events {
@@ -1181,19 +1266,32 @@ impl App {
                             tracing::info!(killed, "the Serious Bomb went off");
                             continue;
                         }
-                        if let InventoryEvent::Weapon {
-                            weapon,
-                            event: WeaponEvent::Fired { count, fire_power },
-                        } = event
-                        {
-                            tracing::info!(weapon, count, fire_power, "weapon fired");
+                        let shot = match event {
+                            InventoryEvent::Weapon {
+                                weapon,
+                                event: WeaponEvent::Fired { count, fire_power },
+                            } => Some((Hand::Right, weapon, count, fire_power)),
+                            InventoryEvent::Left {
+                                weapon,
+                                event: WeaponEvent::Fired { count, fire_power },
+                            } => Some((Hand::Left, weapon, count, fire_power)),
+                            _ => None,
+                        };
+                        if let Some((hand, weapon, count, fire_power)) = shot {
+                            tracing::info!(weapon, count, fire_power, ?hand, "weapon fired");
                             self.sound
-                                .weapon_fired(&mut playing.sounds, vfs, weapon, count);
-                            if let Some(vm) = playing.viewmodel.as_mut() {
+                                .weapon_fired(&mut playing.sounds, vfs, hand, weapon, count);
+                            let (vm, muzzle) = match hand {
+                                Hand::Right => (playing.viewmodel.as_mut(), &mut playing.muzzle),
+                                Hand::Left => {
+                                    (playing.left_viewmodel.as_mut(), &mut playing.left_muzzle)
+                                }
+                            };
+                            if let Some(vm) = vm {
                                 vm.note_fired(time);
                                 // T04-050: what the shot shows at the muzzle.
                                 let view = playing.session.view();
-                                playing.muzzle.fired(&Posed { model: vm, view }, time);
+                                muzzle.fired(&Posed { model: vm, view }, time);
                             }
                             match playing.session.fire_weapon_shot(
                                 weapon,
@@ -1585,6 +1683,21 @@ impl App {
                         playing.viewmodel = None;
                         playing.viewmodel_loaded_for = None;
                     }
+                    // T09-037: and the left hand's.
+                    let left = playing
+                        .weapons
+                        .as_ref()
+                        .and_then(PlayerWeapons::left_weapon);
+                    let left_for = left.map(|w| (w, generation));
+                    if playing.left_loaded_for != left_for {
+                        playing.left_viewmodel = left.and_then(|weapon| {
+                            self.levels.vfs().and_then(|vfs| {
+                                viewmodel::load_hand_viewmodel(renderer, vfs, weapon, true)
+                            })
+                        });
+                        playing.left_loaded_for = left_for;
+                        playing.left_muzzle.clear();
+                    }
                     let view = playing.session.view();
                     // T09-155, T09-187: the weapon in view follows its machine and the charge.
                     if let Some(vm) = playing.viewmodel.as_mut()
@@ -1597,6 +1710,34 @@ impl App {
                         vm.set_state(state, spin, playing.animation_time as f32);
                         vm.set_charge(weapons.charge_clock(cache, vfs));
                     }
+                    if let Some(vm) = playing.left_viewmodel.as_mut()
+                        && let Some(vfs) = self.levels.vfs()
+                        && let Some(machine) = playing
+                            .weapons
+                            .as_ref()
+                            .and_then(PlayerWeapons::left_machine)
+                        && let Some(weapon) = playing
+                            .weapons
+                            .as_ref()
+                            .and_then(PlayerWeapons::left_weapon)
+                        && let Some(data) = playing.weapon_cache.get(vfs, weapon)
+                    {
+                        let timing = data.timing;
+                        vm.set_state(
+                            machine.state(),
+                            machine.spin_ratio(&timing),
+                            playing.animation_time as f32,
+                        );
+                        vm.set_charge(machine.charge_clock(&timing));
+                    }
+                    // Both hands hold a weapon: each takes its two-weapon placement.
+                    let two = playing.viewmodel.is_some() && playing.left_viewmodel.is_some();
+                    if let Some(vm) = playing.viewmodel.as_mut() {
+                        vm.set_hands(two, None);
+                    }
+                    if let Some(vm) = playing.left_viewmodel.as_mut() {
+                        vm.set_hands(two, playing.viewmodel.as_ref().map(WeaponViewModel::fov));
+                    }
                     // The sniper draws no weapon model while zoomed (`weapon-view.md` section 6).
                     // A ride hides it the same way (T09-162).
                     let zoomed = playing
@@ -1605,11 +1746,12 @@ impl App {
                         .is_some_and(SniperZoom::is_zoomed)
                         || playing.session.riding().is_some()
                         || playing.session.hands_busy();
-                    let vm = playing
-                        .viewmodel
-                        .as_ref()
-                        .filter(|_| !zoomed)
-                        .map(|u| viewmodel::pose(u, playing.animation_time as f32, &view));
+                    let vm = viewmodel::pose_hands(
+                        playing.viewmodel.as_ref().filter(|_| !zoomed),
+                        playing.left_viewmodel.as_ref().filter(|_| !zoomed),
+                        playing.animation_time as f32,
+                        &view,
+                    );
                     if let Err(e) = renderer.set_viewmodel(vm) {
                         tracing::warn!(error = %e, "viewmodel weapon not drawn");
                     }
@@ -1625,12 +1767,32 @@ impl App {
                         Some(posed) => playing.muzzle.update(posed, time),
                         None => playing.muzzle.clear(),
                     }
-                    playing.muzzle.draw(
+                    let left_posed = playing
+                        .left_viewmodel
+                        .as_ref()
+                        .filter(|_| !zoomed)
+                        .map(|model| Posed { model, view });
+                    match &left_posed {
+                        Some(posed) => playing.left_muzzle.update(posed, time),
+                        None => playing.left_muzzle.clear(),
+                    }
+                    // The pass takes one set of particles: both muzzles go into it.
+                    let mut flashes = Default::default();
+                    playing.left_muzzle.append(
+                        renderer,
+                        self.levels.vfs(),
+                        left_posed.as_ref().map(|p| p as &dyn ViewModelSlots),
+                        time,
+                        &mut flashes,
+                    );
+                    playing.muzzle.append(
                         renderer,
                         self.levels.vfs(),
                         posed.as_ref().map(|p| p as &dyn ViewModelSlots),
                         time,
+                        &mut flashes,
                     );
+                    playing.muzzle.send(renderer, &flashes);
                 }
                 // T09-049: one (name, seconds-left) pair per active power-up
                 // (`ss2_game::play::PlaySession::active_power_ups`), for the HUD's own line.
