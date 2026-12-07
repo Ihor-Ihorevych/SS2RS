@@ -73,6 +73,7 @@ pub mod turret;
 pub mod weapon_contact;
 pub mod weapon_data;
 pub mod weapon_fire;
+pub mod weapon_slots;
 pub mod weapon_state;
 pub mod weapon_switch;
 pub mod weights;

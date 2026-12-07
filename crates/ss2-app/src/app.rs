@@ -231,6 +231,15 @@ fn hud_state_of(playing: &mut Playing, vfs: Option<&dyn ss2_vfs::Vfs>) -> HudSta
             count: Some(weapons.ammo().count(kind)),
         })
     })();
+    // T09-185: the weapon list, gone with the weapon itself (a ride, a prop in hand, death).
+    let weapon_list = (|| {
+        if riding || !alive {
+            return None;
+        }
+        let weapons = playing.weapons.as_ref()?;
+        let selection = weapons.selection(&mut playing.weapon_cache, vfs?)?;
+        Some(hud_view::weapon_list(&selection))
+    })();
     HudState {
         visible: !cutscene,
         health: playing.session.health(),
@@ -245,6 +254,7 @@ fn hud_state_of(playing: &mut Playing, vfs: Option<&dyn ss2_vfs::Vfs>) -> HudSta
             size: DEFAULT_CROSSHAIR_SIZE,
             color: ss2_ui::Color([1.0; 4]),
         }),
+        weapons: weapon_list,
     }
 }
 
@@ -450,12 +460,9 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     }
 }
 
-/// The mouse wheel's own weapon-switch mapping while playing (T09-036): scrolling one way
-/// ([`SwitchRequest::Next`]) or the other ([`SwitchRequest::Previous`]); `None` for a literal
-/// `0.0` (no actual scroll, just in case a platform ever reports one). An arbitrary, undocumented
-/// choice of which direction means which — `ss2_game::weapon_switch` module docs: the cycle order
-/// underneath it is itself provisional (T01-114), so the wheel's own direction can hardly be
-/// anything but provisional too.
+/// The mouse wheel while playing (T09-185), as the original binds it: up is the next weapon
+/// ([`SwitchRequest::Next`]), down the previous one ([`SwitchRequest::Previous`]); `None` for a literal `0.0`.
+/// `B` and `V` are the original's keys for the same two ([`viewmodel::weapon_request`]).
 fn scroll_switch_request(dy: f32) -> Option<SwitchRequest> {
     if dy > 0.0 {
         Some(SwitchRequest::Next)
@@ -878,12 +885,15 @@ impl App {
                 // player regaining focus with a held trigger does fire on the same click.
                 self.controls.on_event(&input);
             }
+            // T09-185: a held key asks once.
             InputEvent::Key {
-                key, pressed: true, ..
-            } if viewmodel::digit_weapon(key).is_some() => {
-                self.request_weapon_switch(SwitchRequest::Slot(
-                    viewmodel::digit_weapon(key).expect("guarded above"),
-                ));
+                key,
+                pressed: true,
+                repeat,
+            } if viewmodel::weapon_request(key).is_some() => {
+                if !repeat && let Some(req) = viewmodel::weapon_request(key) {
+                    self.request_weapon_switch(req);
+                }
             }
             InputEvent::Scroll { dy, .. } => {
                 // T09-036: the wheel already scrolls the level picker (`AppHandler::event`); here,
@@ -1542,6 +1552,16 @@ impl App {
                         playing.viewmodel_loaded_for = None;
                     }
                     let view = playing.session.view();
+                    // T09-187: the charge moves the weapon in view.
+                    if let Some(vm) = playing.viewmodel.as_mut() {
+                        let clock = self.levels.vfs().and_then(|vfs| {
+                            playing
+                                .weapons
+                                .as_ref()?
+                                .charge_clock(&mut playing.weapon_cache, vfs)
+                        });
+                        vm.set_charge(clock);
+                    }
                     // The sniper draws no weapon model while zoomed (`weapon-view.md` section 6).
                     // A ride hides it the same way (T09-162).
                     let zoomed = playing

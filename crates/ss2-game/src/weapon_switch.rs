@@ -5,48 +5,41 @@
 //! bring-up, and feeding it the owner-level boring clock T09-033's own module docs left open.
 //!
 //! Source: `docs/re/weapon-pickups.md` sections 2-3 (the starting weapons, the strength order,
-//! receiving a weapon and the auto-change setting) and `docs/re/weapon-runtime-behaviour.md`
-//! section 8 (switching order: the strength order is answered there, the next/previous/favourite/
-//! strongest *cycle* is explicitly left to **T01-114**, still unread at the time of writing). Both
-//! pages' own confidence notes apply (medium, inherited; nothing was run on the original here
-//! either).
+//! receiving a weapon and the auto-change setting). Both pages' own confidence notes apply (medium,
+//! inherited; nothing was run on the original here either).
 //!
-//! ## What is spec'd, and what is this task's own provisional rule
+//! ## The selection rules (T09-185)
 //!
-//! - **The strength order** ([`STRENGTH_ORDER`]/[`strength_rank`]) and **the auto-change setting**
-//!   ([`AutoChangeWeapon`], used by [`PlayerWeapons::receive_weapon`]) are read straight from
-//!   `docs/re/weapon-pickups.md` section 2-3 — not provisional.
-//! - **The starting weapons** ([`starting_weapons`]): the circular saw, the zap gun and the Colt,
-//!   without the saw in deathmatch (`docs/re/weapon-pickups.md` section 2) — not provisional.
-//! - **The next/previous cycle** ([`SwitchRequest::Next`]/[`SwitchRequest::Previous`]) and
-//!   **"best weapon"** ([`SwitchRequest::Best`], also this task's own rule for auto-switching out
-//!   of an empty weapon) are **genuinely open** (`docs/re/weapon-runtime-behaviour.md` section 8
-//!   point 2: `FindNextWeaponThatCanBeUsed`/`FindPreviousWeaponThatCanBeUsed`/
-//!   `FindFavoriteWeaponThatCanBeUsed`/`GetStrongestWeaponThatCanBeUsed` are named but unread,
-//!   explicitly **T01-114**, and "nothing here says it follows the strength order"). This module
-//!   picks **clearly labelled provisional rules**, not a re-derivation of the original:
-//!   - **Next/previous** walk the owned set in plain ascending/descending `WeaponIndex` order,
-//!     wrapping around — deliberately *not* the strength order (there is no evidence either way,
-//!     and ascending index order is at least predictable for a player watching the number keys).
-//!   - **Best** (and the empty-weapon auto-switch, section 8 point 3: the base weapon entity's own
-//!     `GetPreferredNextWeapon` hook is unused by any of the 17 weapons, so "whatever happens when
-//!     a weapon runs dry goes through the broader weapon-selection rules" of this same open point)
-//!     is the strongest owned weapon ([`STRENGTH_ORDER`]) whose ammunition can still afford one
-//!     shot ([`crate::weapon_data::Inventory::can_use`]).
+//! - **A number key** ([`SwitchRequest::Slot`]) belongs to fixed weapons
+//!   ([`crate::weapon_slots::WEAPON_SLOTS`]). It takes the slot's first weapon, or the second one when
+//!   the first is already chosen or cannot fire; with neither able to fire it does nothing.
+//! - **Next and previous** walk [`STRENGTH_ORDER`] upwards and downwards from the chosen weapon,
+//!   wrapping, over the weapons that can fire.
+//! - A key, next or previous is ignored while the held weapon cannot be changed (a burning fuse).
+//! - [`PlayerWeapons::selection`] is the on-screen list: up for [`LIST_STAY_SECONDS`] from the start
+//!   of a change.
+//!
+//! **Still this port's own rule:** [`SwitchRequest::Best`] and the auto-switch out of an empty weapon
+//! take the strongest owned weapon that can fire.
 //!
 //! The Serious Bomb's fuse state is entered by [`PlayerWeapons::step`] through
 //! [`crate::weapon_state::WeaponMachine::begin_fuse`] once the bomb's shot has been paid (T09-015).
 //!
 //! ## What this does **not** model yet
 //!
-//! Dual wielding and combo weapons (T09-037); weapon
-//! pickups actually granting ownership/ammunition in the world (a future task — this module only
-//! exposes [`PlayerWeapons::receive_weapon`] for whenever that lands); the chapter-restore "which
+//! Dual wielding and combo weapons (T09-037), the radial weapon menu and the chapter-restore "which
 //! weapon does a returning player hold" rule (`docs/re/chapter-restore-players.md`, also T01-114).
 
-use crate::weapon_data::{Inventory, WeaponDataCache};
-use crate::weapon_state::{WeaponEvent, WeaponMachine, WeaponState};
+use crate::weapon_data::{Inventory, WeaponDataCache, ammo_cap};
+use crate::weapon_slots::{SLOT_COUNT, SlotWeapon, WeaponSelection, slot_weapons};
+use crate::weapon_state::{ChargeClock, WeaponEvent, WeaponMachine, WeaponState};
 use ss2_vfs::Vfs;
+
+/// Seconds the weapon list stays on screen after a change began (`hwlhep_fStayTime`).
+pub const LIST_STAY_SECONDS: f64 = 2.0;
+
+/// The circular saw, which can always fire.
+const SAW: u16 = 0;
 
 /// The fixed strength order (`docs/re/weapon-pickups.md` section 2, `samGetWeaponStrengthIndex`),
 /// weakest first, by `WeaponIndex`. Index 14 (combo weapons) is in the table (rank 15) even though
@@ -135,29 +128,28 @@ pub enum AutoChangeWeapon {
 /// `module docs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwitchDenied {
-    /// [`SwitchRequest::Index`] named a weapon [`PlayerWeapons::owned`] does not contain.
+    /// [`SwitchRequest::Index`] named a weapon [`PlayerWeapons::owned`] does not contain, or
+    /// [`SwitchRequest::Slot`] a slot with no owned weapon.
     NotOwned,
-    /// [`SwitchRequest::Next`]/[`Previous`](SwitchRequest::Previous)/[`Best`](SwitchRequest::Best)
-    /// found nothing: no weapon is owned yet, or (`Best` only) none of the owned weapons can
-    /// currently afford a shot.
+    /// Nothing asked for can fire ([`SwitchRequest::Slot`], `Next`, `Previous`, `Best`).
     Empty,
+    /// The held weapon cannot be changed now (a burning fuse): a key, `Next` and `Previous` are
+    /// dropped, not remembered.
+    Busy,
 }
 
-/// A switch request (module docs: by slot/number key, next, previous or "best").
+/// A switch request (module docs: by number key, next, previous or "best").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwitchRequest {
     /// A specific `WeaponIndex`.
     Index(u16),
-    /// The `n`th owned weapon (1-based) in ascending `WeaponIndex` order: what a number key asks
-    /// for (provisional, module docs). With the starting weapons, 1 is the saw, 2 the zap gun and
-    /// 3 the Colt; a `WeaponIndex` itself could never be reached from the keys 1 to 9 (the Colt is
-    /// index 12).
+    /// Number key `1` to `9` ([`crate::weapon_slots::WEAPON_SLOTS`]).
     Slot(u8),
-    /// The next owned weapon, ascending `WeaponIndex`, wrapping (provisional, module docs).
+    /// The next stronger weapon that can fire, wrapping (mouse wheel up).
     Next,
-    /// The previous owned weapon, descending `WeaponIndex`, wrapping (provisional, module docs).
+    /// The next weaker weapon that can fire, wrapping (mouse wheel down).
     Previous,
-    /// The strongest owned weapon that can still afford a shot (provisional, module docs).
+    /// The strongest owned weapon that can still afford a shot (module docs).
     Best,
 }
 
@@ -213,6 +205,10 @@ pub struct PlayerWeapons {
     /// [`WeaponMachine::seed_boring_clock`] gets every time a new machine is created.
     last_any_fire: Option<f64>,
     ammo: Inventory,
+    /// When, on `clock`, the last change of weapon began: what the on-screen list counts from.
+    list_shown_at: Option<f64>,
+    /// The number key last pressed, forgotten once the list is gone.
+    pressed_slot: Option<u8>,
 }
 
 impl PlayerWeapons {
@@ -240,6 +236,8 @@ impl PlayerWeapons {
             clock: 0.0,
             last_any_fire: None,
             ammo: Inventory::new(),
+            list_shown_at: None,
+            pressed_slot: None,
         };
         let mut discarded = Vec::new();
         this.equip(start, cache, vfs, &mut discarded);
@@ -257,6 +255,13 @@ impl PlayerWeapons {
     #[must_use]
     pub fn current(&self) -> Option<u16> {
         self.current
+    }
+
+    /// [`WeaponMachine::charge_clock`] of the held weapon.
+    #[must_use]
+    pub fn charge_clock(&self, cache: &mut WeaponDataCache, vfs: &dyn Vfs) -> Option<ChargeClock> {
+        let data = cache.get(vfs, self.current()?)?;
+        self.machine()?.charge_clock(&data.timing)
     }
 
     /// The held weapon's own machine, to read [`WeaponMachine::state`] from for display; `None`
@@ -315,14 +320,27 @@ impl PlayerWeapons {
     /// changes nothing.
     ///
     /// # Errors
-    /// [`SwitchDenied::NotOwned`] for an unowned [`SwitchRequest::Index`];
-    /// [`SwitchDenied::Empty`] when `Next`/`Previous`/`Best` has nothing to offer.
+    /// [`SwitchDenied`]: the weapon or slot is not owned, nothing asked for can fire, or the held
+    /// weapon cannot be changed.
     pub fn request_switch(
         &mut self,
         req: SwitchRequest,
         cache: &mut WeaponDataCache,
         vfs: &dyn Vfs,
     ) -> Result<u16, SwitchDenied> {
+        // The list marks the number pressed even when the key then changes nothing.
+        if let SwitchRequest::Slot(n) = req
+            && (1..=SLOT_COUNT).contains(&usize::from(n))
+        {
+            self.pressed_slot = Some(n);
+        }
+        if matches!(
+            req,
+            SwitchRequest::Slot(_) | SwitchRequest::Next | SwitchRequest::Previous
+        ) && self.machine.as_ref().is_some_and(|m| !m.can_be_changed())
+        {
+            return Err(SwitchDenied::Busy);
+        }
         let to = self.resolve(req, cache, vfs)?;
         // Compare with where the inventory is already headed, not with the weapon still in hand
         // while a put-down runs: asking for the held weapon again mid-switch must turn back, and
@@ -353,22 +371,99 @@ impl PlayerWeapons {
                     Err(SwitchDenied::NotOwned)
                 }
             }
-            SwitchRequest::Slot(n) => usize::from(n)
-                .checked_sub(1)
-                .and_then(|i| self.owned.iter().nth(i))
-                .ok_or(SwitchDenied::NotOwned),
+            SwitchRequest::Slot(n) => {
+                let [first, second] = slot_weapons(self.owned, n);
+                let Some(first) = first else {
+                    return Err(SwitchDenied::NotOwned);
+                };
+                let first_usable = self.usable(first, cache, vfs);
+                // The second weapon of a shared key: when the first is already chosen (so the key
+                // toggles) or cannot fire.
+                if let Some(second) = second
+                    && (!first_usable || self.heading() == Some(first))
+                    && self.usable(second, cache, vfs)
+                {
+                    return Ok(second);
+                }
+                if first_usable {
+                    Ok(first)
+                } else {
+                    Err(SwitchDenied::Empty)
+                }
+            }
             // Relative to where the inventory is headed, so two wheel notches during one put-down
             // step two weapons rather than asking for the same one twice.
-            SwitchRequest::Next => {
-                next_owned(self.owned, self.heading().unwrap_or(0)).ok_or(SwitchDenied::Empty)
-            }
-            SwitchRequest::Previous => {
-                previous_owned(self.owned, self.heading().unwrap_or(0)).ok_or(SwitchDenied::Empty)
-            }
+            SwitchRequest::Next => self.cycle(true, cache, vfs),
+            SwitchRequest::Previous => self.cycle(false, cache, vfs),
             SwitchRequest::Best => {
                 best_usable(self.owned, cache, vfs, &self.ammo).ok_or(SwitchDenied::Empty)
             }
         }
+    }
+
+    /// Whether `index` is owned and has the ammunition for a shot (the saw always can).
+    fn usable(&self, index: u16, cache: &mut WeaponDataCache, vfs: &dyn Vfs) -> bool {
+        self.owned.contains(index)
+            && (index == SAW || cache.get(vfs, index).is_some_and(|d| self.ammo.can_use(d)))
+    }
+
+    /// The nearest weapon that can fire above (`up`) or below the chosen one in
+    /// [`STRENGTH_ORDER`], wrapping round to the chosen one itself.
+    fn cycle(
+        &self,
+        up: bool,
+        cache: &mut WeaponDataCache,
+        vfs: &dyn Vfs,
+    ) -> Result<u16, SwitchDenied> {
+        let count = STRENGTH_ORDER.len();
+        let from = self
+            .heading()
+            .and_then(strength_rank)
+            .map_or(if up { count - 1 } else { 0 }, usize::from);
+        (1..=count)
+            .map(|step| {
+                let at = if up { from + step } else { from + count - step };
+                STRENGTH_ORDER[at % count]
+            })
+            .find(|&w| self.usable(w, cache, vfs))
+            .ok_or(SwitchDenied::Empty)
+    }
+
+    /// Whether the weapon list is on screen.
+    fn list_up(&self) -> bool {
+        self.list_shown_at
+            .is_some_and(|at| self.clock - at <= LIST_STAY_SECONDS)
+    }
+
+    /// What the on-screen weapon list shows now, or `None` while it is not up. It comes up when a
+    /// change of weapon begins (a key, the wheel, a pickup, running dry) and goes
+    /// [`LIST_STAY_SECONDS`] later, with no fade.
+    #[must_use]
+    pub fn selection(&self, cache: &mut WeaponDataCache, vfs: &dyn Vfs) -> Option<WeaponSelection> {
+        if !self.list_up() {
+            return None;
+        }
+        let selected = self.heading()?;
+        let mut slots = [[None; 2]; SLOT_COUNT];
+        for (number, slot) in (1u8..).zip(&mut slots) {
+            for (entry, weapon) in slot.iter_mut().zip(slot_weapons(self.owned, number)) {
+                *entry = weapon.map(|weapon| {
+                    let kind = cache.get(vfs, weapon).and_then(|d| d.ammo_kind);
+                    SlotWeapon {
+                        weapon,
+                        usable: self.usable(weapon, cache, vfs),
+                        ammo: kind.map(|k| {
+                            (self.ammo.count(k) as f32 / ammo_cap(k) as f32).clamp(0.0, 1.0)
+                        }),
+                    }
+                });
+            }
+        }
+        Some(WeaponSelection {
+            slots,
+            selected,
+            pressed: self.pressed_slot,
+        })
     }
 
     /// Advance by `dt` seconds: resolves a finished put-down into the new weapon's bring-up,
@@ -435,7 +530,12 @@ impl PlayerWeapons {
                 }
                 self.pending_to = Some(to);
                 self.desired = None;
+                self.list_shown_at = Some(self.clock);
             }
+        }
+
+        if !self.list_up() {
+            self.pressed_slot = None;
         }
 
         // Step the held weapon (put-down, bring-up, or ordinary idle/firing) with this tick.
@@ -515,25 +615,6 @@ impl PlayerWeapons {
         }
         true
     }
-}
-
-/// The smallest owned index greater than `after`, or (wrapping) the smallest owned index at all;
-/// `None` when nothing is owned.
-fn next_owned(owned: OwnedWeapons, after: u16) -> Option<u16> {
-    owned
-        .iter()
-        .find(|&i| i > after)
-        .or_else(|| owned.iter().next())
-}
-
-/// The largest owned index less than `before`, or (wrapping) the largest owned index at all;
-/// `None` when nothing is owned.
-fn previous_owned(owned: OwnedWeapons, before: u16) -> Option<u16> {
-    owned
-        .iter()
-        .filter(|&i| i < before)
-        .max()
-        .or_else(|| owned.iter().max())
 }
 
 /// The strongest ([`STRENGTH_ORDER`], highest rank first) owned weapon whose data loads from

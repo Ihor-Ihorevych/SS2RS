@@ -181,3 +181,42 @@ fn the_retail_beam_gun_s_sources_follow_the_beam() {
         assert!(choices[0].1.path.ends_with(name), "{}", choices[0].1.path);
     }
 }
+
+/// The charge's source on the retail files (data-gated): the zap gun's own file once as the
+/// charge begins, cut off by the shot.
+#[test]
+fn the_retail_zap_gun_sounds_while_it_charges() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let mut audio = NullAudio::new();
+    let mut source = ChargeAudio::default();
+    let zap = |from, to| InventoryEvent::Weapon {
+        weapon: 1,
+        event: WeaponEvent::StateChanged { from, to },
+    };
+    source.observe(
+        &mut audio,
+        &vfs,
+        &zap(WeaponState::Idle, WeaponState::Charging),
+    );
+    assert!(source.playing(&audio));
+    assert!(!audio.voice(source.voice.unwrap()).unwrap().1.looped);
+    let choices = &source.sounds[&1];
+    assert_eq!(choices.len(), 1);
+    assert!(
+        choices[0].1.path.ends_with("ZapGun_Charge06.wav"),
+        "{}",
+        choices[0].1.path
+    );
+    source.observe(
+        &mut audio,
+        &vfs,
+        &zap(WeaponState::Charging, WeaponState::Recoil),
+    );
+    assert!(!source.playing(&audio));
+    source.prepare(&mut audio, &vfs);
+    for (weapon, choices) in &source.sounds {
+        let paths: Vec<_> = choices.iter().map(|(_, a)| a.path.as_str()).collect();
+        println!("weapon {weapon}: {paths:?}");
+    }
+}

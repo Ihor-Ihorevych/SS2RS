@@ -30,7 +30,7 @@
 //!
 //! `WeaponEvent::Fired`'s own `fire_power` is [`crate::weapon_state::WeaponMachine`]'s own charge
 //! (0 for a non-charging weapon; the built-up charge, 0 to 1, for the grenade launcher and the
-//! cannon — the zap gun's discrete 0/1 is not in this module's scope). The spec splits that one
+//! cannon; 0 or 1 for the zap gun, whose power is discrete). The spec splits that one
 //! number two ways, and this module follows it exactly (`projectile_fire_power`,
 //! `launch_velocity_for`, both private below):
 //!

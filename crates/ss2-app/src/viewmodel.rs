@@ -19,11 +19,9 @@
 //! **Which weapon is shown** (T09-036 onward): [`ss2_game::weapon_switch::PlayerWeapons`] — the real
 //! owned-weapon set, current weapon and switch machinery, driven from `crate::app`'s own input (number keys and
 //! the mouse wheel, `docs/DEV_TOOLS.md`-style app wiring, not a game rule) and stepped every frame — decides the
-//! index; this module only turns *that* index into a GPU upload. [`digit_weapon`] is kept as the number-key-to-
-//! `WeaponIndex` mapping `crate::app` feeds `PlayerWeapons::request_switch`, with **no claim** that the mapping
-//! itself matches the original's own weapon-select bindings (`docs/re/weapon-pickups.md` open question 1,
-//! T01-114, left open — only the *selection* is provisional, not the inventory or the switch timing underneath
-//! it). [`DEFAULT_WEAPON`] is still the level's starting current weapon (the Colt, one of the three
+//! index; this module only turns *that* index into a GPU upload. [`weapon_request`] is the original's default
+//! key bindings for weapon selection. [`DEFAULT_WEAPON`] is still the level's starting current weapon (the Colt,
+//! one of the three
 //! `docs/re/weapon-pickups.md` section 2 starting weapons).
 //!
 //! **The Fire animation** (T09-036, module docs: "if that is simple"): [`load_weapon_viewmodel`] also finds the
@@ -39,16 +37,17 @@
 //! adds [`ss2_game::player_view::PlayerView::weapon_offset`] (scaled by this weapon's own `bwrp_fBobbingMul`,
 //! [`WeaponView::bobbing_mul`]) to the static placement, in the weapon's own local frame.
 //!
-//! **Still split off** (needs a firing/charging state that does not exist yet, T09-005): the charge/recoil
-//! displacement (`docs/re/weapon-view.md` section 3 point 4, section 2) — its formula is reproduced and tested
-//! in [`ss2_game::player_view::charge_recoil_offset`], but nothing calls it yet. Hitscan/projectiles themselves
-//! (`docs/re/hitscan-shot.md`) stay T09-035: `crate::app` logs a line per shot instead.
+//! **Charging** (T09-187): while the zap gun, the grenade launcher or the cannon charges, its model shakes and
+//! is drawn back, and comes forward again in the recoil (`docs/re/weapon-view.md` section 2,
+//! [`ss2_game::player_view::charge_recoil_offset`], [`WeaponViewModel::set_charge`]).
 
-use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_core::math::{Mat4, Quat, Vec2, Vec3};
 use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_format_mdl::SlotParent;
-use ss2_game::player_view::PlayerView;
+use ss2_game::player_view::{ChargeRecoilParams, PlayerView, charge_recoil_offset};
 use ss2_game::weapon_data::{nth_member, weapon_paths};
+use ss2_game::weapon_state::ChargeClock;
+use ss2_game::weapon_switch::SwitchRequest;
 use ss2_platform_api::KeyCode;
 use ss2_render::{Renderer, SkinnedDraw, SkinnedMeshHandle, TextureHandle, ViewModel};
 use ss2_render_api::Aabb;
@@ -66,12 +65,13 @@ use crate::muzzle::{ShotSlot, ViewModelSlots, WeaponShots};
 /// that is a plain, one-handed, never-charging model.
 pub(crate) const DEFAULT_WEAPON: u16 = 12;
 
-/// The weapon slot digit key `key` requests (`crate::app`: fed to
-/// `ss2_game::weapon_switch::PlayerWeapons::request_switch` as `SwitchRequest::Slot`, the `n`th
-/// owned weapon, denied when fewer are owned); `None` for any other key. Module docs: the mapping
-/// is our own choice, not a claim about the original's weapon-select bindings.
-pub(crate) fn digit_weapon(key: KeyCode) -> Option<u8> {
-    Some(match key {
+/// The weapon switch `key` asks for with the original's default bindings (T09-185): `1` to `9` are the
+/// weapon slots (`ss2_game::weapon_slots::WEAPON_SLOTS`), `B` the next weapon and `V` the previous one;
+/// `None` for any other key (`0` has no weapon).
+pub(crate) fn weapon_request(key: KeyCode) -> Option<SwitchRequest> {
+    let slot = match key {
+        KeyCode::B => return Some(SwitchRequest::Next),
+        KeyCode::V => return Some(SwitchRequest::Previous),
         KeyCode::Digit1 => 1,
         KeyCode::Digit2 => 2,
         KeyCode::Digit3 => 3,
@@ -82,7 +82,8 @@ pub(crate) fn digit_weapon(key: KeyCode) -> Option<u8> {
         KeyCode::Digit8 => 8,
         KeyCode::Digit9 => 9,
         _ => return None,
-    })
+    };
+    Some(SwitchRequest::Slot(slot))
 }
 
 /// A `Vector3f` member's three floats, in order (`docs/re/ep-schema.md` `Vector3f`: three `FLOAT` members, so it
@@ -112,6 +113,43 @@ struct WeaponView {
     /// `bwrp_fBobbingMul` (`docs/re/weapon-view.md` section 1): this weapon's own walk-bob scale, T09-008.
     bobbing_mul: f32,
     near: f32,
+    /// `bwp_fOffsetX`, `bwp_fOffsetY`, `bwp_fFrequencyX`, `bwp_fFrequencyY`, `bwp_fOffsetZ`,
+    /// `bwp_fOffsetZExponent` and `bwp_fChargingTime`: read by the charging weapons only.
+    charge: ChargeNumbers,
+}
+
+/// The weapon file's numbers of the charge displacement.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct ChargeNumbers {
+    offset: Vec2,
+    offset_z: f32,
+    frequency: Vec2,
+    offset_z_exponent: f32,
+    charging_time: f32,
+}
+
+impl ChargeNumbers {
+    /// Where the model is moved to, in its own frame.
+    fn displacement(&self, clock: Option<ChargeClock>) -> Vec3 {
+        let Some(clock) = clock else {
+            return Vec3::ZERO;
+        };
+        if self.charging_time <= 0.0 || clock.recoil_duration <= 0.0 {
+            return Vec3::ZERO;
+        }
+        charge_recoil_offset(
+            clock.since_start,
+            clock.charging,
+            &ChargeRecoilParams {
+                charging_time: self.charging_time,
+                recoil_time: clock.recoil_duration,
+                offset: self.offset,
+                offset_z: self.offset_z,
+                frequency: self.frequency,
+                offset_z_exponent: self.offset_z_exponent,
+            },
+        )
+    }
 }
 
 impl WeaponView {
@@ -119,8 +157,7 @@ impl WeaponView {
     /// the static placement, then `offset` (T09-008: [`ss2_game::player_view::PlayerView::weapon_offset`], the
     /// walk bob and the view-damping spring's own share of the weapon's height) in the weapon's own local frame
     /// — the rightmost, most local factor, exactly the order `docs/re/weapon-view.md` section 3 reads from
-    /// `GetWeaponAbsPlacement`. Charge/recoil displacement is not applied here (split off, module docs: no
-    /// firing/charging state exists yet).
+    /// `GetWeaponAbsPlacement`. The charge displacement is added to `offset` by the callers.
     fn transform(&self, offset: Vec3) -> Mat4 {
         let (heading, pitch) = self.heading_pitch_deg;
         let rotation =
@@ -166,9 +203,22 @@ fn read_weapon_view(vfs: &dyn Vfs, index: u16) -> Result<(String, WeaponView), S
         .and_then(ParamValue::as_f64)
         .ok_or_else(|| format!("{}: no near plane", rendering_path.as_str()))?
         as f32;
+    let num = |pos| {
+        nth_member(&params.root, "SBaseWeaponParams", pos)
+            .and_then(ParamValue::as_f64)
+            .unwrap_or(0.0) as f32
+    };
+    let charge = ChargeNumbers {
+        charging_time: num(4),
+        offset: Vec2::new(num(9), num(10)),
+        offset_z: num(11),
+        frequency: Vec2::new(num(12), num(13)),
+        offset_z_exponent: num(14),
+    };
     Ok((
         model,
         WeaponView {
+            charge,
             position,
             heading_pitch_deg: (angle.x, angle.y),
             fov_x_at_4_3,
@@ -195,6 +245,8 @@ pub(crate) struct WeaponViewModel {
     fire: Option<(u32, f32)>,
     /// What a shot shows at the muzzle (T04-050, [`crate::muzzle`]).
     shots: WeaponShots,
+    /// How far the charge has moved the model ([`WeaponViewModel::set_charge`]).
+    displacement: Vec3,
 }
 
 /// A view model as it is posed this frame: what the muzzle's effects read of it.
@@ -214,7 +266,7 @@ impl ViewModelSlots for Posed<'_> {
         let upload = self.model;
         let weapon = upload
             .view
-            .transform(self.view.weapon_offset(upload.view.bobbing_mul));
+            .transform(self.view.weapon_offset(upload.view.bobbing_mul) + upload.displacement);
         let offset = Mat4::from_rotation_translation(slot.child.rotation, slot.child.translation);
         let skeleton = &upload.skinned.skeleton;
         let names = (0..skeleton.bones().len()).map(|i| skeleton.bone_name(i).unwrap_or_default());
@@ -251,6 +303,11 @@ impl WeaponViewModel {
         } else {
             self.player
         }
+    }
+
+    /// Where the held weapon is in its charge (`ss2_game::weapon_switch::PlayerWeapons::charge_clock`).
+    pub(crate) fn set_charge(&mut self, clock: Option<ChargeClock>) {
+        self.displacement = self.view.charge.displacement(clock);
     }
 
     /// A shot just fired (T09-036, `ss2_game::weapon_state::WeaponEvent::Fired`): start this
@@ -360,6 +417,7 @@ pub(crate) fn load_weapon_viewmodel(
         view,
         player,
         fire,
+        displacement: Vec3::ZERO,
     })
 }
 
@@ -375,7 +433,7 @@ pub(crate) fn pose(upload: &WeaponViewModel, time: f32, view: &PlayerView) -> Vi
     let palette = upload.skinned.palette_of(&player, time);
     let transform = upload
         .view
-        .transform(view.weapon_offset(upload.view.bobbing_mul));
+        .transform(view.weapon_offset(upload.view.bobbing_mul) + upload.displacement);
     let bounds = upload
         .skinned
         .culling_bounds()
@@ -413,11 +471,14 @@ mod tests {
     use ss2_vfs::MemoryVfs;
 
     #[test]
-    fn digit_keys_one_to_nine_map_to_weapon_indices_one_to_nine() {
-        assert_eq!(digit_weapon(KeyCode::Digit1), Some(1));
-        assert_eq!(digit_weapon(KeyCode::Digit9), Some(9));
-        assert_eq!(digit_weapon(KeyCode::Digit0), None);
-        assert_eq!(digit_weapon(KeyCode::A), None);
+    fn the_original_s_keys_ask_for_slots_next_and_previous() {
+        use SwitchRequest::{Next, Previous, Slot};
+        assert_eq!(weapon_request(KeyCode::Digit1), Some(Slot(1)));
+        assert_eq!(weapon_request(KeyCode::Digit9), Some(Slot(9)));
+        assert_eq!(weapon_request(KeyCode::B), Some(Next));
+        assert_eq!(weapon_request(KeyCode::V), Some(Previous));
+        assert_eq!(weapon_request(KeyCode::Digit0), None);
+        assert_eq!(weapon_request(KeyCode::A), None);
     }
 
     #[test]
@@ -609,5 +670,32 @@ mod tests {
         // Posing again later (a later frame) still works and still draws something.
         let vm_later = pose(&upload, 1.5, &view);
         assert!(!vm_later.draws.is_empty());
+    }
+
+    /// The zap gun's own numbers (data-gated): a held charge draws the model back by up to 0.1 m,
+    /// and nothing moves it outside a charge.
+    #[test]
+    fn the_retail_zap_gun_is_drawn_back_while_it_charges() {
+        let dir = ss2_testkit::require_game_data!();
+        let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+        let (_, view) = read_weapon_view(&vfs, 1).expect("the zap gun's files");
+        let charge = view.charge;
+        assert_eq!(charge.offset, Vec2::splat(0.005));
+        assert_eq!(charge.frequency, Vec2::new(5.0, 6.0));
+        assert_eq!(
+            (
+                charge.offset_z,
+                charge.offset_z_exponent,
+                charge.charging_time
+            ),
+            (0.1, 3.0, 0.8)
+        );
+        let held = charge.displacement(Some(ChargeClock {
+            since_start: 1.0,
+            charging: true,
+            recoil_duration: 0.25,
+        }));
+        assert!((held.z - 0.095).abs() < 1e-3, "{held}");
+        assert_eq!(charge.displacement(None), Vec3::ZERO);
     }
 }

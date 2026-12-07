@@ -34,12 +34,11 @@
 //! - [`main_view_fov_y`]: the main view's field of view (`docs/re/weapon-view.md` section 4.2/6: 80
 //!   degrees horizontal at 4:3, widened for other aspect ratios, limited to 45 to 135 degrees).
 //!
-//! **Split off** (needs a firing/charging weapon state that does not exist yet, T09-005): the charge
-//! and recoil displacement of the three charging weapons is a pure, fully specified formula
-//! (`docs/re/weapon-view.md` section 2) and is reproduced here as [`charge_recoil_offset`], tested
-//! against the spec's own test vectors — but nothing calls it yet, since there is no charging state
-//! to drive `t` from (`docs/re/weapon-view.md`'s own `DoCharging`/shot-fired triggers). Also split
-//! off: the sniper zoom's field-of-view multiplier (needs the sniper's own zoom state) and the swim
+//! [`charge_recoil_offset`] is the charge and recoil displacement of the three charging weapons
+//! (`docs/re/weapon-view.md` section 2, tested against the spec's own vectors), driven by
+//! [`crate::weapon_state::WeaponMachine::charge_clock`].
+//!
+//! **Split off:** the sniper zoom's field-of-view multiplier (needs the sniper's own zoom state) and the swim
 //! wobble (needs a "swimming" pose, section 3b point 1) — both left at their rest values (1.0,
 //! none) until those systems exist.
 
@@ -268,8 +267,6 @@ pub struct ChargeRecoilParams {
 /// frame. `t` is seconds since the charge started (not reset by a shot); `charging` is `true` while
 /// the charge builds, `false` while recoiling (any other state has no displacement — return `None`
 /// in that case instead of calling this).
-///
-/// **Not called anywhere yet** (module docs: split off, needs a firing/charging state, T09-005).
 pub fn charge_recoil_offset(t: f32, charging: bool, params: &ChargeRecoilParams) -> Vec3 {
     let (k, s) = if charging {
         (1.0, (t / params.charging_time).clamp(0.0, 1.0))
