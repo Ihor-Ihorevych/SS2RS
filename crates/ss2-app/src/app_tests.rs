@@ -1062,11 +1062,6 @@ fn with_dynamic_resolution_off_the_renderer_follows_the_quality_setting_s_render
     );
 }
 
-/// T09-025b: reaching the level's own exit trigger (the "Next Level Link" chapter,
-/// `docs/re/mechanism-classes-world-info.md` section 2) ends `1_1_jungle` and loads the level its
-/// `en_strNextLevel` names, through the same loading flow a picked level uses; the weapon granted
-/// before the exit is still owned once the next level is playing (`App::apply_carry`,
-/// `docs/re/chapter-restore-players.md`'s boot type `CBT_LEVEL_CHANGED`).
 // ---- T09-015: the weapons the first pass left out, through the whole app -------------------
 
 /// A real-install app on the test room with `weapon` equipped (owned, ammunition given, switched
