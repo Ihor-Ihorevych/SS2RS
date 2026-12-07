@@ -161,6 +161,10 @@ pub struct CompiledBehavior {
     /// `cb_fSenseRange`: a foe nearer than this is sensed through walls (T09-109,
     /// [`crate::senses`]).
     pub sense_range: f32,
+    /// `cb_fThreatRange`: a possible foe nearer than this takes over ([`crate::foe`]).
+    pub threat_range: f32,
+    /// `fad_fAutoChangeFoeChance`: the chance of changing foes after an attack.
+    pub auto_change_foe_chance: f32,
     /// The behaviour-wide handler.
     pub handler: MomentHandler<AttackAction>,
     /// The states in file order.
@@ -234,6 +238,8 @@ impl CompiledBehavior {
             alignment: cb.alignment,
             active_range: cb.active_range,
             sense_range: cb.sense_range,
+            threat_range: cb.threat_range,
+            auto_change_foe_chance: cb.auto_change_foe_chance,
             handler,
             states,
             area_names: c.area_names,

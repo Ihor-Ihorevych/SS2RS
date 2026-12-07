@@ -50,7 +50,15 @@ fn run(world: &mut GameplayWorld, player: Vec3, seconds: f32) {
 }
 
 fn foe_of(world: &GameplayWorld, id: EntityId) -> Option<usize> {
-    world.puppet(id).unwrap().blackboard.foe
+    world
+        .puppet(id)
+        .unwrap()
+        .blackboard
+        .foe
+        .map(|foe| match foe {
+            crate::foe::Foe::Player(index) => index,
+            crate::foe::Foe::Puppet(other) => panic!("fights puppet {other:?}"),
+        })
 }
 
 /// `Demo_0002`'s kamikaze group: placed with sensitivity 8, a player 120 units away is its foe

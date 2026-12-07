@@ -250,6 +250,10 @@ impl MacroHost for WorldHost<'_> {
         if let Some(outcome) = self.world.level_flow_action(&targets, name, args) {
             return outcome;
         }
+        // T09-171: who the puppets may fight (`foes_glue` module).
+        if let Some(outcome) = self.world.foe_action(&targets, name, args) {
+            return outcome;
+        }
         // T09-020a: what a boss arena asks of the fight (`boss` module).
         if let Some(outcome) = self.world.boss_action(&targets, name, args) {
             return outcome;

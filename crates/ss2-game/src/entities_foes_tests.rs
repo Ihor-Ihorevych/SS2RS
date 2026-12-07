@@ -1,0 +1,172 @@
+use ss2_core::math::Vec3;
+use ss2_physics::query::QueryWorld;
+use ss2_sim::{EntityId, Record, RecordValue, Transform};
+
+use super::AttackTarget;
+use crate::ai::AiProfile;
+use crate::entities::{GameplayWorld, player_entity_id};
+use crate::foe::Foe;
+use crate::macros::MacroValue;
+use crate::projectile::{DamageHit, DamageTarget as _, DamageType};
+
+const EVIL: i64 = 1;
+const GOOD: i64 = 0;
+const VILLAGER: i64 = 3;
+
+fn puppet(id: u32, at: Vec3, alignment: i64) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(id, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slArmor", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_slArmorMax", RecordValue::Int(0))
+    .member(
+        "SPuppetEntity",
+        "en_baAlignment",
+        RecordValue::Int(alignment),
+    )
+}
+
+fn world_of(records: &[Record]) -> (GameplayWorld, Vec<EntityId>) {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(records);
+    let ids: Vec<EntityId> = report.entities.iter().map(|&(_, id)| id.unwrap()).collect();
+    for (record, &id) in records.iter().zip(&ids) {
+        let at = record.placement.unwrap().translation;
+        world.puppet_mut(id).unwrap().position = Vec3::from_array(at);
+    }
+    (world, ids)
+}
+
+fn run(world: &mut GameplayWorld, player: Vec3, ticks: usize) {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    for _ in 0..ticks {
+        let _ = world.think_ai(&physics, &[player], &profile, 1.0 / 60.0);
+    }
+}
+
+fn foe(world: &GameplayWorld, id: EntityId) -> Option<Foe> {
+    world.puppet(id).unwrap().blackboard.foe
+}
+
+fn command(world: &mut GameplayWorld, id: EntityId, name: &str, args: &[MacroValue]) {
+    assert!(world.foe_action(&[id], name, args).is_some(), "{name}");
+}
+
+fn kill(world: &mut GameplayWorld, id: EntityId) {
+    world.puppet_mut(id).unwrap().alive = false;
+}
+
+/// Past everybody's sight, so only the other puppets are around.
+const NOWHERE: Vec3 = Vec3::new(0.0, 1.0, 5000.0);
+
+#[test]
+fn friends_and_enemies_fight_and_villagers_are_left_alone() {
+    let (mut world, ids) = world_of(&[
+        puppet(1, Vec3::ZERO, EVIL),
+        puppet(2, Vec3::new(20.0, 0.0, 0.0), GOOD),
+        puppet(3, Vec3::new(-20.0, 0.0, 0.0), VILLAGER),
+    ]);
+    run(&mut world, NOWHERE, 10);
+    let (evil, good, villager) = (ids[0], ids[1], ids[2]);
+    assert_eq!(foe(&world, good), Some(Foe::Puppet(evil)));
+    assert_eq!(foe(&world, villager), Some(Foe::Puppet(evil)));
+    assert_ne!(foe(&world, evil), Some(Foe::Puppet(villager)));
+    assert!(matches!(
+        world.attack_target(good),
+        AttackTarget::Puppet { .. }
+    ));
+}
+
+#[test]
+fn disabled_player_foes_leave_the_others_until_enabled_again() {
+    let (mut world, ids) = world_of(&[
+        puppet(1, Vec3::ZERO, EVIL),
+        puppet(2, Vec3::new(20.0, 0.0, 0.0), GOOD),
+    ]);
+    let (evil, good) = (ids[0], ids[1]);
+    let close = Vec3::new(1.0, 1.0, 1.0);
+    command(&mut world, evil, "macDisablePlayerFoes", &[]);
+    // The player stands next to it and is ignored.
+    run(&mut world, close, 30);
+    assert_eq!(foe(&world, evil), Some(Foe::Puppet(good)));
+
+    // The friend dies and players are still refused.
+    kill(&mut world, good);
+    run(&mut world, close, 5);
+    assert_eq!(foe(&world, evil), None);
+
+    let enable = [MacroValue::Bool(false)];
+    command(&mut world, evil, "macDisablePlayerFoes", &enable);
+    run(&mut world, close, 5);
+    assert_eq!(foe(&world, evil), Some(Foe::Player(0)));
+}
+
+#[test]
+fn an_evil_puppet_goes_to_the_player_when_its_other_foe_dies() {
+    let (mut world, ids) = world_of(&[
+        puppet(1, Vec3::ZERO, EVIL),
+        puppet(2, Vec3::new(20.0, 0.0, 0.0), GOOD),
+    ]);
+    let (evil, good) = (ids[0], ids[1]);
+    let enable = [MacroValue::Bool(false)];
+    command(&mut world, evil, "macDisablePlayerFoes", &[]);
+    run(&mut world, NOWHERE, 10);
+    assert_eq!(foe(&world, evil), Some(Foe::Puppet(good)));
+    command(&mut world, evil, "macDisablePlayerFoes", &enable);
+    kill(&mut world, good);
+    run(&mut world, NOWHERE, 3);
+    // Far past its sight: an evil puppet whose last foe was no player takes the closest one.
+    assert_eq!(foe(&world, evil), Some(Foe::Player(0)));
+}
+
+#[test]
+fn damage_turns_a_puppet_on_whoever_did_it() {
+    let (mut world, ids) = world_of(&[
+        puppet(1, Vec3::ZERO, EVIL),
+        puppet(2, Vec3::new(20.0, 0.0, 0.0), GOOD),
+        puppet(3, Vec3::new(-20.0, 0.0, 0.0), EVIL),
+    ]);
+    let (evil, good, other) = (ids[0], ids[1], ids[2]);
+    run(&mut world, NOWHERE, 10);
+    assert_eq!(foe(&world, evil), Some(Foe::Puppet(good)));
+    let player = Vec3::new(0.0, 1.0, 200.0);
+    let hit_by = |world: &mut GameplayWorld, dealer| {
+        let victim = world.puppet_mut(evil).unwrap();
+        victim.receive_damage(DamageHit {
+            amount: 5.0,
+            damage_type: DamageType::Unset,
+            dealer,
+            direction: Vec3::ZERO,
+            point: Vec3::ZERO,
+        });
+    };
+    // Its own side does not make a foe.
+    let dealer = world.puppet(other).unwrap().target_id();
+    hit_by(&mut world, dealer);
+    run(&mut world, player, 2);
+    assert_eq!(foe(&world, evil), Some(Foe::Puppet(good)));
+    // The player does.
+    hit_by(&mut world, crate::play::PLAYER_TARGET);
+    run(&mut world, player, 2);
+    assert_eq!(foe(&world, evil), Some(Foe::Player(0)));
+}
+
+#[test]
+fn a_hunted_foe_is_taken_whatever_the_distance() {
+    let (mut world, ids) = world_of(&[
+        puppet(1, Vec3::ZERO, EVIL),
+        puppet(2, Vec3::new(4000.0, 0.0, 0.0), GOOD),
+    ]);
+    let (evil, good) = (ids[0], ids[1]);
+    command(&mut world, evil, "HuntFoe", &[MacroValue::Entity(good)]);
+    assert_eq!(foe(&world, evil), Some(Foe::Puppet(good)));
+    // A hunted foe is not replaced by another of the same rank.
+    let player = [MacroValue::Entity(player_entity_id(0))];
+    command(&mut world, evil, "HuntFoe", &player);
+    assert_eq!(foe(&world, evil), Some(Foe::Puppet(good)));
+}

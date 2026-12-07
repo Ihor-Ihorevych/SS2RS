@@ -109,6 +109,12 @@ impl Driver {
         if self.playing().is_none() {
             return false;
         }
+        // A hit can be bigger than any refill (a boss's rock): the lives it costs are given
+        // back through the game-over screen's "Continue".
+        if self.playing().is_some_and(|p| p.session.game_over()) {
+            let _ = self.a.state.apply(ss2_ui::MenuCommand::ContinuePlaying);
+            self.a.continue_after_game_over();
+        }
         let time = self.time();
         let Some(Phase::Playing(playing)) = &mut self.a.phase else {
             return false;
