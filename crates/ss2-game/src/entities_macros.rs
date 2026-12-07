@@ -238,6 +238,10 @@ impl MacroHost for WorldHost<'_> {
         if let Some(outcome) = self.world.music_action(&targets, name, args) {
             return outcome;
         }
+        // T09-027b: `ActivateTimer`/`StopTimer` of the world-info entity.
+        if let Some(outcome) = self.world.timer_action(&targets, name, args) {
+            return outcome;
+        }
         // T09-073: the level-flow commands (latent mover animations, objectives, beacons, …).
         if let Some(outcome) = self.world.level_flow_action(&targets, name, args) {
             return outcome;
@@ -321,6 +325,12 @@ impl MacroHost for WorldHost<'_> {
                 let target = target.entity()?;
                 self.world.macro_anim_call(target, name, args)
             }
+            // T09-027b: a player or a puppet that is still alive (the levels' safety timers ask
+            // it of every player before they move the level on).
+            "macIsAlive" => Some(MacroValue::Bool(target.entity().is_some_and(|t| {
+                self.world.players.get(&t).is_some_and(|p| p.alive)
+                    || self.world.puppets.get(&t).is_some_and(|p| p.alive)
+            }))),
             // T09-046: the last marker a puppet's patrol reached.
             "GetLastReachedMarker" => self.world.patrol_call(target.entity()?, name),
             "GetLastActivator" => {

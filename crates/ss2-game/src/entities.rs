@@ -125,6 +125,13 @@ mod barriers;
 #[path = "entities_appear.rs"]
 mod appear;
 
+#[path = "entities_timer.rs"]
+mod timer;
+
+#[path = "entities_use.rs"]
+mod usage;
+pub use usage::{USAGE_DISTANCE, UsageTarget};
+
 #[path = "entities_anim.rs"]
 mod macro_anim;
 
@@ -2079,6 +2086,8 @@ pub struct GameplayWorld {
     /// Every named event delivered to the scripts since the last [`Self::take_event_log`], when
     /// [`Self::set_event_log`] turned the log on (diagnostics: `ss2-app --demo-compare`).
     event_log: Option<Vec<(String, Option<EntityId>)>>,
+    /// Seconds left on the world info's script timer, while it runs (`timer`).
+    timer: Option<f32>,
     /// The macro entities whose `CMacroEntity.4` is 0: the boot does not start their function
     /// (`macro_glue`).
     macro_idle: std::collections::BTreeSet<EntityId>,
@@ -2199,6 +2208,7 @@ impl GameplayWorld {
             barriers: barriers::Barriers::default(),
             names: BTreeMap::new(),
             event_log: None,
+            timer: None,
             macro_idle: std::collections::BTreeSet::new(),
             damage_reports: std::collections::BTreeSet::new(),
         }
@@ -2949,6 +2959,8 @@ impl GameplayWorld {
                 };
                 self.fire_death_spawner(*id, at);
             }
+            // T09-027b: the scripts waiting for this puppet's death (`DoDying`'s `Died`).
+            self.raise_spawner_event("Died", *id);
             // T09-074: credit this death back to whatever spawner made it, if any
             // (`Self::credit_spawnee_death` module docs) — before the corpse/destroy bookkeeping
             // below, which does not touch `spawned_by`.
@@ -3146,6 +3158,7 @@ impl GameplayWorld {
         // T09-070: the chapter boot runs every macro entity once, before the first trigger test.
         self.boot_macros();
         self.flush_damage_reports();
+        self.step_timer(dt);
         let player = player_entity_id(0);
         let crouched = self.player_crouched(player);
         let mut touchers = vec![Toucher::player(

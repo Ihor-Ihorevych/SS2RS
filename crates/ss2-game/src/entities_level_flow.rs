@@ -286,7 +286,7 @@ pub(super) struct LevelFlow {
     /// Accepted sound commands the audio layer has not taken yet.
     sound_commands: Vec<StaticSoundCommand>,
     /// Entities `EnableUsage` switched on (door `DF_CAN_BE_USED`, static model and puppet flags).
-    usage: BTreeSet<EntityId>,
+    pub(super) usage: BTreeSet<EntityId>,
     messages: Vec<ScriptMessage>,
     /// Whether a player's Netricsa icon is shown (`ShowNetricsaIcon`/`HideNetricsaIcon`).
     icon_shown: BTreeSet<EntityId>,
