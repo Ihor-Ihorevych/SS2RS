@@ -1,7 +1,7 @@
 //! The sounds of the weapons that no animation event names (T09-015g, T09-015h): the circular
 //! saw's engine and cutting, whose six files the saw's own parameter file names; the beam gun's
 //! start, loop and stop, three events of its view model's sound scheme that its file and the code
-//! name ([`BeamAudio`]); and what the touched surface sounds like ([`ContactAudio`]: the
+//! name ([`BeamAudio`]); the sound of a weapon being charged ([`ChargeAudio`]); and what the touched surface sounds like ([`ContactAudio`]: the
 //! material's sound scheme has the same event names as its effects, and `ChainSaw` and `BeamHit`
 //! are placed at the contact with the saw range of the global material sound ranges).
 //!
@@ -10,6 +10,11 @@
 //! step (the original computes the start sound's length for the loop but only tests that the time
 //! is set; read in the machine code); letting the trigger go stops the loop and plays the stop
 //! sound; putting the gun away stops the loop without it.
+//!
+//! **The charge's rules** (the weapon entity's change of state): as a charge begins the
+//! `Charging` event of the view model's sound scheme plays once on a source of its own, and it is
+//! stopped as soon as the weapon is no longer charging (the shot, or the weapon put away). The
+//! zap gun's file is as long as its charge and the wait before it fires by itself.
 //!
 //! **The rules** (read in the decompiled `CCircularSawWeaponEntity`: `SetEngineState`,
 //! `SetCuttingState` and who calls them). The saw has two sound sources, one for the engine and
@@ -28,7 +33,7 @@ use std::time::Duration;
 use ss2_audio_api::{Audio, PlayParams, Priority, SoundId, Spatial, VoiceId};
 use ss2_core::math::Vec3;
 use ss2_format_ep::{EntityParams, ParamValue};
-use ss2_format_mat::PhysicalMaterial;
+use ss2_format_mat::{PhysicalMaterial, SchemeRef, SoundScheme};
 use ss2_game::beam_gun::{BEAM_GUN, load_beam_params};
 use ss2_game::circular_saw::{CIRCULAR_SAW, load_saw_params};
 use ss2_game::combat_fx::Surface;
@@ -241,10 +246,9 @@ impl Default for BeamAudio {
     }
 }
 
-/// The alternatives of the beam gun's start, loop and stop events in its view model's scheme.
-fn beam_choices(audio: &mut dyn Audio, vfs: &dyn Vfs) -> Result<BeamChoices, String> {
-    let beam = load_beam_params(vfs, false)?;
-    let (path, _) = weapon_paths(BEAM_GUN).ok_or("no parameter files")?;
+/// The sound scheme of weapon `index`'s view model.
+fn view_model_scheme(vfs: &dyn Vfs, index: u16) -> Result<SchemeRef<SoundScheme>, String> {
+    let (path, _) = weapon_paths(index).ok_or("no parameter files")?;
     let bytes = vfs.read(&path).map_err(|e| format!("{path}: {e}"))?;
     let params = EntityParams::from_bytes(&bytes).map_err(|e| format!("{path}: {e}"))?;
     let model = nth_member(&params.root, "SBaseWeaponParams", 0)
@@ -252,7 +256,13 @@ fn beam_choices(audio: &mut dyn Audio, vfs: &dyn Vfs) -> Result<BeamChoices, Str
         .ok_or("no first-person model")?;
     let model = VfsPath::new(model).map_err(|e| e.to_string())?;
     let bytes = vfs.read(&model).map_err(|e| format!("{model}: {e}"))?;
-    let scheme = model_scheme(&bytes).map_err(|e| format!("{model}: {e}"))?;
+    model_scheme(&bytes).map_err(|e| format!("{model}: {e}"))
+}
+
+/// The alternatives of the beam gun's start, loop and stop events in its view model's scheme.
+fn beam_choices(audio: &mut dyn Audio, vfs: &dyn Vfs) -> Result<BeamChoices, String> {
+    let beam = load_beam_params(vfs, false)?;
+    let scheme = view_model_scheme(vfs, BEAM_GUN)?;
     Ok(
         [beam.start_event, beam.loop_event, beam.stop_event].map(|event| {
             event_alternatives(vfs, &scheme, &event)
@@ -343,6 +353,102 @@ impl BeamAudio {
     #[cfg(test)]
     pub(crate) fn playing(&self, audio: &dyn Audio) -> [bool; 2] {
         [self.once, self.looped].map(|v| v.is_some_and(|v| audio.is_playing(v)))
+    }
+}
+
+/// The weapons that charge: the zap gun, the grenade launcher and the cannon.
+const CHARGING_WEAPONS: [u16; 3] = [1, 7, 10];
+
+/// The charge's source.
+pub(crate) struct ChargeAudio {
+    /// What each weapon asked of so far plays as it charges.
+    sounds: BTreeMap<u16, Choices>,
+    voice: Option<VoiceId>,
+    rng: SoundRng,
+}
+
+impl Default for ChargeAudio {
+    fn default() -> Self {
+        Self {
+            sounds: BTreeMap::new(),
+            voice: None,
+            rng: SoundRng::new(0xC4A6_0187),
+        }
+    }
+}
+
+impl ChargeAudio {
+    /// Ask the bank for the charge sounds, so they are there by the first press.
+    pub(crate) fn prepare(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs) {
+        for weapon in CHARGING_WEAPONS {
+            self.choices(audio, vfs, weapon);
+        }
+    }
+
+    fn choices(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, weapon: u16) -> &Choices {
+        self.sounds
+            .entry(weapon)
+            .or_insert_with(|| match view_model_scheme(vfs, weapon) {
+                Ok(scheme) => event_alternatives(vfs, &scheme, "Charging")
+                    .into_iter()
+                    .map(|a| (audio.resources().sound(&a.path), a))
+                    .collect(),
+                Err(why) => {
+                    tracing::warn!(weapon, "no charge sound: {why}");
+                    Vec::new()
+                }
+            })
+    }
+
+    /// Something happened to the player's weapons (module docs).
+    pub(crate) fn observe(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, event: &InventoryEvent) {
+        match *event {
+            InventoryEvent::Weapon {
+                weapon,
+                event: WeaponEvent::StateChanged { from, to },
+            } => {
+                if from == WeaponState::Charging {
+                    self.silence(audio);
+                }
+                if to == WeaponState::Charging {
+                    self.play(audio, vfs, weapon);
+                }
+            }
+            InventoryEvent::SwitchBroughtUp { .. } => self.silence(audio),
+            InventoryEvent::Weapon { .. } => {}
+        }
+    }
+
+    fn silence(&mut self, audio: &mut dyn Audio) {
+        if let Some(old) = self.voice.take() {
+            audio.stop(old, CUT);
+        }
+    }
+
+    fn play(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, weapon: u16) {
+        self.silence(audio);
+        let roll = self.rng.next_f32();
+        let u = self.rng.next_f32();
+        let Some((sound, chosen)) = pick(self.choices(audio, vfs, weapon), roll) else {
+            return;
+        };
+        let (sound, params) = (
+            *sound,
+            PlayParams::sfx()
+                .with_volume(chosen.volume)
+                .with_pitch(vary_pitch(chosen.pitch, chosen.variation, u).clamp(0.1, 4.0))
+                .with_priority(Priority::HIGH),
+        );
+        match audio.play(sound, &params) {
+            Ok(voice) => self.voice = Some(voice),
+            Err(why) => tracing::warn!("charge sound not played: {why}"),
+        }
+    }
+
+    /// Whether the source has a voice playing.
+    #[cfg(test)]
+    pub(crate) fn playing(&self, audio: &dyn Audio) -> bool {
+        self.voice.is_some_and(|v| audio.is_playing(v))
     }
 }
 
