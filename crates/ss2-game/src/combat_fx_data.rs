@@ -141,6 +141,13 @@ pub struct ProjectileVisual {
     pub stretch: (f32, f32),
     /// `bp_idEffectType`: the event of the touched surface's material it also plays; empty for none.
     pub surface_event: String,
+    /// `bp_bUpwardProjectile`: a steering projectile's model keeps its up upwards.
+    pub upward: bool,
+    /// `bp_bHorizontalProjectile`: the model is level whatever the launch's pitch.
+    pub horizontal: bool,
+    /// `bp_vMinRandomRotation` and `Max`: the bounds of the random spin, degrees per second as heading, pitch and
+    /// bank.
+    pub spin: (Vec3, Vec3),
 }
 
 impl ProjectileVisual {
@@ -177,6 +184,21 @@ pub fn projectile_visual(vfs: &dyn Vfs, path: &str) -> Result<ProjectileVisual, 
         Some(ParamValue::Ident(i)) => i.clone(),
         _ => String::new(),
     };
+    let flag = |pos| {
+        member(pos)
+            .and_then(ParamValue::as_f64)
+            .is_some_and(|v| v != 0.0)
+    };
+    let vector = |pos| {
+        let Some(ParamValue::Object(v)) = member(pos) else {
+            return Vec3::ZERO;
+        };
+        let axis = |i: usize| {
+            let value = v.members.get(i).and_then(|m| m.value.as_f64());
+            value.map_or(0.0, |a| a as f32)
+        };
+        Vec3::new(axis(0), axis(1), axis(2))
+    };
     let scheme = ParticleScheme::of_model(&read(vfs, &model)?)
         .map_err(|e| format!("{model}: particle scheme: {e}"))?;
     Ok(ProjectileVisual {
@@ -185,6 +207,9 @@ pub fn projectile_visual(vfs: &dyn Vfs, path: &str) -> Result<ProjectileVisual, 
         model,
         stretch: (zero, one),
         surface_event,
+        upward: flag(29),
+        horizontal: flag(4),
+        spin: (vector(5), vector(6)),
     })
 }
 

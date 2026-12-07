@@ -121,7 +121,7 @@ All 94 files of `Databases/GenericProjectiles` (and the two world-embedded defin
 | 1 | `100` | `bp_ulFlags` | `ProjectileFlags` | 0 (38), 1 (32), 2 (24) | high (type) |
 | 2 | `1` | `bp_fFlyingSpeed` | the speed when the launcher gives none: **a launch velocity of -1 means "use this"** (read in `OnCreate`) | 0 to 500, commonest 30 (29), 100 (9), 25 (6) | medium |
 | 3 | named | `bp_bAddShooterVelocity` | add the launcher's own velocity | 0 (77), 1 (17) | medium (name) |
-| 4 | named | `bp_bHorizontalProjectile` | keep the flight horizontal | 0 (91), 1 (3) | low (name) |
+| 4 | named | `bp_bHorizontalProjectile` | the launch placement is levelled (its pitch is dropped) before the model is placed and the velocity taken from it (**T04-056**, read in `OnCreate`) | 0 (91), 1 (3) | medium |
 | 5 | named | `bp_vMinRandomRotation` | random spin: the lower bound of the angular velocity (degrees per second, 3 components); a random value between min and max is given at creation (read in `OnCreate`; skipped when both are 0) | 0 (85), (-900, -900, 0) (8) | medium |
 | 6 | named | `bp_vMaxRandomRotation` | the upper bound | 0 (85), (900, -1800, 0) (8) | medium |
 | 7 | `10` | `bp_fStretch` | model stretch at fire power 0 (read in `OnCreate`, `SetupTrailEffect`) | 0.35 to 4, commonest 1 (57) | medium |
@@ -146,7 +146,7 @@ All 94 files of `Databases/GenericProjectiles` (and the two world-embedded defin
 | 26 | `16` | `bp_fDontExplodePeriod` | seconds after the start during which a touch does not explode it (read) | 0 (84), 0.5, 1, 1.5 | medium |
 | 27 | `17` | `bp_bExplodesOnFirstTouch` | explode at the first touch (read; 0 = the projectile bounces and waits for its life time or `en_fProjectileLifeAfterTouch`) | 1 (70), 0 (24) | medium |
 | 28 | `18` | `bp_bExplodesOnPuppets` | explode when the thing touched is a puppet (read) | 1 (88), 0 (6) | medium |
-| 29 | named | `bp_bUpwardProjectile` | the model's up axis follows the velocity upwards (name) | 1 (79), 0 (15) | low |
+| 29 | named | `bp_bUpwardProjectile` | **T04-056 (medium, read in `OnStep`, the comparison checked in the machine code):** matters only for a homing projectile as it is steered. Unset: the model is turned along the new velocity keeping its own up. Set: it is turned along the velocity with the world's up, and only while its body's up axis is not upright (its height at most 0.99); a level launch keeps its first look. A projectile that does not home is never turned to its velocity: it keeps the launch placement, turned by its spin | 1 (79), 0 (15) | medium |
 | 30 | `21` | `bp_fSeekFrequency` | seconds between homing target searches (> 0 required with `PF_SEEK_TARGET`: the entity prints "Projectile ... has target seeking ability but seek frequency is 0" and does not start otherwise; read). All 24 seeking files have it > 0; 18 non-seeking files have it > 0 too (ignored) | 0 (52), 0.2 (19), 0.25 (11), 0.1 (10), 0.01 (2) | medium |
 | 31 | named | `bp_fSeekPredictionRatio` | how far ahead of the target's motion the projectile aims (0 = at the target) | 0 (88), 0.5, 0.8, 1 | medium (name) |
 | 32 | `22` | `bp_fSeekingConeDeg` | half angle of the cone in which a target is acquired (read as a cosine limit) | 30 (78), 10 (9), 90, 180 | medium |

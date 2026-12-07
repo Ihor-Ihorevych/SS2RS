@@ -186,6 +186,9 @@ fn bench() -> Bench {
         explosion: one("boom.pfx"),
         stretch: (1.0, 2.0),
         surface_event: String::new(),
+        upward: true,
+        horizontal: false,
+        spin: (Vec3::ZERO, Vec3::ZERO),
     };
     let stone = SurfaceEffects::from_events([("BulletHit", one("puff.pfx"))]);
     let flame = FlameLook {
@@ -330,6 +333,9 @@ fn a_trail_follows_its_projectile_and_ends_with_it_and_the_burst_explodes_once()
         position: Vec3::new(0.0, 0.0, z),
         velocity: Vec3::new(0.0, 0.0, -30.0),
         fire_power: 0.0,
+        facing: Vec3::NEG_Z,
+        age: 0.0,
+        homing: false,
     };
     for i in 0..30 {
         b.frame(Vec::new(), vec![view(-5.0 - i as f32 * 0.5)], Vec::new());
@@ -361,6 +367,9 @@ fn a_projectile_that_vanishes_without_a_burst_loses_its_trail_too() {
         position: Vec3::new(0.0, 0.0, -5.0),
         velocity: Vec3::NEG_Z,
         fire_power: 1.0,
+        facing: Vec3::NEG_Z,
+        age: 0.0,
+        homing: false,
     };
     b.frame(Vec::new(), vec![view], Vec::new());
     b.run(1.0);

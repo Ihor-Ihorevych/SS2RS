@@ -470,6 +470,20 @@ pub(crate) fn pose_attachments(
     )
 }
 
+/// Make the level's own static batches the renderer's whole world draw list: what [`pose_attachments`] does when it
+/// has something to add, for the frame after the last added batch is gone.
+///
+/// # Errors
+/// The renderer refused the batches.
+pub(crate) fn send_static_world(
+    renderer: &mut Renderer,
+    upload: &WorldUpload,
+) -> Result<(), String> {
+    renderer
+        .set_world(upload.static_batches.clone())
+        .map_err(|e| e.to_string())
+}
+
 /// The box [`SkinnedDraw::bounds`] culls a model's draws with, in its own space (T04-048):
 /// [`ss2_world::scene::SkinnedModelData::culling_bounds`], or a point at the origin for a model with no vertices
 /// (nothing to draw, so nothing to wrongly cull either).

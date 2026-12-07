@@ -10,7 +10,9 @@ use ss2_render_api::Camera;
 use ss2_render_api::particles::ParticleFrame;
 use ss2_sim::{Record, RecordValue, Transform};
 
-use super::{GameData, SKY, WorldUpload, pose_attachments, pose_skinned, upload};
+use super::{
+    GameData, SKY, WorldUpload, pose_attachments, pose_skinned, send_static_world, upload,
+};
 use crate::particles_view::LevelParticles;
 use crate::puppet_render::{self, PuppetDraws, PuppetModelCache};
 use crate::test_frames::differing_pixels;
@@ -29,6 +31,11 @@ pub(super) struct Stage {
     draws: PuppetDraws,
     anims: crate::script_anim::ScriptDraw,
     pub(super) particles: LevelParticles,
+    projectiles: crate::projectile_render::ProjectileModels,
+    /// Projectiles to draw that the game does not have, for pictures.
+    pub(super) extra_views: Vec<ss2_game::combat_fx::ProjectileView>,
+    /// How many projectiles had a body in the last picture.
+    pub(super) drawn: usize,
     pub(super) time: f32,
     /// Seconds spent in the effects' own steps, and how many frames.
     pub(super) effect_seconds: f64,
@@ -73,6 +80,9 @@ impl Stage {
             draws: PuppetDraws::default(),
             anims: crate::script_anim::ScriptDraw::default(),
             particles,
+            projectiles: crate::projectile_render::ProjectileModels::default(),
+            extra_views: Vec::new(),
+            drawn: 0,
             time: 0.0,
             effect_seconds: 0.0,
             frames: 0,
@@ -94,8 +104,23 @@ impl Stage {
         self.draws = puppet_draws;
         self.renderer.set_skinned(draws).unwrap();
         pose_skinned(&mut self.renderer, self.session.scene(), self.time).unwrap();
-        // The puppets' held models, with the world, as the app sends them.
-        let held = puppet_render::attachment_batches(&self.draws, &self.cache, self.time);
+        // The puppets' held models and the projectiles' bodies, with the world, as the app sends them.
+        let mut held = puppet_render::attachment_batches(&self.draws, &self.cache, self.time);
+        let bodies = self.projectiles.draw(
+            &mut self.renderer,
+            self.game.vfs(),
+            self.session
+                .projectiles()
+                .views()
+                .chain(self.extra_views.iter().copied()),
+        );
+        self.drawn = bodies.drawn;
+        held.extend(bodies.batches);
+        self.particles.set_bodies(bodies.glow);
+        // As the app: with nothing to add, `pose_attachments` sends nothing.
+        if held.is_empty() {
+            send_static_world(&mut self.renderer, &self.uploaded).unwrap();
+        }
         pose_attachments(
             &mut self.renderer,
             self.session.scene(),
@@ -795,5 +820,87 @@ fn soldiers_hold_their_guns_in_their_hands() {
             differing_pixels(&with, &empty[i]) > 500,
             "{name} is in the picture"
         );
+    }
+}
+
+/// The bodies of projectiles in flight (T04-056): a rocket and a grenade the player fired, and enemies' shots put in
+/// the air by hand, each seen from beside it.
+#[test]
+fn projectiles_fly_with_their_bodies() {
+    let _gpu = crate::test_frames::gpu_guard();
+    let _dir = ss2_testkit::require_game_data!();
+    let Some(mut stage) = Stage::new("1_1_jungle") else {
+        return;
+    };
+    let eye = stage.session.camera().position;
+    stage.run(1.0, eye);
+    let eye = stage.session.camera().position;
+    let (aim, _) = stage
+        .open_heading(-0.05, 25.0, 400.0)
+        .expect("an open heading");
+    let side = aim.cross(Vec3::Y).normalize();
+    stage.aim(aim);
+    for (weapon, name, flight) in [(6, "rocket", 0.25), (7, "grenade", 0.3)] {
+        stage.fire(weapon);
+        stage.run(flight, eye);
+        let view = stage
+            .session
+            .projectiles()
+            .views()
+            .next()
+            .expect("in flight");
+        eprintln!(
+            "{name} at {} going {}, age {:.2}",
+            view.position, view.velocity, view.age
+        );
+        let cam = looking(view.position + side * 1.6 + Vec3::Y * 0.35, view.position);
+        let with = stage.picture(&cam, &format!("flight_{name}"), false);
+        assert_eq!(stage.drawn, 1, "{name} has a body");
+        stage.picture(&cam, &format!("flight_{name}_trail"), true);
+        stage.run(6.0, eye);
+        assert!(stage.session.projectiles().is_empty());
+        let without = stage.picture(&cam, &format!("flight_{name}_gone"), false);
+        assert_eq!(stage.drawn, 0);
+        assert!(
+            differing_pixels(&with, &without) > 150,
+            "{name} is in the picture"
+        );
+    }
+
+    let files = ss2_game::combat_fx_data::projectile_files(stage.game.vfs());
+    for (i, name) in [
+        "chainedball",
+        "albinomagicball",
+        "axe",
+        "greenlaserbeam",
+        "cannonball",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let file = format!("/{name}.ep");
+        let path = files
+            .iter()
+            .find(|p| p.to_ascii_lowercase().ends_with(&file))
+            .unwrap_or_else(|| panic!("no projectile {name}"));
+        let at = eye + aim * 6.0;
+        let view = ss2_game::combat_fx::ProjectileView {
+            id: ss2_game::projectile::ProjectileId(900 + i as u64),
+            source: ss2_game::combat_fx::ProjectileSource::of(path),
+            position: at,
+            velocity: side * 20.0,
+            fire_power: 0.0,
+            facing: side,
+            age: 0.21,
+            homing: false,
+        };
+        let cam = looking(at - aim * 2.6 + Vec3::Y * 0.3, at);
+        let empty = stage.picture(&cam, &format!("shot_{name}_gone"), true);
+        stage.extra_views = vec![view];
+        let with = stage.picture(&cam, &format!("shot_{name}"), true);
+        stage.extra_views.clear();
+        let pixels = differing_pixels(&with, &empty);
+        eprintln!("{path}: {pixels} pixels");
+        assert!(pixels > 60, "{name} is in the picture");
     }
 }

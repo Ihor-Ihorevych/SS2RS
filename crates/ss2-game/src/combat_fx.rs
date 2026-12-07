@@ -59,6 +59,12 @@ pub struct ProjectileView {
     pub velocity: Vec3,
     /// Its fire power, 0 to 1 (its model's stretch grows with it).
     pub fire_power: f32,
+    /// The direction it was launched along, a unit vector (its model looks that way).
+    pub facing: Vec3,
+    /// Seconds it has flown (its model's spin and animation).
+    pub age: f32,
+    /// Whether it steers itself at a target.
+    pub homing: bool,
 }
 
 /// What a bursting projectile touched.
