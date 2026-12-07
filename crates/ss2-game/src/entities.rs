@@ -90,6 +90,7 @@ use crate::mechanisms::{DoorRuntime, MoverRuntime};
 #[cfg(test)]
 use crate::mechanisms::{DoorState, MoverState};
 use crate::motion::{self, Motion};
+use crate::moving_anim;
 use crate::navigation::{NavCommand, NavInput, NavMode, NavSettings, Navigator};
 use crate::player::PlayerVitals;
 use crate::player_hull::{PLAYER_HULL_HEIGHT, PlayerHull};
@@ -552,6 +553,9 @@ pub struct PuppetRuntime {
     /// docs): recomputed every [`GameplayWorld::think_ai`] tick by [`puppet_anim::resolve_intent`]
     /// — `ss2-app` (`puppet_render.rs`) is the one that turns it into an actual clip and plays it.
     pub anim: AnimIntent,
+    /// The animation of its movement from the model's moving-animation scheme (T09-105,
+    /// [`crate::moving_anim`]): shown while [`Self::anim`] is one of standing, walking or turning.
+    pub locomotion: moving_anim::Locomotion,
     /// Set by [`DamageTarget::receive_damage`] on a non-fatal hit that actually took something
     /// off (module docs on [`Self::anim`]); consumed and cleared by the very next
     /// [`GameplayWorld::think_ai`] call, which folds it into that tick's own [`Self::anim`]
@@ -2418,6 +2422,7 @@ impl GameplayWorld {
             ko: KnockOutState::None,
             ko_restart_gate: 0.0,
             anim: AnimIntent::default(),
+            locomotion: moving_anim::Locomotion::default(),
             pain_pulse: false,
             fixed_mount: self.is_fixed_mount(id),
             legged: self.has_class(id, LEGGED_CLASS),
@@ -4344,6 +4349,8 @@ impl GameplayWorld {
                 let pain = std::mem::take(&mut puppet.pain_pulse);
                 let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
                 puppet.anim = puppet_anim::resolve_intent(false, pain, None, 0.0, run_threshold);
+                let standing = Movement::default();
+                animate_movement(puppet, &self.anims.puppet_clips, standing, dt);
                 settle_in_place(&mut self.model, puppet, &ground_env, dt);
                 continue;
             }
@@ -5015,6 +5022,12 @@ impl GameplayWorld {
                     new_position = puppet.position;
                 }
             }
+            // T09-105: the walk the puppet wants, before anything holds it back.
+            let asked = Vec3::new(
+                new_position.x - puppet.position.x,
+                0.0,
+                new_position.z - puppet.position.z,
+            );
             // A fixed mount never changes place: whatever the chase mover asked for is dropped and
             // the gun turns towards the foe instead (`crate::turret`).
             let new_position = if puppet.fixed_mount {
@@ -5158,6 +5171,20 @@ impl GameplayWorld {
                     }
                 }
             }
+            if !puppet.fixed_mount {
+                // A puppet that wants to walk and gets nowhere at all stands.
+                let walking = speed > facing::MIN_WANTED_SPEED && asked.length_squared() > 0.0;
+                let step = Movement {
+                    speed: if walking { asked.length() / dt } else { 0.0 },
+                    relative: facing::wrap(
+                        facing::heading_of(asked)
+                            - facing::heading_of(puppet_forward(puppet))
+                            - turned,
+                    ),
+                    turn_rate: turned / dt,
+                };
+                animate_movement(puppet, &self.anims.puppet_clips, step, dt);
+            }
             place_puppet(&mut self.model, puppet, new_position, turned);
         }
         // T09-086: `CBAThrowMacroEvent`: the named event, with the puppet as its object.
@@ -5172,6 +5199,64 @@ impl GameplayWorld {
         }
         events
     }
+}
+
+/// What a puppet's movement step did, as its animation sees it (T09-105).
+#[derive(Clone, Copy, Debug, Default)]
+struct Movement {
+    /// The speed over the ground it wants, metres per second; 0 when it does not move.
+    speed: f32,
+    /// The heading of the walk seen from the body's, radians, positive to the left.
+    relative: f32,
+    /// How fast the body turns, radians per second, positive to the left.
+    turn_rate: f32,
+}
+
+/// Choose and advance `puppet`'s movement animation from its model's moving-animation scheme.
+fn animate_movement(
+    puppet: &mut PuppetRuntime,
+    clips: &BTreeMap<String, (Arc<crate::model_clips::ModelClips>, f32)>,
+    movement: Movement,
+    dt: f32,
+) {
+    let Some((clips, _)) = puppet.params_path.as_deref().and_then(|p| clips.get(p)) else {
+        return;
+    };
+    let medium = puppet.medium();
+    let slow_limit = puppet
+        .motion
+        .and_then(|m| m.environment(medium).map(|e| e.slow_limit))
+        .unwrap_or(moving_anim::DEFAULT_SLOW_LIMIT);
+    let status = &puppet.actions.status;
+    let pose = status.forced_pose.map_or_else(
+        || match medium {
+            Medium::Land => moving_anim::pose::STAND,
+            Medium::Air => moving_anim::pose::FLY,
+            Medium::Water => moving_anim::pose::SWIM,
+        },
+        |p| p as i32,
+    );
+    let wanted = moving_anim::Selector {
+        pose,
+        direction: if movement.speed > 0.0 {
+            moving_anim::walking_direction(facing::quadrant(movement.relative, puppet.abilities()))
+        } else {
+            moving_anim::standing_direction(movement.turn_rate)
+        },
+        speed: moving_anim::speed::IDLE,
+        readiness: i32::from(puppet.blackboard.foe.is_some()),
+        shield: status.shield as i32,
+        emotion: status.emotion as i32,
+        tools: Vec::new(),
+    };
+    let step = moving_anim::Step {
+        speed: movement.speed,
+        slow_limit,
+        stretch: puppet.stretch,
+        dt,
+    };
+    let seed = puppet.entity.to_u64();
+    puppet.locomotion.update(clips, wanted, step, seed);
 }
 
 /// Move `puppet` to `new_position` and turn it by `turned` radians about the vertical axis, in its

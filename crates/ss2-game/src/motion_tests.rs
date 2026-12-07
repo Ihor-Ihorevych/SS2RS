@@ -32,6 +32,7 @@ pub(crate) fn env(speed: (f32, f32)) -> Environment {
             min: 180.0,
             max: 180.0,
         },
+        slow_limit: 2.5,
     }
 }
 

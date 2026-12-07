@@ -40,7 +40,10 @@
 //! finds by name on the puppet's own model — looping for idle/walk/run, played once (then held at
 //! its last frame) for an attack, pain or knock-out, [`play_mode`]'s own split — falling back to
 //! the model's own idle when no clip matches at all (module docs' own "fall back to idle", same
-//! convention [`SkinnedModelData::default_player`] already uses for a plain placement). **Clip
+//! convention [`SkinnedModelData::default_player`] already uses for a plain placement). While the
+//! intent is one of standing, walking or turning, the clip, its place and its speed come from the
+//! model's moving-animation scheme instead (T09-105, `ss2_game::moving_anim`): strafing,
+//! backpedalling and turning clips by the walk seen from the body. **Clip
 //! names are read from the actual retail models** (a throwaway data probe over `2_3_branchester`'s
 //! own puppets, not committed): `Walk`/`Run`, `Melee`, `Fire` (shoot), `Wound*` (pain),
 //! `Knockdown*` (knock-out) and, rarely, `Death` — [`candidates`] is that table.
@@ -95,7 +98,7 @@ use ss2_world::load::{LoadOptions, load_standalone_model};
 use ss2_world::scene::{AnimationPlayer, PlayMode, SkinnedModelData};
 
 use crate::level_session::alpha_cutoff;
-use crate::script_anim::ScriptAnims;
+use crate::script_anim::{ScriptAnims, base_pose, mix_pose};
 
 /// Position of `SPuppetBodyParams` among `SPuppetParams`'s own 18 declared members (module docs;
 /// `ep-schema.md`'s `SPuppetParams.2`).
@@ -482,9 +485,14 @@ struct Slot {
     living_intent: Option<AnimIntent>,
     /// The `.cb` animation id `player` plays while the intent is [`AnimIntent::Scripted`].
     scripted: Option<String>,
-    /// The palette a level script's clip gives the puppet this frame (T09-106,
-    /// `crate::script_anim`), `None` when no script clip shows; its held models follow it too.
-    script_palette: Option<Vec<Mat4>>,
+    /// `player` is the movement clip of the puppet's moving-animation scheme (T09-105).
+    moving: bool,
+    /// The movement clip being faded out, and the time the fade started.
+    fade: Option<(AnimationPlayer, f32)>,
+    /// The palette of this frame when it is not `player`'s alone: a level script's clip over it
+    /// (T09-106, `crate::script_anim`) or a cross-fade of two movement clips. Its held models
+    /// follow it too.
+    blended: Option<Vec<Mat4>>,
 }
 
 /// What is drawn for every spawned puppet with a resolved model, this build (module docs):
@@ -611,7 +619,9 @@ pub(crate) fn rebuild(
                 player,
                 living_intent: Some(puppet.anim),
                 scripted,
-                script_palette: None,
+                moving: false,
+                fade: None,
+                blended: None,
             },
         );
         report.resolved += 1;
@@ -646,7 +656,9 @@ pub(crate) fn rebuild(
                 player,
                 living_intent: None,
                 scripted: None,
-                script_palette: None,
+                moving: false,
+                fade: None,
+                blended: None,
             },
         );
     }
@@ -694,34 +706,52 @@ pub(crate) fn pose(
             }
             slot.transform = moved;
         }
+        let fade_seconds = world.macro_blend_seconds(id);
         if let Some(last_intent) = slot.living_intent {
             let puppet = world.puppet(id);
             let intent = puppet.map_or(AnimIntent::Idle, |p| p.anim);
             let scripted = puppet.and_then(scripted_id);
-            if intent != last_intent || scripted != slot.scripted {
+            let movement = puppet
+                .filter(|_| is_movement(intent))
+                .and_then(|p| movement_clip(&model.skinned, p));
+            if let Some((animation, at)) = movement {
+                if slot.moving && slot.player.animation != animation {
+                    slot.fade = Some((slot.player, time));
+                }
+                slot.player = AnimationPlayer::looping(animation, time - at);
+            } else if intent != last_intent || scripted != slot.scripted || slot.moving {
                 slot.player = match &scripted {
                     Some(clip) => start_scripted_player(&model.skinned, clip, time),
                     None => start_player(&model.skinned, intent, time),
                 };
-                slot.living_intent = Some(intent);
-                slot.scripted = scripted;
+                slot.fade = None;
             }
+            slot.moving = movement.is_some();
+            slot.living_intent = Some(intent);
+            slot.scripted = scripted;
         }
         // T09-106: a clip a level script started shows over the puppet's own animation.
-        slot.script_palette = if slot.living_intent.is_some() {
-            scripts.palette(
-                world,
-                id,
-                &model.skinned,
-                &slot.player,
-                world.macro_blend_seconds(id),
-                time,
-            )
+        slot.blended = if slot.living_intent.is_some() {
+            scripts.palette(world, id, &model.skinned, &slot.player, fade_seconds, time)
         } else {
             None
         };
+        if let Some((from, since)) = slot.fade {
+            let factor = crate::script_anim::state_factor(time - since, fade_seconds);
+            if factor >= 1.0 {
+                slot.fade = None;
+            } else if slot.blended.is_none() {
+                let mut pose = base_pose(&model.skinned, &from, time);
+                mix_pose(
+                    &mut pose,
+                    &base_pose(&model.skinned, &slot.player, time),
+                    factor,
+                );
+                slot.blended = model.skinned.skeleton.model_transforms(&pose).ok();
+            }
+        }
         let own;
-        let palette: &[Mat4] = match &slot.script_palette {
+        let palette: &[Mat4] = match &slot.blended {
             Some(p) => p,
             None => {
                 own = model.skinned.palette_of(&slot.player, time);
@@ -752,7 +782,7 @@ pub(crate) fn bone_positions(
         return Vec::new();
     };
     let own;
-    let palette: &[Mat4] = match &slot.script_palette {
+    let palette: &[Mat4] = match &slot.blended {
         Some(p) => p,
         None => {
             own = model.skinned.palette_of(&slot.player, time);
@@ -760,6 +790,30 @@ pub(crate) fn bone_positions(
         }
     };
     crate::combat_particles::bone_points(slot.transform, palette)
+}
+
+/// Whether `intent` only says how the puppet stands or moves, so the movement clip of its model's
+/// moving-animation scheme shows (T09-105).
+fn is_movement(intent: AnimIntent) -> bool {
+    matches!(
+        intent,
+        AnimIntent::Idle
+            | AnimIntent::Walk
+            | AnimIntent::Run
+            | AnimIntent::TurnLeft
+            | AnimIntent::TurnRight
+    )
+}
+
+/// The animation of `skinned` and the time into it that `puppet`'s movement asks for; `None` when
+/// its model has no moving-animation scheme or not that clip (the intent's clip shows then).
+fn movement_clip(skinned: &SkinnedModelData, puppet: &PuppetRuntime) -> Option<(u32, f32)> {
+    let playing = puppet.locomotion.playing()?;
+    let index = skinned
+        .animations
+        .iter()
+        .position(|a| a.name.eq_ignore_ascii_case(&playing.clip))?;
+    Some((u32::try_from(index).ok()?, playing.time()))
 }
 
 /// The `.cb` animation a puppet plays now, when its intent is [`AnimIntent::Scripted`].
@@ -808,7 +862,7 @@ pub(crate) fn attachment_batches(
             continue;
         }
         let own;
-        let palette: &[Mat4] = match &slot.script_palette {
+        let palette: &[Mat4] = match &slot.blended {
             Some(p) => p,
             None => {
                 own = model.skinned.palette_of(&slot.player, time);
@@ -1044,7 +1098,9 @@ mod tests {
             player: model.default_player(),
             living_intent: living.then_some(AnimIntent::Idle),
             scripted: None,
-            script_palette: None,
+            moving: false,
+            fade: None,
+            blended: None,
         };
 
         assert_eq!(moved_transform(&slot(true), world.puppet(id)), None);
@@ -1241,7 +1297,9 @@ mod tests {
                 player,
                 living_intent: None,
                 scripted: None,
-                script_palette: None,
+                moving: false,
+                fade: None,
+                blended: None,
             },
         );
         let batches = attachment_batches(&draws, &cache, 0.5);
