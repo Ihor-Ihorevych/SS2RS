@@ -781,6 +781,55 @@ pub(crate) fn pose(
     Ok(())
 }
 
+/// What a puppet or a corpse drawn with a model plays at one time (T06-030: its animation's
+/// sound events).
+pub(crate) struct Playing<'a> {
+    pub id: EntityId,
+    /// Its parameter file.
+    pub ep_path: &'a str,
+    /// The animation's name.
+    pub clip: &'a str,
+    /// Seconds into this pass of the animation.
+    pub phase: f32,
+    pub looped: bool,
+    pub position: Vec3,
+}
+
+/// What everything drawn with a model plays at `time` seconds.
+pub(crate) fn playing<'a>(
+    draws: &'a PuppetDraws,
+    cache: &'a PuppetModelCache,
+    time: f32,
+) -> impl Iterator<Item = Playing<'a>> + 'a {
+    draws.slots.iter().filter_map(move |(&id, slot)| {
+        let model = cache.models.get(&slot.ep_path)?.as_ref()?;
+        let animation = model
+            .skinned
+            .animations
+            .get(slot.player.animation as usize)?;
+        // A held first frame never starts.
+        let since = slot
+            .player
+            .start
+            .is_finite()
+            .then_some(time - slot.player.start)?;
+        let looped = slot.player.mode == PlayMode::Loop;
+        let phase = if looped && animation.duration > 0.0 {
+            since.rem_euclid(animation.duration)
+        } else {
+            since.clamp(0.0, animation.duration.max(0.0))
+        };
+        Some(Playing {
+            id,
+            ep_path: &slot.ep_path,
+            clip: &animation.name,
+            phase,
+            looped,
+            position: slot.transform.w_axis.truncate(),
+        })
+    })
+}
+
 /// Where the bones of the living puppet `id` are in the world as it is drawn at `time` seconds (T04-054: its flames
 /// sit on them); empty when it is not drawn with a model.
 pub(crate) fn bone_positions(

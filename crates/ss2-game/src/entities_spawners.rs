@@ -131,8 +131,9 @@ pub(super) enum EffectConfig {
 /// What of a `CSpawnEffectConfiguration` decides when the spawnee appears: with an effect, a sound
 /// or a carrying projectile the spawnee is made `sfx_fSpawnDelay` seconds after it was counted
 /// (the original's `CSpawnDelayerEntity`); with none of them it is made at once. The particle
-/// effect is handed to the presentation layer as an [`EffectEvent`]; its sound and a projectile's
-/// flight are not modelled, so a projectile-carried spawnee also appears after the delay.
+/// effect is handed to the presentation layer as an [`EffectEvent`] and its sound as a
+/// [`crate::world_sounds::WorldSound::Spawned`]; a projectile's flight is not modelled, so a
+/// projectile-carried spawnee also appears after the delay.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpawnEffect {
     /// `sfx_fSpawnDelay`, seconds.
@@ -141,6 +142,8 @@ pub struct SpawnEffect {
     pub active: bool,
     /// `sfxc_pefEffect`: the `.pfx` file of the effect, when it names one.
     pub effect: Option<String>,
+    /// `sfxc_pbsSound`: the sound of the effect, when it names one.
+    pub sound: Option<String>,
 }
 
 /// A one-shot particle effect the game started (a spawn effect, `docs/re/spawner-spawn-side.md`
@@ -1100,6 +1103,12 @@ impl GameplayWorld {
             self.plan_spawn(&extras, &template, base, k, total, group);
         let launch = Launch::of(&extras, velocity);
         if let Some(delay) = self.effect_delay(&extras) {
+            if let Some(sound) = self.spawn_effect(&extras).and_then(|e| e.sound.clone()) {
+                self.sounds.push(crate::world_sounds::WorldSound::Spawned {
+                    sound,
+                    position: origin.position,
+                });
+            }
             if let Some(effect) = self.effect_file(&extras) {
                 self.effect_events.push(EffectEvent {
                     effect,
@@ -1350,6 +1359,13 @@ fn effect_of(object: &Record) -> SpawnEffect {
             Some(RecordValue::File(path)) => Some(path.clone()),
             _ => None,
         },
+        sound: match object.find(&MemberKey::named(
+            "CSpawnEffectConfiguration",
+            "sfxc_pbsSound",
+        )) {
+            Some(RecordValue::File(path)) => Some(path.clone()),
+            _ => None,
+        },
     }
 }
 
@@ -1399,6 +1415,9 @@ fn read_sfc(bytes: &[u8]) -> Option<SpawnEffect> {
                 || present("sfxc_pbsSound")
                 || present("sfxc_pgppProjectileParams"),
             effect: member("sfxc_pefEffect")
+                .and_then(ss2_meta::Value::as_ref_id)
+                .and_then(file_of),
+            sound: member("sfxc_pbsSound")
                 .and_then(ss2_meta::Value::as_ref_id)
                 .and_then(file_of),
         });
@@ -1521,6 +1540,7 @@ impl GameplayWorld {
                     delay: 0.0,
                     active: false,
                     effect: None,
+                    sound: None,
                 }),
             );
         }
@@ -1544,6 +1564,15 @@ impl GameplayWorld {
             EffectConfig::Inline(e) => Some(e),
             EffectConfig::File(path) => self.spawn_effect_files.get(path),
         }
+    }
+
+    /// Every sound file a spawner of the level may play with its spawn effect.
+    #[must_use]
+    pub fn spawn_effect_sound_files(&self) -> std::collections::BTreeSet<String> {
+        self.spawner_setups
+            .values()
+            .filter_map(|s| self.spawn_effect(&s.extras)?.sound.clone())
+            .collect()
     }
 
     /// Every `.pfx` file a spawner of the level may start as its spawn effect (inline

@@ -250,6 +250,54 @@ fn in_scheme(vfs: &dyn Vfs, scheme: &SoundScheme, event: &str, depth: usize) -> 
     }
 }
 
+/// A sound event of an animation: `delay` seconds into `clip`, the model's scheme event `event`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AnimSound {
+    pub clip: String,
+    pub delay: f32,
+    pub event: String,
+}
+
+/// Every sound event in the animations of the model file `model` (T06-030: what a puppet's
+/// animations sound like).
+pub(crate) fn anim_sounds(
+    vfs: &dyn Vfs,
+    model: &str,
+) -> std::result::Result<Vec<AnimSound>, String> {
+    let path = VfsPath::new(model).map_err(|e| e.to_string())?;
+    let bytes = vfs.read(&path).map_err(|e| format!("{path}: {e}"))?;
+    let model = Model::from_bytes(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    let mut out = Vec::new();
+    for source in &model.anim_sets {
+        let set = match source {
+            AnimSetSource::Embedded(set) => set.clone(),
+            AnimSetSource::External(path) => {
+                let path = VfsPath::new(path).map_err(|e| e.to_string())?;
+                let bytes = vfs.read(&path).map_err(|e| format!("{path}: {e}"))?;
+                AnimSet::from_bytes(&bytes).map_err(|e| format!("{path}: {e}"))?
+            }
+            AnimSetSource::Unreadable(_) | AnimSetSource::None => continue,
+        };
+        for animation in &set.animations {
+            for event in &animation.events {
+                if !event.class.ends_with("SoundAnimEvent") {
+                    continue;
+                }
+                let Some(name) = event.name_param("ssae_idSound") else {
+                    continue;
+                };
+                let frames = event.frame - animation.first_frame as f32;
+                out.push(AnimSound {
+                    clip: animation.name.clone(),
+                    delay: (frames * animation.seconds_per_frame).max(0.0),
+                    event: name.to_owned(),
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The Fire cues of weapon `index` (module docs): empty when the weapon has no files, no model, no "Fire" animation or no sound event in it.
 pub(crate) fn fire_cues(vfs: &dyn Vfs, index: u16) -> Vec<Cue> {
     match try_fire_cues(vfs, index) {

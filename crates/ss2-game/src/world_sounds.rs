@@ -26,6 +26,13 @@ pub enum WorldSound {
         /// Where.
         position: Vec3,
     },
+    /// A spawn effect started: its sound, where it plays.
+    Spawned {
+        /// The sound file.
+        sound: String,
+        /// Where.
+        position: Vec3,
+    },
     /// The player took an item: `Pickup` of the item model's sound scheme.
     PickedUp {
         /// The item's `.mdl`.

@@ -539,6 +539,11 @@ fn a_spawn_effect_delays_the_spawnee_but_not_its_counting() {
             "sfxc_pefEffect",
             RecordValue::File("Effect.fx".into()),
         ),
+        RecordMember::new(
+            "CSpawnEffectConfiguration",
+            "sfxc_pbsSound",
+            RecordValue::File("Appear.wav".into()),
+        ),
     ];
     world.set_spawner_objects([(920, effect)].into());
     let spawner = with_member(
@@ -559,6 +564,14 @@ fn a_spawn_effect_delays_the_spawnee_but_not_its_counting() {
     assert_eq!(events[0].effect, "Effect.fx");
     assert_eq!(events[0].stretch, 1.0);
     assert!(world.take_effect_events().is_empty(), "taken once");
+    // T06-030: and its sound.
+    assert!(
+        matches!(
+            world.take_world_sounds().as_slice(),
+            [crate::world_sounds::WorldSound::Spawned { sound, .. }] if sound == "Appear.wav"
+        ),
+        "the spawn sound"
+    );
     let counts = world.named_event_counts();
     assert_eq!(
         counts.get("OneSpawned"),
