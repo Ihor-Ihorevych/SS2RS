@@ -126,7 +126,6 @@ fn every_attachment_slot_of_every_model_sits_on_the_bone_it_names() {
         // The loader's attachments of an animated model: every slot on a bone, on that bone.
         let options = LoadOptions {
             max_texture_size: 4,
-            ..LoadOptions::default()
         };
         let Some(skinned) = load_standalone_model(&vfs, &path, &options)
             .ok()
@@ -138,7 +137,12 @@ fn every_attachment_slot_of_every_model_sits_on_the_bone_it_names() {
         assert_eq!(skinned.attachments.len(), on_bones.len(), "{f}");
         for (attachment, (child, by_id)) in skinned.attachments.iter().zip(&on_bones) {
             let bone = skinned.skeleton.bone_name(attachment.bone);
-            assert_eq!(bone, Some(child.parent_name.as_str()), "{f}: {}", child.name);
+            assert_eq!(
+                bone,
+                Some(child.parent_name.as_str()),
+                "{f}: {}",
+                child.name
+            );
             drawn_after += 1;
             if *by_id == bone {
                 drawn_before += 1;
@@ -154,7 +158,10 @@ fn every_attachment_slot_of_every_model_sits_on_the_bone_it_names() {
     }
 
     let mut total = Count::default();
-    println!("{} models read, {models} with attachment slots", files.len());
+    println!(
+        "{} models read, {models} with attachment slots",
+        files.len()
+    );
     println!("skeleton   slots  on the named bone (before)  origin  missing");
     for (kind, c) in &kinds {
         println!(
