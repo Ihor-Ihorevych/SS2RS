@@ -296,6 +296,44 @@ fn a_weapon_pickup_with_no_weapons_supplied_is_left_in_the_world() {
     assert_eq!(try_apply(uzi, &mut v, &mut pickups, None), None);
 }
 
+/// The cannon, the serious bomb, bullets and cannon balls (T09-165: `3_4_chans_palace` waits for
+/// its cannon to be taken).
+#[test]
+fn the_cannon_the_bomb_and_their_ammunition_are_pickups() {
+    let mut v = vitals(100.0, 0.0);
+    let mut pickups = PlayerPickups::new();
+    let mut weapons = empty_weapons();
+    for name in [
+        "SCannonItemEntity",
+        "SCannonBallsItemEntity",
+        "SBulletsItemEntity",
+        "SSeriousBombItemEntity",
+    ] {
+        let effect = effect_for_class(name).unwrap();
+        assert!(try_apply(effect, &mut v, &mut pickups, Some(&mut weapons)).is_some());
+    }
+    assert!(weapons.owned().contains(10) && weapons.owned().contains(11));
+    assert_eq!(weapons.ammo().count(AmmoKind::CannonBalls), 8);
+    assert_eq!(weapons.ammo().count(AmmoKind::Bullets), 100);
+    assert_eq!(weapons.ammo().count(AmmoKind::SeriousBombs), 1);
+}
+
+#[test]
+fn a_serious_bomb_is_not_needed_at_the_cap_even_by_a_player_without_the_weapon() {
+    let bomb = effect_for_class("SSeriousBombItemEntity").unwrap();
+    let mut v = vitals(100.0, 0.0);
+    let mut pickups = PlayerPickups::new();
+    let mut weapons = empty_weapons();
+    let cap = ammo_cap(AmmoKind::SeriousBombs);
+    weapons.ammo_mut().set_cap(AmmoKind::SeriousBombs, cap);
+    weapons.ammo_mut().add(AmmoKind::SeriousBombs, cap);
+    assert_eq!(
+        try_apply(bomb, &mut v, &mut pickups, Some(&mut weapons)),
+        None
+    );
+    assert!(!weapons.owned().contains(11));
+}
+
 // ---- unrecognised / not-modelled-yet classes --------------------------------------------------
 
 #[test]
