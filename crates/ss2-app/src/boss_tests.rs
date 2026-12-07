@@ -3,7 +3,10 @@
 //! thresholds (the fight at full health takes many minutes), and the last of it is shot away.
 
 use super::*;
+use ss2_game::entities::Alignment;
+use ss2_game::foe::Foe;
 use ss2_game::projectile::DamageTarget as _;
+use std::collections::BTreeSet;
 
 /// The registered boss: id, place, health, whether it lives.
 fn boss(d: &Driver) -> Option<(EntityId, Vec3, f32, bool)> {
@@ -156,4 +159,46 @@ fn kwongo_is_fought_and_won() {
         "not 2_1 but {}",
         playing.name
     );
+}
+
+/// T09-171: the arena's spawned enemies leave the player alone and kill the Simbas at the
+/// catapults, who are replaced.
+#[test]
+fn the_catapult_crews_are_attacked_and_replaced() {
+    let Some(mut d) = Driver::start("1_8_bossarena") else {
+        return;
+    };
+    assert!(d.run_until(5.0, |d| boss(d).is_some()), "no boss");
+    set_invulnerable(&mut d, true);
+    let boss = boss(&d).expect("a boss").0;
+    let mut crews = BTreeSet::new();
+    let mut hunters = BTreeSet::new();
+    while d.time() < 60.0 && d.frame() {
+        let gameplay = d.session().gameplay();
+        let mut alive = 0;
+        for puppet in gameplay.alive_puppets() {
+            if puppet.alignment == Alignment::Good {
+                crews.insert(puppet.entity);
+                alive += 1;
+            } else if puppet.entity != boss
+                && let Some(Foe::Puppet(foe)) = puppet.blackboard.foe
+                && crews.contains(&foe)
+            {
+                hunters.insert(puppet.entity);
+            }
+        }
+        let after_the_player = gameplay.alive_puppets().any(|p| {
+            hunters.contains(&p.entity) && p.blackboard.foe.is_some_and(|f| f.is_player())
+        });
+        assert!(
+            alive == 0 || !after_the_player,
+            "a spawned enemy turned on the player"
+        );
+        // Four crew the catapults; a fifth is the first replacement.
+        if crews.len() > 4 {
+            break;
+        }
+    }
+    assert!(!hunters.is_empty(), "nobody went for the crews");
+    assert!(crews.len() > 4, "no crew died and was replaced: {crews:?}");
 }

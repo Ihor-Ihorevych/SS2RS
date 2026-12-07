@@ -287,13 +287,9 @@ fn foe_control_actions_raise_their_effects() {
         allow_non_player: true,
     });
     let mut r = runner();
-    assert_eq!(r.filter_sight(Some(1), 0.0), Some(1));
+    assert!(r.foe.allow_player);
     assert!(start(&mut r, &brain, i, &ctx()).is_some());
-    assert_eq!(
-        r.filter_sight(Some(1), 0.0),
-        None,
-        "players are no foes now"
-    );
+    assert!(!r.foe.allow_player, "players are no foes now");
     assert!(r.foe.allow_non_player);
 }
 
@@ -804,7 +800,7 @@ fn a_forced_foe_is_set_without_sight_and_given_up_at_its_auto_off_time() {
     });
     let events = apply_effects(puppet, &players, 5.0);
     assert!(events.is_empty());
-    assert_eq!(puppet.blackboard.foe, Some(1));
+    assert_eq!(puppet.blackboard.foe, Some(crate::foe::Foe::Player(1)));
     assert_eq!(puppet.blackboard.foe_last_seen, players[1]);
     assert_eq!(puppet.actions.foe.forced_until, Some(7.0));
     // Two seconds later the tick gives it up again.

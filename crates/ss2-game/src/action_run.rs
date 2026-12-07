@@ -80,6 +80,7 @@ use crate::ai::{AttackEvent, AttackGeometry};
 use crate::attack_run::{self, Fire, MeleeRun, ShootRun};
 use crate::brain::{self, ExecContext, Executed, PuppetBrain};
 use crate::entities::PuppetRuntime;
+use crate::foe::{Foe, Rank};
 use crate::model_clips::SharedClips;
 
 /// Length of a scripted animation of a puppet whose model was not read (no [`crate::model_clips::ClipTable`]), seconds:
@@ -183,7 +184,7 @@ impl Default for PuppetStatus {
 pub struct FoePolicy {
     /// `EnablePlayerFoes` / `DisablePlayerFoes`.
     pub allow_player: bool,
-    /// `EnableNonPlayerFoes` / `DisableNonPlayerFoes` (kept; no non-player foes exist here).
+    /// `EnableNonPlayerFoes` / `DisableNonPlayerFoes`.
     pub allow_non_player: bool,
     /// No foe is acquired before this AI-clock time ([`FOE_SEARCH_DELAY_SECONDS`]).
     pub search_blocked_until: f32,
@@ -248,6 +249,8 @@ pub struct Tick {
     /// The last behaviour ended this very tick: the action timer restarts (the caller draws the
     /// next think delay).
     pub finished: bool,
+    /// A swing or a series of shots ended this tick: the behaviour may change foes.
+    pub attack_ended: bool,
 }
 
 /// What the running behaviour lets the puppet do.
@@ -334,6 +337,8 @@ pub struct ActionRunner {
     /// The behaviour's animation ids resolved for the puppet's model (module docs).
     clips: Option<SharedClips>,
     halt_now: bool,
+    /// An attack behaviour ended since the last tick.
+    attack_ended: bool,
     started: Vec<Executed>,
     effects: Vec<WorldEffect>,
     sounds: Vec<SoundRequest>,
@@ -356,6 +361,7 @@ impl ActionRunner {
             rng: ActionRng::for_key(key ^ 0x7F4A_7C15_B5AD_4ECE),
             clips: None,
             halt_now: false,
+            attack_ended: false,
             started: Vec::new(),
             effects: Vec::new(),
             sounds: Vec::new(),
@@ -435,6 +441,7 @@ impl ActionRunner {
                 blocking: false,
                 movement,
                 finished: false,
+                attack_ended: false,
             };
         };
         let (step, remaining) = match brain {
@@ -450,6 +457,7 @@ impl ActionRunner {
             blocking: self.latent.is_some(),
             movement,
             finished,
+            attack_ended: std::mem::take(&mut self.attack_ended),
         }
     }
 
@@ -466,17 +474,6 @@ impl ActionRunner {
     /// The sounds said since the last call.
     pub fn take_sounds(&mut self) -> Vec<SoundRequest> {
         std::mem::take(&mut self.sounds)
-    }
-
-    /// What the foe manager lets this puppet perceive at AI-clock time `now`: nothing while
-    /// players may not be foes or the search is held back by a `CBALoseFoe`.
-    #[must_use]
-    pub fn filter_sight<T>(&self, seen: Option<T>, now: f32) -> Option<T> {
-        if self.foe.allow_player && now >= self.foe.search_blocked_until {
-            seen
-        } else {
-            None
-        }
     }
 
     /// A knock-out (or anything else that cancels the brain's behaviour) drops the running
@@ -818,11 +815,13 @@ impl ActionRunner {
             Latent::Melee(mut run) => {
                 let step = run.advance(dt, ctx);
                 self.record(step.fires);
+                self.attack_ended |= step.done;
                 (Movement::Halt, (!step.done).then_some(Latent::Melee(run)))
             }
             Latent::Shoot(mut run) => {
                 let step = run.advance(dt, ctx);
                 self.record(step.fires);
+                self.attack_ended |= step.done;
                 (
                     match (step.halt, step.forced_mover) {
                         (true, _) => Movement::Halt,
@@ -923,11 +922,16 @@ pub fn apply_effects(
                 puppet.actions.foe.search_blocked_until = now + FOE_SEARCH_DELAY_SECONDS;
             }
             WorldEffect::ForceFoe { player, auto_off } => {
+                if !puppet.actions.foe.allow_player {
+                    continue;
+                }
+                puppet.foes.rank = Rank::Forced;
+                puppet.foes.last_was_player = Some(true);
                 let board = &mut puppet.blackboard;
-                if board.foe != Some(player) {
+                if board.foe != Some(Foe::Player(player)) {
                     board.mover_started = now;
                 }
-                board.foe = Some(player);
+                board.foe = Some(Foe::Player(player));
                 if let Some(at) = player_positions.get(player) {
                     board.foe_last_seen = *at;
                 }

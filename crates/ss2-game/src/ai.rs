@@ -90,6 +90,8 @@ use ss2_physics::query::{ColliderId, SpatialQuery};
 use ss2_physics::visibility::{Perception, Seen, SightParams};
 use ss2_sim::EntityId;
 
+use crate::foe::Foe;
+
 /// A puppet's minimal behaviour state (module docs). `Default` is a freshly spawned puppet:
 /// idle, with no attack pacing debt (so its first attack, once in range, fires at once).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -266,12 +268,9 @@ pub fn closest_index(from: Vec3, players: &[Vec3]) -> Option<usize> {
 /// `Instant`/`SystemTime`, so replay is deterministic.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Blackboard {
-    /// The foe's own handle (`en_henFoe`/the brain's foe manager): an index into whatever
-    /// `player_positions` slice `think_ai` was called with this tick, since this engine has no
-    /// per-player `EntityId` yet (`crate::play` module docs: single player, co-op aspirational)
-    /// — `None` when there is no foe at all (never acquired, or forgotten,
-    /// [`Self::forget`]).
-    pub foe: Option<usize>,
+    /// The foe (`en_henFoe`): a player or another character ([`crate::foe`]); `None` when there
+    /// is no foe at all (never acquired, or forgotten, [`Self::forget`]).
+    pub foe: Option<Foe>,
     /// `en_vFoeLastSeenPos` (`brain-movement.md` section 1.1): the foe's last-seen position, zero
     /// when there has never been a foe.
     pub foe_last_seen: Vec3,
@@ -292,9 +291,9 @@ pub struct Blackboard {
     /// `en_bScreamed`: the puppet already told the others about this foe
     /// ([`crate::senses`] module docs, "The group scream"); cleared when a foe is assigned.
     pub screamed: bool,
-    /// A foe a scream told this puppet about (an index into the players slice), taken the next
+    /// A foe a scream told this puppet about, taken the next
     /// time it looks; [`crate::senses::threat_sound_reaction`].
-    pub heard_foe: Option<usize>,
+    pub heard_foe: Option<Foe>,
     /// The AI-clock time the foe was last seen (not itself a `brain-movement.md` member: that
     /// spec's own movement record keeps only the last-seen *position*, module docs' "Two
     /// corrections" — this is closer to the foe *manager's* own `en_tmFoeLastSeenTime`,
@@ -392,12 +391,12 @@ impl Blackboard {
     /// `Some((index, live_position))` only when [`choose_target_indexed`] actually saw a player
     /// this tick; `None` otherwise (out of sight this tick — not necessarily forgotten,
     /// [`Self::should_forget`]). `now` is the puppet's own AI clock.
-    pub fn observe_sight(&mut self, foe: Option<(usize, Vec3)>, health_ratio: f32, now: f32) {
+    pub fn observe_sight(&mut self, foe: Option<(Foe, Vec3)>, health_ratio: f32, now: f32) {
         self.health_ratio = health_ratio;
         match foe {
-            Some((index, position)) => {
-                let reacquired = self.foe != Some(index);
-                self.foe = Some(index);
+            Some((foe, position)) => {
+                let reacquired = self.foe != Some(foe);
+                self.foe = Some(foe);
                 self.foe_last_seen = position;
                 self.foe_seen_on_last_test = true;
                 self.last_seen_at = now;
@@ -414,13 +413,12 @@ impl Blackboard {
     /// The position a mover should steer towards this tick (`brain-movement.md` section 1.1,
     /// corrected by that section: "a mover steers towards where the foe was last seen when the
     /// foe was not seen on the last line-of-sight test, and towards the foe's live position when
-    /// it was"). `live_positions` is the same slice `think_ai` perceived from; `None` with no foe
-    /// at all.
+    /// it was"). `live` is where the foe is now, if it is there; `None` with no foe at all.
     #[must_use]
-    pub fn steer_target(&self, live_positions: &[Vec3]) -> Option<Vec3> {
-        let index = self.foe?;
+    pub fn steer_target(&self, live: Option<Vec3>) -> Option<Vec3> {
+        self.foe?;
         if self.foe_seen_on_last_test {
-            live_positions.get(index).copied()
+            live
         } else {
             Some(self.foe_last_seen)
         }
@@ -1279,7 +1277,7 @@ mod tests {
         let mut saw_towards_foe = false;
         for i in 0..1200 {
             let now = i as f32 * dt;
-            bb.observe_sight(Some((0, target)), 1.0, now);
+            bb.observe_sight(Some((Foe::Player(0), target)), 1.0, now);
             let horizontal_distance = (target - position).length();
             let matched = band_lookup(&bands, horizontal_distance);
             bb.observe_band(matched, horizontal_distance, now, 0.0);
@@ -1496,8 +1494,8 @@ mod tests {
     fn the_blackboard_updates_on_sight_and_records_the_live_position() {
         let mut bb = Blackboard::default();
         assert_eq!(bb.foe, None);
-        bb.observe_sight(Some((0, Vec3::new(1.0, 0.0, 2.0))), 1.0, 0.0);
-        assert_eq!(bb.foe, Some(0));
+        bb.observe_sight(Some((Foe::Player(0), Vec3::new(1.0, 0.0, 2.0))), 1.0, 0.0);
+        assert_eq!(bb.foe, Some(Foe::Player(0)));
         assert_eq!(bb.foe_last_seen, Vec3::new(1.0, 0.0, 2.0));
         assert!(bb.foe_seen_on_last_test);
         assert_eq!(
@@ -1505,7 +1503,11 @@ mod tests {
             "freshly acquired: the mover starts now"
         );
         // Still seen next tick, at a new position: last-seen tracks the live one, no new start.
-        bb.observe_sight(Some((0, Vec3::new(5.0, 0.0, 2.0))), 1.0, 1.0 / 60.0);
+        bb.observe_sight(
+            Some((Foe::Player(0), Vec3::new(5.0, 0.0, 2.0))),
+            1.0,
+            1.0 / 60.0,
+        );
         assert_eq!(bb.foe_last_seen, Vec3::new(5.0, 0.0, 2.0));
         assert!(bb.foe_seen_on_last_test);
         assert_eq!(bb.mover_started, 0.0, "the same foe: the mover is kept");
@@ -1514,11 +1516,11 @@ mod tests {
     #[test]
     fn the_blackboard_updates_on_losing_sight_and_keeps_the_last_seen_position() {
         let mut bb = Blackboard::default();
-        bb.observe_sight(Some((2, Vec3::new(10.0, 0.0, 0.0))), 1.0, 0.0);
+        bb.observe_sight(Some((Foe::Player(2), Vec3::new(10.0, 0.0, 0.0))), 1.0, 0.0);
         bb.observe_sight(None, 1.0, 1.0 / 60.0);
         assert_eq!(
             bb.foe,
-            Some(2),
+            Some(Foe::Player(2)),
             "the foe is not cleared just because it is out of sight"
         );
         assert_eq!(
@@ -1533,15 +1535,15 @@ mod tests {
     fn the_puppet_steers_towards_the_last_seen_position_once_out_of_sight() {
         let mut bb = Blackboard::default();
         let live = [Vec3::new(10.0, 0.0, 0.0)];
-        bb.observe_sight(Some((0, live[0])), 1.0, 0.0);
+        bb.observe_sight(Some((Foe::Player(0), live[0])), 1.0, 0.0);
         assert_eq!(
-            bb.steer_target(&live),
+            bb.steer_target(Some(live[0])),
             Some(live[0]),
             "seen: steers to the live position"
         );
         bb.observe_sight(None, 1.0, 1.0);
         assert_eq!(
-            bb.steer_target(&[Vec3::new(999.0, 0.0, 0.0)]),
+            bb.steer_target(Some(Vec3::new(999.0, 0.0, 0.0))),
             Some(Vec3::new(10.0, 0.0, 0.0)),
             "lost: steers to the last-seen position, not wherever the live slice now says"
         );
@@ -1550,7 +1552,7 @@ mod tests {
     #[test]
     fn the_foe_is_forgotten_only_after_the_spec_s_60_second_timeout() {
         let mut bb = Blackboard::default();
-        bb.observe_sight(Some((0, Vec3::new(10.0, 0.0, 0.0))), 1.0, 0.0);
+        bb.observe_sight(Some((Foe::Player(0), Vec3::new(10.0, 0.0, 0.0))), 1.0, 0.0);
         bb.observe_sight(None, 1.0, 0.0); // lost at t = 0
         assert!(
             !bb.should_forget(59.9),
@@ -1559,7 +1561,7 @@ mod tests {
         assert!(bb.should_forget(60.0), "the spec's own 60 s rule");
         bb.forget();
         assert_eq!(bb.foe, None);
-        assert_eq!(bb.steer_target(&[Vec3::new(10.0, 0.0, 0.0)]), None);
+        assert_eq!(bb.steer_target(Some(Vec3::new(10.0, 0.0, 0.0))), None);
         assert_eq!(bb.band, None);
         assert_eq!(bb.mover_reason, MoverReason::None);
     }
@@ -1567,16 +1569,16 @@ mod tests {
     #[test]
     fn re_seeing_the_foe_before_the_timeout_cancels_the_forget() {
         let mut bb = Blackboard::default();
-        bb.observe_sight(Some((0, Vec3::new(10.0, 0.0, 0.0))), 1.0, 0.0);
+        bb.observe_sight(Some((Foe::Player(0), Vec3::new(10.0, 0.0, 0.0))), 1.0, 0.0);
         // Seen continuously up to t = 10 (`last_seen_at` tracks the live tick, not the
         // acquisition tick), then lost.
-        bb.observe_sight(Some((0, Vec3::new(10.0, 0.0, 0.0))), 1.0, 10.0);
+        bb.observe_sight(Some((Foe::Player(0), Vec3::new(10.0, 0.0, 0.0))), 1.0, 10.0);
         bb.observe_sight(None, 1.0, 10.0 + 1.0 / 60.0);
         assert!(
             !bb.should_forget(69.9),
             "under 60 s since it was last seen (t = 10)"
         );
-        bb.observe_sight(Some((0, Vec3::new(11.0, 0.0, 0.0))), 1.0, 70.0);
+        bb.observe_sight(Some((Foe::Player(0), Vec3::new(11.0, 0.0, 0.0))), 1.0, 70.0);
         assert!(
             !bb.should_forget(200.0),
             "seen again: never forgotten while still seen"
@@ -1586,7 +1588,7 @@ mod tests {
     #[test]
     fn the_blackboard_s_band_observation_matches_the_spec_s_kept_rule() {
         let mut bb = Blackboard::default();
-        bb.observe_sight(Some((0, Vec3::new(5.0, 0.0, 0.0))), 0.5, 0.0);
+        bb.observe_sight(Some((Foe::Player(0), Vec3::new(5.0, 0.0, 0.0))), 0.5, 0.0);
         let bands = [
             Band {
                 id: BandId::Melee,
@@ -1662,7 +1664,7 @@ mod tests {
             },
         ];
         let mut bb = Blackboard::default();
-        bb.observe_sight(Some((0, Vec3::new(5.0, 0.0, 0.0))), 1.0, 0.0);
+        bb.observe_sight(Some((Foe::Player(0), Vec3::new(5.0, 0.0, 0.0))), 1.0, 0.0);
         bb.observe_band(band_lookup(&bands, 10.0), 10.0, 0.0, 0.0);
         assert_eq!(bb.mover_reason, MoverReason::Area);
         let shoot_mover = bb.mover;

@@ -1,0 +1,436 @@
+//! The foe manager at work in the world (T09-171, rules in [`crate::foe`]): who is there to be
+//! fought this tick, which foe each puppet takes, keeps and changes, and who its attacks go at.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use ss2_core::math::Vec3;
+use ss2_physics::query::SpatialQuery;
+use ss2_physics::visibility::Perception;
+use ss2_sim::EntityId;
+
+use super::{Alignment, GameplayWorld, PuppetRuntime, player_slot_of, puppet_forward};
+use crate::action_select::{ActionRng, UnitRng as _};
+use crate::foe::{self, Candidate, Foe, Rank, Request, Roster};
+use crate::projectile::{DamageTarget as _, TargetId};
+use crate::senses::{self, Looker, Ranges, Sensitivity};
+
+/// Whom a puppet's blow or shot is meant for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AttackTarget {
+    /// The player.
+    Player,
+    /// Another puppet.
+    Puppet {
+        /// Its damage target.
+        target: TargetId,
+        /// What is aimed at.
+        aim: Vec3,
+        /// Its feet.
+        position: Vec3,
+    },
+    /// Nobody: the foe is gone, or the attacker has none and is not against the player.
+    Nobody,
+}
+
+/// The character `dealer` names.
+fn foe_of(dealer: TargetId) -> Foe {
+    match dealer.0.checked_sub(1) {
+        Some(bits) => Foe::Puppet(EntityId::from_u64(bits)),
+        None => Foe::Player(0),
+    }
+}
+
+/// What the puppet looks from.
+fn looker<'a>(puppet: &PuppetRuntime, senses: &'a senses::Senses, eye: Vec3) -> Looker<'a> {
+    Looker {
+        senses,
+        ranges: puppet.brain.as_ref().map_or(Ranges::UNLIMITED, |b| Ranges {
+            active: b.def.active_range,
+            sense: b.def.sense_range,
+        }),
+        position: puppet.position,
+        eye,
+        forward: puppet_forward(puppet),
+        own_collider: puppet.collider_id(),
+    }
+}
+
+/// Whether nothing but characters stands between the puppet's eyes and `target`.
+pub(super) fn clear_of_walls<S: SpatialQuery>(
+    puppet: &PuppetRuntime,
+    perception: &Perception,
+    physics: &S,
+    eye: Vec3,
+    target: Vec3,
+) -> bool {
+    let senses = puppet.senses;
+    senses::can_see(&looker(puppet, &senses, eye), perception, physics, target)
+}
+
+/// Ask the foe manager for `candidate` (`AssignFoe`); `true` when it is the new foe.
+fn assign(puppet: &mut PuppetRuntime, candidate: &Candidate, rank: Rank, now: f32) -> bool {
+    let request = Request {
+        foe: candidate.foe,
+        rank,
+        evil: puppet.alignment == Alignment::Evil,
+        allow_player: puppet.actions.foe.allow_player,
+        allow_non_player: puppet.actions.foe.allow_non_player,
+        now,
+    };
+    if !puppet.foes.assign(puppet.blackboard.foe, request) {
+        return false;
+    }
+    let health = puppet.blackboard.health_ratio;
+    puppet
+        .blackboard
+        .observe_sight(Some((candidate.foe, candidate.eye)), health, now);
+    true
+}
+
+/// The nearest character of `roster` the puppet may fight that `wanted` accepts.
+fn nearest<'a>(
+    puppet: &PuppetRuntime,
+    roster: &'a Roster,
+    wanted: impl Fn(&Candidate) -> bool,
+) -> Option<(&'a Candidate, f32)> {
+    let me = Foe::Puppet(puppet.entity);
+    roster
+        .enemies(me, puppet.alignment, &puppet.kind)
+        .filter(|c| wanted(c))
+        .map(|c| (c, c.position.distance(puppet.position)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// `SwitchToClosestPlayer`.
+fn switch_to_closest_player(puppet: &mut PuppetRuntime, roster: &Roster, now: f32) -> bool {
+    let Some((player, _)) = nearest(puppet, roster, |c| c.foe.is_player()) else {
+        return false;
+    };
+    assign(puppet, player, Rank::Always, now)
+}
+
+/// Whether the behaviour changes foes by itself (`fad_fAutoChangeFoeChance` above zero).
+fn auto_change_chance(puppet: &PuppetRuntime) -> f32 {
+    puppet
+        .brain
+        .as_ref()
+        .map_or(0.0, |b| b.def.auto_change_foe_chance)
+}
+
+/// One look of the foe manager: damage taken and screams heard are turned into foes, a foe
+/// held is kept, changed or lost, and without one the next candidate is looked at. Answers the
+/// foe **seen** now: who, where, and whether a clear line reaches it.
+pub(super) fn choose_foe<S: SpatialQuery>(
+    puppet: &mut PuppetRuntime,
+    roster: &Roster,
+    perception: &Perception,
+    physics: &S,
+    eye: Vec3,
+    now: f32,
+) -> Option<(Foe, Vec3, bool)> {
+    let heard = puppet.blackboard.heard_foe.take();
+    if std::mem::take(&mut puppet.just_spawned) {
+        // The first look comes a step after the birth: the script that made the puppet has
+        // had its say by then (`macDisablePlayerFoes` on `SpawneeAvailable`).
+        return None;
+    }
+    let damaged_by = puppet.damaged_by.take();
+    if puppet.script.ai_disabled
+        || puppet.script.deaf
+        || now < puppet.actions.foe.search_blocked_until
+    {
+        return None;
+    }
+    let me = Foe::Puppet(puppet.entity);
+    // The foe died.
+    if let Some(held @ Foe::Puppet(_)) = puppet.blackboard.foe
+        && roster.get(held).is_none()
+    {
+        if roster
+            .enemies(me, puppet.alignment, &puppet.kind)
+            .next()
+            .is_some()
+        {
+            puppet.blackboard.forget();
+        } else {
+            // `AllFoesDied`; the foe is dropped when the moment is raised.
+            puppet.moments.foes_died();
+            return None;
+        }
+    }
+    let senses = puppet.senses;
+    // `OnBrainDamaged`.
+    if senses.sensitivity.raw() > 1
+        && let Some(by) = damaged_by.and_then(|d| roster.get(foe_of(d)))
+        && foe::may_be_enemies(me, puppet.alignment, &puppet.kind, by, true)
+    {
+        assign(puppet, by, Rank::Damaged, now);
+    }
+    // A scream.
+    if puppet.blackboard.foe.is_none()
+        && let Some(about) = heard.and_then(|f| roster.get(f))
+        && foe::may_be_enemies(me, puppet.alignment, &puppet.kind, about, false)
+    {
+        let rank = if senses.sensitivity == Sensitivity::HearThroughWalls {
+            Rank::Heard
+        } else {
+            Rank::Seen
+        };
+        if assign(puppet, about, rank, now) {
+            return Some((about.foe, about.eye, false));
+        }
+    }
+    let evil = puppet.alignment == Alignment::Evil;
+    let steady = auto_change_chance(puppet) <= 0.0;
+    let last_was_other = puppet.foes.last_was_player == Some(false);
+    if puppet.blackboard.foe.is_none() {
+        if !(evil && steady && last_was_other && switch_to_closest_player(puppet, roster, now)) {
+            let candidate = foe::next_candidate(
+                roster,
+                me,
+                puppet.alignment,
+                &puppet.kind,
+                puppet.foes.last_tested,
+                crate::enemy_attacks::deterministic_unit(puppet.entity),
+            )?;
+            if !senses.sensitivity.looks_for_foe() {
+                return None;
+            }
+            puppet.foes.last_tested = Some(candidate.foe);
+            let sight = senses::look_for_foe(
+                &looker(puppet, &senses, eye),
+                perception,
+                physics,
+                &[candidate.eye],
+            )?;
+            let rank = if sight.line_of_sight || senses.sensitivity == Sensitivity::SeeThroughWalls
+            {
+                Rank::Seen
+            } else {
+                Rank::Sensed
+            };
+            return assign(puppet, candidate, rank, now).then_some((
+                candidate.foe,
+                candidate.eye,
+                sight.line_of_sight,
+            ));
+        }
+    } else {
+        if evil
+            && !puppet.script.boss
+            && steady
+            && last_was_other
+            && now - puppet.blackboard.foe_assigned_at > foe::PLAYER_SWITCH_SECONDS
+        {
+            switch_to_closest_player(puppet, roster, now);
+        }
+        // A possible foe inside the threat range takes over.
+        let threat = puppet.brain.as_ref().map_or(0.0, |b| b.def.threat_range);
+        if let Some((near, distance)) = nearest(puppet, roster, |_| true)
+            && distance < threat
+        {
+            assign(puppet, near, Rank::Near, now);
+        }
+    }
+    // Tracking: can the foe still be seen?
+    let held = roster.get(puppet.blackboard.foe?)?;
+    let sight = senses::track_foe(
+        &looker(puppet, &senses, eye),
+        perception,
+        physics,
+        0,
+        held.eye,
+    )?;
+    Some((held.foe, held.eye, sight.line_of_sight))
+}
+
+/// `TrySwitchingToAnotherFoe`, with the behaviour's chance, after an attack of the puppet ended:
+/// the nearest other foe in a clear line, not much farther than the one held.
+pub(super) fn try_other_foe<S: SpatialQuery>(
+    puppet: &mut PuppetRuntime,
+    roster: &Roster,
+    perception: &Perception,
+    physics: &S,
+    eye: Vec3,
+    now: f32,
+) {
+    let chance = auto_change_chance(puppet);
+    if chance <= 0.0 {
+        return;
+    }
+    let Some(held) = puppet.blackboard.foe.and_then(|f| roster.get(f)) else {
+        return;
+    };
+    let reach = held.position.distance(puppet.position) * foe::SWITCH_REACH;
+    let draw = puppet
+        .blackboard
+        .action_rng
+        .get_or_insert_with(|| ActionRng::for_key(puppet.entity.to_u64()))
+        .next_unit();
+    if draw >= chance {
+        return;
+    }
+    let me = Foe::Puppet(puppet.entity);
+    let mut others: Vec<(f32, &Candidate)> = roster
+        .enemies(me, puppet.alignment, &puppet.kind)
+        .filter(|c| c.foe != held.foe)
+        .map(|c| (c.position.distance(puppet.position), c))
+        .filter(|(d, _)| *d <= reach)
+        .collect();
+    others.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let senses = puppet.senses;
+    let seen = others
+        .into_iter()
+        .find(|(_, c)| senses::can_see(&looker(puppet, &senses, eye), perception, physics, c.eye));
+    if let Some((_, other)) = seen {
+        assign(puppet, other, Rank::Always, now);
+    }
+}
+
+/// Add a puppet to the world, and tell everybody whose hits are not an evil character's
+/// ([`PuppetRuntime::friends`]).
+pub(super) fn insert_puppet(
+    friends: &mut Arc<BTreeSet<TargetId>>,
+    puppets: &mut BTreeMap<EntityId, PuppetRuntime>,
+    id: EntityId,
+    mut puppet: PuppetRuntime,
+) {
+    if puppet.alignment != Alignment::Evil {
+        Arc::make_mut(friends).insert(puppet.target_id());
+        for other in puppets.values_mut() {
+            other.friends = friends.clone();
+        }
+    }
+    puppet.friends = friends.clone();
+    puppets.insert(id, puppet);
+}
+
+impl GameplayWorld {
+    /// Everybody who can be fought this tick: the players at `players`, then the puppets.
+    pub(super) fn foe_roster(&self, players: &[Vec3], eye_height: f32) -> Roster {
+        let ridden = self.player_ridden();
+        let players = players.iter().enumerate().map(|(i, &at)| Candidate {
+            foe: Foe::Player(i),
+            eye: at,
+            position: at,
+            alignment: Alignment::Good,
+            kind: foe::Kind::default(),
+        });
+        let puppets = self
+            .puppets
+            .values()
+            .filter(|p| p.present() && !ridden.contains(&p.entity))
+            .map(|p| Candidate {
+                foe: Foe::Puppet(p.entity),
+                eye: p.eye_point(eye_height),
+                position: p.position,
+                alignment: p.alignment,
+                kind: p.kind.clone(),
+            });
+        Roster::new(players.chain(puppets).collect())
+    }
+
+    /// Whom the attacks of `attacker` are meant for now.
+    #[must_use]
+    pub fn attack_target(&self, attacker: EntityId) -> AttackTarget {
+        let Some(puppet) = self.puppet(attacker) else {
+            return AttackTarget::Nobody;
+        };
+        match puppet.blackboard.foe {
+            Some(Foe::Puppet(id)) => {
+                self.puppet(id)
+                    .map_or(AttackTarget::Nobody, |foe| AttackTarget::Puppet {
+                        target: foe.target_id(),
+                        aim: if foe.body.is_some() {
+                            foe.shoot_target()
+                        } else {
+                            foe.position + Vec3::Y * ((foe.hull.bottom + foe.hull.top) * 0.5)
+                        },
+                        position: foe.position,
+                    })
+            }
+            Some(Foe::Player(_)) => AttackTarget::Player,
+            None if senses::can_be_enemy_to_alignment(puppet.alignment, Alignment::Good) => {
+                AttackTarget::Player
+            }
+            None => AttackTarget::Nobody,
+        }
+    }
+
+    /// Hurt the puppet whose damage target is `target`.
+    pub(crate) fn hurt_target(&mut self, target: TargetId, hit: crate::projectile::DamageHit) {
+        if let Some(puppet) = self
+            .puppets
+            .values_mut()
+            .find(|p| p.present() && p.target_id() == target)
+        {
+            puppet.receive_damage(hit);
+        }
+    }
+
+    /// The script commands of the foe manager: `macDisablePlayerFoes`,
+    /// `macDisableNonPlayerFoes` (their argument is `TRUE` when left out) and `HuntFoe`.
+    pub(super) fn foe_action(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+        args: &[crate::macros::MacroValue],
+    ) -> Option<crate::macros::ActionOutcome> {
+        use crate::macros::{ActionOutcome, MacroValue};
+        let disable = args
+            .first()
+            .and_then(MacroValue::number)
+            .is_none_or(|v| v != 0.0);
+        let hunted = match name {
+            "macDisablePlayerFoes" | "macDisableNonPlayerFoes" => None,
+            "HuntFoe" => {
+                let id = args.first().and_then(MacroValue::entity)?;
+                Some(match player_slot_of(id) {
+                    Some(slot) => Candidate {
+                        foe: Foe::Player(slot as usize),
+                        eye: self.entity_position(id).unwrap_or(Vec3::ZERO),
+                        position: self.entity_position(id).unwrap_or(Vec3::ZERO),
+                        alignment: Alignment::Good,
+                        kind: foe::Kind::default(),
+                    },
+                    None => {
+                        let p = self.puppet(id)?;
+                        Candidate {
+                            foe: Foe::Puppet(id),
+                            eye: p.eye_point(crate::ai::AiProfile::default().eye_height),
+                            position: p.position,
+                            alignment: p.alignment,
+                            kind: p.kind.clone(),
+                        }
+                    }
+                })
+            }
+            _ => return None,
+        };
+        let now = self.ai_time;
+        let mut any = false;
+        for &id in targets {
+            let Some(puppet) = self.puppets.get_mut(&id) else {
+                continue;
+            };
+            any = true;
+            match (name, &hunted) {
+                ("macDisablePlayerFoes", _) => puppet.actions.foe.allow_player = !disable,
+                ("macDisableNonPlayerFoes", _) => puppet.actions.foe.allow_non_player = !disable,
+                (_, Some(prey)) => {
+                    let me = Foe::Puppet(id);
+                    if foe::may_be_enemies(me, puppet.alignment, &puppet.kind, prey, false) {
+                        assign(puppet, prey, Rank::Hunting, now);
+                    }
+                }
+                _ => {}
+            }
+        }
+        any.then_some(ActionOutcome::Done)
+    }
+}
+
+#[cfg(test)]
+#[path = "entities_foes_tests.rs"]
+mod tests;
