@@ -7,8 +7,8 @@ use std::sync::Arc;
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::controller::WalkConfig;
 use ss2_render::{
-    CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile, MeshHandle, Renderer,
-    SkinnedDraw, SkyBatch, TextureHandle, WorldBatch,
+    CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile, LayerTexture,
+    LayeredBatch, MeshHandle, Renderer, SkinnedDraw, SkyBatch, TextureHandle, WorldBatch,
 };
 use ss2_render_api::scene_data::{AlphaMode, MaterialData, TextureData};
 use ss2_render_api::skinning::attachment_transform;
@@ -186,6 +186,8 @@ pub(crate) struct UploadReport {
     pub mover_parts: usize,
     /// Ground crumbs (grass tufts, pebbles) handed to the renderer, over every field (T04-064).
     pub crumbs: usize,
+    /// Model parts drawn as layered ground (T04-065).
+    pub layered: usize,
 }
 
 /// One part of one attachment's held model, uploaded once (T04-046): the mesh and material stay fixed; only the
@@ -290,12 +292,48 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
     }
     report.lightmapped = lit.iter().map(Vec::len).sum();
     let mut batches = Vec::new();
+    let mut layered = Vec::new();
     for ((model, shared), lit) in scene.models.iter().zip(&shared).zip(&lit) {
         if shared.is_empty() && lit.is_empty() {
             continue;
         }
         for part in &model.parts {
             let material = scene.materials[part.material as usize];
+            // T04-065: a layered ground goes to its own pass, with its mask coordinates.
+            if let (Some(look), Some(mask_uvs)) = (material.layered, &part.mask_uvs) {
+                let mesh = renderer
+                    .create_layered_mesh(&part.mesh, mask_uvs)
+                    .map_err(|e| e.to_string())?;
+                report.meshes += 1;
+                report.layered += 1;
+                let texture = |l: ss2_render_api::scene_data::MaterialLayer| LayerTexture {
+                    texture: textures[l.texture as usize],
+                    colour: l.colour,
+                    uv: l.uv,
+                };
+                let batch = |instances: Vec<Mat4>, lightmap: Option<TextureHandle>| LayeredBatch {
+                    mesh,
+                    mask: LayerTexture {
+                        texture: textures[look.mask as usize],
+                        colour: [0.5; 4],
+                        uv: look.mask_uv,
+                    },
+                    layers: look.layers.map(|l| l.map(texture)),
+                    shades: look.shades.map(|l| l.map(texture)),
+                    instances,
+                    lightmap,
+                };
+                if !shared.is_empty() {
+                    report.instances += shared.len();
+                    layered.push(batch(shared.clone(), None));
+                }
+                let lightmap_uvs = part.mesh.lightmap_uvs.is_some();
+                for (matrix, lightmap) in lit {
+                    report.instances += 1;
+                    layered.push(batch(vec![*matrix], lightmap_uvs.then_some(*lightmap)));
+                }
+                continue;
+            }
             let mesh = renderer
                 .create_mesh(&part.mesh)
                 .map_err(|e| e.to_string())?;
@@ -339,6 +377,7 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
     });
     report.sky = sky.is_some();
     renderer.set_sky(sky).map_err(|e| e.to_string())?;
+    renderer.set_layered(layered).map_err(|e| e.to_string())?;
     report.crumbs = upload_crumbs(renderer, scene, &textures)?;
     Ok(WorldUpload {
         report,
@@ -1128,6 +1167,7 @@ mod tests {
             base_texture: None,
             alpha: AlphaMode::Blend,
             double_sided: true,
+            layered: None,
         };
         assert_eq!(alpha_cutoff(&pane), Some(-1.0));
         let textured = MaterialData {

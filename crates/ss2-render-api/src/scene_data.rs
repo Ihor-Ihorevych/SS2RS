@@ -205,6 +205,39 @@ pub struct MaterialData {
     pub alpha: AlphaMode,
     /// Draw both faces.
     pub double_sided: bool,
+    /// A ground painted from layers through a blend mask (RFC 0013 amendment 15, T04-065); `None` for a plain
+    /// material. `base_texture` is then its first layer, for whoever draws only one texture.
+    pub layered: Option<LayeredMaterial>,
+}
+
+/// One texture of a [`LayeredMaterial`]: what it is, its colour and how it is tiled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaterialLayer {
+    /// Index into the owner's texture list.
+    pub texture: u32,
+    /// The colour as the game stores it (sRGB-encoded RGBA, 0 to 1); the game doubles its RGB, so 0.5 leaves the
+    /// texture as it is. A shade layer ignores it.
+    pub colour: [f32; 4],
+    /// The tiling: the texture coordinate is `uv * [0, 1] + [2, 3]`.
+    pub uv: [f32; 4],
+}
+
+/// A ground painted from up to five layers through a blend mask, then darkened by up to two shade textures (the
+/// game's terrain material, RFC 0013 amendment 15).
+///
+/// The colour is the first layer; each next layer is laid over it by its own alpha times one channel of the mask
+/// (the second layer by the mask's alpha, the third by its blue, the fourth by its green, the fifth by its red). The
+/// layers use the mesh's texture coordinates; the mask uses its own (the mesh part's second set).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayeredMaterial {
+    /// The blend mask; its colour channels are weights, not colours.
+    pub mask: u32,
+    /// The mask's tiling, as [`MaterialLayer::uv`].
+    pub mask_uv: [f32; 4],
+    /// The layers in order; the first is the bottom one, a missing one is skipped.
+    pub layers: [Option<MaterialLayer>; 5],
+    /// The shade textures: the result is multiplied by twice each of them.
+    pub shades: [Option<MaterialLayer>; 2],
 }
 
 impl MaterialData {
@@ -214,6 +247,7 @@ impl MaterialData {
         base_texture: None,
         alpha: AlphaMode::Opaque,
         double_sided: true,
+        layered: None,
     };
 
     /// Check that colours and the cutoff are finite and in range.
@@ -230,7 +264,32 @@ impl MaterialData {
         {
             return bad(format!("alpha cutoff {cutoff}"));
         }
+        if let Some(l) = &self.layered {
+            let finite = l.mask_uv.iter().all(|c| c.is_finite())
+                && l.layers
+                    .iter()
+                    .chain(&l.shades)
+                    .flatten()
+                    .all(|x| x.colour.iter().chain(&x.uv).all(|c| c.is_finite()));
+            if !finite {
+                return bad(format!("layers {l:?}"));
+            }
+        }
         Ok(())
+    }
+
+    /// Every texture the material names: the base texture, then a layered material's mask, layers and shades.
+    pub fn textures(&self) -> impl Iterator<Item = u32> + '_ {
+        let layered = self.layered.iter().flat_map(|l| {
+            std::iter::once(l.mask).chain(
+                l.layers
+                    .iter()
+                    .chain(&l.shades)
+                    .flatten()
+                    .map(|x| x.texture),
+            )
+        });
+        self.base_texture.into_iter().chain(layered)
     }
 }
 

@@ -538,6 +538,32 @@ The grass tufts and pebbles a crumbs entity scatters over a model (`docs/re/proj
 
 All additions; nothing existing changes.
 
+### Amendment 15: layered ground (T04-065)
+
+The game's terrain material paints a ground from up to five tiled layers through a blend mask (`mtr.md`,
+`CTerrainShaderArgs`). Drawing only the first layer, untiled, made the ground a blur.
+
+- `ss2_render_api::scene_data::MaterialData::layered: Option<LayeredMaterial>`. A `LayeredMaterial` has the mask
+  texture and its tiling, up to five `MaterialLayer`s and up to two shade layers. A `MaterialLayer` has a texture
+  index, the colour as stored (sRGB-encoded, doubled by the game) and a tiling (`uv * scale + offset`).
+  `MaterialData::textures()` lists every texture a material names; `validate` checks the layered numbers.
+  `base_texture` stays the first layer, so a consumer that draws one texture still draws something sensible.
+- `ss2_world::scene::ModelPart::mask_uvs: Option<Vec<[f32; 2]>>`: the mask's coordinates, one per vertex, for a
+  part whose material is layered (the mesh's own UVs are the layers'). `LevelScene::validate` checks the count and
+  every texture index of every material.
+- `ss2_render::Renderer::create_layered_mesh(&MeshData, &[[f32; 2]])` uploads a mesh with mask coordinates, and
+  `Renderer::set_layered(Vec<LayeredBatch>)` replaces what the layered pass draws. A `LayeredBatch` has a mesh,
+  the mask, the layers and the shades as `LayerTexture`s (texture handle, colour, tiling), instances and an
+  optional lightmap.
+- The world pass draws the layered batches after the static ones:
+  - each layer is laid over the ones below by its alpha times one mask channel: alpha, blue, green, red for the
+    second to the fifth;
+  - the shades multiply the result, the lightmap standing in for the second shade;
+  - all of it is worked in the stored values with the game's doubling, then made linear. There is no other light.
+- `Renderer::clear_world` drops the batches.
+
+The new members are additions; every `MaterialData` and `ModelPart` literal gains a `None`.
+
 ## Alternatives considered
 
 - **Feed the RFC 0002 `RenderWorld` contract directly.** It refers to models by `ModelId` through a resource

@@ -96,6 +96,17 @@
 //! (none measured so far ties for an animated model); every placement of such a model gets the model's one
 //! stage-3 stream instead.
 //!
+//! ## Layered ground
+//!
+//! A terrain material (`CTerrainShaderArgs`, `mtr.md`) is not one texture: `.1` is a **blend mask** over its own UV
+//! map (`.2`; tiling `.3`, `.4` stretch and `.5`, `.6` offset), the groups `.10` to `.50` are up to five layers
+//! (texture, UV map, stretch, offset and the colour in the group's seventh member) and `.60`, `.70` two shade
+//! textures (T04-065). Drawing only the first layer, untiled, is what made the ground a blur. Such a material
+//! keeps the first layer as its base texture and gets a [`LayeredMaterial`]; the parts drawn with it carry the
+//! mask's coordinates in [`ModelPart::mask_uvs`]. The layers use the mesh's coordinates (the first layer's UV
+//! map; in the retail terrains every layer names the same one). How the layers combine is the renderer's matter
+//! (RFC 0013 amendment 15).
+//!
 //! ## Sky
 //!
 //! The world's sky entity (`environment.md`, "Sky", read by [`ss2_format_wld::Sky`]) becomes
@@ -257,7 +268,8 @@ use ss2_format_tex::{PixelFormat, Texture, WRAP_CLAMP};
 use ss2_format_wld::{Bloom, Haze, Marker, ModelRef, Sky, SkyFace, World};
 use ss2_render_api::Transform;
 use ss2_render_api::scene_data::{
-    AlphaMode, CubeFace, MaterialData, MeshData, MeshVertex, TexelFormat, TextureData,
+    AlphaMode, CubeFace, LayeredMaterial, MaterialData, MaterialLayer, MeshData, MeshVertex,
+    TexelFormat, TextureData,
 };
 use ss2_render_api::skinning::{BoneTransform, SkeletonData};
 use ss2_vfs::{Vfs, VfsPath};
@@ -1167,7 +1179,8 @@ fn index_u32(n: usize) -> u32 {
 }
 
 /// A material's identity for de-duplication: texture, alpha mode and colour, as bits.
-type MaterialKey = (Option<u32>, u8, u32, [u32; 4], bool);
+/// The last member tells layered materials apart (their debug text: every number in it is exact).
+type MaterialKey = (Option<u32>, u8, u32, [u32; 4], bool, String);
 
 fn material_key(m: &MaterialData) -> MaterialKey {
     let (kind, cutoff) = match m.alpha {
@@ -1181,6 +1194,7 @@ fn material_key(m: &MaterialData) -> MaterialKey {
         cutoff,
         m.base_color.map(f32::to_bits),
         m.double_sided,
+        m.layered.map(|l| format!("{l:?}")).unwrap_or_default(),
     )
 }
 
@@ -1434,6 +1448,7 @@ impl Loader<'_> {
                     out.push(ModelPart {
                         mesh,
                         material: part.material,
+                        mask_uvs: None,
                     });
                 }
             }
@@ -1885,14 +1900,21 @@ impl Loader<'_> {
     ) -> (Vec<ModelPart>, Vec<String>) {
         let mut parts: Vec<ModelPart> = Vec::new();
         let mut part_of: BTreeMap<u32, usize> = BTreeMap::new();
-        let mut add = |parts: &mut Vec<ModelPart>, material, surface, uv_map| {
+        let mut add = |parts: &mut Vec<ModelPart>, material, surface, uv_map, mask_map| {
             let i = *part_of.entry(material).or_insert_with(|| {
                 parts.push(ModelPart {
                     mesh: MeshData::default(),
                     material,
+                    mask_uvs: None,
                 });
                 parts.len() - 1
             });
+            // A layered material's mask has its own coordinates (T04-065); every surface of the part shares the
+            // material, so they stay in step with the vertices.
+            if let Some(map) = mask_map {
+                let uvs = parts[i].mask_uvs.get_or_insert_with(Vec::new);
+                append_uv_stream(uvs, surface, Some(map));
+            }
             append_surface(&mut parts[i].mesh, surface, uv_map, lightmap_stream);
         };
         for (surface, material) in surfaces.iter().zip(materials) {
@@ -1905,12 +1927,15 @@ impl Loader<'_> {
                     .and_then(|m| m.base_color_texture())
                     .is_some()
             {
+                let mask_map = material.as_ref().and_then(mask_uv_map);
                 let (material, uv_map) = self.material(material.as_ref());
-                add(&mut parts, material, surface, uv_map);
+                let mask_map =
+                    mask_map.filter(|_| self.materials[material as usize].layered.is_some());
+                add(&mut parts, material, surface, uv_map, mask_map);
             }
             if glass {
                 let material = self.intern(GLASS);
-                add(&mut parts, material, surface, None);
+                add(&mut parts, material, surface, None, None);
             }
         }
         let mut kept = Vec::with_capacity(parts.len());
@@ -2047,6 +2072,9 @@ impl Loader<'_> {
                     None
                 }
             });
+        let layered = (config.args_class == "CTerrainShaderArgs")
+            .then(|| self.layered(config))
+            .flatten();
         let data = MaterialData {
             base_color: if texture.is_some() {
                 [1.0; 4]
@@ -2056,8 +2084,54 @@ impl Loader<'_> {
             base_texture: texture,
             alpha: alpha_of(config),
             double_sided: true,
+            layered,
         };
         (self.intern(data), uv_map)
+    }
+
+    /// A terrain config as a layered material (module docs, "Layered ground"); `None` without a mask texture or
+    /// without any layer.
+    fn layered(&mut self, config: &ShaderConfig) -> Option<LayeredMaterial> {
+        let float = |member: u32, default: f32| match config.param(member) {
+            Some(Param::Float(v)) if v.is_finite() => *v,
+            _ => default,
+        };
+        let mut texture = |member: u32| match config.param(member) {
+            Some(Param::Texture(TextureRef::External(raw))) => match VfsPath::new(raw) {
+                Ok(p) => Some(self.texture_id(p)),
+                Err(e) => {
+                    self.skip(format!("texture `{raw}`: {e}"));
+                    None
+                }
+            },
+            _ => None,
+        };
+        let mask = texture(1)?;
+        let mut layer = |group: u32| {
+            let texture = texture(group)?;
+            let colour = match config.param(group + 6) {
+                Some(Param::Color(c)) => [16, 8, 0, 24].map(|s| ((c >> s) & 0xFF) as f32 / 255.0),
+                _ => [0.5, 0.5, 0.5, 1.0],
+            };
+            Some(MaterialLayer {
+                texture,
+                colour,
+                uv: [
+                    float(group + 2, 1.0),
+                    float(group + 3, 1.0),
+                    float(group + 4, 0.0),
+                    float(group + 5, 0.0),
+                ],
+            })
+        };
+        let layers = [10, 20, 30, 40, 50].map(&mut layer);
+        let shades = [60, 70].map(&mut layer);
+        layers.iter().any(Option::is_some).then(|| LayeredMaterial {
+            mask,
+            mask_uv: [float(3, 1.0), float(4, 1.0), float(5, 0.0), float(6, 0.0)],
+            layers,
+            shades,
+        })
     }
 
     fn intern(&mut self, data: MaterialData) -> u32 {
@@ -2115,6 +2189,7 @@ const GLASS: MaterialData = MaterialData {
     base_texture: None,
     alpha: AlphaMode::Blend,
     double_sided: true,
+    layered: None,
 };
 
 /// Whether a preset refracts on PC and is not water: rivers and pools refract too, and their
@@ -2166,6 +2241,31 @@ fn material_uv_ids(material: &Material) -> Vec<u32> {
             })
         })
         .collect()
+}
+
+/// The UV map id of a material's terrain mask on PC (`mtr.md`: `CTerrainShaderArgs.2`), if it has one.
+fn mask_uv_map(material: &Material) -> Option<u32> {
+    material
+        .configs
+        .iter()
+        .filter(|c| c.platform_mask & 0x1 != 0 && c.args_class == "CTerrainShaderArgs")
+        .find_map(|c| c.uv_map_of(1))
+}
+
+/// Append one surface's texture coordinates from the stream with map id `uv_map` (else the first) to `uvs`, one per
+/// vertex (zero where the stream is missing or not finite).
+fn append_uv_stream(uvs: &mut Vec<[f32; 2]>, surface: &Surface, uv_map: Option<u32>) {
+    let stream = uv_map
+        .and_then(|id| surface.uv_map_ids.iter().position(|m| *m == id))
+        .filter(|i| *i < surface.uv_sets.len())
+        .unwrap_or(0);
+    let set = surface.uv_sets.get(stream);
+    uvs.extend((0..surface.positions.len()).map(|i| {
+        set.and_then(|u| u.get(i))
+            .copied()
+            .filter(|u| u.iter().all(|c| c.is_finite()))
+            .unwrap_or([0.0, 0.0])
+    }));
 }
 
 /// Append one surface's triangles to `mesh`, taking the UV stream with map id `uv_map` (else the

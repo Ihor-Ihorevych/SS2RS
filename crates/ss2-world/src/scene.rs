@@ -32,6 +32,9 @@ pub struct ModelPart {
     pub mesh: MeshData,
     /// Index into [`LevelScene::materials`].
     pub material: u32,
+    /// The second texture coordinates of each vertex (as many as the mesh's vertices), for a part whose material is
+    /// layered: the blend mask's (RFC 0013 amendment 15); `None` for the others.
+    pub mask_uvs: Option<Vec<[f32; 2]>>,
 }
 
 /// Triangles that collide, in the model's own space.
@@ -851,9 +854,7 @@ impl LevelScene {
         }
         for (i, m) in self.materials.iter().enumerate() {
             m.validate().map_err(|e| wrap(format!("material {i}"), e))?;
-            if let Some(t) = m.base_texture
-                && t as usize >= self.textures.len()
-            {
+            if let Some(t) = m.textures().find(|t| *t as usize >= self.textures.len()) {
                 return bad(format!(
                     "material {i} names texture {t} of {}",
                     self.textures.len()
@@ -865,6 +866,17 @@ impl LevelScene {
                 part.mesh
                     .validate()
                     .map_err(|e| wrap(format!("model {i} ({}) part {j}", model.name), e))?;
+                if let Some(uvs) = &part.mask_uvs
+                    && (uvs.len() != part.mesh.vertices.len()
+                        || !uvs.iter().flatten().all(|c| c.is_finite()))
+                {
+                    return bad(format!(
+                        "model {i} ({}) part {j} has {} mask coordinates for {} vertices or one is not finite",
+                        model.name,
+                        uvs.len(),
+                        part.mesh.vertices.len()
+                    ));
+                }
                 if part.material as usize >= self.materials.len() {
                     return bad(format!(
                         "model {i} ({}) part {j} names material {} of {}",
@@ -1270,6 +1282,7 @@ impl LevelScene {
                         lightmap_uvs,
                     },
                     material: 0,
+                    mask_uvs: None,
                 }],
                 collision: Some(collision),
             }],
@@ -1278,6 +1291,7 @@ impl LevelScene {
                 base_texture: Some(0),
                 alpha: AlphaMode::Opaque,
                 double_sided: false,
+                layered: None,
             }],
             textures: std::iter::once(checker_texture())
                 .chain(CubeFace::ALL.map(test_sky_face))
@@ -1423,6 +1437,7 @@ pub fn test_skinned_bar_with_attachment() -> SkinnedModelData {
                     lightmap_uvs: None,
                 },
                 material: 0,
+                mask_uvs: None,
             }],
             collision: None,
         }),
