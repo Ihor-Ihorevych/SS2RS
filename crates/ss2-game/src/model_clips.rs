@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use ss2_format_ans::AnimSet;
 use ss2_format_ep::EntityParams;
-use ss2_format_mat::{AnimationScheme, SchemeRef};
+use ss2_format_mat::{AnimationScheme, MovingAnimationScheme, SchemeRef};
 use ss2_format_mdl::{AnimSetSource, Model};
 use ss2_vfs::{Vfs, VfsPath};
 
@@ -192,6 +192,8 @@ pub struct ModelClips {
     clips: Vec<Clip>,
     /// The scheme chain, the model's own scheme first, then its bases.
     schemes: Vec<AnimationScheme>,
+    /// The moving-animation scheme chain ([`crate::moving_anim`]), the model's own first.
+    moving: Vec<MovingAnimationScheme>,
 }
 
 /// External animation sets already read, by path: each one's clip names and lengths.
@@ -312,7 +314,18 @@ impl ModelClips {
                 Vec::new()
             }
         };
-        Ok(Self { clips, schemes })
+        let moving = match MovingAnimationScheme::of_model(&bytes) {
+            Ok(root) => moving_chain(vfs, root),
+            Err(why) => {
+                tracing::warn!("{model_path}: moving-animation scheme: {why}");
+                Vec::new()
+            }
+        };
+        Ok(Self {
+            clips,
+            schemes,
+            moving,
+        })
     }
 
     /// The length of the clip called `name` (exact, else ignoring ASCII case) and the clip's own
@@ -349,6 +362,7 @@ impl ModelClips {
                 .map(|(name, seconds)| Clip::plain(name, seconds))
                 .collect(),
             schemes: Vec::new(),
+            moving: Vec::new(),
         }
     }
 
@@ -358,7 +372,21 @@ impl ModelClips {
         Self {
             clips: clips.into_iter().collect(),
             schemes: Vec::new(),
+            moving: Vec::new(),
         }
+    }
+
+    /// The model with these moving-animation schemes (tests and callers that read them already).
+    #[must_use]
+    pub fn with_moving_schemes(mut self, moving: Vec<MovingAnimationScheme>) -> Self {
+        self.moving = moving;
+        self
+    }
+
+    /// The moving-animation schemes, the model's own first; empty when it has none.
+    #[must_use]
+    pub fn moving_schemes(&self) -> &[MovingAnimationScheme] {
+        &self.moving
     }
 
     /// How many clips the model has.
@@ -431,6 +459,37 @@ impl ModelClips {
             blasts: found.map_or_else(Vec::new, |(c, _)| c.blasts.clone()),
         }
     }
+}
+
+/// The moving-animation scheme chain from `root`, bases read through `vfs`.
+fn moving_chain(
+    vfs: &dyn Vfs,
+    root: SchemeRef<MovingAnimationScheme>,
+) -> Vec<MovingAnimationScheme> {
+    let mut chain = Vec::new();
+    let mut next = root;
+    while chain.len() < MAX_BASES {
+        let scheme = match next {
+            SchemeRef::None => break,
+            SchemeRef::Embedded(s) => *s,
+            SchemeRef::External(path) => {
+                let loaded = VfsPath::new(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|p| vfs.read(&p).map_err(|e| e.to_string()))
+                    .and_then(|b| MovingAnimationScheme::from_bytes(&b).map_err(|e| e.to_string()));
+                match loaded {
+                    Ok(s) => s,
+                    Err(why) => {
+                        tracing::warn!("moving-animation scheme {path}: {why}");
+                        break;
+                    }
+                }
+            }
+        };
+        next = scheme.base.clone();
+        chain.push(scheme);
+    }
+    chain
 }
 
 /// The scheme and its bases, nearest first.
@@ -618,6 +677,7 @@ mod tests {
         ModelClips {
             clips: clips.iter().map(|(n, s)| Clip::plain(*n, *s)).collect(),
             schemes,
+            moving: Vec::new(),
         }
     }
 

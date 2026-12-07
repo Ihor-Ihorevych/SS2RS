@@ -44,6 +44,7 @@ pub mod model_attach;
 pub mod model_clips;
 pub mod motion;
 pub mod movers;
+pub mod moving_anim;
 pub mod music;
 pub mod navigation;
 pub mod patrol;

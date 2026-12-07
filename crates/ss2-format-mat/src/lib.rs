@@ -12,7 +12,8 @@
 //! event is not found ([`SchemeRef`]). Files are returned as data: the referenced `.wav` and `.pfx`
 //! files are paths for the asset manager to load. The animation scheme (`.sca`, [`AnimationScheme`])
 //! maps the animation name a behaviour or script asks for to the model's own animations; the
-//! moving-animation scheme (`.mas`) is not specified yet.
+//! moving-animation scheme (`.mas`, [`MovingAnimationScheme`]) picks the animation of a character
+//! that stands, walks or falls.
 //!
 //! ```ignore
 //! let m = ss2_format_mat::PhysicalMaterial::from_bytes(&bytes)?;
@@ -26,6 +27,9 @@
 use ss2_assets::{AssetLoader, LoadContext};
 use ss2_core::{Error, Result};
 use ss2_meta::{Container, Decoded, MetaDeserialize, ObjectRef};
+
+mod moving;
+pub use moving::{MOVING_ANY, MovingAnimation, MovingAnimationScheme, PoseTransition};
 
 const WHAT: &str = "scheme or material file";
 /// Deepest chain of embedded base schemes followed (the real files have one level).

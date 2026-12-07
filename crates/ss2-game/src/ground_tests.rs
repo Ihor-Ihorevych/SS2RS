@@ -787,6 +787,7 @@ fn aircraft_motion() -> Motion {
             min: 90.0,
             max: 90.0,
         },
+        slow_limit: 2.5,
     };
     Motion {
         model: Model::Aircraft,

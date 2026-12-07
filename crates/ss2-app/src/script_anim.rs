@@ -275,7 +275,11 @@ fn last_key_time(anim: &SkeletalAnimation) -> f32 {
 }
 
 /// The parent-relative pose `player` gives `model` at `time`.
-fn base_pose(model: &SkinnedModelData, player: &AnimationPlayer, time: f32) -> Vec<BoneTransform> {
+pub(crate) fn base_pose(
+    model: &SkinnedModelData,
+    player: &AnimationPlayer,
+    time: f32,
+) -> Vec<BoneTransform> {
     match model.animations.get(player.animation as usize) {
         Some(a) => {
             let elapsed = time - player.start;
@@ -326,7 +330,7 @@ fn state_pose(
 }
 
 /// `pose` moved towards `other` by `factor`, every bone.
-fn mix_pose(pose: &mut [BoneTransform], other: &[BoneTransform], factor: f32) {
+pub(crate) fn mix_pose(pose: &mut [BoneTransform], other: &[BoneTransform], factor: f32) {
     if factor >= 1.0 {
         pose.copy_from_slice(other);
         return;
