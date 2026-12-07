@@ -1559,10 +1559,19 @@ impl Loader<'_> {
                         None
                     }
                 };
+                let mut stretch = child.scale;
+                if !stretch.is_finite() || stretch.abs().min_element() == 0.0 {
+                    self.skip(format!(
+                        "model `{name}`: attachment `{}`: bad stretch {stretch:?} (not stretched)",
+                        child.name
+                    ));
+                    stretch = Vec3::ONE;
+                }
                 Some(Attachment {
                     name: child.name.clone(),
                     bone,
                     offset: BoneTransform::new(child.rotation, child.translation),
+                    stretch,
                     model,
                     hidden: child.hidden,
                 })

@@ -379,10 +379,7 @@ fn prepare_attachments(
             draws.push(AttachmentDraw {
                 skinned_instance: i,
                 bone: attachment.bone,
-                offset: Mat4::from_rotation_translation(
-                    attachment.offset.rotation,
-                    attachment.offset.translation,
-                ),
+                offset: attachment.local_matrix(),
                 parts: parts.clone(),
             });
         }

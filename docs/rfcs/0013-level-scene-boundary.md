@@ -495,6 +495,15 @@ every frame on their bone's own animated palette, held rigidly (never themselves
   is not built here: there is no player character model, hand bone or weapon-selection state anywhere in
   `ss2-world`/`ss2-app` yet for an attachment to be placed on. Split off to **T04-049** (`docs/roadmap/T04-renderer.md`).
 
+### Amendment 12: the stretch of an attachment slot (T04-061)
+
+A slot also stretches what fills it (`docs/re/mdl.md`, "Attachment children", `.4.1`; `AttachmentChild::scale`, 386
+of the 1,028 slots other than 1). `ss2_world::scene::Attachment` gains `stretch: Vec3`, and
+`Attachment::local_matrix()` (offset, then stretch) is what a held model is drawn with on its bone.
+`LevelScene::validate` refuses a stretch that is not finite or has a zero axis; the loader replaces such a value with
+1 and logs a skipped line (none in the retail data, and none negative). The same matrix is
+`ss2_format_mdl::AttachmentChild::local_matrix`, which carries the stretch down to the slots of the held model.
+
 ## Alternatives considered
 
 - **Feed the RFC 0002 `RenderWorld` contract directly.** It refers to models by `ModelId` through a resource
