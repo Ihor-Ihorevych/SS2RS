@@ -43,6 +43,7 @@ use ss2_render_api::Camera;
 use ss2_sim::EntityId;
 use ss2_vfs::Vfs;
 
+use crate::door_sound::DoorAudio;
 use crate::enemy_sound::EnemyAudio;
 use crate::model_sounds::{Alternative, fire_cues};
 use crate::player_sound::PlayerAudio;
@@ -581,6 +582,8 @@ pub(crate) struct LevelAudio {
     player: PlayerAudio,
     /// What the level's scripts say (T06-030, `crate::speech_sound`).
     speech: SpeechAudio,
+    /// The doors (T06-030, `crate::door_sound`).
+    doors: DoorAudio,
 }
 
 impl LevelAudio {
@@ -708,6 +711,7 @@ impl AppAudio {
         let mut contacts =
             ContactAudio::new(ss2_world::collision::physical_materials(session.scene()));
         let mut enemies = EnemyAudio::new();
+        let mut doors = DoorAudio::new();
         let mut fight = FightAudio::new(ss2_world::collision::physical_materials(session.scene()));
         let mut player =
             PlayerAudio::new(ss2_world::collision::physical_materials(session.scene()));
@@ -738,6 +742,7 @@ impl AppAudio {
                         .alive_items()
                         .filter_map(|i| i.model_path.clone());
                     player.prepare(audio, vfs, items);
+                    doors.prepare(audio, vfs, session.gameplay());
                 }
                 let loaded = audio.wait_loaded(LEVEL_LOAD_WAIT);
                 let stats = audio.bank().stats();
@@ -764,6 +769,7 @@ impl AppAudio {
             fight,
             player,
             speech: SpeechAudio::default(),
+            doors,
         };
         // A level that starts with the saw in hand has its engine running.
         if let (Some(vfs), Some(to)) = (vfs, weapon) {
@@ -845,6 +851,7 @@ impl AppAudio {
             sounds.fight.world(audio, vfs, &broke);
             sounds.player.world(audio, vfs, &broke);
             sounds.speech.frame(audio, dt);
+            sounds.doors.sync(audio, vfs, session.gameplay());
         }
     }
 

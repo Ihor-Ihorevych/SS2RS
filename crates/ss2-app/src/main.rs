@@ -16,6 +16,7 @@ mod demo_view_sim;
 mod demo_view_stage;
 mod diagnostics;
 mod door_render;
+mod door_sound;
 mod enemy_sound;
 mod game_sound;
 mod hud_assets;
