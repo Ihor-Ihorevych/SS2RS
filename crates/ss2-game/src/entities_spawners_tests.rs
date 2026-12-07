@@ -208,6 +208,18 @@ fn a_picked_item_counts_for_its_spawner_and_wakes_the_first_waiting_one() {
 }
 
 #[test]
+fn a_spawnee_made_by_spawn_one_counts_when_it_dies() {
+    // T09-162: such a spawner runs no procedure, and a script still waits for its `AllKilled`.
+    let (mut world, id) = world_with(&Spec::new(1, 1));
+    let made = world.trigger_spawner_spawn_one(id).expect("made at once");
+    world.puppet_mut(made).unwrap().alive = false;
+    assert_eq!(world.sync_deaths(), 1);
+    let counts = world.named_event_counts();
+    assert_eq!(counts.get("OneKilled"), Some(&1));
+    assert_eq!(counts.get("AllKilled"), Some(&1));
+}
+
+#[test]
 fn the_waiting_container_holds_a_running_evil_spawner_until_it_has_made_them_all() {
     let (mut world, id) = world_with(&Spec::new(2, 1));
     assert_eq!(world.spawn_slot_waiting(), [0, 0, 0]);

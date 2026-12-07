@@ -465,3 +465,16 @@ fn entity_anim_sets(
     }
     Ok(out)
 }
+
+/// The classes of the objects that name the riders a puppet is placed with
+/// (`docs/re/puppet-carry-rides.md` 4): the list a puppet's `en_hcpInstanceMounts` (and a property
+/// record's `ep_hcpInstanceMounts`) holds, and its entries.
+pub const MOUNT_OBJECT_CLASSES: [&str; 2] = ["CCharacterMounts", "CCharacterMount"];
+
+/// The mount lists of a world ([`MOUNT_OBJECT_CLASSES`]) as records keyed by object id.
+///
+/// # Errors
+/// When the file is not a world.
+pub fn mount_objects(bytes: &[u8]) -> Result<BTreeMap<u32, Record>, WldRecordError> {
+    objects_of_classes(bytes, &MOUNT_OBJECT_CLASSES)
+}

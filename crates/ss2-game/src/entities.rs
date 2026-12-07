@@ -128,6 +128,8 @@ mod appear;
 #[path = "entities_timer.rs"]
 mod timer;
 
+#[path = "entities_rides.rs"]
+mod rides_glue;
 #[path = "entities_use.rs"]
 mod usage;
 pub use usage::{USAGE_DISTANCE, UsageTarget};
@@ -1970,8 +1972,10 @@ pub struct GameplayWorld {
     flights: BTreeMap<EntityId, flight::Flight>,
     /// What each launched spawnee left its spawner with ([`Self::launch_velocity`]).
     launch_velocities: BTreeMap<EntityId, Vec3>,
-    /// The items picked of each spawner that runs no procedure.
-    picked_without_procedure: BTreeMap<EntityId, u32>,
+    /// Who sits in which ride (module `rides_glue`).
+    rides: rides_glue::RideState,
+    /// The items picked, or spawnees killed, of each spawner that runs no procedure.
+    gone_without_procedure: BTreeMap<EntityId, u32>,
     /// How many `SpawnOne` calls each spawner has answered: the slot index of its formation.
     spawn_one_count: BTreeMap<EntityId, u32>,
     /// The external `.sfc` spawn effect configurations read so far, by path.
@@ -2167,7 +2171,8 @@ impl GameplayWorld {
             refused_items: BTreeMap::new(),
             flights: BTreeMap::new(),
             launch_velocities: BTreeMap::new(),
-            picked_without_procedure: BTreeMap::new(),
+            rides: rides_glue::RideState::default(),
+            gone_without_procedure: BTreeMap::new(),
             spawn_one_count: BTreeMap::new(),
             spawn_effect_files: BTreeMap::new(),
             effect_events: Vec::new(),
@@ -2507,6 +2512,7 @@ impl GameplayWorld {
             runtime.passive = passive;
             self.attach_behavior(&mut runtime, record);
             self.puppets.insert(id, runtime);
+            self.rides.queue_mounts(id, record);
             self.roster_serial += 1;
         }
         // T09-006: collect every spawned `CChapterInfoEntity` (module docs: player start/respawn
@@ -2834,6 +2840,10 @@ impl GameplayWorld {
         if let Ok(objects) = ss2_sim::wld_records::spawner_objects(wld_bytes) {
             self.set_spawner_objects(objects);
         }
+        // T09-162: the riders the level places its puppets with.
+        if let Ok(objects) = ss2_sim::wld_records::mount_objects(wld_bytes) {
+            self.set_mount_objects(&objects);
+        }
         let report = self.spawn_records(&records);
         // T06-005: the level's music records.
         self.collect_music(&records, &report);
@@ -2906,9 +2916,11 @@ impl GameplayWorld {
     /// [`crate::weapon_fire::fire_weapon`] and [`crate::projectile::apply_explosion`] (module
     /// docs on why this is a side roster, not the entity model's own properties).
     pub fn damage_targets_mut(&mut self) -> Vec<&mut dyn DamageTarget> {
+        // T09-162: a ride with a player in it is reached through the player.
+        let ridden = self.player_ridden();
         self.puppets
             .values_mut()
-            .filter(|p| p.present())
+            .filter(|p| p.present() && !ridden.contains(&p.entity))
             .map(|p| p as &mut dyn DamageTarget)
             // T09-084: the props take damage too.
             .chain(
@@ -2925,9 +2937,10 @@ impl GameplayWorld {
     /// reads).
     #[must_use]
     pub fn damage_target_refs(&self) -> Vec<&dyn DamageTarget> {
+        let ridden = self.player_ridden();
         self.puppets
             .values()
-            .filter(|p| p.present())
+            .filter(|p| p.present() && !ridden.contains(&p.entity))
             .map(|p| p as &dyn DamageTarget)
             .chain(
                 self.props
@@ -3053,9 +3066,10 @@ impl GameplayWorld {
     /// can actually touch one, with the props', doors' and movers' colliders.
     #[must_use]
     pub fn colliders(&self) -> Vec<DynamicCollider> {
+        let ridden = self.player_ridden();
         self.puppets
             .values()
-            .filter(|p| p.present())
+            .filter(|p| p.present() && !ridden.contains(&p.entity))
             .flat_map(|p| {
                 p.hit_volumes()
                     .into_iter()
@@ -3975,7 +3989,9 @@ impl GameplayWorld {
         // templates are resolved too (they are data, not puppets, but every copy a spawner
         // makes later is equipped from the same cache, `Self::equip_from_cache`).
         let mut files = ResolveFiles::default();
-        let templates = self.spawner_template_kinds();
+        let mut templates = self.spawner_template_kinds();
+        templates.extend(self.mount_kinds());
+        self.resolve_rides(vfs, &templates);
         for (params, behavior) in templates {
             let resolved = files.resolve(vfs, Some(&params), behavior.as_deref(), fallback);
             self.resolved_cache

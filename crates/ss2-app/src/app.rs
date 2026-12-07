@@ -216,7 +216,12 @@ fn hud_state_of(playing: &mut Playing, vfs: Option<&dyn ss2_vfs::Vfs>) -> HudSta
         .as_ref()
         .is_some_and(SniperZoom::is_zoomed);
     let alive = playing.session.vitals().is_alive();
+    // T09-162: a ride's guns have no ammunition and the weapon in hand is put away.
+    let riding = playing.session.riding().is_some();
     let ammo = (|| {
+        if riding {
+            return None;
+        }
         let weapons = playing.weapons.as_ref()?;
         let index = weapons.current()?;
         let kind = playing.weapon_cache.get(vfs?, index)?.ammo_kind?;
@@ -1122,7 +1127,8 @@ impl App {
                 // own `fire_weapon_shot` (no rendering yet beyond logging, module docs of
                 // `ss2_game::weapon_fire` — there is no GPU debug-draw pass to put a marker on
                 // yet, `docs/DEBUG_DRAW.md`; see T09-035's own follow-up task for the visuals).
-                let fire_held = self.controls.fire_held();
+                // T09-162: in a ride the fire key shoots the ride's guns (`PlayInput::fire`).
+                let fire_held = self.controls.fire_held() && playing.session.riding().is_none();
                 // T09-015: the sniper zoom ramps while zoomed and ends with the weapon (a switch away
                 // puts it down: `weapon-view.md` section 6), and the session applies what it says.
                 let holds_sniper = playing.weapons.as_ref().and_then(PlayerWeapons::current)
@@ -1533,10 +1539,12 @@ impl App {
                     }
                     let view = playing.session.view();
                     // The sniper draws no weapon model while zoomed (`weapon-view.md` section 6).
+                    // A ride hides it the same way (T09-162).
                     let zoomed = playing
                         .sniper_zoom
                         .as_ref()
-                        .is_some_and(SniperZoom::is_zoomed);
+                        .is_some_and(SniperZoom::is_zoomed)
+                        || playing.session.riding().is_some();
                     let vm = playing
                         .viewmodel
                         .as_ref()

@@ -658,7 +658,7 @@ fn melee_swing_of(ma: &ParamObject) -> MeleeSwing {
 }
 
 /// The whole record of one `CShootingProcess`.
-fn shoot_series_of(sp: &ParamObject, vfs: &dyn Vfs) -> ShootSeries {
+pub(crate) fn shoot_series_of(sp: &ParamObject, vfs: &dyn Vfs) -> ShootSeries {
     let f = |name: &str, default: f32| as_f32(sp, name).unwrap_or(default);
     ShootSeries {
         start_distance: f("sp_fStartAttackDistance", -1.0),

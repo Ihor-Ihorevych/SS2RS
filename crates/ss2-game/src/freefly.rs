@@ -144,6 +144,13 @@ impl FreeFlyCamera {
         }
     }
 
+    /// Keep the look between `min` and `max` radians (a ride camera's pitch range).
+    pub fn clamp_pitch(&mut self, min: f32, max: f32) {
+        if min <= max {
+            self.pitch = self.pitch.clamp(min, max);
+        }
+    }
+
     /// Turn to face `target`, within the pitch limit; a target at the camera or a non-finite one changes nothing.
     pub fn look_at(&mut self, target: Vec3) {
         let d = target - self.position;

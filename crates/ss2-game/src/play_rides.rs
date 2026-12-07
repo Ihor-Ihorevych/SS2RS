@@ -1,0 +1,459 @@
+//! The player in a ride (roadmap T09-162): getting in and out with the use key, driving a
+//! hovercraft or a rolling ball, turning a turret, shooting the ride's own guns with the fire key,
+//! and the camera behind it. Who sits where is [`crate::entities::GameplayWorld`]'s; what a ride
+//! is, [`crate::rides`]'s.
+//!
+//! While riding the walker stands where the ride is (so the level's areas see the player come),
+//! the view's eye is at the seat (what enemies look and shoot at), and what is drawn is the ride
+//! camera behind both. The player's own weapons are not stepped
+//! ([`PlaySession::riding`]).
+
+use ss2_core::math::{Vec2, Vec3};
+use ss2_physics::controller::{WalkConfig, WalkInput, Walker};
+use ss2_physics::geometry::Ray;
+use ss2_physics::query::{QueryFilter, SpatialQuery};
+use ss2_render_api::Camera;
+use ss2_sim::EntityId;
+
+use super::{PLAYER_TARGET, PlayInput, PlaySession};
+use crate::aim;
+use crate::damage::{Damage, Dealer};
+use crate::enemy_bullets::{self, DrawnPairs, RayContext, RayEnd};
+use crate::entities::{USAGE_DISTANCE, player_entity_id};
+use crate::hitscan::ScatterRng;
+use crate::projectile::{DamageHit, ProjectileSpawn, TargetId};
+use crate::rides::{Mobility, RideKind, SEAT_NO_EXIT, SEAT_PLAYER_DAMAGED};
+
+/// How high above its seat a sitting player looks from.
+const SITTING_EYE: f32 = 0.7;
+/// How fast a vehicle turns to the way the player looks, radians per second
+/// (`hpp_fMaxHVelocity` of the hover fighter).
+const VEHICLE_TURN: f32 = 150.0 * std::f32::consts::PI / 180.0;
+/// How far a shot from a ride is aimed when the view meets nothing.
+const AIM_DISTANCE: f32 = 300.0;
+
+/// What the session keeps of the ride the player sits in.
+pub(super) struct RideDrive {
+    ride: EntityId,
+    body: Walker,
+    yaw: f32,
+    cooldown: f32,
+    shots: usize,
+}
+
+impl PlaySession {
+    /// The ride the player sits in.
+    #[must_use]
+    pub fn riding(&self) -> Option<EntityId> {
+        self.gameplay
+            .ride_of(player_entity_id(0))
+            .map(|(ride, _)| ride)
+    }
+
+    /// The use key as far as rides go: get out of the ride, or into the one looked at. Returns the
+    /// ride, `None` when the key was not about a ride.
+    pub(super) fn use_ride(&mut self) -> Option<EntityId> {
+        let player = player_entity_id(0);
+        if let Some((ride, seat)) = self.gameplay.ride_of(player) {
+            let stuck = self
+                .gameplay
+                .ride_profile(ride)
+                .and_then(|p| p.seats.get(seat).map(|s| s.flags & SEAT_NO_EXIT != 0))
+                .unwrap_or(false);
+            if !stuck {
+                self.dismount();
+            }
+            return Some(ride);
+        }
+        let camera = self.camera();
+        let (ride, seat) =
+            self.gameplay
+                .ride_to_board(camera.position, camera.forward(), USAGE_DISTANCE)?;
+        self.enter_ride(ride, seat).then_some(ride)
+    }
+
+    /// Sit the player in seat `seat` of `ride` at once (the use key picks both; a tool or a test
+    /// names them).
+    pub fn enter_ride(&mut self, ride: EntityId, seat: usize) -> bool {
+        // The world must know the player as a rider before it has ticked.
+        self.gameplay
+            .sync_player(0, self.feet(), self.vitals.is_alive(), self.health());
+        self.gameplay.board(player_entity_id(0), ride, seat) && self.take_the_wheel(ride)
+    }
+
+    /// Start driving `ride`, which the world already seats the player in (the use key just did, or
+    /// a script's `EnterRide`).
+    pub(super) fn take_the_wheel(&mut self, ride: EntityId) -> bool {
+        let Some(puppet) = self.gameplay.puppet(ride) else {
+            return false;
+        };
+        let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+        let yaw = crate::turret::yaw_of(rotation);
+        // The walker's feet are under the body, and not under the floor.
+        let middle = puppet.position;
+        let lift = self.gameplay.ride_lift(ride);
+        let level = QueryFilter {
+            dynamics: false,
+            ..QueryFilter::default()
+        };
+        let floor = Ray::new(middle + Vec3::Y * lift.max(0.5), Vec3::NEG_Y)
+            .and_then(|ray| self.physics.raycast(&ray, 2.0 * lift.max(0.5), &level))
+            .map(|hit| hit.point.y);
+        let feet = floor.map_or(middle.y - lift, |y| y.max(middle.y - lift));
+        let position = Vec3::new(middle.x, feet, middle.z);
+        self.mode = super::Mode::Walk;
+        self.drive = Some(RideDrive {
+            ride,
+            body: Walker::new(position),
+            yaw,
+            cooldown: 0.0,
+            shots: 0,
+        });
+        // Look the way the ride faces.
+        let (sin, cos) = yaw.sin_cos();
+        let eye = self.seat_eye().unwrap_or(position);
+        self.camera.set_position(eye);
+        self.camera.look_at(eye + Vec3::new(-sin, 0.0, -cos));
+        self.walker = Walker::new(position);
+        self.physics.set_dynamic(self.gameplay.colliders());
+        true
+    }
+
+    /// Get out of the ride: the player stands at the seat's enter point.
+    pub(super) fn dismount(&mut self) {
+        let drive = self.drive.take();
+        // A script may have emptied the seat already; every shipped ride has one seat.
+        let at = self.gameplay.leave_ride(player_entity_id(0)).or_else(|| {
+            let drive = drive.as_ref()?;
+            self.gameplay
+                .exit_point(drive.ride, 0)
+                .or(Some(drive.body.position))
+        });
+        if let Some(at) = at {
+            self.walker = Walker::new(at);
+            self.camera.set_position(self.walker.eye(&self.walk));
+        }
+        self.physics.set_dynamic(self.gameplay.colliders());
+    }
+
+    /// Where the player's eyes are in its seat.
+    fn seat_eye(&self) -> Option<Vec3> {
+        let (ride, seat) = self.gameplay.ride_of(player_entity_id(0))?;
+        let at = self.gameplay.ride_profile(ride)?.seats.get(seat)?.at;
+        Some(self.gameplay.ride_point(ride, at)? + Vec3::Y * SITTING_EYE)
+    }
+
+    /// One tick in the ride instead of walking.
+    pub(super) fn step_ride(&mut self, input: &PlayInput, dt: f32) {
+        let seated = self.gameplay.ride_of(player_entity_id(0));
+        let Some(mut drive) = self.drive.take() else {
+            return;
+        };
+        let profile = match seated {
+            Some((ride, _)) if ride == drive.ride => self.gameplay.ride_profile(ride),
+            _ => None,
+        };
+        // Thrown out: the ride was destroyed or a script emptied it.
+        let Some(profile) = profile else {
+            self.drive = Some(drive);
+            self.dismount();
+            return;
+        };
+        self.camera.update(
+            0.0,
+            &crate::freefly::FreeFlyInput {
+                look: input.look,
+                ..crate::freefly::FreeFlyInput::default()
+            },
+        );
+        self.camera
+            .clamp_pitch(profile.camera.min_pitch, profile.camera.max_pitch);
+        let wanted = self.camera.yaw();
+        let turn = match profile.kind {
+            RideKind::Turret { turn_rate } => turn_rate,
+            RideKind::Ground(_) => VEHICLE_TURN,
+            RideKind::Other => 0.0,
+        };
+        let max = turn * dt;
+        drive.yaw += crate::turret::turn_step(drive.yaw, wanted, max);
+        if let RideKind::Ground(mobility) = profile.kind {
+            self.drive_ground(&mut drive, mobility, input, dt);
+        }
+        let lift = self.gameplay.ride_lift(drive.ride);
+        if profile.kind != RideKind::Other {
+            let at = drive.body.position + Vec3::Y * lift;
+            self.gameplay.place_upright(drive.ride, at, Some(drive.yaw));
+        } else if let Some(puppet) = self.gameplay.puppet(drive.ride) {
+            drive.body = Walker::new(puppet.position - Vec3::Y * lift);
+        }
+        self.walker = Walker::new(drive.body.position);
+        if let Some(eye) = self.seat_eye() {
+            self.camera.set_position(eye);
+        }
+        self.last_fall_damage = None;
+        self.view.update(
+            &crate::player_view::PlayerViewInput {
+                wish: Vec2::ZERO,
+                sprinting: false,
+                vertical_velocity: 0.0,
+            },
+            dt,
+        );
+        drive.cooldown = (drive.cooldown - dt).max(-dt);
+        if input.fire
+            && drive.cooldown <= 0.0
+            && let Some(gun) = &profile.gun
+        {
+            drive.cooldown += gun.period;
+            let i = drive.shots % gun.blasts.len();
+            drive.shots += 1;
+            self.drive = Some(drive);
+            self.fire_ride_blast(&gun.blasts[i], gun.barrels[i]);
+            return;
+        }
+        let fallen = drive.body.position.y < self.floor_limit || !drive.body.position.is_finite();
+        self.drive = Some(drive);
+        if fallen {
+            self.respawns += 1;
+            self.respawn();
+        }
+    }
+
+    fn drive_ground(
+        &mut self,
+        drive: &mut RideDrive,
+        mobility: Mobility,
+        input: &PlayInput,
+        dt: f32,
+    ) {
+        let hull = self.gameplay.puppet(drive.ride).map(|p| p.hull);
+        let radius = hull.map_or(1.0, |h| h.radius).clamp(0.5, 2.0);
+        let config = WalkConfig {
+            radius,
+            height: (2.0 * radius).max(2.2),
+            speed: mobility.forward,
+            accel: mobility.accel,
+            friction: mobility.decel,
+            air_accel: mobility.accel,
+            jump_speed: mobility.jump,
+            ..self.walk
+        };
+        let top = mobility.forward.max(1e-3);
+        let along = input.movement.z;
+        let wish = Vec2::new(
+            input.movement.x * mobility.side / top,
+            if along < 0.0 {
+                along * mobility.backward / top
+            } else {
+                along
+            },
+        );
+        let before = drive.body.position;
+        drive.body.step(
+            &self.physics,
+            &config,
+            self.scene.gravity,
+            &WalkInput {
+                wish,
+                yaw: self.camera.yaw(),
+                jump: input.jump && mobility.jump > 0.0,
+                ..WalkInput::default()
+            },
+            dt,
+        );
+        drive.body.position = self.gameplay.constrain_player(
+            before,
+            drive.body.position,
+            config.radius,
+            config.height,
+        );
+    }
+
+    /// One blast of the ride's guns, aimed at what the ride camera's middle looks at.
+    fn fire_ride_blast(&mut self, blast: &crate::enemy_attacks::ShootBlast, barrel: Vec3) {
+        let Some(ride) = self.riding() else {
+            return;
+        };
+        let Some(origin) = self.gameplay.ride_point(ride, barrel) else {
+            return;
+        };
+        let view = self.ride_view();
+        let forward = view.forward();
+        let met = Ray::new(view.position, forward).and_then(|ray| {
+            self.physics
+                .raycast(&ray, AIM_DISTANCE, &QueryFilter::default())
+        });
+        // Something between the camera and the guns is not what is aimed at.
+        let target = met
+            .map(|hit| hit.point)
+            .filter(|p| (*p - view.position).dot(forward) > (origin - view.position).dot(forward))
+            .unwrap_or(view.position + forward * AIM_DISTANCE);
+        let direction = (target - origin).try_normalize().unwrap_or(forward);
+        if let Some(class) = blast.projectile {
+            self.projectiles.spawn(ProjectileSpawn {
+                class,
+                position: origin,
+                direction,
+                launch_velocity: None,
+                shooter_velocity: Vec3::ZERO,
+                fire_power: 0.0,
+                owner: PLAYER_TARGET,
+                damage_multiplier: 1.0,
+                homing_target: None,
+                bounce_factor: 0.0,
+                max_bounces: 0,
+            });
+        }
+        let Some(bullets) = blast.bullets else {
+            return;
+        };
+        let ring = blast.aim.ring_at(0.0);
+        let mut drawn = DrawnPairs::draw(bullets.count, &mut self.ride_rng);
+        if !bullets.kind.is_ray() {
+            let frame = aim::frame_of(direction);
+            for _ in 0..bullets.count {
+                let (u1, u2) = drawn.next_pair();
+                let local = crate::hitscan::pellet_local_direction(
+                    &[],
+                    (1.0, 1.0),
+                    ring.distance,
+                    ring.min,
+                    ring.max,
+                    u1,
+                    u2,
+                    0,
+                );
+                self.projectiles.spawn(ProjectileSpawn {
+                    class: enemy_bullets::physical_bullet_class(&bullets),
+                    position: origin,
+                    direction: frame * local,
+                    launch_velocity: Some(bullets.velocity),
+                    shooter_velocity: Vec3::ZERO,
+                    fire_power: 0.0,
+                    owner: PLAYER_TARGET,
+                    damage_multiplier: 1.0,
+                    homing_target: None,
+                    bounce_factor: 0.0,
+                    max_bounces: 0,
+                });
+            }
+            return;
+        }
+        let context = RayContext {
+            world: &self.physics,
+            owner: PLAYER_TARGET,
+            owner_collider: None,
+            player: None,
+        };
+        let mut targets = self.gameplay.damage_targets_mut();
+        let rays = enemy_bullets::fire_rays(
+            &bullets,
+            ring,
+            origin,
+            direction,
+            &context,
+            &mut drawn,
+            &mut targets,
+        );
+        drop(targets);
+        let killed: Vec<TargetId> = rays
+            .iter()
+            .filter_map(|r| match r.end {
+                RayEnd::Puppet {
+                    target,
+                    killed: true,
+                } => Some(target),
+                _ => None,
+            })
+            .collect();
+        for victim in killed {
+            let score = self.gameplay.kill_score_of(victim);
+            self.game_mode.add_score(self.scored(score));
+            self.kills += 1;
+        }
+        for ray in &rays {
+            self.impact_marks.record(ray.point);
+        }
+        if self.gameplay.sync_deaths() > 0 {
+            self.physics.set_dynamic(self.gameplay.colliders());
+        }
+    }
+
+    /// What reaches a player in a seat it cannot be hurt in reaches the ride. `true` when `damage`
+    /// was dealt with here.
+    pub(super) fn ride_takes(&mut self, damage: &Damage) -> bool {
+        let Some((ride, seat)) = self.gameplay.ride_of(player_entity_id(0)) else {
+            return false;
+        };
+        let exposed = self
+            .gameplay
+            .ride_profile(ride)
+            .and_then(|p| {
+                p.seats
+                    .get(seat)
+                    .map(|s| s.flags & SEAT_PLAYER_DAMAGED != 0)
+            })
+            .unwrap_or(true);
+        if exposed {
+            return false;
+        }
+        // The ride's own guns do not hurt it.
+        let dealer = match damage.dealer {
+            Dealer::Puppet(id) if id == PLAYER_TARGET => return true,
+            Dealer::Puppet(id) => id,
+            Dealer::World => PLAYER_TARGET,
+        };
+        let destroyed = self.gameplay.damage_ride(
+            ride,
+            DamageHit {
+                amount: damage.amount,
+                damage_type: damage.damage_type,
+                dealer,
+                direction: damage.direction,
+                point: damage.point,
+            },
+        );
+        if destroyed {
+            // Out first: the wreck leaves the world with its seat.
+            self.dismount();
+            let _ = self.gameplay.sync_deaths();
+            self.physics.set_dynamic(self.gameplay.colliders());
+        }
+        true
+    }
+
+    /// The camera behind and above the ride the player sits in, short of any wall between.
+    pub(super) fn ride_view(&self) -> Camera {
+        let mut camera = self.camera();
+        let Some(ride) = self.riding() else {
+            return camera;
+        };
+        let (Some(profile), Some(puppet)) =
+            (self.gameplay.ride_profile(ride), self.gameplay.puppet(ride))
+        else {
+            return camera;
+        };
+        let anchor = puppet.position + Vec3::Y * profile.camera_origin.max(1.0);
+        let (sin, cos) = self.camera.yaw().sin_cos();
+        let back = Vec3::new(sin, 0.0, cos);
+        let wanted = puppet.position
+            + Vec3::Y * (profile.camera_origin + profile.camera.above)
+            + back * profile.camera.behind;
+        let to = wanted - anchor;
+        let length = to.length();
+        let level = QueryFilter {
+            dynamics: false,
+            ..QueryFilter::default()
+        };
+        camera.position = Ray::new(anchor, to)
+            .and_then(|ray| self.physics.raycast(&ray, length, &level))
+            .map_or(wanted, |hit| {
+                anchor + to / length * (hit.distance - 0.3).max(0.0)
+            });
+        camera
+    }
+}
+
+#[cfg(test)]
+#[path = "play_rides_tests.rs"]
+mod tests;

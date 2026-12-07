@@ -816,6 +816,7 @@ impl GameplayWorld {
             self.attach_behavior(&mut puppet, template);
             self.puppets.insert(id, puppet);
             self.copy_barrier_mode(id, template);
+            self.rides.queue_mounts(id, template);
             if let Some(spawner) = self.death_spawner_of(template) {
                 self.death_spawners.insert(id, spawner);
             }
@@ -924,6 +925,9 @@ impl GameplayWorld {
             return;
         };
         let Some(i) = self.runtime_index(spawner) else {
+            // T09-162: a spawner only ever asked for `SpawnOne` counts its dead too
+            // (`5_2_seasidetownapproaching` waits for such a spawner's `AllKilled`).
+            self.count_without_procedure(spawner, ["OneKilled", "GroupKilled", "AllKilled"]);
             return;
         };
         if self.spawners[i].limit_type == 3 && self.puppets.contains_key(&spawnee) {
@@ -961,7 +965,7 @@ impl GameplayWorld {
         let Some(i) = self.runtime_index(spawner) else {
             // T09-142: a spawner with no procedure running (`SpawnOne`, a death spawner) counts
             // its picks as any other does.
-            self.count_pick_without_procedure(spawner);
+            self.count_without_procedure(spawner, ["OnePicked", "GroupPicked", "AllPicked"]);
             return;
         };
         let limit_type = self.spawners[i].limit_type;
@@ -969,22 +973,22 @@ impl GameplayWorld {
         self.wake_first_waiting(limit_type);
     }
 
-    /// [`Self::count_one_gone`] of a pick for a spawner no script has started: its counter is kept
+    /// [`Self::count_one_gone`] for a spawner no script has started: its counter is kept
     /// aside, its group and total are its record's.
-    fn count_pick_without_procedure(&mut self, spawner: EntityId) {
+    fn count_without_procedure(&mut self, spawner: EntityId, names: [&str; 3]) {
         let Some(setup) = self.spawner_setups.get(&spawner) else {
             return;
         };
         let (total, group) = (setup.ct_total.max(1) as u32, setup.ct_group.max(1) as u32);
-        let picked = self.picked_without_procedure.entry(spawner).or_insert(0);
-        *picked += 1;
-        let picked = *picked;
-        self.raise_spawner_event("OnePicked", spawner);
-        if picked.is_multiple_of(group) {
-            self.raise_spawner_event("GroupPicked", spawner);
+        let gone = self.gone_without_procedure.entry(spawner).or_insert(0);
+        *gone += 1;
+        let gone = *gone;
+        self.raise_spawner_event(names[0], spawner);
+        if gone.is_multiple_of(group) {
+            self.raise_spawner_event(names[1], spawner);
         }
-        if picked >= total {
-            self.raise_spawner_event("AllPicked", spawner);
+        if gone >= total {
+            self.raise_spawner_event(names[2], spawner);
         }
     }
 

@@ -1412,3 +1412,7 @@ mod tests {
         // The picture itself is game content: it stays in the temporary folder.
     }
 }
+
+#[cfg(test)]
+#[path = "ride_frames_tests.rs"]
+mod ride_frames;
