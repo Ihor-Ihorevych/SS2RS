@@ -138,7 +138,7 @@ fn kind(effect: ItemEffect) -> &'static str {
     match effect {
         ItemEffect::Health { .. } => "health",
         ItemEffect::Armor { .. } => "armour",
-        ItemEffect::Ammo { .. } => "ammunition",
+        ItemEffect::Ammo { .. } | ItemEffect::AmmoPack { .. } => "ammunition",
         ItemEffect::Weapon { .. } => "weapon",
         ItemEffect::Treasure { .. } => "treasure",
         ItemEffect::Life => "extra life",

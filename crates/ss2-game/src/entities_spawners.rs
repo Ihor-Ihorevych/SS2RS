@@ -822,7 +822,7 @@ impl GameplayWorld {
                 self.death_spawners.insert(id, spawner);
             }
             self.roster_serial += 1;
-        } else if let Some(item) = self.build_item_runtime(id) {
+        } else if let Some(item) = self.build_item_runtime(id, template) {
             self.items.insert(id, item);
         } else if self
             .model

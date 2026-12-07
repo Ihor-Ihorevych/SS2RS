@@ -222,8 +222,16 @@ pub(crate) struct WorldUpload {
     pub(crate) movers: crate::mover_render::MoverDraws,
 }
 
-/// How a material's alpha is drawn: blending is drawn as a cutout until the renderer sorts transparent surfaces.
+/// How a material's alpha is drawn: blending is drawn as a cutout until the renderer sorts transparent surfaces,
+/// but a plain faint pane (the loader's stand-in for glass) as screen-door transparency, which a cutout would drop
+/// altogether.
 pub(crate) fn alpha_cutoff(material: &MaterialData) -> Option<f32> {
+    if material.alpha == AlphaMode::Blend
+        && material.base_texture.is_none()
+        && material.base_color[3] < 0.5
+    {
+        return Some(-1.0);
+    }
     match material.alpha {
         AlphaMode::Opaque => None,
         AlphaMode::Mask { cutoff } => Some(cutoff),
@@ -1002,6 +1010,23 @@ mod tests {
     use super::*;
     use ss2_render::RenderError;
     use ss2_vfs::MemoryVfs;
+
+    /// The glass stand-in is see-through, not a cutout that drops it altogether.
+    #[test]
+    fn a_faint_pane_is_dithered_and_other_blending_cut_out() {
+        let pane = MaterialData {
+            base_color: [0.75, 0.85, 0.9, 0.25],
+            base_texture: None,
+            alpha: AlphaMode::Blend,
+            double_sided: true,
+        };
+        assert_eq!(alpha_cutoff(&pane), Some(-1.0));
+        let textured = MaterialData {
+            base_texture: Some(0),
+            ..pane
+        };
+        assert_eq!(alpha_cutoff(&textured), Some(0.5));
+    }
 
     fn game() -> GameData {
         let nfo =

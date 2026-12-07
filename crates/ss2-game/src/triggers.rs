@@ -516,6 +516,25 @@ pub struct TriggerTickReport {
     pub delivered: Vec<GameEvent>,
 }
 
+/// The part of a tick a script clock still owes. The app's frames are of any length (7 ms at
+/// 144 Hz is under half a tick), so a clock that rounded each of them to whole ticks stood
+/// still on a fast screen and ran fast just under it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct TickRemainder(f32);
+
+impl TickRemainder {
+    /// `tick` advanced by `dt` seconds at `tick_hz` ticks per second.
+    pub(crate) fn advance(&mut self, tick: u64, dt: f32, tick_hz: u32) -> u64 {
+        if !dt.is_finite() || dt <= 0.0 {
+            return tick;
+        }
+        let exact = dt * tick_hz.max(1) as f32 + self.0;
+        let whole = exact.round_ties_even().max(0.0);
+        self.0 = (exact - whole).clamp(-0.5, 0.5);
+        tick.saturating_add(whole as u64)
+    }
+}
+
 /// The trigger areas of one level plus the event bus they (and any future sender) use
 /// (module docs). Sim-safe: ordered maps only, no clock of its own — [`Self::think`] is given
 /// `dt` and a fixed `tick_hz` every call and derives its own tick count from them exactly as
@@ -526,6 +545,7 @@ pub struct TriggerRouter {
     bus: EventBus<TriggerSink, GameEvent>,
     sink: TriggerSink,
     tick: u64,
+    remainder: TickRemainder,
 }
 
 impl Default for TriggerRouter {
@@ -546,6 +566,7 @@ impl TriggerRouter {
             bus,
             sink: TriggerSink::default(),
             tick: 0,
+            remainder: TickRemainder::default(),
         }
     }
 
@@ -670,7 +691,7 @@ impl TriggerRouter {
         tick_hz: u32,
         touchers: &[T],
     ) -> TriggerTickReport {
-        self.tick = due_tick_after(self.tick, dt.max(0.0), tick_hz.max(1));
+        self.tick = self.remainder.advance(self.tick, dt, tick_hz);
         let mut newly_activated = 0;
         for (&id, area) in &mut self.areas {
             for &toucher in touchers {

@@ -72,10 +72,20 @@ impl Reader<'_> {
         match id {
             Some(id) => match self.files.get(&id) {
                 Some(path) => RecordValue::File((*path).to_string()),
-                None => RecordValue::Ref(Some(*self.entity_of_record.get(&id).unwrap_or(&id))),
+                None => self.owned(id).unwrap_or_else(|| {
+                    RecordValue::Ref(Some(*self.entity_of_record.get(&id).unwrap_or(&id)))
+                }),
             },
             None => RecordValue::Ref(None),
         }
+    }
+
+    /// An object that is part of the data of what points at it (an ammunition list and its
+    /// entries), read in its place.
+    fn owned(&self, id: u32) -> Option<RecordValue> {
+        let object = self.objects.get(&id)?;
+        let class = self.decoded.types.type_name(object.type_id)?;
+        matches!(class, "CAmmoItemContainer" | "CAmmoItem").then(|| self.value(&object.value))
     }
 
     fn value(&self, v: &Value) -> RecordValue {

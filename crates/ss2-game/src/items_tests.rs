@@ -339,8 +339,28 @@ fn a_serious_bomb_is_not_needed_at_the_cap_even_by_a_player_without_the_weapon()
 #[test]
 fn classes_not_modelled_yet_resolve_to_no_effect() {
     assert_eq!(effect_for_class("CRepairItemEntity"), None);
-    assert_eq!(effect_for_class("SAmmoPackItemEntity"), None);
     assert_eq!(effect_for_class("NotAClassAtAll"), None);
+}
+
+/// `item-classes-ammo-weapons.md` section 3: a pack gives every entry of its list.
+#[test]
+fn an_ammo_pack_gives_every_entry_of_its_list() {
+    let mut amounts = [0; AMMO_INDICES];
+    amounts[1] = 300; // bullets
+    amounts[9] = 100; // shells
+    let (mut vitals, mut pickups) = (vitals(100.0, 0.0), PlayerPickups::new());
+    let mut weapons = empty_weapons();
+    let picked = try_apply(
+        ItemEffect::AmmoPack { amounts },
+        &mut vitals,
+        &mut pickups,
+        Some(&mut weapons),
+    )
+    .expect("always needed");
+    assert_eq!(picked.score, 30);
+    assert_eq!(weapons.ammo_mut().count(AmmoKind::Bullets), 300);
+    assert_eq!(weapons.ammo_mut().count(AmmoKind::Shells), 100);
+    assert_eq!(weapons.ammo_mut().count(AmmoKind::Rockets), 0);
 }
 
 // ---- determinism ------------------------------------------------------------------------------
