@@ -1103,7 +1103,7 @@ impl DamageTarget for PuppetRuntime {
     /// Runs `hit` through [`crate::damage::receive_damage`] (module docs on the armour split,
     /// `crate::damage` module docs on the pipeline itself) and applies any resulting knockback to
     /// [`Self::position`] directly, since this engine's puppets have no velocity to apply a real
-    /// impulse to. A dealer is evil unless it is the player or one of [`Self::friends`]; the
+    /// impulse to. A dealer is evil unless it is the player or a character that is not evil; the
     /// co-op divisor is exercised by `crate::damage`'s own unit tests only, until a co-op session
     /// exists.
     fn receive_damage(&mut self, hit: DamageHit) -> bool {
