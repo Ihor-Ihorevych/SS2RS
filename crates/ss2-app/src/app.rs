@@ -1552,15 +1552,16 @@ impl App {
                         playing.viewmodel_loaded_for = None;
                     }
                     let view = playing.session.view();
-                    // T09-187: the charge moves the weapon in view.
-                    if let Some(vm) = playing.viewmodel.as_mut() {
-                        let clock = self.levels.vfs().and_then(|vfs| {
-                            playing
-                                .weapons
-                                .as_ref()?
-                                .charge_clock(&mut playing.weapon_cache, vfs)
-                        });
-                        vm.set_charge(clock);
+                    // T09-155, T09-187: the weapon in view follows its machine and the charge.
+                    if let Some(vm) = playing.viewmodel.as_mut()
+                        && let Some(vfs) = self.levels.vfs()
+                        && let Some(weapons) = playing.weapons.as_ref()
+                        && let Some(state) = weapons.machine().map(|m| m.state())
+                    {
+                        let cache = &mut playing.weapon_cache;
+                        let spin = weapons.spin_ratio(cache, vfs);
+                        vm.set_state(state, spin, playing.animation_time as f32);
+                        vm.set_charge(weapons.charge_clock(cache, vfs));
                     }
                     // The sniper draws no weapon model while zoomed (`weapon-view.md` section 6).
                     // A ride hides it the same way (T09-162).
