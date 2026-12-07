@@ -780,3 +780,27 @@ fn a_run_on_another_object_sees_the_caller_and_its_handlers_end_with_it() {
         "and stopped with the function: {names:?}"
     );
 }
+
+/// A script's seconds are the same at any frame rate: the app passes each frame's own length.
+#[test]
+fn a_timed_wait_takes_as_long_at_any_frame_rate() {
+    for fps in [30u16, 60, 75, 100, 144, 240, 1000] {
+        let mut rt = MacroRuntime::new(HZ);
+        rt.add_instance(
+            eid(1),
+            main_fn(vec![wait_secs(2.0), send("Late")], vec![]),
+            "Main",
+            BTreeMap::new(),
+        );
+        let mut log = Log::default();
+        rt.boot(&mut log);
+        let dt = 1.0 / f32::from(fps);
+        let mut frames = 0u32;
+        while log.lines.is_empty() && frames < 10_000 {
+            rt.think(dt, &mut log);
+            frames += 1;
+        }
+        let seconds = frames as f32 * dt;
+        assert!((1.9..=2.1).contains(&seconds), "{fps} fps: {seconds} s");
+    }
+}

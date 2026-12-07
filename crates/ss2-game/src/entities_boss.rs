@@ -94,6 +94,8 @@ pub(super) struct BossWorld {
     attachments: BTreeMap<EntityId, Vec<(String, Vec3)>>,
     throws: Vec<ToolThrow>,
     player_damage: Vec<f32>,
+    /// The speed kicks have thrown the player off with, not yet applied.
+    player_push: Vec3,
     killed: usize,
 }
 
@@ -190,9 +192,15 @@ impl GameplayWorld {
         std::mem::take(&mut self.boss.throws)
     }
 
-    /// The boss's own body hurt the player (its kick).
-    pub(super) fn boss_hurts_player(&mut self, amount: f32) {
+    /// The boss's own body hurt the player and threw him off (its kick).
+    pub(super) fn boss_kicks_player(&mut self, amount: f32, push: Vec3) {
         self.boss.player_damage.push(amount);
+        self.boss.player_push += push;
+    }
+
+    /// The speed kicks gave the player since the last call.
+    pub(crate) fn take_player_push(&mut self) -> Vec3 {
+        std::mem::take(&mut self.boss.player_push)
     }
 
     /// Damage the boss and its scripts dealt the player since the last call.

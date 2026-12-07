@@ -95,6 +95,10 @@ pub struct Kick {
     pub period: f32,
     /// `ka_fMinKickPeriodNonPuppets`.
     pub period_non_puppets: f32,
+    /// `ka_fKickImpulse`.
+    pub impulse: f32,
+    /// `ka_fLaunchAngleV`, degrees.
+    pub launch_pitch: f32,
 }
 
 impl PuppetBody {
@@ -135,6 +139,8 @@ impl PuppetBody {
                     env_multiplier: number(k, "ka_fEnvDamageMultiplier")?,
                     period: number(k, "ka_fMinKickPeriod")?,
                     period_non_puppets: number(k, "ka_fMinKickPeriodNonPuppets")?,
+                    impulse: number(k, "ka_fKickImpulse")?,
+                    launch_pitch: number(k, "ka_fLaunchAngleV")?,
                 })
             });
         Some(Self {

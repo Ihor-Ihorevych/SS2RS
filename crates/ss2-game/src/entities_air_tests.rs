@@ -12,18 +12,86 @@ fn a_flight_to_a_marker_arrives_and_a_pass_goes_on() {
     let mut vigour = Vigour::default();
     let goal = Vec3::new(0.0, 10.0, 10.0);
     let mut at = Vec3::ZERO;
-    for _ in 0..100 {
-        at = fly(&mut vigour, at, goal, false, 5.0, 1.0, 0.1);
+    for _ in 0..400 {
+        at = fly(&mut vigour, at, goal, false, 5.0, (10.0, 10.0), 0.05);
     }
-    assert_eq!(at, goal);
-    // A pass from above never goes under the foe, and does not stop at it.
-    let foe = Vec3::ZERO;
-    let mut at = Vec3::new(0.0, 20.0, 20.0);
-    for _ in 0..80 {
-        at = fly(&mut vigour, at, foe, true, 10.0, 0.5, 0.1);
-        assert!(at.y >= 0.0);
+    assert!(at.distance(goal) < 0.01, "arrived: {at}");
+    vigour.stop_flying();
+    // From rest the speed builds up at the acceleration, up to the nominal speed.
+    let far = Vec3::new(0.0, 0.0, 1000.0);
+    let mut at = Vec3::ZERO;
+    for _ in 0..10 {
+        at = fly(&mut vigour, at, far, true, 60.0, (300.0, 500.0), 0.01);
     }
-    assert!(at.distance(foe) > 5.0, "it went past: {at}");
+    assert!((at.z - 1.65).abs() < 0.2, "300 m/s^2 for 0.1 s: {at}");
+    for _ in 0..90 {
+        at = fly(&mut vigour, at, far, true, 60.0, (300.0, 500.0), 0.01);
+    }
+    assert!((vigour.velocity.length() - 60.0).abs() < 0.1);
+}
+
+/// `behavior-mover-steering.md` section 1.3: ZumZum's graph puts it 11 m over a foe 30 m away.
+#[test]
+fn the_goal_of_a_flier_is_over_its_foe() {
+    let graph = ss2_format_cb::Graph::Constant(11.0);
+    assert_eq!(wanted_height(Some(&graph), None, 30.0), Some(11.0));
+    let high = ss2_format_cb::Graph::Constant(15.0);
+    assert_eq!(wanted_height(Some(&graph), Some(&high), 30.0), Some(13.0));
+    assert_eq!(wanted_height(None, Some(&high), 30.0), None);
+    let from = Vec3::new(0.0, 5.0, 0.0);
+    let goal = adjust_altitude(from, Vec3::new(0.0, 5.0, 30.0), 2.0, 11.0, 6.0);
+    assert_eq!(goal, Vec3::new(0.0, 13.0, 6.0));
+    // Straight over the point it is left alone.
+    let under = Vec3::new(0.0, -5.0, 0.0);
+    assert_eq!(adjust_altitude(from, under, 2.0, 11.0, 6.0), under);
+}
+
+/// Owner's report: the boss flew onto the player and killed him in two kicks.
+#[test]
+fn an_attack_run_holds_off_the_foe() {
+    let feet = Vec3::new(0.0, 2.0, 0.0);
+    let mut vigour = Vigour::default();
+    let mut at = Vec3::new(0.0, 30.0, 150.0);
+    for _ in 0..1440 {
+        let (goal, pass) = attack_goal(at, feet, 11.0, 30.0, 6.0);
+        at = fly(
+            &mut vigour,
+            at,
+            goal,
+            pass,
+            60.0,
+            (300.0, 500.0),
+            1.0 / 144.0,
+        );
+        assert!(at.z > 24.0, "never onto the foe: {at}");
+    }
+    assert!((24.0..=30.5).contains(&at.z), "held at the stand-off: {at}");
+    assert!((at.y - 13.0).abs() < 0.5, "over the foe: {at}");
+}
+
+#[test]
+fn a_standing_breakable_stops_a_flier_and_a_kick_throws_off() {
+    let hull = Hull {
+        radius: 5.0,
+        bottom: -3.0,
+        top: 4.0,
+        reach: 5.0,
+    };
+    let cage = [(Vec3::new(-2.0, 0.0, -2.0), Vec3::new(2.0, 4.0, 2.0))];
+    let from = Vec3::new(0.0, 3.0, 7.5);
+    let to = Vec3::new(0.0, 3.0, 6.0);
+    assert_eq!(keep_out(from, to, &hull, &cage), from);
+    assert_eq!(keep_out(from, to, &hull, &[]), to);
+    let kick = Kick {
+        damage: 50.0,
+        env_multiplier: 10.0,
+        period: 1.0,
+        period_non_puppets: 1.0,
+        impulse: 4000.0,
+        launch_pitch: 15.0,
+    };
+    let push = launch(Vec3::new(0.0, 3.0, 0.0), Vec3::new(2.0, 0.0, 0.0), &kick);
+    assert!(push.x > 7.0 && push.y > 1.5 && push.z == 0.0, "{push}");
 }
 
 /// Under its start health a puppet heals to the end health, unless a script forbids it.

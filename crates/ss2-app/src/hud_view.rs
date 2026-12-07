@@ -176,6 +176,7 @@ pub(crate) fn pickup_label(effect: &ItemEffect) -> Option<(String, i64)> {
         ItemEffect::Key => ("Key".to_owned(), 0),
         ItemEffect::Ammo { kind, amount } => (ammo_name(*kind).to_owned(), i64::from(*amount)),
         ItemEffect::Weapon { .. } => ("Weapon".to_owned(), 0),
+        ItemEffect::AmmoPack { .. } => ("Ammo pack".to_owned(), 0),
     })
 }
 

@@ -1742,8 +1742,7 @@ impl Loader<'_> {
     ) -> (Vec<ModelPart>, Vec<String>) {
         let mut parts: Vec<ModelPart> = Vec::new();
         let mut part_of: BTreeMap<u32, usize> = BTreeMap::new();
-        for (surface, material) in surfaces.iter().zip(materials) {
-            let (material, uv_map) = self.material(material.as_ref());
+        let mut add = |parts: &mut Vec<ModelPart>, material, surface, uv_map| {
             let i = *part_of.entry(material).or_insert_with(|| {
                 parts.push(ModelPart {
                     mesh: MeshData::default(),
@@ -1752,6 +1751,24 @@ impl Loader<'_> {
                 parts.len() - 1
             });
             append_surface(&mut parts[i].mesh, surface, uv_map, lightmap_stream);
+        };
+        for (surface, material) in surfaces.iter().zip(materials) {
+            let glass = material.as_ref().is_some_and(is_glass);
+            // Glass without a colour of its own is only the glass pane below, not the grey
+            // material.
+            if !glass
+                || material
+                    .as_ref()
+                    .and_then(|m| m.base_color_texture())
+                    .is_some()
+            {
+                let (material, uv_map) = self.material(material.as_ref());
+                add(&mut parts, material, surface, uv_map);
+            }
+            if glass {
+                let material = self.intern(GLASS);
+                add(&mut parts, material, surface, None);
+            }
         }
         let mut kept = Vec::with_capacity(parts.len());
         let mut left_out = Vec::new();
@@ -1946,6 +1963,23 @@ impl Loader<'_> {
             None
         }
     }
+}
+
+/// **Stand-in** for what is not drawn of glass (the refraction of what is behind it and the
+/// reflection of the surroundings): a faint pane, so that a glass thing is seen.
+const GLASS: MaterialData = MaterialData {
+    base_color: [0.75, 0.85, 0.9, 0.25],
+    base_texture: None,
+    alpha: AlphaMode::Blend,
+    double_sided: true,
+};
+
+/// Whether a preset refracts on PC.
+fn is_glass(material: &Material) -> bool {
+    material
+        .configs
+        .iter()
+        .any(|c| c.platform_mask & 0x1 != 0 && c.args_class == "CRefractionShaderArgs")
 }
 
 /// The alpha mode of a config (`mtr.md`, "Common parameters"): a blend type above `0x1F4`

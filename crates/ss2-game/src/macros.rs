@@ -46,6 +46,8 @@ use ss2_sim::wld_macro::{
 };
 use ss2_sim::{EntityId, ThinkQueue, due_tick_after};
 
+use crate::triggers::TickRemainder;
+
 /// Statements one thread may run in one resumption before it is made to yield to the next tick
 /// (a script loop without a `Wait` must not hang the game).
 pub const MAX_STEPS_PER_RUN: usize = 10_000;
@@ -306,6 +308,7 @@ struct Instance {
 pub struct MacroRuntime {
     tick_hz: u32,
     tick: u64,
+    remainder: TickRemainder,
     instances: Vec<Instance>,
     threads: BTreeMap<u32, Thread>,
     next_thread: u32,
@@ -379,6 +382,7 @@ impl MacroRuntime {
         Self {
             tick_hz: tick_hz.max(1),
             tick: 0,
+            remainder: TickRemainder::default(),
             instances: Vec::new(),
             threads: BTreeMap::new(),
             next_thread: 0,
@@ -664,9 +668,7 @@ impl MacroRuntime {
     /// `crate::triggers::TriggerRouter::think` uses), poll every waiting condition once, then run
     /// every thread that is due, earliest first, FIFO on ties.
     pub fn think(&mut self, dt: f32, host: &mut dyn MacroHost) {
-        if dt.is_finite() && dt > 0.0 {
-            self.tick = due_tick_after(self.tick, dt, self.tick_hz);
-        }
+        self.tick = self.remainder.advance(self.tick, dt, self.tick_hz);
         self.feed(Input::Tick, host);
         self.run_due(host);
     }
