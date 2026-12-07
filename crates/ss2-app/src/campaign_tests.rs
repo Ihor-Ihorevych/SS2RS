@@ -14,6 +14,9 @@ use ss2_platform_api::{ScriptStep, run_script};
 use ss2_sim::EntityId;
 use std::time::Instant;
 
+#[path = "boss_tests.rs"]
+mod bosses;
+
 const DT: Duration = Duration::from_nanos(16_666_667);
 /// The minigun: the weapon the player is given to kill what the level waits to be killed.
 const MINIGUN: u16 = 5;

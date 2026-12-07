@@ -1220,6 +1220,7 @@ impl App {
                 // starts from it) and drawn by `App::redraw`.
                 let state = hud_state_of(playing, self.levels.vfs());
                 self.hud.update(dt, &state);
+                self.hud.set_boss(playing.session.gameplay().boss_bar());
                 playing.hud_state = state;
             }
             _ => {}
