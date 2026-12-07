@@ -11,6 +11,7 @@ use ss2_sim::{EntityId, MemberKey, Record, RecordValue, SpawnReport};
 use ss2_vfs::{Vfs, VfsPath};
 
 use super::GameplayWorld;
+use crate::free_body::FreeBody;
 use crate::hanging::{Brace, Swing};
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::play::PLAYER_TARGET;
@@ -18,6 +19,7 @@ use crate::projectile::{DamageHit, DamageTarget, DamageType, TargetId};
 use crate::prop_hulls::{self, DEFAULT_MECHANISM, NoHull, PlacedHull, PropMechanism};
 use crate::props::{self, Accumulator, Custom, Substitute};
 use crate::spawn_shapes::Placement;
+use crate::weights::Slider;
 
 /// The layers of a hull the original can move: shots and blasts meet it.
 const MOVABLE_LAYERS: Layers = Layers::BODY;
@@ -110,6 +112,16 @@ pub struct PropRuntime {
     /// What the model it shows now says about taking damage; `None` for a model that does not
     /// read or has no destruction data (the prop is then unhurtable).
     custom: Option<Custom>,
+    /// The mass of its mechanism, kilograms; 0 when it has none (T09-158).
+    pub mass: f32,
+    /// The record lets the player take it (`OMF` take).
+    pub(super) take: bool,
+    /// The slider joint its body is on (a weight plate).
+    pub(super) slider: Option<Slider>,
+    /// Its body once it has been taken: it falls and lies where it is put.
+    pub(super) loose: Option<FreeBody>,
+    /// The player is carrying it: it collides with nothing and weighs on the player.
+    pub(super) carried: bool,
 }
 
 impl PropRuntime {
@@ -117,6 +129,23 @@ impl PropRuntime {
     #[must_use]
     pub fn present(&self) -> bool {
         !self.destroyed
+    }
+
+    /// How far along its slider a weight plate has moved from where the level put it, metres.
+    #[must_use]
+    pub fn slider_offset(&self) -> Option<f32> {
+        self.slider.map(|s| s.offset)
+    }
+
+    /// Move the whole prop by `by`.
+    pub(super) fn shift(&mut self, by: Vec3) {
+        self.position += by;
+        let moved = Mat4::from_translation(by);
+        self.model_transform = moved * self.model_transform;
+        self.rest_transform = moved * self.rest_transform;
+        for hull in self.hulls.iter_mut().chain(&mut self.rest_hulls) {
+            hull.position += by;
+        }
     }
 
     /// Whether a hit has broken it and the break has not been made yet.
@@ -249,19 +278,45 @@ impl GameplayWorld {
             brace: None,
             struck: false,
             custom: None,
+            mass: 0.0,
+            // `OMF_` take is bit 2.
+            take: matches!(
+                record.find(&MemberKey::named(
+                    "SPropEntity",
+                    "en_ulCurrentObjectManipulationFlags"
+                )),
+                Some(RecordValue::Int(f)) if f & 2 != 0
+            ),
+            slider: None,
+            loose: None,
+            carried: false,
         };
         self.fit_prop(&mut prop);
         Some(prop)
     }
 
     /// The hulls and the health of the model the prop shows now, once its model has been read.
-    fn fit_prop(&self, prop: &mut PropRuntime) {
+    pub(super) fn fit_prop(&self, prop: &mut PropRuntime) {
         let data = prop
             .model_path
             .as_ref()
             .and_then(|p| self.prop_models.get(p))
             .and_then(Option::as_ref);
         prop.custom = data.and_then(|d| d.custom.clone());
+        let (mass, slider) = match self.mechanism_of(prop) {
+            Some(Ok(m)) => (m.mass * prop.stretch, m.slider),
+            _ => (0.0, None),
+        };
+        prop.mass = mass;
+        if prop.slider.is_none() {
+            prop.slider = slider.map(|s| {
+                Slider::new(
+                    prop.rotation * s.axis,
+                    s.min * prop.stretch,
+                    s.max * prop.stretch,
+                )
+            });
+        }
         prop.rest_hulls = match self.mechanism_of(prop) {
             Some(Ok(m)) => m
                 .hulls
@@ -302,8 +357,14 @@ impl GameplayWorld {
             Some(RecordValue::Ref(Some(to))) => ids.get(to).copied(),
             _ => None,
         };
-        for record in records {
+        for (record, &(_, entity)) in records.iter().zip(&report.entities) {
             let has = |owner: &str| record.members.iter().any(|m| m.owner == owner);
+            if has("CGenericMotorEntity")
+                && let Some(motor) = entity
+                && let Some(source) = end(record, "CGenericMotorEntity", "3")
+            {
+                self.add_motor(motor, source);
+            }
             let joint = if has("CTestJointEntity") {
                 PropJoint {
                     a: end(record, "CTestJointEntity", "3"),
@@ -578,6 +639,7 @@ impl GameplayWorld {
             prop.accumulator.tick(dt);
         }
         self.swing_hanging(dt);
+        self.step_plates(dt);
     }
 
     /// Break the prop `id` as if a hit had (a script, or a recording that shows it broken):
@@ -627,10 +689,16 @@ impl GameplayWorld {
 
     /// The hulls of the props still there, as moving colliders; a prop's hulls share its id.
     pub(super) fn prop_colliders(&self) -> impl Iterator<Item = DynamicCollider> + '_ {
-        self.props.values().filter(|p| p.present()).flat_map(|p| {
+        let there = self.props.values().filter(|p| p.present() && !p.carried);
+        there.flat_map(|p| {
             p.hulls.iter().map(|h| DynamicCollider {
                 id: p.collider_id,
-                layers: if h.body { MOVABLE_LAYERS } else { FIXED_LAYERS },
+                // A weight plate is stood on (T09-158).
+                layers: if h.body && p.slider.is_none() {
+                    MOVABLE_LAYERS
+                } else {
+                    FIXED_LAYERS
+                },
                 shape: h.shape(),
                 position: h.position,
                 material: PhysMaterialId::default(),

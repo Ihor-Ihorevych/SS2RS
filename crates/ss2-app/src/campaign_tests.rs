@@ -9,6 +9,7 @@
 
 use super::*;
 use ss2_core::math::Vec3;
+use ss2_game::mechanisms::DoorState;
 use ss2_game::weapon_data::AmmoKind;
 use ss2_platform_api::{ScriptStep, run_script};
 use ss2_sim::EntityId;
@@ -378,6 +379,99 @@ fn fight(d: &mut Driver, seconds: f32, done: impl Fn(&Driver) -> bool) {
     }
 }
 
+/// The first door of `1_1_jungle` as a person opens it (T09-158): the player's own weight on the
+/// plate, then stones carried onto it with the use key.
+fn jungle_plate(d: &mut Driver, plate: Vec3) {
+    let door = d
+        .session()
+        .gameplay()
+        .named_entities()
+        .find(|(_, n)| *n == "Door001")
+        .expect("the door")
+        .0;
+    let is = |d: &Driver, state: DoorState| {
+        d.session()
+            .gameplay()
+            .door(door)
+            .is_some_and(|x| x.state == state)
+    };
+    assert!(
+        d.run_until(5.0, |d| is(d, DoorState::Open)),
+        "the player's weight did not open the door, at {}",
+        d.session().feet()
+    );
+    // Off the plate: it comes up and the door shuts.
+    let off = Vec3::new(plate.x - 0.6, plate.y, plate.z - 4.0);
+    assert!(d.walk_to(off, 0.4, 4.0), "at {}", d.session().feet());
+    assert!(
+        d.run_until(5.0, |d| is(d, DoorState::Closed)),
+        "the door stayed open"
+    );
+    let mut stones: Vec<(EntityId, Vec3)> = d
+        .session()
+        .gameplay()
+        .alive_props()
+        .filter(|p| {
+            p.model_path
+                .as_deref()
+                .is_some_and(|m| m.contains("Stone_07"))
+        })
+        .map(|p| (p.entity, p.position))
+        .filter(|(_, at)| at.distance(plate) < 12.0)
+        .collect();
+    stones.sort_by(|a, b| a.1.distance(plate).total_cmp(&b.1.distance(plate)));
+    assert!(stones.len() >= 3, "{stones:?}");
+    // Where the stones are put down from, beside the plate.
+    let beside = Vec3::new(plate.x - 0.6, plate.y, plate.z - 2.9);
+    for (i, &(stone, at)) in stones.iter().take(3).enumerate() {
+        // In front of the stone, on the plate's side of it.
+        let from = at + (plate - at).with_y(0.0).normalize() * 1.6;
+        d.walk_to(from, 0.3, 6.0);
+        d.playing_mut().session.look_at(at);
+        d.key(KeyCode::E, true);
+        d.frame();
+        d.key(KeyCode::E, false);
+        assert_eq!(
+            d.session().gameplay().carried_prop(),
+            Some(stone),
+            "stone {i} at {at} not taken from {}",
+            d.session().feet()
+        );
+        assert!(d.walk_to(beside, 0.3, 8.0), "at {}", d.session().feet());
+        // Held over the near half of the plate, a little to one side of the others.
+        d.playing_mut()
+            .session
+            .look_at(plate + Vec3::new(i as f32 * 0.5 - 0.5, 1.0, -0.6));
+        d.wait(0.6);
+        if i == 0 {
+            d.picture("1_1_b_stone_in_hand", plate);
+        }
+        d.key(KeyCode::E, true);
+        d.frame();
+        d.key(KeyCode::E, false);
+        assert_eq!(d.session().gameplay().carried_prop(), None);
+        d.wait(1.0);
+        assert_eq!(
+            is(d, DoorState::Closed),
+            i < 2,
+            "after {} stones: {:?}",
+            i + 1,
+            d.session().gameplay().prop(stone).map(|p| p.position)
+        );
+    }
+    assert!(
+        d.run_until(5.0, |d| is(d, DoorState::Open)),
+        "the stones did not open the door"
+    );
+    d.picture("1_1_b_stones_on_plate", plate);
+    d.wait(3.0);
+    assert!(is(d, DoorState::Open), "the door did not stay open");
+    assert!(
+        !d.seen("ForceOpen@Chapter002"),
+        "only the script's safety opened the door"
+    );
+}
+
 /// `1_1_jungle` from its start into `1_2`: about a minute and a half of play, 40 s of wall time in
 /// a debug build on top of mounting the install.
 #[test]
@@ -405,6 +499,10 @@ fn the_jungle_is_played_from_its_start_into_the_village_approach() {
     d.wait(0.5);
     d.walk_to(shotgun, 0.3, 3.0);
     d.expect("OnePicked@SP_Shotgun", 2.0);
+
+    // T09-158: the shotgun lies on the weight plate. Standing on it opens the stone door, which
+    // shuts again behind whoever steps off; three of the stones beside it hold it down.
+    jungle_plate(&mut d, shotgun);
 
     // Chapter 2: on foot through the door, over the hill.
     let gate = d.place("DetectorArea003");

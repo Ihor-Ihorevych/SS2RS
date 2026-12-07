@@ -126,6 +126,8 @@ pub struct FreeBody {
     auto_fall: bool,
     /// It has met a surface that holds it since it started.
     touched_floor: bool,
+    /// The collider that is the body's own (a prop's), which its sweeps pass through.
+    own: Option<ColliderId>,
     /// The spot it has stayed near ([`WEDGED_ROOM`]) and for how long.
     near: Vec3,
     wedged: f32,
@@ -145,8 +147,23 @@ impl FreeBody {
             home: at,
             auto_fall: false,
             touched_floor: false,
+            own: None,
             near: at,
             wedged: 0.0,
+        }
+    }
+
+    /// The body of something that has a collider of its own among the moving ones.
+    #[must_use]
+    pub fn with_own_collider(mut self, own: ColliderId) -> Self {
+        self.own = Some(own);
+        self
+    }
+
+    fn filter(&self) -> QueryFilter {
+        QueryFilter {
+            exclude: self.own,
+            ..solid_filter()
         }
     }
 
@@ -221,13 +238,14 @@ impl FreeBody {
         match self.motion {
             Motion::Still => return origin,
             Motion::Held(by) => {
-                if inside(physics, &shape, origin + middle).contains(&by) {
+                if inside(physics, &shape, origin + middle, &self.filter()).contains(&by) {
                     return origin;
                 }
                 self.motion = Motion::Moving;
             }
             Motion::Loose => {
-                if let Some(&by) = inside(physics, &shape, origin + middle).first() {
+                if let Some(&by) = inside(physics, &shape, origin + middle, &self.filter()).first()
+                {
                     self.motion = Motion::Held(by);
                     return origin;
                 }
@@ -235,7 +253,7 @@ impl FreeBody {
                     &shape,
                     origin + middle,
                     Vec3::NEG_Y * FALL_GIVE_UP,
-                    &solid_filter(),
+                    &self.filter(),
                 );
                 if !matches!(below, Ok(Some(_))) {
                     self.motion = Motion::Still;
@@ -249,7 +267,7 @@ impl FreeBody {
                     &shape,
                     origin + middle,
                     Vec3::NEG_Y * (SKIN * 8.0),
-                    &solid_filter(),
+                    &self.filter(),
                 );
                 if matches!(under, Ok(Some(hit)) if !hit.started_overlapping
                     && hit.normal.y >= SUPPORT_COS && hit.distance <= SKIN * 4.0)
@@ -289,7 +307,7 @@ impl FreeBody {
         let mut support = None;
         let (mut contacts, mut pushes) = (0, 0);
         while remaining.length_squared() > 0.0 {
-            let Ok(Some(hit)) = physics.shapecast(shape, centre, remaining, &solid_filter()) else {
+            let Ok(Some(hit)) = physics.shapecast(shape, centre, remaining, &self.filter()) else {
                 centre += remaining;
                 break;
             };
@@ -362,7 +380,12 @@ impl FreeBody {
 }
 
 /// The moving colliders (not puppets) well inside which a hull of `shape` at `centre` is.
-fn inside<S: SpatialQuery + ?Sized>(physics: &S, shape: &Shape, centre: Vec3) -> Vec<ColliderId> {
+fn inside<S: SpatialQuery + ?Sized>(
+    physics: &S,
+    shape: &Shape,
+    centre: Vec3,
+    filter: &QueryFilter,
+) -> Vec<ColliderId> {
     let smaller = match *shape {
         Shape::Sphere { radius } => Shape::Sphere {
             radius: (radius - INSIDE).max(0.0),
@@ -378,7 +401,7 @@ fn inside<S: SpatialQuery + ?Sized>(physics: &S, shape: &Shape, centre: Vec3) ->
     };
     let dynamics = QueryFilter {
         statics: false,
-        ..solid_filter()
+        ..*filter
     };
     let mut found = Vec::new();
     if physics

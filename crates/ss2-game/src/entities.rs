@@ -153,6 +153,9 @@ pub use foes_glue::AttackTarget;
 
 #[path = "entities_props.rs"]
 mod props_glue;
+// T09-158: weight plates, motors and carried props.
+#[path = "entities_plates.rs"]
+mod plates_glue;
 
 // The items' pickup hulls and bodies.
 #[path = "entities_items.rs"]
@@ -1584,8 +1587,8 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
     // `ep_bPlayersOnly`/`ep_idOpenAnim` are plain scalars the generic binding machinery reads
     // straight off `CDoorProperties`; the detection hull's own shape (`en_phuDetectionArea`) is
     // not a scalar this system has a shape for (same reason as the detector's own primitive,
-    // `detector_shape_from_record` above) — `spawn_records` below gives every door a plain
-    // sphere instead, like [`crate::triggers::DEFAULT_TRIGGER_RADIUS`].
+    // `detector_shape_from_record` above) — `spawn_records` below gives every door that has a
+    // detection hull a plain sphere instead, like [`crate::triggers::DEFAULT_TRIGGER_RADIUS`].
     let door = {
         // T07-055 (`docs/re/mechanism-classes-movers.md` section 2's own member table): `.1` is
         // `ep_pmcModel`, a `Ptr<CModelConfiguration>` — the same shape `ss2_sim::record::
@@ -2020,6 +2023,9 @@ pub struct GameplayWorld {
     >,
     /// The level's ties that name a prop: test joints and motors (T09-145).
     prop_joints: Vec<props_glue::PropJoint>,
+    /// The generic motors and the prop the player carries (T09-158, `plates_glue`).
+    motors: BTreeMap<EntityId, plates_glue::MotorState>,
+    carried: Option<EntityId>,
     /// Changes whenever the props' draw changes.
     props_revision: u64,
     /// Counts the item steps that moved an item ([`Self::items_revision`]).
@@ -2205,6 +2211,8 @@ impl GameplayWorld {
             prop_models: BTreeMap::new(),
             prop_mechanisms: BTreeMap::new(),
             prop_joints: Vec::new(),
+            motors: BTreeMap::new(),
+            carried: None,
             props_revision: 0,
             items_revision: 0,
             death_spawned: std::collections::BTreeSet::new(),
@@ -2696,7 +2704,7 @@ impl GameplayWorld {
         // `GameEvent::Trigger` straight into [`Self::door_touch`], the same path a script-bound
         // detector's own "notify this entity" already takes.
         let door_class = self.classes.door;
-        for (_record, &(_, id)) in records.iter().zip(report.entities.iter()) {
+        for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
             let Some(id) = id else { continue };
             let is_door = self
                 .model
@@ -2736,6 +2744,17 @@ impl GameplayWorld {
                     open_anim,
                 },
             );
+            // T09-158: a door with a detector on neither side has no detection hull
+            // (`door-mover-rules.md` section 7): no touch opens it.
+            let none = |name: &str| {
+                matches!(
+                    record.find(&MemberKey::named("SDoorProperties", name)),
+                    Some(RecordValue::Int(0))
+                )
+            };
+            if none("2") && none("3") {
+                continue;
+            }
             let mut area = TriggerArea::new(position, DOOR_DETECTION_RADIUS);
             area.target = Some(id);
             area.players_only = players_only;
@@ -3224,6 +3243,8 @@ impl GameplayWorld {
         );
         let report = self.triggers.think(dt, TRIGGER_TICK_HZ, &touchers);
         self.classify_delivered(&report.delivered);
+        self.props_touch_detectors();
+        self.drop_if_dead();
         self.think_macros(dt);
         report.newly_activated
     }

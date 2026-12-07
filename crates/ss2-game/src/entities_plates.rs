@@ -1,0 +1,411 @@
+//! Weight plates and carried props in the running level (roadmap T09-158, the rules in
+//! [`crate::weights`]): the scripts' motor commands, the plates that move under what is on them,
+//! the props that set off the custom detectors they are registered with, and the props the player
+//! takes, carries and throws ([`crate::play::PlaySession`] has the keys).
+//!
+//! **Stand-ins, labelled.** A taken prop has no rotation: it keeps the way it stood, follows the
+//! view without a joint (a wall stops it short) and falls as a [`FreeBody`] of the ball that fits
+//! its smallest side. A prop nobody has taken never moves by itself, whatever is pulled from under
+//! it, and walking into one does not push it (T09-124). A heavy prop, one on a joint and one with
+//! no mechanism cannot be taken. Puppets weigh nothing on a plate.
+
+use ss2_core::math::{Quat, Vec3};
+use ss2_physics::geometry::Ray;
+use ss2_physics::query::{ColliderId, SpatialQuery};
+use ss2_sim::EntityId;
+
+use super::{GameplayWorld, player_entity_id};
+use crate::free_body::{FreeBody, solid_filter};
+use crate::hull::Hull;
+use crate::macros::{ActionOutcome, MacroValue};
+use crate::player_hull::PLAYER_HULL_RADIUS;
+use crate::prop_hulls::bounds_of;
+use crate::weights::{CARRY_MASS_LIMIT, MotorAxis, PLAYER_MASS, SLIDER_STEP, carry_speed};
+
+/// How far under the top of a hull a thing's foot may be to stand on it, metres.
+const STAND_UNDER: f32 = 0.15;
+/// How far over the top (a plate sinking away under it).
+const STAND_OVER: f32 = 0.3;
+/// A movement smaller than this is not told to the renderer, metres.
+const MOVED: f32 = 1.0e-4;
+/// The most steps one call moves a plate.
+const MAX_STEPS: u32 = 30;
+
+/// A generic motor of the level and what its scripts have set.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct MotorState {
+    /// The prop it drives.
+    source: EntityId,
+    /// How the motor (and so its axes) is turned.
+    rotation: Quat,
+    /// The X, Y and Z axes.
+    axes: [MotorAxis; 3],
+    /// A script has given it a force: the prop is awake.
+    used: bool,
+}
+
+/// Whether `foot` is on top of the box from `low` to `high`, `margin` round it.
+fn on_top(low: Vec3, high: Vec3, foot: Vec3, margin: f32) -> bool {
+    foot.x >= low.x - margin
+        && foot.x <= high.x + margin
+        && foot.z >= low.z - margin
+        && foot.z <= high.z + margin
+        && foot.y >= high.y - STAND_UNDER
+        && foot.y <= high.y + STAND_OVER
+}
+
+impl GameplayWorld {
+    /// Register the motor entity `motor` that drives the entity `source`.
+    pub(super) fn add_motor(&mut self, motor: EntityId, source: EntityId) {
+        let rotation = self
+            .model
+            .world_transform(motor)
+            .map_or(Quat::IDENTITY, |t| {
+                let [x, y, z, w] = t.rotation;
+                Quat::from_xyzw(x, y, z, w)
+            });
+        self.motors.insert(
+            motor,
+            MotorState {
+                source,
+                rotation,
+                axes: [MotorAxis::default(); 3],
+                used: false,
+            },
+        );
+    }
+
+    /// `SetForce`, `SetVelocity`, `SetPosition` and `SetNoDesiredPos` of the X, Y and Z axes of
+    /// motors that drive a prop on a slider; `None` for anything else, which stays unsupported.
+    pub(super) fn motor_action(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+        args: &[MacroValue],
+    ) -> Option<ActionOutcome> {
+        let axis = match name.chars().last()? {
+            'X' => 0,
+            'Y' => 1,
+            'Z' => 2,
+            _ => return None,
+        };
+        let command = &name[..name.len() - 1];
+        if !matches!(
+            command,
+            "SetForce" | "SetVelocity" | "SetPosition" | "SetNoDesiredPos"
+        ) || !targets.iter().all(|t| {
+            self.motors.get(t).is_some_and(|m| {
+                self.props.get(&m.source).is_some_and(|p| {
+                    // Before the models are read nothing says yet whether it is on a slider.
+                    p.slider.is_some() || self.prop_mechanism(m.source).is_none()
+                })
+            })
+        }) {
+            return None;
+        }
+        let value = match args.first() {
+            Some(MacroValue::Int(v)) => *v as f32,
+            Some(MacroValue::Float(v)) => *v as f32,
+            _ => 0.0,
+        };
+        for target in targets {
+            let Some(motor) = self.motors.get_mut(target) else {
+                continue;
+            };
+            let set = &mut motor.axes[axis];
+            match command {
+                "SetForce" => set.force = value,
+                "SetVelocity" => set.velocity = value,
+                "SetPosition" => set.position = Some(value),
+                _ => set.position = None,
+            }
+            motor.used |= set.force > 0.0;
+        }
+        Some(ActionOutcome::Done)
+    }
+
+    /// The loose props lying on `under`, and on those.
+    fn lying_on(&self, under: EntityId) -> Vec<EntityId> {
+        let mut found = vec![under];
+        let mut next = 0;
+        while let Some(&support) = found.get(next) {
+            next += 1;
+            let Some(top) = self.props.get(&support).and_then(|p| bounds_of(p.hulls())) else {
+                continue;
+            };
+            for (&id, prop) in &self.props {
+                if prop.loose.is_none() || prop.carried || !prop.present() || found.contains(&id) {
+                    continue;
+                }
+                let Some(own) = bounds_of(prop.hulls()) else {
+                    continue;
+                };
+                let middle = own.center();
+                let foot = Vec3::new(middle.x, own.min.y, middle.z);
+                if on_top(top.min, top.max, foot, 0.0) {
+                    found.push(id);
+                }
+            }
+        }
+        found.remove(0);
+        found
+    }
+
+    /// The mass of what the player has in its hands, kilograms.
+    fn carried_mass(&self) -> f32 {
+        self.carried
+            .and_then(|id| self.props.get(&id))
+            .map_or(0.0, |p| p.mass)
+    }
+
+    /// Move every weight plate on by `dt` seconds under its motor and what is on it.
+    pub(super) fn step_plates(&mut self, dt: f32) {
+        if !(dt > 0.0 && dt.is_finite()) {
+            return;
+        }
+        let plates: std::collections::BTreeSet<EntityId> = self
+            .motors
+            .values()
+            .filter(|m| m.used)
+            .map(|m| m.source)
+            .collect();
+        let steps = ((dt / SLIDER_STEP).ceil() as u32).clamp(1, MAX_STEPS);
+        for id in plates {
+            let Some(prop) = self.props.get(&id).filter(|p| p.present()) else {
+                continue;
+            };
+            let (Some(mut slider), Some(bounds)) = (prop.slider, bounds_of(prop.hulls())) else {
+                continue;
+            };
+            let riders = self.lying_on(id);
+            let mut mass = prop.mass
+                + riders
+                    .iter()
+                    .filter_map(|r| self.props.get(r))
+                    .map(|r| r.mass)
+                    .sum::<f32>();
+            for player in self.players.values().filter(|p| p.alive) {
+                if on_top(
+                    bounds.min,
+                    bounds.max,
+                    player.position,
+                    PLAYER_HULL_RADIUS * 0.5,
+                ) {
+                    mass += PLAYER_MASS + self.carried_mass();
+                }
+            }
+            let drives: Vec<MotorAxis> = self
+                .motors
+                .values()
+                .filter(|m| m.source == id)
+                .map(|m| slider.drive(m.rotation, &m.axes))
+                .collect();
+            let from = slider.offset;
+            for _ in 0..steps {
+                slider.step(mass, self.gravity, &drives, dt / steps as f32);
+            }
+            let by = slider.axis * (slider.offset - from);
+            if let Some(prop) = self.props.get_mut(&id) {
+                prop.slider = Some(slider);
+            }
+            if by == Vec3::ZERO {
+                continue;
+            }
+            for moved in riders.into_iter().chain([id]) {
+                if let Some(prop) = self.props.get_mut(&moved) {
+                    prop.shift(by);
+                }
+            }
+            if by.length() > MOVED {
+                self.items_revision += 1;
+            }
+        }
+    }
+
+    /// Every custom detector sees the registered props whose hulls meet it.
+    pub(super) fn props_touch_detectors(&mut self) {
+        let touched: Vec<(EntityId, EntityId)> = self
+            .triggers
+            .areas()
+            .filter(|(_, area)| area.custom)
+            .flat_map(|(id, area)| {
+                area.registered
+                    .iter()
+                    .filter(|e| {
+                        self.props.get(e).is_some_and(|p| {
+                            p.present()
+                                && !p.carried
+                                && p.hulls().iter().any(|h| {
+                                    let b = h.bounds();
+                                    area.touches_box(b.min, b.max)
+                                })
+                        })
+                    })
+                    .map(move |&e| (id, e))
+            })
+            .collect();
+        for (area, prop) in touched {
+            self.touch_custom_detection(area, prop);
+        }
+    }
+
+    /// What the player is carrying.
+    #[must_use]
+    pub fn carried_prop(&self) -> Option<EntityId> {
+        self.carried
+    }
+
+    /// The nearest prop the player can take that the view from `eye` along `forward` meets, and
+    /// how far off it is.
+    #[must_use]
+    pub fn takeable_prop(&self, eye: Vec3, forward: Vec3, reach: f32) -> Option<(f32, EntityId)> {
+        let ray = Ray::new(eye, forward)?;
+        self.props
+            .values()
+            .filter(|p| {
+                p.take
+                    && p.present()
+                    && !p.carried
+                    && p.slider.is_none()
+                    && p.swing().is_none()
+                    && p.braces().is_none()
+                    && p.mass > 0.0
+                    && p.mass < CARRY_MASS_LIMIT
+                    && !self
+                        .prop_joints
+                        .iter()
+                        .any(|j| j.a == Some(p.entity) || j.b == Some(p.entity))
+            })
+            .filter_map(|p| {
+                let b = bounds_of(p.hulls())?;
+                let inverse = ray.dir.recip();
+                let (a, c) = ((b.min - eye) * inverse, (b.max - eye) * inverse);
+                let near = a.min(c).max_element().max(0.0);
+                let far = a.max(c).min_element();
+                (near <= far && near <= reach).then_some((near, p.entity))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
+    /// Take the prop `id` into the player's hands; its scripts get `BeenTaken`.
+    pub fn take_prop(&mut self, id: EntityId) -> bool {
+        if self.carried.is_some() {
+            return false;
+        }
+        let Some(prop) = self.props.get_mut(&id).filter(|p| p.present()) else {
+            return false;
+        };
+        prop.carried = true;
+        prop.loose = None;
+        self.carried = Some(id);
+        self.items_revision += 1;
+        self.raise_spawner_event("BeenTaken", id);
+        true
+    }
+
+    /// Let go of the carried prop with `velocity`; its scripts get `BeenThrown`.
+    pub fn release_prop(&mut self, velocity: Vec3) -> bool {
+        let Some(id) = self.carried.take() else {
+            return false;
+        };
+        if let Some(prop) = self.props.get_mut(&id) {
+            prop.carried = false;
+            let mut body =
+                FreeBody::new(prop.position, false).with_own_collider(ColliderId(id.to_u64()));
+            // A body at rest in mid-air would be left there: give it a push downwards.
+            body.launch(velocity + Vec3::NEG_Y * 0.1, false);
+            prop.loose = Some(body);
+            self.items_revision += 1;
+        }
+        self.raise_spawner_event("BeenThrown", id);
+        true
+    }
+
+    /// Bring the carried prop towards the point `distance` ahead of `eye` along `forward`.
+    pub fn carry_prop<S: SpatialQuery + ?Sized>(
+        &mut self,
+        physics: &S,
+        eye: Vec3,
+        forward: Vec3,
+        distance: f32,
+        dt: f32,
+    ) {
+        let Some(id) = self.carried else { return };
+        let Some((prop, bounds)) = self
+            .props
+            .get_mut(&id)
+            .filter(|p| p.present())
+            .and_then(|p| {
+                let b = bounds_of(p.hulls())?;
+                Some((p, b))
+            })
+        else {
+            // It broke in the player's hands.
+            if let Some(p) = self.props.get_mut(&id) {
+                p.carried = false;
+            }
+            self.carried = None;
+            return;
+        };
+        let room = bounds.half_extents().min_element();
+        let distance = Ray::new(eye, forward)
+            .and_then(|ray| physics.raycast(&ray, distance + room, &solid_filter()))
+            .map_or(distance, |hit| (hit.distance - room).clamp(0.0, distance));
+        let to = eye + forward * distance - bounds.center();
+        let by = to.clamp_length_max(carry_speed(prop.mass) * dt.max(0.0));
+        if by.length() > MOVED {
+            prop.shift(by);
+            self.items_revision += 1;
+        }
+    }
+
+    /// Let the props that have been put down or thrown fall (after the moving colliders of this
+    /// tick are in `physics`).
+    pub fn step_props<S: SpatialQuery + ?Sized>(&mut self, physics: &S, dt: f32) {
+        let gravity = self.gravity;
+        let mut moved = false;
+        for prop in self.props.values_mut() {
+            let Some(mut body) = prop.loose.filter(|b| b.is_awake() && !prop.carried) else {
+                continue;
+            };
+            let Some(bounds) = bounds_of(prop.hulls()) else {
+                continue;
+            };
+            let radius = bounds.half_extents().min_element();
+            let middle = bounds.center() - prop.position;
+            let hull = Hull {
+                radius,
+                bottom: middle.y - bounds.half_extents().y,
+                top: middle.y - bounds.half_extents().y + radius * 2.0,
+                reach: radius,
+            };
+            // The ball sits at the bottom of the hulls.
+            let centre = Vec3::new(middle.x, (hull.bottom + hull.top) * 0.5, middle.z);
+            let to = body.step(physics, &hull, centre, prop.position, gravity, false, dt);
+            let by = to - prop.position;
+            prop.loose = Some(body);
+            if by.length() > MOVED {
+                prop.shift(by);
+                moved = true;
+            }
+        }
+        if moved {
+            self.items_revision += 1;
+        }
+    }
+
+    /// The player, who is where `slot` was last seen, lets go of what it holds when it dies.
+    pub(super) fn drop_if_dead(&mut self) {
+        if self
+            .players
+            .get(&player_entity_id(0))
+            .is_some_and(|p| !p.alive)
+        {
+            self.release_prop(Vec3::ZERO);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "entities_plates_tests.rs"]
+mod tests;
