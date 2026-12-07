@@ -63,6 +63,7 @@ fn batch(mesh: crate::MeshHandle, tint: [f32; 4], z: f32) -> WorldBatch {
         alpha_cutoff: None,
         instances: vec![at(z)],
         lightmap: None,
+        shade: None,
     }
 }
 
@@ -93,6 +94,35 @@ fn the_nearer_surface_wins_whatever_the_draw_order() {
         );
         assert_eq!(px(&img, 0, 0), SKY_PX, "the clear colour around the square");
     }
+}
+
+/// A full-bright additive shade surface (RFC 0013 amendment 17) adds its doubled colour to what is behind it, even
+/// when it is given before that: blended surfaces are drawn after the opaque ones and write no depth.
+#[test]
+fn an_additive_shade_surface_adds_its_colour_to_what_is_behind() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    let glow = WorldBatch {
+        shade: Some(crate::ShadeLook {
+            colour: [0.0, 0.25, 0.0, 1.0],
+            full_bright: true,
+            blend: ss2_render_api::particles::ParticleBlend::Additive,
+            base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+            shades: [None; 3],
+            add: None,
+        }),
+        ..batch(mesh, [1.0; 4], -3.0)
+    };
+    r.set_world(vec![glow, batch(mesh, RED, -6.0)]).unwrap();
+    let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    assert!(
+        close(px(&img, 32, 32), [255, 128, 0, 255], 3),
+        "{:?}",
+        px(&img, 32, 32)
+    );
 }
 
 #[test]
@@ -292,6 +322,7 @@ fn upload(r: &mut Renderer, scene: &LevelScene) -> Vec<WorldBatch> {
                 alpha_cutoff: None,
                 instances: instances.clone(),
                 lightmap: None,
+                shade: None,
             });
         }
     }
@@ -566,6 +597,7 @@ fn lit_floor(r: &mut Renderer) -> ImageRgba8 {
         alpha_cutoff: None,
         instances: vec![floor.transform.matrix()],
         lightmap: Some(lightmap),
+        shade: None,
     }])
     .unwrap();
     let above = Camera {

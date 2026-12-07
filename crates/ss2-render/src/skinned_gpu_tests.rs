@@ -109,6 +109,7 @@ fn draw(mesh: SkinnedMeshHandle, palette: Vec<Mat4>) -> SkinnedDraw {
         // Generous: these tests are not about culling (T04-048), so the bar must never be culled by it.
         bounds: Aabb::new(Vec3::splat(-10.0), Vec3::splat(10.0)),
         lightmap: None,
+        shade: None,
     }
 }
 
@@ -195,6 +196,7 @@ fn the_bind_pose_matches_the_static_path() {
         alpha_cutoff: None,
         instances: vec![transform],
         lightmap: None,
+        shade: None,
     }])
     .unwrap();
     let static_img = r
@@ -269,6 +271,7 @@ fn a_lit_skinned_draw_in_the_bind_pose_matches_the_static_path() {
         alpha_cutoff: None,
         instances: vec![transform],
         lightmap: Some(lightmap),
+        shade: None,
     }])
     .unwrap();
     let static_img = r

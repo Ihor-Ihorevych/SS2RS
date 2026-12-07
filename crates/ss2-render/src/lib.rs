@@ -43,4 +43,6 @@ pub use viewmodel::ViewModel;
 pub use world::crumbs::{CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile};
 pub use world::layered::{LayerTexture, LayeredBatch};
 pub use world::water::WaterBatch;
-pub use world::{MeshHandle, SkinnedDraw, SkinnedMeshHandle, SkyBatch, TextureHandle, WorldBatch};
+pub use world::{
+    MeshHandle, ShadeLook, SkinnedDraw, SkinnedMeshHandle, SkyBatch, TextureHandle, WorldBatch,
+};

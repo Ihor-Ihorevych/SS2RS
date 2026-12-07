@@ -2496,3 +2496,100 @@ fn append_uv_stream_takes_the_named_map() {
     append_uv_stream(&mut uvs, &surface, Some(7));
     assert_eq!(&uvs[3..], &[[0.5, 0.5]; 3]);
 }
+
+/// A shade config like the zap gun's nozzle (T04-067): full bright, a gradient on its constant colour, a mapped base
+/// texture, three shade textures (one on another UV map) and an additive blend.
+#[test]
+fn a_shade_material_carries_its_own_look() {
+    use ss2_format_mtr::{Modifier, ShaderClass, ShaderConfig};
+    use ss2_render_api::particles::ParticleBlend;
+    let vfs = MemoryVfs::new();
+    let mut loader = Loader {
+        vfs: &vfs,
+        skipped: Vec::new(),
+        materials: Vec::new(),
+        material_ids: BTreeMap::new(),
+        texture_paths: Vec::new(),
+        texture_ids: BTreeMap::new(),
+        mtr_cache: BTreeMap::new(),
+        skeleton_cache: BTreeMap::new(),
+        anim_cache: BTreeMap::new(),
+        report: LightmapReport::default(),
+    };
+    let tex = |path: &str| Param::Texture(TextureRef::External(path.into()));
+    let mut params = vec![
+        (1, Param::Color(0xFF8C_8C8C)),
+        (6, Param::Color(0x00FF_FFFF)),
+        (10, tex("Logo.tex")),
+        (11, Param::UvMap(3)),
+        (12, Param::Float(2.0)),
+        (13, Param::Float(2.0)),
+        (14, Param::Float(0.5)),
+        (15, Param::Float(0.25)),
+        (17, Param::Float(0.0)),
+    ];
+    for (group, map) in [(20, 3), (30, 5), (40, 3)] {
+        params.extend([
+            (group, tex(&format!("Noise{group}.tex"))),
+            (group + 1, Param::UvMap(map)),
+            (group + 2, Param::Float(0.5)),
+            (group + 3, Param::Float(0.5)),
+            (group + 4, Param::Float(0.1)),
+            (group + 5, Param::Float(0.0)),
+        ]);
+    }
+    let material = Material {
+        id: 4,
+        configs: vec![ShaderConfig {
+            shader: ShaderClass::Shade,
+            platform_mask: 3,
+            args_class: "CShadeShaderArgs".into(),
+            common: vec![(1, Param::BlendType(503)), (8, Param::Bool(true))],
+            params,
+            modifiers: vec![Modifier {
+                class: "CGradientShaderModifier".into(),
+                target: "constant color".into(),
+                period: Some(0.3),
+                gradient: vec![(0.0, 0xFFDE_8110), (1.0, 0xFF00_0000)],
+            }],
+        }],
+        physical: ss2_format_mtr::PhysicalMaterial::None,
+    };
+    let (id, uv_map) = loader.material(Some(&material));
+    assert_eq!(uv_map, Some(3));
+    let data = loader.materials[id as usize];
+    assert_eq!(data.alpha, AlphaMode::Blend);
+    let look = data.shade.expect("a shade look");
+    assert!(look.full_bright);
+    assert_eq!(look.blend, ParticleBlend::Additive);
+    // The gradient's first colour, not the stored one.
+    assert_eq!(look.colour[0], 0xDE as f32 / 255.0);
+    assert_eq!(look.colour[2], 0x10 as f32 / 255.0);
+    assert_eq!(look.base_uv, [2.0, 0.0, 0.5, 0.0, 2.0, 0.25]);
+    let names: Vec<&str> = loader.texture_paths.iter().map(VfsPath::as_str).collect();
+    let shades: Vec<&str> = look
+        .shades
+        .iter()
+        .flatten()
+        .map(|l| names[l.texture as usize])
+        .collect();
+    // The group on UV map 5 is left out; no add colour, so no add texture.
+    assert_eq!(shades, ["noise20.tex", "noise40.tex"]);
+    assert_eq!(look.shades[0].unwrap().uv, [0.5, 0.5, 0.1, 0.0]);
+    assert!(look.add.is_none());
+}
+
+#[test]
+fn a_shade_mapping_turns_about_the_texture_s_centre() {
+    use ss2_render_api::scene_data::ShadeMaterial;
+    let at = |m: [f32; 6], u: f32, v: f32| (m[0] * u + m[1] * v + m[2], m[3] * u + m[4] * v + m[5]);
+    assert_eq!(
+        ShadeMaterial::mapping([1.0, 1.0], [0.0, 0.0], 0.0),
+        ShadeMaterial::IDENTITY_UV
+    );
+    let turned = ShadeMaterial::mapping([1.0, 1.0], [0.0, 0.0], 90.0);
+    let (u, v) = at(turned, 0.5, 0.5);
+    assert!((u - 0.5).abs() < 1e-6 && (v - 0.5).abs() < 1e-6);
+    let (u, v) = at(turned, 1.0, 0.5);
+    assert!((u - 0.5).abs() < 1e-6 && (v - 1.0).abs() < 1e-6, "{u} {v}");
+}

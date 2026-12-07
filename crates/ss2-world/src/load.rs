@@ -116,6 +116,17 @@
 //! material also has a refraction config, the water config is the one read. How it is drawn is the renderer's matter
 //! (RFC 0013 amendment 16).
 //!
+//! ## Shade materials
+//!
+//! The game's standard material (`CShadeShaderArgs`, `mtr.md`) is more than its base texture (T04-067). Its
+//! constant colour `.1` multiplies the texture (doubled: mid grey leaves it as it is) and, when a gradient modifier
+//! drives `constant color`, the gradient's first colour is used (the cycle is not animated); `.6` is an add colour
+//! whose alpha is its strength; the base texture is mapped by `.12`, `.13` (stretch), `.14`, `.15` (offset) and
+//! `.17` (a turn in degrees about the texture's centre); the groups `.20`, `.30`, `.40` are shade textures that
+//! multiply it, except that with an add colour the last of them is added instead. The common members say how it
+//! is drawn: `.1` the blend type, `.8` full bright (not lit). Such a material gets a [`ShadeMaterial`]. A shade
+//! texture on another UV map than the base texture's is left out: a part carries one set of coordinates. How it is drawn is the renderer's matter (RFC 0013 amendment 17).
+//!
 //! ## Sky
 //!
 //! The world's sky entity (`environment.md`, "Sky", read by [`ss2_format_wld::Sky`]) becomes
@@ -276,9 +287,10 @@ use ss2_format_skl::Skeleton;
 use ss2_format_tex::{PixelFormat, Texture, WRAP_CLAMP};
 use ss2_format_wld::{Bloom, Haze, Marker, ModelRef, Sky, SkyFace, World};
 use ss2_render_api::Transform;
+use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{
     AlphaMode, CubeFace, LayeredMaterial, MaterialData, MaterialLayer, MeshData, MeshVertex,
-    TexelFormat, TextureData, WaterMaterial,
+    ShadeMaterial, TexelFormat, TextureData, WaterMaterial,
 };
 use ss2_render_api::skinning::{BoneTransform, SkeletonData};
 use ss2_vfs::{Vfs, VfsPath};
@@ -1203,7 +1215,7 @@ fn material_key(m: &MaterialData) -> MaterialKey {
         cutoff,
         m.base_color.map(f32::to_bits),
         m.double_sided,
-        format!("{:?} {:?}", m.layered, m.water),
+        format!("{:?} {:?} {:?}", m.layered, m.water, m.shade),
     )
 }
 
@@ -2094,6 +2106,9 @@ impl Loader<'_> {
         let water = (config.args_class == "CWaterShaderArgs")
             .then(|| self.water(config))
             .flatten();
+        let shade = (config.args_class == "CShadeShaderArgs")
+            .then(|| self.shade(config, uv_map))
+            .flatten();
         let data = MaterialData {
             base_color: if texture.is_some() {
                 [1.0; 4]
@@ -2105,8 +2120,94 @@ impl Loader<'_> {
             double_sided: true,
             layered,
             water,
+            shade,
         };
         (self.intern(data), uv_map)
+    }
+
+    /// A shade config's own settings (module docs, "Shade materials"); `None` without a base texture (the grey
+    /// stand-in is drawn then, as before).
+    fn shade(&mut self, config: &ShaderConfig, uv_map: Option<u32>) -> Option<ShadeMaterial> {
+        let float = |member: u32, default: f32| match config.param(member) {
+            Some(Param::Float(v)) if v.is_finite() => *v,
+            _ => default,
+        };
+        let texture_path = |member: u32| match config.param(member) {
+            Some(Param::Texture(TextureRef::External(raw))) => Some(raw.clone()),
+            _ => None,
+        };
+        texture_path(10)?;
+        let stored = |c: u32| [16, 8, 0, 24].map(|s| ((c >> s) & 0xFF) as f32 / 255.0);
+        // A gradient on the constant colour replaces it every frame; it is drawn as at the start of its cycle.
+        let colour = config
+            .modifiers
+            .iter()
+            .filter(|m| m.target.eq_ignore_ascii_case("constant color"))
+            .find_map(|m| m.gradient_colour(0.0))
+            .or(match config.param(1) {
+                Some(Param::Color(c)) => Some(*c),
+                _ => None,
+            })
+            .unwrap_or(0xFF7F_7F7F);
+        let add_colour = match config.param(6) {
+            Some(Param::Color(c)) => *c,
+            _ => 0,
+        };
+        let blend = match config.common_param(1) {
+            Some(Param::BlendType(b)) => ParticleBlend::from_gfu(*b),
+            _ => ParticleBlend::Opaque,
+        };
+        // The texture groups after the base, the empty ones left out (the game binds them in this order); with an
+        // add colour the last one is the illumination texture.
+        let mut groups: Vec<(u32, String)> = [20, 30, 40]
+            .into_iter()
+            .filter_map(|g| texture_path(g).map(|p| (g, p)))
+            .collect();
+        let add_group = ((add_colour >> 24) != 0).then(|| groups.pop()).flatten();
+        let mut layer = |(group, raw): (u32, String), colour: [f32; 4]| {
+            // The mesh carries one set of coordinates, the base texture's: a layer on another set is left out.
+            if config.uv_map_of(group) != uv_map {
+                return None;
+            }
+            let texture = match VfsPath::new(&raw) {
+                Ok(p) => self.texture_id(p),
+                Err(e) => {
+                    self.skip(format!("texture `{raw}`: {e}"));
+                    return None;
+                }
+            };
+            Some(MaterialLayer {
+                texture,
+                colour,
+                uv: [
+                    float(group + 2, 1.0),
+                    float(group + 3, 1.0),
+                    float(group + 4, 0.0),
+                    float(group + 5, 0.0),
+                ],
+            })
+        };
+        let mut shades = [None; 3];
+        for (slot, g) in shades.iter_mut().zip(groups) {
+            *slot = layer(g, [0.5; 4]);
+        }
+        let strength = ((add_colour >> 24) & 0xFF) as f32 / 255.0;
+        let add = add_group.and_then(|g| {
+            let c = stored(add_colour);
+            layer(g, [c[0] * strength, c[1] * strength, c[2] * strength, 1.0])
+        });
+        Some(ShadeMaterial {
+            colour: stored(colour),
+            full_bright: matches!(config.common_param(8), Some(Param::Bool(true))),
+            blend,
+            base_uv: ShadeMaterial::mapping(
+                [float(12, 1.0), float(13, 1.0)],
+                [float(14, 0.0), float(15, 0.0)],
+                float(17, 0.0),
+            ),
+            shades,
+            add,
+        })
     }
 
     /// A water config as a water surface (module docs, "Water"); `None` without a reflection image.
@@ -2260,6 +2361,7 @@ const GLASS: MaterialData = MaterialData {
     double_sided: true,
     layered: None,
     water: None,
+    shade: None,
 };
 
 /// Whether a preset refracts on PC and is not water: rivers and pools refract too, and their

@@ -13,6 +13,7 @@
 use std::ops::Range;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{CubeFace, Fog, MeshData, MeshVertex, TexelFormat, TextureData};
 use ss2_render_api::skinning::{MAX_BONES, SkinnedMeshData, SkinnedVertex};
 use ss2_render_api::{Aabb, Camera, DebugLine, Frustum, Visibility};
@@ -20,8 +21,9 @@ use wgpu::util::DeviceExt;
 
 use crate::context::RenderError;
 use crate::debug_lines::DebugLinesGpu;
-use crate::particles::ParticlesGpu;
+use crate::particles::{ParticlesGpu, blend_state};
 use crate::viewmodel::ViewModel;
+use crate::world::layered::LayerTexture;
 
 pub(crate) mod crumbs;
 pub(crate) mod layered;
@@ -75,6 +77,32 @@ pub struct SkinnedDraw {
     /// A lightmap: drawn full bright with the mesh's lightmap UVs, like [`WorldBatch::lightmap`] (RFC 0013
     /// amendment 10, T04-047); `None`: lit by the flat light as before.
     pub lightmap: Option<TextureHandle>,
+    /// The game's shade material's own look (RFC 0013 amendment 17, T04-067); `None` draws the texture and `tint`
+    /// as before.
+    pub shade: Option<ShadeLook>,
+}
+
+/// How a surface of the game's shade material is drawn (RFC 0013 amendment 17, T04-067; the numbers of
+/// [`ss2_render_api::scene_data::ShadeMaterial`] with the textures as handles).
+///
+/// Worked in the stored (sRGB-encoded) values, as the game does: the base texel (times the draw's tint) times twice
+/// `colour`, times twice each shade texel, plus the add texel times its colour; times the light unless `full_bright`;
+/// capped at 1. The alpha is the texel's alpha times `colour`'s. A blended look is drawn after everything opaque,
+/// depth-tested but not depth-written, and fades towards what leaves the frame unchanged in fog.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadeLook {
+    /// The constant colour as stored (RGBA, 0 to 1); its RGB is doubled.
+    pub colour: [f32; 4],
+    /// Not lit.
+    pub full_bright: bool,
+    /// How it is laid over what is behind it; [`ParticleBlend::Opaque`] keeps the draw's own `alpha_cutoff`.
+    pub blend: ParticleBlend,
+    /// The base texture's mapping, as [`ss2_render_api::scene_data::ShadeMaterial::base_uv`].
+    pub base_uv: [f32; 6],
+    /// Up to three shade textures, on the mesh's coordinates with their own tiling (colour not used).
+    pub shades: [Option<LayerTexture>; 3],
+    /// The texture added on top, its colour the RGB added for a white texel.
+    pub add: Option<LayerTexture>,
 }
 
 /// One mesh drawn with one look at many places.
@@ -95,6 +123,9 @@ pub struct WorldBatch {
     /// UVs, no light term; RFC 0013 amendment 2). Each lightmap belongs to one placement, so a lightmapped batch
     /// normally has one instance. `None`: lit by the flat light as before.
     pub lightmap: Option<TextureHandle>,
+    /// The game's shade material's own look (RFC 0013 amendment 17, T04-067); `None` draws the texture and `tint`
+    /// as before.
+    pub shade: Option<ShadeLook>,
 }
 
 /// The level's sky (RFC 0013 amendment 1): one texture per [`CubeFace`] in its order, each image in the face's
@@ -147,6 +178,8 @@ struct GpuSkinnedMesh {
 struct GpuSkinnedDraw {
     mesh: u32,
     material: wgpu::BindGroup,
+    /// The blended pipeline pair it is drawn with (index into [`ParticleBlend::ALL`]); `None`: opaque.
+    blend: Option<usize>,
     /// The model-to-world matrix (one instance).
     instance: wgpu::Buffer,
     /// [`MAX_BONES`] skin matrices.
@@ -161,6 +194,61 @@ struct GpuSkinnedDraw {
     bounds: Aabb,
 }
 
+/// A [`ShadeLook`] with its textures' views (shades 1 to 3, then the add texture).
+struct GpuShadeLook<'a> {
+    look: &'a ShadeLook,
+    views: [Option<&'a wgpu::TextureView>; 4],
+}
+
+/// The world shader's material uniform (`Material` in `world.wgsl`): the tint, the cutoff and lighting switches, and a
+/// shade look's numbers (RFC 0013 amendment 17).
+fn material_uniform(
+    tint: [f32; 4],
+    cutoff: f32,
+    unlit: bool,
+    lightmapped: bool,
+    srgb: bool,
+    shade: Option<&GpuShadeLook<'_>>,
+) -> [f32; 44] {
+    let flag = |b: bool| if b { 1.0 } else { 0.0 };
+    let mut u = [0f32; 44];
+    u[..4].copy_from_slice(&tint);
+    u[4] = cutoff;
+    u[5] = flag(unlit);
+    u[6] = flag(lightmapped);
+    u[14] = flag(srgb);
+    let Some(GpuShadeLook { look, views }) = shade else {
+        return u;
+    };
+    u[7] = 1.0;
+    u[8..12].copy_from_slice(&look.colour);
+    u[12] = flag(look.full_bright);
+    // The shade textures in use; the shader multiplies by the first `count` of them.
+    let count = views[..3].iter().take_while(|v| v.is_some()).count();
+    u[13] = count as f32;
+    // What fog fades a blended surface towards: the value that leaves the frame as it is (-1: the fog colour).
+    u[15] = match look.blend {
+        ParticleBlend::Additive | ParticleBlend::AdditiveAlpha | ParticleBlend::Darken => 0.0,
+        ParticleBlend::Multiply => 1.0,
+        ParticleBlend::Modulate2x => 0.5,
+        ParticleBlend::Opaque | ParticleBlend::Alpha | ParticleBlend::Premultiplied => -1.0,
+    };
+    u[16..19].copy_from_slice(&look.base_uv[..3]);
+    u[19] = flag(look.blend != ParticleBlend::Opaque);
+    u[20..23].copy_from_slice(&look.base_uv[3..]);
+    for (i, layer) in look.shades.iter().take(count).enumerate() {
+        if let Some(l) = layer {
+            u[24 + 4 * i..28 + 4 * i].copy_from_slice(&l.uv);
+        }
+    }
+    if let (Some(add), Some(_)) = (look.add, views[3]) {
+        u[36..39].copy_from_slice(&add.colour[..3]);
+        u[39] = 1.0;
+        u[40..44].copy_from_slice(&add.uv);
+    }
+    u
+}
+
 /// The size of a skinned instance's palette buffer.
 const PALETTE_BYTES: u64 = (MAX_BONES * 64) as u64;
 
@@ -173,6 +261,8 @@ struct GpuTexture {
 struct GpuBatch {
     mesh: u32,
     material: wgpu::BindGroup,
+    /// As [`GpuSkinnedDraw::blend`].
+    blend: Option<usize>,
     instances: Range<u32>,
 }
 
@@ -183,6 +273,9 @@ pub(crate) struct WorldGpu {
     sky_pipeline: wgpu::RenderPipeline,
     /// The world shader with the skinning vertex stage.
     skinned_pipeline: wgpu::RenderPipeline,
+    /// Per [`ParticleBlend::ALL`] entry, the blended (static, skinned) pipelines (RFC 0013 amendment 17); `None` for
+    /// the unblended mode.
+    blend_pipelines: Vec<Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>>,
     palette_layout: wgpu::BindGroupLayout,
     skinned_meshes: Vec<GpuSkinnedMesh>,
     skinned: Vec<GpuSkinnedDraw>,
@@ -336,6 +429,53 @@ impl WorldGpu {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // A shade material's three shade textures and its add texture, tiled (RFC 0013 amendment 17).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let palette_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -404,47 +544,47 @@ impl WorldGpu {
                 attributes: &skinned_lightmap_attributes,
             }),
         ];
-        let make_pipeline =
-            |label: &str,
-             depth_write: bool,
-             compare: wgpu::CompareFunction,
-             layout: &wgpu::PipelineLayout,
-             entry_point: &str,
-             buffers: &[Option<wgpu::VertexBufferLayout<'_>>]| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(layout),
-                    vertex: wgpu::VertexState {
-                        module: &shader,
-                        entry_point: Some(entry_point),
-                        compilation_options: Default::default(),
-                        buffers,
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &shader,
-                        entry_point: Some("fs_main"),
-                        compilation_options: Default::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format,
-                            blend: None,
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                    }),
-                    // No face culling: the winding of the game's meshes is not verified yet, and mirrored placements
-                    // reverse it.
-                    primitive: wgpu::PrimitiveState::default(),
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: DEPTH_FORMAT,
-                        depth_write_enabled: Some(depth_write),
-                        depth_compare: Some(compare),
-                        stencil: wgpu::StencilState::default(),
-                        bias: wgpu::DepthBiasState::default(),
-                    }),
-                    multisample: wgpu::MultisampleState::default(),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            };
+        let make_pipeline = |label: &str,
+                             depth_write: bool,
+                             compare: wgpu::CompareFunction,
+                             layout: &wgpu::PipelineLayout,
+                             entry_point: &str,
+                             buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+                             blend: Option<wgpu::BlendState>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    buffers,
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                // No face culling: the winding of the game's meshes is not verified yet, and mirrored placements
+                // reverse it.
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(depth_write),
+                    depth_compare: Some(compare),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let pipeline = make_pipeline(
             "world",
             true,
@@ -452,6 +592,7 @@ impl WorldGpu {
             &layout,
             "vs_main",
             &static_buffers,
+            None,
         );
         // The sky is drawn first, behind everything, and leaves the depth buffer to the world.
         let sky_pipeline = make_pipeline(
@@ -461,6 +602,7 @@ impl WorldGpu {
             &layout,
             "vs_main",
             &static_buffers,
+            None,
         );
         let skinned_pipeline = make_pipeline(
             "skinned",
@@ -469,7 +611,35 @@ impl WorldGpu {
             &skinned_layout,
             "vs_skinned",
             &skinned_buffers,
+            None,
         );
+        // Blended surfaces are depth-tested against the opaque ones but do not hide what is drawn after them.
+        let blend_pipelines = ParticleBlend::ALL
+            .iter()
+            .map(|&mode| {
+                let blend = blend_state(mode)?;
+                Some((
+                    make_pipeline(
+                        "world blended",
+                        false,
+                        wgpu::CompareFunction::Greater,
+                        &layout,
+                        "vs_main",
+                        &static_buffers,
+                        Some(blend),
+                    ),
+                    make_pipeline(
+                        "skinned blended",
+                        false,
+                        wgpu::CompareFunction::Greater,
+                        &skinned_layout,
+                        "vs_skinned",
+                        &skinned_buffers,
+                        Some(blend),
+                    ),
+                ))
+            })
+            .collect();
         let sky_mesh = sky_cube(device);
         let sky_instance = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sky instance"),
@@ -531,6 +701,7 @@ impl WorldGpu {
             pipeline,
             sky_pipeline,
             skinned_pipeline,
+            blend_pipelines,
             palette_layout,
             skinned_meshes: Vec::new(),
             skinned: Vec::new(),
@@ -774,7 +945,8 @@ impl WorldGpu {
                 ),
                 None => (&self.white, &self.samplers[3]),
             };
-            let material = self.material(
+            let shade = b.shade.as_ref().map(|s| self.shade_look(s)).transpose()?;
+            let material = self.material_with(
                 device,
                 view,
                 sampler,
@@ -782,10 +954,12 @@ impl WorldGpu {
                 cutoff,
                 false,
                 lightmap.map(|l| &l.view),
+                shade.as_ref().map(|(s, _)| s),
             );
             planned.push(GpuBatch {
                 mesh,
                 material,
+                blend: shade.and_then(|(_, b)| b),
                 instances: first..last,
             });
         }
@@ -813,12 +987,25 @@ impl WorldGpu {
         unlit: bool,
         lightmap: Option<&wgpu::TextureView>,
     ) -> wgpu::BindGroup {
-        let mut uniform = [0f32; 8];
-        uniform[..4].copy_from_slice(&tint);
-        uniform[4] = cutoff;
-        uniform[5] = if unlit { 1.0 } else { 0.0 };
-        uniform[6] = if lightmap.is_some() { 1.0 } else { 0.0 };
+        self.material_with(device, view, sampler, tint, cutoff, unlit, lightmap, None)
+    }
+
+    /// [`WorldGpu::material`] with a shade material's look (RFC 0013 amendment 17).
+    #[allow(clippy::too_many_arguments)]
+    fn material_with(
+        &self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+        tint: [f32; 4],
+        cutoff: f32,
+        unlit: bool,
+        lightmap: Option<&wgpu::TextureView>,
+        shade: Option<&GpuShadeLook<'_>>,
+    ) -> wgpu::BindGroup {
+        let uniform = material_uniform(tint, cutoff, unlit, lightmap.is_some(), self.srgb, shade);
         let lightmap = lightmap.unwrap_or(&self.white);
+        let layer = |i: usize| shade.and_then(|s| s.views[i]).unwrap_or(&self.white);
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("world material"),
             contents: bytemuck::cast_slice(&uniform),
@@ -849,8 +1036,68 @@ impl WorldGpu {
                     binding: 4,
                     resource: wgpu::BindingResource::Sampler(&self.samplers[0]),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(layer(0)),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(layer(1)),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(layer(2)),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(layer(3)),
+                },
+                // The game tiles its shade and add textures.
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::Sampler(&self.samplers[3]),
+                },
             ],
         })
+    }
+
+    /// `shade` with its textures looked up (shades 1 to 3, then the add texture), and the index of its blended
+    /// pipeline pair; an error for a stale or unknown texture or a non-finite number.
+    fn shade_look<'a>(
+        &'a self,
+        shade: &'a ShadeLook,
+    ) -> Result<(GpuShadeLook<'a>, Option<usize>), RenderError> {
+        let finite = shade
+            .colour
+            .iter()
+            .chain(&shade.base_uv)
+            .all(|c| c.is_finite())
+            && shade
+                .shades
+                .iter()
+                .chain(std::iter::once(&shade.add))
+                .flatten()
+                .all(|l| l.colour.iter().chain(&l.uv).all(|c| c.is_finite()));
+        if !finite {
+            return Err(RenderError::World(format!(
+                "a shade look with a non-finite number: {shade:?}"
+            )));
+        }
+        let mut views = [None; 4];
+        for (view, layer) in views
+            .iter_mut()
+            .zip(shade.shades.iter().chain(std::iter::once(&shade.add)))
+        {
+            *view = layer
+                .map(|l| self.texture(l.texture))
+                .transpose()?
+                .map(|t| &t.view);
+        }
+        let blend = ParticleBlend::ALL
+            .iter()
+            .position(|m| *m == shade.blend)
+            .filter(|i| self.blend_pipelines[*i].is_some());
+        Ok((GpuShadeLook { look: shade, views }, blend))
     }
 
     pub(crate) fn create_skinned_mesh(
@@ -973,7 +1220,8 @@ impl WorldGpu {
             ),
             None => (&self.white, &self.samplers[3]),
         };
-        let material = self.material(
+        let shade = d.shade.as_ref().map(|s| self.shade_look(s)).transpose()?;
+        let material = self.material_with(
             device,
             view,
             sampler,
@@ -981,10 +1229,12 @@ impl WorldGpu {
             cutoff,
             false,
             lightmap.map(|l| &l.view),
+            shade.as_ref().map(|(s, _)| s),
         );
         Ok(GpuSkinnedDraw {
             mesh,
             material,
+            blend: shade.and_then(|(_, b)| b),
             instance,
             palette,
             palette_group,
@@ -1351,7 +1601,7 @@ impl WorldGpu {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_group, &[]);
             pass.set_vertex_buffer(1, instances.slice(..));
-            for b in &self.batches {
+            for b in self.batches.iter().filter(|b| b.blend.is_none()) {
                 let mesh = &self.meshes[b.mesh as usize];
                 pass.set_bind_group(1, &b.material, &[]);
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
@@ -1367,7 +1617,7 @@ impl WorldGpu {
         if !self.skinned.is_empty() {
             pass.set_pipeline(&self.skinned_pipeline);
             pass.set_bind_group(0, &self.camera_group, &[]);
-            for d in &self.skinned {
+            for d in self.skinned.iter().filter(|d| d.blend.is_none()) {
                 if !skinned_draw_visible(&frustum, d.bounds, d.transform) {
                     continue;
                 }
@@ -1384,6 +1634,8 @@ impl WorldGpu {
         // Water after the opaque geometry, which shows through it (T04-066).
         pass.set_bind_group(0, &self.camera_group, &[]);
         self.water.encode(&mut pass, &self.meshes);
+        // Blended surfaces of the world and its models after everything opaque (RFC 0013 amendment 17).
+        self.encode_blended(&mut pass, &frustum);
         // The blended particles after the opaque geometry, depth-tested against it (T04-013).
         self.particles.encode(&mut pass);
         // After the world's own geometry (static and skinned), so depth-tested debug lines are hidden
@@ -1479,20 +1731,66 @@ impl WorldGpu {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.skinned_pipeline);
         pass.set_bind_group(0, &self.viewmodel_camera_group, &[]);
-        for d in &self.viewmodel_draws {
-            let mesh = &self.skinned_meshes[d.mesh as usize];
-            pass.set_bind_group(1, &d.material, &[]);
-            pass.set_bind_group(2, &d.palette_group, &[]);
-            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-            pass.set_vertex_buffer(1, d.instance.slice(..));
-            pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
-            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+        // The opaque surfaces first, then the blended ones over them (RFC 0013 amendment 17).
+        let opaque = self.viewmodel_draws.iter().filter(|d| d.blend.is_none());
+        let blended = self.viewmodel_draws.iter().filter(|d| d.blend.is_some());
+        for d in opaque.chain(blended) {
+            let pipeline = match d.blend.and_then(|i| self.blend_pipelines[i].as_ref()) {
+                Some((_, skinned)) => skinned,
+                None => &self.skinned_pipeline,
+            };
+            pass.set_pipeline(pipeline);
+            self.draw_skinned(&mut pass, d);
         }
         // After the weapon, depth-tested against it without writing depth (T04-050).
         self.viewmodel_particles.encode(&mut pass);
+    }
+}
+
+impl WorldGpu {
+    /// One skinned draw with the pipeline and camera already set.
+    fn draw_skinned(&self, pass: &mut wgpu::RenderPass<'_>, d: &GpuSkinnedDraw) {
+        let mesh = &self.skinned_meshes[d.mesh as usize];
+        pass.set_bind_group(1, &d.material, &[]);
+        pass.set_bind_group(2, &d.palette_group, &[]);
+        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+        pass.set_vertex_buffer(1, d.instance.slice(..));
+        pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
+        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+    }
+
+    /// The blended static batches, then the blended skinned draws, each with its blend mode's pipeline, in the order
+    /// they were given (the order-free modes do not need sorting).
+    fn encode_blended(&self, pass: &mut wgpu::RenderPass<'_>, frustum: &Frustum) {
+        pass.set_bind_group(0, &self.camera_group, &[]);
+        if let Some(instances) = &self.instances {
+            for b in &self.batches {
+                let Some((pipeline, _)) = b.blend.and_then(|i| self.blend_pipelines[i].as_ref())
+                else {
+                    continue;
+                };
+                let mesh = &self.meshes[b.mesh as usize];
+                pass.set_pipeline(pipeline);
+                pass.set_vertex_buffer(1, instances.slice(..));
+                pass.set_bind_group(1, &b.material, &[]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.index_count, 0, b.instances.clone());
+            }
+        }
+        for d in &self.skinned {
+            let Some((_, pipeline)) = d.blend.and_then(|i| self.blend_pipelines[i].as_ref()) else {
+                continue;
+            };
+            if !skinned_draw_visible(frustum, d.bounds, d.transform) {
+                continue;
+            }
+            pass.set_pipeline(pipeline);
+            self.draw_skinned(pass, d);
+        }
     }
 }
 
@@ -1621,6 +1919,33 @@ mod skinned_culling_tests {
             Vec3::new(30.0, 0.0, -5.0),
         );
         assert!(skinned_draw_visible(&f, unit_box(), big));
+    }
+
+    #[test]
+    fn a_shade_look_fills_the_material_uniform() {
+        let look = ShadeLook {
+            colour: [0.5, 0.25, 0.125, 1.0],
+            full_bright: true,
+            blend: ParticleBlend::Additive,
+            base_uv: [2.0, 0.0, 0.5, 0.0, 2.0, 0.25],
+            shades: [None; 3],
+            add: None,
+        };
+        let plain = material_uniform([1.0; 4], 0.5, false, false, true, None);
+        assert_eq!(plain[7], 0.0, "no shade look");
+        assert_eq!(plain[14], 1.0, "an sRGB target");
+        let gpu = GpuShadeLook {
+            look: &look,
+            views: [None; 4],
+        };
+        let u = material_uniform([1.0; 4], 0.0, false, false, false, Some(&gpu));
+        assert_eq!(u[7], 1.0);
+        assert_eq!(&u[8..12], &look.colour);
+        assert_eq!((u[12], u[13]), (1.0, 0.0), "full bright, no shade textures");
+        assert_eq!(u[15], 0.0, "an additive surface fades to nothing in fog");
+        assert_eq!(&u[16..20], &[2.0, 0.0, 0.5, 1.0], "blended");
+        assert_eq!(&u[20..23], &[0.0, 2.0, 0.25]);
+        assert_eq!(u[39], 0.0, "no add texture");
     }
 
     #[test]

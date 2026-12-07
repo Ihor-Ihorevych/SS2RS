@@ -30,7 +30,7 @@ use ss2_render_api::scene_data::MeshData;
 use ss2_render_api::skinning::{SkinnedMeshData, SkinnedVertex};
 use ss2_world::scene::{AnimationPlayer, LevelScene};
 
-use crate::level_session::alpha_cutoff;
+use crate::level_session::{alpha_cutoff, shade_look};
 
 /// A static mesh as a skinned one with a single bone every vertex follows fully (module docs).
 pub(crate) fn one_bone(mesh: &MeshData) -> SkinnedMeshData {
@@ -133,6 +133,7 @@ pub(crate) fn build(
                     .is_some()
                     .then_some(lightmap)
                     .flatten(),
+                shade: shade_look(&material, |t| textures.get(t as usize).copied()),
             });
         }
         out.parts.push(PartDraws {
@@ -176,6 +177,7 @@ pub(crate) fn build(
                     .is_some()
                     .then_some(lightmap)
                     .flatten(),
+                shade: shade_look(&material, |t| textures.get(t as usize).copied()),
             });
         }
         out.parts.push(PartDraws {

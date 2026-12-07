@@ -299,6 +299,7 @@ fn render_model(
                     palette: palette.clone(),
                     bounds: ss2_render_api::Aabb::new(Vec3::splat(-1e4), Vec3::splat(1e4)),
                     lightmap: None,
+                    shade: None,
                 }
             })
             .collect();

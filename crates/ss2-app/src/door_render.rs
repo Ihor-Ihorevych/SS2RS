@@ -71,7 +71,7 @@ use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
 use ss2_world::scene::{AnimationPlayer, ModelData, SkinnedModelData};
 
-use crate::level_session::alpha_cutoff;
+use crate::level_session::{alpha_cutoff, shade_look};
 
 /// How far into the open animation a door at `openness` (`[0, 1]`) shows, given the clip's own
 /// `duration` (module docs): the one formula that makes opening play the clip forwards and
@@ -402,6 +402,7 @@ pub(crate) fn rebuild(
                         palette: palette.clone(),
                         bounds,
                         lightmap: None,
+                        shade: shade_look(&material, |t| model.textures.get(t as usize).copied()),
                     });
                 }
                 skinned_slots.insert(
@@ -430,6 +431,7 @@ pub(crate) fn rebuild(
                         alpha_cutoff: alpha_cutoff(&material),
                         instances: vec![snap.model_transform],
                         lightmap: None,
+                        shade: shade_look(&material, |t| model.textures.get(t as usize).copied()),
                     });
                 }
             }

@@ -8,9 +8,10 @@ use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::controller::WalkConfig;
 use ss2_render::{
     CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile, LayerTexture,
-    LayeredBatch, MeshHandle, Renderer, SkinnedDraw, SkyBatch, TextureHandle, WaterBatch,
-    WorldBatch,
+    LayeredBatch, MeshHandle, Renderer, ShadeLook, SkinnedDraw, SkyBatch, TextureHandle,
+    WaterBatch, WorldBatch,
 };
+use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{AlphaMode, MaterialData, TextureData};
 use ss2_render_api::skinning::attachment_transform;
 use ss2_render_api::{Aabb, Camera};
@@ -201,6 +202,7 @@ struct AttachmentPart {
     texture: Option<TextureHandle>,
     tint: [f32; 4],
     alpha_cutoff: Option<f32>,
+    shade: Option<ShadeLook>,
 }
 
 /// One visible, filled attachment of one animated placement (T04-046): which bone of the placement's own palette
@@ -236,6 +238,10 @@ pub(crate) struct WorldUpload {
 /// but a plain faint pane (the loader's stand-in for glass) as screen-door transparency, which a cutout would drop
 /// altogether.
 pub(crate) fn alpha_cutoff(material: &MaterialData) -> Option<f32> {
+    // A surface the renderer blends without sorting (RFC 0013 amendment 17) keeps all of its texels.
+    if material.shade.is_some_and(|s| drawn_blended(s.blend)) {
+        return None;
+    }
     if material.alpha == AlphaMode::Blend
         && material.base_texture.is_none()
         && material.base_color[3] < 0.5
@@ -247,6 +253,53 @@ pub(crate) fn alpha_cutoff(material: &MaterialData) -> Option<f32> {
         AlphaMode::Mask { cutoff } => Some(cutoff),
         AlphaMode::Blend => Some(0.5),
     }
+}
+
+/// Whether the renderer draws a shade material with blend mode `blend` blended: the modes whose result does not depend
+/// on the order of the surfaces. Alpha and premultiplied blending stay a cutout until the renderer sorts transparent
+/// surfaces.
+fn drawn_blended(blend: ParticleBlend) -> bool {
+    blend != ParticleBlend::Opaque && !blend.order_dependent()
+}
+
+/// A shade material's look for the renderer (RFC 0013 amendment 17, T04-067), its textures looked up by `texture`
+/// (a layer whose texture is missing is left out); `None` for the other materials. A mode drawn as a cutout
+/// ([`drawn_blended`]) is drawn unblended.
+pub(crate) fn shade_look(
+    material: &MaterialData,
+    texture: impl Fn(u32) -> Option<TextureHandle>,
+) -> Option<ShadeLook> {
+    let s = material.shade?;
+    let layer = |l: Option<ss2_render_api::scene_data::MaterialLayer>| {
+        let l = l?;
+        Some(LayerTexture {
+            texture: texture(l.texture)?,
+            colour: l.colour,
+            uv: l.uv,
+        })
+    };
+    // The renderer multiplies by the shades in order: a missing one ends the list.
+    let mut shades = [None; 3];
+    for (slot, l) in shades.iter_mut().zip(
+        s.shades
+            .iter()
+            .map(|l| layer(*l))
+            .take_while(Option::is_some),
+    ) {
+        *slot = l;
+    }
+    Some(ShadeLook {
+        colour: s.colour,
+        full_bright: s.full_bright,
+        blend: if drawn_blended(s.blend) {
+            s.blend
+        } else {
+            ParticleBlend::Opaque
+        },
+        base_uv: s.base_uv,
+        shades,
+        add: layer(s.add),
+    })
 }
 
 /// How far, in screen widths, a water surface's bump map moves its reflection (T04-066): the game moves it by waves
@@ -383,6 +436,7 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                 alpha_cutoff: alpha_cutoff(&material),
                 instances,
                 lightmap,
+                shade: shade_look(&material, |t| textures.get(t as usize).copied()),
             };
             if !shared.is_empty() {
                 report.instances += shared.len();
@@ -536,6 +590,7 @@ fn prepare_attachments(
                         texture: material.base_texture.map(|t| textures[t as usize]),
                         tint: material.base_color,
                         alpha_cutoff: alpha_cutoff(&material),
+                        shade: shade_look(&material, |t| textures.get(t as usize).copied()),
                     });
                 }
             }
@@ -606,6 +661,7 @@ fn set_world_with_attachments(
                 alpha_cutoff: part.alpha_cutoff,
                 instances: vec![world],
                 lightmap: None,
+                shade: part.shade,
             });
             posed += 1;
         }
@@ -716,6 +772,7 @@ fn upload_skinned(
                 palette: palette.clone(),
                 bounds: bounds[m],
                 lightmap,
+                shade: shade_look(&material, |t| textures.get(t as usize).copied()),
             });
         }
     }
@@ -1219,6 +1276,7 @@ mod tests {
             double_sided: true,
             layered: None,
             water: None,
+            shade: None,
         };
         assert_eq!(alpha_cutoff(&pane), Some(-1.0));
         let textured = MaterialData {
