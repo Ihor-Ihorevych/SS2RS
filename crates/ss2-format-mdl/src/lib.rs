@@ -34,7 +34,7 @@
 //! ```
 
 use ss2_assets::{AssetLoader, LoadContext};
-use ss2_core::math::{Quat, Vec3};
+use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_core::{Error, Result};
 use ss2_format_ans::AnimSet;
 use ss2_format_bmf::{Aabb, Lod, MaterialRef, Mesh, PLATFORM_PC, Surface};
@@ -150,6 +150,13 @@ pub enum SlotParent {
 }
 
 impl AttachmentChild {
+    /// What fills the slot, relative to what the slot sits on: moved, turned, then stretched ([`Self::scale`]).
+    /// The stretch carries down (T04-061): it scales the held model and the places of that model's own slots.
+    #[must_use]
+    pub fn local_matrix(&self) -> Mat4 {
+        Mat4::from_scale_rotation_translation(self.scale, self.rotation, self.translation)
+    }
+
     /// The bone this slot sits on, among the bone names of the model's skeleton (LOD 0, in bone order; none for a
     /// model without a skeleton). **The one rule for every user of a slot** (T04-059): the bone is found by its
     /// **name**, compared exactly, as the original compares identifiers. The stored number is not a bone id of an

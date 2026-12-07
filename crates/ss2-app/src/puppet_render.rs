@@ -366,10 +366,7 @@ fn upload_held(
         if !parts.is_empty() {
             held.push(HeldModel {
                 bone: attachment.bone,
-                offset: Mat4::from_rotation_translation(
-                    attachment.offset.rotation,
-                    attachment.offset.translation,
-                ),
+                offset: attachment.local_matrix(),
                 parts,
             });
         }

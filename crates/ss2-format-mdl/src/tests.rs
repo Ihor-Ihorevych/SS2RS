@@ -32,6 +32,31 @@ fn a_slot_finds_its_bone_by_name_and_never_by_number() {
     assert_eq!(child(2, "").parent_among(["", "Head"]), SlotParent::Missing);
 }
 
+#[test]
+fn a_slot_stretches_what_fills_it_and_not_its_own_place() {
+    let child = AttachmentChild {
+        name: "Rifle".into(),
+        parent_bone: 0,
+        parent_name: String::new(),
+        rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+        translation: Vec3::new(1.0, 2.0, 3.0),
+        scale: Vec3::splat(2.5),
+        model: AttachedModel::None,
+        hidden: false,
+    };
+    let m = child.local_matrix();
+    assert!(
+        m.transform_point3(Vec3::ZERO)
+            .abs_diff_eq(child.translation, 1e-5)
+    );
+    // A point one unit ahead in the held model is 2.5 units ahead of the slot, turned with it.
+    let ahead = m.transform_point3(Vec3::NEG_Z);
+    assert!(
+        ahead.abs_diff_eq(Vec3::new(-1.5, 2.0, 3.0), 1e-5),
+        "{ahead}"
+    );
+}
+
 /// What a mesh instance of the synthetic model refers to.
 #[derive(Clone, Copy)]
 enum Inst {

@@ -205,3 +205,49 @@ fn every_attachment_slot_of_every_model_sits_on_the_bone_it_names() {
             .all(|e| e.contains("boss_zumzum.mdl") || e.contains("movingwall_01.mdl"))
     );
 }
+
+/// T04-061: what fills a slot is stretched by it, and so are the places of the held model's own slots. The bride
+/// holds a zap gun 2.5 times as large: her shots leave from that much further along it, and the gun is drawn so.
+#[test]
+fn a_slot_s_stretch_reaches_the_held_model_and_its_slots() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let models = "content/serioussam2/models";
+    let model = |path: &str| {
+        let path = VfsPath::new(&format!("{models}/{path}")).unwrap();
+        Model::from_bytes(&vfs.read(&path).unwrap()).unwrap()
+    };
+
+    let bride = AttachmentRig::from_model(&vfs, &model("enemies/scifisoldier/sfsoldier_bride.mdl"));
+    let gun = AttachmentRig::from_model(&vfs, &model("weapons/zapgun/zapgun_tp.mdl"));
+    let at = |rig: &AttachmentRig, name: &str| rig.place_at_rest(name).unwrap().position;
+    let drawn = at(&bride, "Barrel01").distance(at(&bride, "Rifle"));
+    let in_the_file = at(&gun, "Barrel01").length();
+    assert!(
+        (drawn - 2.5 * in_the_file).abs() < 1e-3,
+        "{drawn} vs {in_the_file}"
+    );
+
+    let path = VfsPath::new(&format!(
+        "{models}/enemies/scifisoldier/sfsoldier_bride.mdl"
+    ))
+    .unwrap();
+    let built = load_standalone_model(&vfs, &path, &LoadOptions::default()).unwrap();
+    let rifle = built
+        .skinned
+        .unwrap()
+        .attachments
+        .into_iter()
+        .find(|a| a.name == "Rifle")
+        .unwrap();
+    assert_eq!(rifle.stretch.to_array(), [2.5; 3]);
+
+    // A weapon pickup is its held model made larger by the wrapper's slot: five times for the Uzi.
+    let wrapper = model("weapons/uzi/uzi_item.mdl");
+    let child = wrapper.children.iter().find(|c| !c.hidden).unwrap();
+    let place = ss2_game::model_attach::slot_at_rest(&vfs, &wrapper, child).unwrap();
+    assert!(
+        (place.x_axis.truncate().length() - 5.0).abs() < 1e-3,
+        "{place}"
+    );
+}
