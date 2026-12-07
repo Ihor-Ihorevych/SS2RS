@@ -78,3 +78,4 @@ pub mod weapon_slots;
 pub mod weapon_state;
 pub mod weapon_switch;
 pub mod weights;
+pub mod world_sounds;

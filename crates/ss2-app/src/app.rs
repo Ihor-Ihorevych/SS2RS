@@ -1907,11 +1907,16 @@ impl App {
                 }
                 // T04-013: the effect entities' particles, stepped by the play time since the last
                 // frame (a paused game holds them still) and seen from the final camera.
+                // T06-030: what the fight sounds like, from the same events the particles show.
+                let events = playing.session.take_combat_fx();
+                if let Some(vfs) = self.levels.vfs() {
+                    let live: Vec<_> = playing.session.projectiles().views().collect();
+                    self.sound.fight(&mut playing.sounds, vfs, &events, &live);
+                }
                 if let Some(particles) = playing.particles.as_mut() {
                     let dt = (playing.animation_time - playing.particles_clock) as f32;
                     playing.particles_clock = playing.animation_time;
                     // T04-054: explosions, trails, impacts, death bursts and flames.
-                    let events = playing.session.take_combat_fx();
                     if let Some(vfs) = self.levels.vfs() {
                         let (draws, cache) = (&playing.puppet_draws, &playing.puppet_cache);
                         let time = playing.animation_time as f32;

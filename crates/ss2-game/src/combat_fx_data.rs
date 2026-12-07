@@ -213,6 +213,69 @@ pub fn projectile_visual(vfs: &dyn Vfs, path: &str) -> Result<ProjectileVisual, 
     })
 }
 
+/// How far a sound is heard: full volume to `hot_spot`, silent from `fall_off`, metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoundRange {
+    /// Full volume to here.
+    pub hot_spot: f32,
+    /// Silent from here.
+    pub fall_off: f32,
+}
+
+/// The global defaults of a projectile's flying sound (`ggp_fProjectileDefFlyingSound*`).
+const FLYING_RANGE: SoundRange = SoundRange {
+    hot_spot: 1.0,
+    fall_off: 30.0,
+};
+/// The global defaults of its explosion's (`ggp_fProjectileDefExplodeSound*`).
+const EXPLODE_RANGE: SoundRange = SoundRange {
+    hot_spot: 1.0,
+    fall_off: 90.0,
+};
+
+/// What one projectile parameter file's projectile sounds like (T06-030): the events [`TRAIL_EVENT`] (a loop
+/// while it flies) and [`EXPLOSION_EVENT`] of the **sound** scheme of `model`, heard as far as the file says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectileSounds {
+    /// The projectile's model.
+    pub model: String,
+    /// The flying loop's range.
+    pub flying: SoundRange,
+    /// The explosion's range.
+    pub explosion: SoundRange,
+}
+
+/// What the projectile of the parameter file at `path` sounds like.
+///
+/// # Errors
+/// The file cannot be read or decoded, or it names no model.
+pub fn projectile_sounds(vfs: &dyn Vfs, path: &str) -> Result<ProjectileSounds, String> {
+    const OWNER: &str = "SBaseProjectileParams";
+    let ep = EntityParams::from_bytes(&read(vfs, path)?).map_err(|e| format!("{path}: {e}"))?;
+    let member = |pos| nth_member(&ep.root, OWNER, pos);
+    let model = member(0)
+        .and_then(ParamValue::as_file)
+        .ok_or_else(|| format!("{path}: no bp_pmcModel"))?
+        .to_string();
+    // A negative value is "the global default".
+    let number = |pos, default: f32| {
+        member(pos)
+            .and_then(ParamValue::as_f64)
+            .map(|v| v as f32)
+            .filter(|v| *v >= 0.0)
+            .unwrap_or(default)
+    };
+    let range = |fall_off, hot_spot, default: SoundRange| SoundRange {
+        fall_off: number(fall_off, default.fall_off),
+        hot_spot: number(hot_spot, default.hot_spot),
+    };
+    Ok(ProjectileSounds {
+        model,
+        flying: range(42, 43, FLYING_RANGE),
+        explosion: range(44, 45, EXPLODE_RANGE),
+    })
+}
+
 /// Every projectile parameter file there is: those under the projectile database folder and those the player's
 /// weapons name, each once, sorted.
 #[must_use]

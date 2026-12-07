@@ -2044,6 +2044,8 @@ pub struct GameplayWorld {
     /// (roadmap T09-004, module docs on [`Corpse`]); [`Self::sync_deaths`] appends to this the
     /// instant a puppet dies, [`Self::tick_corpses`] counts it down and drops it once spent.
     corpses: Vec<Corpse>,
+    /// What is waiting to be heard (T06-030, `crate::world_sounds`).
+    sounds: crate::world_sounds::WorldSounds,
     /// The level's own trigger areas and the event bus they (and any future sender) use
     /// (T09-021, `crate::triggers` module docs).
     triggers: TriggerRouter,
@@ -2284,6 +2286,7 @@ impl GameplayWorld {
             record_entities: BTreeMap::new(),
             patrol_commands: BTreeMap::new(),
             corpses: Vec::new(),
+            sounds: Default::default(),
             triggers: TriggerRouter::new(),
             trigger_unsupported_targets: BTreeMap::new(),
             named_event_counts: BTreeMap::new(),
@@ -3155,6 +3158,9 @@ impl GameplayWorld {
             // (`Self::credit_spawnee_death` module docs) — before the corpse/destroy bookkeeping
             // below, which does not touch `spawned_by`.
             self.credit_spawnee_death(*id);
+            // T06-030: the cry of a death that leaves a body (an exploding one sounds with its
+            // burst, `CombatFx::Death`).
+            self.note_death_sound(*id);
             // T09-190: a puppet that explodes leaves no body (`DoExplode` destroys it); any
             // other falls, lies and sinks.
             if let Some(p) = self.puppets.get(id)
@@ -3940,13 +3946,38 @@ impl GameplayWorld {
         }
     }
 
+    /// What broke and so on since the last call (T06-030), for the app to play.
+    pub fn take_world_sounds(&mut self) -> Vec<crate::world_sounds::WorldSound> {
+        self.sounds.take()
+    }
+
+    /// The death cry of puppet `id`, unless it explodes.
+    fn note_death_sound(&mut self, id: EntityId) {
+        let Some(p) = self.puppets.get(&id) else {
+            return;
+        };
+        if p.explodes() {
+            return;
+        }
+        let request = crate::action_run::SoundRequest {
+            entity: id,
+            position: p.position,
+            scheme_id: crate::world_sounds::DEATH_EVENT.to_owned(),
+            params_path: p.params_path.clone(),
+        };
+        self.sounds.push_death(request);
+    }
+
     /// The scheme sounds puppets said since the last call (`CBAPlaySound`, T09-086), in puppet
     /// order, for the app to play. Cleared by the call.
     pub fn drain_sound_requests(&mut self) -> Vec<crate::action_run::SoundRequest> {
-        self.puppets
-            .values_mut()
-            .flat_map(|p| p.actions.take_sounds())
-            .collect()
+        let mut said = std::mem::take(&mut self.sounds.deaths);
+        said.extend(
+            self.puppets
+                .values_mut()
+                .flat_map(|p| p.actions.take_sounds()),
+        );
+        said
     }
 
     /// Every spawned trigger area, by entity (T09-021).
