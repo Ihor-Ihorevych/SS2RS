@@ -522,7 +522,11 @@ impl PuppetRuntime {
                 self.position.x - goal.point.x,
                 self.position.z - goal.point.z,
             );
+            // T09-020b: a flier is there only at the marker's height too.
             dx.hypot(dz) <= crate::tactics::GOAL_REACHED_RADIUS
+                && (!self.flies_free()
+                    || (self.position.y - goal.point.y).abs()
+                        <= crate::tactics::GOAL_REACHED_RADIUS)
         };
         let goal: Option<PatrolGoal> = if reached {
             let out = self.patrol.patrol_goal_reached(env.markers);

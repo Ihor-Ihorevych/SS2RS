@@ -147,6 +147,11 @@ impl GameplayWorld {
             "macGetNominalHealth" => self
                 .script_nominal_health(target.entity()?)
                 .map(MacroValue::Int),
+            "IsDestroyed" | "GetLastDamage" | "GetLastDamager"
+                if target.entity().is_some_and(|id| self.is_static_model(id)) =>
+            {
+                self.static_call(target.entity()?, name)
+            }
             "IsDestroyed" => {
                 // `CPuppetEntity::IsDestroyed` is "not alive"; a dormant template never lived.
                 let id = target.entity()?;
@@ -215,7 +220,7 @@ impl GameplayWorld {
                 for &t in targets {
                     if let Some(p) = self.puppets.get_mut(&t) {
                         p.report_damage = true;
-                    } else {
+                    } else if !self.arm_static_report(t) {
                         self.damage_reports.insert(t);
                     }
                 }
@@ -257,7 +262,7 @@ impl GameplayWorld {
         }
     }
 
-    fn is_static_model(&self, id: EntityId) -> bool {
+    pub(super) fn is_static_model(&self, id: EntityId) -> bool {
         let world = self.model.world();
         world
             .class_of(id)
@@ -282,8 +287,8 @@ impl GameplayWorld {
                 p.damaged_pending = false;
                 id
             })
-            .collect();
-        for id in fired {
+            .collect::<Vec<_>>();
+        for id in fired.into_iter().chain(self.take_static_damaged()) {
             self.triggers.send_after(
                 GameEvent::Named {
                     name: "Damaged".into(),

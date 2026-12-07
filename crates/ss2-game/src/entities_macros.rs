@@ -266,6 +266,10 @@ impl MacroHost for WorldHost<'_> {
         if let Some(outcome) = self.world.state_action(&targets, name, args) {
             return outcome;
         }
+        // T09-020b: what hurts a static model.
+        if let Some(outcome) = self.world.static_action(&targets, name, args) {
+            return outcome;
+        }
         // T09-084: `DestroyOnePhase` on props.
         if let Some(outcome) = self.world.prop_action(&targets, name, args) {
             return outcome;

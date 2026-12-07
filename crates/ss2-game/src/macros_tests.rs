@@ -709,3 +709,74 @@ fn event_all_on_a_group_waits_for_every_member() {
         Some(&format!("event All {:?}", Some(eid(1))))
     );
 }
+
+/// T09-020b: what `2_6_bossarena`'s recharge needs. A function run on another object reads the
+/// caller's variables as they are at the call, its repeating handler ends with it, and a wait
+/// of no length still yields.
+#[test]
+fn a_run_on_another_object_sees_the_caller_and_its_handlers_end_with_it() {
+    let run = |function: &str| MacroStatement::Run {
+        object: var("Flower"),
+        function: function.into(),
+        is_async: false,
+    };
+    let function = |name: &str, body, handlers| MacroFunction {
+        name: name.into(),
+        class: String::new(),
+        body: block(body),
+        handlers,
+    };
+    let program = Arc::new(MacroProgram {
+        functions: vec![
+            function(
+                "Main",
+                vec![
+                    // Makes the flower's instance before the variable is there.
+                    run("Boot"),
+                    MacroStatement::Assign {
+                        var: "Chosen".into(),
+                        value: ObjExpr::Int(7),
+                    },
+                    run("Control"),
+                    send("Over"),
+                    MacroStatement::Wait(BoolExpr::False),
+                ],
+                vec![],
+            ),
+            function("Boot", vec![], vec![]),
+            function(
+                "Control",
+                vec![wait_secs(0.0), wait_secs(0.2)],
+                vec![MacroHandler {
+                    id: 0,
+                    condition: BoolExpr::Every(Box::new(BoolExpr::True)),
+                    body: block(vec![send("Tick")]),
+                }],
+            ),
+        ],
+    });
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        program,
+        "Main",
+        vars(&[("Flower", MacroValue::Entity(eid(2)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    for _ in 0..60 {
+        rt.think(DT, &mut log);
+    }
+    assert_eq!(rt.variable(1, "Chosen"), Some(&MacroValue::Int(7)));
+    let names: Vec<&str> = log
+        .lines
+        .iter()
+        .map(|l| l.split(' ').nth(1).unwrap())
+        .collect();
+    let over = names.iter().position(|&n| n == "Over").expect("it ends");
+    assert!(over > 0, "the handler ran meanwhile");
+    assert!(
+        names[over + 1..].len() <= 1,
+        "and stopped with the function: {names:?}"
+    );
+}

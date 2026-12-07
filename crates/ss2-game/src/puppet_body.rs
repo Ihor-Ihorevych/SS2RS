@@ -66,6 +66,35 @@ pub struct PuppetBody {
     /// The health record's `php_slMaxHealth`: the puppet's nominal health, what it boots with
     /// (`puppet-record-members.md` section 3.1).
     pub max_health: Option<f32>,
+    /// The health record's healing members, when they heal (T09-020b).
+    pub healing: Option<Healing>,
+    /// The kicking record of a kicker (T09-020b).
+    pub kick: Option<Kick>,
+}
+
+/// `php_slHealingStart`/`End`/`PerSec`: healing starts while the health is under `start` and
+/// goes on until it reaches `end`, `per_second` points a second.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Healing {
+    /// Healing starts under this health.
+    pub start: f32,
+    /// It stops at this health.
+    pub end: f32,
+    /// Points a second.
+    pub per_second: f32,
+}
+
+/// What `SKickingAbilities` says a kicker's touch does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Kick {
+    /// `ka_slMaxKickDamage` (the two limits are equal for the kickers this serves).
+    pub damage: f32,
+    /// `ka_fEnvDamageMultiplier`: on what is not a character.
+    pub env_multiplier: f32,
+    /// `ka_fMinKickPeriod`, seconds.
+    pub period: f32,
+    /// `ka_fMinKickPeriodNonPuppets`.
+    pub period_non_puppets: f32,
 }
 
 impl PuppetBody {
@@ -78,12 +107,43 @@ impl PuppetBody {
             .and_then(ParamValue::as_f64)
             .map(|v| v as f32)
             .filter(|s| s.is_finite() && *s > 0.0)?;
+        let health = nth_member(&params.root, "SPuppetParams", HEALTH_PARAMS_POS)
+            .and_then(ParamValue::as_object);
+        let number = |object: &ParamObject, name: &str| {
+            object
+                .find(name)
+                .and_then(ParamValue::as_f64)
+                .map(|v| v as f32)
+                .filter(|v| v.is_finite())
+        };
+        let healing = health.and_then(|h| {
+            Some(Healing {
+                start: number(h, "php_slHealingStart")?,
+                end: number(h, "php_slHealingEnd")?,
+                per_second: number(h, "php_slHealingPerSec").filter(|v| *v > 0.0)?,
+            })
+        });
+        let kick = params
+            .root
+            .members
+            .iter()
+            .filter_map(|m| m.value.as_object())
+            .find(|o| number(o, "ka_bIsKicker").is_some_and(|v| v != 0.0))
+            .and_then(|k| {
+                Some(Kick {
+                    damage: number(k, "ka_slMaxKickDamage")?,
+                    env_multiplier: number(k, "ka_fEnvDamageMultiplier")?,
+                    period: number(k, "ka_fMinKickPeriod")?,
+                    period_non_puppets: number(k, "ka_fMinKickPeriodNonPuppets")?,
+                })
+            });
         Some(Self {
+            healing,
+            kick,
             stretch,
             view_origin: vector(body, "3")?,
             shoot_target: vector(body, "6")?,
-            max_health: nth_member(&params.root, "SPuppetParams", HEALTH_PARAMS_POS)
-                .and_then(ParamValue::as_object)
+            max_health: health
                 .and_then(|h| h.get("SPuppetHealthParams", "1"))
                 .and_then(ParamValue::as_f64)
                 .map(|v| v as f32)

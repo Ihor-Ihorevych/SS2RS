@@ -494,37 +494,66 @@ impl PlaySession {
         self.gameplay.macro_load_report().clone()
     }
 
-    /// T09-027a/c: what becomes of the static models a script can destroy (the placements the
-    /// scene set apart for it): one whose destruction configuration names no substitute
-    /// vanishes; one with a substitute gives way to it, when the scene was given it
-    /// ([`add_destruction_substitutes`]).
+    /// T09-027a/c, T09-020b: what becomes of the static models set apart from the baked level
+    /// when they break: each phase of the chain of one with a destruction configuration, its
+    /// health and the substitute that follows it ([`add_destruction_substitutes`]) or that
+    /// nothing does.
     fn resolve_static_destruction(&mut self, vfs: &dyn ss2_vfs::Vfs) {
         let placed = movable_models(&self.scene);
-        let broken: Vec<_> = placed
+        let read: Vec<_> = placed
             .iter()
-            .map(|&(_, model)| crate::props::read_path(vfs, model).filter(|d| d.breakable))
+            .map(|&(_, model)| crate::props::read_path(vfs, model))
             .collect();
-        // Which placements are the substitutes of others: they are not judged themselves.
-        let substitutes: Vec<(u32, usize)> = placed
+        let find = |serial: u32, path: &str| {
+            placed
+                .iter()
+                .position(|&(s, m)| s == serial && m.eq_ignore_ascii_case(path))
+        };
+        // Which placements are the substitutes of others: they start no chain.
+        let substitutes: std::collections::BTreeSet<usize> = placed
             .iter()
-            .zip(&broken)
+            .zip(&read)
             .filter_map(|(&(serial, _), d)| match &d.as_ref()?.substitute {
-                crate::props::Substitute::Model(path) => placed
-                    .iter()
-                    .position(|&(s, m)| s == serial && m.eq_ignore_ascii_case(path))
-                    .map(|index| (serial, index)),
+                crate::props::Substitute::Model(path) => find(serial, path),
                 _ => None,
             })
             .collect();
-        for &(serial, index) in &substitutes {
-            self.gameplay.set_static_break_replaces(serial, index);
-        }
-        for (index, (&(serial, _), d)) in placed.iter().zip(&broken).enumerate() {
-            let vanishes = d
-                .as_ref()
-                .is_some_and(|d| d.substitute == crate::props::Substitute::None);
-            if vanishes && !substitutes.iter().any(|&(_, s)| s == index) {
-                self.gameplay.set_static_break_vanishes(serial);
+        let transforms: Vec<_> = movable_transforms(&self.scene).collect();
+        let mut done = std::collections::BTreeSet::new();
+        for (root, &(serial, _)) in placed.iter().enumerate() {
+            let breakable = read[root].as_ref().is_some_and(|d| d.breakable);
+            if !breakable || substitutes.contains(&root) || !done.insert(serial) {
+                continue;
+            }
+            let mut at = root;
+            for phase in 0..MAX_PHASES {
+                let Some(d) = &read[at] else {
+                    break;
+                };
+                let local = ss2_render_api::Aabb {
+                    min: d.min,
+                    max: d.max,
+                };
+                let bounds = Some(local.transformed(transforms[at].matrix()));
+                self.gameplay
+                    .set_static_phase(serial, phase, d.custom.clone(), bounds);
+                if !d.breakable {
+                    break;
+                }
+                match &d.substitute {
+                    crate::props::Substitute::None => {
+                        self.gameplay.set_static_break_vanishes(serial);
+                        break;
+                    }
+                    crate::props::Substitute::Model(path) => {
+                        let Some(next) = find(serial, path) else {
+                            break;
+                        };
+                        self.gameplay.set_static_break_replaces(serial, next);
+                        at = next;
+                    }
+                    crate::props::Substitute::Embedded => break,
+                }
             }
         }
     }
@@ -2218,33 +2247,48 @@ fn movable_models(scene: &LevelScene) -> Vec<(u32, &str)> {
         .collect()
 }
 
+/// The movable placements' transforms, in [`movable_models`]'s order.
+fn movable_transforms(scene: &LevelScene) -> impl Iterator<Item = ss2_render_api::Transform> + '_ {
+    scene
+        .movable
+        .instances
+        .iter()
+        .map(|i| i.transform)
+        .chain(scene.movable.skinned_instances.iter().map(|i| i.transform))
+}
+
+/// The most phases a chain of substitute models is followed (the longest retail one has 7).
+const MAX_PHASES: usize = 12;
+
 /// T09-027c: give `scene` the substitute models of the movable placements that break into
-/// another model, each hidden where the original stands until a script destroys that (the gate
-/// of `1_3_village`). Call after [`LevelScene::detach_entities`]. Returns how many were added.
+/// another model, and theirs (T09-020b), each hidden where the original stands until the
+/// phase before it breaks (the gate of `1_3_village`, the flowers of `2_6_bossarena`). Call
+/// after [`LevelScene::detach_entities`]. Returns how many were added.
 pub fn add_destruction_substitutes(vfs: &dyn ss2_vfs::Vfs, scene: &mut LevelScene) -> usize {
-    let wanted: Vec<(u32, ss2_render_api::Transform, String)> = {
-        let placements = scene
-            .movable
-            .instances
-            .iter()
-            .map(|i| i.transform)
-            .chain(scene.movable.skinned_instances.iter().map(|i| i.transform));
-        movable_models(scene)
-            .into_iter()
-            .zip(placements)
-            .filter(|((serial, _), _)| *serial != u32::MAX)
-            .filter_map(|((serial, model), transform)| {
-                match crate::props::read_path(vfs, model)
-                    .filter(|d| d.breakable)?
-                    .substitute
-                {
-                    crate::props::Substitute::Model(path) => Some((serial, transform, path)),
-                    _ => None,
+    let wanted: Vec<(u32, ss2_render_api::Transform, String)> = movable_models(scene)
+        .into_iter()
+        .zip(movable_transforms(scene))
+        .filter(|((serial, _), _)| *serial != u32::MAX)
+        .flat_map(|((serial, model), transform)| {
+            let mut chain: Vec<String> = Vec::new();
+            let mut at = model.to_string();
+            while chain.len() + 1 < MAX_PHASES {
+                let next = crate::props::read_path(vfs, &at)
+                    .filter(|d| d.breakable)
+                    .map(|d| d.substitute);
+                let Some(crate::props::Substitute::Model(path)) = next else {
+                    break;
+                };
+                if path.eq_ignore_ascii_case(model) || chain.contains(&path) {
+                    break;
                 }
-            })
-            .collect()
-    };
-    let before = scene.movable.instances.len();
+                chain.push(path.clone());
+                at = path;
+            }
+            chain.into_iter().map(move |path| (serial, transform, path))
+        })
+        .collect();
+    let before = scene.movable.instances.len() + scene.movable.skinned_instances.len();
     for (serial, transform, path) in wanted {
         let added = ss2_vfs::VfsPath::new(&path).and_then(|p| {
             scene.add_movable_model(vfs, &p, &LoadOptions::default(), transform, serial)
@@ -2253,7 +2297,7 @@ pub fn add_destruction_substitutes(vfs: &dyn ss2_vfs::Vfs, scene: &mut LevelScen
             tracing::warn!(error = %e, path, "T09-027c: a substitute model could not be read");
         }
     }
-    scene.movable.instances.len() - before
+    scene.movable.instances.len() + scene.movable.skinned_instances.len() - before
 }
 
 #[cfg(test)]

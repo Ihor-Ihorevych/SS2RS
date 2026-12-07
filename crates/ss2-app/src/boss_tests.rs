@@ -202,3 +202,176 @@ fn the_catapult_crews_are_attacked_and_replaced() {
     assert!(!hunters.is_empty(), "nobody went for the crews");
     assert!(crews.len() > 4, "no crew died and was replaced: {crews:?}");
 }
+
+/// The breakable static models of the entity name, with the middle of their box.
+fn statics_named(d: &Driver, name: &str) -> Vec<(EntityId, Vec3)> {
+    let g = d.session().gameplay();
+    g.static_models()
+        .filter(|s| g.entity_name(s.entity) == Some(name))
+        .filter_map(|s| s.bounds().map(|b| (s.entity, b.center())))
+        .collect()
+}
+
+fn flower_left(d: &Driver, id: EntityId) -> bool {
+    let g = d.session().gameplay();
+    g.static_model(id).is_some_and(|s| !s.is_destroyed())
+}
+
+/// T09-020b: the ZumZum fight as it is: nothing is set but the player's health, weapon and
+/// place. The player shoots the boss while it can be hurt and the flower it recharges from.
+#[test]
+fn zumzum_is_fought_and_won() {
+    let Some(mut d) = Driver::start("2_6_bossarena") else {
+        return;
+    };
+    assert!(
+        d.run_until(5.0, |d| boss(d).is_some()),
+        "no boss registered"
+    );
+    let (id, _, health, _) = boss(&d).expect("a boss");
+    assert_eq!(health, 5_000.0, "the parameter file's health");
+    let flowers = statics_named(&d, "flower_07");
+    assert_eq!(flowers.len(), 4, "the four flowers break");
+    let start = d.session().feet();
+    d.arm();
+    let (mut recharges, mut interrupted, mut healed, mut low) = (0, 0, false, health);
+    let (mut hurt, mut kicked_cage, mut pictured) = (0.0, false, 0);
+    let (mut was_healing, mut before) = (false, health);
+    let (mut lowest_boss, mut highest_boss) = (f32::MAX, f32::MIN);
+    // The flower being shot from, how often the place was changed, and since when its phase
+    // has stood still.
+    let mut place: Option<(EntityId, u32, usize, f32)> = None;
+    let mut reported = 0.0;
+    while d.time() < 600.0 && boss(&d).is_some_and(|b| b.3) {
+        let g = d.session().gameplay();
+        let puppet = g.puppet(id).expect("the boss");
+        let (at, aim, now, safe) = (
+            puppet.position,
+            puppet.aim_point(),
+            puppet.health,
+            puppet.invulnerable,
+        );
+        let healing = puppet.vigour.healing() && !puppet.script.no_recharge;
+        healed |= now > before + 0.5;
+        before = now;
+        low = low.min(now);
+        lowest_boss = lowest_boss.min(at.y);
+        highest_boss = highest_boss.max(at.y);
+        recharges += u32::from(healing && !was_healing);
+        // A recharge cut short: it stopped well under the end health.
+        interrupted += u32::from(was_healing && !healing && now < 4_900.0);
+        was_healing = healing;
+        kicked_cage |= statics_named(&d, "Cage_01").iter().any(|c| {
+            d.session()
+                .gameplay()
+                .static_model(c.0)
+                .is_some_and(|s| s.phase() > 0)
+        });
+        // The flower to shoot: the one the boss recharges from, or, while it cannot be hurt,
+        // the first one left.
+        let flower = if healing {
+            flowers
+                .iter()
+                .filter(|f| flower_left(&d, f.0))
+                .min_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at)))
+        } else if safe {
+            flowers.iter().find(|f| flower_left(&d, f.0))
+        } else {
+            None
+        };
+        let target = match flower {
+            Some(&(entity, middle)) => {
+                let phase = d
+                    .session()
+                    .gameplay()
+                    .static_model(entity)
+                    .map_or(0, |s| s.phase());
+                let (tries, stuck) = match place {
+                    Some((e, tries, p, since)) if e == entity && p == phase => {
+                        (tries, d.time() - since > 4.0)
+                    }
+                    Some((e, tries, ..)) if e == entity => (tries, false),
+                    _ => (0, true),
+                };
+                let moved = place.is_none_or(|p| p.0 != entity) || stuck;
+                if moved {
+                    let tries = tries + u32::from(place.is_some_and(|p| p.0 == entity));
+                    let in_from = Vec3::new(-middle.x, 0.0, -middle.z).normalize_or_zero();
+                    let side = ss2_core::math::Quat::from_rotation_y(tries as f32 * 0.8);
+                    let spot = middle + side * in_from * 25.0;
+                    d.teleport(Vec3::new(spot.x, middle.y, spot.z));
+                    place = Some((entity, tries, phase, d.time()));
+                } else if let Some(p) = place.as_mut()
+                    && p.2 != phase
+                {
+                    (p.2, p.3) = (phase, d.time());
+                }
+                middle
+            }
+            None => {
+                if place.take().is_some() {
+                    d.teleport(start);
+                }
+                aim
+            }
+        };
+        if d.time() >= reported {
+            reported += 10.0;
+            println!(
+                "t {:.0}: health {now}, recharging {healing}, flower phases {:?}",
+                d.time(),
+                flowers
+                    .iter()
+                    .map(|f| d.session().gameplay().static_model(f.0).map(|s| s.phase()))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        if pictured < 4 && d.time() > 3.0 + 7.0 * pictured as f32 {
+            d.set_firing(false);
+            d.picture(&format!("zumzum_{pictured}"), aim);
+            pictured += 1;
+        }
+        d.playing_mut().session.look_at(target);
+        d.set_firing(true);
+        if let Some(w) = d.playing_mut().weapons.as_mut() {
+            w.ammo_mut().add(AmmoKind::Bullets, 5);
+        }
+        if !d.frame() {
+            break;
+        }
+        hurt += 100.0 - d.session().health().min(100.0);
+    }
+    d.set_firing(false);
+    println!(
+        "won at {:.1} s: recharges {recharges}, cut short {interrupted}, lowest health {low},          damage taken {hurt}, cage broken {kicked_cage}, boss height {lowest_boss}..{highest_boss}",
+        d.time(),
+    );
+    assert!(!boss(&d).is_some_and(|b| b.3), "the boss did not die");
+    assert!(recharges > 0 && healed, "it never recharged");
+    assert!(
+        interrupted > 0,
+        "breaking the flower did not stop a recharge"
+    );
+    assert!(highest_boss - lowest_boss > 20.0, "it flies up and down");
+    assert!(
+        d.run_until(15.0, |d| d.playing().is_none()),
+        "the level never changed"
+    );
+    d.until_loaded();
+    let playing = d.playing().expect("playing");
+    // The world that loaded is the one whose exit leads on to `3_2`: Chi Fang's suburbs, `3_1`.
+    let exits: Vec<_> = playing
+        .session
+        .gameplay()
+        .player_starts()
+        .iter()
+        .filter_map(|s| s.next_level.clone())
+        .collect();
+    assert!(
+        exits
+            .iter()
+            .any(|n| n.to_ascii_lowercase().contains("3_2_")),
+        "not 3_1 but {} with exits {exits:?}",
+        playing.name
+    );
+}

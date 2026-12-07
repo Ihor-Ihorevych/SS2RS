@@ -129,8 +129,9 @@ struct MoverPart {
     /// The boxes that stand for its collision mesh in the model's own space; empty when it does not
     /// collide (shared by every placement of a model).
     boxes: Arc<[Aabb]>,
-    /// The substitute of a broken model: there only once its entity has been broken.
-    after_break: bool,
+    /// Which phase of its entity's destruction it is the model of: 0 the placed one, there only
+    /// while that phase stands (`entities_statics`).
+    phase: usize,
 }
 
 /// What [`GameplayWorld`] keeps for the placements movers carry.
@@ -144,12 +145,10 @@ pub(super) struct MoverParts {
 }
 
 impl MoverParts {
-    /// Make part `index` the substitute of a broken model; `false` when there is no such part.
-    pub(super) fn set_after_break(&mut self, index: usize) -> bool {
-        self.parts
-            .get_mut(index)
-            .map(|p| p.after_break = true)
-            .is_some()
+    /// Make part `index` the model of destruction phase `phase`; `false` when there is no such
+    /// part.
+    pub(super) fn set_phase(&mut self, index: usize, phase: usize) -> bool {
+        self.parts.get_mut(index).map(|p| p.phase = phase).is_some()
     }
 }
 
@@ -214,7 +213,7 @@ impl GameplayWorld {
                 carried,
                 baked,
                 boxes,
-                after_break: false,
+                phase: 0,
             });
         };
         for inst in &scene.movable.instances {
@@ -303,8 +302,9 @@ impl GameplayWorld {
     /// Whether a part is not there now: its entity has disappeared, or it is the model that
     /// has broken, or the substitute of one that has not.
     fn mover_part_gone(&self, part: &MoverPart) -> bool {
-        part.entity.map_or(part.after_break, |e| {
-            self.flow.hidden.contains(&e) || self.flow.replaced.contains(&e) != part.after_break
+        part.entity.map_or(part.phase > 0, |e| {
+            self.flow.hidden.contains(&e)
+                || self.statics.get(&e).map_or(0, |s| s.phase()) != part.phase
         })
     }
 
@@ -319,16 +319,27 @@ impl GameplayWorld {
             .filter(|(_, part)| !self.mover_part_gone(part))
             .flat_map(|(index, part)| {
                 let matrix = self.mover_part_matrix(index);
+                // A breakable static model is one target, hit and blocked by all its boxes.
+                let breakable = part.entity.filter(|e| self.statics.contains_key(e));
                 part.boxes.iter().enumerate().map(move |(b, local)| {
                     let mut world = local.transformed(matrix);
                     // A floor is a plane: it gets its thickness below it, so what is stood on stays where
                     // the mesh puts it.
                     world.min.y = world.min.y.min(world.max.y - 2.0 * MIN_HALF_EXTENT);
                     DynamicCollider {
-                        id: ColliderId(
-                            PART_COLLIDER_BASE + index as u64 * BOXES_PER_PART + b as u64,
+                        id: breakable.map_or_else(
+                            || {
+                                ColliderId(
+                                    PART_COLLIDER_BASE + index as u64 * BOXES_PER_PART + b as u64,
+                                )
+                            },
+                            super::statics::static_collider,
                         ),
-                        layers: Layers::PLATFORM,
+                        layers: if breakable.is_some() {
+                            Layers(Layers::BODY.0 | Layers::PLATFORM.0)
+                        } else {
+                            Layers::PLATFORM
+                        },
                         shape: Shape::Box {
                             half_extents: world.half_extents().max(Vec3::new(
                                 MIN_HALF_EXTENT,

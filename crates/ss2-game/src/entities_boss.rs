@@ -56,6 +56,8 @@ pub struct ScriptState {
     pub boss: bool,
     /// A script set the health (`macSetHealth`).
     pub health_set: bool,
+    /// `macAllowRecharging(false)`: its healing does not run.
+    pub no_recharge: bool,
 }
 
 /// A projectile a character was told to throw at a target, for the play session to launch.
@@ -188,7 +190,12 @@ impl GameplayWorld {
         std::mem::take(&mut self.boss.throws)
     }
 
-    /// Damage scripts dealt the player since the last call.
+    /// The boss's own body hurt the player (its kick).
+    pub(super) fn boss_hurts_player(&mut self, amount: f32) {
+        self.boss.player_damage.push(amount);
+    }
+
+    /// Damage the boss and its scripts dealt the player since the last call.
     pub(crate) fn take_script_player_damage(&mut self) -> Vec<f32> {
         std::mem::take(&mut self.boss.player_damage)
     }
@@ -311,7 +318,8 @@ impl GameplayWorld {
             }
             return Some(ActionOutcome::Done);
         }
-        const PUPPET_ACTIONS: [&str; 13] = [
+        const PUPPET_ACTIONS: [&str; 14] = [
+            "macAllowRecharging",
             "macDisableAI",
             "macEnableAI",
             "LoseFoe",
@@ -353,6 +361,10 @@ impl GameplayWorld {
                     puppet.blackboard.forget();
                 }
                 "macEnableAI" => puppet.script.ai_disabled = false,
+                // A missing argument allows.
+                "macAllowRecharging" => {
+                    puppet.script.no_recharge = args.first().is_some_and(|a| !a.truthy());
+                }
                 "LoseFoe" => puppet.blackboard.forget(),
                 "macSetThreatSensitivity" => puppet.script.deaf = text == "Dead horse",
                 "ChangeState" => {

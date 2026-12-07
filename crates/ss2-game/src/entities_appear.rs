@@ -86,26 +86,6 @@ impl GameplayWorld {
         None
     }
 
-    /// Say that destroying the static model of serial `serial` (`CEntity.1`) leaves nothing: its
-    /// model has a destruction configuration with no substitute model. A script's
-    /// `macDestroyOnePhase` then takes it out of the world.
-    pub fn set_static_break_vanishes(&mut self, serial: u32) {
-        if let Some(&id) = self.flow.static_serial.get(&serial) {
-            self.flow.vanishing.insert(id);
-        }
-    }
-
-    /// Say that destroying the static model of serial `serial` puts another model in its place:
-    /// movable placement `substitute` of the scene (see [`Self::register_mover_parts`], which
-    /// has to come first), not drawn and not collided with until then.
-    pub fn set_static_break_replaces(&mut self, serial: u32, substitute: usize) {
-        if let Some(&id) = self.flow.static_serial.get(&serial)
-            && self.mover_parts.set_after_break(substitute)
-        {
-            self.flow.replacing.insert(id);
-        }
-    }
-
     /// Whether a script has made static model or puppet `id` disappear (and not appear again).
     #[must_use]
     pub fn is_hidden(&self, id: EntityId) -> bool {
@@ -151,7 +131,13 @@ fn walk<'a>(
                 ..
             } if matches!(
                 action.as_str(),
-                "Disappear" | "Appear" | "macDestroyOnePhase" | "DestroyOnePhase"
+                "Disappear"
+                    | "Appear"
+                    | "macDestroyOnePhase"
+                    | "DestroyOnePhase"
+                    | "ReportDamage"
+                    | "macDisableKickingDamage"
+                    | "macDisableKickedDestructionCascading"
             ) =>
             {
                 for id in scope.entities_of(name) {
