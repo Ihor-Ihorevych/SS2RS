@@ -35,17 +35,17 @@
 //! always shows the one fixed idle animation T09-040 left it with. Every living puppet carries
 //! its own live [`AnimIntent`] (`ss2_game::entities::PuppetRuntime::anim`, recomputed every
 //! `GameplayWorld::think_ai` tick — idle, walk/run by speed, a melee or shoot attack the tick it
-//! fires, pain on a non-fatal hit, knocked out while down); [`pose`] re-checks it every frame and,
+//! fires, knocked out while down); [`pose`] re-checks it every frame and,
 //! on a change, starts a fresh [`AnimationPlayer`] on the best-matching clip [`resolve_clip`]
 //! finds by name on the puppet's own model — looping for idle/walk/run, played once (then held at
-//! its last frame) for an attack, pain or knock-out, [`play_mode`]'s own split — falling back to
+//! its last frame) for an attack or knock-out, [`play_mode`]'s own split — falling back to
 //! the model's own idle when no clip matches at all (module docs' own "fall back to idle", same
 //! convention [`SkinnedModelData::default_player`] already uses for a plain placement). While the
 //! intent is one of standing, walking or turning, the clip, its place and its speed come from the
 //! model's moving-animation scheme instead (T09-105, `ss2_game::moving_anim`): strafing,
 //! backpedalling and turning clips by the walk seen from the body. **Clip
 //! names are read from the actual retail models** (a throwaway data probe over `2_3_branchester`'s
-//! own puppets, not committed): `Walk`/`Run`, `Melee`, `Fire` (shoot), `Wound*` (pain),
+//! own puppets, not committed): `Walk`/`Run`, `Melee`, `Fire` (shoot), `Wound*` (the behaviour's own wound action),
 //! `Knockdown*` (knock-out) and, rarely, `Death` — [`candidates`] is that table.
 //!
 //! **Death and the corpse**: a dead puppet is destroyed and dropped from the AI/damage rosters at
@@ -60,7 +60,7 @@
 //!
 //! **A known limitation, inherited from T09-040's own "the whole pool is rebuilt on any death"
 //! design** (module docs, further down): [`rebuild`] recreates every living puppet's `Slot` from
-//! scratch, so a puppet mid-way through an attack/pain "once" clip restarts its *current* intent's
+//! scratch, so a puppet mid-way through an attack "once" clip restarts its *current* intent's
 //! clip from `time` the instant any other puppet dies or any corpse's cleanup budget runs out —
 //! a brief, cosmetic restart, not a replayed hit or attack, and not worth a bigger redesign at
 //! this slice's own budget.
@@ -139,7 +139,6 @@ fn candidates(intent: AnimIntent) -> &'static [&'static str] {
         AnimIntent::TurnRight => &["turnright", "turn_right", "turn right"],
         AnimIntent::AttackMelee => &["melee"],
         AnimIntent::AttackShoot => &["fire", "shoot"],
-        AnimIntent::Pain => &["wound", "pain"],
         AnimIntent::KnockedOut => &["knockdown", "knockout", "ko"],
         AnimIntent::Death => &["death", "die"],
         // A `.cb` animation action names its own clip (`start_scripted_player`).
@@ -176,7 +175,7 @@ pub(crate) fn resolve_clip(skinned: &SkinnedModelData, intent: AnimIntent) -> Op
 
 /// Loop for a continuous locomotion state, play once (then hold the last frame,
 /// `AnimationPlayer::once`'s own docs) for a momentary one (module docs' own "loop for idle and
-/// walk, once for attack, pain and death" — [`AnimIntent::Run`] joins the loop side as the same
+/// walk, once for attack and death" — [`AnimIntent::Run`] joins the loop side as the same
 /// kind of continuous state as walk, and [`AnimIntent::KnockedOut`] the once side, as a transition
 /// held until the puppet gets back up).
 fn play_mode(intent: AnimIntent) -> PlayMode {
@@ -188,7 +187,6 @@ fn play_mode(intent: AnimIntent) -> PlayMode {
         | AnimIntent::TurnRight => PlayMode::Loop,
         AnimIntent::AttackMelee
         | AnimIntent::AttackShoot
-        | AnimIntent::Pain
         | AnimIntent::KnockedOut
         | AnimIntent::Scripted
         | AnimIntent::Death => PlayMode::Once,
@@ -719,7 +717,13 @@ pub(crate) fn pose(
         let fade_seconds = world.macro_blend_seconds(id);
         if let Some(last_intent) = slot.living_intent {
             let puppet = world.puppet(id);
-            let intent = puppet.map_or(AnimIntent::Idle, |p| p.anim);
+            let mut intent = puppet.map_or(AnimIntent::Idle, |p| p.anim);
+            // T09-193: the clip of a blow or shot outlasts the one tick that fired it.
+            if is_movement(intent)
+                && attack_playing(&model.skinned, last_intent, &slot.player, time)
+            {
+                intent = last_intent;
+            }
             let scripted = puppet.and_then(scripted_id);
             let movement = puppet
                 .filter(|_| is_movement(intent))
@@ -865,6 +869,21 @@ fn corpse_player(skinned: &SkinnedModelData, clip: Option<&str>, start: f32) -> 
         Some(clip) => AnimationPlayer::once(clip, start),
         None => AnimationPlayer::held(skinned.default_animation),
     }
+}
+
+/// Whether `player` still has an attack's clip, started for `intent`, left to play at `time`.
+fn attack_playing(
+    skinned: &SkinnedModelData,
+    intent: AnimIntent,
+    player: &AnimationPlayer,
+    time: f32,
+) -> bool {
+    matches!(intent, AnimIntent::AttackMelee | AnimIntent::AttackShoot)
+        && player.mode == PlayMode::Once
+        && skinned
+            .animations
+            .get(player.animation as usize)
+            .is_some_and(|a| time - player.start < a.duration)
 }
 
 /// Whether `intent` only says how the puppet stands or moves, so the movement clip of its model's
@@ -1116,19 +1135,27 @@ mod tests {
 
     #[test]
     fn an_exact_case_insensitive_name_wins_over_a_mere_substring() {
-        // "WoundHard" contains "wound" too, but "Wound" is an exact match and comes first in
-        // `candidates(Pain)`'s own two-pass search.
-        let model = model_with_clips(&["WoundHard", "wound"]);
-        assert_eq!(resolve_clip(&model, AnimIntent::Pain), Some(1));
+        // "KnockoutHard" contains "knockout" too, but the exact name wins.
+        let model = model_with_clips(&["KnockoutHard", "knockout"]);
+        assert_eq!(resolve_clip(&model, AnimIntent::KnockedOut), Some(1));
     }
 
     #[test]
     fn a_substring_match_is_used_when_no_exact_name_exists() {
-        // The real retail convention (module docs' own data-probe table): `Wound01`/`WoundHard`
-        // for pain, `Knockdown_Front` for knock-out, never the bare word alone.
-        let model = model_with_clips(&["Idle", "WoundHard", "Knockdown_Front"]);
-        assert_eq!(resolve_clip(&model, AnimIntent::Pain), Some(1));
-        assert_eq!(resolve_clip(&model, AnimIntent::KnockedOut), Some(2));
+        // The retail convention: `Knockdown_Front` for knock-out, never the bare word alone.
+        let model = model_with_clips(&["Idle", "Knockdown_Front"]);
+        assert_eq!(resolve_clip(&model, AnimIntent::KnockedOut), Some(1));
+    }
+
+    #[test]
+    fn an_attack_clip_plays_out_before_the_puppet_stands_again() {
+        let model = model_with_clips(&["Idle", "Melee"]);
+        let player = start_player(&model, AnimIntent::AttackMelee, 2.0);
+        let length = model.animations[1].duration;
+        let at = |intent, time| attack_playing(&model, intent, &player, time);
+        assert!(at(AnimIntent::AttackMelee, 2.0 + 0.5 * length));
+        assert!(!at(AnimIntent::AttackMelee, 2.0 + length));
+        assert!(!at(AnimIntent::Idle, 2.0));
     }
 
     #[test]
@@ -1243,7 +1270,6 @@ mod tests {
         for once in [
             AnimIntent::AttackMelee,
             AnimIntent::AttackShoot,
-            AnimIntent::Pain,
             AnimIntent::KnockedOut,
             AnimIntent::Death,
         ] {
