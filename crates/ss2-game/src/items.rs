@@ -56,12 +56,10 @@
 //! returns the *unscaled* amount; the multiplying happens at the one place that actually calls
 //! `add_score`.
 //!
-//! **What this does not model yet** (split off, see the task's own PR body): the ammunition pack
-//! (`SAmmoPackItemEntity`, whose contents are a record-owned `CAmmoItemContainer` list this slice
-//! does not bind) and the repair item (`CRepairItemEntity`, which needs a "ride" vehicle concept
-//! nothing in this codebase has yet) stay fully inert, exactly as before this task —
-//! [`effect_for_class`] returns `None` for both, so `crate::entities::GameplayWorld` never tracks
-//! them as a pickup at all. Power-up **effects** and **timing** (`item-classes-vitals.md` section
+//! **What this does not model yet** (split off, see the task's own PR body): the repair item
+//! (`CRepairItemEntity`, which needs a "ride" vehicle concept nothing in this codebase has yet)
+//! stays fully inert — [`effect_for_class`] returns `None` for it, so
+//! `crate::entities::GameplayWorld` never tracks it as a pickup at all. Power-up **effects** and **timing** (`item-classes-vitals.md` section
 //! 5) are now `crate::power_ups` (T09-049): this module still only remembers that a power-up was
 //! taken at least once ([`PlayerPickups::has_powerup`]); [`crate::play::PlaySession`] is what
 //! starts its actual timer and applies its effect. Keys ([`ItemEffect::Key`],
@@ -94,6 +92,8 @@ const SERIOUS_BOMB: u16 = 11;
 
 /// `item-classes.md` section 5 rule 7: an ammunition pickup's own score.
 const AMMO_SCORE: u32 = 5;
+/// Rule 7: an ammunition pack's own score.
+const PACK_SCORE: u32 = 30;
 /// Rule 7: a power-up's own score.
 const POWERUP_SCORE: u32 = 50;
 /// Rule 7: a weapon pickup's own score.
@@ -217,12 +217,44 @@ pub enum ItemEffect {
         /// `en_slAmmoQuantity`.
         ammo_amount: u32,
     },
+    /// An ammunition pack (`item-classes-ammo-weapons.md` section 3): grants every entry of the
+    /// list its record holds.
+    AmmoPack {
+        /// The quantity of each ammunition kind, by the data's `ai_aiAmmoIndex`.
+        amounts: [u32; AMMO_INDICES],
+    },
+}
+
+/// How many values `ai_aiAmmoIndex` has.
+pub const AMMO_INDICES: usize = 12;
+
+/// The ammunition kind of a data `ai_aiAmmoIndex`; `None` for the blades and what is none.
+#[must_use]
+pub fn ammo_of_index(index: usize) -> Option<AmmoKind> {
+    use AmmoKind::{
+        Bullets, CannonBalls, Grenades, HandGrenades, Klodovik, Napalm, Plasma, Rockets,
+        SeriousBombs, Shells, SniperBullets,
+    };
+    [
+        Bullets,
+        CannonBalls,
+        Grenades,
+        HandGrenades,
+        Klodovik,
+        Plasma,
+        Rockets,
+        SeriousBombs,
+        Shells,
+        SniperBullets,
+        Napalm,
+    ]
+    .get(index.checked_sub(1)?)
+    .copied()
 }
 
 /// The [`ItemEffect`] a spawned item's own leaf class name would have (module docs' own
 /// restatement of the specs' per-class tables). `None` for a class this slice does not recognise
-/// at all, or recognises but does not model yet (`CRepairItemEntity`, `SAmmoPackItemEntity`,
-/// module docs) — `crate::entities::GameplayWorld` then never tracks that entity as a pickup,
+/// at all, or recognises but does not model yet (`CRepairItemEntity`, module docs) — `crate::entities::GameplayWorld` then never tracks that entity as a pickup,
 /// exactly as before this task.
 #[must_use]
 pub fn effect_for_class(name: &str) -> Option<ItemEffect> {
@@ -394,8 +426,12 @@ pub fn effect_for_class(name: &str) -> Option<ItemEffect> {
             ammo_kind: Some(Plasma),
             ammo_amount: 50,
         },
+        // The pack's contents are its record's (`crate::entities` fills them in).
+        "SAmmoPackItemEntity" => ItemEffect::AmmoPack {
+            amounts: [0; AMMO_INDICES],
+        },
         // Not modelled yet (module docs): left inert.
-        "CRepairItemEntity" | "SAmmoPackItemEntity" => return None,
+        "CRepairItemEntity" => return None,
         _ => return None,
     })
 }
@@ -513,6 +549,17 @@ pub fn try_apply(
             }
             inventory.add(kind, amount);
             AMMO_SCORE
+        }
+        // Always needed (section 3).
+        ItemEffect::AmmoPack { amounts } => {
+            let inventory = weapons?.ammo_mut();
+            for (index, &amount) in amounts.iter().enumerate() {
+                if let Some(kind) = ammo_of_index(index).filter(|_| amount > 0) {
+                    inventory.set_cap(kind, ammo_cap(kind));
+                    inventory.add(kind, amount);
+                }
+            }
+            PACK_SCORE
         }
         ItemEffect::Weapon {
             index,

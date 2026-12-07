@@ -1561,7 +1561,9 @@ fn branchester_s_items_are_spawned_and_counted_per_kind() {
             crate::items::ItemEffect::Life => life += 1,
             crate::items::ItemEffect::PowerUp(_) => powerup += 1,
             crate::items::ItemEffect::Key => key += 1,
-            crate::items::ItemEffect::Ammo { .. } => ammo += 1,
+            crate::items::ItemEffect::Ammo { .. } | crate::items::ItemEffect::AmmoPack { .. } => {
+                ammo += 1
+            }
             crate::items::ItemEffect::Weapon { .. } => weapon += 1,
         }
     }
@@ -6024,4 +6026,28 @@ fn the_music_script_actions_go_to_the_world_info_entity() {
     world.music_track_finished(MusicType::Event);
     world.step_music(0.05);
     assert_eq!(world.music().current(), Some(MusicType::Relaxing));
+}
+
+/// The list an ammunition pack's record holds, as the world reader gives it.
+#[test]
+fn an_ammo_pack_s_quantities_come_from_its_record() {
+    let entry = |index, quantity| {
+        RecordValue::Struct(vec![
+            RecordMember::new("CAmmoItem", "ai_aiAmmoIndex", RecordValue::Int(index)),
+            RecordMember::new("CAmmoItem", "ai_slQuantity", RecordValue::Int(quantity)),
+        ])
+    };
+    let list = RecordValue::Struct(vec![RecordMember::new(
+        "CAmmoItemContainer",
+        "1",
+        RecordValue::List(vec![entry(1, 300), entry(9, 100)]),
+    )]);
+    let record = Record::new(1, "SAmmoPackItemEntity").member(
+        "SAmmoPackItemEntity",
+        "en_hcaiPackAmmo",
+        list,
+    );
+    let amounts = pack_amounts(&record);
+    assert_eq!((amounts[1], amounts[9]), (300, 100));
+    assert_eq!(amounts.iter().sum::<u32>(), 400);
 }

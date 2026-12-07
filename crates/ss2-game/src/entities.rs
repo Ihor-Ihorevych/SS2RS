@@ -1197,6 +1197,48 @@ impl DamageTarget for PuppetRuntime {
 /// props `.50`/`.52`. Checked on all 46 retail worlds: every record a spawner owns
 /// (`SSpawnerEntity.120`) has its link set (2,195 puppets, 1,492 items, 36 props), and every
 /// puppet with the multi-spawner flag (84) has no link.
+/// The quantities of an ammunition pack record's list, by `ai_aiAmmoIndex`.
+fn pack_amounts(record: &Record) -> [u32; items::AMMO_INDICES] {
+    fn add(value: &RecordValue, amounts: &mut [u32; items::AMMO_INDICES]) {
+        match value {
+            RecordValue::List(entries) => entries.iter().for_each(|e| add(e, amounts)),
+            RecordValue::Struct(members) => {
+                let number = |name: &str| {
+                    members.iter().find_map(|m| match &m.value {
+                        RecordValue::Int(v) if m.name == name => u32::try_from(*v).ok(),
+                        _ => None,
+                    })
+                };
+                match (number("ai_aiAmmoIndex"), number("ai_slQuantity")) {
+                    (Some(index), Some(quantity)) => {
+                        if let Some(slot) = amounts.get_mut(index as usize) {
+                            *slot += quantity;
+                        }
+                    }
+                    _ => members.iter().for_each(|m| add(&m.value, amounts)),
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut amounts = [0; items::AMMO_INDICES];
+    // The entity's own copy, else the list of its property record.
+    let list = [
+        ("SAmmoPackItemEntity", "en_hcaiPackAmmo"),
+        ("SAmmoPackItemProperties", "ep_hcaiPackAmmo"),
+    ]
+    .into_iter()
+    .find_map(|(owner, name)| {
+        record
+            .find(&MemberKey::named(owner, name))
+            .filter(|v| !matches!(v, RecordValue::Ref(_)))
+    });
+    if let Some(list) = list {
+        add(list, &mut amounts);
+    }
+    amounts
+}
+
 fn is_dormant_template(record: &Record, owner: &str) -> bool {
     let (link, multi) = if owner == "SPropEntity" {
         ("50", "52")
@@ -2463,14 +2505,17 @@ impl GameplayWorld {
     /// [`GameClasses::item`] does not recognise or `items::effect_for_class` does not model
     /// (module docs on [`Self::build_puppet_runtime`]: the same share between placed items and
     /// `Self::spawn_copy`'s own item spawnees, T09-018).
-    fn build_item_runtime(&self, id: EntityId) -> Option<ItemRuntime> {
+    fn build_item_runtime(&self, id: EntityId, record: &Record) -> Option<ItemRuntime> {
         let registry = self.model.world().registry();
         let class = self.model.world().class_of(id).ok()?;
         if !registry.is_a(class, self.classes.item) {
             return None;
         }
         let name = registry.class_name(class)?;
-        let effect = items::effect_for_class(name)?;
+        let mut effect = items::effect_for_class(name)?;
+        if let ItemEffect::AmmoPack { amounts } = &mut effect {
+            *amounts = pack_amounts(record);
+        }
         let transform = self
             .model
             .world_transform(id)
@@ -2609,7 +2654,7 @@ impl GameplayWorld {
             .count();
         for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
             let Some(id) = id else { continue };
-            let Some(item) = self.build_item_runtime(id) else {
+            let Some(item) = self.build_item_runtime(id, record) else {
                 continue;
             };
             if is_dormant_template(record, "SBaseItemEntity") {
@@ -3977,7 +4022,9 @@ impl GameplayWorld {
             let asked = weapons.is_some()
                 || !matches!(
                     item.effect,
-                    ItemEffect::Ammo { .. } | ItemEffect::Weapon { .. }
+                    ItemEffect::Ammo { .. }
+                        | ItemEffect::Weapon { .. }
+                        | ItemEffect::AmmoPack { .. }
                 );
             match items::try_apply(item.effect, vitals, pickups, weapons.as_deref_mut()) {
                 Some(picked) => {

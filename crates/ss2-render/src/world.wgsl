@@ -15,7 +15,8 @@ struct Camera {
 
 struct Material {
     tint: vec4<f32>,
-    // x: alpha cutoff (texels below it are not drawn; 0 keeps all); y: 1 = unlit (the sky), 0 = lit;
+    // x: alpha cutoff (texels below it are not drawn; 0 keeps all; negative: screen-door, a share of the pixels equal
+    // to the alpha is drawn); y: 1 = unlit (the sky), 0 = lit;
     // z: 1 = lightmapped (full bright: base x lightmap, no light term), 0 = not.
     params: vec4<f32>,
 };
@@ -111,7 +112,13 @@ fn vs_skinned(v: SkinnedIn) -> VertexOut {
 @fragment
 fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
     let texel = textureSample(base_texture, base_sampler, f.uv) * material.tint;
-    if texel.a < material.params.x {
+    // The 4x4 ordered-dither thresholds, for see-through surfaces without sorting.
+    var thresholds = array<f32, 16>(
+        0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0,
+    );
+    let cell = vec2<u32>(f.clip.xy) % vec2<u32>(4u);
+    let dithered = (thresholds[cell.y * 4u + cell.x] + 0.5) / 16.0;
+    if texel.a < select(material.params.x, dithered, material.params.x < 0.0) {
         discard;
     }
     let n = normalize(f.normal);

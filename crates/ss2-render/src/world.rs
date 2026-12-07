@@ -82,7 +82,8 @@ pub struct WorldBatch {
     pub texture: Option<TextureHandle>,
     /// Multiplies the texture (linear RGBA).
     pub tint: [f32; 4],
-    /// Texels whose alpha (after the tint) is below this are not drawn; `None` draws all.
+    /// Texels whose alpha (after the tint) is below this are not drawn; `None` draws all. A negative value draws a
+    /// share of the pixels equal to the alpha (screen-door transparency).
     pub alpha_cutoff: Option<f32>,
     /// Model-to-world matrices, one per place.
     pub instances: Vec<Mat4>,
