@@ -112,7 +112,12 @@ fn kwongo_is_fought_and_won() {
     assert_eq!(catapults, 0, "the first fist takes the catapults");
 
     // And it strikes again at a player standing under it.
-    let fists = |d: &Driver| d.events.iter().filter(|(_, e)| e.contains("FistDown@")).count();
+    let fists = |d: &Driver| {
+        d.events
+            .iter()
+            .filter(|(_, e)| e.contains("FistDown@"))
+            .count()
+    };
     let before = fists(&d);
     let at = boss(&d).expect("a boss").1;
     d.teleport(at + Vec3::new(0.0, 3.0, -60.0));

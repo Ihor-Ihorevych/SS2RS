@@ -18,15 +18,16 @@
 //!
 //! **Stand-ins**: the draw and the throw take [`TOOL_SECONDS`] each; `PauseSpawning` stops the
 //! spawner (a later spawn command starts it again); `macSetLookTarget` is accepted and not
-//! drawn; `macDisableNonPlayerFoes` is accepted (a puppet only ever fights players here).
+//! drawn; `macDisableNonPlayerFoes` is accepted (a puppet only ever fights players here). In
+//! `GameplayWorld` a registered boss is also neither knocked back nor stopped on its path.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ss2_core::math::Vec3;
 use ss2_format_cb::MomentHandler;
-use ss2_sim::{EntityId, Transform};
 use ss2_sim::record::{Record, RecordValue};
+use ss2_sim::{EntityId, Transform};
 use ss2_vfs::{Vfs, VfsPath};
 
 use super::{GameplayWorld, TRIGGER_TICK_HZ, place_puppet, player_entity_id};
@@ -69,6 +70,10 @@ pub struct ToolThrow {
     /// The tool's projectile.
     pub class: ProjectileClass,
 }
+
+/// A macro event of a clip: its time in seconds, its name and the places of the model's
+/// attachments then.
+pub(super) type ClipMoment = (f32, String, Vec<(String, Vec3)>);
 
 /// What a script does to a fight, owed until its time.
 #[derive(Clone, Debug)]
@@ -118,8 +123,10 @@ impl GameplayWorld {
         let Ok(handlers) = ss2_format_cb::world_moment_handlers(wld_bytes) else {
             return;
         };
-        let handlers: BTreeMap<u32, Arc<MomentHandler>> =
-            handlers.into_iter().map(|(k, h)| (k, Arc::new(h))).collect();
+        let handlers: BTreeMap<u32, Arc<MomentHandler>> = handlers
+            .into_iter()
+            .map(|(k, h)| (k, Arc::new(h)))
+            .collect();
         let entity_of: BTreeMap<u32, EntityId> = report
             .entities
             .iter()
@@ -150,7 +157,10 @@ impl GameplayWorld {
     /// The registered boss and the name the script gave it.
     #[must_use]
     pub fn boss(&self) -> Option<(EntityId, &str)> {
-        self.boss.registered.as_ref().map(|(id, n)| (*id, n.as_str()))
+        self.boss
+            .registered
+            .as_ref()
+            .map(|(id, n)| (*id, n.as_str()))
     }
 
     /// What a boss health bar shows: the registered boss's name (the one the script gave, else
@@ -158,7 +168,10 @@ impl GameplayWorld {
     #[must_use]
     pub fn boss_bar(&self) -> Option<(String, f32)> {
         let (id, title) = self.boss()?;
-        let puppet = self.puppets.get(&id).filter(|p| p.alive && p.max_health > 0.0)?;
+        let puppet = self
+            .puppets
+            .get(&id)
+            .filter(|p| p.alive && p.max_health > 0.0)?;
         let name = if title.is_empty() {
             puppet
                 .params_path
@@ -205,11 +218,7 @@ impl GameplayWorld {
 
     /// A script started (or stopped, `events` empty) a clip on puppet `id`: its macro events,
     /// `(seconds, name, attachment places in model space)`, replace the ones still owed.
-    pub(super) fn owe_clip_events(
-        &mut self,
-        id: EntityId,
-        events: Vec<(f32, String, Vec<(String, Vec3)>)>,
-    ) {
+    pub(super) fn owe_clip_events(&mut self, id: EntityId, events: Vec<ClipMoment>) {
         self.boss
             .due
             .retain(|(_, d)| !matches!(d, Due::ClipEvent(e, ..) if *e == id));

@@ -363,14 +363,18 @@ pub fn raise_forced(puppet: &mut PuppetRuntime, env: &MomentEnv<'_>) {
             state: None,
             behaviour: None,
         };
-        handle_moment(handlers, Moment::Action, &situation, rng, &mut |action| {
-            match action {
+        handle_moment(
+            handlers,
+            Moment::Action,
+            &situation,
+            rng,
+            &mut |action| match action {
                 AttackAction::Behavior(index) => {
                     brain::execute_in(&brain, *index, env.exec, actions, &situation).is_some()
                 }
                 _ => true,
-            }
-        });
+            },
+        );
     }
     puppet.brain = Some(brain);
 }

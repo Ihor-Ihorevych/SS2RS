@@ -3272,8 +3272,8 @@ fn a_detector_drives_a_macro_handler_end_to_end() {
 #[test]
 fn an_event_a_script_raises_itself_reaches_its_handler() {
     use ss2_sim::wld_macro::{
-        BoolExpr, EventKind, MacroBlock, MacroFunction, MacroHandler, MacroProgram,
-        MacroStatement, ObjExpr,
+        BoolExpr, EventKind, MacroBlock, MacroFunction, MacroHandler, MacroProgram, MacroStatement,
+        ObjExpr,
     };
 
     use crate::macros::MacroValue;
@@ -3352,7 +3352,7 @@ fn a_registered_boss_shrugs_off_an_instant_kill() {
     };
     let boss = world.puppet_mut(id).unwrap();
     boss.script.boss = true;
-    assert!(!boss.receive_damage(hit(1.0e9)));
+    assert!(!boss.receive_damage(hit(super::queries::INSTAKILL_DAMAGE)));
     assert_eq!(boss.health, 100.0);
     assert!(boss.receive_damage(hit(100.0)), "ordinary damage kills it");
 }

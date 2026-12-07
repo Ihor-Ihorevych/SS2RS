@@ -10,10 +10,8 @@
 use ss2_game::items::ItemEffect;
 use ss2_game::weapon_data::AmmoKind;
 use ss2_render::{Renderer, UiFrame};
+use ss2_ui::hud::{AmmoIcon, Edge, HAlign, Hud, HudCmd, HudFrame, HudState, Talker, edge_for};
 use ss2_ui::{Canvas, Color, Rect, Vec2};
-use ss2_ui::hud::{
-    AmmoIcon, Edge, HAlign, Hud, HudCmd, HudFrame, HudState, Talker, edge_for,
-};
 use ss2_vfs::Vfs;
 
 use crate::hud_assets::HudAssets;
