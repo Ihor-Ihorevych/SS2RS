@@ -2392,6 +2392,84 @@ fn a_terrain_material_becomes_layered() {
 }
 
 #[test]
+fn a_water_material_becomes_water() {
+    use ss2_format_mtr::{ShaderClass, ShaderConfig};
+    let vfs = MemoryVfs::new();
+    let mut loader = Loader {
+        vfs: &vfs,
+        skipped: Vec::new(),
+        materials: Vec::new(),
+        material_ids: BTreeMap::new(),
+        texture_paths: Vec::new(),
+        texture_ids: BTreeMap::new(),
+        mtr_cache: BTreeMap::new(),
+        skeleton_cache: BTreeMap::new(),
+        anim_cache: BTreeMap::new(),
+        report: LightmapReport::default(),
+    };
+    let tex = |path: &str| Param::Texture(TextureRef::External(path.into()));
+    let config = |shader, class: &str, params| ShaderConfig {
+        shader,
+        platform_mask: 0xFFFF_FFFF,
+        args_class: class.into(),
+        common: Vec::new(),
+        params,
+        modifiers: Vec::new(),
+    };
+    // A preset's refraction config comes first; the water config is the one drawn.
+    let material = Material {
+        id: 4,
+        configs: vec![
+            config(
+                ShaderClass::Refraction,
+                "CRefractionShaderArgs",
+                vec![(11, tex("Bend.tex")), (12, Param::UvMap(4))],
+            ),
+            config(
+                ShaderClass::Water,
+                "CWaterShaderArgs",
+                vec![
+                    (1, Param::Color(0x9BA2_C193)),
+                    (2, tex("Shine.tex")),
+                    (3, Param::Float(0.2)),
+                    (10, tex("RiverMask.tex")),
+                    (11, Param::UvMap(3)),
+                    (20, tex("Ripples.tex")),
+                    (21, Param::UvMap(4)),
+                    (22, Param::Float(2.0)),
+                    (23, Param::Float(2.0)),
+                ],
+            ),
+        ],
+        physical: ss2_format_mtr::PhysicalMaterial::None,
+    };
+    let (id, uv_map) = loader.material(Some(&material));
+    assert_eq!(uv_map, Some(4));
+    assert_eq!(mask_uv_map(&material), Some(3));
+    let data = loader.materials[id as usize];
+    let names: Vec<&str> = loader.texture_paths.iter().map(VfsPath::as_str).collect();
+    let name = |t: u32| names[t as usize];
+    let look = data.water.unwrap();
+    assert!(data.layered.is_none());
+    assert_eq!(name(look.reflection), "shine.tex");
+    assert_eq!(look.mask.map(|m| name(m.texture)), Some("rivermask.tex"));
+    let bump = look.bump.unwrap();
+    assert_eq!(name(bump.texture), "ripples.tex");
+    assert_eq!(bump.uv, [2.0, 2.0, 0.0, 0.0]);
+    assert_eq!(
+        look.colour,
+        [
+            0xA2 as f32 / 255.0,
+            0xC1 as f32 / 255.0,
+            0x93 as f32 / 255.0,
+            0x9B as f32 / 255.0
+        ]
+    );
+    assert_eq!(look.fresnel, 0.2);
+    assert_eq!(data.textures().count(), 3);
+}
+
+#[test]
 fn append_uv_stream_takes_the_named_map() {
     use ss2_format_bmf::MaterialRef;
     let surface = Surface {

@@ -8,7 +8,8 @@ use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::controller::WalkConfig;
 use ss2_render::{
     CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile, LayerTexture,
-    LayeredBatch, MeshHandle, Renderer, SkinnedDraw, SkyBatch, TextureHandle, WorldBatch,
+    LayeredBatch, MeshHandle, Renderer, SkinnedDraw, SkyBatch, TextureHandle, WaterBatch,
+    WorldBatch,
 };
 use ss2_render_api::scene_data::{AlphaMode, MaterialData, TextureData};
 use ss2_render_api::skinning::attachment_transform;
@@ -188,6 +189,8 @@ pub(crate) struct UploadReport {
     pub crumbs: usize,
     /// Model parts drawn as layered ground (T04-065).
     pub layered: usize,
+    /// Model parts drawn as water (T04-066).
+    pub water: usize,
 }
 
 /// One part of one attachment's held model, uploaded once (T04-046): the mesh and material stay fixed; only the
@@ -246,6 +249,10 @@ pub(crate) fn alpha_cutoff(material: &MaterialData) -> Option<f32> {
     }
 }
 
+/// How far, in screen widths, a water surface's bump map moves its reflection (T04-066): the game moves it by waves
+/// it animates, which are not drawn; this small still ripple stands in for them.
+const WATER_RIPPLE: f32 = 0.02;
+
 /// Put `scene` on the GPU as the renderer's world, replacing what was there: one mesh and one batch per model part,
 /// with every placement of its model.
 ///
@@ -293,6 +300,7 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
     report.lightmapped = lit.iter().map(Vec::len).sum();
     let mut batches = Vec::new();
     let mut layered = Vec::new();
+    let mut water = Vec::new();
     for ((model, shared), lit) in scene.models.iter().zip(&shared).zip(&lit) {
         if shared.is_empty() && lit.is_empty() {
             continue;
@@ -332,6 +340,36 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                     report.instances += 1;
                     layered.push(batch(vec![*matrix], lightmap_uvs.then_some(*lightmap)));
                 }
+                continue;
+            }
+            // T04-066: a water surface goes to its own pass, after the opaque world.
+            if let Some(look) = material.water {
+                let mask_uvs = part
+                    .mask_uvs
+                    .clone()
+                    .unwrap_or_else(|| vec![[0.0; 2]; part.mesh.vertices.len()]);
+                let mesh = renderer
+                    .create_layered_mesh(&part.mesh, &mask_uvs)
+                    .map_err(|e| e.to_string())?;
+                report.meshes += 1;
+                report.water += 1;
+                let layer = |l: ss2_render_api::scene_data::MaterialLayer| {
+                    (textures[l.texture as usize], l.uv)
+                };
+                let mut instances = shared.clone();
+                instances.extend(lit.iter().map(|(m, _)| *m));
+                report.instances += instances.len();
+                water.push(WaterBatch {
+                    mesh,
+                    reflection: textures[look.reflection as usize],
+                    bump: look.bump.map(layer),
+                    // A mask without its own coordinates would be read at one texel.
+                    mask: look.mask.filter(|_| part.mask_uvs.is_some()).map(layer),
+                    colour: look.colour,
+                    fresnel: look.fresnel,
+                    ripple: WATER_RIPPLE,
+                    instances,
+                });
                 continue;
             }
             let mesh = renderer
@@ -378,6 +416,7 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
     report.sky = sky.is_some();
     renderer.set_sky(sky).map_err(|e| e.to_string())?;
     renderer.set_layered(layered).map_err(|e| e.to_string())?;
+    renderer.set_water(water).map_err(|e| e.to_string())?;
     report.crumbs = upload_crumbs(renderer, scene, &textures)?;
     Ok(WorldUpload {
         report,
@@ -1168,6 +1207,7 @@ mod tests {
             alpha: AlphaMode::Blend,
             double_sided: true,
             layered: None,
+            water: None,
         };
         assert_eq!(alpha_cutoff(&pane), Some(-1.0));
         let textured = MaterialData {

@@ -564,6 +564,35 @@ The game's terrain material paints a ground from up to five tiled layers through
 
 The new members are additions; every `MaterialData` and `ModelPart` literal gains a `None`.
 
+### Amendment 16: water (T04-066)
+
+A material drawn by the game's water shader (`CWaterShaderArgs`, `mtr.md`) has no base colour texture, so it was
+drawn as the grey stand-in: `1_2_ApproachingVillage`'s river was a flat grey sheet. It now becomes a see-through
+surface.
+
+- `ss2_render_api::scene_data::MaterialData::water: Option<WaterMaterial>`. A `WaterMaterial` has:
+  - the reflection image (`.2`);
+  - the bump map (`.20`, tiling `.22` to `.25`) and the shade mask (`.10`), each an optional `MaterialLayer`;
+  - the colour (`.1`, stored RGBA) and the fresnel amount (`.3`).
+
+  `MaterialData::textures()` lists its textures too, and `validate` checks its numbers. When a material has both a
+  refraction and a water config, the water config is the one used.
+- A part drawn with water carries the mask's coordinates (`.11`'s UV map) in `ModelPart::mask_uvs`, as a layered
+  part does (amendment 15). The mesh's own UVs are the bump map's (`.21`).
+- `ss2_render::Renderer::set_water(Vec<WaterBatch>)` replaces what the water pass draws. Its meshes come from
+  `create_layered_mesh`. A `WaterBatch` has a mesh, the reflection, the optional bump map and mask with their
+  tilings, the colour, the fresnel amount, a ripple strength and instances.
+- The world pass draws the water after the opaque world and the skinned models, alpha-blended, depth-tested and
+  not depth-written:
+  - the reflection image is laid on the screen and moved by the bump map;
+  - it is tinted by the mask and the colour (the program's factor 8, times a constant light standing in for the
+    light probe);
+  - the opacity is the colour's alpha times the mask's alpha, less when the surface is seen straight on.
+- Not drawn: the animated waves, the scrolling of the bump map, and the refraction of what is under the surface.
+- `Renderer::clear_world` drops the batches.
+
+The new member is an addition; every `MaterialData` literal gains `water: None`.
+
 ## Alternatives considered
 
 - **Feed the RFC 0002 `RenderWorld` contract directly.** It refers to models by `ModelId` through a resource

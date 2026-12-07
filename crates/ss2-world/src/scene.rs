@@ -1292,6 +1292,7 @@ impl LevelScene {
                 alpha: AlphaMode::Opaque,
                 double_sided: false,
                 layered: None,
+                water: None,
             }],
             textures: std::iter::once(checker_texture())
                 .chain(CubeFace::ALL.map(test_sky_face))

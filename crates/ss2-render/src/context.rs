@@ -1281,6 +1281,12 @@ impl Renderer {
         self.world.set_layered(&self.device, batches)
     }
 
+    /// Replace the water surfaces the world draws (RFC 0013 amendment 16, T04-066); their meshes are made with
+    /// [`Self::create_layered_mesh`]. Nothing changes if it returns an error.
+    pub fn set_water(&mut self, batches: Vec<crate::WaterBatch>) -> Result<(), RenderError> {
+        self.world.set_water(&self.device, batches)
+    }
+
     /// Upload a skinned mesh for the world (RFC 0013 amendment 7). The handle lasts until the world is dropped.
     pub fn create_skinned_mesh(
         &mut self,

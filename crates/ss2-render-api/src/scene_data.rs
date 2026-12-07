@@ -208,6 +208,25 @@ pub struct MaterialData {
     /// A ground painted from layers through a blend mask (RFC 0013 amendment 15, T04-065); `None` for a plain
     /// material. `base_texture` is then its first layer, for whoever draws only one texture.
     pub layered: Option<LayeredMaterial>,
+    /// A water surface (RFC 0013 amendment 16, T04-066); `None` for the others.
+    pub water: Option<WaterMaterial>,
+}
+
+/// A water surface (the game's water material, RFC 0013 amendment 16): see-through, showing a reflection image laid
+/// on the screen and rippled by a tiled bump map, tinted by its colour and a shade mask, more opaque at grazing angles.
+/// The mask uses the mesh part's second coordinates, the bump map the mesh's own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterMaterial {
+    /// The reflection image.
+    pub reflection: u32,
+    /// The bump map and its tiling (its colour is not used).
+    pub bump: Option<MaterialLayer>,
+    /// The shade mask and its tiling (its colour is not used).
+    pub mask: Option<MaterialLayer>,
+    /// The colour as the game stores it (sRGB-encoded RGBA, 0 to 1); its alpha is the translucency.
+    pub colour: [f32; 4],
+    /// How much less opaque the surface is seen straight on than at a grazing angle (0 to 1).
+    pub fresnel: f32,
 }
 
 /// One texture of a [`LayeredMaterial`]: what it is, its colour and how it is tiled.
@@ -248,6 +267,7 @@ impl MaterialData {
         alpha: AlphaMode::Opaque,
         double_sided: true,
         layered: None,
+        water: None,
     };
 
     /// Check that colours and the cutoff are finite and in range.
@@ -275,10 +295,22 @@ impl MaterialData {
                 return bad(format!("layers {l:?}"));
             }
         }
+        if let Some(w) = &self.water {
+            let finite = w.colour.iter().all(|c| c.is_finite())
+                && w.fresnel.is_finite()
+                && w.bump
+                    .iter()
+                    .chain(&w.mask)
+                    .all(|x| x.uv.iter().all(|c| c.is_finite()));
+            if !finite {
+                return bad(format!("water {w:?}"));
+            }
+        }
         Ok(())
     }
 
-    /// Every texture the material names: the base texture, then a layered material's mask, layers and shades.
+    /// Every texture the material names: the base texture, a layered material's mask, layers and shades, then a
+    /// water surface's reflection, bump map and mask.
     pub fn textures(&self) -> impl Iterator<Item = u32> + '_ {
         let layered = self.layered.iter().flat_map(|l| {
             std::iter::once(l.mask).chain(
@@ -289,7 +321,10 @@ impl MaterialData {
                     .map(|x| x.texture),
             )
         });
-        self.base_texture.into_iter().chain(layered)
+        let water = self.water.iter().flat_map(|w| {
+            std::iter::once(w.reflection).chain(w.bump.iter().chain(&w.mask).map(|x| x.texture))
+        });
+        self.base_texture.into_iter().chain(layered).chain(water)
     }
 }
 

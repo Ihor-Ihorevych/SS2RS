@@ -107,6 +107,15 @@
 //! map; in the retail terrains every layer names the same one). How the layers combine is the renderer's matter
 //! (RFC 0013 amendment 15).
 //!
+//! ## Water
+//!
+//! A water material (`CWaterShaderArgs`, `mtr.md`) has no base colour texture (T04-066): `.1` is its colour, `.2` a
+//! reflection image, `.3` how much less opaque it is seen straight on, `.10` a shade mask over its own UV map (`.11`)
+//! and `.20` a bump map (UV map `.21`, tiling `.22` to `.25`). Such a material gets a [`WaterMaterial`] and its parts
+//! carry the mask's coordinates in [`ModelPart::mask_uvs`]; the mesh's own coordinates are the bump map's. When a
+//! material also has a refraction config, the water config is the one read. How it is drawn is the renderer's matter
+//! (RFC 0013 amendment 16).
+//!
 //! ## Sky
 //!
 //! The world's sky entity (`environment.md`, "Sky", read by [`ss2_format_wld::Sky`]) becomes
@@ -269,7 +278,7 @@ use ss2_format_wld::{Bloom, Haze, Marker, ModelRef, Sky, SkyFace, World};
 use ss2_render_api::Transform;
 use ss2_render_api::scene_data::{
     AlphaMode, CubeFace, LayeredMaterial, MaterialData, MaterialLayer, MeshData, MeshVertex,
-    TexelFormat, TextureData,
+    TexelFormat, TextureData, WaterMaterial,
 };
 use ss2_render_api::skinning::{BoneTransform, SkeletonData};
 use ss2_vfs::{Vfs, VfsPath};
@@ -1194,7 +1203,7 @@ fn material_key(m: &MaterialData) -> MaterialKey {
         cutoff,
         m.base_color.map(f32::to_bits),
         m.double_sided,
-        m.layered.map(|l| format!("{l:?}")).unwrap_or_default(),
+        format!("{:?} {:?}", m.layered, m.water),
     )
 }
 
@@ -1929,8 +1938,8 @@ impl Loader<'_> {
             {
                 let mask_map = material.as_ref().and_then(mask_uv_map);
                 let (material, uv_map) = self.material(material.as_ref());
-                let mask_map =
-                    mask_map.filter(|_| self.materials[material as usize].layered.is_some());
+                let data = &self.materials[material as usize];
+                let mask_map = mask_map.filter(|_| data.layered.is_some() || data.water.is_some());
                 add(&mut parts, material, surface, uv_map, mask_map);
             }
             if glass {
@@ -2051,18 +2060,25 @@ impl Loader<'_> {
             .iter()
             .filter(|c| c.platform_mask & 0x1 != 0)
             .collect();
+        // A water surface's config is preferred (T04-066): its preset's other one draws what is under it bent by the
+        // waves, which is not drawn.
         let config = pc
             .iter()
-            .find(|c| c.base_color_texture().is_some())
+            .find(|c| c.args_class == "CWaterShaderArgs")
+            .or_else(|| pc.iter().find(|c| c.base_color_texture().is_some()))
             .or(pc.first())
             .copied()
             .or(m.configs.first());
         let Some(config) = config else {
             return (self.intern(MaterialData::FALLBACK), None);
         };
-        let uv_map = config
-            .base_color_slot()
-            .and_then(|slot| config.uv_map_of(slot));
+        let uv_map = if config.args_class == "CWaterShaderArgs" {
+            config.uv_map_of(20)
+        } else {
+            config
+                .base_color_slot()
+                .and_then(|slot| config.uv_map_of(slot))
+        };
         let texture = m
             .base_color_texture()
             .and_then(|raw| match VfsPath::new(raw) {
@@ -2075,6 +2091,9 @@ impl Loader<'_> {
         let layered = (config.args_class == "CTerrainShaderArgs")
             .then(|| self.layered(config))
             .flatten();
+        let water = (config.args_class == "CWaterShaderArgs")
+            .then(|| self.water(config))
+            .flatten();
         let data = MaterialData {
             base_color: if texture.is_some() {
                 [1.0; 4]
@@ -2085,8 +2104,58 @@ impl Loader<'_> {
             alpha: alpha_of(config),
             double_sided: true,
             layered,
+            water,
         };
         (self.intern(data), uv_map)
+    }
+
+    /// A water config as a water surface (module docs, "Water"); `None` without a reflection image.
+    fn water(&mut self, config: &ShaderConfig) -> Option<WaterMaterial> {
+        let float = |member: u32, default: f32| match config.param(member) {
+            Some(Param::Float(v)) if v.is_finite() => *v,
+            _ => default,
+        };
+        let mut texture = |member: u32| match config.param(member) {
+            Some(Param::Texture(TextureRef::External(raw))) => match VfsPath::new(raw) {
+                Ok(p) => Some(self.texture_id(p)),
+                Err(e) => {
+                    self.skip(format!("texture `{raw}`: {e}"));
+                    None
+                }
+            },
+            _ => None,
+        };
+        let reflection = texture(2)?;
+        let layer = |texture: Option<u32>, group: u32| {
+            texture.map(|texture| MaterialLayer {
+                texture,
+                colour: [0.5, 0.5, 0.5, 1.0],
+                uv: [
+                    float(group + 2, 1.0),
+                    float(group + 3, 1.0),
+                    float(group + 4, 0.0),
+                    float(group + 5, 0.0),
+                ],
+            })
+        };
+        let mask = texture(10);
+        let bump = texture(20);
+        let colour = match config.param(1) {
+            Some(Param::Color(c)) => [16, 8, 0, 24].map(|s| ((c >> s) & 0xFF) as f32 / 255.0),
+            _ => [0.5, 0.5, 0.5, 0.5],
+        };
+        Some(WaterMaterial {
+            reflection,
+            // The mask's group has no tiling members.
+            mask: mask.map(|texture| MaterialLayer {
+                texture,
+                colour: [0.5, 0.5, 0.5, 1.0],
+                uv: [1.0, 1.0, 0.0, 0.0],
+            }),
+            bump: layer(bump, 20),
+            colour,
+            fresnel: float(3, 0.0).clamp(0.0, 1.0),
+        })
     }
 
     /// A terrain config as a layered material (module docs, "Layered ground"); `None` without a mask texture or
@@ -2190,6 +2259,7 @@ const GLASS: MaterialData = MaterialData {
     alpha: AlphaMode::Blend,
     double_sided: true,
     layered: None,
+    water: None,
 };
 
 /// Whether a preset refracts on PC and is not water: rivers and pools refract too, and their
@@ -2243,13 +2313,18 @@ fn material_uv_ids(material: &Material) -> Vec<u32> {
         .collect()
 }
 
-/// The UV map id of a material's terrain mask on PC (`mtr.md`: `CTerrainShaderArgs.2`), if it has one.
+/// The UV map id of a material's terrain mask (`mtr.md`: `CTerrainShaderArgs.2`) or water shade mask
+/// (`CWaterShaderArgs.11`) on PC, if it has one.
 fn mask_uv_map(material: &Material) -> Option<u32> {
     material
         .configs
         .iter()
-        .filter(|c| c.platform_mask & 0x1 != 0 && c.args_class == "CTerrainShaderArgs")
-        .find_map(|c| c.uv_map_of(1))
+        .filter(|c| c.platform_mask & 0x1 != 0)
+        .find_map(|c| match c.args_class.as_str() {
+            "CTerrainShaderArgs" => c.uv_map_of(1),
+            "CWaterShaderArgs" => c.uv_map_of(10),
+            _ => None,
+        })
 }
 
 /// Append one surface's texture coordinates from the stream with map id `uv_map` (else the first) to `uvs`, one per
