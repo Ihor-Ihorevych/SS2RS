@@ -1,5 +1,6 @@
 //! `ss2-app` — the SS2RS client: a placeholder-skin menu, the first-run data-location wizard and the level player.
 
+mod anim_sound;
 mod app;
 mod audio_out;
 mod cli;

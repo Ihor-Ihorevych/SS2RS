@@ -43,10 +43,12 @@ use ss2_render_api::Camera;
 use ss2_sim::EntityId;
 use ss2_vfs::Vfs;
 
+use crate::anim_sound::AnimAudio;
 use crate::door_sound::DoorAudio;
 use crate::enemy_sound::EnemyAudio;
 use crate::model_sounds::{Alternative, fire_cues};
 use crate::player_sound::PlayerAudio;
+use crate::puppet_render::Playing;
 use crate::speech_sound::SpeechAudio;
 use crate::weapon_loops::{BeamAudio, ChargeAudio, ContactAudio, SawAudio};
 use crate::world_sound::FightAudio;
@@ -584,6 +586,8 @@ pub(crate) struct LevelAudio {
     speech: SpeechAudio,
     /// The doors (T06-030, `crate::door_sound`).
     doors: DoorAudio,
+    /// What the puppets' animations sound like (T06-030, `crate::anim_sound`).
+    anims: AnimAudio,
 }
 
 impl LevelAudio {
@@ -712,6 +716,7 @@ impl AppAudio {
             ContactAudio::new(ss2_world::collision::physical_materials(session.scene()));
         let mut enemies = EnemyAudio::new();
         let mut doors = DoorAudio::new();
+        let mut anims = AnimAudio::new();
         let mut fight = FightAudio::new(ss2_world::collision::physical_materials(session.scene()));
         let mut player =
             PlayerAudio::new(ss2_world::collision::physical_materials(session.scene()));
@@ -743,6 +748,7 @@ impl AppAudio {
                         .filter_map(|i| i.model_path.clone());
                     player.prepare(audio, vfs, items);
                     doors.prepare(audio, vfs, session.gameplay());
+                    anims.sync(audio, vfs, session.gameplay());
                 }
                 let loaded = audio.wait_loaded(LEVEL_LOAD_WAIT);
                 let stats = audio.bank().stats();
@@ -770,6 +776,7 @@ impl AppAudio {
             player,
             speech: SpeechAudio::default(),
             doors,
+            anims,
         };
         // A level that starts with the saw in hand has its engine running.
         if let (Some(vfs), Some(to)) = (vfs, weapon) {
@@ -852,6 +859,19 @@ impl AppAudio {
             sounds.player.world(audio, vfs, &broke);
             sounds.speech.frame(audio, dt);
             sounds.doors.sync(audio, vfs, session.gameplay());
+            sounds.anims.sync(audio, vfs, session.gameplay());
+        }
+    }
+
+    /// Once a frame, with what the puppets drawn are playing.
+    pub(crate) fn animations<'a>(
+        &mut self,
+        sounds: &mut LevelAudio,
+        vfs: &dyn Vfs,
+        playing: impl Iterator<Item = Playing<'a>>,
+    ) {
+        if let Some(audio) = &mut self.audio {
+            sounds.anims.hear(audio, vfs, playing);
         }
     }
 

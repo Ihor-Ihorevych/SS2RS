@@ -1659,6 +1659,15 @@ impl App {
                 {
                     tracing::warn!(error = %e, "puppet models not posed");
                 }
+                // T06-030: the sound events of the animations just posed.
+                if let Some(vfs) = self.levels.vfs() {
+                    let now = puppet_render::playing(
+                        &playing.puppet_draws,
+                        &playing.puppet_cache,
+                        playing.animation_time as f32,
+                    );
+                    self.sound.animations(&mut playing.sounds, vfs, now);
+                }
                 // T07-055: every drawn, animated door's own pose follows its live
                 // `DoorRuntime::openness` every frame, independent of the rebuild above.
                 if let Some(renderer) = self.renderer.as_mut()
