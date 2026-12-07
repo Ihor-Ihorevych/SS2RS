@@ -343,7 +343,7 @@ fn zumzum_is_fought_and_won() {
     }
     d.set_firing(false);
     println!(
-        "won at {:.1} s: recharges {recharges}, cut short {interrupted}, lowest health {low},          damage taken {hurt}, cage broken {kicked_cage}, boss height {lowest_boss}..{highest_boss}",
+        "won at {:.1} s: recharges {recharges}, cut short {interrupted}, lowest health {low}, hurt {hurt}, cage broken {kicked_cage}, height {lowest_boss}..{highest_boss}",
         d.time(),
     );
     assert!(!boss(&d).is_some_and(|b| b.3), "the boss did not die");
