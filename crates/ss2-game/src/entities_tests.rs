@@ -3267,6 +3267,96 @@ fn a_detector_drives_a_macro_handler_end_to_end() {
 
 /// A one-function, no-handler program whose `Main` body is exactly `statements` — the common
 /// shape every test below needs, `This` bound to whichever entity the instance is added for.
+/// T09-020a: the event of a script's own `SpawnOne` is raised while the scripts run, and still
+/// reaches its handler.
+#[test]
+fn an_event_a_script_raises_itself_reaches_its_handler() {
+    use ss2_sim::wld_macro::{
+        BoolExpr, EventKind, MacroBlock, MacroFunction, MacroHandler, MacroProgram,
+        MacroStatement, ObjExpr,
+    };
+
+    use crate::macros::MacroValue;
+
+    let mut world = GameplayWorld::new();
+    let spec = SpawnerSpec {
+        ct_total: 1,
+        ct_group: 1,
+        delay_initial: 100.0,
+        delay_single: 100.0,
+        delay_group: 100.0,
+        delay_death: 100.0,
+        limit_type: 3,
+    };
+    let report = world.spawn_records(&[
+        spawner_record(100, [0.0, 0.0, 0.0], 200, spec),
+        puppet_record(200, 50, 50, 0, 0),
+        Record::new(300, "CMacroEntity"),
+    ]);
+    let spawner_id = report.entities[0].1.unwrap();
+    let script_id = report.entities[2].1.unwrap();
+    let spawner = || ObjExpr::Var("Spawner".into());
+    let block = |statements| MacroBlock { id: 0, statements };
+    let program = std::sync::Arc::new(MacroProgram {
+        functions: vec![MacroFunction {
+            name: "Main".into(),
+            class: String::new(),
+            body: block(vec![MacroStatement::Action {
+                object: spawner(),
+                name: "SpawnOne".into(),
+                args: vec![],
+                is_async: true,
+            }]),
+            handlers: vec![MacroHandler {
+                id: 1,
+                condition: BoolExpr::Event {
+                    kind: EventKind::Single,
+                    events: vec![(spawner(), "SpawneeAvailable".into())],
+                },
+                body: block(vec![MacroStatement::Assign {
+                    var: "Seen".into(),
+                    value: ObjExpr::Int(1),
+                }]),
+            }],
+        }],
+    });
+    world.add_macro_instance(
+        script_id,
+        program,
+        "Main",
+        [("Spawner".to_string(), MacroValue::Entity(spawner_id))].into(),
+    );
+    for _ in 0..3 {
+        world.think_triggers(0.016, Vec3::new(1.0e6, 1.0e6, 1.0e6));
+    }
+    assert_eq!(
+        world.macros().variable(0, "Seen"),
+        Some(&MacroValue::Int(1))
+    );
+}
+
+/// T09-020a: the arena kills every evil character; its registered boss is not one it kills.
+#[test]
+fn a_registered_boss_shrugs_off_an_instant_kill() {
+    use crate::projectile::{DamageHit, DamageTarget as _, DamageType};
+
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(1, 100, 100, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    let hit = |amount| DamageHit {
+        amount,
+        damage_type: DamageType::Unset,
+        dealer: crate::play::PLAYER_TARGET,
+        direction: Vec3::ZERO,
+        point: Vec3::ZERO,
+    };
+    let boss = world.puppet_mut(id).unwrap();
+    boss.script.boss = true;
+    assert!(!boss.receive_damage(hit(1.0e9)));
+    assert_eq!(boss.health, 100.0);
+    assert!(boss.receive_damage(hit(100.0)), "ordinary damage kills it");
+}
+
 fn macro_main(
     statements: Vec<ss2_sim::wld_macro::MacroStatement>,
 ) -> std::sync::Arc<ss2_sim::wld_macro::MacroProgram> {

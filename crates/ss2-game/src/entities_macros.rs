@@ -44,6 +44,10 @@ use crate::triggers::GameEvent;
 /// an endless ping-pong between two scripts hanging it.
 pub const MAX_EVENT_ROUNDS: usize = 16;
 
+/// Events one script step may raise before the rest are dropped (a handler that spawns what it
+/// handles would never end).
+const MAX_HELD_EVENTS: usize = 256;
+
 /// The five script commands that can start a spawner's own procedure (`docs/re/
 /// spawner-state-machine.md` section 4) — `GetLastSpawned` is deliberately not here: it only
 /// reads a spawner, so a script that calls nothing else on one does not keep this module from
@@ -678,10 +682,7 @@ impl GameplayWorld {
         }
         // `self.macros` is moved out so `host` can borrow the rest of `self` (module docs on
         // `WorldHost`); every spawner/trigger field it touches is disjoint from this one.
-        let mut macros = std::mem::replace(&mut self.macros, MacroRuntime::new(TRIGGER_TICK_HZ));
-        let mut host = WorldHost { world: self };
-        macros.boot(&mut host);
-        self.macros = macros;
+        self.with_macros(|macros, host| macros.boot(host));
         // `chapter-restore.md` section 3, steps 18 to 21: the chapter's `Started` (and `Booted`)
         // follow the macro boot, so the scripts' first `Wait`s are already in place to see them.
         self.start_first_chapter();
@@ -695,22 +696,38 @@ impl GameplayWorld {
     /// Advance the scripts by `dt` (their think queue and condition polls), then settle the events
     /// they sent ([`MAX_EVENT_ROUNDS`]).
     pub(super) fn think_macros(&mut self, dt: f32) {
-        let mut macros = std::mem::replace(&mut self.macros, MacroRuntime::new(TRIGGER_TICK_HZ));
-        let mut host = WorldHost { world: self };
-        macros.think(dt, &mut host);
-        self.macros = macros;
+        self.with_macros(|macros, host| macros.think(dt, host));
         self.pump_macro_events();
     }
 
     /// One named event to the scripts (from `classify_delivered`, or a spawner's own
     /// `Self::raise_spawner_event`).
     pub(super) fn deliver_macro_event(&mut self, name: &str, object: Option<EntityId>) {
+        if let Some(held) = &mut self.held_script_events {
+            held.push_back((name.to_string(), object));
+            return;
+        }
         if !self.macros.booted() {
             return;
         }
+        self.with_macros(|macros, host| macros.deliver_event(name, object, host));
+    }
+
+    /// Run the scripts with the runtime moved out of `self`, so the host can borrow the rest
+    /// (module docs on `WorldHost`). What the scripts raise meanwhile (the `SpawneeAvailable`
+    /// of their own `SpawnOne`) waits, in order, until the running step is over.
+    fn with_macros(&mut self, run: impl FnOnce(&mut MacroRuntime, &mut WorldHost<'_>)) {
         let mut macros = std::mem::replace(&mut self.macros, MacroRuntime::new(TRIGGER_TICK_HZ));
-        let mut host = WorldHost { world: self };
-        macros.deliver_event(name, object, &mut host);
+        self.held_script_events = Some(Default::default());
+        run(&mut macros, &mut WorldHost { world: self });
+        for _ in 0..MAX_HELD_EVENTS {
+            let held = self.held_script_events.as_mut();
+            let Some((name, object)) = held.and_then(|h| h.pop_front()) else {
+                break;
+            };
+            macros.deliver_event(&name, object, &mut WorldHost { world: self });
+        }
+        self.held_script_events = None;
         self.macros = macros;
     }
 

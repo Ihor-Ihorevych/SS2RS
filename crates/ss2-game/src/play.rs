@@ -71,8 +71,9 @@ pub const PLAYER_TARGET: TargetId = TargetId(0);
 /// not a reading.
 pub const ENEMY_SHOT_HIT_RADIUS: f32 = 0.6;
 
-/// **Stand-in**: the ground speed of a thrown tool whose projectile stores no flying speed.
-const THROWN_TOOL_SPEED: f32 = 60.0;
+/// The launch pitch in degrees of the throw a script orders (`macThrowToolAtTargetEntity`):
+/// the value of the catapults' throw description. **Stand-in**: not read from the thrower.
+const THROWN_TOOL_PITCH: f32 = 20.0;
 
 /// Reused from `crate::weapon_fire`'s own provisional bounce numbers (module docs there: neither
 /// is in the data) — an AI shot that does not explode on first touch still needs *some* bounce
@@ -1297,21 +1298,26 @@ impl PlaySession {
         };
         let origin = from.eye_point(self.ai_profile.eye_height);
         let owner = from.target_id();
-        let class = throw.class;
+        let mut class = throw.class;
         let gravity = self.scene.gravity.length();
         let offset = to - origin;
         let flat = Vec3::new(offset.x, 0.0, offset.z);
-        let speed = if class.flying_speed > 0.0 {
-            class.flying_speed
+        let distance = flat.length().max(0.1);
+        // The original solves for the speed that lands on the target at the pitch the
+        // thrower's throw description gives; a projectile that does not fall flies straight.
+        let velocity = if class.falls_under_gravity && gravity > 0.0 {
+            let mut pitch = THROWN_TOOL_PITCH.to_radians();
+            while distance * pitch.tan() <= offset.y + 1.0 && pitch < 1.5 {
+                pitch += 0.1;
+            }
+            let drop = (distance * pitch.tan() - offset.y).max(1.0);
+            let over_ground = distance * (gravity / (2.0 * drop)).sqrt();
+            // The flight must not end in mid-air.
+            class.life_time = class.life_time.max(distance / over_ground + 1.0);
+            flat / distance * over_ground + Vec3::Y * (over_ground * pitch.tan())
         } else {
-            THROWN_TOOL_SPEED
+            offset.normalize_or_zero() * class.flying_speed.max(1.0)
         };
-        // The flight time at that speed over the ground, then the vertical speed that arrives.
-        let seconds = (flat.length() / speed).max(0.1);
-        let mut velocity = flat / seconds + Vec3::Y * (offset.y / seconds);
-        if class.falls_under_gravity {
-            velocity.y += 0.5 * gravity * seconds;
-        }
         let Some(direction) = velocity.try_normalize() else {
             return;
         };

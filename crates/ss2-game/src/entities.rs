@@ -1144,7 +1144,11 @@ impl DamageTarget for PuppetRuntime {
             self.moments
                 .record_hit(outcome.scaled_amount as i32, self.health as i32);
         }
-        if let Some(knockback) = outcome.knockback {
+        // T09-020a: a boss is not shoved. The original's impulse moves a body of its mass
+        // imperceptibly; the position offset here would bury it.
+        if let Some(knockback) = outcome.knockback
+            && !self.script.boss
+        {
             self.position += knockback;
             // `CheckImpulseForKnockOut` (module docs on `KnockOutState`): `receive_damage` only
             // ever hands back a knockback vector for a hit that just landed on a still-alive
@@ -1927,6 +1931,8 @@ pub struct GameplayWorld {
     death_bursts: Vec<crate::combat_fx::DeathBurst>,
     /// The level's macro interpreter (T09-070, `crate::macros` module docs).
     macros: MacroRuntime,
+    /// The events raised while the scripts run; `None` when they are not running.
+    held_script_events: Option<std::collections::VecDeque<(String, Option<EntityId>)>>,
     /// Macro entities read at spawn, waiting for the chapter boot (`macro_glue`).
     macro_pending: Vec<macro_glue::PendingMacro>,
     /// What loading the macro entities found.
@@ -2142,6 +2148,7 @@ impl GameplayWorld {
             pending_explosions: Vec::new(),
             death_bursts: Vec::new(),
             macros: MacroRuntime::new(TRIGGER_TICK_HZ),
+            held_script_events: None,
             macro_pending: Vec::new(),
             macro_load: MacroLoadReport::default(),
             spawner_setups: BTreeMap::new(),
@@ -4934,7 +4941,11 @@ impl GameplayWorld {
                 let from = puppet.position;
                 // A puppet on a route of the mesh is not stopped by the level's static collision
                 // (`crate::hull` docs).
-                let statics = true;
+                // T09-020a, **stand-in**: nothing stops a boss on its path, nor turns it aside.
+                // The hull taken from its model (130 m of radius for the first one) catches on
+                // the arena's scenery and on every puppet around it.
+                let free = puppet.script.boss;
+                let statics = !free;
                 let me = crate::hull::Body {
                     feet: from,
                     radius: hull.radius,
@@ -4943,7 +4954,9 @@ impl GameplayWorld {
                 };
                 let key = puppet.entity.to_u64();
                 let wanted = new_position - from;
-                let steered = {
+                let steered = if free {
+                    wanted
+                } else {
                     let crowd = &crowd;
                     let mut clear = |direction: Vec3, reach: f32| {
                         let swept = crate::hull::slide(
@@ -4971,7 +4984,7 @@ impl GameplayWorld {
                     )
                 };
                 let target = Vec3::new(from.x + steered.x, new_position.y, from.z + steered.z);
-                let target = if barrier_set.is_empty() {
+                let target = if free || barrier_set.is_empty() {
                     target
                 } else {
                     barrier_set.constrain(
@@ -4984,7 +4997,11 @@ impl GameplayWorld {
                         ),
                     )
                 };
-                let target = crowd.constrain(key, &me, from, target);
+                let target = if free {
+                    target
+                } else {
+                    crowd.constrain(key, &me, from, target)
+                };
                 let landed = puppet.ground.resolve_with(
                     &ground_env,
                     &limits,
