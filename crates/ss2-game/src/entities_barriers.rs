@@ -21,10 +21,14 @@
 //!   category table, `wld-physics.md`), so the pairing is a reading of the names: the player is
 //!   blocked by `barrier` fields only; a puppet in mode 0 likewise; mode 1 by none; mode 2 by
 //!   both kinds.
-//! * A field's face stops only what comes at its **front** (the side its winding faces); from
-//!   behind it is passed. **Inferred from the data**: the fence field around `1_3_village`
-//!   faces inwards and has ramps outside it whose sides face into the ramp, so that enemies walk
-//!   up, cross the fence and cannot come back, which the level's script calls jumping over it.
+//! * A face of the hull touches a body only while the **middle of the body is in front** of the
+//!   face's plane (the side its winding faces), whichever way the body moves; a face whose
+//!   collision surface is double-sided turns towards the body. This is how the engine collides
+//!   any primitive hull with any model hull (read from `Engine.dll`), not a rule of barriers. It
+//!   is what lets the enemies of `1_3_village` walk up the ramps outside the fence field, whose
+//!   sides face into the ramp, cross the fence, which faces inwards, and not come back.
+//! * A character takes its floor from any contact that pushes it up, so a sloped field is a
+//!   floor to those it stops.
 //! * Shots and projectiles are not stopped: nothing in this module touches the physics world the
 //!   weapons cast against.
 //! * `CForceFieldEntity` has no code in the shipped game module (its class is engine-side; only
@@ -34,10 +38,12 @@
 //!
 //! ## What this engine does with a barrier
 //!
-//! The walking player and the AI-moved puppets are **kept out of** an enabled barrier by
-//! [`BarrierSet::constrain`] (a capsule sweep against the hull's triangles, then a slide along
-//! the wall), called by [`crate::play::PlaySession`] after the walker's step and by
-//! `GameplayWorld::think_ai` after a puppet's step. A disabled field is simply not in the set.
+//! For the walking player (on foot or driving a ride's body) the enabled fields are part of the
+//! world its walker collides with ([`BarrierSet::around`], used by [`crate::play::PlaySession`]):
+//! walls, floors and steps alike. The AI-moved puppets are kept out by [`BarrierSet::constrain`]
+//! (a capsule sweep against the hull's triangles, then a slide along the wall) and stand on a
+//! sloped field by [`BarrierSet::floor_under`], both from `GameplayWorld::think_ai`. A disabled
+//! field is simply not in the set.
 //! The three barrier models stored in an external `.mdl` are not read yet (no file system at
 //! spawn time) and block nothing.
 
@@ -45,7 +51,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ss2_core::math::{Mat4, Vec3};
-use ss2_physics::geometry::SweepHit;
+use ss2_physics::geometry::{Ray, SweepHit};
+use ss2_physics::query::{Hit, Overlap, QueryError, QueryFilter, Shape, SpatialQuery};
 use ss2_physics::spatial::Triangle;
 use ss2_sim::{EntityId, Record, RecordValue, SpawnReport};
 
@@ -169,6 +176,129 @@ struct Active {
     hi: Vec3,
 }
 
+impl Active {
+    /// The faces that a body whose middle is at `middle` can touch, in world space.
+    fn faces_towards(&self, middle: Vec3) -> impl Iterator<Item = Triangle> + '_ {
+        self.triangles.iter().filter_map(move |t| {
+            let [a, b, c] = t.map(|v| self.matrix.transform_point3(v));
+            ((b - a).cross(c - a).dot(middle - a) > 0.0).then(|| Triangle::new(a, b, c))
+        })
+    }
+}
+
+/// The physical world with the enabled barrier fields that stop `who` ([`BarrierSet::around`]).
+/// Sphere and capsule casts and rays meet the fields; the other queries are the world's alone.
+pub struct Walled<'a> {
+    world: &'a dyn SpatialQuery,
+    fields: &'a BarrierSet,
+    who: Mover,
+}
+
+impl SpatialQuery for Walled<'_> {
+    fn raycast(&self, ray: &Ray, max_distance: f32, filter: &QueryFilter) -> Option<Hit> {
+        let mut best = self.world.raycast(ray, max_distance, filter);
+        for field in self
+            .fields
+            .items
+            .iter()
+            .filter(|f| self.who.blocked_by(f.custom))
+        {
+            for triangle in field.faces_towards(ray.origin) {
+                let limit = best.map_or(max_distance, |h| h.distance);
+                if let Some(hit) = triangle.raycast(ray, limit) {
+                    best = Some(Hit {
+                        distance: hit.t,
+                        point: hit.point,
+                        normal: (triangle.b - triangle.a)
+                            .cross(triangle.c - triangle.a)
+                            .normalize_or_zero(),
+                        material: Default::default(),
+                        collider: None,
+                        started_overlapping: false,
+                        triangle: None,
+                    });
+                }
+            }
+        }
+        best
+    }
+
+    fn raycast_all(&self, ray: &Ray, max_distance: f32, filter: &QueryFilter, out: &mut Vec<Hit>) {
+        self.world.raycast_all(ray, max_distance, filter, out);
+    }
+
+    fn shapecast(
+        &self,
+        shape: &Shape,
+        from: Vec3,
+        delta: Vec3,
+        filter: &QueryFilter,
+    ) -> Result<Option<Hit>, QueryError> {
+        let mut best = self.world.shapecast(shape, from, delta, filter)?;
+        let (half, radius) = match *shape {
+            Shape::Sphere { radius } => (0.0, radius),
+            Shape::Capsule {
+                half_height,
+                radius,
+            } => (half_height, radius),
+            _ => return Ok(best),
+        };
+        let (a, b) = (from - Vec3::Y * half, from + Vec3::Y * half);
+        let pad = Vec3::splat(radius + SKIN);
+        let lo = a.min(a + delta) - pad;
+        let hi = b.max(b + delta) + pad;
+        let length = delta.length();
+        for field in self
+            .fields
+            .items
+            .iter()
+            .filter(|f| self.who.blocked_by(f.custom))
+        {
+            if field.hi.cmplt(lo).any() || field.lo.cmpgt(hi).any() {
+                continue;
+            }
+            for triangle in field.faces_towards(from) {
+                let Some(hit) = triangle.sweep_capsule(a, b, radius, delta) else {
+                    continue;
+                };
+                let distance = if hit.overlapping_at_start {
+                    0.0
+                } else {
+                    hit.t * length
+                };
+                // The nearest wins; at the same distance, the one moved into.
+                let nearer = best.is_none_or(|h| {
+                    distance < h.distance
+                        || (distance == h.distance && hit.normal.dot(delta) < h.normal.dot(delta))
+                });
+                if nearer {
+                    let moved = delta * hit.t;
+                    best = Some(Hit {
+                        distance,
+                        point: triangle.closest_points_segment(a + moved, b + moved).1,
+                        normal: hit.normal,
+                        material: Default::default(),
+                        collider: None,
+                        started_overlapping: hit.overlapping_at_start,
+                        triangle: None,
+                    });
+                }
+            }
+        }
+        Ok(best)
+    }
+
+    fn overlap(
+        &self,
+        shape: &Shape,
+        at: Vec3,
+        filter: &QueryFilter,
+        out: &mut Vec<Overlap>,
+    ) -> Result<(), QueryError> {
+        self.world.overlap(shape, at, filter, out)
+    }
+}
+
 /// The enabled barrier fields of a level at one moment, with where they stand now.
 #[derive(Clone, Debug, Default)]
 pub struct BarrierSet {
@@ -223,6 +353,16 @@ impl BarrierSet {
         best
     }
 
+    /// `world` with the fields that stop `who` as part of it: what a walker collides with.
+    #[must_use]
+    pub fn around<'a>(&'a self, world: &'a dyn SpatialQuery, who: Mover) -> Walled<'a> {
+        Walled {
+            world,
+            fields: self,
+            who,
+        }
+    }
+
     /// Move `body` from `from` towards `to` without going through a field that stops it: the
     /// move stops at the wall and its remainder slides along it (up to four
     /// contacts). A body that starts inside a field may leave it by moving away from the wall.
@@ -242,6 +382,7 @@ impl BarrierSet {
         }
         let low = Vec3::Y * body.bottom;
         let high = Vec3::Y * body.top;
+        let middle = (low + high) * 0.5;
         let mut position = from;
         let mut rest = to - from;
         for _ in 0..MAX_SLIDES {
@@ -257,20 +398,10 @@ impl BarrierSet {
                 if field.hi.cmplt(lo).any() || field.lo.cmpgt(hi).any() {
                     continue;
                 }
-                for t in field.triangles.iter() {
-                    let triangle = Triangle::new(
-                        field.matrix.transform_point3(t[0]),
-                        field.matrix.transform_point3(t[1]),
-                        field.matrix.transform_point3(t[2]),
-                    );
-                    // Only the front of a face stops anything.
-                    let front = (triangle.b - triangle.a)
-                        .cross(triangle.c - triangle.a)
-                        .normalize_or_zero();
-                    if rest.dot(front) >= -1e-6 {
-                        continue;
-                    }
+                for triangle in field.faces_towards(position + middle) {
                     if let Some(hit) = triangle.sweep_capsule(a, b, body.radius, rest)
+                        // A face the body is already in and is leaving does not stop it.
+                        && !(hit.overlapping_at_start && rest.dot(hit.normal) >= 0.0)
                         && best.is_none_or(|current| hit.t < current.t)
                     {
                         best = Some(hit);
@@ -282,11 +413,6 @@ impl BarrierSet {
                 break;
             };
             let normal = hit.normal;
-            if hit.overlapping_at_start && rest.dot(normal) >= 0.0 {
-                // Already inside, and leaving: let it.
-                position += rest;
-                break;
-            }
             position += rest * hit.t + normal * SKIN;
             let left = rest * (1.0 - hit.t);
             rest = left - normal * left.dot(normal).min(0.0);
@@ -395,11 +521,17 @@ fn read_models(wld_bytes: &[u8], wanted: &BTreeSet<u32>) -> BTreeMap<u32, Vec<[V
                 .get(i as usize)
                 .map(|p| Vec3::new(p[0], p[1], p[2]))
         };
-        let triangles: Vec<[Vec3; 3]> = collision
-            .triangles
-            .iter()
-            .filter_map(|t| Some([point(t[0])?, point(t[1])?, point(t[2])?]))
-            .collect();
+        let mut triangles: Vec<[Vec3; 3]> = Vec::with_capacity(collision.triangles.len());
+        for (index, t) in collision.triangles.iter().enumerate() {
+            let (Some(a), Some(b), Some(c)) = (point(t[0]), point(t[1]), point(t[2])) else {
+                continue;
+            };
+            triangles.push([a, b, c]);
+            // A double-sided surface turns towards whoever meets it: both windings.
+            if collision.surface_of(index).is_some_and(|s| s.double_sided) {
+                triangles.push([a, c, b]);
+            }
+        }
         if !triangles.is_empty() {
             out.insert(id, triangles);
         }
@@ -592,14 +724,6 @@ impl GameplayWorld {
             })
             .collect();
         BarrierSet { items }
-    }
-
-    /// Keep a walking player out of the barrier fields: `from` to `to` is the move the walker just
-    /// made (`radius` and `height` its capsule's). Returns where the player ends up.
-    #[must_use]
-    pub fn constrain_player(&self, from: Vec3, to: Vec3, radius: f32, height: f32) -> Vec3 {
-        self.barrier_set()
-            .constrain(from, to, &Body::walker(radius, height))
     }
 }
 
