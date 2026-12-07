@@ -1,5 +1,6 @@
 //! The in-game HUD (roadmap T10-003): health, armour, the ammunition of the weapon in hand, lives and score, the
-//! crosshair, the damage edges, the lines scripts make people say and the "picked up" line.
+//! crosshair, the damage edges, the weapon list ([`weapons`]), the lines scripts make people say and the
+//! "picked up" line.
 //!
 //! **Where the layout comes from.** `docs/re/hud-classes.md`, `hud-classes-params.md` and `hud-classes-simple.md`
 //! describe the original's HUD: 44 elements, each with a position on a 640 x 480 canvas, an icon, a number and up
@@ -18,6 +19,7 @@ mod metrics;
 #[cfg(test)]
 mod tests;
 pub mod text;
+pub mod weapons;
 
 pub use damage::{DamageFlashes, Edge, edge_for};
 pub use frame::{AmmoIcon, HudCmd, HudFrame, HudImage};
@@ -26,6 +28,7 @@ pub use metrics::{HUD_H, HUD_W, HudMetrics};
 pub use text::{
     BitmapFont, COUNT_BUF, GlyphRect, HAlign, format_count, strip_key, vital_text_value,
 };
+pub use weapons::{ListedWeapon, WEAPON_COLUMNS, WeaponListShown};
 
 use std::borrow::Cow;
 
@@ -135,8 +138,9 @@ const POINTS_POS: (f32, f32) = (320.0, 32.0);
 
 /// The positions this module draws its elements at, by the data class of the entry in `Databases/HudParams.rsc`
 /// (so a test with the install can compare them with the file).
-pub fn element_positions() -> [(&'static str, (f32, f32)); 5] {
+pub fn element_positions() -> [(&'static str, (f32, f32)); 6] {
     [
+        ("SHorizontalWeaponsListHudElementParams", weapons::POSITION),
         ("SHealthSimpleHudElementParams", HEALTH.pos),
         ("SArmorSimpleHudElementParams", ARMOR.pos),
         ("SLivesSimpleHudElementParams", LIVES.pos),
@@ -189,6 +193,8 @@ pub struct HudState {
     pub score: Option<i64>,
     /// The crosshair; `None` draws none (the player is dead, riding or zoomed, or turned it off).
     pub crosshair: Option<CrosshairShown>,
+    /// The weapon list, while it is up.
+    pub weapons: Option<WeaponListShown>,
 }
 
 impl Default for HudState {
@@ -203,6 +209,7 @@ impl Default for HudState {
             lives: None,
             score: None,
             crosshair: None,
+            weapons: None,
         }
     }
 }
@@ -367,6 +374,9 @@ impl Hud {
         }
         if let Some(ammo) = state.ammo {
             self.ammo(&m, res, out, ammo);
+        }
+        if let Some(list) = &state.weapons {
+            weapons::draw(&m, res, out, list);
         }
         self.message_lines(&m, res, out);
     }

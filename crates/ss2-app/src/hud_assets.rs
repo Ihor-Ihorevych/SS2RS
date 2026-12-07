@@ -21,6 +21,7 @@ use ss2_vfs::{Vfs, VfsPath};
 
 const HUD: &str = "content/serioussam2/textures/interface/hud";
 const AMMO: &str = "content/serioussam2/textures/interface/ammoicons";
+const WEAPONS: &str = "content/serioussam2/textures/interface/weaponicons";
 const NUMBER_FONT: &str = "content/serioussam2/fonts/seriouszurich_hd.fnt";
 const MESSAGE_FONT: &str = "content/serioussam2/fonts/seriousverdana_hd.fnt";
 const CROSSHAIRS: &str = "content/serioussam2/databases/playercrosshairs.rsc";
@@ -42,6 +43,27 @@ fn ammo_file(icon: AmmoIcon) -> &'static str {
         AmmoIcon::Blades => "blades",
     }
 }
+
+/// The texture file of each weapon's icon by `WeaponIndex` (the enumeration caption, blanks as underscores).
+pub(crate) const WEAPON_FILES: [&str; 17] = [
+    "circular_saw",
+    "zap_gun",
+    "auto_shotgun",
+    "double_shotgun",
+    "uzi",
+    "mini_gun",
+    "rocket_launcher",
+    "grenade_launcher",
+    "plasma_rifle",
+    "klodovik_gun",
+    "cannon",
+    "serious_bomb",
+    "colt",
+    "sniper",
+    "combo_weapons",
+    "beam_gun",
+    "flamer",
+];
 
 /// Decode a `.tex` of the install to RGBA8.
 fn read_texture(vfs: &dyn Vfs, path: &str) -> Result<ImageRgba8, String> {
@@ -143,6 +165,23 @@ impl HudAssets {
             (HudImage::BarFillCorner, hud("barfillcorner")),
             (HudImage::BarTile, hud("bartile")),
             (HudImage::BarCorner, hud("barcorner")),
+            (HudImage::WeaponBarCorner, hud("weaponbarcorner")),
+            (HudImage::WeaponBarTile, hud("weaponbartile")),
+            (HudImage::WeaponBarCornerGlow, hud("weaponbarcornerglow")),
+            (HudImage::WeaponBarTileGlow, hud("weaponbartileglow")),
+            (HudImage::WeaponNumberCorner, hud("weaponnumberbarcorner")),
+            (HudImage::WeaponNumberTile, hud("weaponnumberbartile")),
+            (
+                HudImage::WeaponNumberCornerGlow,
+                hud("weaponnumberbarcornerglow"),
+            ),
+            (
+                HudImage::WeaponNumberTileGlow,
+                hud("weaponnumberbartileglow"),
+            ),
+            (HudImage::WeaponQuantityBack, hud("weaponbarquantityback")),
+            (HudImage::WeaponQuantityFill, hud("weaponscreenfill")),
+            (HudImage::WeaponNoAmmo, hud("weaponscreennoammo")),
         ];
         for (role, path) in simple {
             assets.add_texture(renderer, vfs, role, &path);
@@ -150,6 +189,10 @@ impl HudAssets {
         for icon in AmmoIcon::ALL {
             let path = format!("{AMMO}/{}.tex", ammo_file(icon));
             assets.add_texture(renderer, vfs, HudImage::Ammo(icon), &path);
+        }
+        for (index, name) in (0u8..).zip(WEAPON_FILES) {
+            let path = format!("{WEAPONS}/{name}.tex");
+            assets.add_texture(renderer, vfs, HudImage::WeaponIcon(index), &path);
         }
         // The damage band and arrow: the file as it is (left and right edges) and turned a quarter (top and
         // bottom), because the renderer draws no rotated pictures.
