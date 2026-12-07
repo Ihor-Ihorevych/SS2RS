@@ -32,6 +32,7 @@ mod world;
 mod world_gpu_tests;
 
 pub use batch::*;
+pub use bloom::DEFAULT_BLOOM_BIAS;
 pub use context::*;
 pub use debug_lines::push_debug_labels;
 pub use hud_frame::push_hud_frame;
