@@ -21,4 +21,4 @@ gilrs.workspace = true
 
 # The clipboard (T10-035): `src/clipboard.rs` reads CF_UNICODETEXT.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole"] }
+windows-sys = { version = "0.101", features = ["Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole"] }
