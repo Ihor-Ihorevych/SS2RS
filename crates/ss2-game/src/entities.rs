@@ -60,8 +60,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
-use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, Shape, SpatialQuery};
-use ss2_physics::spatial::Layers;
+use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, SpatialQuery};
 use ss2_sim::wld_records::{WldRecordError, world_records};
 use ss2_sim::{
     ClassDesc, ClassError, ClassId, ClassSpec, Classes, EntityId, EntityModel, MemberKey,
@@ -140,6 +139,9 @@ mod macro_anim;
 
 #[path = "entities_queries.rs"]
 mod queries;
+
+#[path = "entities_doors.rs"]
+mod doors_glue;
 
 #[path = "entities_boss.rs"]
 mod boss;
@@ -1600,13 +1602,15 @@ pub fn register(classes: &mut Classes) -> Result<GameClasses, ClassError> {
             .property(PropertyDesc::new("locked", PropertyType::Bool))
             .property(PropertyDesc::new("players_only", PropertyType::Bool))
             .property(PropertyDesc::new("open_anim", PropertyType::Text))
-            .property(PropertyDesc::new("model_path", PropertyType::Text));
+            .property(PropertyDesc::new("model_path", PropertyType::Text))
+            .property(PropertyDesc::new("mechanism", PropertyType::Text));
         let spec = bind_common(ClassSpec::new(desc))
             .bind("closing_delay", MemberKey::named("SDoorProperties", "8"))
             .bind("locked", MemberKey::named("SDoorProperties", "13"))
             .bind("players_only", MemberKey::named("SDoorProperties", "17"))
             .bind("open_anim", MemberKey::named("SDoorProperties", "9"))
-            .bind("model_path", MemberKey::named("SDoorProperties", "1"));
+            .bind("model_path", MemberKey::named("SDoorProperties", "1"))
+            .bind("mechanism", MemberKey::named("SDoorProperties", "12"));
         classes.register(spec)?
     };
 
@@ -1719,9 +1723,12 @@ fn detector_shape_from_record(
 /// member or it does not parse as a `Vector3f`, so the caller falls back to
 /// [`DEFAULT_LOCATOR_STRETCH`].
 fn locator_stretch_from_record(record: &Record) -> Option<Vec3> {
-    let RecordValue::Struct(members) =
-        record.find(&MemberKey::named("CLocatorProperties", "ep_vStretch"))?
-    else {
+    vec3_member(record, "CLocatorProperties", "ep_vStretch")
+}
+
+/// A `Vector3f` member of a record.
+fn vec3_member(record: &Record, owner: &str, name: &str) -> Option<Vec3> {
+    let RecordValue::Struct(members) = record.find(&MemberKey::named(owner, name))? else {
         return None;
     };
     let axis = |name: &str| {
@@ -1751,12 +1758,13 @@ const DOOR_DETECTION_RADIUS: f32 = 1.6;
 /// **Chosen** (T07-012): half-extents of a door's own labelled-simplified box collider (module
 /// docs on [`crate::mechanisms::DoorRuntime::blocking`]) — a generic doorway-sized slab, used
 /// until [`GameplayWorld::set_door_collider_half_extents`] (T07-055) overwrites it from the real
-/// model's own bind-pose bounds.
+/// model's own bind-pose bounds. Both are only for a door whose model gives no hull
+/// ([`doors_glue`], T09-178).
 const DOOR_COLLIDER_HALF_EXTENTS: Vec3 = Vec3::new(1.0, 1.1, 0.15);
 
 /// One spawned door's own world placement (T07-055): position (the proximity test's own sphere
-/// centre and the collider's own centre), the full model-to-world matrix `ss2-app` draws its real
-/// model at, and the model/open-animation the record itself names — `ep_pmcModel` (`.1`) and
+/// centre), the full model-to-world matrix `ss2-app` draws its real model at (with the record's
+/// stretch), and the model/open-animation the record itself names — `ep_pmcModel` (`.1`) and
 /// `ep_idOpenAnim` (`.9`), both already resolved to plain text by the generic record-to-property
 /// machinery (`register`'s own door binding, same conversion a puppet's `.ep` path or an item's
 /// `en_strBodyPath` gets). `None` for either when the record has no usable reference — a door
@@ -2081,6 +2089,8 @@ pub struct GameplayWorld {
     doors: BTreeMap<EntityId, DoorRuntime>,
     /// Each door's own world placement and model/animation reference ([`DoorPlacement`]).
     door_placements: BTreeMap<EntityId, DoorPlacement>,
+    /// The hulls each door collides with once its model is read (T09-178, [`doors_glue`]).
+    door_bodies: BTreeMap<EntityId, doors_glue::DoorBody>,
     /// Whether closed doors get a collider ([`Self::set_door_collision`]). Off by default until a
     /// caller turns it on (T07-055: `ss2-app` does, once its own render step has resolved and
     /// drawn the level's doors) — an invisible slab in a doorway the player can see through would
@@ -2239,6 +2249,7 @@ impl GameplayWorld {
             door_placements: BTreeMap::new(),
             door_collision: false,
             door_collider_half_extents: BTreeMap::new(),
+            door_bodies: BTreeMap::new(),
             door_resolved: BTreeMap::new(),
             doors_with_open_anim: 0,
             movers: BTreeMap::new(),
@@ -2735,11 +2746,14 @@ impl GameplayWorld {
             }
             self.doors
                 .insert(id, DoorRuntime::new(locked, closing_delay, players_only));
+            let body = doors_glue::DoorBody::of(record);
+            let stretch = body.stretch();
+            self.door_bodies.insert(id, body);
             self.door_placements.insert(
                 id,
                 DoorPlacement {
                     position,
-                    model_transform: transform_matrix(&transform),
+                    model_transform: transform_matrix(&transform) * Mat4::from_scale(stretch),
                     model_path: self.property_text(id, "model_path"),
                     open_anim,
                 },
@@ -3132,7 +3146,7 @@ impl GameplayWorld {
             })
             // T09-084: the props' own boxes, below.
             .chain(self.prop_colliders())
-            // T07-012: a closed (or mid-swing) door's own box collider, module docs on
+            // T07-012: a closed (or mid-swing) door's own hulls, module docs on
             // [`Self::door_colliders`] — the same `QueryWorld::set_dynamic` call a caller already
             // makes from this method clears a door's collision once it is fully open.
             .chain(self.door_colliders())
@@ -3788,37 +3802,6 @@ impl GameplayWorld {
         self.door_collision = on;
     }
 
-    /// Every closed-or-moving, drawn door's own box collider (module docs on
-    /// [`DoorRuntime::blocking`]; [`DOOR_COLLIDER_HALF_EXTENTS`] or, once resolved, [`Self::
-    /// set_door_collider_half_extents`]'s own real bounds), appended to [`Self::colliders`]'s own
-    /// puppet spheres — so a closed door blocks the walker and a fully open one lets it through,
-    /// through the very same `QueryWorld::set_dynamic` call. **T07-055**: a door [`Self::
-    /// set_door_model_resolved`] was told has no drawn model is left out even while [`Self::
-    /// door_collision`] is on — an invisible wall would block the player for no visible reason.
-    fn door_colliders(&self) -> impl Iterator<Item = DynamicCollider> + '_ {
-        self.doors.iter().filter_map(|(&id, door)| {
-            if !self.door_collision || !door.blocking() {
-                return None;
-            }
-            if !self.door_resolved.get(&id).copied().unwrap_or(true) {
-                return None;
-            }
-            let placement = self.door_placements.get(&id)?;
-            let half_extents = self
-                .door_collider_half_extents
-                .get(&id)
-                .copied()
-                .unwrap_or(DOOR_COLLIDER_HALF_EXTENTS);
-            Some(DynamicCollider {
-                id: ColliderId(id.to_u64()),
-                layers: Layers::BODY,
-                shape: Shape::Box { half_extents },
-                position: placement.position,
-                material: PhysMaterialId::default(),
-            })
-        })
-    }
-
     /// Schedule `event` for delivery `seconds` from now (`0.0`: as soon as the next
     /// [`Self::think_triggers`] call drains it), the general delayed-send entry point
     /// (`crate::triggers::TriggerRouter::send_after`) independent of any trigger area.
@@ -4040,6 +4023,7 @@ impl GameplayWorld {
         let mut counts = EnemyAttackCounts::default();
         // T09-084: what the models of the props (and of their substitutes) say about breaking.
         self.resolve_props(vfs);
+        self.resolve_doors(vfs);
         self.resolve_item_hulls(vfs);
         self.resolve_script_tools(vfs);
         // T09-063: each file is read once however many puppets share it, and the spawners'
