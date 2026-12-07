@@ -1257,6 +1257,13 @@ impl Renderer {
         self.world.set_world(&self.device, batches)
     }
 
+    /// Replace the ground crumbs the world draws (RFC 0013 amendment 14, T04-064): fields of small instanced meshes,
+    /// each lit by its own light and drawn only near the eye. Nothing changes if it returns an error (a stale or
+    /// unknown handle, a run outside the field's crumbs or models, a non-finite number).
+    pub fn set_crumbs(&mut self, fields: Vec<crate::CrumbField>) -> Result<(), RenderError> {
+        self.world.set_crumbs(&self.device, fields)
+    }
+
     /// Upload a skinned mesh for the world (RFC 0013 amendment 7). The handle lasts until the world is dropped.
     pub fn create_skinned_mesh(
         &mut self,
