@@ -244,11 +244,10 @@ fn play(vfs: &dyn Vfs, bytes: &[u8], last: &BTreeSet<EntityId>) -> Outcome {
 
 /// Levels the walker could not leave when this was written (events of mover
 /// animations and other gaps: the roadmap has them). Take a level out once it gets through.
-const KNOWN_STUCK: [&str; 6] = [
+const KNOWN_STUCK: [&str; 5] = [
     "1_6_inside_temple",
     "2_4_woodstock",
     "3_3_chaolin_chambers",
-    "3_4_chans_palace",
     "5_4_town_sewers",
     "5_6_skyislands",
 ];

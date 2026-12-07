@@ -1381,15 +1381,14 @@ const PUPPET_LEAVES: &[&str] = &[
     "SHovercraftCharacterEntity",
 ];
 
-/// A representative set of the retail item-pickup leaves (`docs/re/item-classes.md`,
+/// The retail item-pickup leaves (`docs/re/item-classes.md`,
 /// `item-classes-vitals.md`, `item-classes-ammo-weapons.md`): health, armour (five sizes each
 /// plus the `XXL` armour that keeps the exported `C` name), three treasure sizes, life, repair,
 /// the generic story item, the seven power-ups (all under their exported `C` name, like armour
-/// `XXL` — `item-classes.md`'s own "21 under the exported C name" list), and the common
-/// ammunition and weapon pickups. **Not exhaustive**: the obsolete and never-placed classes
-/// (blades, circular saw, Serious Bomb pickup entity, Colt/flamer/zap-gun/napalm/strength pickups)
-/// and a few less common ammunition kinds (bullets, cannon balls) are left unregistered on
-/// purpose — they become placeholders, counted in [`SpawnReport::unknown`], not an error.
+/// `XXL` — `item-classes.md`'s own "21 under the exported C name" list), and the ammunition and
+/// weapon pickups. **Not exhaustive**: the obsolete and never-placed classes (blades, circular
+/// saw, Colt/flamer/zap-gun/napalm/strength pickups) are left unregistered on purpose — they
+/// become placeholders, counted in [`SpawnReport::unknown`], not an error.
 const ITEM_LEAVES: &[&str] = &[
     "SHealthItemXSEntity",
     "SHealthItemSEntity",
@@ -1423,6 +1422,10 @@ const ITEM_LEAVES: &[&str] = &[
     "SSniperBulletsItemEntity",
     "SPlasmaItemEntity",
     "SKlodovikItemEntity",
+    "SBulletsItemEntity",
+    "SCannonBallsItemEntity",
+    "SCannonItemEntity",
+    "SSeriousBombItemEntity",
     "SAutoShotgunItemEntity",
     "SBeamGunItemEntity",
     "SDoubleShotgunItemEntity",
