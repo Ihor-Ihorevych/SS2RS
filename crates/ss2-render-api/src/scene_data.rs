@@ -500,7 +500,8 @@ impl Fog {
 /// original's bloom chain once for it, after the world and before the 2D overlay.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bloom {
-    /// Linear RGBA added at the end; its RGB is scaled by `fade`, its alpha is not.
+    /// RGBA as stored (sRGB-encoded, 0 to 1) that the blurred image is multiplied by when it is added
+    /// (RFC 0013 amendment 18).
     pub colour: [f32; 4],
     /// The camera's edge fade into the bloom's box, in 0..=1.
     pub fade: f32,
@@ -512,7 +513,7 @@ pub struct Bloom {
     pub balance: f32,
     /// The high-pass amount (renderable `.13`).
     pub high_pass: f32,
-    /// Where on the fixed three-colour ramp the tint pass samples (renderable `.18`).
+    /// How wide the blur is: where on the fixed table of blur weights it samples, 0 to 2 (renderable `.18`).
     pub ramp: f32,
 }
 

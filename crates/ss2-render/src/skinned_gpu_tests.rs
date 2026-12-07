@@ -240,10 +240,10 @@ fn a_lit_skinned_draw_in_the_bind_pose_matches_the_static_path() {
         return;
     };
     // Every vertex samples the same texel: a uniform lightmap is enough to show the skinned path reads it at all,
-    // and a white tint with no base texture makes the drawn colour exactly the lightmap's.
+    // and a white tint with no base texture makes the drawn colour exactly twice the lightmap's (RFC 0013 amendment 18).
     let lightmap_uvs = vec![[0.5, 0.5]; bar().0.len()];
     let lightmap = r
-        .create_texture(&TextureData::solid([0, 200, 0, 255]))
+        .create_texture(&TextureData::solid([0, 100, 0, 255]))
         .unwrap();
     let transform =
         Mat4::from_rotation_translation(Quat::from_rotation_y(0.4), Vec3::new(0.2, 0.1, DEPTH));
