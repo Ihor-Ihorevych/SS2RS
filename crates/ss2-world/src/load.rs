@@ -1974,12 +1974,16 @@ const GLASS: MaterialData = MaterialData {
     double_sided: true,
 };
 
-/// Whether a preset refracts on PC.
+/// Whether a preset refracts on PC and is not water: rivers and pools refract too, and their
+/// look is not this stand-in's business.
 fn is_glass(material: &Material) -> bool {
-    material
-        .configs
-        .iter()
-        .any(|c| c.platform_mask & 0x1 != 0 && c.args_class == "CRefractionShaderArgs")
+    let has = |class: &str| {
+        material
+            .configs
+            .iter()
+            .any(|c| c.platform_mask & 0x1 != 0 && c.args_class == class)
+    };
+    has("CRefractionShaderArgs") && !has("CWaterShaderArgs")
 }
 
 /// The alpha mode of a config (`mtr.md`, "Common parameters"): a blend type above `0x1F4`
