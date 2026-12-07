@@ -175,6 +175,9 @@ pub struct PlayerHit {
 /// Hits kept for the HUD at most; a session nobody drains does not grow.
 const MAX_PENDING_HITS: usize = 16;
 
+/// `ggp_fRayFromViewDistance`: how far the player's view ray looks, metres.
+const VIEW_RAY_DISTANCE: f32 = 1000.0;
+
 /// One level being played.
 pub struct PlaySession {
     scene: Arc<LevelScene>,
@@ -1715,6 +1718,20 @@ impl PlaySession {
     /// sway/bob/damping (T09-008's [`PlaySession::rendered_camera`] applies those).
     pub fn camera(&self) -> Camera {
         self.camera.camera()
+    }
+
+    /// The living puppet the straight view ray of `camera` rests on (T09-191,
+    /// `ggp_fRayFromViewDistance`).
+    #[must_use]
+    pub fn aimed_puppet(&self, camera: &Camera) -> Option<crate::entities::AimedPuppet> {
+        let hit = ss2_physics::ballistics::ray_hit(
+            &self.physics,
+            camera.position,
+            camera.rotation * Vec3::NEG_Z,
+            VIEW_RAY_DISTANCE,
+            &ss2_physics::ballistics::ignore_collider(None),
+        )?;
+        self.gameplay.aimed_puppet(hit.collider?)
     }
 
     /// The camera to actually render from: [`PlaySession::camera`], with the main view's field of
