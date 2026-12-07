@@ -1,0 +1,38 @@
+use ss2_audio_api::NullAudio;
+use ss2_core::math::Vec3;
+use ss2_physics::query::PhysMaterialId;
+
+use super::*;
+
+const STONE: &str = "Content/SeriousSam2/Databases/Materials/Stone.mat";
+const SHELLS: &str = "Content/SeriousSam2/Models/Items/Ammo/Shells_Item.mdl";
+
+/// The retail files (data-gated): every cry of the player, a pickup and a footstep are heard.
+#[test]
+fn the_retail_player_is_heard() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let mut audio = NullAudio::new();
+    let mut player = PlayerAudio::new(vec![STONE.to_owned()]);
+    player.prepare(&mut audio, &vfs, [SHELLS.to_owned()]);
+    for event in VOICE_EVENTS {
+        let before = audio.playing_count();
+        let mut own = PlayerAudio::new(Vec::new());
+        own.world(&mut audio, &vfs, &[WorldSound::Player { event }]);
+        assert_eq!(audio.playing_count(), before + 1, "{event}");
+    }
+    player.world(
+        &mut audio,
+        &vfs,
+        &[
+            WorldSound::PickedUp {
+                model: SHELLS.to_owned(),
+            },
+            WorldSound::Step {
+                material: PhysMaterialId(1),
+                position: Vec3::ZERO,
+            },
+        ],
+    );
+    assert_eq!(player.playing(&audio), [0, 1, 1]);
+}

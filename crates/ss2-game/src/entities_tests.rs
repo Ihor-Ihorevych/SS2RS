@@ -1395,7 +1395,12 @@ fn no_weapons_player() -> PlayerWeapons {
 #[test]
 fn a_recognised_item_class_is_tracked_touched_and_removed_on_pickup() {
     let mut world = GameplayWorld::new();
-    let report = world.spawn_records(&[item_record(1, "SHealthItemMEntity", [0.0, 0.0, 0.0])]);
+    let record = item_record(1, "SHealthItemMEntity", [0.0, 0.0, 0.0]).member(
+        "SBaseItemEntity",
+        "en_strBodyPath",
+        RecordValue::Text("Models/Items/Health.mdl".into()),
+    );
+    let report = world.spawn_records(&[record]);
     assert_eq!(report.unknown.len(), 0);
     assert_eq!(world.item_count(), 1);
 
@@ -1403,6 +1408,12 @@ fn a_recognised_item_class_is_tracked_touched_and_removed_on_pickup() {
     let mut pickups = PlayerPickups::new();
     let picked = world.collect_pickups(&standing(0.2, 0.0), &mut vitals, &mut pickups, None);
     assert_eq!(picked.len(), 1);
+    // T06-030: its pickup sound is queued.
+    let model = "Models/Items/Health.mdl".to_owned();
+    assert_eq!(
+        world.take_world_sounds(),
+        [crate::world_sounds::WorldSound::PickedUp { model }]
+    );
     assert_eq!(vitals.health(), 75.0, "health M heals 25");
     assert_eq!(world.item_count(), 0, "the item is gone once granted");
 }

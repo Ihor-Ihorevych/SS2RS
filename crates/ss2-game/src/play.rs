@@ -62,6 +62,7 @@ use crate::weapon_contact::{self, Touched, WeaponContact};
 use crate::weapon_fire::{self, FireOutcome, Placement};
 use crate::weapon_switch::PlayerWeapons;
 use crate::weights;
+use crate::world_sounds::WorldSound;
 
 /// The player's own [`TargetId`] (T09-035; T09-001 gives the spawned puppets their own distinct
 /// ids, derived from their [`ss2_sim::EntityId`], so `0` stays free for the player — nothing a
@@ -259,6 +260,8 @@ pub struct PlaySession {
     death_message: f32,
     /// Hits the player took that no HUD has taken yet (T10-003, [`PlaySession::take_player_hits`]).
     player_hits: Vec<PlayerHit>,
+    /// When the player cries out (T06-030).
+    voice: crate::world_sounds::PlayerVoice,
     /// The player's own keys/power-ups/lives/score (T09-016, `crate::items` module docs): unlike
     /// [`PlaySession::vitals`], this does **not** reset on [`PlaySession::respawn`] — a death does
     /// not take back a key or a power-up already taken.
@@ -333,6 +336,7 @@ impl PlaySession {
             deaths: 0,
             death_message: 0.0,
             player_hits: Vec::new(),
+            voice: Default::default(),
             pickups: PlayerPickups::new(),
             kills: 0,
             play_time: 0.0,
@@ -537,6 +541,7 @@ impl PlaySession {
         if !dt.is_finite() || dt < 0.0 {
             return;
         }
+        self.voice.tick(dt);
         // T09-050: sim seconds played so far (`Self::stats`) — not wall-clock time.
         self.play_time += dt;
         self.saw_shake.advance(dt);
@@ -884,7 +889,9 @@ impl PlaySession {
                 // the walker collides with.
                 let fields = self.gameplay.barrier_set();
                 let world = fields.around(&self.physics, BarrierMover::Player);
+                let stood = self.walker.grounded;
                 self.walker.step(&world, &self.walk, gravity, &walk, dt);
+                self.hear_walk(stood && walk.jump, dt);
                 // The fall-damage hook (T09-007): `ss2_game::fall_damage` always returns `None`
                 // today (no formula was found, `docs/re/puppet-damage.md`, T01-436 open), but the
                 // measurement-to-hook wiring is real.
@@ -1454,6 +1461,22 @@ impl PlaySession {
         kills.len()
     }
 
+    /// What the walk just done sounds like (T06-030): a jump, a landing, the footsteps.
+    /// `pressed_jump`: the walker stood and was asked to jump.
+    fn hear_walk(&mut self, pressed_jump: bool, dt: f32) {
+        let jumped = pressed_jump && self.walker.velocity.y > 0.0;
+        if let Some(event) = self.voice.moved(self.walker.grounded, jumped, dt) {
+            self.gameplay
+                .queue_world_sound(WorldSound::Player { event });
+        }
+        for step in self.walker.footsteps() {
+            self.gameplay.queue_world_sound(WorldSound::Step {
+                material: step.material,
+                position: step.position,
+            });
+        }
+    }
+
     fn apply_damage_to_player(&mut self, damage: Damage) {
         // `IsInvulnerable` and `DisablesForceImpulses` of the player brain are both true while the
         // world has a current camera (T09-107): nothing hurts or pushes a player during a cutscene.
@@ -1482,6 +1505,18 @@ impl PlaySession {
         }
         if let Some(knockback) = outcome.knockback {
             self.walker.velocity += knockback;
+        }
+        // T06-030: the death cry, or a cry of pain.
+        let cry = if outcome.died {
+            Some("Death")
+        } else if outcome.scaled_amount > 0.0 {
+            self.voice.wounded(outcome.scaled_amount)
+        } else {
+            None
+        };
+        if let Some(event) = cry {
+            self.gameplay
+                .queue_world_sound(WorldSound::Player { event });
         }
         if outcome.died {
             self.deaths += 1;
