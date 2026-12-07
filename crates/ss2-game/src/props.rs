@@ -92,6 +92,8 @@ pub struct ModelDestruction {
     pub custom: Option<Custom>,
     /// What a break turns the model into.
     pub substitute: Substitute,
+    /// The model has a destruction configuration for the PC (without one nothing breaks it).
+    pub breakable: bool,
 }
 
 fn member<'v>(decoded: &Decoded, s: &'v Struct, owner: &str, name: &str) -> Option<&'v Value> {
@@ -136,6 +138,7 @@ pub fn read_model(bytes: &[u8]) -> Option<ModelDestruction> {
         max,
         custom: None,
         substitute: Substitute::None,
+        breakable: false,
     };
     let holder = member(&decoded, s, "CModelConfiguration", "14")
         .and_then(Value::as_ref_id)
@@ -159,6 +162,7 @@ pub fn read_model(bytes: &[u8]) -> Option<ModelDestruction> {
     let Some(config) = config else {
         return Some(out);
     };
+    out.breakable = true;
     out.custom = member(&decoded, config, "CDestructionConfig", "4")
         .and_then(Value::as_ref_id)
         .and_then(|id| struct_of(&decoded, id))

@@ -183,13 +183,6 @@ use spawners::{SpawnSlots, SpawnerRuntime, SpawnerSetup};
 /// ambient spawners cannot stall a single frame.
 pub const MAX_SPAWNS_PER_THINK: usize = 64;
 
-/// **T09-025b, Chosen**: the
-/// original tests a real hull/trigger-volume overlap for a level-change chapter's `OnTrigger`
-/// (`docs/re/mechanism-classes-world-info.md` section 2's `CChapterInfoEntity::OnTrigger`); no
-/// trigger-volume shape is read by this slice, so a flat sphere around the chapter's own
-/// placement stands in for "the player has reached the exit".
-pub const LEVEL_EXIT_RADIUS: f32 = 2.0;
-
 /// `docs/re/puppet-entity-classes.md` section 7: the kill-all/Serious-Bomb sentinel that bypasses
 /// the armour split and zeroes health and armour directly. `pub(crate)` so
 /// [`crate::damage`] can re-export the same constant for a caller building a
@@ -3103,28 +3096,6 @@ impl GameplayWorld {
         })
     }
 
-    /// **T09-025b**: the next level's own path (`PlayerStartInfo::next_level`) when `position` is
-    /// within [`LEVEL_EXIT_RADIUS`] of a chapter info that has one — the stand-in trigger volume
-    /// for `CChapterInfoEntity::OnTrigger`'s level change (module docs). When more than one
-    /// qualifies (not expected of the retail data: at most one "Next Level Link" chapter per
-    /// level), the nearest wins, the same tie-break [`Self::nearest_player_start`] uses.
-    #[must_use]
-    pub fn level_exit_at(&self, position: Vec3) -> Option<&str> {
-        self.player_starts
-            .iter()
-            .filter(|p| {
-                p.next_level.is_some()
-                    && (p.position - position).length_squared()
-                        <= LEVEL_EXIT_RADIUS * LEVEL_EXIT_RADIUS
-            })
-            .min_by(|a, b| {
-                let da = (a.position - position).length_squared();
-                let db = (b.position - position).length_squared();
-                da.total_cmp(&db)
-            })
-            .and_then(|p| p.next_level.as_deref())
-    }
-
     // ---- T09-021: trigger areas and the gameplay event system ---------------------------------
     // `crate::triggers` module docs: design, scope, the once/multi and activator-filter rules.
 
@@ -3404,6 +3375,12 @@ impl GameplayWorld {
     #[must_use]
     pub fn entity_name(&self, id: EntityId) -> Option<&str> {
         self.names.get(&id).map(String::as_str)
+    }
+
+    /// Every spawned entity that has a name, in id order: how a tool or a test finds the places a
+    /// level's scripts talk about.
+    pub fn named_entities(&self) -> impl Iterator<Item = (EntityId, &str)> + '_ {
+        self.names.iter().map(|(&id, n)| (id, n.as_str()))
     }
 
     /// Turn the named-event log on or off (off by default; turning it off drops what it held).

@@ -221,6 +221,20 @@ impl GameplayWorld {
                 }
                 Some(ActionOutcome::Done)
             }
+            // T09-027a (`CPuppetEntity::macSetHealth`): the health and the most it can have.
+            "macSetHealth" => {
+                if !targets.iter().all(|&t| self.puppets.contains_key(&t)) {
+                    return None;
+                }
+                let health = args.first().and_then(MacroValue::number)? as f32;
+                for &t in targets {
+                    if let Some(p) = self.puppets.get_mut(&t) {
+                        p.health = health;
+                        p.max_health = health;
+                    }
+                }
+                Some(ActionOutcome::Done)
+            }
             "BeInvulnerable" => {
                 if !targets
                     .iter()

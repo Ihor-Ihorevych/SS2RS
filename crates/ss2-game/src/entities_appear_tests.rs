@@ -108,6 +108,25 @@ fn a_disappeared_static_model_is_hidden_and_appears_again() {
     assert!(!world.is_hidden(a));
 }
 
+/// T09-027a: `macDestroyOnePhase` takes a static model whose break leaves nothing out of the
+/// world; a model not known to break that way stays and the action is not claimed.
+#[test]
+fn a_destroyed_static_model_with_no_substitute_is_gone() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[model(1), model(2)]);
+    let (a, b) = (report.entities[0].1.unwrap(), report.entities[1].1.unwrap());
+    world.set_static_break_vanishes(1);
+    assert!(matches!(
+        act(&mut world, a, "macDestroyOnePhase"),
+        ActionOutcome::Done
+    ));
+    assert!(matches!(
+        act(&mut world, b, "macDestroyOnePhase"),
+        ActionOutcome::Unsupported
+    ));
+    assert!(world.is_hidden(a) && !world.is_hidden(b));
+}
+
 #[test]
 fn another_class_is_still_not_handled() {
     let mut world = GameplayWorld::new();

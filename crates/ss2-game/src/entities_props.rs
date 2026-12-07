@@ -593,20 +593,30 @@ impl GameplayWorld {
         }
     }
 
-    /// `macDestroyOnePhase(everyPhase)` of a script on props: `None` unless every target is one
-    /// (static models have no destruction state here yet). The break is made at once.
+    /// `macDestroyOnePhase(everyPhase)` of a script on props and static models: `None` unless
+    /// every target is a prop or a static model whose break is known to leave nothing
+    /// ([`Self::set_static_break_vanishes`]). Such a static model is gone like a `Disappear`ed
+    /// one (`CStaticModelEntity::DestroyOnePhaseLoop`: with no model to put in its place the
+    /// entity disappears), e.g. the door in the monkey's mouth that closes `1_1_jungle`'s exit.
     pub(super) fn prop_action(
         &mut self,
         targets: &[EntityId],
         name: &str,
         args: &[MacroValue],
     ) -> Option<ActionOutcome> {
-        if name != "DestroyOnePhase" || !targets.iter().all(|t| self.props.contains_key(t)) {
+        // T09-027a: scripts spell it with the `mac` prefix.
+        if !matches!(name, "macDestroyOnePhase" | "DestroyOnePhase")
+            || !targets
+                .iter()
+                .all(|t| self.props.contains_key(t) || self.flow.vanishing.contains(t))
+        {
             return None;
         }
         let every_phase = args.first().is_some_and(MacroValue::truthy);
         for &t in targets {
-            self.break_prop(t, every_phase);
+            if !self.break_prop(t, every_phase) && self.flow.vanishing.contains(&t) {
+                self.flow.hidden.insert(t);
+            }
         }
         self.process_prop_breaks();
         Some(ActionOutcome::Done)

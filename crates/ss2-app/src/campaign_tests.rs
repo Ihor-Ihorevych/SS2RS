@@ -1,0 +1,495 @@
+//! Campaign levels played start to end through the app's own loop (roadmap T09-027): a scripted
+//! player goes to each place a level's scripts wait on and does what they wait for, until the
+//! level asks for the next one and the app loads it.
+//!
+//! What the player is given that a real one is not: **it cannot die** (health and armour are
+//! refilled every frame), **it teleports** between the places, and it carries **the minigun with
+//! its ammunition**. It never calls a script, a spawner or a door: progress is only ever made by
+//! standing somewhere, walking, picking up and shooting.
+
+use super::*;
+use ss2_core::math::Vec3;
+use ss2_game::weapon_data::AmmoKind;
+use ss2_platform_api::{ScriptStep, run_script};
+use ss2_sim::EntityId;
+use std::time::Instant;
+
+const DT: Duration = Duration::from_nanos(16_666_667);
+/// The minigun: the weapon the player is given to kill what the level waits to be killed.
+const MINIGUN: u16 = 5;
+
+struct Driver {
+    a: App,
+    frames: u64,
+    /// Seconds of play, `(time, "Event@Object")`: every named event the scripts were given.
+    events: Vec<(f32, String)>,
+    firing: bool,
+    walking: bool,
+    /// Only with `SS2_FRAMES_OUT`: where pictures go, and the renderer that draws them.
+    pictures: Option<(std::path::PathBuf, Option<Renderer>)>,
+}
+
+impl Driver {
+    /// An app on the real install playing `level`; `None` without game data.
+    fn start(level: &str) -> Option<Self> {
+        let dir = ss2_testkit::game_data_dir().ok()?;
+        let game = crate::level_session::GameData::open(&dir).expect("the real install mounts");
+        let mut a = App::new(
+            Settings::for_platform(ss2_core::settings::PlatformClass::current()),
+            None,
+            None,
+            None,
+            Levels::new(Some(game)),
+        );
+        a.start_level = Some(level.to_string());
+        let mut driver = Self {
+            a,
+            frames: 0,
+            events: Vec::new(),
+            firing: false,
+            walking: false,
+            pictures: std::env::var_os("SS2_FRAMES_OUT").map(|d| (d.into(), None)),
+        };
+        driver.until_loaded();
+        Some(driver)
+    }
+
+    /// Run frames until a level is loaded and being played (loading takes real time on its
+    /// own thread), then switch the event log on.
+    fn until_loaded(&mut self) {
+        let until = Instant::now() + Duration::from_secs(60);
+        while !self.a.is_playing() {
+            assert!(Instant::now() < until, "the level never finished loading");
+            // A zero time step: the clock of the level must not run while it loads.
+            run_script(&mut self.a, [ScriptStep::Frame]);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.playing_mut()
+            .session
+            .gameplay_mut()
+            .set_event_log(true);
+    }
+
+    fn playing(&self) -> Option<&Playing> {
+        match &self.a.phase {
+            Some(Phase::Playing(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    fn playing_mut(&mut self) -> &mut Playing {
+        match &mut self.a.phase {
+            Some(Phase::Playing(p)) => p,
+            _ => panic!("not playing"),
+        }
+    }
+
+    fn session(&self) -> &PlaySession {
+        &self.playing().expect("playing").session
+    }
+
+    fn time(&self) -> f32 {
+        self.frames as f32 * DT.as_secs_f32()
+    }
+
+    /// One frame of play, the player kept alive. `false` once the level is no longer played.
+    fn frame(&mut self) -> bool {
+        if self.playing().is_none() {
+            return false;
+        }
+        self.playing_mut().session.set_vitals(100.0, 100.0);
+        self.frames += 1;
+        let _ = self.a.frame(&FrameInfo {
+            index: self.frames,
+            delta: DT,
+        });
+        if self.playing().is_none() {
+            return false;
+        }
+        let time = self.time();
+        let Some(Phase::Playing(playing)) = &mut self.a.phase else {
+            return false;
+        };
+        let gameplay = playing.session.gameplay_mut();
+        for (name, object) in gameplay.take_event_log() {
+            let object = object.and_then(|o| gameplay.entity_name(o)).unwrap_or("?");
+            self.events.push((time, format!("{name}@{object}")));
+        }
+        true
+    }
+
+    /// With `SS2_FRAMES_OUT` set, save what the player sees looking at `towards` as
+    /// `<name>.png` there; nothing otherwise (the drive itself draws nothing).
+    fn picture(&mut self, name: &str, towards: Vec3) {
+        if self.pictures.is_none() || self.playing().is_none() {
+            return;
+        }
+        let (folder, mut renderer) = self.pictures.take().expect("checked");
+        let _guard = crate::test_frames::gpu_guard();
+        if renderer.is_none() {
+            renderer = Renderer::new_offscreen((960, 540)).ok();
+        }
+        self.a.renderer = renderer;
+        self.playing_mut().session.look_at(towards);
+        // Two frames: the first uploads what is new, the second draws it posed.
+        self.frame();
+        self.frame();
+        if let (Some(renderer), Some(Phase::Playing(playing))) =
+            (self.a.renderer.as_mut(), self.a.phase.as_ref())
+        {
+            let camera = playing.session.rendered_camera(16.0 / 9.0);
+            let image = renderer
+                .render_world_to_image(&camera, None, crate::level_session::SKY)
+                .expect("a frame");
+            crate::screenshot::save_png(&folder.join(format!("{name}.png")), &image)
+                .expect("saved");
+        }
+        let renderer = self.a.renderer.take();
+        self.pictures = Some((folder, renderer));
+    }
+
+    fn wait(&mut self, seconds: f32) {
+        let end = self.time() + seconds;
+        while self.time() < end && self.frame() {}
+    }
+
+    /// Play until `done` or for `seconds`; whether `done` came true.
+    fn run_until(&mut self, seconds: f32, done: impl Fn(&Self) -> bool) -> bool {
+        let end = self.time() + seconds;
+        while !done(self) {
+            if self.time() >= end || !self.frame() {
+                return done(self);
+            }
+        }
+        true
+    }
+
+    fn seen(&self, event: &str) -> bool {
+        self.events.iter().any(|(_, e)| e == event)
+    }
+
+    /// Wait for `event`, failing with the last events if it does not come.
+    #[track_caller]
+    fn expect(&mut self, event: &str, seconds: f32) {
+        if !self.run_until(seconds, |d| d.seen(event)) {
+            panic!(
+                "{event} did not happen within {seconds} s (t = {:.1} s); last events: {:#?}",
+                self.time(),
+                self.recent(30)
+            );
+        }
+    }
+
+    fn recent(&self, n: usize) -> &[(f32, String)] {
+        &self.events[self.events.len().saturating_sub(n)..]
+    }
+
+    fn teleport(&mut self, feet: Vec3) {
+        self.playing_mut().session.teleport(feet);
+    }
+
+    fn key(&mut self, key: KeyCode, pressed: bool) {
+        run_script(
+            &mut self.a,
+            [InputEvent::Key {
+                key,
+                pressed,
+                repeat: false,
+            }
+            .into()],
+        );
+    }
+
+    fn set_walking(&mut self, on: bool) {
+        if self.walking != on {
+            self.walking = on;
+            self.key(KeyCode::W, on);
+        }
+    }
+
+    fn set_firing(&mut self, on: bool) {
+        if self.firing != on && self.playing().is_some() {
+            self.firing = on;
+            run_script(
+                &mut self.a,
+                [InputEvent::MouseButton {
+                    button: MouseButton::Left,
+                    pressed: on,
+                }
+                .into()],
+            );
+        }
+    }
+
+    /// Walk in a straight line to `to` (the keys, through the walk controller): `false` if the
+    /// player is not within `reach` of it in the level plane after `seconds`.
+    fn walk_to(&mut self, to: Vec3, reach: f32, seconds: f32) -> bool {
+        let end = self.time() + seconds;
+        let arrived = loop {
+            if self.playing().is_none() {
+                break true;
+            }
+            let feet = self.session().feet();
+            let flat = Vec3::new(to.x - feet.x, 0.0, to.z - feet.z);
+            if flat.length() <= reach {
+                break true;
+            }
+            if self.time() >= end {
+                break false;
+            }
+            let eye = self.session().camera().position;
+            self.playing_mut()
+                .session
+                .look_at(Vec3::new(to.x, eye.y, to.z));
+            self.set_walking(true);
+            self.frame();
+        };
+        if self.playing().is_some() {
+            self.set_walking(false);
+        }
+        arrived
+    }
+
+    /// Give the minigun and fill its ammunition, and hold it.
+    fn arm(&mut self) {
+        let playing = self.playing_mut();
+        let weapons = playing.weapons.as_mut().expect("game data: an inventory");
+        weapons.receive_weapon(MINIGUN);
+        let cap = weapon_data::ammo_cap(AmmoKind::Bullets);
+        weapons.ammo_mut().set_cap(AmmoKind::Bullets, cap);
+        weapons.ammo_mut().add(AmmoKind::Bullets, cap);
+        if self.playing_mut().weapons.as_ref().unwrap().current() != Some(MINIGUN) {
+            self.a.request_weapon_switch(SwitchRequest::Index(MINIGUN));
+            let held = self.run_until(5.0, |d| {
+                d.playing()
+                    .and_then(|p| p.weapons.as_ref())
+                    .and_then(PlayerWeapons::current)
+                    == Some(MINIGUN)
+            });
+            assert!(held, "the minigun never came up");
+        }
+    }
+
+    /// Shoot the puppet `id` to death, standing near it: `false` if no place tried let the shots
+    /// kill it within `seconds`.
+    fn kill(&mut self, id: EntityId, seconds: f32) -> bool {
+        let end = self.time() + seconds;
+        let mut attempt = 0u32;
+        let mut place_until = 0.0;
+        let mut health = f32::MAX;
+        while self.playing().is_some() {
+            let Some((at, now)) = self
+                .session()
+                .gameplay()
+                .puppet(id)
+                .filter(|p| p.alive)
+                .map(|p| (p.position, p.health))
+            else {
+                break;
+            };
+            if self.time() >= end {
+                self.set_firing(false);
+                return false;
+            }
+            if self.time() >= place_until {
+                // Another side (and a nearer or higher place) when the shots are not landing.
+                if now >= health || place_until == 0.0 {
+                    let angle = attempt as f32 * 2.4;
+                    let distance = [8.0, 4.0, 14.0, 2.5][(attempt / 3 % 4) as usize];
+                    let up = [0.2, 2.0, 0.2, 5.0][(attempt / 5 % 4) as usize];
+                    self.teleport(
+                        at + Vec3::new(angle.cos() * distance, up, angle.sin() * distance),
+                    );
+                    attempt += 1;
+                }
+                health = now;
+                place_until = self.time() + 1.5;
+                self.arm();
+            }
+            self.playing_mut().session.look_at(at + Vec3::Y * 1.0);
+            self.set_firing(true);
+            self.frame();
+        }
+        self.set_firing(false);
+        true
+    }
+
+    /// The living puppets that fight against the player.
+    fn enemies(&self) -> Vec<(EntityId, Vec3)> {
+        self.session()
+            .gameplay()
+            .alive_puppets()
+            .filter(|p| p.alignment == ss2_game::entities::Alignment::Evil && p.present())
+            .map(|p| (p.entity, p.position))
+            .collect()
+    }
+
+    /// What the interpreter, the triggers and the actions did not understand so far.
+    fn unsupported(&self) -> String {
+        let g = self.session().gameplay();
+        format!(
+            "macros {:?}\nactions {:?}\ntargets {:?}",
+            g.macros().unsupported(),
+            g.unsupported_actions_by_class(),
+            g.trigger_unsupported_targets()
+        )
+    }
+
+    /// The centre of the first trigger area (or else entity) called `name`.
+    fn place(&self, name: &str) -> Vec3 {
+        let g = self.session().gameplay();
+        g.trigger_areas()
+            .find(|(id, _)| g.entity_name(*id) == Some(name))
+            .map(|(_, area)| area.position)
+            .or_else(|| {
+                g.named_entities()
+                    .find(|(_, n)| *n == name)
+                    .and_then(|(id, _)| g.entity_position(id))
+            })
+            .unwrap_or_else(|| panic!("no entity is called {name}"))
+    }
+}
+
+/// Kill every enemy there is, one after another, until `done`; fails with the ones the shots
+/// could not kill.
+#[track_caller]
+fn fight(d: &mut Driver, seconds: f32, done: impl Fn(&Driver) -> bool) {
+    let end = d.time() + seconds;
+    while !done(d) {
+        assert!(
+            d.time() < end,
+            "the fight did not end in {seconds} s; alive: {:?}; last events: {:#?}",
+            d.enemies(),
+            d.recent(30)
+        );
+        match d.enemies().first() {
+            Some(&(id, at)) => assert!(d.kill(id, 25.0), "enemy {id:?} at {at} cannot be killed"),
+            None => d.wait(0.5),
+        }
+    }
+}
+
+/// `1_1_jungle` from its start into `1_2`: about a minute and a half of play, 40 s of wall time in
+/// a debug build on top of mounting the install.
+#[test]
+fn the_jungle_is_played_from_its_start_into_the_village_approach() {
+    let _ = ss2_testkit::require_game_data!();
+    let mut d = Driver::start("1_1_jungle").expect("game data");
+    d.wait(3.0);
+    assert!(d.seen("Started@Chapter001"));
+    let start = d.session().feet();
+    d.picture("1_1_a_start", start + Vec3::new(-20.0, 3.0, 20.0));
+
+    // Chapter 1: along the valley, past the two field detectors that bring in the first enemies,
+    // to the shotgun.
+    for name in ["DetectorArea_SimbaPanic", "DetectorArea002"] {
+        let p = d.place(name);
+        d.teleport(Vec3::new(p.x, -1.0, p.z));
+        d.expect(&format!("Activated@{name}"), 3.0);
+    }
+    d.wait(4.0);
+    assert!(!d.enemies().is_empty(), "the first enemies came");
+    fight(&mut d, 60.0, |d| d.seen("SciFisKilled@Chapter001"));
+
+    let shotgun = d.place("SP_Shotgun");
+    d.teleport(shotgun + Vec3::new(2.0, 0.5, 0.0));
+    d.wait(0.5);
+    d.walk_to(shotgun, 0.3, 3.0);
+    d.expect("OnePicked@SP_Shotgun", 2.0);
+
+    // Chapter 2: on foot through the door, over the hill.
+    let gate = d.place("DetectorArea003");
+    d.teleport(Vec3::new(gate.x + 6.0, -0.5, gate.z - 9.0));
+    d.wait(0.5);
+    d.picture("1_1_b_door", gate + Vec3::Y * 2.0);
+    assert!(
+        d.walk_to(Vec3::new(gate.x, gate.y, gate.z + 3.0), 1.0, 10.0),
+        "the door lets the player through"
+    );
+    d.expect("Started@Chapter002", 3.0);
+    d.wait(2.0);
+    let hill = d.place("Chapter002_Trigger_Field");
+    d.teleport(Vec3::new(hill.x, 17.5, hill.z));
+    d.expect("Started@Chapter003", 5.0);
+
+    // Chapter 3: two dropships come and unload; the monkey's mouth is still shut.
+    d.expect("DropshipOnPosition@Chapter003", 30.0);
+    d.expect("DropshipOnPosition_02@Chapter003", 30.0);
+    d.wait(2.0);
+    d.teleport(Vec3::new(-65.6, 3.6, 287.4));
+    d.wait(0.5);
+    let mouth = d.place("DetectorArea004_End");
+    d.picture("1_1_c_mouth_shut", mouth);
+    d.walk_to(Vec3::new(-67.0, 0.0, 297.0), 0.5, 4.0);
+    assert!(
+        d.session().feet().z < 294.0,
+        "the door in the mouth holds the player out, at {}",
+        d.session().feet()
+    );
+    d.teleport(Vec3::new(-50.0, -4.0, 255.0));
+    d.picture("1_1_d_dropship_fight", Vec3::new(-40.0, 0.0, 263.0));
+    fight(&mut d, 120.0, |d| d.seen("Finished@Chapter003"));
+    // T09-027a: the chapter waits for all three spawners of the dropships' group, not the first.
+    for spawner in [
+        "SciFi_Commander",
+        "SciFi_Multispawner",
+        "SciFi_Multispawner02",
+    ] {
+        assert!(
+            d.seen(&format!("AllKilled@{spawner}")),
+            "chapter 3 finished before {spawner}'s soldiers were dead"
+        );
+    }
+
+    // Chapter 4: the door breaks, the barbarian comes out; up the ramp and into the mouth.
+    d.expect("Started@Chapter004", 10.0);
+    d.wait(4.0);
+    d.teleport(Vec3::new(-65.6, 3.6, 287.4));
+    d.wait(0.5);
+    d.picture("1_1_e_mouth_open", mouth);
+    for (x, z) in [
+        (-68.6, 289.1),
+        (-66.6, 291.1),
+        (-67.0, 294.5),
+        (-68.6, 302.0),
+    ] {
+        // The barbarian may stand in the way: shots are not needed to pass him, a second try is.
+        if !d.seen("StartNextLevelLink@ChapterControl") {
+            d.walk_to(Vec3::new(x, 0.0, z), 0.6, 6.0);
+        }
+    }
+    d.expect("StartNextLevelLink@ChapterControl", 3.0);
+    let unsupported = d.unsupported();
+    for action in ["macDestroyOnePhase", "macSetHealth"] {
+        assert!(!unsupported.contains(action), "{unsupported}");
+    }
+
+    // The next level loads and the player keeps what it carried.
+    let health = d.session().health();
+    assert!(
+        d.run_until(10.0, |d| d.playing().is_none()),
+        "the level never changed"
+    );
+    d.until_loaded();
+    let playing = d.playing().expect("playing");
+    // The world that loaded is the one whose exit leads on to `1_3` (`RIVERDANCE` by name).
+    assert!(
+        playing.session.gameplay().player_starts().iter().any(|s| s
+            .next_level
+            .as_deref()
+            .is_some_and(|n| n.contains("1_3_Village"))),
+        "not 1_2 but {}",
+        playing.name
+    );
+    let weapons = playing.weapons.as_ref().expect("an inventory");
+    assert!(weapons.owned().contains(MINIGUN), "the minigun is carried");
+    assert!(
+        weapons.owned().contains(2),
+        "the shotgun picked up is carried"
+    );
+    assert!(weapons.ammo().count(AmmoKind::Bullets) > 0);
+    assert!(playing.session.health() >= health.min(100.0));
+    d.wait(3.0);
+    let ahead = d.session().feet() + d.session().camera().forward() * 20.0;
+    d.picture("1_2_a_start", ahead);
+}

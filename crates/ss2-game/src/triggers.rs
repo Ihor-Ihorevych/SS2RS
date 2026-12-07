@@ -371,8 +371,7 @@ impl TriggerArea {
 }
 
 /// A detector with no recorded primitive (module docs on [`TriggerArea::radius`]): the provisional
-/// constant, matching the magnitude of this crate's other stand-in trigger radii
-/// (`crate::entities::LEVEL_EXIT_RADIUS`).
+/// constant.
 pub const DEFAULT_TRIGGER_RADIUS: f32 = 1.5;
 
 impl TriggerArea {
