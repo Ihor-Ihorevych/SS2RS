@@ -40,7 +40,7 @@ use crate::damage::{Damage, Dealer, KillCredit};
 use crate::debug_viz::ImpactMarks;
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
 use crate::enemy_bullets::{self, BulletShot, DrawnPairs, PlayerBody, RayContext, RayEnd};
-use crate::entities::{GameplayError, GameplayWorld};
+use crate::entities::{EffectEvent, GameplayError, GameplayWorld};
 use crate::flames::Flames;
 use crate::freefly::{FreeFlyCamera, FreeFlyConfig, FreeFlyInput};
 use crate::hitscan::{ScatterLcg, ScatterRng};
@@ -1840,6 +1840,20 @@ impl PlaySession {
             &mut all_targets,
         )?;
         drop(all_targets);
+        // T09-015h: everything the beam met, and its miss effect when that is nothing.
+        for tick in &outcome.beams {
+            for hit in &tick.hits {
+                self.touched(weapon_contact::BEAM_EVENT, hit.touched(tick.direction));
+            }
+            if let (Some(point), Some(effect)) = (tick.miss_point(), &tick.miss_effect) {
+                self.gameplay.queue_effect(EffectEvent {
+                    effect: effect.clone(),
+                    position: point,
+                    rotation: tick.miss_rotation(),
+                    stretch: 1.0,
+                });
+            }
+        }
         // T09-015g: what the saw's middle ray met, for the effect and the sound of its surface
         // (while the colliders are still those the cut saw).
         for hit in outcome.cuts.iter().filter_map(SawCut::middle) {
@@ -1868,6 +1882,10 @@ impl PlaySession {
         // a miss's own end point too is a simplification (module docs), not a limitation of the
         // marker itself.
         for hit in &outcome.hitscan {
+            self.impact_marks.record(hit.point);
+        }
+        // T09-015h: a mark where each thing the beam met was met.
+        for hit in outcome.beams.iter().flat_map(|b| &b.hits) {
             self.impact_marks.record(hit.point);
         }
         // T09-015g: each cut shakes the view.

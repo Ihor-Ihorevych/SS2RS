@@ -2652,3 +2652,101 @@ fn a_session_nobody_watches_does_not_grow() {
     assert_eq!(s.projectiles().len(), 0);
     assert_eq!(s.take_combat_fx().len(), MAX_QUEUED);
 }
+
+/// T09-015h end to end on the retail weapon files: the held trigger drives the beam gun's own
+/// machine ([`PlayerWeapons`]), every damage tick goes through [`PlaySession::fire_weapon_shot`]:
+/// a puppet ahead loses fourteen points a tick, plasma drains ten a second and once more on
+/// release, and a beam into the open queues its miss effect.
+#[test]
+fn a_held_beam_gun_burns_the_enemy_ahead_and_spends_plasma() {
+    use crate::weapon_data::{AmmoKind, WeaponDataCache};
+    use crate::weapon_state::WeaponEvent;
+    use crate::weapon_switch::{AutoChangeWeapon, InventoryEvent, PlayerWeapons, starting_weapons};
+
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+
+    let mut s = session();
+    run(&mut s, &PlayInput::default(), 0.5);
+    let eye = s.camera().position;
+    let report = s
+        .gameplay
+        .spawn_records(&[target_record(eye + s.camera().forward() * 4.0, 1000)]);
+    let id = report.entities[0].1.expect("the puppet spawned");
+    s.physics.set_dynamic(s.gameplay.colliders());
+    s.gameplay.puppet_mut(id).unwrap().params_path = Some("p/target.ep".into());
+    let health = |s: &PlaySession| s.gameplay.puppet(id).map_or(0.0, |p| p.health);
+
+    let mut cache = WeaponDataCache::new(false);
+    let mut weapons = PlayerWeapons::new(
+        starting_weapons(false),
+        AutoChangeWeapon::Off,
+        15,
+        &mut cache,
+        &vfs,
+    );
+    weapons.ammo_mut().add(AmmoKind::Plasma, 100);
+    let mut events = Vec::new();
+    let mut hold = |s: &mut PlaySession, weapons: &mut PlayerWeapons, seconds: f32, held: bool| {
+        let mut ticks = 0u32;
+        for _ in 0..(seconds / DT).round() as u32 {
+            for event in weapons.step(DT, held, &mut cache, &vfs) {
+                if let InventoryEvent::Weapon { weapon, event } = event {
+                    if let WeaponEvent::Fired { count, fire_power } = event {
+                        let before = health(s);
+                        s.fire_weapon_shot(weapon, fire_power, count, false, &vfs, &mut [])
+                            .expect("the beam ticks");
+                        if before > 0.0 && health(s) > 0.0 {
+                            assert_eq!(before - health(s), 14.0 * count as f32);
+                        }
+                        ticks += count;
+                    }
+                    events.push(event);
+                }
+            }
+        }
+        ticks
+    };
+
+    // 0.25 s of spin-up, then about a second of beam.
+    assert_eq!(hold(&mut s, &mut weapons, 0.2, true), 0, "spinning up");
+    assert_eq!(health(&s), 1000.0);
+    let ticks = hold(&mut s, &mut weapons, 1.05, true);
+    assert!((14..=21).contains(&ticks), "{ticks} ticks in a second");
+    assert_eq!(health(&s), 1000.0 - 14.0 * ticks as f32);
+    let spent = 100 - weapons.ammo().count(AmmoKind::Plasma);
+    assert!((7..=10).contains(&spent), "{spent} plasma in a second");
+    // Each tick meets the target and, through it, the room's wall.
+    let touches = s.take_weapon_contacts();
+    let on_target = touches
+        .iter()
+        .filter(|t| matches!(t.impact.surface, crate::combat_fx::Surface::Puppet(_)))
+        .count();
+    assert_eq!(on_target, ticks as usize);
+    assert_eq!(touches.len(), 2 * ticks as usize);
+    assert!(touches.iter().all(|t| t.event == "BeamHit"));
+    assert!(
+        s.gameplay.take_effect_events().is_empty(),
+        "no miss effect on a hit"
+    );
+
+    let before = weapons.ammo().count(AmmoKind::Plasma);
+    assert_eq!(hold(&mut s, &mut weapons, 0.5, false), 0);
+    assert_eq!(weapons.ammo().count(AmmoKind::Plasma), before - 1);
+    assert!(events.contains(&WeaponEvent::BeamStarted));
+    assert!(events.contains(&WeaponEvent::BeamStopped { released: true }));
+
+    // Straight up out of the open room: nothing to meet, the effect plays at the range.
+    s.look_at(s.camera().position + Vec3::new(0.0, 1.0, -0.001));
+    let outcome = s
+        .fire_weapon_shot(15, 0.0, 1, false, &vfs, &mut [])
+        .expect("the beam ticks");
+    let tick = &outcome.beams[0];
+    assert!(tick.hits.is_empty(), "{tick:?}");
+    assert_eq!(tick.length, 100.0);
+    let effects = s.gameplay.take_effect_events();
+    assert_eq!(effects.len(), 1);
+    assert!(effects[0].effect.ends_with("Beam_NoHit.pfx"));
+    let end = s.camera().position + s.camera().forward() * 100.0;
+    assert!((effects[0].position - end).length() < 0.01, "{end}");
+}

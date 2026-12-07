@@ -439,6 +439,12 @@ pub trait DamageTarget {
     fn is_enemy_of_player(&self) -> bool {
         true
     }
+    /// Whether the beam gun's beam ends at this target instead of going through it
+    /// (`GetPiercingProjectileResilience` below 0, [`crate::beam_gun`]). Puppets are gone
+    /// through.
+    fn stops_beam(&self) -> bool {
+        false
+    }
     /// Apply `hit`. A simplification of the original, which calls `InflictDamage` twice for a hit
     /// that is both the direct hit and within area-damage range — [`apply_explosion`] instead sums
     /// the two into one call. Returns whether this hit was fatal, for a caller that wants kill

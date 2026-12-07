@@ -30,6 +30,7 @@ fn data(
             reload_anim_duration: 0.0,
             reload_duration_override: 0.0,
             discrete_power: false,
+            beam: None,
         },
         ammo_kind,
         ammo_cap: cap,
