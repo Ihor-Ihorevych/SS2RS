@@ -25,6 +25,7 @@ use crate::viewmodel::ViewModel;
 
 pub(crate) mod crumbs;
 pub(crate) mod layered;
+pub(crate) mod water;
 
 /// The depth buffer's format.
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -231,6 +232,8 @@ pub(crate) struct WorldGpu {
     crumbs: crumbs::CrumbsGpu,
     /// The layered ground (RFC 0013 amendment 15, T04-065), drawn after the static batches.
     layered: layered::LayeredGpu,
+    /// The water surfaces (RFC 0013 amendment 16, T04-066), drawn after the opaque world.
+    water: water::WaterGpu,
     /// The particles of the viewmodel pass, in its own camera space ([`WorldGpu::set_viewmodel_particles`], T04-050).
     viewmodel_particles: ParticlesGpu,
 }
@@ -523,6 +526,7 @@ impl WorldGpu {
             .create_view(&wgpu::TextureViewDescriptor::default());
         let crumbs = crumbs::CrumbsGpu::new(device, format, &camera_layout, &material_layout);
         let layered = layered::LayeredGpu::new(device, format, &camera_layout);
+        let water = water::WaterGpu::new(device, format, &camera_layout);
         Self {
             pipeline,
             sky_pipeline,
@@ -559,6 +563,7 @@ impl WorldGpu {
             particles: ParticlesGpu::new(device, format),
             crumbs,
             layered,
+            water,
             viewmodel_particles: ParticlesGpu::new(device, format),
         }
     }
@@ -589,6 +594,7 @@ impl WorldGpu {
         self.viewmodel_particles.clear();
         self.crumbs.clear();
         self.layered.clear();
+        self.water.clear();
         self.generation += 1;
     }
 
@@ -1375,6 +1381,9 @@ impl WorldGpu {
                 pass.draw_indexed(0..mesh.index_count, 0, 0..1);
             }
         }
+        // Water after the opaque geometry, which shows through it (T04-066).
+        pass.set_bind_group(0, &self.camera_group, &[]);
+        self.water.encode(&mut pass, &self.meshes);
         // The blended particles after the opaque geometry, depth-tested against it (T04-013).
         self.particles.encode(&mut pass);
         // After the world's own geometry (static and skinned), so depth-tested debug lines are hidden
