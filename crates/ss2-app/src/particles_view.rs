@@ -28,6 +28,7 @@ use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::scene::LevelScene;
 
 use crate::combat_particles::{CombatParticles, Fight, Play};
+use crate::projectile_render::GlowRun;
 
 /// Effect files read so far, by lower-case path (`None`: it could not be read).
 pub(crate) type EffectFiles = BTreeMap<String, Option<Arc<Effect>>>;
@@ -56,6 +57,8 @@ pub(crate) struct LevelParticles {
     textures_for: Option<u64>,
     frame: ParticleFrame<u32>,
     gpu: ParticleFrame<TextureHandle>,
+    /// The blended parts of the projectiles' bodies this frame (T04-056), drawn after the particles.
+    bodies: Vec<GlowRun>,
 }
 
 impl LevelParticles {
@@ -105,7 +108,13 @@ impl LevelParticles {
             textures_for: None,
             frame: ParticleFrame::default(),
             gpu: ParticleFrame::default(),
+            bodies: Vec::new(),
         }
+    }
+
+    /// The blended triangles of this frame's projectile bodies; they replace the last frame's.
+    pub(crate) fn set_bodies(&mut self, bodies: Vec<GlowRun>) {
+        self.bodies = bodies;
     }
 
     /// Read what the fights of `scene`, whose enemies `gameplay` spawned, can need ([`CombatParticles::load`]).
@@ -230,6 +239,15 @@ impl LevelParticles {
                 texture,
                 blend: b.blend,
                 vertices: b.vertices.clone(),
+            });
+        }
+        for run in &self.bodies {
+            let start = self.gpu.vertices.len() as u32;
+            self.gpu.vertices.extend_from_slice(&run.vertices);
+            self.gpu.batches.push(ParticleBatch {
+                texture: run.texture,
+                blend: run.blend,
+                vertices: start..self.gpu.vertices.len() as u32,
             });
         }
         if let Err(e) = renderer.set_particles(&self.gpu) {

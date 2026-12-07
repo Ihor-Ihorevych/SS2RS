@@ -52,12 +52,15 @@ use crate::game_sound::{AppAudio, LevelAudio};
 use crate::hud_view::{self, HudView};
 use crate::input::{WizardKeys, nav_for_button, nav_for_key};
 use crate::item_render::{self, ItemDraws, ItemModelCache};
-use crate::level_session::{SKY, WorldUpload, pose_attachments, pose_skinned, upload};
+use crate::level_session::{
+    SKY, WorldUpload, pose_attachments, pose_skinned, send_static_world, upload,
+};
 use crate::mover_render;
 use crate::muzzle::{Muzzle, ViewModelSlots};
 use crate::particles_view::LevelParticles;
 use crate::play::{Levels, Loading, draw_hud};
 use crate::play_input::PlayControls;
+use crate::projectile_render::{Bodies, ProjectileModels};
 use crate::puppet_render::{self, PuppetDraws, PuppetModelCache};
 use crate::script_anim::ScriptDraw;
 use crate::state::{AppState, Effects, Scene};
@@ -184,6 +187,10 @@ struct Playing {
     /// The level's particle effects (T04-013, `particles_view`): its effect entities, stepped and drawn every frame
     /// from the gameplay state; `None` without game data.
     particles: Option<LevelParticles>,
+    /// The bodies of the projectiles in flight (T04-056).
+    projectile_models: ProjectileModels,
+    /// Whether the last world sent had projectile bodies in it, so that it is sent again when they are gone.
+    bodies_sent: bool,
     /// What the weapon's shots show at its muzzle (T04-050).
     muzzle: Muzzle,
     /// The `animation_time` the particles were last stepped to.
@@ -348,17 +355,17 @@ struct App {
     debug_shots: bool,
 }
 
-/// The debug marks of shots (T09-039): a yellow cross on every live projectile, which stays until the projectiles'
-/// models are drawn (T04-056), and, only when `switched_on` (T04-060), a red cross drawn over everything where each
-/// shot hit or burst.
+/// The debug marks of shots (T09-039), drawn only when `switched_on` (T04-060): a yellow cross on every live
+/// projectile (their models are drawn without it, T04-056) and a red cross drawn over everything where each shot hit
+/// or burst.
 fn draw_shot_marks(
     debug: &mut DebugDraw,
     projectiles: &ProjectileWorld,
     impacts: &ImpactMarks,
     switched_on: bool,
 ) {
-    debug_viz::draw_projectiles(debug, projectiles, DebugColor::YELLOW);
     if switched_on {
+        debug_viz::draw_projectiles(debug, projectiles, DebugColor::YELLOW);
         impacts.draw(debug, DebugColor::RED);
     }
 }
@@ -663,6 +670,8 @@ impl App {
             hud_state: HudState::default(),
             exit_hold: None,
             particles,
+            projectile_models: ProjectileModels::default(),
+            bodies_sent: false,
             muzzle: Muzzle::default(),
             particles_clock: 0.0,
         })));
@@ -1435,16 +1444,40 @@ impl App {
                     &playing.puppet_cache,
                     playing.animation_time as f32,
                 );
+                // T04-056: the projectiles' bodies, their solid parts with the world too.
+                let bodies = match (self.renderer.as_mut(), self.levels.vfs()) {
+                    (Some(renderer), Some(vfs)) => playing.projectile_models.draw(
+                        renderer,
+                        vfs,
+                        playing.session.projectiles().views(),
+                    ),
+                    _ => Bodies::default(),
+                };
+                let bodies_gone = playing.bodies_sent && bodies.batches.is_empty();
+                playing.bodies_sent = !bodies.batches.is_empty();
                 // T07-055: a door with no animated build draws as a static batch too (same
                 // `extra` list the items and held weapons already ride on).
-                let extra = if held.is_empty() && playing.door_batches.is_empty() {
+                let extra = if held.is_empty()
+                    && playing.door_batches.is_empty()
+                    && bodies.batches.is_empty()
+                {
                     std::borrow::Cow::Borrowed(playing.item_batches.as_slice())
                 } else {
                     let mut all = playing.item_batches.clone();
                     all.extend(playing.door_batches.iter().cloned());
                     all.extend(held);
+                    all.extend(bodies.batches);
                     std::borrow::Cow::Owned(all)
                 };
+                // With nothing left to add, `pose_attachments` sends nothing: take the last bodies away.
+                if bodies_gone
+                    && extra.is_empty()
+                    && let Some(renderer) = self.renderer.as_mut()
+                    && let Some(world) = &playing.world
+                    && let Err(e) = send_static_world(renderer, world)
+                {
+                    tracing::warn!(error = %e, "world not sent again");
+                }
                 if let Some(renderer) = self.renderer.as_mut()
                     && let Some(world) = &playing.world
                     && let Err(e) = pose_attachments(
@@ -1663,6 +1696,7 @@ impl App {
                         particles.fight(fight, vfs);
                     }
                     particles.update(playing.session.gameplay_mut(), dt, camera.position);
+                    particles.set_bodies(bodies.glow);
                     if let Some(renderer) = self.renderer.as_mut() {
                         particles.draw(renderer, self.levels.vfs(), &camera);
                     }

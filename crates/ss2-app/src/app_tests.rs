@@ -352,6 +352,16 @@ fn firing_records_a_projectile_marker_and_its_impact_mark_fades_then_expires() {
         session(&a).impact_marks().is_empty(),
         "a rocket still flying is not an impact"
     );
+    // T04-056: its model is drawn, so the cross of a flying projectile is behind the switch too.
+    let lines = |a: &App| match &a.phase {
+        Some(Phase::Playing(p)) => p.debug_draw.lines().len(),
+        _ => panic!("not playing"),
+    };
+    assert_eq!(lines(&a), 0, "no cross on the rocket without --debug-shots");
+    a.debug_shots = true;
+    run_script(&mut a, [ScriptStep::Frame]);
+    assert_eq!(lines(&a), 3, "--debug-shots marks it");
+    a.debug_shots = false;
 
     run_script(
         &mut a,
