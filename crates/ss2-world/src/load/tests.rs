@@ -2268,3 +2268,27 @@ fn the_marked_corner_of_a_game_face_lands_where_the_convention_puts_it() {
         "the mark stays at texel (0, 0)"
     );
 }
+
+/// Glass refracts; so does water, which keeps its own look.
+#[test]
+fn a_refracting_preset_is_glass_unless_it_is_water() {
+    let config = |args_class: &str| ss2_format_mtr::ShaderConfig {
+        shader: ss2_format_mtr::ShaderClass::Refraction,
+        platform_mask: 3,
+        args_class: args_class.to_owned(),
+        common: Vec::new(),
+        params: Vec::new(),
+        modifiers: Vec::new(),
+    };
+    let preset = |classes: &[&str]| ss2_format_mtr::Material {
+        id: 1,
+        configs: classes.iter().map(|c| config(c)).collect(),
+        physical: ss2_format_mtr::PhysicalMaterial::None,
+    };
+    assert!(is_glass(&preset(&["CRefractionShaderArgs"])));
+    assert!(!is_glass(&preset(&[
+        "CRefractionShaderArgs",
+        "CWaterShaderArgs"
+    ])));
+    assert!(!is_glass(&preset(&["CShadeShaderArgs"])));
+}
