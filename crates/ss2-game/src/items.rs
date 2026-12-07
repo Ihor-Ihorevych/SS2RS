@@ -89,6 +89,9 @@ pub const STANDARD_ITEM_HULL: Hull = Hull {
 /// (each takes a third off).
 const NEAREST_STEPS: usize = 32;
 
+/// The serious bomb's weapon index.
+const SERIOUS_BOMB: u16 = 11;
+
 /// `item-classes.md` section 5 rule 7: an ammunition pickup's own score.
 const AMMO_SCORE: u32 = 5;
 /// Rule 7: a power-up's own score.
@@ -224,7 +227,8 @@ pub enum ItemEffect {
 #[must_use]
 pub fn effect_for_class(name: &str) -> Option<ItemEffect> {
     use AmmoKind::{
-        Bullets, Grenades, HandGrenades, Klodovik, Plasma, Rockets, Shells, SniperBullets,
+        Bullets, CannonBalls, Grenades, HandGrenades, Klodovik, Plasma, Rockets, SeriousBombs,
+        Shells, SniperBullets,
     };
     use ItemEffect::{Ammo, Armor, Health, Key, Life, PowerUp, Treasure, Weapon};
     use PowerUpIndex::{Damage, Invisibility, Invulnerability, Jump, Score, Speed, Strength};
@@ -321,6 +325,14 @@ pub fn effect_for_class(name: &str) -> Option<ItemEffect> {
             kind: Klodovik,
             amount: 1,
         },
+        "SBulletsItemEntity" => Ammo {
+            kind: Bullets,
+            amount: 100,
+        },
+        "SCannonBallsItemEntity" => Ammo {
+            kind: CannonBalls,
+            amount: 4,
+        },
         // Weapon pickups (`item-classes-ammo-weapons.md` section 4 / `weapon-pickups.md`).
         "SAutoShotgunItemEntity" => Weapon {
             index: 2,
@@ -360,6 +372,16 @@ pub fn effect_for_class(name: &str) -> Option<ItemEffect> {
         "SKlodovikGunItemEntity" => Weapon {
             index: 9,
             ammo_kind: Some(Klodovik),
+            ammo_amount: 1,
+        },
+        "SCannonItemEntity" => Weapon {
+            index: 10,
+            ammo_kind: Some(CannonBalls),
+            ammo_amount: 4,
+        },
+        "SSeriousBombItemEntity" => Weapon {
+            index: SERIOUS_BOMB,
+            ammo_kind: Some(SeriousBombs),
             ammo_amount: 1,
         },
         "SSniperItemEntity" => Weapon {
@@ -498,7 +520,8 @@ pub fn try_apply(
             ammo_amount,
         } => {
             let weapons = weapons?;
-            if weapons.owned().contains(index) {
+            // The serious bomb's `IsNeeded` asks only about its ammunition, owned or not.
+            if index == SERIOUS_BOMB || weapons.owned().contains(index) {
                 // `IsNeeded` once already owned: only while its own ammunition is below the cap
                 // (`weapon-pickups.md` section 4); a weapon with no ammunition kind is then never
                 // needed a second time.

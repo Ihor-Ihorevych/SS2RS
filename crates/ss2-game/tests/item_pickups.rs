@@ -409,8 +409,8 @@ fn every_item_of_the_campaign_comes_to_rest_where_a_standing_player_takes_it() {
         .iter()
         .filter(|((origin, _), _)| *origin == "placed")
         .fold((0, 0), |sum, (_, c)| (sum.0 + c.items, sum.1 + c.settled));
-    assert_eq!(placed, (221, 220), "placed items, taken at rest");
-    assert_eq!((total.items, total.settled), (1500, 1490));
+    assert_eq!(placed, (240, 238), "placed items, taken at rest");
+    assert_eq!((total.items, total.settled), (1652, 1636));
     let mut left: BTreeMap<&str, usize> = BTreeMap::new();
     for u in &unreached {
         *left.entry(u.split(' ').next().unwrap()).or_default() += 1;
@@ -419,16 +419,20 @@ fn every_item_of_the_campaign_comes_to_rest_where_a_standing_player_takes_it() {
 }
 
 /// The items no standing player takes, by level.
-const OUT_OF_REACH: [(&str, usize); 5] = [
+const OUT_OF_REACH: [(&str, usize); 7] = [
+    // A weapon without gravity, 3.1 m over the floor.
+    ("1_2_approachingvillage", 1),
     // On what is left of a broken television, which cannot be hurt: 2.3 m over the floor, so a
     // hop takes it.
     ("1_6_inside_temple", 1),
     // No gravity, 5.3 m over the floor.
-    ("3_3_chaolin_chambers", 6),
+    ("3_3_chaolin_chambers", 10),
     // No gravity, 11.8 m over the floor.
     ("5_1_village", 1),
     // No collision under it: it keeps its place.
     ("5_6_skyislands", 1),
+    // A spawner's weapon left on a moving thing, 2.9 m over the floor.
+    ("6_1_compound", 1),
     // No gravity, over nothing.
     ("7_2_city_part_ii", 1),
 ];
