@@ -19,7 +19,7 @@ use super::{PLAYER_TARGET, PlayInput, PlaySession};
 use crate::aim;
 use crate::damage::{Damage, Dealer};
 use crate::enemy_bullets::{self, DrawnPairs, RayContext, RayEnd};
-use crate::entities::{USAGE_DISTANCE, player_entity_id};
+use crate::entities::{BarrierMover, USAGE_DISTANCE, player_entity_id};
 use crate::hitscan::ScatterRng;
 use crate::projectile::{DamageHit, ProjectileSpawn, TargetId};
 use crate::rides::{Mobility, RideKind, SEAT_NO_EXIT, SEAT_PLAYER_DAMAGED};
@@ -248,9 +248,9 @@ impl PlaySession {
                 along
             },
         );
-        let before = drive.body.position;
+        let fields = self.gameplay.barrier_set();
         drive.body.step(
-            &self.physics,
+            &fields.around(&self.physics, BarrierMover::Player),
             &config,
             self.scene.gravity,
             &WalkInput {
@@ -260,12 +260,6 @@ impl PlaySession {
                 ..WalkInput::default()
             },
             dt,
-        );
-        drive.body.position = self.gameplay.constrain_player(
-            before,
-            drive.body.position,
-            config.radius,
-            config.height,
         );
     }
 
