@@ -22,8 +22,11 @@
 //! no bone sits on the model's origin; one that names a bone its skeleton does not have is not made, as in the
 //! original.
 //!
+//! **A slot's stretch carries down** (T04-061): the slots inside a stretched held model are as far from it as the
+//! stretched model shows them.
+//!
 //! **Not exact**: an attached model is placed at *its own* rest pose (a held gun that has an
-//! animation of its own is not animated) and without the slot's stretch. Everything here is in **model space**: the
+//! animation of its own is not animated). Everything here is in **model space**: the
 //! puppet's stretch comes in with the matrix a placement is taken through
 //! ([`crate::entities::PuppetRuntime::world_from_model`], T09-147).
 
@@ -84,7 +87,7 @@ struct Slot {
     name: String,
     /// The bone it hangs on (index into the skeleton), `None`: the model's origin.
     bone: Option<usize>,
-    /// The slot's offset from its bone.
+    /// The slot's offset from its bone and the stretch of what fills it ([`AttachmentChild::local_matrix`]).
     offset: Mat4,
     /// The model that fills it, with its own slots.
     held: Option<Box<AttachmentRig>>,
@@ -141,23 +144,19 @@ fn slot_bone(child: &AttachmentChild, skeleton: Option<&SkeletonData>) -> Option
     }
 }
 
-/// The slot's offset from what it sits on.
-fn slot_offset(child: &AttachmentChild) -> Mat4 {
-    Mat4::from_rotation_translation(child.rotation, child.translation)
-}
-
-/// Where `child`, a slot of `model`, is in the model's own space with its skeleton at rest; `None` when the slot
+/// Where `child`, a slot of `model`, is in the model's own space with its skeleton at rest, with the stretch of what
+/// fills it (the matrix to draw the held model with); `None` when the slot
 /// does not exist (it names a bone that is not there). For a caller that holds the child itself, where several
 /// slots share a name (an item's wrapper model).
 #[must_use]
 pub fn slot_at_rest(vfs: &dyn Vfs, model: &Model, child: &AttachmentChild) -> Option<Mat4> {
     let skeleton = model_skeleton(vfs, model);
     let Some(bone) = slot_bone(child, skeleton.as_ref())? else {
-        return Some(slot_offset(child));
+        return Some(child.local_matrix());
     };
     let skeleton = skeleton?;
     let rest = skeleton.model_transforms(&skeleton.rest_pose()).ok()?;
-    Some(*rest.get(bone)? * slot_offset(child))
+    Some(*rest.get(bone)? * child.local_matrix())
 }
 
 impl AttachmentRig {
@@ -180,7 +179,7 @@ impl AttachmentRig {
             .map(|(c, bone)| Slot {
                 name: c.name.clone(),
                 bone,
-                offset: slot_offset(c),
+                offset: c.local_matrix(),
                 held: match &c.model {
                     AttachedModel::External(path) if depth < MAX_DEPTH => VfsPath::new(path)
                         .ok()

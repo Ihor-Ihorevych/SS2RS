@@ -17,7 +17,8 @@
 //! (`hidden: false`) attachment child naming the real prop `.mdl` (e.g. `Health/Large.mdl`,
 //! `docs/re/mdl.md`'s "Attachment children"). [`resolve_prop_model`] reads the wrapper, finds
 //! that child, and [`load_and_upload`] loads *it* instead — where the child's slot is on its bone
-//! of the wrapper's skeleton becomes [`ItemModel::local_offset`], applied on top
+//! of the wrapper's skeleton, with the slot's stretch (T04-061: a weapon pickup's prop is its held model made up
+//! to five times larger), becomes [`ItemModel::local_offset`], applied on top
 //! of the item's own world placement so the prop sits exactly where the wrapper's skeleton would
 //! have put it. A wrapper whose own `.mdl` *does* have a mesh (none observed in the retail data,
 //! but not excluded) is tried directly first, with an identity offset, before falling back to the

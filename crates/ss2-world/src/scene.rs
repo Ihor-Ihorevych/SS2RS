@@ -296,11 +296,25 @@ pub struct Attachment {
     pub bone: usize,
     /// The slot's placement relative to the bone.
     pub offset: BoneTransform,
+    /// The stretch of the held model (T04-061); (1, 1, 1) when it is as its file has it.
+    pub stretch: Vec3,
     /// The model held in the slot, drawn as static world batches; `None`: an empty slot (the data's majority,
     /// `mdl.md`).
     pub model: Option<ModelData>,
     /// Whether the slot starts hidden: a hidden attachment is not drawn (most do in the retail data, `mdl.md`).
     pub hidden: bool,
+}
+
+impl Attachment {
+    /// The held model's matrix relative to the bone: [`Self::offset`], then [`Self::stretch`].
+    #[must_use]
+    pub fn local_matrix(&self) -> Mat4 {
+        Mat4::from_scale_rotation_translation(
+            self.stretch,
+            self.offset.rotation,
+            self.offset.translation,
+        )
+    }
 }
 
 /// An animated model that skinned instances place (RFC 0013 amendment 8): a skeleton, skinned parts and animations
@@ -903,6 +917,12 @@ impl LevelScene {
                         a.name, a.offset
                     ));
                 }
+                if !a.stretch.is_finite() || a.stretch.abs().min_element() == 0.0 {
+                    return bad(format!(
+                        "{what} attachment {j} ({}) has a bad stretch {:?}",
+                        a.name, a.stretch
+                    ));
+                }
                 if let Some(held) = &a.model {
                     for (k, part) in held.parts.iter().enumerate() {
                         if let Err(e) = part.mesh.validate() {
@@ -1287,6 +1307,7 @@ pub fn test_skinned_bar_with_attachment() -> SkinnedModelData {
         name: "Muzzle".to_string(),
         bone: 1, // "Tip"
         offset: BoneTransform::new(Quat::IDENTITY, Vec3::new(0.0, 0.5, 0.0)),
+        stretch: Vec3::ONE,
         model: Some(ModelData {
             name: "test attachment cube".to_string(),
             parts: vec![ModelPart {
