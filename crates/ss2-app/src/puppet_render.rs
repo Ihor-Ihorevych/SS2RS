@@ -50,7 +50,8 @@
 //!
 //! **Death and the corpse**: a dead puppet is destroyed and dropped from the AI/damage rosters at
 //! once (`ss2_game::entities::GameplayWorld::sync_deaths`'s own docs: "gameplay death stays
-//! immediate"), but its draw does not vanish with it — [`rebuild`] also draws every
+//! immediate"). One that bursts apart leaves only its explosion (T09-190); for any other the
+//! draw does not vanish with it — [`rebuild`] also draws every
 //! `ss2_game::entities::GameplayWorld::corpses` entry, each playing the death clip once (anchored
 //! so it starts exactly at the puppet's own moment of death, however many frames ago `rebuild`
 //! itself runs) and then holding its last frame for the rest of `GameplayWorld::tick_corpses`'s
@@ -636,16 +637,11 @@ pub(crate) fn rebuild(
         let first = draws.len();
         let parts = push_draws(&mut draws, model, corpse.world_from_model());
         // The death clip's own `start` is anchored on how long ago this corpse actually died
-        // (`Corpse::remaining`'s own docs), not on `time` itself — `rebuild` may run a frame or
+        // (`Corpse::age`), not on `time` itself — `rebuild` may run a frame or
         // two after the death tick that created it (the same tuple-changed trigger that brings a
         // corpse into this loop in the first place), and a death clip that started late would
         // visibly jump instead of playing from its own beginning.
-        let elapsed_since_death =
-            (ss2_game::entities::CORPSE_CLEANUP_SECONDS - corpse.remaining()).max(0.0);
-        let player = match resolve_clip(&model.skinned, AnimIntent::Death) {
-            Some(clip) => AnimationPlayer::once(clip, time - elapsed_since_death),
-            None => model.skinned.default_player(),
-        };
+        let player = corpse_player(&model.skinned, corpse.clip.as_deref(), time - corpse.age());
         slots.insert(
             corpse.entity,
             Slot {
@@ -695,6 +691,20 @@ pub(crate) fn pose(
         let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
             continue;
         };
+        // T09-190: a corpse sinks into the floor before it is gone.
+        if slot.living_intent.is_none()
+            && let Some(corpse) = world.corpses().find(|c| c.entity == id)
+        {
+            let sunk = corpse.world_from_model();
+            if sunk != slot.transform {
+                for i in 0..slot.parts {
+                    renderer
+                        .set_skinned_transform(slot.first + i, sunk)
+                        .map_err(|e| e.to_string())?;
+                }
+                slot.transform = sunk;
+            }
+        }
         // A walking puppet's model follows it: the AI moves `PuppetRuntime::model_transform`
         // every tick, and without this the draw stayed where the last `rebuild` put it while the
         // real puppet attacked from somewhere else (or from behind a wall).
@@ -790,6 +800,22 @@ pub(crate) fn bone_positions(
         }
     };
     crate::combat_particles::bone_points(slot.transform, palette)
+}
+
+/// What a corpse plays, once and then held: the fall its scheme chose, else a clip named for
+/// death, else nothing new (the first frame of the model's own animation, held still).
+fn corpse_player(skinned: &SkinnedModelData, clip: Option<&str>, start: f32) -> AnimationPlayer {
+    let chosen = clip.and_then(|name| {
+        let index = skinned
+            .animations
+            .iter()
+            .position(|a| a.name.eq_ignore_ascii_case(name))?;
+        u32::try_from(index).ok()
+    });
+    match chosen.or_else(|| resolve_clip(skinned, AnimIntent::Death)) {
+        Some(clip) => AnimationPlayer::once(clip, start),
+        None => AnimationPlayer::held(skinned.default_animation),
+    }
 }
 
 /// Whether `intent` only says how the puppet stands or moves, so the movement clip of its model's

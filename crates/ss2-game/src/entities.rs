@@ -393,16 +393,15 @@ pub const KO_RESTART_GATE_SECONDS: f32 = 0.25;
 /// rather than guessed.
 pub const KNOCK_OUT_GET_UP_SECONDS: f32 = 1.0;
 
-/// How long a dead puppet's corpse stays drawn before its draw is removed (roadmap T09-004,
-/// `docs/re/puppet-entity-classes.md` section 8, "Death and the corpse"; `docs/re/
-/// effects-pipeline.md` "Corpse sink"): the documented default `CCorpseSinkConfig` — a 1.0 s
-/// "steady" period, then a 0.1 s sink delay, then a 0.45 s sink — added together, since nothing
-/// in this engine yet draws the separate sink-into-the-ground effect those last two numbers
-/// animate ([`GameplayWorld::tick_corpses`] just drops the draw once the whole budget is spent,
-/// `puppet-entity-classes.md`'s own "`StartCorpseSinking`... deletes the puppet when done"). A
-/// documented spec value, not a guess — unlike [`KNOCK_OUT_GET_UP_SECONDS`] above, which *is* a
-/// guess for a number the spec itself does not give.
+/// How long a dead puppet's corpse stays after its fall before its draw is removed (roadmap
+/// T09-004, T09-190; `docs/re/puppet-entity-classes.md` section 8; `docs/re/effects-pipeline.md`
+/// "Corpse sink"): the default `CCorpseSinkConfig`, a 1.0 s "steady" period, a 0.1 s sink delay
+/// and [`CORPSE_SINK_SECONDS`] of sinking into the floor. The configurations single puppets name
+/// are not read.
 pub const CORPSE_CLEANUP_SECONDS: f32 = 1.55;
+
+/// The last part of [`CORPSE_CLEANUP_SECONDS`], in which the corpse sinks into the floor.
+pub const CORPSE_SINK_SECONDS: f32 = 0.45;
 
 /// One dead puppet's corpse (roadmap T09-004, module docs on [`CORPSE_CLEANUP_SECONDS`]): just
 /// enough of its own [`PuppetRuntime`] to keep drawing it — position, model transform and `.ep`
@@ -426,23 +425,36 @@ pub struct Corpse {
     /// resolves the same model from it a corpse draws with, one `PuppetModelCache` entry shared
     /// with every living puppet (and every other corpse) that names the same file.
     pub params_path: Option<String>,
+    /// The clip it falls with, from its model's moving-animation scheme (T09-190); `None` for a
+    /// model that has no such transition.
+    pub clip: Option<String>,
+    /// How deep it sinks before it is gone, metres.
+    sink_depth: f32,
+    lifetime: f32,
     remaining: f32,
 }
 
 impl Corpse {
-    /// Seconds left of [`CORPSE_CLEANUP_SECONDS`] before this corpse's draw is dropped
-    /// (`ss2-app`'s own death-clip start time, `puppet_render::rebuild`, anchors itself on
-    /// `CORPSE_CLEANUP_SECONDS - remaining()`: how long ago this corpse actually died).
+    /// Seconds left before this corpse's draw is dropped: the fall, then
+    /// [`CORPSE_CLEANUP_SECONDS`].
     #[must_use]
     pub fn remaining(&self) -> f32 {
         self.remaining
+    }
+
+    /// Seconds since it died: where in [`Self::clip`] it is.
+    #[must_use]
+    pub fn age(&self) -> f32 {
+        self.lifetime - self.remaining
     }
 
     /// Model space to the world, with the stretch: what the corpse is drawn with
     /// ([`PuppetRuntime::world_from_model`]).
     #[must_use]
     pub fn world_from_model(&self) -> Mat4 {
-        crate::puppet_body::world_from_model(self.model_transform, self.stretch)
+        let sunk = (1.0 - self.remaining / CORPSE_SINK_SECONDS).clamp(0.0, 1.0);
+        Mat4::from_translation(Vec3::NEG_Y * (sunk * self.sink_depth))
+            * crate::puppet_body::world_from_model(self.model_transform, self.stretch)
     }
 }
 
@@ -561,6 +573,8 @@ pub struct PuppetRuntime {
     /// [`GameplayWorld::think_ai`] call, which folds it into that tick's own [`Self::anim`]
     /// ([`AnimIntent::Pain`]) and never looks at it again until another hit sets it afresh.
     pain_pulse: bool,
+    /// The way the killing hit pushed it (T09-190), zero for a death without one.
+    death_push: Vec3,
     /// A fixed mount (`STurretCharacterEntity`, [`crate::turret`]): the brain turns the gun, but
     /// the puppet never changes place.
     pub fixed_mount: bool,
@@ -675,6 +689,12 @@ impl PuppetRuntime {
     #[must_use]
     pub fn walks_on_ground(&self) -> bool {
         self.legged && !self.fixed_mount && self.medium() != Medium::Air
+    }
+
+    /// Whether the damage it has taken bursts it apart when it dies (`DoDying`'s test).
+    fn explodes(&self) -> bool {
+        self.death
+            .is_some_and(|d| self.accumulated_damage >= d.threshold)
     }
 
     /// Alive and not hidden by a script: the puppets that are drawn, hit, targeted and thinking.
@@ -1158,6 +1178,9 @@ impl DamageTarget for PuppetRuntime {
             ..damage::ReceiveContext::single_player(1.0)
         };
         let outcome = damage::receive_damage(&damage, Some(dealer_alignment), self, &ctx);
+        if outcome.died {
+            self.death_push = hit.direction;
+        }
         // T09-171: the brain learns who did it (`OnBrainDamaged`).
         if outcome.scaled_amount > 0.0 {
             self.damaged_by = Some(hit.dealer);
@@ -2424,6 +2447,7 @@ impl GameplayWorld {
             anim: AnimIntent::default(),
             locomotion: moving_anim::Locomotion::default(),
             pain_pulse: false,
+            death_push: Vec3::ZERO,
             fixed_mount: self.is_fixed_mount(id),
             legged: self.has_class(id, LEGGED_CLASS),
             passive: false,
@@ -3098,14 +3122,24 @@ impl GameplayWorld {
             // (`Self::credit_spawnee_death` module docs) — before the corpse/destroy bookkeeping
             // below, which does not touch `spawned_by`.
             self.credit_spawnee_death(*id);
-            if let Some(p) = self.puppets.get(id) {
+            // T09-190: a puppet that explodes leaves no body (`DoExplode` destroys it); any
+            // other falls, lies and sinks.
+            if let Some(p) = self.puppets.get(id)
+                && !p.explodes()
+            {
+                let clip = death_clip_of(p, &self.anims.puppet_clips);
+                let lifetime =
+                    clip.as_ref().map_or(0.0, |(_, seconds)| *seconds) + CORPSE_CLEANUP_SECONDS;
                 self.corpses.push(Corpse {
                     entity: *id,
                     position: p.position,
                     model_transform: p.model_transform,
                     stretch: p.puppet_stretch(),
                     params_path: p.params_path.clone(),
-                    remaining: CORPSE_CLEANUP_SECONDS,
+                    clip: clip.map(|(name, _)| name),
+                    sink_depth: (p.hull.top - p.hull.bottom) * 0.5,
+                    lifetime,
+                    remaining: lifetime,
                 });
             }
             let _ = self.model.destroy(*id);
@@ -3129,7 +3163,7 @@ impl GameplayWorld {
             }
             puppet.death_noted = true;
             if let Some(explosion) = puppet.death
-                && puppet.accumulated_damage >= explosion.threshold
+                && puppet.explodes()
             {
                 fx_glue::note_death_burst(&mut self.death_bursts, puppet);
                 self.pending_explosions.push(PuppetExplosion {
@@ -5212,6 +5246,40 @@ struct Movement {
     turn_rate: f32,
 }
 
+/// What `puppet`'s moving-animation scheme is asked, going `direction` at the speed class `speed`.
+fn moving_selector(puppet: &PuppetRuntime, direction: i32, speed: i32) -> moving_anim::Selector {
+    let status = &puppet.actions.status;
+    let pose = status.forced_pose.map_or_else(
+        || match puppet.medium() {
+            Medium::Land => moving_anim::pose::STAND,
+            Medium::Air => moving_anim::pose::FLY,
+            Medium::Water => moving_anim::pose::SWIM,
+        },
+        |p| p as i32,
+    );
+    moving_anim::Selector {
+        pose,
+        direction,
+        speed,
+        readiness: i32::from(puppet.blackboard.foe.is_some()),
+        shield: status.shield as i32,
+        emotion: status.emotion as i32,
+        tools: Vec::new(),
+    }
+}
+
+/// The clip `puppet` falls dead with, and its length (T09-190).
+fn death_clip_of(
+    puppet: &PuppetRuntime,
+    clips: &BTreeMap<String, (Arc<crate::model_clips::ModelClips>, f32)>,
+) -> Option<(String, f32)> {
+    let (clips, _) = clips.get(puppet.params_path.as_deref()?)?;
+    let yaw = facing::heading_of(puppet_forward(puppet));
+    let direction = moving_anim::fall_direction(puppet.death_push, yaw);
+    let wanted = moving_selector(puppet, direction, puppet.locomotion.class());
+    moving_anim::death_clip(clips, &wanted, puppet.entity.to_u64())
+}
+
 /// Choose and advance `puppet`'s movement animation from its model's moving-animation scheme.
 fn animate_movement(
     puppet: &mut PuppetRuntime,
@@ -5227,28 +5295,12 @@ fn animate_movement(
         .motion
         .and_then(|m| m.environment(medium).map(|e| e.slow_limit))
         .unwrap_or(moving_anim::DEFAULT_SLOW_LIMIT);
-    let status = &puppet.actions.status;
-    let pose = status.forced_pose.map_or_else(
-        || match medium {
-            Medium::Land => moving_anim::pose::STAND,
-            Medium::Air => moving_anim::pose::FLY,
-            Medium::Water => moving_anim::pose::SWIM,
-        },
-        |p| p as i32,
-    );
-    let wanted = moving_anim::Selector {
-        pose,
-        direction: if movement.speed > 0.0 {
-            moving_anim::walking_direction(facing::quadrant(movement.relative, puppet.abilities()))
-        } else {
-            moving_anim::standing_direction(movement.turn_rate)
-        },
-        speed: moving_anim::speed::IDLE,
-        readiness: i32::from(puppet.blackboard.foe.is_some()),
-        shield: status.shield as i32,
-        emotion: status.emotion as i32,
-        tools: Vec::new(),
+    let direction = if movement.speed > 0.0 {
+        moving_anim::walking_direction(facing::quadrant(movement.relative, puppet.abilities()))
+    } else {
+        moving_anim::standing_direction(movement.turn_rate)
     };
+    let wanted = moving_selector(puppet, direction, moving_anim::speed::IDLE);
     let step = moving_anim::Step {
         speed: movement.speed,
         slow_limit,

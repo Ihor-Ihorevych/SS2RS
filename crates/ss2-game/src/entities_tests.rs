@@ -6051,3 +6051,23 @@ fn an_ammo_pack_s_quantities_come_from_its_record() {
     assert_eq!((amounts[1], amounts[9]), (300, 100));
     assert_eq!(amounts.iter().sum::<u32>(), 400);
 }
+
+/// T09-190: a puppet that bursts apart leaves no body; one that does not falls, then sinks into
+/// the floor before its corpse is gone.
+#[test]
+fn an_exploded_puppet_leaves_no_body_and_a_whole_one_sinks_before_it_is_gone() {
+    let (mut world, id) = puppet_with_death(0, false);
+    hit_of(&mut world, id, 5000.0, DamageType::from_raw(11));
+    world.sync_deaths();
+    assert_eq!(world.corpses().count(), 0);
+
+    let (mut world, id) = puppet_with_death(100_000, false);
+    hit_of(&mut world, id, 5000.0, DamageType::from_raw(11));
+    world.sync_deaths();
+    let corpse = world.corpses().next().expect("a body");
+    let lying = corpse.world_from_model().w_axis.y;
+    assert_eq!(corpse.age(), 0.0);
+    world.tick_corpses(CORPSE_CLEANUP_SECONDS - 0.1);
+    let corpse = world.corpses().next().expect("still there");
+    assert!(corpse.world_from_model().w_axis.y < lying);
+}

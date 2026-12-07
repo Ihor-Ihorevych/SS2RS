@@ -12,8 +12,10 @@
 //! **Not done:** the upper-body override list, and the tool tags (only two walks of the
 //! neanderthal ask for one, so no tool is named to the chooser by the caller).
 
+use ss2_core::math::Vec3;
 use ss2_format_mat::{MOVING_ANY, MovingAnimation, MovingAnimationScheme, PoseTransition};
 
+use crate::facing::{heading_of, wrap};
 use crate::model_clips::{ModelClips, pick};
 
 /// `MovingAnimationPose`.
@@ -218,6 +220,55 @@ pub fn standing_direction(rate: f32) -> i32 {
     }
 }
 
+/// Below this a push does not say which way a body falls, metres per second (or any unit).
+const MIN_FALL_PUSH: f32 = 0.01;
+/// A push this far above or below level falls up or down, radians (70 degrees).
+const FALL_PITCH: f32 = 1.221_730_5;
+/// A push within this of the body's heading falls forward, radians (30 degrees).
+const FALL_FORWARD: f32 = std::f32::consts::FRAC_PI_6;
+/// A push beyond this from the body's heading falls backward, radians (150 degrees).
+const FALL_BACKWARD: f32 = 2.617_994;
+
+/// The way a body falls under `push`, seen from a body that faces the heading `yaw`
+/// ([`crate::facing::heading_of`]): the direction of its knock-out or death animation.
+#[must_use]
+pub fn fall_direction(push: Vec3, yaw: f32) -> i32 {
+    let length = push.length();
+    if !length.is_finite() || length < MIN_FALL_PUSH {
+        return direction::FORWARD;
+    }
+    let pitch = (push.y / length).clamp(-1.0, 1.0).asin();
+    if pitch >= FALL_PITCH {
+        return direction::UP;
+    }
+    if pitch <= -FALL_PITCH {
+        return direction::DOWN;
+    }
+    let heading = wrap(heading_of(push) - yaw);
+    if heading.abs() < FALL_FORWARD {
+        direction::FORWARD
+    } else if heading.abs() > FALL_BACKWARD {
+        direction::BACKWARD
+    } else if heading > 0.0 {
+        direction::LEFT
+    } else {
+        direction::RIGHT
+    }
+}
+
+/// The clip of a puppet that falls dead and its length: the transition of its scheme from
+/// `wanted.pose` into the knocked out pose, else into the dead one. `seed` picks among the
+/// alternatives of a term. `None` for a model that has none.
+#[must_use]
+pub fn death_clip(clips: &ModelClips, wanted: &Selector, seed: u64) -> Option<(String, f32)> {
+    let chain = clips.moving_schemes();
+    let record = choose_transition(chain, wanted, pose::KNOCKED_OUT)
+        .or_else(|| choose_transition(chain, wanted, pose::DEATH))?;
+    let resolved = clips.resolve(&record.animation);
+    let alternative = pick(&resolved.alternatives, || unit_of(seed))?;
+    Some((alternative.clip.clone(), alternative.seconds?))
+}
+
 /// The clip playing for the movement, and where in it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Playing {
@@ -274,6 +325,12 @@ impl Locomotion {
     #[must_use]
     pub fn playing(&self) -> Option<&Playing> {
         self.playing.as_ref()
+    }
+
+    /// The speed class of the last step ([`speed`]).
+    #[must_use]
+    pub fn class(&self) -> i32 {
+        self.class.unwrap_or(speed::IDLE)
     }
 
     /// How many times another clip was started: tells draws of the same clip apart and picks the
