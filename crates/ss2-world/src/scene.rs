@@ -496,6 +496,66 @@ pub struct LevelScene {
     /// everything else never contain them, the app draws them at their live placement and the game collides them
     /// there. Empty as loaded.
     pub movable: MovablePlacements,
+    /// The ground crumbs (grass tufts, pebbles), one field per crumbs entity in the file's list order (RFC 0013
+    /// amendment 14, T04-064). Their models are in [`LevelScene::models`]; nothing collides with them.
+    pub crumbs: Vec<CrumbField>,
+}
+
+/// One field of ground crumbs (RFC 0013 amendment 14): many small copies of a few models scattered over the
+/// ground, each turned about the vertical, stretched and coloured on its own, drawn only near the eye.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CrumbField {
+    /// The draw distance in metres: a crumb farther than this from the eye is not drawn.
+    pub max_distance: f32,
+    /// Over how many metres before `max_distance` a crumb fades out (0: it stops at once).
+    pub fade_length: f32,
+    /// The light the crumbs are lit by; `None` lights them by their colour alone.
+    pub light: Option<CrumbLight>,
+    /// World-space boxes that hold the crumbs, for culling: [`Crumb::tile`] indexes them.
+    pub tiles: Vec<Aabb>,
+    /// The crumbs, sorted by tile, then by model.
+    pub crumbs: Vec<Crumb>,
+}
+
+/// The directional light of a crumb field: what a crumb shows is its texture times its colour times
+/// `ambient + colour * max(0, n . -direction)`, that sum taken in the original's (sRGB-encoded) colour space and
+/// then made linear.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrumbLight {
+    /// The light's RGB as stored, sRGB-encoded, 0 to 1.
+    pub colour: [f32; 3],
+    /// The ambient RGB as stored, sRGB-encoded, 0 to 1.
+    pub ambient: [f32; 3],
+    /// The unit direction the light travels in.
+    pub direction: Vec3,
+}
+
+/// One crumb: a placement of a model of [`LevelScene::models`] (drawn with its parts' materials).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Crumb {
+    /// Index into [`LevelScene::models`].
+    pub model: u32,
+    /// Index into [`CrumbField::tiles`]: the box that holds it.
+    pub tile: u32,
+    /// Where the model's origin stands, world space.
+    pub position: Vec3,
+    /// The turn about the world's vertical axis, radians.
+    pub yaw: f32,
+    /// The uniform stretch.
+    pub scale: f32,
+    /// Linear RGB that multiplies the model's texture.
+    pub colour: [f32; 3],
+}
+
+impl Crumb {
+    /// The crumb's model-to-world matrix: stretch, then turn about +Y, then move.
+    pub fn matrix(&self) -> Mat4 {
+        Mat4::from_scale_rotation_translation(
+            Vec3::splat(self.scale),
+            Quat::from_rotation_y(self.yaw),
+            self.position,
+        )
+    }
 }
 
 /// The placements [`LevelScene::detach_entities`] took out of a scene so the game can move them (roadmap T07-059).
@@ -590,6 +650,46 @@ fn bloom_problem(b: &BloomVolume) -> Option<String> {
         return Some(format!("negative chain numbers {numbers:?}"));
     }
     None
+}
+
+/// Why a crumb field is unusable ([`LevelScene::validate`]), `None` when it is fine.
+fn crumb_problem(f: &CrumbField, models: usize) -> Option<String> {
+    if !(f.max_distance.is_finite() && f.max_distance >= 0.0)
+        || !(f.fade_length.is_finite() && f.fade_length >= 0.0)
+    {
+        return Some(format!(
+            "has draw distance {} and fade {}",
+            f.max_distance, f.fade_length
+        ));
+    }
+    if let Some(l) = &f.light
+        && (!l.direction.is_finite()
+            || (l.direction.length() - 1.0).abs() > 1e-3
+            || l.colour.iter().chain(&l.ambient).any(|c| !c.is_finite()))
+    {
+        return Some(format!("has a bad light {l:?}"));
+    }
+    if f.tiles
+        .iter()
+        .any(|t| !(t.min.is_finite() && t.max.is_finite()))
+    {
+        return Some("has a tile that is not finite".to_string());
+    }
+    let tiles = f.tiles.len();
+    f.crumbs.iter().enumerate().find_map(|(i, c)| {
+        let finite = c.position.is_finite()
+            && c.yaw.is_finite()
+            && c.scale.is_finite()
+            && c.colour.iter().all(|x| x.is_finite());
+        if c.model as usize >= models || c.tile as usize >= tiles || !finite {
+            Some(format!(
+                "crumb {i} names model {} of {models}, tile {} of {tiles} or is not finite",
+                c.model, c.tile
+            ))
+        } else {
+            None
+        }
+    })
 }
 
 /// One haze volume (`docs/re/environment.md`, "Haze"): a box with a colour and a linear fog range, fading in over
@@ -851,6 +951,11 @@ impl LevelScene {
         for (i, b) in self.blooms.iter().enumerate() {
             if let Some(problem) = bloom_problem(b) {
                 return bad(format!("bloom {i} {problem}"));
+            }
+        }
+        for (i, f) in self.crumbs.iter().enumerate() {
+            if let Some(problem) = crumb_problem(f, self.models.len()) {
+                return bad(format!("crumb field {i} {problem}"));
             }
         }
         Ok(())
@@ -1197,6 +1302,7 @@ impl LevelScene {
             skinned_models: Vec::new(),
             skinned_instances: Vec::new(),
             movable: MovablePlacements::default(),
+            crumbs: Vec::new(),
         }
     }
 

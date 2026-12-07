@@ -512,6 +512,32 @@ adds in this way what a model a script destroys turns into, at the same place an
 draws and collides only the one of the two that is there (`ss2_game::play::add_destruction_substitutes`). Nothing
 existing changes.
 
+### Amendment 14: ground crumbs (T04-064)
+
+The grass tufts and pebbles a crumbs entity scatters over a model (`docs/re/projectile-classes.md` section 7.2).
+
+- `ss2_format_wld::World::crumbs: Vec<Crumbs>`, one per `SCrumbsEntity` in list order. A field holds its gap,
+  random margin, draw distance and fade length, its bags of kinds, its baked layout, the placement of the target
+  model and the directional light. A kind has its model path, size range, height offset and colour gradient. The
+  layout is the box in the target's frame, the grid size and the packed cells. The light is its colour, ambient
+  and rotation.
+- `ss2_world::scene::LevelScene::crumbs: Vec<CrumbField>`: the scattered crumbs, built by the loader
+  (`ss2_world::load`, module `crumbs`). A `CrumbField` has its draw distance, fade length, light
+  (`CrumbLight`: colour and ambient as stored, direction of travel), world-space tiles (`Aabb`) and crumbs. A
+  `Crumb` has its model index into `LevelScene::models`, tile, position, yaw, uniform scale and linear colour.
+  `Crumb::matrix()` is its model-to-world matrix. The crumb models join `LevelScene::models` without
+  instances, so the static batches skip them. `LevelScene::validate` checks every index and number.
+- `ss2_render::Renderer::set_crumbs(Vec<CrumbField>)` replaces the drawn fields. A render `CrumbField` has its
+  draw distance, fade, optional `CrumbLighting`, its models as lists of `CrumbPart`, its tiles, and every
+  `CrumbInstance`. A `CrumbPart` is a mesh, texture, tint and cutoff. A `CrumbTile` is a box and its
+  `CrumbRun`s, each a model and a range of instances. A `CrumbInstance` is a matrix and a colour.
+- The world pass draws the fields after the static batches with their own instanced pipeline. It skips tiles
+  outside the view or farther than the draw distance, drops crumbs past that distance and thins out the last
+  fade length metres by raising the alpha cutoff. Each field is lit by its own light.
+- `Renderer::clear_world` drops the fields with the rest of the world.
+
+All additions; nothing existing changes.
+
 ## Alternatives considered
 
 - **Feed the RFC 0002 `RenderWorld` contract directly.** It refers to models by `ModelId` through a resource

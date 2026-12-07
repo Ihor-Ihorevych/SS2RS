@@ -6,7 +6,10 @@ use std::sync::Arc;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::controller::WalkConfig;
-use ss2_render::{MeshHandle, Renderer, SkinnedDraw, SkyBatch, TextureHandle, WorldBatch};
+use ss2_render::{
+    CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile, MeshHandle, Renderer,
+    SkinnedDraw, SkyBatch, TextureHandle, WorldBatch,
+};
 use ss2_render_api::scene_data::{AlphaMode, MaterialData, TextureData};
 use ss2_render_api::skinning::attachment_transform;
 use ss2_render_api::{Aabb, Camera};
@@ -181,6 +184,8 @@ pub(crate) struct UploadReport {
     pub attachments_drawn: usize,
     /// Placements a mover carries, drawn apart from the baked batches (T07-059, `crate::mover_render`).
     pub mover_parts: usize,
+    /// Ground crumbs (grass tufts, pebbles) handed to the renderer, over every field (T04-064).
+    pub crumbs: usize,
 }
 
 /// One part of one attachment's held model, uploaded once (T04-046): the mesh and material stay fixed; only the
@@ -334,6 +339,7 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
     });
     report.sky = sky.is_some();
     renderer.set_sky(sky).map_err(|e| e.to_string())?;
+    report.crumbs = upload_crumbs(renderer, scene, &textures)?;
     Ok(WorldUpload {
         report,
         static_batches: batches,
@@ -341,6 +347,84 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
         base_skinned,
         movers,
     })
+}
+
+/// Hand the scene's ground crumbs to the renderer (RFC 0013 amendment 14, T04-064): each field's crumbs, already
+/// sorted by tile and model, become runs of instances; a model's parts are uploaded once for all fields. Returns how
+/// many crumbs there are.
+fn upload_crumbs(
+    renderer: &mut Renderer,
+    scene: &LevelScene,
+    textures: &[TextureHandle],
+) -> Result<usize, String> {
+    let mut parts: Vec<Option<Vec<CrumbPart>>> = vec![None; scene.models.len()];
+    let mut fields = Vec::with_capacity(scene.crumbs.len());
+    let mut total = 0;
+    for field in &scene.crumbs {
+        // The field's own model list: scene model -> index in it.
+        let mut local: Vec<u32> = Vec::new();
+        let mut models: Vec<Vec<CrumbPart>> = Vec::new();
+        let mut tiles: Vec<CrumbTile> = (0..field.tiles.len())
+            .map(|t| CrumbTile {
+                bounds: field.tiles[t],
+                runs: Vec::new(),
+            })
+            .collect();
+        let mut instances = Vec::with_capacity(field.crumbs.len());
+        for (i, c) in (0u32..).zip(&field.crumbs) {
+            let m = c.model as usize;
+            if parts[m].is_none() {
+                let mut built = Vec::with_capacity(scene.models[m].parts.len());
+                for part in &scene.models[m].parts {
+                    let material = scene.materials[part.material as usize];
+                    built.push(CrumbPart {
+                        mesh: renderer
+                            .create_mesh(&part.mesh)
+                            .map_err(|e| e.to_string())?,
+                        texture: material.base_texture.map(|t| textures[t as usize]),
+                        tint: material.base_color,
+                        alpha_cutoff: alpha_cutoff(&material),
+                    });
+                }
+                parts[m] = Some(built);
+            }
+            let model = match local.iter().position(|x| *x == c.model) {
+                Some(k) => k as u32,
+                None => {
+                    local.push(c.model);
+                    models.push(parts[m].clone().unwrap_or_default());
+                    (local.len() - 1) as u32
+                }
+            };
+            let runs = &mut tiles[c.tile as usize].runs;
+            match runs.last_mut() {
+                Some(r) if r.model == model && r.instances.end == i => r.instances.end = i + 1,
+                _ => runs.push(CrumbRun {
+                    model,
+                    instances: i..i + 1,
+                }),
+            }
+            instances.push(CrumbInstance {
+                transform: c.matrix(),
+                colour: c.colour,
+            });
+        }
+        total += instances.len();
+        fields.push(CrumbField {
+            max_distance: field.max_distance,
+            fade_length: field.fade_length,
+            light: field.light.map(|l| CrumbLighting {
+                colour: l.colour,
+                ambient: l.ambient,
+                direction: l.direction,
+            }),
+            models,
+            tiles,
+            instances,
+        });
+    }
+    renderer.set_crumbs(fields).map_err(|e| e.to_string())?;
+    Ok(total)
 }
 
 /// Create the GPU meshes for every animated model's attachments (once per model, T04-046: placements of the same
@@ -971,6 +1055,31 @@ pub(crate) fn take_level_screenshot(
     }
     .map_err(|e| e.to_string())?;
     crate::screenshot::save_png(out, &image)?;
+    // A diagnostic: `SS2_SHOT_TIMING=N` draws the same shot N more times and prints the mean and worst time of one
+    // frame with its read-back (T04-064's before/after cost of a feature).
+    if let Some(n) = std::env::var("SS2_SHOT_TIMING")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|n| *n > 0)
+    {
+        let mut total = 0.0f64;
+        let mut worst = 0.0f64;
+        for _ in 0..n {
+            let started = std::time::Instant::now();
+            renderer
+                .render_world_to_image(&camera, overlay.as_ref(), SKY)
+                .map_err(|e| e.to_string())?;
+            let ms = started.elapsed().as_secs_f64() * 1e3;
+            total += ms;
+            worst = worst.max(ms);
+        }
+        eprintln!(
+            "shot timing: {n} frames at {}x{}, {:.3} ms mean, {worst:.3} ms worst (with read-back)",
+            size.0,
+            size.1,
+            total / f64::from(n)
+        );
+    }
     tracing::info!(
         level = %info.id,
         load_ms = loaded.as_millis(),

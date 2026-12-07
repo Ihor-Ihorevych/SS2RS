@@ -1,0 +1,437 @@
+//! Ground crumbs (RFC 0013 amendment 14, T04-064): fields of grass tufts and pebbles, many small copies of a few
+//! meshes each with its own matrix and colour, drawn after the static world with their own instanced pipeline.
+//!
+//! A field is cut into tiles; every frame a tile is skipped when it lies outside the view or farther than the
+//! field's draw distance, and the shader drops each crumb past that distance and thins the last
+//! [`CrumbField::fade_length`] metres out by raising the alpha cutoff (the original passes the same fade start and
+//! end to its crumb shader). The light is the field's own directional light with its ambient term, not the world
+//! pass's headlight.
+
+use std::ops::Range;
+
+use ss2_core::math::{Mat4, Vec3};
+use ss2_render_api::{Aabb, Frustum, Visibility};
+use wgpu::util::DeviceExt;
+
+use super::{DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu};
+use crate::context::RenderError;
+
+/// One part of a crumb model: a mesh with its look (like a [`super::WorldBatch`] without instances).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CrumbPart {
+    /// What to draw.
+    pub mesh: MeshHandle,
+    /// The base-colour texture; `None` draws the tint alone.
+    pub texture: Option<TextureHandle>,
+    /// Multiplies the texture (linear RGBA).
+    pub tint: [f32; 4],
+    /// Texels whose alpha is below this are not drawn; `None` draws all (until the fade).
+    pub alpha_cutoff: Option<f32>,
+}
+
+/// One crumb.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrumbInstance {
+    /// Model-to-world matrix; its translation is the point the draw distance is measured from.
+    pub transform: Mat4,
+    /// Linear RGB that multiplies the texture.
+    pub colour: [f32; 3],
+}
+
+/// The crumbs of one model in one tile: a range of [`CrumbField::instances`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct CrumbRun {
+    /// Index into [`CrumbField::models`].
+    pub model: u32,
+    /// The crumbs.
+    pub instances: Range<u32>,
+}
+
+/// A box of crumbs that is drawn or skipped as a whole.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CrumbTile {
+    /// A world-space box that holds every crumb of the tile.
+    pub bounds: Aabb,
+    /// The crumbs, by model.
+    pub runs: Vec<CrumbRun>,
+}
+
+/// The directional light of a field: a crumb shows `texture * colour * 2 * (ambient + light * sh(n . -direction))`,
+/// `sh` the second-order spherical-harmonics response to one directional light (a softened cosine), the light term
+/// worked in the stored values and made linear on an sRGB target. Without a light the term is 2 (the game's shade
+/// programs double their constant colour when full bright).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrumbLighting {
+    /// The light's RGB as the game stores it (sRGB-encoded, 0 to 1).
+    pub colour: [f32; 3],
+    /// The ambient RGB as the game stores it.
+    pub ambient: [f32; 3],
+    /// The unit direction the light travels in.
+    pub direction: Vec3,
+}
+
+/// One field of crumbs ([`crate::Renderer::set_crumbs`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CrumbField {
+    /// The draw distance from the eye, metres.
+    pub max_distance: f32,
+    /// How many metres before `max_distance` the crumbs start to thin out (0: they stop at once).
+    pub fade_length: f32,
+    /// The light; `None` shows the crumbs' colour alone.
+    pub light: Option<CrumbLighting>,
+    /// The models the runs name, each a list of parts.
+    pub models: Vec<Vec<CrumbPart>>,
+    /// The tiles.
+    pub tiles: Vec<CrumbTile>,
+    /// Every crumb of the field.
+    pub instances: Vec<CrumbInstance>,
+}
+
+/// A field on the GPU.
+struct GpuField {
+    max_distance: f32,
+    uniform: wgpu::BindGroup,
+    instances: wgpu::Buffer,
+    /// Per model, per part: the mesh and its material.
+    models: Vec<Vec<(u32, wgpu::BindGroup)>>,
+    tiles: Vec<CrumbTile>,
+}
+
+/// The crumb pipeline and the fields it draws.
+pub(super) struct CrumbsGpu {
+    pipeline: wgpu::RenderPipeline,
+    field_layout: wgpu::BindGroupLayout,
+    fields: Vec<GpuField>,
+}
+
+/// Bytes of one instance: a matrix and an RGBA colour.
+const INSTANCE_BYTES: u64 = 80;
+
+impl CrumbsGpu {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        camera_layout: &wgpu::BindGroupLayout,
+        material_layout: &wgpu::BindGroupLayout,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("crumbs"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("crumbs.wgsl").into()),
+        });
+        let field_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("crumb field layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("crumbs layout"),
+            bind_group_layouts: &[
+                Some(camera_layout),
+                Some(material_layout),
+                Some(&field_layout),
+            ],
+            immediate_size: 0,
+        });
+        let vertex_attributes =
+            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
+        let instance_attributes = wgpu::vertex_attr_array![
+            3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4
+        ];
+        let buffers = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<ss2_render_api::scene_data::MeshVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &vertex_attributes,
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: INSTANCE_BYTES,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &instance_attributes,
+            }),
+        ];
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("crumbs"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_crumb"),
+                compilation_options: Default::default(),
+                buffers: &buffers,
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_crumb"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            // Two-sided like the world pass: a tuft's blades are single quads.
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self {
+            pipeline,
+            field_layout,
+            fields: Vec::new(),
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.fields.clear();
+    }
+
+    /// Draw the fields' tiles that `frustum` and the draw distance from `eye` keep. The camera bind group must be
+    /// set on `pass` already.
+    pub(super) fn encode(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        meshes: &[GpuMesh],
+        eye: Vec3,
+        frustum: &Frustum,
+    ) {
+        if self.fields.is_empty() {
+            return;
+        }
+        pass.set_pipeline(&self.pipeline);
+        for field in &self.fields {
+            pass.set_bind_group(2, &field.uniform, &[]);
+            pass.set_vertex_buffer(1, field.instances.slice(..));
+            for tile in &field.tiles {
+                if !tile_visible(tile.bounds, eye, field.max_distance, frustum) {
+                    continue;
+                }
+                for run in &tile.runs {
+                    for (mesh, material) in &field.models[run.model as usize] {
+                        let mesh = &meshes[*mesh as usize];
+                        pass.set_bind_group(1, material, &[]);
+                        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..mesh.index_count, 0, run.instances.clone());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether a tile whose box is `bounds` is drawn: it is within `max_distance` of `eye` and not outside `frustum`.
+fn tile_visible(bounds: Aabb, eye: Vec3, max_distance: f32, frustum: &Frustum) -> bool {
+    let nearest = eye.clamp(bounds.min, bounds.max);
+    nearest.distance_squared(eye) <= max_distance * max_distance
+        && frustum.test_aabb(bounds) != Visibility::Outside
+}
+
+/// What is wrong with `field` (index `i`), if anything.
+fn field_problem(i: usize, field: &CrumbField) -> Option<String> {
+    if !(field.max_distance.is_finite() && field.max_distance >= 0.0)
+        || !(field.fade_length.is_finite() && field.fade_length >= 0.0)
+    {
+        return Some(format!(
+            "crumb field {i} has draw distance {} and fade {}",
+            field.max_distance, field.fade_length
+        ));
+    }
+    if let Some(l) = field.light
+        && (!l.direction.is_finite() || l.colour.iter().chain(&l.ambient).any(|c| !c.is_finite()))
+    {
+        return Some(format!("crumb field {i} has a non-finite light"));
+    }
+    if field
+        .instances
+        .iter()
+        .any(|c| !c.transform.is_finite() || !c.colour.iter().all(|x| x.is_finite()))
+    {
+        return Some(format!("crumb field {i} has a non-finite crumb"));
+    }
+    let count = field.instances.len();
+    for (t, tile) in field.tiles.iter().enumerate() {
+        if !(tile.bounds.min.is_finite() && tile.bounds.max.is_finite()) {
+            return Some(format!("crumb field {i} tile {t} is not finite"));
+        }
+        for run in &tile.runs {
+            if run.model as usize >= field.models.len()
+                || run.instances.start > run.instances.end
+                || run.instances.end as usize > count
+            {
+                return Some(format!(
+                    "crumb field {i} tile {t} names model {} of {} or crumbs {:?} of {count}",
+                    run.model,
+                    field.models.len(),
+                    run.instances
+                ));
+            }
+        }
+    }
+    None
+}
+
+impl WorldGpu {
+    /// Replace the crumb fields drawn. Nothing changes if it returns an error.
+    pub(crate) fn set_crumbs(
+        &mut self,
+        device: &wgpu::Device,
+        fields: Vec<CrumbField>,
+    ) -> Result<(), RenderError> {
+        let mut built = Vec::with_capacity(fields.len());
+        for (i, field) in fields.into_iter().enumerate() {
+            if let Some(problem) = field_problem(i, &field) {
+                return Err(RenderError::World(problem));
+            }
+            let mut models = Vec::with_capacity(field.models.len());
+            for parts in &field.models {
+                let mut gpu_parts = Vec::with_capacity(parts.len());
+                for p in parts {
+                    let mesh = self.mesh_index(p.mesh)?;
+                    let texture = p.texture.map(|t| self.texture(t)).transpose()?;
+                    let cutoff = p.alpha_cutoff.unwrap_or(0.0);
+                    if !p.tint.iter().all(|c| c.is_finite()) || !cutoff.is_finite() {
+                        return Err(RenderError::World(format!(
+                            "crumb field {i} has a part with a non-finite tint or cutoff"
+                        )));
+                    }
+                    let (view, sampler) = match texture {
+                        Some(t) => (
+                            &t.view,
+                            &self.samplers[usize::from(t.repeat_u) + 2 * usize::from(t.repeat_v)],
+                        ),
+                        None => (&self.white, &self.samplers[3]),
+                    };
+                    let material =
+                        self.material(device, view, sampler, p.tint, cutoff, false, None);
+                    gpu_parts.push((mesh, material));
+                }
+                models.push(gpu_parts);
+            }
+            if field.instances.is_empty() {
+                continue;
+            }
+            // On a target that is not sRGB the pass works in sRGB values, so the colours are encoded the same way.
+            let mut data: Vec<f32> = Vec::with_capacity(field.instances.len() * 20);
+            for c in &field.instances {
+                data.extend_from_slice(&c.transform.to_cols_array());
+                let colour = if self.srgb {
+                    c.colour
+                } else {
+                    c.colour.map(super::linear_to_srgb)
+                };
+                data.extend_from_slice(&colour);
+                data.push(1.0);
+            }
+            let instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("crumb instances"),
+                contents: bytemuck::cast_slice(&data),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let mut uniform = [0f32; 16];
+            uniform[7] = if self.srgb { 1.0 } else { 0.0 };
+            if let Some(l) = field.light {
+                uniform[..3].copy_from_slice(&l.colour);
+                uniform[3] = 1.0;
+                uniform[4..7].copy_from_slice(&l.ambient);
+                uniform[8..11].copy_from_slice(&l.direction.normalize_or(Vec3::NEG_Y).to_array());
+            }
+            uniform[12] = field.max_distance;
+            uniform[13] = field.fade_length.min(field.max_distance);
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("crumb field"),
+                contents: bytemuck::cast_slice(&uniform),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let uniform = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("crumb field"),
+                layout: &self.crumbs.field_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            });
+            built.push(GpuField {
+                max_distance: field.max_distance,
+                uniform,
+                instances,
+                models,
+                tiles: field.tiles,
+            });
+        }
+        self.crumbs.fields = built;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ss2_render_api::Camera;
+
+    fn field() -> CrumbField {
+        CrumbField {
+            max_distance: 30.0,
+            fade_length: 5.0,
+            light: None,
+            models: vec![Vec::new()],
+            tiles: vec![CrumbTile {
+                bounds: Aabb::new(Vec3::ZERO, Vec3::ONE),
+                runs: vec![CrumbRun {
+                    model: 0,
+                    instances: 0..1,
+                }],
+            }],
+            instances: vec![CrumbInstance {
+                transform: Mat4::IDENTITY,
+                colour: [1.0; 3],
+            }],
+        }
+    }
+
+    #[test]
+    fn a_tile_is_kept_by_distance_and_view() {
+        // Looking down -Z from 10 m in front of the unit box.
+        let camera = Camera {
+            position: Vec3::new(0.5, 0.5, 10.0),
+            ..Camera::default()
+        };
+        let frustum = Frustum::from_camera(&camera, 1.0);
+        let b = Aabb::new(Vec3::ZERO, Vec3::ONE);
+        assert!(tile_visible(b, camera.position, 30.0, &frustum));
+        assert!(!tile_visible(b, camera.position, 8.0, &frustum));
+        let behind = Aabb::new(Vec3::new(0.0, 0.0, 20.0), Vec3::new(1.0, 1.0, 21.0));
+        assert!(!tile_visible(behind, camera.position, 30.0, &frustum));
+    }
+
+    #[test]
+    fn broken_fields_are_named() {
+        assert_eq!(field_problem(0, &field()), None);
+        let mut f = field();
+        f.tiles[0].runs[0].instances = 0..2;
+        assert!(field_problem(0, &f).is_some());
+        let mut f = field();
+        f.tiles[0].runs[0].model = 1;
+        assert!(field_problem(0, &f).is_some());
+        let mut f = field();
+        f.max_distance = f32::NAN;
+        assert!(field_problem(0, &f).is_some());
+        let mut f = field();
+        f.instances[0].colour[1] = f32::INFINITY;
+        assert!(field_problem(0, &f).is_some());
+    }
+}

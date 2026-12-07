@@ -23,6 +23,8 @@ use crate::debug_lines::DebugLinesGpu;
 use crate::particles::ParticlesGpu;
 use crate::viewmodel::ViewModel;
 
+pub(crate) mod crumbs;
+
 /// The depth buffer's format.
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -222,6 +224,8 @@ pub(crate) struct WorldGpu {
     /// The particle pass (T04-013): drawn in this same render pass after the opaque geometry, depth-tested, no depth
     /// write.
     particles: ParticlesGpu,
+    /// The ground crumbs (RFC 0013 amendment 14, T04-064), drawn after the static batches.
+    crumbs: crumbs::CrumbsGpu,
     /// The particles of the viewmodel pass, in its own camera space ([`WorldGpu::set_viewmodel_particles`], T04-050).
     viewmodel_particles: ParticlesGpu,
 }
@@ -512,6 +516,7 @@ impl WorldGpu {
                 &[255, 255, 255, 255],
             )
             .create_view(&wgpu::TextureViewDescriptor::default());
+        let crumbs = crumbs::CrumbsGpu::new(device, format, &camera_layout, &material_layout);
         Self {
             pipeline,
             sky_pipeline,
@@ -546,6 +551,7 @@ impl WorldGpu {
                 .contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
             debug_lines: DebugLinesGpu::new(device, format),
             particles: ParticlesGpu::new(device, format),
+            crumbs,
             viewmodel_particles: ParticlesGpu::new(device, format),
         }
     }
@@ -574,6 +580,7 @@ impl WorldGpu {
         self.viewmodel_draws.clear();
         self.particles.clear();
         self.viewmodel_particles.clear();
+        self.crumbs.clear();
         self.generation += 1;
     }
 
@@ -1338,6 +1345,9 @@ impl WorldGpu {
                 pass.draw_indexed(0..mesh.index_count, 0, b.instances.clone());
             }
         }
+        pass.set_bind_group(0, &self.camera_group, &[]);
+        self.crumbs
+            .encode(&mut pass, &self.meshes, camera.position, &frustum);
         if !self.skinned.is_empty() {
             pass.set_pipeline(&self.skinned_pipeline);
             pass.set_bind_group(0, &self.camera_group, &[]);

@@ -733,6 +733,84 @@ fn scene_of_world(
         instance_source.push(m);
     }
 
+    // T04-064: the models of the ground crumbs, each once (a model also placed as a static model is shared), before
+    // the textures are read; `crumb_models[field][bag][kind]` is the scene model of each kind.
+    let mut crumb_models: Vec<Vec<Vec<Option<u32>>>> = Vec::with_capacity(world.crumbs.len());
+    for field in &world.crumbs {
+        let mut bags = Vec::with_capacity(field.bags.len());
+        for bag in &field.bags {
+            let mut kinds = Vec::with_capacity(bag.kinds.len());
+            for kind in &bag.kinds {
+                let Some(raw) = &kind.model else {
+                    kinds.push(None);
+                    continue;
+                };
+                let path = match VfsPath::new(raw) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        loader.skip(format!("crumbs {}: model path `{raw}`: {e}", field.serial));
+                        kinds.push(None);
+                        continue;
+                    }
+                };
+                let key = ModelKey::File(path.clone());
+                if let Some(index) = model_index.get(&key) {
+                    kinds.push(Some(*index));
+                    continue;
+                }
+                let built = loader
+                    .vfs
+                    .read(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| {
+                        let model = Model::from_bytes(&bytes).map_err(|e| e.to_string())?;
+                        loader.model_parts(
+                            path.as_str(),
+                            &model,
+                            &file_idents(&bytes),
+                            false,
+                            0,
+                            false,
+                        )
+                    });
+                match built {
+                    Ok(built) => {
+                        let index = index_u32(models.len());
+                        models.push(built.model);
+                        model_index.insert(key, index);
+                        kinds.push(Some(index));
+                    }
+                    Err(why) => {
+                        loader.skip(format!("crumbs {}: model `{raw}`: {why}", field.serial));
+                        kinds.push(None);
+                    }
+                }
+            }
+            bags.push(kinds);
+        }
+        crumb_models.push(bags);
+    }
+    let radius: Vec<f32> = models
+        .iter()
+        .map(|m| {
+            m.parts
+                .iter()
+                .filter_map(|p| p.mesh.bounds())
+                .map(|b| b.min.abs().max(b.max.abs()).length())
+                .fold(0.0, f32::max)
+        })
+        .collect();
+    let mut crumbs = Vec::with_capacity(world.crumbs.len());
+    for (field, models) in world.crumbs.iter().zip(&crumb_models) {
+        match crumbs::scatter(field, models, &radius) {
+            Ok(f) => crumbs.push(f),
+            Err(why) => loader.skip(format!(
+                "crumbs {} ({}): not scattered: {why}",
+                field.serial, field.name
+            )),
+        }
+    }
+
     // The sky's faces are read with the other textures; a face whose image needs turning gets
     // its own turned copy after them.
     let mut sky_faces: Vec<(CubeFace, u32, sky::Turn)> = Vec::new();
@@ -919,6 +997,7 @@ fn scene_of_world(
         skinned_models,
         skinned_instances,
         movable: crate::scene::MovablePlacements::default(),
+        crumbs,
     };
     debug_assert!(scene.validate().is_ok(), "{:?}", scene.validate());
     (scene, loader.report)
@@ -2337,6 +2416,7 @@ fn halve(rgba: &[u8], w: u32, h: u32) -> (Vec<u8>, u32, u32) {
     (out, nw, nh)
 }
 
+mod crumbs;
 mod lightmap;
 mod skin;
 mod sky;

@@ -36,6 +36,10 @@
 //! - the **authored navigation mesh** (`CNavMesh`, T07-050; spec `docs/re/wld-navigation.md`,
 //!   `wld-navigation-leftovers.md`): every node's rectangle, height plane and own outgoing
 //!   links, each with its direction, height and shared-edge centre point ([`NavMesh`]).
+//! - the **ground crumbs** (`SCrumbsEntity`, T04-064; `docs/re/projectile-classes.md` section 7.2):
+//!   each field's grid spacing, draw distance and fade, its bags of kinds (model, size range,
+//!   colour gradient), the baked layout of heights, shades and bags, and the placement of the
+//!   model it lies on and the light it is lit by ([`Crumbs`]).
 //!
 //! Everything else (lights, the grids, the physics bodies, scripts, the other entity classes) is
 //! left out; [`World::entity_count`] says how many entities the file has in all.
@@ -288,6 +292,107 @@ pub struct Bloom {
     pub rotation: Quat,
     /// World translation of the bloom renderable (`CAspect.7`).
     pub translation: Vec3,
+}
+
+/// One field of ground crumbs (`SCrumbsEntity`, T04-064; `docs/re/projectile-classes.md` section 7.2): grass
+/// tufts, pebbles and other small pieces the engine scatters over a target model by a baked layout, read from
+/// the entity's renderable (`CCrumbsRenderable.1`, a `CCrumbInstance`) as the engine uses it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Crumbs {
+    /// The entity's serial (`CEntity.1`).
+    pub serial: u32,
+    /// The editor name from the property record, empty without a record.
+    pub name: String,
+    /// The spacing of the scatter grid in metres (`CCrumbInstance.1`, 0.45 to 10).
+    pub gap: f32,
+    /// How much of a grid step the random offset of a crumb keeps away from the next step (`.2`, 0 or 0.1).
+    pub random_margin: f32,
+    /// The draw distance in metres (`.3`, 25 to 400).
+    pub max_distance: f32,
+    /// Over how many metres before the draw distance the crumbs fade out (`.10`, 0 to 20).
+    pub fade_length: f32,
+    /// The bags of the configuration (`CCrumbConfig.1`), indexed by a layout cell's bag byte.
+    pub bags: Vec<CrumbBag>,
+    /// The baked layout (`CCrumbsLayout`); `None` when the reference is null.
+    pub layout: Option<CrumbLayout>,
+    /// The model the layout lies on (`.8`, a model renderable): its world placement and stretch; `None` when
+    /// the handle is null or names no model renderable.
+    pub target: Option<CrumbTarget>,
+    /// The directional light the crumbs are lit by (`.9`); `None` when the handle is null or names no light.
+    pub light: Option<CrumbLight>,
+}
+
+/// One bag of a crumb configuration (`CCrumbBag`): what may grow where a layout cell names this bag.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CrumbBag {
+    /// `CCrumbBag.1`, an editor value (4 in the retail data); not used to scatter.
+    pub value_1: i32,
+    /// The share of grid points that get a crumb at all (`.2`): the kinds' probabilities sum to it.
+    pub density: f32,
+    /// The kinds (`.3`), in order: a crumb is the first kind whose running sum of probabilities passes a
+    /// random number.
+    pub kinds: Vec<CrumbKind>,
+}
+
+/// One kind of crumb (`CCrumbKind`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CrumbKind {
+    /// The weight the editor was given (`.1`).
+    pub weight: f32,
+    /// The probability of this kind at a grid point (`.2`: the weight scaled so the bag's kinds sum to the
+    /// bag's density).
+    pub probability: f32,
+    /// Raised above the layout's height by this much, metres (`.6`).
+    pub height_offset: f32,
+    /// A colour as the stored `0xAARRGGBB` (`.5`); not used to scatter.
+    pub color: u32,
+    /// The smallest and largest stretch of a crumb (`.3`, a `Vector2f`).
+    pub size: (f32, f32),
+    /// The colour gradient (`.7`, `CGradient.2`): `(position, 0xAARRGGBB)` keys in stored order.
+    pub gradient: Vec<(f32, u32)>,
+    /// The `.mdl` (`.4`): the path as the world's file table stores it; `None` when null or not external.
+    pub model: Option<String>,
+}
+
+/// The baked layout of a crumb field (`CCrumbsLayout`), in the target model's own frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CrumbLayout {
+    /// The box the grid covers (`.1`), low corner.
+    pub min: Vec3,
+    /// The box's high corner.
+    pub max: Vec3,
+    /// Cells along x (`.2`).
+    pub width: u32,
+    /// Cells along z (`.3`).
+    pub height: u32,
+    /// The engine's caching tiles along x and z (`.4`, `.5`).
+    pub tiles: (u32, u32),
+    /// `width × height` cells, row by row along x (`.6`): the high 16 bits are the ground height as a share
+    /// of the box's height above its floor (0: no ground), bits 8 to 15 the baked shade, the low byte the bag
+    /// (255: none).
+    pub cells: Vec<u32>,
+}
+
+/// Where a crumb field's target model stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrumbTarget {
+    /// World rotation of the model renderable (`CAspect.7`).
+    pub rotation: Quat,
+    /// World translation of the model renderable (`CAspect.7`).
+    pub translation: Vec3,
+    /// The model instance's stretch (`CModelInstance.1`).
+    pub stretch: Vec3,
+}
+
+/// The directional light of a crumb field (`CDirectionalLightSource`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrumbLight {
+    /// The light's colour, `0x00RRGGBB` (`CLightSource.1`).
+    pub color: u32,
+    /// The ambient colour, `0x00RRGGBB` (`CLightSource.2`).
+    pub ambient: u32,
+    /// World rotation of the light (`CAspect.7`); the light travels along its -Z axis.
+    pub rotation: Quat,
 }
 
 /// One face of the sky cube: the `CCubeRenderable` face members `.10` to `.15`, in that order
@@ -574,6 +679,8 @@ pub struct World {
     /// retail worlds respectively; `CanUseNavigation`'s own rule, `behavior-navigation-mover.md`
     /// section 3.1: "true when ... its mesh has at least one node").
     pub nav_mesh: Option<NavMesh>,
+    /// Every `SCrumbsEntity` (ground crumbs: grass and pebbles, T04-064), in entity-list order.
+    pub crumbs: Vec<Crumbs>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -840,6 +947,118 @@ struct BloomRecord {
     balance: f32,
     #[meta(owner = "CBloomProperties", name = "16")]
     high_pass: f32,
+}
+
+#[derive(MetaDeserialize)]
+struct CrumbsEntity {
+    #[meta(owner = "SCrumbsEntity", name = "1")]
+    renderable: ObjectRef,
+}
+
+#[derive(MetaDeserialize)]
+struct CrumbsRenderable {
+    #[meta(owner = "CCrumbsRenderable", name = "1")]
+    instance: ObjectRef,
+}
+
+#[derive(MetaDeserialize)]
+struct CrumbInstance {
+    #[meta(owner = "CCrumbInstance", name = "1")]
+    gap: f32,
+    #[meta(owner = "CCrumbInstance", name = "2")]
+    random_margin: f32,
+    #[meta(owner = "CCrumbInstance", name = "3")]
+    max_distance: f32,
+    #[meta(owner = "CCrumbInstance", name = "10")]
+    fade_length: f32,
+    #[meta(owner = "CCrumbInstance", name = "4")]
+    config: ObjectRef,
+    #[meta(owner = "CCrumbInstance", name = "5")]
+    layout: ObjectRef,
+    #[meta(owner = "CCrumbInstance", name = "8")]
+    target: ObjectRef,
+    #[meta(owner = "CCrumbInstance", name = "9")]
+    light: ObjectRef,
+}
+
+#[derive(MetaDeserialize)]
+struct CrumbConfigRoot {
+    #[meta(owner = "CCrumbConfig", name = "1")]
+    bags: Vec<CrumbBagRecord>,
+}
+
+#[derive(MetaDeserialize)]
+struct CrumbBagRecord {
+    #[meta(owner = "CCrumbBag", name = "1")]
+    value_1: i32,
+    #[meta(owner = "CCrumbBag", name = "2")]
+    density: f32,
+    #[meta(owner = "CCrumbBag", name = "3")]
+    kinds: Vec<CrumbKindRecord>,
+}
+
+#[derive(MetaDeserialize)]
+struct Vector2f {
+    #[meta(owner = "Vector2f", name = "1")]
+    x: f32,
+    #[meta(owner = "Vector2f", name = "2")]
+    y: f32,
+}
+
+#[derive(MetaDeserialize)]
+struct ColorKeyFrame {
+    #[meta(owner = "CColorKeyFrame", name = "1")]
+    position: f32,
+    #[meta(owner = "CColorKeyFrame", name = "2")]
+    color: u32,
+}
+
+#[derive(MetaDeserialize)]
+struct Gradient {
+    #[meta(owner = "CGradient", name = "2")]
+    keys: Vec<ColorKeyFrame>,
+}
+
+#[derive(MetaDeserialize)]
+struct CrumbKindRecord {
+    #[meta(owner = "CCrumbKind", name = "1")]
+    weight: f32,
+    #[meta(owner = "CCrumbKind", name = "2")]
+    probability: f32,
+    #[meta(owner = "CCrumbKind", name = "6")]
+    height_offset: f32,
+    #[meta(owner = "CCrumbKind", name = "5")]
+    color: u32,
+    #[meta(owner = "CCrumbKind", name = "3")]
+    size: Vector2f,
+    #[meta(owner = "CCrumbKind", name = "7")]
+    gradient: Gradient,
+    #[meta(owner = "CCrumbKind", name = "4")]
+    model: ObjectRef,
+}
+
+#[derive(MetaDeserialize)]
+struct CrumbsLayoutRecord {
+    #[meta(owner = "CCrumbsLayout", name = "1")]
+    bounds: Box3f,
+    #[meta(owner = "CCrumbsLayout", name = "2")]
+    width: u32,
+    #[meta(owner = "CCrumbsLayout", name = "3")]
+    height: u32,
+    #[meta(owner = "CCrumbsLayout", name = "4")]
+    tiles_x: u32,
+    #[meta(owner = "CCrumbsLayout", name = "5")]
+    tiles_z: u32,
+    #[meta(owner = "CCrumbsLayout", name = "6")]
+    cells: Vec<u32>,
+}
+
+#[derive(MetaDeserialize)]
+struct LightSource {
+    #[meta(owner = "CLightSource", name = "1")]
+    color: u32,
+    #[meta(owner = "CLightSource", name = "2")]
+    ambient: u32,
 }
 
 #[derive(MetaDeserialize)]
@@ -1252,6 +1471,7 @@ impl World {
             hazes: Vec::new(),
             blooms: Vec::new(),
             nav_mesh,
+            crumbs: Vec::new(),
         };
         for o in &decoded.objects {
             if g.class_of(o) != "CModelInstance" {
@@ -1288,6 +1508,7 @@ impl World {
                     | "CCubeBackgroundEntity"
                     | "CHazeEntity"
                     | "CBloomEntity"
+                    | "SCrumbsEntity"
             ) {
                 continue;
             }
@@ -1311,6 +1532,9 @@ impl World {
                 "CBloomEntity" => {
                     let record = records.get(&o.id).copied();
                     world.blooms.push(bloom(&g, o, record, serial, name)?);
+                }
+                "SCrumbsEntity" => {
+                    world.crumbs.push(crumbs(&g, o, serial, name)?);
                 }
                 _ => {
                     let (rotation, translation) = aspects.placement(o.id).ok_or_else(|| {
@@ -1580,6 +1804,100 @@ fn bloom(
         bloom.balance = r.balance;
     }
     Ok(bloom)
+}
+
+/// A crumb field: the entity's renderable, its `CCrumbInstance`, the configuration, layout, target model and
+/// light that names. A null configuration or layout, or a target or light that is not what it should be, is
+/// left `None`/empty rather than failing the world: the field is then not drawn.
+fn crumbs(g: &Graph<'_>, o: &Object, serial: u32, name: String) -> Result<Crumbs> {
+    let entity: CrumbsEntity = g.typed(o, "a crumbs entity")?;
+    let what = format!("the renderable of crumbs {}", o.id);
+    let renderable: CrumbsRenderable = g.typed(g.object(entity.renderable.0, &what)?, &what)?;
+    let what = format!("the crumb instance of crumbs {}", o.id);
+    let i: CrumbInstance = g.typed(g.object(renderable.instance.0, &what)?, &what)?;
+    let mut bags = Vec::new();
+    if let Some(id) = i.config.0 {
+        let what = format!("the crumb configuration of crumbs {}", o.id);
+        let config: CrumbConfigRoot = g.typed(g.object(Some(id), &what)?, &what)?;
+        bags = config
+            .bags
+            .into_iter()
+            .map(|b| CrumbBag {
+                value_1: b.value_1,
+                density: b.density,
+                kinds: b
+                    .kinds
+                    .into_iter()
+                    .map(|k| CrumbKind {
+                        weight: k.weight,
+                        probability: k.probability,
+                        height_offset: k.height_offset,
+                        color: k.color,
+                        size: (k.size.x, k.size.y),
+                        gradient: k
+                            .gradient
+                            .keys
+                            .iter()
+                            .map(|f| (f.position, f.color))
+                            .collect(),
+                        model: k
+                            .model
+                            .0
+                            .and_then(|id| g.external_path(id))
+                            .map(str::to_string),
+                    })
+                    .collect(),
+            })
+            .collect();
+    }
+    let layout = match i.layout.0 {
+        None => None,
+        Some(id) => {
+            let what = format!("the crumbs layout of crumbs {}", o.id);
+            let l: CrumbsLayoutRecord = g.typed(g.object(Some(id), &what)?, &what)?;
+            let b = &l.bounds;
+            Some(CrumbLayout {
+                min: Vec3::new(b.x0, b.y0, b.z0),
+                max: Vec3::new(b.x1, b.y1, b.z1),
+                width: l.width,
+                height: l.height,
+                tiles: (l.tiles_x, l.tiles_z),
+                cells: l.cells,
+            })
+        }
+    };
+    let target = i.target.0.and_then(|id| g.by_id.get(&id)).and_then(|r| {
+        let aspect: Aspect = g.typed(r, "").ok()?;
+        let model: ModelRenderable = g.typed(r, "").ok()?;
+        let instance: ModelInstance = g.typed(g.by_id.get(&model.instance.0?)?, "").ok()?;
+        let (rotation, translation) = aspect.world.split();
+        Some(CrumbTarget {
+            rotation,
+            translation,
+            stretch: instance.scale.into(),
+        })
+    });
+    let light = i.light.0.and_then(|id| g.by_id.get(&id)).and_then(|r| {
+        let aspect: Aspect = g.typed(r, "").ok()?;
+        let source: LightSource = g.typed(r, "").ok()?;
+        Some(CrumbLight {
+            color: source.color,
+            ambient: source.ambient,
+            rotation: aspect.world.split().0,
+        })
+    });
+    Ok(Crumbs {
+        serial,
+        name,
+        gap: i.gap,
+        random_margin: i.random_margin,
+        max_distance: i.max_distance,
+        fade_length: i.fade_length,
+        bags,
+        layout,
+        target,
+        light,
+    })
 }
 
 /// The two members named `21` of a `CBloomProperties` record, in the record's member order:
