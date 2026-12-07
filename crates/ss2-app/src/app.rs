@@ -1133,6 +1133,10 @@ impl App {
                     );
                     self.hud
                         .say(hud_view::talker_of(line.speaker), &line.text, line.stay);
+                    // T06-030: and heard.
+                    if let Some(sound) = &line.sound {
+                        self.sound.say(&mut playing.sounds, line.speaker, sound);
+                    }
                 }
                 // T10-003: the hits the player took, as the edge of the screen they came from.
                 let hits = playing.session.take_player_hits();
