@@ -489,6 +489,29 @@ impl MacroRuntime {
         &self.unsupported
     }
 
+    /// The events the scripts listen for right now, as `(object, event name)`, from every waiting
+    /// thread and every armed handler: what a level is still waiting to happen (tests and
+    /// tools). Objects that are not a plain variable or `This` are left out.
+    #[must_use]
+    pub fn awaited_events(&self) -> Vec<(EntityId, String)> {
+        let waits = self.threads.values().filter_map(|t| match &t.state {
+            ThreadState::Waiting(expr, _) => Some((t.instance, expr)),
+            _ => None,
+        });
+        let handlers = self
+            .handlers
+            .iter()
+            .filter(|h| h.active)
+            .map(|h| (h.instance, &h.condition));
+        let mut out = Vec::new();
+        for (instance, expr) in waits.chain(handlers) {
+            awaited(expr, &self.instances[instance], &mut out);
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// A variable of instance `index` (tests and diagnostics).
     #[must_use]
     pub fn variable(&self, index: usize, name: &str) -> Option<&MacroValue> {
@@ -1217,6 +1240,34 @@ impl MacroRuntime {
         if thread.frames.is_empty() {
             self.finish(id);
         }
+    }
+}
+
+/// Collect the events `expr` names into `out` ([`MacroRuntime::awaited_events`]).
+fn awaited(expr: &BoolExpr, instance: &Instance, out: &mut Vec<(EntityId, String)>) {
+    match expr {
+        BoolExpr::Event { events, .. } => {
+            for (object, name) in events {
+                let objects = match object {
+                    ObjExpr::This => vec![instance.entity],
+                    ObjExpr::Var(v) => instance
+                        .vars
+                        .get(v)
+                        .map(MacroValue::entities)
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                out.extend(objects.into_iter().map(|o| (o, name.clone())));
+            }
+        }
+        BoolExpr::Every(a) | BoolExpr::Not(a) | BoolExpr::Counter { inner: a, .. } => {
+            awaited(a, instance, out);
+        }
+        BoolExpr::Or(a, b) | BoolExpr::And(a, b) | BoolExpr::AndThen(a, b) => {
+            awaited(a, instance, out);
+            awaited(b, instance, out);
+        }
+        _ => {}
     }
 }
 

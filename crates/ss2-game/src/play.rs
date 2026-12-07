@@ -26,10 +26,10 @@ use ss2_core::math::{Quat, Vec2, Vec3};
 use ss2_physics::controller::{WalkConfig, WalkInput, Walker};
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{QueryWorld, SpatialQuery};
-use ss2_render_api::{Camera, Projection};
+use ss2_render_api::{Aabb, Camera, Projection};
 use ss2_sim::SpawnReport;
 use ss2_vfs::Vfs;
-use ss2_world::scene::LevelScene;
+use ss2_world::scene::{Instance, LevelScene};
 
 use crate::action_select::ActionRng;
 use crate::ai::{AttackGeometry, AttackKind};
@@ -40,7 +40,7 @@ use crate::damage::{Damage, Dealer, KillCredit};
 use crate::debug_viz::ImpactMarks;
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
 use crate::enemy_bullets::{self, BulletShot, DrawnPairs, PlayerBody, RayContext, RayEnd};
-use crate::entities::{EffectEvent, GameplayError, GameplayWorld};
+use crate::entities::{EffectEvent, GameplayError, GameplayWorld, USAGE_DISTANCE, UsageTarget};
 use crate::flames::Flames;
 use crate::freefly::{FreeFlyCamera, FreeFlyConfig, FreeFlyInput};
 use crate::hitscan::{ScatterLcg, ScatterRng};
@@ -117,6 +117,8 @@ pub struct PlayInput {
     pub boost: bool,
     /// Switch between walking and flying (pressed this frame).
     pub toggle_fly: bool,
+    /// The use key was pressed this frame ([`PlaySession::use_object`]).
+    pub use_object: bool,
 }
 
 /// Walking or flying.
@@ -511,6 +513,10 @@ impl PlaySession {
         self.gameplay.set_player_hull(0, self.player_hull());
         self.gameplay
             .sync_player(0, self.feet(), self.vitals.is_alive(), self.health());
+        // T09-027b: the use key, before the scripts run so they see `Used` this tick.
+        if input.use_object && self.vitals.is_alive() {
+            self.use_object();
+        }
         // T09-021: the level's own trigger areas and delayed event sends (`crate::triggers`
         // module docs) — the player's feet are the only activator this engine can offer them
         // today, same as the level-exit check just above. T09-070: this also boots (first call)
@@ -1435,6 +1441,61 @@ impl PlaySession {
         }
     }
 
+    /// The player's use action (T09-027b): the nearest thing usage is on for that the view hits
+    /// within [`USAGE_DISTANCE`] gets `Used`. Returns what was used.
+    pub fn use_object(&mut self) -> Option<ss2_sim::EntityId> {
+        let camera = self.camera();
+        let (eye, forward) = (camera.position, camera.forward());
+        let (_, entity) = self
+            .gameplay
+            .usage_targets()
+            .into_iter()
+            .filter_map(|target| {
+                let bounds = self.usage_bounds(&target);
+                let distance = ray_into_box(eye, forward, bounds)?;
+                (distance <= USAGE_DISTANCE).then_some((distance, target.entity))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        self.gameplay.use_entity(entity).then_some(entity)
+    }
+
+    /// The box the use ray tests for `target`: a static model's drawn bounds, else a box of a
+    /// person's size standing at its position.
+    fn usage_bounds(&self, target: &UsageTarget) -> Aabb {
+        let scene = &self.scene;
+        let placed = target.static_serial.and_then(|serial| {
+            let is_it = |i: &&Instance| i.entity == Some(serial);
+            let still = scene
+                .instances
+                .iter()
+                .find(is_it)
+                .or_else(|| scene.movable.instances.iter().find(is_it));
+            if let Some(instance) = still {
+                let model = scene.models.get(instance.model as usize)?;
+                let bounds = model
+                    .parts
+                    .iter()
+                    .filter_map(|p| p.mesh.bounds())
+                    .reduce(|a, b| Aabb::new(a.min.min(b.min), a.max.max(b.max)))?;
+                return Some(bounds.transformed(instance.transform.matrix()));
+            }
+            let animated = scene
+                .skinned_instances
+                .iter()
+                .chain(&scene.movable.skinned_instances)
+                .find(|i| i.entity == Some(serial))?;
+            let model = scene.skinned_models.get(animated.model as usize)?;
+            Some(model.bounds()?.transformed(animated.transform.matrix()))
+        });
+        placed.unwrap_or_else(|| {
+            let half = Vec3::new(0.75, 0.0, 0.75);
+            Aabb {
+                min: target.position - half,
+                max: target.position + half + Vec3::Y * 2.0,
+            }
+        })
+    }
+
     /// The camera to render from, with no field-of-view override and none of this frame's
     /// sway/bob/damping (T09-008's [`PlaySession::rendered_camera`] applies those).
     pub fn camera(&self) -> Camera {
@@ -1900,6 +1961,25 @@ impl PlaySession {
         }
         Ok(outcome)
     }
+}
+
+/// How far along the ray from `from` towards the unit vector `along` it enters `target` (0 when
+/// it starts inside); `None` when it misses.
+fn ray_into_box(from: Vec3, along: Vec3, target: Aabb) -> Option<f32> {
+    let (mut near, mut far) = (0.0f32, f32::INFINITY);
+    for axis in 0..3 {
+        if along[axis].abs() < 1.0e-6 {
+            if from[axis] < target.min[axis] || from[axis] > target.max[axis] {
+                return None;
+            }
+            continue;
+        }
+        let a = (target.min[axis] - from[axis]) / along[axis];
+        let b = (target.max[axis] - from[axis]) / along[axis];
+        near = near.max(a.min(b));
+        far = far.min(a.max(b));
+    }
+    (near <= far).then_some(near)
 }
 
 #[cfg(test)]

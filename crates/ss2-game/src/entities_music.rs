@@ -26,7 +26,7 @@ pub(super) struct MusicState {
     /// The state machine.
     music: WorldMusic,
     /// The world-info entity the music commands go to.
-    world_info: Option<EntityId>,
+    pub(super) world_info: Option<EntityId>,
 }
 
 fn text_of(record: &Record, name: &str) -> Option<String> {
