@@ -504,6 +504,14 @@ of the 1,028 slots other than 1). `ss2_world::scene::Attachment` gains `stretch:
 1 and logs a skipped line (none in the retail data, and none negative). The same matrix is
 `ss2_format_mdl::AttachmentChild::local_matrix`, which carries the stretch down to the slots of the held model.
 
+### Amendment 13: substitute models of breakable placements (T09-027c)
+
+`LevelScene::add_movable_model(vfs, path, options, transform, entity)` loads one more model with its collision, appends
+it with its materials and textures to the scene's tables and places it in `LevelScene::movable.instances`. The game
+adds in this way what a model a script destroys turns into, at the same place and for the same entity serial, and
+draws and collides only the one of the two that is there (`ss2_game::play::add_destruction_substitutes`). Nothing
+existing changes.
+
 ## Alternatives considered
 
 - **Feed the RFC 0002 `RenderWorld` contract directly.** It refers to models by `ModelId` through a resource

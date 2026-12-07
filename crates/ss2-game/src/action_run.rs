@@ -80,7 +80,7 @@ use crate::ai::{AttackEvent, AttackGeometry};
 use crate::attack_run::{self, Fire, MeleeRun, ShootRun};
 use crate::brain::{self, ExecContext, Executed, PuppetBrain};
 use crate::entities::PuppetRuntime;
-use crate::model_clips::SharedClips;
+use crate::model_clips::{PickedClip, SharedClips};
 
 /// Length of a scripted animation of a puppet whose model was not read (no [`crate::model_clips::ClipTable`]), seconds:
 /// a stand-in (the same as [`crate::entities::KNOCK_OUT_GET_UP_SECONDS`], the spec's own "without
@@ -365,6 +365,15 @@ impl ActionRunner {
     /// Give the runner the behaviour's animation ids resolved for the puppet's model.
     pub fn set_clips(&mut self, clips: Option<SharedClips>) {
         self.clips = clips;
+    }
+
+    /// A clip of the animation `term` for this puppet's model, and the model's blend time: what
+    /// a swing a script orders plays.
+    pub(crate) fn swing_clip(&mut self, term: &str) -> Option<(PickedClip, f32)> {
+        let table = self.clips.clone()?;
+        let rng = &mut self.rng;
+        let picked = table.pick(term, || rng.next_unit())?;
+        Some((picked, table.lerp()))
     }
 
     /// Whether a generic behaviour is running.

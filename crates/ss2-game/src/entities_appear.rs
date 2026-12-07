@@ -95,6 +95,17 @@ impl GameplayWorld {
         }
     }
 
+    /// Say that destroying the static model of serial `serial` puts another model in its place:
+    /// movable placement `substitute` of the scene (see [`Self::register_mover_parts`], which
+    /// has to come first), not drawn and not collided with until then.
+    pub fn set_static_break_replaces(&mut self, serial: u32, substitute: usize) {
+        if let Some(&id) = self.flow.static_serial.get(&serial)
+            && self.mover_parts.set_after_break(substitute)
+        {
+            self.flow.replacing.insert(id);
+        }
+    }
+
     /// Whether a script has made static model or puppet `id` disappear (and not appear again).
     #[must_use]
     pub fn is_hidden(&self, id: EntityId) -> bool {

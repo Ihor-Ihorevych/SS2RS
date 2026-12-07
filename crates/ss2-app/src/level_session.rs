@@ -136,6 +136,12 @@ impl GameData {
         if detached > 0 {
             tracing::info!(level = %level.id, placements = detached, "placements carried by a mover set apart");
         }
+        // T09-027c: what the models a script destroys turn into.
+        let substitutes =
+            ss2_game::play::add_destruction_substitutes(self.vfs.as_ref(), &mut scene);
+        if substitutes > 0 {
+            tracing::info!(level = %level.id, substitutes, "substitute models of breakable placements");
+        }
         for line in &scene.skipped {
             tracing::debug!(level = %level.id, "skipped: {line}");
         }

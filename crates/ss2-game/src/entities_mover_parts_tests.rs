@@ -284,3 +284,36 @@ fn a_part_nothing_carries_stays_where_it_was_baked() {
     // It still collides, where it stands.
     assert!(!world.colliders().is_empty());
 }
+
+#[test]
+fn a_substitute_takes_the_broken_models_place() {
+    let mut scene = scene();
+    let mut model = *scene.instances.last().unwrap();
+    model.entity = Some(7);
+    *scene.instances.last_mut().unwrap() = model;
+    scene.instances.push(model);
+    scene.detach_entities(&std::iter::once(7).collect());
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[Record {
+        placement: Some(Transform::from_translation([0.0; 3])),
+        ..Record::new(1, "CStaticModelEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(7))]);
+    let id = report.entities[0].1.unwrap();
+    world.register_mover_parts(&scene);
+    world.set_static_break_replaces(7, 1);
+    let nothing = Mat4::from_scale(Vec3::ZERO);
+    let baked = model.transform.matrix();
+    assert_eq!(world.mover_part_matrix(0), baked);
+    assert_eq!(world.mover_part_matrix(1), nothing);
+    let boxes = world.colliders().len();
+
+    world.action_for_test(
+        crate::macros::MacroValue::Entity(id),
+        "macDestroyOnePhase",
+        &[],
+    );
+    assert_eq!(world.mover_part_matrix(0), nothing);
+    assert_eq!(world.mover_part_matrix(1), baked);
+    assert_eq!(world.colliders().len(), boxes, "one collides at a time");
+}
