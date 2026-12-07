@@ -119,6 +119,9 @@ pub struct PlayInput {
     pub toggle_fly: bool,
     /// The use key was pressed this frame ([`PlaySession::use_object`]).
     pub use_object: bool,
+    /// The fire key is held: only a ride reads it here (T09-162); the player's own weapons are
+    /// stepped by the caller.
+    pub fire: bool,
 }
 
 /// Walking or flying.
@@ -196,6 +199,9 @@ pub struct PlaySession {
     /// This frame's own scatter sequence (`crate::hitscan` module docs); kept across shots so a
     /// held trigger's own pellets do not all land in the same spot.
     scatter_rng: ScatterLcg,
+    /// The ride the player is driving (module `rides`) and the scatter of its bullets.
+    drive: Option<rides::RideDrive>,
+    ride_rng: ActionRng,
     /// What [`PlaySession::update`]'s own [`ProjectileWorld::step`] call produced this frame
     /// (empty most frames); see [`PlaySession::last_explosions`].
     last_explosions: Vec<Explosion>,
@@ -293,6 +299,8 @@ impl PlaySession {
             zoom_fov_multiplier: 1.0,
             zoom_damage_scale: 1.0,
             scatter_rng: ScatterLcg::new(SCATTER_SEED),
+            drive: None,
+            ride_rng: ActionRng::for_key(SCATTER_SEED),
             last_explosions: Vec::new(),
             last_kills: Vec::new(),
             impact_marks: ImpactMarks::new(),
@@ -760,10 +768,17 @@ impl PlaySession {
             self.gameplay.step_flights(&self.physics, dt);
             self.physics.set_dynamic(self.gameplay.colliders());
         }
+        // T09-162: who sits where, the riders carried along and the vehicles on patrol.
+        self.gameplay.think_rides(&self.physics, dt);
+        if self.drive.is_none()
+            && let Some(ride) = self.riding()
+        {
+            self.take_the_wheel(ride);
+        }
         // T09-087: what the puppets that died by now blow up in (a Kamikaze that reached the
         // player, or any enemy a weapon just killed).
         self.apply_death_explosions();
-        if input.toggle_fly {
+        if input.toggle_fly && self.drive.is_none() {
             self.mode = match self.mode {
                 Mode::Walk => Mode::Fly,
                 Mode::Fly => {
@@ -775,6 +790,7 @@ impl PlaySession {
             };
         }
         match self.mode {
+            Mode::Walk if self.drive.is_some() => self.step_ride(input, dt),
             Mode::Fly => {
                 let fly = FreeFlyInput {
                     movement: input.movement,
@@ -1322,6 +1338,10 @@ impl PlaySession {
         {
             return;
         }
+        // T09-162: in a seat that shields the player, the ride takes the hit.
+        if self.ride_takes(&damage) {
+            return;
+        }
         let outcome = self
             .vitals
             .receive(self.game_mode.rules().modifiers(), &damage);
@@ -1362,6 +1382,9 @@ impl PlaySession {
     /// [`player::NOMINAL_HEALTH`]/[`player::DEFAULT_START_ARMOR`] without one (the procedural
     /// test room, or a level this slice could not find a chapter info in).
     pub fn respawn(&mut self) {
+        if self.drive.is_some() {
+            self.dismount();
+        }
         let start = self.scene.start();
         self.mode = Mode::Walk;
         self.walker = Walker::new(start.position);
@@ -1408,6 +1431,9 @@ impl PlaySession {
         if !feet.is_finite() {
             return;
         }
+        if self.drive.is_some() {
+            self.dismount();
+        }
         self.walker = Walker::new(feet);
         self.camera
             .set_position(feet + Vec3::Y * self.walk.eye_height);
@@ -1442,8 +1468,12 @@ impl PlaySession {
     }
 
     /// The player's use action (T09-027b): the nearest thing usage is on for that the view hits
-    /// within [`USAGE_DISTANCE`] gets `Used`. Returns what was used.
+    /// within [`USAGE_DISTANCE`] gets `Used`. Returns what was used. In a ride it gets the player
+    /// out, and looking at a free seat it gets the player in (T09-162).
     pub fn use_object(&mut self) -> Option<ss2_sim::EntityId> {
+        if let Some(ride) = self.use_ride() {
+            return Some(ride);
+        }
         let camera = self.camera();
         let (eye, forward) = (camera.position, camera.forward());
         let (_, entity) = self
@@ -1507,7 +1537,8 @@ impl PlaySession {
     /// [`main_view_fov_y`]) and this frame's view-damping offset and strafe-lean roll
     /// ([`PlayerView::camera_damping_offset`], [`PlayerView::camera_roll`]).
     pub fn rendered_camera(&self, aspect: f32) -> Camera {
-        let mut camera = self.camera();
+        // T09-162: in a ride the view is the camera behind it.
+        let mut camera = self.ride_view();
         if let Projection::Perspective { near, .. } = camera.projection {
             camera.projection = Projection::Perspective {
                 fov_y: main_view_fov_y(aspect) * self.zoom_fov_multiplier,
@@ -1981,6 +2012,9 @@ fn ray_into_box(from: Vec3, along: Vec3, target: Aabb) -> Option<f32> {
     }
     (near <= far).then_some(near)
 }
+
+#[path = "play_rides.rs"]
+mod rides;
 
 #[cfg(test)]
 #[path = "play_tests.rs"]

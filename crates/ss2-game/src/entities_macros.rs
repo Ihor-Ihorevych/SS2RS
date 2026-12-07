@@ -258,6 +258,10 @@ impl MacroHost for WorldHost<'_> {
         if let Some(outcome) = self.world.prop_action(&targets, name, args) {
             return outcome;
         }
+        // T09-162: the commands of rides.
+        if let Some(outcome) = self.world.ride_action(&targets, name, args) {
+            return outcome;
+        }
         // T09-046: tactics and patrols of puppets.
         if let Some(outcome) = self.world.patrol_action(&targets, name, args) {
             return outcome;
@@ -326,6 +330,8 @@ impl MacroHost for WorldHost<'_> {
                 self.world.players.get(&t).is_some_and(|p| p.alive)
                     || self.world.puppets.get(&t).is_some_and(|p| p.alive)
             }))),
+            // T09-162: a rider's ride and a ride's rider.
+            "GetRide" | "GetRiderOnSeat" => self.world.ride_call(target, name, args),
             // T09-046: the last marker a puppet's patrol reached.
             "GetLastReachedMarker" => self.world.patrol_call(target.entity()?, name),
             "GetLastActivator" => {
