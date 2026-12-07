@@ -573,11 +573,6 @@ pub struct PuppetRuntime {
     /// The animation of its movement from the model's moving-animation scheme (T09-105,
     /// [`crate::moving_anim`]): shown while [`Self::anim`] is one of standing, walking or turning.
     pub locomotion: moving_anim::Locomotion,
-    /// Set by [`DamageTarget::receive_damage`] on a non-fatal hit that actually took something
-    /// off (module docs on [`Self::anim`]); consumed and cleared by the very next
-    /// [`GameplayWorld::think_ai`] call, which folds it into that tick's own [`Self::anim`]
-    /// ([`AnimIntent::Pain`]) and never looks at it again until another hit sets it afresh.
-    pain_pulse: bool,
     /// The way the killing hit pushed it (T09-190), zero for a death without one.
     death_push: Vec3,
     /// A fixed mount (`STurretCharacterEntity`, [`crate::turret`]): the brain turns the gun, but
@@ -1214,12 +1209,7 @@ impl DamageTarget for PuppetRuntime {
         if outcome.scaled_amount > 0.0 {
             self.damaged_by = Some(hit.dealer);
         }
-        // T09-004: a non-fatal hit that actually took something off (not a heal, not a graze the
-        // armour split rounded to nothing) plays the pain clip once (module docs: no documented
-        // threshold or cooldown, unlike the knock-out gate below) — consumed and cleared the next
-        // `GameplayWorld::think_ai` tick, module docs on `PuppetRuntime::pain_pulse`.
         if !outcome.died && outcome.scaled_amount > 0.0 {
-            self.pain_pulse = true;
             // T09-079: the brain's `Damage` moment, handled by the next `think_ai` tick.
             self.moments
                 .record_hit(outcome.scaled_amount as i32, self.health as i32);
@@ -2482,7 +2472,6 @@ impl GameplayWorld {
             ko_restart_gate: 0.0,
             anim: AnimIntent::default(),
             locomotion: moving_anim::Locomotion::default(),
-            pain_pulse: false,
             death_push: Vec3::ZERO,
             fixed_mount: self.is_fixed_mount(id),
             legged: self.has_class(id, LEGGED_CLASS),
@@ -4439,12 +4428,8 @@ impl GameplayWorld {
             if let KnockOutState::Down { remaining } = &mut puppet.ko {
                 *remaining -= dt;
                 if *remaining > 0.0 {
-                    // T09-004: outranks every other intent (module docs on `puppet_anim::
-                    // resolve_intent`'s priority) — a pain pulse that landed mid-knockout is
-                    // simply dropped rather than queued, since there is no later tick this one
-                    // tick's hit could still be shown on once the puppet gets back up.
+                    // T09-004: outranks every other intent (`puppet_anim::resolve_intent`).
                     puppet.anim = AnimIntent::KnockedOut;
-                    puppet.pain_pulse = false;
                     puppet.moments.discard_hits();
                     puppet.actions.interrupt();
                     settle_in_place(&mut self.model, puppet, &ground_env, dt);
@@ -4454,10 +4439,9 @@ impl GameplayWorld {
             }
             if puppet.passive {
                 // No behaviour file, no think loop (`PuppetRuntime::passive`): nothing looks,
-                // chases, aims or shoots; a hit it took still shows as pain.
-                let pain = std::mem::take(&mut puppet.pain_pulse);
+                // chases, aims or shoots.
                 let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
-                puppet.anim = puppet_anim::resolve_intent(false, pain, None, 0.0, run_threshold);
+                puppet.anim = puppet_anim::resolve_intent(false, None, 0.0, run_threshold);
                 let standing = Movement::default();
                 animate_movement(puppet, &self.anims.puppet_clips, standing, dt);
                 settle_in_place(&mut self.model, puppet, &ground_env, dt);
@@ -5052,10 +5036,7 @@ impl GameplayWorld {
             }
             // T09-004: this tick's own live animation intent (`crate::puppet_anim` module docs'
             // own priority order) — knock-out was already handled above (an early `continue`), so
-            // only pain, a freshly fired attack and this tick's own locomotion speed are left.
-            // `std::mem::take` both consumes and clears the pulse in one read: the very next tick
-            // starts fresh, module docs on `PuppetRuntime::pain_pulse`.
-            let pain = std::mem::take(&mut puppet.pain_pulse);
+            // only a freshly fired attack and this tick's own locomotion speed are left.
             let fire_kind = match (fired, pending) {
                 (true, PendingAttack::Melee(_)) => Some(AttackFireKind::Melee),
                 (true, PendingAttack::Shoot(..)) => Some(AttackFireKind::Shoot),
@@ -5255,10 +5236,10 @@ impl GameplayWorld {
             };
             let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
             puppet.anim = puppet_anim::with_turn(
-                puppet_anim::resolve_intent(false, pain, fire_kind, speed, run_threshold),
+                puppet_anim::resolve_intent(false, fire_kind, speed, run_threshold),
                 turned,
             );
-            if puppet.actions.animation().is_some() && !pain {
+            if puppet.actions.animation().is_some() {
                 puppet.anim = AnimIntent::Scripted;
             }
             if puppet.fixed_mount

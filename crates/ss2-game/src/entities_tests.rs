@@ -3012,11 +3012,9 @@ fn think_ai_sets_the_matching_attack_intent_on_the_firing_tick() {
     assert_eq!(world.puppet(id).unwrap().anim, AnimIntent::AttackShoot);
 }
 
-/// A non-fatal hit plays the pain clip once (module docs on `PuppetRuntime::pain_pulse`): the
-/// very next `think_ai` tick shows [`AnimIntent::Pain`], and the one after that has already
-/// reverted (no cooldown is documented, so nothing keeps it showing past that one tick).
+/// A hit has no animation of its own (T09-193): the intent stays what it was.
 #[test]
-fn a_non_fatal_hit_sets_pain_for_exactly_the_next_tick() {
+fn a_non_fatal_hit_does_not_interrupt_the_animation() {
     let physics = QueryWorld::new();
     let profile = AiProfile::default();
     let mut world = GameplayWorld::new();
@@ -3033,14 +3031,7 @@ fn a_non_fatal_hit_sets_pain_for_exactly_the_next_tick() {
     );
 
     world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
-    assert_eq!(world.puppet(id).unwrap().anim, AnimIntent::Pain);
-
-    world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
-    assert_eq!(
-        world.puppet(id).unwrap().anim,
-        AnimIntent::Idle,
-        "the pulse is consumed, not re-latched"
-    );
+    assert_eq!(world.puppet(id).unwrap().anim, AnimIntent::Idle);
 }
 
 /// A fatal hit still removes the puppet from the AI/damage rosters at once (`sync_deaths`'s own
