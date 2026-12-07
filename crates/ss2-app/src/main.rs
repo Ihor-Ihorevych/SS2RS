@@ -42,6 +42,7 @@ mod test_frames;
 mod viewmodel;
 mod weapon_loops;
 mod wizard_scene;
+mod world_sound;
 
 use std::process::ExitCode;
 

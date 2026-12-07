@@ -884,6 +884,11 @@ fn death_destroys_the_entity_once_synced_not_before() {
     assert_eq!(removed, 1);
     assert_eq!(world.model().world().len(), before - 1);
     assert_eq!(world.colliders().len(), 0);
+    // T06-030: its death cry waits for the app, once.
+    let said = world.drain_sound_requests();
+    assert_eq!(said.len(), 1);
+    assert_eq!(said[0].scheme_id, crate::world_sounds::DEATH_EVENT);
+    assert!(world.drain_sound_requests().is_empty());
 }
 
 #[test]

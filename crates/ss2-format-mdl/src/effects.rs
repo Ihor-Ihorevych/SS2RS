@@ -1,8 +1,8 @@
 //! What a model says about the effects played on it (roadmap T04-054): the **particle effects of its destruction
 //! configurations** (`CModelConfiguration.14`, `docs/re/destruction.md`; what bursts when a puppet that explodes
 //! dies) and the **physical material of its default mechanism** (`CMechanismTemplate.4`: what a shot that meets the
-//! model's hull plays). The rest of a destruction configuration (debris, sounds, shakers, the substitute model) is
-//! not read here.
+//! model's hull plays), and since T06-030 the **sounds** of those configurations. The rest of a destruction
+//! configuration (debris, shakers, the substitute model) is not read here.
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_core::{Error, Result};
@@ -35,13 +35,32 @@ pub struct DestructionParticles {
     pub bone: String,
 }
 
-/// The particle effects of one destruction configuration (`CDestructionConfig`).
+/// One `CDFXSound` of a destruction configuration: a sound that plays as the model breaks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DestructionSound {
+    /// The `.wav` (`CDFXSound.1`).
+    pub sound: String,
+    /// Volume (`.2`).
+    pub volume: f32,
+    /// Pitch (`.3`).
+    pub pitch: f32,
+    /// Random pitch variation (`.11`).
+    pub variation: f32,
+    /// Full volume to here, metres (`.4`).
+    pub hot_spot: f32,
+    /// Silent from here, metres (`.5`).
+    pub fall_off: f32,
+}
+
+/// The particle effects and sounds of one destruction configuration (`CDestructionConfig`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DestructionConfig {
     /// The `EPlatform` mask (`.9`; bit 0: PC). All bits when the file has none.
     pub platform_mask: u32,
-    /// Its particle effects, in file order (the other kinds of effect are left out).
+    /// Its particle effects, in file order (debris and shakers are left out).
     pub particles: Vec<DestructionParticles>,
+    /// Its sounds, in file order.
+    pub sounds: Vec<DestructionSound>,
 }
 
 impl DestructionConfig {
@@ -80,6 +99,23 @@ struct RawParticles {
     alternatives: Vec<RawWeighted>,
     #[meta(owner = "CBaseDFX", name = "2", default)]
     distribution: ObjectRef,
+}
+
+#[derive(MetaDeserialize)]
+#[meta(class = "CDFXSound")]
+struct RawSound {
+    #[meta(owner = "CDFXSound", name = "1")]
+    sound: ObjectRef,
+    #[meta(owner = "CDFXSound", name = "2")]
+    volume: f32,
+    #[meta(owner = "CDFXSound", name = "3")]
+    pitch: f32,
+    #[meta(owner = "CDFXSound", name = "11", default)]
+    variation: f32,
+    #[meta(owner = "CDFXSound", name = "4")]
+    hot_spot: f32,
+    #[meta(owner = "CDFXSound", name = "5")]
+    fall_off: f32,
 }
 
 #[derive(MetaDeserialize)]
@@ -200,7 +236,23 @@ pub fn destruction_particles(bytes: &[u8]) -> Result<Vec<DestructionConfig>> {
             .map_or(u32::MAX, |m| m as u32);
         let config: RawConfig = d.typed(id)?;
         let mut particles = Vec::new();
+        let mut sounds = Vec::new();
         for effect in config.effects.iter().filter_map(|r| r.0) {
+            if d.object(effect)
+                .is_some_and(|o| d.types.type_name(o.type_id) == Some("CDFXSound"))
+            {
+                let raw: RawSound = d.typed(effect)?;
+                if let Some(sound) = raw.sound.0.and_then(|id| external(&c, id)) {
+                    sounds.push(DestructionSound {
+                        sound,
+                        volume: raw.volume,
+                        pitch: raw.pitch,
+                        variation: raw.variation,
+                        hot_spot: raw.hot_spot,
+                        fall_off: raw.fall_off,
+                    });
+                }
+            }
             let is_particles = d
                 .object(effect)
                 .is_some_and(|o| d.types.type_name(o.type_id) == Some("CDFXParticles"));
@@ -227,6 +279,7 @@ pub fn destruction_particles(bytes: &[u8]) -> Result<Vec<DestructionConfig>> {
         out.push(DestructionConfig {
             platform_mask,
             particles,
+            sounds,
         });
     }
     Ok(out)

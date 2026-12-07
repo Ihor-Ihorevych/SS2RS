@@ -735,6 +735,13 @@ impl GameplayWorld {
                 }
                 self.fire_death_spawner(id, at);
                 made += 1;
+                // T06-030: the sounds of the phase that breaks.
+                if let Some(model) = &prop.model_path {
+                    self.sounds.push(crate::world_sounds::WorldSound::Broke {
+                        model: model.clone(),
+                        position: prop.position,
+                    });
+                }
                 let next = prop
                     .model_path
                     .as_ref()

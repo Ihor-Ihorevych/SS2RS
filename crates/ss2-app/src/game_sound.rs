@@ -32,6 +32,7 @@ use ss2_audio_api::{
 };
 use ss2_core::math::Vec3;
 use ss2_core::settings::Settings;
+use ss2_game::combat_fx::{CombatFx, ProjectileView};
 use ss2_game::entities::{StaticSoundCommand, StaticSoundSetup};
 use ss2_game::music::MusicType;
 use ss2_game::play::PlaySession;
@@ -44,6 +45,7 @@ use ss2_vfs::Vfs;
 use crate::enemy_sound::EnemyAudio;
 use crate::model_sounds::{Alternative, fire_cues};
 use crate::weapon_loops::{BeamAudio, ChargeAudio, ContactAudio, SawAudio};
+use crate::world_sound::FightAudio;
 
 /// How long a sound that is cut off by another on its source fades out.
 const CUT: Duration = Duration::from_millis(15);
@@ -570,6 +572,8 @@ pub(crate) struct LevelAudio {
     contacts: ContactAudio,
     /// The sounds the enemies' behaviours make (T09-079, `crate::enemy_sound`).
     enemies: EnemyAudio,
+    /// Projectiles, bursts, pellet hits and breakage (T06-030, `crate::world_sound`).
+    fight: FightAudio,
 }
 
 impl LevelAudio {
@@ -697,6 +701,7 @@ impl AppAudio {
         let mut contacts =
             ContactAudio::new(ss2_world::collision::physical_materials(session.scene()));
         let mut enemies = EnemyAudio::new();
+        let mut fight = FightAudio::new(ss2_world::collision::physical_materials(session.scene()));
         let level = match &mut self.audio {
             Some(audio) => {
                 audio.end_level(Duration::ZERO);
@@ -713,6 +718,12 @@ impl AppAudio {
                 }
                 if let Some(vfs) = vfs {
                     enemies.prepare(audio, vfs, session.gameplay());
+                    fight.prepare(audio, vfs);
+                    let breakables = session
+                        .gameplay()
+                        .alive_props()
+                        .filter_map(|p| p.model_path.clone());
+                    fight.prepare_breakables(audio, vfs, breakables);
                 }
                 let loaded = audio.wait_loaded(LEVEL_LOAD_WAIT);
                 let stats = audio.bank().stats();
@@ -736,6 +747,7 @@ impl AppAudio {
             charge,
             contacts,
             enemies,
+            fight,
         };
         // A level that starts with the saw in hand has its engine running.
         if let (Some(vfs), Some(to)) = (vfs, weapon) {
@@ -768,6 +780,7 @@ impl AppAudio {
         // The enemies' behaviour sounds and the weapons' touches are drained even with no sound
         // system, so they never pile up.
         let said = session.gameplay_mut().drain_sound_requests();
+        let broke = session.gameplay_mut().take_world_sounds();
         let touched = session.take_weapon_contacts();
         let Some(audio) = &mut self.audio else {
             finish_silent_tracks(session);
@@ -813,6 +826,21 @@ impl AppAudio {
                 sounds.enemies.say(audio, vfs, request);
             }
             sounds.enemies.sync(audio, vfs, session.gameplay());
+            sounds.fight.world(audio, vfs, &broke);
+        }
+    }
+
+    /// Once a frame while playing, with what the particles are drawn from: the fight's events and
+    /// the projectiles in flight.
+    pub(crate) fn fight(
+        &mut self,
+        sounds: &mut LevelAudio,
+        vfs: &dyn Vfs,
+        events: &[CombatFx],
+        live: &[ProjectileView],
+    ) {
+        if let Some(audio) = &mut self.audio {
+            sounds.fight.fight(audio, vfs, events, live);
         }
     }
 
