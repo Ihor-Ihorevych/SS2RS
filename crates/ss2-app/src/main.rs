@@ -27,6 +27,7 @@ mod hud_view;
 mod input;
 mod item_render;
 mod level_session;
+mod minigun_sound;
 mod model_sounds;
 mod mover_render;
 mod muzzle;

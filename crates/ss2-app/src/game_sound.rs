@@ -46,6 +46,7 @@ use ss2_vfs::Vfs;
 use crate::anim_sound::AnimAudio;
 use crate::door_sound::DoorAudio;
 use crate::enemy_sound::EnemyAudio;
+use crate::minigun_sound::MinigunAudio;
 use crate::model_sounds::{Alternative, fire_cues};
 use crate::player_sound::PlayerAudio;
 use crate::puppet_render::Playing;
@@ -588,6 +589,8 @@ pub(crate) struct LevelAudio {
     doors: DoorAudio,
     /// What the puppets' animations sound like (T06-030, `crate::anim_sound`).
     anims: AnimAudio,
+    /// The minigun's spin, fire and click (T06-030, `crate::minigun_sound`).
+    minigun: MinigunAudio,
 }
 
 impl LevelAudio {
@@ -710,6 +713,7 @@ impl AppAudio {
     ) -> LevelAudio {
         let mut weapons = WeaponAudio::new();
         let mut saw = SawAudio::default();
+        let mut minigun = MinigunAudio::default();
         let mut beam = BeamAudio::default();
         let mut charge = ChargeAudio::default();
         let mut contacts =
@@ -729,6 +733,7 @@ impl AppAudio {
                 }
                 if let Some(vfs) = vfs {
                     saw.prepare(audio, vfs);
+                    minigun.prepare(audio, vfs);
                     contacts.prepare(audio, vfs, SAW_EVENT);
                     beam.prepare(audio, vfs);
                     contacts.prepare(audio, vfs, BEAM_EVENT);
@@ -768,6 +773,7 @@ impl AppAudio {
             level,
             weapons,
             saw,
+            minigun,
             beam,
             charge,
             contacts,
@@ -906,6 +912,7 @@ impl AppAudio {
     ) {
         if let Some(audio) = &mut self.audio {
             sounds.saw.observe(audio, vfs, event);
+            sounds.minigun.observe(audio, vfs, event);
             sounds.beam.observe(audio, vfs, event);
             sounds.charge.observe(audio, vfs, event);
         }
