@@ -747,6 +747,9 @@ impl AppAudio {
                         .alive_props()
                         .filter_map(|p| p.model_path.clone());
                     fight.prepare_breakables(audio, vfs, breakables);
+                    for sound in session.gameplay().spawn_effect_sound_files() {
+                        audio.resources().sound(&sound);
+                    }
                     let items = session
                         .gameplay()
                         .alive_items()
