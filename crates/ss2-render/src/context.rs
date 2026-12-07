@@ -1264,6 +1264,23 @@ impl Renderer {
         self.world.set_crumbs(&self.device, fields)
     }
 
+    /// Upload a mesh for layered batches (RFC 0013 amendment 15, T04-065): `mask_uvs` are the blend mask's texture
+    /// coordinates, one per vertex. The handle lasts until the world is dropped.
+    pub fn create_layered_mesh(
+        &mut self,
+        mesh: &MeshData,
+        mask_uvs: &[[f32; 2]],
+    ) -> Result<MeshHandle, RenderError> {
+        self.world.create_layered_mesh(&self.device, mesh, mask_uvs)
+    }
+
+    /// Replace the layered ground the world draws (RFC 0013 amendment 15, T04-065). Nothing changes if it returns an
+    /// error (a stale or unknown handle, a mesh without mask coordinates, a batch without a first layer, a non-finite
+    /// number).
+    pub fn set_layered(&mut self, batches: Vec<crate::LayeredBatch>) -> Result<(), RenderError> {
+        self.world.set_layered(&self.device, batches)
+    }
+
     /// Upload a skinned mesh for the world (RFC 0013 amendment 7). The handle lasts until the world is dropped.
     pub fn create_skinned_mesh(
         &mut self,

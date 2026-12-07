@@ -56,10 +56,10 @@ pub struct CrumbTile {
     pub runs: Vec<CrumbRun>,
 }
 
-/// The directional light of a field: a crumb shows `texture * colour * 2 * (ambient + light * sh(n . -direction))`,
+/// The directional light of a field: a crumb shows `texture * colour * 4 * (ambient + light * sh(n . -direction))`,
 /// `sh` the second-order spherical-harmonics response to one directional light (a softened cosine), the light term
-/// worked in the stored values and made linear on an sRGB target. Without a light the term is 2 (the game's shade
-/// programs double their constant colour when full bright).
+/// worked in the stored values and made linear on an sRGB target (the game's lit shade programs multiply their
+/// constant colour by the light and by 4). Without a light the term is 2 (they double it when full bright).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CrumbLighting {
     /// The light's RGB as the game stores it (sRGB-encoded, 0 to 1).

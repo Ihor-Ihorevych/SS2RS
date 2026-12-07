@@ -2293,3 +2293,128 @@ fn a_refracting_preset_is_glass_unless_it_is_water() {
     ])));
     assert!(!is_glass(&preset(&["CShadeShaderArgs"])));
 }
+
+/// A terrain config as `1_1_Jungle`'s ground has it: a mask over UV map 3, four layers and one shade over map 4.
+fn terrain_material() -> Material {
+    use ss2_format_mtr::{ShaderClass, ShaderConfig};
+    let tex = |path: &str| Param::Texture(TextureRef::External(path.into()));
+    let mut params = vec![
+        (1, tex("Mask.tex")),
+        (2, Param::UvMap(3)),
+        (3, Param::Float(1.0)),
+        (4, Param::Float(1.0)),
+        (5, Param::Float(0.0)),
+        (6, Param::Float(0.0)),
+    ];
+    for (group, stretch, colour) in [
+        (10, 30.0, 0xFF6E_6E45_u32),
+        (20, 150.0, 0xFF7F_7F7F),
+        (30, 150.0, 0xFF7F_7F7F),
+        (40, 70.0, 0xFF55_5A4E),
+    ] {
+        params.extend([
+            (group, tex(&format!("Layer{group}.tex"))),
+            (group + 1, Param::UvMap(4)),
+            (group + 2, Param::Float(stretch)),
+            (group + 3, Param::Float(stretch * 2.0 / 3.0)),
+            (group + 4, Param::Float(0.0)),
+            (group + 5, Param::Float(0.25)),
+            (group + 6, Param::Color(colour)),
+        ]);
+    }
+    params.extend([
+        (50, Param::Texture(TextureRef::None)),
+        (60, tex("Stain.tex")),
+        (61, Param::UvMap(4)),
+        (62, Param::Float(2.0)),
+        (63, Param::Float(2.0)),
+    ]);
+    Material {
+        id: 9,
+        configs: vec![ShaderConfig {
+            shader: ShaderClass::Terrain,
+            platform_mask: 0xFFFF_FFFF,
+            args_class: "CTerrainShaderArgs".into(),
+            common: Vec::new(),
+            params,
+            modifiers: Vec::new(),
+        }],
+        physical: ss2_format_mtr::PhysicalMaterial::None,
+    }
+}
+
+#[test]
+fn a_terrain_material_becomes_layered() {
+    let vfs = MemoryVfs::new();
+    let mut loader = Loader {
+        vfs: &vfs,
+        skipped: Vec::new(),
+        materials: Vec::new(),
+        material_ids: BTreeMap::new(),
+        texture_paths: Vec::new(),
+        texture_ids: BTreeMap::new(),
+        mtr_cache: BTreeMap::new(),
+        skeleton_cache: BTreeMap::new(),
+        anim_cache: BTreeMap::new(),
+        report: LightmapReport::default(),
+    };
+    let material = terrain_material();
+    let (id, uv_map) = loader.material(Some(&material));
+    assert_eq!(uv_map, Some(4));
+    assert_eq!(mask_uv_map(&material), Some(3));
+    let data = loader.materials[id as usize];
+    // Paths are kept lower case.
+    let names: Vec<&str> = loader.texture_paths.iter().map(VfsPath::as_str).collect();
+    let name = |t: u32| names[t as usize];
+    // The first layer stays the base texture.
+    assert_eq!(data.base_texture.map(name), Some("layer10.tex"));
+    let look = data.layered.unwrap();
+    assert_eq!(name(look.mask), "mask.tex");
+    assert_eq!(look.mask_uv, [1.0, 1.0, 0.0, 0.0]);
+    let first = look.layers[0].unwrap();
+    assert_eq!(first.uv, [30.0, 20.0, 0.0, 0.25]);
+    assert_eq!(
+        first.colour,
+        [
+            0x6E as f32 / 255.0,
+            0x6E as f32 / 255.0,
+            0x45 as f32 / 255.0,
+            1.0
+        ]
+    );
+    assert_eq!(look.layers.iter().flatten().count(), 4);
+    assert!(look.layers[4].is_none());
+    assert_eq!(look.shades[0].map(|s| name(s.texture)), Some("stain.tex"));
+    assert_eq!(look.shades[0].unwrap().uv, [2.0, 2.0, 0.0, 0.0]);
+    assert!(look.shades[1].is_none());
+    // The same config again is the same scene material.
+    assert_eq!(loader.material(Some(&material)).0, id);
+}
+
+#[test]
+fn append_uv_stream_takes_the_named_map() {
+    use ss2_format_bmf::MaterialRef;
+    let surface = Surface {
+        indices: vec![0, 1, 2],
+        positions: vec![[0.0; 3]; 3],
+        normals: vec![[0.0, 1.0, 0.0]; 3],
+        tangents: None,
+        uv_sets: vec![
+            vec![[0.5, 0.5]; 3],
+            vec![[2.0, f32::NAN], [3.0, 1.0], [4.0, 1.0]],
+        ],
+        uv_map_ids: vec![3, 4],
+        bone_weights: None,
+        bone_indices: None,
+        bone_palette: Vec::new(),
+        material: MaterialRef::None,
+        name: String::new(),
+        master: None,
+    };
+    let mut uvs = Vec::new();
+    append_uv_stream(&mut uvs, &surface, Some(4));
+    assert_eq!(uvs, [[0.0, 0.0], [3.0, 1.0], [4.0, 1.0]]);
+    // An unknown map takes the first stream.
+    append_uv_stream(&mut uvs, &surface, Some(7));
+    assert_eq!(&uvs[3..], &[[0.5, 0.5]; 3]);
+}

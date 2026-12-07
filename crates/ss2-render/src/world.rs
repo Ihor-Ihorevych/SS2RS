@@ -24,6 +24,7 @@ use crate::particles::ParticlesGpu;
 use crate::viewmodel::ViewModel;
 
 pub(crate) mod crumbs;
+pub(crate) mod layered;
 
 /// The depth buffer's format.
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -129,6 +130,8 @@ struct GpuMesh {
     lightmap_uvs: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_count: u32,
+    /// The blend mask's texture coordinates of a layered mesh (RFC 0013 amendment 15); `None` for the others.
+    mask_uvs: Option<wgpu::Buffer>,
 }
 
 struct GpuSkinnedMesh {
@@ -226,6 +229,8 @@ pub(crate) struct WorldGpu {
     particles: ParticlesGpu,
     /// The ground crumbs (RFC 0013 amendment 14, T04-064), drawn after the static batches.
     crumbs: crumbs::CrumbsGpu,
+    /// The layered ground (RFC 0013 amendment 15, T04-065), drawn after the static batches.
+    layered: layered::LayeredGpu,
     /// The particles of the viewmodel pass, in its own camera space ([`WorldGpu::set_viewmodel_particles`], T04-050).
     viewmodel_particles: ParticlesGpu,
 }
@@ -517,6 +522,7 @@ impl WorldGpu {
             )
             .create_view(&wgpu::TextureViewDescriptor::default());
         let crumbs = crumbs::CrumbsGpu::new(device, format, &camera_layout, &material_layout);
+        let layered = layered::LayeredGpu::new(device, format, &camera_layout);
         Self {
             pipeline,
             sky_pipeline,
@@ -552,6 +558,7 @@ impl WorldGpu {
             debug_lines: DebugLinesGpu::new(device, format),
             particles: ParticlesGpu::new(device, format),
             crumbs,
+            layered,
             viewmodel_particles: ParticlesGpu::new(device, format),
         }
     }
@@ -581,6 +588,7 @@ impl WorldGpu {
         self.particles.clear();
         self.viewmodel_particles.clear();
         self.crumbs.clear();
+        self.layered.clear();
         self.generation += 1;
     }
 
@@ -617,6 +625,7 @@ impl WorldGpu {
             lightmap_uvs,
             indices,
             index_count,
+            mask_uvs: None,
         });
         Ok(MeshHandle {
             index,
@@ -1346,6 +1355,7 @@ impl WorldGpu {
             }
         }
         pass.set_bind_group(0, &self.camera_group, &[]);
+        self.layered.encode(&mut pass, &self.meshes);
         self.crumbs
             .encode(&mut pass, &self.meshes, camera.position, &frustum);
         if !self.skinned.is_empty() {
@@ -1516,6 +1526,7 @@ fn sky_cube(device: &wgpu::Device) -> GpuMesh {
             usage: wgpu::BufferUsages::INDEX,
         }),
         index_count: 36,
+        mask_uvs: None,
     }
 }
 
