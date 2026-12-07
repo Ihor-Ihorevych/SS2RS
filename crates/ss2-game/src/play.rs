@@ -42,7 +42,8 @@ use crate::debug_viz::ImpactMarks;
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
 use crate::enemy_bullets::{self, BulletShot, DrawnPairs, PlayerBody, RayContext, RayEnd};
 use crate::entities::{
-    AttackTarget, EffectEvent, GameplayError, GameplayWorld, USAGE_DISTANCE, UsageTarget,
+    AttackTarget, BarrierMover, EffectEvent, GameplayError, GameplayWorld, USAGE_DISTANCE,
+    UsageTarget,
 };
 use crate::flames::Flames;
 use crate::freefly::{FreeFlyCamera, FreeFlyConfig, FreeFlyInput};
@@ -876,17 +877,11 @@ impl PlaySession {
                     },
                 };
                 let gravity = self.scene.gravity;
-                let feet_before = self.walker.position;
-                self.walker
-                    .step(&self.physics, &self.walk, gravity, &walk, dt);
-                // T09-081: an enabled barrier field stops the walker (`GameplayWorld::
-                // constrain_player`); a disabled one, or none, leaves the step as it was.
-                self.walker.position = self.gameplay.constrain_player(
-                    feet_before,
-                    self.walker.position,
-                    self.walk.radius,
-                    self.walk.height,
-                );
+                // T09-081: the enabled barrier fields that stop a player are part of the world
+                // the walker collides with.
+                let fields = self.gameplay.barrier_set();
+                let world = fields.around(&self.physics, BarrierMover::Player);
+                self.walker.step(&world, &self.walk, gravity, &walk, dt);
                 // The fall-damage hook (T09-007): `ss2_game::fall_damage` always returns `None`
                 // today (no formula was found, `docs/re/puppet-damage.md`, T01-436 open), but the
                 // measurement-to-hook wiring is real.

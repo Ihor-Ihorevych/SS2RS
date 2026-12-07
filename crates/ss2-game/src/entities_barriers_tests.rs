@@ -56,14 +56,16 @@ fn act(world: &mut GameplayWorld, target: EntityId, name: &str) {
     );
 }
 
+/// A player's move against the fields as they stand now.
+fn constrain_player(world: &GameplayWorld, from: Vec3, to: Vec3) -> Vec3 {
+    world
+        .barrier_set()
+        .constrain(from, to, &Body::walker(0.4, 1.7))
+}
+
 fn walk_into_the_wall(world: &GameplayWorld) -> Vec3 {
     // Feet 3 m in front of the wall, walking 6 m through it at 1.7 m body height.
-    world.constrain_player(
-        Vec3::new(0.0, 0.0, 3.0),
-        Vec3::new(0.0, 0.0, -3.0),
-        0.4,
-        1.7,
-    )
+    constrain_player(world, Vec3::new(0.0, 0.0, 3.0), Vec3::new(0.0, 0.0, -3.0))
 }
 
 fn active(custom: bool) -> Active {
@@ -111,12 +113,7 @@ fn an_enabled_barrier_stops_the_walker_and_a_disabled_one_does_not() {
 fn the_remainder_of_a_blocked_move_slides_along_the_wall() {
     let (mut world, ids) = spawn(&[barrier(1, false, [0.0; 3])]);
     world.set_barrier_triangles(ids[0], wall());
-    let end = world.constrain_player(
-        Vec3::new(0.0, 0.0, 3.0),
-        Vec3::new(4.0, 0.0, -1.0),
-        0.4,
-        1.7,
-    );
+    let end = constrain_player(&world, Vec3::new(0.0, 0.0, 3.0), Vec3::new(4.0, 0.0, -1.0));
     assert!(
         (end.x - 4.0).abs() < 0.2 && end.z > 0.4,
         "kept its sideways travel, not its depth: {end:?}"
@@ -128,19 +125,17 @@ fn a_barrier_beside_the_path_or_past_its_end_does_not_stop_the_walker() {
     let (mut world, ids) = spawn(&[barrier(1, false, [0.0; 3])]);
     world.set_barrier_triangles(ids[0], wall());
     // Past the wall's side (the wall ends at x = 10).
-    let around = world.constrain_player(
+    let around = constrain_player(
+        &world,
         Vec3::new(14.0, 0.0, 3.0),
         Vec3::new(14.0, 0.0, -3.0),
-        0.4,
-        1.7,
     );
     assert_eq!(around, Vec3::new(14.0, 0.0, -3.0));
     // Over its top (the wall is 10 m tall).
-    let over = world.constrain_player(
+    let over = constrain_player(
+        &world,
         Vec3::new(0.0, 12.0, 3.0),
         Vec3::new(0.0, 12.0, -3.0),
-        0.4,
-        1.7,
     );
     assert_eq!(over, Vec3::new(0.0, 12.0, -3.0));
 }
@@ -151,11 +146,10 @@ fn a_barrier_follows_its_entity_placement() {
     let (mut world, ids) = spawn(&[barrier(1, false, [100.0, 0.0, 0.0])]);
     world.set_barrier_triangles(ids[0], wall());
     assert_eq!(walk_into_the_wall(&world), Vec3::new(0.0, 0.0, -3.0));
-    let at_wall = world.constrain_player(
+    let at_wall = constrain_player(
+        &world,
         Vec3::new(100.0, 0.0, 3.0),
         Vec3::new(100.0, 0.0, -3.0),
-        0.4,
-        1.7,
     );
     assert!(at_wall.z > 0.4);
 }
@@ -277,9 +271,8 @@ fn the_retail_barrier_models_are_read_and_block() {
             }
             let from = p + n * 2.0 - Vec3::Y * 0.9;
             let to = p - n * 2.0 - Vec3::Y * 0.9;
-            let stops = |world: &GameplayWorld| {
-                (world.constrain_player(from, to, 0.4, 1.7) - to).length() > 1.0
-            };
+            let stops =
+                |world: &GameplayWorld| (constrain_player(world, from, to) - to).length() > 1.0;
             if stops(&world) {
                 world.barrier_action(&[id], "Disable");
                 assert!(!stops(&world), "disabled: nothing stops the walk");
@@ -361,7 +354,7 @@ fn a_barrier_keeps_a_chasing_puppet_out_unless_it_passes_through_or_is_disabled(
 }
 
 #[test]
-fn a_field_stops_only_what_comes_at_its_front() {
+fn a_face_touches_only_a_body_whose_middle_is_in_front_of_it() {
     let set = BarrierSet {
         items: vec![active(false)],
     };
@@ -369,6 +362,55 @@ fn a_field_stops_only_what_comes_at_its_front() {
     let (front, back) = (Vec3::new(0.0, 0.0, 3.0), Vec3::new(0.0, 0.0, -3.0));
     assert!(set.constrain(front, back, &body).z > 0.0);
     assert_eq!(set.constrain(back, front, &body), front);
+    // Behind the plane but overlapping the face: neither way is stopped.
+    let inside = Vec3::new(0.0, 0.0, -0.1);
+    assert_eq!(set.constrain(inside, back, &body), back);
+    assert_eq!(set.constrain(inside, front, &body), front);
+}
+
+#[test]
+fn a_walker_stands_on_a_sloped_field_and_walks_up_it() {
+    use ss2_physics::controller::{WalkConfig, WalkInput, Walker};
+    use ss2_physics::query::QueryWorld;
+    // A ramp up the x axis, facing up, and nothing else in the world.
+    let corner = |x: f32, z: f32| Vec3::new(x, x * 0.4, z);
+    let (a, b) = (corner(-5.0, -3.0), corner(-5.0, 3.0));
+    let (c, d) = (corner(10.0, 3.0), corner(10.0, -3.0));
+    let set = BarrierSet {
+        items: vec![Active {
+            custom: false,
+            triangles: vec![[a, b, c], [a, c, d]].into(),
+            matrix: Mat4::IDENTITY,
+            lo: Vec3::new(-5.0, -2.0, -3.0),
+            hi: Vec3::new(10.0, 4.0, 3.0),
+        }],
+    };
+    let empty = QueryWorld::default();
+    let world = set.around(&empty, Mover::Player);
+    let config = WalkConfig::PROVISIONAL;
+    let mut walker = Walker::new(Vec3::new(0.0, 0.5, 0.0));
+    let gravity = Vec3::new(0.0, -20.0, 0.0);
+    let mut input = WalkInput::default();
+    for _ in 0..60 {
+        walker.step(&world, &config, gravity, &input, 1.0 / 60.0);
+    }
+    assert!(walker.grounded, "{:?}", walker.position);
+    // Yaw -90 degrees is +x, up the ramp.
+    input.wish = ss2_core::math::Vec2::new(0.0, 1.0);
+    input.yaw = -std::f32::consts::FRAC_PI_2;
+    for _ in 0..30 {
+        walker.step(&world, &config, gravity, &input, 1.0 / 60.0);
+    }
+    assert!(
+        walker.grounded && walker.position.x > 1.0,
+        "{:?}",
+        walker.position
+    );
+    assert!(
+        (walker.position.y - walker.position.x * 0.4).abs() < 0.2,
+        "{:?}",
+        walker.position
+    );
 }
 
 #[test]
