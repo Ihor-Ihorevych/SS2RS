@@ -209,7 +209,11 @@ const LEVEL_COMPLETE_HOLD_SECONDS: f32 = 1.5;
 /// the player is dead or the sniper is zoomed (`CPlayerPuppetEntity::ShouldShowCrosshair` and the sniper's own
 /// override); the player's own choice of picture, size and colour is not stored anywhere yet, so the first
 /// picture at the default size and white is used.
-fn hud_state_of(playing: &mut Playing, vfs: Option<&dyn ss2_vfs::Vfs>) -> HudState {
+fn hud_state_of(
+    playing: &mut Playing,
+    vfs: Option<&dyn ss2_vfs::Vfs>,
+    aimed: Option<&ss2_game::entities::AimedPuppet>,
+) -> HudState {
     let cutscene = playing.session.gameplay().current_camera().is_some();
     let zoomed = playing
         .sniper_zoom
@@ -252,7 +256,10 @@ fn hud_state_of(playing: &mut Playing, vfs: Option<&dyn ss2_vfs::Vfs>) -> HudSta
         crosshair: (alive && !zoomed).then_some(CrosshairShown {
             index: 0,
             size: DEFAULT_CROSSHAIR_SIZE,
-            color: ss2_ui::Color([1.0; 4]),
+            // T09-191: an enemy under the crosshair gives it its health colour.
+            color: aimed.map_or(ss2_ui::Color([1.0; 4]), |a| {
+                hud_view::health_color(a.health_ratio)
+            }),
         }),
         weapons: weapon_list,
     }
@@ -1232,7 +1239,34 @@ impl App {
                 }
                 // T10-003: what the HUD shows this frame, read once here (the shake of a changed number
                 // starts from it) and drawn by `App::redraw`.
-                let state = hud_state_of(playing, self.levels.vfs());
+                let aspect = self.window.as_ref().map_or(4.0 / 3.0, |w| {
+                    let (w, h) = w.size();
+                    w as f32 / (h.max(1) as f32)
+                });
+                let camera = playing.session.rendered_camera(aspect);
+                let aimed = playing
+                    .session
+                    .vitals()
+                    .is_alive()
+                    .then(|| playing.session.aimed_puppet(&camera))
+                    .flatten();
+                // The marker only with a weapon that can aim by itself: not the sniper rifle and
+                // not the serious bomb.
+                let current = playing.weapons.as_ref().and_then(PlayerWeapons::current);
+                let marker = aimed
+                    .filter(|a| {
+                        a.marked
+                            && !matches!(
+                                current,
+                                Some(
+                                    ss2_game::sniper_zoom::SNIPER
+                                        | ss2_game::weapon_data::SERIOUS_BOMB_INDEX
+                                )
+                            )
+                    })
+                    .and_then(|a| hud_view::target_marker(&camera, aspect, &a));
+                self.hud.set_target(marker);
+                let state = hud_state_of(playing, self.levels.vfs(), aimed.as_ref());
                 self.hud.update(dt, &state);
                 self.hud.set_boss(playing.session.gameplay().boss_bar());
                 playing.hud_state = state;

@@ -75,6 +75,8 @@ pub enum HudImage {
     Ammo(AmmoIcon),
     /// Crosshair number `n` of the player's choice (`PlayerCrosshairs.rsc`, 0 to 19).
     Crosshair(u8),
+    /// The ring on the enemy under the crosshair (`Crosshairs/AutoAimTarget`).
+    AutoAimTarget,
     /// `Hud/Damage` as it is: brightest at its left edge, for the left and right screen edges.
     DamageSide,
     /// `Hud/Damage` turned a quarter (rows and columns swapped): brightest at its top edge, for the top and the

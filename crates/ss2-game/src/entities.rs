@@ -128,8 +128,11 @@ mod appear;
 #[path = "entities_timer.rs"]
 mod timer;
 
+#[path = "entities_aimed.rs"]
+mod aimed;
 #[path = "entities_rides.rs"]
 mod rides_glue;
+pub use aimed::AimedPuppet;
 #[path = "entities_use.rs"]
 mod usage;
 pub use usage::{USAGE_DISTANCE, UsageTarget};
@@ -867,6 +870,8 @@ struct ResolveFiles {
     /// Each parameter file's model clips and default lerp time (T09-080: the clips a script's
     /// `PlayAnim*` on a character needs).
     puppet_models: BTreeMap<String, Option<(std::sync::Arc<crate::model_clips::ModelClips>, f32)>>,
+    /// The parameter files that forbid auto-aim (T09-191).
+    no_auto_aim: std::collections::BTreeSet<String>,
     /// The external animation sets those models share.
     sets: crate::model_clips::SetCache,
     /// The animation ids of a behaviour resolved for a parameter file's model.
@@ -1000,10 +1005,14 @@ impl ResolveFiles {
         use crate::model_clips::{ModelClips, puppet_model};
 
         let (models, sets) = (&mut self.models, &mut self.sets);
+        let no_auto_aim = &mut self.no_auto_aim;
         self.puppet_models
             .entry(params.to_string())
             .or_insert_with(|| {
                 let found = puppet_model(vfs, params)?;
+                if !found.auto_aim {
+                    no_auto_aim.insert(params.to_string());
+                }
                 let clips = models
                     .entry(found.path.clone())
                     .or_insert_with(|| match ModelClips::load_cached(vfs, &found.path, sets) {
@@ -2002,6 +2011,8 @@ pub struct GameplayWorld {
     /// so a puppet created later (a spawner's copy, T09-018) gets the same attacks and `.cb`
     /// brain as its template instead of silently keeping the shared stand-in (T09-063).
     resolved_cache: BTreeMap<(String, Option<String>), ResolvedPuppet>,
+    /// The parameter files whose puppets the player's auto-aim leaves alone (T09-191).
+    no_auto_aim: std::collections::BTreeSet<String>,
     /// Death explosions noticed and not yet applied ([`Self::take_death_explosions`]).
     pending_explosions: Vec<PuppetExplosion>,
     /// The exploding deaths not yet taken by the presentation ([`Self::take_death_bursts`]).
@@ -2230,6 +2241,7 @@ impl GameplayWorld {
             trigger_unsupported_targets: BTreeMap::new(),
             named_event_counts: BTreeMap::new(),
             resolved_cache: BTreeMap::new(),
+            no_auto_aim: std::collections::BTreeSet::new(),
             pending_explosions: Vec::new(),
             death_bursts: Vec::new(),
             macros: MacroRuntime::new(TRIGGER_TICK_HZ),
@@ -4116,6 +4128,7 @@ impl GameplayWorld {
                     .insert((params, puppet.behavior_path.clone()), resolved);
             }
         }
+        self.no_auto_aim.append(&mut files.no_auto_aim);
         // T09-080: what a script's `PlayAnim*` on a character needs.
         for (params, model) in files.puppet_models {
             if let Some((clips, lerp)) = model {

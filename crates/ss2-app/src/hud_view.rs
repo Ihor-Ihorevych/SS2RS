@@ -7,13 +7,16 @@
 //! `UiFrame` the renderer draws over the world. Events reach the HUD through [`HudView::say`],
 //! [`HudView::picked`] and [`HudView::hit`].
 
+use ss2_game::entities::AimedPuppet;
 use ss2_game::items::ItemEffect;
 use ss2_game::weapon_data::AmmoKind;
 use ss2_game::weapon_slots::WeaponSelection;
 use ss2_render::{Renderer, UiFrame};
+use ss2_render_api::{Camera, Projection};
+use ss2_sim::EntityId;
 use ss2_ui::hud::{
-    AmmoIcon, Edge, HAlign, Hud, HudCmd, HudFrame, HudState, ListedWeapon, Talker, WeaponListShown,
-    edge_for,
+    AmmoIcon, Edge, HAlign, Hud, HudCmd, HudFrame, HudImage, HudMetrics, HudState, ListedWeapon,
+    Talker, WeaponListShown, edge_for,
 };
 use ss2_ui::{Canvas, Color, Rect, Vec2};
 use ss2_vfs::Vfs;
@@ -28,6 +31,59 @@ pub(crate) struct HudView {
     ui: UiFrame,
     /// The registered boss's name and its health from 0 to 1 (T09-020a).
     boss: Option<(String, f32)>,
+    /// The enemy marker of this frame, and the seconds since another one was aimed at (T09-191).
+    target: Option<TargetMarker>,
+    target_age: f32,
+}
+
+/// The marker on the aimed enemy (T09-191), placed by its share of the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TargetMarker {
+    /// Which enemy: the pulse starts again on another one.
+    pub(crate) entity: EntityId,
+    /// Its centre, 0 to 1 from the left and from the top.
+    pub(crate) at: (f32, f32),
+    /// The diagonal of its box as it is seen, as a share of the window's height.
+    pub(crate) diagonal: f32,
+    /// Its health colour.
+    pub(crate) color: Color,
+}
+
+/// The colour of an enemy's health: red under a quarter, green from three quarters, else yellow.
+pub(crate) fn health_color(ratio: f32) -> Color {
+    if ratio < 0.25 {
+        Color([1.0, 0.0, 0.0, 1.0])
+    } else if ratio >= 0.75 {
+        Color([0.0, 1.0, 0.0, 1.0])
+    } else {
+        Color([1.0, 1.0, 0.0, 1.0])
+    }
+}
+
+/// Where `camera` shows `target` in a window of `aspect`; `None` behind the eye.
+pub(crate) fn target_marker(
+    camera: &Camera,
+    aspect: f32,
+    target: &AimedPuppet,
+) -> Option<TargetMarker> {
+    let clip = camera.view_projection(aspect) * target.centre.extend(1.0);
+    let Projection::Perspective { fov_y, .. } = camera.projection else {
+        return None;
+    };
+    if clip.w <= 0.0 {
+        return None;
+    }
+    Some(TargetMarker {
+        entity: target.entity,
+        at: (0.5 + 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w),
+        diagonal: target.diagonal / (2.0 * clip.w * (fov_y * 0.5).tan()),
+        color: health_color(target.health_ratio),
+    })
+}
+
+/// The marker's side in HUD canvas units: the seen diagonal within 40 to 200, pulsing.
+fn marker_side(diagonal_units: f32, age: f32) -> f32 {
+    diagonal_units.clamp(40.0, 200.0) * (0.7 + 0.1 * (4.488 * age).sin())
 }
 
 impl HudView {
@@ -38,6 +94,8 @@ impl HudView {
             frame: HudFrame::default(),
             ui: UiFrame::new(),
             boss: None,
+            target: None,
+            target_age: 0.0,
         }
     }
 
@@ -45,11 +103,20 @@ impl HudView {
     pub(crate) fn reset(&mut self) {
         self.hud.reset();
         self.boss = None;
+        self.target = None;
     }
 
     /// The boss fight's health bar for this frame, if one is on.
     pub(crate) fn set_boss(&mut self, boss: Option<(String, f32)>) {
         self.boss = boss;
+    }
+
+    /// The aimed enemy's marker for this frame, if there is one.
+    pub(crate) fn set_target(&mut self, target: Option<TargetMarker>) {
+        if target.map(|t| t.entity) != self.target.map(|t| t.entity) {
+            self.target_age = 0.0;
+        }
+        self.target = target;
     }
 
     /// A script made someone say a line.
@@ -74,6 +141,7 @@ impl HudView {
     /// Advance the HUD by `dt` seconds with this frame's values.
     pub(crate) fn update(&mut self, dt: f32, state: &HudState) {
         self.hud.update(dt, state);
+        self.target_age += dt;
     }
 
     /// Lay the HUD out for a window of `window` pixels and fill [`HudView::frame`]; `renderer` and `vfs` are what
@@ -107,6 +175,21 @@ impl HudView {
             && let Some((name, ratio)) = &self.boss
         {
             boss_bar(&mut self.frame, name, *ratio);
+        }
+        if state.visible
+            && let Some(t) = self.target
+            && assets.image_size(HudImage::AutoAimTarget).is_some()
+            && let Some(m) = HudMetrics::new(window.0, window.1)
+        {
+            let diagonal = t.diagonal * m.window.1 / m.scale;
+            let side = m.len(marker_side(diagonal, self.target_age));
+            let rect = Rect {
+                x: t.at.0 * m.window.0 - side / 2.0,
+                y: t.at.1 * m.window.1 - side / 2.0,
+                w: side,
+                h: side,
+            };
+            self.frame.image(HudImage::AutoAimTarget, rect, t.color);
         }
         if let Some(canvas) = Canvas::fit(window.0, window.1) {
             assets.fill_frame(&self.frame, &canvas, &mut self.ui);
@@ -238,6 +321,31 @@ mod tests {
         Some((o.find("1")?.as_f64()? as f32, o.find("2")?.as_f64()? as f32))
     }
 
+    #[test]
+    fn the_health_colour_goes_from_green_over_yellow_to_red() {
+        assert_eq!(health_color(1.0), Color([0.0, 1.0, 0.0, 1.0]));
+        assert_eq!(health_color(0.75), Color([0.0, 1.0, 0.0, 1.0]));
+        assert_eq!(health_color(0.5), Color([1.0, 1.0, 0.0, 1.0]));
+        assert_eq!(health_color(0.2), Color([1.0, 0.0, 0.0, 1.0]));
+    }
+
+    #[test]
+    fn the_marker_sits_on_the_enemy_ahead_and_stays_within_its_sizes() {
+        let camera = Camera::default();
+        let target = AimedPuppet {
+            entity: EntityId::new(1, 0),
+            health_ratio: 1.0,
+            marked: true,
+            centre: camera.position + camera.rotation * ss2_core::math::Vec3::new(0.0, 0.0, -10.0),
+            diagonal: 2.0,
+        };
+        let marker = target_marker(&camera, 16.0 / 9.0, &target).expect("ahead");
+        assert!((marker.at.0 - 0.5).abs() < 1e-4 && (marker.at.1 - 0.5).abs() < 1e-4);
+        assert!(marker.diagonal > 0.0 && marker.diagonal < 1.0);
+        assert!((marker_side(5.0, 0.0) - 28.0).abs() < 1e-4);
+        assert!((marker_side(900.0, 0.0) - 140.0).abs() < 1e-4);
+    }
+
     /// The layout numbers of `ss2_ui::hud` are those of the install's `Databases/HudParams.rsc` (the spec,
     /// `docs/re/hud-classes-params.md`, and the file agree; this checks the file, not the spec).
     #[test]
@@ -326,6 +434,7 @@ mod tests {
             I::WeaponQuantityBack,
             I::WeaponQuantityFill,
             I::WeaponNoAmmo,
+            I::AutoAimTarget,
         ] {
             assert!(assets.image_size(image).is_some(), "{image:?}");
         }
