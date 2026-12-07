@@ -29,8 +29,8 @@ use ss2_physics::query::{QueryWorld, SpatialQuery};
 use ss2_render_api::{Aabb, Camera, Projection};
 use ss2_sim::SpawnReport;
 use ss2_vfs::Vfs;
-use ss2_world::scene::{Instance, LevelScene};
 use ss2_world::load::LoadOptions;
+use ss2_world::scene::{Instance, LevelScene};
 
 use crate::action_select::ActionRng;
 use crate::ai::{AttackGeometry, AttackKind};
@@ -2161,7 +2161,10 @@ pub fn add_destruction_substitutes(vfs: &dyn ss2_vfs::Vfs, scene: &mut LevelScen
             .zip(placements)
             .filter(|((serial, _), _)| *serial != u32::MAX)
             .filter_map(|((serial, model), transform)| {
-                match crate::props::read_path(vfs, model).filter(|d| d.breakable)?.substitute {
+                match crate::props::read_path(vfs, model)
+                    .filter(|d| d.breakable)?
+                    .substitute
+                {
                     crate::props::Substitute::Model(path) => Some((serial, transform, path)),
                     _ => None,
                 }
@@ -2170,10 +2173,9 @@ pub fn add_destruction_substitutes(vfs: &dyn ss2_vfs::Vfs, scene: &mut LevelScen
     };
     let before = scene.movable.instances.len();
     for (serial, transform, path) in wanted {
-        let added = ss2_vfs::VfsPath::new(&path)
-            .and_then(|p| {
-                scene.add_movable_model(vfs, &p, &LoadOptions::default(), transform, serial)
-            });
+        let added = ss2_vfs::VfsPath::new(&path).and_then(|p| {
+            scene.add_movable_model(vfs, &p, &LoadOptions::default(), transform, serial)
+        });
         if let Err(e) = added {
             tracing::warn!(error = %e, path, "T09-027c: a substitute model could not be read");
         }

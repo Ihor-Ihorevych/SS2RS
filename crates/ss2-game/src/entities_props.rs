@@ -607,13 +607,11 @@ impl GameplayWorld {
     ) -> Option<ActionOutcome> {
         // T09-027a: scripts spell it with the `mac` prefix.
         if !matches!(name, "macDestroyOnePhase" | "DestroyOnePhase")
-            || !targets
-                .iter()
-                .all(|t| {
-                    self.props.contains_key(t)
-                        || self.flow.vanishing.contains(t)
-                        || self.flow.replacing.contains(t)
-                })
+            || !targets.iter().all(|t| {
+                self.props.contains_key(t)
+                    || self.flow.vanishing.contains(t)
+                    || self.flow.replacing.contains(t)
+            })
         {
             return None;
         }

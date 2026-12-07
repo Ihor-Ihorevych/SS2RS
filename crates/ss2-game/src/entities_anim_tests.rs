@@ -601,10 +601,8 @@ fn a_scripted_melee_swing_holds_the_script_for_the_swings_clip() {
     let p = world.puppet_mut(ids[0]).unwrap();
     p.brain = Some(crate::brain::PuppetBrain {
         def: Arc::new(
-            crate::behavior::CompiledBehavior::compile(
-                &crate::behavior::tests::sample_behavior(),
-            )
-            .unwrap(),
+            crate::behavior::CompiledBehavior::compile(&crate::behavior::tests::sample_behavior())
+                .unwrap(),
         ),
         attacks: AttackTables {
             swings: vec![("Melee".into(), swing)],

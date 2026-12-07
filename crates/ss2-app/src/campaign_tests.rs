@@ -370,7 +370,11 @@ impl Driver {
             order.sort_by(|a, b| a.distance(at).total_cmp(&b.distance(at)));
             if !self.walk_to(order[next % order.len()], 1.0, 8.0) {
                 // Caught on a hut: back off it, to one side and then the other.
-                let side = if next % 2 == 0 { KeyCode::A } else { KeyCode::D };
+                let side = if next % 2 == 0 {
+                    KeyCode::A
+                } else {
+                    KeyCode::D
+                };
                 for key in [KeyCode::S, side, KeyCode::Space] {
                     self.key(key, true);
                 }
