@@ -118,11 +118,11 @@ pub struct AttachmentChild {
     /// (`mdlFindChild`), not by position. Empty when the model's identifier table has no entry
     /// there.
     pub name: String,
-    /// The parent bone's id in the model's skeleton, LOD 0 (`.2`).
+    /// The parent bone as the file stores it (`.2`): an identifier of the **model's** table, 0 for "no bone". It
+    /// is also the bone's id only in a skeleton stored in the model: find the bone with [`Self::parent_among`],
+    /// never by this number.
     pub parent_bone: u32,
-    /// The name of the parent bone: `.2` as an identifier of the **model's** table (empty when it has none). For a
-    /// skeleton stored in the model this names the bone whose id is [`Self::parent_bone`]; an external skeleton's
-    /// ids index its own file's table, so there only the name finds the bone.
+    /// The name of the parent bone: `.2` as an identifier of the model's table (empty when it has none).
     pub parent_name: String,
     /// The slot's rotation relative to the parent bone (`.3`, a `QuatVect`).
     pub rotation: Quat,
@@ -136,6 +136,37 @@ pub struct AttachmentChild {
     /// slots start hidden in the retail data (720 of 1,028) and are shown later by game code
     /// (muzzle flashes, reveal effects); a reader should not draw a hidden child unconditionally.
     pub hidden: bool,
+}
+
+/// Where an [`AttachmentChild`] slot hangs on its model ([`AttachmentChild::parent_among`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotParent {
+    /// The slot names no bone: it sits on the model's own origin.
+    Origin,
+    /// The index, among the names given, of the bone it sits on.
+    Bone(usize),
+    /// It names a bone that is not there (or the model has no skeleton): the original makes no such slot.
+    Missing,
+}
+
+impl AttachmentChild {
+    /// The bone this slot sits on, among the bone names of the model's skeleton (LOD 0, in bone order; none for a
+    /// model without a skeleton). **The one rule for every user of a slot** (T04-059): the bone is found by its
+    /// **name**, compared exactly, as the original compares identifiers. The stored number is not a bone id of an
+    /// external skeleton, whose ids index that file's own identifier table.
+    #[must_use]
+    pub fn parent_among<'a>(&self, bone_names: impl IntoIterator<Item = &'a str>) -> SlotParent {
+        if self.parent_bone == 0 {
+            return SlotParent::Origin;
+        }
+        if self.parent_name.is_empty() {
+            return SlotParent::Missing;
+        }
+        bone_names
+            .into_iter()
+            .position(|name| name == self.parent_name)
+            .map_or(SlotParent::Missing, SlotParent::Bone)
+    }
 }
 
 /// One entry of a mesh instance's modifier list (`CMeshInstance.2` → `CMeshModifierList.1`, a

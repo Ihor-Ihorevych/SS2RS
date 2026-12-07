@@ -10,7 +10,7 @@ use ss2_render_api::Camera;
 use ss2_render_api::particles::ParticleFrame;
 use ss2_sim::{Record, RecordValue, Transform};
 
-use super::{GameData, SKY, WorldUpload, pose_skinned, upload};
+use super::{GameData, SKY, WorldUpload, pose_attachments, pose_skinned, upload};
 use crate::particles_view::LevelParticles;
 use crate::puppet_render::{self, PuppetDraws, PuppetModelCache};
 use crate::test_frames::differing_pixels;
@@ -94,6 +94,16 @@ impl Stage {
         self.draws = puppet_draws;
         self.renderer.set_skinned(draws).unwrap();
         pose_skinned(&mut self.renderer, self.session.scene(), self.time).unwrap();
+        // The puppets' held models, with the world, as the app sends them.
+        let held = puppet_render::attachment_batches(&self.draws, &self.cache, self.time);
+        pose_attachments(
+            &mut self.renderer,
+            self.session.scene(),
+            &self.uploaded,
+            &held,
+            self.time,
+        )
+        .unwrap();
         puppet_render::pose(
             &mut self.renderer,
             &mut self.draws,
@@ -746,5 +756,44 @@ fn a_shot_flashes_at_the_weapon_s_muzzle() {
             spent * 1e3 / 120.0
         );
         stage.renderer.set_viewmodel(None).unwrap();
+    }
+}
+
+/// Enemies that hold a model in a slot of an external skeleton (T04-059): the soldiers' guns and helmets, seen from
+/// the front and from the side. The pictures are kept for looking at; the placement itself is checked against the
+/// data in `ss2-game/tests/attachment_slots.rs`.
+#[test]
+fn soldiers_hold_their_guns_in_their_hands() {
+    let _gpu = crate::test_frames::gpu_guard();
+    let _dir = ss2_testkit::require_game_data!();
+    let Some(mut stage) = Stage::new("1_1_jungle") else {
+        return;
+    };
+    let eye = stage.session.camera().position;
+    stage.run(1.0, eye);
+    let (aim, _) = stage
+        .open_heading(0.0, 14.0, 400.0)
+        .expect("an open heading");
+    let flat = Vec3::new(aim.x, 0.0, aim.z).normalize();
+    let feet = stage.session.feet();
+    let mut empty = Vec::new();
+    for (i, name) in ["SciFi_Grunt", "SciFi_Gunner", "SciFi_Commander"]
+        .iter()
+        .enumerate()
+    {
+        let params = format!("Content/SeriousSam2/Databases/Puppets/Enemies/{name}.ep");
+        let at = feet + flat * 8.0 + flat.cross(Vec3::Y) * (i as f32 - 1.0) * 3.0;
+        let middle = at + Vec3::Y * 1.3;
+        // The puppet faces -Z.
+        let front = looking(middle + Vec3::new(1.2, 0.4, -3.6), middle);
+        let side = looking(middle + Vec3::new(3.8, 0.4, -0.3), middle);
+        empty.push(stage.picture(&front, &format!("held_{name}_nobody"), false));
+        stage.puppet(910_000 + i as u32, &params, at, 100);
+        let with = stage.picture(&front, &format!("held_{name}_front"), false);
+        stage.picture(&side, &format!("held_{name}_side"), false);
+        assert!(
+            differing_pixels(&with, &empty[i]) > 500,
+            "{name} is in the picture"
+        );
     }
 }

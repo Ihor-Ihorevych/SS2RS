@@ -6,6 +6,32 @@ use ss2_vfs::MemoryVfs;
 
 use super::*;
 
+#[test]
+fn a_slot_finds_its_bone_by_name_and_never_by_number() {
+    let child = |parent_bone: u32, parent_name: &str| AttachmentChild {
+        name: "Barrel01".into(),
+        parent_bone,
+        parent_name: parent_name.into(),
+        rotation: Quat::IDENTITY,
+        translation: Vec3::ZERO,
+        scale: Vec3::ONE,
+        model: AttachedModel::None,
+        hidden: false,
+    };
+    // An external skeleton: the bones' ids are its own, the stored number means nothing there.
+    let bones = ["Butt", "Head", "R_Hand"];
+    assert_eq!(child(1, "R_Hand").parent_among(bones), SlotParent::Bone(2));
+    assert_eq!(child(3, "Butt").parent_among(bones), SlotParent::Bone(0));
+    // No bone named at all: the model itself, skeleton or not.
+    assert_eq!(child(0, "").parent_among(bones), SlotParent::Origin);
+    assert_eq!(child(0, "").parent_among([]), SlotParent::Origin);
+    // A bone that is not there, a model without a skeleton, another spelling, a number with no name.
+    assert_eq!(child(2, "Tail").parent_among(bones), SlotParent::Missing);
+    assert_eq!(child(2, "Head").parent_among([]), SlotParent::Missing);
+    assert_eq!(child(2, "head").parent_among(bones), SlotParent::Missing);
+    assert_eq!(child(2, "").parent_among(["", "Head"]), SlotParent::Missing);
+}
+
 /// What a mesh instance of the synthetic model refers to.
 #[derive(Clone, Copy)]
 enum Inst {

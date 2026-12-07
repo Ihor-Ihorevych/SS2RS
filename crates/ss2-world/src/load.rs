@@ -181,8 +181,8 @@
 //!
 //! - The skeleton is its first level of detail (`skl.md`; `mdl.md`: palette entries are bone
 //!   ids of LOD 0), bones in file order with their rest pose, stored inverse bind and name. A
-//!   skeleton that cannot be read or used (a `.rsc` skeleton, more than 256 bones) leaves the
-//!   model static with a skipped line.
+//!   skeleton that cannot be read or used (more than 256 bones) leaves the model static with a
+//!   skipped line. An external one may be a `.skl` or a `.rsc` file, which read alike.
 //! - Each part (surfaces merged by material, as for static parts, with the same UV stream rule, lightmap UVs
 //!   included when the model is lit: "Lightmaps", below, T04-047) lists the whole skeleton as its bones. A
 //!   vertex's bone index addresses its surface's palette,
@@ -248,7 +248,7 @@ use ss2_core::{Error, Result};
 use ss2_format_ans::AnimSet;
 use ss2_format_bmf::{CollisionMesh, Lod, MaterialRef, Mesh, Surface};
 use ss2_format_mdl::{
-    AnimSetSource, AttachedModel, AttachmentChild, MeshSource, Model, SkeletonSource,
+    AnimSetSource, AttachedModel, AttachmentChild, MeshSource, Model, SkeletonSource, SlotParent,
     SurfaceMaterial,
 };
 use ss2_format_mtr::{Material, MaterialFile, Param, ShaderConfig, TextureRef};
@@ -1515,8 +1515,8 @@ impl Loader<'_> {
     }
 
     /// `children`'s attachment slots (`docs/re/mdl.md`, "Attachment children"), each bound to its bone in
-    /// `skeleton` (RFC 0013 amendment 11, T04-046). A child whose parent bone is not in the skeleton is left out
-    /// with a skipped line; a filled slot's model is read and built like any other ([`Loader::attachment_model`]),
+    /// `skeleton` (RFC 0013 amendment 11, T04-046), found **by name** (`AttachmentChild::parent_among`, T04-059). A
+    /// child that names no bone of the skeleton is left out with a skipped line; a filled slot's model is read and built like any other ([`Loader::attachment_model`]),
     /// never itself animated.
     fn attachments(
         &mut self,
@@ -1527,12 +1527,26 @@ impl Loader<'_> {
         children
             .iter()
             .filter_map(|child| {
-                let Some(bone) = skeleton.index_of(child.parent_bone) else {
-                    self.skip(format!(
-                        "model `{name}`: attachment `{}`: parent bone {} is not in the skeleton (left out)",
-                        child.name, child.parent_bone
-                    ));
-                    return None;
+                let names = (0..skeleton.bones().len())
+                    .map(|i| skeleton.bone_name(i).unwrap_or_default());
+                let bone = match child.parent_among(names) {
+                    SlotParent::Bone(i) => i,
+                    SlotParent::Origin => {
+                        // An `Attachment` follows a bone; the only such slots of animated models are hidden
+                        // markers and a weapon view model's muzzle, which the app places itself.
+                        self.skip(format!(
+                            "model `{name}`: attachment `{}`: names no bone (left out)",
+                            child.name
+                        ));
+                        return None;
+                    }
+                    SlotParent::Missing => {
+                        self.skip(format!(
+                            "model `{name}`: attachment `{}`: parent bone `{}` is not in the skeleton (left out)",
+                            child.name, child.parent_name
+                        ));
+                        return None;
+                    }
                 };
                 let model = match &child.model {
                     AttachedModel::External(raw) => self.attachment_model(raw, name),

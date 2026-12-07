@@ -2849,7 +2849,6 @@ dependencies = [
  "ss2-format-mdl",
  "ss2-format-mtr",
  "ss2-format-rsc",
- "ss2-format-skl",
  "ss2-format-tex",
  "ss2-game",
  "ss2-meta",

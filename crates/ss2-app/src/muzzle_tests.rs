@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_fx::pfx::Effect;
+use ss2_format_mdl::SlotParent;
 
 use super::*;
 use crate::combat_particles::tests::effect;
@@ -21,17 +22,22 @@ impl ViewModelSlots for Fake {
     }
 
     fn slot_matrix(&self, slot: &ShotSlot, _time: f32) -> Option<Mat4> {
-        Some(Mat4::from_translation(self.at + slot.translation))
+        Some(Mat4::from_translation(self.at + slot.child.translation))
     }
 }
 
 fn slot(name: &str, flare: bool) -> ShotSlot {
     ShotSlot {
-        name: name.into(),
-        bone: "Body".into(),
-        rotation: Quat::IDENTITY,
-        translation: Vec3::new(0.0, 0.1, -0.5),
-        scale: Vec3::new(2.0, 2.0, 0.5),
+        child: AttachmentChild {
+            name: name.into(),
+            parent_bone: 1,
+            parent_name: "Body".into(),
+            rotation: Quat::IDENTITY,
+            translation: Vec3::new(0.0, 0.1, -0.5),
+            scale: Vec3::new(2.0, 2.0, 0.5),
+            model: AttachedModel::None,
+            hidden: true,
+        },
         flare: flare.then(|| {
             let corner = |x: f32, y: f32| Corner {
                 position: Vec3::new(x, y, -1.0),
@@ -197,7 +203,7 @@ fn the_shots_of_the_retail_weapons() {
             .map(|s| {
                 format!(
                     "{}{}",
-                    s.name,
+                    s.child.name,
                     if s.flare.is_some() { " (flare)" } else { "" }
                 )
             })
@@ -221,34 +227,25 @@ fn the_shots_of_the_retail_weapons() {
             if let Some(flare) = &slot.flare {
                 println!(
                     "    flare in {}: {} triangles, {:?}, colour {:?}, texture {:?}, stretch {}",
-                    slot.name,
+                    slot.child.name,
                     flare.corners.len() / 3,
                     flare.blend,
                     flare.color,
                     flare.texture.as_deref().map(name_of),
-                    slot.scale
+                    slot.child.scale
                 );
                 assert_eq!(flare.blend, ParticleBlend::Additive, "{path}");
                 assert!(flare.texture.is_some(), "{path}");
             }
-            let named = (0..skinned.skeleton.bones().len()).any(|i| {
-                skinned
-                    .skeleton
-                    .bone_name(i)
-                    .is_some_and(|n| n.eq_ignore_ascii_case(&slot.bone))
-            });
+            let bones = (0..skinned.skeleton.bones().len())
+                .map(|i| skinned.skeleton.bone_name(i).unwrap_or_default());
+            let parent = slot.child.parent_among(bones);
             println!(
-                "    slot {} on bone `{}`{}",
-                slot.name,
-                slot.bone,
-                if named {
-                    ""
-                } else {
-                    " (no such bone: on the model)"
-                }
+                "    slot {} on bone `{}`: {parent:?}",
+                slot.child.name, slot.child.parent_name
             );
-            // Only the cannon's muzzle names none.
-            assert!(named || slot.bone.is_empty(), "{path}: {}", slot.name);
+            // Only the cannon's muzzle names none; every other names a bone that is there.
+            assert_ne!(parent, SlotParent::Missing, "{path}: {}", slot.child.name);
         }
         if shots.flashes() {
             flashing.push(index);
