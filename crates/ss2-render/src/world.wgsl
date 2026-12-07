@@ -17,8 +17,22 @@ struct Material {
     tint: vec4<f32>,
     // x: alpha cutoff (texels below it are not drawn; 0 keeps all; negative: screen-door, a share of the pixels equal
     // to the alpha is drawn); y: 1 = unlit (the sky), 0 = lit;
-    // z: 1 = lightmapped (full bright: base x lightmap, no light term), 0 = not.
+    // z: 1 = lightmapped (full bright: base x lightmap, no light term), 0 = not; w: 1 = a shade look (below).
     params: vec4<f32>,
+    // The rest is a shade material's look (RFC 0013 amendment 17): its stored colour (RGB doubled).
+    colour: vec4<f32>,
+    // x: 1 = full bright; y: the number of shade textures; z: 1 = an sRGB target (textures come in linear);
+    // w: what fog fades a blended surface towards (-1: the fog colour, as an opaque one).
+    look: vec4<f32>,
+    // The base texture's mapping: u' = dot(base_u.xyz, (u, v, 1)), v' likewise with base_v; base_u.w: 1 = blended
+    // (the alpha is written for the blend unit).
+    base_u: vec4<f32>,
+    base_v: vec4<f32>,
+    // Each shade texture's tiling: uv * xy + zw.
+    shade_uv: array<vec4<f32>, 3>,
+    // rgb: the add texture's colour; w: 1 = there is one.
+    add_colour: vec4<f32>,
+    add_uv: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -27,6 +41,11 @@ struct Material {
 @group(1) @binding(2) var<uniform> material: Material;
 @group(1) @binding(3) var lightmap_texture: texture_2d<f32>;
 @group(1) @binding(4) var lightmap_sampler: sampler;
+@group(1) @binding(5) var shade_1: texture_2d<f32>;
+@group(1) @binding(6) var shade_2: texture_2d<f32>;
+@group(1) @binding(7) var shade_3: texture_2d<f32>;
+@group(1) @binding(8) var add_texture: texture_2d<f32>;
+@group(1) @binding(9) var tiled: sampler;
 
 // The skin matrices of one skinned instance (palette x inverse bind, computed on upload; T04-006). Only `vs_skinned`
 // reads it; the static pipeline's layout has no group 2.
@@ -109,9 +128,30 @@ fn vs_skinned(v: SkinnedIn) -> VertexOut {
     return out;
 }
 
+// A sampled colour as the game stored it (the inverse of the sampler's sRGB decoding on an sRGB target).
+fn stored(c: vec3<f32>) -> vec3<f32> {
+    if material.look.z > 0.5 {
+        return pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    }
+    return c;
+}
+
+fn tile(uv: vec2<f32>, t: vec4<f32>) -> vec2<f32> {
+    return uv * t.xy + t.zw;
+}
+
 @fragment
 fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
-    let texel = textureSample(base_texture, base_sampler, f.uv) * material.tint;
+    let shaded = material.params.w > 0.5;
+    var uv = f.uv;
+    if shaded {
+        let p = vec3<f32>(f.uv, 1.0);
+        uv = vec2<f32>(dot(material.base_u.xyz, p), dot(material.base_v.xyz, p));
+    }
+    var texel = textureSample(base_texture, base_sampler, uv) * material.tint;
+    if shaded {
+        texel.a = texel.a * material.colour.a;
+    }
     // The 4x4 ordered-dither thresholds, for see-through surfaces without sorting.
     var thresholds = array<f32, 16>(
         0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0,
@@ -127,6 +167,34 @@ fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
     // Sampled for every fragment (uniform control flow); used only when the material is lightmapped.
     let baked = textureSample(lightmap_texture, lightmap_sampler, f.lightmap_uv).rgb;
     let light = select(vec3<f32>(shade), baked, material.params.z > 0.5);
+    var colour = texel.rgb * light;
+    if shaded {
+        // The game's shade program in stored values: twice the colour, twice each shade, the add texture on top,
+        // the light unless full bright, capped at 1 (RFC 0013 amendment 17).
+        var c = stored(texel.rgb) * 2.0 * material.colour.rgb;
+        let count = material.look.y;
+        if count > 0.5 {
+            c = c * 2.0 * stored(textureSample(shade_1, tiled, tile(f.uv, material.shade_uv[0])).rgb);
+        }
+        if count > 1.5 {
+            c = c * 2.0 * stored(textureSample(shade_2, tiled, tile(f.uv, material.shade_uv[1])).rgb);
+        }
+        if count > 2.5 {
+            c = c * 2.0 * stored(textureSample(shade_3, tiled, tile(f.uv, material.shade_uv[2])).rgb);
+        }
+        if material.look.x < 0.5 {
+            c = c * stored(light);
+        }
+        if material.add_colour.w > 0.5 {
+            let added = stored(textureSample(add_texture, tiled, tile(f.uv, material.add_uv)).rgb);
+            c = c + material.add_colour.rgb * added;
+        }
+        c = min(c, vec3<f32>(1.0));
+        colour = c;
+        if material.look.z > 0.5 {
+            colour = pow(c, vec3<f32>(2.2));
+        }
+    }
     // Linear fog in view depth (along the camera's forward axis, which `light_dir` holds).
     let d = dot(f.world - camera.eye.xyz, camera.light_dir.xyz);
     let span = max(camera.fog_range.y - camera.fog_range.x, 1e-4);
@@ -134,5 +202,9 @@ fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
     // The sky (unlit) is not fogged by depth: with the option it takes the whole fog colour while a haze is active
     // (the original's simple shader writes a constant full fog, T01-429), otherwise none.
     let amount = select(fog, camera.fog_colour.a * camera.fog_range.z, material.params.y > 0.5);
-    return vec4<f32>(mix(texel.rgb * light, camera.fog_colour.rgb, amount), 1.0);
+    // A blended shade surface fades towards what leaves the frame unchanged and keeps its alpha.
+    if shaded && material.look.w >= 0.0 {
+        return vec4<f32>(mix(colour, vec3<f32>(material.look.w), amount), texel.a);
+    }
+    return vec4<f32>(mix(colour, camera.fog_colour.rgb, amount), select(1.0, texel.a, material.base_u.w > 0.5));
 }

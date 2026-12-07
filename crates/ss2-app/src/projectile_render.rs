@@ -555,6 +555,7 @@ impl ProjectileModels {
                 alpha_cutoff: s.cutoff,
                 instances: instances.clone(),
                 lightmap: None,
+                shade: None,
             }));
             for (texture, glow) in &pose.glow {
                 let vertices = instances

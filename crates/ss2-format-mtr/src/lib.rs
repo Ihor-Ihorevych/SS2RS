@@ -115,11 +115,50 @@ pub enum TextureRef {
     Embedded(u32),
 }
 
-/// One animating modifier of a config (`CShaderArgs.1`). Its target and graph are not decoded.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One animating modifier of a config (`CShaderArgs.1`): what it changes and, for a gradient, the colours it
+/// runs through. A float graph's curve is not decoded.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Modifier {
     /// Class name (`CConstantShaderModifier`, `CFloatGraphShaderModifier`, `CGradientShaderModifier`).
     pub class: String,
+    /// The argument it changes, by the name the file gives it (member `.2`, an identifier such as
+    /// `constant color` or `0 offset U`); empty when the file gives none.
+    pub target: String,
+    /// The cycle's length in seconds (member `.4` of a float graph or gradient modifier); `None` for the others.
+    pub period: Option<f32>,
+    /// A gradient modifier's keys as `(position 0 to 1, ARGB colour)`, in file order; empty for the others.
+    pub gradient: Vec<(f32, u32)>,
+}
+
+impl Modifier {
+    /// The colour of a gradient modifier at `phase` (0 to 1 of its cycle): the key colours blended linearly
+    /// between the keys around it, the first before the first key and the last after the last. `None` without
+    /// keys.
+    pub fn gradient_colour(&self, phase: f32) -> Option<u32> {
+        let keys = &self.gradient;
+        let (first, last) = (keys.first()?, keys.last()?);
+        if keys.len() == 1 || phase <= first.0 {
+            return Some(first.1);
+        }
+        if phase >= last.0 {
+            return Some(last.1);
+        }
+        let pair = keys.windows(2).find(|w| phase <= w[1].0)?;
+        let (a, b) = (pair[0], pair[1]);
+        let t = if b.0 > a.0 {
+            (phase - a.0) / (b.0 - a.0)
+        } else {
+            1.0
+        };
+        let lerp = |shift: u32| {
+            let (x, y) = (
+                ((a.1 >> shift) & 0xFF) as f32,
+                ((b.1 >> shift) & 0xFF) as f32,
+            );
+            ((x + (y - x) * t).round().clamp(0.0, 255.0) as u32) << shift
+        };
+        Some(lerp(24) | lerp(16) | lerp(8) | lerp(0))
+    }
 }
 
 /// A shader with its arguments.
@@ -252,6 +291,53 @@ fn external_path(container: &Container<'_>, id: u32) -> Option<String> {
         .iter()
         .find(|e| e.object_id == id)?;
     Some(container.files.get(e.file_ref as usize)?.path.to_string())
+}
+
+/// The modifier object `id`: its class, target name, period and gradient keys (members that are missing or of
+/// another shape are left empty: a modifier never fails the material).
+fn modifier(container: &Container<'_>, decoded: &Decoded, id: u32) -> Modifier {
+    let object = decoded.object(id);
+    let class = object
+        .and_then(|o| decoded.types.type_name(o.type_id))
+        .unwrap_or("?")
+        .to_string();
+    let mut out = Modifier {
+        class,
+        target: String::new(),
+        period: None,
+        gradient: Vec::new(),
+    };
+    let Some(s) = object.and_then(|o| o.value.as_struct()) else {
+        return out;
+    };
+    let types = &decoded.types;
+    let member = |name: &str| types.member(s, &out.class, name);
+    if let Some(Value::Ident(i)) = member("2") {
+        out.target = container.ident(*i).unwrap_or_default().to_string();
+    }
+    if out.class != "CConstantShaderModifier" {
+        out.period = member("4").and_then(Value::as_f64).map(|v| v as f32);
+    }
+    if out.class == "CGradientShaderModifier"
+        && let Some(gradient) = member("3").and_then(Value::as_struct)
+        && let Some(Value::List(keys)) = types.member(gradient, "CGradient", "2")
+    {
+        out.gradient = keys
+            .iter()
+            .filter_map(Value::as_struct)
+            .filter_map(|k| {
+                let at = types
+                    .member(k, "CColorKeyFrame", "1")
+                    .and_then(Value::as_f64)?;
+                let colour = types
+                    .member(k, "CColorKeyFrame", "2")
+                    .and_then(Value::as_i64)
+                    .and_then(|c| u32::try_from(c).ok())?;
+                Some((at as f32, colour))
+            })
+            .collect();
+    }
+    out
 }
 
 fn member_number(name: &str) -> Option<u32> {
@@ -422,12 +508,7 @@ impl Material {
                     {
                         for item in items {
                             if let Some(id) = item.as_ref_id() {
-                                let class = decoded
-                                    .object(id)
-                                    .and_then(|o| decoded.types.type_name(o.type_id))
-                                    .unwrap_or("?")
-                                    .to_string();
-                                modifiers.push(Modifier { class });
+                                modifiers.push(modifier(container, decoded, id));
                             }
                         }
                     }
@@ -728,7 +809,10 @@ mod tests {
         assert_eq!(
             c.modifiers,
             [Modifier {
-                class: "CConstantShaderModifier".into()
+                class: "CConstantShaderModifier".into(),
+                target: String::new(),
+                period: None,
+                gradient: Vec::new(),
             }]
         );
     }
@@ -784,6 +868,52 @@ mod tests {
             material.base_color_texture(),
             Some("CPixelightShaderArgs.tex")
         );
+    }
+
+    #[test]
+    fn a_gradient_blends_between_its_keys_and_holds_its_ends() {
+        let m = Modifier {
+            class: "CGradientShaderModifier".into(),
+            target: "constant color".into(),
+            period: Some(0.3),
+            gradient: vec![(0.25, 0xFF00_0000), (0.75, 0x80FF_8040)],
+        };
+        assert_eq!(m.gradient_colour(0.0), Some(0xFF00_0000));
+        assert_eq!(m.gradient_colour(1.0), Some(0x80FF_8040));
+        assert_eq!(m.gradient_colour(0.5), Some(0xC080_4020));
+        let none = Modifier {
+            gradient: Vec::new(),
+            ..m
+        };
+        assert_eq!(none.gradient_colour(0.5), None);
+    }
+
+    /// Data-gated: the zap gun's nozzle (T04-067) has a gradient on its constant colour, orange at the start of
+    /// its 0.3 s cycle, and offset modifiers named by the argument they move.
+    #[test]
+    fn the_zap_gun_s_modifiers_name_their_targets() {
+        use ss2_vfs::{Vfs, VfsPath};
+        let dir = ss2_testkit::require_game_data!();
+        let vfs = ss2_vfs::mount_install(&dir).unwrap();
+        let path =
+            VfsPath::new("Content/SeriousSam2/Models/Weapons/ZapGun/Sources/Meshes/Zapgun.bmf")
+                .unwrap();
+        let bytes = vfs.read(&path).unwrap();
+        let c = Container::parse(&bytes).unwrap();
+        let decoded = c.decode_objects().unwrap();
+        let modifiers: Vec<Modifier> = decoded
+            .objects
+            .iter()
+            .filter(|o| decoded.types.type_name(o.type_id) == Some("CShaderPreset"))
+            .flat_map(|o| Material::from_preset(&c, &decoded, o.id).unwrap().configs)
+            .flat_map(|c| c.modifiers)
+            .collect();
+        let nozzle = modifiers
+            .iter()
+            .find(|m| m.period == Some(0.3) && m.target == "constant color")
+            .expect("the nozzle's gradient");
+        assert_eq!(nozzle.gradient_colour(0.0), Some(0xFFDE_8110));
+        assert!(modifiers.iter().any(|m| m.target == "0 offset V"));
     }
 
     #[test]

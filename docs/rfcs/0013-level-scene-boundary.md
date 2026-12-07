@@ -593,6 +593,43 @@ surface.
 
 The new member is an addition; every `MaterialData` literal gains `water: None`.
 
+### Amendment 17: shade materials (T04-067)
+
+Most of the game's surfaces use the shade shader (`CShadeShaderArgs`, `mtr.md`, `shaders.md`). Only its base texture
+was used, and a blended one was drawn as a cutout: the zap gun's additive fins came out as black spikes, its
+full-bright orange nozzle as a grey logo, its plasma panels dull and its lightning arc missing.
+
+- `ss2_format_mtr::Modifier` gains its `target` (the parameter it drives, `.2`), its `period` (`.4`) and a gradient
+  modifier's colour keys (`gradient`), with `Modifier::gradient_colour(phase)`.
+- `ss2_render_api::scene_data::MaterialData::shade: Option<ShadeMaterial>`, set for every shade config with a base
+  texture. A `ShadeMaterial` has:
+  - the constant colour (`.1`, or the first colour of a gradient modifier on it, stored RGBA, RGB doubled by the
+    shader);
+  - full bright (common `.8`) and the blend mode (common `.1`, as a `ParticleBlend`);
+  - the base texture's mapping (`.12` to `.15`, turned by `.17` degrees about the texture's centre) as a 2x3 matrix,
+    `ShadeMaterial::mapping`;
+  - up to three shade textures (`.20`, `.30`, `.40`) and the add texture with the add colour (`.6` times its alpha,
+    the last group when the add colour is set), each a `MaterialLayer`. A layer on another UV map than the base
+    texture's is left out.
+
+  `MaterialData::textures()` lists its textures too, and `validate` checks its numbers.
+- `ss2_render::WorldBatch` and `SkinnedDraw` gain `shade: Option<ShadeLook>`, the same look with renderer texture
+  handles. The world shader then draws the game's shade program in stored values: the base texel times twice the
+  colour, times twice each shade texel, times the light unless full bright, plus the add texture times the add
+  colour, capped at 1; the alpha is the texel's times the colour's.
+- A look whose blend mode is not opaque is drawn with that mode's blending (the particle pass's table), depth-tested
+  and not depth-written, after the opaque world and models, in the order given; fog fades it towards what leaves the
+  frame unchanged. The view model does the same after its own opaque parts.
+- The app draws additive, additive-alpha, modulate, multiply and darken shade surfaces blended. Alpha and
+  premultiplied blending depend on the order of the surfaces, so they stay a cutout (blend opaque) until the
+  renderer sorts transparent surfaces.
+- Not drawn: the modifiers' animation (colours stay at the start of their gradient, scrolling and random offsets
+  stay at rest), a material's other configs (the specular and reflection passes), and shade textures on another UV
+  map.
+
+The new members are additions; every `MaterialData` literal gains `shade: None`, every `WorldBatch` and
+`SkinnedDraw` literal `shade: None`.
+
 ## Alternatives considered
 
 - **Feed the RFC 0002 `RenderWorld` contract directly.** It refers to models by `ModelId` through a resource

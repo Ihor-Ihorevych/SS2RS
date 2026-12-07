@@ -17,6 +17,7 @@ use ss2_core::math::Vec3;
 use ss2_core::{Error, Result};
 
 use crate::Aabb;
+use crate::particles::ParticleBlend;
 
 /// One vertex of a static mesh: 32 bytes, laid out for direct upload.
 #[repr(C)]
@@ -210,6 +211,58 @@ pub struct MaterialData {
     pub layered: Option<LayeredMaterial>,
     /// A water surface (RFC 0013 amendment 16, T04-066); `None` for the others.
     pub water: Option<WaterMaterial>,
+    /// The game's shade material's own settings (RFC 0013 amendment 17, T04-067); `None` for the others, which
+    /// are drawn from the base texture, `base_color` and `alpha` alone.
+    pub shade: Option<ShadeMaterial>,
+}
+
+/// How the game's shade material (`CShadeShaderArgs`, `mtr.md`) draws a surface beyond its base texture (RFC 0013
+/// amendment 17).
+///
+/// The game works in the stored (sRGB-encoded) values: the base texel times twice the colour, times twice each
+/// shade texel, plus the add texel times the add colour; lit by the light around it unless full bright. Its alpha
+/// is the texel's alpha times the colour's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadeMaterial {
+    /// The constant colour as stored (sRGB-encoded RGBA, 0 to 1); the game doubles its RGB, so 0.5 leaves the texture
+    /// as it is.
+    pub colour: [f32; 4],
+    /// Not lit: drawn in its own colours (glowing panels, flares, screens).
+    pub full_bright: bool,
+    /// How it is laid over what is behind it (the material's `GfuBlendType`); [`ParticleBlend::Opaque`] for a
+    /// surface drawn opaque or alpha tested by [`MaterialData::alpha`].
+    pub blend: ParticleBlend,
+    /// The base texture's mapping: `[a, b, c, d, e, f]` maps the mesh's coordinate `(u, v)` to
+    /// `(a u + b v + c, d u + e v + f)` (stretch, offset and turn about the texture's centre).
+    pub base_uv: [f32; 6],
+    /// Up to three shade textures (their colour is not used); the result is multiplied by twice each.
+    pub shades: [Option<MaterialLayer>; 3],
+    /// An illumination texture added on top, its colour already multiplied by the strength (the colour's alpha
+    /// is not used).
+    pub add: Option<MaterialLayer>,
+}
+
+impl ShadeMaterial {
+    /// The identity mapping of [`ShadeMaterial::base_uv`].
+    pub const IDENTITY_UV: [f32; 6] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+
+    /// The mapping of the base texture from the game's numbers: stretch `scale`, then offset `offset`, the
+    /// coordinates first turned by `degrees` about the texture's centre `(0.5, 0.5)`.
+    pub fn mapping(scale: [f32; 2], offset: [f32; 2], degrees: f32) -> [f32; 6] {
+        let (s, c) = degrees.to_radians().sin_cos();
+        [
+            c * scale[0],
+            -s * scale[0],
+            (0.5 * s - 0.5 * c + 0.5) * scale[0] + offset[0],
+            s * scale[1],
+            c * scale[1],
+            (0.5 - 0.5 * c - 0.5 * s) * scale[1] + offset[1],
+        ]
+    }
+
+    fn layers(&self) -> impl Iterator<Item = &MaterialLayer> {
+        self.shades.iter().flatten().chain(&self.add)
+    }
 }
 
 /// A water surface (the game's water material, RFC 0013 amendment 16): see-through, showing a reflection image laid
@@ -268,6 +321,7 @@ impl MaterialData {
         double_sided: true,
         layered: None,
         water: None,
+        shade: None,
     };
 
     /// Check that colours and the cutoff are finite and in range.
@@ -306,12 +360,24 @@ impl MaterialData {
                 return bad(format!("water {w:?}"));
             }
         }
+        if let Some(s) = &self.shade {
+            let finite = s.colour.iter().chain(&s.base_uv).all(|c| c.is_finite())
+                && s.layers()
+                    .all(|x| x.colour.iter().chain(&x.uv).all(|c| c.is_finite()));
+            if !finite {
+                return bad(format!("shade {s:?}"));
+            }
+        }
         Ok(())
     }
 
-    /// Every texture the material names: the base texture, a layered material's mask, layers and shades, then a
-    /// water surface's reflection, bump map and mask.
+    /// Every texture the material names: the base texture, a layered material's mask, layers and shades, a
+    /// water surface's reflection, bump map and mask, then a shade material's shade and add textures.
     pub fn textures(&self) -> impl Iterator<Item = u32> + '_ {
+        let shade = self
+            .shade
+            .iter()
+            .flat_map(|s| s.layers().map(|x| x.texture));
         let layered = self.layered.iter().flat_map(|l| {
             std::iter::once(l.mask).chain(
                 l.layers
@@ -324,7 +390,11 @@ impl MaterialData {
         let water = self.water.iter().flat_map(|w| {
             std::iter::once(w.reflection).chain(w.bump.iter().chain(&w.mask).map(|x| x.texture))
         });
-        self.base_texture.into_iter().chain(layered).chain(water)
+        self.base_texture
+            .into_iter()
+            .chain(layered)
+            .chain(water)
+            .chain(shade)
     }
 }
 

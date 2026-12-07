@@ -129,6 +129,7 @@ fn viewmodel_draw(
         palette: skeleton.model_transforms(&skeleton.rest_pose()).unwrap(),
         bounds: Aabb::new(Vec3::splat(-1.0), Vec3::splat(1.0)),
         lightmap: None,
+        shade: None,
     }
 }
 
@@ -148,6 +149,7 @@ fn a_viewmodel_draw_lands_fully_on_top_even_behind_a_near_wall() {
         alpha_cutoff: None,
         instances: vec![Mat4::from_translation(Vec3::new(0.0, 0.0, -0.3))],
         lightmap: None,
+        shade: None,
     }])
     .unwrap();
     let before = r
@@ -203,6 +205,7 @@ fn the_viewmodel_pass_does_not_disturb_the_worlds_own_depth_test() {
         alpha_cutoff: None,
         instances: vec![Mat4::from_translation(Vec3::new(0.0, 0.0, z))],
         lightmap: None,
+        shade: None,
     };
     // The nearer, red quad must win the depth test at the centre, whichever order the two are drawn in.
     r.set_world(vec![batch(GREEN, -6.0), batch(RED, -3.0)])

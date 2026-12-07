@@ -131,6 +131,7 @@ fn particles_are_hidden_behind_opaque_world_and_drawn_in_front_of_it() {
         alpha_cutoff: None,
         instances: vec![Mat4::from_translation(Vec3::new(0.0, 0.0, -4.0))],
         lightmap: None,
+        shade: None,
     }])
     .unwrap();
     let mut frame = ParticleFrame::default();

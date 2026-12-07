@@ -69,7 +69,7 @@ use ss2_world::load::{
 };
 use ss2_world::scene::ModelData;
 
-use crate::level_session::alpha_cutoff;
+use crate::level_session::{alpha_cutoff, shade_look};
 
 /// One item model, uploaded once and shared by every item whose record names it (module docs):
 /// its static mesh parts, the textures/materials they draw with, and the wrapper-to-prop offset
@@ -261,6 +261,7 @@ fn push_batches(batches: &mut Vec<WorldBatch>, model: &ItemModel, instances: &[M
             alpha_cutoff: alpha_cutoff(&material),
             instances: placed.clone(),
             lightmap: None,
+            shade: shade_look(&material, |t| model.textures.get(t as usize).copied()),
         });
     }
 }
