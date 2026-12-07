@@ -202,7 +202,7 @@ struct Camera {
 /// The state of the animation commands in one [`GameplayWorld`].
 #[derive(Clone, Debug, Default)]
 pub(super) struct MacroAnims {
-    clock: u64,
+    pub(super) clock: u64,
     thinks: ThinkQueue,
     /// Slots ended by commands since the runtime last asked.
     ended: Vec<EntityId>,
@@ -671,6 +671,7 @@ impl GameplayWorld {
         }
         if name == "StopAnim" {
             self.anims.playing.remove(&id);
+            self.owe_clip_events(id, Vec::new());
             return false;
         }
         let clip = args.first().and_then(MacroValue::as_str).unwrap_or("");
@@ -692,6 +693,24 @@ impl GameplayWorld {
             },
             None => (clip.to_string(), Length::Unresolved),
         };
+        let events = known
+            .as_ref()
+            .and_then(|(clips, _)| clips.clip_info(clip))
+            .map_or_else(Vec::new, |(c, _)| {
+                c.blasts
+                    .iter()
+                    .filter(|e| e.kind == crate::model_clips::BlastKind::Macro)
+                    .map(|e| {
+                        let places = e
+                            .places
+                            .iter()
+                            .map(|(n, p)| (n.clone(), p.position))
+                            .collect();
+                        ((e.seconds - offset).max(0.0), e.id.clone(), places)
+                    })
+                    .collect()
+            });
+        self.owe_clip_events(id, events);
         // The macro layer holds one clip: the layer is cleared first.
         self.anims.playing.remove(&id);
         if !clip.is_empty() {

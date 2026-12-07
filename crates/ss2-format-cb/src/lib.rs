@@ -55,6 +55,21 @@ pub fn mover_from_object(object: &ss2_format_ep::ParamObject) -> Result<Mover> {
     read::read_mover(object)
 }
 
+/// The moment handlers a world stores for single placed puppets (`CAIMomentHandler`, what a
+/// puppet's `en_hmhMomentHandler` refers to: its own lists, named moments among them), keyed by
+/// object id.
+///
+/// # Errors
+/// When the world does not decode or a handler is not shaped like one.
+pub fn world_moment_handlers(
+    bytes: &[u8],
+) -> Result<std::collections::BTreeMap<u32, MomentHandler>> {
+    ss2_format_ep::objects_of_class(bytes, "CAIMomentHandler", ".wld moment handler")?
+        .into_iter()
+        .map(|(id, o)| Ok((id, read::handler_object(&o)?)))
+        .collect()
+}
+
 impl CharacterBehavior {
     /// Read a `.cb` file.
     ///

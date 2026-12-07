@@ -242,6 +242,10 @@ impl MacroHost for WorldHost<'_> {
         if let Some(outcome) = self.world.level_flow_action(&targets, name, args) {
             return outcome;
         }
+        // T09-020a: what a boss arena asks of the fight (`boss` module).
+        if let Some(outcome) = self.world.boss_action(&targets, name, args) {
+            return outcome;
+        }
         // T09-080: `PlayAnim*` on static models, characters and cameras.
         if let Some(outcome) = self.world.macro_anim_action(&targets, name, args) {
             return outcome;
@@ -293,6 +297,7 @@ impl MacroHost for WorldHost<'_> {
 
     fn advance(&mut self, tick: u64) -> Vec<EntityId> {
         let mut ended = self.world.flow_advance(tick);
+        self.world.boss_advance(tick);
         // T09-046: the patrols a script started that have ended.
         ended.extend(self.world.take_patrol_latent_ends());
         ended
@@ -426,7 +431,10 @@ impl MacroHost for WorldHost<'_> {
                 Some(MacroValue::Bool(area?.contains(pos)))
             }
             // T09-076: health getters, distance, group helpers (`entities_queries` module docs).
-            _ => self.world.query_call(target, name, args),
+            _ => self
+                .world
+                .boss_call(target, name, args)
+                .or_else(|| self.world.query_call(target, name, args)),
         }
     }
 }
@@ -704,6 +712,21 @@ impl GameplayWorld {
             }
             self.classify_delivered(&report.delivered);
         }
+    }
+
+    /// The resource files ending in `extension` that the pending scripts' variables name.
+    pub(super) fn script_resources(&self, extension: &str) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .macro_pending
+            .iter()
+            .flat_map(|p| p.vars.values())
+            .filter_map(MacroValue::as_str)
+            .filter(|s| s.to_ascii_lowercase().ends_with(extension))
+            .map(str::to_string)
+            .collect();
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// Every entity that some pending macro instance's own program names, statically (the same

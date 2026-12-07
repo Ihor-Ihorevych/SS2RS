@@ -168,6 +168,9 @@ pub struct CompiledBehavior {
     area_names: Vec<String>,
     actions: Vec<ActionKind>,
     lists: BTreeMap<u32, Vec<ListEntry>>,
+    /// The named moments of a placed puppet's own handler ([`Self::with_instance`]), each as a
+    /// handler of one `Action` list.
+    named: BTreeMap<String, MomentHandler<AttackAction>>,
 }
 
 impl CompiledBehavior {
@@ -236,7 +239,45 @@ impl CompiledBehavior {
             area_names: c.area_names,
             actions: c.actions,
             lists: c.lists,
+            named: BTreeMap::new(),
         })
+    }
+
+    /// This behaviour with a placed puppet's own handler beside it: the lists of `instance`
+    /// whose moment no engine code raises (`LeftHand`, `Threat01` ...), which a script raises
+    /// by name (`ExecuteAIMoment`). A list for a standard moment is left out (T09-095).
+    ///
+    /// # Errors
+    /// As [`Self::compile`].
+    pub fn with_instance(&self, instance: &CbHandler) -> Result<Self, String> {
+        let mut c = Compiler {
+            area_names: self.area_names.clone(),
+            actions: self.actions.clone(),
+            lists: self.lists.clone(),
+        };
+        let mut named = BTreeMap::new();
+        for list in &instance.lists {
+            let CbMoment::Other(name) = &list.moment else {
+                continue;
+            };
+            let mut one = list.clone();
+            one.moment = CbMoment::Action;
+            let handler = c.handler(&CbHandler { lists: vec![one] })?;
+            named.insert(name.clone(), handler);
+        }
+        Ok(Self {
+            area_names: c.area_names,
+            actions: c.actions,
+            lists: c.lists,
+            named,
+            ..self.clone()
+        })
+    }
+
+    /// The handler of the named moment `name` ([`Self::with_instance`]).
+    #[must_use]
+    pub fn named_moment(&self, name: &str) -> Option<&MomentHandler<AttackAction>> {
+        self.named.get(name)
     }
 
     /// The index of the state called `name` (first match, `brain-movement.md` section 2.2 step 1).

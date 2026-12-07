@@ -385,6 +385,36 @@ impl ParamTree {
     }
 }
 
+/// Every object of class `class` of any decodable container (a world included), as
+/// [`ParamObject`] trees keyed by object id, in file order of the ids. For objects an entity
+/// refers to that are not part of a resource file, such as a placed puppet's own
+/// `CAIMomentHandler`.
+///
+/// # Errors
+/// [`Error::Invalid`] (with `what` as the subject) when the file does not decode or one of the
+/// objects has a bad reference.
+pub fn objects_of_class(
+    bytes: &[u8],
+    class: &str,
+    what: &'static str,
+) -> Result<std::collections::BTreeMap<u32, ParamObject>> {
+    let container = Container::parse(bytes)?;
+    let decoded = container.decode_objects()?;
+    let walker = Walker {
+        container: &container,
+        decoded: &decoded,
+        what,
+    };
+    decoded
+        .objects
+        .iter()
+        .chain(&decoded.extra)
+        .filter(|o| decoded.types.type_name(o.type_id) == Some(class))
+        .filter_map(|o| o.value.as_struct().map(|s| (o.id, s)))
+        .map(|(id, s)| Ok((id, walker.struct_value(s, 0)?)))
+        .collect()
+}
+
 impl EntityParams {
     /// Read an `.ep` file.
     ///

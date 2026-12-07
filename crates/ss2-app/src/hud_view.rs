@@ -10,8 +10,10 @@
 use ss2_game::items::ItemEffect;
 use ss2_game::weapon_data::AmmoKind;
 use ss2_render::{Renderer, UiFrame};
-use ss2_ui::Canvas;
-use ss2_ui::hud::{AmmoIcon, Edge, Hud, HudFrame, HudState, Talker, edge_for};
+use ss2_ui::{Canvas, Color, Rect, Vec2};
+use ss2_ui::hud::{
+    AmmoIcon, Edge, HAlign, Hud, HudCmd, HudFrame, HudState, Talker, edge_for,
+};
 use ss2_vfs::Vfs;
 
 use crate::hud_assets::HudAssets;
@@ -22,6 +24,8 @@ pub(crate) struct HudView {
     assets: Option<HudAssets>,
     frame: HudFrame,
     ui: UiFrame,
+    /// The registered boss's name and its health from 0 to 1 (T09-020a).
+    boss: Option<(String, f32)>,
 }
 
 impl HudView {
@@ -31,12 +35,19 @@ impl HudView {
             assets: None,
             frame: HudFrame::default(),
             ui: UiFrame::new(),
+            boss: None,
         }
     }
 
     /// A new level: forget every line, flash and shake.
     pub(crate) fn reset(&mut self) {
         self.hud.reset();
+        self.boss = None;
+    }
+
+    /// The boss fight's health bar for this frame, if one is on.
+    pub(crate) fn set_boss(&mut self, boss: Option<(String, f32)>) {
+        self.boss = boss;
     }
 
     /// A script made someone say a line.
@@ -90,6 +101,11 @@ impl HudView {
         let size_of = |image| assets.image_size(image);
         let res = assets.resources(&size_of);
         self.hud.draw(window, state, &res, &mut self.frame);
+        if state.visible
+            && let Some((name, ratio)) = &self.boss
+        {
+            boss_bar(&mut self.frame, name, *ratio);
+        }
         if let Some(canvas) = Canvas::fit(window.0, window.1) {
             assets.fill_frame(&self.frame, &canvas, &mut self.ui);
         }
@@ -99,6 +115,37 @@ impl HudView {
     pub(crate) fn frame(&self) -> &UiFrame {
         &self.ui
     }
+}
+
+/// The boss's health at the top of the 640 x 480 HUD canvas. **Placeholder look**: the
+/// original draws the boss's icon and name from its parameter file.
+fn boss_bar(frame: &mut HudFrame, name: &str, ratio: f32) {
+    let (x, y, w, h) = (170.0, 28.0, 300.0, 10.0);
+    let ratio = ratio.clamp(0.0, 1.0);
+    let back = Rect {
+        x: x - 2.0,
+        y: y - 2.0,
+        w: w + 4.0,
+        h: h + 4.0,
+    };
+    frame.quad(back, Color([0.0, 0.0, 0.0, 0.6]));
+    let fill = Rect {
+        x,
+        y,
+        w: w * ratio,
+        h,
+    };
+    frame.quad(fill, Color([0.85, 0.12, 0.08, 0.9]));
+    frame.cmds.push(HudCmd::Text {
+        pos: Vec2 {
+            x: 320.0,
+            y: y - 18.0,
+        },
+        text: name.to_string().into(),
+        px: 14.0,
+        color: Color([1.0; 4]),
+        align: HAlign::Center,
+    });
 }
 
 /// The icon of an ammunition kind.

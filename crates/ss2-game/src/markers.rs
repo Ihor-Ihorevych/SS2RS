@@ -73,6 +73,13 @@ impl Markers {
         self.markers.get(&id)
     }
 
+    /// Move marker `id` (a script's `macSetPlacement`); nothing when it is not a marker.
+    pub fn set_position(&mut self, id: EntityId, position: Vec3) {
+        if let Some(marker) = self.markers.get_mut(&id) {
+            marker.position = position;
+        }
+    }
+
     /// Whether `id` is a path marker.
     #[must_use]
     pub fn contains(&self, id: EntityId) -> bool {

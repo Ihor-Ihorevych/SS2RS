@@ -73,6 +73,8 @@ pub enum MacroValue {
     Bool(bool),
     /// A string (or a resource path).
     Str(String),
+    /// A point of the world (`macGetAttachmentAbsolutePlacement`).
+    Position([f32; 3]),
 }
 
 impl MacroValue {
@@ -108,6 +110,7 @@ impl MacroValue {
             Self::Float(f) => *f != 0.0,
             Self::Bool(b) => *b,
             Self::Str(s) => !s.is_empty(),
+            Self::Position(_) => true,
         }
     }
 
