@@ -32,6 +32,7 @@ mod particles_view;
 mod play;
 mod play_input;
 mod profiling;
+mod projectile_render;
 mod puppet_render;
 mod screenshot;
 mod script_anim;

@@ -560,6 +560,8 @@ struct Projectile {
     class: ProjectileClass,
     position: Vec3,
     velocity: Vec3,
+    /// The launch direction, for the presentation ([`ProjectileView::facing`]).
+    facing: Vec3,
     owner: TargetId,
     fire_power: f32,
     damage_multiplier: f32,
@@ -622,6 +624,9 @@ impl ProjectileWorld {
             position: p.position,
             velocity: p.velocity,
             fire_power: p.fire_power,
+            facing: p.facing,
+            age: p.age,
+            homing: p.class.homing,
         })
     }
 
@@ -710,6 +715,7 @@ impl ProjectileWorld {
             class: event.class,
             position: event.position,
             velocity,
+            facing: event.direction.try_normalize().unwrap_or(Vec3::NEG_Z),
             owner: event.owner,
             fire_power: event.fire_power.clamp(0.0, 1.0),
             damage_multiplier: event.damage_multiplier,
