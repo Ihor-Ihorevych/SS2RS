@@ -33,6 +33,7 @@ use ss2_audio_api::{
 use ss2_core::math::Vec3;
 use ss2_core::settings::Settings;
 use ss2_game::combat_fx::{CombatFx, ProjectileView};
+use ss2_game::entities::Speaker;
 use ss2_game::entities::{StaticSoundCommand, StaticSoundSetup};
 use ss2_game::music::MusicType;
 use ss2_game::play::PlaySession;
@@ -45,6 +46,7 @@ use ss2_vfs::Vfs;
 use crate::enemy_sound::EnemyAudio;
 use crate::model_sounds::{Alternative, fire_cues};
 use crate::player_sound::PlayerAudio;
+use crate::speech_sound::SpeechAudio;
 use crate::weapon_loops::{BeamAudio, ChargeAudio, ContactAudio, SawAudio};
 use crate::world_sound::FightAudio;
 
@@ -577,6 +579,8 @@ pub(crate) struct LevelAudio {
     fight: FightAudio,
     /// The player's own voice, footsteps and pickups (T06-030, `crate::player_sound`).
     player: PlayerAudio,
+    /// What the level's scripts say (T06-030, `crate::speech_sound`).
+    speech: SpeechAudio,
 }
 
 impl LevelAudio {
@@ -759,6 +763,7 @@ impl AppAudio {
             enemies,
             fight,
             player,
+            speech: SpeechAudio::default(),
         };
         // A level that starts with the saw in hand has its engine running.
         if let (Some(vfs), Some(to)) = (vfs, weapon) {
@@ -839,6 +844,14 @@ impl AppAudio {
             sounds.enemies.sync(audio, vfs, session.gameplay());
             sounds.fight.world(audio, vfs, &broke);
             sounds.player.world(audio, vfs, &broke);
+            sounds.speech.frame(audio, dt);
+        }
+    }
+
+    /// A level script says `sound` as `speaker`.
+    pub(crate) fn say(&mut self, sounds: &mut LevelAudio, speaker: Speaker, sound: &str) {
+        if let Some(audio) = &mut self.audio {
+            sounds.speech.say(audio, speaker, sound);
         }
     }
 

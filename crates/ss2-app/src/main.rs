@@ -37,6 +37,7 @@ mod projectile_render;
 mod puppet_render;
 mod screenshot;
 mod script_anim;
+mod speech_sound;
 mod state;
 #[cfg(test)]
 mod test_frames;
