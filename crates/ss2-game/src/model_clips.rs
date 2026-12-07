@@ -51,6 +51,8 @@ pub struct PuppetModel {
     pub path: String,
     /// `pbp_fDefaultAnimationLerpTime`, seconds (negative: none given).
     pub lerp: f32,
+    /// `pbp_bAutoAimable`: whether a player may aim at it by itself (T09-191).
+    pub auto_aim: bool,
 }
 
 /// The visual model a puppet parameter file (`.ep`) names and its default animation lerp time,
@@ -66,7 +68,15 @@ pub fn puppet_model(vfs: &dyn Vfs, params_path: &str) -> Option<PuppetModel> {
     let lerp = nth_member(body, "SPuppetBodyParams", LERP_POS)
         .and_then(ss2_format_ep::ParamValue::as_f64)
         .map_or(-1.0, |v| v as f32);
-    Some(PuppetModel { path, lerp })
+    let auto_aim = body
+        .get("SPuppetBodyParams", "pbp_bAutoAimable")
+        .and_then(ss2_format_ep::ParamValue::as_i64)
+        .is_none_or(|v| v != 0);
+    Some(PuppetModel {
+        path,
+        lerp,
+        auto_aim,
+    })
 }
 
 /// The visual model file a puppet parameter file names ([`puppet_model`]). Shared with `ss2-app`.
