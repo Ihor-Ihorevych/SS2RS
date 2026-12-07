@@ -237,7 +237,7 @@ codebase does not have at all yet.
   fmt, clippy `-D warnings` (workspace, all targets), rustdoc `-D warnings` (workspace) and the
   `ss2-game`/`ss2-app` test suites (real install data included) all pass.*
 
-- [ ] **T09-062** · Puppet max health for the AI blackboard (follow-up to T09-042): read
+- [~] **T09-062** [INPRG @Ihor-Ihorevych/agent · branch `T09-062-puppet-max-health-for` · 2026-12-07] · Puppet max health for the AI blackboard (follow-up to T09-042): read
   `php_slMaxHealth`/`GetMaxHealth` from a puppet's own `.ep` file (`puppet-record-members.md`
   section 2, `SPuppetHealthParams.1`) and store it on `PuppetRuntime`, replacing T09-042's
   spawn-health stand-in for `Blackboard::health_ratio` (justified there by
