@@ -3,9 +3,9 @@
 //! Keyboard and mouse: W/A/S/D move, the mouse looks, Space jumps (rises while flying), Ctrl or C crouches while
 //! walking and sinks while flying, Shift sprints while walking and flies faster while flying (T09-007: both are
 //! context-sensitive on the same keys, since the walker only does one or the other depending on mode), F switches
-//! between walking and flying. Gamepad: the left stick moves, the right stick looks, South (A/Cross) jumps or
+//! between walking and flying, E uses what is looked at. Gamepad: the left stick moves, the right stick looks, South (A/Cross) jumps or
 //! rises, East (B/Circle) crouches or sinks, Left Bumper sprints or flies faster, North (Y/Triangle) switches
-//! flying.
+//! flying, West (X/Square) uses.
 
 use std::collections::BTreeSet;
 
@@ -29,6 +29,8 @@ pub(crate) struct PlayControls {
     /// Left Bumper: sprint while walking, faster flying (T09-007).
     pad_left_bumper: bool,
     toggle_fly: bool,
+    /// E or West (X/Square) was pressed since the last frame.
+    use_object: bool,
     /// The left mouse button, held (T09-036: the weapon's own fire key; `crate::app::App::play_input`
     /// also recaptures the cursor on the same press, independently of this).
     fire_held: bool,
@@ -46,6 +48,9 @@ impl PlayControls {
                 if pressed {
                     if !repeat && key == KeyCode::F {
                         self.toggle_fly = true;
+                    }
+                    if !repeat && key == KeyCode::E {
+                        self.use_object = true;
                     }
                     self.keys.insert(key);
                 } else {
@@ -78,6 +83,7 @@ impl PlayControls {
                 GamepadButton::East => self.pad_east = pressed,
                 GamepadButton::LeftBumper => self.pad_left_bumper = pressed,
                 GamepadButton::North if pressed => self.toggle_fly = true,
+                GamepadButton::West if pressed => self.use_object = true,
                 _ => {}
             },
             InputEvent::GamepadDisconnected(_) => {
@@ -145,6 +151,7 @@ impl PlayControls {
             sprint: faster,
             boost: faster,
             toggle_fly: std::mem::take(&mut self.toggle_fly),
+            use_object: std::mem::take(&mut self.use_object),
         }
     }
 }

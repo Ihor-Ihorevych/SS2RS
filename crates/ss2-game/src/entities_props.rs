@@ -614,8 +614,11 @@ impl GameplayWorld {
         }
         let every_phase = args.first().is_some_and(MacroValue::truthy);
         for &t in targets {
-            if !self.break_prop(t, every_phase) && self.flow.vanishing.contains(&t) {
-                self.flow.hidden.insert(t);
+            if !self.break_prop(t, every_phase)
+                && self.flow.vanishing.contains(&t)
+                && self.flow.hidden.insert(t)
+            {
+                self.raise_spawner_event("Destroyed", t);
             }
         }
         self.process_prop_breaks();
@@ -645,6 +648,7 @@ impl GameplayWorld {
             .filter_map(|(&id, p)| p.pending_break.map(|all| (id, all)))
             .collect();
         let mut made = 0;
+        let mut gone = Vec::new();
         for (id, every_phase) in pending {
             let Some(mut prop) = self.props.remove(&id) else {
                 continue;
@@ -678,6 +682,7 @@ impl GameplayWorld {
                     }
                     Substitute::None | Substitute::Embedded => {
                         prop.destroyed = true;
+                        gone.push(id);
                         break;
                     }
                 }
@@ -688,6 +693,10 @@ impl GameplayWorld {
             self.props_revision += 1;
         }
         self.release_hanging();
+        // T09-027b: told once every prop of this round is back in the list.
+        for id in gone {
+            self.raise_spawner_event("Destroyed", id);
+        }
         made
     }
 }

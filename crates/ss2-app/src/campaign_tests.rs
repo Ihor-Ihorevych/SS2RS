@@ -5,7 +5,7 @@
 //! What the player is given that a real one is not: **it cannot die** (health and armour are
 //! refilled every frame), **it teleports** between the places, and it carries **the minigun with
 //! its ammunition**. It never calls a script, a spawner or a door: progress is only ever made by
-//! standing somewhere, walking, picking up and shooting.
+//! standing somewhere, walking, picking up, using and shooting.
 
 use super::*;
 use ss2_core::math::Vec3;
@@ -492,4 +492,110 @@ fn the_jungle_is_played_from_its_start_into_the_village_approach() {
     d.wait(3.0);
     let ahead = d.session().feet() + d.session().camera().forward() * 20.0;
     d.picture("1_2_a_start", ahead);
+}
+
+/// `1_2_ApproachingVillage` from its start into `1_3` (T09-027b).
+#[test]
+fn the_village_approach_is_played_from_its_start_into_the_village() {
+    let _ = ss2_testkit::require_game_data!();
+    let mut d = Driver::start("1_2_approachingvillage").expect("game data");
+    d.wait(3.0);
+    assert!(d.seen("Started@ChapterInfo001"));
+    let start = d.session().feet();
+    let ahead = start + d.session().camera().forward() * 20.0;
+    d.picture("1_2_a_start", ahead);
+
+    // Chapter 1: to the detector that opens chapter 2 (several areas share its name).
+    d.teleport(Vec3::new(-70.0, 9.0, 252.0));
+    d.expect("Started@ChapterInfo002", 5.0);
+
+    // Chapter 2: the fight in front of the river, then the end of the shore before the bridge.
+    d.teleport(Vec3::new(-59.0, 5.0, 207.0));
+    d.wait(4.0);
+    fight(&mut d, 90.0, |d| {
+        d.seen("AllKilled@Neaderthal") && d.seen("AllKilled@Barbarian_01")
+    });
+    // The use key, on the bush that hides a secret (it is not needed to finish the level).
+    let bush = Vec3::new(-88.2, 9.6, -39.0); // `Secret_Bush`: others share its name
+    d.teleport(bush + Vec3::new(2.5, 0.5, 0.0));
+    d.wait(1.0);
+    d.playing_mut().session.look_at(bush + Vec3::Y * 0.8);
+    d.picture("1_2_f_secret_bush", bush + Vec3::Y * 0.8);
+    assert!(!d.seen("Used@Secret_Bush"));
+    d.key(KeyCode::E, true);
+    d.frame();
+    d.key(KeyCode::E, false);
+    d.expect("Used@Secret_Bush", 1.0);
+
+    d.teleport(Vec3::new(-52.0, 5.0, -8.0));
+    d.wait(0.5);
+    d.picture("1_2_b_bridge", Vec3::new(-8.0, 5.0, -8.0));
+    d.walk_to(Vec3::new(-44.0, 0.0, -8.0), 1.0, 10.0);
+    d.expect("Started@ChapterInfo003", 3.0);
+
+    // Chapter 3: over the bridge on foot; the four spawners beyond it must all be emptied.
+    for x in [-28.0, -8.0, 14.0] {
+        assert!(
+            d.walk_to(Vec3::new(x, 0.0, -8.0), 1.5, 15.0),
+            "stopped on the bridge at {}",
+            d.session().feet()
+        );
+    }
+    d.expect("Activated@Bridge_destroy", 3.0);
+    d.wait(10.0);
+    d.picture("1_2_c_bridge_fight", Vec3::new(80.0, 8.0, -20.0));
+    fight(&mut d, 400.0, |d| d.seen("Started@ChapterInfo004"));
+    for spawner in [
+        "SP_Barbarian_04",
+        "SP_Lizard_02",
+        "SP_Neanderthal_04",
+        "SP_Barbarian_03",
+    ] {
+        assert!(
+            d.seen(&format!("AllKilled@{spawner}")),
+            "chapter 3 finished before {spawner} was empty"
+        );
+    }
+
+    // Chapter 4: the village, whose door the barbarians are breaking down.
+    d.wait(4.0);
+    d.teleport(Vec3::new(180.0, 8.0, -128.0));
+    d.wait(1.0);
+    let door = Vec3::new(208.0, 8.0, -152.0);
+    d.picture("1_2_d_village_gate", door);
+    assert!(
+        !d.seen("StartNextLevelLink@ChapterControl"),
+        "left with the village still attacked"
+    );
+    fight(&mut d, 240.0, |d| {
+        ["SP_Neanderthal_05", "SP_Neanderthal_06", "Barbarian_04"]
+            .iter()
+            .all(|s| d.seen(&format!("AllKilled@{s}")))
+    });
+    d.wait(1.0);
+    d.teleport(Vec3::new(208.0, 8.0, -138.0));
+    d.wait(0.5);
+    d.picture("1_2_e_gate_cleared", door);
+    d.walk_to(Vec3::new(208.0, 0.0, -150.0), 0.8, 10.0);
+    d.expect("StartNextLevelLink@ChapterControl", 3.0);
+
+    assert!(
+        d.run_until(10.0, |d| d.playing().is_none()),
+        "the level never changed"
+    );
+    d.until_loaded();
+    let playing = d.playing().expect("playing");
+    assert!(
+        playing.session.gameplay().player_starts().iter().any(|s| s
+            .next_level
+            .as_deref()
+            .is_some_and(|n| n.to_ascii_lowercase().contains("1_4_"))),
+        "not 1_3 but {}",
+        playing.name
+    );
+    let weapons = playing.weapons.as_ref().expect("an inventory");
+    assert!(weapons.owned().contains(MINIGUN), "the minigun is carried");
+    d.wait(3.0);
+    let ahead = d.session().feet() + d.session().camera().forward() * 20.0;
+    d.picture("1_3_a_start", ahead);
 }
