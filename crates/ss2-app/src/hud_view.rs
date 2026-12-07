@@ -9,8 +9,12 @@
 
 use ss2_game::items::ItemEffect;
 use ss2_game::weapon_data::AmmoKind;
+use ss2_game::weapon_slots::WeaponSelection;
 use ss2_render::{Renderer, UiFrame};
-use ss2_ui::hud::{AmmoIcon, Edge, HAlign, Hud, HudCmd, HudFrame, HudState, Talker, edge_for};
+use ss2_ui::hud::{
+    AmmoIcon, Edge, HAlign, Hud, HudCmd, HudFrame, HudState, ListedWeapon, Talker, WeaponListShown,
+    edge_for,
+};
 use ss2_ui::{Canvas, Color, Rect, Vec2};
 use ss2_vfs::Vfs;
 
@@ -144,6 +148,23 @@ fn boss_bar(frame: &mut HudFrame, name: &str, ratio: f32) {
         color: Color([1.0; 4]),
         align: HAlign::Center,
     });
+}
+
+/// The game's weapon list as the HUD draws it.
+pub(crate) fn weapon_list(selection: &WeaponSelection) -> WeaponListShown {
+    WeaponListShown {
+        columns: selection.slots.map(|slot| {
+            slot.map(|entry| {
+                entry.map(|w| ListedWeapon {
+                    weapon: w.weapon as u8,
+                    usable: w.usable,
+                    ammo: w.ammo,
+                })
+            })
+        }),
+        selected: selection.selected as u8,
+        pressed: selection.pressed,
+    }
 }
 
 /// The icon of an ammunition kind.
@@ -293,11 +314,28 @@ mod tests {
             I::ArrowFlat,
             I::NumberFont,
             I::MessageFont,
+            I::WeaponBarCorner,
+            I::WeaponBarTile,
+            I::WeaponBarCornerGlow,
+            I::WeaponBarTileGlow,
+            I::WeaponNumberCorner,
+            I::WeaponNumberTile,
+            I::WeaponNumberCornerGlow,
+            I::WeaponNumberTileGlow,
+            I::WeaponQuantityBack,
+            I::WeaponQuantityFill,
+            I::WeaponNoAmmo,
         ] {
             assert!(assets.image_size(image).is_some(), "{image:?}");
         }
         for icon in AmmoIcon::ALL {
             assert!(assets.image_size(I::Ammo(icon)).is_some(), "{icon:?}");
+        }
+        for weapon in 0..17 {
+            assert!(
+                assets.image_size(I::WeaponIcon(weapon)).is_some(),
+                "weapon {weapon}"
+            );
         }
         // The damage band is 16 by 64 and its turned copy 64 by 16.
         assert_eq!(assets.image_size(I::DamageSide), Some((16, 64)));

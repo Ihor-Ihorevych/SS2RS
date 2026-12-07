@@ -1706,6 +1706,8 @@ fn hud_picture(image: HudImage) -> ImageRgba8 {
         HudImage::ArrowSide => arrow(),
         HudImage::ArrowFlat => transpose(arrow()),
         HudImage::NumberFont | HudImage::MessageFont => hud_atlas(),
+        // The weapon list (T09-185) is in none of these screens.
+        _ => disc([160, 160, 160]),
     }
 }
 
