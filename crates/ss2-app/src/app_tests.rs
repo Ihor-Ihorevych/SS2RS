@@ -370,6 +370,20 @@ fn firing_records_a_projectile_marker_and_its_impact_mark_fades_then_expires() {
         !session(&a).impact_marks().is_empty(),
         "the explosion itself left a mark"
     );
+    // T04-060: the mark is a debug line over everything only with the switch.
+    let on_top = |a: &App| match &a.phase {
+        Some(Phase::Playing(p)) => p
+            .debug_draw
+            .lines()
+            .iter()
+            .filter(|l| !l.depth_test)
+            .count(),
+        _ => panic!("not playing"),
+    };
+    assert_eq!(on_top(&a), 0, "no mark is drawn without --debug-shots");
+    a.debug_shots = true;
+    run_script(&mut a, [ScriptStep::Frame]);
+    assert!(on_top(&a) > 0, "--debug-shots draws the mark");
 
     // About 1 s of sim time later (60-odd frames of 1/60 s, batched the same way), the mark has
     // faded away.
@@ -378,6 +392,21 @@ fn firing_records_a_projectile_marker_and_its_impact_mark_fades_then_expires() {
         session(&a).impact_marks().is_empty(),
         "the mark expired after about 1 s of sim time"
     );
+}
+
+#[test]
+fn the_impact_marks_are_drawn_only_with_the_debug_switch() {
+    let mut impacts = ImpactMarks::new();
+    impacts.record(ss2_core::math::Vec3::new(1.0, 2.0, 3.0));
+    let projectiles = ProjectileWorld::new();
+    let mut debug = DebugDraw::new(64, 0);
+    debug.overlays_mut().set(DebugCategory::Gameplay, true);
+    draw_shot_marks(&mut debug, &projectiles, &impacts, false);
+    assert!(debug.lines().is_empty());
+    assert!(!app().debug_shots, "the switch is off by default");
+    draw_shot_marks(&mut debug, &projectiles, &impacts, true);
+    assert_eq!(debug.lines().len(), 3, "one cross");
+    assert!(debug.lines().iter().all(|l| !l.depth_test));
 }
 
 #[test]
