@@ -1,3 +1,4 @@
+use ss2_core::math::Vec3;
 use ss2_format_mat::SchemeRef;
 
 use super::*;
@@ -161,4 +162,57 @@ fn a_retail_biped_strafes_and_backpedals() {
     for (i, a) in shown.iter().enumerate() {
         assert!(shown[i + 1..].iter().all(|b| a != b), "{shown:?}");
     }
+    // T09-190: and it has a fall for a hit from the front and from behind.
+    for d in [direction::BACKWARD, direction::FORWARD] {
+        let fall = death_clip(&clips, &selector(d, speed::FAST), 1);
+        println!("{model}: falls {fall:?}");
+        assert!(fall.is_some_and(|(_, seconds)| seconds > 0.0));
+    }
+}
+
+#[test]
+fn the_killing_push_says_which_way_the_body_falls() {
+    // The body faces -Z.
+    assert_eq!(fall_direction(Vec3::ZERO, 0.0), direction::FORWARD);
+    assert_eq!(fall_direction(Vec3::NEG_Z, 0.0), direction::FORWARD);
+    assert_eq!(fall_direction(Vec3::Z, 0.0), direction::BACKWARD);
+    assert_eq!(fall_direction(Vec3::NEG_X, 0.0), direction::LEFT);
+    assert_eq!(fall_direction(Vec3::X, 0.0), direction::RIGHT);
+    assert_eq!(fall_direction(Vec3::Y, 0.0), direction::UP);
+}
+
+fn fall(id: &str, towards: i32) -> PoseTransition {
+    PoseTransition {
+        animation: id.into(),
+        reverse: false,
+        from: ANY,
+        to: pose::KNOCKED_OUT,
+        direction: towards,
+        speed: ANY,
+        tools: Vec::new(),
+        readiness: ANY,
+        shield: -1,
+        emotion: ANY,
+    }
+}
+
+#[test]
+fn a_dead_puppet_takes_the_fall_of_its_direction() {
+    let mut chain = biped();
+    chain[0].transitions = vec![
+        fall("Knockdown_Front", direction::FORWARD),
+        fall("Knockdown_Back", direction::BACKWARD),
+    ];
+    let clips = ModelClips::with_clips([
+        ("Knockdown_Front".to_string(), 1.5),
+        ("Knockdown_Back".to_string(), 2.0),
+    ])
+    .with_moving_schemes(chain);
+    let wanted = selector(direction::BACKWARD, speed::FAST);
+    assert_eq!(
+        death_clip(&clips, &wanted, 7),
+        Some(("Knockdown_Back".to_string(), 2.0))
+    );
+    let sideways = selector(direction::LEFT, speed::FAST);
+    assert_eq!(death_clip(&clips, &sideways, 7), None);
 }
