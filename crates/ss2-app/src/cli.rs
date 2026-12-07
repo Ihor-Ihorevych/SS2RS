@@ -77,6 +77,8 @@ pub enum Mode {
         options: LaunchOptions,
         /// `--forget-data`: forget the remembered game folder first, so that the first-run wizard shows again.
         forget_data: bool,
+        /// `--debug-shots`: draw the debug marks of shots over the game.
+        debug_shots: bool,
     },
     /// Print the usage text and exit.
     Help,
@@ -408,8 +410,10 @@ fn parse_size(text: &str) -> Result<(u32, u32), String> {
 }
 
 /// What `--help` adds to the shared launch options.
-pub const APP_HELP: &str =
-    "  --forget-data          forget the remembered game folder and choose it again\n";
+pub const APP_HELP: &str = concat!(
+    "  --forget-data          forget the remembered game folder and choose it again\n",
+    "  --debug-shots          draw debug marks where shots hit and burst\n",
+);
 
 /// Parse the arguments after the program name.
 pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Mode, String> {
@@ -418,6 +422,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Mode, Strin
         return Ok(Mode::Window {
             options: LaunchOptions::default(),
             forget_data: false,
+            debug_shots: false,
         });
     };
     match first.as_str() {
@@ -476,16 +481,21 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Mode, Strin
             if all.iter().any(|a| a == "--screenshot") {
                 return parse_level_screenshot(all);
             }
-            // `--forget-data` belongs to the app alone; everything else is a launch option shared with ss2-server.
+            // `--forget-data` and `--debug-shots` belong to the app alone; everything else is a launch option shared
+            // with ss2-server.
             let forgets = all.iter().filter(|a| *a == "--forget-data").count();
             if forgets > 1 {
                 return Err("--forget-data given twice".to_owned());
             }
-            let all = all.into_iter().filter(|a| a != "--forget-data");
+            let debug_shots = all.iter().any(|a| a == "--debug-shots");
+            let all = all
+                .into_iter()
+                .filter(|a| a != "--forget-data" && a != "--debug-shots");
             match parse_launch_options(Role::Client, all).map_err(|e| e.to_string())? {
                 Parsed::Run(options) => Ok(Mode::Window {
                     options: *options,
                     forget_data: forgets == 1,
+                    debug_shots,
                 }),
                 Parsed::Help => Ok(Mode::Help),
                 Parsed::Version => Ok(Mode::Version),
@@ -510,7 +520,8 @@ mod tests {
             parse(&[]),
             Ok(Mode::Window {
                 options: LaunchOptions::default(),
-                forget_data: false
+                forget_data: false,
+                debug_shots: false
             })
         );
     }
@@ -520,6 +531,7 @@ mod tests {
         let Ok(Mode::Window {
             options,
             forget_data,
+            ..
         }) = parse(&["--portable", "--forget-data", "--data", "C:/SS2"])
         else {
             panic!("expected a window mode");
@@ -532,6 +544,17 @@ mod tests {
         assert!(!forget_data);
         let e = parse(&["--forget-data", "--forget-data"]).unwrap_err();
         assert!(e.contains("twice"), "{e}");
+    }
+
+    #[test]
+    fn debug_shots_is_off_unless_asked_for() {
+        let on = |args: &[&str]| match parse(args) {
+            Ok(Mode::Window { debug_shots, .. }) => debug_shots,
+            other => panic!("expected a window mode, got {other:?}"),
+        };
+        assert!(!on(&[]));
+        assert!(!on(&["--portable"]));
+        assert!(on(&["--portable", "--debug-shots", "--data", "C:/SS2"]));
     }
 
     #[test]

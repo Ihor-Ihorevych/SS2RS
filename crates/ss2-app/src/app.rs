@@ -17,9 +17,10 @@ use ss2_audio::GameAudio;
 use ss2_core::input::NavInput;
 use ss2_core::settings::Settings;
 use ss2_game::campaign::PlayerCarry;
-use ss2_game::debug_viz;
+use ss2_game::debug_viz::{self, ImpactMarks};
 use ss2_game::entities::level_id_from_next_level_path;
 use ss2_game::play::{Mode, PlaySession};
+use ss2_game::projectile::ProjectileWorld;
 use ss2_game::rules::GameMode;
 use ss2_game::sniper_zoom::{self, SniperZoom};
 use ss2_game::weapon_data::{self, AmmoKind, WeaponDataCache};
@@ -343,6 +344,23 @@ struct App {
     /// [`App::enter_play`] once the next level's own `Playing` exists. `None` for every load that
     /// is not a level change (a fresh pick, "Restart Level").
     pending_carry: Option<PlayerCarry>,
+    /// `--debug-shots`: draw the debug marks of shots over the game ([`draw_shot_marks`]). Off by default.
+    debug_shots: bool,
+}
+
+/// The debug marks of shots (T09-039): a yellow cross on every live projectile, which stays until the projectiles'
+/// models are drawn (T04-056), and, only when `switched_on` (T04-060), a red cross drawn over everything where each
+/// shot hit or burst.
+fn draw_shot_marks(
+    debug: &mut DebugDraw,
+    projectiles: &ProjectileWorld,
+    impacts: &ImpactMarks,
+    switched_on: bool,
+) {
+    debug_viz::draw_projectiles(debug, projectiles, DebugColor::YELLOW);
+    if switched_on {
+        impacts.draw(debug, DebugColor::RED);
+    }
 }
 
 /// The settings for this run: the saved file (or the platform defaults when there is none), then
@@ -381,6 +399,8 @@ pub(crate) struct RunOptions<'a> {
     pub data_store: Option<PathBuf>,
     /// The game's sound system (T06-024); `None` when there is none.
     pub audio: Option<GameAudio>,
+    /// `--debug-shots`: draw the debug marks of shots.
+    pub debug_shots: bool,
 }
 
 /// Run the interactive app.
@@ -405,6 +425,7 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     );
     app.sound = AppAudio::new(options.audio);
     app.start_level = options.start_level;
+    app.debug_shots = options.debug_shots;
     app.wizard = options.wizard;
     app.choose_folder = options.data_store.map(|store| -> SceneMaker {
         Box::new(move || WizardScene::for_system(crate::wizard_scene::from_menu(), store.clone()))
@@ -470,6 +491,7 @@ impl App {
             dynres: DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
                 .expect("the default dynamic-resolution config and ceiling are valid"),
             pending_carry: None,
+            debug_shots: false,
         }
     }
 
@@ -1524,19 +1546,14 @@ impl App {
                     playing.session.just_died(),
                     playing.exit_hold.is_some(),
                 );
-                // T09-039: a cross per live projectile (depth-tested) and a fading cross per
-                // hitscan/explosion impact (always on top), freshly drawn from the session's own
-                // state every frame.
+                // The debug lines, freshly drawn from the session's own state every frame.
                 playing.debug_draw.clear();
-                debug_viz::draw_projectiles(
+                draw_shot_marks(
                     &mut playing.debug_draw,
                     playing.session.projectiles(),
-                    DebugColor::YELLOW,
+                    playing.session.impact_marks(),
+                    self.debug_shots,
                 );
-                playing
-                    .session
-                    .impact_marks()
-                    .draw(&mut playing.debug_draw, DebugColor::RED);
                 // T09-040: a debug box per spawned puppet still alive whose model
                 // `puppet_render::rebuild` could not resolve or load; the rest draw their own
                 // model instead (appended to the renderer's skinned pool above).
