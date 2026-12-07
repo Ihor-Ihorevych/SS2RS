@@ -19,7 +19,7 @@ State after T09-015's first pull request. "Parity" means the numbers and the rul
 | 1 | Zap gun | **parity** (T09-015a) | Charges 0.8 s (a tap is power 0, a charge power 1: discrete), fires itself at 1.1 s. Bolt speed `lerp(40, 25, power)`, direct damage 14 or 80, no splash, plasma damage, homes in a 10 degree cone out to 75 m at 45 degrees a second aiming 0.8 of the way ahead of a moving target. Free of ammunition. Recoil 0.25 s or 0.5 s. |
 | 2 | Auto shotgun | parity | 7 pellets of 12 (10 in deathmatch), 1 shell a shot, period 1.0 s (0.819). Measured on the original by T01-433 (period and ammunition). |
 | 3 | Double shotgun | parity | 14 pellets of 12 (7), 2 shells, period 1.3 s (1.078); measured by T01-433. |
-| 4 | Uzi | parity, dual wield open | 10 damage (13), 0.12 s (0.2 s), 1 bullet. The doubled pair is `T09-037`. |
+| 4 | Uzi | parity | 10 damage (13), 0.12 s (0.2 s), 1 bullet. One in each hand (`T09-037`, below). |
 | 5 | Minigun | parity, sounds open | Barrel spins up 0.5 s to 550 degrees a second; shots only once at full speed, every 0.035 s (0.1 s), 10 damage (12); spin-down 1.5 s, and a new press starts from the speed left (T09-015g). Its spin, click and fire loops are `T06-030`. |
 | 6 | Rocket launcher | parity | 60 m/s, direct 50, splash 80 with a 4 m hot spot and 10 m fall-off, period 0.6 s (0.665 s). New: the player's own splash hurts the player (below). The wall test that moves a muzzle behind a wall, and the explosion's push, are `T09-015j` and `T09-122`. |
 | 7 | Grenade launcher | **partial** | Charge 0.5 s sets the speed `lerp(10, 130)`, fire power 0, direct 35, splash 100. New: it bounces off the level during its first 1.5 s instead of flying through it, and bursts on a puppet at once. Open: the bounce itself (restitution comes from the physics materials in the original; here a fixed 0.5 and 8 bounces) and the 1.5 s fuse shape, `T09-015j`. |
@@ -27,10 +27,23 @@ State after T09-015's first pull request. "Parity" means the numbers and the rul
 | 9 | Klodovik gun | **parity** (T09-015b) | 25 m/s plus the shooter's velocity, direct 600, splash 100 with an 8 m hot spot and 16 m fall-off, homes (cone 45 degrees, 60 m, 75 degrees a second), bounces off the level and bursts on a puppet, 6 s life, period 1.0 s, 1 Klodovik a shot. |
 | 10 | Cannon | **partial** | Charge 1.25 s, speed `lerp(40, 140)`, fire power = the charge, direct `600..700` (deathmatch `0..750`), splash 100. Same bounce question as the grenade launcher (`T09-015j`). |
 | 11 | Serious Bomb | **parity** (T09-015d) | One bomb a shot; the fuse is the model's `Fire` animation (2.033 s) and the weapon cannot be switched away while it burns; then every living puppet is hit by an instant-kill blow of type serious bomb. Open: the white-out glare, the sound, the boss rule (`T09-015k`). |
-| 12 | Colt | parity | 10 damage (15), 0.5 s, a magazine of 6 and a reload. |
+| 12 | Colt | parity | 10 damage (15), 0.5 s, a magazine of 6 and a reload each. One in each hand (`T09-037`, below). |
 | 13 | Sniper | **parity** (T09-015i) | 75 damage (25), 300 (150) zoomed; the right mouse button toggles the zoom, which ramps the main view's field of view from 0.5 to 0.25 of its value over 0.8 s (to 1/6 over 1.0 s in deathmatch), the weapon model is hidden while zoomed and a put-down zooms out. Open: the scope overlay, the zoom sound and the hidden crosshair (`T09-015m`). |
 | 15 | Beam gun | **parity** (T09-015h), beam not drawn | The part spins up 0.25 s (0.5 s; down 0.75 s, 3 s), then the beam comes on and ticks at once and every 0.05 s: 14 damage (7), plasma type, to everything on a 100 m (50 m) line with a 0.1 m radius, through up to 4 puppets and breakable props, ending at a wall or door. One plasma every 0.1 s and one more on release (noticed at the next tick). What is met plays its material's `BeamHit` effect and sound; a beam that meets nothing plays `Beam_NoHit.pfx` at its end. Start, loop and stop sounds are the view model's `FireStart`, `Fire`, `FireStop` events. Stand-ins: the thick ray is five thin ones; a prop's piercing resilience is taken to be its model's health. Open: the beam model itself is not drawn (`T09-156`). |
 | 16 | Flamer | **parity** (T09-015c) | A flame every 0.1 s at 30 m/s plus the shooter's velocity, 6 heat damage, 1 s life, 1 napalm a shot; a puppet it touches burns: one flame per hit (at most 5, renewed when full), 5 damage a second while a flame lives (4 s), the fire itself ends after 7.5 s. The fire and burning sound are cosmetic and not wired. |
+
+## Two weapons (T09-037)
+
+The Uzi and the Colt are held one in each hand whenever they are chosen, with no key and no pickup. The left one is
+the right one's picture mirrored. Both draw from the same ammunition, and each Colt has its own magazine. They share
+the trigger and take turns, the right one first: the second starts 0.25 s (Colt) or 0.08 s (Uzi) later and a held
+trigger keeps that phase (so the Uzis, 0.12 s each, fire in uneven pairs).
+
+**Combo weapons** (any weapon in each hand) are a session option of the original, off by default; here
+`ss2-app --combo-weapons`. With it, **Z** switches combo wielding on and off, holding **Left Alt** makes the number
+keys and the wheel choose the left hand's weapon (never the Serious Bomb), and while combo wielding is on the left
+mouse button fires the right hand and the right button the left. A second row of ammunition shows left of the first
+when the two weapons use different kinds.
 
 ## Own explosions hurt the player
 

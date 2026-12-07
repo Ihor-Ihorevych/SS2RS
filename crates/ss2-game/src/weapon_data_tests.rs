@@ -71,6 +71,7 @@ fn configure_inventory_sets_the_weapon_s_own_cap_and_is_a_no_op_for_no_ammo_kind
         ammo_cap: 50,
         ammo_cost: 1,
         fuse_duration: None,
+        double_fire_delay: 0.0,
     };
     let mut inv = Inventory::new();
     data.configure_inventory(&mut inv);
@@ -82,6 +83,7 @@ fn configure_inventory_sets_the_weapon_s_own_cap_and_is_a_no_op_for_no_ammo_kind
         ammo_cap: 0,
         ammo_cost: 0,
         fuse_duration: None,
+        double_fire_delay: 0.0,
     };
     let mut inv2 = Inventory::new();
     colt.configure_inventory(&mut inv2);
@@ -189,6 +191,10 @@ fn the_colt_matches_the_runtime_behaviour_table() {
     assert_eq!(data.ammo_cap, 0);
     assert_eq!(data.timing.fires_to_reload, 6);
     assert!((recoil_duration(&data.timing, 0.0) - 0.5).abs() < 1e-4);
+    // The second Colt starts a quarter of a second behind (T09-037).
+    assert!((data.double_fire_delay - 0.25).abs() < 1e-4);
+    let uzi = load_weapon(vfs.as_ref(), 4, false).unwrap();
+    assert!((uzi.double_fire_delay - 0.08).abs() < 1e-4);
 
     let dm = load_weapon(vfs.as_ref(), 12, true).unwrap();
     assert_eq!(dm.timing.fires_to_reload, 6);

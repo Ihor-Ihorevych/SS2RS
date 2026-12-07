@@ -36,7 +36,7 @@ use ss2_game::entities::{StaticSoundCommand, StaticSoundSetup};
 use ss2_game::music::MusicType;
 use ss2_game::play::PlaySession;
 use ss2_game::weapon_contact::{BEAM_EVENT, SAW_EVENT};
-use ss2_game::weapon_switch::InventoryEvent;
+use ss2_game::weapon_switch::{Hand, InventoryEvent};
 use ss2_render_api::Camera;
 use ss2_sim::EntityId;
 use ss2_vfs::Vfs;
@@ -360,6 +360,7 @@ struct ResolvedCue {
 }
 
 struct Delayed {
+    hand: usize,
     left: f32,
     sound: SoundId,
     params: PlayParams,
@@ -368,8 +369,9 @@ struct Delayed {
 /// The sounds of the player's weapons: loaded from each weapon's model the first time it is wanted.
 pub(crate) struct WeaponAudio {
     weapons: BTreeMap<u16, Vec<ResolvedCue>>,
-    sources: [Option<VoiceId>; WEAPON_SOURCES],
-    next_source: usize,
+    /// The sources of the right hand's weapon, then of the left's (each its own entity, T09-037).
+    sources: [Option<VoiceId>; 2 * WEAPON_SOURCES],
+    next_source: [usize; 2],
     delayed: Vec<Delayed>,
     rng: SoundRng,
 }
@@ -378,8 +380,8 @@ impl WeaponAudio {
     pub(crate) fn new() -> Self {
         Self {
             weapons: BTreeMap::new(),
-            sources: [None; WEAPON_SOURCES],
-            next_source: 0,
+            sources: [None; 2 * WEAPON_SOURCES],
+            next_source: [0; 2],
             delayed: Vec::new(),
             rng: SoundRng::new(0xA11CE_u32),
         }
@@ -404,8 +406,22 @@ impl WeaponAudio {
         self.weapons.insert(weapon, cues);
     }
 
-    /// `count` shots of `weapon` were just fired.
+    /// `count` shots of `weapon` were just fired from the right hand.
+    #[cfg(test)]
     pub(crate) fn fired(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, weapon: u16, count: u32) {
+        self.fired_from(audio, vfs, Hand::Right, weapon, count);
+    }
+
+    /// `count` shots of the `weapon` in `hand` were just fired.
+    pub(crate) fn fired_from(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        hand: Hand,
+        weapon: u16,
+        count: u32,
+    ) {
+        let hand = usize::from(hand == Hand::Left);
         self.prepare(audio, vfs, weapon);
         // More shots in one frame than the weapon has sources would cut each other off at once.
         for _ in 0..(count.max(1) as usize).min(WEAPON_SOURCES) {
@@ -415,9 +431,10 @@ impl WeaponAudio {
                     continue;
                 };
                 if delay <= 0.0 {
-                    self.play_on_next_source(audio, sound, &params);
+                    self.play_on_next_source(audio, hand, sound, &params);
                 } else {
                     self.delayed.push(Delayed {
+                        hand,
                         left: delay,
                         sound,
                         params,
@@ -433,14 +450,14 @@ impl WeaponAudio {
         self.delayed.retain_mut(|d| {
             d.left -= dt;
             if d.left <= 0.0 {
-                due.push((d.sound, d.params));
+                due.push((d.hand, d.sound, d.params));
                 false
             } else {
                 true
             }
         });
-        for (sound, params) in due {
-            self.play_on_next_source(audio, sound, &params);
+        for (hand, sound, params) in due {
+            self.play_on_next_source(audio, hand, sound, &params);
         }
     }
 
@@ -466,9 +483,16 @@ impl WeaponAudio {
         Some((*sound, params, cue.delay))
     }
 
-    fn play_on_next_source(&mut self, audio: &mut dyn Audio, sound: SoundId, params: &PlayParams) {
-        let slot = self.next_source;
-        self.next_source = (slot + 1) % WEAPON_SOURCES;
+    fn play_on_next_source(
+        &mut self,
+        audio: &mut dyn Audio,
+        hand: usize,
+        sound: SoundId,
+        params: &PlayParams,
+    ) {
+        let next = self.next_source[hand];
+        self.next_source[hand] = (next + 1) % WEAPON_SOURCES;
+        let slot = hand * WEAPON_SOURCES + next;
         if let Some(old) = self.sources[slot].take() {
             audio.stop(old, CUT);
         }
@@ -807,16 +831,17 @@ impl AppAudio {
         }
     }
 
-    /// The player's weapon fired `count` shots.
+    /// The weapon in `hand` fired `count` shots.
     pub(crate) fn weapon_fired(
         &mut self,
         sounds: &mut LevelAudio,
         vfs: &dyn Vfs,
+        hand: Hand,
         weapon: u16,
         count: u32,
     ) {
         if let Some(audio) = &mut self.audio {
-            sounds.weapons.fired(audio, vfs, weapon, count);
+            sounds.weapons.fired_from(audio, vfs, hand, weapon, count);
         }
     }
 }

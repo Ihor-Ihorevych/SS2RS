@@ -9,7 +9,7 @@
 //!   takes it away at the weapon's next step (`OnAnimEventRenderMuzzleFlash`, `HideMuzzleFlash`). A step is one
 //!   frame (`main-loop.md`), so a flash is seen for **one frame**.
 //! * `CSamEffectAnimEvent` plays an event of the model's own particle scheme at a slot, attached to it
-//!   (`CPlayerWeaponEffectForOneHandAnimEvent` the same for one hand only; every weapon here is held in the right).
+//!   (`CPlayerWeaponEffectForOneHandAnimEvent` the same for one hand only, T09-037).
 //!   The scheme event `Bullets` (the minigun's thrown casings) is left to T04-051.
 //!
 //! The flare's mesh, texture, colour and blend (additive for both retail flares) are read from its model. It is
@@ -51,8 +51,10 @@ const FLASH_EVENT: &str = "CRenderMuzzleFlashAnimEvent";
 const EFFECT_EVENT: &str = "CSamEffectAnimEvent";
 /// The same, for the weapon of one hand.
 const ONE_HAND_EVENT: &str = "CPlayerWeaponEffectForOneHandAnimEvent";
-/// `PlayerHand` of the right hand (the left's is 0).
+/// `PlayerHand` of the right hand.
 const RIGHT_HAND: i64 = 1;
+/// `PlayerHand` of the left hand.
+const LEFT_HAND: i64 = 0;
 /// The scheme event of thrown casings (T04-051's).
 const CASINGS: &str = "Bullets";
 /// The most particles of the muzzle's effects at once.
@@ -235,6 +237,7 @@ pub(crate) fn weapon_shots(
     vfs: &dyn Vfs,
     model_path: &str,
     fire: &str,
+    left: bool,
 ) -> Result<WeaponShots, String> {
     let bytes = read(vfs, model_path)?;
     let model = Model::from_bytes(&bytes).map_err(|e| format!("{model_path}: {e}"))?;
@@ -247,7 +250,8 @@ pub(crate) fn weapon_shots(
             FLASH_EVENT => (event.name_param("rmfae_idAttachment"), None),
             EFFECT_EVENT | ONE_HAND_EVENT => {
                 if event.class == ONE_HAND_EVENT
-                    && number(event, "pwehae_phPlayerHand") != Some(RIGHT_HAND)
+                    && number(event, "pwehae_phPlayerHand")
+                        != Some(if left { LEFT_HAND } else { RIGHT_HAND })
                 {
                     continue;
                 }
@@ -533,6 +537,7 @@ impl Muzzle {
     }
 
     /// Hand this frame's flashes and particles to the viewmodel pass of `renderer`.
+    #[cfg(test)]
     pub(crate) fn draw(
         &mut self,
         renderer: &mut Renderer,
@@ -540,15 +545,29 @@ impl Muzzle {
         model: Option<&dyn ViewModelSlots>,
         time: f32,
     ) {
+        let mut out = ParticleFrame::default();
+        self.append(renderer, vfs, model, time, &mut out);
+        self.send(renderer, &out);
+    }
+
+    /// Add this frame's flashes and particles to `out`, for a pass that two muzzles share.
+    pub(crate) fn append(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: Option<&dyn Vfs>,
+        model: Option<&dyn ViewModelSlots>,
+        time: f32,
+        out: &mut ParticleFrame<TextureHandle>,
+    ) {
         let generation = renderer.world_generation();
         if self.textures_for != Some(generation) {
             self.textures.clear();
             self.textures_for = Some(generation);
         }
-        let mut out = ParticleFrame::default();
         if let Some(model) = model {
             // The pass's own camera space: an eye at the origin looking down -Z.
             self.system.build_frame(&Camera::default(), &mut self.quads);
+            let base = out.vertices.len() as u32;
             out.vertices.extend_from_slice(&self.quads.vertices);
             for b in self.quads.batches.clone() {
                 let path = b
@@ -559,7 +578,7 @@ impl Muzzle {
                 out.batches.push(ParticleBatch {
                     texture,
                     blend: b.blend,
-                    vertices: b.vertices,
+                    vertices: base + b.vertices.start..base + b.vertices.end,
                 });
             }
             // The flares last: they are in front of their own smoke.
@@ -574,7 +593,11 @@ impl Muzzle {
                 });
             }
         }
-        if let Err(e) = renderer.set_viewmodel_particles(&out) {
+    }
+
+    /// Hand `frame` to the viewmodel pass.
+    pub(crate) fn send(&mut self, renderer: &mut Renderer, frame: &ParticleFrame<TextureHandle>) {
+        if let Err(e) = renderer.set_viewmodel_particles(frame) {
             tracing::warn!(error = %e, "muzzle flash not drawn");
             self.textures_for = None;
         }

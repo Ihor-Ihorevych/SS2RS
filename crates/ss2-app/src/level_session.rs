@@ -1068,10 +1068,21 @@ pub(crate) fn take_level_screenshot(
         .hud
         .and_then(|h| h.weapon)
         .unwrap_or(crate::viewmodel::DEFAULT_WEAPON);
-    let vm =
-        crate::viewmodel::load_weapon_viewmodel(&mut renderer, game.vfs(), weapon).map(|upload| {
-            crate::viewmodel::pose(&upload, 0.0, &ss2_game::player_view::PlayerView::new())
-        });
+    let mut right = crate::viewmodel::load_weapon_viewmodel(&mut renderer, game.vfs(), weapon);
+    // T09-037: the Uzi and the Colt are held in both hands.
+    let mut left = ss2_game::weapon_switch::is_doubled(weapon)
+        .then(|| crate::viewmodel::load_hand_viewmodel(&mut renderer, game.vfs(), weapon, true))
+        .flatten();
+    let two = left.is_some();
+    for upload in [&mut right, &mut left].into_iter().flatten() {
+        upload.set_hands(two, None);
+    }
+    let vm = crate::viewmodel::pose_hands(
+        right.as_ref(),
+        left.as_ref(),
+        0.0,
+        &ss2_game::player_view::PlayerView::new(),
+    );
     // No weapon in hand while a cutscene camera is the view.
     let vm = vm.filter(|_| overlay.is_none());
     renderer.set_viewmodel(vm).map_err(|e| e.to_string())?;

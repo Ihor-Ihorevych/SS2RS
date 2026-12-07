@@ -5,8 +5,9 @@
 //! field of view.
 //!
 //! **What this builds.** The weapon's static placement (`docs/re/weapon-view.md` section 3 point 1: the
-//! rendering file's own position and angle — every weapon here is drawn right-handed, so the left-hand mirroring
-//! of that point does not apply) and field of view and near plane (section 4). The model path and the placement
+//! rendering file's own position and angle, or its two-weapon triple while both hands hold one; the left hand's
+//! weapon, model and hand mesh, is the same picture mirrored, T09-037) and field of view and near plane
+//! (section 4). The model path and the placement
 //! numbers both come from the weapon's own `.ep` files (`EntityParams/<Name>Weapon.ep`,
 //! `EntityParams/<Name>WeaponRendering.ep`, `docs/re/weapon-pickups.md` section 1), read with
 //! [`ss2_format_ep::EntityParams`] and picked out by position rather than by name
@@ -120,6 +121,11 @@ struct WeaponView {
     /// not pinned down by that wording, so this reads them in that order as a plain, documented assumption).
     heading_pitch_deg: (f32, f32),
     fov_x_at_4_3: f32,
+    /// `bwrp_vPositionDoubleWeapon`, `bwrp_vAngleDoubleWeapon` and `bwrp_fFOVDoubleWeapon`: the same three
+    /// while both hands hold a weapon.
+    double_position: Vec3,
+    double_heading_pitch_deg: (f32, f32),
+    double_fov_x_at_4_3: f32,
     /// `bwrp_fBobbingMul` (`docs/re/weapon-view.md` section 1): this weapon's own walk-bob scale, T09-008.
     bobbing_mul: f32,
     near: f32,
@@ -170,11 +176,33 @@ impl WeaponView {
     /// walk bob and the view-damping spring's own share of the weapon's height) in the weapon's own local frame
     /// — the rightmost, most local factor, exactly the order `docs/re/weapon-view.md` section 3 reads from
     /// `GetWeaponAbsPlacement`. The charge displacement is added to `offset` by the callers.
-    fn transform(&self, offset: Vec3) -> Mat4 {
-        let (heading, pitch) = self.heading_pitch_deg;
+    ///
+    /// `two`: both hands hold a weapon. `left`: this is the left hand's, mirrored in X (the offset is not: both
+    /// weapons bob the same way).
+    fn transform(&self, offset: Vec3, two: bool, left: bool) -> Mat4 {
+        let (position, (heading, pitch)) = if two {
+            (self.double_position, self.double_heading_pitch_deg)
+        } else {
+            (self.position, self.heading_pitch_deg)
+        };
         let rotation =
             Quat::from_rotation_y(heading.to_radians()) * Quat::from_rotation_x(pitch.to_radians());
-        Mat4::from_rotation_translation(rotation, self.position) * Mat4::from_translation(offset)
+        let placement = Mat4::from_rotation_translation(rotation, position);
+        if left {
+            Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0))
+                * placement
+                * Mat4::from_translation(Vec3::new(-offset.x, offset.y, offset.z))
+        } else {
+            placement * Mat4::from_translation(offset)
+        }
+    }
+
+    fn fov(&self, two: bool) -> f32 {
+        if two {
+            self.double_fov_x_at_4_3
+        } else {
+            self.fov_x_at_4_3
+        }
     }
 }
 
@@ -211,6 +239,15 @@ fn read_weapon_view(vfs: &dyn Vfs, index: u16) -> Result<(String, WeaponView), S
         .and_then(ParamValue::as_f64)
         .ok_or_else(|| format!("{}: no bobbing multiplier", rendering_path.as_str()))?
         as f32;
+    let double_position = nth_member(&rendering.root, "SBaseWeaponRenderingParams", 4)
+        .and_then(vec3_member)
+        .unwrap_or(position);
+    let double_angle = nth_member(&rendering.root, "SBaseWeaponRenderingParams", 5)
+        .and_then(vec3_member)
+        .unwrap_or(angle);
+    let double_fov = nth_member(&rendering.root, "SBaseWeaponRenderingParams", 6)
+        .and_then(ParamValue::as_f64)
+        .map_or(fov_x_at_4_3, |v| v as f32);
     let near = nth_member(&rendering.root, "SBaseWeaponRenderingParams", 7)
         .and_then(ParamValue::as_f64)
         .ok_or_else(|| format!("{}: no near plane", rendering_path.as_str()))?
@@ -235,6 +272,9 @@ fn read_weapon_view(vfs: &dyn Vfs, index: u16) -> Result<(String, WeaponView), S
             position,
             heading_pitch_deg: (angle.x, angle.y),
             fov_x_at_4_3,
+            double_position,
+            double_heading_pitch_deg: (double_angle.x, double_angle.y),
+            double_fov_x_at_4_3: double_fov,
             bobbing_mul,
             near,
         },
@@ -265,6 +305,13 @@ pub(crate) struct WeaponViewModel {
     /// `player` runs from its end to its start (the put-down).
     backwards: bool,
     spin: Spin,
+    /// The left hand's weapon.
+    left: bool,
+    /// Both hands hold a weapon ([`WeaponViewModel::set_hands`]).
+    two: bool,
+    /// Widens or narrows this weapon so that it looks as with its own field of view in a pass drawn with
+    /// another's.
+    squeeze: f32,
 }
 
 /// The turning parts of a spinning weapon.
@@ -322,9 +369,7 @@ impl ViewModelSlots for Posed<'_> {
 
     fn slot_matrix(&self, slot: &ShotSlot, time: f32) -> Option<Mat4> {
         let upload = self.model;
-        let weapon = upload
-            .view
-            .transform(self.view.weapon_offset(upload.view.bobbing_mul) + upload.displacement);
+        let weapon = upload.placement(&self.view);
         let offset = Mat4::from_rotation_translation(slot.child.rotation, slot.child.translation);
         let skeleton = &upload.skinned.skeleton;
         let names = (0..skeleton.bones().len()).map(|i| skeleton.bone_name(i).unwrap_or_default());
@@ -344,6 +389,26 @@ impl WeaponViewModel {
     #[cfg(test)]
     pub(crate) fn shots(&self) -> &WeaponShots {
         &self.shots
+    }
+
+    /// Where the model is drawn in the viewmodel pass's camera space.
+    fn placement(&self, view: &PlayerView) -> Mat4 {
+        let offset = view.weapon_offset(self.view.bobbing_mul) + self.displacement;
+        Mat4::from_scale(Vec3::new(self.squeeze, self.squeeze, 1.0))
+            * self.view.transform(offset, self.two, self.left)
+    }
+
+    /// Whether `two` weapons are held, and the field of view the pass is drawn with when it is not this
+    /// weapon's own (call every frame before posing).
+    pub(crate) fn set_hands(&mut self, two: bool, pass_fov: Option<f32>) {
+        self.two = two;
+        let own = self.view.fov(two);
+        self.squeeze = pass_fov.map_or(1.0, |pass| (pass * 0.5).tan() / (own * 0.5).tan());
+    }
+
+    /// This weapon's field of view as it is held.
+    pub(crate) fn fov(&self) -> f32 {
+        self.view.fov(self.two)
     }
 
     /// The animation player in force at `time`: what was started while it runs, else the idle one.
@@ -441,6 +506,16 @@ pub(crate) fn load_weapon_viewmodel(
     vfs: &dyn Vfs,
     index: u16,
 ) -> Option<WeaponViewModel> {
+    load_hand_viewmodel(renderer, vfs, index, false)
+}
+
+/// [`load_weapon_viewmodel`] for one hand: the `left` one is mirrored and shows that hand's muzzle effects.
+pub(crate) fn load_hand_viewmodel(
+    renderer: &mut Renderer,
+    vfs: &dyn Vfs,
+    index: u16,
+    left: bool,
+) -> Option<WeaponViewModel> {
     let (model_path, view) = match read_weapon_view(vfs, index) {
         Ok(v) => v,
         Err(e) => {
@@ -512,7 +587,7 @@ pub(crate) fn load_weapon_viewmodel(
         .map(|(i, _)| i as u32);
     let shots = fire
         .and_then(|i| skinned.animations.get(i as usize))
-        .map(|a| crate::muzzle::weapon_shots(vfs, &model_path, &a.name))
+        .map(|a| crate::muzzle::weapon_shots(vfs, &model_path, &a.name, left))
         .transpose()
         .unwrap_or_else(|e| {
             tracing::warn!(weapon = index, error = %e, "muzzle effects not read");
@@ -549,6 +624,9 @@ pub(crate) fn load_weapon_viewmodel(
         player,
         fire,
         displacement: Vec3::ZERO,
+        left,
+        two: false,
+        squeeze: 1.0,
     })
 }
 
@@ -561,9 +639,7 @@ pub(crate) fn load_weapon_viewmodel(
 /// `bwrp_fBobbingMul`), and its [`ViewModel`] numbers, for [`Renderer::set_viewmodel`].
 pub(crate) fn pose(upload: &WeaponViewModel, time: f32, view: &PlayerView) -> ViewModel {
     let palette = upload.palette(time);
-    let transform = upload
-        .view
-        .transform(view.weapon_offset(upload.view.bobbing_mul) + upload.displacement);
+    let transform = upload.placement(view);
     let bounds = upload
         .skinned
         .culling_bounds()
@@ -589,9 +665,27 @@ pub(crate) fn pose(upload: &WeaponViewModel, time: f32, view: &PlayerView) -> Vi
         .collect();
     ViewModel {
         draws,
-        fov_x_at_4_3: upload.view.fov_x_at_4_3,
+        fov_x_at_4_3: upload.fov(),
         near: upload.view.near,
     }
+}
+
+/// Both hands' weapons as one view model, drawn with the right one's field of view; `None` with neither.
+pub(crate) fn pose_hands(
+    right: Option<&WeaponViewModel>,
+    left: Option<&WeaponViewModel>,
+    time: f32,
+    view: &PlayerView,
+) -> Option<ViewModel> {
+    let mut out = right.map(|r| pose(r, time, view));
+    if let Some(left) = left {
+        let posed = pose(left, time, view);
+        match &mut out {
+            Some(out) => out.draws.extend(posed.draws),
+            None => out = Some(posed),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -609,6 +703,37 @@ mod tests {
         assert_eq!(weapon_request(KeyCode::V), Some(Previous));
         assert_eq!(weapon_request(KeyCode::Digit0), None);
         assert_eq!(weapon_request(KeyCode::A), None);
+    }
+
+    #[test]
+    fn the_left_hand_s_weapon_is_the_right_one_s_picture_mirrored() {
+        let view = WeaponView {
+            position: Vec3::new(0.3, -0.2, -0.5),
+            heading_pitch_deg: (10.0, 5.0),
+            fov_x_at_4_3: 1.0,
+            double_position: Vec3::new(0.4, -0.2, -0.5),
+            double_heading_pitch_deg: (10.0, 5.0),
+            double_fov_x_at_4_3: 1.0,
+            bobbing_mul: 1.0,
+            near: 0.1,
+            spin_speed_deg: 0.0,
+            charge: ChargeNumbers::default(),
+        };
+        let point = Vec3::new(0.1, 0.2, -0.3);
+        let right = view
+            .transform(Vec3::ZERO, true, false)
+            .transform_point3(point);
+        let left = view
+            .transform(Vec3::ZERO, true, true)
+            .transform_point3(point);
+        assert!(left.abs_diff_eq(Vec3::new(-right.x, right.y, right.z), 1.0e-6));
+        // Both bob the same way.
+        let bob = Vec3::new(0.01, 0.0, 0.0);
+        let moved = |left: bool| {
+            let at = |offset| view.transform(offset, true, left).transform_point3(point);
+            at(bob).x - at(Vec3::ZERO).x
+        };
+        assert!(moved(true) * moved(false) > 0.0);
     }
 
     #[test]
