@@ -106,6 +106,9 @@ pub struct Environment {
     pub moving_rotation: Range,
     /// `pep_fStandingRotationMin`/`Max`: the same while it does not.
     pub standing_rotation: Range,
+    /// The speed below which the movement counts as a walk ([`crate::moving_anim`]), metres per
+    /// second.
+    pub slow_limit: f32,
 }
 
 /// The movement model of a puppet's `.ep` class (module docs: "The medium").
@@ -255,6 +258,7 @@ impl Motion {
                         min: turn,
                         max: turn,
                     },
+                    slow_limit: crate::moving_anim::DEFAULT_SLOW_LIMIT,
                 };
                 (Model::Aircraft, [None, Some(flight), None])
             }
@@ -316,6 +320,7 @@ fn environment_of(o: &ParamObject) -> Option<Environment> {
             min: f("pep_fStandingRotationMin")?,
             max: f("pep_fStandingRotationMax")?,
         },
+        slow_limit: f("7").unwrap_or(crate::moving_anim::DEFAULT_SLOW_LIMIT),
     })
 }
 
