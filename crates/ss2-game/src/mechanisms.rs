@@ -25,7 +25,8 @@
 //! **The detection hull's exact box** (`door-mover-rules.md` section 7: extra area, safety
 //! offset, front/back) is `docs/re/wld-physics.md`'s own open question (T01-306); like
 //! [`crate::triggers::DEFAULT_TRIGGER_RADIUS`], a door's own proximity test
-//! (`GameplayWorld::spawn_records`) uses a plain sphere, labelled the same way.
+//! (`GameplayWorld::spawn_records`) uses a plain sphere, labelled the same way. A door with a
+//! detector on neither side has no hull at all (45 of 176, T09-158): only a script opens it.
 //!
 //! **Animated movers** keep the [`MoverState`]/script-command rules (`PlayAnim`, `PlayAnimLoop`/
 //! `Start`, `Stop`, `OnTrigger` — section 8) and the "stays in state 1 at the end of a one-shot

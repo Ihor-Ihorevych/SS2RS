@@ -4640,6 +4640,21 @@ fn a_door_auto_opens_when_a_player_walks_up_to_it() {
     assert_eq!(world.door(door_id).unwrap().state, DoorState::Opening);
 }
 
+/// T09-158: a door with a detector on neither side has no detection hull: only a script opens it.
+#[test]
+fn a_door_with_no_detector_side_does_not_open_when_walked_up_to() {
+    let mut world = GameplayWorld::new();
+    let door = door_record(1, [0.0, 0.0, 0.0], false, 1.0, false, "Open")
+        .member("SDoorProperties", "2", RecordValue::Int(0))
+        .member("SDoorProperties", "3", RecordValue::Int(0));
+    let report = world.spawn_records(&[door]);
+    let door_id = report.entities[0].1.unwrap();
+    world.think_triggers(0.0, Vec3::new(0.5, 0.0, 0.0));
+    assert_eq!(world.door(door_id).unwrap().state, DoorState::Closed);
+    world.door_open(door_id);
+    assert_eq!(world.door(door_id).unwrap().state, DoorState::Opening);
+}
+
 /// A script command (`Open`) opens a door, routed the same way `SpawnSimple` reaches a spawner
 /// (T07-012, `macro_glue::WorldHost::action`/`door_action`).
 #[test]

@@ -61,6 +61,7 @@ use crate::rules::{DeathOutcome, GameMode, SinglePlayerCampaign};
 use crate::weapon_contact::{self, Touched, WeaponContact};
 use crate::weapon_fire::{self, FireOutcome, Placement};
 use crate::weapon_switch::PlayerWeapons;
+use crate::weights;
 
 /// The player's own [`TargetId`] (T09-035; T09-001 gives the spawned puppets their own distinct
 /// ids, derived from their [`ss2_sim::EntityId`], so `0` stays free for the player — nothing a
@@ -128,8 +129,8 @@ pub struct PlayInput {
     pub toggle_fly: bool,
     /// The use key was pressed this frame ([`PlaySession::use_object`]).
     pub use_object: bool,
-    /// The fire key is held: only a ride reads it here (T09-162); the player's own weapons are
-    /// stepped by the caller.
+    /// The fire key is held: a ride reads it here (T09-162) and a carried prop's throw
+    /// (T09-158); the player's own weapons are stepped by the caller.
     pub fire: bool,
 }
 
@@ -201,6 +202,11 @@ pub struct PlaySession {
     /// [`Self::set_sniper_zoom`]); 1 and 1 when not zoomed.
     zoom_fov_multiplier: f32,
     zoom_damage_scale: f32,
+    /// The fire key last tick, how long a throw has been wound up, and whether the key that
+    /// threw is still held (T09-158).
+    fire_before: bool,
+    throw_wound: Option<f32>,
+    fire_taken: bool,
     /// The circular saw's view shake (T09-015g, `crate::circular_saw`).
     saw_shake: SawShake,
     /// What the saw's middle ray met and nobody has taken yet ([`Self::take_weapon_contacts`]).
@@ -307,6 +313,9 @@ impl PlaySession {
             weapon_contacts: Vec::new(),
             zoom_fov_multiplier: 1.0,
             zoom_damage_scale: 1.0,
+            fire_before: false,
+            throw_wound: None,
+            fire_taken: false,
             scatter_rng: ScatterLcg::new(SCATTER_SEED),
             drive: None,
             ride_rng: ActionRng::for_key(SCATTER_SEED),
@@ -543,6 +552,8 @@ impl PlaySession {
         self.gameplay.set_player_hull(0, self.player_hull());
         self.gameplay
             .sync_player(0, self.feet(), self.vitals.is_alive(), self.health());
+        // T09-158: the fire key winds up and lets go a carried prop.
+        self.throw_carried(input.fire, dt);
         // T09-027b: the use key, before the scripts run so they see `Used` this tick.
         if input.use_object && self.vitals.is_alive() {
             self.use_object();
@@ -569,6 +580,9 @@ impl PlaySession {
         self.physics.set_dynamic(self.gameplay.colliders());
         // T09-115: the items fall to the floor and a spawner's throw carries them.
         self.gameplay.step_items(&self.physics, dt);
+        // T09-158: and so do the props that have been put down or thrown.
+        self.gameplay.step_props(&self.physics, dt);
+        self.hold_carried(dt);
         // T09-039: age last frame's marks by this frame's own sim `dt` *before* this frame's own
         // explosions (below) add fresh ones at age 0 — otherwise a mark recorded this frame would
         // immediately lose part of its own first second.
@@ -1574,16 +1588,74 @@ impl PlaySession {
         }
     }
 
+    /// Whether the player's hands are not free for the weapon (T09-158): a prop is carried, or
+    /// the fire key that threw it is still held.
+    #[must_use]
+    pub fn hands_busy(&self) -> bool {
+        self.gameplay.carried_prop().is_some() || self.fire_taken
+    }
+
+    /// The fire key with a prop in hand: held, it winds the throw up (full after 0.55 s, when
+    /// it goes by itself); let go, it throws ([`crate::weights::throw_speed`]).
+    fn throw_carried(&mut self, fire: bool, dt: f32) {
+        let pressed = fire && !self.fire_before;
+        self.fire_before = fire;
+        if !fire {
+            self.fire_taken = false;
+        }
+        let Some(id) = self.gameplay.carried_prop() else {
+            self.throw_wound = None;
+            return;
+        };
+        if pressed {
+            self.throw_wound = Some(0.0);
+            return;
+        }
+        let Some(held) = self.throw_wound else { return };
+        let held = held + dt;
+        let ratio = weights::throw_ratio(held);
+        if fire && ratio < 1.0 {
+            self.throw_wound = Some(held);
+            return;
+        }
+        let mass = self.gameplay.prop(id).map_or(1.0, |p| p.mass);
+        let velocity = self.camera().forward() * weights::throw_speed(mass, ratio);
+        self.gameplay.release_prop(velocity);
+        self.throw_wound = None;
+        self.fire_taken = fire;
+    }
+
+    /// Keep the carried prop ahead of the eyes: 2 m, drawing back to 1 m as a throw winds up.
+    fn hold_carried(&mut self, dt: f32) {
+        if self.gameplay.carried_prop().is_none() {
+            return;
+        }
+        // The view is not held higher than 75 degrees.
+        let forward = self.camera().forward();
+        let most = 75.0_f32.to_radians();
+        let flat = Vec3::new(forward.x, 0.0, forward.z);
+        let pitch = forward.y.atan2(flat.length()).min(most);
+        let forward = flat.normalize_or_zero() * pitch.cos() + Vec3::Y * pitch.sin();
+        let distance = 2.0 - self.throw_wound.map_or(0.0, weights::throw_ratio);
+        self.gameplay
+            .carry_prop(&self.physics, self.camera.position(), forward, distance, dt);
+    }
+
     /// The player's use action (T09-027b): the nearest thing usage is on for that the view hits
-    /// within [`USAGE_DISTANCE`] gets `Used`. Returns what was used. In a ride it gets the player
-    /// out, and looking at a free seat it gets the player in (T09-162).
+    /// within [`USAGE_DISTANCE`] gets `Used`, or the nearest prop that can be taken is taken
+    /// (T09-158). Returns what was used. With a prop in hand it puts the prop down; in a ride it
+    /// gets the player out, and looking at a free seat it gets the player in (T09-162).
     pub fn use_object(&mut self) -> Option<ss2_sim::EntityId> {
+        if let Some(id) = self.gameplay.carried_prop() {
+            self.gameplay.release_prop(Vec3::ZERO);
+            return Some(id);
+        }
         if let Some(ride) = self.use_ride() {
             return Some(ride);
         }
         let camera = self.camera();
         let (eye, forward) = (camera.position, camera.forward());
-        let (_, entity) = self
+        let used = self
             .gameplay
             .usage_targets()
             .into_iter()
@@ -1592,7 +1664,13 @@ impl PlaySession {
                 let distance = ray_into_box(eye, forward, bounds)?;
                 (distance <= USAGE_DISTANCE).then_some((distance, target.entity))
             })
-            .min_by(|a, b| a.0.total_cmp(&b.0))?;
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((distance, prop)) = self.gameplay.takeable_prop(eye, forward, USAGE_DISTANCE)
+            && used.is_none_or(|(d, _)| distance < d)
+        {
+            return self.gameplay.take_prop(prop).then_some(prop);
+        }
+        let (_, entity) = used?;
         self.gameplay.use_entity(entity).then_some(entity)
     }
 
