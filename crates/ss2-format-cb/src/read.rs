@@ -383,7 +383,11 @@ fn read_action(a: &ParamObject) -> Result<Action> {
 // ---- handlers, bands, states, the file ----------------------------------------------------------
 
 fn read_handler(o: &ParamObject, name: &str) -> Result<MomentHandler> {
-    let handler = object_of(o, name)?;
+    handler_object(object_of(o, name)?)
+}
+
+/// The lists of a `CAIMomentHandler` object.
+pub(crate) fn handler_object(handler: &ParamObject) -> Result<MomentHandler> {
     let mut lists = Vec::new();
     for list in objects_of(handler, "caimh_amhMomentHandlers")? {
         lists.push(ActionList {

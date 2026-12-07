@@ -57,7 +57,7 @@
 use ss2_core::math::Vec3;
 
 use crate::action_select::{
-    ActionRng, HealthRecord, Moment, Situation, WarRing, foe_angle, handle_moment,
+    ActionRng, Handlers, HealthRecord, Moment, Situation, WarRing, foe_angle, handle_moment,
 };
 use crate::ai::{BandId, BandMatch, closest_index};
 use crate::brain::{self, ExecContext, Executed};
@@ -330,6 +330,53 @@ fn raise_with(
     let area_ratio = plan.matched.map_or(-1.0, |m| m.area_ratio);
     puppet.ai.attack_cooldown = brain::next_think(&plan, area_ratio, env.puppet_rnd, rng);
     true
+}
+
+/// `ExecuteAIMoment` (T09-020a): once the brain can handle moments, run the named moment of the
+/// puppet's own handler. A name the handler does not have does nothing.
+pub fn raise_forced(puppet: &mut PuppetRuntime, env: &MomentEnv<'_>) {
+    if puppet.actions.is_busy() {
+        return;
+    }
+    let Some(name) = puppet.script.forced_moment.take() else {
+        return;
+    };
+    let (Some(mut brain), Some(instance)) = (puppet.brain.take(), puppet.script.instance.clone())
+    else {
+        return;
+    };
+    if brain.def.named_moment(&name).is_none()
+        && let Ok(def) = brain.def.with_instance(&instance)
+    {
+        brain.def = std::sync::Arc::new(def);
+    }
+    if let Some(handler) = brain.def.named_moment(&name) {
+        let situation = build_situation(puppet, None, -1.0, env);
+        let rng = puppet
+            .blackboard
+            .action_rng
+            .get_or_insert_with(|| ActionRng::for_key(puppet.entity.to_u64()));
+        let actions = &mut puppet.actions;
+        let handlers = Handlers {
+            instance: Some(handler),
+            band: None,
+            state: None,
+            behaviour: None,
+        };
+        handle_moment(
+            handlers,
+            Moment::Action,
+            &situation,
+            rng,
+            &mut |action| match action {
+                AttackAction::Behavior(index) => {
+                    brain::execute_in(&brain, *index, env.exec, actions, &situation).is_some()
+                }
+                _ => true,
+            },
+        );
+    }
+    puppet.brain = Some(brain);
 }
 
 /// Everything the brain raises as an event this tick, in the order the original meets them

@@ -140,6 +140,10 @@ mod macro_anim;
 #[path = "entities_queries.rs"]
 mod queries;
 
+#[path = "entities_boss.rs"]
+mod boss;
+pub use boss::{ScriptState, TOOL_SECONDS, ToolThrow};
+
 #[path = "entities_senses.rs"]
 mod senses_glue;
 
@@ -466,6 +470,8 @@ pub struct PuppetRuntime {
     /// `BeInvulnerable` (T09-076, `queries` module docs): hits other than an instant kill are
     /// ignored while set.
     pub invulnerable: bool,
+    /// What the scripts have made of it (T09-020a, `boss` module).
+    pub script: ScriptState,
     /// `ReportDamage` (T09-076): armed, the next hit that takes health sends a `Damaged` event
     /// (`Self::damaged_pending`) and disarms.
     pub report_damage: bool,
@@ -787,6 +793,15 @@ impl ResolvedPuppet {
         }
         puppet.motion = self.motion;
         puppet.death = self.death;
+        // `OnBoot`: health and its maximum are the parameter file's nominal health, whatever the
+        // placement stored (T09-062). A puppet already hurt keeps what it has.
+        if let Some(nominal) = self.body.and_then(|b| b.max_health)
+            && puppet.health == puppet.max_health
+            && !puppet.script.health_set
+        {
+            puppet.health = nominal;
+            puppet.max_health = nominal;
+        }
         puppet.body = self.body;
         puppet.solids = self.solids.clone();
         // The model and its mechanism are made at the puppet's stretch (T09-134, T09-147).
@@ -1086,6 +1101,10 @@ impl DamageTarget for PuppetRuntime {
         if self.invulnerable && hit.amount < queries::INSTAKILL_DAMAGE {
             return false;
         }
+        // T09-020a: the registered boss ignores an instant kill.
+        if self.script.boss && hit.amount >= queries::INSTAKILL_DAMAGE {
+            return false;
+        }
         // T09-076: `ReportDamage` is a one-shot armed for the next hit that lands.
         if self.report_damage && hit.amount > 0.0 {
             self.report_damage = false;
@@ -1105,7 +1124,8 @@ impl DamageTarget for PuppetRuntime {
         // shot) is an evil dealer's; `gpp_bEnemiesCanFightEachother` is 1 in the data
         // (`docs/re/player-rules.md`), so an evil victim takes it six times over. Every other
         // dealer is the player (good), as before.
-        let from_puppet = hit.dealer != crate::play::PLAYER_TARGET;
+        let from_puppet =
+            hit.dealer != crate::play::PLAYER_TARGET && !self.script.allies.contains(&hit.dealer);
         let dealer_alignment = if from_puppet {
             Alignment::Evil
         } else {
@@ -1126,7 +1146,11 @@ impl DamageTarget for PuppetRuntime {
             self.moments
                 .record_hit(outcome.scaled_amount as i32, self.health as i32);
         }
-        if let Some(knockback) = outcome.knockback {
+        // T09-020a: a boss is not shoved. The original's impulse moves a body of its mass
+        // imperceptibly; the position offset here would bury it.
+        if let Some(knockback) = outcome.knockback
+            && !self.script.boss
+        {
             self.position += knockback;
             // `CheckImpulseForKnockOut` (module docs on `KnockOutState`): `receive_damage` only
             // ever hands back a knockback vector for a hit that just landed on a still-alive
@@ -1909,6 +1933,8 @@ pub struct GameplayWorld {
     death_bursts: Vec<crate::combat_fx::DeathBurst>,
     /// The level's macro interpreter (T09-070, `crate::macros` module docs).
     macros: MacroRuntime,
+    /// The events raised while the scripts run; `None` when they are not running.
+    held_script_events: Option<std::collections::VecDeque<(String, Option<EntityId>)>>,
     /// Macro entities read at spawn, waiting for the chapter boot (`macro_glue`).
     macro_pending: Vec<macro_glue::PendingMacro>,
     /// What loading the macro entities found.
@@ -1926,6 +1952,8 @@ pub struct GameplayWorld {
     /// The formations, launchers and multi-spawner template lists of the level, by object id
     /// ([`Self::set_spawner_objects`], T09-075).
     spawner_objects: BTreeMap<u32, Record>,
+    /// The boss scripts' state (T09-020a).
+    boss: boss::BossWorld,
     /// The spawn placement random table and its "fresh random" stream (`spawn_shapes` module
     /// docs): a stream of their own, so the level places its spawnees the same way every run.
     spawn_table: crate::spawn_shapes::SpawnTable,
@@ -2124,12 +2152,14 @@ impl GameplayWorld {
             pending_explosions: Vec::new(),
             death_bursts: Vec::new(),
             macros: MacroRuntime::new(TRIGGER_TICK_HZ),
+            held_script_events: None,
             macro_pending: Vec::new(),
             macro_load: MacroLoadReport::default(),
             spawner_setups: BTreeMap::new(),
             spawners: Vec::new(),
             spawner_clock: 0.0,
             spawner_objects: BTreeMap::new(),
+            boss: boss::BossWorld::default(),
             spawn_table: crate::spawn_shapes::SpawnTable::new(
                 crate::spawn_shapes::SPAWN_TABLE_SEED,
             ),
@@ -2284,6 +2314,7 @@ impl GameplayWorld {
             health,
             max_health: health,
             invulnerable: false,
+            script: ScriptState::default(),
             report_damage: false,
             damaged_pending: false,
             armor,
@@ -2818,6 +2849,7 @@ impl GameplayWorld {
         self.collect_music(&records, &report);
         // T09-046: the level's path markers and tactics (their movers are objects of the file).
         self.collect_patrol_data(wld_bytes, &records, &report);
+        self.collect_boss_data(wld_bytes, &records, &report);
         // T09-080: the cameras' own animation sets, from the same bytes.
         self.collect_camera_anims(wld_bytes, &records, &report);
         // T09-081: the barrier fields' collision meshes, from the same bytes.
@@ -3336,9 +3368,21 @@ impl GameplayWorld {
         }
         for (&id, p) in &self.puppets {
             if !class_name.is_empty() {
-                let matches = self.model.world().class_of(id).ok().is_some_and(|actual| {
-                    wanted_puppet_class.is_some_and(|wanted| registry.is_a(actual, wanted))
-                });
+                // A class, or else the character's name: its parameter file's.
+                let matches = match wanted_puppet_class {
+                    Some(wanted) => self
+                        .model
+                        .world()
+                        .class_of(id)
+                        .ok()
+                        .is_some_and(|actual| registry.is_a(actual, wanted)),
+                    None => p
+                        .params_path
+                        .as_deref()
+                        .and_then(|path| path.rsplit(['/', '\\']).next())
+                        .and_then(|file| file.split('.').next())
+                        .is_some_and(|stem| stem.eq_ignore_ascii_case(class_name)),
+                };
                 if !matches {
                     continue;
                 }
@@ -3940,6 +3984,7 @@ impl GameplayWorld {
         // T09-084: what the models of the props (and of their substitutes) say about breaking.
         self.resolve_props(vfs);
         self.resolve_item_hulls(vfs);
+        self.resolve_script_tools(vfs);
         // T09-063: each file is read once however many puppets share it, and the spawners'
         // templates are resolved too (they are data, not puppets, but every copy a spawner
         // makes later is equipped from the same cache, `Self::equip_from_cache`).
@@ -4247,6 +4292,8 @@ impl GameplayWorld {
                         })
                 })
             };
+            // T09-020a: a script switched the AI or its senses off.
+            let sight = sight.filter(|_| !puppet.script.ai_disabled && !puppet.script.deaf);
             // T09-086: the foe manager's switches (`CBAPlayerAssigning`, `CBALoseFoe`).
             let sight = puppet.actions.filter_sight(sight, now);
             let sight_los = sight.is_some_and(|s| s.line_of_sight);
@@ -4327,6 +4374,21 @@ impl GameplayWorld {
             // the hits) are raised before this tick's band lookup, so what they start (a state
             // change, an animation) is what the rest of the tick works with.
             ai_moments::raise_events(
+                puppet,
+                &MomentEnv {
+                    now,
+                    dt,
+                    horizontal_distance,
+                    melee_busy: profile.attack_cooldown,
+                    puppet_rnd,
+                    exec: &exec_ctx,
+                    players: player_positions,
+                    candidate_seen: seen.is_some(),
+                    war,
+                },
+            );
+            // T09-020a: `ExecuteAIMoment`.
+            ai_moments::raise_forced(
                 puppet,
                 &MomentEnv {
                     now,
@@ -4601,6 +4663,7 @@ impl GameplayWorld {
             // the band test above is horizontal only, so without this a puppet one floor below
             // the player, or standing at the player's old position, would still hit.
             let attack_allowed = !action_tick.blocking
+                && !puppet.script.ai_disabled
                 && seen.is_some_and(|(_, foe)| match pending {
                     PendingAttack::Melee(_) => {
                         let reach = puppet
@@ -4617,6 +4680,7 @@ impl GameplayWorld {
                 // T09-045: a navigation mover walks to its own waypoint instead, and a failed
                 // plan stands.
                 mover: match (nav_command, patrol.drive) {
+                    _ if puppet.script.ai_disabled => crate::movers::MoverKind::DontMove,
                     (NavCommand::Goto(_), _) => crate::movers::MoverKind::TowardsFoe,
                     (NavCommand::Stand, _) => crate::movers::MoverKind::DontMove,
                     (NavCommand::Mover, patrol_glue::Drive::Goal(_)) => {
@@ -4893,7 +4957,11 @@ impl GameplayWorld {
                 let from = puppet.position;
                 // A puppet on a route of the mesh is not stopped by the level's static collision
                 // (`crate::hull` docs).
-                let statics = true;
+                // T09-020a, **stand-in**: nothing stops a boss on its path, nor turns it aside.
+                // The hull taken from its model (130 m of radius for the first one) catches on
+                // the arena's scenery and on every puppet around it.
+                let free = puppet.script.boss;
+                let statics = !free;
                 let me = crate::hull::Body {
                     feet: from,
                     radius: hull.radius,
@@ -4902,7 +4970,9 @@ impl GameplayWorld {
                 };
                 let key = puppet.entity.to_u64();
                 let wanted = new_position - from;
-                let steered = {
+                let steered = if free {
+                    wanted
+                } else {
                     let crowd = &crowd;
                     let mut clear = |direction: Vec3, reach: f32| {
                         let swept = crate::hull::slide(
@@ -4930,7 +5000,7 @@ impl GameplayWorld {
                     )
                 };
                 let target = Vec3::new(from.x + steered.x, new_position.y, from.z + steered.z);
-                let target = if barrier_set.is_empty() {
+                let target = if free || barrier_set.is_empty() {
                     target
                 } else {
                     barrier_set.constrain(
@@ -4943,7 +5013,11 @@ impl GameplayWorld {
                         ),
                     )
                 };
-                let target = crowd.constrain(key, &me, from, target);
+                let target = if free {
+                    target
+                } else {
+                    crowd.constrain(key, &me, from, target)
+                };
                 let landed = puppet.ground.resolve_with(
                     &ground_env,
                     &limits,

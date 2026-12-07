@@ -50,6 +50,8 @@ use crate::weapon_data::nth_member;
 
 /// Position of `SPuppetBodyParams` among `SPuppetParams`'s own members (`ep-schema.md`).
 const BODY_PARAMS_POS: usize = 1;
+/// Position of `SPuppetHealthParams`.
+const HEALTH_PARAMS_POS: usize = 0;
 
 /// The body record's numbers that depend on the puppet's size.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,6 +63,9 @@ pub struct PuppetBody {
     pub view_origin: Vec3,
     /// `pbp_vShootTarget`: the point others aim at to hit this puppet, in model units.
     pub shoot_target: Vec3,
+    /// The health record's `php_slMaxHealth`: the puppet's nominal health, what it boots with
+    /// (`puppet-record-members.md` section 3.1).
+    pub max_health: Option<f32>,
 }
 
 impl PuppetBody {
@@ -77,6 +82,12 @@ impl PuppetBody {
             stretch,
             view_origin: vector(body, "3")?,
             shoot_target: vector(body, "6")?,
+            max_health: nth_member(&params.root, "SPuppetParams", HEALTH_PARAMS_POS)
+                .and_then(ParamValue::as_object)
+                .and_then(|h| h.get("SPuppetHealthParams", "1"))
+                .and_then(ParamValue::as_f64)
+                .map(|v| v as f32)
+                .filter(|v| v.is_finite() && *v > 0.0),
         })
     }
 

@@ -44,6 +44,10 @@ use crate::triggers::GameEvent;
 /// an endless ping-pong between two scripts hanging it.
 pub const MAX_EVENT_ROUNDS: usize = 16;
 
+/// Events one script step may raise before the rest are dropped (a handler that spawns what it
+/// handles would never end).
+const MAX_HELD_EVENTS: usize = 256;
+
 /// The five script commands that can start a spawner's own procedure (`docs/re/
 /// spawner-state-machine.md` section 4) — `GetLastSpawned` is deliberately not here: it only
 /// reads a spawner, so a script that calls nothing else on one does not keep this module from
@@ -246,6 +250,10 @@ impl MacroHost for WorldHost<'_> {
         if let Some(outcome) = self.world.level_flow_action(&targets, name, args) {
             return outcome;
         }
+        // T09-020a: what a boss arena asks of the fight (`boss` module).
+        if let Some(outcome) = self.world.boss_action(&targets, name, args) {
+            return outcome;
+        }
         // T09-080: `PlayAnim*` on static models, characters and cameras.
         if let Some(outcome) = self.world.macro_anim_action(&targets, name, args) {
             return outcome;
@@ -301,6 +309,7 @@ impl MacroHost for WorldHost<'_> {
 
     fn advance(&mut self, tick: u64) -> Vec<EntityId> {
         let mut ended = self.world.flow_advance(tick);
+        self.world.boss_advance(tick);
         // T09-046: the patrols a script started that have ended.
         ended.extend(self.world.take_patrol_latent_ends());
         ended
@@ -442,7 +451,10 @@ impl MacroHost for WorldHost<'_> {
                 Some(MacroValue::Bool(area?.contains(pos)))
             }
             // T09-076: health getters, distance, group helpers (`entities_queries` module docs).
-            _ => self.world.query_call(target, name, args),
+            _ => self
+                .world
+                .boss_call(target, name, args)
+                .or_else(|| self.world.query_call(target, name, args)),
         }
     }
 }
@@ -676,10 +688,7 @@ impl GameplayWorld {
         }
         // `self.macros` is moved out so `host` can borrow the rest of `self` (module docs on
         // `WorldHost`); every spawner/trigger field it touches is disjoint from this one.
-        let mut macros = std::mem::replace(&mut self.macros, MacroRuntime::new(TRIGGER_TICK_HZ));
-        let mut host = WorldHost { world: self };
-        macros.boot(&mut host);
-        self.macros = macros;
+        self.with_macros(|macros, host| macros.boot(host));
         // `chapter-restore.md` section 3, steps 18 to 21: the chapter's `Started` (and `Booted`)
         // follow the macro boot, so the scripts' first `Wait`s are already in place to see them.
         self.start_first_chapter();
@@ -693,22 +702,38 @@ impl GameplayWorld {
     /// Advance the scripts by `dt` (their think queue and condition polls), then settle the events
     /// they sent ([`MAX_EVENT_ROUNDS`]).
     pub(super) fn think_macros(&mut self, dt: f32) {
-        let mut macros = std::mem::replace(&mut self.macros, MacroRuntime::new(TRIGGER_TICK_HZ));
-        let mut host = WorldHost { world: self };
-        macros.think(dt, &mut host);
-        self.macros = macros;
+        self.with_macros(|macros, host| macros.think(dt, host));
         self.pump_macro_events();
     }
 
     /// One named event to the scripts (from `classify_delivered`, or a spawner's own
     /// `Self::raise_spawner_event`).
     pub(super) fn deliver_macro_event(&mut self, name: &str, object: Option<EntityId>) {
+        if let Some(held) = &mut self.held_script_events {
+            held.push_back((name.to_string(), object));
+            return;
+        }
         if !self.macros.booted() {
             return;
         }
+        self.with_macros(|macros, host| macros.deliver_event(name, object, host));
+    }
+
+    /// Run the scripts with the runtime moved out of `self`, so the host can borrow the rest
+    /// (module docs on `WorldHost`). What the scripts raise meanwhile (the `SpawneeAvailable`
+    /// of their own `SpawnOne`) waits, in order, until the running step is over.
+    fn with_macros(&mut self, run: impl FnOnce(&mut MacroRuntime, &mut WorldHost<'_>)) {
         let mut macros = std::mem::replace(&mut self.macros, MacroRuntime::new(TRIGGER_TICK_HZ));
-        let mut host = WorldHost { world: self };
-        macros.deliver_event(name, object, &mut host);
+        self.held_script_events = Some(Default::default());
+        run(&mut macros, &mut WorldHost { world: self });
+        for _ in 0..MAX_HELD_EVENTS {
+            let held = self.held_script_events.as_mut();
+            let Some((name, object)) = held.and_then(|h| h.pop_front()) else {
+                break;
+            };
+            macros.deliver_event(&name, object, &mut WorldHost { world: self });
+        }
+        self.held_script_events = None;
         self.macros = macros;
     }
 
@@ -720,6 +745,21 @@ impl GameplayWorld {
             }
             self.classify_delivered(&report.delivered);
         }
+    }
+
+    /// The resource files ending in `extension` that the pending scripts' variables name.
+    pub(super) fn script_resources(&self, extension: &str) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .macro_pending
+            .iter()
+            .flat_map(|p| p.vars.values())
+            .filter_map(MacroValue::as_str)
+            .filter(|s| s.to_ascii_lowercase().ends_with(extension))
+            .map(str::to_string)
+            .collect();
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// Every entity that some pending macro instance's own program names, statically (the same

@@ -71,6 +71,10 @@ pub const PLAYER_TARGET: TargetId = TargetId(0);
 /// not a reading.
 pub const ENEMY_SHOT_HIT_RADIUS: f32 = 0.6;
 
+/// The launch pitch in degrees of the throw a script orders (`macThrowToolAtTargetEntity`):
+/// the value of the catapults' throw description. **Stand-in**: not read from the thrower.
+const THROWN_TOOL_PITCH: f32 = 20.0;
+
 /// Reused from `crate::weapon_fire`'s own provisional bounce numbers (module docs there: neither
 /// is in the data) — an AI shot that does not explode on first touch still needs *some* bounce
 /// behaviour, and there is no reason to invent a second pair of guesses.
@@ -1255,7 +1259,15 @@ impl PlaySession {
     fn step_hazards(&mut self, dt: f32) {
         let player = (self.mode == Mode::Walk && self.vitals.is_alive() && dt > 0.0)
             .then(|| self.player_hull());
-        let hits = self.gameplay.step_killers(player, dt);
+        let mut hits = self.gameplay.step_killers(player, dt);
+        // T09-020a: what the boss scripts did to the fight.
+        hits.puppets_killed += self.gameplay.take_script_kills();
+        for amount in self.gameplay.take_script_player_damage() {
+            hits.player.push((amount, DamageType::Unset));
+        }
+        for throw in self.gameplay.take_tool_throws() {
+            self.launch_tool_throw(throw);
+        }
         if hits.puppets_killed > 0 && self.gameplay.sync_deaths() > 0 {
             self.physics.set_dynamic(self.gameplay.colliders());
         }
@@ -1287,6 +1299,57 @@ impl PlaySession {
                 point: at,
             });
         }
+    }
+
+    /// Launch what a character was told to throw at a target (T09-020a: the boss arena's
+    /// balistas): an arc when the projectile falls, else a straight shot, from the thrower's
+    /// eyes to the target's aim point.
+    fn launch_tool_throw(&mut self, throw: crate::entities::ToolThrow) {
+        let Some(target) = self.gameplay.puppet(throw.target) else {
+            return;
+        };
+        let to = target.shoot_target();
+        let Some(from) = self.gameplay.puppet(throw.from) else {
+            return;
+        };
+        let origin = from.eye_point(self.ai_profile.eye_height);
+        let owner = from.target_id();
+        let mut class = throw.class;
+        let gravity = self.scene.gravity.length();
+        let offset = to - origin;
+        let flat = Vec3::new(offset.x, 0.0, offset.z);
+        let distance = flat.length().max(0.1);
+        // The original solves for the speed that lands on the target at the pitch the
+        // thrower's throw description gives; a projectile that does not fall flies straight.
+        let velocity = if class.falls_under_gravity && gravity > 0.0 {
+            let mut pitch = THROWN_TOOL_PITCH.to_radians();
+            while distance * pitch.tan() <= offset.y + 1.0 && pitch < 1.5 {
+                pitch += 0.1;
+            }
+            let drop = (distance * pitch.tan() - offset.y).max(1.0);
+            let over_ground = distance * (gravity / (2.0 * drop)).sqrt();
+            // The flight must not end in mid-air.
+            class.life_time = class.life_time.max(distance / over_ground + 1.0);
+            flat / distance * over_ground + Vec3::Y * (over_ground * pitch.tan())
+        } else {
+            offset.normalize_or_zero() * class.flying_speed.max(1.0)
+        };
+        let Some(direction) = velocity.try_normalize() else {
+            return;
+        };
+        self.projectiles.spawn(ProjectileSpawn {
+            class,
+            position: origin,
+            direction,
+            launch_velocity: Some(velocity.length()),
+            shooter_velocity: Vec3::ZERO,
+            fire_power: 0.0,
+            owner,
+            damage_multiplier: 1.0,
+            homing_target: None,
+            bounce_factor: ENEMY_SHOT_BOUNCE_FACTOR,
+            max_bounces: ENEMY_SHOT_MAX_BOUNCES,
+        });
     }
 
     /// How frozen the player is, from 0 to 1 (`crate::hazards`).

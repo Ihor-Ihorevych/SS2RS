@@ -85,6 +85,8 @@ pub enum BlastKind {
     Melee,
     /// `Shoot blast`.
     Shoot,
+    /// Not a blast: a `CSamMacroEvent`, an event the scripts are given (its name is the `id`).
+    Macro,
 }
 
 /// One attack event of a clip.
@@ -218,6 +220,7 @@ fn blast_events(
                 "SPuppetFireAnimEvent" | "CPuppetFireAnimEvent" => {
                     (BlastKind::Shoot, "pfae_idBlast")
                 }
+                "CSamMacroEvent" => (BlastKind::Macro, "sme_idEvent"),
                 _ => return None,
             };
             Some(BlastEvent {

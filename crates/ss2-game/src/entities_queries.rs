@@ -231,6 +231,8 @@ impl GameplayWorld {
                     if let Some(p) = self.puppets.get_mut(&t) {
                         p.health = health;
                         p.max_health = health;
+                        // The parameter file's health, resolved later, must not undo it.
+                        p.script.health_set = true;
                     }
                 }
                 Some(ActionOutcome::Done)
