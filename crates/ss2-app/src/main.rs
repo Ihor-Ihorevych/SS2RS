@@ -16,6 +16,7 @@ mod demo_view_sim;
 mod demo_view_stage;
 mod diagnostics;
 mod door_render;
+mod door_sound;
 mod enemy_sound;
 mod game_sound;
 mod hud_assets;
@@ -37,6 +38,7 @@ mod projectile_render;
 mod puppet_render;
 mod screenshot;
 mod script_anim;
+mod speech_sound;
 mod state;
 #[cfg(test)]
 mod test_frames;
