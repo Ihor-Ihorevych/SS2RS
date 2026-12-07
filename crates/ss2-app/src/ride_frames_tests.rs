@@ -20,6 +20,15 @@ fn position(stage: &Stage, id: EntityId) -> Vec3 {
         .position
 }
 
+/// A Kleer that outlives the guns. A puppet gets its health from its parameter file, whatever
+/// its record says, so it is set afterwards.
+fn tough_kleer(stage: &mut Stage, id: u32, at: Vec3) -> EntityId {
+    let kleer = stage.puppet(id, KLEER, at, 100_000);
+    let world = stage.session.gameplay_mut();
+    world.puppet_mut(kleer).expect("a puppet").health = 100_000.0;
+    kleer
+}
+
 /// Stand at the ride's enter side, look at its seat and press use.
 fn get_in(stage: &mut Stage, ride: EntityId) {
     let world = stage.session.gameplay();
@@ -100,7 +109,7 @@ fn rides_are_boarded_driven_and_fired_on_a_real_level() {
     let at = position(&stage, turret);
     let forward = stage.session.camera().forward();
     let ahead = at + Vec3::new(forward.x, 0.0, forward.z).normalize() * 10.0;
-    let kleer = stage.puppet(900_001, KLEER, ahead, 100_000);
+    let kleer = tough_kleer(&mut stage, 900_001, ahead);
     let chest = position(&stage, kleer) + Vec3::Y;
     aim_from_ride(&mut stage, chest);
     hold(&mut stage, &fire, 0.5);
@@ -146,7 +155,7 @@ fn rides_are_boarded_driven_and_fired_on_a_real_level() {
         );
         if name == "hoverfighter" {
             let ahead = to + Vec3::new(way.x, 0.0, way.z).normalize() * 8.0;
-            let kleer = stage.puppet(900_004, KLEER, ahead, 100_000);
+            let kleer = tough_kleer(&mut stage, 900_004, ahead);
             let chest = position(&stage, kleer) + Vec3::Y;
             aim_from_ride(&mut stage, chest);
             hold(&mut stage, &fire, 0.5);
