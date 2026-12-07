@@ -115,6 +115,18 @@ pub struct HingeTemplate {
     pub max: f32,
 }
 
+/// The slider joint of a template whose root part is a body: it moves along one line only (a
+/// weight plate, [`crate::weights`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SliderTemplate {
+    /// The line, model space (the joint frame's X).
+    pub axis: Vec3,
+    /// How far it can go along it from where the template has it, metres (zero or less).
+    pub min: f32,
+    /// See [`Self::min`] (zero or more).
+    pub max: f32,
+}
+
 /// A mechanism template's hulls (module docs).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PropMechanism {
@@ -123,6 +135,10 @@ pub struct PropMechanism {
     /// The hinge of a template whose root part is fixed and has hulls and whose child part is a
     /// body on a hinge: the hanging platform's shape.
     pub hinge: Option<HingeTemplate>,
+    /// The slider the root body is on.
+    pub slider: Option<SliderTemplate>,
+    /// The mass of the whole mechanism at stretch 1, kilograms.
+    pub mass: f32,
 }
 
 /// Why a model gives a prop no hull.
@@ -261,6 +277,23 @@ impl<'a> Walk<'a> {
         })
     }
 
+    /// The slider of the root part at `place`, whose joint refers to `joint`.
+    fn slider(&self, joint: Option<&Value>, place: Pose) -> Option<SliderTemplate> {
+        let joint = self.object(joint, "CSliderJointTemplate")?;
+        let frame = Pose::read(self.member(joint, "CJointTemplate", "1")?)?;
+        let limit = |member: &str| {
+            self.member(joint, "CSliderJointTemplate", member)
+                .and_then(Value::as_f64)
+                .map(|v| v as f32)
+        };
+        let (min, max) = (limit("1")?, limit("2")?);
+        (min <= max).then(|| SliderTemplate {
+            axis: place.then(&frame).rotation * Vec3::X,
+            min,
+            max,
+        })
+    }
+
     /// One part and its children.
     fn part(
         &mut self,
@@ -283,6 +316,9 @@ impl<'a> Walk<'a> {
             .then(|| self.hinge(self.member(part, OWNER, "4"), name, place))
             .flatten();
         let hinged = on_hinge || hinge.is_some();
+        if depth == 0 && body {
+            self.out.slider = self.slider(self.member(part, OWNER, "4"), place);
+        }
         if hinge.is_some() {
             self.out.hinge = hinge;
         }
@@ -359,6 +395,12 @@ fn from_templates(bytes: &[u8], name: &str) -> Result<PropMechanism, NoHull> {
         .member(template, "CMechanismTemplate", "3")
         .and_then(Value::as_struct)
         .ok_or(NoHull::NoPrimitive)?;
+    walk.out.mass = walk
+        .member(template, "CMechanismTemplate", "2")
+        .and_then(Value::as_f64)
+        .map(|m| m as f32)
+        .filter(|m| m.is_finite() && *m > 0.0)
+        .unwrap_or(0.0);
     walk.part(root, Pose::IDENTITY, false, false, 0)
         .ok_or(NoHull::Unreadable)?;
     if walk.out.hulls.is_empty() {

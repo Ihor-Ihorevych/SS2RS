@@ -368,6 +368,39 @@ impl TriggerArea {
         }
         self.distance_to(a.lerp(b, (low + high) * 0.5)) <= toucher.radius
     }
+
+    /// Whether a box of the world's axes from `low` to `high` meets the volume's own such box
+    /// (T09-158: how a prop's hull touches a detector; a turned volume is taken by its box).
+    #[must_use]
+    pub fn touches_box(&self, low: Vec3, high: Vec3) -> bool {
+        let reach = |rotation: Quat, half: Vec3| {
+            (rotation * Vec3::X).abs() * half.x
+                + (rotation * Vec3::Y).abs() * half.y
+                + (rotation * Vec3::Z).abs() * half.z
+        };
+        match self.shape {
+            AreaShape::Sphere => {
+                self.position.distance(self.position.clamp(low, high)) <= self.radius
+            }
+            AreaShape::Box {
+                half_extents,
+                rotation,
+            } => {
+                let half = reach(rotation, half_extents);
+                (self.position - half).cmple(high).all() && (self.position + half).cmpge(low).all()
+            }
+            AreaShape::Cylinder {
+                radius,
+                half_height,
+                capsule,
+                rotation,
+            } => {
+                let end = if capsule { radius } else { 0.0 };
+                let half = reach(rotation, Vec3::new(radius, half_height + end, radius));
+                (self.position - half).cmple(high).all() && (self.position + half).cmpge(low).all()
+            }
+        }
+    }
 }
 
 /// A detector with no recorded primitive (module docs on [`TriggerArea::radius`]): the provisional

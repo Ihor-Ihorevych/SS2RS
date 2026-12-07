@@ -66,6 +66,7 @@ fn world_with(
             Ok(PropMechanism {
                 hulls: vec![hull],
                 hinge: None,
+                ..PropMechanism::default()
             }),
         );
     }
@@ -449,6 +450,7 @@ fn hanging_world(joint: &[Record]) -> (GameplayWorld, EntityId, EntityId) {
                 min: 0.0,
                 max: std::f32::consts::FRAC_PI_2,
             }),
+            ..PropMechanism::default()
         }),
     );
     world.prop_mechanisms.insert(
@@ -466,6 +468,7 @@ fn hanging_world(joint: &[Record]) -> (GameplayWorld, EntityId, EntityId) {
                 false,
             )],
             hinge: None,
+            ..PropMechanism::default()
         }),
     );
     world.prop_models.insert(PLATFORM.into(), None);
