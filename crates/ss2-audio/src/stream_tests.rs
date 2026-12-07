@@ -1,5 +1,6 @@
 use std::io::Cursor;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ss2_audio_api::{Bus, PlayParams, VoiceId};
@@ -198,33 +199,47 @@ fn a_dry_queue_is_silence_that_does_not_move_the_track_on() {
     let bytes = fixture("vorbis_mono.ogg");
     let mut reference = OggDecoder::open(source(&bytes)).unwrap();
     let whole = reference.decode_all().unwrap();
-    let hub = StreamHub::new(StreamConfig::default()).unwrap();
-    let (reader, handle) = hub.open_source(source(&bytes), false);
+    // No worker: the queue is fed by hand, so when it is dry is not a matter of timing.
+    let shared = StreamHub::shared(false);
+    let (reader, handle) = StreamHub::pair(Arc::clone(&shared));
     let mut mixer = mixer();
-    // Played before the worker has had a chance (it may or may not have): every starved block is silent and counted, and what plays
-    // afterwards is the file from its first frame.
     mixer.play_stream_as(VoiceId(1), reader, &music()).unwrap();
-    let mut out = Vec::new();
-    let end = Instant::now() + Duration::from_secs(10);
-    while out.len() < whole.len() * 2 {
-        out.extend(render(&mut mixer, 64));
-        assert!(Instant::now() < end);
-        std::thread::sleep(Duration::from_micros(200));
+    let feed = |samples: &[f32], ended: bool| {
+        let mut q = lock(&shared.queue);
+        q.samples.extend(samples.iter().copied());
+        q.ended = ended;
+    };
+    let silent = |out: &[f32]| out.iter().all(|s| *s == 0.0);
+
+    // Not open yet: waiting, which is no underrun.
+    assert!(silent(&render(&mut mixer, 512)));
+    assert_eq!(mixer.stats().stream_underruns, 0);
+    // Open and dry: two blocks of silence, each counted, nothing taken.
+    lock(&shared.queue).format = Some((reference.rate(), 1));
+    assert!(silent(&render(&mut mixer, 512)));
+    assert_eq!(mixer.stats().stream_underruns, 2);
+    assert_eq!(handle.status().underruns, 2);
+    assert_eq!(handle.status().consumed_frames, 0);
+
+    // The queue runs dry in the middle of the third block.
+    let first = 704;
+    feed(&whole[..first], false);
+    let start = render(&mut mixer, 1_024);
+    assert!(silent(&start[first * 2..]), "silence after what there was");
+    assert!(silent(&render(&mut mixer, 512)));
+    assert_eq!(handle.status().consumed_frames, first as u64);
+    assert_eq!(mixer.stats().stream_underruns, 6);
+
+    // The rest arrives: it goes on from the very next frame of the file.
+    feed(&whole[first..], true);
+    let rest = render(&mut mixer, whole.len() - first);
+    let played = start[..first * 2].chunks(2).chain(rest.chunks(2));
+    for (i, (got, want)) in played.zip(&whole).enumerate() {
+        assert!((got[0] - want * CENTRE).abs() < 1e-5, "frame {i}");
     }
-    // Silence first (maybe none), then the file: find where the first non-zero frame is.
-    let start = out
-        .chunks(2)
-        .position(|f| f[0] != 0.0 || f[1] != 0.0)
-        .unwrap();
-    for (i, want) in whole.iter().enumerate().skip(256).take(2_000) {
-        let l = out[(start + i) * 2];
-        assert!((l - want * CENTRE).abs() < 1e-5 || start == 0, "frame {i}");
-    }
-    eprintln!(
-        "the voice started after {start} silent frames, {} underrun blocks; {:?}",
-        mixer.stats().stream_underruns,
-        handle.status().underruns
-    );
+    assert!(whole[first..].iter().any(|s| s.abs() > 0.01), "not trivial");
+    assert_eq!(handle.status().consumed_frames, whole.len() as u64);
+    assert_eq!(mixer.stats().stream_underruns, 6, "the end is no underrun");
 }
 
 #[test]
