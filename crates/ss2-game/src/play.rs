@@ -170,10 +170,6 @@ pub struct PlaySession {
     mode: Mode,
     floor_limit: f32,
     respawns: u32,
-    /// T09-025b: whether the level exit may fire. Cleared on every respawn and set again once
-    /// the player's feet are outside every exit trigger, so a spawn point that happens to sit
-    /// inside an exit's radius never ends the level the moment it loads.
-    exit_armed: bool,
     /// The camera's sway/damping and the weapon's walk-bob state (T09-008), updated from the
     /// walker's own movement each tick.
     view: PlayerView,
@@ -285,7 +281,6 @@ impl PlaySession {
             mode: Mode::Walk,
             floor_limit,
             respawns: 0,
-            exit_armed: false,
             view: PlayerView::new(),
             last_fall_damage: None,
             projectiles: ProjectileWorld::new(),
@@ -467,7 +462,30 @@ impl PlaySession {
         vfs: &dyn ss2_vfs::Vfs,
     ) -> crate::macros::MacroLoadReport {
         self.gameplay.resolve_macro_files(vfs);
+        self.resolve_static_destruction(vfs);
         self.gameplay.macro_load_report().clone()
+    }
+
+    /// T09-027a: which of the static models a script can destroy (the placements the scene set
+    /// apart for it) vanish when destroyed: a destruction configuration with no substitute.
+    /// A model that turns into another one when destroyed stays as it is (not drawn yet).
+    fn resolve_static_destruction(&mut self, vfs: &dyn ss2_vfs::Vfs) {
+        let movable = &self.scene.movable;
+        let placed = movable
+            .instances
+            .iter()
+            .filter_map(|i| Some((i.entity?, &self.scene.models.get(i.model as usize)?.name)))
+            .chain(movable.skinned_instances.iter().filter_map(|i| {
+                let model = self.scene.skinned_models.get(i.model as usize)?;
+                Some((i.entity?, &model.name))
+            }));
+        for (serial, model) in placed {
+            let vanishes = crate::props::read_path(vfs, model)
+                .is_some_and(|d| d.breakable && d.substitute == crate::props::Substitute::None);
+            if vanishes {
+                self.gameplay.set_static_break_vanishes(serial);
+            }
+        }
     }
 
     /// Advance by `dt` seconds.
@@ -478,10 +496,6 @@ impl PlaySession {
         // T09-050: sim seconds played so far (`Self::stats`) — not wall-clock time.
         self.play_time += dt;
         self.saw_shake.advance(dt);
-        // T09-025b: arm the level exit once the player stands outside every exit trigger.
-        if !self.exit_armed && self.gameplay.level_exit_at(self.feet()).is_none() {
-            self.exit_armed = true;
-        }
         // T09-072: keep the level's own spawn-count scaling fresh for whatever a script's
         // `SpawnSimple`/`SpawnGroup`/`SpawnMaintainGroup`/`RespawnByGroup` triggers this call
         // (`Self::effective_difficulty`'s own doc: a later difficulty/player-count/co-op change
@@ -1359,27 +1373,16 @@ impl PlaySession {
             });
         self.vitals = PlayerVitals::spawn(start_health, start_armor);
         self.freezing = crate::hazards::Freezing::default();
-        self.exit_armed = false;
     }
 
-    /// **T09-025b**: the next level's own path
-    /// ([`crate::entities::PlayerStartInfo::next_level`]) when the player's feet are inside the
-    /// level-change trigger ([`crate::entities::GameplayWorld::level_exit_at`],
-    /// [`crate::entities::LEVEL_EXIT_RADIUS`]) — the app's own cue to end this level and start
-    /// loading the one this path names.
-    /// `None` until the player has stood outside every exit trigger once since the last
-    /// respawn, so a spawn inside an exit's radius cannot end the level at once. A chapter with
-    /// a next level that a script or a detector area activated
-    /// ([`crate::entities::GameplayWorld::activated_level_exit`]) asks for the change at once.
+    /// **T09-025b**: the next level's own path once a script or a detector area has activated a
+    /// chapter that names one ([`crate::entities::GameplayWorld::activated_level_exit`]): the
+    /// app's own cue to end this level and start loading the one this path names. Where the
+    /// chapter itself is placed means nothing (T09-027a: the original changes level only when
+    /// the chapter is triggered or started).
     #[must_use]
     pub fn level_exit(&self) -> Option<&str> {
-        if let Some(path) = self.gameplay.activated_level_exit() {
-            return Some(path);
-        }
-        if !self.exit_armed {
-            return None;
-        }
-        self.gameplay.level_exit_at(self.feet())
+        self.gameplay.activated_level_exit()
     }
 
     /// **T09-025b**: raise health/armour to at least `health`/`armor`, clamped exactly as

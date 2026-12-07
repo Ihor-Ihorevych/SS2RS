@@ -86,6 +86,15 @@ impl GameplayWorld {
         None
     }
 
+    /// Say that destroying the static model of serial `serial` (`CEntity.1`) leaves nothing: its
+    /// model has a destruction configuration with no substitute model. A script's
+    /// `macDestroyOnePhase` then takes it out of the world.
+    pub fn set_static_break_vanishes(&mut self, serial: u32) {
+        if let Some(&id) = self.flow.static_serial.get(&serial) {
+            self.flow.vanishing.insert(id);
+        }
+    }
+
     /// Whether a script has made static model or puppet `id` disappear (and not appear again).
     #[must_use]
     pub fn is_hidden(&self, id: EntityId) -> bool {
@@ -129,7 +138,11 @@ fn walk<'a>(
                 object: ObjExpr::Var(name),
                 name: action,
                 ..
-            } if action == "Disappear" || action == "Appear" => {
+            } if matches!(
+                action.as_str(),
+                "Disappear" | "Appear" | "macDestroyOnePhase" | "DestroyOnePhase"
+            ) =>
+            {
                 for id in scope.entities_of(name) {
                     if let Some(&serial) = serials.get(&id) {
                         hidden.insert(serial);
@@ -162,7 +175,7 @@ fn walk<'a>(
 }
 
 /// The serials (`CEntity.1`) of the static model entities that the level's macro scripts name as
-/// the target of `Disappear` or `Appear`: the placements the app sets apart from the baked
+/// the target of `Disappear`, `Appear` or `macDestroyOnePhase`: the placements the app sets apart from the baked
 /// batches and the static collision (like [`crate::entities::mover_child_serials`]) so that a
 /// script can hide them. Read straight from the programs (the world's embedded ones and the
 /// `.mac` files through `vfs`), resolving the target through the macro entity's own variables

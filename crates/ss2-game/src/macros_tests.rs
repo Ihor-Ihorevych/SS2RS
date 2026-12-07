@@ -667,3 +667,45 @@ fn a_killed_thread_gives_its_latent_slot_up() {
     assert_eq!(rt.thread_count(), 0);
     assert_eq!(rt.latent_held(), 0);
 }
+
+/// T09-027a: `event all(Group.AllKilled)` waits for every member of the group (`1_1_jungle`'s
+/// dropship fight), `event(Group.AllKilled)` for any one of them.
+#[test]
+fn event_all_on_a_group_waits_for_every_member() {
+    let (a, b, c) = (eid(7), eid(8), eid(9));
+    let on_group = |kind| BoolExpr::Event {
+        kind,
+        events: vec![(var("Group"), "AllKilled".into())],
+    };
+    let handler = |kind, event: &str| MacroHandler {
+        id: 65,
+        condition: on_group(kind),
+        body: block(vec![send(event)]),
+    };
+    let program = main_fn(
+        vec![MacroStatement::Wait(BoolExpr::False)],
+        vec![
+            handler(EventKind::All, "All"),
+            handler(EventKind::Single, "One"),
+        ],
+    );
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        program,
+        "Main",
+        vars(&[("Group", MacroValue::Entities(vec![a, b, c]))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    rt.deliver_event("AllKilled", Some(a), &mut log);
+    assert_eq!(log.lines, vec![format!("event One {:?}", Some(eid(1)))]);
+    rt.deliver_event("AllKilled", Some(a), &mut log);
+    rt.deliver_event("AllKilled", Some(c), &mut log);
+    assert_eq!(log.lines.len(), 1, "one member is still alive");
+    rt.deliver_event("AllKilled", Some(b), &mut log);
+    assert_eq!(
+        log.lines.last(),
+        Some(&format!("event All {:?}", Some(eid(1))))
+    );
+}

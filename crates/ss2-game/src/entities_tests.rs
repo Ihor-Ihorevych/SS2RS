@@ -1010,40 +1010,6 @@ fn an_ordinary_chapter_s_next_level_is_none() {
 }
 
 #[test]
-fn the_exit_trigger_fires_only_within_radius_of_a_chapter_that_has_a_next_level() {
-    let mut world = GameplayWorld::new();
-    world.spawn_records(&[
-        // An ordinary chapter (no next level): never an exit, however close.
-        chapter_info_record(1, [0.0, 0.0, 0.0], 100, 0),
-        // The level's own exit, named after the chapter the spec example names.
-        chapter_info_with_next_level(2, [50.0, 0.0, 0.0], "Levels/next/next.wld"),
-    ]);
-
-    assert_eq!(
-        world.level_exit_at(Vec3::new(0.0, 0.0, 0.0)),
-        None,
-        "standing at the ordinary chapter triggers nothing"
-    );
-    assert_eq!(
-        world.level_exit_at(Vec3::new(50.0, 0.0, 0.0)),
-        Some("Levels/next/next.wld"),
-        "standing right on the exit fires it"
-    );
-    let just_inside = LEVEL_EXIT_RADIUS * 0.99;
-    assert_eq!(
-        world.level_exit_at(Vec3::new(50.0 + just_inside, 0.0, 0.0)),
-        Some("Levels/next/next.wld"),
-        "just inside the radius still fires"
-    );
-    let just_outside = LEVEL_EXIT_RADIUS * 1.5;
-    assert_eq!(
-        world.level_exit_at(Vec3::new(50.0 + just_outside, 0.0, 0.0)),
-        None,
-        "well outside the radius does not"
-    );
-}
-
-#[test]
 fn level_id_from_next_level_path_takes_the_wld_s_own_parent_folder() {
     assert_eq!(
         level_id_from_next_level_path(

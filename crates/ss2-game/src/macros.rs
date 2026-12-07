@@ -227,7 +227,8 @@ struct Arm {
     start: u64,
     count: i64,
     phase: bool,
-    seen: Vec<bool>,
+    /// `event all(…)`: for each listed event, the objects that have raised it.
+    seen: Vec<Vec<EntityId>>,
     children: Vec<Arm>,
 }
 
@@ -242,7 +243,7 @@ impl Arm {
             _ => Vec::new(),
         };
         let seen = match expr {
-            BoolExpr::Event { events, .. } => vec![false; events.len()],
+            BoolExpr::Event { events, .. } => vec![Vec::new(); events.len()],
             _ => Vec::new(),
         };
         Self {
@@ -701,26 +702,34 @@ impl MacroRuntime {
                     if event != name {
                         continue;
                     }
-                    let source = self.eval(obj, instance, host);
-                    let matches = match object {
-                        Some(o) => source.entities().contains(&o),
-                        None => false,
+                    let Some(o) = object else {
+                        continue;
                     };
-                    if matches {
+                    if self.eval(obj, instance, host).entities().contains(&o) {
                         any = true;
-                        if let Some(s) = arm.seen.get_mut(i) {
-                            *s = true;
+                        if let Some(s) = arm.seen.get_mut(i)
+                            && !s.contains(&o)
+                        {
+                            s.push(o);
                         }
                     }
                 }
-                if *kind == EventKind::All {
-                    if arm.seen.iter().all(|&s| s) && !arm.seen.is_empty() {
-                        arm.seen.iter_mut().for_each(|s| *s = false);
-                        return true;
-                    }
-                    return false;
+                if *kind != EventKind::All || !any {
+                    return any;
                 }
-                any
+                // T09-027a: `event all(Group.Event)` waits for every member of the group, not for
+                // the first one (`1_1_jungle`'s dropship fight lists its three spawners this way).
+                for (i, (obj, _)) in events.iter().enumerate() {
+                    let members = self.eval(obj, instance, host).entities();
+                    let done = arm.seen.get(i).is_some_and(|seen| {
+                        !seen.is_empty() && members.iter().all(|m| seen.contains(m))
+                    });
+                    if !done {
+                        return false;
+                    }
+                }
+                arm.seen.iter_mut().for_each(Vec::clear);
+                true
             }
             BoolExpr::Time(e) => {
                 if !matches!(input, Input::Tick) {

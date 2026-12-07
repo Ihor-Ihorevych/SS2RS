@@ -1924,3 +1924,7 @@ mod sound_tests;
 #[cfg(test)]
 #[path = "app_music_tests.rs"]
 mod music_tests;
+
+#[cfg(test)]
+#[path = "campaign_tests.rs"]
+mod campaign_tests;

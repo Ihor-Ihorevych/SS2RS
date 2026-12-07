@@ -836,40 +836,21 @@ fn a_chapters_start_values_are_clamped_to_the_caps_on_respawn() {
 
 // ---- T09-025b: the level-change exit trigger and carry-over floor -------------------------
 
+/// T09-027a: a chapter that names a next level does nothing by where it is placed; the level
+/// changes only when a script or a detector starts it (`activated_level_exit`).
 #[test]
-fn level_exit_is_none_until_the_player_reaches_the_chapter_that_has_one() {
+fn standing_on_the_chapter_that_names_the_next_level_does_not_end_the_level() {
     let mut s = session();
     let start = s.scene().start().position;
-    chapter_info_with_exit_at(&mut s, 70, start + Vec3::new(50.0, 0.0, 0.0), "next.wld");
-    s.update(&PlayInput::default(), DT); // arms the exit: the player starts outside it.
-    assert_eq!(s.level_exit(), None, "not standing on the exit yet");
-    s.teleport(start + Vec3::new(50.0, 0.0, 0.0));
-    assert_eq!(s.level_exit(), Some("next.wld"));
-}
-
-#[test]
-fn a_spawn_inside_an_exit_does_not_end_the_level_until_the_player_leaves_and_returns() {
-    let mut s = session();
-    let start = s.scene().start().position;
-    chapter_info_with_exit_at(&mut s, 72, start, "next.wld");
-    s.respawn();
+    chapter_info_with_exit_at(&mut s, 70, start, "next.wld");
     for _ in 0..10 {
         s.update(&PlayInput::default(), DT);
     }
-    assert_eq!(
-        s.level_exit(),
-        None,
-        "spawned inside the exit: not armed yet"
-    );
     s.teleport(start + Vec3::new(50.0, 0.0, 0.0));
     s.update(&PlayInput::default(), DT);
-    assert_eq!(s.level_exit(), None, "outside it now, which arms it");
     s.teleport(start);
-    assert_eq!(
-        s.level_exit(),
-        Some("next.wld"),
-        "back inside: the level ends"
-    );
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.level_exit(), None);
 }
 
 #[test]

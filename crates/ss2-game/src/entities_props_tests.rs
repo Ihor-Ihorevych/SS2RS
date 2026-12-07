@@ -28,6 +28,7 @@ fn prop(id: u32, at: [f32; 3]) -> Record {
 
 fn data(health: i32, body: u32, substitute: Substitute) -> ModelDestruction {
     ModelDestruction {
+        breakable: true,
         min: Vec3::new(-1.0, 0.0, -1.0),
         max: Vec3::new(1.0, 2.0, 1.0),
         custom: Some(Custom {
@@ -361,7 +362,8 @@ fn a_script_destroys_one_phase_of_a_prop_and_an_argument_takes_them_all() {
         Some(BROKEN)
     );
     assert!(world.prop(ids[0]).unwrap().present());
-    world.prop_action(&ids[..1], "DestroyOnePhase", &[]);
+    // T09-027a: the name the scripts use.
+    world.prop_action(&ids[..1], "macDestroyOnePhase", &[]);
     assert!(!world.prop(ids[0]).unwrap().present());
     world.prop_action(&ids[1..], "DestroyOnePhase", &[MacroValue::Int(1)]);
     assert!(
