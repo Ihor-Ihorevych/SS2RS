@@ -264,6 +264,16 @@ impl PlayerWeapons {
         self.machine()?.charge_clock(&data.timing)
     }
 
+    /// [`WeaponMachine::spin_ratio`] of the held weapon, 0 without one.
+    #[must_use]
+    pub fn spin_ratio(&self, cache: &mut WeaponDataCache, vfs: &dyn Vfs) -> f32 {
+        let data = self.current().and_then(|w| cache.get(vfs, w));
+        match (self.machine(), data) {
+            (Some(machine), Some(data)) => machine.spin_ratio(&data.timing),
+            _ => 0.0,
+        }
+    }
+
     /// The held weapon's own machine, to read [`WeaponMachine::state`] from for display; `None`
     /// exactly when [`current`](Self::current) is `None`.
     #[must_use]

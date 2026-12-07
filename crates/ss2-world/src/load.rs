@@ -1306,7 +1306,7 @@ impl Loader<'_> {
         let joint = skeleton
             .index_of_name(bone)
             .ok_or_else(|| format!("no bone `{bone}`"))?;
-        let materials = self.surface_materials(name, model, lod, embedded);
+        let materials = self.surface_materials(name, model, 0, lod, embedded);
         let (parts, _, _) = skin::skinned_parts(&lod.surfaces, &skeleton, idents, None, |i| {
             self.material(materials[i].as_ref())
         });
@@ -1382,7 +1382,7 @@ impl Loader<'_> {
             .iter()
             .find(|l| l.is_for_pc())
             .ok_or("no level of detail is for the PC")?;
-        let materials = self.surface_materials(name, model, lod, embedded);
+        let materials = self.surface_materials(name, model, 0, lod, embedded);
         let lightmap_choice = (lit > 0).then(|| {
             let uv_ids: Vec<Vec<u32>> = materials
                 .iter()
@@ -1517,11 +1517,23 @@ impl Loader<'_> {
             ));
             return None;
         }
-        let materials = self.surface_materials(name, model, lod, embedded);
-        let (parts, left_out, dropped) =
+        let materials = self.surface_materials(name, model, 0, lod, embedded);
+        let (mut parts, mut left_out, mut dropped) =
             skin::skinned_parts(&lod.surfaces, &skeleton, idents, lightmap_stream, |i| {
                 self.material(materials[i].as_ref())
             });
+        // Further mesh instances are drawn with the first, on the same skeleton: the hand of a
+        // weapon's view model.
+        for instance in 1..model.meshes.len() {
+            match self.further_instance(name, model, instance, &skeleton, idents) {
+                Ok((more, more_left_out, more_dropped)) => {
+                    parts.extend(more);
+                    left_out.extend(more_left_out);
+                    dropped += more_dropped;
+                }
+                Err(why) => self.skip(format!("model `{name}`: mesh {instance}: {why}")),
+            }
+        }
         for e in left_out {
             self.skip(format!("model `{name}`: an animated part is left out: {e}"));
         }
@@ -1549,7 +1561,58 @@ impl Loader<'_> {
         })
     }
 
-    /// The material of each surface of `lod`, a LOD of `model`'s first mesh instance, in the order
+    /// The animated parts of `model`'s mesh instance `instance` (not the first), what of it is
+    /// left out and the bone weights dropped. `idents` are the first instance's.
+    fn further_instance(
+        &mut self,
+        name: &str,
+        model: &Model,
+        instance: usize,
+        skeleton: &SkeletonData,
+        idents: &[String],
+    ) -> std::result::Result<(Vec<crate::scene::SkinnedPart>, Vec<String>, usize), String> {
+        let read;
+        let (mesh, idents, presets): (&Mesh, &[String], &[Material]) = match &model.meshes[instance]
+        {
+            MeshSource::External(raw) => {
+                let bmf = VfsPath::new(raw).map_err(|e| format!("`{raw}`: {e}"))?;
+                let bytes = self
+                    .vfs
+                    .read(&bmf)
+                    .map_err(|e| format!("`{}`: {e}", bmf.as_str()))?;
+                read = read_bmf(&bytes).map_err(|e| format!("`{}`: {e}", bmf.as_str()))?;
+                (&read.0, &read.3, &read.1)
+            }
+            // Names of an embedded mesh are the model file's, known only if the first one is
+            // embedded too (no retail model mixes them).
+            MeshSource::Embedded(mesh) if matches!(model.mesh(), MeshSource::Embedded(_)) => {
+                (mesh, idents, &model.materials)
+            }
+            MeshSource::Embedded(_) => return Err("embedded after an external one".to_string()),
+            MeshSource::None => return Ok(Default::default()),
+        };
+        let lod = mesh
+            .lods
+            .iter()
+            .find(|l| l.is_for_pc())
+            .ok_or("no level of detail is for the PC")?;
+        let lookup = |id: u32| {
+            presets
+                .binary_search_by_key(&id, |m| m.id)
+                .ok()
+                .map(|i| &presets[i])
+        };
+        let materials = self.surface_materials(name, model, instance, lod, &lookup);
+        Ok(skin::skinned_parts(
+            &lod.surfaces,
+            skeleton,
+            idents,
+            None,
+            |i| self.material(materials[i].as_ref()),
+        ))
+    }
+
+    /// The material of each surface of `lod`, a LOD of `model`'s mesh instance `instance`, in the order
     /// of [`Model::surface_material`]: the surface's own, else the model's mesh modifier for its
     /// name and LOD, else its master surface's (module docs, "Materials"). `embedded` finds the
     /// presets stored with the mesh; a modifier's embedded preset is the model's.
@@ -1557,12 +1620,13 @@ impl Loader<'_> {
         &mut self,
         name: &str,
         model: &Model,
+        instance: usize,
         lod: &Lod,
         embedded: &dyn Fn(u32) -> Option<&'m Material>,
     ) -> Vec<Option<Material>> {
         let mut materials = Vec::with_capacity(lod.surfaces.len());
         for i in 0..lod.surfaces.len() {
-            materials.push(match model.surface_material(0, lod, i) {
+            materials.push(match model.surface_material(instance, lod, i) {
                 SurfaceMaterial::None => None,
                 SurfaceMaterial::Mesh(MaterialRef::Embedded(id)) => embedded(*id).cloned(),
                 SurfaceMaterial::Model(MaterialRef::Embedded(id)) => model.material(*id).cloned(),

@@ -37,6 +37,11 @@
 //! adds [`ss2_game::player_view::PlayerView::weapon_offset`] (scaled by this weapon's own `bwrp_fBobbingMul`,
 //! [`WeaponView::bobbing_mul`]) to the static placement, in the weapon's own local frame.
 //!
+//! **What it plays** (T09-155, [`WeaponViewModel::set_state`]): its idle loop; `Activate` as it comes up and
+//! the same backwards as it goes down; `Boring...` and `Reload` in those states; `Fire...` for a shot. The
+//! saw's blades and the minigun's and beam gun's barrels turn with the spin-up. A weapon's hand is a further
+//! mesh of the same model and is drawn with it.
+//!
 //! **Charging** (T09-187): while the zap gun, the grenade launcher or the cannon charges, its model shakes and
 //! is drawn back, and comes forward again in the recoil (`docs/re/weapon-view.md` section 2,
 //! [`ss2_game::player_view::charge_recoil_offset`], [`WeaponViewModel::set_charge`]).
@@ -44,9 +49,11 @@
 use ss2_core::math::{Mat4, Quat, Vec2, Vec3};
 use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_format_mdl::SlotParent;
+use ss2_game::beam_gun::BEAM_GUN;
+use ss2_game::circular_saw::CIRCULAR_SAW;
 use ss2_game::player_view::{ChargeRecoilParams, PlayerView, charge_recoil_offset};
 use ss2_game::weapon_data::{nth_member, weapon_paths};
-use ss2_game::weapon_state::ChargeClock;
+use ss2_game::weapon_state::{ChargeClock, WeaponState};
 use ss2_game::weapon_switch::SwitchRequest;
 use ss2_platform_api::KeyCode;
 use ss2_render::{Renderer, SkinnedDraw, SkinnedMeshHandle, TextureHandle, ViewModel};
@@ -64,6 +71,9 @@ use crate::muzzle::{ShotSlot, ViewModelSlots, WeaponShots};
 /// weapons (`docs/re/weapon-pickups.md` section 2: circular saw, zap gun, Colt) and the only one of the three
 /// that is a plain, one-handed, never-charging model.
 pub(crate) const DEFAULT_WEAPON: u16 = 12;
+
+/// The minigun's weapon number.
+const MINIGUN: u16 = 5;
 
 /// The weapon switch `key` asks for with the original's default bindings (T09-185): `1` to `9` are the
 /// weapon slots (`ss2_game::weapon_slots::WEAPON_SLOTS`), `B` the next weapon and `V` the previous one;
@@ -113,6 +123,8 @@ struct WeaponView {
     /// `bwrp_fBobbingMul` (`docs/re/weapon-view.md` section 1): this weapon's own walk-bob scale, T09-008.
     bobbing_mul: f32,
     near: f32,
+    /// `bwp_fSpinSpeed`, degrees per second.
+    spin_speed_deg: f32,
     /// `bwp_fOffsetX`, `bwp_fOffsetY`, `bwp_fFrequencyX`, `bwp_fFrequencyY`, `bwp_fOffsetZ`,
     /// `bwp_fOffsetZExponent` and `bwp_fChargingTime`: read by the charging weapons only.
     charge: ChargeNumbers,
@@ -218,6 +230,7 @@ fn read_weapon_view(vfs: &dyn Vfs, index: u16) -> Result<(String, WeaponView), S
     Ok((
         model,
         WeaponView {
+            spin_speed_deg: num(20),
             charge,
             position,
             heading_pitch_deg: (angle.x, angle.y),
@@ -242,11 +255,56 @@ pub(crate) struct WeaponViewModel {
     /// fallback convention), with its own length; `None` when the model names none (module docs:
     /// [`note_fired`](WeaponViewModel::note_fired) is then a no-op and [`pose`] always shows the
     /// idle pose).
-    fire: Option<(u32, f32)>,
+    fire: Option<u32>,
     /// What a shot shows at the muzzle (T04-050, [`crate::muzzle`]).
     shots: WeaponShots,
     /// How far the charge has moved the model ([`WeaponViewModel::set_charge`]).
     displacement: Vec3,
+    /// The weapon's state when last told ([`WeaponViewModel::set_state`]).
+    state: Option<WeaponState>,
+    /// `player` runs from its end to its start (the put-down).
+    backwards: bool,
+    spin: Spin,
+}
+
+/// The turning parts of a spinning weapon.
+#[derive(Default)]
+struct Spin {
+    /// Each part's bone and how many times as fast as the first it turns.
+    bones: Vec<(usize, f32)>,
+    /// Full speed, radians per second (`bwp_fSpinSpeed`).
+    speed: f32,
+    angle: f32,
+    /// When the angle was last moved on.
+    time: f32,
+}
+
+impl Spin {
+    /// `ratio` of full speed at `time`. At full speed the original gives the part a new random angle
+    /// every step.
+    fn turn(&mut self, ratio: f32, time: f32) {
+        let dt = (time - self.time).clamp(0.0, 0.1);
+        self.time = time;
+        if self.bones.is_empty() || dt == 0.0 {
+            return;
+        }
+        self.angle = if ratio >= 1.0 {
+            // The fraction of a large multiple of the time: no state, a different angle each frame.
+            (time * 7919.0).fract() * std::f32::consts::TAU
+        } else {
+            (self.angle + ratio.max(0.0) * self.speed * dt) % std::f32::consts::TAU
+        };
+    }
+}
+
+/// The bones of weapon `index`'s turning parts and their speeds (`CreatePartMover`).
+fn spinning_bones(index: u16) -> &'static [(&'static str, f32)] {
+    match index {
+        CIRCULAR_SAW => &[("Blades", 1.0)],
+        MINIGUN => &[("Barrels", 1.0), ("BarrelsSmall", 3.0)],
+        BEAM_GUN => &[("Barrels", 1.0)],
+        _ => &[],
+    }
 }
 
 /// A view model as it is posed this frame: what the muzzle's effects read of it.
@@ -276,7 +334,7 @@ impl ViewModelSlots for Posed<'_> {
             SlotParent::Origin => return Some(weapon * offset),
             SlotParent::Missing => return None,
         };
-        let palette = upload.skinned.palette_of(&upload.player_at(time), time);
+        let palette = upload.palette(time);
         attachment_transform(weapon, &palette, bone, offset)
     }
 }
@@ -288,20 +346,75 @@ impl WeaponViewModel {
         &self.shots
     }
 
-    /// The animation player in force at `time`: the shot's "Fire" while it runs, else the idle one.
+    /// The animation player in force at `time`: what was started while it runs, else the idle one.
     fn player_at(&self, time: f32) -> AnimationPlayer {
-        let fire_finished = match self.fire {
-            Some((animation, duration)) => {
-                self.player.mode == PlayMode::Once
-                    && self.player.animation == animation
-                    && time - self.player.start >= duration
-            }
-            None => false,
-        };
-        if fire_finished {
+        let finished = !self.backwards
+            && self.player.mode == PlayMode::Once
+            && self
+                .skinned
+                .animations
+                .get(self.player.animation as usize)
+                .is_some_and(|a| time - self.player.start >= a.duration);
+        if finished {
             self.skinned.default_player()
         } else {
             self.player
+        }
+    }
+
+    /// The bone palette at `time`, the turning parts where they have got to.
+    fn palette(&self, time: f32) -> Vec<Mat4> {
+        let skeleton = &self.skinned.skeleton;
+        let player = self.player_at(time);
+        let mut local = match self.skinned.animations.get(player.animation as usize) {
+            Some(a) if self.backwards => {
+                a.local_pose_once(skeleton, a.duration - (time - player.start))
+            }
+            Some(a) if player.mode == PlayMode::Once => {
+                a.local_pose_once(skeleton, time - player.start)
+            }
+            Some(a) => a.local_pose(skeleton, time - player.start),
+            None => skeleton.rest_pose(),
+        };
+        for &(bone, factor) in &self.spin.bones {
+            if let Some(part) = local.get_mut(bone) {
+                part.rotation *= Quat::from_rotation_z(self.spin.angle * factor);
+            }
+        }
+        skeleton.model_transforms(&local).unwrap_or_default()
+    }
+
+    /// The animation whose name starts with `prefix`.
+    fn animation(&self, prefix: &str) -> Option<u32> {
+        let found = self.skinned.animations.iter().position(|a| {
+            a.name
+                .get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        })?;
+        u32::try_from(found).ok()
+    }
+
+    /// The held weapon's machine is in `state`, its spinning part at `spin` of full speed (call every frame
+    /// before posing).
+    pub(crate) fn set_state(&mut self, state: WeaponState, spin: f32, time: f32) {
+        self.spin.turn(spin, time);
+        if self.state == Some(state) {
+            return;
+        }
+        self.state = Some(state);
+        let once = match state {
+            WeaponState::BringingUp | WeaponState::PuttingDown => self.animation("Activate"),
+            WeaponState::Boring => self.animation("Boring"),
+            WeaponState::Reload => self.animation("Reload"),
+            _ => None,
+        };
+        if let Some(animation) = once {
+            self.player = AnimationPlayer::once(animation, time);
+            self.backwards = state == WeaponState::PuttingDown;
+        } else if self.backwards || matches!(state, WeaponState::Charging | WeaponState::SpinFiring)
+        {
+            self.player = self.skinned.default_player();
+            self.backwards = false;
         }
     }
 
@@ -313,8 +426,9 @@ impl WeaponViewModel {
     /// A shot just fired (T09-036, `ss2_game::weapon_state::WeaponEvent::Fired`): start this
     /// weapon's own "Fire" animation playing once from `time`, if it has one.
     pub(crate) fn note_fired(&mut self, time: f32) {
-        if let Some((animation, _)) = self.fire {
+        if let Some(animation) = self.fire {
             self.player = AnimationPlayer::once(animation, time);
+            self.backwards = false;
         }
     }
 }
@@ -395,9 +509,9 @@ pub(crate) fn load_weapon_viewmodel(
         .iter()
         .enumerate()
         .find(|(_, a)| a.name.to_ascii_lowercase().starts_with("fire"))
-        .map(|(i, a)| (i as u32, a.duration));
+        .map(|(i, _)| i as u32);
     let shots = fire
-        .and_then(|(i, _)| skinned.animations.get(i as usize))
+        .and_then(|i| skinned.animations.get(i as usize))
         .map(|a| crate::muzzle::weapon_shots(vfs, &model_path, &a.name))
         .transpose()
         .unwrap_or_else(|e| {
@@ -408,7 +522,24 @@ pub(crate) fn load_weapon_viewmodel(
     for what in &shots.missing {
         tracing::warn!(weapon = index, what, "muzzle effect not found");
     }
+    let names: Vec<&str> = (0..skinned.skeleton.bones().len())
+        .map(|i| skinned.skeleton.bone_name(i).unwrap_or_default())
+        .collect();
+    let spin = Spin {
+        bones: spinning_bones(index)
+            .iter()
+            .filter_map(|&(name, factor)| {
+                let bone = names.iter().position(|n| n.eq_ignore_ascii_case(name))?;
+                Some((bone, factor))
+            })
+            .collect(),
+        speed: view.spin_speed_deg.to_radians(),
+        ..Spin::default()
+    };
     Some(WeaponViewModel {
+        state: None,
+        backwards: false,
+        spin,
         shots,
         skinned,
         meshes,
@@ -429,8 +560,7 @@ pub(crate) fn load_weapon_viewmodel(
 /// [`ss2_game::player_view::PlayerView::weapon_offset`], scaled by this weapon's own
 /// `bwrp_fBobbingMul`), and its [`ViewModel`] numbers, for [`Renderer::set_viewmodel`].
 pub(crate) fn pose(upload: &WeaponViewModel, time: f32, view: &PlayerView) -> ViewModel {
-    let player = upload.player_at(time);
-    let palette = upload.skinned.palette_of(&player, time);
+    let palette = upload.palette(time);
     let transform = upload
         .view
         .transform(view.weapon_offset(upload.view.bobbing_mul) + upload.displacement);
@@ -697,5 +827,22 @@ mod tests {
         }));
         assert!((held.z - 0.095).abs() < 1e-3, "{held}");
         assert_eq!(charge.displacement(None), Vec3::ZERO);
+    }
+
+    /// The weapons whose hand is a further mesh of their model (data-gated): all of it is built,
+    /// on the weapon's skeleton, with nothing left out.
+    #[test]
+    fn the_retail_view_models_have_their_hands() {
+        let dir = ss2_testkit::require_game_data!();
+        let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+        // The weapon and the parts of its first mesh alone.
+        for (index, first_mesh_parts) in [(1, 5), (4, 5), (9, 4), (11, 4), (12, 3)] {
+            let (path, _) = read_weapon_view(&vfs, index).expect("the weapon's files");
+            let path = VfsPath::new(&path).unwrap();
+            let built = load_standalone_model(&vfs, &path, &LoadOptions::default()).unwrap();
+            let parts = built.skinned.expect("animated").parts.len();
+            println!("weapon {index}: {parts} parts, {:?}", built.skipped);
+            assert!(parts > first_mesh_parts, "weapon {index}: {parts}");
+        }
     }
 }
