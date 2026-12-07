@@ -170,6 +170,11 @@ pub trait MacroHost {
     fn advance(&mut self, _tick: u64) -> Vec<EntityId> {
         Vec::new()
     }
+    /// Whether `object` has raised `event` and cannot raise it again (T09-181: a one-shot
+    /// detector that has reported and was not recharged).
+    fn never_raises_again(&mut self, _object: EntityId, _event: &str) -> bool {
+        false
+    }
 }
 
 /// Where a thread's code starts: a function body or one of its handlers.
@@ -233,6 +238,8 @@ struct Arm {
     /// `event all(…)`: for each listed event, the objects that have raised it.
     seen: Vec<Vec<EntityId>>,
     children: Vec<Arm>,
+    /// The condition of a `Wait` statement, not of a handler.
+    in_wait: bool,
 }
 
 impl Arm {
@@ -255,6 +262,7 @@ impl Arm {
             phase: false,
             seen,
             children,
+            in_wait: false,
         }
     }
 }
@@ -745,10 +753,21 @@ impl MacroRuntime {
                 }
                 // T09-027a: `event all(Group.Event)` waits for every member of the group, not for
                 // the first one (`1_1_jungle`'s dropship fight lists its three spawners this way).
-                for (i, (obj, _)) in events.iter().enumerate() {
+                //
+                // T09-181, a deliberate departure: the original hears only what is raised after
+                // the wait began, so `1_5_mdigbo_citysuburbs` is stuck for good when the player
+                // crosses the last detector before the first Neanderthal of the final fight
+                // dies. A `Wait` therefore does not wait for what can never come again.
+                for (i, (obj, event)) in events.iter().enumerate() {
                     let members = self.eval(obj, instance, host).entities();
+                    let mut over = Vec::new();
+                    if arm.in_wait {
+                        over.clone_from(&members);
+                        over.retain(|&m| host.never_raises_again(m, event));
+                    }
                     let done = arm.seen.get(i).is_some_and(|seen| {
-                        !seen.is_empty() && members.iter().all(|m| seen.contains(m))
+                        !(seen.is_empty() && over.is_empty())
+                            && members.iter().all(|m| seen.contains(m) || over.contains(m))
                     });
                     if !done {
                         return false;
@@ -1046,7 +1065,8 @@ impl MacroRuntime {
                         return;
                     }
                     other => {
-                        let arm = Arm::new(other, self.tick);
+                        let mut arm = Arm::new(other, self.tick);
+                        arm.in_wait = true;
                         if let Some(t) = self.threads.get_mut(&id) {
                             t.state = ThreadState::Waiting(other.clone(), arm);
                         }
