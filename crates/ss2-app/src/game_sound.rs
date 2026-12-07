@@ -44,6 +44,7 @@ use ss2_vfs::Vfs;
 
 use crate::enemy_sound::EnemyAudio;
 use crate::model_sounds::{Alternative, fire_cues};
+use crate::player_sound::PlayerAudio;
 use crate::weapon_loops::{BeamAudio, ChargeAudio, ContactAudio, SawAudio};
 use crate::world_sound::FightAudio;
 
@@ -574,6 +575,8 @@ pub(crate) struct LevelAudio {
     enemies: EnemyAudio,
     /// Projectiles, bursts, pellet hits and breakage (T06-030, `crate::world_sound`).
     fight: FightAudio,
+    /// The player's own voice, footsteps and pickups (T06-030, `crate::player_sound`).
+    player: PlayerAudio,
 }
 
 impl LevelAudio {
@@ -702,6 +705,8 @@ impl AppAudio {
             ContactAudio::new(ss2_world::collision::physical_materials(session.scene()));
         let mut enemies = EnemyAudio::new();
         let mut fight = FightAudio::new(ss2_world::collision::physical_materials(session.scene()));
+        let mut player =
+            PlayerAudio::new(ss2_world::collision::physical_materials(session.scene()));
         let level = match &mut self.audio {
             Some(audio) => {
                 audio.end_level(Duration::ZERO);
@@ -724,6 +729,11 @@ impl AppAudio {
                         .alive_props()
                         .filter_map(|p| p.model_path.clone());
                     fight.prepare_breakables(audio, vfs, breakables);
+                    let items = session
+                        .gameplay()
+                        .alive_items()
+                        .filter_map(|i| i.model_path.clone());
+                    player.prepare(audio, vfs, items);
                 }
                 let loaded = audio.wait_loaded(LEVEL_LOAD_WAIT);
                 let stats = audio.bank().stats();
@@ -748,6 +758,7 @@ impl AppAudio {
             contacts,
             enemies,
             fight,
+            player,
         };
         // A level that starts with the saw in hand has its engine running.
         if let (Some(vfs), Some(to)) = (vfs, weapon) {
@@ -827,6 +838,7 @@ impl AppAudio {
             }
             sounds.enemies.sync(audio, vfs, session.gameplay());
             sounds.fight.world(audio, vfs, &broke);
+            sounds.player.world(audio, vfs, &broke);
         }
     }
 

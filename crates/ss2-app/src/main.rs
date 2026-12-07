@@ -31,6 +31,7 @@ mod muzzle;
 mod particles_view;
 mod play;
 mod play_input;
+mod player_sound;
 mod profiling;
 mod projectile_render;
 mod puppet_render;

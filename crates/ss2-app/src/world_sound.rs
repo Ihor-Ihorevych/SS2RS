@@ -284,6 +284,9 @@ impl FightAudio {
                 WorldSound::Broke { model, position } => {
                     self.broke(audio, vfs, model, *position);
                 }
+                WorldSound::PickedUp { .. }
+                | WorldSound::Player { .. }
+                | WorldSound::Step { .. } => {}
             }
         }
     }

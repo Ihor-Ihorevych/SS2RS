@@ -3935,7 +3935,12 @@ impl GameplayWorld {
         }
     }
 
-    /// What broke and so on since the last call (T06-030), for the app to play.
+    /// Something to hear (T06-030), for the app to play.
+    pub(crate) fn queue_world_sound(&mut self, event: crate::world_sounds::WorldSound) {
+        self.sounds.push(event);
+    }
+
+    /// What broke, was picked up and so on since the last call (`crate::world_sounds`).
     pub fn take_world_sounds(&mut self) -> Vec<crate::world_sounds::WorldSound> {
         self.sounds.take()
     }
@@ -4129,7 +4134,11 @@ impl GameplayWorld {
         }
         if !granted.is_empty() {
             for id in &granted {
-                self.items.remove(id);
+                // T06-030: the item's own pickup sound.
+                if let Some(model) = self.items.remove(id).and_then(|i| i.model_path) {
+                    self.sounds
+                        .push(crate::world_sounds::WorldSound::PickedUp { model });
+                }
                 self.refused_items.remove(id);
                 // T09-083: an item a spawner made counts as picked for it and its scripts.
                 self.credit_spawnee_pick(*id);

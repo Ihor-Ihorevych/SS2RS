@@ -1,5 +1,6 @@
 //! Headless tests of the play session on the procedural test room.
 
+use crate::world_sounds::WorldSound;
 use std::sync::Arc;
 
 use super::*;
@@ -128,6 +129,13 @@ fn jumping_leaves_the_ground_and_lands() {
     assert!(!s.grounded() && s.feet().y > 0.3);
     run(&mut s, &PlayInput::default(), 1.5);
     assert!(s.grounded());
+    // T06-030: the jump, the landing and (walking on) the footsteps are there to be heard.
+    run(&mut s, &forward(), 1.0);
+    let heard = s.gameplay_mut().take_world_sounds();
+    for event in ["Jump", "Land"] {
+        assert!(heard.contains(&WorldSound::Player { event }), "{event}");
+    }
+    assert!(heard.iter().any(|e| matches!(e, WorldSound::Step { .. })));
 }
 
 #[test]

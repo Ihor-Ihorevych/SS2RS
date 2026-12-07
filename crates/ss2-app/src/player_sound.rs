@@ -1,0 +1,130 @@
+//! The player's own sounds (roadmap T06-030): its voice and its footsteps, and what an item
+//! sounds like when it is taken.
+//!
+//! * **Voice**: events of the player model's sound scheme (`ss2_game::world_sounds::PlayerVoice`
+//!   says when), not placed: the player is the listener.
+//! * **Pickup**: `Pickup` of the item model's sound scheme, not placed.
+//! * **Footsteps**: `Step` of the sound scheme of the material underfoot, at the feet. How often
+//!   is the walker's own stride, not the original's animation events (**stand-in**).
+//!
+//! Presentation only.
+
+use std::collections::BTreeSet;
+
+use ss2_audio_api::{Audio, Priority};
+use ss2_game::combat_fx::{Surface, SurfaceImpact};
+use ss2_game::weapon_contact::WeaponContact;
+use ss2_game::world_sounds::WorldSound;
+use ss2_vfs::Vfs;
+
+use crate::game_sound::SoundRng;
+use crate::weapon_loops::ContactAudio;
+use crate::world_sound::{SchemeBook, Voices, choose};
+
+/// The player's model; its sound scheme holds the voice.
+const PLAYER_MODEL: &str = "Content/SeriousSam2/Models/Player/SeriousSam/SeriousSam.mdl";
+/// The events asked of the bank when a level starts.
+const VOICE_EVENTS: [&str; 6] = [
+    "Jump",
+    "Land",
+    "WoundWeak",
+    "WoundMedium",
+    "WoundStrong",
+    "Death",
+];
+/// The event of an item model's scheme played as it is taken.
+const PICKUP_EVENT: &str = "Pickup";
+/// The event of a material's scheme played for a footstep.
+const STEP_EVENT: &str = "Step";
+/// `psr_fStepHotSpot` and `psr_fStepFallOff` of the global parameters' puppet sound ranges.
+const STEP_RANGE: (f32, f32) = (1.0, 25.0);
+
+/// The player's sounds of the level being played.
+pub(crate) struct PlayerAudio {
+    book: SchemeBook,
+    steps: ContactAudio,
+    voice: Voices,
+    pickups: Voices,
+    rng: SoundRng,
+}
+
+impl PlayerAudio {
+    /// For a level whose static materials are `materials`.
+    pub(crate) fn new(materials: Vec<String>) -> Self {
+        Self {
+            book: SchemeBook::default(),
+            steps: ContactAudio::with_range(materials, STEP_RANGE),
+            voice: Voices::new(2),
+            pickups: Voices::new(4),
+            rng: SoundRng::new(0x9A7_0030),
+        }
+    }
+
+    /// Ask the bank for the voice, the level's footsteps and what its items (`items`: their
+    /// models) sound like.
+    pub(crate) fn prepare(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        items: impl IntoIterator<Item = String>,
+    ) {
+        for event in VOICE_EVENTS {
+            self.book.choices(audio, vfs, PLAYER_MODEL, event);
+        }
+        for model in items.into_iter().collect::<BTreeSet<_>>() {
+            self.book.choices(audio, vfs, &model, PICKUP_EVENT);
+        }
+        self.steps.prepare(audio, vfs, STEP_EVENT);
+    }
+
+    /// Play what of `events` is the player's.
+    pub(crate) fn world(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, events: &[WorldSound]) {
+        for event in events {
+            match event {
+                WorldSound::Player { event } => {
+                    let choices = self.book.choices(audio, vfs, PLAYER_MODEL, event);
+                    if let Some((sound, params)) = choose(choices, &mut self.rng) {
+                        self.voice
+                            .play(audio, sound, &params.with_priority(Priority::HIGH));
+                    }
+                }
+                WorldSound::PickedUp { model } => {
+                    let choices = self.book.choices(audio, vfs, model, PICKUP_EVENT);
+                    if let Some((sound, params)) = choose(choices, &mut self.rng) {
+                        self.pickups.play(audio, sound, &params);
+                    }
+                }
+                WorldSound::Step { material, position } => {
+                    self.steps.play(
+                        audio,
+                        vfs,
+                        &WeaponContact {
+                            event: STEP_EVENT,
+                            impact: SurfaceImpact {
+                                surface: Surface::World(*material),
+                                point: *position,
+                                normal: ss2_core::math::Vec3::Y,
+                                direction: ss2_core::math::Vec3::NEG_Y,
+                            },
+                        },
+                    );
+                }
+                WorldSound::Broke { .. } => {}
+            }
+        }
+    }
+
+    /// Voice, pickup and footstep sounds playing now.
+    #[cfg(test)]
+    pub(crate) fn playing(&self, audio: &dyn Audio) -> [usize; 3] {
+        [
+            self.voice.playing(audio),
+            self.pickups.playing(audio),
+            self.steps.playing(audio),
+        ]
+    }
+}
+
+#[cfg(test)]
+#[path = "player_sound_tests.rs"]
+mod tests;
