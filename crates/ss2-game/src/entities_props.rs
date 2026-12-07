@@ -594,9 +594,10 @@ impl GameplayWorld {
     }
 
     /// `macDestroyOnePhase(everyPhase)` of a script on props and static models: `None` unless
-    /// every target is a prop or a static model whose break is known to leave nothing
-    /// ([`Self::set_static_break_vanishes`]). Such a static model is gone like a `Disappear`ed
-    /// one (`CStaticModelEntity::DestroyOnePhaseLoop`: with no model to put in its place the
+    /// every target is a prop or a static model whose break is known: it leaves nothing
+    /// ([`Self::set_static_break_vanishes`]) or a substitute
+    /// ([`Self::set_static_break_replaces`]; one phase only, the substitute does not break on).
+    /// One that leaves nothing is gone like a `Disappear`ed one (`CStaticModelEntity::DestroyOnePhaseLoop`: with no model to put in its place the
     /// entity disappears), e.g. the door in the monkey's mouth that closes `1_1_jungle`'s exit.
     pub(super) fn prop_action(
         &mut self,
@@ -606,17 +607,19 @@ impl GameplayWorld {
     ) -> Option<ActionOutcome> {
         // T09-027a: scripts spell it with the `mac` prefix.
         if !matches!(name, "macDestroyOnePhase" | "DestroyOnePhase")
-            || !targets
-                .iter()
-                .all(|t| self.props.contains_key(t) || self.flow.vanishing.contains(t))
+            || !targets.iter().all(|t| {
+                self.props.contains_key(t)
+                    || self.flow.vanishing.contains(t)
+                    || self.flow.replacing.contains(t)
+            })
         {
             return None;
         }
         let every_phase = args.first().is_some_and(MacroValue::truthy);
         for &t in targets {
             if !self.break_prop(t, every_phase)
-                && self.flow.vanishing.contains(&t)
-                && self.flow.hidden.insert(t)
+                && (self.flow.vanishing.contains(&t) && self.flow.hidden.insert(t)
+                    || self.flow.replacing.contains(&t) && self.flow.replaced.insert(t))
             {
                 self.raise_spawner_event("Destroyed", t);
             }

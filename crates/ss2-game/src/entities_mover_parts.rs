@@ -129,6 +129,8 @@ struct MoverPart {
     /// The boxes that stand for its collision mesh in the model's own space; empty when it does not
     /// collide (shared by every placement of a model).
     boxes: Arc<[Aabb]>,
+    /// The substitute of a broken model: there only once its entity has been broken.
+    after_break: bool,
 }
 
 /// What [`GameplayWorld`] keeps for the placements movers carry.
@@ -139,6 +141,16 @@ pub(super) struct MoverParts {
     /// The detached placements, in the order [`GameplayWorld::register_mover_parts`] got them: the
     /// scene's static ones, then its animated ones.
     parts: Vec<MoverPart>,
+}
+
+impl MoverParts {
+    /// Make part `index` the substitute of a broken model; `false` when there is no such part.
+    pub(super) fn set_after_break(&mut self, index: usize) -> bool {
+        self.parts
+            .get_mut(index)
+            .map(|p| p.after_break = true)
+            .is_some()
+    }
 }
 
 /// A rigid placement as a matrix.
@@ -202,6 +214,7 @@ impl GameplayWorld {
                 carried,
                 baked,
                 boxes,
+                after_break: false,
             });
         };
         for inst in &scene.movable.instances {
@@ -275,7 +288,7 @@ impl GameplayWorld {
             return Mat4::IDENTITY;
         };
         // A script made it disappear: it collapses to a point (nothing is drawn of it).
-        if part.entity.is_some_and(|e| self.flow.hidden.contains(&e)) {
+        if self.mover_part_gone(part) {
             return Mat4::from_scale(Vec3::ZERO);
         }
         let Some(carried) = part.carried else {
@@ -287,6 +300,14 @@ impl GameplayWorld {
         }
     }
 
+    /// Whether a part is not there now: its entity has disappeared, or it is the model that
+    /// has broken, or the substitute of one that has not.
+    fn mover_part_gone(&self, part: &MoverPart) -> bool {
+        part.entity.map_or(part.after_break, |e| {
+            self.flow.hidden.contains(&e) || self.flow.replaced.contains(&e) != part.after_break
+        })
+    }
+
     /// The boxes of every detached placement that collides, at its live placement (module docs, the
     /// labelled simplification), for [`Self::colliders`].
     pub(super) fn mover_part_colliders(&self) -> impl Iterator<Item = DynamicCollider> + '_ {
@@ -295,7 +316,7 @@ impl GameplayWorld {
             .iter()
             .enumerate()
             .filter(|(_, part)| !part.boxes.is_empty())
-            .filter(|(_, part)| !part.entity.is_some_and(|e| self.flow.hidden.contains(&e)))
+            .filter(|(_, part)| !self.mover_part_gone(part))
             .flat_map(|(index, part)| {
                 let matrix = self.mover_part_matrix(index);
                 part.boxes.iter().enumerate().map(move |(b, local)| {

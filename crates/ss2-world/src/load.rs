@@ -437,6 +437,67 @@ pub fn load_standalone_model(
     })
 }
 
+impl LevelScene {
+    /// Add the `.mdl` at `path`, with its collision, as one more movable static placement of
+    /// entity `entity` (its serial) at `transform`: what stands there once the model the level
+    /// places has broken (RFC 0013, amendment 13). It is drawn without a lightmap.
+    ///
+    /// # Errors
+    /// As [`load_standalone_model`].
+    pub fn add_movable_model(
+        &mut self,
+        vfs: &dyn Vfs,
+        path: &VfsPath,
+        options: &LoadOptions,
+        transform: Transform,
+        entity: u32,
+    ) -> Result<()> {
+        let mut loader = Loader {
+            vfs,
+            skipped: Vec::new(),
+            materials: Vec::new(),
+            material_ids: BTreeMap::new(),
+            texture_paths: Vec::new(),
+            texture_ids: BTreeMap::new(),
+            mtr_cache: BTreeMap::new(),
+            skeleton_cache: BTreeMap::new(),
+            anim_cache: BTreeMap::new(),
+            report: LightmapReport::default(),
+        };
+        let built = loader
+            .model(path, true, 0)
+            .map_err(|e| Error::invalid("substitute model", format!("{}: {e}", path.as_str())))?;
+        let paths = std::mem::take(&mut loader.texture_paths);
+        // The model's own tables go after the level's.
+        let index = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let (first_texture, first_material) =
+            (index(self.textures.len()), index(self.materials.len()));
+        for p in &paths {
+            let texture = loader.texture(p, options.max_texture_size);
+            self.textures.push(texture);
+        }
+        self.materials
+            .extend(loader.materials.drain(..).map(|mut m| {
+                m.base_texture = m.base_texture.map(|t| t + first_texture);
+                m
+            }));
+        let mut model = built.model;
+        for part in &mut model.parts {
+            part.material += first_material;
+        }
+        self.skipped.append(&mut loader.skipped);
+        self.movable.instances.push(Instance {
+            model: index(self.models.len()),
+            transform,
+            collidable: model.collision.is_some(),
+            lightmap: None,
+            entity: Some(entity),
+        });
+        self.models.push(model);
+        Ok(())
+    }
+}
+
 /// The model at `path` built static as [`load_standalone_model`] builds it, with the triangles that the
 /// bone named `bone` of its skeleton moves parted from the rest (T09-145: a model whose parts a
 /// mechanism moves apart, like a hanging platform's slab and its bracket). The returned model holds
