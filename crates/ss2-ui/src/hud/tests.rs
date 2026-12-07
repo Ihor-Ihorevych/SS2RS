@@ -814,3 +814,74 @@ fn reset_forgets_lines_flashes_and_shakes() {
     assert_eq!(count_of(&frame, HudImage::MessageFont), 0);
     assert_eq!(count_of(&frame, HudImage::DamageFlat), 0);
 }
+
+// ---- the weapon list ------------------------------------------------------------------------------------
+
+#[test]
+fn the_weapon_list_has_a_numbered_column_per_key_and_a_frame_per_owned_weapon() {
+    let mut columns = [[None; 2]; WEAPON_COLUMNS];
+    let weapon = |weapon, usable, ammo| {
+        Some(ListedWeapon {
+            weapon,
+            usable,
+            ammo,
+        })
+    };
+    columns[1] = [weapon(1, true, None), weapon(12, true, None)];
+    columns[2] = [weapon(2, false, Some(0.0)), None];
+    let state = HudState {
+        weapons: Some(WeaponListShown {
+            columns,
+            selected: 12,
+            pressed: Some(2),
+        }),
+        ..HudState::default()
+    };
+    let frame = draw(&Hud::new(), (640, 480), &state);
+    // Nine number strips (two ends each) and three weapon frames.
+    assert_eq!(count_of(&frame, HudImage::WeaponNumberTile), 9);
+    assert_eq!(count_of(&frame, HudImage::WeaponNumberCorner), 18);
+    assert_eq!(count_of(&frame, HudImage::WeaponBarTile), 3);
+    assert_eq!(count_of(&frame, HudImage::WeaponNumberTileGlow), 1);
+    assert_eq!(count_of(&frame, HudImage::WeaponBarTileGlow), 1);
+    assert_eq!(count_of(&frame, HudImage::WeaponNoAmmo), 1);
+    assert_eq!(count_of(&frame, HudImage::WeaponQuantityFill), 0);
+    // The strips start at (40, 5) and step by 59; the second row of column 2 carries the glow.
+    let strips = images(&frame, HudImage::WeaponNumberTile);
+    assert!((strips[1].x - strips[0].x - 59.0).abs() < 0.01);
+    let glow = images(&frame, HudImage::WeaponBarTileGlow)[0];
+    let frames = images(&frame, HudImage::WeaponBarTile);
+    assert!((glow.y + glow.h / 2.0 - (frames[1].y + frames[1].h / 2.0)).abs() < 0.01);
+    // The weapon that cannot fire is grey.
+    let grey = frame.cmds.iter().any(|c| {
+        matches!(c, HudCmd::Image { image: HudImage::WeaponIcon(2), tint, .. } if tint.0[0] < 0.6)
+    });
+    assert!(grey);
+    // Without the list nothing of it is drawn.
+    let bare = draw(&Hud::new(), (640, 480), &HudState::default());
+    assert_eq!(count_of(&bare, HudImage::WeaponNumberTile), 0);
+}
+
+#[test]
+fn the_weapon_list_stays_centred_and_unstretched_on_a_wide_screen() {
+    let state = HudState {
+        weapons: Some(WeaponListShown {
+            columns: [[None; 2]; WEAPON_COLUMNS],
+            selected: 0,
+            pressed: None,
+        }),
+        ..HudState::default()
+    };
+    let narrow = images(
+        &draw(&Hud::new(), (640, 480), &state),
+        HudImage::WeaponNumberTile,
+    );
+    let wide = images(
+        &draw(&Hud::new(), (960, 480), &state),
+        HudImage::WeaponNumberTile,
+    );
+    for (a, b) in narrow.iter().zip(&wide) {
+        assert!((b.x - a.x - 160.0).abs() < 0.01);
+        assert!((b.w - a.w).abs() < 0.01);
+    }
+}
