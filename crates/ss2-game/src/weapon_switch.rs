@@ -32,7 +32,7 @@
 
 use crate::weapon_data::{Inventory, WeaponDataCache, ammo_cap};
 use crate::weapon_slots::{SLOT_COUNT, SlotWeapon, WeaponSelection, slot_weapons};
-use crate::weapon_state::{WeaponEvent, WeaponMachine, WeaponState};
+use crate::weapon_state::{ChargeClock, WeaponEvent, WeaponMachine, WeaponState};
 use ss2_vfs::Vfs;
 
 /// Seconds the weapon list stays on screen after a change began (`hwlhep_fStayTime`).
@@ -255,6 +255,13 @@ impl PlayerWeapons {
     #[must_use]
     pub fn current(&self) -> Option<u16> {
         self.current
+    }
+
+    /// [`WeaponMachine::charge_clock`] of the held weapon.
+    #[must_use]
+    pub fn charge_clock(&self, cache: &mut WeaponDataCache, vfs: &dyn Vfs) -> Option<ChargeClock> {
+        let data = cache.get(vfs, self.current()?)?;
+        self.machine()?.charge_clock(&data.timing)
     }
 
     /// The held weapon's own machine, to read [`WeaponMachine::state`] from for display; `None`

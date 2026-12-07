@@ -191,6 +191,17 @@ pub struct WeaponTimingParams {
     pub beam: Option<BeamTiming>,
 }
 
+/// What [`WeaponMachine::charge_clock`] reads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChargeClock {
+    /// Seconds since the charge began (it runs on through the recoil).
+    pub since_start: f32,
+    /// The charge is building; `false` in the recoil after the shot.
+    pub charging: bool,
+    /// How long the recoil of the last shot lasts, seconds.
+    pub recoil_duration: f32,
+}
+
 /// `GetRecoilDuration` (`docs/re/weapon-timing.md` invariant 3): the recoil animation's own length
 /// whenever `min_recoil_duration` is at most 0 on a weapon that is not both charging and
 /// scalable; otherwise `lerp(min_recoil_duration, max_recoil_duration, fire_power)`, `fire_power`
@@ -314,7 +325,7 @@ pub struct WeaponMachine {
     shots_since_reload: u32,
     /// `en_fLastFirePower`.
     last_fire_power: f32,
-    /// Set while [`WeaponState::Charging`], the `now` the charge began.
+    /// The `now` the last charge began. A shot does not reset it ([`Self::charge_clock`]).
     charge_start: Option<f64>,
     /// How far the spinning part has spun up, in seconds of spin-up (`en_fSpinningVelocityDeg`
     /// as a time: 0 at rest, `spin_up_time` at full speed).
@@ -353,6 +364,26 @@ impl WeaponMachine {
     /// The current state.
     pub fn state(&self) -> WeaponState {
         self.state
+    }
+
+    /// Where a charging weapon is in its charge or in the recoil after it, for the displacement
+    /// of its model ([`crate::player_view::charge_recoil_offset`]). `None` for any other weapon
+    /// and in any other state.
+    #[must_use]
+    pub fn charge_clock(&self, params: &WeaponTimingParams) -> Option<ChargeClock> {
+        let charging = match self.state {
+            WeaponState::Charging => true,
+            WeaponState::Recoil => false,
+            _ => return None,
+        };
+        if !params.charging_flag {
+            return None;
+        }
+        Some(ChargeClock {
+            since_start: (self.now - self.charge_start?) as f32,
+            charging,
+            recoil_duration: recoil_duration(params, self.last_fire_power),
+        })
     }
 
     /// Whether the beam is on.
@@ -443,7 +474,6 @@ impl WeaponMachine {
                     } else {
                         1.0
                     };
-                    self.charge_start = None;
                     self.scheduled_end = None;
                     self.do_firings_from_last_fire_time(charge, params, ammo, &mut events);
                 }
@@ -740,10 +770,11 @@ impl WeaponMachine {
                     self.transition(WeaponState::Idle, events);
                 }
             }
-            WeaponState::Idle
-            | WeaponState::SpinFiring
-            | WeaponState::Charging
-            | WeaponState::CantFire => {}
+            // The charge was held all the way (`OnChargingEnd`): it fires by itself.
+            WeaponState::Charging => {
+                self.do_firings_from_last_fire_time(1.0, params, ammo, events);
+            }
+            WeaponState::Idle | WeaponState::SpinFiring | WeaponState::CantFire => {}
         }
     }
 

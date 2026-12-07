@@ -296,6 +296,42 @@ fn grenade_launcher_test_vector_tapped_at_quarter_second() {
 }
 
 #[test]
+fn a_charge_held_past_its_time_fires_by_itself_at_full_power() {
+    // The zap gun's numbers: charge 0.8 s, auto-fire 0.3 s later, discrete power.
+    let p = WeaponTimingParams {
+        min_recoil_duration: 0.25,
+        max_recoil_duration: 0.5,
+        charging_flag: true,
+        discrete_power: true,
+        charging_time: 0.8,
+        charging_auto_fire_time: 0.3,
+        ..Default::default()
+    };
+    let mut w = WeaponMachine::new();
+    let mut ammo = UnlimitedAmmo;
+    w.step(0.001, true, &p, &mut ammo);
+    assert_eq!(fire_count(&w.step(1.09, true, &p, &mut ammo)), 0);
+    let clock = w.charge_clock(&p).expect("charging");
+    assert!(clock.charging && (clock.since_start - 1.09).abs() < 1e-3);
+
+    let events = w.step(0.02, true, &p, &mut ammo);
+    assert!(events.iter().any(
+        |e| matches!(e, WeaponEvent::Fired { count: 1, fire_power } if (*fire_power - 1.0).abs() < 1e-6)
+    ));
+    assert_eq!(w.state(), WeaponState::Recoil);
+    // The clock runs on from the start of the charge.
+    let clock = w.charge_clock(&p).expect("recoiling");
+    assert!(!clock.charging && clock.since_start > 1.1);
+    assert!((clock.recoil_duration - 0.5).abs() < 1e-6);
+
+    // Still held: the next charge begins when the recoil ends.
+    w.step(0.51, true, &p, &mut ammo);
+    w.step(0.001, true, &p, &mut ammo);
+    assert_eq!(w.state(), WeaponState::Charging);
+    assert!(w.charge_clock(&p).expect("charging again").since_start < 0.01);
+}
+
+#[test]
 fn colt_reloads_after_six_shots() {
     // weapon-runtime-behaviour.md section 2.1 / weapon-timing.md test vector 3.
     let p = WeaponTimingParams {

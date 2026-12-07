@@ -43,7 +43,7 @@ use ss2_vfs::Vfs;
 
 use crate::enemy_sound::EnemyAudio;
 use crate::model_sounds::{Alternative, fire_cues};
-use crate::weapon_loops::{BeamAudio, ContactAudio, SawAudio};
+use crate::weapon_loops::{BeamAudio, ChargeAudio, ContactAudio, SawAudio};
 
 /// How long a sound that is cut off by another on its source fades out.
 const CUT: Duration = Duration::from_millis(15);
@@ -540,6 +540,8 @@ pub(crate) struct LevelAudio {
     saw: SawAudio,
     /// The beam gun's start, loop and stop (T09-015h).
     beam: BeamAudio,
+    /// A weapon being charged (T09-187).
+    charge: ChargeAudio,
     /// What the touched surfaces sound like.
     contacts: ContactAudio,
     /// The sounds the enemies' behaviours make (T09-079, `crate::enemy_sound`).
@@ -667,6 +669,7 @@ impl AppAudio {
         let mut weapons = WeaponAudio::new();
         let mut saw = SawAudio::default();
         let mut beam = BeamAudio::default();
+        let mut charge = ChargeAudio::default();
         let mut contacts =
             ContactAudio::new(ss2_world::collision::physical_materials(session.scene()));
         let mut enemies = EnemyAudio::new();
@@ -682,6 +685,7 @@ impl AppAudio {
                     contacts.prepare(audio, vfs, SAW_EVENT);
                     beam.prepare(audio, vfs);
                     contacts.prepare(audio, vfs, BEAM_EVENT);
+                    charge.prepare(audio, vfs);
                 }
                 if let Some(vfs) = vfs {
                     enemies.prepare(audio, vfs, session.gameplay());
@@ -705,6 +709,7 @@ impl AppAudio {
             weapons,
             saw,
             beam,
+            charge,
             contacts,
             enemies,
         };
@@ -798,6 +803,7 @@ impl AppAudio {
         if let Some(audio) = &mut self.audio {
             sounds.saw.observe(audio, vfs, event);
             sounds.beam.observe(audio, vfs, event);
+            sounds.charge.observe(audio, vfs, event);
         }
     }
 
