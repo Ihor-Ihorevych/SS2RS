@@ -5041,25 +5041,23 @@ impl GameplayWorld {
                     )
                 };
                 let target = Vec3::new(from.x + steered.x, new_position.y, from.z + steered.z);
+                let barred = BarrierBody::puppet_sized(
+                    barrier_modes.mode_of(puppet.entity),
+                    hull.radius,
+                    hull.top,
+                );
                 let target = if free || barrier_set.is_empty() {
                     target
                 } else {
-                    barrier_set.constrain(
-                        from,
-                        target,
-                        &BarrierBody::puppet_sized(
-                            barrier_modes.mode_of(puppet.entity),
-                            hull.radius,
-                            hull.top,
-                        ),
-                    )
+                    barrier_set.constrain(from, target, &barred)
                 };
                 let target = if free {
                     target
                 } else {
                     crowd.constrain(key, &me, from, target)
                 };
-                let landed = puppet.ground.resolve_with(
+                let ceiling = target.y.max(from.y) + crate::hull::RIDE;
+                let mut landed = puppet.ground.resolve_with(
                     &ground_env,
                     &limits,
                     Some(crate::ground::Walls {
@@ -5070,6 +5068,11 @@ impl GameplayWorld {
                     target,
                     dt,
                 );
+                // A sloped field is a floor to those it stops: the neanderthals of `1_3_village`
+                // walk up the outside of the one around the village and drop over the fence.
+                if !free && let Some(top) = barrier_set.floor_under(landed, ceiling, &barred) {
+                    landed.y = landed.y.max(top);
+                }
                 crowd.moved(key, landed);
                 // Held: a wall, a body or a field cut the move to under half of what was wanted.
                 let want = Vec3::new(wanted.x, 0.0, wanted.z).length();

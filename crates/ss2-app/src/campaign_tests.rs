@@ -5,7 +5,8 @@
 //! What the player is given that a real one is not: **it cannot die** (health and armour are
 //! refilled every frame), **it teleports** between the places, and it carries **the minigun with
 //! its ammunition**. It never calls a script, a spawner or a door: progress is only ever made by
-//! standing somewhere, walking, picking up, using and shooting.
+//! standing somewhere, walking, picking up, using and shooting. `1_3_village` is played without
+//! the teleport.
 
 use super::*;
 use ss2_core::math::Vec3;
@@ -324,12 +325,80 @@ impl Driver {
         true
     }
 
+    /// Shoot the puppet `id` to death **without teleporting**: from where the player stands, and
+    /// while the shots do not land, from one place of `stands` after another (nearest to the
+    /// puppet first), walking there. `false` after `seconds`.
+    fn kill_on_foot(&mut self, id: EntityId, stands: &[Vec3], seconds: f32) -> bool {
+        let end = self.time() + seconds;
+        let mut next = 0;
+        self.arm();
+        loop {
+            // Shoot from here for as long as it hurts.
+            let mut health = f32::MAX;
+            let mut check = self.time() + 1.5;
+            let at = loop {
+                let Some((at, now)) = self
+                    .session()
+                    .gameplay()
+                    .puppet(id)
+                    .filter(|p| p.alive)
+                    .map(|p| (p.position, p.health))
+                else {
+                    self.set_firing(false);
+                    return true;
+                };
+                if self.time() >= check {
+                    if now >= health {
+                        break at;
+                    }
+                    health = now;
+                    check = self.time() + 1.5;
+                }
+                if health == f32::MAX {
+                    health = now;
+                }
+                self.playing_mut().session.look_at(at + Vec3::Y * 1.0);
+                self.set_firing(true);
+                if !self.frame() {
+                    return true;
+                }
+            };
+            self.set_firing(false);
+            if self.time() >= end {
+                return false;
+            }
+            let mut order = stands.to_vec();
+            order.sort_by(|a, b| a.distance(at).total_cmp(&b.distance(at)));
+            if !self.walk_to(order[next % order.len()], 1.0, 8.0) {
+                // Caught on a hut: back off it, to one side and then the other.
+                let side = if next % 2 == 0 {
+                    KeyCode::A
+                } else {
+                    KeyCode::D
+                };
+                for key in [KeyCode::S, side, KeyCode::Space] {
+                    self.key(key, true);
+                }
+                self.wait(1.5);
+                if self.playing().is_none() {
+                    return true;
+                }
+                for key in [KeyCode::S, side, KeyCode::Space] {
+                    self.key(key, false);
+                }
+            }
+            next += 1;
+        }
+    }
+
     /// The living puppets that fight against the player.
     fn enemies(&self) -> Vec<(EntityId, Vec3)> {
         self.session()
             .gameplay()
             .alive_puppets()
             .filter(|p| p.alignment == ss2_game::entities::Alignment::Evil && p.present())
+            // Nobody can shoot those a script has made invulnerable for now.
+            .filter(|p| !p.invulnerable)
             .map(|p| (p.entity, p.position))
             .collect()
     }
@@ -705,4 +774,102 @@ fn the_village_approach_is_played_from_its_start_into_the_village() {
     d.wait(3.0);
     let ahead = d.session().feet() + d.session().camera().forward() * 20.0;
     d.picture("1_3_a_start", ahead);
+}
+
+/// `1_3_village` from its start into `1_4` (T09-027c), **without a single teleport**: the whole
+/// level is one walled village that the player defends on foot.
+#[test]
+fn the_village_is_defended_on_foot_into_the_city_approach() {
+    let _ = ss2_testkit::require_game_data!();
+    let mut d = Driver::start("1_3_village").expect("game data");
+    d.wait(3.0);
+    assert!(d.seen("Started@Chapter001"));
+    let gate = Vec3::new(209.0, 9.0, -148.0);
+    d.picture("1_3_b_gate_shut", gate);
+
+    // The first enemy is made outside the fence and jumps over it (up the barrier field that
+    // keeps the player in).
+    let square = Vec3::new(210.0, 7.0, -186.0);
+    let inside = |d: &Driver| d.enemies().iter().any(|(_, at)| at.distance(square) < 50.0);
+    assert!(
+        d.run_until(25.0, inside),
+        "no enemy came over the fence; enemies: {:?}",
+        d.enemies()
+    );
+
+    // Places in the open to shoot from.
+    let stands = [
+        (209.0, -170.0),
+        (209.0, -200.0),
+        (193.0, -207.0),
+        (227.0, -207.0),
+        (227.0, -170.0),
+        (193.0, -170.0),
+        (209.0, -225.0),
+        (209.0, -156.0),
+        (180.0, -190.0),
+        (240.0, -190.0),
+    ]
+    .map(|(x, z)| Vec3::new(x, 7.0, z));
+    let mut missed = 0;
+    let mut broken_seen = false;
+    while d.playing().is_some() {
+        assert!(
+            d.time() < 600.0,
+            "the village is not defended; enemies: {:?}; last events: {:#?}",
+            d.enemies(),
+            d.recent(30)
+        );
+        if !broken_seen && d.seen("Doors_destroyed@Chapter001") {
+            broken_seen = true;
+            d.wait(3.0);
+            d.picture("1_3_c_gate_broken", gate);
+        }
+        let feet = d.session().feet();
+        let mut enemies = d.enemies();
+        enemies.sort_by(|a, b| a.1.distance(feet).total_cmp(&b.1.distance(feet)));
+        match enemies.get(missed % enemies.len().max(1)) {
+            Some(&(id, _)) => {
+                missed = if d.kill_on_foot(id, &stands, 30.0) {
+                    0
+                } else {
+                    missed + 1
+                };
+            }
+            None => d.wait(0.5),
+        }
+    }
+    assert!(broken_seen, "the albino never broke the gate");
+    assert!(d.seen("Finished@Chapter001"));
+    // T09-027c: a smasher's script swings once and waits for the swing: it used to go round as
+    // often as the interpreter let it, for want of `AttackMelee`.
+    let at = |event: &str| {
+        d.events
+            .iter()
+            .find(|(_, e)| e == event)
+            .map_or_else(|| panic!("no {event}"), |(t, _)| *t)
+    };
+    let smashing = at("Camera_02_Start@Chapter001") - at("Camera_01_Start@First_Fight");
+    let swings = d
+        .events
+        .iter()
+        .filter(|(_, e)| e == "First_Primitive_Start_Smash@Chapter001")
+        .count();
+    assert!(
+        swings > 1 && (swings as f32) < 2.0 * smashing,
+        "{swings} swings in {smashing} s"
+    );
+
+    d.until_loaded();
+    let playing = d.playing().expect("playing");
+    assert!(
+        playing.session.gameplay().player_starts().iter().any(|s| s
+            .next_level
+            .as_deref()
+            .is_some_and(|n| n.to_ascii_lowercase().contains("1_5_"))),
+        "not 1_4 but {}",
+        playing.name
+    );
+    let weapons = playing.weapons.as_ref().expect("an inventory");
+    assert!(weapons.owned().contains(MINIGUN), "the minigun is carried");
 }

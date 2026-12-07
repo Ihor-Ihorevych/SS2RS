@@ -499,6 +499,7 @@ impl GameplayWorld {
                     | "StopAnim"
                     | "PlayAnimNet"
                     | "StopAnimNet"
+                    | "AttackMelee"
             )
             .then_some(1)
         } else if all(&|t| self.anims.cameras.contains_key(t)) {
@@ -664,7 +665,8 @@ impl GameplayWorld {
             return false;
         };
         let (alive, params) = (puppet.alive, puppet.params_path.clone());
-        let wait = name == "PlayAnimWait";
+        // `AttackMelee` is latent too: its script waits for the swing to end.
+        let wait = matches!(name, "PlayAnimWait" | "AttackMelee");
         if !alive {
             // `this[0x1c] & 1`: a character that is gone ignores every command.
             return self.finish_wait_at_once(id, wait);
@@ -675,6 +677,9 @@ impl GameplayWorld {
             return false;
         }
         let clip = args.first().and_then(MacroValue::as_str).unwrap_or("");
+        if name == "AttackMelee" {
+            return self.scripted_swing(id, clip);
+        }
         let (mode, offset) = match name {
             "PlayAnimLoop" => (MacroAnimMode::Loop, 0.0),
             "PlayAnimWait" => (
@@ -735,6 +740,35 @@ impl GameplayWorld {
         } else {
             self.finish_wait_at_once(id, true)
         }
+    }
+
+    /// `AttackMelee(attack)`: the character swings its melee attack of that name, and the script
+    /// goes on when the swing is over (the clip less the model's blend time). The swing is only
+    /// shown: its blow lands on nobody (T09-161).
+    fn scripted_swing(&mut self, id: EntityId, attack: &str) -> bool {
+        let swing = self.puppets.get_mut(&id).and_then(|p| {
+            let term = &p.brain.as_ref()?.attacks.swing_named(attack)?.animation;
+            p.actions.swing_clip(term)
+        });
+        let Some((picked, lerp)) = swing else {
+            return self.finish_wait_at_once(id, true);
+        };
+        self.owe_clip_events(id, Vec::new());
+        self.anims.playing.remove(&id);
+        let remaining = picked.seconds - lerp;
+        self.start_clip(
+            id,
+            (picked.clip, Length::Known(picked.seconds)),
+            MacroAnimMode::Once,
+            None,
+            0.0,
+        );
+        if remaining <= 0.0 {
+            return self.finish_wait_at_once(id, true);
+        }
+        self.anims.latent_clip.remove(&id);
+        self.think_in(id, remaining, THINK_END);
+        true
     }
 
     /// One camera's command; whether it began a wait.

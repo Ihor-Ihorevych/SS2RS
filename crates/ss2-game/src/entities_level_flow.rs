@@ -276,6 +276,10 @@ pub(super) struct LevelFlow {
     /// Static models whose destruction leaves nothing (T09-027a,
     /// [`super::GameplayWorld::set_static_break_vanishes`]).
     pub(super) vanishing: BTreeSet<EntityId>,
+    /// Static models whose break puts a substitute model in their place, and those of them a
+    /// script has broken (`entities_appear`).
+    pub(super) replacing: BTreeSet<EntityId>,
+    pub(super) replaced: BTreeSet<EntityId>,
     /// Every static model entity by its serial (`CEntity.1`), for `register_mover_parts`.
     pub(super) static_serial: BTreeMap<u32, EntityId>,
     /// The autoplay flag of each static sound; one with it set refuses every sound command.

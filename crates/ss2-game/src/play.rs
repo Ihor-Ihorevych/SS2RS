@@ -29,6 +29,7 @@ use ss2_physics::query::{QueryWorld, SpatialQuery};
 use ss2_render_api::{Aabb, Camera, Projection};
 use ss2_sim::SpawnReport;
 use ss2_vfs::Vfs;
+use ss2_world::load::LoadOptions;
 use ss2_world::scene::{Instance, LevelScene};
 
 use crate::action_select::ActionRng;
@@ -492,23 +493,36 @@ impl PlaySession {
         self.gameplay.macro_load_report().clone()
     }
 
-    /// T09-027a: which of the static models a script can destroy (the placements the scene set
-    /// apart for it) vanish when destroyed: a destruction configuration with no substitute.
-    /// A model that turns into another one when destroyed stays as it is (not drawn yet).
+    /// T09-027a/c: what becomes of the static models a script can destroy (the placements the
+    /// scene set apart for it): one whose destruction configuration names no substitute
+    /// vanishes; one with a substitute gives way to it, when the scene was given it
+    /// ([`add_destruction_substitutes`]).
     fn resolve_static_destruction(&mut self, vfs: &dyn ss2_vfs::Vfs) {
-        let movable = &self.scene.movable;
-        let placed = movable
-            .instances
+        let placed = movable_models(&self.scene);
+        let broken: Vec<_> = placed
             .iter()
-            .filter_map(|i| Some((i.entity?, &self.scene.models.get(i.model as usize)?.name)))
-            .chain(movable.skinned_instances.iter().filter_map(|i| {
-                let model = self.scene.skinned_models.get(i.model as usize)?;
-                Some((i.entity?, &model.name))
-            }));
-        for (serial, model) in placed {
-            let vanishes = crate::props::read_path(vfs, model)
-                .is_some_and(|d| d.breakable && d.substitute == crate::props::Substitute::None);
-            if vanishes {
+            .map(|&(_, model)| crate::props::read_path(vfs, model).filter(|d| d.breakable))
+            .collect();
+        // Which placements are the substitutes of others: they are not judged themselves.
+        let substitutes: Vec<(u32, usize)> = placed
+            .iter()
+            .zip(&broken)
+            .filter_map(|(&(serial, _), d)| match &d.as_ref()?.substitute {
+                crate::props::Substitute::Model(path) => placed
+                    .iter()
+                    .position(|&(s, m)| s == serial && m.eq_ignore_ascii_case(path))
+                    .map(|index| (serial, index)),
+                _ => None,
+            })
+            .collect();
+        for &(serial, index) in &substitutes {
+            self.gameplay.set_static_break_replaces(serial, index);
+        }
+        for (index, (&(serial, _), d)) in placed.iter().zip(&broken).enumerate() {
+            let vanishes = d
+                .as_ref()
+                .is_some_and(|d| d.substitute == crate::props::Substitute::None);
+            if vanishes && !substitutes.iter().any(|&(_, s)| s == index) {
                 self.gameplay.set_static_break_vanishes(serial);
             }
         }
@@ -2191,6 +2205,61 @@ fn ray_into_box(from: Vec3, along: Vec3, target: Aabb) -> Option<f32> {
 
 #[path = "play_rides.rs"]
 mod rides;
+
+/// The movable placements of `scene` as `(entity serial, model name)`, in the order the game
+/// counts them (the static ones, then the animated ones); serial `u32::MAX` for none.
+fn movable_models(scene: &LevelScene) -> Vec<(u32, &str)> {
+    let fixed = scene.movable.instances.iter().map(|i| {
+        let model = scene.models.get(i.model as usize);
+        (i.entity, model.map(|m| m.name.as_str()))
+    });
+    let animated = scene.movable.skinned_instances.iter().map(|i| {
+        let model = scene.skinned_models.get(i.model as usize);
+        (i.entity, model.map(|m| m.name.as_str()))
+    });
+    fixed
+        .chain(animated)
+        .map(|(serial, model)| (serial.unwrap_or(u32::MAX), model.unwrap_or("")))
+        .collect()
+}
+
+/// T09-027c: give `scene` the substitute models of the movable placements that break into
+/// another model, each hidden where the original stands until a script destroys that (the gate
+/// of `1_3_village`). Call after [`LevelScene::detach_entities`]. Returns how many were added.
+pub fn add_destruction_substitutes(vfs: &dyn ss2_vfs::Vfs, scene: &mut LevelScene) -> usize {
+    let wanted: Vec<(u32, ss2_render_api::Transform, String)> = {
+        let placements = scene
+            .movable
+            .instances
+            .iter()
+            .map(|i| i.transform)
+            .chain(scene.movable.skinned_instances.iter().map(|i| i.transform));
+        movable_models(scene)
+            .into_iter()
+            .zip(placements)
+            .filter(|((serial, _), _)| *serial != u32::MAX)
+            .filter_map(|((serial, model), transform)| {
+                match crate::props::read_path(vfs, model)
+                    .filter(|d| d.breakable)?
+                    .substitute
+                {
+                    crate::props::Substitute::Model(path) => Some((serial, transform, path)),
+                    _ => None,
+                }
+            })
+            .collect()
+    };
+    let before = scene.movable.instances.len();
+    for (serial, transform, path) in wanted {
+        let added = ss2_vfs::VfsPath::new(&path).and_then(|p| {
+            scene.add_movable_model(vfs, &p, &LoadOptions::default(), transform, serial)
+        });
+        if let Err(e) = added {
+            tracing::warn!(error = %e, path, "T09-027c: a substitute model could not be read");
+        }
+    }
+    scene.movable.instances.len() - before
+}
 
 #[cfg(test)]
 #[path = "play_tests.rs"]

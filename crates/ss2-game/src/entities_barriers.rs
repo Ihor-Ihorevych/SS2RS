@@ -21,6 +21,10 @@
 //!   category table, `wld-physics.md`), so the pairing is a reading of the names: the player is
 //!   blocked by `barrier` fields only; a puppet in mode 0 likewise; mode 1 by none; mode 2 by
 //!   both kinds.
+//! * A field's face stops only what comes at its **front** (the side its winding faces); from
+//!   behind it is passed. **Inferred from the data**: the fence field around `1_3_village`
+//!   faces inwards and has ramps outside it whose sides face into the ramp, so that enemies walk
+//!   up, cross the fence and cannot come back, which the level's script calls jumping over it.
 //! * Shots and projectiles are not stopped: nothing in this module touches the physics world the
 //!   weapons cast against.
 //! * `CForceFieldEntity` has no code in the shipped game module (its class is engine-side; only
@@ -184,6 +188,41 @@ impl BarrierSet {
         self.items.len()
     }
 
+    /// The height of the highest walkable face, no higher than `ceiling`, that a field stopping
+    /// `body` has under (or over) the point `at` seen from above: what such a body stands on
+    /// when it has walked up a sloped field.
+    #[must_use]
+    pub fn floor_under(&self, at: Vec3, ceiling: f32, body: &Body) -> Option<f32> {
+        let mut best: Option<f32> = None;
+        for field in self.items.iter().filter(|f| body.who.blocked_by(f.custom)) {
+            if at.x < field.lo.x || at.x > field.hi.x || at.z < field.lo.z || at.z > field.hi.z {
+                continue;
+            }
+            for t in field.triangles.iter() {
+                let [a, b, c] = t.map(|v| field.matrix.transform_point3(v));
+                let normal = (b - a).cross(c - a).normalize_or_zero();
+                if normal.y < crate::ground::CLIMBABLE_COS {
+                    continue;
+                }
+                // Where `at` is within the triangle's outline on the ground plane.
+                let area = (b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z);
+                if area.abs() < 1e-9 {
+                    continue;
+                }
+                let u = ((at.x - a.x) * (c.z - a.z) - (c.x - a.x) * (at.z - a.z)) / area;
+                let v = ((b.x - a.x) * (at.z - a.z) - (at.x - a.x) * (b.z - a.z)) / area;
+                if u < 0.0 || v < 0.0 || u + v > 1.0 {
+                    continue;
+                }
+                let height = a.y + u * (b.y - a.y) + v * (c.y - a.y);
+                if height <= ceiling && best.is_none_or(|h| height > h) {
+                    best = Some(height);
+                }
+            }
+        }
+        best
+    }
+
     /// Move `body` from `from` towards `to` without going through a field that stops it: the
     /// move stops at the wall and its remainder slides along it (up to four
     /// contacts). A body that starts inside a field may leave it by moving away from the wall.
@@ -224,6 +263,13 @@ impl BarrierSet {
                         field.matrix.transform_point3(t[1]),
                         field.matrix.transform_point3(t[2]),
                     );
+                    // Only the front of a face stops anything.
+                    let front = (triangle.b - triangle.a)
+                        .cross(triangle.c - triangle.a)
+                        .normalize_or_zero();
+                    if rest.dot(front) >= -1e-6 {
+                        continue;
+                    }
                     if let Some(hit) = triangle.sweep_capsule(a, b, body.radius, rest)
                         && best.is_none_or(|current| hit.t < current.t)
                     {
@@ -433,8 +479,13 @@ impl GameplayWorld {
             let Some(local) = field.model.and_then(|m| models.get(&m)) else {
                 continue;
             };
-            let scaled: Vec<[Vec3; 3]> =
-                local.iter().map(|t| t.map(|p| p * field.stretch)).collect();
+            // A mirroring stretch turns the winding over; the front must stay the front.
+            let mirrored = field.stretch.x * field.stretch.y * field.stretch.z < 0.0;
+            let scaled: Vec<[Vec3; 3]> = local
+                .iter()
+                .map(|t| t.map(|p| p * field.stretch))
+                .map(|[a, b, c]| if mirrored { [a, c, b] } else { [a, b, c] })
+                .collect();
             (field.lo, field.hi) = bounds_of(&scaled);
             field.triangles = scaled.into();
         }

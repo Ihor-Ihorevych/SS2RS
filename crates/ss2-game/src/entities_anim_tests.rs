@@ -578,3 +578,50 @@ fn play_anim_net_plays_like_play_anim_and_the_call_answers_the_length() {
     act(&mut world, ids[0], "StopAnimNet", &[]);
     assert!(world.macro_animations(ids[0]).is_empty());
 }
+
+#[test]
+fn a_scripted_melee_swing_holds_the_script_for_the_swings_clip() {
+    use crate::enemy_attacks::{AttackTables, MeleeSwing};
+    use crate::model_clips::{ClipAlternative, ClipTable};
+
+    let (mut world, ids) = spawn(&[puppet(1)]);
+    let swing = MeleeSwing {
+        animation: "Hit".into(),
+        blasts: Vec::new(),
+    };
+    let table = ClipTable::from_resolved([(
+        "Hit".to_string(),
+        vec![ClipAlternative {
+            weight: 1,
+            clip: "Smash".into(),
+            seconds: Some(1.2),
+            blasts: Vec::new(),
+        }],
+    )]);
+    let p = world.puppet_mut(ids[0]).unwrap();
+    p.brain = Some(crate::brain::PuppetBrain {
+        def: Arc::new(
+            crate::behavior::CompiledBehavior::compile(&crate::behavior::tests::sample_behavior())
+                .unwrap(),
+        ),
+        attacks: AttackTables {
+            swings: vec![("Melee".into(), swing)],
+            ..AttackTables::default()
+        },
+    });
+    p.actions.set_clips(Some(Arc::new(table)));
+    run(
+        &mut world,
+        ids[0],
+        vec![
+            call("m", "AttackMelee", vec![text("Melee")], false),
+            done("Done"),
+        ],
+    );
+    // 1.2 s less the 0.2 s blend: 60 ticks.
+    ticks(&mut world, 55);
+    assert_eq!(count(&world, "Done"), 0);
+    assert_eq!(world.macro_animations(ids[0])[0].clip, "Smash");
+    ticks(&mut world, 10);
+    assert_eq!(count(&world, "Done"), 1);
+}

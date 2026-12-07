@@ -359,3 +359,40 @@ fn a_barrier_keeps_a_chasing_puppet_out_unless_it_passes_through_or_is_disabled(
         "blocked by custom too: stopped"
     );
 }
+
+#[test]
+fn a_field_stops_only_what_comes_at_its_front() {
+    let set = BarrierSet {
+        items: vec![active(false)],
+    };
+    let body = Body::walker(0.4, 1.7);
+    let (front, back) = (Vec3::new(0.0, 0.0, 3.0), Vec3::new(0.0, 0.0, -3.0));
+    assert!(set.constrain(front, back, &body).z > 0.0);
+    assert_eq!(set.constrain(back, front, &body), front);
+}
+
+#[test]
+fn a_sloped_field_is_a_floor_to_those_it_stops() {
+    // A ramp up the x axis: height x / 2 over x in 0..4, facing up.
+    let (a, b, c) = (
+        Vec3::new(0.0, 0.0, -2.0),
+        Vec3::new(0.0, 0.0, 2.0),
+        Vec3::new(4.0, 2.0, 0.0),
+    );
+    let set = BarrierSet {
+        items: vec![Active {
+            custom: false,
+            triangles: vec![[a, b, c]].into(),
+            matrix: Mat4::IDENTITY,
+            lo: Vec3::new(0.0, 0.0, -2.0),
+            hi: Vec3::new(4.0, 2.0, 2.0),
+        }],
+    };
+    let puppet = Body::puppet(BarrierCollision::BlockedByBarrier);
+    let at = Vec3::new(2.0, 0.0, 0.0);
+    let height = set.floor_under(at, 1.5, &puppet).expect("on the ramp");
+    assert!((height - 1.0).abs() < 1e-5, "{height}");
+    assert_eq!(set.floor_under(at, 0.5, &puppet), None, "above the ceiling");
+    let passes = Body::puppet(BarrierCollision::PassThroughBarrier);
+    assert_eq!(set.floor_under(at, 1.5, &passes), None);
+}
