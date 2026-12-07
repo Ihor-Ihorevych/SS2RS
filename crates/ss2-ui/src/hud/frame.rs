@@ -88,6 +88,30 @@ pub enum HudImage {
     NumberFont,
     /// The atlas of the message font (`SeriousVerdana_HD`).
     MessageFont,
+    /// The end of a weapon frame of the weapon list (`Hud/WeaponBarCorner`).
+    WeaponBarCorner,
+    /// The middle of a weapon frame (`Hud/WeaponBarTile`).
+    WeaponBarTile,
+    /// The end of the chosen weapon's glow (`Hud/WeaponBarCornerGlow`).
+    WeaponBarCornerGlow,
+    /// The middle of the chosen weapon's glow (`Hud/WeaponBarTileGlow`).
+    WeaponBarTileGlow,
+    /// The end of a number strip (`Hud/WeaponNumberBarCorner`).
+    WeaponNumberCorner,
+    /// The middle of a number strip (`Hud/WeaponNumberBarTile`).
+    WeaponNumberTile,
+    /// The end of the pressed number's glow (`Hud/WeaponNumberBarCornerGlow`).
+    WeaponNumberCornerGlow,
+    /// The middle of the pressed number's glow (`Hud/WeaponNumberBarTileGlow`).
+    WeaponNumberTileGlow,
+    /// The back of the ammunition gauge (`Hud/WeaponBarQuantityBack`).
+    WeaponQuantityBack,
+    /// The fill of the ammunition gauge (`Hud/WeaponScreenFill`).
+    WeaponQuantityFill,
+    /// The sign of an empty gauge (`Hud/WeaponScreenNoAmmo`).
+    WeaponNoAmmo,
+    /// The icon of `WeaponIndex` `n` (`Interface/WeaponIcons`).
+    WeaponIcon(u8),
 }
 
 /// One drawing command, in window pixels.

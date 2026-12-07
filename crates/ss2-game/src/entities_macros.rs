@@ -323,6 +323,16 @@ impl MacroHost for WorldHost<'_> {
         ended
     }
 
+    // T09-181. A detector a script deactivated without anyone in it has not reported.
+    fn never_raises_again(&mut self, object: EntityId, event: &str) -> bool {
+        event == "Activated"
+            && self
+                .world
+                .triggers
+                .area(object)
+                .is_some_and(|area| !area.custom && area.activated && area.last_activator.is_some())
+    }
+
     fn send_event(&mut self, object: Option<EntityId>, name: &str) {
         self.world.triggers.send_after(
             GameEvent::Named {

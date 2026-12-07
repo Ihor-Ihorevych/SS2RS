@@ -19,11 +19,9 @@
 //! **Which weapon is shown** (T09-036 onward): [`ss2_game::weapon_switch::PlayerWeapons`] — the real
 //! owned-weapon set, current weapon and switch machinery, driven from `crate::app`'s own input (number keys and
 //! the mouse wheel, `docs/DEV_TOOLS.md`-style app wiring, not a game rule) and stepped every frame — decides the
-//! index; this module only turns *that* index into a GPU upload. [`digit_weapon`] is kept as the number-key-to-
-//! `WeaponIndex` mapping `crate::app` feeds `PlayerWeapons::request_switch`, with **no claim** that the mapping
-//! itself matches the original's own weapon-select bindings (`docs/re/weapon-pickups.md` open question 1,
-//! T01-114, left open — only the *selection* is provisional, not the inventory or the switch timing underneath
-//! it). [`DEFAULT_WEAPON`] is still the level's starting current weapon (the Colt, one of the three
+//! index; this module only turns *that* index into a GPU upload. [`weapon_request`] is the original's default
+//! key bindings for weapon selection. [`DEFAULT_WEAPON`] is still the level's starting current weapon (the Colt,
+//! one of the three
 //! `docs/re/weapon-pickups.md` section 2 starting weapons).
 //!
 //! **The Fire animation** (T09-036, module docs: "if that is simple"): [`load_weapon_viewmodel`] also finds the
@@ -49,6 +47,7 @@ use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_format_mdl::SlotParent;
 use ss2_game::player_view::PlayerView;
 use ss2_game::weapon_data::{nth_member, weapon_paths};
+use ss2_game::weapon_switch::SwitchRequest;
 use ss2_platform_api::KeyCode;
 use ss2_render::{Renderer, SkinnedDraw, SkinnedMeshHandle, TextureHandle, ViewModel};
 use ss2_render_api::Aabb;
@@ -66,12 +65,13 @@ use crate::muzzle::{ShotSlot, ViewModelSlots, WeaponShots};
 /// that is a plain, one-handed, never-charging model.
 pub(crate) const DEFAULT_WEAPON: u16 = 12;
 
-/// The weapon slot digit key `key` requests (`crate::app`: fed to
-/// `ss2_game::weapon_switch::PlayerWeapons::request_switch` as `SwitchRequest::Slot`, the `n`th
-/// owned weapon, denied when fewer are owned); `None` for any other key. Module docs: the mapping
-/// is our own choice, not a claim about the original's weapon-select bindings.
-pub(crate) fn digit_weapon(key: KeyCode) -> Option<u8> {
-    Some(match key {
+/// The weapon switch `key` asks for with the original's default bindings (T09-185): `1` to `9` are the
+/// weapon slots (`ss2_game::weapon_slots::WEAPON_SLOTS`), `B` the next weapon and `V` the previous one;
+/// `None` for any other key (`0` has no weapon).
+pub(crate) fn weapon_request(key: KeyCode) -> Option<SwitchRequest> {
+    let slot = match key {
+        KeyCode::B => return Some(SwitchRequest::Next),
+        KeyCode::V => return Some(SwitchRequest::Previous),
         KeyCode::Digit1 => 1,
         KeyCode::Digit2 => 2,
         KeyCode::Digit3 => 3,
@@ -82,7 +82,8 @@ pub(crate) fn digit_weapon(key: KeyCode) -> Option<u8> {
         KeyCode::Digit8 => 8,
         KeyCode::Digit9 => 9,
         _ => return None,
-    })
+    };
+    Some(SwitchRequest::Slot(slot))
 }
 
 /// A `Vector3f` member's three floats, in order (`docs/re/ep-schema.md` `Vector3f`: three `FLOAT` members, so it
@@ -413,11 +414,14 @@ mod tests {
     use ss2_vfs::MemoryVfs;
 
     #[test]
-    fn digit_keys_one_to_nine_map_to_weapon_indices_one_to_nine() {
-        assert_eq!(digit_weapon(KeyCode::Digit1), Some(1));
-        assert_eq!(digit_weapon(KeyCode::Digit9), Some(9));
-        assert_eq!(digit_weapon(KeyCode::Digit0), None);
-        assert_eq!(digit_weapon(KeyCode::A), None);
+    fn the_original_s_keys_ask_for_slots_next_and_previous() {
+        use SwitchRequest::{Next, Previous, Slot};
+        assert_eq!(weapon_request(KeyCode::Digit1), Some(Slot(1)));
+        assert_eq!(weapon_request(KeyCode::Digit9), Some(Slot(9)));
+        assert_eq!(weapon_request(KeyCode::B), Some(Next));
+        assert_eq!(weapon_request(KeyCode::V), Some(Previous));
+        assert_eq!(weapon_request(KeyCode::Digit0), None);
+        assert_eq!(weapon_request(KeyCode::A), None);
     }
 
     #[test]

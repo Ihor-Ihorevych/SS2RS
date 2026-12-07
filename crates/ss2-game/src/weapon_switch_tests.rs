@@ -113,95 +113,108 @@ fn switch_timing_equals_put_down_plus_bring_up() {
 }
 
 #[test]
-fn next_and_previous_cycle_through_owned_weapons_by_index_ascending() {
-    let mut owned = OwnedWeapons::EMPTY;
-    owned.insert(0);
-    owned.insert(1);
-    owned.insert(12);
+fn next_and_previous_walk_the_strength_order_over_weapons_that_can_fire() {
     let d = data(0.0, 0.05, None, 0, 0);
-    let mut cache = cache_with(&[(0, d), (1, d), (12, d)]);
+    let rockets = data(0.0, 0.05, Some(AmmoKind::Rockets), 1, 50);
+    let mut cache = cache_with(&[(0, d), (1, d), (6, rockets), (12, d)]);
     let vfs = MemoryVfs::new();
+    let mut owned = starting_weapons(false);
+    owned.insert(6);
     let mut pw = PlayerWeapons::new(owned, AutoChangeWeapon::Off, 0, &mut cache, &vfs);
-
-    let settle = |pw: &mut PlayerWeapons, cache: &mut WeaponDataCache| {
+    let press = |pw: &mut PlayerWeapons, cache: &mut WeaponDataCache, req| {
+        let got = pw.request_switch(req, cache, &vfs);
         for _ in 0..5 {
             pw.step(0.01, false, cache, &vfs);
         }
+        got
     };
 
-    assert_eq!(
-        pw.request_switch(SwitchRequest::Next, &mut cache, &vfs),
-        Ok(1)
-    );
-    settle(&mut pw, &mut cache);
-    assert_eq!(pw.current(), Some(1));
-
-    assert_eq!(
-        pw.request_switch(SwitchRequest::Next, &mut cache, &vfs),
-        Ok(12)
-    );
-    settle(&mut pw, &mut cache);
-    assert_eq!(pw.current(), Some(12));
-
-    assert_eq!(
-        pw.request_switch(SwitchRequest::Next, &mut cache, &vfs),
-        Ok(0),
-        "wraps back to the smallest owned index"
-    );
-    settle(&mut pw, &mut cache);
-    assert_eq!(pw.current(), Some(0));
-
-    assert_eq!(
-        pw.request_switch(SwitchRequest::Previous, &mut cache, &vfs),
-        Ok(12),
-        "wraps to the largest owned index"
-    );
-    settle(&mut pw, &mut cache);
-    assert_eq!(pw.current(), Some(12));
-
-    assert_eq!(
-        pw.request_switch(SwitchRequest::Previous, &mut cache, &vfs),
-        Ok(1)
-    );
+    // Saw, Colt, zap gun, wrapping past the rocket launcher, which has no rocket.
+    for want in [12, 1, 0] {
+        assert_eq!(press(&mut pw, &mut cache, SwitchRequest::Next), Ok(want));
+    }
+    for want in [1, 12, 0] {
+        assert_eq!(
+            press(&mut pw, &mut cache, SwitchRequest::Previous),
+            Ok(want)
+        );
+    }
+    pw.ammo_mut().set_cap(AmmoKind::Rockets, 50);
+    pw.ammo_mut().add(AmmoKind::Rockets, 1);
+    assert_eq!(press(&mut pw, &mut cache, SwitchRequest::Previous), Ok(6));
 }
 
 #[test]
-fn number_key_slots_pick_the_nth_owned_weapon_so_the_colt_is_reachable() {
+fn a_number_key_belongs_to_its_own_weapons_and_toggles_a_shared_pair() {
     let d = data(0.0, 0.05, None, 0, 0);
-    let mut cache = cache_with(&[(0, d), (1, d), (12, d)]);
+    let shells = data(0.0, 0.05, Some(AmmoKind::Shells), 2, 200);
+    let single = data(0.0, 0.05, Some(AmmoKind::Shells), 1, 200);
+    let mut cache = cache_with(&[(0, d), (1, d), (12, d), (3, shells), (2, single)]);
     let vfs = MemoryVfs::new();
-    let mut pw = PlayerWeapons::new(
-        starting_weapons(false),
-        AutoChangeWeapon::Off,
-        0,
-        &mut cache,
-        &vfs,
+    let mut owned = starting_weapons(false);
+    owned.insert(2);
+    owned.insert(3);
+    let mut pw = PlayerWeapons::new(owned, AutoChangeWeapon::Off, 0, &mut cache, &vfs);
+    pw.ammo_mut().set_cap(AmmoKind::Shells, 200);
+    let ask = |pw: &mut PlayerWeapons, cache: &mut WeaponDataCache, n| {
+        pw.request_switch(SwitchRequest::Slot(n), cache, &vfs)
+    };
+
+    // Key 2: the zap gun first, then the Colt and back.
+    assert_eq!(ask(&mut pw, &mut cache, 2), Ok(1));
+    assert_eq!(ask(&mut pw, &mut cache, 2), Ok(12));
+    assert_eq!(ask(&mut pw, &mut cache, 2), Ok(1));
+    // Key 3 with no shells: neither shotgun, and the weapon stays.
+    assert_eq!(ask(&mut pw, &mut cache, 3), Err(SwitchDenied::Empty));
+    assert_eq!(pw.heading(), Some(1));
+    // One shell: the double shotgun needs two, so the key takes the auto shotgun.
+    pw.ammo_mut().add(AmmoKind::Shells, 1);
+    assert_eq!(ask(&mut pw, &mut cache, 3), Ok(2));
+    assert_eq!(ask(&mut pw, &mut cache, 3), Ok(2), "nothing to toggle to");
+    pw.ammo_mut().add(AmmoKind::Shells, 9);
+    assert_eq!(ask(&mut pw, &mut cache, 3), Ok(3));
+    // Nothing owned on the key, and no tenth slot.
+    assert_eq!(ask(&mut pw, &mut cache, 4), Err(SwitchDenied::NotOwned));
+    assert_eq!(ask(&mut pw, &mut cache, 0), Err(SwitchDenied::NotOwned));
+}
+
+#[test]
+fn the_list_comes_up_with_a_change_and_goes_two_seconds_later() {
+    let d = data(0.1, 0.05, None, 0, 0);
+    let shells = data(0.1, 0.05, Some(AmmoKind::Shells), 1, 200);
+    let mut cache = cache_with(&[(0, d), (1, d), (12, d), (2, shells)]);
+    let vfs = MemoryVfs::new();
+    let mut owned = starting_weapons(false);
+    owned.insert(2);
+    let mut pw = PlayerWeapons::new(owned, AutoChangeWeapon::Off, 0, &mut cache, &vfs);
+    pw.step(0.01, false, &mut cache, &vfs);
+    assert_eq!(
+        pw.selection(&mut cache, &vfs),
+        None,
+        "not on the first weapon"
     );
 
-    assert_eq!(
-        pw.request_switch(SwitchRequest::Slot(3), &mut cache, &vfs),
-        Ok(12),
-        "the Colt"
-    );
-    assert_eq!(
-        pw.request_switch(SwitchRequest::Slot(2), &mut cache, &vfs),
-        Ok(1),
-        "the zap gun"
-    );
-    assert_eq!(
-        pw.request_switch(SwitchRequest::Slot(1), &mut cache, &vfs),
-        Ok(0),
-        "the saw"
-    );
-    assert_eq!(
-        pw.request_switch(SwitchRequest::Slot(4), &mut cache, &vfs),
-        Err(SwitchDenied::NotOwned),
-        "only three weapons are owned"
-    );
-    assert_eq!(
-        pw.request_switch(SwitchRequest::Slot(0), &mut cache, &vfs),
-        Err(SwitchDenied::NotOwned)
-    );
+    pw.request_switch(SwitchRequest::Slot(2), &mut cache, &vfs)
+        .expect("the zap gun");
+    pw.step(0.01, false, &mut cache, &vfs);
+    let list = pw.selection(&mut cache, &vfs).expect("up at once");
+    assert_eq!(list.selected, 1, "the new weapon, while the old goes down");
+    assert_eq!(list.pressed, Some(2));
+    let slot = |n: usize| list.slots[n - 1].map(|e| e.map(|w| (w.weapon, w.usable, w.ammo)));
+    assert_eq!(slot(1), [Some((0, true, None)), None]);
+    assert_eq!(slot(2), [Some((1, true, None)), Some((12, true, None))]);
+    assert_eq!(slot(3), [Some((2, false, Some(0.0))), None]);
+    assert_eq!(slot(4), [None, None]);
+
+    for _ in 0..190 {
+        pw.step(0.01, false, &mut cache, &vfs);
+    }
+    assert!(pw.selection(&mut cache, &vfs).is_some());
+    for _ in 0..20 {
+        pw.step(0.01, false, &mut cache, &vfs);
+    }
+    assert_eq!(pw.selection(&mut cache, &vfs), None);
+    assert_eq!(pw.pressed_slot, None);
 }
 
 #[test]
@@ -223,19 +236,19 @@ fn wheel_notches_during_a_put_down_step_from_the_target_and_can_turn_back() {
         }
     };
 
-    // Two notches before the first put-down ends: saw -> zap gun -> Colt, not zap gun twice.
+    // Two notches before the first put-down ends: saw -> Colt -> zap gun, not the Colt twice.
     assert_eq!(
         pw.request_switch(SwitchRequest::Next, &mut cache, &vfs),
-        Ok(1)
+        Ok(12)
     );
     run(&mut pw, &mut cache, 0.1);
     assert_eq!(pw.current(), Some(0), "still putting the saw down");
     assert_eq!(
         pw.request_switch(SwitchRequest::Next, &mut cache, &vfs),
-        Ok(12)
+        Ok(1)
     );
     run(&mut pw, &mut cache, 3.0);
-    assert_eq!(pw.current(), Some(12), "both notches counted");
+    assert_eq!(pw.current(), Some(1), "both notches counted");
 
     // Asking for the held weapon again mid-switch turns back instead of being ignored.
     assert_eq!(
@@ -244,11 +257,11 @@ fn wheel_notches_during_a_put_down_step_from_the_target_and_can_turn_back() {
     );
     run(&mut pw, &mut cache, 0.1);
     assert_eq!(
-        pw.request_switch(SwitchRequest::Slot(3), &mut cache, &vfs),
-        Ok(12)
+        pw.request_switch(SwitchRequest::Slot(2), &mut cache, &vfs),
+        Ok(1)
     );
     run(&mut pw, &mut cache, 3.0);
-    assert_eq!(pw.current(), Some(12), "ends on the last weapon asked for");
+    assert_eq!(pw.current(), Some(1), "ends on the last weapon asked for");
 }
 
 #[test]

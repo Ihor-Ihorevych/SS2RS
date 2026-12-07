@@ -733,3 +733,65 @@ fn a_timed_wait_takes_as_long_at_any_frame_rate() {
         assert!((1.9..=2.1).contains(&seconds), "{fps} fps: {seconds} s");
     }
 }
+
+/// A host where entity 7 is a one-shot detector that has already reported, while `spent`.
+struct SpentArea {
+    log: Log,
+    spent: bool,
+}
+
+impl MacroHost for SpentArea {
+    fn action(&mut self, target: &MacroValue, name: &str, args: &[MacroValue]) -> ActionOutcome {
+        self.log.action(target, name, args)
+    }
+
+    fn send_event(&mut self, object: Option<EntityId>, name: &str) {
+        self.log.send_event(object, name);
+    }
+
+    fn call(&mut self, t: &MacroValue, name: &str, a: &[MacroValue]) -> Option<MacroValue> {
+        self.log.call(t, name, a)
+    }
+
+    fn never_raises_again(&mut self, object: EntityId, event: &str) -> bool {
+        self.spent && object == eid(7) && event == "Activated"
+    }
+}
+
+#[test]
+fn a_wait_for_all_does_not_wait_for_a_detector_that_is_spent() {
+    let (area, spawner) = (eid(7), eid(8));
+    let both = BoolExpr::Event {
+        kind: EventKind::All,
+        events: vec![
+            (var("Spawner"), "AllKilled".into()),
+            (var("Area"), "Activated".into()),
+        ],
+    };
+    let run = |spent: bool| {
+        let program = main_fn(
+            vec![MacroStatement::Wait(both.clone()), send("Done")],
+            vec![],
+        );
+        let mut rt = MacroRuntime::new(HZ);
+        rt.add_instance(
+            eid(1),
+            program,
+            "Main",
+            vars(&[
+                ("Area", MacroValue::Entity(area)),
+                ("Spawner", MacroValue::Entity(spawner)),
+            ]),
+        );
+        let mut host = SpentArea {
+            log: Log::default(),
+            spent,
+        };
+        rt.boot(&mut host);
+        rt.deliver_event("AllKilled", Some(spawner), &mut host);
+        host.log.lines.len()
+    };
+    assert_eq!(run(true), 1);
+    // Armed (or recharged since): the detector has yet to report.
+    assert_eq!(run(false), 0);
+}
