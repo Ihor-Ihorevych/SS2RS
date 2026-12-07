@@ -10,6 +10,7 @@
 
 use super::*;
 use ss2_core::math::Vec3;
+use ss2_game::rides::RideKind;
 use ss2_game::weapon_data::AmmoKind;
 use ss2_platform_api::{ScriptStep, run_script};
 use ss2_sim::EntityId;
@@ -17,6 +18,9 @@ use std::time::Instant;
 
 #[path = "boss_tests.rs"]
 mod bosses;
+
+#[path = "campaign_city_tests.rs"]
+mod city;
 
 const DT: Duration = Duration::from_nanos(16_666_667);
 /// The minigun: the weapon the player is given to kill what the level waits to be killed.
@@ -29,6 +33,8 @@ struct Driver {
     events: Vec<(f32, String)>,
     firing: bool,
     walking: bool,
+    /// How often a game over was answered with "Continue".
+    continues: u32,
     /// Only with `SS2_FRAMES_OUT`: where pictures go, and the renderer that draws them.
     pictures: Option<(std::path::PathBuf, Option<Renderer>)>,
 }
@@ -52,6 +58,7 @@ impl Driver {
             events: Vec::new(),
             firing: false,
             walking: false,
+            continues: 0,
             pictures: std::env::var_os("SS2_FRAMES_OUT").map(|d| (d.into(), None)),
         };
         driver.until_loaded();
@@ -115,6 +122,7 @@ impl Driver {
         if self.playing().is_some_and(|p| p.session.game_over()) {
             let _ = self.a.state.apply(ss2_ui::MenuCommand::ContinuePlaying);
             self.a.continue_after_game_over();
+            self.continues += 1;
         }
         let time = self.time();
         let Some(Phase::Playing(playing)) = &mut self.a.phase else {
