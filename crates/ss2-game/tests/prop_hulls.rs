@@ -7,11 +7,12 @@ use std::collections::BTreeMap;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_game::entities::{GameplayWorld, PropRuntime};
+use ss2_game::player_hull::{PLAYER_HULL_HEIGHT, PLAYER_HULL_RADIUS};
 use ss2_game::prop_hulls::{HullKind, PlacedHull, bounds_of};
 use ss2_meta::{Container, Decoded, Struct, Value};
 use ss2_physics::geometry::{Aabb, Ray};
 use ss2_physics::query::{
-    ColliderId, DynamicCollider, PhysMaterialId, QueryFilter, QueryWorld, SpatialQuery,
+    ColliderId, DynamicCollider, PhysMaterialId, QueryFilter, QueryWorld, Shape, SpatialQuery,
 };
 use ss2_physics::spatial::Layers;
 use ss2_vfs::Vfs;
@@ -39,8 +40,9 @@ struct Stored {
     body: bool,
 }
 
-/// The primitive hulls of every prop's stored mechanism, by the prop's serial.
-fn stored_hulls(bytes: &[u8]) -> BTreeMap<u32, Vec<Stored>> {
+/// The primitive hulls of every stored mechanism of the entities of class `class`, by the serial of
+/// the entity (a prop's) or by its object id (a door's).
+fn stored_hulls(bytes: &[u8], class: &str) -> BTreeMap<u32, Vec<Stored>> {
     let container = Container::parse(bytes).unwrap();
     let d = container.decode_objects().unwrap();
     let object = |v: Option<&Value>| v.and_then(Value::as_ref_id).and_then(|id| d.object(id));
@@ -78,14 +80,18 @@ fn stored_hulls(bytes: &[u8]) -> BTreeMap<u32, Vec<Stored>> {
     }
     let mut out = BTreeMap::new();
     for o in &d.objects {
-        if d.types.type_name(o.type_id) != Some("SPropEntity") {
+        if d.types.type_name(o.type_id) != Some(class) {
             continue;
         }
         let Some(s) = o.value.as_struct() else {
             continue;
         };
-        let serial = member(&d, s, "CEntity", "1").and_then(Value::as_i64);
-        let mechanism = object(member(&d, s, "SPropEntity", "5")).and_then(|m| m.value.as_struct());
+        let serial = if class == "SDoorEntity" {
+            Some(i64::from(o.id))
+        } else {
+            member(&d, s, "CEntity", "1").and_then(Value::as_i64)
+        };
+        let mechanism = object(member(&d, s, class, "5")).and_then(|m| m.value.as_struct());
         let (Some(serial), Some(mechanism)) = (serial, mechanism) else {
             continue;
         };
@@ -106,6 +112,56 @@ fn stored_hulls(bytes: &[u8]) -> BTreeMap<u32, Vec<Stored>> {
         out.insert(serial as u32, hulls);
     }
     out
+}
+
+/// The object ids of the doors a world stores with a detection hull (`en_phuDetectionArea`).
+fn doors_with_a_detection_hull(bytes: &[u8]) -> Vec<u32> {
+    let container = Container::parse(bytes).unwrap();
+    let d = container.decode_objects().unwrap();
+    d.objects
+        .iter()
+        .filter(|o| d.types.type_name(o.type_id) == Some("SDoorEntity"))
+        .filter(|o| {
+            o.value
+                .as_struct()
+                .and_then(|s| member(&d, s, "SDoorEntity", "7"))
+                .and_then(Value::as_ref_id)
+                .is_some_and(|id| d.object(id).is_some())
+        })
+        .map(|o| o.id)
+        .collect()
+}
+
+/// Whether the player can stand somewhere within the door's touch (a sphere of 1.6 m about its
+/// origin, met by the player's hull) without being inside one of its hulls.
+fn can_be_walked_up_to(origin: Vec3, hulls: &[PlacedHull]) -> bool {
+    let world = world_of(hulls);
+    let (radius, height) = (PLAYER_HULL_RADIUS, PLAYER_HULL_HEIGHT);
+    let player = Shape::Capsule {
+        half_height: height * 0.5 - radius,
+        radius,
+    };
+    let reach = 1.6 + radius - 0.05;
+    let mut found = Vec::new();
+    (-20..=20).any(|x| {
+        (-20..=20).any(|z| {
+            let at = Vec3::new(x as f32, 0.0, z as f32) * (reach / 20.0);
+            if at.length() > reach {
+                return false;
+            }
+            found.clear();
+            let feet = origin + at + Vec3::Y * 0.05;
+            world
+                .overlap(
+                    &player,
+                    feet + Vec3::Y * (height * 0.5),
+                    &QueryFilter::default(),
+                    &mut found,
+                )
+                .unwrap();
+            found.is_empty()
+        })
+    })
 }
 
 /// Whether the computed hull is the stored one: the same kind and sizes, the same place and,
@@ -229,7 +285,7 @@ fn the_retail_props_collide_with_their_mechanisms_hulls() {
         }
         worlds += 1;
         world.resolve_enemy_attacks(&vfs, &ss2_game::ai::AiProfile::default());
-        let stored = stored_hulls(&bytes);
+        let stored = stored_hulls(&bytes, "SPropEntity");
         for prop in world.alive_props() {
             live += 1;
             let name = prop.model_path.clone().unwrap_or_default();
@@ -255,8 +311,7 @@ fn the_retail_props_collide_with_their_mechanisms_hulls() {
                 *kinds.entry(kind).or_default() += 1;
                 turned += usize::from(matches!(
                     h.shape(),
-                    ss2_physics::query::Shape::TurnedBox { .. }
-                        | ss2_physics::query::Shape::TurnedCapsule { .. }
+                    Shape::TurnedBox { .. } | Shape::TurnedCapsule { .. }
                 ));
             }
             // Against the mechanism the world stores.
@@ -333,4 +388,71 @@ fn the_retail_props_collide_with_their_mechanisms_hulls() {
     );
     assert_eq!(hanging.len(), 3, "{hanging:#?}");
     assert_eq!(sticks, 3);
+}
+
+#[test]
+fn the_retail_doors_collide_with_their_mechanisms_hulls() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let (mut doors, mut resolved, mut stored_total, mut matched) = (0, 0, 0, 0);
+    let mut without = Vec::new();
+    let (mut touched, mut out_of_reach) = (0, Vec::new());
+    let mut unmatched: BTreeMap<String, usize> = BTreeMap::new();
+    for info in &discover_levels(&vfs).unwrap() {
+        println!("{}", info.id);
+        let bytes = vfs.read(&info.wld).unwrap();
+        let mut world = GameplayWorld::new();
+        let report = world.spawn_level(&bytes).unwrap();
+        if world.door_count() == 0 {
+            continue;
+        }
+        world.resolve_doors(&vfs);
+        let stored = stored_hulls(&bytes, "SDoorEntity");
+        let detecting = doors_with_a_detection_hull(&bytes);
+        for &(object, id) in &report.entities {
+            let Some(id) = id.filter(|&id| world.door(id).is_some()) else {
+                continue;
+            };
+            doors += 1;
+            let model = world
+                .door_placement(id)
+                .and_then(|p| p.model_path.clone())
+                .unwrap_or_default();
+            let hulls = world.door_hulls(id);
+            if hulls.is_empty() {
+                without.push(format!("{} {object} {model}", info.id));
+                continue;
+            }
+            resolved += 1;
+            if detecting.contains(&object) {
+                touched += 1;
+                let origin = world.door_placement(id).unwrap().position;
+                if !can_be_walked_up_to(origin, hulls) {
+                    out_of_reach.push(format!("{} {object} {model}", info.id));
+                }
+            }
+            for s in stored.get(&object).into_iter().flatten() {
+                stored_total += 1;
+                if hulls.iter().any(|h| same(h, s, 0.05)) {
+                    matched += 1;
+                } else {
+                    *unmatched
+                        .entry(format!("{} {object} {model}", info.id))
+                        .or_default() += 1;
+                }
+            }
+        }
+    }
+    println!("{resolved} of {doors} doors take the hulls of their mechanism");
+    println!("without: {without:#?}");
+    println!("stored mechanisms: {matched} of {stored_total} primitive hulls within 5 cm");
+    println!("not matched: {unmatched:#?}");
+    println!("of {touched} doors a touch opens, out of reach: {out_of_reach:#?}");
+    assert!(out_of_reach.is_empty());
+    assert!(doors > 150, "{doors}");
+    assert!(resolved * 100 >= doors * 95, "{resolved} of {doors}");
+    assert!(
+        matched * 100 >= stored_total * 90,
+        "{matched} of {stored_total}"
+    );
 }

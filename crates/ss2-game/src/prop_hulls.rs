@@ -61,23 +61,27 @@ pub enum HullKind {
 }
 
 impl HullKind {
-    fn scaled(self, k: f32) -> Self {
+    /// The shape with its sizes along its own X, Y and Z multiplied by `k`.
+    fn stretched(self, k: Vec3) -> Self {
+        let round = k.x.max(k.z);
         match self {
-            Self::Sphere { radius } => Self::Sphere { radius: radius * k },
+            Self::Sphere { radius } => Self::Sphere {
+                radius: radius * k.max_element(),
+            },
             Self::Box { half } => Self::Box { half: half * k },
             Self::Capsule {
                 half_length,
                 radius,
             } => Self::Capsule {
-                half_length: half_length * k,
-                radius: radius * k,
+                half_length: half_length * k.y,
+                radius: radius * round,
             },
             Self::Cylinder {
                 half_length,
                 radius,
             } => Self::Cylinder {
-                half_length: half_length * k,
-                radius: radius * k,
+                half_length: half_length * k.y,
+                radius: radius * round,
             },
         }
     }
@@ -460,8 +464,18 @@ impl TemplateHull {
     /// `stretch`.
     #[must_use]
     pub fn place(&self, translation: Vec3, rotation: Quat, stretch: f32) -> PlacedHull {
+        self.place_stretched(translation, rotation, Vec3::splat(stretch))
+    }
+
+    /// [`Self::place`] with a stretch for each axis of the model (a door's): the centre moves with
+    /// it, and each size grows by the stretch's length along the hull's own axis. The round shapes
+    /// stay round and take the wider of their two cross axes.
+    #[must_use]
+    pub fn place_stretched(&self, translation: Vec3, rotation: Quat, stretch: Vec3) -> PlacedHull {
+        let along = |axis: Vec3| (self.rotation * axis * stretch).length();
+        let size = Vec3::new(along(Vec3::X), along(Vec3::Y), along(Vec3::Z));
         PlacedHull {
-            kind: self.kind.scaled(stretch),
+            kind: self.kind.stretched(size),
             position: translation + rotation * (self.position * stretch),
             rotation: (rotation * self.rotation).normalize(),
             body: self.body,

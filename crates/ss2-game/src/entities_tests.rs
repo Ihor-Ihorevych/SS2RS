@@ -1,4 +1,5 @@
 use ss2_core::math::{Mat4, Vec3};
+use ss2_physics::query::Shape;
 use ss2_sim::{Record, RecordMember, RecordValue, Transform, World};
 
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Milli};

@@ -36,7 +36,8 @@
 //! DEFAULT_DOOR_ANIM_LEN`]) and the model's own bind-pose box
 //! ([`ss2_world::scene::SkinnedModelData::bounds`] or, for a static door, [`static_bounds`]) into
 //! `GameplayWorld::set_door_collider_half_extents` (replacing the generic doorway slab,
-//! `ss2_game::entities`'s own `DOOR_COLLIDER_HALF_EXTENTS`) — **not** the spec's own door-specific
+//! `ss2_game::entities`'s own `DOOR_COLLIDER_HALF_EXTENTS`; since T09-178 a door collides with the
+//! hulls of its model's mechanism, and this box is only for a model that gives none) — **not** the spec's own door-specific
 //! "(last frame - first frame) / fps, no + 1" formula (`door-mover-rules.md` section 3): this
 //! crate has no raw frame/fps reader at this layer, only the engine's already-computed
 //! `SkeletalAnimation::duration` every other animated model already shares, so a door's own

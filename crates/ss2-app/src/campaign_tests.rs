@@ -76,10 +76,11 @@ impl Driver {
             run_script(&mut self.a, [ScriptStep::Frame]);
             std::thread::sleep(Duration::from_millis(5));
         }
-        self.playing_mut()
-            .session
-            .gameplay_mut()
-            .set_event_log(true);
+        let gameplay = self.playing_mut().session.gameplay_mut();
+        gameplay.set_event_log(true);
+        // As the running app does once it has drawn the doors (this driver draws nothing): a
+        // closed door stops the player (T09-178).
+        gameplay.set_door_collision(true);
     }
 
     fn playing(&self) -> Option<&Playing> {
