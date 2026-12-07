@@ -5,8 +5,9 @@
 //! Every level is spawned and its scripts run, with a player that cheats all it can: it never
 //! dies, it is wherever the scripts are waiting for somebody (there is no geometry, so no door or
 //! wall holds it), every enemy and prop is destroyed as soon as it is there, and a custom
-//! detector is touched by whatever was registered with it, and what a script waits to be used is
-//! used. What it never does is call a script,
+//! detector is touched by whatever was registered with it, what a script waits to be used is
+//! used, and a ride a script waits to be boarded is boarded (T09-162). What it never does is call
+//! a script,
 //! a spawner, a door or a chapter. So a level reached here may still be blocked by something in
 //! its geometry, but a level not reached is blocked by the scripts.
 //!
@@ -17,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ss2_core::math::Vec3;
 use ss2_game::ai::AiProfile;
-use ss2_game::entities::GameplayWorld;
+use ss2_game::entities::{GameplayWorld, player_entity_id};
 use ss2_game::items::PlayerPickups;
 use ss2_game::player::PlayerVitals;
 use ss2_game::player_hull::PlayerHull;
@@ -96,6 +97,7 @@ fn play(vfs: &dyn Vfs, bytes: &[u8], last: &BTreeSet<EntityId>) -> Outcome {
         world.think_triggers(DT, at);
         world.think_mechanisms(DT);
         let _ = world.think_spawners(DT);
+        world.think_rides(&physics, DT);
         for (event, object) in world.take_event_log() {
             if let Some(traced) = std::env::var_os("SS2_TRACE") {
                 let line = format!(
@@ -174,10 +176,18 @@ fn play(vfs: &dyn Vfs, bytes: &[u8], last: &BTreeSet<EntityId>) -> Outcome {
                 at = position;
                 last_goal = Some(id);
             }
-            // What a script waits to be used, if it can be used.
+            // What a script waits to be used, if it can be used, and the ride it waits for
+            // somebody to sit in, if a seat of it is open to a player.
+            let player = player_entity_id(0);
             for (id, event) in &awaited {
                 if event == "Used" {
                     world.use_entity(*id);
+                }
+                if event == "AllRidersSittingInRide"
+                    && let Some(seat) = world.open_seat(*id)
+                {
+                    world.leave_ride(player);
+                    world.board(player, *id, seat);
                 }
             }
             for (area, entity) in custom {
@@ -232,15 +242,13 @@ fn play(vfs: &dyn Vfs, bytes: &[u8], last: &BTreeSet<EntityId>) -> Outcome {
     }
 }
 
-/// Levels the walker could not leave when this was written (player rides, events of mover
+/// Levels the walker could not leave when this was written (events of mover
 /// animations and other gaps: the roadmap has them). Take a level out once it gets through.
-const KNOWN_STUCK: [&str; 8] = [
-    "1_4_approachingcity",
+const KNOWN_STUCK: [&str; 6] = [
     "1_6_inside_temple",
     "2_4_woodstock",
     "3_3_chaolin_chambers",
     "3_4_chans_palace",
-    "5_2_seasidetownapproaching",
     "5_4_town_sewers",
     "5_6_skyislands",
 ];

@@ -58,6 +58,7 @@ pub mod prop_hulls;
 pub mod props;
 pub mod puppet_anim;
 pub mod puppet_body;
+pub mod rides;
 pub mod rules;
 pub mod senses;
 pub mod settings;

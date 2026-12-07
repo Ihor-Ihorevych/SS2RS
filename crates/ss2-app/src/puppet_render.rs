@@ -380,6 +380,8 @@ fn upload_held(
 #[derive(Default)]
 pub(crate) struct PuppetModelCache {
     models: BTreeMap<String, Option<PuppetModel>>,
+    /// T09-162: rides whose model has no skeleton (the rolling ball), by `.ep` path.
+    statics: BTreeMap<String, Vec<HeldPart>>,
 }
 
 impl PuppetModelCache {
@@ -410,6 +412,56 @@ impl PuppetModelCache {
         }
         self.models.get(ep_path).and_then(Option::as_ref)
     }
+
+    /// The unanimated parts of the model `ep_path` names, loaded the first time.
+    fn load_static(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs, ep_path: &str) -> bool {
+        if !self.statics.contains_key(ep_path) {
+            let parts = VfsPath::new(ep_path)
+                .ok()
+                .and_then(|path| resolve_model_path(vfs, &path))
+                .map(|model| upload_static(renderer, vfs, &model))
+                .unwrap_or_default();
+            self.statics.insert(ep_path.to_string(), parts);
+        }
+        self.statics.get(ep_path).is_some_and(|p| !p.is_empty())
+    }
+}
+
+/// Upload the parts of the model at `model_path` as they stand; a part or texture that cannot be
+/// uploaded is left out.
+fn upload_static(renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) -> Vec<HeldPart> {
+    let Some(built) = VfsPath::new(model_path)
+        .ok()
+        .and_then(|p| load_standalone_model(vfs, &p, &LoadOptions::default()).ok())
+    else {
+        return Vec::new();
+    };
+    let textures: Vec<Option<TextureHandle>> = built
+        .textures
+        .iter()
+        .map(|t| {
+            renderer
+                .supports(t.format)
+                .then(|| renderer.create_texture(t).ok())
+                .flatten()
+        })
+        .collect();
+    built
+        .model
+        .parts
+        .iter()
+        .filter_map(|part| {
+            let material = built.materials.get(part.material as usize)?;
+            Some(HeldPart {
+                mesh: renderer.create_mesh(&part.mesh).ok()?,
+                texture: material
+                    .base_texture
+                    .and_then(|t| textures.get(t as usize).copied().flatten()),
+                tint: material.base_color,
+                alpha_cutoff: alpha_cutoff(material),
+            })
+        })
+        .collect()
 }
 
 /// Where one puppet's (or corpse's) own skinned draws sit in the renderer's one skinned pool
@@ -442,6 +494,8 @@ struct Slot {
 #[derive(Default)]
 pub(crate) struct PuppetDraws {
     slots: BTreeMap<EntityId, Slot>,
+    /// T09-162: the rides drawn unanimated: their place and `.ep` path.
+    statics: BTreeMap<EntityId, (Mat4, String)>,
 }
 
 impl PuppetDraws {
@@ -453,6 +507,7 @@ impl PuppetDraws {
         self.slots
             .get(&id)
             .is_some_and(|s| s.living_intent.is_some())
+            || self.statics.contains_key(&id)
     }
 }
 
@@ -520,6 +575,7 @@ pub(crate) fn rebuild(
 ) -> (Vec<SkinnedDraw>, PuppetDraws, PuppetModelReport) {
     let mut draws = base_skinned.to_vec();
     let mut slots = BTreeMap::new();
+    let mut statics = BTreeMap::new();
     let mut report = PuppetModelReport::default();
     for puppet in world.alive_puppets() {
         report.total += 1;
@@ -527,6 +583,13 @@ pub(crate) fn rebuild(
             continue;
         };
         let Some(model) = cache.get_or_load(renderer, vfs, ep_path) else {
+            // T09-162: a ride the player sits in must be seen, skeleton or not.
+            if world.ride_profile(puppet.entity).is_some()
+                && cache.load_static(renderer, vfs, ep_path)
+            {
+                statics.insert(puppet.entity, (puppet.world_from_model(), ep_path.clone()));
+                report.resolved += 1;
+            }
             continue;
         };
         let first = draws.len();
@@ -587,7 +650,7 @@ pub(crate) fn rebuild(
             },
         );
     }
-    (draws, PuppetDraws { slots }, report)
+    (draws, PuppetDraws { slots, statics }, report)
 }
 
 /// Re-pose every puppet/corpse draw's own current clip at `time` seconds (module docs: the same
@@ -611,6 +674,11 @@ pub(crate) fn pose(
     scripts: &mut ScriptAnims,
     time: f32,
 ) -> Result<(), String> {
+    for (&id, (transform, _)) in &mut draws.statics {
+        if let Some(puppet) = world.puppet(id) {
+            *transform = puppet.world_from_model();
+        }
+    }
     for (&id, slot) in &mut draws.slots {
         let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
             continue;
@@ -720,6 +788,18 @@ pub(crate) fn attachment_batches(
     time: f32,
 ) -> Vec<WorldBatch> {
     let mut batches = Vec::new();
+    for (transform, ep_path) in draws.statics.values() {
+        for part in cache.statics.get(ep_path).into_iter().flatten() {
+            batches.push(WorldBatch {
+                mesh: part.mesh,
+                texture: part.texture,
+                tint: part.tint,
+                alpha_cutoff: part.alpha_cutoff,
+                instances: vec![*transform],
+                lightmap: None,
+            });
+        }
+    }
     for slot in draws.slots.values() {
         let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
             continue;

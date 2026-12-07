@@ -152,6 +152,7 @@ impl PlayControls {
             boost: faster,
             toggle_fly: std::mem::take(&mut self.toggle_fly),
             use_object: std::mem::take(&mut self.use_object),
+            fire: self.fire_held,
         }
     }
 }

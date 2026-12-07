@@ -241,10 +241,13 @@ impl GameplayWorld {
         name: &str,
         args: &[MacroValue],
     ) -> Option<ActionOutcome> {
+        // T09-162: a vehicle without a behaviour patrols too (`rides_glue::drive_patrols`).
         if !PATROL_COMMANDS.contains(&name)
-            || !targets
-                .iter()
-                .all(|t| self.puppets.get(t).is_some_and(|p| !p.passive))
+            || !targets.iter().all(|&t| {
+                self.puppets
+                    .get(&t)
+                    .is_some_and(|p| !p.passive || self.ride_profile(t).is_some())
+            })
         {
             return None;
         }

@@ -1,0 +1,666 @@
+//! Who sits in which ride (roadmap T09-162; `docs/re/puppet-carry-rides.md` sections 3, 4 and 7):
+//! the riders and their seats, the riders a puppet is placed with, the events scripts wait for
+//! (`StartedRiding`, `NewRider`, `AllRidersSittingInRide`, `StoppedRiding`, `RiderLost`), the
+//! script commands of rides, and the patrol of a vehicle that has no behaviour of its own.
+//!
+//! A player is a rider like any puppet, under [`super::player_entity_id`]; driving it is
+//! [`crate::play::PlaySession`]'s business. While a player sits in a ride the ride is neither a
+//! collider nor a damage target: what reaches the player reaches it
+//! ([`GameplayWorld::damage_ride`]).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_physics::geometry::Ray;
+use ss2_physics::query::{QueryFilter, SpatialQuery};
+use ss2_sim::EntityId;
+use ss2_sim::model::Transform;
+use ss2_sim::record::{MemberKey, Record, RecordMember, RecordValue};
+use ss2_vfs::Vfs;
+
+use super::{Alignment, GameplayWorld};
+use crate::macros::{ActionOutcome, MacroValue};
+use crate::rides::{self, RideProfile, SEAT_NO_PLAYER, SEAT_WAY_POINT};
+
+/// The patrol speed of a vehicle whose record gives none, metres per second.
+const PATROL_SPEED: f32 = 15.0;
+
+/// One rider a puppet is placed with (`CCharacterMount`).
+#[derive(Clone, Debug, PartialEq)]
+struct Mount {
+    params: String,
+    behavior: Option<String>,
+    seat: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Seated {
+    ride: EntityId,
+    seat: usize,
+}
+
+/// The rides of a level.
+#[derive(Clone, Debug, Default)]
+pub(super) struct RideState {
+    /// What each parameter file with seats says, by path.
+    profiles: BTreeMap<String, Arc<RideProfile>>,
+    /// The health a rider's parameter file gives it.
+    rider_health: BTreeMap<String, i64>,
+    riders: BTreeMap<EntityId, Seated>,
+    /// What `fixed_mount` was of each seated puppet: seated, it neither walks nor stands in the
+    /// others' way.
+    walked: BTreeMap<EntityId, bool>,
+    /// The rides that have said `AllRidersSittingInRide` for the riders they have.
+    announced: BTreeSet<EntityId>,
+    /// The mount lists of the level, by object id.
+    mounts: BTreeMap<u32, Vec<Mount>>,
+    /// Puppets made since the last think that are placed with riders.
+    waiting: Vec<(EntityId, u32, Box<Record>)>,
+}
+
+impl RideState {
+    /// A puppet was made from `record`: remember the riders it is placed with, to be put on it at
+    /// the next think.
+    pub(super) fn queue_mounts(&mut self, id: EntityId, record: &Record) {
+        if let Some(RecordValue::Ref(Some(list))) =
+            record.find(&MemberKey::named("SPuppetEntity", "en_hcpInstanceMounts"))
+            && self.mounts.contains_key(list)
+        {
+            self.waiting.push((id, *list, Box::new(record.clone())));
+        }
+    }
+}
+
+/// The height of the level's floor under `from`, within `reach`.
+pub(crate) fn floor_under<S: SpatialQuery>(physics: &S, from: Vec3, reach: f32) -> Option<f32> {
+    let level = QueryFilter {
+        dynamics: false,
+        ..QueryFilter::default()
+    };
+    let ray = Ray::new(from, Vec3::NEG_Y)?;
+    physics.raycast(&ray, reach, &level).map(|hit| hit.point.y)
+}
+
+fn text(record: &Record, owner: &str, name: &str) -> Option<String> {
+    match record.find(&MemberKey::named(owner, name)) {
+        Some(RecordValue::Text(s) | RecordValue::File(s)) if !s.is_empty() => Some(s.clone()),
+        _ => None,
+    }
+}
+
+fn set(record: &mut Record, owner: &str, name: &str, value: RecordValue) {
+    match record
+        .members
+        .iter_mut()
+        .find(|m| m.owner == owner && m.name == name)
+    {
+        Some(member) => member.value = value,
+        None => record.members.push(RecordMember::new(owner, name, value)),
+    }
+}
+
+impl GameplayWorld {
+    /// Read the level's mount lists (`ss2_sim::wld_records::mount_objects`).
+    pub(super) fn set_mount_objects(&mut self, objects: &BTreeMap<u32, Record>) {
+        for (&id, list) in objects {
+            let Some(RecordValue::List(entries)) =
+                list.find(&MemberKey::named("CCharacterMounts", "cm_acmMounts"))
+            else {
+                continue;
+            };
+            let mounts = entries
+                .iter()
+                .filter_map(|e| match e {
+                    RecordValue::Ref(Some(entry)) => objects.get(entry),
+                    _ => None,
+                })
+                .filter_map(|m| {
+                    Some(Mount {
+                        params: text(m, "CCharacterMount", "cm_pppPuppetParams")?,
+                        behavior: text(m, "CCharacterMount", "cm_pcbCharacterBehavior"),
+                        seat: text(m, "CCharacterMount", "cm_idSeat").unwrap_or_default(),
+                    })
+                })
+                .collect();
+            self.rides.mounts.insert(id, mounts);
+        }
+    }
+
+    /// The (parameter file, behaviour file) pairs of every rider a puppet can be placed with.
+    pub(super) fn mount_kinds(&self) -> Vec<(String, Option<String>)> {
+        self.rides
+            .mounts
+            .values()
+            .flatten()
+            .map(|m| (m.params.clone(), m.behavior.clone()))
+            .collect()
+    }
+
+    /// Read the seats of every puppet's and spawner template's parameter file, and the health of
+    /// every mounted rider's.
+    pub(super) fn resolve_rides(&mut self, vfs: &dyn Vfs, templates: &[(String, Option<String>)]) {
+        let paths: BTreeSet<String> = self
+            .puppets
+            .values()
+            .filter_map(|p| p.params_path.clone())
+            .chain(templates.iter().map(|(p, _)| p.clone()))
+            .collect();
+        for path in paths {
+            if let Some(profile) = rides::read_ride(vfs, &path) {
+                self.rides.profiles.insert(path, Arc::new(profile));
+            }
+        }
+        for (params, _) in self.mount_kinds() {
+            if let Some(health) = rides::nominal_health(vfs, &params) {
+                self.rides.rider_health.insert(params, health);
+            }
+        }
+    }
+
+    /// Tell the world what a ride is without reading files (a hand-built level, tests).
+    pub fn set_ride_profile(&mut self, params_path: &str, profile: RideProfile) {
+        self.rides
+            .profiles
+            .insert(params_path.to_string(), Arc::new(profile));
+    }
+
+    /// What `ride` is, when it is a puppet with seats.
+    #[must_use]
+    pub fn ride_profile(&self, ride: EntityId) -> Option<Arc<RideProfile>> {
+        let path = self.puppets.get(&ride)?.params_path.as_ref()?;
+        self.rides.profiles.get(path).cloned()
+    }
+
+    /// The ride `rider` sits in, and the index of its seat.
+    #[must_use]
+    pub fn ride_of(&self, rider: EntityId) -> Option<(EntityId, usize)> {
+        self.rides.riders.get(&rider).map(|s| (s.ride, s.seat))
+    }
+
+    /// Who sits on seat `name` of `ride`.
+    #[must_use]
+    pub fn rider_on_seat(&self, ride: EntityId, name: &str) -> Option<EntityId> {
+        let profile = self.ride_profile(ride)?;
+        self.rides
+            .riders
+            .iter()
+            .find(|(_, s)| {
+                s.ride == ride && profile.seats.get(s.seat).is_some_and(|d| d.name == name)
+            })
+            .map(|(&rider, _)| rider)
+    }
+
+    /// Every ride that is in the world now.
+    pub fn rides(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.puppets
+            .values()
+            .filter(|p| p.present())
+            .map(|p| p.entity)
+            .filter(|&id| self.ride_profile(id).is_some())
+    }
+
+    /// The riders of `ride`.
+    #[must_use]
+    pub fn riders_of(&self, ride: EntityId) -> Vec<EntityId> {
+        self.rides
+            .riders
+            .iter()
+            .filter(|(_, s)| s.ride == ride)
+            .map(|(&rider, _)| rider)
+            .collect()
+    }
+
+    /// Whether a player sits in `ride`.
+    #[must_use]
+    pub fn ridden_by_player(&self, ride: EntityId) -> bool {
+        self.rides
+            .riders
+            .iter()
+            .any(|(&rider, s)| s.ride == ride && self.players.contains_key(&rider))
+    }
+
+    /// The rides with a player in them.
+    pub(super) fn player_ridden(&self) -> BTreeSet<EntityId> {
+        self.rides
+            .riders
+            .iter()
+            .filter(|(rider, _)| self.players.contains_key(rider))
+            .map(|(_, s)| s.ride)
+            .collect()
+    }
+
+    /// Whether a player could sit in seat `seat` of `ride` now.
+    fn open_to_player(&self, ride: EntityId, seat: usize) -> bool {
+        let Some(profile) = self.ride_profile(ride) else {
+            return false;
+        };
+        self.puppets
+            .get(&ride)
+            .is_some_and(super::PuppetRuntime::present)
+            && profile.seats.get(seat).is_some_and(|s| {
+                s.flags & (SEAT_WAY_POINT | SEAT_NO_PLAYER) == 0
+                    && self.rider_on_seat(ride, &s.name).is_none()
+            })
+    }
+
+    /// The seat of `ride` a player may take, whatever it looks at (a tool's or a test's choice).
+    #[must_use]
+    pub fn open_seat(&self, ride: EntityId) -> Option<usize> {
+        let seats = self.ride_profile(ride)?.seats.len();
+        (0..seats).find(|&i| self.open_to_player(ride, i))
+    }
+
+    /// How far `ride`'s body reaches below its origin: the rolling ball's origin is its middle.
+    #[must_use]
+    pub fn ride_lift(&self, ride: EntityId) -> f32 {
+        self.puppets
+            .get(&ride)
+            .map_or(0.0, |p| (-p.hull.bottom).max(0.0))
+    }
+
+    /// Where `local` of `ride`'s model is.
+    #[must_use]
+    pub fn ride_point(&self, ride: EntityId, local: Vec3) -> Option<Vec3> {
+        let puppet = self.puppets.get(&ride)?;
+        Some(rides::ride_point(puppet.world_from_model(), local))
+    }
+
+    /// The ride and seat a player at `eye` looking along `forward` gets into by using: the ride
+    /// whose body the view meets within `reach`, and its best free seat (`FindBestSeat`).
+    #[must_use]
+    pub fn ride_to_board(&self, eye: Vec3, forward: Vec3, reach: f32) -> Option<(EntityId, usize)> {
+        let mut best: Option<(f32, EntityId, usize)> = None;
+        for puppet in self.puppets.values().filter(|p| p.present()) {
+            let ride = puppet.entity;
+            let Some(profile) = self.ride_profile(ride) else {
+                continue;
+            };
+            // The body the aim has to meet: balls around the foot, middle and head of its hull.
+            let radius = puppet.hull.radius.max(1.0);
+            let (bottom, top) = (puppet.hull.bottom, puppet.hull.top);
+            let met = [bottom, (bottom + top) * 0.5, top].iter().any(|&height| {
+                let to = puppet.position + Vec3::Y * height - eye;
+                let along = to.dot(forward);
+                along >= 0.0 && along - radius <= reach && (to - forward * along).length() <= radius
+            });
+            if !met {
+                continue;
+            }
+            for (i, seat) in profile.seats.iter().enumerate() {
+                if !self.open_to_player(ride, i) {
+                    continue;
+                }
+                let at = rides::ride_point(puppet.world_from_model(), seat.at);
+                let Some(score) = rides::seat_score(eye, forward, at) else {
+                    continue;
+                };
+                if best.is_none_or(|(s, ..)| score > s) {
+                    best = Some((score, ride, i));
+                }
+            }
+        }
+        best.map(|(_, ride, seat)| (ride, seat))
+    }
+
+    /// Sit `rider` (a puppet or a player) in seat `seat` of `ride`. `false` when it rides already,
+    /// there is no such seat or it is taken.
+    pub fn board(&mut self, rider: EntityId, ride: EntityId, seat: usize) -> bool {
+        let Some(name) = self
+            .ride_profile(ride)
+            .and_then(|p| p.seats.get(seat).map(|s| s.name.clone()))
+        else {
+            return false;
+        };
+        if rider == ride
+            || self.rides.riders.contains_key(&rider)
+            || self.rider_on_seat(ride, &name).is_some()
+        {
+            return false;
+        }
+        self.rides.riders.insert(rider, Seated { ride, seat });
+        let yaw = self.puppets.get(&ride).map(|p| {
+            let (_, rotation, _) = p.model_transform.to_scale_rotation_translation();
+            crate::turret::yaw_of(rotation)
+        });
+        let at = self
+            .ride_profile(ride)
+            .and_then(|p| p.seats.get(seat).map(|s| s.at))
+            .and_then(|at| self.ride_point(ride, at));
+        if let Some(puppet) = self.puppets.get_mut(&rider) {
+            self.rides.walked.insert(rider, puppet.fixed_mount);
+            puppet.fixed_mount = true;
+            if let Some(at) = at {
+                self.place_upright(rider, at, yaw);
+            }
+        }
+        // A rider that is still climbing on makes the ride say it again when everyone sits.
+        self.rides.announced.remove(&ride);
+        self.raise_spawner_event("StartedRiding", rider);
+        self.raise_spawner_event("NewRider", ride);
+        true
+    }
+
+    /// Take `rider` out of its seat; a puppet is put at the seat's enter point.
+    pub fn leave_ride(&mut self, rider: EntityId) -> Option<Vec3> {
+        let seated = self.unseat(rider)?;
+        let exit = self.exit_point(seated.ride, seated.seat);
+        if let Some(at) = exit {
+            self.place_upright(rider, at, None);
+        }
+        self.raise_spawner_event("StoppedRiding", rider);
+        self.raise_spawner_event("RiderLost", seated.ride);
+        exit
+    }
+
+    fn unseat(&mut self, rider: EntityId) -> Option<Seated> {
+        let seated = self.rides.riders.remove(&rider)?;
+        self.rides.announced.remove(&seated.ride);
+        if let Some(fixed) = self.rides.walked.remove(&rider)
+            && let Some(puppet) = self.puppets.get_mut(&rider)
+        {
+            puppet.fixed_mount = fixed;
+        }
+        Some(seated)
+    }
+
+    /// Where a rider of `ride`'s seat `seat` gets off: the seat's enter point, on the ride's own
+    /// floor; beside the ride without one.
+    #[must_use]
+    pub fn exit_point(&self, ride: EntityId, seat: usize) -> Option<Vec3> {
+        let puppet = self.puppets.get(&ride)?;
+        let profile = self.ride_profile(ride)?;
+        let at = match profile.seats.get(seat)?.enter {
+            Some(enter) => rides::ride_point(puppet.world_from_model(), enter),
+            None => {
+                let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+                puppet.position + rotation * Vec3::NEG_X * (puppet.hull.radius + 1.0)
+            }
+        };
+        Some(Vec3::new(
+            at.x,
+            puppet.position.y - self.ride_lift(ride),
+            at.z,
+        ))
+    }
+
+    /// Put the puppet `id` at `position`, upright, turned to `yaw` when given.
+    pub(crate) fn place_upright(&mut self, id: EntityId, position: Vec3, yaw: Option<f32>) {
+        let Some(puppet) = self.puppets.get_mut(&id) else {
+            return;
+        };
+        let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+        let rotation = yaw.map_or(rotation, Quat::from_rotation_y);
+        let transform = Transform::new(rotation.to_array(), position.to_array());
+        if position.is_finite() && self.model.set_world_transform(id, transform).is_ok() {
+            puppet.position = position;
+            puppet.model_transform = Mat4::from_rotation_translation(rotation, position);
+        }
+    }
+
+    /// Hurt `ride` in its rider's place. Returns whether that destroyed it.
+    pub fn damage_ride(&mut self, ride: EntityId, hit: crate::projectile::DamageHit) -> bool {
+        use crate::projectile::DamageTarget;
+        self.puppets
+            .get_mut(&ride)
+            .filter(|p| p.present())
+            .is_some_and(|p| p.receive_damage(hit))
+    }
+
+    /// One tick of the rides: put the placed riders on, drop the riders of what is gone, say
+    /// `AllRidersSittingInRide`, carry the riders along, and drive the vehicles on patrol.
+    pub fn think_rides<S: SpatialQuery>(&mut self, physics: &S, dt: f32) {
+        self.mount_waiting();
+        self.rest_balls(physics);
+        let lost: Vec<EntityId> = self
+            .rides
+            .riders
+            .iter()
+            .filter(|(rider, seated)| {
+                let rider_gone = !self.players.contains_key(rider)
+                    && !self.puppets.get(rider).is_some_and(|p| p.alive);
+                let ride_gone = !self.puppets.get(&seated.ride).is_some_and(|p| p.alive);
+                rider_gone || ride_gone
+            })
+            .map(|(&rider, _)| rider)
+            .collect();
+        for rider in lost {
+            if let Some(seated) = self.unseat(rider) {
+                self.raise_spawner_event("RiderLost", seated.ride);
+            }
+        }
+        let full: BTreeSet<EntityId> = self
+            .rides
+            .riders
+            .values()
+            .map(|s| s.ride)
+            .filter(|ride| !self.rides.announced.contains(ride))
+            .collect();
+        for ride in full {
+            self.rides.announced.insert(ride);
+            self.raise_spawner_event("AllRidersSittingInRide", ride);
+        }
+        self.drive_patrols(physics, dt);
+        let carried: Vec<(EntityId, Seated)> = self
+            .rides
+            .riders
+            .iter()
+            .filter(|(rider, _)| self.puppets.contains_key(rider))
+            .map(|(&rider, &seated)| (rider, seated))
+            .collect();
+        for (rider, seated) in carried {
+            let Some(at) = self
+                .ride_profile(seated.ride)
+                .and_then(|p| p.seats.get(seated.seat).map(|s| s.at))
+                .and_then(|at| self.ride_point(seated.ride, at))
+            else {
+                continue;
+            };
+            // Its own turning (aiming) is left alone.
+            self.place_upright(rider, at, None);
+        }
+    }
+
+    /// A ride whose origin is its middle (the rolling ball) is not stood on its origin as a
+    /// walking character is: once, it is set to rest with its underside on the floor.
+    fn rest_balls<S: SpatialQuery>(&mut self, physics: &S) {
+        let new: Vec<(EntityId, Vec3, f32)> = self
+            .puppets
+            .values()
+            .filter(|p| p.legged && p.hull.bottom < -0.5 && self.ride_profile(p.entity).is_some())
+            .map(|p| (p.entity, p.position, -p.hull.bottom))
+            .collect();
+        for (id, at, lift) in new {
+            if let Some(puppet) = self.puppets.get_mut(&id) {
+                puppet.legged = false;
+            }
+            if let Some(floor) = floor_under(physics, at + Vec3::Y * lift, 20.0) {
+                self.place_upright(id, Vec3::new(at.x, floor + lift, at.z), None);
+            }
+        }
+    }
+
+    fn mount_waiting(&mut self) {
+        for (ride, list, record) in std::mem::take(&mut self.rides.waiting) {
+            let Some(mounts) = self.rides.mounts.get(&list).cloned() else {
+                continue;
+            };
+            for mount in mounts {
+                let Some(profile) = self.ride_profile(ride) else {
+                    break;
+                };
+                let seat = if mount.seat.is_empty() {
+                    Some(0)
+                } else {
+                    profile.seats.iter().position(|s| s.name == mount.seat)
+                };
+                let Some(seat) = seat else {
+                    continue;
+                };
+                if let Some(rider) = self.make_rider(&record, &mount, ride) {
+                    self.board(rider, ride, seat);
+                }
+            }
+        }
+    }
+
+    /// A new character for `mount`, made out of the ride's own record.
+    fn make_rider(
+        &mut self,
+        ride_record: &Record,
+        mount: &Mount,
+        ride: EntityId,
+    ) -> Option<EntityId> {
+        let position = self.puppets.get(&ride)?.position;
+        let mut record = ride_record.clone();
+        record.class = super::LEGGED_CLASS.to_string();
+        record.name = String::new();
+        let behavior = mount
+            .behavior
+            .clone()
+            .map_or(RecordValue::Ref(None), RecordValue::File);
+        let health = self.rides.rider_health.get(&mount.params).copied();
+        let health = RecordValue::Float(health.unwrap_or(100) as f64);
+        let none = RecordValue::Ref(None);
+        for (owner, name, value) in [
+            (
+                "SPuppetEntity",
+                "en_pppPuppetParams",
+                RecordValue::File(mount.params.clone()),
+            ),
+            (
+                "SPuppetProperties",
+                "ep_pppPuppetParams",
+                RecordValue::File(mount.params.clone()),
+            ),
+            ("SPuppetEntity", "en_pcbCharacterBehavior", behavior.clone()),
+            ("SPuppetProperties", "ep_pcbCharacterBehavior", behavior),
+            ("SPuppetEntity", "en_hcpInstanceMounts", none.clone()),
+            ("SPuppetEntity", "en_henDeathSpawner", none),
+            ("SPuppetEntity", "en_slHealth", health.clone()),
+            ("SPuppetEntity", "en_slHealthMax", health),
+            ("SPuppetEntity", "en_slArmor", RecordValue::Float(0.0)),
+            ("SPuppetEntity", "en_fStretch", RecordValue::Float(1.0)),
+        ] {
+            set(&mut record, owner, name, value);
+        }
+        let id = self.spawn_copy(&record, position, [0.0, 0.0, 0.0, 1.0])?;
+        // Stand-in: the side a mounted character is on is its class's default, not read.
+        let friendly = mount.params.to_ascii_lowercase().contains("/npcs/");
+        if let Some(puppet) = self.puppets.get_mut(&id) {
+            puppet.alignment = if friendly {
+                Alignment::Good
+            } else {
+                Alignment::Evil
+            };
+        }
+        Some(id)
+    }
+
+    /// A vehicle without a behaviour has no think loop, but a script's `PatrolMarkers` drives it
+    /// from marker to marker all the same (`1_4_approachingcity`'s delivery of a hover fighter).
+    fn drive_patrols<S: SpatialQuery>(&mut self, physics: &S, dt: f32) {
+        let patrolling: Vec<EntityId> = self
+            .puppets
+            .values()
+            .filter(|p| p.present() && p.passive && p.patrol.is_patrolling())
+            .map(|p| p.entity)
+            .filter(|&id| self.ride_profile(id).is_some() && !self.ridden_by_player(id))
+            .collect();
+        for id in patrolling {
+            let speed = match self.ride_profile(id).map(|p| p.kind) {
+                Some(rides::RideKind::Ground(m)) => m.forward,
+                _ => PATROL_SPEED,
+            };
+            let markers = &self.markers;
+            let Some(puppet) = self.puppets.get_mut(&id) else {
+                continue;
+            };
+            let Some(goal) = puppet.patrol.patrol_goal(markers) else {
+                continue;
+            };
+            let speed = speed * puppet.patrol.speed_multiplier();
+            let lift = (-puppet.hull.bottom).max(0.0);
+            let from = puppet.position;
+            let flat = Vec3::new(goal.point.x - from.x, 0.0, goal.point.z - from.z);
+            if flat.length() <= crate::tactics::GOAL_REACHED_RADIUS {
+                let out = puppet.patrol.patrol_goal_reached(markers);
+                for event in out.events {
+                    self.raise_spawner_event(event, id);
+                }
+                continue;
+            }
+            let step = (speed * dt).min(flat.length());
+            let mut to = from + flat.normalize_or_zero() * step;
+            // Over the floor under it; towards the marker's height where there is none.
+            let floor = floor_under(physics, to + Vec3::Y * 3.0, 12.0);
+            to.y = floor.map_or_else(
+                || from.y + (goal.point.y - from.y) * (step / flat.length()),
+                |y| y + lift,
+            );
+            let yaw = crate::turret::yaw_towards(from, goal.point);
+            self.place_upright(id, to, yaw);
+        }
+    }
+
+    /// The script commands of rides: `ExitAllRidersFromRide`, `EnterRide`, `macMountRide` and
+    /// `ExitRide`. `None` when `name` is none of them.
+    pub(super) fn ride_action(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+        args: &[MacroValue],
+    ) -> Option<ActionOutcome> {
+        match name {
+            "ExitAllRidersFromRide" => {
+                for &ride in targets {
+                    for rider in self.riders_of(ride) {
+                        self.leave_ride(rider);
+                    }
+                }
+            }
+            "ExitRide" => {
+                for &rider in targets {
+                    self.leave_ride(rider);
+                }
+            }
+            // Immediate: the walk to the seat and the climb are not played.
+            "EnterRide" | "macMountRide" => {
+                let ride = args.first().and_then(MacroValue::entity)?;
+                let profile = self.ride_profile(ride)?;
+                let seat = args
+                    .get(1)
+                    .and_then(MacroValue::as_str)
+                    .and_then(|n| profile.seats.iter().position(|s| s.name == n))
+                    .unwrap_or(0);
+                for &rider in targets {
+                    self.board(rider, ride, seat);
+                }
+            }
+            _ => return None,
+        }
+        Some(ActionOutcome::Done)
+    }
+
+    /// The script calls of rides: `GetRide` and `GetRiderOnSeat`.
+    pub(super) fn ride_call(
+        &self,
+        target: &MacroValue,
+        name: &str,
+        args: &[MacroValue],
+    ) -> Option<MacroValue> {
+        let found = match name {
+            "GetRide" => self.ride_of(target.entity()?).map(|(ride, _)| ride),
+            "GetRiderOnSeat" => {
+                let seat = args.first().and_then(MacroValue::as_str)?;
+                self.rider_on_seat(target.entity()?, seat)
+            }
+            _ => return None,
+        };
+        Some(found.map_or(MacroValue::Null, MacroValue::Entity))
+    }
+}
+
+#[cfg(test)]
+#[path = "entities_rides_tests.rs"]
+mod tests;
