@@ -58,7 +58,7 @@ jobs:
           path: site
           retention-days: 14
       # Only used when publishing is enabled (see "deploy").
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/main' && vars.PUBLISH_DOCS == 'true'
         with:
           path: site
