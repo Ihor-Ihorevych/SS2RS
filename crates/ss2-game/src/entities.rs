@@ -548,6 +548,8 @@ pub struct PuppetRuntime {
     /// whether its death explodes (`docs/re/puppet-damage.md` section 1; a kill amount counts as
     /// [`KILL_ACCUMULATED_DAMAGE`]).
     pub accumulated_damage: i32,
+    /// Seconds until [`Self::accumulated_damage`] is forgotten.
+    damage_memory: f32,
     /// The death was looked at ([`GameplayWorld::take_death_explosions`]).
     death_noted: bool,
     /// `GetKillScore` (T09-050, `crate::kill_score` module docs): `0` until
@@ -673,11 +675,20 @@ pub struct PuppetExplosion {
 /// `en_slAccuDamage` after a kill amount (`2147483647`) hit the puppet.
 pub const KILL_ACCUMULATED_DAMAGE: i32 = 1_000_000;
 
+/// The damage that decides whether a death explodes is forgotten once this long has passed since
+/// the last hit (`docs/re/puppet-damage.md` section 1).
+pub const ACCUMULATED_DAMAGE_SECONDS: f32 = 0.25;
+
 impl PuppetRuntime {
     /// `OnReceiveDamage`'s accumulation: a positive hit adds its amount, a kill amount sets
     /// [`KILL_ACCUMULATED_DAMAGE`], and a bullet kind does not count when the death record says so.
     pub(crate) fn note_damage(&mut self, amount: f32, damage_type: DamageType) {
-        if amount <= 0.0 || self.death.is_some_and(|d| !d.counts(damage_type)) {
+        if amount <= 0.0 {
+            return;
+        }
+        // A bullet that does not count still counts as the last hit.
+        self.damage_memory = ACCUMULATED_DAMAGE_SECONDS;
+        if self.death.is_some_and(|d| !d.counts(damage_type)) {
             return;
         }
         self.accumulated_damage = if amount >= queries::INSTAKILL_DAMAGE {
@@ -685,6 +696,15 @@ impl PuppetRuntime {
         } else {
             self.accumulated_damage.saturating_add(amount as i32)
         };
+    }
+
+    /// A living puppet's step: the hits of a burst are forgotten after it
+    /// ([`ACCUMULATED_DAMAGE_SECONDS`]).
+    fn forget_damage(&mut self, dt: f32) {
+        self.damage_memory -= dt;
+        if self.damage_memory < 0.0 {
+            self.accumulated_damage = 0;
+        }
     }
 
     /// Whether the floor under the puppet is the level's business ([`crate::ground`]): a puppet
@@ -2452,6 +2472,7 @@ impl GameplayWorld {
             sniper_multiplier: 1.0,
             death: None,
             accumulated_damage: 0,
+            damage_memory: 0.0,
             death_noted: false,
             kill_score: 0,
             ko: KnockOutState::None,
@@ -4366,6 +4387,7 @@ impl GameplayWorld {
         let (path_markers, tactics) = (&self.markers, &self.tactics);
         let mut macro_events: Vec<(EntityId, String)> = Vec::new();
         for puppet in self.puppets.values_mut().filter(|p| p.present()) {
+            puppet.forget_damage(dt);
             if puppet.ko_restart_gate > 0.0 {
                 puppet.ko_restart_gate = (puppet.ko_restart_gate - dt).max(0.0);
             }

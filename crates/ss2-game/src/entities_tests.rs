@@ -6071,3 +6071,22 @@ fn an_exploded_puppet_leaves_no_body_and_a_whole_one_sinks_before_it_is_gone() {
     let corpse = world.corpses().next().expect("still there");
     assert!(corpse.world_from_model().w_axis.y < lying);
 }
+
+/// T09-190: only the hits of one burst count towards bursting apart: a puppet worn down by single
+/// shots far enough apart falls whole.
+#[test]
+fn damage_is_forgotten_a_quarter_second_after_the_last_hit() {
+    let (mut world, id) = puppet_with_death(100, false);
+    let kind = DamageType::from_raw(11);
+    for _ in 0..3 {
+        hit_of(&mut world, id, 60.0, kind);
+        for _ in 0..40 {
+            world.puppet_mut(id).unwrap().forget_damage(1.0 / 144.0);
+        }
+    }
+    assert_eq!(world.puppet(id).unwrap().accumulated_damage, 0);
+    hit_of(&mut world, id, 60.0, kind);
+    world.puppet_mut(id).unwrap().forget_damage(0.2);
+    hit_of(&mut world, id, 60.0, kind);
+    assert_eq!(world.puppet(id).unwrap().accumulated_damage, 120);
+}
