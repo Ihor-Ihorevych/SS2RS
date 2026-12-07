@@ -16,7 +16,7 @@
 //! | `Born` | once, after the initial state begins | state, behaviour-wide |
 //! | `FoeAssigned` | the brain's foe becomes a foe it did not have (sight, `CBAForcePlayerFoe`) | behaviour-wide |
 //! | `Damage` | the puppet took a hit of positive scaled damage and lives | behaviour-wide |
-//! | `AllFoesDied` | the foe died and the brain has no other (the player died); the foe is lost right after | state, behaviour-wide |
+//! | `AllFoesDied` | the foe died and the brain has no other; the foe is lost right after | state, behaviour-wide |
 //!
 //! Left out: `Idle` is T09-078; `ToolPicked` needs picked tools, which this engine does not have
 //! (T09-094); `StartRiding`/`StopRiding` need rides; the three band lists with an empty moment id
@@ -63,6 +63,7 @@ use crate::ai::{BandId, BandMatch, closest_index};
 use crate::brain::{self, ExecContext, Executed};
 use crate::enemy_attacks::AttackAction;
 use crate::entities::PuppetRuntime;
+use crate::foe::Foe;
 
 /// A burst of hits ends after this many seconds without one (`OnStep` clears the accumulated
 /// damage when more time than this has passed since the last hit).
@@ -90,7 +91,7 @@ pub struct MomentLog {
     /// The state a `SBAChangeState` asked for, applied at the next think point.
     desired_state: Option<u16>,
     /// The foe the last tick saw (what `FoeAssigned` compares against).
-    known_foe: Option<usize>,
+    known_foe: Option<Foe>,
     /// The brain had a foe at least once (`en_bFoeAssignedBefore`).
     had_foe: bool,
     /// The player died: every brain's foe is dead.
@@ -130,9 +131,9 @@ impl MomentLog {
         self.desired_state
     }
 
-    /// The puppet's foes (the players) died: the next think tick raises `AllFoesDied` and the
-    /// foe is lost.
-    pub fn player_died(&mut self) {
+    /// The puppet's foes all died: the next think tick raises `AllFoesDied` and the foe is
+    /// lost.
+    pub fn foes_died(&mut self) {
         self.foe_died = true;
     }
 
@@ -190,6 +191,8 @@ pub struct MomentEnv<'a> {
     pub exec: &'a ExecContext,
     /// Where the players are (the camera positions).
     pub players: &'a [Vec3],
+    /// Where the puppet's foe is, while it is there.
+    pub foe_position: Option<Vec3>,
     /// A player is in sight this tick (the foe candidates flag).
     pub candidate_seen: bool,
     /// The world-info entity's war-measure history.
@@ -218,11 +221,11 @@ pub fn build_situation(
     } else {
         0.0
     };
-    // The foe is a player here, at the position the engine tracks for it (live when the player
-    // list still has it, else where it was last seen).
+    // The foe at the position the engine tracks for it: live while it is there, else where it
+    // was last seen.
     let foe_place = board
         .foe
-        .map(|i| env.players.get(i).copied().unwrap_or(board.foe_last_seen));
+        .map(|_| env.foe_position.unwrap_or(board.foe_last_seen));
     let facing = {
         let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
         let forward = rotation * Vec3::NEG_Z;
@@ -244,7 +247,7 @@ pub fn build_situation(
         ),
         has_foe,
         has_foe_candidates: has_foe || env.candidate_seen,
-        foe_is_player: has_foe,
+        foe_is_player: board.foe.is_some_and(Foe::is_player),
         foe_in_knock_out: false,
         foe_melee_hit: false,
         foe_angle: foe_place.map(|p| foe_angle(facing.0, facing.1, p - puppet.position)),

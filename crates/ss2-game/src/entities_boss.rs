@@ -18,7 +18,7 @@
 //!
 //! **Stand-ins**: the draw and the throw take [`TOOL_SECONDS`] each; `PauseSpawning` stops the
 //! spawner (a later spawn command starts it again); `macSetLookTarget` is accepted and not
-//! drawn; `macDisableNonPlayerFoes` is accepted (a puppet only ever fights players here). In
+//! drawn. In
 //! `GameplayWorld` a registered boss is also neither knocked back nor stopped on its path.
 
 use std::collections::BTreeMap;
@@ -31,8 +31,9 @@ use ss2_sim::{EntityId, Transform};
 use ss2_vfs::{Vfs, VfsPath};
 
 use super::{GameplayWorld, TRIGGER_TICK_HZ, place_puppet, player_entity_id};
+use crate::foe::Foe;
 use crate::macros::{ActionOutcome, MacroValue};
-use crate::projectile::{DamageHit, DamageTarget, DamageType, ProjectileClass, TargetId};
+use crate::projectile::{DamageHit, DamageTarget, DamageType, ProjectileClass};
 use crate::triggers::GameEvent;
 
 /// How long drawing a tool takes, and how long throwing it takes.
@@ -55,9 +56,6 @@ pub struct ScriptState {
     pub boss: bool,
     /// A script set the health (`macSetHealth`).
     pub health_set: bool,
-    /// Dealers that fight on the player's side (the arena's balistas): their hits are not
-    /// taken as another enemy's.
-    pub allies: Vec<TargetId>,
 }
 
 /// A projectile a character was told to throw at a target, for the play session to launch.
@@ -313,7 +311,7 @@ impl GameplayWorld {
             }
             return Some(ActionOutcome::Done);
         }
-        const PUPPET_ACTIONS: [&str; 14] = [
+        const PUPPET_ACTIONS: [&str; 13] = [
             "macDisableAI",
             "macEnableAI",
             "LoseFoe",
@@ -325,7 +323,6 @@ impl GameplayWorld {
             "macInflictDamage",
             "DropDead",
             "macSetLookTarget",
-            "macDisableNonPlayerFoes",
             "macDrawTool",
             "macThrowToolAtTargetEntity",
         ];
@@ -390,6 +387,8 @@ impl GameplayWorld {
                         point: puppet.position,
                     };
                     self.boss.killed += usize::from(puppet.receive_damage(hit));
+                    // A script's damage has no attacker to turn on.
+                    puppet.damaged_by = None;
                 }
                 "macDrawTool" => self.owe(TOOL_SECONDS, Due::Event(id, "ToolDrawn".into())),
                 "macThrowToolAtTargetEntity" => {
@@ -398,12 +397,6 @@ impl GameplayWorld {
                     let (Some(target), Some(class)) = (target, class) else {
                         return Some(ActionOutcome::Unsupported);
                     };
-                    let dealer = puppet.target_id();
-                    if let Some(victim) = self.puppets.get_mut(&target)
-                        && !victim.script.allies.contains(&dealer)
-                    {
-                        victim.script.allies.push(dealer);
-                    }
                     let throw = ToolThrow {
                         from: id,
                         target,
@@ -436,15 +429,13 @@ impl GameplayWorld {
         match name {
             "macGetFoe" => {
                 let puppet = self.puppets.get(&target.entity()?)?;
-                Some(
-                    puppet
-                        .blackboard
-                        .foe
-                        .and_then(|i| u32::try_from(i).ok())
-                        .map_or(MacroValue::Null, |slot| {
-                            MacroValue::Entity(player_entity_id(slot))
-                        }),
-                )
+                Some(match puppet.blackboard.foe {
+                    Some(Foe::Player(i)) => u32::try_from(i).map_or(MacroValue::Null, |slot| {
+                        MacroValue::Entity(player_entity_id(slot))
+                    }),
+                    Some(Foe::Puppet(id)) => MacroValue::Entity(id),
+                    None => MacroValue::Null,
+                })
             }
             "macGetAttachmentAbsolutePlacement" => {
                 let id = target.entity()?;

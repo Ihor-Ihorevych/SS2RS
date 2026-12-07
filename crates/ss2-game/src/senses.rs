@@ -64,9 +64,12 @@
 //! `ggp_fCharacterFOV` 360, `ggp_fPuppetThreatDistance` 100), kept as constants like the other
 //! global game parameters of this crate.
 //!
+//! Whom a puppet may fight, and which foe it takes and keeps, is [`crate::foe`] (T09-171): the
+//! candidates are players and puppets alike.
+//!
 //! **Not here** (T09-096): the foe manager's pace (its sleep between looks, the initial reaction
-//! delay, the rank and 2 s rules, the 20 s player switch). Every puppet still looks on every think
-//! tick of [`crate::entities::GameplayWorld::think_ai`].
+//! delay). Every puppet still looks on every think tick of
+//! [`crate::entities::GameplayWorld::think_ai`].
 
 use ss2_core::math::Vec3;
 use ss2_physics::query::{ColliderId, SpatialQuery};

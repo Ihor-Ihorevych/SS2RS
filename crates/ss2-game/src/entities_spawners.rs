@@ -814,7 +814,8 @@ impl GameplayWorld {
             let mut puppet = self.build_puppet_runtime(id);
             puppet.passive = super::has_no_behavior(template);
             self.attach_behavior(&mut puppet, template);
-            self.puppets.insert(id, puppet);
+            puppet.just_spawned = true;
+            super::foes_glue::insert_puppet(&mut self.friends, &mut self.puppets, id, puppet);
             self.copy_barrier_mode(id, template);
             self.rides.queue_mounts(id, template);
             if let Some(spawner) = self.death_spawner_of(template) {

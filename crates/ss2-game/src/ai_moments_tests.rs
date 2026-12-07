@@ -181,6 +181,7 @@ fn env_for<'a>(exec: &'a ExecContext, players: &'a [Vec3]) -> MomentEnv<'a> {
         puppet_rnd: 0.5,
         exec,
         players,
+        foe_position: players.first().copied(),
         candidate_seen: true,
         war: WarRing::default(),
     }
@@ -193,7 +194,7 @@ fn the_foe_angle_is_measured_from_the_puppet_s_own_facing() {
     let players = [Vec3::new(0.0, 0.0, -10.0)];
     {
         let puppet = world.puppet_mut(id).unwrap();
-        puppet.blackboard.foe = Some(0);
+        puppet.blackboard.foe = Some(crate::foe::Foe::Player(0));
     }
     let puppet = world.puppet(id).unwrap();
     let s = build_situation(puppet, None, -1.0, &env_for(&exec, &players));
@@ -232,7 +233,7 @@ fn the_ratios_follow_the_foe_and_the_distance_to_the_closest_player_is_filled() 
     assert_eq!((s.area_ratio, s.distance_ratio), (-1.0, -1.0), "no foe");
     assert_eq!(s.foe_angle, None);
     assert_eq!(s.closest_player_distance, Some(5.0));
-    world.puppet_mut(id).unwrap().blackboard.foe = Some(1);
+    world.puppet_mut(id).unwrap().blackboard.foe = Some(crate::foe::Foe::Player(1));
     let puppet = world.puppet(id).unwrap();
     let s = build_situation(puppet, None, 0.3, &env_for(&exec, &players));
     assert_eq!(
@@ -299,14 +300,14 @@ fn a_moment_that_starts_an_action_restarts_the_think_timer() {
     };
     let puppet = world.puppet_mut(id).unwrap();
     puppet.ai.attack_cooldown = 9.0;
-    puppet.blackboard.foe = Some(0);
+    puppet.blackboard.foe = Some(crate::foe::Foe::Player(0));
     raise_events(puppet, &env);
     // The first foe of its life: the next think point is immediate.
     assert_eq!(puppet.ai.attack_cooldown, 0.0);
     // A later foe: the reset leaves one think period of the `Middle` band (3 s) behind.
     puppet.blackboard.foe = None;
     raise_events(puppet, &env);
-    puppet.blackboard.foe = Some(0);
+    puppet.blackboard.foe = Some(crate::foe::Foe::Player(0));
     raise_events(puppet, &env);
     assert!((puppet.ai.attack_cooldown - 3.0).abs() < 1e-4);
     // A moment that starts nothing leaves the timer alone.
@@ -635,6 +636,7 @@ fn every_real_event_moment_runs_on_every_real_behavior() {
         puppet_rnd: 0.5,
         exec: &exec,
         players: &players,
+        foe_position: players.first().copied(),
         candidate_seen: true,
         war: WarRing::default(),
     };
@@ -666,7 +668,7 @@ fn every_real_event_moment_runs_on_every_real_behavior() {
                         });
                         puppet.blackboard = crate::ai::Blackboard::default();
                         puppet.blackboard.state = state as u16;
-                        puppet.blackboard.foe = Some(0);
+                        puppet.blackboard.foe = Some(crate::foe::Foe::Player(0));
                         puppet.blackboard.action_rng =
                             Some(crate::action_select::ActionRng::for_key(draw));
                         puppet.actions = crate::action_run::ActionRunner::for_key(draw);

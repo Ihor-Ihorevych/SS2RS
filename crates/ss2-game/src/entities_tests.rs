@@ -1795,7 +1795,11 @@ fn the_blackboard_updates_on_sight_and_on_losing_sight_through_think_ai() {
 
     world.think_ai(&open, &target, &profile, 1.0 / 60.0);
     let bb = world.puppet(id).unwrap().blackboard;
-    assert_eq!(bb.foe, Some(0), "seen: the foe handle is recorded");
+    assert_eq!(
+        bb.foe,
+        Some(crate::foe::Foe::Player(0)),
+        "seen: the foe handle is recorded"
+    );
     assert!(bb.foe_seen_on_last_test);
     assert_eq!(bb.foe_last_seen, target[0]);
 
@@ -1803,7 +1807,7 @@ fn the_blackboard_updates_on_sight_and_on_losing_sight_through_think_ai() {
     let bb = world.puppet(id).unwrap().blackboard;
     assert_eq!(
         bb.foe,
-        Some(0),
+        Some(crate::foe::Foe::Player(0)),
         "losing sight does not drop the foe at once"
     );
     assert!(
@@ -1878,7 +1882,10 @@ fn the_puppet_forgets_the_foe_and_returns_to_idle_after_the_60_second_timeout() 
     let dt = 0.1;
 
     world.think_ai(&open, &target, &profile, dt); // seen once, fixes `last_seen_at`
-    assert_eq!(world.puppet(id).unwrap().blackboard.foe, Some(0));
+    assert_eq!(
+        world.puppet(id).unwrap().blackboard.foe,
+        Some(crate::foe::Foe::Player(0))
+    );
 
     // Further blocked ticks: enough to (a) close in on the melee band and freeze there well
     // short of the wall, and (b) accumulate past `crate::ai::FOE_FORGET_TIME` (60 s) since it

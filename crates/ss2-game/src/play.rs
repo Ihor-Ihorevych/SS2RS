@@ -41,7 +41,9 @@ use crate::damage::{Damage, Dealer, KillCredit};
 use crate::debug_viz::ImpactMarks;
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
 use crate::enemy_bullets::{self, BulletShot, DrawnPairs, PlayerBody, RayContext, RayEnd};
-use crate::entities::{EffectEvent, GameplayError, GameplayWorld, USAGE_DISTANCE, UsageTarget};
+use crate::entities::{
+    AttackTarget, EffectEvent, GameplayError, GameplayWorld, USAGE_DISTANCE, UsageTarget,
+};
 use crate::flames::Flames;
 use crate::freefly::{FreeFlyCamera, FreeFlyConfig, FreeFlyInput};
 use crate::hitscan::{ScatterLcg, ScatterRng};
@@ -51,7 +53,8 @@ use crate::player_hull::PlayerHull;
 use crate::player_view::{PlayerView, PlayerViewInput, main_view_fov_y};
 use crate::power_ups::{self, PowerUpTimers};
 use crate::projectile::{
-    self, DamageTarget, DamageType, Explosion, ProjectileSpawn, ProjectileWorld, TargetId,
+    self, DamageHit, DamageTarget, DamageType, Explosion, ProjectileSpawn, ProjectileWorld,
+    TargetId,
 };
 use crate::rules::{DeathOutcome, GameMode, SinglePlayerCampaign};
 use crate::weapon_contact::{self, Touched, WeaponContact};
@@ -751,9 +754,12 @@ impl PlaySession {
                         }
                         let owner = attacker.target_id();
                         let origin = attacker.position;
-                        let direction = (self.camera.position() - origin)
-                            .try_normalize()
-                            .unwrap_or(Vec3::NEG_Z);
+                        let (aim_at, hunted) = match self.gameplay.attack_target(attack.attacker) {
+                            AttackTarget::Player => (self.camera.position(), PLAYER_TARGET),
+                            AttackTarget::Puppet { target, aim, .. } => (aim, target),
+                            AttackTarget::Nobody => continue,
+                        };
+                        let direction = (aim_at - origin).try_normalize().unwrap_or(Vec3::NEG_Z);
                         for _ in 0..blast_count.max(1) {
                             self.projectiles.spawn(ProjectileSpawn {
                                 class: projectile,
@@ -764,11 +770,7 @@ impl PlaySession {
                                 fire_power: 0.0,
                                 owner,
                                 damage_multiplier: 1.0,
-                                homing_target: if projectile.homing {
-                                    Some(PLAYER_TARGET)
-                                } else {
-                                    None
-                                },
+                                homing_target: projectile.homing.then_some(hunted),
                                 bounce_factor: ENEMY_SHOT_BOUNCE_FACTOR,
                                 max_bounces: ENEMY_SHOT_MAX_BOUNCES,
                             });
@@ -1014,7 +1016,7 @@ impl PlaySession {
         }
     }
 
-    /// A melee blow of an enemy lands on the player (T09-041, T09-113): damage truncated to a
+    /// A melee blow of a puppet lands on its foe (T09-171). On the player (T09-041, T09-113): damage truncated to a
     /// whole number as `puppet-attacks.md` section 7 step 6 has it, of the blast's damage type
     /// (`DMT_PUNCH`), dealt by the puppet, with the blast's own kick direction (the puppet's
     /// frame turned by `mb_fLaunchHeading` and `mb_fLaunchPitch`); the body is pushed by
@@ -1027,6 +1029,7 @@ impl PlaySession {
         damage: f32,
         geometry: AttackGeometry,
     ) {
+        let foe = self.gameplay.attack_target(attacker);
         let eye = self.camera.position();
         let Some(puppet) = self.gameplay.puppet(attacker) else {
             return;
@@ -1034,6 +1037,31 @@ impl PlaySession {
         let owner = puppet.target_id();
         let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
         let away = eye - puppet.position;
+        match foe {
+            AttackTarget::Player => {}
+            AttackTarget::Nobody => return,
+            AttackTarget::Puppet {
+                target,
+                aim,
+                position,
+            } => {
+                let (damage_type, direction) = match geometry {
+                    AttackGeometry::Blow(blow) => {
+                        (blow.damage_type, rotation * blow.kick_direction_local())
+                    }
+                    _ => (DamageType::Unset, position - puppet.position),
+                };
+                let hit = DamageHit {
+                    amount: damage.trunc(),
+                    damage_type,
+                    dealer: owner,
+                    direction: direction.try_normalize().unwrap_or(Vec3::ZERO),
+                    point: aim,
+                };
+                self.gameplay.hurt_target(target, hit);
+                return;
+            }
+        }
         match geometry {
             AttackGeometry::Blow(blow) => {
                 let direction = (rotation * blow.kick_direction_local())
@@ -1068,6 +1096,17 @@ impl PlaySession {
     /// spawned into [`Self::projectiles`]. A solver that finds nothing (a foe the shot cannot
     /// catch, a lob out of reach) fires nothing, as in the original.
     fn fire_enemy_shot(&mut self, attacker: ss2_sim::EntityId, shot: EnemyShot, aim: ShotAim) {
+        let foe = self.gameplay.attack_target(attacker);
+        let (foe_point, foe_target) = match foe {
+            AttackTarget::Player => (self.camera.position(), PLAYER_TARGET),
+            AttackTarget::Puppet { target, aim, .. } => (aim, target),
+            AttackTarget::Nobody => return,
+        };
+        // A puppet's own velocity is not tracked: a shot does not lead it.
+        let foe_velocity = match (foe, self.mode) {
+            (AttackTarget::Player, Mode::Walk) => self.walker.velocity,
+            _ => Vec3::ZERO,
+        };
         let Some(puppet) = self.gameplay.puppet_mut(attacker) else {
             return;
         };
@@ -1089,16 +1128,12 @@ impl PlaySession {
             .action_rng
             .get_or_insert_with(|| ActionRng::for_key(attacker.to_u64()));
         let mut drawn = DrawnPairs::draw(draws, rng);
-        let eye = self.camera.position();
         let input = AimInput {
             origin,
             forward,
             foe: Some(Foe {
-                target: eye,
-                velocity: match self.mode {
-                    Mode::Walk => self.walker.velocity,
-                    Mode::Fly => Vec3::ZERO,
-                },
+                target: foe_point,
+                velocity: foe_velocity,
             }),
         };
         let payload = match shot {
@@ -1132,7 +1167,7 @@ impl PlaySession {
                         fire_power: 0.0,
                         owner,
                         damage_multiplier: 1.0,
-                        homing_target: class.homing.then_some(PLAYER_TARGET),
+                        homing_target: class.homing.then_some(foe_target),
                         bounce_factor: ENEMY_SHOT_BOUNCE_FACTOR,
                         max_bounces: ENEMY_SHOT_MAX_BOUNCES,
                     });
