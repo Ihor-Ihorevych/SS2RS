@@ -511,14 +511,13 @@ impl Walker {
 
     /// The pose the water gives the body this substep (T07-018, module docs "Water").
     fn take_pose(&mut self, cfg: &WalkConfig, input: &WalkInput) {
-        // The crouched hull is the crouched walker's own height.
-        let body = if self.crouched {
-            cfg.crouch_height
-        } else {
-            cfg.fluid_height
-        };
+        // Measured on the standing body, crouched or not: a crouch in waist-deep water would
+        // otherwise swim, stand up and crouch again every substep.
         let (ratio, density) = input.fluid.map_or((0.0, 0.0), |c| {
-            (c.ratio(self.position.y, cfg.radius, body), c.density)
+            (
+                c.ratio(self.position.y, cfg.radius, cfg.fluid_height),
+                c.density,
+            )
         });
         self.fluid_ratio = ratio;
         self.fluid_density = if ratio > 0.0 { density } else { 0.0 };

@@ -954,3 +954,29 @@ fn a_swimmer_is_deterministic_across_frame_splits() {
     }
     assert_eq!(a.position, b.position);
 }
+
+#[test]
+fn crouching_in_waist_deep_water_stays_a_steady_crouch() {
+    let waist = FluidColumn {
+        surface: 1.0,
+        bottom: -1.0,
+        density: 1000.0,
+    };
+    let crouch = WalkInput {
+        crouch: true,
+        ..idle()
+    };
+    let mut p = Walker::new(Vec3::ZERO);
+    let w = world(&[floor()]);
+    for _ in 0..120 {
+        p.step(
+            &w,
+            &WalkConfig::PROVISIONAL,
+            GRAVITY,
+            &swim(crouch, waist),
+            DT,
+        );
+        assert_eq!(p.pose(), WaterPose::Land);
+        assert!(p.crouched() && p.grounded);
+    }
+}
