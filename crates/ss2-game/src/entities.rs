@@ -136,6 +136,9 @@ mod aimed;
 mod breakables;
 #[path = "entities_rides.rs"]
 mod rides_glue;
+// T09-205: the characters as the walking player meets them.
+#[path = "entities_solid.rs"]
+mod solid_glue;
 pub use aimed::AimedPuppet;
 pub use breakables::{StaticBreakable, StaticSetup};
 #[path = "entities_use.rs"]
@@ -654,6 +657,9 @@ pub struct PuppetRuntime {
     /// ([`PuppetRuntime::hit_volumes`], T09-147). Empty until
     /// [`GameplayWorld::resolve_enemy_attacks`] reads the model.
     pub solids: std::sync::Arc<[crate::hull::Primitive]>,
+    /// The mass of that mechanism, kilograms ([`crate::hull::mass_from_model`], T09-205): who
+    /// gives way when the player walks into it. `None` until the model is read.
+    pub mass: Option<f32>,
 }
 
 /// The explosion of a puppet that died with `pdp_bExplodes` (T09-087), for the session to apply:
@@ -847,6 +853,8 @@ struct ResolvedPuppet {
     body: Option<crate::puppet_body::PuppetBody>,
     /// Every primitive hull of its model's default mechanism (T09-147, what a shot meets).
     solids: std::sync::Arc<[crate::hull::Primitive]>,
+    /// The mass of that mechanism (T09-205).
+    mass: Option<f32>,
 }
 
 impl ResolvedPuppet {
@@ -871,6 +879,7 @@ impl ResolvedPuppet {
         }
         puppet.body = self.body;
         puppet.solids = self.solids.clone();
+        puppet.mass = self.mass;
         // The model and its mechanism are made at the puppet's stretch (T09-134, T09-147).
         puppet.hull = self
             .hull
@@ -993,7 +1002,7 @@ impl ResolveFiles {
                 .entry(path.to_string())
                 .or_insert_with(|| enemy_attacks::resolve_death(vfs, path))
         });
-        let (hull, solids) = params.map_or_else(ModelHulls::default, |path| {
+        let (hull, solids, mass) = params.map_or_else(ModelHulls::default, |path| {
             self.hulls
                 .entry(path.to_string())
                 .or_insert_with(|| model_hulls(vfs, path))
@@ -1016,15 +1025,17 @@ impl ResolveFiles {
             hull,
             body,
             solids,
+            mass,
         }
     }
 }
 
-/// What a puppet model's default mechanism gives: the hull it collides with and every primitive
-/// hull of it.
+/// What a puppet model's default mechanism gives: the hull it collides with, every primitive
+/// hull of it and its mass.
 type ModelHulls = (
     Option<crate::hull::Hull>,
     std::sync::Arc<[crate::hull::Primitive]>,
+    Option<f32>,
 );
 
 /// [`ModelHulls`] of the model of parameter file `params`.
@@ -1037,6 +1048,7 @@ fn model_hulls(vfs: &dyn Vfs, params: &str) -> ModelHulls {
     (
         crate::hull::Hull::from_model(&bytes, &read),
         crate::hull::primitives_from_model(&bytes, &read).into(),
+        crate::hull::mass_from_model(&bytes, &read),
     )
 }
 
@@ -2502,6 +2514,7 @@ impl GameplayWorld {
             stretch: 1.0,
             body: None,
             solids: Default::default(),
+            mass: None,
         }
     }
 

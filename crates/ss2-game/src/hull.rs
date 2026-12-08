@@ -52,7 +52,8 @@
 //! - A hit whose normal is vertical (a floor, a ceiling seen edge-on) does not stop a move: the
 //!   floor is [`crate::ground`]'s.
 //! - Dead puppets, items and fliers are not obstacles; the other puppets are handled by
-//!   [`Crowd`], not by the sweep.
+//!   [`Crowd`], not by the sweep. The other half, the player's walker meeting the puppets, is
+//!   [`crate::solid_bodies`] (T09-205).
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
 
@@ -204,6 +205,20 @@ impl Hull {
     }
 }
 
+/// The mass of the default mechanism of the model file `bytes`, kilograms (its own template list
+/// or its external one, as [`Hull::from_model`]): the player's is 100, a chicken's 10, an albino's
+/// 850. `None` when no template is readable or its mass is not a positive number.
+#[must_use]
+pub fn mass_from_model(bytes: &[u8], read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<f32> {
+    fn of(bytes: &[u8]) -> Option<f32> {
+        with_default_template(bytes, |_, template| {
+            let mass = template.values.get(1)?.as_f64()? as f32;
+            (mass.is_finite() && mass > 0.0).then_some(mass)
+        })
+    }
+    of(bytes).or_else(|| of(&external_templates(bytes, read)?))
+}
+
 /// Visit the primitive hulls of the mechanism template named `Default` (the first template when
 /// none is) of the file `bytes`: those of the first parts that have any, from the root down
 /// (`whole` false: the body the puppet collides with), or every part's (`whole` true: what a shot
@@ -213,6 +228,18 @@ fn walk_default_template(
     whole: bool,
     visit: &mut dyn FnMut(&Placement, i64, [f32; 3]),
 ) -> Option<()> {
+    with_default_template(bytes, |decoded, template| {
+        let root = template.values.get(2)?.as_struct()?;
+        collect(decoded, root, &Placement::IDENTITY, whole, visit, 0)
+    })
+}
+
+/// Give `with` the mechanism template named `Default` (the first one when none is) of the file
+/// `bytes`.
+fn with_default_template<T>(
+    bytes: &[u8],
+    with: impl FnOnce(&ss2_meta::Decoded, &ss2_meta::Struct) -> Option<T>,
+) -> Option<T> {
     let container = Container::parse(bytes).ok()?;
     let decoded = container.decode_objects().ok()?;
     let named = |id: u32| container.ident(id);
@@ -246,8 +273,7 @@ fn walk_default_template(
             break;
         }
     }
-    let root = chosen?.values.get(2)?.as_struct()?;
-    collect(&decoded, root, &Placement::IDENTITY, whole, visit, 0)
+    with(&decoded, chosen?)
 }
 
 /// The external template file (`.mch`) a model names for its mechanisms.
@@ -761,6 +787,18 @@ pub const PLAYER_HEIGHT: f32 = crate::player_hull::PLAYER_HULL_HEIGHT;
 pub const CROWD_SPACING: f32 = 0.85;
 /// The cell size of the crowd's grid, metres.
 const CELL: f32 = 2.0;
+/// How deep a puppet's body and a player's may sit in each other, metres (T09-205, **stand-in**:
+/// the original's hulls touch at the full sum of the radii). A bigger give would put a player's
+/// eyes inside a boss.
+pub const CONTACT_GIVE: f32 = 0.2;
+
+/// How near the axes of a player and a body whose radii add up to `sum` may come, metres:
+/// [`CROWD_SPACING`] of it for small bodies, at most [`CONTACT_GIVE`] inside it for big ones.
+#[must_use]
+pub fn player_spacing(sum: f32) -> f32 {
+    (sum * CROWD_SPACING).max(sum - CONTACT_GIVE)
+}
+
 /// How much of an overlap a body that stands inside another is pushed out in one tick.
 const SEPARATE_SHARE: f32 = 0.25;
 /// The least a flier on a player's head slides off it in one tick, metres (T09-199).
@@ -843,7 +881,8 @@ impl Crowd {
     }
 
     /// Where body `me` (puppet `id`) ends when it moves from `from` to `to`: it does not get closer
-    /// than [`CROWD_SPACING`] times the sum of the radii to any body whose height overlaps its own
+    /// than [`CROWD_SPACING`] times the sum of the radii ([`player_spacing`] to a player) to any
+    /// body whose height overlaps its own
     /// (it slides along the one it meets), and a body that already stands inside another is pushed
     /// out a share of the overlap a tick. Returns `to` when nobody is near.
     #[must_use]
@@ -898,7 +937,7 @@ impl Crowd {
         for slot in self.players_from..self.bodies.len() {
             let other = &self.bodies[slot];
             let other_id = self.ids[slot];
-            let spacing = (me.radius + other.radius) * CROWD_SPACING;
+            let spacing = player_spacing(me.radius + other.radius);
             let head = other.feet.y + other.top;
             let (tx, tz) = (target.x - other.feet.x, target.z - other.feet.z);
             let (fx, fz) = (from.x - other.feet.x, from.z - other.feet.z);
@@ -947,7 +986,12 @@ impl Crowd {
         if other.feet.y + other.top <= low || other.feet.y + other.bottom >= high {
             return target;
         }
-        let spacing = (me.radius + other.radius) * CROWD_SPACING;
+        let sum = me.radius + other.radius;
+        let spacing = if other_id == u64::MAX {
+            player_spacing(sum)
+        } else {
+            sum * CROWD_SPACING
+        };
         let (tx, tz) = (target.x - other.feet.x, target.z - other.feet.z);
         let (ox, oz) = (from.x - other.feet.x, from.z - other.feet.z);
         let limit = spacing * spacing;
