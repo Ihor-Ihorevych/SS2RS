@@ -2927,6 +2927,32 @@ fn under_water_the_player_dives_and_drowns_once_the_breath_is_used_up() {
     assert!(heard.contains(&WorldSound::Player {
         event: "UnderWaterBubbles"
     }));
+    // T07-063: the bubbles are drawn at the eye, once for each time they are heard.
+    let eye = s.camera().position;
+    let bubbles: Vec<Vec3> = s
+        .take_combat_fx()
+        .into_iter()
+        .filter_map(|e| match e {
+            CombatFx::Bubbles { position, .. } => Some(position),
+            _ => None,
+        })
+        .collect();
+    let times = heard
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                WorldSound::Player {
+                    event: "UnderWaterBubbles"
+                }
+            )
+        })
+        .count();
+    assert!(bubbles.len() >= times, "{} {times}", bubbles.len());
+    assert!(
+        bubbles.last().unwrap().distance(eye) < 0.1,
+        "{bubbles:?} {eye}"
+    );
 }
 
 #[test]
@@ -2939,6 +2965,23 @@ fn wading_steps_splash_at_the_surface_and_swimmers_float() {
     ));
     assert!(!heard.iter().any(|e| matches!(e, WorldSound::Step { .. })));
     assert!(s.grounded());
+    // T07-063: each of those steps splashes where it is heard.
+    let splashes: Vec<Vec3> = s
+        .take_combat_fx()
+        .into_iter()
+        .filter_map(|e| match e {
+            CombatFx::Wade { point } => Some(point),
+            _ => None,
+        })
+        .collect();
+    let steps: Vec<Vec3> = heard
+        .iter()
+        .filter_map(|e| match e {
+            WorldSound::WaterStep { position } => Some(*position),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(splashes, steps);
 
     // Water up to the chin: the body floats off the floor, its eyes over the surface.
     let mut deep = flooded(2.0);

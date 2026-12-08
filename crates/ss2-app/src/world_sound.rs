@@ -292,6 +292,9 @@ impl FightAudio {
                 CombatFx::Impact(_)
                 | CombatFx::Touch { .. }
                 | CombatFx::Ignite { .. }
+                // The water's sounds are the player's own (`player_sound`).
+                | CombatFx::Wade { .. }
+                | CombatFx::Bubbles { .. }
                 | CombatFx::Broke(_) => {}
             }
         }

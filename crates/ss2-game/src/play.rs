@@ -1511,9 +1511,10 @@ impl PlaySession {
                     if step.fluid_ratio > crate::fluids::WADE_UP_TO {
                         continue;
                     }
-                    WorldSound::WaterStep {
-                        position: Vec3::new(step.position.x, surface, step.position.z),
-                    }
+                    let position = Vec3::new(step.position.x, surface, step.position.z);
+                    // T07-063: and throws up the shallow water.
+                    self.fx.push(CombatFx::Wade { point: position });
+                    WorldSound::WaterStep { position }
                 }
                 _ => WorldSound::Step {
                     material: step.material,
@@ -1552,6 +1553,12 @@ impl PlaySession {
         }
         if events.bubbles {
             voice(&mut self.gameplay, "UnderWaterBubbles");
+            // T07-063: seen as well as heard, at the eye.
+            let eye = self.camera.camera();
+            self.fx.push(CombatFx::Bubbles {
+                position: eye.position,
+                rotation: eye.rotation,
+            });
         }
         if events.warning {
             voice(&mut self.gameplay, "Drown");
