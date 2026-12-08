@@ -735,6 +735,20 @@ impl GameplayWorld {
                         model: model.clone(),
                         position: prop.position,
                     });
+                    // T09-160: its particles, debris and damage around.
+                    let range = self
+                        .prop_models
+                        .get(model)
+                        .and_then(Option::as_ref)
+                        .and_then(|d| d.custom.as_ref())
+                        .and_then(|c| c.range);
+                    let broke = crate::debris::ModelBreak {
+                        model: model.clone(),
+                        position: prop.position,
+                        rotation: prop.rotation,
+                        stretch: prop.stretch,
+                    };
+                    self.note_model_break(id, prop.collider_id, broke, range);
                 }
                 let next = prop
                     .model_path

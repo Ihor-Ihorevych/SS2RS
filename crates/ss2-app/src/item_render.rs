@@ -283,6 +283,21 @@ impl ItemModelCache {
         Self::default()
     }
 
+    /// Add to `batches` the model at `model_path` at every one of `instances` (T09-160's debris);
+    /// nothing for a model that cannot be loaded.
+    pub(crate) fn push(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        model_path: &str,
+        instances: &[Mat4],
+        batches: &mut Vec<WorldBatch>,
+    ) {
+        if let Some(model) = self.get_or_load(renderer, vfs, model_path) {
+            push_batches(batches, model, instances);
+        }
+    }
+
     /// The model `model_path` names, loading and uploading it the first time this path is seen
     /// (module docs); borrows `self` immutably afterwards since the cache already has the answer.
     fn get_or_load(

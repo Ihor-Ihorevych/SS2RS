@@ -20,6 +20,7 @@ pub mod circular_saw;
 pub mod combat_fx;
 pub mod combat_fx_data;
 pub mod damage;
+pub mod debris;
 pub mod debug_viz;
 pub mod difficulty;
 pub mod enemy_attacks;

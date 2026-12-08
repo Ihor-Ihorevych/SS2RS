@@ -2070,7 +2070,16 @@ impl PlaySession {
         for death in self.gameplay.take_death_bursts() {
             self.fx.push(CombatFx::Death(death));
         }
+        for broke in self.gameplay.take_model_breaks() {
+            self.fx.push(CombatFx::Broke(broke));
+        }
         self.fx.take()
+    }
+
+    /// The collision world of the level, for presentation that falls on it (T09-160's debris).
+    #[must_use]
+    pub fn collision_world(&self) -> &QueryWorld {
+        &self.physics
     }
 
     /// The puppets burning right now (T09-015c's flames), for the presentation.

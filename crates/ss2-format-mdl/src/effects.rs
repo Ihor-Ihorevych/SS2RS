@@ -1,8 +1,9 @@
 //! What a model says about the effects played on it (roadmap T04-054): the **particle effects of its destruction
 //! configurations** (`CModelConfiguration.14`, `docs/re/destruction.md`; what bursts when a puppet that explodes
 //! dies) and the **physical material of its default mechanism** (`CMechanismTemplate.4`: what a shot that meets the
-//! model's hull plays), and since T06-030 the **sounds** of those configurations. The rest of a destruction
-//! configuration (debris, shakers, the substitute model) is not read here.
+//! model's hull plays), since T06-030 the **sounds** of those configurations and since T09-160 their **debris** and
+//! how each effect is spread. The rest of a destruction configuration (shakers, the substitute model) is not read
+//! here.
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_core::{Error, Result};
@@ -21,6 +22,83 @@ pub struct WeightedParticles {
     pub scale: f32,
 }
 
+/// How many times, and where around its placement, an effect of a destruction configuration is made
+/// (`CDFXDistribution` and its subclasses). Lengths are the model's own, angles in degrees.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Spread {
+    /// Once, at the placement.
+    #[default]
+    Point,
+    /// `count` places anywhere in a box of `size` centred on the placement.
+    Box {
+        /// The box's sides.
+        size: Vec3,
+        /// How many.
+        count: u32,
+    },
+    /// `count` places evenly along the placement's X axis, `length` long and centred on it, each up to `radius` off
+    /// the line.
+    Line {
+        /// The line's length.
+        length: f32,
+        /// The farthest off the line.
+        radius: f32,
+        /// How many.
+        count: u32,
+    },
+    /// `count` places around the placement, at a distance, heading and pitch within the ranges.
+    Sphere {
+        /// Distance from the centre.
+        radius: [f32; 2],
+        /// Heading.
+        heading: [f32; 2],
+        /// Pitch.
+        pitch: [f32; 2],
+        /// How many.
+        count: u32,
+    },
+}
+
+/// The most places one effect is made at (the retail distributions have up to 30).
+const MAX_SPREAD: u32 = 64;
+
+/// One weighted alternative of a debris effect (`CWeightedModel`): a model thrown from the placement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeightedDebris {
+    /// Relative probability (`.1`).
+    pub weight: i64,
+    /// The `.mdl` (`.2`).
+    pub model: String,
+    /// The range of its size factor (`.53`, `.54`).
+    pub stretch: [f32; 2],
+    /// The range of its speed, metres a second (`.8`, `.9`).
+    pub speed: [f32; 2],
+    /// Which way it flies, in the placement's frame (`.55`).
+    pub direction: Vec3,
+    /// Whether `direction` is used also by a spread of several places (`.56`); otherwise each piece flies away from
+    /// the middle.
+    pub fixed_direction: bool,
+    /// How far off that way it may start: ranges of heading, pitch and bank, degrees (`.57`).
+    pub disturbance: [[f32; 2]; 3],
+    /// The range of its turning rate about each axis, degrees a second (`.10`, `.11`).
+    pub spin: [f32; 2],
+    /// The range of the seconds it stays (`.13`, `.14`).
+    pub life: [f32; 2],
+}
+
+/// One `CDFXDebris` of a destruction configuration.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DestructionDebris {
+    /// The alternatives (`CDFXDebris.1`).
+    pub alternatives: Vec<WeightedDebris>,
+    /// The distribution's placement relative to the model.
+    pub translation: Vec3,
+    /// Its rotation.
+    pub rotation: Quat,
+    /// How it is spread.
+    pub spread: Spread,
+}
+
 /// One `CDFXParticles` of a destruction configuration: one of the alternatives, played at the distribution's
 /// placement.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +111,8 @@ pub struct DestructionParticles {
     pub rotation: Quat,
     /// The bone the distribution is placed on (`CDFXDistribution.3`); empty for none.
     pub bone: String,
+    /// How it is spread.
+    pub spread: Spread,
 }
 
 /// One `CDFXSound` of a destruction configuration: a sound that plays as the model breaks.
@@ -52,15 +132,17 @@ pub struct DestructionSound {
     pub fall_off: f32,
 }
 
-/// The particle effects and sounds of one destruction configuration (`CDestructionConfig`).
+/// The particle effects, sounds and debris of one destruction configuration (`CDestructionConfig`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DestructionConfig {
     /// The `EPlatform` mask (`.9`; bit 0: PC). All bits when the file has none.
     pub platform_mask: u32,
-    /// Its particle effects, in file order (debris and shakers are left out).
+    /// Its particle effects, in file order.
     pub particles: Vec<DestructionParticles>,
     /// Its sounds, in file order.
     pub sounds: Vec<DestructionSound>,
+    /// Its debris, in file order.
+    pub debris: Vec<DestructionDebris>,
 }
 
 impl DestructionConfig {
@@ -164,13 +246,59 @@ fn number(d: &Decoded, value: &Value, owner: &str, name: &str) -> f32 {
         .map_or(0.0, |v| v as f32)
 }
 
-/// The placement and bone of a distribution object (`CDFXDistribution` or one of its subclasses).
-fn distribution(c: &Container<'_>, d: &Decoded, id: Option<u32>) -> (Vec3, Quat, String) {
-    let none = (Vec3::ZERO, Quat::IDENTITY, String::new());
+/// A `Vector3f` value; zero when it is not finite.
+fn vector(d: &Decoded, v: &Value) -> Vec3 {
+    let v = Vec3::new(
+        number(d, v, "Vector3f", "1"),
+        number(d, v, "Vector3f", "2"),
+        number(d, v, "Vector3f", "3"),
+    );
+    if v.is_finite() { v } else { Vec3::ZERO }
+}
+
+/// How a distribution object spreads its effect.
+fn spread(d: &Decoded, value: &Value, class: &str) -> Spread {
+    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+    let read = |name: &str| finite(number(d, value, class, name));
+    let count = |name: &str| {
+        member(d, value, class, name)
+            .and_then(Value::as_i64)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0)
+            .min(MAX_SPREAD)
+    };
+    match class {
+        "CDFXDistributionBox" => Spread::Box {
+            size: member(d, value, class, "2").map_or(Vec3::ZERO, |v| vector(d, v)),
+            count: count("3"),
+        },
+        "CDFXDistributionLine" => Spread::Line {
+            length: read("1"),
+            radius: read("4"),
+            count: count("2"),
+        },
+        "CDFXDistributionSphere" => Spread::Sphere {
+            radius: [read("2"), read("3")],
+            heading: [read("4"), read("5")],
+            pitch: [read("6"), read("7")],
+            count: count("9"),
+        },
+        _ => Spread::Point,
+    }
+}
+
+/// The placement, bone and spread of a distribution object (`CDFXDistribution` or one of its subclasses).
+fn distribution(c: &Container<'_>, d: &Decoded, id: Option<u32>) -> (Vec3, Quat, String, Spread) {
+    let none = (Vec3::ZERO, Quat::IDENTITY, String::new(), Spread::Point);
     let Some(object) = id.and_then(|id| d.object(id)) else {
         return none;
     };
     let value = &object.value;
+    let spread = spread(
+        d,
+        value,
+        d.types.type_name(object.type_id).unwrap_or_default(),
+    );
     let bone = member(d, value, "CDFXDistribution", "3")
         .and_then(|v| match v {
             Value::Ident(i) => c.ident(*i),
@@ -179,7 +307,7 @@ fn distribution(c: &Container<'_>, d: &Decoded, id: Option<u32>) -> (Vec3, Quat,
         .unwrap_or_default()
         .to_string();
     let Some(placement) = member(d, value, "CDFXDistribution", "1") else {
-        return (Vec3::ZERO, Quat::IDENTITY, bone);
+        return (Vec3::ZERO, Quat::IDENTITY, bone, spread);
     };
     let (mut translation, mut rotation) = (Vec3::ZERO, Quat::IDENTITY);
     if let Some(q) = member(d, placement, "QuatVect", "1") {
@@ -194,16 +322,52 @@ fn distribution(c: &Container<'_>, d: &Decoded, id: Option<u32>) -> (Vec3, Quat,
         }
     }
     if let Some(v) = member(d, placement, "QuatVect", "2") {
-        let v = Vec3::new(
-            number(d, v, "Vector3f", "1"),
-            number(d, v, "Vector3f", "2"),
-            number(d, v, "Vector3f", "3"),
-        );
-        if v.is_finite() {
-            translation = v;
-        }
+        translation = vector(d, v);
     }
-    (translation, rotation, bone)
+    (translation, rotation, bone, spread)
+}
+
+/// The alternatives of the `CDFXDebris` value `effect`; one without a model file is left out.
+fn weighted_debris(c: &Container<'_>, d: &Decoded, effect: &Value) -> Vec<WeightedDebris> {
+    let Some(Value::List(list)) = member(d, effect, "CDFXDebris", "1") else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|item| {
+            let model = member(d, item, "CWeightedModel", "2")
+                .and_then(Value::as_ref_id)
+                .and_then(|id| external(c, id))?;
+            let read = |name: &str| {
+                let v = number(d, item, "CWeightedModel", name);
+                if v.is_finite() { v } else { 0.0 }
+            };
+            let off = member(d, item, "CWeightedModel", "57");
+            let turn = |from: &str, to: &str| {
+                off.map_or([0.0; 2], |v| {
+                    [from, to].map(|name| {
+                        let v = number(d, v, "CDisturbOrientation", name);
+                        if v.is_finite() { v } else { 0.0 }
+                    })
+                })
+            };
+            Some(WeightedDebris {
+                weight: member(d, item, "CWeightedModel", "1")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(1),
+                model,
+                stretch: [read("53"), read("54")],
+                speed: [read("8"), read("9")],
+                direction: member(d, item, "CWeightedModel", "55")
+                    .map_or(Vec3::NEG_Z, |v| vector(d, v)),
+                fixed_direction: member(d, item, "CWeightedModel", "56")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|v| v != 0),
+                disturbance: [turn("2", "3"), turn("4", "5"), turn("6", "7")],
+                spin: [read("10"), read("11")],
+                life: [read("13"), read("14")],
+            })
+        })
+        .collect()
 }
 
 /// The particle effects of every destruction configuration of a model (`.mdl` bytes), in file order; empty for a
@@ -237,7 +401,20 @@ pub fn destruction_particles(bytes: &[u8]) -> Result<Vec<DestructionConfig>> {
         let config: RawConfig = d.typed(id)?;
         let mut particles = Vec::new();
         let mut sounds = Vec::new();
+        let mut debris = Vec::new();
         for effect in config.effects.iter().filter_map(|r| r.0) {
+            if let Some(o) = d.object(effect)
+                && d.types.type_name(o.type_id) == Some("CDFXDebris")
+            {
+                let at = member(&d, &o.value, "CBaseDFX", "2").and_then(Value::as_ref_id);
+                let (translation, rotation, _, spread) = distribution(&c, &d, at);
+                debris.push(DestructionDebris {
+                    alternatives: weighted_debris(&c, &d, &o.value),
+                    translation,
+                    rotation,
+                    spread,
+                });
+            }
             if d.object(effect)
                 .is_some_and(|o| d.types.type_name(o.type_id) == Some("CDFXSound"))
             {
@@ -260,7 +437,7 @@ pub fn destruction_particles(bytes: &[u8]) -> Result<Vec<DestructionConfig>> {
                 continue;
             }
             let raw: RawParticles = d.typed(effect)?;
-            let (translation, rotation, bone) = distribution(&c, &d, raw.distribution.0);
+            let (translation, rotation, bone, spread) = distribution(&c, &d, raw.distribution.0);
             particles.push(DestructionParticles {
                 alternatives: raw
                     .alternatives
@@ -274,12 +451,14 @@ pub fn destruction_particles(bytes: &[u8]) -> Result<Vec<DestructionConfig>> {
                 translation,
                 rotation,
                 bone,
+                spread,
             });
         }
         out.push(DestructionConfig {
             platform_mask,
             particles,
             sounds,
+            debris,
         });
     }
     Ok(out)

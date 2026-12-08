@@ -19,6 +19,7 @@ fn phase(name: &str, health: i32) -> PhaseData {
         model: name.into(),
         // Body type 0 takes a bullet in full.
         custom: Some(Custom {
+            range: None,
             health,
             body_type: 0,
         }),
@@ -35,6 +36,7 @@ fn palm(serial: u32) -> StaticSetup {
         bounds: vec![around, around],
         triangles: vec![0..2, 2..4],
         scene_index: Some(0),
+        stretch: 1.0,
     }
 }
 
@@ -159,4 +161,34 @@ fn reported_damage_is_said_once() {
     let log = world.take_event_log();
     let damaged = ("Damaged".to_string(), Some(ids[0]));
     assert_eq!(log.iter().filter(|e| **e == damaged).count(), 1);
+}
+
+#[test]
+fn a_break_is_told_and_range_damage_leaves_a_blast() {
+    let mut setup = palm(1);
+    setup.stretch = 2.0;
+    if let Some(custom) = &mut setup.phases[0].custom {
+        custom.range = Some(crate::props::RangeDamage {
+            damage: 40.0,
+            hot_spot: 1.0,
+            falloff: 5.0,
+            impulse: 0.0,
+            up_ratio: 0.0,
+        });
+    }
+    let (mut world, ids) = world(&[model(1)], vec![setup]);
+    hit(&mut world, 100.0, DamageType::Piercing);
+    world.settle_scenery();
+    let broke = world.take_model_breaks();
+    assert_eq!((broke.len(), broke[0].stretch), (1, 2.0));
+    assert_eq!(broke[0].model, "palm.mdl");
+    let blasts = world.take_death_explosions();
+    assert_eq!((blasts.len(), blasts[0].entity), (1, ids[0]));
+    assert_eq!(blasts[0].explosion.damage, 40.0);
+
+    // The stump has none.
+    hit(&mut world, 100.0, DamageType::Piercing);
+    world.settle_scenery();
+    assert_eq!(world.take_model_breaks()[0].model, "stump.mdl");
+    assert!(world.take_death_explosions().is_empty());
 }
