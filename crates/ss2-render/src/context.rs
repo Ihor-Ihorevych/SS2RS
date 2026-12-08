@@ -1274,7 +1274,7 @@ impl Renderer {
         self.world.set_crumbs(&self.device, fields)
     }
 
-    /// Run the materials' modifiers (scrolling, pulsing and flickering shade looks, RFC 0013 amendment 21) at
+    /// Run the materials' modifiers (scrolling, pulsing and flickering shade looks, RFC 0013 amendment 22) at
     /// `seconds` of the animation clock from the next frame on; the app gives its own clock every frame (the clock
     /// starts at 0).
     pub fn set_animation_time(&mut self, seconds: f64) {

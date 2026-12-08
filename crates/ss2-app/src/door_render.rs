@@ -397,12 +397,12 @@ pub(crate) fn rebuild(
                         mesh: *mesh,
                         texture: material.base_texture.map(|t| model.textures[t as usize]),
                         tint: material.base_color,
-                        alpha_cutoff: alpha_cutoff(&material),
+                        alpha_cutoff: alpha_cutoff(material),
                         transform: snap.model_transform,
                         palette: palette.clone(),
                         bounds,
                         lightmap: None,
-                        shade: shade_look(&material, |t| model.textures.get(t as usize).copied()),
+                        shade: shade_look(material, |t| model.textures.get(t as usize).copied()),
                     });
                 }
                 skinned_slots.insert(
@@ -428,10 +428,10 @@ pub(crate) fn rebuild(
                         mesh: *mesh,
                         texture: material.base_texture.map(|t| model.textures[t as usize]),
                         tint: material.base_color,
-                        alpha_cutoff: alpha_cutoff(&material),
+                        alpha_cutoff: alpha_cutoff(material),
                         instances: vec![snap.model_transform],
                         lightmap: None,
-                        shade: shade_look(&material, |t| model.textures.get(t as usize).copied()),
+                        shade: shade_look(material, |t| model.textures.get(t as usize).copied()),
                     });
                 }
             }

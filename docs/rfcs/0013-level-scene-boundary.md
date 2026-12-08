@@ -703,7 +703,30 @@ the one sorted command list of the view; the weapon's own projection and depth r
 
 No signature changes.
 
-### Amendment 21: material modifiers (T04-070)
+- **Feed the RFC 0002 `RenderWorld` contract directly.** It refers to models by `ModelId` through a resource
+  registry that has no implementation behind it; building that first (T04-026) is more work than the MVP
+  needs. The direct API here is what T04-026 will wrap.
+- **Put `LevelScene` in `ss2-render-api`.** Rejected: it carries collision data and spawn points, which are
+  not rendering concerns. `ss2-world` is the level-instance crate (T07-023).
+- **Let format crates produce `LevelScene` themselves.** Rejected: format crates stay independent of the
+  renderer and world crates; the adapter lives in `ss2-world`.
+
+### Amendment 21: placements that break where they stand (T09-163)
+
+Houses, palms and rocks can be shot to pieces. They are too many to take out of the batches and the static mesh (a village
+level has some 250), so they stay where they are and the scene says what each turns into:
+
+- `LevelScene::breakables: Vec<Breakable>`, empty as loaded. A `Breakable` names a placement (`PlacementRef::Static` or
+  `Animated`) and the models of its later phases (`phases`, indices into `models`). `LevelScene::placement(PlacementRef)`
+  gives the placement's transform, collision flag and entity serial.
+- `LevelScene::add_models(vfs, paths, options)` loads models into the tables without placing them.
+- `collision::build_static` puts the later phases' triangles into the static world and takes them out until their turn
+  (RFC 0007 amendment 3); `collision::breakable_triangles(scene)` says which triangles each phase of each breakable is.
+  Triangles without area are now left out before the mesh is built, so the materials stay in step with the triangles.
+
+The game decides which phase is shown and collided; the app leaves the others out of the batches.
+
+### Amendment 22: material modifiers (T04-070)
 
 Amendment 17 drew a gradient's first colour and left every offset at rest, so the jungle's waterfalls stood still and
 the zap gun's panels did not pulse. The original evaluates each animating modifier of a material every frame at the
@@ -733,29 +756,6 @@ animation clock and writes the result over the argument the modifier names by it
   constant modifiers and values handed down by a model (a modifier with a source name the frame holds); the
   modifiers of water, terrain, refraction, specular and other classes; argument targets other than the ones above
   (`fade start`, `bump strength`, ...).
-
-- **Feed the RFC 0002 `RenderWorld` contract directly.** It refers to models by `ModelId` through a resource
-  registry that has no implementation behind it; building that first (T04-026) is more work than the MVP
-  needs. The direct API here is what T04-026 will wrap.
-- **Put `LevelScene` in `ss2-render-api`.** Rejected: it carries collision data and spawn points, which are
-  not rendering concerns. `ss2-world` is the level-instance crate (T07-023).
-- **Let format crates produce `LevelScene` themselves.** Rejected: format crates stay independent of the
-  renderer and world crates; the adapter lives in `ss2-world`.
-
-### Amendment 21: placements that break where they stand (T09-163)
-
-Houses, palms and rocks can be shot to pieces. They are too many to take out of the batches and the static mesh (a village
-level has some 250), so they stay where they are and the scene says what each turns into:
-
-- `LevelScene::breakables: Vec<Breakable>`, empty as loaded. A `Breakable` names a placement (`PlacementRef::Static` or
-  `Animated`) and the models of its later phases (`phases`, indices into `models`). `LevelScene::placement(PlacementRef)`
-  gives the placement's transform, collision flag and entity serial.
-- `LevelScene::add_models(vfs, paths, options)` loads models into the tables without placing them.
-- `collision::build_static` puts the later phases' triangles into the static world and takes them out until their turn
-  (RFC 0007 amendment 3); `collision::breakable_triangles(scene)` says which triangles each phase of each breakable is.
-  Triangles without area are now left out before the mesh is built, so the materials stay in step with the triangles.
-
-The game decides which phase is shown and collided; the app leaves the others out of the batches.
 
 ## Compatibility and migration
 

@@ -111,7 +111,7 @@ pub struct ShadeLook {
     /// The texture added on top, its colour the RGB added for a white texel.
     pub add: Option<LayerTexture>,
     /// What the material's modifiers change every frame, at the clock of [`crate::Renderer::set_animation_time`]
-    /// (RFC 0013 amendment 21); `None` for a still look.
+    /// (RFC 0013 amendment 22); `None` for a still look.
     pub animation: Option<Arc<ShadeAnimation>>,
 }
 
@@ -138,7 +138,7 @@ impl ShadeLook {
     }
 }
 
-/// A material uniform its look's modifiers rewrite every frame (RFC 0013 amendment 21).
+/// A material uniform its look's modifiers rewrite every frame (RFC 0013 amendment 22).
 struct AnimatedMaterial {
     buffer: wgpu::Buffer,
     /// The uniform as built.
@@ -428,7 +428,7 @@ pub(crate) struct WorldGpu {
     /// The static instances' coefficients of the last [`WorldGpu::set_world`], by placement and model box: a level
     /// redrawn with a moved attachment does not relight the rest.
     sh_cache: HashMap<([u32; 16], [u32; 6]), lighting::Sh>,
-    /// The clock materials' modifiers run at, in seconds ([`WorldGpu::set_animation_time`], RFC 0013 amendment 21).
+    /// The clock materials' modifiers run at, in seconds ([`WorldGpu::set_animation_time`], RFC 0013 amendment 22).
     animation_time: f64,
     /// The world camera of the last frame: the viewmodel is lit where it is in the world.
     last_camera: Option<Camera>,
@@ -1159,7 +1159,7 @@ impl WorldGpu {
     /// [`WorldGpu::set_world`] on, for skinned draws and the view model from the next frame; `None` goes back to the
     /// flat camera light. Nothing changes if it returns an error (a light that does not pass
     /// [`SceneLight::validate`]).
-    /// Run materials' modifiers at `seconds` of the animation clock from the next frame on (RFC 0013 amendment 21).
+    /// Run materials' modifiers at `seconds` of the animation clock from the next frame on (RFC 0013 amendment 22).
     pub(crate) fn set_animation_time(&mut self, seconds: f64) {
         self.animation_time = seconds;
     }
@@ -1224,7 +1224,7 @@ impl WorldGpu {
     }
 
     /// [`WorldGpu::material`] with a shade material's look (RFC 0013 amendment 17), and what its modifiers rewrite every
-    /// frame when it has them (amendment 21).
+    /// frame when it has them (amendment 22).
     #[allow(clippy::too_many_arguments)]
     fn material_with(
         &self,
@@ -2264,6 +2264,7 @@ mod skinned_culling_tests {
             base_uv: [2.0, 0.0, 0.5, 0.0, 2.0, 0.25],
             shades: [None; 3],
             add: None,
+            animation: None,
         };
         let plain = material_uniform([1.0; 4], 0.5, false, false, true, None);
         assert_eq!(plain[7], 0.0, "no shade look");

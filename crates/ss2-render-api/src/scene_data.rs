@@ -243,7 +243,7 @@ pub struct ShadeMaterial {
     /// An illumination texture added on top, its colour already multiplied by the strength (the colour's alpha
     /// is not used).
     pub add: Option<MaterialLayer>,
-    /// What the material's modifiers change over time (RFC 0013 amendment 21); `None` for a still material. The
+    /// What the material's modifiers change over time (RFC 0013 amendment 22); `None` for a still material. The
     /// numbers above are its look before any modifier runs.
     pub animation: Option<Arc<ShadeAnimation>>,
 }

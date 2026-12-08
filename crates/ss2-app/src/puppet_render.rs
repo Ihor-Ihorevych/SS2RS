@@ -549,12 +549,12 @@ fn push_draws(draws: &mut Vec<SkinnedDraw>, model: &PuppetModel, transform: Mat4
             mesh: *mesh,
             texture: material.base_texture.map(|t| model.textures[t as usize]),
             tint: material.base_color,
-            alpha_cutoff: alpha_cutoff(&material),
+            alpha_cutoff: alpha_cutoff(material),
             transform,
             palette: palette.clone(),
             bounds,
             lightmap: None,
-            shade: shade_look(&material, |t| model.textures.get(t as usize).copied()),
+            shade: shade_look(material, |t| model.textures.get(t as usize).copied()),
         });
         pushed += 1;
     }

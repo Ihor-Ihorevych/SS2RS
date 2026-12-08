@@ -501,10 +501,10 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                 mesh,
                 texture: material.base_texture.map(|t| textures[t as usize]),
                 tint: material.base_color,
-                alpha_cutoff: alpha_cutoff(&material),
+                alpha_cutoff: alpha_cutoff(material),
                 instances,
                 lightmap,
-                shade: shade_look(&material, |t| textures.get(t as usize).copied()),
+                shade: shade_look(material, |t| textures.get(t as usize).copied()),
             };
             if !shared.is_empty() {
                 report.instances += unbroken(shared);
@@ -600,7 +600,7 @@ fn upload_crumbs(
                             .map_err(|e| e.to_string())?,
                         texture: material.base_texture.map(|t| textures[t as usize]),
                         tint: material.base_color,
-                        alpha_cutoff: alpha_cutoff(&material),
+                        alpha_cutoff: alpha_cutoff(material),
                     });
                 }
                 parts[m] = Some(built);
@@ -674,8 +674,8 @@ fn prepare_attachments(
                         mesh,
                         texture: material.base_texture.map(|t| textures[t as usize]),
                         tint: material.base_color,
-                        alpha_cutoff: alpha_cutoff(&material),
-                        shade: shade_look(&material, |t| textures.get(t as usize).copied()),
+                        alpha_cutoff: alpha_cutoff(material),
+                        shade: shade_look(material, |t| textures.get(t as usize).copied()),
                     });
                 }
             }
@@ -858,12 +858,12 @@ fn upload_skinned(
                 mesh: *mesh,
                 texture: material.base_texture.map(|t| textures[t as usize]),
                 tint: material.base_color,
-                alpha_cutoff: alpha_cutoff(&material),
+                alpha_cutoff: alpha_cutoff(material),
                 transform: inst.transform.matrix(),
                 palette: palette.clone(),
                 bounds: bounds[m],
                 lightmap,
-                shade: shade_look(&material, |t| textures.get(t as usize).copied()),
+                shade: shade_look(material, |t| textures.get(t as usize).copied()),
             });
         }
     }

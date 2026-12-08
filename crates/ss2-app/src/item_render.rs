@@ -258,10 +258,10 @@ fn push_batches(batches: &mut Vec<WorldBatch>, model: &ItemModel, instances: &[M
             mesh: *mesh,
             texture: material.base_texture.map(|t| model.textures[t as usize]),
             tint: material.base_color,
-            alpha_cutoff: alpha_cutoff(&material),
+            alpha_cutoff: alpha_cutoff(material),
             instances: placed.clone(),
             lightmap: None,
-            shade: shade_look(&material, |t| model.textures.get(t as usize).copied()),
+            shade: shade_look(material, |t| model.textures.get(t as usize).copied()),
         });
     }
 }

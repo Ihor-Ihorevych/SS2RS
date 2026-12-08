@@ -1,4 +1,4 @@
-//! What a shade material changes over time (RFC 0013 amendment 21, T04-070): the game's material modifiers
+//! What a shade material changes over time (RFC 0013 amendment 22, T04-070): the game's material modifiers
 //! (`docs/re/mtr.md`, "Modifiers").
 //!
 //! Every frame the original evaluates each animating modifier of a material at the animation clock and writes the
@@ -224,7 +224,7 @@ fn stored(c: u32) -> [f32; 4] {
 
 /// Where in its cycle of `period` seconds a modifier is at `time`: 0 to 1, always 0 for a period that is not above 0.
 pub fn phase(time: f64, period: f32) -> f32 {
-    if !(period > 0.0) || !time.is_finite() {
+    if period.is_nan() || period <= 0.0 || !time.is_finite() {
         return 0.0;
     }
     let p = f64::from(period);

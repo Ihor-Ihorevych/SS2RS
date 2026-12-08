@@ -128,7 +128,7 @@
 //! texture on another UV map than the base texture's is left out: a part carries one set of coordinates. How it is drawn is the renderer's matter (RFC 0013 amendment 17).
 //!
 //! The config's modifiers (`mtr.md`, "Modifiers") become the look's [`ShadeAnimation`] (T04-070, RFC 0013
-//! amendment 21): a gradient or float graph whose target names `constant color`, `illumination`, a group's
+//! amendment 22): a gradient or float graph whose target names `constant color`, `illumination`, a group's
 //! `N offset U/V` or `N stretch U/V`, or `0 rotation` drives that number from the animation clock; a target
 //! the look does not draw (a left-out group, a name the class has not) is dropped, and constant modifiers and the
 //! values a model hands down (a modifier's source name) are not read. A normal-mapped config
@@ -2361,7 +2361,7 @@ impl Loader<'_> {
     }
 
     /// A normal-mapped (`CPixelightShaderArgs`) config whose diffuse texture a modifier moves or recolours, as a shade
-    /// material of its constant colour and diffuse mapping alone (RFC 0013 amendment 21: the `1_1_jungle` waterfalls
+    /// material of its constant colour and diffuse mapping alone (RFC 0013 amendment 22: the `1_1_jungle` waterfalls
     /// scroll); `None` for the others, which keep their plain look.
     fn scrolling_pixelight(&mut self, config: &ShaderConfig) -> Option<ShadeMaterial> {
         let float = |member: u32, default: f32| match config.param(member) {
@@ -2584,7 +2584,7 @@ fn alpha_of(config: &ShaderConfig) -> AlphaMode {
 
 /// Every UV map id `material` uses: of all its configs, the UV map of each texture group whose
 /// texture is not empty (`mtr.md`: the UV map id is the member after its texture, "UV map ids").
-/// The animating modifiers of `config` (RFC 0013 amendment 21): every gradient and float graph whose target the
+/// The animating modifiers of `config` (RFC 0013 amendment 22): every gradient and float graph whose target the
 /// shader class names (`target` turns a name into what it moves), in the config's order; `None` without one. `base`
 /// is the base texture's stretch, offset and turn. A modifier with a source name still runs: no model hands values
 /// down to its materials here.

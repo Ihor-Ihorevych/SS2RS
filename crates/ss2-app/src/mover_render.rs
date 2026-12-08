@@ -128,7 +128,7 @@ pub(crate) fn build(
                 mesh: *mesh,
                 texture: material.base_texture.map(|t| textures[t as usize]),
                 tint: material.base_color,
-                alpha_cutoff: alpha_cutoff(&material),
+                alpha_cutoff: alpha_cutoff(material),
                 transform: inst.transform.matrix(),
                 palette: vec![Mat4::IDENTITY],
                 bounds: part
@@ -142,7 +142,7 @@ pub(crate) fn build(
                     .is_some()
                     .then_some(lightmap)
                     .flatten(),
-                shade: shade_look(&material, |t| textures.get(t as usize).copied()),
+                shade: shade_look(material, |t| textures.get(t as usize).copied()),
             });
         }
         out.parts.push(PartDraws {
@@ -176,7 +176,7 @@ pub(crate) fn build(
                 mesh: *mesh,
                 texture: material.base_texture.map(|t| textures[t as usize]),
                 tint: material.base_color,
-                alpha_cutoff: alpha_cutoff(&material),
+                alpha_cutoff: alpha_cutoff(material),
                 transform: inst.transform.matrix(),
                 palette: palette.clone(),
                 bounds,
@@ -186,7 +186,7 @@ pub(crate) fn build(
                     .is_some()
                     .then_some(lightmap)
                     .flatten(),
-                shade: shade_look(&material, |t| textures.get(t as usize).copied()),
+                shade: shade_look(material, |t| textures.get(t as usize).copied()),
             });
         }
         out.parts.push(PartDraws {
