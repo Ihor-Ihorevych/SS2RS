@@ -566,8 +566,9 @@ impl Walker {
     }
 }
 
-/// What the walking body collides with: the static world and the moving platforms
-/// ([`Layers::PLATFORM`], roadmap T07-059), not the other moving colliders (living bodies, doors).
+/// What the walking body collides with: the static world and the moving colliders on
+/// [`Layers::PLATFORM`] (the movers' parts, roadmap T07-059; fixed props and closed doors), not the
+/// other moving colliders (living bodies, movable props).
 fn walk_filter() -> QueryFilter {
     QueryFilter {
         mask: Layers::PLATFORM,
