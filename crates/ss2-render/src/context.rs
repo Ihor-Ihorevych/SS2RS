@@ -495,6 +495,7 @@ impl Renderer {
             fresh.format,
             self.world.generation() + 1,
         );
+        fresh.world.set_refraction_mip(self.world.refraction_mip());
         *self = fresh;
         Ok(())
     }
@@ -1322,13 +1323,19 @@ impl Renderer {
     }
 
     /// Replace the refracting surfaces the world draws (RFC 0013 amendment 25, T04-078): glass and the like, drawn
-    /// over a copy of the opaque world, before the water; their meshes are made with [`Self::create_layered_mesh`].
+    /// over a copy of the picture at each draw, before water; their meshes are made with [`Self::create_layered_mesh`].
     /// A target that cannot be copied shows mid grey through them. Nothing changes if it returns an error.
     pub fn set_refraction(
         &mut self,
         batches: Vec<crate::RefractionBatch>,
     ) -> Result<(), RenderError> {
         self.world.set_refraction(&self.device, batches)
+    }
+
+    /// Set the refraction copy's resolution bias (`sha_iRefractionMip`, T04-081). Each step halves the scratch
+    /// dimensions before their size limits are applied. The bias is clamped to 0–3 and defaults to 0.
+    pub fn set_refraction_mip(&mut self, mip: u32) {
+        self.world.set_refraction_mip(mip);
     }
 
     /// Upload a skinned mesh for the world (RFC 0013 amendment 7). The handle lasts until the world is dropped.

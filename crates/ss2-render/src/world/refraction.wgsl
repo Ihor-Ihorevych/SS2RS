@@ -51,10 +51,11 @@ struct VertexIn {
     @location(4) model_1: vec4<f32>,
     @location(5) model_2: vec4<f32>,
     @location(6) model_3: vec4<f32>,
-    // x: the strength for the placement's size on the screen (0: not drawn); y, z: the share of the screen's width and
-    // height its box covers (the original's picture is that box, so the bump map moves it in its units).
+    // x: the strength for the placement's size on the screen.
     @location(7) screen: vec4<f32>,
     @location(8) mask_uv: vec2<f32>,
+    // xy: crop origin, zw: crop span, in viewport UV units.
+    @location(9) crop: vec4<f32>,
 };
 
 struct VertexOut {
@@ -63,11 +64,8 @@ struct VertexOut {
     @location(0) colour: vec4<f32>,
     @location(1) bump_uv: vec2<f32>,
     @location(2) mask_uv: vec2<f32>,
-    // The picture's place on the screen (projective: x, y, w) and, in z, the ripple times w.
+    // The picture's place in the crop (projective: x, y, w) and, in z, the ripple times w.
     @location(3) behind: vec4<f32>,
-    @location(4) world: vec3<f32>,
-    // The ripple's scale on the screen.
-    @location(5) region: vec2<f32>,
 };
 
 @vertex
@@ -81,13 +79,13 @@ fn vs_refraction(v: VertexIn) -> VertexOut {
     let f2 = facing * facing;
     var out: VertexOut;
     out.clip = camera.view_proj * world;
-    out.world = world.xyz;
     out.colour = vec4<f32>(0.5 + (refraction.colour.rgb - 0.5) * f2, refraction.colour.a * s);
     // The normal as the eye sees it moves the picture, in clip units.
     let moved = out.clip.xy - vec2<f32>(dot(n, view.right.xyz), dot(n, view.up.xyz)) * facing * s * refraction.params.x;
     let w = out.clip.w;
-    out.behind = vec4<f32>(moved.x * 0.5 + 0.5 * w, -moved.y * 0.5 + 0.5 * w, f2 * s * refraction.params.y * w, w);
-    out.region = v.screen.yz;
+    let viewport = moved * vec2<f32>(0.5, -0.5) + 0.5 * w;
+    let crop = (viewport - v.crop.xy * w) / v.crop.zw;
+    out.behind = vec4<f32>(crop, f2 * s * refraction.params.y * w, w);
     let uv = vec3<f32>(v.uv, 1.0);
     out.bump_uv = vec2<f32>(dot(refraction.bump_u.xyz, uv), dot(refraction.bump_v.xyz, uv));
     out.mask_uv = v.mask_uv * refraction.mask_uv.xy + refraction.mask_uv.zw;
@@ -115,10 +113,10 @@ fn fs_refraction(f: VertexOut) -> @location(0) vec4<f32> {
     // The bump map's stored values as a -1..1 offset (its texels are directions, not colours), weakened by the mask.
     let b = stored(textureSample(bump, tiled, f.bump_uv).rgb).xy * 2.0 - 1.0;
     let ripple = f.behind.z / f.behind.w * m.a;
-    let at = f.behind.xy / f.behind.w + b * ripple * f.region;
+    let at = f.behind.xy / f.behind.w + b * ripple;
     var r = vec3<f32>(0.5);
     if view.right.w > 0.5 {
-        r = stored(textureSample(behind, clamped, at).rgb);
+        r = textureSampleLevel(behind, clamped, at, 0.0).rgb;
     }
     var c = f.colour.rgb * mask_rgb * r * 4.0;
     if refraction.params.w > 0.5 {

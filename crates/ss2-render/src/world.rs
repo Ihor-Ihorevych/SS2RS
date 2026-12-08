@@ -420,7 +420,7 @@ pub(crate) struct WorldGpu {
     layered: layered::LayeredGpu,
     /// The water surfaces (RFC 0013 amendment 16, T04-066), drawn after the opaque world.
     water: water::WaterGpu,
-    /// The refracting surfaces (RFC 0013 amendment 25, T04-078), drawn over a copy of the opaque world, before the water.
+    /// The refracting surfaces (RFC 0013 amendment 25, T04-078), drawn over fresh crops of the picture before water.
     refraction: refraction::RefractionGpu,
     /// The particles of the viewmodel pass, in its own camera space ([`WorldGpu::set_viewmodel_particles`], T04-050).
     viewmodel_particles: ParticlesGpu,
@@ -1935,43 +1935,45 @@ impl WorldGpu {
         if self.refraction.is_empty() {
             self.water.encode(&mut pass, &self.meshes);
         }
-        // T04-078: what refracts reads a copy of the picture so far, so the pass stops here and goes on after the copy.
+        // T04-081: each refracting draw reads its own crop of the picture at that point in the pass.
         let mut pass = if self.refraction.is_empty() {
             pass
         } else {
             drop(pass);
             let target = view.texture();
-            let copyable = target.usage().contains(wgpu::TextureUsages::COPY_SRC);
-            let copy = self.refraction.prepare(
+            self.refraction
+                .prepare(device, queue, camera, &self.white, target);
+            let colors = [Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })];
+            let refraction_pass = wgpu::RenderPassDescriptor {
+                label: Some("world refraction"),
+                color_attachments: &colors,
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: None,
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            };
+            self.refraction.encode(
                 device,
-                queue,
-                camera,
-                &self.samplers[0],
-                &self.white,
-                copyable.then_some((target, size)),
+                encoder,
+                target,
+                &refraction_pass,
+                &self.camera_group,
+                &self.meshes,
             );
-            if let Some(copy) = copy {
-                encoder.copy_texture_to_texture(
-                    target.as_image_copy(),
-                    copy.as_image_copy(),
-                    wgpu::Extent3d {
-                        width: size.0,
-                        height: size.1,
-                        depth_or_array_layers: 1,
-                    },
-                );
-            }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("world after the refraction copy"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
+                label: Some("world after refraction"),
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: depth,
                     depth_ops: Some(wgpu::Operations {
@@ -1980,12 +1982,8 @@ impl WorldGpu {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                ..refraction_pass
             });
-            pass.set_bind_group(0, &self.camera_group, &[]);
-            self.refraction.encode(&mut pass, &self.meshes, copyable);
             pass.set_bind_group(0, &self.camera_group, &[]);
             self.water.encode(&mut pass, &self.meshes);
             pass
