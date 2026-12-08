@@ -370,7 +370,8 @@ impl GameplayWorld {
     }
 
     /// The script commands of the foe manager: `macDisablePlayerFoes`,
-    /// `macDisableNonPlayerFoes` (their argument is `TRUE` when left out) and `HuntFoe`.
+    /// `macDisableNonPlayerFoes` (their argument is `TRUE` when left out), `HuntFoe` and
+    /// `ForceFoe`.
     pub(super) fn foe_action(
         &mut self,
         targets: &[EntityId],
@@ -384,7 +385,7 @@ impl GameplayWorld {
             .is_none_or(|v| v != 0.0);
         let hunted = match name {
             "macDisablePlayerFoes" | "macDisableNonPlayerFoes" => None,
-            "HuntFoe" => {
+            "HuntFoe" | "ForceFoe" => {
                 let id = args.first().and_then(MacroValue::entity)?;
                 Some(match player_slot_of(id) {
                     Some(slot) => Candidate {
@@ -418,6 +419,11 @@ impl GameplayWorld {
             match (name, &hunted) {
                 ("macDisablePlayerFoes", _) => puppet.actions.foe.allow_player = !disable,
                 ("macDisableNonPlayerFoes", _) => puppet.actions.foe.allow_non_player = !disable,
+                // T09-194: a forced foe need not be an enemy (the fighter of 1_2 is told
+                // to shoot the villagers' plane).
+                ("ForceFoe", Some(prey)) => {
+                    assign(puppet, prey, Rank::Forced, now);
+                }
                 (_, Some(prey)) => {
                     let me = Foe::Puppet(id);
                     if foe::may_be_enemies(me, puppet.alignment, &puppet.kind, prey, false) {

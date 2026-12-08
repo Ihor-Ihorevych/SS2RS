@@ -927,3 +927,45 @@ fn every_real_list_runs_to_its_end() {
     eprintln!("{lists} real lists ran to their end, the longest took {longest:.2} s");
     assert!(lists >= 40, "{lists} lists");
 }
+
+#[test]
+fn an_ordered_attack_takes_the_place_of_the_running_one_and_makes_that_many_shots() {
+    let (mut brain, wait) = brain_with(animation("Dance"));
+    brain.attacks.shoot = vec![(
+        "Bombs".into(),
+        crate::enemy_attacks::ShootAttack {
+            start_distance: 0.0,
+            wait_before: 0.0,
+            aim_time: 0.0,
+            wait_after: 0.0,
+            blast_count: 1,
+            projectile: None,
+            bullets: Some(crate::enemy_bullets::BulletShot {
+                count: 1,
+                damage: 5.0,
+                damage_type: crate::projectile::DamageType::Bullet,
+                kind: crate::enemy_bullets::BulletKind::RayStaticTrail,
+                velocity: 80.0,
+                reach: 160.0,
+            }),
+        },
+    )];
+    let c = ctx();
+    let mut r = runner();
+    start(&mut r, &brain, wait, &c);
+    // An unknown name orders nothing.
+    r.order_shot("Laser", 4);
+    run_for(&mut r, &brain, &c, 0.1);
+    assert_eq!(r.animation(), Some("Dance"));
+    r.order_shot("Bombs", 3);
+    let ticks = run_for(&mut r, &brain, &c, 10.0);
+    // The puppet's own mover goes on steering it.
+    assert!(ticks.iter().all(|t| t.movement == Movement::Free));
+    let shots = r
+        .take_started()
+        .iter()
+        .filter(|e| matches!(e, Executed::Bullets { .. }))
+        .count();
+    assert_eq!(shots, 3);
+    assert!(!r.is_busy());
+}
