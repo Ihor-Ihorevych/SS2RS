@@ -352,6 +352,48 @@ pub struct EntityModel<W: World = SimpleWorld> {
     tick_hz: u32,
 }
 
+impl<W: World + Clone> EntityModel<W> {
+    /// A copy of the model; `None` when an entity has a behaviour, which cannot be copied.
+    #[must_use]
+    pub fn copy_without_behaviors(&self) -> Option<Self> {
+        let runtime = self
+            .runtime
+            .iter()
+            .map(|slot| match slot {
+                Some(r) if r.behavior.is_some() => None,
+                Some(r) => Some(Some(Runtime {
+                    id: r.id,
+                    behavior: None,
+                    local: r.local,
+                    life: r.life,
+                    doomed: r.doomed,
+                })),
+                None => Some(None),
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let classes = self
+            .classes
+            .iter()
+            .map(|c| ClassEntry {
+                bindings: c.bindings.clone(),
+                ctor: c.ctor.clone(),
+            })
+            .collect();
+        Some(Self {
+            world: self.world.clone(),
+            classes,
+            placeholder: self.placeholder,
+            runtime,
+            order: self.order.clone(),
+            pending_init: self.pending_init.clone(),
+            doomed: self.doomed.clone(),
+            thinks: self.thinks.clone(),
+            tick: self.tick,
+            tick_hz: self.tick_hz,
+        })
+    }
+}
+
 impl EntityModel<SimpleWorld> {
     /// A model over a [`SimpleWorld`] at `tick_hz` ticks per second.
     pub fn simple(classes: Classes<SimpleWorld>, tick_hz: u32) -> Self {

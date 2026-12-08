@@ -215,6 +215,11 @@ pub struct PlaySession {
     fire_taken: bool,
     /// A death or a continue whose weapons and ammunition are still to be given (T09-203).
     boot: Option<PlayerBoot>,
+    /// The world as it was when the current chapter began (T09-209, module `checkpoint`), the
+    /// death or fall that goes back to it at the end of this update, and whether one did.
+    checkpoint: Option<checkpoint::Checkpoint>,
+    return_pending: bool,
+    restored: bool,
     /// The hand grenade's throw data and interval (module `grenade`).
     grenade: grenade::Throwing,
     /// The circular saw's view shake (T09-015g, `crate::circular_saw`).
@@ -270,13 +275,13 @@ pub struct PlaySession {
     voice: crate::world_sounds::PlayerVoice,
     /// The player's dive clock (T07-018, `crate::fluids`).
     breath: crate::fluids::Breath,
-    /// The player's own keys/power-ups/lives/score (T09-016, `crate::items` module docs): unlike
-    /// [`PlaySession::vitals`], this does **not** reset on [`PlaySession::respawn`] — a death does
-    /// not take back a key or a power-up already taken.
+    /// The player's own keys/power-ups/lives/score (T09-016, `crate::items` module docs). A death
+    /// takes it back to how it was when the chapter began (module `checkpoint`).
     pickups: PlayerPickups,
     /// Puppets killed this session so far (T09-050, [`Self::stats`]): counted as each kill is
     /// credited (`Self::update`'s own explosion kills, `Self::fire_weapon_shot`'s hitscan/
-    /// projectile-launch kills) — unlike [`Self::vitals`], never reset by [`Self::respawn`].
+    /// projectile-launch kills); a death takes it back to the chapter's start (module
+    /// `checkpoint`).
     kills: u32,
     /// Sim seconds played so far (T09-050, [`Self::stats`]), summed from every
     /// [`Self::update`]'s own `dt` — not wall-clock time, so it only grows while something
@@ -284,11 +289,9 @@ pub struct PlaySession {
     play_time: f32,
     /// The seven power-up timers (T09-049, `crate::power_ups` module docs): each pickup
     /// ([`Self::collect_pickups`]) calls [`PowerUpTimers::receive`] at [`Self::play_time`]; every
-    /// effect below reads [`PowerUpTimers::is_active`] at the same clock. Like
-    /// [`Self::pickups`], this does **not** reset on [`Self::respawn`] — a death does not cancel
-    /// a running power-up (no spec rule says otherwise; `DropActivePowerUps` is the original's
-    /// own on-death rule, not modelled, module docs of `crate::power_ups`: no drop mechanic
-    /// exists here at all).
+    /// effect below reads [`PowerUpTimers::is_active`] at the same clock. A death ends them all
+    /// (module `checkpoint`; the original also drops them, which is not modelled: module docs of
+    /// `crate::power_ups`).
     power_ups: PowerUpTimers,
     /// How many players this session's spawners scale their count for (T09-018,
     /// [`crate::difficulty::Effective::spawn_count`]); **Chosen** default `1` (single player) —
@@ -332,6 +335,9 @@ impl PlaySession {
             throw_wound: None,
             fire_taken: false,
             boot: None,
+            checkpoint: None,
+            return_pending: false,
+            restored: false,
             grenade: grenade::Throwing::default(),
             scatter_rng: ScatterLcg::new(SCATTER_SEED),
             drive: None,
@@ -910,7 +916,7 @@ impl PlaySession {
                     .and_then(crate::fall_damage::fall_damage);
                 if self.walker.position.y < self.floor_limit || !self.walker.position.is_finite() {
                     self.respawns += 1;
-                    self.respawn();
+                    self.return_pending = true;
                 }
                 self.camera.set_position(self.walker.eye(&self.walk));
                 // The weapon's walk bob/lean and the view's landing-dip damping (T09-008), driven
@@ -929,6 +935,12 @@ impl PlaySession {
             }
         }
         self.step_hazards(dt);
+        // T09-209: only here, with nothing of the old world still being worked on.
+        if self.return_pending {
+            self.return_to_chapter();
+        } else {
+            self.mark_checkpoint();
+        }
     }
 
     /// Run one already-addressed [`Damage`] through T09-003's unified pipeline
@@ -1619,7 +1631,7 @@ impl PlaySession {
             match self.game_mode.on_player_death() {
                 DeathOutcome::Respawn => {
                     tracing::info!(dealer = ?damage.dealer, "T09-006/T09-002: the player died; respawning");
-                    self.respawn();
+                    self.return_pending = true;
                     self.boot = Some(PlayerBoot::Respawn);
                 }
                 DeathOutcome::GameOver => {
@@ -1629,9 +1641,10 @@ impl PlaySession {
         }
     }
 
-    /// Put the walker back at the level's start, walking, facing the start's heading, and give
+    /// Put the walker at the current chapter's placement (T09-209, module `checkpoint`; the
+    /// level's start before there is a chapter), walking, facing its heading, and give
     /// the player a fresh [`PlayerVitals::spawn`] (T09-006): the start health/armour of the
-    /// `CChapterInfoEntity` nearest the level's own start point
+    /// current chapter, or of the `CChapterInfoEntity` nearest the level's own start point
     /// ([`crate::entities::GameplayWorld::nearest_player_start`]), or
     /// [`player::NOMINAL_HEALTH`]/[`player::DEFAULT_START_ARMOR`] without one (the procedural
     /// test room, or a level this slice could not find a chapter info in).
@@ -1639,12 +1652,13 @@ impl PlaySession {
         if self.drive.is_some() {
             self.dismount();
         }
+        let (feet, yaw) = self.start_place();
         let start = self.scene.start();
         self.mode = Mode::Walk;
-        self.walker = Walker::new(start.position);
+        self.walker = Walker::new(feet);
         let eye = self.walker.eye(&self.walk);
         self.camera.set_position(eye);
-        let (sin, cos) = start.yaw.sin_cos();
+        let (sin, cos) = yaw.sin_cos();
         self.camera.look_at(eye + Vec3::new(-sin, 0.0, -cos));
         self.view = PlayerView::new();
         self.last_fall_damage = None;
@@ -2149,14 +2163,14 @@ impl PlaySession {
 
     /// "Continue Playing" from the game-over screen (boot type 4,
     /// `docs/re/chapter-restore-players.md` §2.2): lives reset to
-    /// [`crate::rules::GameRules::max_lives`] and the player respawns at the level's start values,
-    /// exactly as [`Self::respawn`] does after an ordinary death. Calling it without a game over in
+    /// [`crate::rules::GameRules::max_lives`] and the level goes back to the current chapter's
+    /// start, exactly as after an ordinary death (T09-209, module `checkpoint`). Calling it without a game over in
     /// progress is harmless (an extra respawn). A caller that wants a full "new game" instead
     /// (lives, score, weapons and kills all from the chapter, boot type 0) builds a fresh
     /// [`PlaySession`].
     pub fn continue_after_game_over(&mut self) {
         self.game_mode.continue_after_game_over();
-        self.respawn();
+        self.return_to_chapter();
         self.boot = Some(PlayerBoot::Continue);
     }
 
@@ -2173,6 +2187,13 @@ impl PlaySession {
     #[must_use]
     pub fn boot_inventory(&self, boot: PlayerBoot, before: &PlayerCarry) -> Option<PlayerCarry> {
         let chapter = self.gameplay.current_chapter_start()?;
+        // A death goes back to the weapons the chapter began with; a continue adds to what the
+        // player held (`chapter-restore-players.md` section 1, column C).
+        let saved = self.checkpoint.as_ref().and_then(|c| c.carry.as_ref());
+        let before = match boot {
+            PlayerBoot::Respawn => saved.unwrap_or(before),
+            PlayerBoot::Continue => before,
+        };
         Some(chapter.reboot(boot, before, self.gameplay.earlier_chapter_weapons()))
     }
 
@@ -2394,6 +2415,9 @@ fn ray_into_box(from: Vec3, along: Vec3, target: Aabb) -> Option<f32> {
     }
     (near <= far).then_some(near)
 }
+
+#[path = "play_checkpoint.rs"]
+mod checkpoint;
 
 #[path = "play_grenade.rs"]
 mod grenade;

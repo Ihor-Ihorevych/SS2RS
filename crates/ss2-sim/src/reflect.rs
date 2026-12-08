@@ -344,6 +344,7 @@ fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
+#[derive(Clone)]
 struct ClassEntry {
     name: String,
     parent: Option<ClassId>,
@@ -368,7 +369,7 @@ struct ClassEntry {
 /// assert_eq!(names, ["origin", "health"]);
 /// assert!(registry.is_a(enemy, base));
 /// ```
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ClassRegistry {
     classes: Vec<ClassEntry>,
     by_name: BTreeMap<String, ClassId>,

@@ -438,9 +438,8 @@ pub fn effect_for_class(name: &str) -> Option<ItemEffect> {
 
 /// The player's own record of pickups that are not health/armour/ammunition/weapons (module
 /// docs): keys, which power-ups have been taken at least once, extra lives and the running
-/// pickup score. Persists across a death/respawn within one play session (unlike
-/// [`PlayerVitals`], which [`crate::play::PlaySession::respawn`] replaces) — nothing here is
-/// vitals, so nothing here resets when the player dies.
+/// pickup score. A death takes it back to how it was when the chapter began
+/// ([`crate::play::PlaySession`], T09-209).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlayerPickups {
     keys: u32,

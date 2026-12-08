@@ -5261,6 +5261,50 @@ fn the_first_chapter_is_started_after_the_macro_boot_so_a_script_waiting_on_it_r
     assert_eq!(world.activated_level_exit(), None);
 }
 
+/// T09-209: the copy a death goes back to is a world of its own: its areas still report, its
+/// scripts still hear, and what one of them did since is undone and can be done again.
+#[test]
+fn a_restored_world_runs_its_areas_and_scripts_again() {
+    use crate::macros::MacroValue;
+
+    let mut records = chapter_chain_records(1, [10, 11, 12], 20);
+    records.push(detector_record(
+        30,
+        [0.0, 0.0, 50.0],
+        None,
+        true,
+        false,
+        4.0,
+    ));
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&records);
+    let script = report.entities[4].1.unwrap();
+    let area = report.entities[5].1.unwrap();
+    world.add_macro_instance(
+        script,
+        macro_main(vec![wait_event("Area", "Activated"), set_flag("Seen")]),
+        "Main",
+        [("Area".to_string(), MacroValue::Entity(area))].into(),
+    );
+    let away = Vec3::new(1.0e6, 1.0e6, 1.0e6);
+    let walk_in = |world: &mut GameplayWorld| {
+        for _ in 0..3 {
+            world.think_triggers(0.05, Vec3::new(0.0, 0.0, 50.0));
+        }
+        world.macros().variable(0, "Seen").cloned()
+    };
+    world.think_triggers(0.05, away);
+    let saved = world.clone();
+    let before = world.macros().variable(0, "Seen").cloned();
+    assert_eq!(walk_in(&mut world), Some(MacroValue::Int(1)));
+    for _ in 0..2 {
+        world.restore_from(&saved);
+        world.think_triggers(0.05, away);
+        assert_eq!(world.macros().variable(0, "Seen").cloned(), before);
+        assert_eq!(walk_in(&mut world), Some(MacroValue::Int(1)));
+    }
+}
+
 #[test]
 fn chapter_start_finishes_the_chapters_passed_and_starts_the_target() {
     use ss2_sim::wld_macro::{MacroStatement, ObjExpr};

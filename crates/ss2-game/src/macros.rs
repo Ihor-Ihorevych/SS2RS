@@ -312,7 +312,7 @@ struct Instance {
 }
 
 /// The macro interpreter of one level (module docs).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct MacroRuntime {
     tick_hz: u32,
     tick: u64,
