@@ -940,3 +940,27 @@ fn the_weapon_list_stays_centred_and_unstretched_on_a_wide_screen() {
         assert!((b.w - a.w).abs() < 0.01);
     }
 }
+
+#[test]
+fn the_air_bar_is_drawn_while_there_is_one_and_turns_red_as_it_empties() {
+    let hud = Hud::new();
+    let with = |air| {
+        let state = HudState {
+            air,
+            ..HudState::default()
+        };
+        draw(&hud, (1280, 720), &state)
+    };
+    assert_eq!(count_of(&with(None), HudImage::Oxygen), 0);
+    let fills = |air: f32| {
+        let frame = with(Some(air));
+        assert_eq!(count_of(&frame, HudImage::Oxygen), 1);
+        let health = count_of(&with(None), HudImage::BarFillTile);
+        count_of(&frame, HudImage::BarFillTile) - health
+    };
+    assert_eq!((fills(1.0), fills(0.5), fills(0.0)), (1, 1, 0));
+    let green = gradient(&AIR_GRADIENT, 1.0);
+    let red = gradient(&AIR_GRADIENT, 0.1);
+    assert!(green[1] > 0.9 && green[0] < 0.2, "{green:?}");
+    assert!(red[0] > 0.9 && red[1] < 0.1, "{red:?}");
+}

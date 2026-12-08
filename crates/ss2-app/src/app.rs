@@ -272,6 +272,8 @@ fn hud_state_of(
         max_health: ss2_game::player::MAX_HEALTH,
         armor: playing.session.armor(),
         max_armor: ss2_game::player::MAX_ARMOR,
+        // T10-043: while diving, once half the breath is used.
+        air: playing.session.air_bar(),
         ammo,
         left_ammo,
         grenades: playing

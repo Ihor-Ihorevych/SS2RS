@@ -1,4 +1,4 @@
-//! The in-game HUD (roadmap T10-003): health, armour, the ammunition of the weapon in hand, the hand grenades,
+//! The in-game HUD (roadmap T10-003): health, armour, the air left while diving, the ammunition of the weapon in hand, the hand grenades,
 //! lives and score, the crosshair, the damage edges, the weapon list ([`weapons`]), the lines scripts make people say and the
 //! "picked up" line.
 //!
@@ -37,8 +37,6 @@ use crate::geometry::{Rect, Vec2};
 
 /// The height of a bar in texels of its pictures (32) times `cshep_fBarStretchY` (0.5), in canvas units.
 const BAR_HEIGHT: f32 = 16.0;
-/// The period of the holder's strip (`hbc_fTilingHolderLength`: 10 for the health and armour bars).
-const HOLDER_TILE: f32 = 10.0;
 /// The width of a bar's rounded end in canvas units (16 texels at 0.5).
 const BAR_CAP: f32 = 8.0;
 /// The scale of the counters' font (`shbp_fiFont`, 0.2) and of the ammunition text.
@@ -65,6 +63,8 @@ struct BarCfg {
     rel: (f32, f32),
     /// The length of the fill when full, canvas units.
     length: f32,
+    /// The period of the holder's strip (`hbc_fTilingHolderLength`).
+    tile: f32,
     /// `hbc_colHolder`.
     holder: [f32; 4],
     /// `hbc_grPhase1`: the colour of the first bar (the lower half of the value).
@@ -100,6 +100,7 @@ const HEALTH: SimpleCfg = SimpleCfg {
     bar: Some(BarCfg {
         rel: (24.0, 14.0),
         length: 120.0,
+        tile: 10.0,
         holder: argb(0xFFFF_0000),
         phase1: argb(0xAFFF_0000),
         phase2: argb(0xEFFF_FFFF),
@@ -114,11 +115,52 @@ const ARMOR: SimpleCfg = SimpleCfg {
     bar: Some(BarCfg {
         rel: (24.0, 14.0),
         length: 120.0,
+        tile: 10.0,
         holder: argb(0xFFDF_DFDF),
         phase1: argb(0xC300_FF22),
         phase2: argb(0xFFFF_FFFF),
     }),
 };
+
+/// `SAirSimpleHudElementParams`; the fill takes its colour from [`AIR_GRADIENT`].
+const AIR: SimpleCfg = SimpleCfg {
+    pos: (195.0, 55.0),
+    text: (0.0, 0.0, 0.0),
+    icon: (0.0, 0.0, 0.25),
+    bar: Some(BarCfg {
+        rel: (30.0, 20.0),
+        length: 200.0,
+        tile: 30.0,
+        holder: argb(0xFF82_A0C5),
+        phase1: argb(0xFF20_FF00),
+        phase2: argb(0xFFFF_FFFF),
+    }),
+};
+
+/// The air bar's `hbc_grPhase1`: how full, and the colour there.
+const AIR_GRADIENT: [(f32, u32); 3] = [
+    (0.229_166_67, 0xAFFF_0006),
+    (0.534_722_2, 0xAFEC_FF00),
+    (1.0, 0xFF20_FF00),
+];
+
+/// The colour of `keys` at `at`: held beyond the ends, mixed linearly between two keys.
+fn gradient(keys: &[(f32, u32)], at: f32) -> [f32; 4] {
+    let mut before = keys[0];
+    for &(position, color) in keys {
+        if at <= position {
+            let t = if position > before.0 {
+                ((at - before.0) / (position - before.0)).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let (a, b) = (argb(before.1), argb(color));
+            return std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
+        }
+        before = (position, color);
+    }
+    argb(before.1)
+}
 
 /// `SLivesSimpleHudElementParams`.
 const LIVES: SimpleCfg = SimpleCfg {
@@ -148,11 +190,12 @@ const POINTS_POS: (f32, f32) = (320.0, 32.0);
 
 /// The positions this module draws its elements at, by the data class of the entry in `Databases/HudParams.rsc`
 /// (so a test with the install can compare them with the file).
-pub fn element_positions() -> [(&'static str, (f32, f32)); 8] {
+pub fn element_positions() -> [(&'static str, (f32, f32)); 9] {
     [
         ("SHorizontalWeaponsListHudElementParams", weapons::POSITION),
         ("SHealthSimpleHudElementParams", HEALTH.pos),
         ("SArmorSimpleHudElementParams", ARMOR.pos),
+        ("SAirSimpleHudElementParams", AIR.pos),
         ("SLivesSimpleHudElementParams", LIVES.pos),
         ("SPointsSimpleHudElementParams", POINTS_POS),
         ("SBombsSimpleHudElementParams", BOMBS.pos),
@@ -197,6 +240,8 @@ pub struct HudState {
     pub armor: f32,
     /// The most the armour can be.
     pub max_armor: f32,
+    /// How full the air bar is, 0 to 1; `None` when there is none (not diving, or air enough).
+    pub air: Option<f32>,
     /// The weapon in hand's ammunition, when it has any.
     pub ammo: Option<AmmoShown>,
     /// The left hand's ammunition, when it holds a weapon with another kind than the right's.
@@ -221,6 +266,7 @@ impl Default for HudState {
             max_health: 200.0,
             armor: 0.0,
             max_armor: 200.0,
+            air: None,
             ammo: None,
             left_ammo: None,
             grenades: None,
@@ -389,6 +435,9 @@ impl Hud {
             state.max_health,
             Some(value),
         );
+        if let Some(air) = state.air {
+            self.air(&m, res, out, air.clamp(0.0, 1.0));
+        }
         if let Some(score) = state.score {
             self.points(&m, res, out, score);
         }
@@ -458,6 +507,18 @@ impl Hud {
         }
     }
 
+    /// The air element: an icon and one bar, coloured by how full it is.
+    fn air(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, left: f32) {
+        let icon = Some(HudImage::Oxygen);
+        // The icon is a simple element's; its bar is not one of halves, so drawn here.
+        let bare = SimpleCfg { bar: None, ..AIR };
+        self.simple(m, res, out, &bare, S_HEALTH, icon, 0.0, 0.0, None);
+        if let Some(mut bar) = AIR.bar {
+            bar.phase1 = gradient(&AIR_GRADIENT, left);
+            self.bar(m, res, out, AIR.pos, &bar, left, 0.0);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn bar(
         &self,
@@ -483,18 +544,18 @@ impl Hud {
             h: m.len(BAR_HEIGHT),
         };
         // The holder: the outline strip over the whole length, with its rounded end.
-        // The holder's strip is a 4-texel gradient meant to repeat: one copy every `HOLDER_TILE` canvas units
+        // The holder's strip is a 4-texel gradient meant to repeat: one copy every `tile` canvas units
         // (`hbc_fTilingHolderLength`), the last cut off.
         let mut at = 0.0;
         while at < cfg.length {
-            let run = HOLDER_TILE.min(cfg.length - at);
+            let run = cfg.tile.min(cfg.length - at);
             out.image_uv(
                 HudImage::BarTile,
                 along(at, run),
-                [0.0, 0.0, run / HOLDER_TILE, 1.0],
+                [0.0, 0.0, run / cfg.tile, 1.0],
                 Color(cfg.holder),
             );
-            at += HOLDER_TILE;
+            at += cfg.tile;
         }
         out.image(
             HudImage::BarCorner,
