@@ -285,12 +285,12 @@ use ss2_format_mdl::{
 use ss2_format_mtr::{Material, MaterialFile, Param, ShaderConfig, TextureRef};
 use ss2_format_skl::Skeleton;
 use ss2_format_tex::{PixelFormat, Texture, WRAP_CLAMP};
-use ss2_format_wld::{Bloom, Haze, Marker, ModelRef, Sky, SkyFace, World};
+use ss2_format_wld::{Bloom, Haze, Light, LightKind, Marker, ModelRef, Sky, SkyFace, World};
 use ss2_render_api::Transform;
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{
     AlphaMode, CubeFace, LayeredMaterial, MaterialData, MaterialLayer, MeshData, MeshVertex,
-    ShadeMaterial, TexelFormat, TextureData, WaterMaterial,
+    SceneLight, SceneLightKind, ShadeMaterial, ShadowMap, TexelFormat, TextureData, WaterMaterial,
 };
 use ss2_render_api::skinning::{BoneTransform, SkeletonData};
 use ss2_vfs::{Vfs, VfsPath};
@@ -997,6 +997,11 @@ fn scene_of_world(
         .iter()
         .filter_map(|b| bloom_volume(b, &mut loader.skipped))
         .collect();
+    let lights = world
+        .lights
+        .iter()
+        .filter_map(|l| scene_light(l, &mut loader.skipped))
+        .collect();
 
     let spawns = start_markers(world)
         .into_iter()
@@ -1032,9 +1037,66 @@ fn scene_of_world(
         skinned_instances,
         movable: crate::scene::MovablePlacements::default(),
         crumbs,
+        lights,
     };
     debug_assert!(scene.validate().is_ok(), "{:?}", scene.validate());
     (scene, loader.report)
+}
+
+/// The scene's copy of one light source (RFC 0013 amendment 19); `None` with a line in `skipped` when its numbers
+/// cannot be used. Colours keep their red, green and blue bytes.
+fn scene_light(l: &Light, skipped: &mut Vec<String>) -> Option<SceneLight> {
+    let length = l.rotation.length();
+    let rotation = if length.is_finite() && length > 1e-6 {
+        l.rotation / length
+    } else {
+        skipped.push(format!(
+            "light: rotation {:?} cannot be normalised",
+            l.rotation
+        ));
+        return None;
+    };
+    let kind = match &l.kind {
+        LightKind::Directional { min, max, shadow } => SceneLightKind::Directional {
+            min: *min,
+            max: *max,
+            shadow: shadow.as_ref().map(|b| {
+                std::sync::Arc::new(ShadowMap {
+                    width: b.width,
+                    height: b.height,
+                    matrix: b.matrix,
+                    depths: b.depths.clone(),
+                })
+            }),
+        },
+        LightKind::Point {
+            hot_spot,
+            fall_off,
+            cone,
+            soft,
+        } => SceneLightKind::Point {
+            hot_spot: *hot_spot,
+            fall_off: *fall_off,
+            cone: *cone,
+            soft: *soft,
+        },
+    };
+    let light = SceneLight {
+        colour: l.color & 0x00ff_ffff,
+        ambient: l.ambient & 0x00ff_ffff,
+        dark: l.dark,
+        intensity: l.intensity,
+        rotation,
+        position: l.translation,
+        kind,
+    };
+    match light.validate() {
+        Ok(()) => Some(light),
+        Err(e) => {
+            skipped.push(format!("light: {e}"));
+            None
+        }
+    }
 }
 
 /// The scene's haze volume of one haze entity (module docs, "Haze"); `None` with a line in

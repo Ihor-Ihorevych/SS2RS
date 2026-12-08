@@ -656,6 +656,39 @@ corrected the lightmap factor.
 - Not changed: models without a lightmap keep the flat light (the original lights them from the level's lights), and
   the view model is still drawn after the bloom.
 
+### Amendment 19: models lit by the level's own lights (T04-073)
+
+Models without a lightmap (the palms, characters, items, the view model) were drawn by a flat light from the camera:
+the palms at the jungle start came out dull and greener than the original's sunlit yellow. The original lights such a
+model once per frame from the level's light sources and folds them into nine spherical-harmonic coefficients per
+colour channel, which its shade vertex program evaluates at each normal (`docs/re/lighting.md`,
+`docs/re/wld-lighting.md`).
+
+- `ss2_format_wld::World::lights: Vec<Light>`: every `CPointLightSource` and `CDirectionalLightSource` with its
+  colours, dark flag, dynamic intensity and world placement, a point light's hot spot, fall-off, cone and soft angle,
+  and a directional light's box and baked `CShadowBuffer` (`ShadowBuffer`).
+- `ss2_render_api::scene_data::SceneLight` (with `SceneLightKind` and `ShadowMap`, the depth map shared behind an
+  `Arc`) carries one light to the renderer; `ss2_world::scene::LevelScene::lights` holds the level's, in the file's
+  object order, and `validate` checks them.
+- `ss2_render::Renderer::set_lights(Option<Vec<SceneLight>>)`: `None` (the default, and after `clear_world`) keeps the
+  flat light; `Some` lights every model without a lightmap the original's way. Static batches take their light in
+  `set_world`, so it is called first; skinned draws and the view model relight when they move. The app calls it at
+  every level upload, before the static batches.
+- Per model (a placement and the box around every part drawn with it, the bind pose for a skinned model): the ambient
+  colours and each light turned into a distant light, by the original's rules: a directional light scaled by the
+  shadow buffer at the model's centre and faded outside its box; a point or spot light faded from its hot spot to its
+  fall-off, by its cone, and when it is small next to the model, with half its ambient; dark lights multiply after the
+  additive ones; a level with no light at all gets the original's grey default. The colours keep the original's byte
+  arithmetic, so the coefficients are in stored values.
+- The world shader evaluates them per vertex. A lit shade surface is the base texel times four times the colour times
+  that light, capped at 1, then the shades and the add texture as before; a lit surface without a shade look is drawn
+  as one of the neutral colour (one half). Lightmapped, full-bright and unlit surfaces do not change.
+- Left out: the light grid (every light is tested; the distance tests drop the same ones), the basis the original
+  rebuilds from a directional light's direction for its box test (the light's own axes are used), and the clamp per
+  vertex (the light is clamped per pixel). The crumbs keep their own light (amendment 14).
+
+`World` and `LevelScene` gain a field; their literals gain `lights: Vec::new()`.
+
 - **Feed the RFC 0002 `RenderWorld` contract directly.** It refers to models by `ModelId` through a resource
   registry that has no implementation behind it; building that first (T04-026) is more work than the MVP
   needs. The direct API here is what T04-026 will wrap.

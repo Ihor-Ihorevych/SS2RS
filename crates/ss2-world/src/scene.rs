@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_core::{Error, Result};
 use ss2_render_api::scene_data::{
-    AlphaMode, Bloom, Fog, MaterialData, MeshData, MeshVertex, TexelFormat, TextureData,
+    AlphaMode, Bloom, Fog, MaterialData, MeshData, MeshVertex, SceneLight, TexelFormat, TextureData,
 };
 pub use ss2_render_api::scene_data::{CubeFace, FaceBasis};
 use ss2_render_api::skinning::{BoneTransform, SkeletonData, SkinnedMeshData};
@@ -503,6 +503,9 @@ pub struct LevelScene {
     /// The ground crumbs (grass tufts, pebbles), one field per crumbs entity in the file's list order (RFC 0013
     /// amendment 14, T04-064). Their models are in [`LevelScene::models`]; nothing collides with them.
     pub crumbs: Vec<CrumbField>,
+    /// The level's own lights (RFC 0013 amendment 19, T04-073), what the original lights models without a lightmap
+    /// with; in the file's object order.
+    pub lights: Vec<SceneLight>,
 }
 
 /// One field of ground crumbs (RFC 0013 amendment 14): many small copies of a few models scattered over the
@@ -971,6 +974,9 @@ impl LevelScene {
                 return bad(format!("crumb field {i} {problem}"));
             }
         }
+        for (i, l) in self.lights.iter().enumerate() {
+            l.validate().map_err(|e| wrap(format!("light {i}"), e))?;
+        }
         Ok(())
     }
 
@@ -1320,6 +1326,7 @@ impl LevelScene {
             skinned_instances: Vec::new(),
             movable: MovablePlacements::default(),
             crumbs: Vec::new(),
+            lights: Vec::new(),
         }
     }
 

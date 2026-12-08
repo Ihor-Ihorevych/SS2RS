@@ -13,7 +13,7 @@
 //! assert_eq!(quad.bounds().unwrap().max.x, 1.0);
 //! ```
 
-use ss2_core::math::Vec3;
+use ss2_core::math::{Quat, Vec3};
 use ss2_core::{Error, Result};
 
 use crate::Aabb;
@@ -532,6 +532,104 @@ impl Bloom {
             self.colour.iter().all(|c| c.is_finite()) && numbers.iter().all(|n| n.is_finite());
         if !finite || !(0.0..=1.0).contains(&self.fade) || numbers.iter().any(|n| *n < 0.0) {
             return Err(Error::invalid("bloom", format!("{self:?}")));
+        }
+        Ok(())
+    }
+}
+
+/// One of the level's own lights (RFC 0013 amendment 19, `docs/re/lighting.md`): what the original lights a model
+/// without a lightmap with. Colours are as stored, `0x00RRGGBB` (the alpha byte is ignored).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneLight {
+    /// The diffuse colour (`CLightSource.1`).
+    pub colour: u32,
+    /// The ambient colour (`CLightSource.2`).
+    pub ambient: u32,
+    /// A dark light: it multiplies instead of adding (`CLightSource.3`).
+    pub dark: bool,
+    /// The dynamic lighting intensity (`CLightSource.6`): scales both colours; 0 leaves models alone.
+    pub intensity: f32,
+    /// World rotation (unit); the light travels along its -Z axis.
+    pub rotation: Quat,
+    /// World position.
+    pub position: Vec3,
+    /// What kind of light it is.
+    pub kind: SceneLightKind,
+}
+
+/// The kinds of [`SceneLight`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum SceneLightKind {
+    /// Parallel rays inside a box (`CDirectionalLightSource`).
+    Directional {
+        /// The box the light acts in, in the light's own frame (`CDirectionalLightSource.1`).
+        min: Vec3,
+        /// See `min`.
+        max: Vec3,
+        /// The baked depth map of the static scene seen from the light (`CDirectionalLightSource.15`).
+        shadow: Option<std::sync::Arc<ShadowMap>>,
+    },
+    /// A point or spot light (`CPointLightSource`).
+    Point {
+        /// Metres from the centre at full strength (`.1`).
+        hot_spot: f32,
+        /// Metres from the centre where the light has faded to nothing (`.2`).
+        fall_off: f32,
+        /// The full cone angle at full strength, radians (`.6`); 2 pi or more: not a spot.
+        cone: f32,
+        /// The full angle where the light has faded to nothing, radians (`.7`).
+        soft: f32,
+    },
+}
+
+/// A directional light's baked depth map (`CShadowBuffer`, `docs/re/lighting.md`): what the light sees of the static
+/// scene, for whether a model stands in its shade.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShadowMap {
+    /// Cells across.
+    pub width: u32,
+    /// Cells down.
+    pub height: u32,
+    /// World to the map's clip space, row by row (`.3`): `x' = m[0] x + m[1] y + m[2] z + m[3]` and so on.
+    pub matrix: [f32; 16],
+    /// `width * height` depths, row by row; 65535 is nothing there (`.4`).
+    pub depths: Vec<u16>,
+}
+
+impl SceneLight {
+    /// Every number finite, the rotation unit, the intensity not negative, a box with `min <= max`, a point light's
+    /// distances and angles not negative, and a shadow map whose depths fill it.
+    pub fn validate(&self) -> Result<()> {
+        let bad = || Err(Error::invalid("scene light", format!("{self:?}")));
+        if !(self.intensity.is_finite()
+            && self.intensity >= 0.0
+            && self.rotation.is_finite()
+            && (self.rotation.length_squared() - 1.0).abs() < 1e-3
+            && self.position.is_finite())
+        {
+            return bad();
+        }
+        match &self.kind {
+            SceneLightKind::Directional { min, max, shadow } => {
+                let map_ok = shadow.as_ref().is_none_or(|m| {
+                    m.matrix.iter().all(|v| v.is_finite())
+                        && m.depths.len() == m.width as usize * m.height as usize
+                });
+                if !(min.is_finite() && max.is_finite() && min.cmple(*max).all() && map_ok) {
+                    return bad();
+                }
+            }
+            SceneLightKind::Point {
+                hot_spot,
+                fall_off,
+                cone,
+                soft,
+            } => {
+                let n = [*hot_spot, *fall_off, *cone, *soft];
+                if !n.iter().all(|v| v.is_finite() && *v >= 0.0) {
+                    return bad();
+                }
+            }
         }
         Ok(())
     }

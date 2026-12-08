@@ -125,6 +125,63 @@ fn an_additive_shade_surface_adds_its_colour_to_what_is_behind() {
     );
 }
 
+/// With the level's lights (RFC 0013 amendment 19) a lit shade surface is the texel times four times its colour times
+/// the light the coefficients give its normal: a grey sun facing it lights it, the same sun behind it leaves it nearly
+/// black, and without lights the flat light is back.
+#[test]
+fn a_shade_surface_is_lit_by_the_level_s_sun_from_the_front_only() {
+    use ss2_render_api::scene_data::{SceneLight, SceneLightKind};
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    let lit = WorldBatch {
+        shade: Some(crate::ShadeLook {
+            colour: [0.5, 0.5, 0.5, 1.0],
+            full_bright: false,
+            blend: ss2_render_api::particles::ParticleBlend::Opaque,
+            base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+            shades: [None; 3],
+            add: None,
+        }),
+        ..batch(mesh, [1.0; 4], -3.0)
+    };
+    // Towards the light is the light's +Z: the identity faces the square, a half turn faces away.
+    let sun = |rotation: Quat| SceneLight {
+        colour: 0x40_4040,
+        ambient: 0,
+        dark: false,
+        intensity: 1.0,
+        rotation,
+        position: Vec3::ZERO,
+        kind: SceneLightKind::Directional {
+            min: Vec3::splat(-100.0),
+            max: Vec3::splat(100.0),
+            shadow: None,
+        },
+    };
+    let mut shot = |lights: Option<Vec<SceneLight>>| {
+        r.set_lights(lights).unwrap();
+        r.set_world(vec![lit.clone()]).unwrap();
+        let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+        px(&img, 32, 32)
+    };
+    // 0x40 / 255 = 0.25 of light, times the colour 0.5, times 4: half.
+    let front = shot(Some(vec![sun(Quat::IDENTITY)]));
+    assert!(close(front, [128, 128, 128, 255], 3), "{front:?}");
+    // Behind it, only what the nine coefficients spill round to the back: 1/17 of the light (0.25 x 4 x 0.5 / 17).
+    let behind = shot(Some(vec![sun(Quat::from_rotation_y(std::f32::consts::PI))]));
+    assert!(close(behind, [8, 8, 8, 255], 2), "{behind:?}");
+    // The flat light: twice the colour, the light full on a square facing the camera.
+    let flat = shot(None);
+    assert!(close(flat, [255, 255, 255, 255], 2), "{flat:?}");
+    // A light that does not pass its checks is refused.
+    let mut bad = sun(Quat::IDENTITY);
+    bad.intensity = f32::NAN;
+    assert!(r.set_lights(Some(vec![bad])).is_err());
+}
+
 #[test]
 fn the_overlay_is_drawn_over_the_world() {
     let _gpu = gpu_test_guard();
