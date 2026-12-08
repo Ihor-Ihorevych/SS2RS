@@ -81,6 +81,55 @@ Examples of the family notes: the bump families need **tangents** (`v2` with bin
 
 **What a reimplementation needs from this spec**: for each family, the list of inputs, the lighting model (SH ambient, optional directional/specular), the texture combination rules the variant names describe, the fog and distance-fade formulas, and the effect-specific maths (water waves, billboard rotation, bloom kernels). The programs themselves are the authoritative statement of those formulas; T05-001 (a parser of this assembly) and T05 tasks may read them. This spec deliberately stops at the structure so that no program text is copied into the repository.
 
+### Confirmed class selection (T05-005)
+
+The shader module registers the material classes at startup. A material config names the
+shader class and supplies its arguments. The registered class prepares vertex and pixel
+program combinations at initialization and selects among them at draw time using the resolved
+arguments and available streams. The original loader searches the program text for a
+class-supplied label including its colon, extracts through the following `END` marker and
+removes the label line before using the body. The library index uses structural labels and
+tracks comments, so it can represent an unused empty entry without borrowing the next body. The steps below come from the local `decomp.zip` export of
+`Shaders.dll`, checked against the installed DLL when the export did not show a
+concatenation operand. The checked binary SHA-256 is
+`de7652d61f5af2ec8b218b902d09820b3ef76c1d796f23d66a31ea35374fd642`.
+
+**Shade (class 1000).** The vertex header is `ShadeShader_VP_CalcLight` when the draw has a
+normal channel and `full bright` is false. Otherwise it is `ShadeShader_VP_FullBright`.
+Append `ShadeShader_VP_ColorMap` if the color-map identifier resolves to a vertex-color
+channel, then always append `ShadeShader_VP_Output`. Count the available additional textures
+in slots 1–3 (argument groups `.20`, `.30`, `.40`). Append the corresponding
+`ShadeShader_VP_1Shade`, `ShadeShader_VP_2Shades`, or `ShadeShader_VP_3Shades` for counts
+1–3. At count 0 there is no extra UV fragment. A missing base texture is bound as gray and
+has no effect on the count.
+
+| Additional textures | Pixel label suffix, illumination alpha zero | Pixel label suffix, other illumination alpha |
+|---:|---|---|
+| 0 | `base` | `base` |
+| 1 | `1shade` | `1add` |
+| 2 | `2shades` | `1shade1add` |
+| 3 | `3shades` | `2shades1add` |
+
+These are the suffixes of `ShadeShader_PP_`. The alpha comes from the `illumination` color
+(shade argument `.6`). For example, shade slots 1 and 3 assigned, full bright, a resolved
+color map, and nonzero illumination alpha produce `FullBright` → `ColorMap` → `Output`
+→ `2Shades` on the vertex side and `ShadeShader_PP_1shade1add` on the pixel side.
+
+**Specular (class 1010).** A draw that passes the specular enable and fade gates uses the
+pair chosen at initialization. On a pixel-shader 2.0-capable device append
+`SpecularShader_VP_sendSpec` to `SpecularShader_VP_main` and use
+`SpecularShader_PP2_glos`. Below that tier append `SpecularShader_VP_calcSpec` and use
+`SpecularShader_PP_glos`. The specular material changes the constants, textures, and UV
+bindings on this path. It uses the same vertex and pixel program pair within a tier.
+
+**Refraction (class 1025).** The header is `RefractionShader_VP_main`. The flat draw appends
+`RefractionShader_VP_pixProjMap` and uses `RefractionShader_PP_flat` on either tier.
+The bump draw needs a bump texture, a valid bump UV identifier, and absolute ripple strength
+after the size fade and 0.1 scale of at least 0.001. On a pixel-shader 2.0-capable device
+it appends `RefractionShader_VP_pixProjMap` and uses `RefractionShader_PP20_bump`; below
+that tier it appends `RefractionShader_VP_vexProjMap` and uses `RefractionShader_PP11_bump`.
+See `mtr.md`, "Refraction", for the rectangle-size and material gates.
+
 ## Reader invariants
 
 1. Labels are unique and the file ends after the last program's `END`; accept the one empty stub.
@@ -92,7 +141,7 @@ Examples of the family notes: the bump families need **tangents** (`v2` with bin
 
 ## Open questions
 
-1. The exact rule for combining fragments (order, which are optional) and the mapping from material arguments to program names for each class: needs the class code (`Shaders.dll`; T01-059 with this task's successors).
+1. The precise fragment and program selection for the five remaining material classes. The rules for shade, specular, and refraction are given above.
 2. What the `CT` prefix does, and the exact semantics of `col`, `txp` and `expp`.
 3. The register map of the pixel programs for the families whose pixel note is short (shade, blend: partly documented). **A pattern noted but not reconciled** (T01-408, `wld-lighting.md` "Baked lightmaps"): across the shade family's "full bright, N shade textures" pixel programs, each additional shade texture scales the overall output twice as hard as one fewer (identical on the Direct3D and OpenGL code paths, which reach it through different instruction sequences); net of that, each shade texture itself is combined with the base texture by a plain, unscaled multiply. Read naively this looks like a ×2 "overbright" brightness factor for a lightmapped draw, but a direct real-game visual comparison (T03-039b) found ×1, not ×2, matches the retail game, and T01-408 could not reconcile the two — treat the pixel-program pattern as an open question, not an answer. The full per-input register role (which input is the lightmap versus a detail or bump-adjacent "shade" texture in each family) also stays open.
 4. Which pixel generation the shipped PC game selected on which hardware (the loader), and how the 1.x programs differ visually from the 2.0 ones (quality tiers).
