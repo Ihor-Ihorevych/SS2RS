@@ -196,6 +196,7 @@ impl PlaySession {
                 wish: Vec2::ZERO,
                 sprinting: false,
                 vertical_velocity: 0.0,
+                swimming: false,
             },
             dt,
         );

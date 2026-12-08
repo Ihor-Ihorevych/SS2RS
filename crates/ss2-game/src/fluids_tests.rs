@@ -1,0 +1,123 @@
+//! Tests of the fluid boxes and the breath (`docs/re/puppet-legged-diving.md` test vectors).
+
+use super::*;
+
+const STEP: f32 = 1.0 / 30.0;
+
+/// Seconds of the dive (from its start) at which `pick` fired, staying under for `seconds`.
+fn fired(period: f32, health: f32, seconds: f32, pick: impl Fn(&BreathEvents) -> bool) -> Vec<f32> {
+    let mut breath = Breath::default();
+    assert!(breath.step(1.0, STEP, period, health).dived);
+    let mut out = Vec::new();
+    for i in 1..=(seconds / STEP).round() as usize {
+        let events = breath.step(1.0, STEP, period, health);
+        if pick(&events) {
+            out.push((i as f32 * STEP * 10.0).round() / 10.0);
+        }
+    }
+    out
+}
+
+#[test]
+fn bubbles_warnings_and_drowning_come_when_the_spec_says() {
+    assert_eq!(
+        fired(5.0, 100.0, 12.0, |e| e.bubbles),
+        [3.0, 6.0, 9.0, 12.0]
+    );
+    assert_eq!(
+        fired(5.0, 100.0, 12.0, |e| e.warning),
+        [4.0, 6.0, 8.0, 10.0, 12.0]
+    );
+    assert_eq!(
+        fired(5.0, 100.0, 12.0, |e| e.drowning.is_some()),
+        [6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0]
+    );
+    // The player: a warning from 40 s, damage from 61 s, ten a second.
+    let warnings = fired(PLAYER_BREATH_SECONDS, 100.0, 62.5, |e| e.warning);
+    assert_eq!(warnings.first(), Some(&40.0));
+    let hits = fired(PLAYER_BREATH_SECONDS, 100.0, 62.5, |e| e.drowning.is_some());
+    assert_eq!(hits, [61.0, 62.0]);
+}
+
+#[test]
+fn drowning_takes_a_tenth_of_the_nominal_health() {
+    for (health, hit) in [
+        (100.0, Some(10.0)),
+        (96.0, Some(9.0)),
+        (5000.0, Some(500.0)),
+        (9.0, None),
+    ] {
+        let mut breath = Breath::default();
+        breath.step(1.0, STEP, 5.0, health);
+        let mut got = None;
+        for _ in 0..(6.5 / STEP) as usize {
+            if let Some(amount) = breath.step(1.0, STEP, 5.0, health).drowning {
+                got = Some(amount);
+            }
+        }
+        assert_eq!(got, hit, "{health}");
+    }
+}
+
+#[test]
+fn surfacing_inhales_by_how_much_breath_was_used() {
+    for (under, inhale) in [
+        (0.5, Inhale::Easy),
+        (1.5, Inhale::Medium),
+        (4.5, Inhale::Hard),
+    ] {
+        let mut breath = Breath::default();
+        breath.step(1.0, STEP, 5.0, 100.0);
+        for _ in 0..(under / STEP).round() as usize {
+            breath.step(1.0, STEP, 5.0, 100.0);
+        }
+        assert!(breath.is_under());
+        let out = breath.step(0.6, STEP, 5.0, 100.0);
+        assert_eq!(out.surfaced, Some(inhale), "{under}");
+        assert!(!breath.is_under());
+    }
+    assert_eq!(Inhale::of(0.19), Inhale::Easy);
+    assert_eq!(Inhale::of(0.2), Inhale::Medium);
+    assert_eq!(Inhale::of(0.8), Inhale::Hard);
+}
+
+#[test]
+fn the_dive_starts_and_ends_at_the_spec_s_thresholds() {
+    let mut breath = Breath::default();
+    breath.step(0.98, STEP, 5.0, 100.0);
+    assert!(breath.step(0.995, STEP, 5.0, 100.0).dived);
+    assert_eq!(breath.step(0.99, STEP, 5.0, 100.0).surfaced, None);
+    assert!(breath.step(0.989, STEP, 5.0, 100.0).surfaced.is_some());
+}
+
+#[test]
+fn a_box_gives_its_top_and_bottom_over_a_point_inside_its_sides() {
+    let fluid = Fluid {
+        min: Vec3::new(-10.0, -1.0, -5.0),
+        max: Vec3::new(10.0, 1.0, 5.0),
+        density: 1000.0,
+    };
+    let placement = Mat4::from_translation(Vec3::new(100.0, 20.0, 0.0));
+    let c = fluid
+        .column_at(placement, Vec3::new(105.0, 50.0, 2.0))
+        .unwrap();
+    assert_eq!((c.surface, c.bottom, c.density), (21.0, 19.0, 1000.0));
+    assert!(
+        fluid
+            .column_at(placement, Vec3::new(115.0, 20.0, 0.0))
+            .is_none()
+    );
+    // Of two, the body is in the one that reaches it with the highest surface.
+    let low = FluidColumn {
+        surface: 0.0,
+        bottom: -4.0,
+        density: 1000.0,
+    };
+    let far = FluidColumn {
+        surface: 50.0,
+        bottom: 40.0,
+        density: 1000.0,
+    };
+    assert_eq!(deepest([low, far], -1.0, 2.2), Some(low));
+    assert_eq!(deepest([low, far], 5.0, 2.2), None);
+}
