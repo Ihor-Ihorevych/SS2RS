@@ -25,11 +25,10 @@ use std::sync::Arc;
 use ss2_core::math::{Quat, Vec2, Vec3};
 use ss2_physics::controller::{WalkConfig, WalkInput, Walker};
 use ss2_physics::geometry::Ray;
-use ss2_physics::query::{QueryWorld, SpatialQuery};
+use ss2_physics::query::{PhysMaterialId, QueryFilter, QueryWorld, SpatialQuery};
 use ss2_render_api::{Aabb, Camera, Projection};
 use ss2_sim::SpawnReport;
 use ss2_vfs::Vfs;
-use ss2_world::load::LoadOptions;
 use ss2_world::scene::{Instance, LevelScene};
 
 use crate::action_select::ActionRng;
@@ -62,6 +61,7 @@ use crate::weapon_contact::{self, Touched, WeaponContact};
 use crate::weapon_fire::{self, FireOutcome, Placement};
 use crate::weapon_switch::PlayerWeapons;
 use crate::weights;
+use crate::world_sounds::WorldSound;
 
 /// The player's own [`TargetId`] (T09-035; T09-001 gives the spawned puppets their own distinct
 /// ids, derived from their [`ss2_sim::EntityId`], so `0` stays free for the player — nothing a
@@ -175,6 +175,9 @@ pub struct PlayerHit {
 /// Hits kept for the HUD at most; a session nobody drains does not grow.
 const MAX_PENDING_HITS: usize = 16;
 
+/// `ggp_fRayFromViewDistance`: how far the player's view ray looks, metres.
+const VIEW_RAY_DISTANCE: f32 = 1000.0;
+
 /// One level being played.
 pub struct PlaySession {
     scene: Arc<LevelScene>,
@@ -256,6 +259,8 @@ pub struct PlaySession {
     death_message: f32,
     /// Hits the player took that no HUD has taken yet (T10-003, [`PlaySession::take_player_hits`]).
     player_hits: Vec<PlayerHit>,
+    /// When the player cries out (T06-030).
+    voice: crate::world_sounds::PlayerVoice,
     /// The player's own keys/power-ups/lives/score (T09-016, `crate::items` module docs): unlike
     /// [`PlaySession::vitals`], this does **not** reset on [`PlaySession::respawn`] — a death does
     /// not take back a key or a power-up already taken.
@@ -330,6 +335,7 @@ impl PlaySession {
             deaths: 0,
             death_message: 0.0,
             player_hits: Vec::new(),
+            voice: Default::default(),
             pickups: PlayerPickups::new(),
             kills: 0,
             play_time: 0.0,
@@ -494,75 +500,12 @@ impl PlaySession {
         self.gameplay.macro_load_report().clone()
     }
 
-    /// T09-027a/c, T09-020b: what becomes of the static models set apart from the baked level
-    /// when they break: each phase of the chain of one with a destruction configuration, its
-    /// health and the substitute that follows it ([`add_destruction_substitutes`]) or that
-    /// nothing does.
-    fn resolve_static_destruction(&mut self, vfs: &dyn ss2_vfs::Vfs) {
-        let placed = movable_models(&self.scene);
-        let read: Vec<_> = placed
-            .iter()
-            .map(|&(_, model)| crate::props::read_path(vfs, model))
-            .collect();
-        let find = |serial: u32, path: &str| {
-            placed
-                .iter()
-                .position(|&(s, m)| s == serial && m.eq_ignore_ascii_case(path))
-        };
-        // Which placements are the substitutes of others: they start no chain.
-        let substitutes: std::collections::BTreeSet<usize> = placed
-            .iter()
-            .zip(&read)
-            .filter_map(|(&(serial, _), d)| match &d.as_ref()?.substitute {
-                crate::props::Substitute::Model(path) => find(serial, path),
-                _ => None,
-            })
-            .collect();
-        let transforms: Vec<_> = movable_transforms(&self.scene).collect();
-        let mut done = std::collections::BTreeSet::new();
-        for (root, &(serial, _)) in placed.iter().enumerate() {
-            let breakable = read[root].as_ref().is_some_and(|d| d.breakable);
-            if !breakable || substitutes.contains(&root) || !done.insert(serial) {
-                continue;
-            }
-            let mut at = root;
-            for phase in 0..MAX_PHASES {
-                let Some(d) = &read[at] else {
-                    break;
-                };
-                let local = ss2_render_api::Aabb {
-                    min: d.min,
-                    max: d.max,
-                };
-                let bounds = Some(local.transformed(transforms[at].matrix()));
-                self.gameplay
-                    .set_static_phase(serial, phase, d.custom.clone(), bounds);
-                if !d.breakable {
-                    break;
-                }
-                match &d.substitute {
-                    crate::props::Substitute::None => {
-                        self.gameplay.set_static_break_vanishes(serial);
-                        break;
-                    }
-                    crate::props::Substitute::Model(path) => {
-                        let Some(next) = find(serial, path) else {
-                            break;
-                        };
-                        self.gameplay.set_static_break_replaces(serial, next);
-                        at = next;
-                    }
-                    crate::props::Substitute::Embedded => break,
-                }
-            }
-        }
-    }
-
     /// Advance by `dt` seconds.
     pub fn update(&mut self, input: &PlayInput, dt: f32) {
         if !dt.is_finite() || dt < 0.0 {
             return;
         }
+        self.voice.tick(dt);
         // T09-050: sim seconds played so far (`Self::stats`) — not wall-clock time.
         self.play_time += dt;
         self.saw_shake.advance(dt);
@@ -592,6 +535,11 @@ impl PlaySession {
         // today, same as the level-exit check just above. T09-070: this also boots (first call)
         // and ticks the level's macro scripts (`crate::macros` module docs).
         self.gameplay.think_triggers(dt, self.feet());
+        // T09-195: a script moved the player (applied before the areas are tested again).
+        if let Some((feet, forward)) = self.gameplay.take_script_teleport() {
+            self.teleport(feet);
+            self.look_at(self.camera.position() + forward);
+        }
         // T06-005: the world's music follows the fights (after the scripts, which may force a track).
         self.gameplay.step_music(dt);
         // T07-012: advance every door's and animated mover's own state machine
@@ -606,6 +554,8 @@ impl PlaySession {
         // Always rebuilt now (not only on a new spawn): a door's own box collider
         // (`GameplayWorld::colliders`) moves between blocking and clear every tick it is active.
         let _ = self.gameplay.think_spawners(dt);
+        // T09-163: what has broken leaves the static world, and its next phase comes.
+        self.settle_scenery();
         self.physics.set_dynamic(self.gameplay.colliders());
         // T09-115: the items fall to the floor and a spawner's throw carries them.
         self.gameplay.step_items(&self.physics, dt);
@@ -910,7 +860,9 @@ impl PlaySession {
                 // the walker collides with.
                 let fields = self.gameplay.barrier_set();
                 let world = fields.around(&self.physics, BarrierMover::Player);
+                let stood = self.walker.grounded;
                 self.walker.step(&world, &self.walk, gravity, &walk, dt);
+                self.hear_walk(stood && walk.jump, dt);
                 // The fall-damage hook (T09-007): `ss2_game::fall_damage` always returns `None`
                 // today (no formula was found, `docs/re/puppet-damage.md`, T01-436 open), but the
                 // measurement-to-hook wiring is real.
@@ -978,7 +930,7 @@ impl PlaySession {
             let e = blast.explosion;
             let centre = blast.position + Vec3::Y * LIFT;
             let reaches =
-                |physics: &QueryWorld, to: Vec3, victim: Option<ss2_physics::query::ColliderId>| {
+                |physics: &QueryWorld, to: Vec3, victim: Option<&dyn projectile::DamageTarget>| {
                     let delta = to - centre;
                     let distance = delta.length();
                     if distance <= 1e-3 {
@@ -992,7 +944,7 @@ impl PlaySession {
                         &ss2_physics::ballistics::ignore_collider(Some(blast.collider)),
                     ) {
                         None => true,
-                        Some(hit) => victim.is_some() && hit.collider == victim,
+                        Some(hit) => victim.is_some_and(|v| projectile::met(v, &hit)),
                     }
                 };
             // The player: the nearest of its hull's three points that the blast reaches.
@@ -1026,10 +978,10 @@ impl PlaySession {
                 // The nearest of the target's blast points that the blast reaches (T09-147: a
                 // big puppet is met by its body, not only by the point of its placement).
                 let nearest = target
-                    .blast_points()
+                    .blast_points_at(centre)
                     .into_iter()
                     .filter(|p| (*p - centre).length() <= e.falloff)
-                    .filter(|p| reaches(physics, *p, Some(target.collider_id())))
+                    .filter(|p| reaches(physics, *p, Some(&**target)))
                     .map(|p| (p - centre).length())
                     .min_by(f32::total_cmp);
                 let Some(distance) = nearest else {
@@ -1105,15 +1057,7 @@ impl PlaySession {
                 let direction = (rotation * blow.kick_direction_local())
                     .try_normalize()
                     .unwrap_or(away);
-                self.walker.velocity +=
-                    direction * blow.kick_impulse * crate::damage::KNOCKBACK_METRES_PER_IMPULSE;
-                self.apply_damage_to_player(Damage {
-                    amount: damage.trunc(),
-                    damage_type: blow.damage_type,
-                    dealer: Dealer::Puppet(owner),
-                    direction,
-                    point: eye,
-                });
+                self.blow_hits_player(owner, damage, &blow, direction);
             }
             _ => self.apply_damage_to_player(Damage {
                 amount: damage,
@@ -1356,6 +1300,9 @@ impl PlaySession {
         for throw in self.gameplay.take_tool_throws() {
             self.launch_tool_throw(throw);
         }
+        for blow in self.gameplay.take_script_blows() {
+            self.land_script_blow(&blow);
+        }
         if hits.puppets_killed > 0 && self.gameplay.sync_deaths() > 0 {
             self.physics.set_dynamic(self.gameplay.colliders());
         }
@@ -1457,6 +1404,10 @@ impl PlaySession {
         let centre = self.camera.position();
         let mut kills = Vec::new();
         for target in self.gameplay.damage_targets_mut() {
+            // Scenery is not what the bomb is for (T09-163).
+            if !target.is_enemy_of_player() {
+                continue;
+            }
             let id = target.target_id();
             let point = target.position();
             let hit = projectile::DamageHit {
@@ -1479,6 +1430,22 @@ impl PlaySession {
             self.physics.set_dynamic(self.gameplay.colliders());
         }
         kills.len()
+    }
+
+    /// What the walk just done sounds like (T06-030): a jump, a landing, the footsteps.
+    /// `pressed_jump`: the walker stood and was asked to jump.
+    fn hear_walk(&mut self, pressed_jump: bool, dt: f32) {
+        let jumped = pressed_jump && self.walker.velocity.y > 0.0;
+        if let Some(event) = self.voice.moved(self.walker.grounded, jumped, dt) {
+            self.gameplay
+                .queue_world_sound(WorldSound::Player { event });
+        }
+        for step in self.walker.footsteps() {
+            self.gameplay.queue_world_sound(WorldSound::Step {
+                material: step.material,
+                position: step.position,
+            });
+        }
     }
 
     fn apply_damage_to_player(&mut self, damage: Damage) {
@@ -1509,6 +1476,18 @@ impl PlaySession {
         }
         if let Some(knockback) = outcome.knockback {
             self.walker.velocity += knockback;
+        }
+        // T06-030: the death cry, or a cry of pain.
+        let cry = if outcome.died {
+            Some("Death")
+        } else if outcome.scaled_amount > 0.0 {
+            self.voice.wounded(outcome.scaled_amount)
+        } else {
+            None
+        };
+        if let Some(event) = cry {
+            self.gameplay
+                .queue_world_sound(WorldSound::Player { event });
         }
         if outcome.died {
             self.deaths += 1;
@@ -1747,6 +1726,20 @@ impl PlaySession {
         self.camera.camera()
     }
 
+    /// The living puppet the straight view ray of `camera` rests on (T09-191,
+    /// `ggp_fRayFromViewDistance`).
+    #[must_use]
+    pub fn aimed_puppet(&self, camera: &Camera) -> Option<crate::entities::AimedPuppet> {
+        let hit = ss2_physics::ballistics::ray_hit(
+            &self.physics,
+            camera.position,
+            camera.rotation * Vec3::NEG_Z,
+            VIEW_RAY_DISTANCE,
+            &ss2_physics::ballistics::ignore_collider(None),
+        )?;
+        self.gameplay.aimed_puppet(hit.collider?)
+    }
+
     /// The camera to actually render from: [`PlaySession::camera`], with the main view's field of
     /// view at `aspect` (width / height, `docs/re/weapon-view.md` section summary point 5,
     /// [`main_view_fov_y`]) and this frame's view-damping offset and strafe-lean roll
@@ -1795,6 +1788,18 @@ impl PlaySession {
     /// Walking or flying.
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+
+    /// The physical material of the level's ground under `feet`, when there is ground within a
+    /// step of them (T06-016: what a puppet's footstep sounds like).
+    #[must_use]
+    pub fn ground_material(&self, feet: Vec3) -> Option<PhysMaterialId> {
+        let ray = Ray::new(feet + Vec3::Y * 0.5, Vec3::NEG_Y)?;
+        let filter = QueryFilter {
+            dynamics: false,
+            ..QueryFilter::default()
+        };
+        self.physics.raycast(&ray, 1.5, &filter).map(|h| h.material)
     }
 
     /// The walker's feet.
@@ -2073,7 +2078,16 @@ impl PlaySession {
         for death in self.gameplay.take_death_bursts() {
             self.fx.push(CombatFx::Death(death));
         }
+        for broke in self.gameplay.take_model_breaks() {
+            self.fx.push(CombatFx::Broke(broke));
+        }
         self.fx.take()
+    }
+
+    /// The collision world of the level, for presentation that falls on it (T09-160's debris).
+    #[must_use]
+    pub fn collision_world(&self) -> &QueryWorld {
+        &self.physics
     }
 
     /// The puppets burning right now (T09-015c's flames), for the presentation.
@@ -2231,75 +2245,12 @@ fn ray_into_box(from: Vec3, along: Vec3, target: Aabb) -> Option<f32> {
 #[path = "play_rides.rs"]
 mod rides;
 
-/// The movable placements of `scene` as `(entity serial, model name)`, in the order the game
-/// counts them (the static ones, then the animated ones); serial `u32::MAX` for none.
-fn movable_models(scene: &LevelScene) -> Vec<(u32, &str)> {
-    let fixed = scene.movable.instances.iter().map(|i| {
-        let model = scene.models.get(i.model as usize);
-        (i.entity, model.map(|m| m.name.as_str()))
-    });
-    let animated = scene.movable.skinned_instances.iter().map(|i| {
-        let model = scene.skinned_models.get(i.model as usize);
-        (i.entity, model.map(|m| m.name.as_str()))
-    });
-    fixed
-        .chain(animated)
-        .map(|(serial, model)| (serial.unwrap_or(u32::MAX), model.unwrap_or("")))
-        .collect()
-}
+#[path = "play_scenery.rs"]
+mod scenery;
 
-/// The movable placements' transforms, in [`movable_models`]'s order.
-fn movable_transforms(scene: &LevelScene) -> impl Iterator<Item = ss2_render_api::Transform> + '_ {
-    scene
-        .movable
-        .instances
-        .iter()
-        .map(|i| i.transform)
-        .chain(scene.movable.skinned_instances.iter().map(|i| i.transform))
-}
-
-/// The most phases a chain of substitute models is followed (the longest retail one has 7).
-const MAX_PHASES: usize = 12;
-
-/// T09-027c: give `scene` the substitute models of the movable placements that break into
-/// another model, and theirs (T09-020b), each hidden where the original stands until the
-/// phase before it breaks (the gate of `1_3_village`, the flowers of `2_6_bossarena`). Call
-/// after [`LevelScene::detach_entities`]. Returns how many were added.
-pub fn add_destruction_substitutes(vfs: &dyn ss2_vfs::Vfs, scene: &mut LevelScene) -> usize {
-    let wanted: Vec<(u32, ss2_render_api::Transform, String)> = movable_models(scene)
-        .into_iter()
-        .zip(movable_transforms(scene))
-        .filter(|((serial, _), _)| *serial != u32::MAX)
-        .flat_map(|((serial, model), transform)| {
-            let mut chain: Vec<String> = Vec::new();
-            let mut at = model.to_string();
-            while chain.len() + 1 < MAX_PHASES {
-                let next = crate::props::read_path(vfs, &at)
-                    .filter(|d| d.breakable)
-                    .map(|d| d.substitute);
-                let Some(crate::props::Substitute::Model(path)) = next else {
-                    break;
-                };
-                if path.eq_ignore_ascii_case(model) || chain.contains(&path) {
-                    break;
-                }
-                chain.push(path.clone());
-                at = path;
-            }
-            chain.into_iter().map(move |path| (serial, transform, path))
-        })
-        .collect();
-    let before = scene.movable.instances.len() + scene.movable.skinned_instances.len();
-    for (serial, transform, path) in wanted {
-        let added = ss2_vfs::VfsPath::new(&path).and_then(|p| {
-            scene.add_movable_model(vfs, &p, &LoadOptions::default(), transform, serial)
-        });
-        if let Err(e) = added {
-            tracing::warn!(error = %e, path, "T09-027c: a substitute model could not be read");
-        }
-    }
-    scene.movable.instances.len() + scene.movable.skinned_instances.len() - before
-}
+#[path = "play_blows.rs"]
+mod blows;
+pub use scenery::add_destruction_substitutes;
 
 #[cfg(test)]
 #[path = "play_tests.rs"]

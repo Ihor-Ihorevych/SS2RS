@@ -638,7 +638,6 @@ impl GameplayWorld {
         for prop in self.props.values_mut() {
             prop.accumulator.tick(dt);
         }
-        self.tick_statics(dt);
         self.swing_hanging(dt);
         self.step_plates(dt);
     }
@@ -657,9 +656,8 @@ impl GameplayWorld {
     }
 
     /// `macDestroyOnePhase(everyPhase)` of a script on props and static models: `None` unless
-    /// every target is a prop or a static model whose break is known
-    /// ([`Self::static_model`]). One that leaves nothing is gone like a `Disappear`ed one (`CStaticModelEntity::DestroyOnePhaseLoop`: with no model to put in its place the
-    /// entity disappears), e.g. the door in the monkey's mouth that closes `1_1_jungle`'s exit.
+    /// every target is a prop or a static model that breaks ([`Self::register_static_breakables`]),
+    /// e.g. the door in the monkey's mouth that closes `1_1_jungle`'s exit.
     pub(super) fn prop_action(
         &mut self,
         targets: &[EntityId],
@@ -670,17 +668,19 @@ impl GameplayWorld {
         if !matches!(name, "macDestroyOnePhase" | "DestroyOnePhase")
             || !targets
                 .iter()
-                .all(|t| self.props.contains_key(t) || self.statics.contains_key(t))
+                .all(|&t| self.props.contains_key(&t) || self.static_breakable(t).is_some())
         {
             return None;
         }
         let every_phase = args.first().is_some_and(MacroValue::truthy);
         for &t in targets {
             if !self.break_prop(t, every_phase) {
-                self.destroy_static_phase(t, every_phase);
+                // T09-163: the static models.
+                self.break_static(t, every_phase);
             }
         }
         self.process_prop_breaks();
+        self.process_static_breaks();
         Some(ActionOutcome::Done)
     }
 
@@ -729,6 +729,27 @@ impl GameplayWorld {
                 }
                 self.fire_death_spawner(id, at);
                 made += 1;
+                // T06-030: the sounds of the phase that breaks.
+                if let Some(model) = &prop.model_path {
+                    self.sounds.push(crate::world_sounds::WorldSound::Broke {
+                        model: model.clone(),
+                        position: prop.position,
+                    });
+                    // T09-160: its particles, debris and damage around.
+                    let range = self
+                        .prop_models
+                        .get(model)
+                        .and_then(Option::as_ref)
+                        .and_then(|d| d.custom.as_ref())
+                        .and_then(|c| c.range);
+                    let broke = crate::debris::ModelBreak {
+                        model: model.clone(),
+                        position: prop.position,
+                        rotation: prop.rotation,
+                        stretch: prop.stretch,
+                    };
+                    self.note_model_break(id, prop.collider_id, broke, range);
+                }
                 let next = prop
                     .model_path
                     .as_ref()

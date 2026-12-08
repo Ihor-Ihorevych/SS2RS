@@ -539,6 +539,16 @@ fn a_spawn_effect_delays_the_spawnee_but_not_its_counting() {
             "sfxc_pefEffect",
             RecordValue::File("Effect.fx".into()),
         ),
+        RecordMember::new(
+            "CSpawnEffectConfiguration",
+            "sfxc_pbsSound",
+            RecordValue::File("Appear.wav".into()),
+        ),
+        RecordMember::new(
+            "CSpawnEffectConfiguration",
+            "sfxc_pgppProjectileParams",
+            RecordValue::File("Egg.ep".into()),
+        ),
     ];
     world.set_spawner_objects([(920, effect)].into());
     let spawner = with_member(
@@ -559,6 +569,14 @@ fn a_spawn_effect_delays_the_spawnee_but_not_its_counting() {
     assert_eq!(events[0].effect, "Effect.fx");
     assert_eq!(events[0].stretch, 1.0);
     assert!(world.take_effect_events().is_empty(), "taken once");
+    // T06-030: and its sound.
+    assert!(
+        matches!(
+            world.take_world_sounds().as_slice(),
+            [crate::world_sounds::WorldSound::Spawned { sound, .. }] if sound == "Appear.wav"
+        ),
+        "the spawn sound"
+    );
     let counts = world.named_event_counts();
     assert_eq!(
         counts.get("OneSpawned"),
@@ -571,6 +589,14 @@ fn a_spawn_effect_delays_the_spawnee_but_not_its_counting() {
     assert_eq!(late.len(), 1);
     near(late[0].0 - 0.5, 0.9 + hops(3.0) - 0.5);
     assert_eq!(world.named_event_counts().get("SpawneeAvailable"), Some(&1));
+    // T06-034: the projectile that carried it bursts as it appears.
+    assert!(
+        matches!(
+            world.take_world_sounds().as_slice(),
+            [crate::world_sounds::WorldSound::Delivered { projectile, .. }] if projectile == "Egg.ep"
+        ),
+        "the carrier's burst"
+    );
 }
 
 #[test]
@@ -789,4 +815,45 @@ fn a_touched_item_that_is_not_needed_says_so_without_being_counted() {
         (3, 3)
     );
     assert_eq!(named(&world, "AllPicked"), 1);
+}
+
+/// A spawner with an (empty) inline spawn effect configuration and a second puppet to be its
+/// source, standing at (1, 2, 3).
+fn world_with_source() -> (GameplayWorld, EntityId, EntityId) {
+    let mut world = GameplayWorld::new();
+    world.set_spawner_objects([(300, object(300, "CSpawnEffectConfiguration", &[]))].into());
+    let spawner = with_member(
+        spawner(100, 200, &Spec::new(2, 2)),
+        "SSpawnerEntity",
+        "en_sfcSpawnEffectConfig",
+        RecordValue::Ref(Some(300)),
+    );
+    let report = world.spawn_records(&[spawner, puppet(200), puppet(201)]);
+    let id = |i: usize| report.entities[i].1.expect("spawned");
+    (world, id(0), id(2))
+}
+
+#[test]
+fn a_spawnee_leaves_the_spawn_source_a_script_named() {
+    let (mut world, id, source) = world_with_source();
+    world.set_spawn_source(id, Some(source));
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let made = run_for(&mut world, 1.0);
+    assert_eq!(made.len(), 2);
+    for (_, spawnee) in made {
+        // The source's place (its model has no attachment here), not the spawner's (5, 0, 0).
+        assert!((x_of(&world, spawnee) - 1.0).abs() < 1e-3);
+        assert!(world.is_in_flight(spawnee), "it falls from where it left");
+    }
+}
+
+#[test]
+fn a_spawner_whose_source_died_counts_the_rest_as_killed_and_stops() {
+    let (mut world, id, source) = world_with_source();
+    world.set_spawn_source(id, Some(source));
+    world.puppets.get_mut(&source).unwrap().alive = false;
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    assert!(run_for(&mut world, 1.0).is_empty());
+    assert_eq!(world.named_event_counts().get("AllKilled"), Some(&1));
+    assert_eq!(world.running_spawner_count(), 0);
 }

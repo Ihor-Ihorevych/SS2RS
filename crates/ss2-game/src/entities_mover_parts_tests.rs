@@ -291,7 +291,13 @@ fn a_substitute_takes_the_broken_models_place() {
     let mut model = *scene.instances.last().unwrap();
     model.entity = Some(7);
     *scene.instances.last_mut().unwrap() = model;
-    scene.instances.push(model);
+    let mut stands_in = scene.models[model.model as usize].clone();
+    stands_in.name = "broken.mdl".into();
+    scene.models.push(stands_in);
+    scene.instances.push(ss2_world::scene::Instance {
+        model: scene.models.len() as u32 - 1,
+        ..model
+    });
     scene.detach_entities(&std::iter::once(7).collect());
     let mut world = GameplayWorld::new();
     let report = world.spawn_records(&[Record {
@@ -301,7 +307,21 @@ fn a_substitute_takes_the_broken_models_place() {
     .member("CEntity", "1", RecordValue::Int(7))]);
     let id = report.entities[0].1.unwrap();
     world.register_mover_parts(&scene);
-    world.set_static_break_replaces(7, 1);
+    let first = scene.models[model.model as usize].name.clone();
+    let phase = |model: String| crate::props::PhaseData {
+        model,
+        custom: None,
+        breaks: true,
+    };
+    let around = ss2_render_api::Aabb::new(Vec3::ZERO, Vec3::ONE);
+    world.register_static_breakables(vec![crate::entities::StaticSetup {
+        stretch: 1.0,
+        serial: 7,
+        phases: vec![phase(first), phase("broken.mdl".into())],
+        bounds: vec![around, around],
+        triangles: Vec::new(),
+        scene_index: None,
+    }]);
     let nothing = Mat4::from_scale(Vec3::ZERO);
     let baked = model.transform.matrix();
     assert_eq!(world.mover_part_matrix(0), baked);

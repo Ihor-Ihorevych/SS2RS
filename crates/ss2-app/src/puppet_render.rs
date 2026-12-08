@@ -35,19 +35,23 @@
 //! always shows the one fixed idle animation T09-040 left it with. Every living puppet carries
 //! its own live [`AnimIntent`] (`ss2_game::entities::PuppetRuntime::anim`, recomputed every
 //! `GameplayWorld::think_ai` tick — idle, walk/run by speed, a melee or shoot attack the tick it
-//! fires, pain on a non-fatal hit, knocked out while down); [`pose`] re-checks it every frame and,
+//! fires, knocked out while down); [`pose`] re-checks it every frame and,
 //! on a change, starts a fresh [`AnimationPlayer`] on the best-matching clip [`resolve_clip`]
 //! finds by name on the puppet's own model — looping for idle/walk/run, played once (then held at
-//! its last frame) for an attack, pain or knock-out, [`play_mode`]'s own split — falling back to
+//! its last frame) for an attack or knock-out, [`play_mode`]'s own split — falling back to
 //! the model's own idle when no clip matches at all (module docs' own "fall back to idle", same
-//! convention [`SkinnedModelData::default_player`] already uses for a plain placement). **Clip
+//! convention [`SkinnedModelData::default_player`] already uses for a plain placement). While the
+//! intent is one of standing, walking or turning, the clip, its place and its speed come from the
+//! model's moving-animation scheme instead (T09-105, `ss2_game::moving_anim`): strafing,
+//! backpedalling and turning clips by the walk seen from the body. **Clip
 //! names are read from the actual retail models** (a throwaway data probe over `2_3_branchester`'s
-//! own puppets, not committed): `Walk`/`Run`, `Melee`, `Fire` (shoot), `Wound*` (pain),
+//! own puppets, not committed): `Walk`/`Run`, `Melee`, `Fire` (shoot), `Wound*` (the behaviour's own wound action),
 //! `Knockdown*` (knock-out) and, rarely, `Death` — [`candidates`] is that table.
 //!
 //! **Death and the corpse**: a dead puppet is destroyed and dropped from the AI/damage rosters at
 //! once (`ss2_game::entities::GameplayWorld::sync_deaths`'s own docs: "gameplay death stays
-//! immediate"), but its draw does not vanish with it — [`rebuild`] also draws every
+//! immediate"). One that bursts apart leaves only its explosion (T09-190); for any other the
+//! draw does not vanish with it — [`rebuild`] also draws every
 //! `ss2_game::entities::GameplayWorld::corpses` entry, each playing the death clip once (anchored
 //! so it starts exactly at the puppet's own moment of death, however many frames ago `rebuild`
 //! itself runs) and then holding its last frame for the rest of `GameplayWorld::tick_corpses`'s
@@ -56,7 +60,7 @@
 //!
 //! **A known limitation, inherited from T09-040's own "the whole pool is rebuilt on any death"
 //! design** (module docs, further down): [`rebuild`] recreates every living puppet's `Slot` from
-//! scratch, so a puppet mid-way through an attack/pain "once" clip restarts its *current* intent's
+//! scratch, so a puppet mid-way through an attack "once" clip restarts its *current* intent's
 //! clip from `time` the instant any other puppet dies or any corpse's cleanup budget runs out —
 //! a brief, cosmetic restart, not a replayed hit or attack, and not worth a bigger redesign at
 //! this slice's own budget.
@@ -82,20 +86,22 @@ use std::collections::BTreeMap;
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_format_ep::{EntityParams, ParamValue};
-use ss2_game::entities::{GameplayWorld, PuppetRuntime};
+use ss2_game::entities::{Alignment, GameplayWorld, MacroAnimMode, PuppetRuntime};
 use ss2_game::puppet_anim::AnimIntent;
 use ss2_game::weapon_data::nth_member;
-use ss2_render::{MeshHandle, Renderer, SkinnedDraw, SkinnedMeshHandle, TextureHandle, WorldBatch};
+use ss2_render::{
+    MeshHandle, Renderer, ShadeLook, SkinnedDraw, SkinnedMeshHandle, TextureHandle, WorldBatch,
+};
 use ss2_render_api::Aabb;
 use ss2_render_api::scene_data::{MaterialData, TextureData};
 use ss2_render_api::skinning::attachment_transform;
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
-use ss2_world::scene::{AnimationPlayer, PlayMode, SkinnedModelData};
+use ss2_world::scene::{AnimationPlayer, PlayMode, SkeletalAnimation, SkinnedModelData};
 
-use crate::level_session::alpha_cutoff;
-use crate::script_anim::ScriptAnims;
+use crate::level_session::{alpha_cutoff, shade_look};
+use crate::script_anim::{ScriptAnims, base_pose, mix_pose};
 
 /// Position of `SPuppetBodyParams` among `SPuppetParams`'s own 18 declared members (module docs;
 /// `ep-schema.md`'s `SPuppetParams.2`).
@@ -135,7 +141,6 @@ fn candidates(intent: AnimIntent) -> &'static [&'static str] {
         AnimIntent::TurnRight => &["turnright", "turn_right", "turn right"],
         AnimIntent::AttackMelee => &["melee"],
         AnimIntent::AttackShoot => &["fire", "shoot"],
-        AnimIntent::Pain => &["wound", "pain"],
         AnimIntent::KnockedOut => &["knockdown", "knockout", "ko"],
         AnimIntent::Death => &["death", "die"],
         // A `.cb` animation action names its own clip (`start_scripted_player`).
@@ -172,7 +177,7 @@ pub(crate) fn resolve_clip(skinned: &SkinnedModelData, intent: AnimIntent) -> Op
 
 /// Loop for a continuous locomotion state, play once (then hold the last frame,
 /// `AnimationPlayer::once`'s own docs) for a momentary one (module docs' own "loop for idle and
-/// walk, once for attack, pain and death" — [`AnimIntent::Run`] joins the loop side as the same
+/// walk, once for attack and death" — [`AnimIntent::Run`] joins the loop side as the same
 /// kind of continuous state as walk, and [`AnimIntent::KnockedOut`] the once side, as a transition
 /// held until the puppet gets back up).
 fn play_mode(intent: AnimIntent) -> PlayMode {
@@ -184,7 +189,6 @@ fn play_mode(intent: AnimIntent) -> PlayMode {
         | AnimIntent::TurnRight => PlayMode::Loop,
         AnimIntent::AttackMelee
         | AnimIntent::AttackShoot
-        | AnimIntent::Pain
         | AnimIntent::KnockedOut
         | AnimIntent::Scripted
         | AnimIntent::Death => PlayMode::Once,
@@ -245,6 +249,7 @@ struct HeldPart {
     texture: Option<TextureHandle>,
     tint: [f32; 4],
     alpha_cutoff: Option<f32>,
+    shade: Option<ShadeLook>,
 }
 
 /// A visible, filled attachment slot of a puppet's model: the bone it follows (an index into the
@@ -354,6 +359,7 @@ fn upload_held(
                         .and_then(|t| textures.get(t as usize).copied()),
                     tint: material.base_color,
                     alpha_cutoff: alpha_cutoff(material),
+                    shade: shade_look(material, |t| textures.get(t as usize).copied()),
                 }),
                 Err(e) => tracing::warn!(
                     model = model_path,
@@ -459,6 +465,7 @@ fn upload_static(renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) -> Ve
                     .and_then(|t| textures.get(t as usize).copied().flatten()),
                 tint: material.base_color,
                 alpha_cutoff: alpha_cutoff(material),
+                shade: shade_look(material, |t| textures.get(t as usize).copied().flatten()),
             })
         })
         .collect()
@@ -482,9 +489,14 @@ struct Slot {
     living_intent: Option<AnimIntent>,
     /// The `.cb` animation id `player` plays while the intent is [`AnimIntent::Scripted`].
     scripted: Option<String>,
-    /// The palette a level script's clip gives the puppet this frame (T09-106,
-    /// `crate::script_anim`), `None` when no script clip shows; its held models follow it too.
-    script_palette: Option<Vec<Mat4>>,
+    /// `player` is the movement clip of the puppet's moving-animation scheme (T09-105).
+    moving: bool,
+    /// The movement clip being faded out, and the time the fade started.
+    fade: Option<(AnimationPlayer, f32)>,
+    /// The palette of this frame when it is not `player`'s alone: a level script's clip over it
+    /// (T09-106, `crate::script_anim`) or a cross-fade of two movement clips. Its held models
+    /// follow it too.
+    blended: Option<Vec<Mat4>>,
 }
 
 /// What is drawn for every spawned puppet with a resolved model, this build (module docs):
@@ -532,16 +544,17 @@ fn push_draws(draws: &mut Vec<SkinnedDraw>, model: &PuppetModel, transform: Mat4
         .unwrap_or_else(|| Aabb::new(Vec3::ZERO, Vec3::ZERO));
     let mut pushed = 0;
     for (part, mesh) in model.skinned.parts.iter().zip(&model.meshes) {
-        let material = model.materials[part.material as usize];
+        let material = &model.materials[part.material as usize];
         draws.push(SkinnedDraw {
             mesh: *mesh,
             texture: material.base_texture.map(|t| model.textures[t as usize]),
             tint: material.base_color,
-            alpha_cutoff: alpha_cutoff(&material),
+            alpha_cutoff: alpha_cutoff(material),
             transform,
             palette: palette.clone(),
             bounds,
             lightmap: None,
+            shade: shade_look(material, |t| model.textures.get(t as usize).copied()),
         });
         pushed += 1;
     }
@@ -611,7 +624,9 @@ pub(crate) fn rebuild(
                 player,
                 living_intent: Some(puppet.anim),
                 scripted,
-                script_palette: None,
+                moving: false,
+                fade: None,
+                blended: None,
             },
         );
         report.resolved += 1;
@@ -626,16 +641,11 @@ pub(crate) fn rebuild(
         let first = draws.len();
         let parts = push_draws(&mut draws, model, corpse.world_from_model());
         // The death clip's own `start` is anchored on how long ago this corpse actually died
-        // (`Corpse::remaining`'s own docs), not on `time` itself — `rebuild` may run a frame or
+        // (`Corpse::age`), not on `time` itself — `rebuild` may run a frame or
         // two after the death tick that created it (the same tuple-changed trigger that brings a
         // corpse into this loop in the first place), and a death clip that started late would
         // visibly jump instead of playing from its own beginning.
-        let elapsed_since_death =
-            (ss2_game::entities::CORPSE_CLEANUP_SECONDS - corpse.remaining()).max(0.0);
-        let player = match resolve_clip(&model.skinned, AnimIntent::Death) {
-            Some(clip) => AnimationPlayer::once(clip, time - elapsed_since_death),
-            None => model.skinned.default_player(),
-        };
+        let player = corpse_player(&model.skinned, corpse.clip.as_deref(), time - corpse.age());
         slots.insert(
             corpse.entity,
             Slot {
@@ -646,7 +656,9 @@ pub(crate) fn rebuild(
                 player,
                 living_intent: None,
                 scripted: None,
-                script_palette: None,
+                moving: false,
+                fade: None,
+                blended: None,
             },
         );
     }
@@ -683,6 +695,20 @@ pub(crate) fn pose(
         let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
             continue;
         };
+        // T09-190: a corpse sinks into the floor before it is gone.
+        if slot.living_intent.is_none()
+            && let Some(corpse) = world.corpses().find(|c| c.entity == id)
+        {
+            let sunk = corpse.world_from_model();
+            if sunk != slot.transform {
+                for i in 0..slot.parts {
+                    renderer
+                        .set_skinned_transform(slot.first + i, sunk)
+                        .map_err(|e| e.to_string())?;
+                }
+                slot.transform = sunk;
+            }
+        }
         // A walking puppet's model follows it: the AI moves `PuppetRuntime::model_transform`
         // every tick, and without this the draw stayed where the last `rebuild` put it while the
         // real puppet attacked from somewhere else (or from behind a wall).
@@ -694,34 +720,58 @@ pub(crate) fn pose(
             }
             slot.transform = moved;
         }
+        let fade_seconds = world.macro_blend_seconds(id);
         if let Some(last_intent) = slot.living_intent {
             let puppet = world.puppet(id);
-            let intent = puppet.map_or(AnimIntent::Idle, |p| p.anim);
+            let mut intent = puppet.map_or(AnimIntent::Idle, |p| p.anim);
+            // T09-193: the clip of a blow or shot outlasts the one tick that fired it.
+            if is_movement(intent)
+                && attack_playing(&model.skinned, last_intent, &slot.player, time)
+            {
+                intent = last_intent;
+            }
             let scripted = puppet.and_then(scripted_id);
-            if intent != last_intent || scripted != slot.scripted {
+            let movement = puppet
+                .filter(|_| is_movement(intent))
+                .and_then(|p| movement_clip(&model.skinned, p));
+            if let Some((animation, at)) = movement {
+                if slot.moving && slot.player.animation != animation {
+                    slot.fade = Some((slot.player, time));
+                }
+                slot.player = AnimationPlayer::looping(animation, time - at);
+            } else if intent != last_intent || scripted != slot.scripted || slot.moving {
                 slot.player = match &scripted {
                     Some(clip) => start_scripted_player(&model.skinned, clip, time),
                     None => start_player(&model.skinned, intent, time),
                 };
-                slot.living_intent = Some(intent);
-                slot.scripted = scripted;
+                slot.fade = None;
             }
+            slot.moving = movement.is_some();
+            slot.living_intent = Some(intent);
+            slot.scripted = scripted;
         }
         // T09-106: a clip a level script started shows over the puppet's own animation.
-        slot.script_palette = if slot.living_intent.is_some() {
-            scripts.palette(
-                world,
-                id,
-                &model.skinned,
-                &slot.player,
-                world.macro_blend_seconds(id),
-                time,
-            )
+        slot.blended = if slot.living_intent.is_some() {
+            scripts.palette(world, id, &model.skinned, &slot.player, fade_seconds, time)
         } else {
             None
         };
+        if let Some((from, since)) = slot.fade {
+            let factor = crate::script_anim::state_factor(time - since, fade_seconds);
+            if factor >= 1.0 {
+                slot.fade = None;
+            } else if slot.blended.is_none() {
+                let mut pose = base_pose(&model.skinned, &from, time);
+                mix_pose(
+                    &mut pose,
+                    &base_pose(&model.skinned, &slot.player, time),
+                    factor,
+                );
+                slot.blended = model.skinned.skeleton.model_transforms(&pose).ok();
+            }
+        }
         let own;
-        let palette: &[Mat4] = match &slot.script_palette {
+        let palette: &[Mat4] = match &slot.blended {
             Some(p) => p,
             None => {
                 own = model.skinned.palette_of(&slot.player, time);
@@ -735,6 +785,90 @@ pub(crate) fn pose(
         }
     }
     Ok(())
+}
+
+/// What a puppet or a corpse drawn with a model plays at one time (T06-030: its animation's
+/// sound events).
+pub(crate) struct Playing<'a> {
+    pub id: EntityId,
+    /// Its parameter file.
+    pub ep_path: &'a str,
+    /// The animation's name.
+    pub clip: &'a str,
+    /// Seconds into this pass of the animation.
+    pub phase: f32,
+    pub looped: bool,
+    pub position: Vec3,
+    /// Whether it is an enemy: how far it is heard.
+    pub evil: bool,
+}
+
+/// What everything drawn with a model plays at `time` seconds. A clip a level script started
+/// on a living puppet is what it plays while it runs (T09-198: the swings at the village wall of
+/// `1_2` are heard).
+pub(crate) fn playing<'a>(
+    draws: &'a PuppetDraws,
+    cache: &'a PuppetModelCache,
+    world: &'a GameplayWorld,
+    time: f32,
+) -> impl Iterator<Item = Playing<'a>> + 'a {
+    draws.slots.iter().filter_map(move |(&id, slot)| {
+        let model = cache.models.get(&slot.ep_path)?.as_ref()?;
+        let scripted = slot
+            .living_intent
+            .and_then(|_| script_clip(&model.skinned, world, id));
+        let (animation, since, looped) = match scripted {
+            Some(clip) => clip,
+            None => (
+                model
+                    .skinned
+                    .animations
+                    .get(slot.player.animation as usize)?,
+                // A held first frame never starts.
+                slot.player
+                    .start
+                    .is_finite()
+                    .then_some(time - slot.player.start)?,
+                slot.player.mode == PlayMode::Loop,
+            ),
+        };
+        let phase = if looped && animation.duration > 0.0 {
+            since.rem_euclid(animation.duration)
+        } else {
+            since.clamp(0.0, animation.duration.max(0.0))
+        };
+        Some(Playing {
+            id,
+            ep_path: &slot.ep_path,
+            clip: &animation.name,
+            phase,
+            looped,
+            position: slot.transform.w_axis.truncate(),
+            // A body is no longer on the roster: only an enemy's is noisy.
+            evil: world
+                .puppet(id)
+                .is_none_or(|p| p.alignment == Alignment::Evil),
+        })
+    })
+}
+
+/// The newest clip a level script has running on `id`, how long it has run and whether it
+/// repeats; `None` when there is none or it is over.
+fn script_clip<'a>(
+    model: &'a SkinnedModelData,
+    world: &GameplayWorld,
+    id: EntityId,
+) -> Option<(&'a SkeletalAnimation, f32, bool)> {
+    let listed = world.macro_animations(id).last()?;
+    let animation = model
+        .animations
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(&listed.clip))?;
+    let since = world.macro_clock_seconds()
+        - GameplayWorld::macro_tick_seconds(listed.started_tick)
+        + listed.offset.max(0.0);
+    let looped = listed.mode == MacroAnimMode::Loop;
+    (looped || since <= animation.duration).then_some((animation, since, looped))
 }
 
 /// Where the bones of the living puppet `id` are in the world as it is drawn at `time` seconds (T04-054: its flames
@@ -752,7 +886,7 @@ pub(crate) fn bone_positions(
         return Vec::new();
     };
     let own;
-    let palette: &[Mat4] = match &slot.script_palette {
+    let palette: &[Mat4] = match &slot.blended {
         Some(p) => p,
         None => {
             own = model.skinned.palette_of(&slot.player, time);
@@ -760,6 +894,61 @@ pub(crate) fn bone_positions(
         }
     };
     crate::combat_particles::bone_points(slot.transform, palette)
+}
+
+/// What a corpse plays, once and then held: the fall its scheme chose, else a clip named for
+/// death, else nothing new (the first frame of the model's own animation, held still).
+fn corpse_player(skinned: &SkinnedModelData, clip: Option<&str>, start: f32) -> AnimationPlayer {
+    let chosen = clip.and_then(|name| {
+        let index = skinned
+            .animations
+            .iter()
+            .position(|a| a.name.eq_ignore_ascii_case(name))?;
+        u32::try_from(index).ok()
+    });
+    match chosen.or_else(|| resolve_clip(skinned, AnimIntent::Death)) {
+        Some(clip) => AnimationPlayer::once(clip, start),
+        None => AnimationPlayer::held(skinned.default_animation),
+    }
+}
+
+/// Whether `player` still has an attack's clip, started for `intent`, left to play at `time`.
+fn attack_playing(
+    skinned: &SkinnedModelData,
+    intent: AnimIntent,
+    player: &AnimationPlayer,
+    time: f32,
+) -> bool {
+    matches!(intent, AnimIntent::AttackMelee | AnimIntent::AttackShoot)
+        && player.mode == PlayMode::Once
+        && skinned
+            .animations
+            .get(player.animation as usize)
+            .is_some_and(|a| time - player.start < a.duration)
+}
+
+/// Whether `intent` only says how the puppet stands or moves, so the movement clip of its model's
+/// moving-animation scheme shows (T09-105).
+fn is_movement(intent: AnimIntent) -> bool {
+    matches!(
+        intent,
+        AnimIntent::Idle
+            | AnimIntent::Walk
+            | AnimIntent::Run
+            | AnimIntent::TurnLeft
+            | AnimIntent::TurnRight
+    )
+}
+
+/// The animation of `skinned` and the time into it that `puppet`'s movement asks for; `None` when
+/// its model has no moving-animation scheme or not that clip (the intent's clip shows then).
+fn movement_clip(skinned: &SkinnedModelData, puppet: &PuppetRuntime) -> Option<(u32, f32)> {
+    let playing = puppet.locomotion.playing()?;
+    let index = skinned
+        .animations
+        .iter()
+        .position(|a| a.name.eq_ignore_ascii_case(&playing.clip))?;
+    Some((u32::try_from(index).ok()?, playing.time()))
 }
 
 /// The `.cb` animation a puppet plays now, when its intent is [`AnimIntent::Scripted`].
@@ -797,6 +986,7 @@ pub(crate) fn attachment_batches(
                 alpha_cutoff: part.alpha_cutoff,
                 instances: vec![*transform],
                 lightmap: None,
+                shade: part.shade.clone(),
             });
         }
     }
@@ -808,7 +998,7 @@ pub(crate) fn attachment_batches(
             continue;
         }
         let own;
-        let palette: &[Mat4] = match &slot.script_palette {
+        let palette: &[Mat4] = match &slot.blended {
             Some(p) => p,
             None => {
                 own = model.skinned.palette_of(&slot.player, time);
@@ -828,6 +1018,7 @@ pub(crate) fn attachment_batches(
                     alpha_cutoff: part.alpha_cutoff,
                     instances: vec![world],
                     lightmap: None,
+                    shade: part.shade.clone(),
                 });
             }
         }
@@ -987,19 +1178,27 @@ mod tests {
 
     #[test]
     fn an_exact_case_insensitive_name_wins_over_a_mere_substring() {
-        // "WoundHard" contains "wound" too, but "Wound" is an exact match and comes first in
-        // `candidates(Pain)`'s own two-pass search.
-        let model = model_with_clips(&["WoundHard", "wound"]);
-        assert_eq!(resolve_clip(&model, AnimIntent::Pain), Some(1));
+        // "KnockoutHard" contains "knockout" too, but the exact name wins.
+        let model = model_with_clips(&["KnockoutHard", "knockout"]);
+        assert_eq!(resolve_clip(&model, AnimIntent::KnockedOut), Some(1));
     }
 
     #[test]
     fn a_substring_match_is_used_when_no_exact_name_exists() {
-        // The real retail convention (module docs' own data-probe table): `Wound01`/`WoundHard`
-        // for pain, `Knockdown_Front` for knock-out, never the bare word alone.
-        let model = model_with_clips(&["Idle", "WoundHard", "Knockdown_Front"]);
-        assert_eq!(resolve_clip(&model, AnimIntent::Pain), Some(1));
-        assert_eq!(resolve_clip(&model, AnimIntent::KnockedOut), Some(2));
+        // The retail convention: `Knockdown_Front` for knock-out, never the bare word alone.
+        let model = model_with_clips(&["Idle", "Knockdown_Front"]);
+        assert_eq!(resolve_clip(&model, AnimIntent::KnockedOut), Some(1));
+    }
+
+    #[test]
+    fn an_attack_clip_plays_out_before_the_puppet_stands_again() {
+        let model = model_with_clips(&["Idle", "Melee"]);
+        let player = start_player(&model, AnimIntent::AttackMelee, 2.0);
+        let length = model.animations[1].duration;
+        let at = |intent, time| attack_playing(&model, intent, &player, time);
+        assert!(at(AnimIntent::AttackMelee, 2.0 + 0.5 * length));
+        assert!(!at(AnimIntent::AttackMelee, 2.0 + length));
+        assert!(!at(AnimIntent::Idle, 2.0));
     }
 
     #[test]
@@ -1044,7 +1243,9 @@ mod tests {
             player: model.default_player(),
             living_intent: living.then_some(AnimIntent::Idle),
             scripted: None,
-            script_palette: None,
+            moving: false,
+            fade: None,
+            blended: None,
         };
 
         assert_eq!(moved_transform(&slot(true), world.puppet(id)), None);
@@ -1112,7 +1313,6 @@ mod tests {
         for once in [
             AnimIntent::AttackMelee,
             AnimIntent::AttackShoot,
-            AnimIntent::Pain,
             AnimIntent::KnockedOut,
             AnimIntent::Death,
         ] {
@@ -1241,7 +1441,9 @@ mod tests {
                 player,
                 living_intent: None,
                 scripted: None,
-                script_palette: None,
+                moving: false,
+                fade: None,
+                blended: None,
             },
         );
         let batches = attachment_batches(&draws, &cache, 0.5);

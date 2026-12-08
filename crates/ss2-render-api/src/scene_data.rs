@@ -13,10 +13,14 @@
 //! assert_eq!(quad.bounds().unwrap().max.x, 1.0);
 //! ```
 
-use ss2_core::math::Vec3;
+use std::sync::Arc;
+
+use ss2_core::math::{Quat, Vec3};
 use ss2_core::{Error, Result};
 
 use crate::Aabb;
+use crate::material_animation::{LayeredAnimation, ShadeAnimation, WaterAnimation};
+use crate::particles::ParticleBlend;
 
 /// One vertex of a static mesh: 32 bytes, laid out for direct upload.
 #[repr(C)]
@@ -195,7 +199,7 @@ pub enum AlphaMode {
 }
 
 /// What a surface looks like, as far as the playable-MVP renderer needs.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MaterialData {
     /// Linear RGBA multiplier on the texture.
     pub base_color: [f32; 4],
@@ -205,6 +209,161 @@ pub struct MaterialData {
     pub alpha: AlphaMode,
     /// Draw both faces.
     pub double_sided: bool,
+    /// A ground painted from layers through a blend mask (RFC 0013 amendment 15, T04-065); `None` for a plain
+    /// material. `base_texture` is then its first layer, for whoever draws only one texture.
+    pub layered: Option<LayeredMaterial>,
+    /// A water surface (RFC 0013 amendment 16, T04-066); `None` for the others.
+    pub water: Option<WaterMaterial>,
+    /// The game's shade material's own settings (RFC 0013 amendment 17, T04-067); `None` for the others, which
+    /// are drawn from the base texture, `base_color` and `alpha` alone.
+    pub shade: Option<ShadeMaterial>,
+    /// A refracting surface, glass and the like (RFC 0013 amendment 25, T04-078): what is behind it, bent by a bump
+    /// map; `None` for the others. `base_color` and `alpha` are a faint pane for whoever does not draw refraction.
+    pub refraction: Option<RefractionMaterial>,
+}
+
+/// How the game's shade material (`CShadeShaderArgs`, `mtr.md`) draws a surface beyond its base texture (RFC 0013
+/// amendment 17).
+///
+/// The game works in the stored (sRGB-encoded) values: the base texel times twice the colour, times twice each
+/// shade texel, plus the add texel times the add colour; lit by the light around it unless full bright. Its alpha
+/// is the texel's alpha times the colour's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShadeMaterial {
+    /// The constant colour as stored (sRGB-encoded RGBA, 0 to 1); the game doubles its RGB, so 0.5 leaves the texture
+    /// as it is.
+    pub colour: [f32; 4],
+    /// Not lit: drawn in its own colours (glowing panels, flares, screens).
+    pub full_bright: bool,
+    /// How it is laid over what is behind it (the material's `GfuBlendType`); [`ParticleBlend::Opaque`] for a
+    /// surface drawn opaque or alpha tested by [`MaterialData::alpha`].
+    pub blend: ParticleBlend,
+    /// The base texture's mapping: `[a, b, c, d, e, f]` maps the mesh's coordinate `(u, v)` to
+    /// `(a u + b v + c, d u + e v + f)` (stretch, offset and turn about the texture's centre).
+    pub base_uv: [f32; 6],
+    /// Up to three shade textures (their colour is not used); the result is multiplied by twice each.
+    pub shades: [Option<MaterialLayer>; 3],
+    /// An illumination texture added on top, its colour already multiplied by the strength (the colour's alpha
+    /// is not used).
+    pub add: Option<MaterialLayer>,
+    /// What the material's modifiers change over time (RFC 0013 amendment 22); `None` for a still material. The
+    /// numbers above are its look before any modifier runs.
+    pub animation: Option<Arc<ShadeAnimation>>,
+}
+
+impl ShadeMaterial {
+    /// The identity mapping of [`ShadeMaterial::base_uv`].
+    pub const IDENTITY_UV: [f32; 6] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+
+    /// The mapping of the base texture from the game's numbers: stretch `scale`, then offset `offset`, the
+    /// coordinates first turned by `degrees` about the texture's centre `(0.5, 0.5)`.
+    pub fn mapping(scale: [f32; 2], offset: [f32; 2], degrees: f32) -> [f32; 6] {
+        let (s, c) = degrees.to_radians().sin_cos();
+        [
+            c * scale[0],
+            -s * scale[0],
+            (0.5 * s - 0.5 * c + 0.5) * scale[0] + offset[0],
+            s * scale[1],
+            c * scale[1],
+            (0.5 - 0.5 * c - 0.5 * s) * scale[1] + offset[1],
+        ]
+    }
+
+    fn layers(&self) -> impl Iterator<Item = &MaterialLayer> {
+        self.shades.iter().flatten().chain(&self.add)
+    }
+}
+
+/// A water surface (the game's water material, RFC 0013 amendment 16): see-through, showing a reflection image laid
+/// on the screen and rippled by a tiled bump map, tinted by its colour and a shade mask, more opaque at grazing angles.
+/// The mask uses the mesh part's second coordinates, the bump map the mesh's own.
+///
+/// Up to four waves move the surface (RFC 0013 amendment 23): each lifts it along its normal by `height * sin(2 pi
+/// (x cos d + z sin d - offset) / length)` in the mesh's own space, `d` its direction, and tilts its normal, which
+/// moves the bump map and the reflection.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaterMaterial {
+    /// The reflection image.
+    pub reflection: u32,
+    /// The bump map and its tiling (its colour is not used).
+    pub bump: Option<MaterialLayer>,
+    /// The bump map's turn in degrees about the texture's centre.
+    pub bump_rotation: f32,
+    /// How much of the bump map is read a second time, swapped and stretched, and mixed in (0 to 1).
+    pub scattering: f32,
+    /// The shade mask and its tiling (its colour is not used).
+    pub mask: Option<MaterialLayer>,
+    /// The colour as the game stores it (sRGB-encoded RGBA, 0 to 1); its alpha is the translucency.
+    pub colour: [f32; 4],
+    /// How much less opaque the surface is seen straight on than at a grazing angle (0 to 1).
+    pub fresnel: f32,
+    /// How far the bump map moves the reflection, in tenths of the screen (0 to 2).
+    pub ripple: f32,
+    /// The waves' height, length, direction (degrees about the vertical) and offset, as the material gives them.
+    pub waves: [[f32; 4]; 4],
+    /// What the waves' heights are multiplied by (0 to 2; 0: no waves).
+    pub wave_strength: f32,
+    /// The distance from the eye at which the waves have faded out (at least 1).
+    pub flatness: f32,
+    /// What the material's modifiers change over time; `None` for a still surface. The numbers above are its look
+    /// before any modifier runs.
+    pub animation: Option<Arc<WaterAnimation>>,
+}
+
+/// A refracting surface (the game's refraction material, `CRefractionShaderArgs`, RFC 0013 amendment 25): the picture
+/// already drawn behind it, read where the surface's normal and a tiled bump map bend it, times its colour and shade
+/// mask (`docs/re/mtr.md`, "Refraction").
+#[derive(Clone, Debug, PartialEq)]
+pub struct RefractionMaterial {
+    /// The colour as the game stores it (sRGB-encoded RGBA, 0 to 1). Seen straight on it tints what is behind; at a
+    /// grazing angle it fades to mid grey, which leaves it as it is. Its alpha is the opacity.
+    pub colour: [f32; 4],
+    /// How far the surface's normal moves what is seen through it (`distortion bias`, -2 to 2).
+    pub distortion: f32,
+    /// How far the bump map moves it (the member after the distortion, -2 to 2; a tenth of it is used).
+    pub ripple: f32,
+    /// The bump map and its tiling (its colour is not used); `None`: no ripple. It uses the mesh's own coordinates.
+    pub bump: Option<MaterialLayer>,
+    /// The shade mask and its tiling over the mask coordinates (its colour is not used); `None`: mid grey.
+    pub mask: Option<MaterialLayer>,
+    /// Both faces bend the picture alike (the material's last switch): the angle term may go below 0.
+    pub two_sided: bool,
+    /// What the material's modifiers change over time: its colour and the bump map's stretch and offset, as a water
+    /// surface's ([`WaterAnimation`]); `None` for a still surface.
+    pub animation: Option<Arc<WaterAnimation>>,
+}
+
+/// One texture of a [`LayeredMaterial`]: what it is, its colour and how it is tiled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaterialLayer {
+    /// Index into the owner's texture list.
+    pub texture: u32,
+    /// The colour as the game stores it (sRGB-encoded RGBA, 0 to 1); the game doubles its RGB, so 0.5 leaves the
+    /// texture as it is. A shade layer ignores it.
+    pub colour: [f32; 4],
+    /// The tiling: the texture coordinate is `uv * [0, 1] + [2, 3]`.
+    pub uv: [f32; 4],
+}
+
+/// A ground painted from up to five layers through a blend mask, then darkened by up to two shade textures (the
+/// game's terrain material, RFC 0013 amendment 15).
+///
+/// The colour is the first layer; each next layer is laid over it by its own alpha times one channel of the mask
+/// (the second layer by the mask's alpha, the third by its blue, the fourth by its green, the fifth by its red). The
+/// layers use the mesh's texture coordinates; the mask uses its own (the mesh part's second set).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayeredMaterial {
+    /// The blend mask; its colour channels are weights, not colours.
+    pub mask: u32,
+    /// The mask's tiling, as [`MaterialLayer::uv`].
+    pub mask_uv: [f32; 4],
+    /// The layers in order; the first is the bottom one, a missing one is skipped.
+    pub layers: [Option<MaterialLayer>; 5],
+    /// The shade textures: the result is multiplied by twice each of them.
+    pub shades: [Option<MaterialLayer>; 2],
+    /// What the material's modifiers change over time (the layers' and shades' tilings, RFC 0013 amendment 23); `None`
+    /// for a still ground.
+    pub animation: Option<Arc<LayeredAnimation>>,
 }
 
 impl MaterialData {
@@ -214,6 +373,10 @@ impl MaterialData {
         base_texture: None,
         alpha: AlphaMode::Opaque,
         double_sided: true,
+        layered: None,
+        water: None,
+        shade: None,
+        refraction: None,
     };
 
     /// Check that colours and the cutoff are finite and in range.
@@ -230,7 +393,94 @@ impl MaterialData {
         {
             return bad(format!("alpha cutoff {cutoff}"));
         }
+        if let Some(l) = &self.layered {
+            let finite = l.mask_uv.iter().all(|c| c.is_finite())
+                && l.layers
+                    .iter()
+                    .chain(&l.shades)
+                    .flatten()
+                    .all(|x| x.colour.iter().chain(&x.uv).all(|c| c.is_finite()));
+            if !finite || l.animation.as_ref().is_some_and(|a| !a.is_valid()) {
+                return bad(format!("layers {l:?}"));
+            }
+        }
+        if let Some(w) = &self.water {
+            let finite = w
+                .colour
+                .iter()
+                .chain(w.waves.iter().flatten())
+                .chain([
+                    &w.fresnel,
+                    &w.bump_rotation,
+                    &w.scattering,
+                    &w.ripple,
+                    &w.wave_strength,
+                    &w.flatness,
+                ])
+                .all(|c| c.is_finite())
+                && w.bump
+                    .iter()
+                    .chain(&w.mask)
+                    .all(|x| x.uv.iter().all(|c| c.is_finite()));
+            if !finite || w.animation.as_ref().is_some_and(|a| !a.is_valid()) {
+                return bad(format!("water {w:?}"));
+            }
+        }
+        if let Some(r) = &self.refraction {
+            let finite = r
+                .colour
+                .iter()
+                .chain([&r.distortion, &r.ripple])
+                .all(|c| c.is_finite())
+                && r.bump
+                    .iter()
+                    .chain(&r.mask)
+                    .all(|x| x.uv.iter().all(|c| c.is_finite()));
+            if !finite || r.animation.as_ref().is_some_and(|a| !a.is_valid()) {
+                return bad(format!("refraction {r:?}"));
+            }
+        }
+        if let Some(s) = &self.shade {
+            let finite = s.colour.iter().chain(&s.base_uv).all(|c| c.is_finite())
+                && s.layers()
+                    .all(|x| x.colour.iter().chain(&x.uv).all(|c| c.is_finite()));
+            if !finite || s.animation.as_ref().is_some_and(|a| !a.is_valid()) {
+                return bad(format!("shade {s:?}"));
+            }
+        }
         Ok(())
+    }
+
+    /// Every texture the material names: the base texture, a layered material's mask, layers and shades, a
+    /// water surface's reflection, bump map and mask, a shade material's shade and add textures, then a refracting
+    /// surface's bump map and mask.
+    pub fn textures(&self) -> impl Iterator<Item = u32> + '_ {
+        let shade = self
+            .shade
+            .iter()
+            .flat_map(|s| s.layers().map(|x| x.texture));
+        let layered = self.layered.iter().flat_map(|l| {
+            std::iter::once(l.mask).chain(
+                l.layers
+                    .iter()
+                    .chain(&l.shades)
+                    .flatten()
+                    .map(|x| x.texture),
+            )
+        });
+        let water = self.water.iter().flat_map(|w| {
+            std::iter::once(w.reflection).chain(w.bump.iter().chain(&w.mask).map(|x| x.texture))
+        });
+        let refraction = self
+            .refraction
+            .iter()
+            .flat_map(|r| r.bump.iter().chain(&r.mask).map(|x| x.texture));
+        self.base_texture
+            .into_iter()
+            .chain(layered)
+            .chain(water)
+            .chain(shade)
+            .chain(refraction)
     }
 }
 
@@ -336,7 +586,8 @@ impl Fog {
 /// original's bloom chain once for it, after the world and before the 2D overlay.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bloom {
-    /// Linear RGBA added at the end; its RGB is scaled by `fade`, its alpha is not.
+    /// RGBA as stored (sRGB-encoded, 0 to 1) that the blurred image is multiplied by when it is added
+    /// (RFC 0013 amendment 18).
     pub colour: [f32; 4],
     /// The camera's edge fade into the bloom's box, in 0..=1.
     pub fade: f32,
@@ -348,7 +599,7 @@ pub struct Bloom {
     pub balance: f32,
     /// The high-pass amount (renderable `.13`).
     pub high_pass: f32,
-    /// Where on the fixed three-colour ramp the tint pass samples (renderable `.18`).
+    /// How wide the blur is: where on the fixed table of blur weights it samples, 0 to 2 (renderable `.18`).
     pub ramp: f32,
 }
 
@@ -367,6 +618,104 @@ impl Bloom {
             self.colour.iter().all(|c| c.is_finite()) && numbers.iter().all(|n| n.is_finite());
         if !finite || !(0.0..=1.0).contains(&self.fade) || numbers.iter().any(|n| *n < 0.0) {
             return Err(Error::invalid("bloom", format!("{self:?}")));
+        }
+        Ok(())
+    }
+}
+
+/// One of the level's own lights (RFC 0013 amendment 19, `docs/re/lighting.md`): what the original lights a model
+/// without a lightmap with. Colours are as stored, `0x00RRGGBB` (the alpha byte is ignored).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneLight {
+    /// The diffuse colour (`CLightSource.1`).
+    pub colour: u32,
+    /// The ambient colour (`CLightSource.2`).
+    pub ambient: u32,
+    /// A dark light: it multiplies instead of adding (`CLightSource.3`).
+    pub dark: bool,
+    /// The dynamic lighting intensity (`CLightSource.6`): scales both colours; 0 leaves models alone.
+    pub intensity: f32,
+    /// World rotation (unit); the light travels along its -Z axis.
+    pub rotation: Quat,
+    /// World position.
+    pub position: Vec3,
+    /// What kind of light it is.
+    pub kind: SceneLightKind,
+}
+
+/// The kinds of [`SceneLight`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum SceneLightKind {
+    /// Parallel rays inside a box (`CDirectionalLightSource`).
+    Directional {
+        /// The box the light acts in, in the light's own frame (`CDirectionalLightSource.1`).
+        min: Vec3,
+        /// See `min`.
+        max: Vec3,
+        /// The baked depth map of the static scene seen from the light (`CDirectionalLightSource.15`).
+        shadow: Option<std::sync::Arc<ShadowMap>>,
+    },
+    /// A point or spot light (`CPointLightSource`).
+    Point {
+        /// Metres from the centre at full strength (`.1`).
+        hot_spot: f32,
+        /// Metres from the centre where the light has faded to nothing (`.2`).
+        fall_off: f32,
+        /// The full cone angle at full strength, radians (`.6`); 2 pi or more: not a spot.
+        cone: f32,
+        /// The full angle where the light has faded to nothing, radians (`.7`).
+        soft: f32,
+    },
+}
+
+/// A directional light's baked depth map (`CShadowBuffer`, `docs/re/lighting.md`): what the light sees of the static
+/// scene, for whether a model stands in its shade.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShadowMap {
+    /// Cells across.
+    pub width: u32,
+    /// Cells down.
+    pub height: u32,
+    /// World to the map's clip space, row by row (`.3`): `x' = m[0] x + m[1] y + m[2] z + m[3]` and so on.
+    pub matrix: [f32; 16],
+    /// `width * height` depths, row by row; 65535 is nothing there (`.4`).
+    pub depths: Vec<u16>,
+}
+
+impl SceneLight {
+    /// Every number finite, the rotation unit, the intensity not negative, a box with `min <= max`, a point light's
+    /// distances and angles not negative, and a shadow map whose depths fill it.
+    pub fn validate(&self) -> Result<()> {
+        let bad = || Err(Error::invalid("scene light", format!("{self:?}")));
+        if !(self.intensity.is_finite()
+            && self.intensity >= 0.0
+            && self.rotation.is_finite()
+            && (self.rotation.length_squared() - 1.0).abs() < 1e-3
+            && self.position.is_finite())
+        {
+            return bad();
+        }
+        match &self.kind {
+            SceneLightKind::Directional { min, max, shadow } => {
+                let map_ok = shadow.as_ref().is_none_or(|m| {
+                    m.matrix.iter().all(|v| v.is_finite())
+                        && m.depths.len() == m.width as usize * m.height as usize
+                });
+                if !(min.is_finite() && max.is_finite() && min.cmple(*max).all() && map_ok) {
+                    return bad();
+                }
+            }
+            SceneLightKind::Point {
+                hot_spot,
+                fall_off,
+                cone,
+                soft,
+            } => {
+                let n = [*hot_spot, *fall_off, *cone, *soft];
+                if !n.iter().all(|v| v.is_finite() && *v >= 0.0) {
+                    return bad();
+                }
+            }
         }
         Ok(())
     }

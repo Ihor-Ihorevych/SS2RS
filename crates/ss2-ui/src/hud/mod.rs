@@ -131,6 +131,8 @@ const LIVES: SimpleCfg = SimpleCfg {
 /// `SRightAmmoHudElementParams` (`SAmmoHudElementParams` members): the icon sits 40 units left of and 20 above the
 /// position with a stretch of 0.2, the text at the position, **right** aligned (`ahep_haHorizontalAlign` 2).
 const AMMO_POS: (f32, f32) = (610.0, 445.0);
+/// `SLeftAmmoHudElementParams`: the same element for the left hand's weapon (T09-037).
+const LEFT_AMMO_POS: (f32, f32) = (510.0, 445.0);
 const AMMO_ICON_REL: (f32, f32) = (-40.0, -20.0);
 const AMMO_ICON_STRETCH: f32 = 0.2;
 /// `SPointsSimpleHudElementParams`: the score's text, centred.
@@ -138,7 +140,7 @@ const POINTS_POS: (f32, f32) = (320.0, 32.0);
 
 /// The positions this module draws its elements at, by the data class of the entry in `Databases/HudParams.rsc`
 /// (so a test with the install can compare them with the file).
-pub fn element_positions() -> [(&'static str, (f32, f32)); 6] {
+pub fn element_positions() -> [(&'static str, (f32, f32)); 7] {
     [
         ("SHorizontalWeaponsListHudElementParams", weapons::POSITION),
         ("SHealthSimpleHudElementParams", HEALTH.pos),
@@ -146,6 +148,7 @@ pub fn element_positions() -> [(&'static str, (f32, f32)); 6] {
         ("SLivesSimpleHudElementParams", LIVES.pos),
         ("SPointsSimpleHudElementParams", POINTS_POS),
         ("SRightAmmoHudElementParams", AMMO_POS),
+        ("SLeftAmmoHudElementParams", LEFT_AMMO_POS),
     ]
 }
 
@@ -187,6 +190,8 @@ pub struct HudState {
     pub max_armor: f32,
     /// The weapon in hand's ammunition, when it has any.
     pub ammo: Option<AmmoShown>,
+    /// The left hand's ammunition, when it holds a weapon with another kind than the right's.
+    pub left_ammo: Option<AmmoShown>,
     /// The lives left; `None` in a mode without lives (the element is not shown).
     pub lives: Option<u32>,
     /// The score; `None` shows no score.
@@ -206,6 +211,7 @@ impl Default for HudState {
             armor: 0.0,
             max_armor: 200.0,
             ammo: None,
+            left_ammo: None,
             lives: None,
             score: None,
             crosshair: None,
@@ -373,7 +379,10 @@ impl Hud {
             self.points(&m, res, out, score);
         }
         if let Some(ammo) = state.ammo {
-            self.ammo(&m, res, out, ammo);
+            self.ammo(&m, res, out, ammo, AMMO_POS);
+        }
+        if let Some(ammo) = state.left_ammo {
+            self.ammo(&m, res, out, ammo, LEFT_AMMO_POS);
         }
         if let Some(list) = &state.weapons {
             weapons::draw(&m, res, out, list);
@@ -437,7 +446,16 @@ impl Hud {
         if (res.image_size)(HudImage::BarFillTile).is_none() {
             return;
         }
-        let (x, y) = (pos.0 + cfg.rel.0, pos.1 + cfg.rel.1);
+        // The bar starts at a canvas position; everything along it is a length, scaled like every other size (T10-042:
+        // placing each tile at a canvas position stretched the bar on a wide window, cut gaps between the holder's
+        // tiles and left the holder sticking out past the fill).
+        let start = m.point(pos.0 + cfg.rel.0, pos.1 + cfg.rel.1);
+        let along = |at: f32, w: f32| Rect {
+            x: start.x + m.len(at),
+            y: start.y,
+            w: m.len(w),
+            h: m.len(BAR_HEIGHT),
+        };
         // The holder: the outline strip over the whole length, with its rounded end.
         // The holder's strip is a 4-texel gradient meant to repeat: one copy every `HOLDER_TILE` canvas units
         // (`hbc_fTilingHolderLength`), the last cut off.
@@ -446,7 +464,7 @@ impl Hud {
             let run = HOLDER_TILE.min(cfg.length - at);
             out.image_uv(
                 HudImage::BarTile,
-                m.rect(x + at, y, run, BAR_HEIGHT),
+                along(at, run),
                 [0.0, 0.0, run / HOLDER_TILE, 1.0],
                 Color(cfg.holder),
             );
@@ -454,7 +472,7 @@ impl Hud {
         }
         out.image(
             HudImage::BarCorner,
-            m.rect(x + cfg.length, y, BAR_CAP, BAR_HEIGHT),
+            along(cfg.length, BAR_CAP),
             Color(cfg.holder),
         );
         for (fraction, color) in [(first, cfg.phase1), (second, cfg.phase2)] {
@@ -462,16 +480,8 @@ impl Hud {
                 continue;
             }
             let len = cfg.length * fraction;
-            out.image(
-                HudImage::BarFillTile,
-                m.rect(x, y, len, BAR_HEIGHT),
-                Color(color),
-            );
-            out.image(
-                HudImage::BarFillCorner,
-                m.rect(x + len, y, BAR_CAP, BAR_HEIGHT),
-                Color(color),
-            );
+            out.image(HudImage::BarFillTile, along(0.0, len), Color(color));
+            out.image(HudImage::BarFillCorner, along(len, BAR_CAP), Color(color));
         }
     }
 
@@ -481,13 +491,20 @@ impl Hud {
         number_text(m, res, out, score, at, HAlign::Center, NUMBER_SCALE, WHITE);
     }
 
-    fn ammo(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, ammo: AmmoShown) {
+    fn ammo(
+        &self,
+        m: &HudMetrics,
+        res: &HudResources<'_>,
+        out: &mut HudFrame,
+        ammo: AmmoShown,
+        pos: (f32, f32),
+    ) {
         if let Some((w, h)) = (res.image_size)(HudImage::Ammo(ammo.icon)) {
             out.image(
                 HudImage::Ammo(ammo.icon),
                 m.rect(
-                    AMMO_POS.0 + AMMO_ICON_REL.0,
-                    AMMO_POS.1 + AMMO_ICON_REL.1,
+                    pos.0 + AMMO_ICON_REL.0,
+                    pos.1 + AMMO_ICON_REL.1,
                     w as f32 * AMMO_ICON_STRETCH,
                     h as f32 * AMMO_ICON_STRETCH,
                 ),
@@ -496,7 +513,7 @@ impl Hud {
         }
         if let Some(count) = ammo.count {
             let (sx, sy) = self.shake(S_AMMO, 4.0);
-            let at = m.point(AMMO_POS.0 + sx, AMMO_POS.1 + sy);
+            let at = m.point(pos.0 + sx, pos.1 + sy);
             number_text(
                 m,
                 res,

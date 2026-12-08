@@ -795,3 +795,81 @@ fn is_inside_probes_a_puppet_with_its_hull_s_box() {
         Some(MacroValue::Bool(false))
     );
 }
+
+#[test]
+fn a_teleported_player_goes_to_the_marker_and_faces_its_way() {
+    let mut world = GameplayWorld::new();
+    let mut record = static_model(1, [3.0, 4.0, 5.0]);
+    // A quarter turn to the left: forward is along -X.
+    let half = std::f32::consts::FRAC_PI_4;
+    record.placement = Some(Transform::new(
+        [0.0, half.sin(), 0.0, half.cos()],
+        [3.0, 4.0, 5.0],
+    ));
+    let report = world.spawn_records(&[record]);
+    let marker = report.entities[0].1.unwrap();
+    let player = world.sync_player(0, Vec3::ZERO, true, 100.0);
+    let done = world.boss_action(&[player], "macTeleport", &[MacroValue::Entity(marker)]);
+    assert!(matches!(done, Some(ActionOutcome::Done)));
+    let (feet, forward) = world.take_script_teleport().unwrap();
+    assert!((feet - Vec3::new(3.0, 4.0, 5.0)).length() < 1e-4);
+    assert!((forward - Vec3::NEG_X).length() < 1e-4, "{forward}");
+    assert!(world.take_script_teleport().is_none());
+}
+
+#[test]
+fn the_picker_of_an_item_is_the_player_who_took_it() {
+    let mut world = GameplayWorld::new();
+    let item = Record {
+        placement: Some(Transform::from_translation([0.0, 0.0, 0.0])),
+        ..Record::new(1, "STreasureItemSEntity")
+    }
+    .member(
+        "CEntityProperties",
+        "4",
+        RecordValue::Text("STreasureItemSEntity".into()),
+    )
+    .member("CEntity", "1", RecordValue::Int(1));
+    let report = world.spawn_records(&[item]);
+    let item = report.entities[0].1.unwrap();
+    let picker =
+        |world: &GameplayWorld| world.query_call(&MacroValue::Entity(item), "GetPicker", &[]);
+    assert_eq!(picker(&world), Some(MacroValue::Null));
+    let mut vitals = crate::player::PlayerVitals::spawn(100.0, 0.0);
+    let hull = crate::player_hull::PlayerHull::posed(Vec3::ZERO, false);
+    let mut pickups = crate::items::PlayerPickups::new();
+    let _ = world.collect_pickups(&hull, &mut vitals, &mut pickups, None);
+    assert_eq!(
+        picker(&world),
+        Some(MacroValue::Entity(player_entity_id(0)))
+    );
+}
+
+#[test]
+fn a_script_names_the_senses_and_has_a_character_speak() {
+    use crate::senses::Sensitivity;
+    let mut world = GameplayWorld::new();
+    let ids = spawn(&mut world, &[puppet_at(1, [1.0, 0.0, 2.0], 100)]);
+    let act = |world: &mut GameplayWorld, name: &str, text: &str| {
+        let done = world.boss_action(&ids, name, &[MacroValue::Str(text.into())]);
+        assert!(matches!(done, Some(ActionOutcome::Done)));
+    };
+    let senses = |world: &GameplayWorld| {
+        let puppet = world.puppet(ids[0]).unwrap();
+        (puppet.senses.sensitivity, puppet.script.deaf)
+    };
+    act(&mut world, "macSetThreatSensitivity", "Dead horse");
+    assert_eq!(senses(&world), (Sensitivity::DeadHorse, true));
+    act(&mut world, "macSetThreatSensitivity", "See Through Walls");
+    assert_eq!(senses(&world), (Sensitivity::SeeThroughWalls, false));
+    act(&mut world, "macSetThreatSensitivity", "Sharp as a knife");
+    assert_eq!(senses(&world), (Sensitivity::SeeThroughWalls, false));
+    act(&mut world, "PlaySchemeSound", "Panic");
+    let said = world.drain_sound_requests();
+    assert_eq!(said.len(), 1);
+    assert_eq!(
+        (said[0].entity, said[0].scheme_id.as_str()),
+        (ids[0], "Panic")
+    );
+    assert_eq!(said[0].position, Vec3::new(1.0, 0.0, 2.0));
+}

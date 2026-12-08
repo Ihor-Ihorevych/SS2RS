@@ -213,6 +213,155 @@ pub fn projectile_visual(vfs: &dyn Vfs, path: &str) -> Result<ProjectileVisual, 
     })
 }
 
+/// How far a sound is heard: full volume to `hot_spot`, silent from `fall_off`, metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoundRange {
+    /// Full volume to here.
+    pub hot_spot: f32,
+    /// Silent from here.
+    pub fall_off: f32,
+}
+
+/// How far a puppet's own sounds, its moving sounds and its footsteps are heard.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PuppetSoundRanges {
+    /// The puppet's own sounds (shots, cries, swings).
+    pub puppet: SoundRange,
+    /// Its footsteps.
+    pub step: SoundRange,
+    /// Its moving and not-moving loops.
+    pub moving: SoundRange,
+}
+
+/// What one puppet parameter file says of those ranges (`SPuppetEffectParams`); what it does not
+/// say is the global parameters' (`docs/re/puppet-record-members.md` section 6.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PuppetSoundOverrides {
+    /// Hot spot and fall-off of the puppet sounds.
+    pub puppet: [Option<f32>; 2],
+    /// Hot spot and fall-off of the step sounds.
+    pub step: [Option<f32>; 2],
+    /// Hot spot and fall-off of the moving sounds.
+    pub moving: [Option<f32>; 2],
+}
+
+impl PuppetSoundOverrides {
+    /// The ranges of an `evil` puppet (`gpp_psr`) or any other (`gpp_psrOther`).
+    #[must_use]
+    pub fn ranges(&self, evil: bool) -> PuppetSoundRanges {
+        let of = |over: [Option<f32>; 2], hot_spot: f32, fall_off: f32| SoundRange {
+            hot_spot: over[0].unwrap_or(hot_spot),
+            fall_off: over[1].unwrap_or(fall_off),
+        };
+        let (fall_off, step_hot_spot) = if evil { (150.0, 1.0) } else { (50.0, 5.0) };
+        PuppetSoundRanges {
+            puppet: of(self.puppet, 10.0, fall_off),
+            step: of(self.step, step_hot_spot, 25.0),
+            moving: if evil {
+                of(self.moving, 5.0, 125.0)
+            } else {
+                of(self.moving, 10.0, 50.0)
+            },
+        }
+    }
+}
+
+/// The sound ranges the puppet parameter file at `params_path` sets (a negative value is "the
+/// global default"); none when it cannot be read.
+#[must_use]
+pub fn puppet_sound_overrides(vfs: &dyn Vfs, params_path: &str) -> PuppetSoundOverrides {
+    let Some(ep) = read(vfs, params_path)
+        .ok()
+        .and_then(|b| EntityParams::from_bytes(&b).ok())
+    else {
+        return PuppetSoundOverrides::default();
+    };
+    let number = |name: &str| {
+        deep_member(&ep.root, name)
+            .and_then(ParamValue::as_f64)
+            .map(|v| v as f32)
+            .filter(|v| *v >= 0.0)
+    };
+    PuppetSoundOverrides {
+        puppet: [
+            number("pfx_fPuppetSoundsHotSpot"),
+            number("pfx_fPuppetSoundsFallOff"),
+        ],
+        step: [
+            number("pfx_fStepSoundsHotSpot"),
+            number("pfx_fStepSoundsFallOff"),
+        ],
+        moving: [
+            number("pfx_fMovingSoundsHotSpot"),
+            number("pfx_fMovingSoundsFallOff"),
+        ],
+    }
+}
+
+/// The member called `name` of `object` or of an object it holds.
+fn deep_member<'a>(object: &'a ss2_format_ep::ParamObject, name: &str) -> Option<&'a ParamValue> {
+    object.find(name).or_else(|| {
+        object.members.iter().find_map(|m| match &m.value {
+            ParamValue::Object(inner) => deep_member(inner, name),
+            _ => None,
+        })
+    })
+}
+
+/// The global defaults of a projectile's flying sound (`ggp_fProjectileDefFlyingSound*`).
+const FLYING_RANGE: SoundRange = SoundRange {
+    hot_spot: 1.0,
+    fall_off: 30.0,
+};
+/// The global defaults of its explosion's (`ggp_fProjectileDefExplodeSound*`).
+const EXPLODE_RANGE: SoundRange = SoundRange {
+    hot_spot: 1.0,
+    fall_off: 90.0,
+};
+
+/// What one projectile parameter file's projectile sounds like (T06-030): the events [`TRAIL_EVENT`] (a loop
+/// while it flies) and [`EXPLOSION_EVENT`] of the **sound** scheme of `model`, heard as far as the file says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectileSounds {
+    /// The projectile's model.
+    pub model: String,
+    /// The flying loop's range.
+    pub flying: SoundRange,
+    /// The explosion's range.
+    pub explosion: SoundRange,
+}
+
+/// What the projectile of the parameter file at `path` sounds like.
+///
+/// # Errors
+/// The file cannot be read or decoded, or it names no model.
+pub fn projectile_sounds(vfs: &dyn Vfs, path: &str) -> Result<ProjectileSounds, String> {
+    const OWNER: &str = "SBaseProjectileParams";
+    let ep = EntityParams::from_bytes(&read(vfs, path)?).map_err(|e| format!("{path}: {e}"))?;
+    let member = |pos| nth_member(&ep.root, OWNER, pos);
+    let model = member(0)
+        .and_then(ParamValue::as_file)
+        .ok_or_else(|| format!("{path}: no bp_pmcModel"))?
+        .to_string();
+    // A negative value is "the global default".
+    let number = |pos, default: f32| {
+        member(pos)
+            .and_then(ParamValue::as_f64)
+            .map(|v| v as f32)
+            .filter(|v| *v >= 0.0)
+            .unwrap_or(default)
+    };
+    let range = |fall_off, hot_spot, default: SoundRange| SoundRange {
+        fall_off: number(fall_off, default.fall_off),
+        hot_spot: number(hot_spot, default.hot_spot),
+    };
+    Ok(ProjectileSounds {
+        model,
+        flying: range(42, 43, FLYING_RANGE),
+        explosion: range(44, 45, EXPLODE_RANGE),
+    })
+}
+
 /// Every projectile parameter file there is: those under the projectile database folder and those the player's
 /// weapons name, each once, sorted.
 #[must_use]

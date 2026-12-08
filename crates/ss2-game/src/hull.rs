@@ -763,6 +763,11 @@ pub const CROWD_SPACING: f32 = 0.85;
 const CELL: f32 = 2.0;
 /// How much of an overlap a body that stands inside another is pushed out in one tick.
 const SEPARATE_SHARE: f32 = 0.25;
+/// The least a flier on a player's head slides off it in one tick, metres (T09-199).
+const SLIDE_OFF: f32 = 0.05;
+/// How far over a player's head a flier is still on it and slides off, metres (T09-199): a
+/// body hovering that low over him sits on him.
+const OVERHEAD: f32 = 2.0;
 
 /// The bodies that keep each other out: a grid of the puppets as they stood when the tick began,
 /// their live positions, and the players. Broad phase by cell, so a horde costs what its
@@ -882,6 +887,52 @@ impl Crowd {
         target
     }
 
+    /// Where flier `me` (puppet `id`, T09-199) ends when it flies from `from` to `to`: it does
+    /// not sink into a player from above nor hover on his head (one less than 2 m over
+    /// it slides off, outwards, and one coming down beside him stays out of him), and one level
+    /// with him is kept out as [`Self::constrain`] keeps out the walkers. The puppets are not in
+    /// its way.
+    #[must_use]
+    pub fn keep_flier_out(&self, id: u64, me: &Body, from: Vec3, to: Vec3) -> Vec3 {
+        let mut target = to;
+        for slot in self.players_from..self.bodies.len() {
+            let other = &self.bodies[slot];
+            let other_id = self.ids[slot];
+            let spacing = (me.radius + other.radius) * CROWD_SPACING;
+            let head = other.feet.y + other.top;
+            let (tx, tz) = (target.x - other.feet.x, target.z - other.feet.z);
+            let (fx, fz) = (from.x - other.feet.x, from.z - other.feet.z);
+            let near = fx.hypot(fz);
+            let low = from.y + me.bottom;
+            let above = low >= head - 1e-3;
+            let sinks = target.y + me.bottom < head;
+            let over = target.y + me.bottom <= head + OVERHEAD;
+            if above && (sinks || over) && tx.hypot(tz) < spacing {
+                if near < spacing {
+                    let away = apart(fx, fz, id, other_id);
+                    let flat = (target.x - from.x).hypot(target.z - from.z);
+                    let gap = spacing - near;
+                    let slide = flat.max(gap * SEPARATE_SHARE).max(SLIDE_OFF).min(gap);
+                    target = Vec3::new(
+                        from.x + away.x * slide,
+                        target.y.max(head - me.bottom),
+                        from.z + away.z * slide,
+                    );
+                } else {
+                    let away = apart(tx, tz, id, other_id);
+                    target.x = other.feet.x + away.x * spacing;
+                    target.z = other.feet.z + away.z * spacing;
+                }
+            }
+            let at = Body {
+                feet: target,
+                ..*me
+            };
+            target = self.keep_out(other, other_id, &at, id, from, target);
+        }
+        target
+    }
+
     fn keep_out(
         &self,
         other: &Body,
@@ -904,14 +955,7 @@ impl Crowd {
             return target;
         }
         let before = ox.hypot(oz);
-        let away = if before > 1e-4 {
-            Vec3::new(ox / before, 0.0, oz / before)
-        } else {
-            // On top of each other: a fixed direction from the two ids.
-            let a = (id ^ other_id).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-            let angle = (a >> 40) as f32 / (1u64 << 24) as f32 * std::f32::consts::TAU;
-            Vec3::new(angle.cos(), 0.0, angle.sin())
-        };
+        let away = apart(ox, oz, id, other_id);
         let step = Vec3::new(target.x - from.x, 0.0, target.z - from.z);
         let into = step.dot(away);
         let along = if into < 0.0 { step - away * into } else { step };
@@ -931,6 +975,19 @@ impl Crowd {
             }
         }
         Vec3::new(next.x, target.y, next.z)
+    }
+}
+
+/// The horizontal unit vector `(x, z)`, or for two bodies on top of each other a fixed direction
+/// from their ids.
+fn apart(x: f32, z: f32, id: u64, other_id: u64) -> Vec3 {
+    let length = x.hypot(z);
+    if length > 1e-4 {
+        Vec3::new(x / length, 0.0, z / length)
+    } else {
+        let a = (id ^ other_id).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let angle = (a >> 40) as f32 / (1u64 << 24) as f32 * std::f32::consts::TAU;
+        Vec3::new(angle.cos(), 0.0, angle.sin())
     }
 }
 

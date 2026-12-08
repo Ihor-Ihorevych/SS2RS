@@ -79,7 +79,7 @@ fn a_killed_puppet_says_it_died_once() {
 #[test]
 fn a_model_that_vanishes_when_destroyed_says_so_once() {
     let (mut world, ids) = world(&[model(1)]);
-    world.set_static_break_vanishes(1);
+    world.register_static_breakables(vec![crate::entities::StaticSetup::vanishing(1)]);
     for _ in 0..2 {
         world.action_for_test(MacroValue::Entity(ids[0]), "macDestroyOnePhase", &[]);
     }

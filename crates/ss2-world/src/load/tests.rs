@@ -1381,7 +1381,7 @@ fn a_world_places_one_model_twice_once_mirrored() {
 
     // The material keeps its texture, an 8 x 8 BC1 with its whole chain.
     assert_eq!(scene.materials.len(), 1);
-    let material = scene.materials[model.parts[0].material as usize];
+    let material = &scene.materials[model.parts[0].material as usize];
     assert_eq!(material.base_texture, Some(0));
     assert_eq!(material.alpha, AlphaMode::Opaque);
     assert_eq!(scene.textures.len(), 1);
@@ -1763,7 +1763,7 @@ fn the_village_haze_becomes_a_hard_edged_turned_volume() {
 #[test]
 fn a_hazes_far_is_clamped_and_its_colour_alpha_carried() {
     let mut skipped = Vec::new();
-    // `1_6_inside_temple`'s third haze: `.6` = -25, `.7` = 0 → far = max(-25, 0.01, 0) = 0.01;
+    // `1_6_inside_temple`'s third haze: `.6` = -25, `.7` = 0 ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ far = max(-25, 0.01, 0) = 0.01;
     // `6_1_compound`'s first: `.6` = 0, `.7` = 20, `.5` = 0; an ARGB colour with alpha 0xD5.
     let mut h = village_haze();
     (h.near, h.far, h.fade, h.color) = (-25.0, 0.0, 0.5, 0xd53a_994b);
@@ -1831,9 +1831,13 @@ fn the_village_bloom_becomes_a_turned_volume_with_its_chain_numbers() {
         (v.strength, v.ramp, v.blur, v.balance, v.high_pass),
         (1.2422, 1.5, 1.0, 1.0, 0.15)
     );
-    // 0x46, 0x3c, 0x26 taken as sRGB, made linear; the alpha byte 0xff carried.
-    let lin = |b: f32| ((b / 255.0 + 0.055) / 1.055).powf(2.4);
-    for (got, want) in v.colour.iter().zip([lin(70.0), lin(60.0), lin(38.0), 1.0]) {
+    // 0x46, 0x3c, 0x26 as stored; the alpha byte 0xff carried.
+    let stored = |b: f32| b / 255.0;
+    for (got, want) in v
+        .colour
+        .iter()
+        .zip([stored(70.0), stored(60.0), stored(38.0), 1.0])
+    {
         assert!((got - want).abs() < 1e-6, "{:?}", v.colour);
     }
     // The box is 400 x 148 x 400 in the bloom's own (turned) frame, centred on its placement.
@@ -2144,7 +2148,7 @@ fn the_sky_faces_go_to_their_cube_faces_through_the_texture_path() {
 }
 
 #[test]
-fn the_sky_is_turned_by_its_entitys_rotation_and_keeps_its_size_and_viewer_height() {
+fn the_sky_is_turned_by_its_entitys_rotation_and_keeps_its_extent_and_viewer_height() {
     let (scene, _) = load(&CountingVfs::new(&sky_files()));
     let sky = scene.sky.unwrap();
     // The stored rotation, normalised; the position (100, -50, 7) is not used anywhere.
@@ -2155,7 +2159,8 @@ fn the_sky_is_turned_by_its_entitys_rotation_and_keeps_its_size_and_viewer_heigh
         sky.rotation
     );
     assert!((yaw_of(sky.rotation).to_degrees() - SKY_TURN).abs() < 1e-4);
-    assert_eq!((sky.size, sky.viewer_height), (48.0, -2.5));
+    // The entity's size 48 is the cube's edge: its faces stand 24 from the centre (T04-069).
+    assert_eq!((sky.size, sky.viewer_height), (24.0, -2.5));
     assert_eq!(skipped_mentions(&scene, "sky:"), 0);
 }
 
@@ -2226,6 +2231,8 @@ fn chain_world(spawn_markers: Vec<Marker>, first_chapter: Option<usize>) -> Worl
         hazes: Vec::new(),
         blooms: Vec::new(),
         nav_mesh: None,
+        crumbs: Vec::new(),
+        lights: Vec::new(),
     }
 }
 
@@ -2291,4 +2298,474 @@ fn a_refracting_preset_is_glass_unless_it_is_water() {
         "CWaterShaderArgs"
     ])));
     assert!(!is_glass(&preset(&["CShadeShaderArgs"])));
+}
+
+/// A terrain config as `1_1_Jungle`'s ground has it: a mask over UV map 3, four layers and one shade over map 4.
+fn terrain_material() -> Material {
+    use ss2_format_mtr::{ShaderClass, ShaderConfig};
+    let tex = |path: &str| Param::Texture(TextureRef::External(path.into()));
+    let mut params = vec![
+        (1, tex("Mask.tex")),
+        (2, Param::UvMap(3)),
+        (3, Param::Float(1.0)),
+        (4, Param::Float(1.0)),
+        (5, Param::Float(0.0)),
+        (6, Param::Float(0.0)),
+    ];
+    for (group, stretch, colour) in [
+        (10, 30.0, 0xFF6E_6E45_u32),
+        (20, 150.0, 0xFF7F_7F7F),
+        (30, 150.0, 0xFF7F_7F7F),
+        (40, 70.0, 0xFF55_5A4E),
+    ] {
+        params.extend([
+            (group, tex(&format!("Layer{group}.tex"))),
+            (group + 1, Param::UvMap(4)),
+            (group + 2, Param::Float(stretch)),
+            (group + 3, Param::Float(stretch * 2.0 / 3.0)),
+            (group + 4, Param::Float(0.0)),
+            (group + 5, Param::Float(0.25)),
+            (group + 6, Param::Color(colour)),
+        ]);
+    }
+    params.extend([
+        (50, Param::Texture(TextureRef::None)),
+        (60, tex("Stain.tex")),
+        (61, Param::UvMap(4)),
+        (62, Param::Float(2.0)),
+        (63, Param::Float(2.0)),
+    ]);
+    Material {
+        id: 9,
+        configs: vec![ShaderConfig {
+            shader: ShaderClass::Terrain,
+            platform_mask: 0xFFFF_FFFF,
+            args_class: "CTerrainShaderArgs".into(),
+            common: Vec::new(),
+            params,
+            modifiers: Vec::new(),
+        }],
+        physical: ss2_format_mtr::PhysicalMaterial::None,
+    }
+}
+
+#[test]
+fn a_terrain_material_becomes_layered() {
+    let vfs = MemoryVfs::new();
+    let mut loader = Loader {
+        vfs: &vfs,
+        skipped: Vec::new(),
+        materials: Vec::new(),
+        material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
+        texture_paths: Vec::new(),
+        texture_ids: BTreeMap::new(),
+        mtr_cache: BTreeMap::new(),
+        skeleton_cache: BTreeMap::new(),
+        anim_cache: BTreeMap::new(),
+        report: LightmapReport::default(),
+    };
+    let material = terrain_material();
+    let (id, uv_map) = loader.material(Some(&material));
+    assert_eq!(uv_map, Some(4));
+    assert_eq!(mask_uv_map(&material), Some(3));
+    let data = &loader.materials[id as usize];
+    // Paths are kept lower case.
+    let names: Vec<&str> = loader.texture_paths.iter().map(VfsPath::as_str).collect();
+    let name = |t: u32| names[t as usize];
+    // The first layer stays the base texture.
+    assert_eq!(data.base_texture.map(name), Some("layer10.tex"));
+    let look = data.layered.as_ref().unwrap();
+    assert_eq!(name(look.mask), "mask.tex");
+    assert_eq!(look.mask_uv, [1.0, 1.0, 0.0, 0.0]);
+    let first = look.layers[0].unwrap();
+    assert_eq!(first.uv, [30.0, 20.0, 0.0, 0.25]);
+    assert_eq!(
+        first.colour,
+        [
+            0x6E as f32 / 255.0,
+            0x6E as f32 / 255.0,
+            0x45 as f32 / 255.0,
+            1.0
+        ]
+    );
+    assert_eq!(look.layers.iter().flatten().count(), 4);
+    assert!(look.layers[4].is_none());
+    assert_eq!(look.shades[0].map(|s| name(s.texture)), Some("stain.tex"));
+    assert_eq!(look.shades[0].unwrap().uv, [2.0, 2.0, 0.0, 0.0]);
+    assert!(look.shades[1].is_none());
+    assert!(look.animation.is_none());
+    // The same config again is the same scene material.
+    assert_eq!(loader.material(Some(&material)).0, id);
+    // Modifiers on a drawn layer's and the shade's tiling run; one on the empty fifth layer is left out.
+    let line = |target: &str| ss2_format_mtr::Modifier {
+        class: "CFloatGraphShaderModifier".into(),
+        value: None,
+        target: target.into(),
+        source: String::new(),
+        period: Some(5.0),
+        gradient: Vec::new(),
+        graph: Some(ss2_format_mtr::Graph {
+            kind: ss2_format_mtr::GraphKind::Linear { frequency: 1.0 },
+            stretch: [1.0, 1.0],
+            points: vec![[0.0, 0.0], [1.0, -1.0]],
+        }),
+    };
+    let mut moving = terrain_material();
+    moving.configs[0].modifiers = vec![
+        line("2 layer offset V"),
+        line("5 layer offset U"),
+        line("1 shade offset U"),
+    ];
+    let (id, _) = loader.material(Some(&moving));
+    let look = loader.materials[id as usize].layered.as_ref().unwrap();
+    let targets: Vec<LayeredTarget> = look
+        .animation
+        .as_ref()
+        .unwrap()
+        .tracks
+        .iter()
+        .map(|t| t.target)
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            LayeredTarget {
+                texture: 1,
+                value: 3
+            },
+            LayeredTarget {
+                texture: 5,
+                value: 2
+            }
+        ]
+    );
+}
+
+#[test]
+fn a_water_material_becomes_water() {
+    use ss2_format_mtr::{ShaderClass, ShaderConfig};
+    let vfs = MemoryVfs::new();
+    let mut loader = Loader {
+        vfs: &vfs,
+        skipped: Vec::new(),
+        materials: Vec::new(),
+        material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
+        texture_paths: Vec::new(),
+        texture_ids: BTreeMap::new(),
+        mtr_cache: BTreeMap::new(),
+        skeleton_cache: BTreeMap::new(),
+        anim_cache: BTreeMap::new(),
+        report: LightmapReport::default(),
+    };
+    let tex = |path: &str| Param::Texture(TextureRef::External(path.into()));
+    let config = |shader, class: &str, params| ShaderConfig {
+        shader,
+        platform_mask: 0xFFFF_FFFF,
+        args_class: class.into(),
+        common: Vec::new(),
+        params,
+        modifiers: Vec::new(),
+    };
+    // A preset's refraction config comes first; the water config is the look, the refraction drawn under it.
+    let material = Material {
+        id: 4,
+        configs: vec![
+            config(
+                ShaderClass::Refraction,
+                "CRefractionShaderArgs",
+                vec![(11, tex("Bend.tex")), (12, Param::UvMap(4))],
+            ),
+            config(
+                ShaderClass::Water,
+                "CWaterShaderArgs",
+                vec![
+                    (1, Param::Color(0x9BA2_C193)),
+                    (2, tex("Shine.tex")),
+                    (3, Param::Float(0.2)),
+                    (10, tex("RiverMask.tex")),
+                    (11, Param::UvMap(3)),
+                    (20, tex("Ripples.tex")),
+                    (21, Param::UvMap(4)),
+                    (22, Param::Float(2.0)),
+                    (23, Param::Float(2.0)),
+                    (6, Param::Float(1000.0)),
+                    (7, Param::Float(1.0)),
+                    (8, Param::Float(0.95)),
+                    (28, Param::Float(0.8)),
+                    (30, Param::Float(0.15)),
+                    (31, Param::Float(1.0)),
+                    (42, Param::Float(30.0)),
+                ],
+            ),
+        ],
+        physical: ss2_format_mtr::PhysicalMaterial::None,
+    };
+    // `1_2_ApproachingVillage`'s river: its first wave travels, its bump map scrolls; a target the water has not is
+    // left out.
+    let ramp = |target: &str, period: f32, to: f32| ss2_format_mtr::Modifier {
+        class: "CFloatGraphShaderModifier".into(),
+        value: None,
+        target: target.into(),
+        source: String::new(),
+        period: Some(period),
+        gradient: Vec::new(),
+        graph: Some(ss2_format_mtr::Graph {
+            kind: ss2_format_mtr::GraphKind::Ramp,
+            stretch: [1.0, 1.0],
+            points: vec![[0.0, 0.0], [1.0, to]],
+        }),
+    };
+    let mut material = material;
+    material.configs[1].modifiers = vec![
+        ramp("1 wave offset", 5.0, 1.0),
+        ramp("bump offset V", 30.0, -1.0),
+        ramp("fade start", 1.0, 1.0),
+    ];
+    let (id, uv_map) = loader.material(Some(&material));
+    assert_eq!(uv_map, Some(4));
+    assert_eq!(mask_uv_map(&material), Some(3));
+    let data = &loader.materials[id as usize];
+    let names: Vec<&str> = loader.texture_paths.iter().map(VfsPath::as_str).collect();
+    let name = |t: u32| names[t as usize];
+    let look = data.water.as_ref().unwrap();
+    assert!(data.layered.is_none());
+    assert_eq!(name(look.reflection), "shine.tex");
+    assert_eq!(look.mask.map(|m| name(m.texture)), Some("rivermask.tex"));
+    let bump = look.bump.unwrap();
+    assert_eq!(name(bump.texture), "ripples.tex");
+    assert_eq!(bump.uv, [2.0, 2.0, 0.0, 0.0]);
+    assert_eq!(
+        look.colour,
+        [
+            0xA2 as f32 / 255.0,
+            0xC1 as f32 / 255.0,
+            0x93 as f32 / 255.0,
+            0x9B as f32 / 255.0
+        ]
+    );
+    assert_eq!(look.fresnel, 0.2);
+    // T04-078: the refraction config is read too, drawn under the surface.
+    let refraction = data.refraction.as_ref().unwrap();
+    assert_eq!(refraction.bump.map(|b| name(b.texture)), Some("bend.tex"));
+    assert_eq!(data.textures().count(), 4);
+    assert_eq!(
+        (
+            look.flatness,
+            look.wave_strength,
+            look.ripple,
+            look.scattering
+        ),
+        (1000.0, 1.0, 0.95, 0.8)
+    );
+    assert_eq!(look.waves[0], [0.15, 1.0, 0.0, 0.0]);
+    assert_eq!(look.waves[1], [0.0, 1.0, 30.0, 0.0]);
+    let tracks = &look.animation.as_ref().unwrap().tracks;
+    let targets: Vec<WaterTarget> = tracks.iter().map(|t| t.target).collect();
+    assert_eq!(
+        targets,
+        [
+            WaterTarget::Wave { wave: 0, value: 3 },
+            WaterTarget::BumpOffset { axis: 1 }
+        ]
+    );
+    assert_eq!(tracks[1].period, 30.0);
+}
+
+#[test]
+fn the_water_and_terrain_argument_names_are_read() {
+    assert_eq!(
+        water_target("4 wave direction"),
+        Some(WaterTarget::Wave { wave: 3, value: 2 })
+    );
+    assert_eq!(
+        water_target("bump stretch U"),
+        Some(WaterTarget::BumpStretch { axis: 0 })
+    );
+    assert_eq!(water_target("5 wave offset"), None);
+    assert_eq!(water_target("bump ofset V"), None, "a misspelt name");
+    assert_eq!(
+        layered_target("2 layer offset V"),
+        Some(LayeredTarget {
+            texture: 1,
+            value: 3
+        })
+    );
+    assert_eq!(
+        layered_target("1 shade stretch U"),
+        Some(LayeredTarget {
+            texture: 5,
+            value: 0
+        })
+    );
+    assert_eq!(layered_target("6 layer offset U"), None);
+    assert_eq!(layered_target("1 layer rotation"), None);
+    assert_eq!(layered_target("1 offset V"), None);
+}
+
+#[test]
+fn append_uv_stream_takes_the_named_map() {
+    use ss2_format_bmf::MaterialRef;
+    let surface = Surface {
+        indices: vec![0, 1, 2],
+        positions: vec![[0.0; 3]; 3],
+        normals: vec![[0.0, 1.0, 0.0]; 3],
+        tangents: None,
+        uv_sets: vec![
+            vec![[0.5, 0.5]; 3],
+            vec![[2.0, f32::NAN], [3.0, 1.0], [4.0, 1.0]],
+        ],
+        uv_map_ids: vec![3, 4],
+        bone_weights: None,
+        bone_indices: None,
+        bone_palette: Vec::new(),
+        material: MaterialRef::None,
+        name: String::new(),
+        master: None,
+    };
+    let mut uvs = Vec::new();
+    append_uv_stream(&mut uvs, &surface, Some(4));
+    assert_eq!(uvs, [[0.0, 0.0], [3.0, 1.0], [4.0, 1.0]]);
+    // An unknown map takes the first stream.
+    append_uv_stream(&mut uvs, &surface, Some(7));
+    assert_eq!(&uvs[3..], &[[0.5, 0.5]; 3]);
+}
+
+/// A shade config like the zap gun's nozzle (T04-067): full bright, a gradient on its constant colour, a mapped base
+/// texture, three shade textures (one on another UV map) and an additive blend.
+#[test]
+fn a_shade_material_carries_its_own_look() {
+    use ss2_format_mtr::{Modifier, ShaderClass, ShaderConfig};
+    use ss2_render_api::particles::ParticleBlend;
+    let vfs = MemoryVfs::new();
+    let mut loader = Loader {
+        vfs: &vfs,
+        skipped: Vec::new(),
+        materials: Vec::new(),
+        material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
+        texture_paths: Vec::new(),
+        texture_ids: BTreeMap::new(),
+        mtr_cache: BTreeMap::new(),
+        skeleton_cache: BTreeMap::new(),
+        anim_cache: BTreeMap::new(),
+        report: LightmapReport::default(),
+    };
+    let tex = |path: &str| Param::Texture(TextureRef::External(path.into()));
+    let mut params = vec![
+        (1, Param::Color(0xFF8C_8C8C)),
+        (6, Param::Color(0x00FF_FFFF)),
+        (10, tex("Logo.tex")),
+        (11, Param::UvMap(3)),
+        (12, Param::Float(2.0)),
+        (13, Param::Float(2.0)),
+        (14, Param::Float(0.5)),
+        (15, Param::Float(0.25)),
+        (17, Param::Float(0.0)),
+    ];
+    for (group, map) in [(20, 3), (30, 5), (40, 3)] {
+        params.extend([
+            (group, tex(&format!("Noise{group}.tex"))),
+            (group + 1, Param::UvMap(map)),
+            (group + 2, Param::Float(0.5)),
+            (group + 3, Param::Float(0.5)),
+            (group + 4, Param::Float(0.1)),
+            (group + 5, Param::Float(0.0)),
+        ]);
+    }
+    let material = Material {
+        id: 4,
+        configs: vec![ShaderConfig {
+            shader: ShaderClass::Shade,
+            platform_mask: 3,
+            args_class: "CShadeShaderArgs".into(),
+            common: vec![(1, Param::BlendType(503)), (8, Param::Bool(true))],
+            params,
+            modifiers: vec![Modifier {
+                class: "CGradientShaderModifier".into(),
+                value: None,
+                target: "constant color".into(),
+                source: String::new(),
+                period: Some(0.3),
+                gradient: vec![(0.0, 0xFFDE_8110), (1.0, 0xFF00_0000)],
+                graph: None,
+            }]
+            .into_iter()
+            .chain(
+                ["1 offset V", "3 offset U", "diffuse offset V"].map(|target| Modifier {
+                    class: "CFloatGraphShaderModifier".into(),
+                    value: None,
+                    target: target.into(),
+                    source: String::new(),
+                    period: Some(2.0),
+                    gradient: Vec::new(),
+                    graph: Some(ss2_format_mtr::Graph {
+                        kind: ss2_format_mtr::GraphKind::Ramp,
+                        stretch: [1.0, 1.0],
+                        points: vec![[0.0, 0.0], [1.0, -1.0]],
+                    }),
+                }),
+            )
+            .collect(),
+        }],
+        physical: ss2_format_mtr::PhysicalMaterial::None,
+    };
+    let (id, uv_map) = loader.material(Some(&material));
+    assert_eq!(uv_map, Some(3));
+    let data = &loader.materials[id as usize];
+    assert_eq!(data.alpha, AlphaMode::Blend);
+    let look = data.shade.as_ref().expect("a shade look");
+    assert!(look.full_bright);
+    assert_eq!(look.blend, ParticleBlend::Additive);
+    // The gradient's first colour, not the stored one.
+    assert_eq!(look.colour[0], 0xDE as f32 / 255.0);
+    assert_eq!(look.colour[2], 0x10 as f32 / 255.0);
+    assert_eq!(look.base_uv, [2.0, 0.0, 0.5, 0.0, 2.0, 0.25]);
+    let names: Vec<&str> = loader.texture_paths.iter().map(VfsPath::as_str).collect();
+    let shades: Vec<&str> = look
+        .shades
+        .iter()
+        .flatten()
+        .map(|l| names[l.texture as usize])
+        .collect();
+    // The group on UV map 5 is left out; no add colour, so no add texture.
+    assert_eq!(shades, ["noise20.tex", "noise40.tex"]);
+    assert_eq!(look.shades[0].unwrap().uv, [0.5, 0.5, 0.1, 0.0]);
+    assert!(look.add.is_none());
+    // The gradient pulses the colour, the graphs move the textures their names say (`.20` the first shade texture,
+    // `.40` the third); a name the shade class does not have moves nothing.
+    use ss2_render_api::material_animation::{ShadeLayer, ShadeTarget};
+    let animation = look.animation.as_ref().expect("the modifiers animate it");
+    let targets: Vec<ShadeTarget> = animation.tracks.iter().map(|t| t.target).collect();
+    assert_eq!(
+        targets,
+        [
+            ShadeTarget::Colour,
+            ShadeTarget::Offset {
+                layer: ShadeLayer::Shade(0),
+                axis: 1
+            },
+            ShadeTarget::Offset {
+                layer: ShadeLayer::Shade(2),
+                axis: 0
+            },
+        ]
+    );
+    assert_eq!(animation.base, ([2.0, 2.0], [0.5, 0.25], 0.0));
+}
+
+#[test]
+fn a_shade_mapping_turns_about_the_texture_s_centre() {
+    use ss2_render_api::scene_data::ShadeMaterial;
+    let at = |m: [f32; 6], u: f32, v: f32| (m[0] * u + m[1] * v + m[2], m[3] * u + m[4] * v + m[5]);
+    assert_eq!(
+        ShadeMaterial::mapping([1.0, 1.0], [0.0, 0.0], 0.0),
+        ShadeMaterial::IDENTITY_UV
+    );
+    let turned = ShadeMaterial::mapping([1.0, 1.0], [0.0, 0.0], 90.0);
+    let (u, v) = at(turned, 0.5, 0.5);
+    assert!((u - 0.5).abs() < 1e-6 && (v - 0.5).abs() < 1e-6);
+    let (u, v) = at(turned, 1.0, 0.5);
+    assert!((u - 0.5).abs() < 1e-6 && (v - 1.0).abs() < 1e-6, "{u} {v}");
 }

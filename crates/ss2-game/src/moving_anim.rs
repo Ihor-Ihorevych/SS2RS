@@ -1,0 +1,412 @@
+//! Which animation a character shows for how it moves (`docs/re/puppet-moving-anim.md`).
+//!
+//! The model's **moving-animation scheme** lists animations by pose, moving direction, speed class
+//! and a few states of the character. The movement step names the direction (the walk seen from the
+//! body: forward, backward, left, right; or the turn of a standing puppet) and the speed, the
+//! chooser takes the best record of the scheme and its bases, and the clip is played at the speed
+//! it moves over the ground: `speed / nominal / stretch` for a record that gives a nominal speed.
+//!
+//! The clock is kept here, in seconds of the clip, so a rebuild of the renderer's draws does not
+//! restart a walk and the frame rate does not change it.
+//!
+//! **Not done:** the upper-body override list, and the tool tags (only two walks of the
+//! neanderthal ask for one, so no tool is named to the chooser by the caller).
+
+use ss2_core::math::Vec3;
+use ss2_format_mat::{MOVING_ANY, MovingAnimation, MovingAnimationScheme, PoseTransition};
+
+use crate::facing::{heading_of, wrap};
+use crate::model_clips::{ModelClips, pick};
+
+/// `MovingAnimationPose`.
+pub mod pose {
+    /// Standing.
+    pub const STAND: i32 = 0;
+    /// Swimming.
+    pub const SWIM: i32 = 3;
+    /// Flying.
+    pub const FLY: i32 = 4;
+    /// Knocked out.
+    pub const KNOCKED_OUT: i32 = 7;
+    /// Dead (the pose a few bosses name instead of knocked out).
+    pub const DEATH: i32 = 10;
+}
+
+/// `MovingAnimationDirection`.
+pub mod direction {
+    /// Forward.
+    pub const FORWARD: i32 = 0;
+    /// Backward.
+    pub const BACKWARD: i32 = 1;
+    /// Left.
+    pub const LEFT: i32 = 2;
+    /// Right.
+    pub const RIGHT: i32 = 3;
+    /// Turning left on the spot.
+    pub const TURN_LEFT: i32 = 4;
+    /// Turning right on the spot.
+    pub const TURN_RIGHT: i32 = 5;
+    /// Up.
+    pub const UP: i32 = 6;
+    /// Down.
+    pub const DOWN: i32 = 7;
+    /// Not moving.
+    pub const NOT_MOVING: i32 = 8;
+}
+
+/// `MovingAnimationSpeed`.
+pub mod speed {
+    /// Running.
+    pub const FAST: i32 = 0;
+    /// Walking.
+    pub const SLOW: i32 = 1;
+    /// Standing still.
+    pub const IDLE: i32 = 2;
+}
+
+/// The walking speed limit of an environment record that gives none, metres per second.
+pub const DEFAULT_SLOW_LIMIT: f32 = 2.5;
+/// A speed change below this keeps the speed class and the playing rate, metres per second.
+pub const SPEED_HYSTERESIS: f32 = 0.25;
+/// A standing body turning faster than this shows its turn, radians per second (the original asks
+/// for 0.001 rad in one of its steps).
+pub const TURNING_RATE: f32 = 0.02;
+
+/// The shield selector's own wildcard.
+const ANY_SHIELD: i32 = -1;
+
+/// What the chooser is asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selector {
+    /// [`pose`].
+    pub pose: i32,
+    /// [`direction`].
+    pub direction: i32,
+    /// [`speed`].
+    pub speed: i32,
+    /// 1 with a foe, else 0.
+    pub readiness: i32,
+    /// `CharacterShieldStatus`.
+    pub shield: i32,
+    /// `CharacterEmotion`.
+    pub emotion: i32,
+    /// The identifiers of the tools held.
+    pub tools: Vec<String>,
+}
+
+/// 2 for the same value, 1 for the record's wildcard, 0 otherwise.
+fn level(record: i32, wanted: i32, wild: i32) -> u32 {
+    if record == wanted {
+        2
+    } else if record == wild {
+        1
+    } else {
+        0
+    }
+}
+
+/// How well a record's tools fit the ones held; `None` when it asks for one that is not.
+fn tool_score(record: &[String], held: &[String]) -> Option<u32> {
+    let (mut score, mut any) = (0, 0);
+    for tool in record {
+        if held.contains(tool) {
+            score += 3;
+        } else if tool == "<Any>" && any < held.len() {
+            any += 1;
+            score += 2;
+        } else {
+            return None;
+        }
+    }
+    Some(score)
+}
+
+/// The animation of a standing or moving character: the greatest record by pose, direction, speed,
+/// tools, readiness, shield and emotion; the first one of equals, the model's own scheme first.
+#[must_use]
+pub fn choose<'a>(
+    chain: &'a [MovingAnimationScheme],
+    wanted: &Selector,
+) -> Option<&'a MovingAnimation> {
+    let mut best: Option<([u32; 7], &MovingAnimation)> = None;
+    for record in chain.iter().flat_map(|s| &s.animations) {
+        let Some(tools) = tool_score(&record.tools, &wanted.tools) else {
+            continue;
+        };
+        let key = [
+            level(record.pose, wanted.pose, MOVING_ANY),
+            level(record.direction, wanted.direction, MOVING_ANY),
+            level(record.speed, wanted.speed, MOVING_ANY),
+            tools,
+            level(record.readiness, wanted.readiness, MOVING_ANY),
+            level(record.shield, wanted.shield, ANY_SHIELD),
+            level(record.emotion, wanted.emotion, MOVING_ANY),
+        ];
+        if best.is_none_or(|(k, _)| key > k) {
+            best = Some((key, record));
+        }
+    }
+    best.map(|(_, r)| r)
+}
+
+/// The transition from `wanted.pose` into pose `to`: only records whose every selector fits; the
+/// most exact one, the later of equals.
+#[must_use]
+pub fn choose_transition<'a>(
+    chain: &'a [MovingAnimationScheme],
+    wanted: &Selector,
+    to: i32,
+) -> Option<&'a PoseTransition> {
+    let mut best: Option<([u32; 8], &PoseTransition)> = None;
+    for record in chain.iter().flat_map(|s| &s.transitions) {
+        let levels = [
+            level(record.to, to, MOVING_ANY),
+            level(record.from, wanted.pose, MOVING_ANY),
+            level(record.direction, wanted.direction, MOVING_ANY),
+            level(record.speed, wanted.speed, MOVING_ANY),
+            level(record.readiness, wanted.readiness, MOVING_ANY),
+            level(record.shield, wanted.shield, ANY_SHIELD),
+            level(record.emotion, wanted.emotion, MOVING_ANY),
+        ];
+        let Some(tools) = tool_score(&record.tools, &wanted.tools) else {
+            continue;
+        };
+        if levels.contains(&0) {
+            continue;
+        }
+        let [to, from, dir, spd, ready, shield, emotion] = levels;
+        let key = [to, from, dir, spd, tools, ready, shield, emotion];
+        if best.is_none_or(|(k, _)| key >= k) {
+            best = Some((key, record));
+        }
+    }
+    best.map(|(_, r)| r)
+}
+
+/// The speed class of `speed` metres per second.
+#[must_use]
+pub fn speed_class(speed: f32, slow_limit: f32) -> i32 {
+    if speed <= 0.0 {
+        speed::IDLE
+    } else if speed < slow_limit {
+        speed::SLOW
+    } else {
+        speed::FAST
+    }
+}
+
+/// The direction of a walk in `quadrant` of the body ([`crate::facing::quadrant`] of the walk's
+/// heading seen from the body's).
+#[must_use]
+pub fn walking_direction(quadrant: i8) -> i32 {
+    match quadrant {
+        0 => direction::FORWARD,
+        1 => direction::LEFT,
+        -1 => direction::RIGHT,
+        _ => direction::BACKWARD,
+    }
+}
+
+/// The direction of a puppet that does not walk and turns at `rate` radians per second (positive
+/// to the left).
+#[must_use]
+pub fn standing_direction(rate: f32) -> i32 {
+    if rate > TURNING_RATE {
+        direction::TURN_LEFT
+    } else if rate < -TURNING_RATE {
+        direction::TURN_RIGHT
+    } else {
+        direction::NOT_MOVING
+    }
+}
+
+/// Below this a push does not say which way a body falls, metres per second (or any unit).
+const MIN_FALL_PUSH: f32 = 0.01;
+/// A push this far above or below level falls up or down, radians (70 degrees).
+const FALL_PITCH: f32 = 1.221_730_5;
+/// A push within this of the body's heading falls forward, radians (30 degrees).
+const FALL_FORWARD: f32 = std::f32::consts::FRAC_PI_6;
+/// A push beyond this from the body's heading falls backward, radians (150 degrees).
+const FALL_BACKWARD: f32 = 2.617_994;
+
+/// The way a body falls under `push`, seen from a body that faces the heading `yaw`
+/// ([`crate::facing::heading_of`]): the direction of its knock-out or death animation.
+#[must_use]
+pub fn fall_direction(push: Vec3, yaw: f32) -> i32 {
+    let length = push.length();
+    if !length.is_finite() || length < MIN_FALL_PUSH {
+        return direction::FORWARD;
+    }
+    let pitch = (push.y / length).clamp(-1.0, 1.0).asin();
+    if pitch >= FALL_PITCH {
+        return direction::UP;
+    }
+    if pitch <= -FALL_PITCH {
+        return direction::DOWN;
+    }
+    let heading = wrap(heading_of(push) - yaw);
+    if heading.abs() < FALL_FORWARD {
+        direction::FORWARD
+    } else if heading.abs() > FALL_BACKWARD {
+        direction::BACKWARD
+    } else if heading > 0.0 {
+        direction::LEFT
+    } else {
+        direction::RIGHT
+    }
+}
+
+/// The clip of a puppet that falls dead and its length: the transition of its scheme from
+/// `wanted.pose` into the knocked out pose, else into the dead one. `seed` picks among the
+/// alternatives of a term. `None` for a model that has none.
+#[must_use]
+pub fn death_clip(clips: &ModelClips, wanted: &Selector, seed: u64) -> Option<(String, f32)> {
+    let chain = clips.moving_schemes();
+    let record = choose_transition(chain, wanted, pose::KNOCKED_OUT)
+        .or_else(|| choose_transition(chain, wanted, pose::DEATH))?;
+    let resolved = clips.resolve(&record.animation);
+    let alternative = pick(&resolved.alternatives, || unit_of(seed))?;
+    Some((alternative.clip.clone(), alternative.seconds?))
+}
+
+/// The clip playing for the movement, and where in it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Playing {
+    /// The identifier the scheme gave.
+    id: String,
+    /// The model's clip.
+    pub clip: String,
+    /// Its length, seconds.
+    seconds: f32,
+    reverse: bool,
+    nominal: f32,
+    /// Clip seconds per second.
+    pub rate: f32,
+    phase: f32,
+}
+
+impl Playing {
+    /// How far into the clip to pose it, seconds.
+    #[must_use]
+    pub fn time(&self) -> f32 {
+        if self.reverse {
+            (self.seconds - self.phase).max(0.0)
+        } else {
+            self.phase
+        }
+    }
+}
+
+/// One step's movement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Step {
+    /// The speed over the ground the puppet wants, metres per second; 0 when it does not move.
+    pub speed: f32,
+    /// The walking speed limit of its environment record.
+    pub slow_limit: f32,
+    /// The puppet's size.
+    pub stretch: f32,
+    /// The step, seconds.
+    pub dt: f32,
+}
+
+/// What one puppet's movement animation keeps between steps.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Locomotion {
+    class: Option<i32>,
+    /// The speed the class and the rate were last set at.
+    speed: f32,
+    playing: Option<Playing>,
+    changes: u32,
+}
+
+impl Locomotion {
+    /// What is playing, `None` for a model without a moving scheme (or without the clip).
+    #[must_use]
+    pub fn playing(&self) -> Option<&Playing> {
+        self.playing.as_ref()
+    }
+
+    /// The speed class of the last step ([`speed`]).
+    #[must_use]
+    pub fn class(&self) -> i32 {
+        self.class.unwrap_or(speed::IDLE)
+    }
+
+    /// How many times another clip was started: tells draws of the same clip apart and picks the
+    /// alternative of a term.
+    #[must_use]
+    pub fn changes(&self) -> u32 {
+        self.changes
+    }
+
+    /// One step: choose the animation for `wanted` (its speed class is set here) and move the
+    /// clip on. `seed` picks among the alternatives of a term.
+    pub fn update(&mut self, clips: &ModelClips, mut wanted: Selector, step: Step, seed: u64) {
+        let moved = (step.speed - self.speed).abs();
+        let mut class = speed_class(step.speed, step.slow_limit);
+        if let Some(old) = self.class
+            && old != class
+            && moved < SPEED_HYSTERESIS
+        {
+            class = old;
+        }
+        wanted.speed = class;
+        let Some(record) = choose(clips.moving_schemes(), &wanted) else {
+            self.playing = None;
+            return;
+        };
+        let rate = if record.nominal > 0.0 && step.speed > 0.0 && step.stretch > 0.0 {
+            step.speed / record.nominal / step.stretch
+        } else {
+            1.0
+        };
+        let same = self
+            .playing
+            .as_ref()
+            .is_some_and(|p| p.id == record.animation && p.reverse == record.reverse);
+        if same {
+            if let Some(p) = &mut self.playing {
+                if p.nominal != record.nominal || moved >= SPEED_HYSTERESIS {
+                    p.nominal = record.nominal;
+                    p.rate = rate;
+                    self.speed = step.speed;
+                }
+                p.phase = (p.phase + step.dt * p.rate).rem_euclid(p.seconds);
+            }
+        } else {
+            let roll = seed.wrapping_add(u64::from(self.changes));
+            let alternative = if record.term {
+                let resolved = clips.resolve(&record.animation);
+                pick(&resolved.alternatives, || unit_of(roll)).cloned()
+            } else {
+                Some(clips.resolve_plain(&record.animation))
+            };
+            self.changes = self.changes.wrapping_add(1);
+            self.speed = step.speed;
+            self.playing = alternative.and_then(|a| {
+                let seconds = a.seconds.filter(|s| *s > 0.0)?;
+                Some(Playing {
+                    id: record.animation.clone(),
+                    clip: a.clip,
+                    seconds,
+                    reverse: record.reverse,
+                    nominal: record.nominal,
+                    rate,
+                    phase: 0.0,
+                })
+            });
+        }
+        self.class = Some(class);
+    }
+}
+
+/// A number in `0..1` from `n` (the cosmetic pick of an idle variant).
+fn unit_of(n: u64) -> f32 {
+    let x = n.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    ((x >> 40) as f32) / 16_777_216.0
+}
+
+#[cfg(test)]
+#[path = "moving_anim_tests.rs"]
+mod tests;

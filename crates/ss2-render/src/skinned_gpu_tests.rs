@@ -109,6 +109,7 @@ fn draw(mesh: SkinnedMeshHandle, palette: Vec<Mat4>) -> SkinnedDraw {
         // Generous: these tests are not about culling (T04-048), so the bar must never be culled by it.
         bounds: Aabb::new(Vec3::splat(-10.0), Vec3::splat(10.0)),
         lightmap: None,
+        shade: None,
     }
 }
 
@@ -195,6 +196,7 @@ fn the_bind_pose_matches_the_static_path() {
         alpha_cutoff: None,
         instances: vec![transform],
         lightmap: None,
+        shade: None,
     }])
     .unwrap();
     let static_img = r
@@ -238,10 +240,10 @@ fn a_lit_skinned_draw_in_the_bind_pose_matches_the_static_path() {
         return;
     };
     // Every vertex samples the same texel: a uniform lightmap is enough to show the skinned path reads it at all,
-    // and a white tint with no base texture makes the drawn colour exactly the lightmap's.
+    // and a white tint with no base texture makes the drawn colour exactly twice the lightmap's (RFC 0013 amendment 18).
     let lightmap_uvs = vec![[0.5, 0.5]; bar().0.len()];
     let lightmap = r
-        .create_texture(&TextureData::solid([0, 200, 0, 255]))
+        .create_texture(&TextureData::solid([0, 100, 0, 255]))
         .unwrap();
     let transform =
         Mat4::from_rotation_translation(Quat::from_rotation_y(0.4), Vec3::new(0.2, 0.1, DEPTH));
@@ -269,6 +271,7 @@ fn a_lit_skinned_draw_in_the_bind_pose_matches_the_static_path() {
         alpha_cutoff: None,
         instances: vec![transform],
         lightmap: Some(lightmap),
+        shade: None,
     }])
     .unwrap();
     let static_img = r

@@ -188,9 +188,10 @@ impl BeamTick {
     }
 }
 
-fn target_of(targets: &[&mut dyn DamageTarget], collider: Option<ColliderId>) -> Option<usize> {
-    let collider = collider?;
-    targets.iter().position(|t| t.collider_id() == collider)
+fn target_of(targets: &[&mut dyn DamageTarget], hit: &Hit) -> Option<usize> {
+    targets
+        .iter()
+        .position(|t| crate::projectile::met(&**t, hit))
 }
 
 /// How far the beam reaches (module docs): `range`, or less where the first thing it does not go
@@ -206,7 +207,7 @@ fn beam_length(
     world.raycast_all(ray, range, &ignore_collider(owner_exclude), &mut hits);
     let mut through: Vec<usize> = Vec::new();
     for hit in &hits {
-        match target_of(targets, hit.collider) {
+        match target_of(targets, hit) {
             Some(t) if !targets[t].stops_beam() => {
                 if !through.contains(&t) {
                     through.push(t);
@@ -255,7 +256,7 @@ fn along_the_beam(
             &mut hits,
         );
         for hit in &hits {
-            let thing = match (target_of(targets, hit.collider), hit.collider) {
+            let thing = match (target_of(targets, hit), hit.collider) {
                 (Some(t), _) => Thing::Target(t),
                 (None, Some(c)) => Thing::Other(c),
                 (None, None) => Thing::Static,

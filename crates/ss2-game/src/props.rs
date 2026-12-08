@@ -63,10 +63,27 @@ pub const NON_PLAYER_MULTIPLIER: f32 = 6.0;
 /// What the model's first configuration for the PC says about a break.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Custom {
+    /// The damage dealt around the model when it breaks (`mdcd_slRangeDamage`).
+    pub range: Option<RangeDamage>,
     /// `mdcd_slHealth`: the sum of damage above which the prop breaks (-1: any hit).
     pub health: i32,
     /// `mdcd_mbtBodyType` (`ModelBodyType` 0 to 6): which damage types the body shrugs off.
     pub body_type: u32,
+}
+
+/// The damage a breaking model deals around itself (`mdcd_slRangeDamage` and its companions).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RangeDamage {
+    /// The damage at the middle (`mdcd_slRangeDamage`).
+    pub damage: f32,
+    /// Full damage up to here, metres (`mdcd_fDamageHotSpot`).
+    pub hot_spot: f32,
+    /// No damage from here on, metres (`mdcd_fDamageFalloff`).
+    pub falloff: f32,
+    /// `mdcd_fForceImpulse`.
+    pub impulse: f32,
+    /// `mdcd_fForceImpulseUpRatio`.
+    pub up_ratio: f32,
 }
 
 /// Where a break leads.
@@ -167,6 +184,7 @@ pub fn read_model(bytes: &[u8]) -> Option<ModelDestruction> {
         .and_then(Value::as_ref_id)
         .and_then(|id| struct_of(&decoded, id))
         .map(|c| Custom {
+            range: range_damage(&decoded, c),
             health: member(&decoded, c, "CModelDestructionCustomData", "mdcd_slHealth")
                 .and_then(Value::as_i64)
                 .map_or(-1, |v| v as i32),
@@ -195,11 +213,83 @@ pub fn read_model(bytes: &[u8]) -> Option<ModelDestruction> {
     Some(out)
 }
 
+/// The damage around a breaking model of the custom data `c`; `None` when it deals none.
+fn range_damage(decoded: &Decoded, c: &Struct) -> Option<RangeDamage> {
+    let value = |name: &str| member(decoded, c, "CModelDestructionCustomData", name);
+    let read = |name: &str| {
+        value(name)
+            .and_then(Value::as_f64)
+            .map(|v| v as f32)
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0)
+    };
+    // A whole number in the file (`SLONG`), unlike its companions.
+    let damage = value("mdcd_slRangeDamage")
+        .and_then(Value::as_i64)
+        .unwrap_or(0) as f32;
+    (damage > 0.0).then(|| RangeDamage {
+        damage,
+        hot_spot: read("mdcd_fDamageHotSpot"),
+        falloff: read("mdcd_fDamageFalloff"),
+        impulse: read("mdcd_fForceImpulse"),
+        up_ratio: read("mdcd_fForceImpulseUpRatio"),
+    })
+}
+
 /// Read the model at `path` through `vfs`.
 #[must_use]
 pub fn read_path(vfs: &dyn Vfs, path: &str) -> Option<ModelDestruction> {
     let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
     read_model(&bytes)
+}
+
+/// One model of a [`destruction_chain`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct PhaseData {
+    /// The model's file.
+    pub model: String,
+    /// Its health and body type; `None`: it cannot be hurt.
+    pub custom: Option<Custom>,
+    /// It has a destruction configuration: a break takes it on (to the next model of the chain,
+    /// or away).
+    pub breaks: bool,
+}
+
+/// The longest chain followed (the retail chains are a handful of models).
+const CHAIN_LIMIT: usize = 16;
+
+/// The models the model at `path` goes through as it breaks, its own first: each one's
+/// substitute after it, until a model cannot break or names none. Empty when `path` cannot break.
+#[must_use]
+pub fn destruction_chain(vfs: &dyn Vfs, path: &str) -> Vec<PhaseData> {
+    let mut chain: Vec<PhaseData> = Vec::new();
+    let mut next = Some(path.to_string());
+    while let Some(path) = next.take() {
+        let Some(data) = read_path(vfs, &path) else {
+            break;
+        };
+        if chain.is_empty() && !data.breakable {
+            break;
+        }
+        if let Substitute::Model(substitute) = &data.substitute
+            && data.breakable
+            && chain.len() + 1 < CHAIN_LIMIT
+            && !substitute.eq_ignore_ascii_case(&path)
+            && !chain
+                .iter()
+                .any(|p| p.model.eq_ignore_ascii_case(substitute))
+        {
+            next = Some(substitute.clone());
+        }
+        chain.push(PhaseData {
+            model: path,
+            custom: data.custom,
+            // A substitute kept inside the destruction file is not shown yet (T09-160), so such
+            // a model stays as it is.
+            breaks: data.breakable && data.substitute != Substitute::Embedded,
+        });
+    }
+    chain
 }
 
 /// Whether `path` is a model [`ss2_format_mdl`] can read (for a census of what the props name).

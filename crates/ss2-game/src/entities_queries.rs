@@ -143,14 +143,26 @@ impl GameplayWorld {
     ) -> Option<MacroValue> {
         let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
         match name {
+            // T09-195: who took the item. There is one player, so it is the first one.
+            "GetPicker" => {
+                let item = target.entity()?;
+                if self.picked_items.contains(&item) {
+                    Some(MacroValue::Entity(super::player_entity_id(0)))
+                } else {
+                    self.items.contains_key(&item).then_some(MacroValue::Null)
+                }
+            }
             "macGetHealth" => self.script_health(target.entity()?).map(MacroValue::Int),
             "macGetNominalHealth" => self
                 .script_nominal_health(target.entity()?)
                 .map(MacroValue::Int),
+            // T09-020b: the static models that break.
             "IsDestroyed" | "GetLastDamage" | "GetLastDamager"
-                if target.entity().is_some_and(|id| self.is_static_model(id)) =>
+                if target
+                    .entity()
+                    .is_some_and(|id| self.static_breakable(id).is_some()) =>
             {
-                self.static_call(target.entity()?, name)
+                self.scenery_call(target.entity()?, name)
             }
             "IsDestroyed" => {
                 // `CPuppetEntity::IsDestroyed` is "not alive"; a dormant template never lived.
@@ -220,8 +232,9 @@ impl GameplayWorld {
                 for &t in targets {
                     if let Some(p) = self.puppets.get_mut(&t) {
                         p.report_damage = true;
-                    } else if !self.arm_static_report(t) {
+                    } else {
                         self.damage_reports.insert(t);
+                        self.report_static_damage(t);
                     }
                 }
                 Some(ActionOutcome::Done)
@@ -262,7 +275,7 @@ impl GameplayWorld {
         }
     }
 
-    pub(super) fn is_static_model(&self, id: EntityId) -> bool {
+    fn is_static_model(&self, id: EntityId) -> bool {
         let world = self.model.world();
         world
             .class_of(id)
@@ -287,8 +300,8 @@ impl GameplayWorld {
                 p.damaged_pending = false;
                 id
             })
-            .collect::<Vec<_>>();
-        for id in fired.into_iter().chain(self.take_static_damaged()) {
+            .collect();
+        for id in fired.into_iter().chain(self.take_damaged_scenery()) {
             self.triggers.send_after(
                 GameEvent::Named {
                     name: "Damaged".into(),

@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_core::{Error, Result};
 use ss2_render_api::scene_data::{
-    AlphaMode, Bloom, Fog, MaterialData, MeshData, MeshVertex, TexelFormat, TextureData,
+    AlphaMode, Bloom, Fog, MaterialData, MeshData, MeshVertex, SceneLight, TexelFormat, TextureData,
 };
 pub use ss2_render_api::scene_data::{CubeFace, FaceBasis};
 use ss2_render_api::skinning::{BoneTransform, SkeletonData, SkinnedMeshData};
@@ -32,6 +32,9 @@ pub struct ModelPart {
     pub mesh: MeshData,
     /// Index into [`LevelScene::materials`].
     pub material: u32,
+    /// The second texture coordinates of each vertex (as many as the mesh's vertices), for a part whose material is
+    /// layered: the blend mask's (RFC 0013 amendment 15); `None` for the others.
+    pub mask_uvs: Option<Vec<[f32; 2]>>,
 }
 
 /// Triangles that collide, in the model's own space.
@@ -102,6 +105,10 @@ pub struct Instance {
     /// on every placement of a world; procedural geometry has none). It is how the game finds a placement it
     /// moves ([`LevelScene::detach_entities`], roadmap T07-059).
     pub entity: Option<u32>,
+    /// The materials this placement draws its model's parts with, when the values it hands down to them change any
+    /// (RFC 0013 amendment 24, T04-077): an index into [`LevelScene::material_sets`]; `None` draws each part with
+    /// its own [`ModelPart::material`]. See [`LevelScene::part_material`].
+    pub materials: Option<u32>,
 }
 
 /// One drawable piece of an animated model: a skinned mesh with one material (RFC 0013 amendment 8).
@@ -381,7 +388,7 @@ impl SkinnedModelData {
     /// The player a freshly placed instance starts with (module docs, "Animated models"; T04-048): its chosen
     /// [`SkinnedModelData::default_animation`], looping from the scene's start (`0.0`) if the name reads as a
     /// resting loop ([`is_idle_or_default`]), else held at its first frame ([`AnimationPlayer::held`]) until
-    /// something gives the placement a real start — an action should not play itself.
+    /// something gives the placement a real start Ã¢â‚¬â€ an action should not play itself.
     pub fn default_player(&self) -> AnimationPlayer {
         let loops = self
             .animations
@@ -426,6 +433,8 @@ pub struct SkinnedInstance {
     pub lightmap: Option<u32>,
     /// The world entity's serial, with the rules of [`Instance::entity`].
     pub entity: Option<u32>,
+    /// The materials of its model's parts for this placement, with the rules of [`Instance::materials`].
+    pub materials: Option<u32>,
 }
 
 /// A place a player can start.
@@ -450,10 +459,11 @@ pub struct SkyData {
     /// How the cube is turned in the world (the sky entity's placement rotation, applied in full; its position is
     /// never used: the cube is centred on the viewer). `docs/re/environment.md`, T01-409.
     pub rotation: Quat,
-    /// The cube's half-extent (centre to face) in world units: 64 in most levels (`docs/re/environment.md`).
+    /// The cube's half-extent (centre to face) in world units: half the sky entity's size, so 32 in most levels
+    /// (`docs/re/environment.md`, "The cube's extent and the background view", T04-069).
     pub size: f32,
-    /// The viewer's height inside the cube, relative to its centre, in the same units as `size` (the sign is the
-    /// spec's open question: positive puts the viewer above the centre, so the horizon drops).
+    /// The viewer's height inside the cube, relative to its centre, in the same units as `size`: positive puts the
+    /// viewer above the centre, so the horizon drops (the game raises the background viewer by it, T04-069).
     pub viewer_height: f32,
 }
 
@@ -496,6 +506,98 @@ pub struct LevelScene {
     /// everything else never contain them, the app draws them at their live placement and the game collides them
     /// there. Empty as loaded.
     pub movable: MovablePlacements,
+    /// The placements of [`LevelScene::instances`] and [`LevelScene::skinned_instances`] the game can break where they
+    /// stand, with the models they turn into (RFC 0013 amendment 21). Empty as loaded; filled after
+    /// [`LevelScene::detach_entities`], which moves placements.
+    pub breakables: Vec<Breakable>,
+    /// The ground crumbs (grass tufts, pebbles), one field per crumbs entity in the file's list order (RFC 0013
+    /// amendment 14, T04-064). Their models are in [`LevelScene::models`]; nothing collides with them.
+    pub crumbs: Vec<CrumbField>,
+    /// The level's own lights (RFC 0013 amendment 19, T04-073), what the original lights models without a lightmap
+    /// with; in the file's object order.
+    pub lights: Vec<SceneLight>,
+    /// Per-placement material lists (RFC 0013 amendment 24, T04-077): each is one material per part of the models
+    /// whose placements name it ([`Instance::materials`], [`SkinnedInstance::materials`]), as many as the model has
+    /// parts. The original reads a material's arguments from what the placement hands down (its own colours, a
+    /// tree's `LeavesColor`, a terrain's layer colours) before the stored values.
+    pub material_sets: Vec<Vec<u32>>,
+}
+
+/// One field of ground crumbs (RFC 0013 amendment 14): many small copies of a few models scattered over the
+/// ground, each turned about the vertical, stretched and coloured on its own, drawn only near the eye.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CrumbField {
+    /// The draw distance in metres: a crumb farther than this from the eye is not drawn.
+    pub max_distance: f32,
+    /// Over how many metres before `max_distance` a crumb fades out (0: it stops at once).
+    pub fade_length: f32,
+    /// The light the crumbs are lit by; `None` lights them by their colour alone.
+    pub light: Option<CrumbLight>,
+    /// World-space boxes that hold the crumbs, for culling: [`Crumb::tile`] indexes them.
+    pub tiles: Vec<Aabb>,
+    /// The crumbs, sorted by tile, then by model.
+    pub crumbs: Vec<Crumb>,
+}
+
+/// The directional light of a crumb field: what a crumb shows is its texture times its colour times
+/// `ambient + colour * max(0, n . -direction)`, that sum taken in the original's (sRGB-encoded) colour space and
+/// then made linear.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrumbLight {
+    /// The light's RGB as stored, sRGB-encoded, 0 to 1.
+    pub colour: [f32; 3],
+    /// The ambient RGB as stored, sRGB-encoded, 0 to 1.
+    pub ambient: [f32; 3],
+    /// The unit direction the light travels in.
+    pub direction: Vec3,
+}
+
+/// One crumb: a placement of a model of [`LevelScene::models`] (drawn with its parts' materials).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Crumb {
+    /// Index into [`LevelScene::models`].
+    pub model: u32,
+    /// Index into [`CrumbField::tiles`]: the box that holds it.
+    pub tile: u32,
+    /// Where the model's origin stands, world space.
+    pub position: Vec3,
+    /// The turn about the world's vertical axis, radians.
+    pub yaw: f32,
+    /// The uniform stretch.
+    pub scale: f32,
+    /// Linear RGB that multiplies the model's texture.
+    pub colour: [f32; 3],
+}
+
+impl Crumb {
+    /// The crumb's model-to-world matrix: stretch, then turn about +Y, then move.
+    pub fn matrix(&self) -> Mat4 {
+        Mat4::from_scale_rotation_translation(
+            Vec3::splat(self.scale),
+            Quat::from_rotation_y(self.yaw),
+            self.position,
+        )
+    }
+}
+
+/// One placement of a [`LevelScene`] by its place in the list it is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlacementRef {
+    /// [`LevelScene::instances`].
+    Static(usize),
+    /// [`LevelScene::skinned_instances`].
+    Animated(usize),
+}
+
+/// A placement that can break where it stands (RFC 0013 amendment 21): the placement itself is its first phase, and
+/// each later one is a model of [`LevelScene::models`] that stands at the same place instead, once its turn comes.
+/// The scene only says what there is: which phase is shown and collided is the game's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Breakable {
+    /// The placement.
+    pub placement: PlacementRef,
+    /// The models of the phases after the first, in order.
+    pub phases: Vec<u32>,
 }
 
 /// The placements [`LevelScene::detach_entities`] took out of a scene so the game can move them (roadmap T07-059).
@@ -531,7 +633,7 @@ pub struct BloomVolume {
     pub max: Vec3,
     /// How the volume's frame is turned about the world origin.
     pub rotation: Quat,
-    /// Linear RGBA added at the end of the chain (renderable `.3`).
+    /// RGBA as stored (sRGB-encoded, 0 to 1) that the chain's result is multiplied by (renderable `.3`).
     pub colour: [f32; 4],
     /// The edge fade distance (`.2`), at least [`HazeVolume::MIN_FADE_MARGIN`].
     pub fade_margin: f32,
@@ -590,6 +692,46 @@ fn bloom_problem(b: &BloomVolume) -> Option<String> {
         return Some(format!("negative chain numbers {numbers:?}"));
     }
     None
+}
+
+/// Why a crumb field is unusable ([`LevelScene::validate`]), `None` when it is fine.
+fn crumb_problem(f: &CrumbField, models: usize) -> Option<String> {
+    if !(f.max_distance.is_finite() && f.max_distance >= 0.0)
+        || !(f.fade_length.is_finite() && f.fade_length >= 0.0)
+    {
+        return Some(format!(
+            "has draw distance {} and fade {}",
+            f.max_distance, f.fade_length
+        ));
+    }
+    if let Some(l) = &f.light
+        && (!l.direction.is_finite()
+            || (l.direction.length() - 1.0).abs() > 1e-3
+            || l.colour.iter().chain(&l.ambient).any(|c| !c.is_finite()))
+    {
+        return Some(format!("has a bad light {l:?}"));
+    }
+    if f.tiles
+        .iter()
+        .any(|t| !(t.min.is_finite() && t.max.is_finite()))
+    {
+        return Some("has a tile that is not finite".to_string());
+    }
+    let tiles = f.tiles.len();
+    f.crumbs.iter().enumerate().find_map(|(i, c)| {
+        let finite = c.position.is_finite()
+            && c.yaw.is_finite()
+            && c.scale.is_finite()
+            && c.colour.iter().all(|x| x.is_finite());
+        if c.model as usize >= models || c.tile as usize >= tiles || !finite {
+            Some(format!(
+                "crumb {i} names model {} of {models}, tile {} of {tiles} or is not finite",
+                c.model, c.tile
+            ))
+        } else {
+            None
+        }
+    })
 }
 
 /// One haze volume (`docs/re/environment.md`, "Haze"): a box with a colour and a linear fog range, fading in over
@@ -714,6 +856,33 @@ pub struct LoadProgress {
 }
 
 impl LevelScene {
+    /// The material a placement whose material list is `materials` ([`Instance::materials`],
+    /// [`SkinnedInstance::materials`]) draws part `part` of its model with: the list's entry, or `own` (the part's
+    /// own material) without a list or when the list does not reach that part.
+    #[must_use]
+    pub fn part_material(&self, materials: Option<u32>, part: usize, own: u32) -> u32 {
+        materials
+            .and_then(|s| self.material_sets.get(s as usize))
+            .and_then(|set| set.get(part))
+            .copied()
+            .unwrap_or(own)
+    }
+
+    /// The transform, whether it collides, and the entity serial of the placement `at`, if there is one.
+    #[must_use]
+    pub fn placement(&self, at: PlacementRef) -> Option<(Transform, bool, Option<u32>)> {
+        match at {
+            PlacementRef::Static(i) => self
+                .instances
+                .get(i)
+                .map(|p| (p.transform, p.collidable, p.entity)),
+            PlacementRef::Animated(i) => self
+                .skinned_instances
+                .get(i)
+                .map(|p| (p.transform, p.collidable, p.entity)),
+        }
+    }
+
     /// Take every placement whose entity serial is in `serials` out of [`LevelScene::instances`] and
     /// [`LevelScene::skinned_instances`] and keep it in [`LevelScene::movable`] (roadmap T07-059): the game moves
     /// these, so they must neither be baked into the static batches nor into the static collision
@@ -751,9 +920,7 @@ impl LevelScene {
         }
         for (i, m) in self.materials.iter().enumerate() {
             m.validate().map_err(|e| wrap(format!("material {i}"), e))?;
-            if let Some(t) = m.base_texture
-                && t as usize >= self.textures.len()
-            {
+            if let Some(t) = m.textures().find(|t| *t as usize >= self.textures.len()) {
                 return bad(format!(
                     "material {i} names texture {t} of {}",
                     self.textures.len()
@@ -765,6 +932,17 @@ impl LevelScene {
                 part.mesh
                     .validate()
                     .map_err(|e| wrap(format!("model {i} ({}) part {j}", model.name), e))?;
+                if let Some(uvs) = &part.mask_uvs
+                    && (uvs.len() != part.mesh.vertices.len()
+                        || !uvs.iter().flatten().all(|c| c.is_finite()))
+                {
+                    return bad(format!(
+                        "model {i} ({}) part {j} has {} mask coordinates for {} vertices or one is not finite",
+                        model.name,
+                        uvs.len(),
+                        part.mesh.vertices.len()
+                    ));
+                }
                 if part.material as usize >= self.materials.len() {
                     return bad(format!(
                         "model {i} ({}) part {j} names material {} of {}",
@@ -808,6 +986,19 @@ impl LevelScene {
             }
             if !transform_ok(t) {
                 return bad(format!("instance {i} has a bad transform {t:?}"));
+            }
+            self.validate_material_set(
+                &format!("instance {i}"),
+                inst.materials,
+                self.models[inst.model as usize].parts.len(),
+            )?;
+        }
+        for (i, set) in self.material_sets.iter().enumerate() {
+            if let Some(m) = set.iter().find(|m| **m as usize >= self.materials.len()) {
+                return bad(format!(
+                    "material set {i} names material {m} of {}",
+                    self.materials.len()
+                ));
             }
         }
         self.validate_skinned()?;
@@ -853,7 +1044,53 @@ impl LevelScene {
                 return bad(format!("bloom {i} {problem}"));
             }
         }
+        for (i, b) in self.breakables.iter().enumerate() {
+            if self.placement(b.placement).is_none()
+                || b.phases.iter().any(|&m| m as usize >= self.models.len())
+            {
+                return bad(format!(
+                    "breakable {i} names a missing placement or model: {b:?}"
+                ));
+            }
+        }
+        for (i, f) in self.crumbs.iter().enumerate() {
+            if let Some(problem) = crumb_problem(f, self.models.len()) {
+                return bad(format!("crumb field {i} {problem}"));
+            }
+        }
+        for (i, l) in self.lights.iter().enumerate() {
+            l.validate().map_err(|e| wrap(format!("light {i}"), e))?;
+        }
         Ok(())
+    }
+
+    /// A placement's material list ([`Instance::materials`]) must exist and have one material per part of its model.
+    fn validate_material_set(
+        &self,
+        what: &str,
+        materials: Option<u32>,
+        parts: usize,
+    ) -> Result<()> {
+        let Some(s) = materials else {
+            return Ok(());
+        };
+        match self.material_sets.get(s as usize) {
+            Some(set) if set.len() == parts => Ok(()),
+            Some(set) => Err(Error::invalid(
+                "level scene",
+                format!(
+                    "{what} names material set {s} of {} materials for {parts} parts",
+                    set.len()
+                ),
+            )),
+            None => Err(Error::invalid(
+                "level scene",
+                format!(
+                    "{what} names material set {s} of {}",
+                    self.material_sets.len()
+                ),
+            )),
+        }
     }
 
     /// The checks of [`LevelScene::validate`] for the animated models and their placements.
@@ -980,6 +1217,11 @@ impl LevelScene {
             if inst.animation.start.is_nan() {
                 return bad(format!("skinned instance {i} has a NaN animation start"));
             }
+            self.validate_material_set(
+                &format!("skinned instance {i}"),
+                inst.materials,
+                self.skinned_models[inst.model as usize].parts.len(),
+            )?;
         }
         Ok(())
     }
@@ -1117,6 +1359,7 @@ impl LevelScene {
             collidable: true,
             lightmap: None,
             entity: None,
+            materials: None,
         };
         let id = Quat::IDENTITY;
         let ramp = 20f32.to_radians();
@@ -1165,6 +1408,7 @@ impl LevelScene {
                         lightmap_uvs,
                     },
                     material: 0,
+                    mask_uvs: None,
                 }],
                 collision: Some(collision),
             }],
@@ -1173,6 +1417,10 @@ impl LevelScene {
                 base_texture: Some(0),
                 alpha: AlphaMode::Opaque,
                 double_sided: false,
+                layered: None,
+                water: None,
+                shade: None,
+                refraction: None,
             }],
             textures: std::iter::once(checker_texture())
                 .chain(CubeFace::ALL.map(test_sky_face))
@@ -1197,6 +1445,10 @@ impl LevelScene {
             skinned_models: Vec::new(),
             skinned_instances: Vec::new(),
             movable: MovablePlacements::default(),
+            breakables: Vec::new(),
+            crumbs: Vec::new(),
+            lights: Vec::new(),
+            material_sets: Vec::new(),
         }
     }
 
@@ -1214,6 +1466,7 @@ impl LevelScene {
             animation: AnimationPlayer::looping(0, 0.0),
             lightmap: None,
             entity: None,
+            materials: None,
         });
         room
     }
@@ -1317,6 +1570,7 @@ pub fn test_skinned_bar_with_attachment() -> SkinnedModelData {
                     lightmap_uvs: None,
                 },
                 material: 0,
+                mask_uvs: None,
             }],
             collision: None,
         }),
@@ -1674,6 +1928,7 @@ mod tests {
             collidable: false,
             lightmap: None,
             entity: None,
+            materials: None,
         });
         let after = room.bounds().unwrap();
         assert!(after.max.x >= 100.5 && after.min == before.min);

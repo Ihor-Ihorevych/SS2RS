@@ -1,4 +1,4 @@
-//! ss2-format-wld — a minimal `.wld` world reader (roadmap T02-035, a slice of T02-020; specs
+//! ss2-format-wld â€” a minimal `.wld` world reader (roadmap T02-035, a slice of T02-020; specs
 //! `docs/re/wld-root.md`, `wld-geometry.md`, `wld-entities.md`, `wld-entity-schema.md`).
 //!
 //! A world is a CTSEMETA object graph with one `CWorld` root. Its entity list (`CWorld.1`) holds
@@ -36,13 +36,21 @@
 //! - the **authored navigation mesh** (`CNavMesh`, T07-050; spec `docs/re/wld-navigation.md`,
 //!   `wld-navigation-leftovers.md`): every node's rectangle, height plane and own outgoing
 //!   links, each with its direction, height and shared-edge centre point ([`NavMesh`]).
+//! - the **ground crumbs** (`SCrumbsEntity`, T04-064; `docs/re/projectile-classes.md` section 7.2):
+//!   each field's grid spacing, draw distance and fade, its bags of kinds (model, size range,
+//!   colour gradient), the baked layout of heights, shades and bags, and the placement of the
+//!   model it lies on and the light it is lit by ([`Crumbs`]).
+//! - the **light sources** (`CPointLightSource`, `CDirectionalLightSource`, T04-073; spec
+//!   `docs/re/wld-lighting.md`, `lighting.md`): colours, dark flag, dynamic intensity, world
+//!   placement, a point light's hot spot, fall-off and cone, a directional light's box and its
+//!   baked shadow buffer ([`Light`]).
 //!
-//! Everything else (lights, the grids, the physics bodies, scripts, the other entity classes) is
-//! left out; [`World::entity_count`] says how many entities the file has in all.
+//! Everything else (the grids, the physics bodies, scripts, the other entity classes) is left
+//! out; [`World::entity_count`] says how many entities the file has in all.
 //!
 //! Coordinates are the file's: right-handed, y up. A rotation is stored as a quaternion
 //! `(x, y, z, w)`; the matrix of a placement is the rotation matrix with the translation as a
-//! column, and a model's matrix is `translation × rotation × scale` ([`StaticModel::transform`]).
+//! column, and a model's matrix is `translation Ã— rotation Ã— scale` ([`StaticModel::transform`]).
 //!
 //! ```ignore
 //! let world = ss2_format_wld::World::from_bytes(&bytes)?;
@@ -57,6 +65,7 @@ use ss2_assets::{AssetLoader, LoadContext};
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_core::{Error, Result};
 use ss2_format_mdl::Model;
+pub use ss2_format_mtr::Modifier;
 use ss2_format_tex::Texture;
 use ss2_meta::{
     Container, Decoded, FromValue, MetaDeserialize, Object, ObjectRef, TypeSystem, Value,
@@ -113,6 +122,11 @@ pub struct StaticModel {
     /// modifier, or when the chain to it is broken (no modifier list, a reference to an object
     /// that is not in the file, a modifier of the wrong shape).
     pub lightmap: Option<Lightmap>,
+    /// Every modifier of its model instance's list (`CModelInstance.4` â†’ `CShaderModifierList.1`), in list order:
+    /// the values this placement hands down to its model's materials (`mtr.md`, "Modifiers"; `wld-geometry.md`).
+    /// An oven modifier is listed by its class with the name it pushes the lightmap under (its `.1`) as the target
+    /// and nothing else ([`StaticModel::lightmap`] has the rest). Empty without a list or when it cannot be read.
+    pub modifiers: Vec<Modifier>,
 }
 
 /// An identifier as stored (`IDENT`): its index in the file's identifier table and its text.
@@ -125,7 +139,7 @@ pub struct Ident {
 }
 
 /// A placement's baked lightmap: the first `CTextureOvenShaderModifier` of its model instance's
-/// modifier list (`CModelInstance.4` → `CShaderModifierList.1`) and the texture it names
+/// modifier list (`CModelInstance.4` â†’ `CShaderModifierList.1`) and the texture it names
 /// (`wld-lighting.md`, "Baked lightmaps").
 ///
 /// Which of the mesh's UV streams the lightmap is sampled through is **not** stored here: the
@@ -140,10 +154,10 @@ pub struct Lightmap {
     pub texture_param: Ident,
     /// The shader parameter overridden with the UV map (`.2`; "3 uvmap").
     pub uv_param: Ident,
-    /// The UV map id (`.3` → `CShaderArgValUVMap.1`; "Shadow"): a per-world constant that names
+    /// The UV map id (`.3` â†’ `CShaderArgValUVMap.1`; "Shadow"): a per-world constant that names
     /// none of the mesh's streams. For diagnostics only.
     pub uv_map: Ident,
-    /// The object id of the lightmap texture (`.4` → `CShaderArgValTexture.1`) when it is a
+    /// The object id of the lightmap texture (`.4` â†’ `CShaderArgValTexture.1`) when it is a
     /// `CStaticTexture` object of the file, `None` otherwise.
     pub texture_object: Option<u32>,
     /// The decoded lightmap ([`Texture::from_object`]), or why it cannot be read (the texture
@@ -288,6 +302,165 @@ pub struct Bloom {
     pub rotation: Quat,
     /// World translation of the bloom renderable (`CAspect.7`).
     pub translation: Vec3,
+}
+
+/// One field of ground crumbs (`SCrumbsEntity`, T04-064; `docs/re/projectile-classes.md` section 7.2): grass
+/// tufts, pebbles and other small pieces the engine scatters over a target model by a baked layout, read from
+/// the entity's renderable (`CCrumbsRenderable.1`, a `CCrumbInstance`) as the engine uses it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Crumbs {
+    /// The entity's serial (`CEntity.1`).
+    pub serial: u32,
+    /// The editor name from the property record, empty without a record.
+    pub name: String,
+    /// The spacing of the scatter grid in metres (`CCrumbInstance.1`, 0.45 to 10).
+    pub gap: f32,
+    /// How much of a grid step the random offset of a crumb keeps away from the next step (`.2`, 0 or 0.1).
+    pub random_margin: f32,
+    /// The draw distance in metres (`.3`, 25 to 400).
+    pub max_distance: f32,
+    /// Over how many metres before the draw distance the crumbs fade out (`.10`, 0 to 20).
+    pub fade_length: f32,
+    /// The bags of the configuration (`CCrumbConfig.1`), indexed by a layout cell's bag byte.
+    pub bags: Vec<CrumbBag>,
+    /// The baked layout (`CCrumbsLayout`); `None` when the reference is null.
+    pub layout: Option<CrumbLayout>,
+    /// The model the layout lies on (`.8`, a model renderable): its world placement and stretch; `None` when
+    /// the handle is null or names no model renderable.
+    pub target: Option<CrumbTarget>,
+    /// The directional light the crumbs are lit by (`.9`); `None` when the handle is null or names no light.
+    pub light: Option<CrumbLight>,
+}
+
+/// One bag of a crumb configuration (`CCrumbBag`): what may grow where a layout cell names this bag.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CrumbBag {
+    /// `CCrumbBag.1`, an editor value (4 in the retail data); not used to scatter.
+    pub value_1: i32,
+    /// The share of grid points that get a crumb at all (`.2`): the kinds' probabilities sum to it.
+    pub density: f32,
+    /// The kinds (`.3`), in order: a crumb is the first kind whose running sum of probabilities passes a
+    /// random number.
+    pub kinds: Vec<CrumbKind>,
+}
+
+/// One kind of crumb (`CCrumbKind`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CrumbKind {
+    /// The weight the editor was given (`.1`).
+    pub weight: f32,
+    /// The probability of this kind at a grid point (`.2`: the weight scaled so the bag's kinds sum to the
+    /// bag's density).
+    pub probability: f32,
+    /// Raised above the layout's height by this much, metres (`.6`).
+    pub height_offset: f32,
+    /// A colour as the stored `0xAARRGGBB` (`.5`); not used to scatter.
+    pub color: u32,
+    /// The smallest and largest stretch of a crumb (`.3`, a `Vector2f`).
+    pub size: (f32, f32),
+    /// The colour gradient (`.7`, `CGradient.2`): `(position, 0xAARRGGBB)` keys in stored order.
+    pub gradient: Vec<(f32, u32)>,
+    /// The `.mdl` (`.4`): the path as the world's file table stores it; `None` when null or not external.
+    pub model: Option<String>,
+}
+
+/// The baked layout of a crumb field (`CCrumbsLayout`), in the target model's own frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CrumbLayout {
+    /// The box the grid covers (`.1`), low corner.
+    pub min: Vec3,
+    /// The box's high corner.
+    pub max: Vec3,
+    /// Cells along x (`.2`).
+    pub width: u32,
+    /// Cells along z (`.3`).
+    pub height: u32,
+    /// The engine's caching tiles along x and z (`.4`, `.5`).
+    pub tiles: (u32, u32),
+    /// `width Ã— height` cells, row by row along x (`.6`): the high 16 bits are the ground height as a share
+    /// of the box's height above its floor (0: no ground), bits 8 to 15 the baked shade, the low byte the bag
+    /// (255: none).
+    pub cells: Vec<u32>,
+}
+
+/// Where a crumb field's target model stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrumbTarget {
+    /// World rotation of the model renderable (`CAspect.7`).
+    pub rotation: Quat,
+    /// World translation of the model renderable (`CAspect.7`).
+    pub translation: Vec3,
+    /// The model instance's stretch (`CModelInstance.1`).
+    pub stretch: Vec3,
+}
+
+/// The directional light of a crumb field (`CDirectionalLightSource`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrumbLight {
+    /// The light's colour, `0x00RRGGBB` (`CLightSource.1`).
+    pub color: u32,
+    /// The ambient colour, `0x00RRGGBB` (`CLightSource.2`).
+    pub ambient: u32,
+    /// World rotation of the light (`CAspect.7`); the light travels along its -Z axis.
+    pub rotation: Quat,
+}
+
+/// One light source of the world (T04-073; `docs/re/wld-lighting.md`, "Source and property
+/// record", and `lighting.md`): the runtime source's own members, placed where its aspect is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Light {
+    /// The diffuse colour, `0xAARRGGBB` as stored (`CLightSource.1`; the alpha is not used).
+    pub color: u32,
+    /// The ambient colour, as `color` (`CLightSource.2`).
+    pub ambient: u32,
+    /// A dark light, which multiplies instead of adding (`CLightSource.3`).
+    pub dark: bool,
+    /// The dynamic lighting intensity (`CLightSource.6`).
+    pub intensity: f32,
+    /// World rotation of the source (`CAspect.7`); the light travels along its -Z axis.
+    pub rotation: Quat,
+    /// World translation of the source (`CAspect.7`).
+    pub translation: Vec3,
+    /// The class's own members.
+    pub kind: LightKind,
+}
+
+/// What kind of [`Light`] a source is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LightKind {
+    /// `CDirectionalLightSource`.
+    Directional {
+        /// The box the light acts in, in its own frame (`.1`).
+        min: Vec3,
+        /// See `min`.
+        max: Vec3,
+        /// The baked depth map for objects that move (`.15`), when the world has one.
+        shadow: Option<ShadowBuffer>,
+    },
+    /// `CPointLightSource` (a spot when the cone is below 2 pi).
+    Point {
+        /// Metres at full strength (`.1`).
+        hot_spot: f32,
+        /// Metres where the light ends (`.2`).
+        fall_off: f32,
+        /// Full cone angle at full strength, radians (`.6`).
+        cone: f32,
+        /// Full angle where it has faded out, radians (`.7`).
+        soft: f32,
+    },
+}
+
+/// A `CShadowBuffer` (`docs/re/lighting.md`, "Shadows").
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShadowBuffer {
+    /// Cells across (`.1`).
+    pub width: u32,
+    /// Cells down (`.2`).
+    pub height: u32,
+    /// World to the buffer, row by row (`.3`).
+    pub matrix: [f32; 16],
+    /// The depths, row by row (`.4`).
+    pub depths: Vec<u16>,
 }
 
 /// One face of the sky cube: the `CCubeRenderable` face members `.10` to `.15`, in that order
@@ -468,7 +641,7 @@ pub struct NavNode {
 }
 
 impl NavNode {
-    /// Whether the point `(x, z)` lies in this node's rectangle (`[x, x + width) × [z, z +
+    /// Whether the point `(x, z)` lies in this node's rectangle (`[x, x + width) Ã— [z, z +
     /// depth)`, `behavior-navigation-mover.md` section 3.2).
     #[must_use]
     pub fn contains_xz(&self, x: f32, z: f32) -> bool {
@@ -506,7 +679,7 @@ impl NavNode {
 /// The quadtree node-lookup grid (`CNavigationGrid`, `.30`) is not read: [`NavMesh::node_at`]
 /// scans every node instead (`wld-navigation.md` reader invariant 2 already forbids assuming a
 /// faster index lines up one to one with the nodes, so a linear scan is always correct, just not
-/// the fast path the real engine takes — a documented follow-up, T07-052/T07-054's own
+/// the fast path the real engine takes â€” a documented follow-up, T07-052/T07-054's own
 /// performance budget, not this task's).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NavMesh {
@@ -537,7 +710,7 @@ impl NavMesh {
 /// The parts of a `.wld` world this crate reads.
 #[derive(Clone, Debug, PartialEq)]
 pub struct World {
-    /// Gravity in m/s², y up (`CWorld.10`).
+    /// Gravity in m/sÂ², y up (`CWorld.10`).
     pub gravity: Vec3,
     /// The number of entities of the world (`CWorld.1`), of every class.
     pub entity_count: usize,
@@ -574,6 +747,11 @@ pub struct World {
     /// retail worlds respectively; `CanUseNavigation`'s own rule, `behavior-navigation-mover.md`
     /// section 3.1: "true when ... its mesh has at least one node").
     pub nav_mesh: Option<NavMesh>,
+    /// Every `SCrumbsEntity` (ground crumbs: grass and pebbles, T04-064), in entity-list order.
+    pub crumbs: Vec<Crumbs>,
+    /// Every light source that can be read (T04-073), in object order; one that cannot is left
+    /// out.
+    pub lights: Vec<Light>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -843,6 +1021,163 @@ struct BloomRecord {
 }
 
 #[derive(MetaDeserialize)]
+struct CrumbsEntity {
+    #[meta(owner = "SCrumbsEntity", name = "1")]
+    renderable: ObjectRef,
+}
+
+#[derive(MetaDeserialize)]
+struct CrumbsRenderable {
+    #[meta(owner = "CCrumbsRenderable", name = "1")]
+    instance: ObjectRef,
+}
+
+#[derive(MetaDeserialize)]
+struct CrumbInstance {
+    #[meta(owner = "CCrumbInstance", name = "1")]
+    gap: f32,
+    #[meta(owner = "CCrumbInstance", name = "2")]
+    random_margin: f32,
+    #[meta(owner = "CCrumbInstance", name = "3")]
+    max_distance: f32,
+    #[meta(owner = "CCrumbInstance", name = "10")]
+    fade_length: f32,
+    #[meta(owner = "CCrumbInstance", name = "4")]
+    config: ObjectRef,
+    #[meta(owner = "CCrumbInstance", name = "5")]
+    layout: ObjectRef,
+    #[meta(owner = "CCrumbInstance", name = "8")]
+    target: ObjectRef,
+    #[meta(owner = "CCrumbInstance", name = "9")]
+    light: ObjectRef,
+}
+
+#[derive(MetaDeserialize)]
+struct CrumbConfigRoot {
+    #[meta(owner = "CCrumbConfig", name = "1")]
+    bags: Vec<CrumbBagRecord>,
+}
+
+#[derive(MetaDeserialize)]
+struct CrumbBagRecord {
+    #[meta(owner = "CCrumbBag", name = "1")]
+    value_1: i32,
+    #[meta(owner = "CCrumbBag", name = "2")]
+    density: f32,
+    #[meta(owner = "CCrumbBag", name = "3")]
+    kinds: Vec<CrumbKindRecord>,
+}
+
+#[derive(MetaDeserialize)]
+struct Vector2f {
+    #[meta(owner = "Vector2f", name = "1")]
+    x: f32,
+    #[meta(owner = "Vector2f", name = "2")]
+    y: f32,
+}
+
+#[derive(MetaDeserialize)]
+struct ColorKeyFrame {
+    #[meta(owner = "CColorKeyFrame", name = "1")]
+    position: f32,
+    #[meta(owner = "CColorKeyFrame", name = "2")]
+    color: u32,
+}
+
+#[derive(MetaDeserialize)]
+struct Gradient {
+    #[meta(owner = "CGradient", name = "2")]
+    keys: Vec<ColorKeyFrame>,
+}
+
+#[derive(MetaDeserialize)]
+struct CrumbKindRecord {
+    #[meta(owner = "CCrumbKind", name = "1")]
+    weight: f32,
+    #[meta(owner = "CCrumbKind", name = "2")]
+    probability: f32,
+    #[meta(owner = "CCrumbKind", name = "6")]
+    height_offset: f32,
+    #[meta(owner = "CCrumbKind", name = "5")]
+    color: u32,
+    #[meta(owner = "CCrumbKind", name = "3")]
+    size: Vector2f,
+    #[meta(owner = "CCrumbKind", name = "7")]
+    gradient: Gradient,
+    #[meta(owner = "CCrumbKind", name = "4")]
+    model: ObjectRef,
+}
+
+#[derive(MetaDeserialize)]
+struct CrumbsLayoutRecord {
+    #[meta(owner = "CCrumbsLayout", name = "1")]
+    bounds: Box3f,
+    #[meta(owner = "CCrumbsLayout", name = "2")]
+    width: u32,
+    #[meta(owner = "CCrumbsLayout", name = "3")]
+    height: u32,
+    #[meta(owner = "CCrumbsLayout", name = "4")]
+    tiles_x: u32,
+    #[meta(owner = "CCrumbsLayout", name = "5")]
+    tiles_z: u32,
+    #[meta(owner = "CCrumbsLayout", name = "6")]
+    cells: Vec<u32>,
+}
+
+#[derive(MetaDeserialize)]
+struct LightSource {
+    #[meta(owner = "CLightSource", name = "1")]
+    color: u32,
+    #[meta(owner = "CLightSource", name = "2")]
+    ambient: u32,
+}
+
+#[derive(MetaDeserialize)]
+struct LightSourceRest {
+    #[meta(owner = "CLightSource", name = "3", default)]
+    dark: bool,
+}
+
+/// Read apart from [`LightSourceRest`]: a source without it has the full intensity.
+#[derive(MetaDeserialize)]
+struct LightIntensity {
+    #[meta(owner = "CLightSource", name = "6")]
+    intensity: f32,
+}
+
+#[derive(MetaDeserialize)]
+struct PointLightSource {
+    #[meta(owner = "CPointLightSource", name = "1")]
+    hot_spot: f32,
+    #[meta(owner = "CPointLightSource", name = "2")]
+    fall_off: f32,
+    #[meta(owner = "CPointLightSource", name = "6")]
+    cone: f32,
+    #[meta(owner = "CPointLightSource", name = "7")]
+    soft: f32,
+}
+
+#[derive(MetaDeserialize)]
+struct DirectionalLightSource {
+    #[meta(owner = "CDirectionalLightSource", name = "1")]
+    bounds: Box3f,
+    #[meta(owner = "CDirectionalLightSource", name = "15", default)]
+    shadow: ObjectRef,
+}
+
+#[derive(MetaDeserialize)]
+struct ShadowBufferRecord {
+    #[meta(owner = "CShadowBuffer", name = "1")]
+    width: u32,
+    #[meta(owner = "CShadowBuffer", name = "2")]
+    height: u32,
+    #[meta(owner = "CShadowBuffer", name = "3")]
+    matrix: Value,
+    #[meta(owner = "CShadowBuffer", name = "4")]
+    depths: Vec<u16>,
+}
+
+#[derive(MetaDeserialize)]
 struct Aspect {
     #[meta(owner = "CAspect", name = "1")]
     parent: ObjectRef,
@@ -1070,9 +1405,9 @@ impl<'a> Graph<'a> {
         }
     }
 
-    /// The oven modifiers of a model instance's modifier list, in list order; empty when the
+    /// The modifier objects of a model instance's modifier list, in list order; empty when the
     /// instance has no list or the list cannot be read.
-    fn oven_modifiers(&self, instance: &Object) -> Vec<&'a Object> {
+    fn listed_modifiers(&self, instance: &Object) -> Vec<&'a Object> {
         let Ok(InstanceModifiers {
             list: ObjectRef(Some(list)),
         }) = self.typed(instance, "")
@@ -1088,7 +1423,41 @@ impl<'a> Graph<'a> {
         list.modifiers
             .iter()
             .filter_map(|r| r.0.and_then(|id| self.by_id.get(&id)).copied())
+            .collect()
+    }
+
+    /// The oven modifiers of a model instance's modifier list, in list order; empty when the
+    /// instance has no list or the list cannot be read.
+    fn oven_modifiers(&self, instance: &Object) -> Vec<&'a Object> {
+        self.listed_modifiers(instance)
+            .into_iter()
             .filter(|o| self.class_of(o) == OVEN_MODIFIER)
+            .collect()
+    }
+
+    /// Every modifier of a model instance's list ([`StaticModel::modifiers`]).
+    fn instance_modifiers(&self, instance: &Object) -> Vec<Modifier> {
+        self.listed_modifiers(instance)
+            .into_iter()
+            .map(|o| {
+                if self.class_of(o) == OVEN_MODIFIER {
+                    let pushed = self
+                        .typed::<OvenModifier>(o, "")
+                        .map(|oven| self.ident(oven.texture_param).name)
+                        .unwrap_or_default();
+                    Modifier {
+                        class: OVEN_MODIFIER.to_string(),
+                        target: pushed,
+                        source: String::new(),
+                        period: None,
+                        gradient: Vec::new(),
+                        graph: None,
+                        value: None,
+                    }
+                } else {
+                    Modifier::from_object(self.container, self.decoded, o.id)
+                }
+            })
             .collect()
     }
 
@@ -1252,6 +1621,8 @@ impl World {
             hazes: Vec::new(),
             blooms: Vec::new(),
             nav_mesh,
+            crumbs: Vec::new(),
+            lights: lights(&g),
         };
         for o in &decoded.objects {
             if g.class_of(o) != "CModelInstance" {
@@ -1288,6 +1659,7 @@ impl World {
                     | "CCubeBackgroundEntity"
                     | "CHazeEntity"
                     | "CBloomEntity"
+                    | "SCrumbsEntity"
             ) {
                 continue;
             }
@@ -1311,6 +1683,9 @@ impl World {
                 "CBloomEntity" => {
                     let record = records.get(&o.id).copied();
                     world.blooms.push(bloom(&g, o, record, serial, name)?);
+                }
+                "SCrumbsEntity" => {
+                    world.crumbs.push(crumbs(&g, o, serial, name)?);
                 }
                 _ => {
                     let (rotation, translation) = aspects.placement(o.id).ok_or_else(|| {
@@ -1408,6 +1783,7 @@ fn static_model(g: &Graph<'_>, o: &Object, serial: u32, name: String) -> Result<
         scale: instance.scale.into(),
         has_hull: entity.mechanism.0.is_some(),
         lightmap: g.lightmap(instance_object),
+        modifiers: g.instance_modifiers(instance_object),
     })
 }
 
@@ -1580,6 +1956,173 @@ fn bloom(
         bloom.balance = r.balance;
     }
     Ok(bloom)
+}
+
+/// A crumb field: the entity's renderable, its `CCrumbInstance`, the configuration, layout, target model and
+/// light that names. A null configuration or layout, or a target or light that is not what it should be, is
+/// left `None`/empty rather than failing the world: the field is then not drawn.
+fn crumbs(g: &Graph<'_>, o: &Object, serial: u32, name: String) -> Result<Crumbs> {
+    let entity: CrumbsEntity = g.typed(o, "a crumbs entity")?;
+    let what = format!("the renderable of crumbs {}", o.id);
+    let renderable: CrumbsRenderable = g.typed(g.object(entity.renderable.0, &what)?, &what)?;
+    let what = format!("the crumb instance of crumbs {}", o.id);
+    let i: CrumbInstance = g.typed(g.object(renderable.instance.0, &what)?, &what)?;
+    let mut bags = Vec::new();
+    if let Some(id) = i.config.0 {
+        let what = format!("the crumb configuration of crumbs {}", o.id);
+        let config: CrumbConfigRoot = g.typed(g.object(Some(id), &what)?, &what)?;
+        bags = config
+            .bags
+            .into_iter()
+            .map(|b| CrumbBag {
+                value_1: b.value_1,
+                density: b.density,
+                kinds: b
+                    .kinds
+                    .into_iter()
+                    .map(|k| CrumbKind {
+                        weight: k.weight,
+                        probability: k.probability,
+                        height_offset: k.height_offset,
+                        color: k.color,
+                        size: (k.size.x, k.size.y),
+                        gradient: k
+                            .gradient
+                            .keys
+                            .iter()
+                            .map(|f| (f.position, f.color))
+                            .collect(),
+                        model: k
+                            .model
+                            .0
+                            .and_then(|id| g.external_path(id))
+                            .map(str::to_string),
+                    })
+                    .collect(),
+            })
+            .collect();
+    }
+    let layout = match i.layout.0 {
+        None => None,
+        Some(id) => {
+            let what = format!("the crumbs layout of crumbs {}", o.id);
+            let l: CrumbsLayoutRecord = g.typed(g.object(Some(id), &what)?, &what)?;
+            let b = &l.bounds;
+            Some(CrumbLayout {
+                min: Vec3::new(b.x0, b.y0, b.z0),
+                max: Vec3::new(b.x1, b.y1, b.z1),
+                width: l.width,
+                height: l.height,
+                tiles: (l.tiles_x, l.tiles_z),
+                cells: l.cells,
+            })
+        }
+    };
+    let target = i.target.0.and_then(|id| g.by_id.get(&id)).and_then(|r| {
+        let aspect: Aspect = g.typed(r, "").ok()?;
+        let model: ModelRenderable = g.typed(r, "").ok()?;
+        let instance: ModelInstance = g.typed(g.by_id.get(&model.instance.0?)?, "").ok()?;
+        let (rotation, translation) = aspect.world.split();
+        Some(CrumbTarget {
+            rotation,
+            translation,
+            stretch: instance.scale.into(),
+        })
+    });
+    let light = i.light.0.and_then(|id| g.by_id.get(&id)).and_then(|r| {
+        let aspect: Aspect = g.typed(r, "").ok()?;
+        let source: LightSource = g.typed(r, "").ok()?;
+        Some(CrumbLight {
+            color: source.color,
+            ambient: source.ambient,
+            rotation: aspect.world.split().0,
+        })
+    });
+    Ok(Crumbs {
+        serial,
+        name,
+        gap: i.gap,
+        random_margin: i.random_margin,
+        max_distance: i.max_distance,
+        fade_length: i.fade_length,
+        bags,
+        layout,
+        target,
+        light,
+    })
+}
+
+/// Every light source of the world that can be read, in object order (T04-073).
+fn lights(g: &Graph<'_>) -> Vec<Light> {
+    g.decoded
+        .objects
+        .iter()
+        .filter_map(|o| {
+            let class = g.class_of(o);
+            if class != "CPointLightSource" && class != "CDirectionalLightSource" {
+                return None;
+            }
+            let aspect: Aspect = g.typed(o, "").ok()?;
+            let source: LightSource = g.typed(o, "").ok()?;
+            let rest: LightSourceRest = g.typed(o, "").ok()?;
+            let kind = if class == "CPointLightSource" {
+                let p: PointLightSource = g.typed(o, "").ok()?;
+                LightKind::Point {
+                    hot_spot: p.hot_spot,
+                    fall_off: p.fall_off,
+                    cone: p.cone,
+                    soft: p.soft,
+                }
+            } else {
+                let d: DirectionalLightSource = g.typed(o, "").ok()?;
+                let b = &d.bounds;
+                LightKind::Directional {
+                    min: Vec3::new(b.x0, b.y0, b.z0),
+                    max: Vec3::new(b.x1, b.y1, b.z1),
+                    shadow: d
+                        .shadow
+                        .0
+                        .and_then(|id| g.by_id.get(&id))
+                        .and_then(|r| shadow_buffer(g, r)),
+                }
+            };
+            let (rotation, translation) = aspect.world.split();
+            Some(Light {
+                color: source.color,
+                ambient: source.ambient,
+                dark: rest.dark,
+                intensity: g
+                    .typed::<LightIntensity>(o, "")
+                    .map_or(1.0, |i| i.intensity),
+                rotation,
+                translation,
+                kind,
+            })
+        })
+        .collect()
+}
+
+/// A `CShadowBuffer` whose depths fill it; `None` for an empty or broken one.
+fn shadow_buffer(g: &Graph<'_>, o: &Object) -> Option<ShadowBuffer> {
+    let r: ShadowBufferRecord = g.typed(o, "").ok()?;
+    let s = r.matrix.as_struct()?;
+    let members = g.types().members(s.type_id)?;
+    let mut matrix = [0f32; 16];
+    for (i, m) in matrix.iter_mut().enumerate() {
+        let name = (i + 1).to_string();
+        let (_, v) = members
+            .iter()
+            .zip(&s.values)
+            .find(|(m, _)| m.owner_name == "Matrix44f" && m.name == name)?;
+        *m = f32::from_value(v, g.types()).ok()?;
+    }
+    let cells = r.width as usize * r.height as usize;
+    (cells > 0 && r.depths.len() == cells).then_some(ShadowBuffer {
+        width: r.width,
+        height: r.height,
+        matrix,
+        depths: r.depths,
+    })
 }
 
 /// The two members named `21` of a `CBloomProperties` record, in the record's member order:

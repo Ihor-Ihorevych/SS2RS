@@ -1,5 +1,6 @@
 //! `ss2-app` — the SS2RS client: a placeholder-skin menu, the first-run data-location wizard and the level player.
 
+mod anim_sound;
 mod app;
 mod audio_out;
 mod cli;
@@ -8,6 +9,7 @@ mod cutscene_view;
 mod data_location;
 #[cfg(test)]
 mod data_location_tests;
+mod debris_view;
 mod demo_compare;
 mod demo_pickups;
 mod demo_view;
@@ -16,6 +18,7 @@ mod demo_view_sim;
 mod demo_view_stage;
 mod diagnostics;
 mod door_render;
+mod door_sound;
 mod enemy_sound;
 mod game_sound;
 mod hud_assets;
@@ -25,23 +28,29 @@ mod hud_view;
 mod input;
 mod item_render;
 mod level_session;
+mod minigun_sound;
 mod model_sounds;
 mod mover_render;
 mod muzzle;
 mod particles_view;
 mod play;
 mod play_input;
+mod player_sound;
 mod profiling;
 mod projectile_render;
+mod puppet_loops;
 mod puppet_render;
+mod scenery_render;
 mod screenshot;
 mod script_anim;
+mod speech_sound;
 mod state;
 #[cfg(test)]
 mod test_frames;
 mod viewmodel;
 mod weapon_loops;
 mod wizard_scene;
+mod world_sound;
 
 use std::process::ExitCode;
 
@@ -90,7 +99,14 @@ fn main() -> ExitCode {
             options,
             forget_data,
             debug_shots,
-        } => launch(&options, forget_data, debug_shots, paths.as_ref()),
+            combo_weapons,
+        } => launch(
+            &options,
+            forget_data,
+            debug_shots,
+            combo_weapons,
+            paths.as_ref(),
+        ),
         cli::Mode::Smoke { frames } => {
             // The engine runs on the headless device, so the smoke run covers the mixer thread too.
             let audio = audio_out::start_headless(None);
@@ -104,6 +120,7 @@ fn main() -> ExitCode {
                 data_store: None,
                 audio,
                 debug_shots: false,
+                combo_weapons: false,
             })
         }
         cli::Mode::PlaySound(request) => {
@@ -143,6 +160,7 @@ fn launch(
     options: &ss2_core::cli::LaunchOptions,
     forget_data: bool,
     debug_shots: bool,
+    combo_weapons: bool,
     paths: Option<&ss2_platform_api::PlatformPaths>,
 ) -> Result<(), String> {
     if options.connect.is_some() || options.listen {
@@ -207,5 +225,6 @@ fn launch(
         data_store: store,
         audio,
         debug_shots,
+        combo_weapons,
     })
 }

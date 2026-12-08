@@ -5,8 +5,9 @@
 //! field of view.
 //!
 //! **What this builds.** The weapon's static placement (`docs/re/weapon-view.md` section 3 point 1: the
-//! rendering file's own position and angle — every weapon here is drawn right-handed, so the left-hand mirroring
-//! of that point does not apply) and field of view and near plane (section 4). The model path and the placement
+//! rendering file's own position and angle, or its two-weapon triple while both hands hold one; the left hand's
+//! weapon, model and hand mesh, is the same picture mirrored, T09-037) and field of view and near plane
+//! (section 4). The model path and the placement
 //! numbers both come from the weapon's own `.ep` files (`EntityParams/<Name>Weapon.ep`,
 //! `EntityParams/<Name>WeaponRendering.ep`, `docs/re/weapon-pickups.md` section 1), read with
 //! [`ss2_format_ep::EntityParams`] and picked out by position rather than by name
@@ -37,6 +38,11 @@
 //! adds [`ss2_game::player_view::PlayerView::weapon_offset`] (scaled by this weapon's own `bwrp_fBobbingMul`,
 //! [`WeaponView::bobbing_mul`]) to the static placement, in the weapon's own local frame.
 //!
+//! **What it plays** (T09-155, [`WeaponViewModel::set_state`]): its idle loop; `Activate` as it comes up and
+//! the same backwards as it goes down; `Boring...` and `Reload` in those states; `Fire...` for a shot. The
+//! saw's blades and the minigun's and beam gun's barrels turn with the spin-up. A weapon's hand is a further
+//! mesh of the same model and is drawn with it.
+//!
 //! **Charging** (T09-187): while the zap gun, the grenade launcher or the cannon charges, its model shakes and
 //! is drawn back, and comes forward again in the recoil (`docs/re/weapon-view.md` section 2,
 //! [`ss2_game::player_view::charge_recoil_offset`], [`WeaponViewModel::set_charge`]).
@@ -44,9 +50,11 @@
 use ss2_core::math::{Mat4, Quat, Vec2, Vec3};
 use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_format_mdl::SlotParent;
+use ss2_game::beam_gun::BEAM_GUN;
+use ss2_game::circular_saw::CIRCULAR_SAW;
 use ss2_game::player_view::{ChargeRecoilParams, PlayerView, charge_recoil_offset};
 use ss2_game::weapon_data::{nth_member, weapon_paths};
-use ss2_game::weapon_state::ChargeClock;
+use ss2_game::weapon_state::{ChargeClock, WeaponState};
 use ss2_game::weapon_switch::SwitchRequest;
 use ss2_platform_api::KeyCode;
 use ss2_render::{Renderer, SkinnedDraw, SkinnedMeshHandle, TextureHandle, ViewModel};
@@ -57,13 +65,16 @@ use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
 use ss2_world::scene::{AnimationPlayer, PlayMode, SkinnedModelData};
 
-use crate::level_session::alpha_cutoff;
+use crate::level_session::{alpha_cutoff, shade_look};
 use crate::muzzle::{ShotSlot, ViewModelSlots, WeaponShots};
 
 /// The weapon a fresh level shows (module docs: a fixed, simplified choice): the Colt, one of the three default
 /// weapons (`docs/re/weapon-pickups.md` section 2: circular saw, zap gun, Colt) and the only one of the three
 /// that is a plain, one-handed, never-charging model.
 pub(crate) const DEFAULT_WEAPON: u16 = 12;
+
+/// The minigun's weapon number.
+const MINIGUN: u16 = 5;
 
 /// The weapon switch `key` asks for with the original's default bindings (T09-185): `1` to `9` are the
 /// weapon slots (`ss2_game::weapon_slots::WEAPON_SLOTS`), `B` the next weapon and `V` the previous one;
@@ -110,9 +121,16 @@ struct WeaponView {
     /// not pinned down by that wording, so this reads them in that order as a plain, documented assumption).
     heading_pitch_deg: (f32, f32),
     fov_x_at_4_3: f32,
+    /// `bwrp_vPositionDoubleWeapon`, `bwrp_vAngleDoubleWeapon` and `bwrp_fFOVDoubleWeapon`: the same three
+    /// while both hands hold a weapon.
+    double_position: Vec3,
+    double_heading_pitch_deg: (f32, f32),
+    double_fov_x_at_4_3: f32,
     /// `bwrp_fBobbingMul` (`docs/re/weapon-view.md` section 1): this weapon's own walk-bob scale, T09-008.
     bobbing_mul: f32,
     near: f32,
+    /// `bwp_fSpinSpeed`, degrees per second.
+    spin_speed_deg: f32,
     /// `bwp_fOffsetX`, `bwp_fOffsetY`, `bwp_fFrequencyX`, `bwp_fFrequencyY`, `bwp_fOffsetZ`,
     /// `bwp_fOffsetZExponent` and `bwp_fChargingTime`: read by the charging weapons only.
     charge: ChargeNumbers,
@@ -158,11 +176,33 @@ impl WeaponView {
     /// walk bob and the view-damping spring's own share of the weapon's height) in the weapon's own local frame
     /// — the rightmost, most local factor, exactly the order `docs/re/weapon-view.md` section 3 reads from
     /// `GetWeaponAbsPlacement`. The charge displacement is added to `offset` by the callers.
-    fn transform(&self, offset: Vec3) -> Mat4 {
-        let (heading, pitch) = self.heading_pitch_deg;
+    ///
+    /// `two`: both hands hold a weapon. `left`: this is the left hand's, mirrored in X (the offset is not: both
+    /// weapons bob the same way).
+    fn transform(&self, offset: Vec3, two: bool, left: bool) -> Mat4 {
+        let (position, (heading, pitch)) = if two {
+            (self.double_position, self.double_heading_pitch_deg)
+        } else {
+            (self.position, self.heading_pitch_deg)
+        };
         let rotation =
             Quat::from_rotation_y(heading.to_radians()) * Quat::from_rotation_x(pitch.to_radians());
-        Mat4::from_rotation_translation(rotation, self.position) * Mat4::from_translation(offset)
+        let placement = Mat4::from_rotation_translation(rotation, position);
+        if left {
+            Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0))
+                * placement
+                * Mat4::from_translation(Vec3::new(-offset.x, offset.y, offset.z))
+        } else {
+            placement * Mat4::from_translation(offset)
+        }
+    }
+
+    fn fov(&self, two: bool) -> f32 {
+        if two {
+            self.double_fov_x_at_4_3
+        } else {
+            self.fov_x_at_4_3
+        }
     }
 }
 
@@ -199,6 +239,15 @@ fn read_weapon_view(vfs: &dyn Vfs, index: u16) -> Result<(String, WeaponView), S
         .and_then(ParamValue::as_f64)
         .ok_or_else(|| format!("{}: no bobbing multiplier", rendering_path.as_str()))?
         as f32;
+    let double_position = nth_member(&rendering.root, "SBaseWeaponRenderingParams", 4)
+        .and_then(vec3_member)
+        .unwrap_or(position);
+    let double_angle = nth_member(&rendering.root, "SBaseWeaponRenderingParams", 5)
+        .and_then(vec3_member)
+        .unwrap_or(angle);
+    let double_fov = nth_member(&rendering.root, "SBaseWeaponRenderingParams", 6)
+        .and_then(ParamValue::as_f64)
+        .map_or(fov_x_at_4_3, |v| v as f32);
     let near = nth_member(&rendering.root, "SBaseWeaponRenderingParams", 7)
         .and_then(ParamValue::as_f64)
         .ok_or_else(|| format!("{}: no near plane", rendering_path.as_str()))?
@@ -218,10 +267,14 @@ fn read_weapon_view(vfs: &dyn Vfs, index: u16) -> Result<(String, WeaponView), S
     Ok((
         model,
         WeaponView {
+            spin_speed_deg: num(20),
             charge,
             position,
             heading_pitch_deg: (angle.x, angle.y),
             fov_x_at_4_3,
+            double_position,
+            double_heading_pitch_deg: (double_angle.x, double_angle.y),
+            double_fov_x_at_4_3: double_fov,
             bobbing_mul,
             near,
         },
@@ -242,11 +295,63 @@ pub(crate) struct WeaponViewModel {
     /// fallback convention), with its own length; `None` when the model names none (module docs:
     /// [`note_fired`](WeaponViewModel::note_fired) is then a no-op and [`pose`] always shows the
     /// idle pose).
-    fire: Option<(u32, f32)>,
+    fire: Option<u32>,
     /// What a shot shows at the muzzle (T04-050, [`crate::muzzle`]).
     shots: WeaponShots,
     /// How far the charge has moved the model ([`WeaponViewModel::set_charge`]).
     displacement: Vec3,
+    /// The weapon's state when last told ([`WeaponViewModel::set_state`]).
+    state: Option<WeaponState>,
+    /// `player` runs from its end to its start (the put-down).
+    backwards: bool,
+    spin: Spin,
+    /// The left hand's weapon.
+    left: bool,
+    /// Both hands hold a weapon ([`WeaponViewModel::set_hands`]).
+    two: bool,
+    /// Widens or narrows this weapon so that it looks as with its own field of view in a pass drawn with
+    /// another's.
+    squeeze: f32,
+}
+
+/// The turning parts of a spinning weapon.
+#[derive(Default)]
+struct Spin {
+    /// Each part's bone and how many times as fast as the first it turns.
+    bones: Vec<(usize, f32)>,
+    /// Full speed, radians per second (`bwp_fSpinSpeed`).
+    speed: f32,
+    angle: f32,
+    /// When the angle was last moved on.
+    time: f32,
+}
+
+impl Spin {
+    /// `ratio` of full speed at `time`. At full speed the original gives the part a new random angle
+    /// every step.
+    fn turn(&mut self, ratio: f32, time: f32) {
+        let dt = (time - self.time).clamp(0.0, 0.1);
+        self.time = time;
+        if self.bones.is_empty() || dt == 0.0 {
+            return;
+        }
+        self.angle = if ratio >= 1.0 {
+            // The fraction of a large multiple of the time: no state, a different angle each frame.
+            (time * 7919.0).fract() * std::f32::consts::TAU
+        } else {
+            (self.angle + ratio.max(0.0) * self.speed * dt) % std::f32::consts::TAU
+        };
+    }
+}
+
+/// The bones of weapon `index`'s turning parts and their speeds (`CreatePartMover`).
+fn spinning_bones(index: u16) -> &'static [(&'static str, f32)] {
+    match index {
+        CIRCULAR_SAW => &[("Blades", 1.0)],
+        MINIGUN => &[("Barrels", 1.0), ("BarrelsSmall", 3.0)],
+        BEAM_GUN => &[("Barrels", 1.0)],
+        _ => &[],
+    }
 }
 
 /// A view model as it is posed this frame: what the muzzle's effects read of it.
@@ -264,9 +369,7 @@ impl ViewModelSlots for Posed<'_> {
 
     fn slot_matrix(&self, slot: &ShotSlot, time: f32) -> Option<Mat4> {
         let upload = self.model;
-        let weapon = upload
-            .view
-            .transform(self.view.weapon_offset(upload.view.bobbing_mul) + upload.displacement);
+        let weapon = upload.placement(&self.view);
         let offset = Mat4::from_rotation_translation(slot.child.rotation, slot.child.translation);
         let skeleton = &upload.skinned.skeleton;
         let names = (0..skeleton.bones().len()).map(|i| skeleton.bone_name(i).unwrap_or_default());
@@ -276,7 +379,7 @@ impl ViewModelSlots for Posed<'_> {
             SlotParent::Origin => return Some(weapon * offset),
             SlotParent::Missing => return None,
         };
-        let palette = upload.skinned.palette_of(&upload.player_at(time), time);
+        let palette = upload.palette(time);
         attachment_transform(weapon, &palette, bone, offset)
     }
 }
@@ -288,20 +391,95 @@ impl WeaponViewModel {
         &self.shots
     }
 
-    /// The animation player in force at `time`: the shot's "Fire" while it runs, else the idle one.
+    /// Where the model is drawn in the viewmodel pass's camera space.
+    fn placement(&self, view: &PlayerView) -> Mat4 {
+        let offset = view.weapon_offset(self.view.bobbing_mul) + self.displacement;
+        Mat4::from_scale(Vec3::new(self.squeeze, self.squeeze, 1.0))
+            * self.view.transform(offset, self.two, self.left)
+    }
+
+    /// Whether `two` weapons are held, and the field of view the pass is drawn with when it is not this
+    /// weapon's own (call every frame before posing).
+    pub(crate) fn set_hands(&mut self, two: bool, pass_fov: Option<f32>) {
+        self.two = two;
+        let own = self.view.fov(two);
+        self.squeeze = pass_fov.map_or(1.0, |pass| (pass * 0.5).tan() / (own * 0.5).tan());
+    }
+
+    /// This weapon's field of view as it is held.
+    pub(crate) fn fov(&self) -> f32 {
+        self.view.fov(self.two)
+    }
+
+    /// The animation player in force at `time`: what was started while it runs, else the idle one.
     fn player_at(&self, time: f32) -> AnimationPlayer {
-        let fire_finished = match self.fire {
-            Some((animation, duration)) => {
-                self.player.mode == PlayMode::Once
-                    && self.player.animation == animation
-                    && time - self.player.start >= duration
-            }
-            None => false,
-        };
-        if fire_finished {
+        let finished = !self.backwards
+            && self.player.mode == PlayMode::Once
+            && self
+                .skinned
+                .animations
+                .get(self.player.animation as usize)
+                .is_some_and(|a| time - self.player.start >= a.duration);
+        if finished {
             self.skinned.default_player()
         } else {
             self.player
+        }
+    }
+
+    /// The bone palette at `time`, the turning parts where they have got to.
+    fn palette(&self, time: f32) -> Vec<Mat4> {
+        let skeleton = &self.skinned.skeleton;
+        let player = self.player_at(time);
+        let mut local = match self.skinned.animations.get(player.animation as usize) {
+            Some(a) if self.backwards => {
+                a.local_pose_once(skeleton, a.duration - (time - player.start))
+            }
+            Some(a) if player.mode == PlayMode::Once => {
+                a.local_pose_once(skeleton, time - player.start)
+            }
+            Some(a) => a.local_pose(skeleton, time - player.start),
+            None => skeleton.rest_pose(),
+        };
+        for &(bone, factor) in &self.spin.bones {
+            if let Some(part) = local.get_mut(bone) {
+                part.rotation *= Quat::from_rotation_z(self.spin.angle * factor);
+            }
+        }
+        skeleton.model_transforms(&local).unwrap_or_default()
+    }
+
+    /// The animation whose name starts with `prefix`.
+    fn animation(&self, prefix: &str) -> Option<u32> {
+        let found = self.skinned.animations.iter().position(|a| {
+            a.name
+                .get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        })?;
+        u32::try_from(found).ok()
+    }
+
+    /// The held weapon's machine is in `state`, its spinning part at `spin` of full speed (call every frame
+    /// before posing).
+    pub(crate) fn set_state(&mut self, state: WeaponState, spin: f32, time: f32) {
+        self.spin.turn(spin, time);
+        if self.state == Some(state) {
+            return;
+        }
+        self.state = Some(state);
+        let once = match state {
+            WeaponState::BringingUp | WeaponState::PuttingDown => self.animation("Activate"),
+            WeaponState::Boring => self.animation("Boring"),
+            WeaponState::Reload => self.animation("Reload"),
+            _ => None,
+        };
+        if let Some(animation) = once {
+            self.player = AnimationPlayer::once(animation, time);
+            self.backwards = state == WeaponState::PuttingDown;
+        } else if self.backwards || matches!(state, WeaponState::Charging | WeaponState::SpinFiring)
+        {
+            self.player = self.skinned.default_player();
+            self.backwards = false;
         }
     }
 
@@ -313,8 +491,9 @@ impl WeaponViewModel {
     /// A shot just fired (T09-036, `ss2_game::weapon_state::WeaponEvent::Fired`): start this
     /// weapon's own "Fire" animation playing once from `time`, if it has one.
     pub(crate) fn note_fired(&mut self, time: f32) {
-        if let Some((animation, _)) = self.fire {
+        if let Some(animation) = self.fire {
             self.player = AnimationPlayer::once(animation, time);
+            self.backwards = false;
         }
     }
 }
@@ -326,6 +505,16 @@ pub(crate) fn load_weapon_viewmodel(
     renderer: &mut Renderer,
     vfs: &dyn Vfs,
     index: u16,
+) -> Option<WeaponViewModel> {
+    load_hand_viewmodel(renderer, vfs, index, false)
+}
+
+/// [`load_weapon_viewmodel`] for one hand: the `left` one is mirrored and shows that hand's muzzle effects.
+pub(crate) fn load_hand_viewmodel(
+    renderer: &mut Renderer,
+    vfs: &dyn Vfs,
+    index: u16,
+    left: bool,
 ) -> Option<WeaponViewModel> {
     let (model_path, view) = match read_weapon_view(vfs, index) {
         Ok(v) => v,
@@ -395,10 +584,10 @@ pub(crate) fn load_weapon_viewmodel(
         .iter()
         .enumerate()
         .find(|(_, a)| a.name.to_ascii_lowercase().starts_with("fire"))
-        .map(|(i, a)| (i as u32, a.duration));
+        .map(|(i, _)| i as u32);
     let shots = fire
-        .and_then(|(i, _)| skinned.animations.get(i as usize))
-        .map(|a| crate::muzzle::weapon_shots(vfs, &model_path, &a.name))
+        .and_then(|i| skinned.animations.get(i as usize))
+        .map(|a| crate::muzzle::weapon_shots(vfs, &model_path, &a.name, left))
         .transpose()
         .unwrap_or_else(|e| {
             tracing::warn!(weapon = index, error = %e, "muzzle effects not read");
@@ -408,7 +597,24 @@ pub(crate) fn load_weapon_viewmodel(
     for what in &shots.missing {
         tracing::warn!(weapon = index, what, "muzzle effect not found");
     }
+    let names: Vec<&str> = (0..skinned.skeleton.bones().len())
+        .map(|i| skinned.skeleton.bone_name(i).unwrap_or_default())
+        .collect();
+    let spin = Spin {
+        bones: spinning_bones(index)
+            .iter()
+            .filter_map(|&(name, factor)| {
+                let bone = names.iter().position(|n| n.eq_ignore_ascii_case(name))?;
+                Some((bone, factor))
+            })
+            .collect(),
+        speed: view.spin_speed_deg.to_radians(),
+        ..Spin::default()
+    };
     Some(WeaponViewModel {
+        state: None,
+        backwards: false,
+        spin,
         shots,
         skinned,
         meshes,
@@ -418,6 +624,9 @@ pub(crate) fn load_weapon_viewmodel(
         player,
         fire,
         displacement: Vec3::ZERO,
+        left,
+        two: false,
+        squeeze: 1.0,
     })
 }
 
@@ -429,11 +638,8 @@ pub(crate) fn load_weapon_viewmodel(
 /// [`ss2_game::player_view::PlayerView::weapon_offset`], scaled by this weapon's own
 /// `bwrp_fBobbingMul`), and its [`ViewModel`] numbers, for [`Renderer::set_viewmodel`].
 pub(crate) fn pose(upload: &WeaponViewModel, time: f32, view: &PlayerView) -> ViewModel {
-    let player = upload.player_at(time);
-    let palette = upload.skinned.palette_of(&player, time);
-    let transform = upload
-        .view
-        .transform(view.weapon_offset(upload.view.bobbing_mul) + upload.displacement);
+    let palette = upload.palette(time);
+    let transform = upload.placement(view);
     let bounds = upload
         .skinned
         .culling_bounds()
@@ -444,24 +650,43 @@ pub(crate) fn pose(upload: &WeaponViewModel, time: f32, view: &PlayerView) -> Vi
         .iter()
         .zip(&upload.meshes)
         .map(|(part, mesh)| {
-            let material = upload.materials[part.material as usize];
+            let material = &upload.materials[part.material as usize];
             SkinnedDraw {
                 mesh: *mesh,
                 texture: material.base_texture.map(|t| upload.textures[t as usize]),
                 tint: material.base_color,
-                alpha_cutoff: alpha_cutoff(&material),
+                alpha_cutoff: alpha_cutoff(material),
                 transform,
                 palette: palette.clone(),
                 bounds,
                 lightmap: None,
+                shade: shade_look(material, |t| upload.textures.get(t as usize).copied()),
             }
         })
         .collect();
     ViewModel {
         draws,
-        fov_x_at_4_3: upload.view.fov_x_at_4_3,
+        fov_x_at_4_3: upload.fov(),
         near: upload.view.near,
     }
+}
+
+/// Both hands' weapons as one view model, drawn with the right one's field of view; `None` with neither.
+pub(crate) fn pose_hands(
+    right: Option<&WeaponViewModel>,
+    left: Option<&WeaponViewModel>,
+    time: f32,
+    view: &PlayerView,
+) -> Option<ViewModel> {
+    let mut out = right.map(|r| pose(r, time, view));
+    if let Some(left) = left {
+        let posed = pose(left, time, view);
+        match &mut out {
+            Some(out) => out.draws.extend(posed.draws),
+            None => out = Some(posed),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -479,6 +704,37 @@ mod tests {
         assert_eq!(weapon_request(KeyCode::V), Some(Previous));
         assert_eq!(weapon_request(KeyCode::Digit0), None);
         assert_eq!(weapon_request(KeyCode::A), None);
+    }
+
+    #[test]
+    fn the_left_hand_s_weapon_is_the_right_one_s_picture_mirrored() {
+        let view = WeaponView {
+            position: Vec3::new(0.3, -0.2, -0.5),
+            heading_pitch_deg: (10.0, 5.0),
+            fov_x_at_4_3: 1.0,
+            double_position: Vec3::new(0.4, -0.2, -0.5),
+            double_heading_pitch_deg: (10.0, 5.0),
+            double_fov_x_at_4_3: 1.0,
+            bobbing_mul: 1.0,
+            near: 0.1,
+            spin_speed_deg: 0.0,
+            charge: ChargeNumbers::default(),
+        };
+        let point = Vec3::new(0.1, 0.2, -0.3);
+        let right = view
+            .transform(Vec3::ZERO, true, false)
+            .transform_point3(point);
+        let left = view
+            .transform(Vec3::ZERO, true, true)
+            .transform_point3(point);
+        assert!(left.abs_diff_eq(Vec3::new(-right.x, right.y, right.z), 1.0e-6));
+        // Both bob the same way.
+        let bob = Vec3::new(0.01, 0.0, 0.0);
+        let moved = |left: bool| {
+            let at = |offset| view.transform(offset, true, left).transform_point3(point);
+            at(bob).x - at(Vec3::ZERO).x
+        };
+        assert!(moved(true) * moved(false) > 0.0);
     }
 
     #[test]
@@ -697,5 +953,22 @@ mod tests {
         }));
         assert!((held.z - 0.095).abs() < 1e-3, "{held}");
         assert_eq!(charge.displacement(None), Vec3::ZERO);
+    }
+
+    /// The weapons whose hand is a further mesh of their model (data-gated): all of it is built,
+    /// on the weapon's skeleton, with nothing left out.
+    #[test]
+    fn the_retail_view_models_have_their_hands() {
+        let dir = ss2_testkit::require_game_data!();
+        let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+        // The weapon and the parts of its first mesh alone.
+        for (index, first_mesh_parts) in [(1, 5), (4, 5), (9, 4), (11, 4), (12, 3)] {
+            let (path, _) = read_weapon_view(&vfs, index).expect("the weapon's files");
+            let path = VfsPath::new(&path).unwrap();
+            let built = load_standalone_model(&vfs, &path, &LoadOptions::default()).unwrap();
+            let parts = built.skinned.expect("animated").parts.len();
+            println!("weapon {index}: {parts} parts, {:?}", built.skipped);
+            assert!(parts > first_mesh_parts, "weapon {index}: {parts}");
+        }
     }
 }

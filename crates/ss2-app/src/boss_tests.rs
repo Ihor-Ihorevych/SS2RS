@@ -206,15 +206,15 @@ fn the_catapult_crews_are_attacked_and_replaced() {
 /// The breakable static models of the entity name, with the middle of their box.
 fn statics_named(d: &Driver, name: &str) -> Vec<(EntityId, Vec3)> {
     let g = d.session().gameplay();
-    g.static_models()
+    g.static_breakables()
         .filter(|s| g.entity_name(s.entity) == Some(name))
-        .filter_map(|s| s.bounds().map(|b| (s.entity, b.center())))
+        .map(|s| (s.entity, s.bounds().center()))
         .collect()
 }
 
 fn flower_left(d: &Driver, id: EntityId) -> bool {
     let g = d.session().gameplay();
-    g.static_model(id).is_some_and(|s| !s.is_destroyed())
+    g.static_breakable(id).is_some_and(|s| !s.is_destroyed())
 }
 
 /// T09-020b: the ZumZum fight as it is: nothing is set but the player's health, weapon and
@@ -264,7 +264,7 @@ fn zumzum_is_fought_and_won() {
         kicked_cage |= statics_named(&d, "Cage_01").iter().any(|c| {
             d.session()
                 .gameplay()
-                .static_model(c.0)
+                .static_breakable(c.0)
                 .is_some_and(|s| s.phase() > 0)
         });
         // The flower to shoot: the one the boss recharges from, or, while it cannot be hurt,
@@ -284,7 +284,7 @@ fn zumzum_is_fought_and_won() {
                 let phase = d
                     .session()
                     .gameplay()
-                    .static_model(entity)
+                    .static_breakable(entity)
                     .map_or(0, |s| s.phase());
                 let (tries, stuck) = match place {
                     Some((e, tries, p, since)) if e == entity && p == phase => {
@@ -322,7 +322,11 @@ fn zumzum_is_fought_and_won() {
                 d.time(),
                 flowers
                     .iter()
-                    .map(|f| d.session().gameplay().static_model(f.0).map(|s| s.phase()))
+                    .map(|f| d
+                        .session()
+                        .gameplay()
+                        .static_breakable(f.0)
+                        .map(|s| s.phase()))
                     .collect::<Vec<_>>(),
             );
         }
@@ -373,5 +377,83 @@ fn zumzum_is_fought_and_won() {
             .any(|n| n.to_ascii_lowercase().contains("3_2_")),
         "not 3_1 but {} with exits {exits:?}",
         playing.name
+    );
+}
+
+/// T09-020b probe (local): how the boss moves and what it fires in a minute, the player standing
+/// at the level's start and not shooting.
+#[test]
+#[ignore = "probe"]
+fn zumzum_probe() {
+    let Some(mut d) = Driver::start("2_6_bossarena") else {
+        return;
+    };
+    assert!(
+        d.run_until(5.0, |d| boss(d).is_some()),
+        "no boss registered"
+    );
+    let (id, ..) = boss(&d).expect("a boss");
+    let feet = d.session().feet();
+    let mut anims: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+    let mut last_anim: Option<String> = None;
+    let (mut inside, mut near10, mut samples) = (0u32, 0u32, 0u32);
+    let mut dist_sum = 0.0;
+    let mut hits = 0u32;
+    let mut printed = 0.0;
+    let mut last_pos = boss(&d).unwrap().1;
+    let start = d.time();
+    let mut tactics: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+    let mut lost = 0.0_f32;
+    let secs: f32 = std::env::var("ZZ_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(60.0);
+    while d.time() - start < secs {
+        d.playing_mut().session.teleport(feet);
+        d.playing_mut().session.set_vitals(100.0, 100.0);
+        if !d.frame() {
+            break;
+        }
+        let g = d.session().gameplay();
+        let p = g.puppet(id).expect("boss");
+        let player = d.session().feet();
+        let to = p.position - player;
+        let dist = to.length();
+        let flat = to.x.hypot(to.z);
+        samples += 1;
+        dist_sum += dist;
+        inside += u32::from(flat < p.hull.radius + 0.5 && to.y < 2.0 && to.y + p.hull.top > 0.0);
+        near10 += u32::from(dist < 10.0);
+        let anim = p.actions.animation().map(str::to_string);
+        if anim != last_anim {
+            if let Some(a) = &anim {
+                *anims.entry(a.clone()).or_default() += 1;
+            }
+            last_anim = anim.clone();
+        }
+        let tactic = format!(
+            "{:?}/{:?}",
+            p.blackboard.mover_reason,
+            p.patrol.current_tactic.and_then(|t| g.entity_name(t))
+        );
+        *tactics.entry(tactic.clone()).or_default() += 1;
+        hits += d.session().health().lt(&100.0) as u32;
+        lost += (100.0 - d.session().health()).max(0.0);
+        let t = d.time() - start;
+        if t >= printed {
+            printed += 0.5;
+            let speed = (p.position - last_pos).length() / 0.5;
+            last_pos = p.position;
+            println!(
+                "t {t:5.1} dist {dist:6.1} flat {flat:6.1} up {:6.1} speed {speed:5.1} anim {:?} {tactic} hp {}",
+                to.y, anim, p.health
+            );
+        }
+    }
+    println!(
+        "PROBE mean dist {:.1}, inside {:.1}%, within 10 m {:.1}%, player hurt frames {hits}, health lost {lost:.0}, anim starts {anims:?}, movers {tactics:?}",
+        dist_sum / samples as f32,
+        100.0 * inside as f32 / samples as f32,
+        100.0 * near10 as f32 / samples as f32,
     );
 }

@@ -168,9 +168,6 @@ pub struct CompiledBehavior {
     pub altitude_min: Option<ss2_format_cb::Graph>,
     /// `cb_pgrAltitudeMax`.
     pub altitude_max: Option<ss2_format_cb::Graph>,
-    /// The inner range of the first circling mover of an air band: how near a flying boss comes
-    /// to its foe (`crate::entities`' `air` module docs, a stand-in).
-    pub air_stand_off: Option<f32>,
     /// `fad_fAutoChangeFoeChance`: the chance of changing foes after an attack.
     pub auto_change_foe_chance: f32,
     /// The behaviour-wide handler.
@@ -249,16 +246,6 @@ impl CompiledBehavior {
             threat_range: cb.threat_range,
             altitude_min: cb.altitude_min.clone(),
             altitude_max: cb.altitude_max.clone(),
-            air_stand_off: cb
-                .states
-                .iter()
-                .flat_map(|s| s.bands(Medium::Air))
-                .find_map(|b| match b.mover.as_ref()?.kind {
-                    ss2_format_cb::MoverKind::CircleAroundFoe { inner_range, .. } => {
-                        Some(inner_range)
-                    }
-                    _ => None,
-                }),
             auto_change_foe_chance: cb.auto_change_foe_chance,
             handler,
             states,
@@ -543,11 +530,12 @@ fn graph(g: &Graph) -> Result<ValueGraph, String> {
 
 /// The mover a `.cb` or `.ep` mover record stands for as the movement catalogue's kind
 /// (`puppet_rnd` draws the circling direction); the classes this crate has no steering for
-/// (`CMCAirAttack`, the marker movers) walk straight at the foe.
+/// (the marker movers) walk straight at the foe.
 #[must_use]
 pub fn mover_kind_of(mover: &Mover, puppet_rnd: f32) -> MoverKind {
     match &mover.kind {
-        CbMover::TowardsFoe | CbMover::Other => MoverKind::TowardsFoe,
+        // An air attack is flown by `crate::air_pass`; this is its kind for everything else.
+        CbMover::TowardsFoe | CbMover::AirAttack { .. } | CbMover::Other => MoverKind::TowardsFoe,
         CbMover::DontMove | CbMover::Dummy => MoverKind::DontMove,
         CbMover::AwayFromFoe => MoverKind::AwayFromFoe,
         CbMover::CircleAroundFoe {

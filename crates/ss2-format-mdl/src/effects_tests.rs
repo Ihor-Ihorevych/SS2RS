@@ -68,13 +68,14 @@ fn types(b: &mut MetaBuilder) {
         Some(11),
         &[("1", 14)],
     ));
+    b.type_block(TypeBlock::pointer(29, "CBaseSound*", 103));
     b.type_block(TypeBlock::class(
         16,
         "CDFXSound",
         1,
         5,
         Some(11),
-        &[("1", 0)],
+        &[("1", 29), ("2", 1), ("3", 1), ("11", 1), ("4", 1), ("5", 1)],
     ));
     b.type_block(TypeBlock::short(17, "CStaticArray<CBaseDFX*>", 0, 8, 9));
     b.type_block(TypeBlock::class(
@@ -146,6 +147,8 @@ fn model(with_holder: bool) -> Vec<u8> {
     let bones = b.file_ref("Content/Test/Materials/Bones.mat", 0);
     b.external_type(101, "CEffect");
     b.external_type(102, "CMaterialAttributes");
+    b.external_type(103, "CBaseSound");
+    let crash = b.file_ref("Content/Test/Sounds/Crash.wav", 0);
     types(&mut b);
     let none = b.identifier("");
     let ragdoll = b.identifier("Ragdoll");
@@ -153,6 +156,7 @@ fn model(with_holder: bool) -> Vec<u8> {
     b.external_object(40, burst, 1, 101);
     b.external_object(41, flesh, 1, 102);
     b.external_object(42, bones, 1, 102);
+    b.external_object(43, crash, 1, 103);
     b.object(
         1,
         23,
@@ -196,7 +200,19 @@ fn model(with_holder: bool) -> Vec<u8> {
             .f32(1.0)
             .finish(),
     );
-    b.object(6, 16, ObjectBytes::new().object_ref(None).i32(0).finish());
+    b.object(
+        6,
+        16,
+        ObjectBytes::new()
+            .object_ref(None)
+            .object_ref(Some(43))
+            .f32(0.8)
+            .f32(1.0)
+            .f32(0.05)
+            .f32(10.0)
+            .f32(150.0)
+            .finish(),
+    );
     b.object(
         7,
         13,
@@ -236,11 +252,22 @@ fn model(with_holder: bool) -> Vec<u8> {
 }
 
 #[test]
-fn the_particle_effects_of_each_destruction_configuration_are_read() {
+fn the_effects_of_each_destruction_configuration_are_read() {
     let configs = destruction_particles(&model(true)).unwrap();
     assert_eq!(configs.len(), 2);
     assert!(configs[0].is_for_pc() && !configs[1].is_for_pc());
-    assert!(configs[1].particles.is_empty());
+    assert!(configs[1].particles.is_empty() && configs[1].sounds.is_empty());
+    assert_eq!(
+        configs[0].sounds,
+        [DestructionSound {
+            sound: "Content/Test/Sounds/Crash.wav".into(),
+            volume: 0.8,
+            pitch: 1.0,
+            variation: 0.05,
+            hot_spot: 10.0,
+            fall_off: 150.0,
+        }]
+    );
     let [p] = configs[0].particles.as_slice() else {
         panic!("one particle effect (the sound is not one): {configs:?}");
     };

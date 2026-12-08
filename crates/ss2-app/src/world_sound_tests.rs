@@ -1,0 +1,117 @@
+use ss2_audio_api::NullAudio;
+use ss2_core::math::Mat4;
+use ss2_game::combat_fx::{DeathBurst, ProjectileBurst, Surface, SurfaceImpact};
+use ss2_game::weapon_data::{nth_member, weapon_paths};
+use ss2_physics::query::PhysMaterialId;
+use ss2_sim::EntityId;
+
+use super::*;
+
+const STONE: &str = "Content/SeriousSam2/Databases/Materials/Stone.mat";
+const POT: &str = "Content/SeriousSam2/Models/Generic/Objects/Pot_02/Pot.mdl";
+
+#[test]
+fn a_further_sound_cuts_the_oldest() {
+    let mut audio = NullAudio::new();
+    let mut voices = Voices::new(2);
+    let sound = audio.resources().sound("Sounds/a.wav");
+    for _ in 0..3 {
+        voices.play(&mut audio, sound, &PlayParams::sfx());
+    }
+    assert_eq!(voices.playing(&audio), 2);
+    assert_eq!(audio.playing_count(), 2);
+}
+
+/// The projectile file weapon `index` shoots.
+fn projectile_of(vfs: &dyn Vfs, index: u16) -> ProjectileSource {
+    let (path, _) = weapon_paths(index).unwrap();
+    let ep = ss2_format_ep::EntityParams::from_bytes(&vfs.read(&path).unwrap()).unwrap();
+    let file = nth_member(&ep.root, "SBaseWeaponParams", 21)
+        .and_then(ss2_format_ep::ParamValue::as_file)
+        .expect("the weapon names a projectile");
+    ProjectileSource::of(file)
+}
+
+/// The retail files (data-gated): a rocket flies with its loop, bursts with its explosion, a
+/// pellet on stone, a pot that breaks and a puppet that explodes are heard.
+#[test]
+fn the_retail_fight_is_heard() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let mut audio = NullAudio::new();
+    let mut fight = FightAudio::new(vec![STONE.to_owned()]);
+    let rocket = projectile_of(&vfs, 6);
+    let view = ProjectileView {
+        id: ProjectileId(1),
+        source: rocket,
+        position: Vec3::new(1.0, 2.0, 3.0),
+        velocity: Vec3::X,
+        fire_power: 0.0,
+        facing: Vec3::X,
+        age: 0.0,
+        homing: false,
+    };
+    fight.fight(&mut audio, &vfs, &[], &[view]);
+    assert_eq!(fight.playing(&audio), [0, 0, 1, 0], "the rocket's loop");
+
+    let burst = CombatFx::Burst(ProjectileBurst {
+        id: ProjectileId(1),
+        source: rocket,
+        fire_power: 0.0,
+        position: view.position,
+        direction: Vec3::X,
+        contact: None,
+    });
+    fight.fight(&mut audio, &vfs, &[burst], &[]);
+    assert_eq!(
+        fight.playing(&audio),
+        [1, 0, 0, 0],
+        "the loop ends in a bang"
+    );
+
+    let pellet = CombatFx::Impact(SurfaceImpact {
+        surface: Surface::World(PhysMaterialId(1)),
+        point: Vec3::ZERO,
+        normal: Vec3::Y,
+        direction: Vec3::NEG_Y,
+    });
+    let pellets = vec![pellet; 8];
+    fight.fight(&mut audio, &vfs, &pellets, &[]);
+    assert_eq!(fight.playing(&audio)[3], IMPACTS_PER_FRAME);
+
+    fight.world(
+        &mut audio,
+        &vfs,
+        &[WorldSound::Broke {
+            model: POT.to_owned(),
+            position: Vec3::ZERO,
+        }],
+    );
+    let broke = fight.playing(&audio)[1];
+    assert!(broke > 0, "the pot");
+
+    let spawned = WorldSound::Spawned {
+        sound: "Content/SeriousSam2/Sounds/Vehicles/SpawnPods/SpawnGround03.wav".to_owned(),
+        position: Vec3::ZERO,
+    };
+    fight.world(&mut audio, &vfs, &[spawned]);
+    assert_eq!(fight.spawning(&audio), 1);
+
+    let hatched = WorldSound::Delivered {
+        projectile:
+            "Content/SeriousSam2/Databases/GenericProjectiles/Spawning_projectiles/SpawnEgg.ep"
+                .to_owned(),
+        position: Vec3::ZERO,
+    };
+    fight.world(&mut audio, &vfs, &[hatched]);
+    assert_eq!(fight.spawning(&audio), 2, "the egg's burst");
+
+    let death = CombatFx::Death(DeathBurst {
+        entity: EntityId::new(1, 0),
+        params_path: "Content/SeriousSam2/Databases/Puppets/Enemies/SciFi_Grunt.ep".to_owned(),
+        transform: Mat4::IDENTITY,
+        stretch: 1.0,
+    });
+    fight.fight(&mut audio, &vfs, &[death], &[]);
+    assert!(fight.playing(&audio)[0] > 1, "the soldier's burst");
+}

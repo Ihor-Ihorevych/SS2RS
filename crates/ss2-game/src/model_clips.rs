@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use ss2_format_ans::AnimSet;
 use ss2_format_ep::EntityParams;
-use ss2_format_mat::{AnimationScheme, SchemeRef};
+use ss2_format_mat::{AnimationScheme, MovingAnimationScheme, SchemeRef};
 use ss2_format_mdl::{AnimSetSource, Model};
 use ss2_vfs::{Vfs, VfsPath};
 
@@ -51,6 +51,8 @@ pub struct PuppetModel {
     pub path: String,
     /// `pbp_fDefaultAnimationLerpTime`, seconds (negative: none given).
     pub lerp: f32,
+    /// `pbp_bAutoAimable`: whether a player may aim at it by itself (T09-191).
+    pub auto_aim: bool,
 }
 
 /// The visual model a puppet parameter file (`.ep`) names and its default animation lerp time,
@@ -66,7 +68,15 @@ pub fn puppet_model(vfs: &dyn Vfs, params_path: &str) -> Option<PuppetModel> {
     let lerp = nth_member(body, "SPuppetBodyParams", LERP_POS)
         .and_then(ss2_format_ep::ParamValue::as_f64)
         .map_or(-1.0, |v| v as f32);
-    Some(PuppetModel { path, lerp })
+    let auto_aim = body
+        .get("SPuppetBodyParams", "pbp_bAutoAimable")
+        .and_then(ss2_format_ep::ParamValue::as_i64)
+        .is_none_or(|v| v != 0);
+    Some(PuppetModel {
+        path,
+        lerp,
+        auto_aim,
+    })
 }
 
 /// The visual model file a puppet parameter file names ([`puppet_model`]). Shared with `ss2-app`.
@@ -182,6 +192,10 @@ pub struct ModelClips {
     clips: Vec<Clip>,
     /// The scheme chain, the model's own scheme first, then its bases.
     schemes: Vec<AnimationScheme>,
+    /// The moving-animation scheme chain ([`crate::moving_anim`]), the model's own first.
+    moving: Vec<MovingAnimationScheme>,
+    /// Every attachment of the model at its rest pose, in model space, by name.
+    rest: Vec<(String, Placement)>,
 }
 
 /// External animation sets already read, by path: each one's clip names and lengths.
@@ -270,6 +284,10 @@ impl ModelClips {
         let model = Model::from_bytes(&bytes).map_err(|e| format!("{model_path}: {e}"))?;
         let rig = AttachmentRig::from_model(vfs, &model);
         let names = rig.names();
+        let rest = names
+            .iter()
+            .filter_map(|n| Some((n.clone(), rig.place_at_rest(n)?)))
+            .collect();
         let mut clips = Vec::new();
         for source in &model.anim_sets {
             match source {
@@ -302,7 +320,19 @@ impl ModelClips {
                 Vec::new()
             }
         };
-        Ok(Self { clips, schemes })
+        let moving = match MovingAnimationScheme::of_model(&bytes) {
+            Ok(root) => moving_chain(vfs, root),
+            Err(why) => {
+                tracing::warn!("{model_path}: moving-animation scheme: {why}");
+                Vec::new()
+            }
+        };
+        Ok(Self {
+            clips,
+            schemes,
+            moving,
+            rest,
+        })
     }
 
     /// The length of the clip called `name` (exact, else ignoring ASCII case) and the clip's own
@@ -339,6 +369,8 @@ impl ModelClips {
                 .map(|(name, seconds)| Clip::plain(name, seconds))
                 .collect(),
             schemes: Vec::new(),
+            moving: Vec::new(),
+            rest: Vec::new(),
         }
     }
 
@@ -348,7 +380,38 @@ impl ModelClips {
         Self {
             clips: clips.into_iter().collect(),
             schemes: Vec::new(),
+            moving: Vec::new(),
+            rest: Vec::new(),
         }
+    }
+
+    /// The model with these moving-animation schemes (tests and callers that read them already).
+    #[must_use]
+    pub fn with_moving_schemes(mut self, moving: Vec<MovingAnimationScheme>) -> Self {
+        self.moving = moving;
+        self
+    }
+
+    /// Attachment `name` (ignoring ASCII case) with the model at rest, in model space.
+    #[must_use]
+    pub fn rest_attachment(&self, name: &str) -> Option<Placement> {
+        self.rest
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, p)| *p)
+    }
+
+    /// The model with these rest attachments (tests and callers that know them already).
+    #[must_use]
+    pub fn with_rest_attachments(mut self, rest: Vec<(String, Placement)>) -> Self {
+        self.rest = rest;
+        self
+    }
+
+    /// The moving-animation schemes, the model's own first; empty when it has none.
+    #[must_use]
+    pub fn moving_schemes(&self) -> &[MovingAnimationScheme] {
+        &self.moving
     }
 
     /// How many clips the model has.
@@ -421,6 +484,37 @@ impl ModelClips {
             blasts: found.map_or_else(Vec::new, |(c, _)| c.blasts.clone()),
         }
     }
+}
+
+/// The moving-animation scheme chain from `root`, bases read through `vfs`.
+fn moving_chain(
+    vfs: &dyn Vfs,
+    root: SchemeRef<MovingAnimationScheme>,
+) -> Vec<MovingAnimationScheme> {
+    let mut chain = Vec::new();
+    let mut next = root;
+    while chain.len() < MAX_BASES {
+        let scheme = match next {
+            SchemeRef::None => break,
+            SchemeRef::Embedded(s) => *s,
+            SchemeRef::External(path) => {
+                let loaded = VfsPath::new(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|p| vfs.read(&p).map_err(|e| e.to_string()))
+                    .and_then(|b| MovingAnimationScheme::from_bytes(&b).map_err(|e| e.to_string()));
+                match loaded {
+                    Ok(s) => s,
+                    Err(why) => {
+                        tracing::warn!("moving-animation scheme {path}: {why}");
+                        break;
+                    }
+                }
+            }
+        };
+        next = scheme.base.clone();
+        chain.push(scheme);
+    }
+    chain
 }
 
 /// The scheme and its bases, nearest first.
@@ -608,6 +702,8 @@ mod tests {
         ModelClips {
             clips: clips.iter().map(|(n, s)| Clip::plain(*n, *s)).collect(),
             schemes,
+            moving: Vec::new(),
+            rest: Vec::new(),
         }
     }
 

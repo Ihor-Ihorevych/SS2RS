@@ -32,6 +32,7 @@ fn data(health: i32, body: u32, substitute: Substitute) -> ModelDestruction {
         min: Vec3::new(-1.0, 0.0, -1.0),
         max: Vec3::new(1.0, 2.0, 1.0),
         custom: Some(Custom {
+            range: None,
             health,
             body_type: body,
         }),

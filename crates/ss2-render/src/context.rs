@@ -108,6 +108,8 @@ pub struct Renderer {
     /// The bloom chain and the blooms of the next frames ([`Renderer::set_blooms`]).
     bloom: BloomGpu,
     blooms: Vec<Bloom>,
+    /// The video option scaling every bloom ([`Renderer::set_bloom_bias`]).
+    bloom_bias: f32,
     /// The share of the window the world (and bloom) are rendered at before being upscaled to it (roadmap
     /// T04-020b, [`Renderer::set_render_scale`]); the UI is always drawn at the window's own resolution. 1.0
     /// draws the world straight into the window (no offscreen target, no upscale pass).
@@ -170,7 +172,7 @@ impl Renderer {
             &gpu_config,
         ))?;
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: gpu.surface_usage,
             format: gpu.format,
             width: size.0.max(1),
             height: size.1.max(1),
@@ -206,6 +208,7 @@ impl Renderer {
             report,
             config,
             alpha_mode: _,
+            surface_usage: _,
         } = gpu;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ui"),
@@ -381,6 +384,7 @@ impl Renderer {
             world,
             bloom,
             blooms: Vec::new(),
+            bloom_bias: crate::bloom::DEFAULT_BLOOM_BIAS,
             render_scale: 1.0,
             scaled_target: None,
             blit_vertices,
@@ -465,6 +469,7 @@ impl Renderer {
                 mut config,
             } => {
                 config.format = gpu.format;
+                config.usage = gpu.surface_usage;
                 if self.size.0 > 0 && self.size.1 > 0 {
                     surface.configure(&gpu.device, &config);
                 }
@@ -530,7 +535,7 @@ impl Renderer {
         }
     }
 
-    /// The share of the window the world (and bloom) are rendered at, 0.5 to 1.0 (roadmap T04-020b,
+    /// The share of the window the world, the view model and the bloom are rendered at, 0.5 to 1.0 (roadmap T04-020b,
     /// `ss2_render_api::quality::QualitySettings::render_scale` and `DynamicResolution::scale`); the UI is
     /// always drawn at the window's own resolution. A value outside that range is clamped; a non-finite one is
     /// ignored. 1.0 (the default) draws the world straight into the window, with no offscreen target or
@@ -794,6 +799,7 @@ impl Renderer {
                     report: self.report.clone(),
                     config: self.config.clone(),
                     alpha_mode: wgpu::CompositeAlphaMode::Auto,
+                    surface_usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 };
                 let mut temporary = Self::build(gpu, Target::Offscreen { texture }, size);
                 // The images are made again in the temporary renderer's own format.
@@ -934,9 +940,9 @@ impl Renderer {
         let Some(camera) = camera else {
             return Some(clear);
         };
-        // Render scale (roadmap T04-020b): below 1.0 the world (and bloom) are drawn into an offscreen target
-        // at the scaled size and then upscaled into `view` with linear filtering; at 1.0 (the default) they go
-        // straight into `view`, exactly as before the setting existed.
+        // Render scale (roadmap T04-020b): below 1.0 the world, the view model and the bloom are drawn into an
+        // offscreen target at the scaled size and then upscaled into `view` with linear filtering; at 1.0 (the
+        // default) they go straight into `view`, exactly as before the setting existed.
         if self.render_scale < 0.999 && size.0 > 0 && size.1 > 0 {
             let world_size = scaled_size(size, self.render_scale);
             self.ensure_scaled_target(world_size);
@@ -951,16 +957,13 @@ impl Renderer {
         } else {
             self.encode_world_pass(encoder, view, size, camera, clear);
         }
-        // The viewmodel pass (T04-030) lands on top of the world (and bloom) result in `view`, before the 2D
-        // pass draws over everything. It is always drawn at the window's own resolution, not the render scale:
-        // `view` and `size` here are the real window, never the scaled offscreen target above.
-        self.world
-            .encode_viewmodel(&self.device, &self.queue, encoder, view, size);
         None
     }
 
-    /// The world (and bloom, if any) into `view` at `size`, with no render-scale upscale: either straight into
-    /// `view`, or into the bloom's own scene texture with the bloom result copied to `view`.
+    /// The world, then the view model on top of it, then the bloom (if any) into `view` at `size`, with no
+    /// render-scale upscale: either straight into `view`, or into the bloom's own scene texture with the bloom result
+    /// copied to `view`. The view model is drawn before the bloom, as the original queues the held weapon before its
+    /// post-processing effects, so its glowing parts glow too (RFC 0013 amendment 20).
     fn encode_world_pass(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -979,6 +982,8 @@ impl Renderer {
                 camera,
                 clear,
             );
+            self.world
+                .encode_viewmodel(&self.device, &self.queue, encoder, view, size);
         } else {
             // The world goes into the bloom's own texture, the blooms run on it, and the result is copied to `view`.
             let scene = self.bloom.scene(&self.device, size).clone();
@@ -991,8 +996,16 @@ impl Renderer {
                 camera,
                 clear,
             );
-            self.bloom
-                .encode(&self.device, encoder, view, size, &self.blooms);
+            self.world
+                .encode_viewmodel(&self.device, &self.queue, encoder, &scene, size);
+            self.bloom.encode(
+                &self.device,
+                encoder,
+                view,
+                size,
+                &self.blooms,
+                self.bloom_bias,
+            );
         }
     }
 
@@ -1015,8 +1028,10 @@ impl Renderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: self.format,
+                // COPY_SRC: the refraction reads a copy of the picture (T04-078).
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1257,6 +1272,65 @@ impl Renderer {
         self.world.set_world(&self.device, batches)
     }
 
+    /// Replace the ground crumbs the world draws (RFC 0013 amendment 14, T04-064): fields of small instanced meshes,
+    /// each lit by its own light and drawn only near the eye. Nothing changes if it returns an error (a stale or
+    /// unknown handle, a run outside the field's crumbs or models, a non-finite number).
+    pub fn set_crumbs(&mut self, fields: Vec<crate::CrumbField>) -> Result<(), RenderError> {
+        self.world.set_crumbs(&self.device, fields)
+    }
+
+    /// Run the materials' modifiers (scrolling, pulsing and flickering shade looks, RFC 0013 amendment 22) at
+    /// `seconds` of the animation clock from the next frame on; the app gives its own clock every frame (the clock
+    /// starts at 0).
+    pub fn set_animation_time(&mut self, seconds: f64) {
+        self.world.set_animation_time(seconds);
+    }
+
+    /// Light models without a lightmap (trees, characters, items, the view model) from the level's own lights, as the
+    /// original does (RFC 0013 amendment 19, T04-073); `None` (the default) lights them with a flat light from the
+    /// camera. Static batches take it from the next [`Renderer::set_world`] on, so call it first; skinned draws and the
+    /// view model from the next frame. It is dropped with the world. Nothing changes if it returns an error (a light
+    /// that does not pass [`SceneLight::validate`](ss2_render_api::scene_data::SceneLight::validate)).
+    pub fn set_lights(
+        &mut self,
+        lights: Option<Vec<ss2_render_api::scene_data::SceneLight>>,
+    ) -> Result<(), RenderError> {
+        self.world.set_lights(lights)
+    }
+
+    /// Upload a mesh for layered batches (RFC 0013 amendment 15, T04-065): `mask_uvs` are the blend mask's texture
+    /// coordinates, one per vertex. The handle lasts until the world is dropped.
+    pub fn create_layered_mesh(
+        &mut self,
+        mesh: &MeshData,
+        mask_uvs: &[[f32; 2]],
+    ) -> Result<MeshHandle, RenderError> {
+        self.world.create_layered_mesh(&self.device, mesh, mask_uvs)
+    }
+
+    /// Replace the layered ground the world draws (RFC 0013 amendment 15, T04-065). Nothing changes if it returns an
+    /// error (a stale or unknown handle, a mesh without mask coordinates, a batch without a first layer, a non-finite
+    /// number).
+    pub fn set_layered(&mut self, batches: Vec<crate::LayeredBatch>) -> Result<(), RenderError> {
+        self.world.set_layered(&self.device, batches)
+    }
+
+    /// Replace the water surfaces the world draws (RFC 0013 amendment 16, T04-066); their meshes are made with
+    /// [`Self::create_layered_mesh`]. Nothing changes if it returns an error.
+    pub fn set_water(&mut self, batches: Vec<crate::WaterBatch>) -> Result<(), RenderError> {
+        self.world.set_water(&self.device, batches)
+    }
+
+    /// Replace the refracting surfaces the world draws (RFC 0013 amendment 25, T04-078): glass and the like, drawn
+    /// over a copy of the opaque world, before the water; their meshes are made with [`Self::create_layered_mesh`].
+    /// A target that cannot be copied shows mid grey through them. Nothing changes if it returns an error.
+    pub fn set_refraction(
+        &mut self,
+        batches: Vec<crate::RefractionBatch>,
+    ) -> Result<(), RenderError> {
+        self.world.set_refraction(&self.device, batches)
+    }
+
     /// Upload a skinned mesh for the world (RFC 0013 amendment 7). The handle lasts until the world is dropped.
     pub fn create_skinned_mesh(
         &mut self,
@@ -1306,8 +1380,8 @@ impl Renderer {
     }
 
     /// Replace what the viewmodel pass draws (`None`: nothing) from the next frame on: the first-person weapon,
-    /// drawn after the world in its own projection, landing on top of everything (T04-030,
-    /// `ss2_render::viewmodel`). Nothing changes if it returns an error (an out-of-range field of view or near
+    /// drawn after the world in its own projection, landing on top of it, before the bloom (T04-030,
+    /// `ss2_render::viewmodel`, RFC 0013 amendment 20). Nothing changes if it returns an error (an out-of-range field of view or near
     /// plane, or a draw with a stale or unknown mesh, a wrong-length palette or a non-finite value).
     pub fn set_viewmodel(&mut self, viewmodel: Option<ViewModel>) -> Result<(), RenderError> {
         self.world.set_viewmodel(&self.device, viewmodel)
@@ -1372,6 +1446,16 @@ impl Renderer {
         }
         self.blooms = blooms.to_vec();
         Ok(())
+    }
+
+    /// Scale every bloom by `bias`, the original's video option `efx_fBloomBias` (clamped to 0..=10, as the original
+    /// does; below 0.1 no bloom is drawn; the engine's default is 1, RFC 0013 amendment 18).
+    pub fn set_bloom_bias(&mut self, bias: f32) {
+        self.bloom_bias = if bias.is_finite() {
+            bias.clamp(0.0, 10.0)
+        } else {
+            crate::bloom::DEFAULT_BLOOM_BIAS
+        };
     }
 
     /// Drop every mesh, texture and batch of the world, the skinned meshes and instances, and the sky.

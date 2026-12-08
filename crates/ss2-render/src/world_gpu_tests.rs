@@ -63,6 +63,7 @@ fn batch(mesh: crate::MeshHandle, tint: [f32; 4], z: f32) -> WorldBatch {
         alpha_cutoff: None,
         instances: vec![at(z)],
         lightmap: None,
+        shade: None,
     }
 }
 
@@ -93,6 +94,142 @@ fn the_nearer_surface_wins_whatever_the_draw_order() {
         );
         assert_eq!(px(&img, 0, 0), SKY_PX, "the clear colour around the square");
     }
+}
+
+/// A full-bright additive shade surface (RFC 0013 amendment 17) adds its doubled colour to what is behind it, even
+/// when it is given before that: blended surfaces are drawn after the opaque ones and write no depth.
+#[test]
+fn an_additive_shade_surface_adds_its_colour_to_what_is_behind() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    let glow = WorldBatch {
+        shade: Some(crate::ShadeLook {
+            colour: [0.0, 0.25, 0.0, 1.0],
+            full_bright: true,
+            blend: ss2_render_api::particles::ParticleBlend::Additive,
+            base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+            shades: [None; 3],
+            add: None,
+            animation: None,
+        }),
+        ..batch(mesh, [1.0; 4], -3.0)
+    };
+    r.set_world(vec![glow, batch(mesh, RED, -6.0)]).unwrap();
+    let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    assert!(
+        close(px(&img, 32, 32), [255, 128, 0, 255], 3),
+        "{:?}",
+        px(&img, 32, 32)
+    );
+}
+
+/// A shade look's modifiers (RFC 0013 amendment 22) run at the clock `set_animation_time` gives: a gradient on the
+/// colour turns the additive square in front of red from green at 0 s to blue at 1 s, half its 2 s cycle.
+#[test]
+fn a_shade_look_s_gradient_runs_at_the_animation_clock() {
+    use ss2_render_api::material_animation::{
+        MaterialCurve, ShadeAnimation, ShadeTarget, ShadeTrack,
+    };
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    let animation = ShadeAnimation {
+        tracks: vec![ShadeTrack {
+            target: ShadeTarget::Colour,
+            period: 2.0,
+            curve: MaterialCurve::Gradient(vec![
+                (0.0, 0xFF00_8000),
+                (0.5, 0xFF00_0080),
+                (1.0, 0xFF00_8000),
+            ]),
+        }],
+        base: ([1.0, 1.0], [0.0, 0.0], 0.0),
+    };
+    let glow = WorldBatch {
+        shade: Some(crate::ShadeLook {
+            colour: [0.0, 0.0, 0.0, 1.0],
+            full_bright: true,
+            blend: ss2_render_api::particles::ParticleBlend::Additive,
+            base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+            shades: [None; 3],
+            add: None,
+            animation: Some(std::sync::Arc::new(animation)),
+        }),
+        ..batch(mesh, [1.0; 4], -3.0)
+    };
+    r.set_world(vec![glow, batch(mesh, RED, -6.0)]).unwrap();
+    let at = |r: &mut crate::Renderer, t: f64| {
+        r.set_animation_time(t);
+        let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+        px(&img, 32, 32)
+    };
+    let start = at(&mut r, 0.0);
+    let half = at(&mut r, 1.0);
+    assert!(start[1] > 200 && start[2] < 20, "{start:?}");
+    assert!(half[2] > 200 && half[1] < 20, "{half:?}");
+}
+
+/// With the level's lights (RFC 0013 amendment 19) a lit shade surface is the texel times four times its colour times
+/// the light the coefficients give its normal: a grey sun facing it lights it, the same sun behind it leaves it nearly
+/// black, and without lights the flat light is back.
+#[test]
+fn a_shade_surface_is_lit_by_the_level_s_sun_from_the_front_only() {
+    use ss2_render_api::scene_data::{SceneLight, SceneLightKind};
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    let lit = WorldBatch {
+        shade: Some(crate::ShadeLook {
+            colour: [0.5, 0.5, 0.5, 1.0],
+            full_bright: false,
+            blend: ss2_render_api::particles::ParticleBlend::Opaque,
+            base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+            shades: [None; 3],
+            add: None,
+            animation: None,
+        }),
+        ..batch(mesh, [1.0; 4], -3.0)
+    };
+    // Towards the light is the light's +Z: the identity faces the square, a half turn faces away.
+    let sun = |rotation: Quat| SceneLight {
+        colour: 0x40_4040,
+        ambient: 0,
+        dark: false,
+        intensity: 1.0,
+        rotation,
+        position: Vec3::ZERO,
+        kind: SceneLightKind::Directional {
+            min: Vec3::splat(-100.0),
+            max: Vec3::splat(100.0),
+            shadow: None,
+        },
+    };
+    let mut shot = |lights: Option<Vec<SceneLight>>| {
+        r.set_lights(lights).unwrap();
+        r.set_world(vec![lit.clone()]).unwrap();
+        let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+        px(&img, 32, 32)
+    };
+    // 0x40 / 255 = 0.25 of light, times the colour 0.5, times 4: half.
+    let front = shot(Some(vec![sun(Quat::IDENTITY)]));
+    assert!(close(front, [128, 128, 128, 255], 3), "{front:?}");
+    // Behind it, only what the nine coefficients spill round to the back: 1/17 of the light (0.25 x 4 x 0.5 / 17).
+    let behind = shot(Some(vec![sun(Quat::from_rotation_y(std::f32::consts::PI))]));
+    assert!(close(behind, [8, 8, 8, 255], 2), "{behind:?}");
+    // The flat light: twice the colour, the light full on a square facing the camera.
+    let flat = shot(None);
+    assert!(close(flat, [255, 255, 255, 255], 2), "{flat:?}");
+    // A light that does not pass its checks is refused.
+    let mut bad = sun(Quat::IDENTITY);
+    bad.intensity = f32::NAN;
+    assert!(r.set_lights(Some(vec![bad])).is_err());
 }
 
 #[test]
@@ -292,6 +429,7 @@ fn upload(r: &mut Renderer, scene: &LevelScene) -> Vec<WorldBatch> {
                 alpha_cutoff: None,
                 instances: instances.clone(),
                 lightmap: None,
+                shade: None,
             });
         }
     }
@@ -566,6 +704,7 @@ fn lit_floor(r: &mut Renderer) -> ImageRgba8 {
         alpha_cutoff: None,
         instances: vec![floor.transform.matrix()],
         lightmap: Some(lightmap),
+        shade: None,
     }])
     .unwrap();
     let above = Camera {
@@ -823,7 +962,7 @@ fn test_bloom(fade: f32, ramp: f32) -> ss2_render_api::scene_data::Bloom {
 #[test]
 fn a_bright_square_glows_past_its_edge_and_a_zero_fade_adds_nothing() {
     let _gpu = gpu_test_guard();
-    let Some(mut r) = offscreen((64, 64)) else {
+    let Some(mut r) = offscreen((256, 256)) else {
         return;
     };
     let mesh = r.create_mesh(&square()).unwrap();
@@ -832,19 +971,23 @@ fn a_bright_square_glows_past_its_edge_and_a_zero_fade_adds_nothing() {
     let black = Color([0.0, 0.0, 0.0, 1.0]);
     let plain = r.render_world_to_image(&camera(), None, black).unwrap();
     // Find the square's left edge on the middle row, and look a few pixels outside it.
-    let edge = (0..32)
-        .find(|&x| px(&plain, x, 32)[0] > 200)
+    let edge = (0..128)
+        .find(|&x| px(&plain, x, 128)[0] > 200)
         .expect("the square is drawn");
-    assert!(edge > 6, "there is black to the left of the square: {edge}");
-    let outside = edge - 3;
-    assert_eq!(px(&plain, outside, 32)[..3], [0, 0, 0]);
+    assert!(
+        edge > 12,
+        "there is black to the left of the square: {edge}"
+    );
+    // The 128-texel canvas the blur works on is two pixels a texel here.
+    let outside = edge - 6;
+    assert_eq!(px(&plain, outside, 128)[..3], [0, 0, 0]);
 
     r.set_blooms(&[test_bloom(1.0, 2.0)]).unwrap();
     let bloomed = r.render_world_to_image(&camera(), None, black).unwrap();
-    let glow = px(&bloomed, outside, 32);
+    let glow = px(&bloomed, outside, 128);
     assert!(glow[0] > 8, "the glow reaches past the edge: {glow:?}");
     assert!(
-        px(&bloomed, 32, 32)[0] >= px(&plain, 32, 32)[0],
+        px(&bloomed, 128, 128)[0] >= px(&plain, 128, 128)[0],
         "the square is not darkened"
     );
 
@@ -858,9 +1001,9 @@ fn a_bright_square_glows_past_its_edge_and_a_zero_fade_adds_nothing() {
         .unwrap();
     let both = r.render_world_to_image(&camera(), None, black).unwrap();
     assert!(
-        px(&both, outside, 32)[0] > glow[0],
+        px(&both, outside, 128)[0] > glow[0],
         "{:?} vs {glow:?}",
-        px(&both, outside, 32)
+        px(&both, outside, 128)
     );
     r.set_blooms(&[test_bloom(1.0, 0.0), test_bloom(1.0, 2.0)])
         .unwrap();
@@ -1007,4 +1150,86 @@ fn render_scale_golden_images_are_unchanged_at_scale_1_0() {
     r.set_render_scale(1.0);
     let after = r.render_world_to_image(&camera(), None, SKY).unwrap();
     assert_eq!(before.pixels, after.pixels, "1.0 is pixel-identical again");
+}
+
+/// A refracting surface (RFC 0013 amendment 25, T04-078) shows the picture behind it moved by its bump map: with a
+/// mid-grey colour and no mask it passes the picture through unchanged, and a bump map that points along +x moves it
+/// right by a tenth of the ripple, times the square of the angle term (per vertex, as the game's program) and the
+/// share of the screen the surface covers. Behind it the left half is red and the right half green, so a point just
+/// left of the middle shows green once moved.
+#[test]
+fn a_refracting_surface_shows_the_picture_behind_moved_by_its_bump_map() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((128, 128)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    // Each half: a square 20 m wide whose inner edge is on the middle of the screen.
+    let half = |x: f32, tint| WorldBatch {
+        instances: vec![
+            Mat4::from_translation(Vec3::new(x, 0.0, -6.0)) * Mat4::from_scale(Vec3::splat(10.0)),
+        ],
+        ..batch(mesh, tint, -6.0)
+    };
+    r.set_world(vec![half(-10.0, RED), half(10.0, GREEN)])
+        .unwrap();
+    let pane = square();
+    let layered = r
+        .create_layered_mesh(&pane, &vec![[0.0; 2]; pane.vertices.len()])
+        .unwrap();
+    // Every texel (255, 128): the bump points along +x.
+    let bump = r
+        .create_texture(&TextureData {
+            width: 1,
+            height: 1,
+            format: TexelFormat::Rgba8,
+            mips: vec![vec![255, 128, 128, 255]],
+            repeat_u: true,
+            repeat_v: true,
+        })
+        .unwrap();
+    // The 2 m square 3 m away: 58 % of the screen across, at full strength; its corners' angle term is 0.82.
+    let refraction = |ripple: f32| crate::RefractionBatch {
+        mesh: layered,
+        bounds: ss2_render_api::Aabb::new(Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0)),
+        bump: Some((bump, [1.0, 1.0, 0.0, 0.0])),
+        mask: None,
+        colour: [0.5, 0.5, 0.5, 1.0],
+        distortion: 0.0,
+        ripple,
+        two_sided: false,
+        animation: None,
+        instances: vec![at(-3.0)],
+    };
+    // No ripple: the picture as it is.
+    r.set_refraction(vec![refraction(0.0)]).unwrap();
+    let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    assert!(
+        close(px(&img, 58, 64), [255, 0, 0, 255], 3),
+        "{:?}",
+        px(&img, 58, 64)
+    );
+    assert!(
+        close(px(&img, 70, 64), [0, 255, 0, 255], 3),
+        "{:?}",
+        px(&img, 70, 64)
+    );
+    // A ripple of 2: moved by 0.2 x 0.82 x 0.58 of the screen, about 12 pixels; outside the square nothing moves.
+    r.set_refraction(vec![refraction(2.0)]).unwrap();
+    let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    assert!(
+        close(px(&img, 58, 64), [0, 255, 0, 255], 3),
+        "{:?}",
+        px(&img, 58, 64)
+    );
+    assert!(
+        close(px(&img, 48, 64), [255, 0, 0, 255], 3),
+        "{:?}",
+        px(&img, 48, 64)
+    );
+    assert!(
+        close(px(&img, 10, 64), [255, 0, 0, 255], 3),
+        "{:?}",
+        px(&img, 10, 64)
+    );
 }

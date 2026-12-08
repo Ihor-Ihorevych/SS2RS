@@ -303,6 +303,18 @@ impl GameplayWorld {
         true
     }
 
+    /// Let the prop `id`, released in the air by a spawn source, fall with `velocity`.
+    pub(super) fn drop_prop(&mut self, id: EntityId, velocity: Vec3) {
+        if let Some(prop) = self.props.get_mut(&id) {
+            let mut body =
+                FreeBody::new(prop.position, false).with_own_collider(ColliderId(id.to_u64()));
+            // A body at rest in mid-air would be left there: give it a push downwards.
+            body.launch(velocity + Vec3::NEG_Y * 0.1, false);
+            prop.loose = Some(body);
+            self.items_revision += 1;
+        }
+    }
+
     /// Let go of the carried prop with `velocity`; its scripts get `BeenThrown`.
     pub fn release_prop(&mut self, velocity: Vec3) -> bool {
         let Some(id) = self.carried.take() else {

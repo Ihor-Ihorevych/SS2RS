@@ -236,7 +236,7 @@ fn the_weapon_has_four_sound_sources() {
         .sound("Sounds/Weapons/Colt/Colt_Fire05.wav");
     let mut weapons = WeaponAudio::new();
     weapons.weapons.insert(
-        12,
+        (12, WeaponClip::Fire),
         vec![ResolvedCue {
             delay: 0.0,
             alternatives: vec![(
@@ -247,6 +247,7 @@ fn the_weapon_has_four_sound_sources() {
                     volume: 1.0,
                     pitch: 1.0,
                     variation: 0.05,
+                    looped: false,
                 },
             )],
         }],
@@ -273,7 +274,7 @@ fn a_weapon_sound_with_a_delay_plays_when_its_time_comes() {
     let shot = audio.resources().sound("Sounds/Weapons/Reload.wav");
     let mut weapons = WeaponAudio::new();
     weapons.weapons.insert(
-        3,
+        (3, WeaponClip::Fire),
         vec![ResolvedCue {
             delay: 0.2,
             alternatives: vec![(
@@ -284,6 +285,7 @@ fn a_weapon_sound_with_a_delay_plays_when_its_time_comes() {
                     volume: 0.8,
                     pitch: 1.0,
                     variation: 0.0,
+                    looped: false,
                 },
             )],
         }],
@@ -310,12 +312,86 @@ fn a_weapon_sound_with_a_delay_plays_when_its_time_comes() {
     );
 }
 
+/// A weapon being put down drops what its Fire animation still had to play; entering Reload plays
+/// that animation's sounds.
+#[test]
+fn reloading_is_heard_and_putting_down_drops_the_rest() {
+    let mut audio = NullAudio::new();
+    let sound = audio.resources().sound("Sounds/Weapons/Reload.wav");
+    let cue = |delay| ResolvedCue {
+        delay,
+        alternatives: vec![(
+            sound,
+            Alternative {
+                path: "x".into(),
+                weight: 1,
+                volume: 1.0,
+                pitch: 1.0,
+                variation: 0.0,
+                looped: false,
+            },
+        )],
+    };
+    let mut weapons = WeaponAudio::new();
+    weapons
+        .weapons
+        .insert((12, WeaponClip::Fire), vec![cue(0.5)]);
+    weapons
+        .weapons
+        .insert((12, WeaponClip::Reload), vec![cue(0.0)]);
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let to = |state| InventoryEvent::Weapon {
+        weapon: 12,
+        event: WeaponEvent::StateChanged {
+            from: WeaponState::Idle,
+            to: state,
+        },
+    };
+    weapons.observe(&mut audio, &vfs, &to(WeaponState::Reload));
+    assert_eq!(weapons.playing(&audio), 1);
+    weapons.fired(&mut audio, &vfs, 12, 1);
+    weapons.observe(&mut audio, &vfs, &to(WeaponState::PuttingDown));
+    weapons.update(&mut audio, 1.0);
+    assert_eq!(weapons.playing(&audio), 1, "the delayed one was dropped");
+}
+
+/// The other weapon animations of the real install (data-gated).
+#[test]
+fn the_real_weapons_name_their_reload_sounds() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let files = |weapon, which| {
+        weapon_cues(&vfs, weapon, which)
+            .iter()
+            .flat_map(|c| c.alternatives.iter())
+            .map(|a| a.path.rsplit('/').next().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>()
+    };
+    // The Colt's reload; the double shotgun unloads and loads within its shot.
+    assert_eq!(files(12, WeaponClip::Reload), ["Colt_Reload03.wav"]);
+    let double = files(3, WeaponClip::Fire);
+    assert!(
+        double.contains(&"DoubleShotgun_Unload.wav".to_owned()),
+        "{double:?}"
+    );
+    assert!(
+        double.contains(&"DoubleShotgun_Load.wav".to_owned()),
+        "{double:?}"
+    );
+    // The Serious Bomb's effects name their files.
+    let bomb = files(11, WeaponClip::Fire);
+    assert!(
+        bomb.contains(&"SeriousNuke_Lighter.wav".to_owned()),
+        "{bomb:?}"
+    );
+}
+
 /// The cues of the real weapons (data-gated): the sound is the one the model's Fire animation names in the model's scheme.
 #[test]
 fn the_real_weapons_name_their_fire_sounds() {
     let dir = ss2_testkit::require_game_data!();
     let vfs = ss2_vfs::mount_install(&dir).unwrap();
-    let cues = |weapon| fire_cues(&vfs, weapon);
+    let cues = |weapon| weapon_cues(&vfs, weapon, WeaponClip::Fire);
 
     // The shotgun's Fire animation has two sound events: the shot at its first frame, and the pump (the scheme's "Reload") a few frames later.
     let shotgun = cues(2);
@@ -373,9 +449,9 @@ fn the_real_weapons_name_their_fire_sounds() {
     // The weapons that have a fire sound this way, and those whose sounds the weapon file names instead (the minigun and the saw).
     let with_sound: Vec<u16> = (0..17).filter(|w| !cues(*w).is_empty()).collect();
     eprintln!("weapons with a Fire cue: {with_sound:?}");
-    // Not the saw (0) and the minigun (5), which name theirs in the weapon file; the bomb (11), the beam gun (15) and the flamer (16) play theirs
+    // Not the saw (0) and the minigun (5), which name theirs in the weapon file; the beam gun (15) and the flamer (16) play theirs
     // from code (their start and stop states) or not at all.
-    assert_eq!(with_sound, [1, 2, 3, 4, 6, 7, 8, 9, 10, 12, 13]);
+    assert_eq!(with_sound, [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13]);
     for weapon in with_sound {
         for cue in cues(weapon) {
             for alt in &cue.alternatives {

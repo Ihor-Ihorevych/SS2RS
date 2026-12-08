@@ -402,6 +402,14 @@ impl QueryWorld {
         Ok(())
     }
 
+    /// Take triangles of the static world out of every query, or put them back
+    /// ([`TriMesh::set_solid`], RFC 0007 amendment 3). Nothing happens without a static world.
+    pub fn set_static_solid(&mut self, changes: &[(std::ops::Range<u32>, bool)]) {
+        if let Some(mesh) = &mut self.statics {
+            mesh.set_solid(changes);
+        }
+    }
+
     /// Replace the moving colliders (call it each tick). They are kept sorted by id, so the
     /// order they are given in never changes an answer.
     pub fn set_dynamic(&mut self, mut colliders: Vec<DynamicCollider>) {

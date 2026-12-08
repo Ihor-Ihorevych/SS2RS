@@ -4,16 +4,18 @@
 //! weapon entity does exactly that when its animation reaches the event: look the event up in the model's scheme (then in the scheme's base),
 //! pick one alternative by weight, and play it with the alternative's volume and pitch (the pitch randomly varied by the alternative's variation).
 //!
-//! * [`fire_cues`] reads one weapon's **Fire cues**: for the model's `Fire` animation (or the first `Fire...` one that has a sound event), each
+//! * [`weapon_cues`] reads one weapon's **Fire cues**: for the model's `Fire` animation (or the first `Fire...` one that has a sound event), each
 //!   sound event of it as a delay after the shot and the alternatives of the event it names.
 //! * The model's scheme is read here with `ss2-meta` (the scheme types are `ss2-format-mat`'s, whose own reader only starts from a `.scs` or `.mat`
 //!   file); an external `.scs` (a model whose scheme is a file, or a scheme's base) is read with `ss2_format_mat::SoundScheme`.
 //!
-//! Not here: what the weapon file itself names (the minigun's and the saw's sounds), the reload and the other events of other animations, and
-//! the particle events (T06-016 covers the rest of the hooks).
+//! The same holds for the weapon's "Reload" and "Boring" animations, and an event may be the plain sound class, the
+//! puppets' (the double shotgun's unloading and loading) or a stand-alone effect that names its file (the Serious Bomb).
+//!
+//! Not here: what the weapon file itself names (the minigun's and the saw's sounds) and the particle events.
 
 use ss2_core::{Error, Result};
-use ss2_format_ans::AnimSet;
+use ss2_format_ans::{AnimEvent, AnimSet, Animation, EventValue};
 use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_format_mat::{SchemeRef, SoundAlternative, SoundEvent, SoundScheme};
 use ss2_format_mdl::{AnimSetSource, Model};
@@ -23,6 +25,8 @@ use ss2_vfs::{Vfs, VfsPath};
 
 /// The platform bit of an `EPlatform` mask that the PC build plays.
 const PC: u32 = 1;
+/// The bit of a scheme alternative's `SndFlags` that makes it loop.
+const LOOPING: u32 = 1;
 /// Deepest chain of base schemes followed.
 const MAX_BASES: usize = 8;
 
@@ -39,6 +43,9 @@ pub(crate) struct Alternative {
     pub pitch: f32,
     /// Random pitch variation (see `crate::game_sound::vary_pitch`).
     pub variation: f32,
+    /// A sound that goes on until it is stopped. Only the puppets' loops
+    /// (`crate::puppet_loops`) play it as one.
+    pub looped: bool,
 }
 
 /// A sound a weapon plays when it fires: `delay` seconds after the shot, one of `alternatives`.
@@ -230,6 +237,44 @@ fn lookup(
     }
 }
 
+/// The weight of `event`'s empty slots, following the scheme's base as [`event_alternatives`]
+/// does: how often the event plays nothing.
+pub(crate) fn event_silence(vfs: &dyn Vfs, scheme: &SchemeRef<SoundScheme>, event: &str) -> u32 {
+    silence(vfs, scheme, event, 0)
+}
+
+fn silence(vfs: &dyn Vfs, scheme: &SchemeRef<SoundScheme>, event: &str, depth: usize) -> u32 {
+    if depth > MAX_BASES {
+        return 0;
+    }
+    let loaded;
+    let scheme = match scheme {
+        SchemeRef::None => return 0,
+        SchemeRef::Embedded(s) => s.as_ref(),
+        SchemeRef::External(path) => {
+            let read = VfsPath::new(path)
+                .and_then(|p| vfs.read(&p))
+                .and_then(|b| SoundScheme::from_bytes(&b));
+            match read {
+                Ok(s) => {
+                    loaded = s;
+                    &loaded
+                }
+                Err(_) => return 0,
+            }
+        }
+    };
+    match scheme.event(event) {
+        Some(e) if !e.alternatives.is_empty() => e
+            .alternatives
+            .iter()
+            .filter(|a| a.platform_mask & PC != 0 && a.sound.is_none())
+            .map(|a| u32::try_from(a.weight.max(0)).unwrap_or(0))
+            .sum(),
+        _ => silence(vfs, &scheme.base, event, depth + 1),
+    }
+}
+
 fn in_scheme(vfs: &dyn Vfs, scheme: &SoundScheme, event: &str, depth: usize) -> Vec<Alternative> {
     match scheme.event(event) {
         Some(e) if !e.alternatives.is_empty() => e
@@ -243,6 +288,7 @@ fn in_scheme(vfs: &dyn Vfs, scheme: &SoundScheme, event: &str, depth: usize) -> 
                     volume: a.volume.clamp(0.0, 1.0),
                     pitch: a.pitch,
                     variation: a.variation,
+                    looped: a.flags & LOOPING != 0,
                 })
             })
             .collect(),
@@ -250,18 +296,140 @@ fn in_scheme(vfs: &dyn Vfs, scheme: &SoundScheme, event: &str, depth: usize) -> 
     }
 }
 
-/// The Fire cues of weapon `index` (module docs): empty when the weapon has no files, no model, no "Fire" animation or no sound event in it.
-pub(crate) fn fire_cues(vfs: &dyn Vfs, index: u16) -> Vec<Cue> {
-    match try_fire_cues(vfs, index) {
+/// What an animation event asks to be heard.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum AnimCue {
+    /// This event of the model's sound scheme.
+    Scheme(String),
+    /// A foot comes down (`SAnimEventStep`, `CAnimEventStep`): the ground's step sound.
+    Step,
+}
+
+/// A sound of an animation: `delay` seconds into `clip`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AnimSound {
+    pub clip: String,
+    pub delay: f32,
+    pub cue: AnimCue,
+}
+
+/// Seconds from the first frame of `animation` to `event`.
+fn delay_of(animation: &Animation, event: &AnimEvent) -> f32 {
+    ((event.frame - animation.first_frame as f32) * animation.seconds_per_frame).max(0.0)
+}
+
+/// Every sound and footstep event in the animations of the model file `model` (T06-030,
+/// T06-016: what a puppet's or a static model's animations sound like).
+pub(crate) fn anim_sounds(
+    vfs: &dyn Vfs,
+    model: &str,
+) -> std::result::Result<Vec<AnimSound>, String> {
+    let path = VfsPath::new(model).map_err(|e| e.to_string())?;
+    let bytes = vfs.read(&path).map_err(|e| format!("{path}: {e}"))?;
+    let model = Model::from_bytes(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    let mut out = Vec::new();
+    for source in &model.anim_sets {
+        let set = match source {
+            AnimSetSource::Embedded(set) => set.clone(),
+            AnimSetSource::External(path) => {
+                let path = VfsPath::new(path).map_err(|e| e.to_string())?;
+                let bytes = vfs.read(&path).map_err(|e| format!("{path}: {e}"))?;
+                AnimSet::from_bytes(&bytes).map_err(|e| format!("{path}: {e}"))?
+            }
+            AnimSetSource::Unreadable(_) | AnimSetSource::None => continue,
+        };
+        for animation in &set.animations {
+            for event in &animation.events {
+                let cue = if event.class.ends_with("AnimEventStep") {
+                    AnimCue::Step
+                } else {
+                    match event.name_param("ssae_idSound") {
+                        Some(name) if event.class.ends_with("SoundAnimEvent") => {
+                            AnimCue::Scheme(name.to_owned())
+                        }
+                        _ => continue,
+                    }
+                };
+                out.push(AnimSound {
+                    clip: animation.name.clone(),
+                    delay: delay_of(animation, event),
+                    cue,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Which of a weapon's animations is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum WeaponClip {
+    Fire,
+    Reload,
+    Boring,
+}
+
+/// The cues of one animation of weapon `index` (module docs): empty when the weapon has no files, no model, no such animation or no sound
+/// event in it.
+pub(crate) fn weapon_cues(vfs: &dyn Vfs, index: u16, which: WeaponClip) -> Vec<Cue> {
+    match try_weapon_cues(vfs, index, which) {
         Ok(cues) => cues,
         Err(why) => {
-            tracing::warn!(weapon = index, "no fire sound: {why}");
+            tracing::warn!(weapon = index, ?which, "no weapon sound: {why}");
             Vec::new()
         }
     }
 }
 
-fn try_fire_cues(vfs: &dyn Vfs, index: u16) -> std::result::Result<Vec<Cue>, String> {
+/// The file a stand-alone effect event names, as how to play it.
+fn own_sound(event: &AnimEvent) -> Option<Alternative> {
+    let number = |name, default: f32| match event.param(name) {
+        Some(EventValue::Float(v)) => *v,
+        _ => default,
+    };
+    match event.param("ae_pbsSound")? {
+        EventValue::File(path) => Some(Alternative {
+            path: path.clone(),
+            weight: 1,
+            volume: number("ae_fVolume", 1.0).clamp(0.0, 1.0),
+            pitch: number("ae_fPitch", 1.0),
+            variation: number("ae_fPitchRnd", 0.0),
+            looped: false,
+        }),
+        _ => None,
+    }
+}
+
+/// The animation of `set` that is `which`.
+fn weapon_animation(set: &AnimSet, which: WeaponClip) -> Option<&Animation> {
+    let prefix = match which {
+        WeaponClip::Fire => "fire",
+        WeaponClip::Reload => "reload",
+        WeaponClip::Boring => "boring",
+    };
+    let named = || {
+        set.animations
+            .iter()
+            .filter(|a| a.name.to_ascii_lowercase().starts_with(prefix))
+    };
+    if which != WeaponClip::Fire {
+        // The one the view model plays: the first of the name.
+        return named().next();
+    }
+    // The animation called `Fire`, else the first `Fire...` that has a sound event (the Colt's `Fire01` and `Fire02`; the plasma rifle's
+    // `FireStart` and `FireEnd` have none, its sound is in `Fire`), else the first.
+    let has_sound = |a: &&Animation| a.events.iter().any(|e| e.class == "CSamSoundAnimEvent");
+    named()
+        .find(|a| a.name.eq_ignore_ascii_case("fire"))
+        .or_else(|| named().find(has_sound))
+        .or_else(|| named().next())
+}
+
+fn try_weapon_cues(
+    vfs: &dyn Vfs,
+    index: u16,
+    which: WeaponClip,
+) -> std::result::Result<Vec<Cue>, String> {
     let (params_path, _) = weapon_paths(index).ok_or("no parameter files")?;
     let params = EntityParams::from_bytes(
         &vfs.read(&params_path)
@@ -288,39 +456,25 @@ fn try_fire_cues(vfs: &dyn Vfs, index: u16) -> std::result::Result<Vec<Cue>, Str
             }
             AnimSetSource::Unreadable(_) | AnimSetSource::None => continue,
         };
-        // The animation called `Fire`, else the first `Fire...` that has a sound event (the Colt's `Fire01` and `Fire02`; the plasma rifle's
-        // `FireStart` and `FireEnd` have none, its sound is in `Fire`), else the first.
-        let fires = || {
-            set.animations
-                .iter()
-                .filter(|a| a.name.to_ascii_lowercase().starts_with("fire"))
-        };
-        let has_sound = |a: &&ss2_format_ans::Animation| {
-            a.events.iter().any(|e| e.class == "CSamSoundAnimEvent")
-        };
-        let Some(fire) = fires()
-            .find(|a| a.name.eq_ignore_ascii_case("fire"))
-            .or_else(|| fires().find(has_sound))
-            .or_else(|| fires().next())
-        else {
+        let Some(animation) = weapon_animation(&set, which) else {
             continue;
         };
         let mut cues = Vec::new();
-        for event in fire
-            .events
-            .iter()
-            .filter(|e| e.class == "CSamSoundAnimEvent")
-        {
-            let Some(name) = event.name_param("ssae_idSound") else {
-                continue;
+        for event in &animation.events {
+            let (name, alternatives) = if event.class.ends_with("SoundAnimEvent") {
+                let Some(name) = event.name_param("ssae_idSound") else {
+                    continue;
+                };
+                (name.to_owned(), event_alternatives(vfs, &scheme, name))
+            } else {
+                (String::new(), own_sound(event).into_iter().collect())
             };
-            let alternatives = event_alternatives(vfs, &scheme, name);
             if alternatives.is_empty() {
                 continue;
             }
             cues.push(Cue {
-                event: name.to_owned(),
-                delay: ((event.frame - fire.first_frame as f32) * fire.seconds_per_frame).max(0.0),
+                event: name,
+                delay: delay_of(animation, event),
                 alternatives,
             });
         }

@@ -106,6 +106,7 @@ fn a_depth_tested_line_is_hidden_behind_nearer_geometry_but_an_always_on_top_one
         alpha_cutoff: None,
         instances: vec![Mat4::from_translation(Vec3::new(0.0, 0.0, -3.0))],
         lightmap: None,
+        shade: None,
     }])
     .unwrap();
 

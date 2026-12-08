@@ -72,6 +72,7 @@ impl Stage {
         let scene = loaded.session.scene().clone();
         let world = upload(renderer, &scene)?;
         let vfs: &dyn Vfs = loaded.vfs.as_ref();
+        renderer.set_bloom_bias(crate::level_session::bloom_bias(vfs));
         let (mut draws, door_batches, _doors, _report) = door_render::rebuild(
             renderer,
             vfs,

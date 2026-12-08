@@ -131,6 +131,24 @@ impl Sensitivity {
         }
     }
 
+    /// The level a script names (`macSetThreatSensitivity`), in any case of letters.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [
+            "Dead horse",
+            "Damage only",
+            "Damage and sense",
+            "Short sighted",
+            "Standard",
+            "Long sighted",
+            "Hear through walls",
+            "See through walls",
+        ]
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case(name))
+        .map(|i| Self::from_raw(i as i64 + 1))
+    }
+
     /// The stored enumeration value.
     #[must_use]
     pub fn raw(self) -> u8 {

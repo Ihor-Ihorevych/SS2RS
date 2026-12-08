@@ -7,20 +7,22 @@
 //!   (`HealingStarted`) and heals until it reaches the end health (`HealingStopped`),
 //!   invulnerable or not.
 //! * **Flight**: a flying boss moves in three dimensions with the acceleration, deceleration and
-//!   speed of its air record. To a marker it flies straight; at its foe the movers keep it at the
-//!   behaviour's altitude over him (`cb_pgrAltitudeMin`/`Max`).
+//!   speed of its air record. To a marker (its tactic's, or a scripted patrol's) it flies
+//!   straight; at its foe the movers keep it at the behaviour's altitude over him
+//!   (`cb_pgrAltitudeMin`/`Max`) and a run at him (`CMCTowardsFoe`) flies on through.
+//! * **Attacks on a tactic**: a shooting process forces its own mover (ZumZum's spit dives at
+//!   the foe) only while the brain's mover is the band's; a boss its level script put on a tactic
+//!   (`SetTacticEntity`) keeps flying the tactic's markers and shoots from there
+//!   ([`crate::brain::ExecContext::mover_held`]).
 //! * **Kicking**: what a flying boss touches takes its kick, the player's character or a static
 //!   model, each at most once in its period; the player is thrown off.
 //!
-//! **Stand-ins**: the original's run at its foe (`CMCTowardsFoe`) has no stand-off of its own;
-//! what keeps that boss off the player there was not found, so an attacking boss holds at the
-//! inner range of its behaviour's circling mover (30 m for ZumZum). An attacking boss meets no scenery but the standing breakable things; its body
+//! **Stand-ins**: a flying boss meets no scenery but the standing breakable things; its body
 //! rests no lower than on the floor its foe stands on; the throw's speed comes from the impulse
 //! by the factor of the melee blows, not from the player's mass; no puppet but a flying boss
 //! flies in three dimensions or kicks (the others move at their placement height).
 
 use ss2_core::math::Vec3;
-use ss2_physics::query::Shape;
 
 use super::{GameplayWorld, PuppetRuntime};
 use crate::hull::Hull;
@@ -92,22 +94,6 @@ pub(super) fn adjust_altitude(
         ),
         _ => point,
     }
-}
-
-/// The goal of an attack flight at the foe standing on `feet`: a run towards him at `height` over
-/// him, which ends `stand_off` short of him (the flier holds there, at that height). The flag
-/// says whether it flies on through the goal.
-pub(super) fn attack_goal(
-    from: Vec3,
-    feet: Vec3,
-    height: f32,
-    stand_off: f32,
-    step: f32,
-) -> (Vec3, bool) {
-    if (from.x - feet.x).hypot(from.z - feet.z) <= stand_off {
-        return (Vec3::new(from.x, feet.y + height, from.z), false);
-    }
-    (adjust_altitude(from, feet, feet.y, height, step), true)
 }
 
 /// Keep a flier's body out of the breakable things that stand (`solid`: the corners of their
@@ -200,13 +186,11 @@ impl GameplayWorld {
         if !self.puppets.values().any(|p| p.present() && p.flies_free()) {
             return Vec::new();
         }
-        self.mover_part_colliders()
-            .filter(|c| self.statics.values().any(|s| s.collider_id() == c.id))
-            .filter_map(|c| match c.shape {
-                Shape::Box { half_extents } => {
-                    Some((c.position - half_extents, c.position + half_extents))
-                }
-                _ => None,
+        self.static_breakables()
+            .filter(|s| !s.gone() && !self.flow.hidden.contains(&s.entity))
+            .map(|s| {
+                let b = s.bounds();
+                (b.min, b.max)
             })
             .collect()
     }
@@ -287,21 +271,14 @@ impl GameplayWorld {
                 low - Vec3::splat(TOUCH_SLACK),
                 high + Vec3::splat(TOUCH_SLACK),
             );
-            let touched = self.mover_part_colliders().find_map(|c| {
-                let Shape::Box { half_extents } = c.shape else {
-                    return None;
-                };
-                let overlaps = (c.position - half_extents).cmple(near_high).all()
-                    && (c.position + half_extents).cmpge(near_low).all();
-                overlaps
-                    .then(|| {
-                        self.statics
-                            .values()
-                            .find(|s| s.collider_id() == c.id)
-                            .map(|s| s.entity)
-                    })
-                    .flatten()
-            });
+            let touched = self
+                .static_breakables()
+                .filter(|s| !s.gone() && !self.flow.hidden.contains(&s.entity))
+                .find(|s| {
+                    let b = s.bounds();
+                    b.min.cmple(near_high).all() && b.max.cmpge(near_low).all()
+                })
+                .map(|s| s.entity);
             let Some(puppet) = self.puppets.get_mut(&id) else {
                 continue;
             };
@@ -314,7 +291,7 @@ impl GameplayWorld {
             let Some(puppet) = self.puppets.get_mut(&id) else {
                 continue;
             };
-            if let Some(model) = touched.and_then(|m| self.statics.get_mut(&m))
+            if let Some(model) = touched.and_then(|m| self.scenery.roster.get_mut(&m))
                 && puppet.vigour.kick_wait_other <= 0.0
             {
                 puppet.vigour.kick_wait_other = kick.period_non_puppets;

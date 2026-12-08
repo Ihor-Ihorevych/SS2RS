@@ -28,8 +28,8 @@
 //! **Stand-ins, labelled.**
 //!
 //! - The de-blocking's check interval ([`CHECK_SECONDS`]) and the share of the expected distance that
-//!   counts as progress ([`PROGRESS_SHARE`]), the span of the random direction (any direction) and
-//!   the random time (1 to 2 s).
+//!   counts as progress ([`PROGRESS_SHARE`]). The turn ([`DEBLOCK_LEFT`], [`DEBLOCK_RIGHT`]),
+//!   the random time on the new heading (1 to 2 s) and [`DEBLOCK_REARM`] are the original's.
 //! - The feelers engage when the last move met a wall or a body (the original engages them on its
 //!   own test of the goal), probe [`FEELER_REACH`] metres ahead with the hull's own sweep (not a
 //!   ray), choose the side the wall's tangent leads to, and turn at [`TURN_RATE`].
@@ -47,9 +47,14 @@ pub const CHECK_SECONDS: f32 = 1.0;
 /// De-blocking: the share of the distance the wanted speed covers in [`CHECK_SECONDS`] that counts as
 /// progress (**stand-in**).
 pub const PROGRESS_SHARE: f32 = 0.25;
-/// De-blocking: the widest turn from the wanted heading the random direction takes, radians
-/// (**stand-in**: the span of the original's random angle is not read).
-pub const DEBLOCK_SPAN: f32 = std::f32::consts::FRAC_PI_2;
+/// De-blocking: the new heading is a random turn from the wanted one, between this far to the
+/// left (counter-clockwise from above), radians, and [`DEBLOCK_RIGHT`] to the right: the
+/// original's own, lopsided range.
+pub const DEBLOCK_LEFT: f32 = 1.119;
+/// De-blocking: the widest turn to the right of the wanted heading, radians.
+pub const DEBLOCK_RIGHT: f32 = 2.593;
+/// De-blocking: after progress the timer restarts at a random share of this, seconds.
+pub const DEBLOCK_REARM: f32 = 0.2;
 /// Feelers: how far ahead they look beyond the hull, metres (**stand-in**).
 pub const FEELER_REACH: f32 = 1.5;
 /// Feelers: the turn away from an obstacle, radians per second (**stand-in**).
@@ -210,13 +215,13 @@ impl Steering {
     fn deblock_check(&mut self, at: Vec3, speed: f32, wanted: Vec3, dt: f32) -> bool {
         let Some(reference) = self.reference else {
             self.reference = Some(at);
-            self.timer = self.draw() * 0.5 * BLOCKED_SECONDS;
+            self.timer = self.draw() * DEBLOCK_REARM;
             return false;
         };
         let moved = Vec3::new(at.x - reference.x, 0.0, at.z - reference.z).length();
         if moved >= PROGRESS_SHARE * speed * CHECK_SECONDS {
             self.reference = Some(at);
-            self.timer = self.draw() * 0.5 * BLOCKED_SECONDS;
+            self.timer = self.draw() * DEBLOCK_REARM;
             return false;
         }
         if !self.held {
@@ -229,7 +234,7 @@ impl Steering {
         // Held for a second: a direction within a quarter turn of the wanted one, for one to two
         // seconds.
         let ahead = (-wanted.x).atan2(-wanted.z);
-        let turn = (self.draw() * 2.0 - 1.0) * DEBLOCK_SPAN;
+        let turn = DEBLOCK_LEFT - self.draw() * (DEBLOCK_LEFT + DEBLOCK_RIGHT);
         self.heading = ahead + turn;
         self.timer = 1.0 + self.draw();
         self.mode = Mode::Deblocking;

@@ -1,4 +1,4 @@
-//! ss2-format-mtr — the `.mtr` material loader (roadmap T02-018; spec `docs/re/mtr.md`).
+//! ss2-format-mtr â€” the `.mtr` material loader (roadmap T02-018; spec `docs/re/mtr.md`).
 //!
 //! A `.mtr` file holds one or more **shader presets** (`CShaderPreset`): a short list of *configs*,
 //! each pairing a shader class of the engine (an external reference, identified by its class code)
@@ -115,11 +115,98 @@ pub enum TextureRef {
     Embedded(u32),
 }
 
-/// One animating modifier of a config (`CShaderArgs.1`). Its target and graph are not decoded.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One animating modifier of a config (`CShaderArgs.1`): what it changes and the colours or curve it runs
+/// through (`mtr.md`, "Modifiers").
+#[derive(Clone, Debug, PartialEq)]
 pub struct Modifier {
     /// Class name (`CConstantShaderModifier`, `CFloatGraphShaderModifier`, `CGradientShaderModifier`).
     pub class: String,
+    /// The argument it changes, by the name the shader class gives it (member `.2`, an identifier such as
+    /// `constant color` or `0 offset U`); empty when the file gives none.
+    pub target: String,
+    /// The name of a value an enclosing model may hand down instead (member `.1`, for example `LeavesColor`); when
+    /// one of that name is there, it takes the target's place and this modifier's own value is not used. Empty for
+    /// none.
+    pub source: String,
+    /// The cycle's length in seconds (member `.4` of a float graph or gradient modifier); `None` for the others.
+    pub period: Option<f32>,
+    /// A gradient modifier's keys as `(position 0 to 1, ARGB colour)`, in file order; empty for the others.
+    pub gradient: Vec<(f32, u32)>,
+    /// A float graph modifier's curve (member `.3`); `None` for the others or a graph of an unknown class.
+    pub graph: Option<Graph>,
+    /// A constant modifier's value (member `.3`, a value wrapper as the arguments' own); `None` for the others or a
+    /// value that cannot be read.
+    pub value: Option<Param>,
+}
+
+/// The curve of a float graph modifier (`CGraph` and its subclasses): its value at a phase `x` (0 to 1 of the
+/// modifier's cycle) is read at `x / stretch[0]` between its points, then multiplied by `stretch[1]`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Graph {
+    /// The class and what it alone carries.
+    pub kind: GraphKind,
+    /// The stretch along the phase and along the value (`CGraph.8`, `CGraph.7`).
+    pub stretch: [f32; 2],
+    /// The control points `(x, y)` in file order (one for a constant graph).
+    pub points: Vec<[f32; 2]>,
+}
+
+/// A float graph's class.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GraphKind {
+    /// `CLinearGraph`: straight lines through its points, repeated `frequency` times (`.1`) over their span.
+    Linear {
+        /// How many times the points' span is run through.
+        frequency: f32,
+    },
+    /// `CSineGraph`: one sine period from the first point's `x` to the second's, between their `y`.
+    Sine,
+    /// `CStepUpGraph` and `CStepDownGraph`: from the first point's `y` straight to the second's, held outside.
+    Ramp,
+    /// `CStepGraph`: from the first point's `y` to the second's in `steps` (`.2`) equal jumps.
+    Steps {
+        /// The number of jumps.
+        steps: i32,
+    },
+    /// `CRandomGraph`: a value drawn between the points' `y`, a new one each time the phase crosses another span
+    /// of the points' width; `seed` (`.3`) picks the draws.
+    Random {
+        /// Added to the span's number before drawing.
+        seed: i32,
+    },
+    /// `CValueGraph`: its one point's `y`.
+    Value,
+}
+
+impl Modifier {
+    /// The colour of a gradient modifier at `phase` (0 to 1 of its cycle): the key colours blended linearly
+    /// between the keys around it, the first before the first key and the last after the last. `None` without
+    /// keys.
+    pub fn gradient_colour(&self, phase: f32) -> Option<u32> {
+        let keys = &self.gradient;
+        let (first, last) = (keys.first()?, keys.last()?);
+        if keys.len() == 1 || phase <= first.0 {
+            return Some(first.1);
+        }
+        if phase >= last.0 {
+            return Some(last.1);
+        }
+        let pair = keys.windows(2).find(|w| phase <= w[1].0)?;
+        let (a, b) = (pair[0], pair[1]);
+        let t = if b.0 > a.0 {
+            (phase - a.0) / (b.0 - a.0)
+        } else {
+            1.0
+        };
+        let lerp = |shift: u32| {
+            let (x, y) = (
+                ((a.1 >> shift) & 0xFF) as f32,
+                ((b.1 >> shift) & 0xFF) as f32,
+            );
+            ((x + (y - x) * t).round().clamp(0.0, 255.0) as u32) << shift
+        };
+        Some(lerp(24) | lerp(16) | lerp(8) | lerp(0))
+    }
 }
 
 /// A shader with its arguments.
@@ -129,9 +216,9 @@ pub struct ShaderConfig {
     pub shader: ShaderClass,
     /// `EPlatform` mask of the config (bit 0 PC, bit 1 Xbox).
     pub platform_mask: u32,
-    /// The arguments class (`CShadeShaderArgs`, `CSpecularShaderArgs`, …).
+    /// The arguments class (`CShadeShaderArgs`, `CSpecularShaderArgs`, â€¦).
     pub args_class: String,
-    /// The members every arguments class shares (`CShaderCommonParams.1`, `.2`, `.5` …): blend
+    /// The members every arguments class shares (`CShaderCommonParams.1`, `.2`, `.5` â€¦): blend
     /// type, depth comparison and switches, by member number.
     pub common: Vec<(u32, Param)>,
     /// The members of the arguments class itself, by member number, in file order.
@@ -252,6 +339,146 @@ fn external_path(container: &Container<'_>, id: u32) -> Option<String> {
         .iter()
         .find(|e| e.object_id == id)?;
     Some(container.files.get(e.file_ref as usize)?.path.to_string())
+}
+
+impl Modifier {
+    /// Read the modifier object `id` of a decoded file (a material's, a model's or a world's model instance list):
+    /// its class, names, period, gradient keys, graph and constant value. Members that are missing or of another
+    /// shape are left empty: a modifier never fails what holds it.
+    pub fn from_object(container: &Container<'_>, decoded: &Decoded, id: u32) -> Self {
+        modifier(container, decoded, id)
+    }
+}
+
+/// The modifier object `id`: its class, target name, period, gradient keys and constant value (members that are
+/// missing or of another shape are left empty: a modifier never fails the material).
+fn modifier(container: &Container<'_>, decoded: &Decoded, id: u32) -> Modifier {
+    let object = decoded.object(id);
+    let class = object
+        .and_then(|o| decoded.types.type_name(o.type_id))
+        .unwrap_or("?")
+        .to_string();
+    let mut out = Modifier {
+        class,
+        target: String::new(),
+        source: String::new(),
+        period: None,
+        gradient: Vec::new(),
+        graph: None,
+        value: None,
+    };
+    let Some(s) = object.and_then(|o| o.value.as_struct()) else {
+        return out;
+    };
+    let types = &decoded.types;
+    let member = |name: &str| types.member(s, &out.class, name);
+    let ident = |name: &str| match member(name) {
+        Some(Value::Ident(i)) => container.ident(*i).unwrap_or_default().to_string(),
+        _ => String::new(),
+    };
+    out.target = ident("2");
+    out.source = ident("1");
+    if out.class == "CConstantShaderModifier" {
+        // The value wrapper: an object of the file or stored in place.
+        out.value = match member("3") {
+            Some(Value::Ref(Some(id))) => decoded.object(*id).map(|o| &o.value),
+            other => other,
+        }
+        .and_then(|v| param_of(container, decoded, v).ok());
+    } else {
+        out.period = member("4").and_then(Value::as_f64).map(|v| v as f32);
+    }
+    if out.class == "CFloatGraphShaderModifier" {
+        out.graph = member("3").and_then(|g| graph(decoded, g));
+    }
+    if out.class == "CGradientShaderModifier"
+        && let Some(gradient) = member("3").and_then(Value::as_struct)
+        && let Some(Value::List(keys)) = types.member(gradient, "CGradient", "2")
+    {
+        out.gradient = keys
+            .iter()
+            .filter_map(Value::as_struct)
+            .filter_map(|k| {
+                let at = types
+                    .member(k, "CColorKeyFrame", "1")
+                    .and_then(Value::as_f64)?;
+                let colour = types
+                    .member(k, "CColorKeyFrame", "2")
+                    .and_then(Value::as_i64)
+                    .and_then(|c| u32::try_from(c).ok())?;
+                Some((at as f32, colour))
+            })
+            .collect();
+    }
+    out
+}
+
+/// The graph `value` (an object reference or an embedded instance); `None` for a class not listed in [`GraphKind`]
+/// or one without its points.
+fn graph(decoded: &Decoded, value: &Value) -> Option<Graph> {
+    let s = match value {
+        Value::Ref(Some(id)) => decoded.object(*id)?.value.as_struct()?,
+        other => other.as_struct()?,
+    };
+    let types = &decoded.types;
+    let class = types.type_name(s.type_id)?;
+    let float = |owner: &str, name: &str| {
+        types
+            .member(s, owner, name)
+            .and_then(Value::as_f64)
+            .map(|v| v as f32)
+    };
+    let int = |name: &str| {
+        types
+            .member(s, class, name)
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok())
+    };
+    let point = |p: &Value| {
+        let p = p.as_struct()?;
+        let at = types.member(p, "CControlPoint", "3")?.as_struct()?;
+        let coord = |n: &str| types.member(at, "Vector2f", n)?.as_f64().map(|v| v as f32);
+        Some([coord("1")?, coord("2")?])
+    };
+    let (kind, points_member) = match class {
+        "CLinearGraph" => (
+            GraphKind::Linear {
+                frequency: float(class, "1").unwrap_or(1.0),
+            },
+            "2",
+        ),
+        "CSineGraph" => (GraphKind::Sine, "1"),
+        "CStepUpGraph" | "CStepDownGraph" => (GraphKind::Ramp, "1"),
+        "CStepGraph" => (
+            GraphKind::Steps {
+                steps: int("2").unwrap_or(1),
+            },
+            "1",
+        ),
+        "CRandomGraph" => (
+            GraphKind::Random {
+                seed: int("3").unwrap_or(0),
+            },
+            "4",
+        ),
+        "CValueGraph" => (GraphKind::Value, "1"),
+        _ => return None,
+    };
+    let points: Vec<[f32; 2]> = match types.member(s, class, points_member)? {
+        Value::List(items) => items.iter().filter_map(point).collect(),
+        single => point(single).into_iter().collect(),
+    };
+    if points.is_empty() {
+        return None;
+    }
+    Some(Graph {
+        kind,
+        stretch: [
+            float("CGraph", "8").unwrap_or(1.0),
+            float("CGraph", "7").unwrap_or(1.0),
+        ],
+        points,
+    })
 }
 
 fn member_number(name: &str) -> Option<u32> {
@@ -422,12 +649,7 @@ impl Material {
                     {
                         for item in items {
                             if let Some(id) = item.as_ref_id() {
-                                let class = decoded
-                                    .object(id)
-                                    .and_then(|o| decoded.types.type_name(o.type_id))
-                                    .unwrap_or("?")
-                                    .to_string();
-                                modifiers.push(Modifier { class });
+                                modifiers.push(modifier(container, decoded, id));
                             }
                         }
                     }
@@ -728,7 +950,13 @@ mod tests {
         assert_eq!(
             c.modifiers,
             [Modifier {
-                class: "CConstantShaderModifier".into()
+                class: "CConstantShaderModifier".into(),
+                target: String::new(),
+                source: String::new(),
+                period: None,
+                gradient: Vec::new(),
+                graph: None,
+                value: None,
             }]
         );
     }
@@ -784,6 +1012,55 @@ mod tests {
             material.base_color_texture(),
             Some("CPixelightShaderArgs.tex")
         );
+    }
+
+    #[test]
+    fn a_gradient_blends_between_its_keys_and_holds_its_ends() {
+        let m = Modifier {
+            class: "CGradientShaderModifier".into(),
+            target: "constant color".into(),
+            source: String::new(),
+            period: Some(0.3),
+            gradient: vec![(0.25, 0xFF00_0000), (0.75, 0x80FF_8040)],
+            graph: None,
+            value: None,
+        };
+        assert_eq!(m.gradient_colour(0.0), Some(0xFF00_0000));
+        assert_eq!(m.gradient_colour(1.0), Some(0x80FF_8040));
+        assert_eq!(m.gradient_colour(0.5), Some(0xC080_4020));
+        let none = Modifier {
+            gradient: Vec::new(),
+            ..m
+        };
+        assert_eq!(none.gradient_colour(0.5), None);
+    }
+
+    /// Data-gated: the zap gun's nozzle (T04-067) has a gradient on its constant colour, orange at the start of
+    /// its 0.3 s cycle, and offset modifiers named by the argument they move.
+    #[test]
+    fn the_zap_gun_s_modifiers_name_their_targets() {
+        use ss2_vfs::{Vfs, VfsPath};
+        let dir = ss2_testkit::require_game_data!();
+        let vfs = ss2_vfs::mount_install(&dir).unwrap();
+        let path =
+            VfsPath::new("Content/SeriousSam2/Models/Weapons/ZapGun/Sources/Meshes/Zapgun.bmf")
+                .unwrap();
+        let bytes = vfs.read(&path).unwrap();
+        let c = Container::parse(&bytes).unwrap();
+        let decoded = c.decode_objects().unwrap();
+        let modifiers: Vec<Modifier> = decoded
+            .objects
+            .iter()
+            .filter(|o| decoded.types.type_name(o.type_id) == Some("CShaderPreset"))
+            .flat_map(|o| Material::from_preset(&c, &decoded, o.id).unwrap().configs)
+            .flat_map(|c| c.modifiers)
+            .collect();
+        let nozzle = modifiers
+            .iter()
+            .find(|m| m.period == Some(0.3) && m.target == "constant color")
+            .expect("the nozzle's gradient");
+        assert_eq!(nozzle.gradient_colour(0.0), Some(0xFFDE_8110));
+        assert!(modifiers.iter().any(|m| m.target == "0 offset V"));
     }
 
     #[test]

@@ -36,6 +36,7 @@ fn data(
         ammo_cap: cap,
         ammo_cost: cost,
         fuse_duration: None,
+        double_fire_delay: 0.0,
     }
 }
 
@@ -460,4 +461,124 @@ fn the_serious_bomb_burns_its_fuse_and_blocks_switching_until_it_is_out() {
         Some(1),
         "exactly one bomb thrown during the fuse"
     );
+}
+
+// Two weapons (T09-037).
+
+/// The Colt's numbers: a shot every 0.5 s from one gun, the other 0.25 s behind.
+fn colt() -> WeaponData {
+    WeaponData {
+        double_fire_delay: 0.25,
+        ..data(0.2, 0.5, None, 0, 0)
+    }
+}
+
+/// A weapon with its Colt pair, the zap gun (index 1) and the double shotgun (index 3).
+fn pair() -> (PlayerWeapons, WeaponDataCache, MemoryVfs) {
+    let mut cache = cache_with(&[
+        (12, colt()),
+        (1, data(0.2, 0.5, None, 0, 0)),
+        (3, data(0.2, 1.0, None, 0, 0)),
+    ]);
+    let vfs = MemoryVfs::new();
+    let mut owned = starting_weapons(false);
+    owned.insert(3);
+    let pw = PlayerWeapons::new(owned, AutoChangeWeapon::Off, 12, &mut cache, &vfs);
+    (pw, cache, vfs)
+}
+
+const TICK: f32 = 0.0125;
+
+/// Step `ticks` times; the shots as (tick, hand).
+fn shots(
+    pw: &mut PlayerWeapons,
+    cache: &mut WeaponDataCache,
+    ticks: u32,
+    held: bool,
+) -> Vec<(u32, Hand)> {
+    let vfs = MemoryVfs::new();
+    let mut out = Vec::new();
+    for tick in 0..ticks {
+        for event in pw.step(TICK, held, cache, &vfs) {
+            match event {
+                InventoryEvent::Weapon {
+                    event: WeaponEvent::Fired { .. },
+                    ..
+                } => out.push((tick, Hand::Right)),
+                InventoryEvent::Left {
+                    event: WeaponEvent::Fired { .. },
+                    ..
+                } => out.push((tick, Hand::Left)),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn the_colt_comes_in_a_pair_and_the_zap_gun_does_not() {
+    let (mut pw, mut cache, vfs) = pair();
+    assert_eq!(pw.left_weapon(), Some(12), "the first weapon: both at once");
+    assert_eq!(pw.left_machine().unwrap().state(), WeaponState::Idle);
+    pw.request_switch(SwitchRequest::Index(1), &mut cache, &vfs)
+        .unwrap();
+    shots(&mut pw, &mut cache, 100, false);
+    assert_eq!(pw.current(), Some(1));
+    assert_eq!(pw.left_weapon(), None);
+    pw.request_switch(SwitchRequest::Index(12), &mut cache, &vfs)
+        .unwrap();
+    shots(&mut pw, &mut cache, 100, false);
+    assert_eq!(pw.left_weapon(), Some(12));
+}
+
+#[test]
+fn two_colts_take_turns_the_right_one_first() {
+    let (mut pw, mut cache, _) = pair();
+    // 1.5 s: a shot every 20 ticks, in turn.
+    let fired = shots(&mut pw, &mut cache, 120, true);
+    assert_eq!(fired.len(), 6, "{fired:?}");
+    for (i, (tick, hand)) in fired.iter().enumerate() {
+        let want = if i % 2 == 0 { Hand::Right } else { Hand::Left };
+        assert_eq!(*hand, want, "{fired:?}");
+        assert!(tick.abs_diff(20 * i as u32) <= 2, "{fired:?}");
+    }
+}
+
+#[test]
+fn the_combo_keys_do_nothing_without_the_option() {
+    let (mut pw, mut cache, vfs) = pair();
+    assert!(!pw.toggle_dual_wielding());
+    pw.hold_choose_left(true);
+    pw.request_switch(SwitchRequest::Index(3), &mut cache, &vfs)
+        .unwrap();
+    shots(&mut pw, &mut cache, 100, false);
+    assert_eq!(pw.current(), Some(3), "the right hand took it");
+    assert_eq!(pw.left_weapon(), None);
+}
+
+#[test]
+fn combo_weapons_choose_the_left_hand_and_fire_it_on_its_own_button() {
+    let (mut pw, mut cache, vfs) = pair();
+    pw.set_combo_weapons(true);
+    pw.hold_choose_left(true);
+    assert!(pw.fires_separately());
+    pw.request_switch(SwitchRequest::Index(3), &mut cache, &vfs)
+        .unwrap();
+    pw.hold_choose_left(false);
+    shots(&mut pw, &mut cache, 100, false);
+    assert_eq!((pw.current(), pw.left_weapon()), (Some(12), Some(3)));
+
+    let right_only = shots(&mut pw, &mut cache, 4, true);
+    assert_eq!(right_only, [(0, Hand::Right)]);
+    shots(&mut pw, &mut cache, 100, false);
+    pw.set_alt_trigger(true);
+    let left_only = shots(&mut pw, &mut cache, 4, false);
+    assert_eq!(left_only, [(0, Hand::Left)]);
+
+    pw.set_alt_trigger(false);
+    shots(&mut pw, &mut cache, 100, false);
+    assert!(pw.toggle_dual_wielding(), "off again");
+    shots(&mut pw, &mut cache, 100, false);
+    assert_eq!(pw.left_weapon(), Some(12), "back to the pair");
 }

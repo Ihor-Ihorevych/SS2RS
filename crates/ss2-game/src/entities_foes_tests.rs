@@ -170,3 +170,23 @@ fn a_hunted_foe_is_taken_whatever_the_distance() {
     command(&mut world, evil, "HuntFoe", &player);
     assert_eq!(foe(&world, evil), Some(Foe::Puppet(good)));
 }
+
+#[test]
+fn a_forced_foe_need_not_be_an_enemy() {
+    let (mut world, ids) = world_of(&[
+        puppet(1, Vec3::ZERO, EVIL),
+        puppet(2, Vec3::new(0.0, 0.0, -4000.0), VILLAGER),
+    ]);
+    let (evil, villager) = (ids[0], ids[1]);
+    run(&mut world, NOWHERE, 2);
+    command(&mut world, evil, "HuntFoe", &[MacroValue::Entity(villager)]);
+    assert_eq!(foe(&world, evil), None);
+    command(
+        &mut world,
+        evil,
+        "ForceFoe",
+        &[MacroValue::Entity(villager)],
+    );
+    run(&mut world, NOWHERE, 2);
+    assert_eq!(foe(&world, evil), Some(Foe::Puppet(villager)));
+}

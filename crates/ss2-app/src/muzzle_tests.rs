@@ -196,7 +196,7 @@ fn the_shots_of_the_retail_weapons() {
             quiet.push(index);
             continue;
         };
-        let shots = weapon_shots(&vfs, path, &fire.name).unwrap();
+        let shots = weapon_shots(&vfs, path, &fire.name, false).unwrap();
         let slots: Vec<String> = shots
             .slots
             .iter()

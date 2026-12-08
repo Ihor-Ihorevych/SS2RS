@@ -18,6 +18,7 @@ use ss2_physics::ballistics::{ignore_collider, ray_hit};
 use ss2_physics::query::{ColliderId, PhysMaterialId, SpatialQuery};
 use ss2_sim::EntityId;
 
+use crate::debris::ModelBreak;
 use crate::entities::GameplayWorld;
 use crate::hitscan::HitscanHit;
 use crate::projectile::ProjectileId;
@@ -150,6 +151,8 @@ pub struct BurningPuppet {
 /// One thing of a fight to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CombatFx {
+    /// A model broke: its particles and debris (T09-160).
+    Broke(ModelBreak),
     /// A projectile burst.
     Burst(ProjectileBurst),
     /// A hitscan pellet met a surface.

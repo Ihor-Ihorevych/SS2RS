@@ -67,6 +67,20 @@ impl GameplayWorld {
         );
     }
 
+    /// Let the new puppet `id`, released in the air by a spawn source, fall from where it is (one
+    /// its launcher threw is already on its arc).
+    pub(super) fn drop_puppet(&mut self, id: EntityId) {
+        let Some(puppet) = self.puppets.get(&id).filter(|p| p.walks_on_ground()) else {
+            return;
+        };
+        self.flights.entry(id).or_insert_with(|| Flight {
+            body: FreeBody::new(puppet.position, false),
+            at: puppet.position,
+            auto_fall: false,
+            velocity: Vec3::ZERO,
+        });
+    }
+
     /// Move every thrown puppet along its arc by `dt` seconds against `physics`, and put the new
     /// spawnees of an auto-fall spawner on the ground. Part of
     /// [`crate::play::PlaySession::update`], after [`Self::think_ai`] (whose moves of a puppet in

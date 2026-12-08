@@ -9,7 +9,7 @@
 //! **Where each number comes from, by source:**
 //! - **The `.ep` files, by position** (`docs/re/weapon-classes.md` section 4.0's member-order
 //!   rule, section 4.1's table): `fires_to_reload` (position 3), `charging_time` (4),
-//!   `spin_down_time` (19),
+//!   `spin_down_time` (19), `double_fire_delay` (17),
 //!   `charging_auto_fire_time` (5), `min_recoil_duration` (6), `max_recoil_duration` (7),
 //!   `reload_duration_override` (8) and `spin_up_time` (18) of `SBaseWeaponParams`, the same base
 //!   class every one of the 17 weapon files derives from — read the same way
@@ -513,6 +513,9 @@ pub struct WeaponData {
     /// (`docs/re/weapon-timing.md` section 1: the fuse state's duration is a fixed animation's
     /// length; the retail bomb model's `Fire` is 2.033 s). `None` for every other weapon.
     pub fuse_duration: Option<f32>,
+    /// `bwp_fDoubleWeaponFireDelay` (position 17): how long after one of two equal weapons has
+    /// fired the other may start.
+    pub double_fire_delay: f32,
 }
 
 impl WeaponData {
@@ -661,6 +664,7 @@ pub fn load_weapon(vfs: &dyn Vfs, index: u16, deathmatch: bool) -> Result<Weapon
         ammo_cap: fixed.cap,
         ammo_cost: fixed.cost,
         fuse_duration: (index == SERIOUS_BOMB_INDEX).then_some(recoil_anim_duration),
+        double_fire_delay: num(17).unwrap_or(0.0) as f32,
     })
 }
 

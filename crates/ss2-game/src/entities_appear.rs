@@ -86,10 +86,13 @@ impl GameplayWorld {
         None
     }
 
-    /// Whether a script has made static model or puppet `id` disappear (and not appear again).
+    /// Whether static model or puppet `id` is not there: a script has made it disappear (and not
+    /// appear again), or nothing is left of the broken model.
     #[must_use]
     pub fn is_hidden(&self, id: EntityId) -> bool {
-        self.flow.hidden.contains(&id) || self.puppets.get(&id).is_some_and(|p| p.hidden)
+        self.flow.hidden.contains(&id)
+            || self.puppets.get(&id).is_some_and(|p| p.hidden)
+            || self.static_breakable(id).is_some_and(|s| s.gone())
     }
 }
 
@@ -131,13 +134,7 @@ fn walk<'a>(
                 ..
             } if matches!(
                 action.as_str(),
-                "Disappear"
-                    | "Appear"
-                    | "macDestroyOnePhase"
-                    | "DestroyOnePhase"
-                    | "ReportDamage"
-                    | "macDisableKickingDamage"
-                    | "macDisableKickedDestructionCascading"
+                "Disappear" | "Appear" | "macDestroyOnePhase" | "DestroyOnePhase"
             ) =>
             {
                 for id in scope.entities_of(name) {

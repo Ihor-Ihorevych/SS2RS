@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_fx::pfx::Effect;
+use ss2_format_mdl::DestructionParticles;
 use ss2_game::combat_fx::{
     BurningPuppet, CombatFx, DeathBurst, ProjectileBurst, ProjectileSource, ProjectileView,
     Surface, SurfaceImpact,
@@ -26,6 +27,7 @@ use ss2_game::combat_fx::{
 use ss2_game::combat_fx_data::{
     self, BULLET_HIT_EVENT, FlameLook, ProjectileVisual, PuppetEffects, SurfaceEffects, Weighted,
 };
+use ss2_game::debris::{ModelBreak, Rolls, destruction_of, spread_places};
 use ss2_game::projectile::ProjectileId;
 use ss2_particles::sim::look_along;
 use ss2_particles::{EffectHandle, Owner, ParticleSystem, Placement};
@@ -72,6 +74,10 @@ pub(crate) struct CombatParticles {
     surfaces: BTreeMap<String, Option<SurfaceEffects>>,
     /// Each puppet kind by parameter file (`None`: unreadable).
     puppets: BTreeMap<String, Option<PuppetEffects>>,
+    /// The particle effects of the models that broke (T09-160), by path.
+    broken: BTreeMap<String, Vec<DestructionParticles>>,
+    /// Where the effects of a spread break are placed.
+    places: Rolls,
     flame: Option<FlameLook>,
     trails: BTreeMap<ProjectileId, EffectHandle>,
     flames: BTreeMap<EntityId, Vec<Flame>>,
@@ -232,6 +238,7 @@ impl CombatParticles {
                     play,
                 ),
                 CombatFx::Death(death) => self.death(&death, play),
+                CombatFx::Broke(broke) => self.broke(&broke, play),
                 CombatFx::Ignite { entity, point } => {
                     self.ignitions.insert(entity, point);
                 }
@@ -477,6 +484,41 @@ impl CombatParticles {
                 }
             })
             .as_ref()
+    }
+
+    /// The particle effects of a model that broke (T09-160), at the places its data spreads them.
+    fn broke(&mut self, at: &ModelBreak, play: &mut Play<'_>) {
+        let effects = self
+            .broken
+            .entry(at.model.to_ascii_lowercase())
+            .or_insert_with(|| {
+                destruction_of(play.vfs, &at.model).map_or_else(Vec::new, |c| c.particles)
+            })
+            .clone();
+        for effect in effects {
+            let alternatives: Vec<Weighted> = effect
+                .alternatives
+                .iter()
+                .filter_map(|a| {
+                    Some(Weighted {
+                        weight: a.weight,
+                        effect: a.effect.clone()?,
+                        scale: a.scale,
+                    })
+                })
+                .collect();
+            let turned = (at.rotation * effect.rotation).normalize();
+            for off in spread_places(effect.spread, &mut self.places) {
+                let Some((path, scale)) = self.choose(&alternatives) else {
+                    continue;
+                };
+                let position = at.place(effect.translation + effect.rotation * off);
+                if !position.is_finite() || !turned.is_finite() {
+                    continue;
+                }
+                self.one_shot(&path, owner_at(position, turned), scale * at.stretch, play);
+            }
+        }
     }
 
     /// The burst of a puppet that exploded as it died.

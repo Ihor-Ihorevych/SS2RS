@@ -276,6 +276,19 @@ pub enum MoverKind {
         /// `mc_fOuterRange`.
         outer_range: f32,
     },
+    /// `CMCAirAttack`: a flier's straight passes over its foe.
+    AirAttack {
+        /// `mc_pgrAltitude`: the height over the foe, over the signed horizontal distance.
+        altitude: Option<Graph>,
+        /// `mc_pgrMaxAltitude`.
+        max_altitude: Option<Graph>,
+        /// `mc_fAltitudeCorrectingFactor`.
+        altitude_factor: f32,
+        /// `mc_fFreezeDirectionDistance`.
+        freeze_distance: f32,
+        /// `mc_fMaxFlyAwayDistanceDistance` (`-1`: no limit).
+        max_fly_away: f32,
+    },
     /// Any other saved mover class (only the common members are kept).
     Other,
 }

@@ -778,3 +778,93 @@ fn every_nav_mesh_of_the_install() {
         &center_not_on_mesh[..center_not_on_mesh.len().min(20)]
     );
 }
+
+/// The ground crumbs of `1_1_Jungle` (T04-064, `projectile-classes.md` section 7.2): six fields, each with a
+/// 128x128 layout, a target model and the level's sun.
+#[test]
+fn the_crumbs_of_the_jungle() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let path = files_with_extension(&vfs, "wld")
+        .into_iter()
+        .find(|p| p.as_str().to_ascii_lowercase().ends_with("/1_1_jungle.wld"))
+        .unwrap();
+    let world = World::from_bytes(&vfs.read(&path).unwrap()).unwrap();
+    assert_eq!(world.crumbs.len(), 6);
+    let mut gaps: Vec<f32> = world.crumbs.iter().map(|c| c.gap).collect();
+    gaps.sort_by(f32::total_cmp);
+    assert_eq!(gaps, [0.85, 0.85, 0.85, 2.0, 2.0, 2.0]);
+    for c in &world.crumbs {
+        let layout = c.layout.as_ref().unwrap();
+        assert_eq!((layout.width, layout.height), (128, 128));
+        assert_eq!(layout.cells.len(), 128 * 128);
+        assert!(c.target.is_some(), "{}", c.serial);
+        let light = c.light.unwrap();
+        assert_eq!(light.color & 0xFF_FFFF, 0xDF_C88A);
+        assert_eq!(light.ambient & 0xFF_FFFF, 0x3B_4A54);
+        let [bag] = c.bags.as_slice() else {
+            panic!("{}: {} bags", c.serial, c.bags.len());
+        };
+        assert_eq!(bag.kinds.len(), 3);
+        let density: f32 = bag.kinds.iter().map(|k| k.probability).sum();
+        assert!(
+            (density - bag.density).abs() < 0.01,
+            "{density} {}",
+            bag.density
+        );
+        for k in &bag.kinds {
+            let model = k.model.as_deref().unwrap();
+            assert!(model.ends_with(".mdl"), "{model}");
+            assert!(k.size.0 <= k.size.1 && !k.gradient.is_empty());
+        }
+        assert!(
+            bag.kinds
+                .iter()
+                .any(|k| k.model.as_deref().unwrap().ends_with("Grass_08.mdl"))
+        );
+        assert!(c.max_distance >= 35.0 && c.fade_length > 0.0);
+    }
+}
+
+/// The light sources of `1_1_Jungle` (T04-073, `lighting.md`): one sun with a 1024x1024 shadow buffer, and point
+/// and spot lights with a hot spot inside their fall-off.
+#[test]
+fn the_lights_of_the_jungle() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let path = files_with_extension(&vfs, "wld")
+        .into_iter()
+        .find(|p| p.as_str().to_ascii_lowercase().ends_with("/1_1_jungle.wld"))
+        .unwrap();
+    let world = World::from_bytes(&vfs.read(&path).unwrap()).unwrap();
+    let suns: Vec<_> = world
+        .lights
+        .iter()
+        .filter(|l| matches!(l.kind, ss2_format_wld::LightKind::Directional { .. }))
+        .collect();
+    let [sun] = suns.as_slice() else {
+        panic!("{} directional lights", suns.len());
+    };
+    assert_eq!(sun.color & 0xFF_FFFF, 0xDF_C88A);
+    assert_eq!(sun.ambient & 0xFF_FFFF, 0x3B_4A54);
+    assert!(!sun.dark);
+    assert_eq!(sun.intensity, 1.0);
+    let ss2_format_wld::LightKind::Directional { min, max, shadow } = &sun.kind else {
+        unreachable!()
+    };
+    assert!(min.cmplt(*max).all(), "{min} {max}");
+    let shadow = shadow.as_ref().expect("the sun's shadow buffer");
+    assert_eq!((shadow.width, shadow.height), (1024, 1024));
+    assert_eq!(shadow.depths.len(), 1024 * 1024);
+    assert_eq!(shadow.matrix[12..], [0.0, 0.0, 0.0, 1.0]);
+    let points = world.lights.len() - 1;
+    assert_eq!(points, 47);
+    for l in &world.lights {
+        if let ss2_format_wld::LightKind::Point {
+            hot_spot, fall_off, ..
+        } = l.kind
+        {
+            assert!(hot_spot >= 0.0 && fall_off >= hot_spot, "{l:?}");
+        }
+    }
+}

@@ -46,29 +46,6 @@ fn the_goal_of_a_flier_is_over_its_foe() {
     assert_eq!(adjust_altitude(from, under, 2.0, 11.0, 6.0), under);
 }
 
-/// Owner's report: the boss flew onto the player and killed him in two kicks.
-#[test]
-fn an_attack_run_holds_off_the_foe() {
-    let feet = Vec3::new(0.0, 2.0, 0.0);
-    let mut vigour = Vigour::default();
-    let mut at = Vec3::new(0.0, 30.0, 150.0);
-    for _ in 0..1440 {
-        let (goal, pass) = attack_goal(at, feet, 11.0, 30.0, 6.0);
-        at = fly(
-            &mut vigour,
-            at,
-            goal,
-            pass,
-            60.0,
-            (300.0, 500.0),
-            1.0 / 144.0,
-        );
-        assert!(at.z > 24.0, "never onto the foe: {at}");
-    }
-    assert!((24.0..=30.5).contains(&at.z), "held at the stand-off: {at}");
-    assert!((at.y - 13.0).abs() < 0.5, "over the foe: {at}");
-}
-
 #[test]
 fn a_standing_breakable_stops_a_flier_and_a_kick_throws_off() {
     let hull = Hull {

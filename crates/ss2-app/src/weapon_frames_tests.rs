@@ -109,6 +109,9 @@ impl Stage {
         let report = self.session.gameplay_mut().spawn_records(&[record]);
         let entity = report.entities[0].1.expect("the Kleer spawned");
         self.session.resolve_enemy_attacks(self.game.vfs());
+        // Resolving gives it the parameter file's health (T09-062); this one has to outlast the test.
+        let puppet = self.session.gameplay_mut().puppet_mut(entity).unwrap();
+        (puppet.health, puppet.max_health) = (health as f32, health as f32);
         entity
     }
 
@@ -308,4 +311,36 @@ fn the_beam_gun_is_drawn_burning_a_kleer_and_missing() {
         "nothing met"
     );
     assert!(changed > 100, "the miss effect: {changed}");
+}
+
+/// The three weapons the first level starts with, each drawn at rest, and the saw's blades turning
+/// (`SS2_FRAMES_OUT` keeps the pictures).
+#[test]
+fn the_starting_weapons_are_drawn_in_view() {
+    let _dir = ss2_testkit::require_game_data!();
+    let _gpu = gpu_guard();
+    for (weapon, name) in [(0, "saw"), (1, "zapgun"), (12, "colt")] {
+        let Some(mut stage) = Stage::new("1_1_jungle", weapon) else {
+            return;
+        };
+        stage.run(0.5, false);
+        let camera = stage.session.rendered_camera(SIZE.0 as f32 / SIZE.1 as f32);
+        let empty = stage.picture_from(camera, false, &format!("held_none_{name}"));
+        let held = stage.picture(&format!("held_{name}"));
+        assert!(differing_pixels(&empty, &held) > 2000, "{name}");
+        if weapon != 0 {
+            continue;
+        }
+        let machine = |s: &Stage| s.weapons.machine().unwrap().state();
+        for _ in 0..20 {
+            stage.run(DT, true);
+            let spin = stage
+                .weapons
+                .spin_ratio(&mut stage.weapon_cache, stage.game.vfs());
+            let state = machine(&stage);
+            stage.viewmodel.set_state(state, spin, stage.time);
+        }
+        let turning = stage.picture("held_saw_turning");
+        assert!(differing_pixels(&held, &turning) > 200);
+    }
 }

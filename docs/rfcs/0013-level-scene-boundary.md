@@ -301,7 +301,8 @@ renderer can draw the original's bloom:
   repeated quarter-size downscale with the two-tap blur (offsets of 1.5 texels scaled by `blur`, split by
   `balance`) until both sides are at most 128; one high-pass pass (`high_pass * sqrt(intensity)`, at most 1); one
   pass tinting by the fixed three-colour ramp at `ramp`; an additive composite of `colour` (RGB times `fade`, at
-  most 1; alpha not faded) onto the frame.
+  most 1; alpha not faded) onto the frame. *(The chain's formulas and the colour's encoding are corrected by
+  amendment 18.)*
 
 ### Amendment 7: skinned meshes (T04-006)
 
@@ -512,7 +513,195 @@ adds in this way what a model a script destroys turns into, at the same place an
 draws and collides only the one of the two that is there (`ss2_game::play::add_destruction_substitutes`). Nothing
 existing changes.
 
-## Alternatives considered
+### Amendment 14: ground crumbs (T04-064)
+
+The grass tufts and pebbles a crumbs entity scatters over a model (`docs/re/projectile-classes.md` section 7.2).
+
+- `ss2_format_wld::World::crumbs: Vec<Crumbs>`, one per `SCrumbsEntity` in list order. A field holds its gap,
+  random margin, draw distance and fade length, its bags of kinds, its baked layout, the placement of the target
+  model and the directional light. A kind has its model path, size range, height offset and colour gradient. The
+  layout is the box in the target's frame, the grid size and the packed cells. The light is its colour, ambient
+  and rotation.
+- `ss2_world::scene::LevelScene::crumbs: Vec<CrumbField>`: the scattered crumbs, built by the loader
+  (`ss2_world::load`, module `crumbs`). A `CrumbField` has its draw distance, fade length, light
+  (`CrumbLight`: colour and ambient as stored, direction of travel), world-space tiles (`Aabb`) and crumbs. A
+  `Crumb` has its model index into `LevelScene::models`, tile, position, yaw, uniform scale and linear colour.
+  `Crumb::matrix()` is its model-to-world matrix. The crumb models join `LevelScene::models` without
+  instances, so the static batches skip them. `LevelScene::validate` checks every index and number.
+- `ss2_render::Renderer::set_crumbs(Vec<CrumbField>)` replaces the drawn fields. A render `CrumbField` has its
+  draw distance, fade, optional `CrumbLighting`, its models as lists of `CrumbPart`, its tiles, and every
+  `CrumbInstance`. A `CrumbPart` is a mesh, texture, tint and cutoff. A `CrumbTile` is a box and its
+  `CrumbRun`s, each a model and a range of instances. A `CrumbInstance` is a matrix and a colour.
+- The world pass draws the fields after the static batches with their own instanced pipeline. It skips tiles
+  outside the view or farther than the draw distance, drops crumbs past that distance and thins out the last
+  fade length metres by raising the alpha cutoff. Each field is lit by its own light.
+- `Renderer::clear_world` drops the fields with the rest of the world.
+
+All additions; nothing existing changes.
+
+### Amendment 15: layered ground (T04-065)
+
+The game's terrain material paints a ground from up to five tiled layers through a blend mask (`mtr.md`,
+`CTerrainShaderArgs`). Drawing only the first layer, untiled, made the ground a blur.
+
+- `ss2_render_api::scene_data::MaterialData::layered: Option<LayeredMaterial>`. A `LayeredMaterial` has the mask
+  texture and its tiling, up to five `MaterialLayer`s and up to two shade layers. A `MaterialLayer` has a texture
+  index, the colour as stored (sRGB-encoded, doubled by the game) and a tiling (`uv * scale + offset`).
+  `MaterialData::textures()` lists every texture a material names; `validate` checks the layered numbers.
+  `base_texture` stays the first layer, so a consumer that draws one texture still draws something sensible.
+- `ss2_world::scene::ModelPart::mask_uvs: Option<Vec<[f32; 2]>>`: the mask's coordinates, one per vertex, for a
+  part whose material is layered (the mesh's own UVs are the layers'). `LevelScene::validate` checks the count and
+  every texture index of every material.
+- `ss2_render::Renderer::create_layered_mesh(&MeshData, &[[f32; 2]])` uploads a mesh with mask coordinates, and
+  `Renderer::set_layered(Vec<LayeredBatch>)` replaces what the layered pass draws. A `LayeredBatch` has a mesh,
+  the mask, the layers and the shades as `LayerTexture`s (texture handle, colour, tiling), instances and an
+  optional lightmap.
+- The world pass draws the layered batches after the static ones:
+  - each layer is laid over the ones below by its alpha times one mask channel: alpha, blue, green, red for the
+    second to the fifth;
+  - the shades multiply the result, the lightmap standing in for the second shade;
+  - all of it is worked in the stored values with the game's doubling, then made linear. There is no other light.
+- `Renderer::clear_world` drops the batches.
+
+The new members are additions; every `MaterialData` and `ModelPart` literal gains a `None`.
+
+### Amendment 16: water (T04-066)
+
+A material drawn by the game's water shader (`CWaterShaderArgs`, `mtr.md`) has no base colour texture, so it was
+drawn as the grey stand-in: `1_2_ApproachingVillage`'s river was a flat grey sheet. It now becomes a see-through
+surface.
+
+- `ss2_render_api::scene_data::MaterialData::water: Option<WaterMaterial>`. A `WaterMaterial` has:
+  - the reflection image (`.2`);
+  - the bump map (`.20`, tiling `.22` to `.25`) and the shade mask (`.10`), each an optional `MaterialLayer`;
+  - the colour (`.1`, stored RGBA) and the fresnel amount (`.3`).
+
+  `MaterialData::textures()` lists its textures too, and `validate` checks its numbers. When a material has both a
+  refraction and a water config, the water config is the one used.
+- A part drawn with water carries the mask's coordinates (`.11`'s UV map) in `ModelPart::mask_uvs`, as a layered
+  part does (amendment 15). The mesh's own UVs are the bump map's (`.21`).
+- `ss2_render::Renderer::set_water(Vec<WaterBatch>)` replaces what the water pass draws. Its meshes come from
+  `create_layered_mesh`. A `WaterBatch` has a mesh, the reflection, the optional bump map and mask with their
+  tilings, the colour, the fresnel amount, a ripple strength and instances.
+- The world pass draws the water after the opaque world and the skinned models, alpha-blended, depth-tested and
+  not depth-written:
+  - the reflection image is laid on the screen and moved by the bump map;
+  - it is tinted by the mask and the colour (the program's factor 8, times a constant light standing in for the
+    light probe);
+  - the opacity is the colour's alpha times the mask's alpha, less when the surface is seen straight on.
+- Not drawn: the animated waves, the scrolling of the bump map, and the refraction of what is under the surface.
+- `Renderer::clear_world` drops the batches.
+
+The new member is an addition; every `MaterialData` literal gains `water: None`.
+
+### Amendment 17: shade materials (T04-067)
+
+Most of the game's surfaces use the shade shader (`CShadeShaderArgs`, `mtr.md`, `shaders.md`). Only its base texture
+was used, and a blended one was drawn as a cutout: the zap gun's additive fins came out as black spikes, its
+full-bright orange nozzle as a grey logo, its plasma panels dull and its lightning arc missing.
+
+- `ss2_format_mtr::Modifier` gains its `target` (the parameter it drives, `.2`), its `period` (`.4`) and a gradient
+  modifier's colour keys (`gradient`), with `Modifier::gradient_colour(phase)`.
+- `ss2_render_api::scene_data::MaterialData::shade: Option<ShadeMaterial>`, set for every shade config with a base
+  texture. A `ShadeMaterial` has:
+  - the constant colour (`.1`, or the first colour of a gradient modifier on it, stored RGBA, RGB doubled by the
+    shader);
+  - full bright (common `.8`) and the blend mode (common `.1`, as a `ParticleBlend`);
+  - the base texture's mapping (`.12` to `.15`, turned by `.17` degrees about the texture's centre) as a 2x3 matrix,
+    `ShadeMaterial::mapping`;
+  - up to three shade textures (`.20`, `.30`, `.40`) and the add texture with the add colour (`.6` times its alpha,
+    the last group when the add colour is set), each a `MaterialLayer`. A layer on another UV map than the base
+    texture's is left out.
+
+  `MaterialData::textures()` lists its textures too, and `validate` checks its numbers.
+- `ss2_render::WorldBatch` and `SkinnedDraw` gain `shade: Option<ShadeLook>`, the same look with renderer texture
+  handles. The world shader then draws the game's shade program in stored values: the base texel times twice the
+  colour, times twice each shade texel, times the light unless full bright, plus the add texture times the add
+  colour, capped at 1; the alpha is the texel's times the colour's.
+- A look whose blend mode is not opaque is drawn with that mode's blending (the particle pass's table), depth-tested
+  and not depth-written, after the opaque world and models, in the order given; fog fades it towards what leaves the
+  frame unchanged. The view model does the same after its own opaque parts.
+- The app draws additive, additive-alpha, modulate, multiply and darken shade surfaces blended. Alpha and
+  premultiplied blending depend on the order of the surfaces, so they stay a cutout (blend opaque) until the
+  renderer sorts transparent surfaces.
+- Not drawn: the modifiers' animation (colours stay at the start of their gradient, scrolling and random offsets
+  stay at rest), a material's other configs (the specular and reflection passes), and shade textures on another UV
+  map.
+
+The new members are additions; every `MaterialData` literal gains `shade: None`, every `WorldBatch` and
+`SkinnedDraw` literal `shade: None`.
+
+### Amendment 18: the original's bloom and lightmap brightness (T04-068)
+
+The jungle start was duller than the original: clouds grey instead of white, lightmapped stones, huts and cliffs half
+as bright, and no glow. Reading `efxBloom` with the shipped `BloomEffect` programs end to end (`docs/re/environment.md`,
+"What `efxBloom` computes") corrected amendment 6's chain; the shade programs' doubling and a frame of the original
+corrected the lightmap factor.
+
+- `Bloom::colour` (and `BloomVolume::colour`) is the stored colour (`0xAARRGGBB` bytes / 255), not linear: the chain
+  works in the frame's stored values. On an sRGB target the renderer reads and writes the bloom's scene texture through
+  a view without the sRGB decoding.
+- `Renderer::set_bloom_bias(f32)` sets the video option `efx_fBloomBias` (clamped to 0..=10; below 0.1 no bloom), and
+  `ss2_render::DEFAULT_BLOOM_BIAS` is the engine's default, 1. The app reads the value from the install's own
+  `Content/SeriousSam2/Sam2.ini` (`[ProcRender]`; the menu writes 0, 0.8, 1, 1.1 or 1.2 there), else 1.
+- The chain per bloom, replacing amendment 6's: `intensity = clamp(fade * strength * bias, 0, 2)` (skipped below 0.01);
+  quarter-size steps from the frame's size, a side never below 128, until both are 128, each a 4x4 average; a contrast
+  pass `texel * clamp(f0 + (x^8 - f0) * k, 0, 1)` with `x = 0.35 r + 0.5 g + 0.25 b`, `f0 = 2x^2 - x^3` and
+  `k = min(high_pass / sqrt(bias), 1)`; a horizontal then a vertical blur with the centre and taps at 1.5, 3.5 and 5.5
+  times `blur / 128` (`balance` below 1 narrows the horizontal spacing, above 1 the vertical one), weighted by the
+  fixed table at `ramp` (it is the blur's width, not a tint) times the intensity, each pass capped at 1; then added to
+  the frame times `2 * min(colour.rgb * sqrt(bias), 1) * colour.a`. The fade no longer scales the colour.
+- A lightmap is doubled in stored values (its grey 127 is full light), on static and skinned draws and on full-bright
+  shade surfaces alike, as the terrain already did (amendment 15). This replaces T03-039b's x1.
+- Not changed: models without a lightmap keep the flat light (the original lights them from the level's lights), and
+  the view model is still drawn after the bloom (amendments 19 and 20 change both).
+
+### Amendment 19: models lit by the level's own lights (T04-073)
+
+Models without a lightmap (the palms, characters, items, the view model) were drawn by a flat light from the camera:
+the palms at the jungle start came out dull and greener than the original's sunlit yellow. The original lights such a
+model once per frame from the level's light sources and folds them into nine spherical-harmonic coefficients per
+colour channel, which its shade vertex program evaluates at each normal (`docs/re/lighting.md`,
+`docs/re/wld-lighting.md`).
+
+- `ss2_format_wld::World::lights: Vec<Light>`: every `CPointLightSource` and `CDirectionalLightSource` with its
+  colours, dark flag, dynamic intensity and world placement, a point light's hot spot, fall-off, cone and soft angle,
+  and a directional light's box and baked `CShadowBuffer` (`ShadowBuffer`).
+- `ss2_render_api::scene_data::SceneLight` (with `SceneLightKind` and `ShadowMap`, the depth map shared behind an
+  `Arc`) carries one light to the renderer; `ss2_world::scene::LevelScene::lights` holds the level's, in the file's
+  object order, and `validate` checks them.
+- `ss2_render::Renderer::set_lights(Option<Vec<SceneLight>>)`: `None` (the default, and after `clear_world`) keeps the
+  flat light; `Some` lights every model without a lightmap the original's way. Static batches take their light in
+  `set_world`, so it is called first; skinned draws and the view model relight when they move. The app calls it at
+  every level upload, before the static batches.
+- Per model (a placement and the box around every part drawn with it, the bind pose for a skinned model): the ambient
+  colours and each light turned into a distant light, by the original's rules: a directional light scaled by the
+  shadow buffer at the model's centre and faded outside its box; a point or spot light faded from its hot spot to its
+  fall-off, by its cone, and when it is small next to the model, with half its ambient; dark lights multiply after the
+  additive ones; a level with no light at all gets the original's grey default. The colours keep the original's byte
+  arithmetic, so the coefficients are in stored values.
+- The world shader evaluates them per vertex. A lit shade surface is the base texel times four times the colour times
+  that light, capped at 1, then the shades and the add texture as before; a lit surface without a shade look is drawn
+  as one of the neutral colour (one half). Lightmapped, full-bright and unlit surfaces do not change.
+- Left out: the light grid (every light is tested; the distance tests drop the same ones), the basis the original
+  rebuilds from a directional light's direction for its box test (the light's own axes are used), and the clamp per
+  vertex (the light is clamped per pixel). The crumbs keep their own light (amendment 14).
+
+`World` and `LevelScene` gain a field; their literals gain `lights: Vec::new()`.
+
+### Amendment 20: the view model before the bloom (T04-075)
+
+The held weapon was drawn after the bloom, so its glowing parts (the zap gun's orange panels) did not glow. The
+original queues the weapon's rendering command before its post-processing effects (the bloom), and after the haze, in
+the one sorted command list of the view; the weapon's own projection and depth range are set when its command runs.
+
+- `ss2_render::Renderer` draws the viewmodel pass right after the world pass into the same target, then runs the
+  blooms on both. Without a bloom nothing changes.
+- With a render scale below 1 the view model is now drawn with the world at the scaled size and upscaled with it,
+  where it was drawn at the window's size after the upscale (T04-020b).
+- The view model is still not fogged (the original's haze comes before the weapon).
+
+No signature changes.
 
 - **Feed the RFC 0002 `RenderWorld` contract directly.** It refers to models by `ModelId` through a resource
   registry that has no implementation behind it; building that first (T04-026) is more work than the MVP
@@ -521,6 +710,137 @@ existing changes.
   not rendering concerns. `ss2-world` is the level-instance crate (T07-023).
 - **Let format crates produce `LevelScene` themselves.** Rejected: format crates stay independent of the
   renderer and world crates; the adapter lives in `ss2-world`.
+
+### Amendment 21: placements that break where they stand (T09-163)
+
+Houses, palms and rocks can be shot to pieces. They are too many to take out of the batches and the static mesh (a village
+level has some 250), so they stay where they are and the scene says what each turns into:
+
+- `LevelScene::breakables: Vec<Breakable>`, empty as loaded. A `Breakable` names a placement (`PlacementRef::Static` or
+  `Animated`) and the models of its later phases (`phases`, indices into `models`). `LevelScene::placement(PlacementRef)`
+  gives the placement's transform, collision flag and entity serial.
+- `LevelScene::add_models(vfs, paths, options)` loads models into the tables without placing them.
+- `collision::build_static` puts the later phases' triangles into the static world and takes them out until their turn
+  (RFC 0007 amendment 3); `collision::breakable_triangles(scene)` says which triangles each phase of each breakable is.
+  Triangles without area are now left out before the mesh is built, so the materials stay in step with the triangles.
+
+The game decides which phase is shown and collided; the app leaves the others out of the batches.
+
+### Amendment 22: material modifiers (T04-070)
+
+Amendment 17 drew a gradient's first colour and left every offset at rest, so the jungle's waterfalls stood still and
+the zap gun's panels did not pulse. The original evaluates each animating modifier of a material every frame at the
+animation clock and writes the result over the argument the modifier names by its display name (`docs/re/mtr.md`,
+"Modifiers", which also gives the graphs' formulas).
+
+- `ss2_format_mtr::Modifier` gains `source: String` (`.1`, the name a model may hand a value down under) and
+  `graph: Option<Graph>` (a float graph's kind, stretch and points); `target` is `.2`, a display name.
+- New module `ss2_render_api::material_animation`: `ShadeAnimation` (tracks of a `ShadeTarget`, a period and a
+  `MaterialCurve`, a gradient or a `GraphCurve`, plus the base texture's stretch, offset and turn as given) with
+  `apply(time, &mut ShadeFrame)`, and `phase`. A target is the constant colour, the add colour (`illumination`), or a
+  texture's offset or stretch along `u` or `v` (the base texture, shade texture 0 to 2, the add texture), or the base
+  texture's turn.
+- `ShadeMaterial::animation: Option<Arc<ShadeAnimation>>`; `ShadeMaterial` and `MaterialData` are no longer `Copy`,
+  and every `ShadeMaterial` literal gains `animation: None`. `validate` refuses an animation with a non-finite number
+  or a graph without points; a track on a texture the look does not draw changes nothing. The look's numbers stay its look before any modifier runs (a
+  gradient on the colour gives its first colour, as before).
+- The loader reads a shade config's gradients and float graphs whose target it draws. A normal-mapped config
+  (`CPixelightShaderArgs`) whose diffuse texture a modifier moves or recolours becomes a shade material of its
+  diffuse texture (colour `.1`, the common blend and full-bright members, mapping `.12` to `.17`), so the waterfalls
+  move; other normal-mapped configs are unchanged.
+- `ss2_render::ShadeLook::animation` (no longer `Copy`) and `Renderer::set_animation_time(f64)`: the renderer keeps the
+  uniform of every static batch, skinned draw and view-model draw whose look animates, and rewrites it before each
+  frame at that clock. The app gives `animation_time` every frame (the clock the models' animations already run on);
+  a level screenshot gives its `--script` time.
+- Left out: the random graph draws from its own generator, not the engine's table (the same flicker, other numbers);
+  constant modifiers and values handed down by a model (a modifier with a source name the frame holds); the
+  modifiers of water, terrain, refraction, specular and other classes; argument targets other than the ones above
+  (`fade start`, `bump strength`, ...).
+
+### Amendment 23: water waves and the modifiers of water and layered ground (T04-076)
+
+Amendment 16 drew water flat and still, and amendment 22 ran only the shade looks' modifiers, so the rivers of
+`1_1_jungle` and `1_2_ApproachingVillage` did not move. The original's water shader (`CWaterShader` with the shipped
+`WaterShader_*` programs, `docs/re/mtr.md`, "Water") lifts the surface by four waves and tilts its normal, which
+moves the bump map and the reflection; its modifiers make the waves travel and the bump map scroll.
+
+- `ss2_render_api::material_animation`: `MaterialTrack<T>` (a target, a period and a `MaterialCurve`, with `number`,
+  `colour` and `is_valid`); `ShadeTrack` is now `MaterialTrack<ShadeTarget>` (its literals are unchanged).
+  `WaterAnimation` (tracks of a `WaterTarget`: the colour, a wave's height, length, direction or offset, the bump
+  map's stretch, offset or turn) with `apply(time, &mut WaterFrame)`; `LayeredAnimation` (tracks of a
+  `LayeredTarget`: one of the stretch and offset numbers of a layer or a shade) with `apply(time, &mut [[f32; 4]; 7])`.
+- `WaterMaterial` gains `bump_rotation` (`.27`), `scattering` (`.28`), `ripple` (the ripple bias `.8`), `waves`
+  (height, length, direction in degrees and offset of the groups `.30` to `.60`), `wave_strength` (`.7`), `flatness`
+  (`.6`) and `animation: Option<Arc<WaterAnimation>>`; `LayeredMaterial` gains `animation:
+  Option<Arc<LayeredAnimation>>`. Neither is `Copy` any more. `validate` checks the new numbers.
+- The loader reads them, and a water config's modifiers on `constant color`, `N wave height/length/direction/offset`,
+  `bump stretch/offset U/V` and `bump rotation`, and a terrain config's on `N layer stretch/offset U/V` (layers 1 to 5)
+  and `N shade ...` (shades 1, 2) whose texture is drawn.
+- `ss2_render::WaterBatch` gains the same numbers and `animation`; `LayeredBatch` gains `animation`. The renderer
+  rewrites an animated batch's uniform before each frame at the clock of `Renderer::set_animation_time`.
+- The water pass now draws the original's program: each wave lifts the vertex along its normal by
+  `height * strength * fade * sin(2 pi (x cos d + z sin d - offset) / length)` in the mesh's own space, `fade` falling
+  from 1 at the eye to 0 at the flatness distance; the normal's `x` and `z` lose the summed `height * strength * fade *
+  cos(...)` times the sum of the four directions; the bump map is mapped as a shade texture (stretch, offset, turn) and
+  moved by minus a hundredth of the tilted normal's `x`, `z`; the reflection's screen position moves by minus 0.75 of
+  them in clip space; the bump map is read again at its coordinates swapped and times 0.75, and the two are mixed by
+  `1 - 0.75 * scattering`; the ripple is a tenth of the ripple bias (it was a fixed 0.02). Heights below 0 count as 0,
+  lengths below 0.01 as 0.01.
+- The wave weights the original reads from a skinned mesh's bone weights are not used: static water has none, so every
+  wave is at full strength, as in the original.
+- Left out: the refraction configs (the portal's `bump offset V`, the rivers' refraction of what is under them) are not
+  drawn at all, so their modifiers do not run; the light probe stays a constant; a layer's turn (`N layer rotation`) is
+  not drawn.
+
+`WaterMaterial`, `LayeredMaterial`, `WaterBatch` and `LayeredBatch` literals gain the new fields.
+
+### Amendment 24: constant modifiers and values a placement hands down (T04-077)
+
+Amendment 22 left out constant modifiers and the values a model hands down, so the palms of `1_1_jungle` were drawn
+with the colour their material stores (`0xFF787878`) where nearly every placement gives a darker one (`0xFF575757`),
+and a tree's leaves ignored their `LeavesColor`. The original keeps a stack of modifier frames while it draws
+(`docs/re/mtr.md`, "Modifiers"): a model instance pushes its own modifier list (`CModelInstance.4`), a material's
+shader pushes a copy of the outer frame plus its config's modifiers, and an argument reads the first value of its
+display name and kind. A modifier with a source name that the frame holds renames that value instead of adding its
+own, so a placement's value reaches the material under the name the material asks for.
+
+- `ss2_format_mtr::Modifier` gains `value: Option<Param>` (a constant modifier's `.3`) and `Modifier::from_object`.
+- `ss2_format_wld::StaticModel` gains `modifiers: Vec<Modifier>`: the instance's whole list, an oven modifier listed by
+  its class with the name it pushes the lightmap under as the target.
+- `ss2_world::scene::Instance` and `SkinnedInstance` gain `materials: Option<u32>`, an index into the new
+  `LevelScene::material_sets: Vec<Vec<u32>>` (one material per part of the placement's model); `None` draws each part
+  with its own material. `LevelScene::part_material(materials, part, own)` picks one; `validate` checks every index
+  and that a list has one entry per part. Placements of one model that hand down the same values share a list.
+- The loader reads every config in its frame: a winning constant overwrites the stored argument; a winning gradient or
+  float graph is the one modifier on that argument, named by it. A UV map is never overwritten (the mesh's
+  coordinates were picked by the stored one), nor is an argument by a texture embedded in the world, nor the look's
+  base texture by none. Common members (blend type, alpha test and threshold, double sided, full bright) take
+  constants.
+- The app groups a model's unlit placements by their list (one batch per list and part), draws a lightmapped,
+  animated or carried placement's parts with its list, and makes each part's mesh once.
+- Left out: a material that renames the placement's lightmap away (`3 texture` to `Ignore Texture` and the like)
+  still gets it; modifier lists on mesh surfaces (one in the retail data) are not read.
+
+### Amendment 25: refraction (T04-078)
+
+Glass was a faint stand-in pane and the refraction configs (`CRefractionShaderArgs`, 38 in the retail data) were not
+read, so a glass bottle showed nothing of what is behind it and the rivers' refraction (their bed, bent) was missing.
+The original draws a refracting surface over a copy of the picture drawn so far (`docs/re/mtr.md`, "Refraction").
+
+- `ss2_render_api::scene_data::MaterialData` gains `refraction: Option<RefractionMaterial>`: colour, distortion,
+  ripple, bump map and shade mask (texture and tiling each), whether it is bent alike from both sides, and the
+  modifiers on its colour and bump tiling (a `WaterAnimation`). `validate` and `textures` cover it. A glass part keeps
+  the faint pane in the other fields for a renderer that does not draw refraction; a water material may carry one too
+  (drawn under its surface).
+- `ss2_render::RefractionBatch` (mesh made with `create_layered_mesh`, its model-space box, the look, the placements)
+  and `Renderer::set_refraction`. The world pass is split when a placement is big enough on the screen to refract:
+  after the opaque world, the picture is copied, the refracting surfaces are drawn over it, then the water and the
+  blended surfaces. A target that cannot be copied shows mid grey through them (as the original with no picture).
+  Window surfaces ask for `COPY_SRC` when the adapter allows it; the bloom and scaled targets have it.
+- The app sends every static placement's refracting parts (lightmapped or not) as refraction batches; breakable
+  glass switches with its phase like the rest.
+- Left out: refraction on carried, animated and held placements (they keep the faint pane), and the original's
+  per-object copy of only the object's screen rectangle (the whole picture is copied once a frame).
 
 ## Compatibility and migration
 

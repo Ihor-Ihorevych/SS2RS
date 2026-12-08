@@ -5,13 +5,15 @@
 //! * `RegisterBoss`: the world's boss. A registered boss ignores an **instant kill** (so the
 //!   `DropDead` the arena sends to every evil character spares it).
 //! * `macDisableAI`/`macEnableAI`: the brain neither looks nor acts. `LoseFoe`, and
-//!   `macSetThreatSensitivity("Dead horse")`: no senses until another sensitivity is set (the
-//!   other sensitivities are all the default senses here).
+//!   `macSetThreatSensitivity`: the senses' level by its name ([`Sensitivity::from_name`]);
+//!   "Dead horse" is no senses at all.
+//! * `PlaySchemeSound`: a sound of the model's scheme, queued with the behaviours' own.
 //! * `ChangeState`, `ExecuteAIMoment` (a named moment of the placed puppet's own handler) and
 //!   `macNotifyIdle` (an `Idle` event once the brain runs nothing).
 //! * `macSetPlacementEntity`, `macSetPlacement`, `macGetAttachmentAbsolutePlacement` (as of the
 //!   last clip event of the puppet), `macGetFoe`, `macInflictDamage`, `DropDead`,
-//!   `PauseSpawning`.
+//!   `PauseSpawning`, and `macTeleport` (a puppet is placed like `macSetPlacementEntity`; the
+//!   player also turns to face the marker's way).
 //! * The `CSamMacroEvent`s of a clip a script plays (`LeftFistDown`, `RightFistDown`).
 //! * The balistas: `macDrawTool` and `macThrowToolAtTargetEntity` with their `ToolDrawn` and
 //!   `ToolThrown`; the shot itself is a [`ToolThrow`] the play session launches.
@@ -24,7 +26,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ss2_core::math::Vec3;
+use ss2_core::math::{Quat, Vec3};
 use ss2_format_cb::MomentHandler;
 use ss2_sim::record::{Record, RecordValue};
 use ss2_sim::{EntityId, Transform};
@@ -34,6 +36,7 @@ use super::{GameplayWorld, TRIGGER_TICK_HZ, place_puppet, player_entity_id};
 use crate::foe::Foe;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::projectile::{DamageHit, DamageTarget, DamageType, ProjectileClass};
+use crate::senses::Sensitivity;
 use crate::triggers::GameEvent;
 
 /// How long drawing a tool takes, and how long throwing it takes.
@@ -82,11 +85,23 @@ enum Due {
     /// A clip's macro event, with where the model's attachments are (world space) then.
     ClipEvent(EntityId, String, Vec<(String, Vec3)>),
     Throw(ToolThrow),
+    /// A blow of a swing a script ordered (T09-198).
+    Swing(ScriptBlow),
+}
+
+/// A blow of a scripted swing whose time has come (`crate::play`, T09-198).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScriptBlow {
+    pub(crate) attacker: EntityId,
+    pub(crate) damage: f32,
+    pub(crate) blow: crate::enemy_attacks::Blow,
 }
 
 /// The world's side of the boss scripts.
 #[derive(Clone, Debug, Default)]
 pub(super) struct BossWorld {
+    /// Blows of scripted swings for the session to land.
+    blows: Vec<ScriptBlow>,
     registered: Option<(EntityId, String)>,
     /// Projectile classes of the tools the scripts name, by path.
     tools: BTreeMap<String, ProjectileClass>,
@@ -96,6 +111,8 @@ pub(super) struct BossWorld {
     player_damage: Vec<f32>,
     /// The speed kicks have thrown the player off with, not yet applied.
     player_push: Vec3,
+    /// Where a script's `macTeleport` put the player: the feet and the way to face.
+    player_teleport: Option<(Vec3, Vec3)>,
     killed: usize,
 }
 
@@ -208,6 +225,26 @@ impl GameplayWorld {
         std::mem::take(&mut self.boss.player_damage)
     }
 
+    /// Where a script's `macTeleport` moved the player since the last call: the new feet
+    /// position and the direction to face (level).
+    pub(crate) fn take_script_teleport(&mut self) -> Option<(Vec3, Vec3)> {
+        self.boss.player_teleport.take()
+    }
+
+    /// The marker a teleport goes to: its place and the way it faces, flattened.
+    fn teleport_place(&self, to: EntityId) -> Option<(Vec3, Vec3)> {
+        let at = self.entity_position(to)?;
+        let facing = self
+            .model
+            .world_transform(to)
+            .map_or(Quat::IDENTITY, |t| Quat::from_array(t.rotation).normalize());
+        let forward = facing * Vec3::NEG_Z;
+        let forward = Vec3::new(forward.x, 0.0, forward.z)
+            .try_normalize()
+            .unwrap_or(Vec3::NEG_Z);
+        Some((at, forward))
+    }
+
     /// How many puppets scripts have killed since the last call.
     pub(crate) fn take_script_kills(&mut self) -> usize {
         std::mem::take(&mut self.boss.killed)
@@ -232,9 +269,10 @@ impl GameplayWorld {
     /// A script started (or stopped, `events` empty) a clip on puppet `id`: its macro events,
     /// `(seconds, name, attachment places in model space)`, replace the ones still owed.
     pub(super) fn owe_clip_events(&mut self, id: EntityId, events: Vec<ClipMoment>) {
-        self.boss
-            .due
-            .retain(|(_, d)| !matches!(d, Due::ClipEvent(e, ..) if *e == id));
+        self.boss.due.retain(|(_, d)| {
+            !matches!(d, Due::ClipEvent(e, ..) if *e == id)
+                && !matches!(d, Due::Swing(b) if b.attacker == id)
+        });
         let Some(world_from_model) = self.puppets.get(&id).map(|p| p.world_from_model()) else {
             return;
         };
@@ -245,6 +283,17 @@ impl GameplayWorld {
                 .collect();
             self.owe(seconds, Due::ClipEvent(id, name, places));
         }
+    }
+
+    /// A script's swing owes the blow `blow` of `damage` in `seconds`; what the puppet plays
+    /// next ([`Self::owe_clip_events`]) takes it back.
+    pub(super) fn owe_blow(&mut self, seconds: f32, blow: ScriptBlow) {
+        self.owe(seconds, Due::Swing(blow));
+    }
+
+    /// The blows of scripted swings since the last call.
+    pub(crate) fn take_script_blows(&mut self) -> Vec<ScriptBlow> {
+        std::mem::take(&mut self.boss.blows)
     }
 
     /// The runtime reached `tick`: send what is owed and answer `macNotifyIdle`.
@@ -265,6 +314,17 @@ impl GameplayWorld {
                     if self.puppets.get(&object).is_some_and(|p| p.alive) {
                         self.boss.attachments.insert(object, places);
                         self.boss_send(object, &name);
+                    }
+                }
+                // A blow needs a target (`docs/re/puppet-attacks.md` section 7 step 1): a
+                // character that has found no foe swings at nothing.
+                Due::Swing(blow) => {
+                    if self
+                        .puppets
+                        .get(&blow.attacker)
+                        .is_some_and(|p| p.alive && p.blackboard.foe.is_some())
+                    {
+                        self.boss.blows.push(blow);
                     }
                 }
                 Due::Throw(throw) => {
@@ -326,16 +386,18 @@ impl GameplayWorld {
             }
             return Some(ActionOutcome::Done);
         }
-        const PUPPET_ACTIONS: [&str; 14] = [
+        const PUPPET_ACTIONS: [&str; 16] = [
             "macAllowRecharging",
             "macDisableAI",
             "macEnableAI",
             "LoseFoe",
             "macSetThreatSensitivity",
+            "PlaySchemeSound",
             "ChangeState",
             "ExecuteAIMoment",
             "macNotifyIdle",
             "macSetPlacementEntity",
+            "macTeleport",
             "macInflictDamage",
             "DropDead",
             "macSetLookTarget",
@@ -354,7 +416,16 @@ impl GameplayWorld {
                 any = true;
                 continue;
             }
-            let place = (name == "macSetPlacementEntity")
+            // T09-195: the player is the session's to move.
+            if name == "macTeleport" && super::player_slot_of(id).is_some() {
+                let to = args.first().and_then(MacroValue::entity);
+                if let Some(place) = to.and_then(|e| self.teleport_place(e)) {
+                    self.boss.player_teleport = Some(place);
+                }
+                any = true;
+                continue;
+            }
+            let place = matches!(name, "macSetPlacementEntity" | "macTeleport")
                 .then(|| args.first().and_then(MacroValue::entity))
                 .flatten()
                 .and_then(|e| self.entity_position(e));
@@ -374,7 +445,24 @@ impl GameplayWorld {
                     puppet.script.no_recharge = args.first().is_some_and(|a| !a.truthy());
                 }
                 "LoseFoe" => puppet.blackboard.forget(),
-                "macSetThreatSensitivity" => puppet.script.deaf = text == "Dead horse",
+                // T09-173: an unknown name changes nothing.
+                "macSetThreatSensitivity" => {
+                    if let Some(sensitivity) = Sensitivity::from_name(text) {
+                        puppet.senses.sensitivity = sensitivity;
+                        puppet.script.deaf = sensitivity == Sensitivity::DeadHorse;
+                    }
+                }
+                // T09-161: a sound of the model's own scheme, said where it stands.
+                "PlaySchemeSound" => {
+                    if puppet.alive && !text.is_empty() {
+                        puppet.actions.say(crate::action_run::SoundRequest {
+                            entity: id,
+                            position: puppet.position,
+                            scheme_id: text.to_owned(),
+                            params_path: puppet.params_path.clone(),
+                        });
+                    }
+                }
                 "ChangeState" => {
                     let state = puppet
                         .brain
@@ -388,7 +476,7 @@ impl GameplayWorld {
                 }
                 "ExecuteAIMoment" => puppet.script.forced_moment = Some(text.to_string()),
                 "macNotifyIdle" => puppet.script.notify_idle = true,
-                "macSetPlacementEntity" => {
+                "macSetPlacementEntity" | "macTeleport" => {
                     if let Some(at) = place {
                         place_puppet(&mut self.model, puppet, at, 0.0);
                     }

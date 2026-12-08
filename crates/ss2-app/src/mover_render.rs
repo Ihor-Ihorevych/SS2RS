@@ -30,7 +30,7 @@ use ss2_render_api::scene_data::MeshData;
 use ss2_render_api::skinning::{SkinnedMeshData, SkinnedVertex};
 use ss2_world::scene::{AnimationPlayer, LevelScene};
 
-use crate::level_session::alpha_cutoff;
+use crate::level_session::{alpha_cutoff, shade_look};
 
 /// A static mesh as a skinned one with a single bone every vertex follows fully (module docs).
 pub(crate) fn one_bone(mesh: &MeshData) -> SkinnedMeshData {
@@ -70,9 +70,18 @@ pub(crate) struct MoverDraws {
     parts: Vec<PartDraws>,
     /// The matrix each part was last given, so an unmoved part costs nothing.
     last: Vec<Mat4>,
+    /// The pool was sent again since: the renderer has the baked matrices, whatever `last` says.
+    resent: bool,
 }
 
 impl MoverDraws {
+    /// Say that the renderer's skinned pool was replaced by one that starts with the draws [`build`]
+    /// appended: every placement stands where it was baked again, so the next [`pose`] places them
+    /// all anew (a script's broken door would otherwise be drawn again).
+    pub(crate) fn resent(&mut self) {
+        self.resent = true;
+    }
+
     /// Where placement `part` (the scene's static carried ones, then its animated ones) has its draws
     /// in the renderer's skinned pool: `(first, count)`.
     pub(crate) fn draw_range(&self, part: usize) -> Option<(usize, usize)> {
@@ -113,13 +122,20 @@ pub(crate) fn build(
         }
         let lightmap = inst.lightmap.map(|t| textures[t as usize]);
         let first = draws.len();
-        for (part, mesh) in model.parts.iter().zip(&static_meshes[&inst.model]) {
-            let material = scene.materials[part.material as usize];
+        for (p, (part, mesh)) in model
+            .parts
+            .iter()
+            .zip(&static_meshes[&inst.model])
+            .enumerate()
+        {
+            // T04-077: with the materials this placement's own values make.
+            let material =
+                &scene.materials[scene.part_material(inst.materials, p, part.material) as usize];
             draws.push(SkinnedDraw {
                 mesh: *mesh,
                 texture: material.base_texture.map(|t| textures[t as usize]),
                 tint: material.base_color,
-                alpha_cutoff: alpha_cutoff(&material),
+                alpha_cutoff: alpha_cutoff(material),
                 transform: inst.transform.matrix(),
                 palette: vec![Mat4::IDENTITY],
                 bounds: part
@@ -133,6 +149,7 @@ pub(crate) fn build(
                     .is_some()
                     .then_some(lightmap)
                     .flatten(),
+                shade: shade_look(material, |t| textures.get(t as usize).copied()),
             });
         }
         out.parts.push(PartDraws {
@@ -160,13 +177,19 @@ pub(crate) fn build(
         let palette = model.palette_of(&inst.animation, 0.0);
         let lightmap = inst.lightmap.map(|t| textures[t as usize]);
         let first = draws.len();
-        for (part, mesh) in model.parts.iter().zip(&animated_meshes[&inst.model]) {
-            let material = scene.materials[part.material as usize];
+        for (p, (part, mesh)) in model
+            .parts
+            .iter()
+            .zip(&animated_meshes[&inst.model])
+            .enumerate()
+        {
+            let material =
+                &scene.materials[scene.part_material(inst.materials, p, part.material) as usize];
             draws.push(SkinnedDraw {
                 mesh: *mesh,
                 texture: material.base_texture.map(|t| textures[t as usize]),
                 tint: material.base_color,
-                alpha_cutoff: alpha_cutoff(&material),
+                alpha_cutoff: alpha_cutoff(material),
                 transform: inst.transform.matrix(),
                 palette: palette.clone(),
                 bounds,
@@ -176,6 +199,7 @@ pub(crate) fn build(
                     .is_some()
                     .then_some(lightmap)
                     .flatten(),
+                shade: shade_look(material, |t| textures.get(t as usize).copied()),
             });
         }
         out.parts.push(PartDraws {
@@ -211,7 +235,7 @@ pub(crate) fn pose(
             return Ok(moved);
         }
         let matrix = world.mover_part_matrix(i);
-        if matrix != draws.last[i] {
+        if draws.resent || matrix != draws.last[i] {
             for draw in part.first..part.first + part.count {
                 renderer
                     .set_skinned_transform(draw, matrix)
@@ -229,6 +253,7 @@ pub(crate) fn pose(
             }
         }
     }
+    draws.resent = false;
     Ok(moved)
 }
 
@@ -432,6 +457,15 @@ mod tests {
             pose(&mut renderer, &mut uploaded.movers, &room, &world, 0.0),
             Ok(0)
         );
+        // The app sends the pool again when a puppet spawns or dies: the placement is put back where
+        // it had got to, not left at the matrix it was baked with.
+        renderer.set_skinned(uploaded.base_skinned.clone()).unwrap();
+        uploaded.movers.resent();
+        assert_eq!(
+            pose(&mut renderer, &mut uploaded.movers, &room, &world, 0.0),
+            Ok(1)
+        );
+        assert_eq!(shot(&mut renderer), after);
     }
 
     fn lift_6m() -> ss2_format_ans::Animation {

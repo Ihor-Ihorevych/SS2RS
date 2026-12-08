@@ -59,8 +59,9 @@
 //! A blast of **bullets** (`bf_ctBullets` above 0, 22 blasts, T09-112) leaves at the same event as
 //! a projectile does, as [`Fire::Bullets`] (see [`crate::enemy_bullets`]).
 //!
-//! Not modelled: the character mover a process may force for its duration (`sp_pmcCharacterMover`,
-//! 17 of 123 processes), the look time back to the default pose after the series and the
+//! The character mover a process may force for its duration (`sp_pmcCharacterMover`, 17 of 123
+//! processes) is forced only when the brain's mover is the band's or none
+//! ([`ExecContext::mover_held`]). Not modelled: the look time back to the default pose after the series and the
 //! ammunition counter (placed puppets have unlimited ammunition). Where a shot leaves from (the
 //! blast's attachment at the event) and how it is aimed ([`crate::aim`]) travel with the
 //! [`Fire`]; [`crate::play`] does the aiming.
@@ -145,10 +146,28 @@ pub struct MeleeRun {
 
 /// One blow of a swing: when it lands, for how much, and its geometry.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct PlannedBlow {
-    at: f32,
-    damage: f32,
-    blow: Blow,
+pub(crate) struct PlannedBlow {
+    pub(crate) at: f32,
+    pub(crate) damage: f32,
+    pub(crate) blow: Blow,
+}
+
+/// The blows of the clip `picked` of the swing `sw`: one at each `Melee blast` event of the clip
+/// that names a blast of the attack, none later than the swing's `length`.
+pub(crate) fn planned_blows(picked: &PickedClip, sw: &MeleeSwing, length: f32) -> Vec<PlannedBlow> {
+    picked
+        .blasts
+        .iter()
+        .filter(|e| e.kind == BlastKind::Melee)
+        .filter_map(|e| {
+            let blast = sw.blasts.iter().find(|b| b.id == e.id)?;
+            Some(PlannedBlow {
+                at: e.seconds.min(length),
+                damage: blast.damage,
+                blow: blast.blow(e.place(&blast.attachment)),
+            })
+        })
+        .collect()
 }
 
 impl MeleeRun {
@@ -197,19 +216,7 @@ impl MeleeRun {
             });
         };
         let length = (picked.seconds - table.lerp()).max(MIN_DELAY);
-        let hits = picked
-            .blasts
-            .iter()
-            .filter(|e| e.kind == BlastKind::Melee)
-            .filter_map(|e| {
-                let blast = sw.blasts.iter().find(|b| b.id == e.id)?;
-                Some(PlannedBlow {
-                    at: e.seconds.min(length),
-                    damage: blast.damage,
-                    blow: blast.blow(e.place(&blast.attachment)),
-                })
-            })
-            .collect();
+        let hits = planned_blows(&picked, sw, length);
         Some(Self {
             clip: Some(picked.clip),
             elapsed: 0.0,
@@ -400,6 +407,8 @@ pub struct ShootRun {
     halt: bool,
     /// `sp_pmcCharacterMover` as the movement catalogue's kind, for the whole series.
     forced: Option<crate::movers::MoverKind>,
+    /// The same mover when it is `CMCAirAttack` ([`crate::air_pass`]).
+    air: Option<crate::air_pass::AirPass>,
     phase: Phase,
     /// Seconds since the order (the wait for the distance gives up on it).
     since_order: f32,
@@ -429,11 +438,14 @@ impl ShootRun {
         if !series.shoot_unseen && !ctx.foe_visible {
             return None;
         }
-        let series_forced = series
-            .forced_mover
-            .as_ref()
-            .map(|m| crate::behavior::mover_kind_of(m, ctx.puppet_rnd));
+        // `PrepareForCGS` forces the process's mover only on a brain whose mover reason is
+        // `MR_NONE` or `MR_AREA`: a puppet on a tactic (ZumZum on its markers) keeps it and
+        // shoots from where the tactic takes it (T09-020b, read in the decompiled game code).
+        let own_mover = series.forced_mover.as_ref().filter(|_| !ctx.mover_held);
+        let series_forced = own_mover.map(|m| crate::behavior::mover_kind_of(m, ctx.puppet_rnd));
+        let air = own_mover.and_then(crate::air_pass::AirPass::of);
         let mut run = Self {
+            air,
             series,
             clips: clips.cloned(),
             blind: clips.is_none(),
@@ -459,6 +471,11 @@ impl ShootRun {
             run.enter_pose(ctx)
         };
         Some(run)
+    }
+
+    /// Where the series' air-attack mover flies to this tick, `None` for a series without one.
+    pub fn air_goal(&mut self, ctx: &ExecContext) -> Option<ss2_core::math::Vec3> {
+        self.air.as_mut().and_then(|a| a.goal(ctx))
     }
 
     /// The number of shots this series makes.

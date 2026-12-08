@@ -69,7 +69,7 @@ use ss2_world::load::{
 };
 use ss2_world::scene::ModelData;
 
-use crate::level_session::alpha_cutoff;
+use crate::level_session::{alpha_cutoff, shade_look};
 
 /// One item model, uploaded once and shared by every item whose record names it (module docs):
 /// its static mesh parts, the textures/materials they draw with, and the wrapper-to-prop offset
@@ -253,14 +253,15 @@ fn load_parted(
 fn push_batches(batches: &mut Vec<WorldBatch>, model: &ItemModel, instances: &[Mat4]) {
     let placed: Vec<Mat4> = instances.iter().map(|t| *t * model.local_offset).collect();
     for (part, mesh) in model.model.parts.iter().zip(&model.meshes) {
-        let material = model.materials[part.material as usize];
+        let material = &model.materials[part.material as usize];
         batches.push(WorldBatch {
             mesh: *mesh,
             texture: material.base_texture.map(|t| model.textures[t as usize]),
             tint: material.base_color,
-            alpha_cutoff: alpha_cutoff(&material),
+            alpha_cutoff: alpha_cutoff(material),
             instances: placed.clone(),
             lightmap: None,
+            shade: shade_look(material, |t| model.textures.get(t as usize).copied()),
         });
     }
 }
@@ -280,6 +281,21 @@ impl ItemModelCache {
     /// rebuild drops every mesh/texture handle this cache holds).
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// Add to `batches` the model at `model_path` at every one of `instances` (T09-160's debris);
+    /// nothing for a model that cannot be loaded.
+    pub(crate) fn push(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        model_path: &str,
+        instances: &[Mat4],
+        batches: &mut Vec<WorldBatch>,
+    ) {
+        if let Some(model) = self.get_or_load(renderer, vfs, model_path) {
+            push_batches(batches, model, instances);
+        }
     }
 
     /// The model `model_path` names, loading and uploading it the first time this path is seen

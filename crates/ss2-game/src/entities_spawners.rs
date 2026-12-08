@@ -32,8 +32,14 @@
 //!   picked item counts the same way with the `...Picked` events
 //!   ([`GameplayWorld::credit_spawnee_pick`]).
 //!
-//! Not modelled yet (T09-075): multi-spawner templates, formations, launchers, spawn effects and
-//! sources, death spawners.
+//! A spawner a script gave a **spawn source** (`SetSpawnSource`, T09-159; `spawner-spawn-side.md`
+//! sections 2 and 8: the dropships and the aircraft that drops the crates) does not make its
+//! spawnees at its own place: it waits in state 1 and the spawnee leaves the source puppet at the
+//! attachment the spawn effect configuration names, then falls. Stand-ins: a source that has its
+//! own spawn animation releases at once instead of at the animation's release event, the chance to
+//! stop first is not rolled (0 in every configuration of the levels checked), the attachment is
+//! taken with the model at rest, and a source that died is noticed at the next spawn rather than at
+//! its death.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -131,8 +137,10 @@ pub(super) enum EffectConfig {
 /// What of a `CSpawnEffectConfiguration` decides when the spawnee appears: with an effect, a sound
 /// or a carrying projectile the spawnee is made `sfx_fSpawnDelay` seconds after it was counted
 /// (the original's `CSpawnDelayerEntity`); with none of them it is made at once. The particle
-/// effect is handed to the presentation layer as an [`EffectEvent`]; its sound and a projectile's
-/// flight are not modelled, so a projectile-carried spawnee also appears after the delay.
+/// effect is handed to the presentation layer as an [`EffectEvent`] and its sound as a
+/// [`crate::world_sounds::WorldSound::Spawned`]; a projectile's flight is not modelled, so a
+/// projectile-carried spawnee also appears after the delay, with the projectile's burst heard
+/// there then ([`crate::world_sounds::WorldSound::Delivered`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpawnEffect {
     /// `sfx_fSpawnDelay`, seconds.
@@ -141,7 +149,16 @@ pub struct SpawnEffect {
     pub active: bool,
     /// `sfxc_pefEffect`: the `.pfx` file of the effect, when it names one.
     pub effect: Option<String>,
+    /// `sfxc_pbsSound`: the sound of the effect, when it names one.
+    pub sound: Option<String>,
+    /// `sfxc_idNoAnimAttachment`: where on a spawn source a spawnee leaves it.
+    pub source_attachment: Option<String>,
+    /// `sfxc_pgppProjectileParams`: the file of the projectile that carries the spawnee.
+    pub carrier: Option<String>,
 }
+
+/// The attachment of a spawn source when the configuration names none.
+const DEFAULT_SOURCE_ATTACHMENT: &str = "Barrel01";
 
 /// A one-shot particle effect the game started (a spawn effect, `docs/re/spawner-spawn-side.md`
 /// section 6: the original's `CSimpleEffectEntity` at the effect placement), for the presentation
@@ -166,6 +183,8 @@ pub(super) struct DelayedSpawn {
     template: Arc<Record>,
     origin: Placement,
     launch: Launch,
+    /// The projectile that carries it.
+    carrier: Option<String>,
 }
 
 /// How a new spawnee leaves its spawner (`SpawnOneSpawnee` rule 8).
@@ -177,6 +196,8 @@ pub(super) struct Launch {
     launched: bool,
     /// The spawner's `en_bAutoFallDown`.
     auto_fall: bool,
+    /// It left a spawn source in the air and falls from there.
+    dropped: bool,
 }
 
 impl Launch {
@@ -185,6 +206,7 @@ impl Launch {
             velocity,
             launched: extras.launcher.is_some(),
             auto_fall: extras.auto_fall,
+            dropped: false,
         }
     }
 }
@@ -283,6 +305,8 @@ pub(super) enum SpawnerKind {
 pub(super) enum State {
     /// 0: nothing pending, waiting for a command or a poke.
     Idle,
+    /// 1: waiting for the spawn source to release the spawnee.
+    Source,
     /// 3: make the spawnee (`SpawnSourceAndSpawnEffect`).
     Spawn,
     /// 5: the slot check (`SpawnEntityProcedure`).
@@ -446,7 +470,7 @@ impl SpawnerRuntime {
                 }
             }
             State::Retry => self.common_entry(now),
-            State::Idle | State::Spawn | State::Slot | State::WaitDeath => {}
+            State::Idle | State::Source | State::Spawn | State::Slot | State::WaitDeath => {}
         }
     }
 
@@ -740,9 +764,78 @@ impl GameplayWorld {
         *k += 1;
         let total = setup.ct_total.max(1) as usize;
         let group = setup.ct_group.max(1) as usize;
+        // A spawn source gives the origin instead of the spawner and its formation.
+        let from_source = self
+            .spawn_source_of(spawner)
+            .and_then(|source| self.source_placement(source, &extras));
+        let (extras, base) = match from_source {
+            Some(at) => (Arc::new(without_formation(&extras)), at),
+            None => (extras, base),
+        };
         let (template, origin, velocity) =
             self.plan_spawn(&extras, &template, base, index, total, group);
-        self.make_spawnee(spawner, &template, origin, Launch::of(&extras, velocity))
+        let launch = Launch {
+            dropped: from_source.is_some(),
+            ..Launch::of(&extras, velocity)
+        };
+        self.make_spawnee(spawner, &template, origin, launch)
+    }
+
+    /// `Spawner.SetSpawnSource(entity)`: from now on `spawner`'s spawnees leave `source` (`None`:
+    /// its own place again).
+    pub(super) fn set_spawn_source(&mut self, spawner: EntityId, source: Option<EntityId>) {
+        match source {
+            Some(source) => self.spawn_sources.insert(spawner, source),
+            None => self.spawn_sources.remove(&spawner),
+        };
+    }
+
+    /// The puppet `spawner`'s spawnees leave, when a script gave it one and its spawn effect
+    /// configuration lets it use it (without one the original logs an error and spawns in place).
+    fn spawn_source_of(&self, spawner: EntityId) -> Option<EntityId> {
+        let source = *self.spawn_sources.get(&spawner)?;
+        let setup = self.spawner_setups.get(&spawner)?;
+        let configured = self.spawn_effect(&setup.extras).is_some();
+        (configured && self.puppets.contains_key(&source)).then_some(source)
+    }
+
+    /// Where a spawnee leaves `source` now: its attachment of the configuration's name, `None`
+    /// when the source is dead or gone.
+    fn source_placement(&self, source: EntityId, extras: &SpawnExtras) -> Option<Placement> {
+        let puppet = self
+            .puppets
+            .get(&source)
+            .filter(|p| p.alive && p.present())?;
+        let name = self
+            .spawn_effect(extras)
+            .and_then(|e| e.source_attachment.as_deref())
+            .unwrap_or(DEFAULT_SOURCE_ATTACHMENT);
+        let at = puppet
+            .params_path
+            .as_deref()
+            .and_then(|p| self.anims.puppet_clips.get(p))
+            .and_then(|(clips, _)| clips.rest_attachment(name))
+            .unwrap_or_else(|| crate::model_attach::Placement::new(Vec3::ZERO, Quat::IDENTITY))
+            .transformed(&puppet.world_from_model());
+        Some(Placement {
+            rotation: at.rotation,
+            position: at.position,
+        })
+    }
+
+    /// `OnSpawnSourceDied`: everything the spawner still had to make counts as made and killed,
+    /// and its run is over.
+    fn lose_spawn_source(&mut self, i: usize, now: f64) {
+        let rt = &mut self.spawners[i];
+        let (spawner, limit_type) = (rt.entity, rt.limit_type);
+        let owed = rt.total.saturating_sub(rt.spawned);
+        rt.spawned = rt.total;
+        rt.set_state(State::Idle, now);
+        self.spawn_sources.remove(&spawner);
+        for _ in 0..owed {
+            self.count_one_gone(spawner, ["OneKilled", "GroupKilled", "AllKilled"]);
+        }
+        self.release_waiting_slot(spawner, limit_type);
     }
 
     /// This world's own difficulty/co-op/player-count scaling for a spawner a level script
@@ -1075,14 +1168,36 @@ impl GameplayWorld {
                 };
                 self.spawners[i].set_state(next, now);
             }
-            Think::Run(State::Spawn) => self.spawn_one(i, now, made),
+            Think::Run(State::Spawn) => {
+                if self.spawn_source_of(self.spawners[i].entity).is_some() {
+                    self.spawners[i].set_state(State::Source, now);
+                } else {
+                    self.spawn_one(i, now, made, None);
+                }
+            }
+            Think::Run(State::Source) => {
+                let rt = &self.spawners[i];
+                let (spawner, extras) = (rt.entity, Arc::clone(&rt.extras));
+                let source = self.spawn_source_of(spawner);
+                match source.and_then(|s| self.source_placement(s, &extras)) {
+                    Some(at) => self.spawn_one(i, now, made, Some(at)),
+                    None => self.lose_spawn_source(i, now),
+                }
+            }
             Think::Run(state) => self.spawners[i].run_state(state, now),
         }
     }
 
     /// State 3 (`SpawnSourceAndSpawnEffect` → `SpawnOneSpawnee` → `CountOneSpawned`): make the
     /// spawnee, raise `SpawneeAvailable`, count it, and run `CommonEntryPoint` again.
-    fn spawn_one(&mut self, i: usize, now: f64, made: &mut Vec<EntityId>) {
+    /// `from_source` is where the spawn source released it (`SpawnReady`: no formation then).
+    fn spawn_one(
+        &mut self,
+        i: usize,
+        now: f64,
+        made: &mut Vec<EntityId>,
+        from_source: Option<Placement>,
+    ) {
         let rt = &self.spawners[i];
         let (spawner, extras, template) =
             (rt.entity, Arc::clone(&rt.extras), Arc::clone(&rt.template));
@@ -1096,10 +1211,23 @@ impl GameplayWorld {
             position: rt.position,
         });
         let (k, total, group) = (rt.spawned as usize, rt.total as usize, rt.group as usize);
+        let (extras, base) = match from_source {
+            Some(at) => (Arc::new(without_formation(&extras)), at),
+            None => (extras, base),
+        };
         let (template, origin, velocity) =
             self.plan_spawn(&extras, &template, base, k, total, group);
-        let launch = Launch::of(&extras, velocity);
+        let launch = Launch {
+            dropped: from_source.is_some(),
+            ..Launch::of(&extras, velocity)
+        };
         if let Some(delay) = self.effect_delay(&extras) {
+            if let Some(sound) = self.spawn_effect(&extras).and_then(|e| e.sound.clone()) {
+                self.sounds.push(crate::world_sounds::WorldSound::Spawned {
+                    sound,
+                    position: origin.position,
+                });
+            }
             if let Some(effect) = self.effect_file(&extras) {
                 self.effect_events.push(EffectEvent {
                     effect,
@@ -1115,6 +1243,7 @@ impl GameplayWorld {
                 template,
                 origin,
                 launch,
+                carrier: self.spawn_effect(&extras).and_then(|e| e.carrier.clone()),
             });
         } else if let Some(id) = self.make_spawnee(spawner, &template, origin, launch) {
             made.push(id);
@@ -1350,6 +1479,35 @@ fn effect_of(object: &Record) -> SpawnEffect {
             Some(RecordValue::File(path)) => Some(path.clone()),
             _ => None,
         },
+        sound: match object.find(&MemberKey::named(
+            "CSpawnEffectConfiguration",
+            "sfxc_pbsSound",
+        )) {
+            Some(RecordValue::File(path)) => Some(path.clone()),
+            _ => None,
+        },
+        source_attachment: match object.find(&MemberKey::named(
+            "CSpawnEffectConfiguration",
+            "sfxc_idNoAnimAttachment",
+        )) {
+            Some(RecordValue::Text(name)) if !name.is_empty() => Some(name.clone()),
+            _ => None,
+        },
+        carrier: match object.find(&MemberKey::named(
+            "CSpawnEffectConfiguration",
+            "sfxc_pgppProjectileParams",
+        )) {
+            Some(RecordValue::File(path)) => Some(path.clone()),
+            _ => None,
+        },
+    }
+}
+
+/// `extras` as `SpawnReady` uses them: the spawn source replaced the formation.
+fn without_formation(extras: &SpawnExtras) -> SpawnExtras {
+    SpawnExtras {
+        formation: None,
+        ..extras.clone()
     }
 }
 
@@ -1399,6 +1557,19 @@ fn read_sfc(bytes: &[u8]) -> Option<SpawnEffect> {
                 || present("sfxc_pbsSound")
                 || present("sfxc_pgppProjectileParams"),
             effect: member("sfxc_pefEffect")
+                .and_then(ss2_meta::Value::as_ref_id)
+                .and_then(file_of),
+            sound: member("sfxc_pbsSound")
+                .and_then(ss2_meta::Value::as_ref_id)
+                .and_then(file_of),
+            source_attachment: match member("sfxc_idNoAnimAttachment") {
+                Some(ss2_meta::Value::Ident(i)) => container
+                    .ident(*i)
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_string),
+                _ => None,
+            },
+            carrier: member("sfxc_pgppProjectileParams")
                 .and_then(ss2_meta::Value::as_ref_id)
                 .and_then(file_of),
         });
@@ -1521,6 +1692,9 @@ impl GameplayWorld {
                     delay: 0.0,
                     active: false,
                     effect: None,
+                    sound: None,
+                    source_attachment: None,
+                    carrier: None,
                 }),
             );
         }
@@ -1544,6 +1718,24 @@ impl GameplayWorld {
             EffectConfig::Inline(e) => Some(e),
             EffectConfig::File(path) => self.spawn_effect_files.get(path),
         }
+    }
+
+    /// Every sound file a spawner of the level may play with its spawn effect.
+    #[must_use]
+    pub fn spawn_effect_sound_files(&self) -> std::collections::BTreeSet<String> {
+        self.spawner_setups
+            .values()
+            .filter_map(|s| self.spawn_effect(&s.extras)?.sound.clone())
+            .collect()
+    }
+
+    /// Every projectile file a spawner of the level may carry its spawnee in.
+    #[must_use]
+    pub fn spawn_effect_carrier_files(&self) -> std::collections::BTreeSet<String> {
+        self.spawner_setups
+            .values()
+            .filter_map(|s| self.spawn_effect(&s.extras)?.carrier.clone())
+            .collect()
     }
 
     /// Every `.pfx` file a spawner of the level may start as its spawn effect (inline
@@ -1582,6 +1774,9 @@ impl GameplayWorld {
                 origin.rotation.w,
             ],
         )?;
+        if launch.dropped {
+            self.drop_prop(id, launch.velocity);
+        }
         if launch.launched {
             self.launch_velocities.insert(id, launch.velocity);
         }
@@ -1589,6 +1784,9 @@ impl GameplayWorld {
             item.body.launch(launch.velocity, launch.auto_fall);
         }
         self.launch_puppet(id, launch.velocity, launch.auto_fall);
+        if launch.dropped {
+            self.drop_puppet(id);
+        }
         self.spawned_by.insert(id, spawner);
         self.last_spawned.insert(spawner, id);
         self.raise_spawner_event("SpawneeAvailable", spawner);
@@ -1749,6 +1947,13 @@ impl GameplayWorld {
         due.sort_by(|a, b| a.due.total_cmp(&b.due));
         for d in due {
             if let Some(id) = self.make_spawnee(d.spawner, &d.template, d.origin, d.launch) {
+                if let Some(projectile) = d.carrier {
+                    self.sounds
+                        .push(crate::world_sounds::WorldSound::Delivered {
+                            projectile,
+                            position: d.origin.position,
+                        });
+                }
                 made.push(id);
             }
         }

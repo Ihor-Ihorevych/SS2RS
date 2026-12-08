@@ -1,0 +1,253 @@
+//! The session's side of scenery that breaks (T09-163, T09-027c, `entities_breakables`): the
+//! scene is given the models its breakable placements turn into, the game its roster, and the
+//! static collision world follows the breaks.
+
+use std::collections::BTreeMap;
+
+use ss2_render_api::{Aabb, Transform};
+use ss2_vfs::{Vfs, VfsPath};
+use ss2_world::load::LoadOptions;
+use ss2_world::scene::{Breakable, CollisionData, LevelScene, ModelData, PlacementRef};
+
+use super::PlaySession;
+use crate::entities::StaticSetup;
+use crate::props::{PhaseData, destruction_chain};
+
+/// The destruction chains read so far, by model file.
+#[derive(Default)]
+struct Chains(BTreeMap<String, Vec<PhaseData>>);
+
+impl Chains {
+    fn of(&mut self, vfs: &dyn Vfs, model: &str) -> Vec<PhaseData> {
+        self.0
+            .entry(model.to_string())
+            .or_insert_with(|| destruction_chain(vfs, model))
+            .clone()
+    }
+}
+
+/// The movable placements of `scene` as `(entity serial, model name, transform)`; those of no
+/// entity are left out.
+fn movable_models(scene: &LevelScene) -> Vec<(u32, &str, Transform)> {
+    let fixed = scene.movable.instances.iter().map(|i| {
+        let model = scene.models.get(i.model as usize);
+        (i.entity, model.map(|m| m.name.as_str()), i.transform)
+    });
+    let animated = scene.movable.skinned_instances.iter().map(|i| {
+        let model = scene.skinned_models.get(i.model as usize);
+        (i.entity, model.map(|m| m.name.as_str()), i.transform)
+    });
+    fixed
+        .chain(animated)
+        .filter_map(|(serial, model, at)| Some((serial?, model?, at)))
+        .collect()
+}
+
+/// The model of baked placement `at`: its name and what it collides with.
+fn placed_model(scene: &LevelScene, at: PlacementRef) -> Option<(&str, Option<&CollisionData>)> {
+    match at {
+        PlacementRef::Static(i) => {
+            let model = scene.models.get(scene.instances.get(i)?.model as usize)?;
+            Some((&model.name, model.collision.as_ref()))
+        }
+        PlacementRef::Animated(i) => {
+            let model = scene
+                .skinned_models
+                .get(scene.skinned_instances.get(i)?.model as usize)?;
+            Some((&model.name, model.collision.as_ref()))
+        }
+    }
+}
+
+/// The box around `collision` (or, without it, around what `model` draws) placed at `at`.
+fn bounds_of(
+    collision: Option<&CollisionData>,
+    model: Option<&ModelData>,
+    at: Transform,
+) -> Option<Aabb> {
+    let local = match collision {
+        Some(c) => Aabb::from_points(c.positions.iter().copied()),
+        None => Aabb::from_points(
+            model?
+                .parts
+                .iter()
+                .flat_map(|p| p.mesh.vertices.iter().map(|v| v.position.into())),
+        ),
+    }?;
+    Some(local.transformed(at.matrix()))
+}
+
+/// T09-027c/T09-163: give `scene` what its breakable placements turn into. A placement the scene
+/// set apart (a script's or a mover's) gets each later model of its destruction chain as one
+/// more movable placement at the same place; a baked one becomes a
+/// [`Breakable`]. Call after [`LevelScene::detach_entities`] and before the collision world is
+/// built. Returns how many placements can break.
+pub fn add_destruction_substitutes(vfs: &dyn Vfs, scene: &mut LevelScene) -> usize {
+    let mut chains = Chains::default();
+    let options = LoadOptions::default();
+
+    // The placements set apart.
+    let mut apart: BTreeMap<u32, (Vec<PhaseData>, Transform)> = BTreeMap::new();
+    for (serial, model, at) in movable_models(scene) {
+        let chain = chains.of(vfs, model);
+        if !chain.is_empty() {
+            apart.insert(serial, (chain, at));
+        }
+    }
+    let mut count = apart.len();
+    for (serial, (chain, at)) in &apart {
+        for phase in chain.iter().skip(1) {
+            let added = VfsPath::new(&phase.model)
+                .and_then(|p| scene.add_movable_model(vfs, &p, &options, *at, *serial));
+            if let Err(e) = added {
+                tracing::warn!(error = %e, path = %phase.model, "T09-027c: a substitute model could not be read");
+                break;
+            }
+        }
+    }
+
+    // The baked ones.
+    let fixed = (0..scene.instances.len()).map(PlacementRef::Static);
+    let animated = (0..scene.skinned_instances.len()).map(PlacementRef::Animated);
+    let baked: Vec<(PlacementRef, Vec<PhaseData>)> = fixed
+        .chain(animated)
+        .filter_map(|at| {
+            scene.placement(at)?.2?;
+            let chain = chains.of(vfs, placed_model(scene, at)?.0);
+            (!chain.is_empty()).then_some((at, chain))
+        })
+        .collect();
+    let mut wanted: Vec<&str> = baked
+        .iter()
+        .flat_map(|(_, chain)| chain.iter().skip(1).map(|p| p.model.as_str()))
+        .collect();
+    wanted.sort_unstable();
+    wanted.dedup();
+    let paths: Vec<(String, VfsPath)> = wanted
+        .into_iter()
+        .filter_map(|m| Some((m.to_string(), VfsPath::new(m).ok()?)))
+        .collect();
+    let files: Vec<VfsPath> = paths.iter().map(|(_, p)| p.clone()).collect();
+    let mut models: BTreeMap<&str, u32> = BTreeMap::new();
+    for ((name, _), added) in paths.iter().zip(scene.add_models(vfs, &files, &options)) {
+        match added {
+            Ok(index) => {
+                models.insert(name, index);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, path = %name, "T09-163: a substitute model could not be read");
+            }
+        }
+    }
+    count += baked.len();
+    scene.breakables = baked
+        .iter()
+        .map(|(placement, chain)| Breakable {
+            placement: *placement,
+            phases: chain
+                .iter()
+                .skip(1)
+                .map_while(|p| models.get(p.model.as_str()).copied())
+                .collect(),
+        })
+        .collect();
+    count
+}
+
+/// What the game's roster needs of every placement of `scene` that can break.
+fn static_setups(vfs: &dyn Vfs, scene: &LevelScene) -> Vec<StaticSetup> {
+    let mut chains = Chains::default();
+    let ranges = ss2_world::collision::breakable_triangles(scene).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "T09-163: the breakable placements have no collision");
+        Vec::new()
+    });
+    let mut setups = Vec::new();
+    for (index, breakable) in scene.breakables.iter().enumerate() {
+        let Some((at, _, Some(serial))) = scene.placement(breakable.placement) else {
+            continue;
+        };
+        let Some((name, collision)) = placed_model(scene, breakable.placement) else {
+            continue;
+        };
+        let mut phases = chains.of(vfs, name);
+        phases.truncate(breakable.phases.len() + 1);
+        let drawn = match breakable.placement {
+            PlacementRef::Static(i) => scene
+                .instances
+                .get(i)
+                .and_then(|p| scene.models.get(p.model as usize)),
+            PlacementRef::Animated(_) => None,
+        };
+        let first = bounds_of(collision, drawn, at)
+            .unwrap_or_else(|| Aabb::new(at.translation, at.translation));
+        let later = breakable.phases.iter().map(|&m| {
+            let model = scene.models.get(m as usize);
+            let collision = model.and_then(|m| m.collision.as_ref());
+            bounds_of(collision, model, at).unwrap_or(first)
+        });
+        let bounds = std::iter::once(first).chain(later).collect();
+        setups.push(StaticSetup {
+            serial,
+            bounds,
+            triangles: ranges.get(index).cloned().unwrap_or_default(),
+            scene_index: Some(index),
+            stretch: at.scale.y,
+            phases,
+        });
+    }
+    // The ones set apart: the chain of an entity is the longest of its placements' (the others
+    // are its later phases').
+    let movable = movable_models(scene);
+    let mut apart: BTreeMap<u32, (Vec<PhaseData>, Transform)> = BTreeMap::new();
+    for &(serial, model, at) in &movable {
+        let chain = chains.of(vfs, model);
+        if apart.get(&serial).map_or(0, |(c, _)| c.len()) < chain.len() {
+            apart.insert(serial, (chain, at));
+        }
+    }
+    for (serial, (phases, at)) in apart {
+        let bounds = phases
+            .iter()
+            .map(|phase| {
+                let is = |m: &&ModelData| m.name.eq_ignore_ascii_case(&phase.model);
+                let model = scene.models.iter().find(is);
+                let animated = scene
+                    .skinned_models
+                    .iter()
+                    .find(|m| m.name.eq_ignore_ascii_case(&phase.model));
+                let collision = model
+                    .and_then(|m| m.collision.as_ref())
+                    .or_else(|| animated.and_then(|m| m.collision.as_ref()));
+                bounds_of(collision, model, at)
+                    .unwrap_or_else(|| Aabb::new(at.translation, at.translation))
+            })
+            .collect();
+        setups.push(StaticSetup {
+            serial,
+            bounds,
+            triangles: Vec::new(),
+            scene_index: None,
+            stretch: at.scale.y,
+            phases,
+        });
+    }
+    setups
+}
+
+impl PlaySession {
+    /// Give the game the level's breakable static models. Part of
+    /// [`PlaySession::resolve_macro_files`].
+    pub(super) fn resolve_static_destruction(&mut self, vfs: &dyn Vfs) {
+        let setups = static_setups(vfs, &self.scene);
+        let taken = self.gameplay.register_static_breakables(setups);
+        if taken > 0 {
+            tracing::info!(models = taken, "static models that can break");
+        }
+    }
+
+    /// Make the breaks asked for and let the static collision world follow them.
+    pub(super) fn settle_scenery(&mut self) {
+        let changes = self.gameplay.settle_scenery();
+        self.physics.set_static_solid(&changes);
+    }
+}

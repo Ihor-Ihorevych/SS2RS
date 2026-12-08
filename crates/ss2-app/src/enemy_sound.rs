@@ -23,8 +23,9 @@ use crate::game_sound::{SoundRng, vary_pitch};
 use crate::model_sounds::{Alternative, event_alternatives, model_scheme};
 use crate::puppet_render::resolve_model_path;
 
-/// The scheme events a `.cb` behaviour plays (`bacs_idSoundInScheme`); loaded ahead for the puppets of a level.
-pub(crate) const SCHEME_EVENTS: [&str; 4] = ["Sight", "War", "Wound", "Taunt"];
+/// The scheme events a `.cb` behaviour plays (`bacs_idSoundInScheme`), the death cry and the panic a level script asks of
+/// the villagers; loaded ahead for the puppets of a level.
+pub(crate) const SCHEME_EVENTS: [&str; 6] = ["Sight", "War", "Wound", "Taunt", "Death", "Panic"];
 /// Full volume within this distance of the puppet, metres.
 pub(crate) const HOT_SPOT: f32 = 10.0;
 /// Silent beyond this distance, metres.

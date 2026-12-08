@@ -124,6 +124,10 @@ before any of the below ever runs):
    **the player's own incoming-damage multiplier does not depend on the number of co-op players at
    all**, only on difficulty. The result is then **floored to a minimum of 1** (never zero, never
    negative, unless it started negative — see below). Call this scaled amount **D**.
+   The accumulated-damage counter and the force accumulator of step 2 do not last: the puppet's own
+   step clears both once **more than 0.25 s** have passed since the time of the last hit (step 4), so
+   only the hits of one burst count towards an explosion (**medium**: one reading; the 0.25 is a
+   constant of `Sam2Game.dll`).
 2. **Bookkeeping, on the sign of D:**
    - **D is negative (a healing record, `puppet-record-members.md` section 3.2's `-n` convention):**
      the puppet's healing-accumulator member adds the *original* (pre-multiplier) amount's magnitude.

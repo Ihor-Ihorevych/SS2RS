@@ -32,6 +32,7 @@ mod world;
 mod world_gpu_tests;
 
 pub use batch::*;
+pub use bloom::DEFAULT_BLOOM_BIAS;
 pub use context::*;
 pub use debug_lines::push_debug_labels;
 pub use hud_frame::push_hud_frame;
@@ -40,4 +41,10 @@ pub use nine_slice::*;
 pub use scissor::*;
 pub use ui_frame::{Filter, ImageDraw, ImageHandle, NineSliceDraw, UiCommand, UiFrame};
 pub use viewmodel::ViewModel;
-pub use world::{MeshHandle, SkinnedDraw, SkinnedMeshHandle, SkyBatch, TextureHandle, WorldBatch};
+pub use world::crumbs::{CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile};
+pub use world::layered::{LayerTexture, LayeredBatch};
+pub use world::refraction::RefractionBatch;
+pub use world::water::WaterBatch;
+pub use world::{
+    MeshHandle, ShadeLook, SkinnedDraw, SkinnedMeshHandle, SkyBatch, TextureHandle, WorldBatch,
+};

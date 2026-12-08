@@ -12,9 +12,15 @@ ss2-app --level 1_1_jungle           # straight into a level
 ss2-app --data "D:/Games/Serious Sam 2" --level dm_dockingbay
 ss2-app --forget-data                # forget the chosen game folder: the first-run wizard shows again
 ss2-app --debug-shots                # debug: a red cross over everything where each shot hits or bursts
+ss2-app --combo-weapons              # allow a different weapon in each hand (docs/WEAPONS.md)
 ss2-app --level dm_dockingbay --screenshot out.png --size 1920x1080   # offscreen picture, no window
 ss2-app --level 3_2_chifang_city --screenshot hud.png --script 2 --hud --health 40 --armor 60 --weapon 6 --ammo 24 --hit -1,0,0,35   # with the HUD and given values
 ```
+
+A level screenshot is framed with the game's own field of view (80 degrees across at 4:3, wider on wider screens) and,
+without `--script`, runs the level's effects as long as their particles take to reach their full count (at least two
+seconds, at most 30), so a smoke column that rises in the player's first seconds stands as tall as when they look at
+it. `--eye X,Y,Z --look X,Y,Z` places the camera; it turns without roll, as the player's view does.
 
 The game data folder is `--data`, else `SS2_DATA_DIR`, else the folder you chose in the **first-run wizard** the last
 time; each is checked again at every start. When none of them is usable (the first start, or the folder moved), the
@@ -35,6 +41,8 @@ folder (`1_1_jungle`, `dm_dockingbay`) or its world file name, in any case.
 | Sink (flying) | Ctrl or C | |
 | Fly faster | Shift | |
 | Switch walking / flying | F | North (Y / Triangle) |
+| Combo wielding on / off (with `--combo-weapons`) | Z | |
+| Choose the left hand's weapon (with `--combo-weapons`) | hold Left Alt, then a number or the wheel | |
 | Pause menu (Resume, Options, Quit to Menu) | Esc | Start |
 | Screenshot | F12 | |
 

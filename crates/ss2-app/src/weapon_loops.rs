@@ -119,7 +119,7 @@ impl SawSoundState {
                 | WeaponEvent::BeamStarted
                 | WeaponEvent::BeamStopped { .. } => {}
             },
-            InventoryEvent::Weapon { .. } => {}
+            InventoryEvent::Weapon { .. } | InventoryEvent::Left { .. } => {}
         }
         self
     }
@@ -415,7 +415,7 @@ impl ChargeAudio {
                 }
             }
             InventoryEvent::SwitchBroughtUp { .. } => self.silence(audio),
-            InventoryEvent::Weapon { .. } => {}
+            InventoryEvent::Weapon { .. } | InventoryEvent::Left { .. } => {}
         }
     }
 
@@ -453,7 +453,10 @@ impl ChargeAudio {
 }
 
 /// One of `choices` by weight, `roll` (0 to 1) choosing.
-fn pick(choices: &[(SoundId, Alternative)], roll: f32) -> Option<&(SoundId, Alternative)> {
+pub(crate) fn pick(
+    choices: &[(SoundId, Alternative)],
+    roll: f32,
+) -> Option<&(SoundId, Alternative)> {
     let total: u32 = choices.iter().map(|(_, a)| a.weight).sum();
     let mut left = roll * total as f32;
     choices.iter().find(|(_, a)| {
@@ -473,6 +476,8 @@ pub(crate) struct ContactAudio {
     choices: BTreeMap<(String, &'static str), Choices>,
     /// Each puppet kind's own material.
     puppets: BTreeMap<String, Option<String>>,
+    /// Hot spot and fall-off of what is played, metres.
+    range: (f32, f32),
     voices: [Option<VoiceId>; CONTACT_VOICES],
     next: usize,
     rng: SoundRng,
@@ -481,7 +486,13 @@ pub(crate) struct ContactAudio {
 impl ContactAudio {
     /// For a level whose static materials are `materials`.
     pub(crate) fn new(materials: Vec<String>) -> Self {
+        Self::with_range(materials, CONTACT_RANGE)
+    }
+
+    /// As [`Self::new`], heard within `range` (hot spot, fall-off).
+    pub(crate) fn with_range(materials: Vec<String>, range: (f32, f32)) -> Self {
         Self {
+            range,
             materials,
             choices: BTreeMap::new(),
             puppets: BTreeMap::new(),
@@ -547,6 +558,17 @@ impl ContactAudio {
     /// Play what the material of `contact`'s surface has for its event, there (nothing when it
     /// has nothing).
     pub(crate) fn play(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, contact: &WeaponContact) {
+        self.play_within(audio, vfs, contact, self.range);
+    }
+
+    /// [`Self::play`], heard within `range` (hot spot, fall-off) instead.
+    pub(crate) fn play_within(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        contact: &WeaponContact,
+        range: (f32, f32),
+    ) {
         let Some(material) = self.material_of(vfs, &contact.impact.surface) else {
             return;
         };
@@ -556,7 +578,9 @@ impl ContactAudio {
         let Some((sound, chosen)) = pick(choices, roll) else {
             return;
         };
-        let (sound, params) = (*sound, contact_params(chosen, contact.impact.point, u));
+        let sound = *sound;
+        let chosen = chosen.clone();
+        let params = contact_params(&chosen, contact.impact.point, range, u);
         let slot = self.next;
         self.next = (slot + 1) % CONTACT_VOICES;
         if let Some(old) = self.voices[slot].take() {
@@ -579,7 +603,7 @@ impl ContactAudio {
     }
 }
 
-fn contact_params(chosen: &Alternative, point: Vec3, u: f32) -> PlayParams {
+fn contact_params(chosen: &Alternative, point: Vec3, range: (f32, f32), u: f32) -> PlayParams {
     let mut params = PlayParams::sfx()
         .with_volume(chosen.volume)
         .with_pitch(vary_pitch(chosen.pitch, chosen.variation, u).clamp(0.1, 4.0))
@@ -588,8 +612,8 @@ fn contact_params(chosen: &Alternative, point: Vec3, u: f32) -> PlayParams {
         params.spatial = Some(Spatial {
             position: point,
             velocity: Vec3::ZERO,
-            min_distance: CONTACT_RANGE.0,
-            max_distance: CONTACT_RANGE.1,
+            min_distance: range.0,
+            max_distance: range.1,
         });
     }
     params

@@ -884,6 +884,11 @@ fn death_destroys_the_entity_once_synced_not_before() {
     assert_eq!(removed, 1);
     assert_eq!(world.model().world().len(), before - 1);
     assert_eq!(world.colliders().len(), 0);
+    // T06-030: its death cry waits for the app, once.
+    let said = world.drain_sound_requests();
+    assert_eq!(said.len(), 1);
+    assert_eq!(said[0].scheme_id, crate::world_sounds::DEATH_EVENT);
+    assert!(world.drain_sound_requests().is_empty());
 }
 
 #[test]
@@ -1390,7 +1395,12 @@ fn no_weapons_player() -> PlayerWeapons {
 #[test]
 fn a_recognised_item_class_is_tracked_touched_and_removed_on_pickup() {
     let mut world = GameplayWorld::new();
-    let report = world.spawn_records(&[item_record(1, "SHealthItemMEntity", [0.0, 0.0, 0.0])]);
+    let record = item_record(1, "SHealthItemMEntity", [0.0, 0.0, 0.0]).member(
+        "SBaseItemEntity",
+        "en_strBodyPath",
+        RecordValue::Text("Models/Items/Health.mdl".into()),
+    );
+    let report = world.spawn_records(&[record]);
     assert_eq!(report.unknown.len(), 0);
     assert_eq!(world.item_count(), 1);
 
@@ -1398,6 +1408,12 @@ fn a_recognised_item_class_is_tracked_touched_and_removed_on_pickup() {
     let mut pickups = PlayerPickups::new();
     let picked = world.collect_pickups(&standing(0.2, 0.0), &mut vitals, &mut pickups, None);
     assert_eq!(picked.len(), 1);
+    // T06-030: its pickup sound is queued.
+    let model = "Models/Items/Health.mdl".to_owned();
+    assert_eq!(
+        world.take_world_sounds(),
+        [crate::world_sounds::WorldSound::PickedUp { model }]
+    );
     assert_eq!(vitals.health(), 75.0, "health M heals 25");
     assert_eq!(world.item_count(), 0, "the item is gone once granted");
 }
@@ -2996,11 +3012,9 @@ fn think_ai_sets_the_matching_attack_intent_on_the_firing_tick() {
     assert_eq!(world.puppet(id).unwrap().anim, AnimIntent::AttackShoot);
 }
 
-/// A non-fatal hit plays the pain clip once (module docs on `PuppetRuntime::pain_pulse`): the
-/// very next `think_ai` tick shows [`AnimIntent::Pain`], and the one after that has already
-/// reverted (no cooldown is documented, so nothing keeps it showing past that one tick).
+/// A hit has no animation of its own (T09-193): the intent stays what it was.
 #[test]
-fn a_non_fatal_hit_sets_pain_for_exactly_the_next_tick() {
+fn a_non_fatal_hit_does_not_interrupt_the_animation() {
     let physics = QueryWorld::new();
     let profile = AiProfile::default();
     let mut world = GameplayWorld::new();
@@ -3017,14 +3031,7 @@ fn a_non_fatal_hit_sets_pain_for_exactly_the_next_tick() {
     );
 
     world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
-    assert_eq!(world.puppet(id).unwrap().anim, AnimIntent::Pain);
-
-    world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
-    assert_eq!(
-        world.puppet(id).unwrap().anim,
-        AnimIntent::Idle,
-        "the pulse is consumed, not re-latched"
-    );
+    assert_eq!(world.puppet(id).unwrap().anim, AnimIntent::Idle);
 }
 
 /// A fatal hit still removes the puppet from the AI/damage rosters at once (`sync_deaths`'s own
@@ -6054,4 +6061,89 @@ fn an_ammo_pack_s_quantities_come_from_its_record() {
     let amounts = pack_amounts(&record);
     assert_eq!((amounts[1], amounts[9]), (300, 100));
     assert_eq!(amounts.iter().sum::<u32>(), 400);
+}
+
+/// T09-190: a puppet that bursts apart leaves no body; one that does not falls, then sinks into
+/// the floor before its corpse is gone.
+#[test]
+fn an_exploded_puppet_leaves_no_body_and_a_whole_one_sinks_before_it_is_gone() {
+    let (mut world, id) = puppet_with_death(0, false);
+    hit_of(&mut world, id, 5000.0, DamageType::from_raw(11));
+    world.sync_deaths();
+    assert_eq!(world.corpses().count(), 0);
+
+    let (mut world, id) = puppet_with_death(100_000, false);
+    hit_of(&mut world, id, 5000.0, DamageType::from_raw(11));
+    world.sync_deaths();
+    let corpse = world.corpses().next().expect("a body");
+    let lying = corpse.world_from_model().w_axis.y;
+    assert_eq!(corpse.age(), 0.0);
+    world.tick_corpses(CORPSE_CLEANUP_SECONDS - 0.1);
+    let corpse = world.corpses().next().expect("still there");
+    assert!(corpse.world_from_model().w_axis.y < lying);
+}
+
+/// T09-190: only the hits of one burst count towards bursting apart: a puppet worn down by single
+/// shots far enough apart falls whole.
+#[test]
+fn damage_is_forgotten_a_quarter_second_after_the_last_hit() {
+    let (mut world, id) = puppet_with_death(100, false);
+    let kind = DamageType::from_raw(11);
+    for _ in 0..3 {
+        hit_of(&mut world, id, 60.0, kind);
+        for _ in 0..40 {
+            world.puppet_mut(id).unwrap().forget_damage(1.0 / 144.0);
+        }
+    }
+    assert_eq!(world.puppet(id).unwrap().accumulated_damage, 0);
+    hit_of(&mut world, id, 60.0, kind);
+    world.puppet_mut(id).unwrap().forget_damage(0.2);
+    hit_of(&mut world, id, 60.0, kind);
+    assert_eq!(world.puppet(id).unwrap().accumulated_damage, 120);
+}
+
+#[test]
+fn a_bigger_puppet_plays_its_run_slower() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(7, 150, 200, 40, 50)]);
+    let id = report.entities[0].1.unwrap();
+    let puppet = world.puppets.get_mut(&id).unwrap();
+    puppet.params_path = Some("p.ep".into());
+    puppet.stretch = 1.5;
+    puppet.body = Some(crate::puppet_body::PuppetBody {
+        stretch: 2.0,
+        view_origin: Vec3::Y,
+        shoot_target: Vec3::Y,
+        max_health: None,
+        healing: None,
+        kick: None,
+    });
+    let run = crate::model_clips::ModelClips::with_clips([("Run".to_string(), 1.0)])
+        .with_moving_schemes(vec![ss2_format_mat::MovingAnimationScheme {
+            animations: vec![ss2_format_mat::MovingAnimation {
+                animation: "Run".into(),
+                term: false,
+                nominal: 6.0,
+                reverse: false,
+                pose: moving_anim::pose::STAND,
+                direction: ss2_format_mat::MOVING_ANY,
+                speed: ss2_format_mat::MOVING_ANY,
+                tools: Vec::new(),
+                readiness: ss2_format_mat::MOVING_ANY,
+                shield: -1,
+                emotion: ss2_format_mat::MOVING_ANY,
+            }],
+            transitions: Vec::new(),
+            base: ss2_format_mat::SchemeRef::None,
+        }]);
+    let clips = BTreeMap::from([("p.ep".to_string(), (Arc::new(run), 0.0))]);
+    let movement = Movement {
+        speed: 6.0,
+        relative: 0.0,
+        turn_rate: 0.0,
+    };
+    animate_movement(puppet, &clips, movement, 0.1);
+    // The clip's own speed, over a body three times the model's size.
+    let rate = puppet.locomotion.playing().unwrap().rate;
+    assert!((rate - 1.0 / 3.0).abs() < 1e-4, "{rate}");
 }

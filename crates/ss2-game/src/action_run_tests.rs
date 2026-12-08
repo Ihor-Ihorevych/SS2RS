@@ -81,6 +81,7 @@ fn ctx() -> ExecContext {
         model: ss2_core::math::Mat4::IDENTITY,
         foe_body: None,
         puppet_rnd: 0.5,
+        ..ExecContext::default()
     }
 }
 
@@ -294,7 +295,7 @@ fn foe_control_actions_raise_their_effects() {
 }
 
 #[test]
-fn run_over_and_leap_stay_refused() {
+fn run_over_and_leap_without_their_record_are_refused() {
     for kind in [
         CbAction::RunOverFoe {
             id: "RunOverFoe".into(),
@@ -305,12 +306,44 @@ fn run_over_and_leap_stay_refused() {
         CbAction::LeapOntoFoe { id: "Jump".into() },
     ] {
         let (brain, i) = brain_with(kind);
-        assert!(!handles(brain.def.action(i).unwrap()));
+        assert!(handles(brain.def.action(i).unwrap()));
         assert_eq!(
             brain::execute_in(&brain, i, &ctx(), &mut runner(), &Situation::default()),
             None
         );
     }
+}
+
+#[test]
+fn a_leap_with_its_record_takes_off_towards_the_foe() {
+    let (mut brain, i) = brain_with(CbAction::LeapOntoFoe { id: "Jump".into() });
+    brain.attacks.leaps.push((
+        "Jump".into(),
+        crate::charge::LeapRecord {
+            animation: "empty".into(),
+            forward: 1.5,
+            up: 0.5,
+            damage: 20.0,
+            damage_type: crate::projectile::DamageType::Punch,
+            kick_impulse: 0.0,
+            launch_heading: 0.0,
+            launch_pitch: 0.0,
+            run_away: 1.0,
+            wait_after: 0.0,
+        },
+    ));
+    let c = ExecContext {
+        foe_point: Some(Vec3::new(0.0, 0.0, -6.0)),
+        ..ctx()
+    };
+    let mut r = runner();
+    assert!(brain::execute_in(&brain, i, &c, &mut r, &Situation::default()).is_some());
+    let tick = r.tick(Some(&brain), &c, 0.1);
+    assert!(
+        matches!(tick.movement, Movement::Leap { up: Some(up), .. } if up > 0.0),
+        "{tick:?}"
+    );
+    assert!(tick.blocking);
 }
 
 // ---- latent behaviours --------------------------------------------------------------------------
@@ -926,4 +959,46 @@ fn every_real_list_runs_to_its_end() {
     }
     eprintln!("{lists} real lists ran to their end, the longest took {longest:.2} s");
     assert!(lists >= 40, "{lists} lists");
+}
+
+#[test]
+fn an_ordered_attack_takes_the_place_of_the_running_one_and_makes_that_many_shots() {
+    let (mut brain, wait) = brain_with(animation("Dance"));
+    brain.attacks.shoot = vec![(
+        "Bombs".into(),
+        crate::enemy_attacks::ShootAttack {
+            start_distance: 0.0,
+            wait_before: 0.0,
+            aim_time: 0.0,
+            wait_after: 0.0,
+            blast_count: 1,
+            projectile: None,
+            bullets: Some(crate::enemy_bullets::BulletShot {
+                count: 1,
+                damage: 5.0,
+                damage_type: crate::projectile::DamageType::Bullet,
+                kind: crate::enemy_bullets::BulletKind::RayStaticTrail,
+                velocity: 80.0,
+                reach: 160.0,
+            }),
+        },
+    )];
+    let c = ctx();
+    let mut r = runner();
+    start(&mut r, &brain, wait, &c);
+    // An unknown name orders nothing.
+    r.order_shot("Laser", 4);
+    run_for(&mut r, &brain, &c, 0.1);
+    assert_eq!(r.animation(), Some("Dance"));
+    r.order_shot("Bombs", 3);
+    let ticks = run_for(&mut r, &brain, &c, 10.0);
+    // The puppet's own mover goes on steering it.
+    assert!(ticks.iter().all(|t| t.movement == Movement::Free));
+    let shots = r
+        .take_started()
+        .iter()
+        .filter(|e| matches!(e, Executed::Bullets { .. }))
+        .count();
+    assert_eq!(shots, 3);
+    assert!(!r.is_busy());
 }

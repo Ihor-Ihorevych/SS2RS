@@ -1,12 +1,18 @@
 //! Game data for the app (T03-036): find and mount the player's install, list its levels, load one and put it on
 //! the GPU, and the offscreen `--level NAME --screenshot OUT` mode.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::controller::WalkConfig;
-use ss2_render::{MeshHandle, Renderer, SkinnedDraw, SkyBatch, TextureHandle, WorldBatch};
+use ss2_render::{
+    CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile, LayerTexture,
+    LayeredBatch, MeshHandle, RefractionBatch, Renderer, ShadeLook, SkinnedDraw, SkyBatch,
+    TextureHandle, WaterBatch, WorldBatch,
+};
+use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{AlphaMode, MaterialData, TextureData};
 use ss2_render_api::skinning::attachment_transform;
 use ss2_render_api::{Aabb, Camera};
@@ -14,7 +20,9 @@ use ss2_ui::Color;
 use ss2_vfs::levels::{LevelInfo, discover_levels};
 use ss2_vfs::{SystemEnvironment, Vfs};
 use ss2_world::load::{LoadOptions, load_level};
-use ss2_world::scene::{LevelScene, LoadProgress};
+use ss2_world::scene::{LevelScene, LoadProgress, PlacementRef};
+
+use crate::scenery_render::{SceneryDraws, Tag};
 
 /// What the world is cleared to behind the level (no sky yet).
 pub(crate) const SKY: Color = Color([0.4, 0.6, 0.8, 1.0]);
@@ -136,11 +144,10 @@ impl GameData {
         if detached > 0 {
             tracing::info!(level = %level.id, placements = detached, "placements carried by a mover set apart");
         }
-        // T09-027c: what the models a script destroys turn into.
-        let substitutes =
-            ss2_game::play::add_destruction_substitutes(self.vfs.as_ref(), &mut scene);
-        if substitutes > 0 {
-            tracing::info!(level = %level.id, substitutes, "substitute models of breakable placements");
+        // T09-027c/T09-163: what the models that break turn into.
+        let breakable = ss2_game::play::add_destruction_substitutes(self.vfs.as_ref(), &mut scene);
+        if breakable > 0 {
+            tracing::info!(level = %level.id, placements = breakable, "placements that can break");
         }
         for line in &scene.skipped {
             tracing::debug!(level = %level.id, "skipped: {line}");
@@ -181,16 +188,23 @@ pub(crate) struct UploadReport {
     pub attachments_drawn: usize,
     /// Placements a mover carries, drawn apart from the baked batches (T07-059, `crate::mover_render`).
     pub mover_parts: usize,
+    /// Ground crumbs (grass tufts, pebbles) handed to the renderer, over every field (T04-064).
+    pub crumbs: usize,
+    /// Model parts drawn as layered ground (T04-065).
+    pub layered: usize,
+    /// Model parts drawn as water (T04-066).
+    pub water: usize,
 }
 
 /// One part of one attachment's held model, uploaded once (T04-046): the mesh and material stay fixed; only the
 /// instance matrix (which follows the bone) is rebuilt every frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct AttachmentPart {
     mesh: MeshHandle,
     texture: Option<TextureHandle>,
     tint: [f32; 4],
     alpha_cutoff: Option<f32>,
+    shade: Option<ShadeLook>,
 }
 
 /// One visible, filled attachment of one animated placement (T04-046): which bone of the placement's own palette
@@ -210,7 +224,7 @@ struct AttachmentDraw {
 /// never move) are re-sent unchanged alongside the attachments' freshly computed instance matrices.
 pub(crate) struct WorldUpload {
     pub(crate) report: UploadReport,
-    static_batches: Vec<WorldBatch>,
+    pub(crate) static_batches: Vec<WorldBatch>,
     attachments: Vec<AttachmentDraw>,
     /// The level's own animated placements, posed at time 0 (T04-048, same draws [`upload_skinned`]
     /// built): [`Renderer::set_skinned`] replaces the whole skinned pool too, so T09-040's puppet
@@ -220,12 +234,22 @@ pub(crate) struct WorldUpload {
     /// Where the placements a mover carries sit in `base_skinned` (T07-059); `crate::mover_render::pose`
     /// moves them every frame.
     pub(crate) movers: crate::mover_render::MoverDraws,
+    /// The placements that break (T09-163); `crate::scenery_render::show` switches their phases.
+    pub(crate) scenery: crate::scenery_render::SceneryDraws,
 }
 
 /// How a material's alpha is drawn: blending is drawn as a cutout until the renderer sorts transparent surfaces,
 /// but a plain faint pane (the loader's stand-in for glass) as screen-door transparency, which a cutout would drop
 /// altogether.
 pub(crate) fn alpha_cutoff(material: &MaterialData) -> Option<f32> {
+    // A surface the renderer blends without sorting (RFC 0013 amendment 17) keeps all of its texels.
+    if material
+        .shade
+        .as_ref()
+        .is_some_and(|s| drawn_blended(s.blend))
+    {
+        return None;
+    }
     if material.alpha == AlphaMode::Blend
         && material.base_texture.is_none()
         && material.base_color[3] < 0.5
@@ -239,14 +263,88 @@ pub(crate) fn alpha_cutoff(material: &MaterialData) -> Option<f32> {
     }
 }
 
+/// Whether the renderer draws a shade material with blend mode `blend` blended: the modes whose result does not depend
+/// on the order of the surfaces. Alpha and premultiplied blending stay a cutout until the renderer sorts transparent
+/// surfaces.
+fn drawn_blended(blend: ParticleBlend) -> bool {
+    blend != ParticleBlend::Opaque && !blend.order_dependent()
+}
+
+/// A shade material's look for the renderer (RFC 0013 amendment 17, T04-067), its textures looked up by `texture`
+/// (a layer whose texture is missing is left out); `None` for the other materials. A mode drawn as a cutout
+/// ([`drawn_blended`]) is drawn unblended.
+pub(crate) fn shade_look(
+    material: &MaterialData,
+    texture: impl Fn(u32) -> Option<TextureHandle>,
+) -> Option<ShadeLook> {
+    let s = material.shade.as_ref()?;
+    let layer = |l: Option<ss2_render_api::scene_data::MaterialLayer>| {
+        let l = l?;
+        Some(LayerTexture {
+            texture: texture(l.texture)?,
+            colour: l.colour,
+            uv: l.uv,
+        })
+    };
+    // The renderer multiplies by the shades in order: a missing one ends the list.
+    let mut shades = [None; 3];
+    for (slot, l) in shades.iter_mut().zip(
+        s.shades
+            .iter()
+            .map(|l| layer(*l))
+            .take_while(Option::is_some),
+    ) {
+        *slot = l;
+    }
+    Some(ShadeLook {
+        colour: s.colour,
+        full_bright: s.full_bright,
+        blend: if drawn_blended(s.blend) {
+            s.blend
+        } else {
+            ParticleBlend::Opaque
+        },
+        base_uv: s.base_uv,
+        shades,
+        add: layer(s.add),
+        animation: s.animation.clone(),
+    })
+}
+
 /// Put `scene` on the GPU as the renderer's world, replacing what was there: one mesh and one batch per model part,
 /// with every placement of its model.
 ///
 /// # Errors
 /// When a mesh cannot be uploaded or the batches are refused (the scene was validated by the loader, so this means a
 /// GPU problem).
+/// Where the original keeps its options (the install's own `Sam2.ini`).
+const OPTIONS_FILE: &str = "Content/SeriousSam2/Sam2.ini";
+
+/// The bloom bias the original runs with: `efx_fBloomBias` in the install's options file (RFC 0013 amendment 18; the
+/// menu writes 0, 0.8, 1, 1.1 or 1.2 there), or the engine's default 1 when it is missing or unreadable.
+pub(crate) fn bloom_bias(vfs: &dyn Vfs) -> f32 {
+    ss2_vfs::VfsPath::new(OPTIONS_FILE)
+        .ok()
+        .and_then(|path| vfs.read(&path).ok())
+        .and_then(|bytes| option_value(&String::from_utf8_lossy(&bytes), "efx_fBloomBias"))
+        .filter(|v| v.is_finite())
+        .unwrap_or(ss2_render::DEFAULT_BLOOM_BIAS)
+}
+
+/// The number set for `name` in an options file of `name = value;` lines (the last one wins).
+fn option_value(text: &str, name: &str) -> Option<f32> {
+    text.lines().rev().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == name).then(|| value.trim().trim_end_matches(';').trim().parse().ok())?
+    })
+}
+
 pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<WorldUpload, String> {
     renderer.clear_world();
+    // Before the static batches, which take their light when they are set (RFC 0013 amendment 19, T04-073).
+    renderer
+        .set_lights(Some(scene.lights.clone()))
+        .map_err(|e| e.to_string())?;
     let mut report = UploadReport::default();
     let white = renderer
         .create_texture(&TextureData::solid([255, 255, 255, 255]))
@@ -271,52 +369,255 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
     }
     // Placements without a lightmap share one batch per model part; each lightmapped placement gets its own, with its
     // lightmap (RFC 0013 amendment 2).
-    let mut shared: Vec<Vec<Mat4>> = vec![Vec::new(); scene.models.len()];
-    let mut lit: Vec<Vec<(Mat4, TextureHandle)>> = vec![Vec::new(); scene.models.len()];
-    for inst in &scene.instances {
+    // The instances of a placement that breaks, and of the models it turns into, are tagged (T09-163).
+    // T04-077: placements whose own values change their model's materials share a batch only with those handing down
+    // the same values (keyed by their material list).
+    type Placed = (Mat4, Tag);
+    // A lightmapped placement: where, its lightmap, its tag and its material list.
+    type Lit = (Mat4, TextureHandle, Tag, Option<u32>);
+    let mut shared: Vec<std::collections::BTreeMap<Option<u32>, Vec<Placed>>> =
+        vec![std::collections::BTreeMap::new(); scene.models.len()];
+    let mut lit: Vec<Vec<Lit>> = vec![Vec::new(); scene.models.len()];
+    let first_phase: std::collections::BTreeMap<usize, usize> = scene
+        .breakables
+        .iter()
+        .enumerate()
+        .filter_map(|(b, breakable)| match breakable.placement {
+            PlacementRef::Static(i) => Some((i, b)),
+            PlacementRef::Animated(_) => None,
+        })
+        .collect();
+    for (i, inst) in scene.instances.iter().enumerate() {
         let m = inst.model as usize;
         if m >= scene.models.len() {
             continue;
         }
+        let tag = first_phase.get(&i).map(|&b| (b, 0));
         match inst.lightmap {
-            Some(l) => lit[m].push((inst.transform.matrix(), textures[l as usize])),
-            None => shared[m].push(inst.transform.matrix()),
+            Some(l) => lit[m].push((
+                inst.transform.matrix(),
+                textures[l as usize],
+                tag,
+                inst.materials,
+            )),
+            None => shared[m]
+                .entry(inst.materials)
+                .or_default()
+                .push((inst.transform.matrix(), tag)),
         }
     }
     report.lightmapped = lit.iter().map(Vec::len).sum();
+    for (b, breakable) in scene.breakables.iter().enumerate() {
+        let Some((transform, _, _)) = scene.placement(breakable.placement) else {
+            continue;
+        };
+        for (k, &m) in breakable.phases.iter().enumerate() {
+            if let Some(instances) = shared.get_mut(m as usize) {
+                instances
+                    .entry(None)
+                    .or_default()
+                    .push((transform.matrix(), Some((b, k + 1))));
+            }
+        }
+    }
+    // How many of `instances` the unbroken level shows.
+    let unbroken = |instances: &[(Mat4, Tag)]| {
+        let later = |tag: &Tag| tag.is_some_and(|(_, phase)| phase > 0);
+        instances.iter().filter(|(_, tag)| !later(tag)).count()
+    };
     let mut batches = Vec::new();
+    let mut layered = Vec::new();
+    let mut water = Vec::new();
+    let mut batch_tags: Vec<Vec<Tag>> = Vec::new();
+    let mut layered_tags: Vec<Vec<Tag>> = Vec::new();
+    let mut water_tags: Vec<Vec<Tag>> = Vec::new();
+    let mut refraction = Vec::new();
+    let mut refraction_tags: Vec<Vec<Tag>> = Vec::new();
     for ((model, shared), lit) in scene.models.iter().zip(&shared).zip(&lit) {
         if shared.is_empty() && lit.is_empty() {
             continue;
         }
-        for part in &model.parts {
-            let material = scene.materials[part.material as usize];
-            let mesh = renderer
-                .create_mesh(&part.mesh)
-                .map_err(|e| e.to_string())?;
-            report.meshes += 1;
-            let batch = |instances: Vec<Mat4>, lightmap: Option<TextureHandle>| WorldBatch {
-                mesh,
-                texture: material.base_texture.map(|t| textures[t as usize]),
-                tint: material.base_color,
-                alpha_cutoff: alpha_cutoff(&material),
-                instances,
-                lightmap,
-            };
-            if !shared.is_empty() {
-                report.instances += shared.len();
-                batches.push(batch(shared.clone(), None));
-            }
-            // A part without lightmap UVs cannot use a lightmap: it is drawn by the flat light.
+        for (p, part) in model.parts.iter().enumerate() {
+            // A part without lightmap UVs cannot use a lightmap: it is lit like a model without one.
             let lightmap_uvs = part.mesh.lightmap_uvs.is_some();
-            for (matrix, lightmap) in lit {
-                report.instances += 1;
-                batches.push(batch(vec![*matrix], lightmap_uvs.then_some(*lightmap)));
+            // What this part is drawn with: one group per material list of the placements without a lightmap, one per
+            // lightmapped placement (RFC 0013 amendment 2), each with the part's material for that list (T04-077).
+            let mut groups: Vec<(u32, Vec<Placed>, Option<TextureHandle>)> = shared
+                .iter()
+                .map(|(set, placed)| {
+                    (
+                        scene.part_material(*set, p, part.material),
+                        placed.clone(),
+                        None,
+                    )
+                })
+                .collect();
+            groups.extend(lit.iter().map(|&(matrix, lightmap, tag, set)| {
+                (
+                    scene.part_material(set, p, part.material),
+                    vec![(matrix, tag)],
+                    lightmap_uvs.then_some(lightmap),
+                )
+            }));
+            // The part's meshes, made once for every group that needs one: plain, with the mask coordinates.
+            let mut plain: Option<MeshHandle> = None;
+            let mut masked: Option<MeshHandle> = None;
+            // Water is drawn without the lightmap: its placements go in one batch per material.
+            let mut water_groups: std::collections::BTreeMap<u32, Vec<Placed>> =
+                std::collections::BTreeMap::new();
+            for (material_id, placed, lightmap) in groups {
+                let material = &scene.materials[material_id as usize];
+                let count = unbroken(&placed);
+                // T04-065: a layered ground goes to its own pass, with its mask coordinates.
+                if let (Some(look), Some(mask_uvs)) = (&material.layered, &part.mask_uvs) {
+                    let mesh = match masked {
+                        Some(m) => m,
+                        None => {
+                            let m = renderer
+                                .create_layered_mesh(&part.mesh, mask_uvs)
+                                .map_err(|e| e.to_string())?;
+                            report.meshes += 1;
+                            report.layered += 1;
+                            *masked.insert(m)
+                        }
+                    };
+                    let texture = |l: ss2_render_api::scene_data::MaterialLayer| LayerTexture {
+                        texture: textures[l.texture as usize],
+                        colour: l.colour,
+                        uv: l.uv,
+                    };
+                    report.instances += count;
+                    layered.push(LayeredBatch {
+                        mesh,
+                        mask: LayerTexture {
+                            texture: textures[look.mask as usize],
+                            colour: [0.5; 4],
+                            uv: look.mask_uv,
+                        },
+                        layers: look.layers.map(|l| l.map(texture)),
+                        shades: look.shades.map(|l| l.map(texture)),
+                        instances: placed.iter().map(|s| s.0).collect(),
+                        lightmap,
+                        // T04-076: the layers' scrolling (lava, the fire place).
+                        animation: look.animation.clone(),
+                    });
+                    layered_tags.push(placed.iter().map(|s| s.1).collect());
+                    continue;
+                }
+                // T04-066: a water surface goes to its own pass, after the opaque world; T04-078: glass to its own,
+                // over a copy of the opaque world. Neither is drawn with the lightmap.
+                if material.water.is_some() || material.refraction.is_some() {
+                    water_groups.entry(material_id).or_default().extend(placed);
+                    continue;
+                }
+                let mesh = match plain {
+                    Some(m) => m,
+                    None => {
+                        let m = renderer
+                            .create_mesh(&part.mesh)
+                            .map_err(|e| e.to_string())?;
+                        report.meshes += 1;
+                        *plain.insert(m)
+                    }
+                };
+                report.instances += count;
+                batches.push(WorldBatch {
+                    mesh,
+                    texture: material.base_texture.map(|t| textures[t as usize]),
+                    tint: material.base_color,
+                    alpha_cutoff: alpha_cutoff(material),
+                    instances: placed.iter().map(|s| s.0).collect(),
+                    lightmap,
+                    shade: shade_look(material, |t| textures.get(t as usize).copied()),
+                });
+                batch_tags.push(placed.iter().map(|s| s.1).collect());
+            }
+            for (material_id, all) in water_groups {
+                let material = &scene.materials[material_id as usize];
+                let mesh = match masked {
+                    Some(m) => m,
+                    None => {
+                        let mask_uvs = part
+                            .mask_uvs
+                            .clone()
+                            .unwrap_or_else(|| vec![[0.0; 2]; part.mesh.vertices.len()]);
+                        let m = renderer
+                            .create_layered_mesh(&part.mesh, &mask_uvs)
+                            .map_err(|e| e.to_string())?;
+                        report.meshes += 1;
+                        *masked.insert(m)
+                    }
+                };
+                let layer = |l: ss2_render_api::scene_data::MaterialLayer| {
+                    (textures[l.texture as usize], l.uv)
+                };
+                if material.water.is_none() {
+                    report.instances += unbroken(&all);
+                }
+                if let Some(look) = &material.refraction {
+                    refraction_tags.push(all.iter().map(|s| s.1).collect());
+                    refraction.push(RefractionBatch {
+                        mesh,
+                        bounds: part
+                            .mesh
+                            .bounds()
+                            .unwrap_or_else(|| Aabb::new(Default::default(), Default::default())),
+                        bump: look.bump.map(layer),
+                        // A mask without its own coordinates would be read at one texel.
+                        mask: look.mask.filter(|_| part.mask_uvs.is_some()).map(layer),
+                        colour: look.colour,
+                        distortion: look.distortion,
+                        ripple: look.ripple,
+                        two_sided: look.two_sided,
+                        animation: look.animation.clone(),
+                        instances: all.iter().map(|s| s.0).collect(),
+                    });
+                }
+                // A river's refraction is drawn under its surface.
+                let Some(look) = &material.water else {
+                    continue;
+                };
+                report.water += 1;
+                report.instances += unbroken(&all);
+                water_tags.push(all.iter().map(|s| s.1).collect());
+                water.push(WaterBatch {
+                    mesh,
+                    reflection: textures[look.reflection as usize],
+                    bump: look.bump.map(layer),
+                    bump_rotation: look.bump_rotation,
+                    scattering: look.scattering,
+                    // A mask without its own coordinates would be read at one texel.
+                    mask: look.mask.filter(|_| part.mask_uvs.is_some()).map(layer),
+                    colour: look.colour,
+                    fresnel: look.fresnel,
+                    ripple: look.ripple,
+                    // T04-076: the waves and their modifiers (the rivers' travelling waves, scrolling bump maps).
+                    waves: look.waves,
+                    wave_strength: look.wave_strength,
+                    flatness: look.flatness,
+                    animation: look.animation.clone(),
+                    instances: all.iter().map(|s| s.0).collect(),
+                });
             }
         }
     }
+    let scenery = SceneryDraws::new(
+        scene,
+        (&mut batches, &batch_tags),
+        (&mut layered, &layered_tags),
+        (&mut water, &water_tags),
+        (&mut refraction, &refraction_tags),
+    );
     let attachments = prepare_attachments(renderer, scene, &textures, &mut report)?;
-    set_world_with_attachments(renderer, scene, &batches, &attachments, &[], 0.0)?;
+    set_world_with_attachments(
+        renderer,
+        scene,
+        &batches,
+        &attachments,
+        &BTreeSet::new(),
+        &[],
+        0.0,
+    )?;
     let mut base_skinned = upload_skinned(renderer, scene, &textures, &mut report)?;
     // T07-059: the placements a mover carries ride in the same pool, right after the level's own animated ones.
     let movers = crate::mover_render::build(renderer, scene, &textures, &mut base_skinned)?;
@@ -334,13 +635,98 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
     });
     report.sky = sky.is_some();
     renderer.set_sky(sky).map_err(|e| e.to_string())?;
+    renderer.set_layered(layered).map_err(|e| e.to_string())?;
+    renderer.set_water(water).map_err(|e| e.to_string())?;
+    renderer
+        .set_refraction(refraction)
+        .map_err(|e| e.to_string())?;
+    report.crumbs = upload_crumbs(renderer, scene, &textures)?;
     Ok(WorldUpload {
         report,
         static_batches: batches,
         attachments,
         base_skinned,
         movers,
+        scenery,
     })
+}
+
+/// Hand the scene's ground crumbs to the renderer (RFC 0013 amendment 14, T04-064): each field's crumbs, already
+/// sorted by tile and model, become runs of instances; a model's parts are uploaded once for all fields. Returns how
+/// many crumbs there are.
+fn upload_crumbs(
+    renderer: &mut Renderer,
+    scene: &LevelScene,
+    textures: &[TextureHandle],
+) -> Result<usize, String> {
+    let mut parts: Vec<Option<Vec<CrumbPart>>> = vec![None; scene.models.len()];
+    let mut fields = Vec::with_capacity(scene.crumbs.len());
+    let mut total = 0;
+    for field in &scene.crumbs {
+        // The field's own model list: scene model -> index in it.
+        let mut local: Vec<u32> = Vec::new();
+        let mut models: Vec<Vec<CrumbPart>> = Vec::new();
+        let mut tiles: Vec<CrumbTile> = (0..field.tiles.len())
+            .map(|t| CrumbTile {
+                bounds: field.tiles[t],
+                runs: Vec::new(),
+            })
+            .collect();
+        let mut instances = Vec::with_capacity(field.crumbs.len());
+        for (i, c) in (0u32..).zip(&field.crumbs) {
+            let m = c.model as usize;
+            if parts[m].is_none() {
+                let mut built = Vec::with_capacity(scene.models[m].parts.len());
+                for part in &scene.models[m].parts {
+                    let material = &scene.materials[part.material as usize];
+                    built.push(CrumbPart {
+                        mesh: renderer
+                            .create_mesh(&part.mesh)
+                            .map_err(|e| e.to_string())?,
+                        texture: material.base_texture.map(|t| textures[t as usize]),
+                        tint: material.base_color,
+                        alpha_cutoff: alpha_cutoff(material),
+                    });
+                }
+                parts[m] = Some(built);
+            }
+            let model = match local.iter().position(|x| *x == c.model) {
+                Some(k) => k as u32,
+                None => {
+                    local.push(c.model);
+                    models.push(parts[m].clone().unwrap_or_default());
+                    (local.len() - 1) as u32
+                }
+            };
+            let runs = &mut tiles[c.tile as usize].runs;
+            match runs.last_mut() {
+                Some(r) if r.model == model && r.instances.end == i => r.instances.end = i + 1,
+                _ => runs.push(CrumbRun {
+                    model,
+                    instances: i..i + 1,
+                }),
+            }
+            instances.push(CrumbInstance {
+                transform: c.matrix(),
+                colour: c.colour,
+            });
+        }
+        total += instances.len();
+        fields.push(CrumbField {
+            max_distance: field.max_distance,
+            fade_length: field.fade_length,
+            light: field.light.map(|l| CrumbLighting {
+                colour: l.colour,
+                ambient: l.ambient,
+                direction: l.direction,
+            }),
+            models,
+            tiles,
+            instances,
+        });
+    }
+    renderer.set_crumbs(fields).map_err(|e| e.to_string())?;
+    Ok(total)
 }
 
 /// Create the GPU meshes for every animated model's attachments (once per model, T04-046: placements of the same
@@ -364,7 +750,7 @@ fn prepare_attachments(
                 && let Some(held) = &attachment.model
             {
                 for part in &held.parts {
-                    let material = scene.materials[part.material as usize];
+                    let material = &scene.materials[part.material as usize];
                     let mesh = renderer
                         .create_mesh(&part.mesh)
                         .map_err(|e| e.to_string())?;
@@ -373,7 +759,8 @@ fn prepare_attachments(
                         mesh,
                         texture: material.base_texture.map(|t| textures[t as usize]),
                         tint: material.base_color,
-                        alpha_cutoff: alpha_cutoff(&material),
+                        alpha_cutoff: alpha_cutoff(material),
+                        shade: shade_look(material, |t| textures.get(t as usize).copied()),
                     });
                 }
             }
@@ -416,6 +803,7 @@ fn set_world_with_attachments(
     scene: &LevelScene,
     static_batches: &[WorldBatch],
     attachments: &[AttachmentDraw],
+    hidden: &BTreeSet<usize>,
     extra: &[WorldBatch],
     time: f32,
 ) -> Result<usize, String> {
@@ -428,7 +816,11 @@ fn set_world_with_attachments(
     let mut batches = static_batches.to_vec();
     batches.extend_from_slice(extra);
     let mut posed = 0;
-    for a in attachments {
+    // What hangs on a placement that is broken (T09-163) goes with it.
+    for a in attachments
+        .iter()
+        .filter(|a| !hidden.contains(&a.skinned_instance))
+    {
         let inst = &scene.skinned_instances[a.skinned_instance];
         let model = &scene.skinned_models[inst.model as usize];
         let palette = model.palette_of(&inst.animation, time);
@@ -444,6 +836,7 @@ fn set_world_with_attachments(
                 alpha_cutoff: part.alpha_cutoff,
                 instances: vec![world],
                 lightmap: None,
+                shade: part.shade.clone(),
             });
             posed += 1;
         }
@@ -476,6 +869,7 @@ pub(crate) fn pose_attachments(
         scene,
         &upload.static_batches,
         &upload.attachments,
+        &upload.scenery.hidden,
         extra,
         time,
     )
@@ -536,9 +930,11 @@ fn upload_skinned(
         let model = &scene.skinned_models[m];
         let palette = model.palette_of(&inst.animation, 0.0);
         let lightmap = inst.lightmap.map(|t| textures[t as usize]);
-        for (part, mesh) in model.parts.iter().zip(&meshes[m]) {
-            let material = scene.materials[part.material as usize];
-            // A part without lightmap UVs cannot use a lightmap: it is drawn by the flat light.
+        for (p, (part, mesh)) in model.parts.iter().zip(&meshes[m]).enumerate() {
+            // T04-077: with the materials this placement's own values make.
+            let material =
+                &scene.materials[scene.part_material(inst.materials, p, part.material) as usize];
+            // A part without lightmap UVs cannot use a lightmap: it is lit like a model without one.
             let lightmap = part
                 .mesh
                 .lightmap_uvs
@@ -549,11 +945,12 @@ fn upload_skinned(
                 mesh: *mesh,
                 texture: material.base_texture.map(|t| textures[t as usize]),
                 tint: material.base_color,
-                alpha_cutoff: alpha_cutoff(&material),
+                alpha_cutoff: alpha_cutoff(material),
                 transform: inst.transform.matrix(),
                 palette: palette.clone(),
                 bounds: bounds[m],
                 lightmap,
+                shade: shade_look(material, |t| textures.get(t as usize).copied()),
             });
         }
     }
@@ -599,6 +996,17 @@ pub(crate) fn pose_skinned(
         }
     }
     Ok(draw)
+}
+
+/// The longest a level shot runs the level's effects before it is taken (T04-069), in seconds.
+const SHOT_SETTLE_MAX: f32 = 30.0;
+
+/// The turn of a camera that looks along the unit vector `forward`: a heading, then a pitch, and no roll, so the
+/// horizon stays level as it does in play (`--look`, T04-069).
+fn look_rotation(forward: Vec3) -> Quat {
+    let heading = (-forward.x).atan2(-forward.z);
+    let pitch = forward.y.clamp(-1.0, 1.0).asin();
+    Quat::from_rotation_y(heading) * Quat::from_rotation_x(pitch)
 }
 
 /// The camera at the level's start: at eye height above the start point, facing its heading.
@@ -682,7 +1090,7 @@ fn shoot_a_prop(
     };
     let direction = (at - eye).normalize_or_zero();
     for target in gameplay.damage_targets_mut() {
-        if Some(target.collider_id()) == hit.collider {
+        if ss2_game::projectile::met(&*target, &hit) {
             target.receive_damage(ss2_game::projectile::DamageHit {
                 amount: 40.0,
                 damage_type: ss2_game::projectile::DamageType::Piercing,
@@ -798,8 +1206,9 @@ pub(crate) fn take_level_screenshot(
                 );
                 gameplay.set_door_collision(true);
                 renderer.set_skinned(draws).map_err(|e| e.to_string())?;
-                // The animation clock of a shot is the script time (0 without `--script`).
+                // The animation clock of a shot is the script time (0 without `--script`), the materials' too.
                 pose_skinned(&mut renderer, &scene, view.script)?;
+                renderer.set_animation_time(f64::from(view.script));
                 crate::mover_render::pose(
                     &mut renderer,
                     &mut uploaded.movers,
@@ -882,13 +1291,18 @@ pub(crate) fn take_level_screenshot(
         }
     }
     let mut camera = start_camera(&scene);
+    // The field of view the game's main view has at the shot's aspect (`player_view::main_view_fov_y`), so a shot
+    // frames what the player sees.
+    if let ss2_render_api::Projection::Perspective { fov_y, .. } = &mut camera.projection {
+        *fov_y = ss2_game::player_view::main_view_fov_y(size.0 as f32 / size.1 as f32);
+    }
     if let Some(eye) = view.eye {
         let eye = Vec3::from_array(eye);
         camera.position = eye;
         if let Some(look) = view.look {
             let forward = (Vec3::from_array(look) - eye).normalize_or_zero();
             if forward != Vec3::ZERO {
-                camera.rotation = Quat::from_rotation_arc(Vec3::NEG_Z, forward);
+                camera.rotation = look_rotation(forward);
             }
         }
     }
@@ -916,14 +1330,20 @@ pub(crate) fn take_level_screenshot(
             eprintln!("cutscene camera {:?} is the view", shot.entity);
         }
     }
-    // T04-013: without `--script` the level's effect entities run two seconds as seen from the shot's camera;
-    // `--no-particles` leaves them out to compare.
+    // T04-013: without `--script` the level's effect entities run as seen from the shot's camera, T04-069: as long as
+    // their particles take to reach their full count (at least two seconds, at most [`SHOT_SETTLE_MAX`]), so a shot
+    // shows the level as the player finds it a few seconds in; `--no-particles` leaves them out to compare.
     if !view.no_particles {
         let particles = particles.get_or_insert_with(|| {
             crate::particles_view::LevelParticles::load(&gameplay, game.vfs())
         });
         let started = std::time::Instant::now();
-        let steps = if particles_ran > 0.0 { 0 } else { 120 };
+        let settle = particles.settle_time().clamp(2.0, SHOT_SETTLE_MAX);
+        let steps = if particles_ran > 0.0 {
+            0
+        } else {
+            (settle * 60.0).ceil() as u32
+        };
         for _ in 0..steps {
             particles.update(&mut gameplay, 1.0 / 60.0, camera.position);
         }
@@ -940,15 +1360,27 @@ pub(crate) fn take_level_screenshot(
     renderer.set_fog(fog).map_err(|e| e.to_string())?;
     let blooms = scene.blooms_at(camera.position);
     renderer.set_blooms(&blooms).map_err(|e| e.to_string())?;
+    renderer.set_bloom_bias(bloom_bias(game.vfs()));
     // T04-049: the player's view-model weapon, the same fixed default the interactive app starts a level with.
     let weapon = view
         .hud
         .and_then(|h| h.weapon)
         .unwrap_or(crate::viewmodel::DEFAULT_WEAPON);
-    let vm =
-        crate::viewmodel::load_weapon_viewmodel(&mut renderer, game.vfs(), weapon).map(|upload| {
-            crate::viewmodel::pose(&upload, 0.0, &ss2_game::player_view::PlayerView::new())
-        });
+    let mut right = crate::viewmodel::load_weapon_viewmodel(&mut renderer, game.vfs(), weapon);
+    // T09-037: the Uzi and the Colt are held in both hands.
+    let mut left = ss2_game::weapon_switch::is_doubled(weapon)
+        .then(|| crate::viewmodel::load_hand_viewmodel(&mut renderer, game.vfs(), weapon, true))
+        .flatten();
+    let two = left.is_some();
+    for upload in [&mut right, &mut left].into_iter().flatten() {
+        upload.set_hands(two, None);
+    }
+    let vm = crate::viewmodel::pose_hands(
+        right.as_ref(),
+        left.as_ref(),
+        0.0,
+        &ss2_game::player_view::PlayerView::new(),
+    );
     // No weapon in hand while a cutscene camera is the view.
     let vm = vm.filter(|_| overlay.is_none());
     renderer.set_viewmodel(vm).map_err(|e| e.to_string())?;
@@ -971,6 +1403,31 @@ pub(crate) fn take_level_screenshot(
     }
     .map_err(|e| e.to_string())?;
     crate::screenshot::save_png(out, &image)?;
+    // A diagnostic: `SS2_SHOT_TIMING=N` draws the same shot N more times and prints the mean and worst time of one
+    // frame with its read-back (T04-064's before/after cost of a feature).
+    if let Some(n) = std::env::var("SS2_SHOT_TIMING")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|n| *n > 0)
+    {
+        let mut total = 0.0f64;
+        let mut worst = 0.0f64;
+        for _ in 0..n {
+            let started = std::time::Instant::now();
+            renderer
+                .render_world_to_image(&camera, overlay.as_ref(), SKY)
+                .map_err(|e| e.to_string())?;
+            let ms = started.elapsed().as_secs_f64() * 1e3;
+            total += ms;
+            worst = worst.max(ms);
+        }
+        eprintln!(
+            "shot timing: {n} frames at {}x{}, {:.3} ms mean, {worst:.3} ms worst (with read-back)",
+            size.0,
+            size.1,
+            total / f64::from(n)
+        );
+    }
     tracing::info!(
         level = %info.id,
         load_ms = loaded.as_millis(),
@@ -1011,6 +1468,21 @@ mod tests {
     use ss2_render::RenderError;
     use ss2_vfs::MemoryVfs;
 
+    /// The bloom bias comes from the original's own options file, else the engine's default.
+    #[test]
+    fn the_bloom_bias_is_the_original_s_option() {
+        let mut vfs = MemoryVfs::new();
+        assert_eq!(bloom_bias(&vfs), ss2_render::DEFAULT_BLOOM_BIAS);
+        let ini = "[ProcRender]\r\nefx_fBloomBias = 1.2;\r\nefx_fParticleBias = 2;\r\n";
+        vfs.insert(OPTIONS_FILE, ini.as_bytes().to_vec()).unwrap();
+        assert_eq!(bloom_bias(&vfs), 1.2);
+        assert_eq!(option_value("a = 1;\nb=x;\n", "b"), None);
+        assert_eq!(
+            option_value("efx_fBloomBias=0;", "efx_fBloomBias"),
+            Some(0.0)
+        );
+    }
+
     /// The glass stand-in is see-through, not a cutout that drops it altogether.
     #[test]
     fn a_faint_pane_is_dithered_and_other_blending_cut_out() {
@@ -1019,6 +1491,10 @@ mod tests {
             base_texture: None,
             alpha: AlphaMode::Blend,
             double_sided: true,
+            layered: None,
+            water: None,
+            shade: None,
+            refraction: None,
         };
         assert_eq!(alpha_cutoff(&pane), Some(-1.0));
         let textured = MaterialData {
@@ -1068,6 +1544,24 @@ mod tests {
     fn an_explicit_data_folder_wins() {
         let dir = Path::new("C:/somewhere/ss2");
         assert_eq!(data_dir(Some(dir)).unwrap(), dir);
+    }
+
+    #[test]
+    fn a_look_direction_turns_the_camera_without_roll() {
+        for forward in [
+            Vec3::new(-0.968, 0.3, 0.25),
+            Vec3::new(0.2, -0.5, -1.0),
+            Vec3::NEG_Z,
+            Vec3::X,
+        ] {
+            let forward = forward.normalize();
+            let r = look_rotation(forward);
+            assert!((r * Vec3::NEG_Z - forward).length() < 1e-5, "{forward:?}");
+            assert!(
+                (r * Vec3::X).y.abs() < 1e-5,
+                "the right stays level: {forward:?}"
+            );
+        }
     }
 
     #[test]

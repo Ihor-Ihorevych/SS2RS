@@ -167,13 +167,92 @@ The `CShaderArgValUVMap` value is a **UV map id**, matched against the per-slot 
 
 | Class | Members | Count |
 |---|---|---|
-| `CConstantShaderModifier` | `CShaderModifier.1` = `EPlatform`; `.1`, `.2` ints (target); `.3` → a value wrapper (for example a colour) | 685 |
-| `CFloatGraphShaderModifier` | `EPlatform`; `.1` (target id: 0 in 626, else 4, 20, 30, 56), `.2` int, `.3` → a **graph**, `.4` float (3.0 in the sample), `.5` a value wrapper | 644 |
-| `CGradientShaderModifier` | `EPlatform`; `.1` (0 in 143), `.2`, `.3` a list of (position, ARGB colour) keys, `.4`, `.5` a value wrapper | 150 |
+| `CConstantShaderModifier` | `CShaderModifier.1` = `EPlatform`; `.1` source, `.2` target (both `IDENT`s, names); `.3` → a value wrapper (for example a colour) | 685 |
+| `CFloatGraphShaderModifier` | `EPlatform`; `.1` source (empty in 626), `.2` target, `.3` → a **graph**, `.4` float, the period in seconds (3.0 in the sample), `.5` a value wrapper | 644 |
+| `CGradientShaderModifier` | `EPlatform`; `.1` source (empty in 143), `.2` target, `.3` a list of (position, ARGB colour) keys, `.4` the period, `.5` a value wrapper | 150 |
 
-Graph classes seen: `CSineGraph`, `CStepUpGraph`, `CStepDownGraph`, `CStepGraph`, `CLinearGraph`, `CValueGraph`, `CRandomGraph`; each has base members `CGraph.7`…`.12` and a key list of (time, value) pairs (the pair members hold floats; a period-like value `360` appears in the sine graph).
+**The target is an argument's display name (T04-070).** An `IDENT` is stored as a name; the "numeric ids" 0/4/20/30/56 read earlier were indices into the file's name table. `.2` is the name under which the arguments class shows the member it overwrites, `.1` a source name a model may hand a value down under (see below). The names are those of the arguments classes' own member tables (`Shaders.dll` metadata), case as stored:
 
-**The modifier mechanism (T01-059: `Engine.dll`, read in full).** Every modifier's `ApplyModifications` ends by calling `shaModifyValue(IDENT, IDENT, CShaderArgumentValue*)`, a generic function backed by a per-frame **override stack** (grown and popped around a shader's use, `shaPushModifiers`): it asks the new value's own `mdGetDataType()` and searches the current stack frame for an existing entry whose id matches the *first* `IDENT` and whose stored type matches; whatever code later reads a shader argument presumably checks this same stack for an override before falling back to the stored constant. `CConstantShaderModifier` pushes a fixed value (its own `.3`) every time; `CFloatGraphShaderModifier` first computes `phase = fmod(now, .4) / .4` (confirming **`.4` is the cycle's period in seconds**, matching the sample value 3.0), evaluates the graph at that `phase` (a virtual call), and pushes the result. Both pass their own two int members (the data's "target id", 0/4/20/30/56, and a second one the existing doc calls plain "int") as the two `IDENT` arguments; the exact roles of the first versus the second — which one is the lookup key and which is written into a matching entry on a repeat call — were read but not resolved to a one-sentence rule (**medium-low**), and which concrete argument-object member each numeric id names was not found at all: that needs the argument-reading code, inside the un-decompiled `Shaders.dll` (T01-020).
+| Class | Display name → member |
+|---|---|
+| `CShadeShaderArgs` | `constant color` `.1`, `color map` `.2`, `illumination` `.6`; `0 texture` `.10`, `0 uvmap` `.11`, `0 stretch U`/`V` `.12`/`.13`, `0 offset U`/`V` `.14`/`.15`, `0 rotation` `.17`; `N texture`, `N uvmap`, `N stretch U`/`V`, `N offset U`/`V` for N = 1, 2, 3 at the groups `.20`, `.30`, `.40` (+0 … +5); `fade start`/`end` `.50`/`.51` |
+| `CPixelightShaderArgs` | `constant color` `.1`, `bump strength` `.5`; `diffuse texture`, `diffuse uvmap`, `diffuse stretch U`/`V`, `diffuse offset U`/`V`, `diffuse rotation` at `.10` … `.17` (the shade class's group 0 layout); `normal/gloss map` `.20` and `normal uvmap`, `normal stretch`/`offset U`/`V` at `.21` … `.25`; `height map` `.30`, `height bias` `.31`; `specular color` `.40`, `specular power` `.42` |
+
+| `CWaterShaderArgs` (T04-076) | `constant color` `.1`, `reflection texture` `.2`, `fresnel term` `.3`, `flatness distance` `.6`, `wave strength` `.7`, `ripple bias` `.8`; `shade mask texture` `.10`, `shade mask uvmap` `.11`; `bump map` `.20`, `bump uvmap` `.21`, `bump stretch U`/`V` `.22`/`.23`, `bump offset U`/`V` `.24`/`.25`, `bump rotation` `.27`, `bump scattering` `.28`; `N wave height`, `N wave length`, `N wave direction`, `N wave offset` for N = 1 to 4 at the groups `.30`, `.40`, `.50`, `.60` (+0 … +3) |
+| `CTerrainShaderArgs` (T04-076) | `N layer color`, `N layer texture`, `N layer uvmap`, `N layer stretch U`/`V`, `N layer offset U`/`V` for N = 1 to 5 at the groups `.10` … `.50` (`N layer rotation` for 1 to 3); `N shade texture`, `N shade uvmap`, `N shade stretch U`/`V`, `N shade offset U`/`V` for N = 1, 2 at `.60`, `.70`; `mask uvmap` `.2` |
+
+The refraction class (`CRefractionShaderArgs`) has `refraction color`, `distortion bias` and the bump map's names as the water class (`bump offset V` and so on). Names are matched without regard to case; a misspelt target in the data (`bump ofset V` in `NewRiver.mdl`'s refraction config) names nothing.
+
+### Water (T04-076, from the water shader's code and the shipped `WaterShader_*` programs in `Bin/GPU-Programs.asm`)
+
+Every frame, after its modifiers, the water shader clamps its arguments: wave lengths to at least 0.01, wave heights
+to at least 0, the flatness distance to at least 1, the wave strength and the ripple bias to 0 … 2, the fresnel term
+and the bump scattering to 0 … 1. The waves are drawn (the "wavy" program) when the strength is above 0 and a height is
+not 0. Per vertex, in the mesh's own space:
+
+- the weights of the four waves are the strength, except on a mesh with skinning weights, whose four weights (as the
+  program swizzles them) times the strength are used: a static mesh such as a river uses the strength alone;
+- each amplitude is height × weight × `clamp(1 − distance(eye, vertex) / flatness, 0, 1)`;
+- with `d` a wave's direction in degrees, its phase is `(x cos d + z sin d − offset) / length`, taken modulo 1 and
+  turned into an angle from −π to π (the program evaluates sine and cosine by series);
+- the vertex moves along its normal by the sum of amplitude × sine; the normal's `x` and `z` lose the sum of
+  amplitude × cosine times the **sum of the four directions** `(cos d, sin d)` (one factor for all four), and the
+  normal is renormalised;
+- the bump map's coordinates are the mesh's own mapped by stretch, offset and turn (the same 2×3 mapping as a shade
+  texture's, the turn about the texture's centre) minus 0.01 × the normal's `(x, z)`;
+- the reflection is projected from the clip position moved by −0.75 × the normal's `(x, z)`.
+
+Per pixel (the pixel shader 2.0 program): the bump map is read at its coordinates and at those coordinates swapped and
+times 0.75; the two are mixed, the plain one weighted `1 − 0.75 × scattering`, and turned from 0 … 1 into −1 … 1; the
+reflection is read at its projected position plus that times 0.1 × the ripple bias (in screen units); the shade mask
+times the vertex colour (the light probe times the constant colour; alpha the fresnel factor `1 − fresnel term ×
+(n · v)` times the colour's alpha, times a fog factor) times the reflection times 8 is the result. The flat program
+(no waves) passes the normal unchanged.
+
+### Refraction (T04-078, from the refraction shader's code and the shipped `RefractionShader_*` programs in `Bin/GPU-Programs.asm`)
+
+Members of `CRefractionShaderArgs` (display names from the string table of `Shaders.dll`; numbers checked against the
+retail glass, bottle, teleporter, `NewRiver.mdl` and `Water_01/Water.mdl` materials): `.1` `refraction color`, `.3`
+`distortion bias` (clamped to −2 … 2, default 1), `.10` the ripple strength (clamped to −2 … 2, default 1; its display
+name was not found), `.11` `bump map`, `.12` its UV map, `.13`/`.14` `bump stretch U/V`, `.15`/`.16` `bump offset U/V`,
+`.20` `shade mask texture`, `.21` its UV map, `.30` a flag: the surface is bent alike from both sides.
+
+Before drawing, the shader takes the object's box on the screen: with two or more of its corners behind the eye the
+whole screen, else the rectangle its corners span. With `p` that rectangle's pixels, the strength is
+`min(p − 1024, 4096) / 4096`; at 0 or below the object is not drawn. That rectangle of the picture drawn so far is
+copied to a texture, so the ripple below is in units of the rectangle. The bump map is used when there is one and
+a tenth of the ripple strength is at least 0.001; without it the flat program runs. Without a shade mask a mid-grey
+texture is bound.
+
+Per vertex: the normal and position in view space; `f = max(n · v, m)` with `m` −1 for a two-sided surface, else 0;
+the colour is `0.5 + (refraction color − 0.5) × f²` (grey at a grazing angle), its alpha the colour's alpha times the
+strength. The clip position minus the view normal's `(x, y)` × `f` × distortion × strength gives the picture's
+coordinates (`x × 0.5 + 0.5 w`, `−y × 0.5 + 0.5 w`, then into the rectangle); the ripple is `f²` × strength × a tenth
+of the ripple strength, times `w`.
+
+Per pixel: the bump map's texel turned from 0 … 1 into −1 … 1, times the ripple and the mask's alpha, moves the
+picture's coordinates; the result is the colour × the shade mask × the picture × 4, its alpha the colour's alpha ×
+the mask's. Mid grey colour and mask leave the picture as it is. The program notes that the distortion should fade
+near the clip planes and does not: close to the eye a surface bends the picture a long way.
+
+Graph classes seen: `CSineGraph`, `CStepUpGraph`, `CStepDownGraph`, `CStepGraph`, `CLinearGraph`, `CValueGraph`, `CRandomGraph`. Base members: `CGraph.7` stretch Y (the result's factor), `.8` stretch X (the phase is divided by it), `.10` a change counter. A control point is `CControlPoint.3` → a `Vector2f` (x, y). The classes' own members: `CLinearGraph.1` a frequency, `.2` the points; `CSineGraph`, `CStepUpGraph`, `CStepDownGraph` `.1` two points; `CStepGraph` `.1` two points, `.2` the step count; `CRandomGraph` `.3` a seed, `.4` two points; `CValueGraph` `.1` one point.
+
+**What a graph gives (T04-070, from the original's code).** With `x` the phase over stretch X, (x0, y0) and (x1, y1) the first two points, and the result times stretch Y:
+
+- **Sine**: `y0 + (y1 - y0) * sin(2π (x - x0) / (x1 - x0))`.
+- **Step up / step down** (one code): `y0` before `x0`, `y1` from `x1` on, a straight line between.
+- **Step**: `y0 + trunc((x - x0) / ((x1 - x0) / n)) * (y1 - y0) / n` for `n` steps.
+- **Random**: draw `trunc((x - x0) / (x1 - x0) + seed)` picks a number `r` in [0, 1) from the engine's random table; `y0 + (y1 - y0) * r`.
+- **Value**: its point's `y`.
+- **Linear**: `y0` at or before the first point (or with one point), the last point's `y` at or after the last; between, `x` is wrapped `x0 + fmod((x - x0) * frequency, span)` and the segment it falls in is interpolated (an `x` on a segment's end takes the earlier segment; two points at one `x` give their average).
+
+A gradient gives the first key's colour before the first key, the last key's after the last, and interpolates between.
+
+**The clock.** `phase = fmod(t, period) / period` (0 for a period of 0), with `t` the animation clock in seconds (32.32 fixed point in the engine). A modifier's value replaces the stored argument, it is not added.
+
+**The modifier mechanism (T01-059: `Engine.dll`, read in full).** Every modifier's `ApplyModifications` ends by calling `shaModifyValue(IDENT, IDENT, CShaderArgumentValue*)`, a generic function backed by a per-frame **override stack** (grown and popped around a shader's use, `shaPushModifiers`): it asks the new value's own `mdGetDataType()` and searches the current stack frame for an existing entry whose id matches the *first* `IDENT` and whose stored type matches; whatever code later reads a shader argument presumably checks this same stack for an override before falling back to the stored constant. `CConstantShaderModifier` pushes a fixed value (its own `.3`) every time; `CFloatGraphShaderModifier` first computes `phase = fmod(now, .4) / .4` (confirming **`.4` is the cycle's period in seconds**, matching the sample value 3.0), evaluates the graph at that `phase` (a virtual call), and pushes the result. Both pass their `.1` and `.2` as the two `IDENT` arguments. **Resolved by T04-070:** when `.1` is a name and the frame already holds an entry under it of the same type (one an outer model handed down), that entry is renamed to `.2` and the modifier's own value is dropped; otherwise the value is pushed under `.2`. When a shader runs, its arguments object reads each member through its display name, taking an entry of that name and type from the frame (the rendering pushes a frame per shader, starting from a copy of the outer one).
+
+**Which value wins, and what pushes frames (T04-077).** The frame is searched from its first entry, so the first value of a name and type wins: an outer frame's value beats the material's own modifier on the same name, and within one list an earlier modifier beats a later one. Drawing a model instance pushes its own list (`CModelInstance.4`) first, then each mesh's lists (`CRenderMesh.6`, `CRenderMeshSurface.17`: one entry in all the retail data), then the shader config's own. The common members read through the names `blend type` (`.1`), `depth compare` (`.2`), `alpha test` (`.5`), `alpha threshold` (`.6`), `double sided` (`.7`) and `full bright` (`.8`) (the `sp_eBlendType`, `sp_bAlphaTest`, `sp_fAlphaThreshold`, `sp_bDoubleSided`, `sp_bFullBright` member strings of `Shaders.dll`). In the retail worlds the instance lists hand down mostly `full bright` (17,858 entries), `constant color` (4,287: the palms' and tree tops' darker colours), `diffuse color`, `0 texture` (external textures), gradients under `flare_color`, `glasscolor`/`glasscolormip`, `lampcolor`, and the terrains' `col1` … `col5`, which the terrain materials rename to `N layer color`; the leaves materials rename a placement's `LeavesColor` to `constant color` and carry their own constant for it. An oven modifier in the same list pushes the lightmap under its own name (`3 texture`, `2 shade texture`, `shade texture`, `LightMap`); some model materials rename that name to `Ignore Texture` or `Null`, which drops the lightmap for them.
 
 ## Reader invariants
 
@@ -189,7 +268,7 @@ Graph classes seen: `CSineGraph`, `CStepUpGraph`, `CStepDownGraph`, `CStepGraph`
 
 ## Open questions
 
-- What the shader classes compute and how a class picks a program stays T01-020 (needs `Shaders.dll`, not decompiled here). **Answered by T01-059** for the rest: the blend types now trace to real Direct3D `SetRenderState(D3DRS_SRCBLEND/DESTBLEND, ...)` calls through a confirmed 8-entry table ("The blend mechanism" above) — the table's own `0x1F7` entry (src = dst) independently confirms `pfx.md`'s additive reading; `ColorMap` is confirmed to be an `IDENT`, always the "no identifier" sentinel in retail data, not a plain unused int; the modifier/graph mechanism (`shaModifyValue`, the override stack, the graph's time/period evaluation) is read in full. Still open: the named D3D blend factor behind each engine-internal code (the second lookup table's address was not found), the common bools' exact rule, the per-class unexplained floats (`.50`/`.51`, `.5`, ...), and which argument-object member each modifier's numeric target id names (needs `Shaders.dll`).
+- What the shader classes compute and how a class picks a program stays T01-020 (needs `Shaders.dll`, not decompiled here). **Answered by T01-059** for the rest: the blend types now trace to real Direct3D `SetRenderState(D3DRS_SRCBLEND/DESTBLEND, ...)` calls through a confirmed 8-entry table ("The blend mechanism" above) — the table's own `0x1F7` entry (src = dst) independently confirms `pfx.md`'s additive reading; `ColorMap` is confirmed to be an `IDENT`, always the "no identifier" sentinel in retail data, not a plain unused int; the modifier/graph mechanism (`shaModifyValue`, the override stack, the graph's time/period evaluation) is read in full. Still open: the named D3D blend factor behind each engine-internal code (the second lookup table's address was not found), the common bools' exact rule, the per-class unexplained floats (`.50`/`.51`, `.5`, ...), (which argument a modifier names is answered: "Modifiers" above).
 - Whether presets with several configs choose by platform or by quality (the `EPlatform` bits are decoded: `gui.md`; the masks hardly differ, so quality is the likelier switch).
 - Colour byte order (the top byte is alpha); not newly resolved.
 - What the engine draws for surfaces without a preset (88 in `.bmf`, see `bmf.md`).

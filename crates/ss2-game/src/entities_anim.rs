@@ -55,6 +55,7 @@ use ss2_vfs::Vfs;
 
 use super::{GameplayWorld, MemberKey, TRIGGER_TICK_HZ};
 use crate::camera_shot::{CameraDefaults, CameraShot, sample_camera};
+use crate::combat_fx_data::SoundRange;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::model_clips::{ModelClips, SetCache};
 use crate::triggers::GameEvent;
@@ -208,6 +209,8 @@ pub(super) struct MacroAnims {
     ended: Vec<EntityId>,
     /// Every static model entity and the model file its record names.
     static_models: BTreeMap<EntityId, Option<String>>,
+    /// How far each one's animation sounds are heard (`ep_fSoundHotSpot`, `ep_fSoundFallOff`).
+    static_ranges: BTreeMap<EntityId, SoundRange>,
     static_clips: BTreeMap<EntityId, Arc<ModelClips>>,
     /// Each character kind's model clips and default lerp time, by parameter file.
     pub(super) puppet_clips: BTreeMap<String, (Arc<ModelClips>, f32)>,
@@ -250,6 +253,20 @@ impl GameplayWorld {
                         _ => None,
                     };
                     self.anims.static_models.insert(id, path);
+                    let number = |n: &str, default: f32| match record
+                        .find(&MemberKey::named("CStaticModelProperties", n))
+                    {
+                        Some(ss2_sim::RecordValue::Float(v)) if v.is_finite() => *v as f32,
+                        Some(ss2_sim::RecordValue::Int(v)) => *v as f32,
+                        _ => default,
+                    };
+                    self.anims.static_ranges.insert(
+                        id,
+                        SoundRange {
+                            hot_spot: number("ep_fSoundHotSpot", 10.0),
+                            fall_off: number("ep_fSoundFallOff", 50.0),
+                        },
+                    );
                 }
                 CAMERA_CLASS => {
                     let default_clip =
@@ -500,6 +517,7 @@ impl GameplayWorld {
                     | "PlayAnimNet"
                     | "StopAnimNet"
                     | "AttackMelee"
+                    | "AttackShoot"
             )
             .then_some(1)
         } else if all(&|t| self.anims.cameras.contains_key(t)) {
@@ -677,6 +695,15 @@ impl GameplayWorld {
             return false;
         }
         let clip = args.first().and_then(MacroValue::as_str).unwrap_or("");
+        if name == "AttackShoot" {
+            // T09-194: `AttackShoot(attack, shots, _)`. The script does not wait for the series
+            // (every use in the data read so far is `async`); the third argument is not read.
+            let shots = args.get(1).and_then(MacroValue::number).unwrap_or(1.0) as i32;
+            if let Some(puppet) = self.puppets.get_mut(&id) {
+                puppet.actions.order_shot(clip, shots);
+            }
+            return false;
+        }
         if name == "AttackMelee" {
             return self.scripted_swing(id, clip);
         }
@@ -743,19 +770,31 @@ impl GameplayWorld {
     }
 
     /// `AttackMelee(attack)`: the character swings its melee attack of that name, and the script
-    /// goes on when the swing is over (the clip less the model's blend time). The swing is only
-    /// shown: its blow lands on nobody (T09-161).
+    /// goes on when the swing is over (the clip less the model's blend time). Its blows land at
+    /// the clip's `Melee blast` events, like those of a swing the brain chose, on whatever is
+    /// within reach; a character without a foe hurts nothing (T09-198).
     fn scripted_swing(&mut self, id: EntityId, attack: &str) -> bool {
         let swing = self.puppets.get_mut(&id).and_then(|p| {
-            let term = &p.brain.as_ref()?.attacks.swing_named(attack)?.animation;
-            p.actions.swing_clip(term)
+            let record = p.brain.as_ref()?.attacks.swing_named(attack)?.clone();
+            let (picked, lerp) = p.actions.swing_clip(&record.animation)?;
+            Some((record, picked, lerp))
         });
-        let Some((picked, lerp)) = swing else {
+        let Some((record, picked, lerp)) = swing else {
             return self.finish_wait_at_once(id, true);
         };
         self.owe_clip_events(id, Vec::new());
         self.anims.playing.remove(&id);
         let remaining = picked.seconds - lerp;
+        for planned in crate::attack_run::planned_blows(&picked, &record, remaining.max(0.0)) {
+            self.owe_blow(
+                planned.at,
+                super::ScriptBlow {
+                    attacker: id,
+                    damage: planned.damage,
+                    blow: planned.blow,
+                },
+            );
+        }
         self.start_clip(
             id,
             (picked.clip, Length::Known(picked.seconds)),
@@ -986,6 +1025,13 @@ impl GameplayWorld {
             .iter()
             .filter(|(_, list)| !list.is_empty())
             .map(|(&id, _)| id)
+    }
+
+    /// The model file of static model entity `id` and how far its animation sounds are heard.
+    #[must_use]
+    pub fn static_model_sound(&self, id: EntityId) -> Option<(&str, SoundRange)> {
+        let model = self.anims.static_models.get(&id)?.as_deref()?;
+        Some((model, *self.anims.static_ranges.get(&id)?))
     }
 
     /// The static model entity whose serial in the level file is `serial` (`CEntity.1`), the link

@@ -1,0 +1,507 @@
+//! The sounds of what happens in a level that no sound entity and no animation event names (roadmap T06-030):
+//! what a flying projectile and its burst sound like, what a pellet's hit sounds like, and what breaks.
+//!
+//! * A **projectile** plays two events of its **model's sound scheme**, the same names as its particle effects:
+//!   `Flying` as a loop that follows it and `Explosion` where it bursts, each heard as far as the projectile's
+//!   parameter file says (`ss2_game::combat_fx_data::projectile_sounds`).
+//! * A **pellet** plays `BulletHit` of the sound scheme of the material it meets ([`ContactAudio`]), at most
+//!   [`IMPACTS_PER_FRAME`] of one frame's.
+//! * A **puppet that explodes** plays `Explode` of its model's scheme and the sounds of its model's destruction
+//!   configuration; a **prop phase that breaks** plays its destruction sounds.
+//! * A **spawn effect** plays its sound where the enemy is about to appear; one that a projectile carries
+//!   (an egg, a blob of vomit) is heard bursting where the enemy appears, as its flight is not modelled.
+//!
+//! Presentation only: it reads the gameplay's events (`ss2_game::combat_fx`, `ss2_game::world_sounds`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use ss2_audio_api::{Audio, PlayParams, Priority, SoundId, Spatial, VoiceId, VoiceUpdate};
+use ss2_core::math::Vec3;
+use ss2_format_mat::{SchemeRef, SoundScheme};
+use ss2_format_mdl::DestructionSound;
+use ss2_game::combat_fx::{CombatFx, ProjectileSource, ProjectileView};
+use ss2_game::combat_fx_data::{
+    self, BULLET_HIT_EVENT, EXPLOSION_EVENT, ProjectileSounds, SoundRange, TRAIL_EVENT,
+};
+use ss2_game::projectile::ProjectileId;
+use ss2_game::weapon_contact::WeaponContact;
+use ss2_game::world_sounds::WorldSound;
+use ss2_vfs::{Vfs, VfsPath};
+
+use crate::game_sound::{SoundRng, vary_pitch};
+use crate::model_sounds::{Alternative, event_alternatives, event_silence, model_scheme};
+use crate::puppet_render::resolve_model_path;
+use crate::weapon_loops::{ContactAudio, pick};
+
+/// `msr_fBulletHotSpot` and `msr_fBulletFallOff` of the global parameters' material sound ranges.
+const BULLET_RANGE: (f32, f32) = (1.0, 30.0);
+/// The range of a puppet's cry when it explodes (`psr_fPuppetSounds*`).
+const PUPPET_RANGE: SoundRange = SoundRange {
+    hot_spot: 10.0,
+    fall_off: 150.0,
+};
+/// The most pellet impacts heard of one frame (a shotgun's pellets land together). **Chosen.**
+const IMPACTS_PER_FRAME: usize = 3;
+/// The most flying loops at once. **Chosen.**
+const MAX_FLYING: usize = 12;
+/// The most explosions, and the most breaking sounds, at once; a further one cuts the oldest. **Chosen.**
+const BURST_VOICES: usize = 10;
+/// How long a sound that is cut off fades out.
+const CUT: Duration = Duration::from_millis(15);
+/// The event of a puppet model's scheme played as it explodes (`DoExplode`).
+const EXPLODE_EVENT: &str = "Explode";
+
+/// What one event may play, with the sounds asked of the bank.
+pub(crate) type Choices = Vec<(SoundId, Alternative)>;
+
+/// Models' sound schemes and their events, each read once.
+#[derive(Default)]
+pub(crate) struct SchemeBook {
+    schemes: BTreeMap<String, Option<SchemeRef<SoundScheme>>>,
+    events: BTreeMap<(String, String), Choices>,
+}
+
+impl SchemeBook {
+    /// The weight of `event`'s empty slots: how often it plays nothing.
+    pub(crate) fn silence(&mut self, vfs: &dyn Vfs, model: &str, event: &str) -> u32 {
+        self.schemes
+            .entry(model.to_ascii_lowercase())
+            .or_insert_with(|| read_scheme(vfs, model))
+            .as_ref()
+            .map_or(0, |scheme| event_silence(vfs, scheme, event))
+    }
+
+    /// The alternatives of `event` in the sound scheme of the model file `model`.
+    pub(crate) fn choices(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        model: &str,
+        event: &str,
+    ) -> &Choices {
+        let key = (model.to_ascii_lowercase(), event.to_owned());
+        if !self.events.contains_key(&key) {
+            let scheme = self
+                .schemes
+                .entry(key.0.clone())
+                .or_insert_with(|| read_scheme(vfs, model));
+            let resolved = scheme.as_ref().map_or_else(Vec::new, |scheme| {
+                event_alternatives(vfs, scheme, event)
+                    .into_iter()
+                    .map(|a| (audio.resources().sound(&a.path), a))
+                    .collect()
+            });
+            self.events.insert(key.clone(), resolved);
+        }
+        &self.events[&key]
+    }
+}
+
+fn read_scheme(vfs: &dyn Vfs, model: &str) -> Option<SchemeRef<SoundScheme>> {
+    let bytes = vfs.read(&VfsPath::new(model).ok()?).ok()?;
+    model_scheme(&bytes)
+        .map_err(|why| tracing::warn!("sound scheme of {model}: {why}"))
+        .ok()
+}
+
+/// One of `choices` by weight as what to play, with the alternative's volume and varied pitch.
+pub(crate) fn choose(choices: &Choices, rng: &mut SoundRng) -> Option<(SoundId, PlayParams)> {
+    let roll = rng.next_f32();
+    let u = rng.next_f32();
+    let (sound, alt) = pick(choices, roll)?;
+    let params = PlayParams::sfx()
+        .with_volume(alt.volume)
+        .with_pitch(vary_pitch(alt.pitch, alt.variation, u).clamp(0.1, 4.0));
+    Some((*sound, params))
+}
+
+/// `params` placed at `position`, full volume to `range.hot_spot` and silent from `range.fall_off`.
+pub(crate) fn placed(mut params: PlayParams, position: Vec3, range: SoundRange) -> PlayParams {
+    if position.is_finite() && range.fall_off > 0.0 {
+        let max = range.fall_off;
+        let min = if range.hot_spot < max {
+            range.hot_spot.max(0.01)
+        } else {
+            (max * 0.99).max(0.005)
+        };
+        params.spatial = Some(Spatial {
+            position,
+            velocity: Vec3::ZERO,
+            min_distance: min,
+            max_distance: max.max(min * 1.01),
+        });
+    }
+    params
+}
+
+/// A fixed number of voices taken in turn: a further sound cuts the oldest.
+pub(crate) struct Voices {
+    slots: Vec<Option<VoiceId>>,
+    next: usize,
+}
+
+impl Voices {
+    pub(crate) fn new(count: usize) -> Self {
+        Self {
+            slots: vec![None; count.max(1)],
+            next: 0,
+        }
+    }
+
+    pub(crate) fn play(&mut self, audio: &mut dyn Audio, sound: SoundId, params: &PlayParams) {
+        let slot = self.next;
+        self.next = (slot + 1) % self.slots.len();
+        if let Some(old) = self.slots[slot].take() {
+            audio.stop(old, CUT);
+        }
+        match audio.play(sound, params) {
+            Ok(voice) => self.slots[slot] = Some(voice),
+            Err(why) => tracing::warn!("sound not played: {why}"),
+        }
+    }
+
+    /// How many voices are playing.
+    #[cfg(test)]
+    pub(crate) fn playing(&self, audio: &dyn Audio) -> usize {
+        self.slots
+            .iter()
+            .flatten()
+            .filter(|v| audio.is_playing(**v))
+            .count()
+    }
+}
+
+/// A model's destruction sounds, with the sounds asked of the bank.
+type Destruction = Vec<(SoundId, DestructionSound)>;
+
+/// The sounds of the fights and the breakage of the level being played.
+pub(crate) struct FightAudio {
+    book: SchemeBook,
+    /// What each projectile file sounds like; `None` until [`Self::prepare`].
+    projectiles: Option<BTreeMap<ProjectileSource, ProjectileSounds>>,
+    /// What each projectile that carries spawnees sounds like (`None`: unreadable).
+    carriers: BTreeMap<String, Option<ProjectileSounds>>,
+    /// The flying loop of each live projectile (`None`: it has none).
+    flying: BTreeMap<ProjectileId, Option<VoiceId>>,
+    impacts: ContactAudio,
+    bursts: Voices,
+    breaks: Voices,
+    spawns: Voices,
+    destruction: BTreeMap<String, Destruction>,
+    rng: SoundRng,
+}
+
+impl FightAudio {
+    /// For a level whose static materials are `materials`.
+    pub(crate) fn new(materials: Vec<String>) -> Self {
+        Self {
+            book: SchemeBook::default(),
+            projectiles: None,
+            carriers: BTreeMap::new(),
+            flying: BTreeMap::new(),
+            impacts: ContactAudio::with_range(materials, BULLET_RANGE),
+            bursts: Voices::new(BURST_VOICES),
+            breaks: Voices::new(BURST_VOICES),
+            spawns: Voices::new(BURST_VOICES),
+            destruction: BTreeMap::new(),
+            rng: SoundRng::new(0xF16_0030),
+        }
+    }
+
+    /// Read what the projectiles sound like and ask the bank for it and for the level's bullet
+    /// hits, so they are there by the first shot.
+    pub(crate) fn prepare(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs) {
+        if self.projectiles.is_some() {
+            return;
+        }
+        let mut table = BTreeMap::new();
+        for path in combat_fx_data::projectile_files(vfs) {
+            match combat_fx_data::projectile_sounds(vfs, &path) {
+                Ok(sounds) => {
+                    for event in [TRAIL_EVENT, EXPLOSION_EVENT] {
+                        self.book.choices(audio, vfs, &sounds.model, event);
+                    }
+                    table.insert(ProjectileSource::of(&path), sounds);
+                }
+                Err(why) => tracing::warn!("no projectile sounds: {why}"),
+            }
+        }
+        self.projectiles = Some(table);
+        self.impacts.prepare(audio, vfs, BULLET_HIT_EVENT);
+    }
+
+    /// Ask the bank for what the models `models` play when they break, so it is there by then.
+    pub(crate) fn prepare_breakables(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        models: impl IntoIterator<Item = String>,
+    ) {
+        let models: BTreeSet<String> = models.into_iter().collect();
+        for model in models {
+            self.destruction_of(audio, vfs, &model);
+        }
+    }
+
+    /// One frame of a fight: what happened (`events`) and which projectiles are in flight.
+    pub(crate) fn fight(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        events: &[CombatFx],
+        live: &[ProjectileView],
+    ) {
+        self.prepare(audio, vfs);
+        self.follow(audio, vfs, live);
+        let mut impacts = 0;
+        for event in events {
+            match event {
+                CombatFx::Burst(burst) => {
+                    let position = burst.contact.map_or(burst.position, |c| c.point);
+                    self.burst(audio, vfs, burst.source, position);
+                }
+                CombatFx::Impact(impact) if impacts < IMPACTS_PER_FRAME => {
+                    impacts += 1;
+                    self.impacts.play(
+                        audio,
+                        vfs,
+                        &WeaponContact {
+                            event: BULLET_HIT_EVENT,
+                            impact: impact.clone(),
+                        },
+                    );
+                }
+                CombatFx::Death(death) => {
+                    let position = death.transform.w_axis.truncate();
+                    let Some(model) = VfsPath::new(&death.params_path)
+                        .ok()
+                        .and_then(|p| resolve_model_path(vfs, &p))
+                    else {
+                        continue;
+                    };
+                    let choices = self.book.choices(audio, vfs, &model, EXPLODE_EVENT);
+                    if let Some((sound, params)) = choose(choices, &mut self.rng) {
+                        let params =
+                            placed(params.with_priority(Priority::HIGH), position, PUPPET_RANGE);
+                        self.bursts.play(audio, sound, &params);
+                    }
+                    self.broke(audio, vfs, &model, position);
+                }
+                // A model's break sounds come as `WorldSound::Broke`.
+                CombatFx::Impact(_)
+                | CombatFx::Touch { .. }
+                | CombatFx::Ignite { .. }
+                | CombatFx::Broke(_) => {}
+            }
+        }
+    }
+
+    /// What the gameplay says broke or appeared.
+    pub(crate) fn world(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, events: &[WorldSound]) {
+        for event in events {
+            match event {
+                WorldSound::Broke { model, position } => {
+                    self.broke(audio, vfs, model, *position);
+                }
+                WorldSound::Spawned { sound, position } => {
+                    let sound = audio.resources().sound(sound);
+                    let params = placed(PlayParams::sfx(), *position, PUPPET_RANGE);
+                    self.spawns.play(audio, sound, &params);
+                }
+                WorldSound::Delivered {
+                    projectile,
+                    position,
+                } => self.delivered(audio, vfs, projectile, *position),
+                WorldSound::PickedUp { .. }
+                | WorldSound::Player { .. }
+                | WorldSound::Step { .. } => {}
+            }
+        }
+    }
+
+    /// Read what the projectiles that carry spawnees sound like, so it is there by then.
+    pub(crate) fn prepare_carriers(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        files: impl IntoIterator<Item = String>,
+    ) {
+        for file in files {
+            self.carrier(audio, vfs, &file);
+        }
+    }
+
+    fn carrier(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        file: &str,
+    ) -> Option<&ProjectileSounds> {
+        if !self.carriers.contains_key(file) {
+            let sounds = combat_fx_data::projectile_sounds(vfs, file)
+                .map_err(|why| tracing::warn!("no spawn projectile sounds: {why}"))
+                .ok();
+            if let Some(sounds) = &sounds {
+                self.book
+                    .choices(audio, vfs, &sounds.model, EXPLOSION_EVENT);
+            }
+            self.carriers.insert(file.to_owned(), sounds);
+        }
+        self.carriers.get(file)?.as_ref()
+    }
+
+    /// The burst of the projectile `file` that brought a spawnee to `position`.
+    fn delivered(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, file: &str, position: Vec3) {
+        let Some(sounds) = self.carrier(audio, vfs, file) else {
+            return;
+        };
+        let (model, range) = (sounds.model.clone(), sounds.explosion);
+        let choices = self.book.choices(audio, vfs, &model, EXPLOSION_EVENT);
+        if let Some((sound, params)) = choose(choices, &mut self.rng) {
+            self.spawns
+                .play(audio, sound, &placed(params, position, range));
+        }
+    }
+
+    fn burst(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        source: ProjectileSource,
+        position: Vec3,
+    ) {
+        let Some(sounds) = self.projectiles.as_ref().and_then(|t| t.get(&source)) else {
+            return;
+        };
+        let choices = self
+            .book
+            .choices(audio, vfs, &sounds.model, EXPLOSION_EVENT);
+        if let Some((sound, params)) = choose(choices, &mut self.rng) {
+            let params = placed(
+                params.with_priority(Priority::HIGH),
+                position,
+                sounds.explosion,
+            );
+            self.bursts.play(audio, sound, &params);
+        }
+    }
+
+    /// Start, move and stop the flying loops.
+    fn follow(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, live: &[ProjectileView]) {
+        let ids: BTreeSet<ProjectileId> = live.iter().map(|p| p.id).collect();
+        self.flying.retain(|id, voice| {
+            let there = ids.contains(id);
+            if !there && let Some(voice) = voice {
+                audio.stop(*voice, CUT);
+            }
+            there
+        });
+        for projectile in live {
+            if let Some(voice) = self.flying.get(&projectile.id) {
+                if let Some(voice) = voice {
+                    let update = VoiceUpdate {
+                        position: Some(projectile.position).filter(|p| p.is_finite()),
+                        ..VoiceUpdate::default()
+                    };
+                    // A voice the mixer dropped is not an error worth a line.
+                    let _ = audio.update_voice(*voice, &update);
+                }
+                continue;
+            }
+            let playing = self.flying.values().flatten().count();
+            let sounds = self
+                .projectiles
+                .as_ref()
+                .and_then(|t| t.get(&projectile.source));
+            let mut started = None;
+            if let Some(sounds) = sounds
+                && playing < MAX_FLYING
+            {
+                let choices = self.book.choices(audio, vfs, &sounds.model, TRAIL_EVENT);
+                if let Some((sound, mut params)) = choose(choices, &mut self.rng) {
+                    params.looped = true;
+                    let params = placed(params, projectile.position, sounds.flying);
+                    started = audio
+                        .play(sound, &params)
+                        .map_err(|why| tracing::warn!("flying sound not played: {why}"))
+                        .ok();
+                }
+            }
+            self.flying.insert(projectile.id, started);
+        }
+    }
+
+    fn destruction_of(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        model: &str,
+    ) -> &Destruction {
+        self.destruction
+            .entry(model.to_ascii_lowercase())
+            .or_insert_with(|| {
+                let configs = VfsPath::new(model)
+                    .and_then(|p| vfs.read(&p))
+                    .and_then(|b| ss2_format_mdl::destruction_particles(&b));
+                match configs {
+                    Ok(configs) => configs
+                        .into_iter()
+                        .find(ss2_format_mdl::DestructionConfig::is_for_pc)
+                        .map_or_else(Vec::new, |config| {
+                            config
+                                .sounds
+                                .into_iter()
+                                .map(|s| (audio.resources().sound(&s.sound), s))
+                                .collect()
+                        }),
+                    Err(why) => {
+                        tracing::warn!("no destruction sounds of {model}: {why}");
+                        Vec::new()
+                    }
+                }
+            })
+    }
+
+    /// The destruction sounds of `model`, at `position`: all of them, as the effects of one
+    /// configuration start together.
+    fn broke(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, model: &str, position: Vec3) {
+        for (sound, s) in self.destruction_of(audio, vfs, model).clone() {
+            let u = self.rng.next_f32();
+            let params = PlayParams::sfx()
+                .with_volume(s.volume.clamp(0.0, 1.0))
+                .with_pitch(vary_pitch(s.pitch, s.variation, u).clamp(0.1, 4.0));
+            let range = SoundRange {
+                hot_spot: s.hot_spot,
+                fall_off: s.fall_off,
+            };
+            self.breaks
+                .play(audio, sound, &placed(params, position, range));
+        }
+    }
+
+    /// Spawn sounds playing now.
+    #[cfg(test)]
+    pub(crate) fn spawning(&self, audio: &dyn Audio) -> usize {
+        self.spawns.playing(audio)
+    }
+
+    /// Explosions, breaking sounds, flying loops and pellet impacts playing now.
+    #[cfg(test)]
+    pub(crate) fn playing(&self, audio: &dyn Audio) -> [usize; 4] {
+        [
+            self.bursts.playing(audio),
+            self.breaks.playing(audio),
+            self.flying
+                .values()
+                .flatten()
+                .filter(|v| audio.is_playing(**v))
+                .count(),
+            self.impacts.playing(audio),
+        ]
+    }
+}
+
+#[cfg(test)]
+#[path = "world_sound_tests.rs"]
+mod tests;

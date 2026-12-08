@@ -231,7 +231,7 @@ fn render_model(
         }));
     }
     for (i, part) in skinned.parts.iter().enumerate() {
-        let m = built.materials[part.material as usize];
+        let m = &built.materials[part.material as usize];
         let _ = writeln!(
             note,
             "- part {i}: material {} texture {:?} colour {:?} alpha {:?}, {} verts",
@@ -285,7 +285,7 @@ fn render_model(
             .iter()
             .zip(&meshes)
             .map(|(part, mesh)| {
-                let m = built.materials[part.material as usize];
+                let m = &built.materials[part.material as usize];
                 SkinnedDraw {
                     mesh: *mesh,
                     texture: m.base_texture.map(|t| textures[t as usize]),
@@ -299,6 +299,7 @@ fn render_model(
                     palette: palette.clone(),
                     bounds: ss2_render_api::Aabb::new(Vec3::splat(-1e4), Vec3::splat(1e4)),
                     lightmap: None,
+                    shade: None,
                 }
             })
             .collect();

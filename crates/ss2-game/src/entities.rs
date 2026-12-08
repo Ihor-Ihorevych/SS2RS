@@ -90,6 +90,7 @@ use crate::mechanisms::{DoorRuntime, MoverRuntime};
 #[cfg(test)]
 use crate::mechanisms::{DoorState, MoverState};
 use crate::motion::{self, Motion};
+use crate::moving_anim;
 use crate::navigation::{NavCommand, NavInput, NavMode, NavSettings, Navigator};
 use crate::player::PlayerVitals;
 use crate::player_hull::{PLAYER_HULL_HEIGHT, PlayerHull};
@@ -128,8 +129,14 @@ mod appear;
 #[path = "entities_timer.rs"]
 mod timer;
 
+#[path = "entities_aimed.rs"]
+mod aimed;
+#[path = "entities_breakables.rs"]
+mod breakables;
 #[path = "entities_rides.rs"]
 mod rides_glue;
+pub use aimed::AimedPuppet;
+pub use breakables::{StaticBreakable, StaticSetup};
 #[path = "entities_use.rs"]
 mod usage;
 pub use usage::{USAGE_DISTANCE, UsageTarget};
@@ -145,6 +152,7 @@ mod doors_glue;
 
 #[path = "entities_boss.rs"]
 mod boss;
+pub(crate) use boss::ScriptBlow;
 pub use boss::{ScriptState, TOOL_SECONDS, ToolThrow};
 
 #[path = "entities_foes.rs"]
@@ -158,9 +166,6 @@ mod air;
 #[path = "entities_props.rs"]
 mod props_glue;
 pub use air::Vigour;
-#[path = "entities_statics.rs"]
-mod statics;
-pub use statics::StaticRuntime;
 // T09-158: weight plates, motors and carried props.
 #[path = "entities_plates.rs"]
 mod plates_glue;
@@ -398,16 +403,15 @@ pub const KO_RESTART_GATE_SECONDS: f32 = 0.25;
 /// rather than guessed.
 pub const KNOCK_OUT_GET_UP_SECONDS: f32 = 1.0;
 
-/// How long a dead puppet's corpse stays drawn before its draw is removed (roadmap T09-004,
-/// `docs/re/puppet-entity-classes.md` section 8, "Death and the corpse"; `docs/re/
-/// effects-pipeline.md` "Corpse sink"): the documented default `CCorpseSinkConfig` — a 1.0 s
-/// "steady" period, then a 0.1 s sink delay, then a 0.45 s sink — added together, since nothing
-/// in this engine yet draws the separate sink-into-the-ground effect those last two numbers
-/// animate ([`GameplayWorld::tick_corpses`] just drops the draw once the whole budget is spent,
-/// `puppet-entity-classes.md`'s own "`StartCorpseSinking`... deletes the puppet when done"). A
-/// documented spec value, not a guess — unlike [`KNOCK_OUT_GET_UP_SECONDS`] above, which *is* a
-/// guess for a number the spec itself does not give.
+/// How long a dead puppet's corpse stays after its fall before its draw is removed (roadmap
+/// T09-004, T09-190; `docs/re/puppet-entity-classes.md` section 8; `docs/re/effects-pipeline.md`
+/// "Corpse sink"): the default `CCorpseSinkConfig`, a 1.0 s "steady" period, a 0.1 s sink delay
+/// and [`CORPSE_SINK_SECONDS`] of sinking into the floor. The configurations single puppets name
+/// are not read.
 pub const CORPSE_CLEANUP_SECONDS: f32 = 1.55;
+
+/// The last part of [`CORPSE_CLEANUP_SECONDS`], in which the corpse sinks into the floor.
+pub const CORPSE_SINK_SECONDS: f32 = 0.45;
 
 /// One dead puppet's corpse (roadmap T09-004, module docs on [`CORPSE_CLEANUP_SECONDS`]): just
 /// enough of its own [`PuppetRuntime`] to keep drawing it — position, model transform and `.ep`
@@ -431,23 +435,36 @@ pub struct Corpse {
     /// resolves the same model from it a corpse draws with, one `PuppetModelCache` entry shared
     /// with every living puppet (and every other corpse) that names the same file.
     pub params_path: Option<String>,
+    /// The clip it falls with, from its model's moving-animation scheme (T09-190); `None` for a
+    /// model that has no such transition.
+    pub clip: Option<String>,
+    /// How deep it sinks before it is gone, metres.
+    sink_depth: f32,
+    lifetime: f32,
     remaining: f32,
 }
 
 impl Corpse {
-    /// Seconds left of [`CORPSE_CLEANUP_SECONDS`] before this corpse's draw is dropped
-    /// (`ss2-app`'s own death-clip start time, `puppet_render::rebuild`, anchors itself on
-    /// `CORPSE_CLEANUP_SECONDS - remaining()`: how long ago this corpse actually died).
+    /// Seconds left before this corpse's draw is dropped: the fall, then
+    /// [`CORPSE_CLEANUP_SECONDS`].
     #[must_use]
     pub fn remaining(&self) -> f32 {
         self.remaining
+    }
+
+    /// Seconds since it died: where in [`Self::clip`] it is.
+    #[must_use]
+    pub fn age(&self) -> f32 {
+        self.lifetime - self.remaining
     }
 
     /// Model space to the world, with the stretch: what the corpse is drawn with
     /// ([`PuppetRuntime::world_from_model`]).
     #[must_use]
     pub fn world_from_model(&self) -> Mat4 {
-        crate::puppet_body::world_from_model(self.model_transform, self.stretch)
+        let sunk = (1.0 - self.remaining / CORPSE_SINK_SECONDS).clamp(0.0, 1.0);
+        Mat4::from_translation(Vec3::NEG_Y * (sunk * self.sink_depth))
+            * crate::puppet_body::world_from_model(self.model_transform, self.stretch)
     }
 }
 
@@ -540,6 +557,8 @@ pub struct PuppetRuntime {
     /// whether its death explodes (`docs/re/puppet-damage.md` section 1; a kill amount counts as
     /// [`KILL_ACCUMULATED_DAMAGE`]).
     pub accumulated_damage: i32,
+    /// Seconds until [`Self::accumulated_damage`] is forgotten.
+    damage_memory: f32,
     /// The death was looked at ([`GameplayWorld::take_death_explosions`]).
     death_noted: bool,
     /// `GetKillScore` (T09-050, `crate::kill_score` module docs): `0` until
@@ -560,11 +579,11 @@ pub struct PuppetRuntime {
     /// docs): recomputed every [`GameplayWorld::think_ai`] tick by [`puppet_anim::resolve_intent`]
     /// — `ss2-app` (`puppet_render.rs`) is the one that turns it into an actual clip and plays it.
     pub anim: AnimIntent,
-    /// Set by [`DamageTarget::receive_damage`] on a non-fatal hit that actually took something
-    /// off (module docs on [`Self::anim`]); consumed and cleared by the very next
-    /// [`GameplayWorld::think_ai`] call, which folds it into that tick's own [`Self::anim`]
-    /// ([`AnimIntent::Pain`]) and never looks at it again until another hit sets it afresh.
-    pain_pulse: bool,
+    /// The animation of its movement from the model's moving-animation scheme (T09-105,
+    /// [`crate::moving_anim`]): shown while [`Self::anim`] is one of standing, walking or turning.
+    pub locomotion: moving_anim::Locomotion,
+    /// The way the killing hit pushed it (T09-190), zero for a death without one.
+    death_push: Vec3,
     /// A fixed mount (`STurretCharacterEntity`, [`crate::turret`]): the brain turns the gun, but
     /// the puppet never changes place.
     pub fixed_mount: bool,
@@ -642,7 +661,8 @@ pub struct PuppetRuntime {
 }
 
 /// The explosion of a puppet that died with `pdp_bExplodes` (T09-087), for the session to apply:
-/// who is hurt, how much and how far is [`enemy_attacks::DeathExplosion`]'s.
+/// who is hurt, how much and how far is [`enemy_attacks::DeathExplosion`]'s. Also the damage
+/// around a model that broke (T09-160).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PuppetExplosion {
     /// The exploding puppet: the dealer, and the one entity the blast never hurts.
@@ -660,11 +680,20 @@ pub struct PuppetExplosion {
 /// `en_slAccuDamage` after a kill amount (`2147483647`) hit the puppet.
 pub const KILL_ACCUMULATED_DAMAGE: i32 = 1_000_000;
 
+/// The damage that decides whether a death explodes is forgotten once this long has passed since
+/// the last hit (`docs/re/puppet-damage.md` section 1).
+pub const ACCUMULATED_DAMAGE_SECONDS: f32 = 0.25;
+
 impl PuppetRuntime {
     /// `OnReceiveDamage`'s accumulation: a positive hit adds its amount, a kill amount sets
     /// [`KILL_ACCUMULATED_DAMAGE`], and a bullet kind does not count when the death record says so.
     pub(crate) fn note_damage(&mut self, amount: f32, damage_type: DamageType) {
-        if amount <= 0.0 || self.death.is_some_and(|d| !d.counts(damage_type)) {
+        if amount <= 0.0 {
+            return;
+        }
+        // A bullet that does not count still counts as the last hit.
+        self.damage_memory = ACCUMULATED_DAMAGE_SECONDS;
+        if self.death.is_some_and(|d| !d.counts(damage_type)) {
             return;
         }
         self.accumulated_damage = if amount >= queries::INSTAKILL_DAMAGE {
@@ -674,11 +703,26 @@ impl PuppetRuntime {
         };
     }
 
+    /// A living puppet's step: the hits of a burst are forgotten after it
+    /// ([`ACCUMULATED_DAMAGE_SECONDS`]).
+    fn forget_damage(&mut self, dt: f32) {
+        self.damage_memory -= dt;
+        if self.damage_memory < 0.0 {
+            self.accumulated_damage = 0;
+        }
+    }
+
     /// Whether the floor under the puppet is the level's business ([`crate::ground`]): a puppet
     /// that walks, not a fixed mount and not one in the air medium (a flier, an aircraft).
     #[must_use]
     pub fn walks_on_ground(&self) -> bool {
         self.legged && !self.fixed_mount && self.medium() != Medium::Air
+    }
+
+    /// Whether the damage it has taken bursts it apart when it dies (`DoDying`'s test).
+    fn explodes(&self) -> bool {
+        self.death
+            .is_some_and(|d| self.accumulated_damage >= d.threshold)
     }
 
     /// Alive and not hidden by a script: the puppets that are drawn, hit, targeted and thinking.
@@ -875,6 +919,8 @@ struct ResolveFiles {
     /// Each parameter file's model clips and default lerp time (T09-080: the clips a script's
     /// `PlayAnim*` on a character needs).
     puppet_models: BTreeMap<String, Option<(std::sync::Arc<crate::model_clips::ModelClips>, f32)>>,
+    /// The parameter files that forbid auto-aim (T09-191).
+    no_auto_aim: std::collections::BTreeSet<String>,
     /// The external animation sets those models share.
     sets: crate::model_clips::SetCache,
     /// The animation ids of a behaviour resolved for a parameter file's model.
@@ -1008,10 +1054,14 @@ impl ResolveFiles {
         use crate::model_clips::{ModelClips, puppet_model};
 
         let (models, sets) = (&mut self.models, &mut self.sets);
+        let no_auto_aim = &mut self.no_auto_aim;
         self.puppet_models
             .entry(params.to_string())
             .or_insert_with(|| {
                 let found = puppet_model(vfs, params)?;
+                if !found.auto_aim {
+                    no_auto_aim.insert(params.to_string());
+                }
                 let clips = models
                     .entry(found.path.clone())
                     .or_insert_with(|| match ModelClips::load_cached(vfs, &found.path, sets) {
@@ -1162,16 +1212,14 @@ impl DamageTarget for PuppetRuntime {
             ..damage::ReceiveContext::single_player(1.0)
         };
         let outcome = damage::receive_damage(&damage, Some(dealer_alignment), self, &ctx);
+        if outcome.died {
+            self.death_push = hit.direction;
+        }
         // T09-171: the brain learns who did it (`OnBrainDamaged`).
         if outcome.scaled_amount > 0.0 {
             self.damaged_by = Some(hit.dealer);
         }
-        // T09-004: a non-fatal hit that actually took something off (not a heal, not a graze the
-        // armour split rounded to nothing) plays the pain clip once (module docs: no documented
-        // threshold or cooldown, unlike the knock-out gate below) — consumed and cleared the next
-        // `GameplayWorld::think_ai` tick, module docs on `PuppetRuntime::pain_pulse`.
         if !outcome.died && outcome.scaled_amount > 0.0 {
-            self.pain_pulse = true;
             // T09-079: the brain's `Damage` moment, handled by the next `think_ai` tick.
             self.moments
                 .record_hit(outcome.scaled_amount as i32, self.health as i32);
@@ -1996,6 +2044,8 @@ pub struct GameplayWorld {
     /// (roadmap T09-004, module docs on [`Corpse`]); [`Self::sync_deaths`] appends to this the
     /// instant a puppet dies, [`Self::tick_corpses`] counts it down and drops it once spent.
     corpses: Vec<Corpse>,
+    /// What is waiting to be heard (T06-030, `crate::world_sounds`).
+    sounds: crate::world_sounds::WorldSounds,
     /// The level's own trigger areas and the event bus they (and any future sender) use
     /// (T09-021, `crate::triggers` module docs).
     triggers: TriggerRouter,
@@ -2010,10 +2060,14 @@ pub struct GameplayWorld {
     /// so a puppet created later (a spawner's copy, T09-018) gets the same attacks and `.cb`
     /// brain as its template instead of silently keeping the shared stand-in (T09-063).
     resolved_cache: BTreeMap<(String, Option<String>), ResolvedPuppet>,
+    /// The parameter files whose puppets the player's auto-aim leaves alone (T09-191).
+    no_auto_aim: std::collections::BTreeSet<String>,
     /// Death explosions noticed and not yet applied ([`Self::take_death_explosions`]).
     pending_explosions: Vec<PuppetExplosion>,
     /// The exploding deaths not yet taken by the presentation ([`Self::take_death_bursts`]).
     death_bursts: Vec<crate::combat_fx::DeathBurst>,
+    /// The models broken and not yet taken by the presentation ([`Self::take_model_breaks`]).
+    model_breaks: Vec<crate::debris::ModelBreak>,
     /// The level's macro interpreter (T09-070, `crate::macros` module docs).
     macros: MacroRuntime,
     /// The events raised while the scripts run; `None` when they are not running.
@@ -2041,6 +2095,8 @@ pub struct GameplayWorld {
     /// docs): a stream of their own, so the level places its spawnees the same way every run.
     spawn_table: crate::spawn_shapes::SpawnTable,
     spawn_fresh: crate::spawn_shapes::SpawnRng,
+    /// The level scripts' own random numbers (`macRnd`).
+    script_rng: crate::spawn_shapes::SpawnRng,
     /// The world's gravity for a markers launcher's throw (the level's own is `(0, -30, 0)`).
     spawn_gravity: f32,
     /// The level's killers (module `hazard_glue`).
@@ -2055,6 +2111,10 @@ pub struct GameplayWorld {
     flights: BTreeMap<EntityId, flight::Flight>,
     /// What each launched spawnee left its spawner with ([`Self::launch_velocity`]).
     launch_velocities: BTreeMap<EntityId, Vec3>,
+    /// T09-159: the puppet each spawner's spawnees come out of (`SetSpawnSource`).
+    spawn_sources: BTreeMap<EntityId, EntityId>,
+    /// The items a player has taken, for a script's `GetPicker`.
+    picked_items: BTreeSet<EntityId>,
     /// Who sits in which ride (module `rides_glue`).
     rides: rides_glue::RideState,
     /// The items picked, or spawnees killed, of each spawner that runs no procedure.
@@ -2072,8 +2132,6 @@ pub struct GameplayWorld {
     death_spawners: BTreeMap<EntityId, EntityId>,
     /// The placed props (T09-084, [`PropRuntime`]).
     props: BTreeMap<EntityId, PropRuntime>,
-    /// T09-020b: the static models that break.
-    statics: BTreeMap<EntityId, StaticRuntime>,
     /// What each model a prop shows says about breaking (`None`: it does not read).
     prop_models: BTreeMap<String, Option<crate::props::ModelDestruction>>,
     /// The hulls of each (model, mechanism name) a prop shows, or why there is none (T09-145).
@@ -2088,6 +2146,8 @@ pub struct GameplayWorld {
     carried: Option<EntityId>,
     /// Changes whenever the props' draw changes.
     props_revision: u64,
+    /// The static models that break (T09-163, `breakables`).
+    scenery: breakables::Scenery,
     /// Counts the item steps that moved an item ([`Self::items_revision`]).
     items_revision: u64,
     /// The death spawners that have fired (`en_bDeathSpawningEnded`).
@@ -2236,12 +2296,15 @@ impl GameplayWorld {
             record_entities: BTreeMap::new(),
             patrol_commands: BTreeMap::new(),
             corpses: Vec::new(),
+            sounds: Default::default(),
             triggers: TriggerRouter::new(),
             trigger_unsupported_targets: BTreeMap::new(),
             named_event_counts: BTreeMap::new(),
             resolved_cache: BTreeMap::new(),
+            no_auto_aim: std::collections::BTreeSet::new(),
             pending_explosions: Vec::new(),
             death_bursts: Vec::new(),
+            model_breaks: Vec::new(),
             macros: MacroRuntime::new(TRIGGER_TICK_HZ),
             held_script_events: None,
             macro_pending: Vec::new(),
@@ -2255,6 +2318,7 @@ impl GameplayWorld {
                 crate::spawn_shapes::SPAWN_TABLE_SEED,
             ),
             spawn_fresh: crate::spawn_shapes::SpawnRng::new(crate::spawn_shapes::SPAWN_TABLE_SEED),
+            script_rng: crate::spawn_shapes::SpawnRng::new(1),
             spawn_gravity: 30.0,
             killers: BTreeMap::new(),
             zones: Vec::new(),
@@ -2262,6 +2326,8 @@ impl GameplayWorld {
             refused_items: BTreeMap::new(),
             flights: BTreeMap::new(),
             launch_velocities: BTreeMap::new(),
+            spawn_sources: BTreeMap::new(),
+            picked_items: BTreeSet::new(),
             rides: rides_glue::RideState::default(),
             gone_without_procedure: BTreeMap::new(),
             spawn_one_count: BTreeMap::new(),
@@ -2270,13 +2336,13 @@ impl GameplayWorld {
             delayed_spawns: Vec::new(),
             death_spawners: BTreeMap::new(),
             props: BTreeMap::new(),
-            statics: BTreeMap::new(),
             prop_models: BTreeMap::new(),
             prop_mechanisms: BTreeMap::new(),
             prop_joints: Vec::new(),
             motors: BTreeMap::new(),
             carried: None,
             props_revision: 0,
+            scenery: breakables::Scenery::default(),
             items_revision: 0,
             death_spawned: std::collections::BTreeSet::new(),
             entity_of_record: BTreeMap::new(),
@@ -2425,12 +2491,14 @@ impl GameplayWorld {
             sniper_multiplier: 1.0,
             death: None,
             accumulated_damage: 0,
+            damage_memory: 0.0,
             death_noted: false,
             kill_score: 0,
             ko: KnockOutState::None,
             ko_restart_gate: 0.0,
             anim: AnimIntent::default(),
-            pain_pulse: false,
+            locomotion: moving_anim::Locomotion::default(),
+            death_push: Vec3::ZERO,
             fixed_mount: self.is_fixed_mount(id),
             legged: self.has_class(id, LEGGED_CLASS),
             passive: false,
@@ -2943,6 +3011,7 @@ impl GameplayWorld {
         // T09-075: the puppets' death spawners (needs the spawner setups just collected).
         self.collect_death_spawners(records, &report);
         self.collect_level_flow(records, &report);
+        self.collect_scenery(records, &report);
         self.collect_macro_anims(records, &report);
         self.collect_barriers(records, &report);
         // T07-059: which static placements a mover carries, with their rest placement.
@@ -3049,9 +3118,12 @@ impl GameplayWorld {
                     .filter(|p| p.present())
                     .map(|p| p as &mut dyn DamageTarget),
             )
+            // T09-163: and the scenery that breaks.
             .chain(
-                self.statics
+                self.scenery
+                    .roster
                     .values_mut()
+                    .filter(|s| !s.gone() && !self.flow.hidden.contains(&s.entity))
                     .map(|s| s as &mut dyn DamageTarget),
             )
             .collect()
@@ -3073,7 +3145,13 @@ impl GameplayWorld {
                     .filter(|p| p.present())
                     .map(|p| p as &dyn DamageTarget),
             )
-            .chain(self.statics.values().map(|s| s as &dyn DamageTarget))
+            .chain(
+                self.scenery
+                    .roster
+                    .values()
+                    .filter(|s| !s.gone() && !self.flow.hidden.contains(&s.entity))
+                    .map(|s| s as &dyn DamageTarget),
+            )
             .collect()
     }
 
@@ -3087,8 +3165,7 @@ impl GameplayWorld {
         self.note_deaths();
         // T09-084: the props the last hits broke (their death spawners fire here, so the
         // spawnee exists before the colliders are rebuilt).
-        let broken = self.process_prop_breaks();
-        self.process_static_breaks();
+        let broken = self.process_prop_breaks() + self.process_static_breaks();
         let dead: Vec<EntityId> = self
             .puppets
             .iter()
@@ -3112,14 +3189,27 @@ impl GameplayWorld {
             // (`Self::credit_spawnee_death` module docs) — before the corpse/destroy bookkeeping
             // below, which does not touch `spawned_by`.
             self.credit_spawnee_death(*id);
-            if let Some(p) = self.puppets.get(id) {
+            // T06-030: the cry of a death that leaves a body (an exploding one sounds with its
+            // burst, `CombatFx::Death`).
+            self.note_death_sound(*id);
+            // T09-190: a puppet that explodes leaves no body (`DoExplode` destroys it); any
+            // other falls, lies and sinks.
+            if let Some(p) = self.puppets.get(id)
+                && !p.explodes()
+            {
+                let clip = death_clip_of(p, &self.anims.puppet_clips);
+                let lifetime =
+                    clip.as_ref().map_or(0.0, |(_, seconds)| *seconds) + CORPSE_CLEANUP_SECONDS;
                 self.corpses.push(Corpse {
                     entity: *id,
                     position: p.position,
                     model_transform: p.model_transform,
                     stretch: p.puppet_stretch(),
                     params_path: p.params_path.clone(),
-                    remaining: CORPSE_CLEANUP_SECONDS,
+                    clip: clip.map(|(name, _)| name),
+                    sink_depth: (p.hull.top - p.hull.bottom) * 0.5,
+                    lifetime,
+                    remaining: lifetime,
                 });
             }
             let _ = self.model.destroy(*id);
@@ -3143,7 +3233,7 @@ impl GameplayWorld {
             }
             puppet.death_noted = true;
             if let Some(explosion) = puppet.death
-                && puppet.accumulated_damage >= explosion.threshold
+                && puppet.explodes()
             {
                 fx_glue::note_death_burst(&mut self.death_bursts, puppet);
                 self.pending_explosions.push(PuppetExplosion {
@@ -3773,6 +3863,7 @@ impl GameplayWorld {
             return;
         }
         self.tick_props(dt);
+        self.tick_scenery(dt);
         for door in self.doors.values_mut() {
             door.tick(dt);
         }
@@ -3887,13 +3978,43 @@ impl GameplayWorld {
         }
     }
 
+    /// Something to hear (T06-030), for the app to play.
+    pub(crate) fn queue_world_sound(&mut self, event: crate::world_sounds::WorldSound) {
+        self.sounds.push(event);
+    }
+
+    /// What broke, was picked up and so on since the last call (`crate::world_sounds`).
+    pub fn take_world_sounds(&mut self) -> Vec<crate::world_sounds::WorldSound> {
+        self.sounds.take()
+    }
+
+    /// The death cry of puppet `id`, unless it explodes.
+    fn note_death_sound(&mut self, id: EntityId) {
+        let Some(p) = self.puppets.get(&id) else {
+            return;
+        };
+        if p.explodes() {
+            return;
+        }
+        let request = crate::action_run::SoundRequest {
+            entity: id,
+            position: p.position,
+            scheme_id: crate::world_sounds::DEATH_EVENT.to_owned(),
+            params_path: p.params_path.clone(),
+        };
+        self.sounds.push_death(request);
+    }
+
     /// The scheme sounds puppets said since the last call (`CBAPlaySound`, T09-086), in puppet
     /// order, for the app to play. Cleared by the call.
     pub fn drain_sound_requests(&mut self) -> Vec<crate::action_run::SoundRequest> {
-        self.puppets
-            .values_mut()
-            .flat_map(|p| p.actions.take_sounds())
-            .collect()
+        let mut said = std::mem::take(&mut self.sounds.deaths);
+        said.extend(
+            self.puppets
+                .values_mut()
+                .flat_map(|p| p.actions.take_sounds()),
+        );
+        said
     }
 
     /// Every spawned trigger area, by entity (T09-021).
@@ -4056,8 +4177,13 @@ impl GameplayWorld {
         }
         if !granted.is_empty() {
             for id in &granted {
-                self.items.remove(id);
+                // T06-030: the item's own pickup sound.
+                if let Some(model) = self.items.remove(id).and_then(|i| i.model_path) {
+                    self.sounds
+                        .push(crate::world_sounds::WorldSound::PickedUp { model });
+                }
                 self.refused_items.remove(id);
+                self.picked_items.insert(*id);
                 // T09-083: an item a spawner made counts as picked for it and its scripts.
                 self.credit_spawnee_pick(*id);
                 // T09-142: and the item itself says so (`item-classes.md` section 5 rule 3).
@@ -4135,6 +4261,7 @@ impl GameplayWorld {
                     .insert((params, puppet.behavior_path.clone()), resolved);
             }
         }
+        self.no_auto_aim.append(&mut files.no_auto_aim);
         // T09-080: what a script's `PlayAnim*` on a character needs.
         for (params, model) in files.puppet_models {
             if let Some((clips, lerp)) = model {
@@ -4326,11 +4453,6 @@ impl GameplayWorld {
             .collect();
         // A player's position here is what the puppets look at (its eye); the body they keep out
         // of stands on its feet.
-        for (slot, &position) in (0u32..).zip(player_positions) {
-            let hull = self.player_hulls.get(&player_entity_id(slot));
-            crowd.add_player(hull.map_or(position, |h| h.feet));
-        }
-        // What a flier hovers over and keeps out of (`air` module docs).
         let player_feet: Vec<Vec3> = (0u32..)
             .zip(player_positions)
             .map(|(slot, &position)| {
@@ -4338,11 +4460,16 @@ impl GameplayWorld {
                 hull.map_or(position, |h| h.feet)
             })
             .collect();
+        for &feet in &player_feet {
+            crowd.add_player(feet);
+        }
+        // What a flier keeps out of (`air` module docs).
         let breakables = self.flier_obstacles();
         let path_budget = &mut self.path_budget;
         let (path_markers, tactics) = (&self.markers, &self.tactics);
         let mut macro_events: Vec<(EntityId, String)> = Vec::new();
         for puppet in self.puppets.values_mut().filter(|p| p.present()) {
+            puppet.forget_damage(dt);
             if puppet.ko_restart_gate > 0.0 {
                 puppet.ko_restart_gate = (puppet.ko_restart_gate - dt).max(0.0);
             }
@@ -4354,12 +4481,8 @@ impl GameplayWorld {
             if let KnockOutState::Down { remaining } = &mut puppet.ko {
                 *remaining -= dt;
                 if *remaining > 0.0 {
-                    // T09-004: outranks every other intent (module docs on `puppet_anim::
-                    // resolve_intent`'s priority) — a pain pulse that landed mid-knockout is
-                    // simply dropped rather than queued, since there is no later tick this one
-                    // tick's hit could still be shown on once the puppet gets back up.
+                    // T09-004: outranks every other intent (`puppet_anim::resolve_intent`).
                     puppet.anim = AnimIntent::KnockedOut;
-                    puppet.pain_pulse = false;
                     puppet.moments.discard_hits();
                     puppet.actions.interrupt();
                     settle_in_place(&mut self.model, puppet, &ground_env, dt);
@@ -4369,10 +4492,11 @@ impl GameplayWorld {
             }
             if puppet.passive {
                 // No behaviour file, no think loop (`PuppetRuntime::passive`): nothing looks,
-                // chases, aims or shoots; a hit it took still shows as pain.
-                let pain = std::mem::take(&mut puppet.pain_pulse);
+                // chases, aims or shoots.
                 let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
-                puppet.anim = puppet_anim::resolve_intent(false, pain, None, 0.0, run_threshold);
+                puppet.anim = puppet_anim::resolve_intent(false, None, 0.0, run_threshold);
+                let standing = Movement::default();
+                animate_movement(puppet, &self.anims.puppet_clips, standing, dt);
                 settle_in_place(&mut self.model, puppet, &ground_env, dt);
                 continue;
             }
@@ -4461,6 +4585,7 @@ impl GameplayWorld {
                 now,
                 closest_player: crate::ai::closest_index(puppet.position, player_positions),
                 mover_is_area: puppet.blackboard.mover_reason == crate::ai::MoverReason::Area,
+                mover_held: false,
                 legged: !puppet.fixed_mount,
                 forward: puppet_forward(puppet),
                 foe_direction: target
@@ -4468,6 +4593,18 @@ impl GameplayWorld {
                     .and_then(Vec3::try_normalize),
                 nominal_speed: nominal,
                 melee_busy: profile.attack_cooldown,
+                position: puppet.position,
+                foe_point: target.map(|t| foe_floor(t, &player_feet)),
+                airborne: puppet.ground.is_falling(),
+                // T09-089, **stand-in** for the hull contact: the two bodies' circles meet and
+                // overlap in height.
+                foe_touching: foe_position.is_some_and(|p| {
+                    let feet = foe_floor(p, &player_feet);
+                    let apart =
+                        Vec3::new(feet.x - puppet.position.x, 0.0, feet.z - puppet.position.z);
+                    apart.length() <= puppet.hull.radius + crate::hull::PLAYER_RADIUS + 0.1
+                        && (feet.y - puppet.position.y).abs() < crate::hull::PLAYER_HEIGHT
+                }),
             };
             // T09-079: the brain's event moments (boot, state change, the foe's death, a new foe,
             // the hits) are raised before this tick's band lookup, so what they start (a state
@@ -4594,6 +4731,10 @@ impl GameplayWorld {
             // T09-086: the generic behaviour a list/animation/wait/local-move action started
             // keeps running here, and holds the think point back until it ends.
             exec_ctx.mover_is_area = puppet.blackboard.mover_reason == crate::ai::MoverReason::Area;
+            exec_ctx.mover_held = !matches!(
+                puppet.blackboard.mover_reason,
+                crate::ai::MoverReason::None | crate::ai::MoverReason::Area
+            );
             // `GetCurrentNominalVelocity` includes the band's multipliers (a local move walks by it).
             exec_ctx.nominal_speed = engagement.chase_speed;
             // T09-087: `GetMatchDesiredLookTime`, the turn to the foe at the standing turn rate.
@@ -4625,7 +4766,10 @@ impl GameplayWorld {
                 destination: target,
                 horizontal_distance,
                 speed: nominal,
-                forced: matches!(action_tick.movement, action_run::Movement::Forced(_)),
+                forced: matches!(
+                    action_tick.movement,
+                    action_run::Movement::Forced(_) | action_run::Movement::Fly(_)
+                ),
                 line_clear: &|a, b| clear_line(physics, a, b, own_collider),
             });
             macro_events.extend(
@@ -4965,10 +5109,7 @@ impl GameplayWorld {
             }
             // T09-004: this tick's own live animation intent (`crate::puppet_anim` module docs'
             // own priority order) — knock-out was already handled above (an early `continue`), so
-            // only pain, a freshly fired attack and this tick's own locomotion speed are left.
-            // `std::mem::take` both consumes and clears the pulse in one read: the very next tick
-            // starts fresh, module docs on `PuppetRuntime::pain_pulse`.
-            let pain = std::mem::take(&mut puppet.pain_pulse);
+            // only a freshly fired attack and this tick's own locomotion speed are left.
             let fire_kind = match (fired, pending) {
                 (true, PendingAttack::Melee(_)) => Some(AttackFireKind::Melee),
                 (true, PendingAttack::Shoot(..)) => Some(AttackFireKind::Shoot),
@@ -4978,12 +5119,20 @@ impl GameplayWorld {
             let new_position = match action_tick.movement {
                 action_run::Movement::Free | action_run::Movement::Forced(_) => new_position,
                 action_run::Movement::Halt => puppet.position,
-                action_run::Movement::Step { by, .. } => puppet.position + by,
+                action_run::Movement::Step { by, .. } | action_run::Movement::Leap { by, .. } => {
+                    puppet.position + by
+                }
+                action_run::Movement::Fly(goal) => {
+                    let way =
+                        Vec3::new(goal.x - puppet.position.x, 0.0, goal.z - puppet.position.z);
+                    puppet.position + way.clamp_length_max(engagement.chase_speed * dt)
+                }
             };
             // T09-097: the body turns (`crate::facing`), and a puppet that is not facing its way
             // does not walk.
             let mut turned = 0.0;
             let mut new_position = new_position;
+            let mut thrust = true;
             if !puppet.fixed_mount
                 && let Some(motion) = puppet.motion
                 && let Some(env) = motion.environment(puppet.medium())
@@ -5002,6 +5151,14 @@ impl GameplayWorld {
                             Vec3::new(by.x, 0.0, by.z).length() / dt > facing::MIN_WANTED_SPEED
                         }),
                         look_ahead,
+                    ),
+                    action_run::Movement::Leap { by, .. } => {
+                        (Vec3::new(by.x, 0.0, by.z).try_normalize(), true)
+                    }
+                    action_run::Movement::Fly(goal) => (
+                        Vec3::new(goal.x - puppet.position.x, 0.0, goal.z - puppet.position.z)
+                            .try_normalize(),
+                        true,
                     ),
                 };
                 let walk = walk.filter(|_| {
@@ -5040,10 +5197,22 @@ impl GameplayWorld {
                     },
                 });
                 turned = result.turned;
-                if walk.is_some() && !result.thrust {
+                // A body in the air and a flier on its pass go on while they turn.
+                let committed = matches!(
+                    action_tick.movement,
+                    action_run::Movement::Leap { .. } | action_run::Movement::Fly(_)
+                );
+                if walk.is_some() && !result.thrust && !committed {
                     new_position = puppet.position;
+                    thrust = false;
                 }
             }
+            // T09-105: the walk the puppet wants, before anything holds it back.
+            let asked = Vec3::new(
+                new_position.x - puppet.position.x,
+                0.0,
+                new_position.z - puppet.position.z,
+            );
             // A fixed mount never changes place: whatever the chase mover asked for is dropped and
             // the gun turns towards the foe instead (`crate::turret`).
             let free_flight = puppet.flies_free()
@@ -5077,17 +5246,10 @@ impl GameplayWorld {
                 let goal = match (steering.mover, steering.movement_goal_override) {
                     (MoverKind::DontMove, _) => None,
                     (_, Some(marker)) => Some((marker, false)),
-                    (MoverKind::TowardsFoe, None) => target.map(|t| {
-                        aloft.map_or((t, true), |(feet, h)| {
-                            let stand_off = puppet
-                                .brain
-                                .as_ref()
-                                .and_then(|b| b.def.air_stand_off)
-                                .unwrap_or(0.0);
-                            let step = speed * air::MOVE_PERIOD;
-                            air::attack_goal(puppet.position, feet, h, stand_off, step)
-                        })
-                    }),
+                    // `CMCTowardsFoe`: at the foe, at the altitude over him, on through him.
+                    (MoverKind::TowardsFoe, None) => {
+                        target.map(|t| (aloft.map_or(t, |(feet, h)| adjust(feet, feet, h)), true))
+                    }
                     _ => Some((
                         aloft.map_or(new_position, |(feet, h)| adjust(new_position, feet, h)),
                         false,
@@ -5144,7 +5306,11 @@ impl GameplayWorld {
                 };
                 let key = puppet.entity.to_u64();
                 let wanted = new_position - from;
-                let steered = if free {
+                let leaping = matches!(action_tick.movement, action_run::Movement::Leap { .. });
+                if let action_run::Movement::Leap { up: Some(up), .. } = action_tick.movement {
+                    puppet.ground.leap(from, up);
+                }
+                let steered = if free || leaping {
                     wanted
                 } else {
                     let crowd = &crowd;
@@ -5213,14 +5379,67 @@ impl GameplayWorld {
                 let held = want > 1e-4 && got < 0.5 * want;
                 puppet.steer.note_move(held);
                 landed
-            } else if barrier_set.is_empty() {
-                new_position
             } else {
-                barrier_set.constrain(
-                    puppet.position,
-                    new_position,
-                    &BarrierBody::puppet(barrier_modes.mode_of(puppet.entity)),
-                )
+                // T09-199: a flier flies in three dimensions, at the height its behaviour wants
+                // over its foe, and does not fly into the players (`crate::air_flight`).
+                let steered = thrust
+                    && matches!(
+                        action_tick.movement,
+                        action_run::Movement::Free
+                            | action_run::Movement::Forced(_)
+                            | action_run::Movement::Fly(_)
+                    );
+                let pass = match action_tick.movement {
+                    action_run::Movement::Fly(goal) => Some(goal),
+                    _ => None,
+                };
+                let new_position = if puppet.medium() == Medium::Air {
+                    let from = puppet.position;
+                    let altitude = target.zip(puppet.brain.as_ref()).and_then(|(foe, brain)| {
+                        let floor = foe_floor(foe, &player_feet);
+                        let height = crate::air_flight::wanted_height(
+                            brain.def.altitude_min.as_ref(),
+                            brain.def.altitude_max.as_ref(),
+                            from.distance(floor),
+                        )?;
+                        Some(floor.y + height.max(-puppet.hull.bottom))
+                    });
+                    // One that is turning to its way does not fly (T09-097), and an action's own
+                    // move is its own; either still slides off a player's head.
+                    let flight = crate::air_flight::Flight {
+                        from,
+                        step: new_position - from,
+                        marker: pass.or(steering.movement_goal_override),
+                        foe: target,
+                        towards_foe: steering.mover == crate::movers::MoverKind::TowardsFoe,
+                        altitude,
+                        speed: engagement.chase_speed,
+                        dt,
+                    };
+                    let flown = if steered {
+                        crate::air_flight::step(&flight)
+                    } else {
+                        new_position
+                    };
+                    let me = crate::hull::Body {
+                        feet: from,
+                        radius: puppet.hull.radius,
+                        bottom: puppet.hull.bottom,
+                        top: puppet.hull.top,
+                    };
+                    crowd.keep_flier_out(puppet.entity.to_u64(), &me, from, flown)
+                } else {
+                    new_position
+                };
+                if barrier_set.is_empty() {
+                    new_position
+                } else {
+                    barrier_set.constrain(
+                        puppet.position,
+                        new_position,
+                        &BarrierBody::puppet(barrier_modes.mode_of(puppet.entity)),
+                    )
+                }
             };
             let speed = if dt > 0.0 {
                 Vec3::new(
@@ -5235,10 +5454,10 @@ impl GameplayWorld {
             };
             let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
             puppet.anim = puppet_anim::with_turn(
-                puppet_anim::resolve_intent(false, pain, fire_kind, speed, run_threshold),
+                puppet_anim::resolve_intent(false, fire_kind, speed, run_threshold),
                 turned,
             );
-            if puppet.actions.animation().is_some() && !pain {
+            if puppet.actions.animation().is_some() {
                 puppet.anim = AnimIntent::Scripted;
             }
             if puppet.fixed_mount
@@ -5260,6 +5479,20 @@ impl GameplayWorld {
                     }
                 }
             }
+            if !puppet.fixed_mount {
+                // A puppet that wants to walk and gets nowhere at all stands.
+                let walking = speed > facing::MIN_WANTED_SPEED && asked.length_squared() > 0.0;
+                let step = Movement {
+                    speed: if walking { asked.length() / dt } else { 0.0 },
+                    relative: facing::wrap(
+                        facing::heading_of(asked)
+                            - facing::heading_of(puppet_forward(puppet))
+                            - turned,
+                    ),
+                    turn_rate: turned / dt,
+                };
+                animate_movement(puppet, &self.anims.puppet_clips, step, dt);
+            }
             place_puppet(&mut self.model, puppet, new_position, turned);
         }
         // T09-086: `CBAThrowMacroEvent`: the named event, with the puppet as its object.
@@ -5274,6 +5507,83 @@ impl GameplayWorld {
         }
         events
     }
+}
+
+/// What a puppet's movement step did, as its animation sees it (T09-105).
+#[derive(Clone, Copy, Debug, Default)]
+struct Movement {
+    /// The speed over the ground it wants, metres per second; 0 when it does not move.
+    speed: f32,
+    /// The heading of the walk seen from the body's, radians, positive to the left.
+    relative: f32,
+    /// How fast the body turns, radians per second, positive to the left.
+    turn_rate: f32,
+}
+
+/// What `puppet`'s moving-animation scheme is asked, going `direction` at the speed class `speed`.
+fn moving_selector(puppet: &PuppetRuntime, direction: i32, speed: i32) -> moving_anim::Selector {
+    let status = &puppet.actions.status;
+    let pose = status.forced_pose.map_or_else(
+        || match puppet.medium() {
+            Medium::Land => moving_anim::pose::STAND,
+            Medium::Air => moving_anim::pose::FLY,
+            Medium::Water => moving_anim::pose::SWIM,
+        },
+        |p| p as i32,
+    );
+    moving_anim::Selector {
+        pose,
+        direction,
+        speed,
+        readiness: i32::from(puppet.blackboard.foe.is_some()),
+        shield: status.shield as i32,
+        emotion: status.emotion as i32,
+        tools: Vec::new(),
+    }
+}
+
+/// The clip `puppet` falls dead with, and its length (T09-190).
+fn death_clip_of(
+    puppet: &PuppetRuntime,
+    clips: &BTreeMap<String, (Arc<crate::model_clips::ModelClips>, f32)>,
+) -> Option<(String, f32)> {
+    let (clips, _) = clips.get(puppet.params_path.as_deref()?)?;
+    let yaw = facing::heading_of(puppet_forward(puppet));
+    let direction = moving_anim::fall_direction(puppet.death_push, yaw);
+    let wanted = moving_selector(puppet, direction, puppet.locomotion.class());
+    moving_anim::death_clip(clips, &wanted, puppet.entity.to_u64())
+}
+
+/// Choose and advance `puppet`'s movement animation from its model's moving-animation scheme.
+fn animate_movement(
+    puppet: &mut PuppetRuntime,
+    clips: &BTreeMap<String, (Arc<crate::model_clips::ModelClips>, f32)>,
+    movement: Movement,
+    dt: f32,
+) {
+    let Some((clips, _)) = puppet.params_path.as_deref().and_then(|p| clips.get(p)) else {
+        return;
+    };
+    let medium = puppet.medium();
+    let slow_limit = puppet
+        .motion
+        .and_then(|m| m.environment(medium).map(|e| e.slow_limit))
+        .unwrap_or(moving_anim::DEFAULT_SLOW_LIMIT);
+    let direction = if movement.speed > 0.0 {
+        moving_anim::walking_direction(facing::quadrant(movement.relative, puppet.abilities()))
+    } else {
+        moving_anim::standing_direction(movement.turn_rate)
+    };
+    let wanted = moving_selector(puppet, direction, moving_anim::speed::IDLE);
+    let step = moving_anim::Step {
+        speed: movement.speed,
+        slow_limit,
+        // The whole size: a bigger body covers more ground with one step.
+        stretch: puppet.puppet_stretch(),
+        dt,
+    };
+    let seed = puppet.entity.to_u64();
+    puppet.locomotion.update(clips, wanted, step, seed);
 }
 
 /// Move `puppet` to `new_position` and turn it by `turned` radians about the vertical axis, in its
@@ -5336,6 +5646,18 @@ fn distance_to_segment(point: Vec3, a: Vec3, b: Vec3) -> f32 {
 
 /// Whether nothing blocks the straight line from `from` to `to`, not even another puppet
 /// (`CanSeeFoe`'s line of sight, T09-087); `own_collider` is left out of the cast.
+/// The floor under a flier's foe (T09-199): the feet of the player standing under `foe`, or the
+/// point itself for a foe that is not a player.
+fn foe_floor(foe: Vec3, player_feet: &[Vec3]) -> Vec3 {
+    player_feet
+        .iter()
+        .copied()
+        .filter(|feet| Vec3::new(feet.x - foe.x, 0.0, feet.z - foe.z).length() < 1.0)
+        .filter(|feet| feet.y <= foe.y)
+        .min_by(|a, b| a.distance_squared(foe).total_cmp(&b.distance_squared(foe)))
+        .unwrap_or(foe)
+}
+
 fn clear_line<S: SpatialQuery>(
     physics: &S,
     from: Vec3,

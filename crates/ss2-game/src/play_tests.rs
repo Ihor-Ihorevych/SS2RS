@@ -1,5 +1,6 @@
 //! Headless tests of the play session on the procedural test room.
 
+use crate::world_sounds::WorldSound;
 use std::sync::Arc;
 
 use super::*;
@@ -128,6 +129,13 @@ fn jumping_leaves_the_ground_and_lands() {
     assert!(!s.grounded() && s.feet().y > 0.3);
     run(&mut s, &PlayInput::default(), 1.5);
     assert!(s.grounded());
+    // T06-030: the jump, the landing and (walking on) the footsteps are there to be heard.
+    run(&mut s, &forward(), 1.0);
+    let heard = s.gameplay_mut().take_world_sounds();
+    for event in ["Jump", "Land"] {
+        assert!(heard.contains(&WorldSound::Player { event }), "{event}");
+    }
+    assert!(heard.iter().any(|e| matches!(e, WorldSound::Step { .. })));
 }
 
 #[test]
@@ -1722,6 +1730,60 @@ fn an_enabled_barrier_stops_the_player_and_a_disabled_one_lets_them_through() {
     );
 }
 
+/// A closed door stops the player, as it stops a puppet; an open one lets the player through. Its
+/// colliders were once on the puppets' layer only, so the player walked through a door drawn shut
+/// (`1_1_jungle`'s `Door001`).
+#[test]
+fn a_closed_door_stops_the_player_and_an_open_one_lets_them_through() {
+    use crate::macros::MacroValue;
+
+    let mut s = session();
+    let feet = s.feet();
+    // A door with no model, 2 m wide and 6 m tall: its collider is the box round it.
+    let door = Record {
+        placement: Some(Transform::from_translation([feet.x, feet.y + 3.0, 2.0])),
+        ..Record::new(1, "SDoorEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(1))
+    // Locked, so that walking into it does not open it.
+    .member("SDoorProperties", "13", RecordValue::Int(1))
+    .member("SDoorProperties", "8", RecordValue::Float(1.0))
+    .member("SDoorProperties", "9", RecordValue::Text("Open".into()));
+    let report = s.gameplay_mut().spawn_records(&[door]);
+    let id = report.entities[0].1.unwrap();
+    s.gameplay_mut().set_door_collision(true);
+    s.gameplay_mut()
+        .set_door_collider_half_extents(id, Vec3::new(1.0, 3.0, 0.15));
+
+    run(&mut s, &forward(), 2.5);
+    assert!(
+        s.feet().z > 2.3,
+        "stopped in front of the closed door at z = 2: {}",
+        s.feet()
+    );
+
+    for action in ["Unlock", "Open"] {
+        let outcome = s
+            .gameplay_mut()
+            .action_for_test(MacroValue::Entity(id), action, &[]);
+        assert!(
+            matches!(outcome, crate::macros::ActionOutcome::Done),
+            "{action}"
+        );
+    }
+    run(&mut s, &PlayInput::default(), 1.5);
+    assert!(
+        !s.gameplay().door(id).unwrap().blocking(),
+        "the door is open"
+    );
+    run(&mut s, &forward(), 1.5);
+    assert!(
+        s.feet().z < 1.8,
+        "walked on through the open door: {}",
+        s.feet()
+    );
+}
+
 // ---- T09-087: death that hurts ------------------------------------------------------------------
 
 /// Kamikaze's own numbers (`kamikaze.ep`: damage 30, hot spot 2.5, fall-off 6).
@@ -2730,4 +2792,89 @@ fn a_held_beam_gun_burns_the_enemy_ahead_and_spends_plasma() {
     assert!(effects[0].effect.ends_with("Beam_NoHit.pfx"));
     let end = s.camera().position + s.camera().forward() * 100.0;
     assert!((effects[0].position - end).length() < 0.01, "{end}");
+}
+
+// ---- T09-198: the blow of a swing a level script orders ------------------------------------
+
+/// A puppet with one melee attack, `Melee`: 3 m, 20 damage, landing half a second into the clip.
+fn arm_with_a_swing(s: &mut PlaySession, id: ss2_sim::EntityId) {
+    use crate::enemy_attacks::{AttackTables, MeleeBlast, MeleeSwing};
+    use crate::model_clips::{BlastEvent, BlastKind, ClipAlternative, ClipTable};
+
+    let swing = MeleeSwing {
+        animation: "Hit".into(),
+        blasts: vec![MeleeBlast::new("Blow", 3.0, 20.0)],
+    };
+    let table = ClipTable::from_resolved([(
+        "Hit".to_string(),
+        vec![ClipAlternative {
+            weight: 1,
+            clip: "Smash".into(),
+            seconds: Some(1.2),
+            blasts: vec![BlastEvent {
+                kind: BlastKind::Melee,
+                id: "Blow".into(),
+                seconds: 0.5,
+                places: Vec::new(),
+            }],
+        }],
+    )]);
+    let p = s.gameplay.puppet_mut(id).unwrap();
+    p.senses.sensitivity = crate::senses::Sensitivity::DeadHorse;
+    p.brain = Some(crate::brain::PuppetBrain {
+        def: Arc::new(
+            crate::behavior::CompiledBehavior::compile(&crate::behavior::tests::sample_behavior())
+                .unwrap(),
+        ),
+        attacks: AttackTables {
+            swings: vec![("Melee".into(), swing)],
+            ..AttackTables::default()
+        },
+    });
+    p.actions.set_clips(Some(Arc::new(table)));
+}
+
+/// What the swinger, the character beside it and the player lose to one scripted swing.
+fn scripted_swing_losses(with_foe: bool) -> (f32, f32, f32) {
+    use crate::macros::MacroValue;
+
+    let mut s = session();
+    let cam = s.camera();
+    let ahead = cam.position + cam.forward() * 1.5;
+    let ahead = Vec3::new(ahead.x, s.feet().y, ahead.z);
+    let swinger = spawn_test_puppet(&mut s, 1, ahead);
+    let other = spawn_test_puppet(&mut s, 2, ahead + Vec3::X * 1.2);
+    arm_with_a_swing(&mut s, swinger);
+    s.gameplay.puppet_mut(other).unwrap().senses.sensitivity =
+        crate::senses::Sensitivity::DeadHorse;
+    run(&mut s, &PlayInput::default(), 0.5);
+    let health = |s: &PlaySession, id| s.gameplay.puppet(id).map_or(0.0, |p| p.health);
+    let before = (health(&s, swinger), health(&s, other), s.vitals().health());
+    if with_foe {
+        s.gameplay.puppet_mut(swinger).unwrap().blackboard.foe = Some(crate::foe::Foe::Player(0));
+    }
+    s.gameplay.action_for_test(
+        MacroValue::Entity(swinger),
+        "AttackMelee",
+        &[MacroValue::Str("Melee".into())],
+    );
+    run(&mut s, &PlayInput::default(), 0.7);
+    (
+        before.0 - health(&s, swinger),
+        before.1 - health(&s, other),
+        before.2 - s.vitals().health(),
+    )
+}
+
+#[test]
+fn a_scripted_swing_without_a_foe_hurts_nothing() {
+    assert_eq!(scripted_swing_losses(false), (0.0, 0.0, 0.0));
+}
+
+#[test]
+fn a_scripted_swing_with_a_foe_hurts_everything_in_reach_but_the_swinger() {
+    let (swinger, other, player) = scripted_swing_losses(true);
+    assert_eq!(swinger, 0.0);
+    assert!(other > 0.0, "the character beside it");
+    assert!(player > 0.0, "the player");
 }

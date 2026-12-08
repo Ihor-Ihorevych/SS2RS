@@ -59,6 +59,8 @@ pub(crate) struct LevelParticles {
     gpu: ParticleFrame<TextureHandle>,
     /// The blended parts of the projectiles' bodies this frame (T04-056), drawn after the particles.
     bodies: Vec<GlowRun>,
+    /// Seconds after which every effect entity's particles can be at their full count ([`Self::settle_time`]).
+    settle: f32,
 }
 
 impl LevelParticles {
@@ -68,6 +70,7 @@ impl LevelParticles {
         let mut system = ParticleSystem::new(SystemConfig::default());
         let mut files = EffectFiles::new();
         let mut entities = Vec::new();
+        let mut settle = 0.0f32;
         for path in gameplay.spawn_effect_particle_files() {
             load_file(&mut files, vfs, &path);
         }
@@ -78,6 +81,7 @@ impl LevelParticles {
         for setup in gameplay.particle_effects() {
             let effect = load_file(&mut files, vfs, &setup.effect);
             let Some(effect) = effect else { continue };
+            settle = settle.max(settle_time(&effect));
             let handle = system.spawn(
                 effect,
                 owner_of(gameplay, setup.entity),
@@ -109,7 +113,15 @@ impl LevelParticles {
             frame: ParticleFrame::default(),
             gpu: ParticleFrame::default(),
             bodies: Vec::new(),
+            settle,
         }
+    }
+
+    /// Seconds after which an effect entity that emits from the start has its full count of particles: over the
+    /// level's effect entities, the longest start delay plus particle life (T04-069). A level shot runs the effects
+    /// this long, so a smoke column that took the player's first seconds to rise is as tall as when they look at it.
+    pub(crate) fn settle_time(&self) -> f32 {
+        self.settle
     }
 
     /// The blended triangles of this frame's projectile bodies; they replace the last frame's.
@@ -310,6 +322,16 @@ pub(crate) fn read_texture(vfs: &dyn Vfs, path: &str) -> Result<TextureData, Str
         repeat_u: false,
         repeat_v: false,
     })
+}
+
+/// The longest start delay plus particle life over the particle effects of `effect` ([`LevelParticles::settle_time`]).
+fn settle_time(effect: &Effect) -> f32 {
+    effect
+        .particle_effects
+        .iter()
+        .map(|p| p.member_8.max(0.0) + ss2_particles::effect::particle_max_life(p))
+        .filter(|t| t.is_finite())
+        .fold(0.0, f32::max)
 }
 
 #[cfg(test)]

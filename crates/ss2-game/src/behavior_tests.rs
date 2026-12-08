@@ -404,9 +404,8 @@ refused after ({}): {refused_after:?}",
     assert!(executable.contains_key("SBAMelee"));
     assert!(executable.contains_key("SBAAnimation"));
     assert!(executable.contains_key("SBAList"));
-    // Only the run-over and the leap are still refused (their own roadmap lines).
-    let still: Vec<&str> = refused_after.keys().map(String::as_str).collect();
-    assert_eq!(still, ["SBALeapOntoFoe", "SBARunOverFoe"]);
+    // No shipped class is refused any more.
+    assert!(refused_after.is_empty(), "{refused_after:?}");
 }
 
 /// Data-gated: Kleer's two states, as `ai.md` describes them.

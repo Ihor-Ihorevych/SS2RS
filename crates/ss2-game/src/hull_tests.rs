@@ -430,3 +430,64 @@ fn a_hull_scales_with_the_puppets_stretch() {
     assert_eq!(HULL.scaled(0.0), HULL);
     assert_eq!(HULL.scaled(f32::NAN), HULL);
 }
+
+#[test]
+fn a_flier_that_comes_down_on_a_player_does_not_sink_into_him() {
+    let mut crowd = Crowd::new();
+    crowd.add_player(Vec3::ZERO);
+    let me = Body {
+        feet: Vec3::new(0.0, 5.0, 0.0),
+        radius: 0.5,
+        bottom: -0.5,
+        top: 0.5,
+    };
+    let mut at = me.feet;
+    for _ in 0..100 {
+        let to = at - Vec3::Y * 0.2;
+        at = crowd.keep_flier_out(7, &Body { feet: at, ..me }, at, to);
+        let (flat, low) = (at.x.hypot(at.z), at.y + me.bottom);
+        let spacing = (me.radius + PLAYER_RADIUS) * CROWD_SPACING;
+        assert!(
+            flat >= spacing - 1e-3 || low >= PLAYER_HEIGHT - 1e-3,
+            "inside him at {at}"
+        );
+    }
+    // It slid off his head and came down beside him.
+    assert!(at.y < PLAYER_HEIGHT, "{at}");
+}
+
+#[test]
+fn a_flier_level_with_a_player_is_kept_out_of_him() {
+    let mut crowd = Crowd::new();
+    crowd.add_player(Vec3::ZERO);
+    let me = Body {
+        feet: Vec3::new(3.0, 1.0, 0.0),
+        radius: 0.5,
+        bottom: -0.5,
+        top: 0.5,
+    };
+    let mut at = me.feet;
+    for _ in 0..100 {
+        at = crowd.keep_flier_out(7, &Body { feet: at, ..me }, at, at - Vec3::X * 0.1);
+    }
+    let spacing = (me.radius + PLAYER_RADIUS) * CROWD_SPACING;
+    assert!(at.x.hypot(at.z) >= spacing - 1e-3, "{at}");
+}
+
+#[test]
+fn a_flier_resting_on_a_player_s_head_slides_off_it() {
+    let mut crowd = Crowd::new();
+    crowd.add_player(Vec3::ZERO);
+    let me = Body {
+        feet: Vec3::new(0.2, PLAYER_HEIGHT + 0.5, 0.0),
+        radius: 0.5,
+        bottom: -0.5,
+        top: 0.5,
+    };
+    let mut at = me.feet;
+    for _ in 0..100 {
+        at = crowd.keep_flier_out(7, &Body { feet: at, ..me }, at, at);
+    }
+    let spacing = (me.radius + PLAYER_RADIUS) * CROWD_SPACING;
+    assert!(at.x.hypot(at.z) >= spacing - 1e-3, "{at}");
+}
