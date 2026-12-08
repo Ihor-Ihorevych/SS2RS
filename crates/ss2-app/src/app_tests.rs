@@ -1490,6 +1490,8 @@ fn the_jungle_platform_is_shot_down_in_the_app_s_own_loop_and_its_weapon_taken()
     );
     a.start_level = Some("1_1_jungle".to_string());
     until_playing(&mut a);
+    // The jungle starts with the zap gun up (T09-202).
+    a.request_weapon_switch(SwitchRequest::Index(12));
     run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 240));
 
     let world = session(&a).gameplay();
@@ -1695,4 +1697,54 @@ fn the_jungle_platform_is_shot_down_in_the_app_s_own_loop_and_its_weapon_taken()
         panic!("not playing")
     };
     assert!(playing.weapons.as_ref().unwrap().owned().contains(effect));
+}
+
+/// T09-202: a level started on its own has its first chapter's gear, and one reached from the level
+/// before has it on top of what was carried.
+#[test]
+fn a_level_starts_with_its_chapters_gear_and_what_was_carried() {
+    use ss2_game::weapon_data::AmmoKind;
+
+    let dir = ss2_testkit::require_game_data!();
+    let game = crate::level_session::GameData::open(&dir).expect("the real install mounts");
+    let mut a = App::new(
+        Settings::for_platform(ss2_core::settings::PlatformClass::current()),
+        None,
+        None,
+        None,
+        Levels::new(Some(game)),
+    );
+    a.start_level = Some("1_2_approachingvillage".to_string());
+    until_playing(&mut a);
+    let held = |a: &App| match &a.phase {
+        Some(Phase::Playing(p)) => {
+            let w = p.weapons.as_ref().expect("an inventory");
+            (
+                w.owned().iter().collect::<Vec<_>>(),
+                w.current(),
+                w.ammo().count(AmmoKind::Shells),
+                w.ammo().count(AmmoKind::Rockets),
+                p.session.health(),
+            )
+        }
+        _ => panic!("not playing"),
+    };
+    assert_eq!(held(&a), (vec![0, 1, 2, 12], Some(2), 50, 0, 100.0));
+
+    // As the exit of the level before leaves it.
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("not playing")
+    };
+    playing.session.set_vitals(130.0, 0.0);
+    let weapons = playing.weapons.as_mut().expect("an inventory");
+    weapons.receive_weapon(6);
+    weapons.ammo_mut().add(AmmoKind::Rockets, 9);
+    a.pending_carry = Some(carry_from_playing(playing));
+    a.restart_level();
+    // The chapter's quarter of the cap counts for the carried launcher too: 12 rockets over 9.
+    assert_eq!(held(&a), (vec![0, 1, 2, 6, 12], Some(2), 50, 12, 130.0));
+
+    // "Restart Level" itself is the chapter's alone again.
+    a.restart_level();
+    assert_eq!(held(&a), (vec![0, 1, 2, 12], Some(2), 50, 0, 100.0));
 }

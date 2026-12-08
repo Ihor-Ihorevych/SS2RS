@@ -17,16 +17,17 @@ use ss2_audio::GameAudio;
 use ss2_core::input::NavInput;
 use ss2_core::settings::Settings;
 use ss2_game::campaign::PlayerCarry;
+use ss2_game::chapter_start;
 use ss2_game::debug_viz::{self, ImpactMarks};
 use ss2_game::entities::level_id_from_next_level_path;
 use ss2_game::play::{Mode, PlaySession};
 use ss2_game::projectile::ProjectileWorld;
 use ss2_game::rules::GameMode;
 use ss2_game::sniper_zoom::{self, SniperZoom};
-use ss2_game::weapon_data::{self, AmmoKind, WeaponDataCache};
+use ss2_game::weapon_data::WeaponDataCache;
 use ss2_game::weapon_state::WeaponEvent;
 use ss2_game::weapon_switch::{
-    AutoChangeWeapon, Hand, InventoryEvent, PlayerWeapons, SwitchRequest, starting_weapons,
+    AutoChangeWeapon, Hand, InventoryEvent, PlayerWeapons, SwitchRequest,
 };
 use ss2_physics::query::QueryWorld;
 use ss2_platform::clipboard::SystemClipboard;
@@ -287,65 +288,10 @@ fn hud_state_of(
     }
 }
 
-/// **T09-025b**: `playing`'s own state as a [`PlayerCarry`] (`docs/re/chapter-restore-players.md`
-/// §3.1's `CPlayerSave`, restated through the shape `ss2_game::campaign::carry` already has): a
-/// weapon's own index and an ammunition kind's own [`AmmoKind`] [`Debug`] name are this slice's
-/// keys — this crate has the concrete weapon/ammo types the campaign module itself does not
-/// (`docs/CAMPAIGN.md` "Not covered"), so round-tripping through plain text keys is how the two
-/// meet without `ss2-game` learning either type. `None` weapons (the procedural test room, or no
-/// game data) carries nothing but vitals.
+/// `playing`'s own state as a [`PlayerCarry`], for the level it is leaving to (T09-025b).
 fn carry_from_playing(playing: &Playing) -> PlayerCarry {
     let vitals = playing.session.vitals();
-    let mut weapons = std::collections::BTreeMap::new();
-    let mut ammo = std::collections::BTreeMap::new();
-    let mut preferred_weapon = None;
-    if let Some(w) = &playing.weapons {
-        for index in w.owned().iter() {
-            weapons.insert(index.to_string(), 1);
-        }
-        for kind in AmmoKind::ALL {
-            let count = w.ammo().count(kind);
-            if count > 0 {
-                ammo.insert(format!("{kind:?}"), count);
-            }
-        }
-        preferred_weapon = w.current().map(|i| i.to_string());
-    }
-    PlayerCarry {
-        health: vitals.health().round() as u32,
-        armor: vitals.armor().round() as u32,
-        preferred_weapon,
-        weapons,
-        ammo,
-        items: std::collections::BTreeMap::new(),
-    }
-}
-
-/// **T09-025b**: apply `carry`, already raised to the new level's own chapter start
-/// ([`PlayerCarry::merged_with_floor`], boot type `CBT_LEVEL_CHANGED` column A cell 2), onto a
-/// freshly entered `playing` — [`App::enter_play`] has already called
-/// [`PlaySession::respawn`]/built `playing.weapons` from the chapter/defaults by the time this
-/// runs, so every value here only ever raises what is already there, never lowers it.
-fn apply_carry(playing: &mut Playing, carry: &PlayerCarry) {
-    playing
-        .session
-        .raise_vitals_floor(carry.health as f32, carry.armor as f32);
-    let Some(weapons) = &mut playing.weapons else {
-        return;
-    };
-    for key in carry.weapons.keys() {
-        if let Ok(index) = key.parse::<u16>() {
-            weapons.receive_weapon(index);
-        }
-    }
-    for (key, &count) in &carry.ammo {
-        if let Some(kind) = AmmoKind::named(key) {
-            weapons
-                .ammo_mut()
-                .set_cap(kind, weapon_data::ammo_cap(kind));
-            weapons.ammo_mut().add(kind, count);
-        }
-    }
+    chapter_start::carry_of(playing.weapons.as_ref(), vitals.health(), vitals.armor())
 }
 
 struct App {
@@ -392,9 +338,9 @@ struct App {
     dynres: DynamicResolution,
     /// **T09-025b**: the outgoing level's carried-over player state
     /// ([`ss2_game::campaign::PlayerCarry`]), set by `App::advance` right before the
-    /// `Playing` phase it was read from is dropped for a `Loading` one, and applied by
-    /// [`App::enter_play`] once the next level's own `Playing` exists. `None` for every load that
-    /// is not a level change (a fresh pick, "Restart Level").
+    /// `Playing` phase it was read from is dropped for a `Loading` one, and merged with the next
+    /// level's chapter start by [`App::enter_play`]. `None` for every load that is not a level
+    /// change (a fresh pick, "Restart Level").
     pending_carry: Option<PlayerCarry>,
     /// `--debug-shots`: draw the debug marks of shots over the game ([`draw_shot_marks`]). Off by default.
     debug_shots: bool,
@@ -604,18 +550,6 @@ impl App {
         // Deathmatch sessions are not modeled yet, so this is always the single-player table
         // (`docs/re/weapon-pickups.md` section 2) — the saw, the zap gun and the Colt.
         let mut weapon_cache = WeaponDataCache::new(false);
-        let combo_weapons = self.combo_weapons;
-        let weapons = self.levels.vfs().map(|vfs| {
-            let mut weapons = PlayerWeapons::new(
-                starting_weapons(false),
-                AutoChangeWeapon::OnlyIfStronger,
-                viewmodel::DEFAULT_WEAPON,
-                &mut weapon_cache,
-                vfs,
-            );
-            weapons.set_combo_weapons(combo_weapons);
-            weapons
-        });
         // T09-039: no console exists yet to drive `r_debug gameplay` (`docs/DEBUG_DRAW.md`'s own
         // "not wired into ss2-app itself"), so this overlay is simply left on for the whole
         // session — the only way to see the feature at all until that console lands.
@@ -667,15 +601,43 @@ impl App {
                 tracing::info!(lengths, "sound entity lengths resolved");
             }
             // T09-025b: `PlaySession::new` already called `respawn()` once, before any
-            // `CChapterInfoEntity` existed to read from (`gameplay` was still empty) — so without
-            // this second call every level, not only one reached through a level change, would
-            // start the player at the module's own nominal/no-armour fallback instead of the
-            // level's actual chapter start (`docs/re/player-rules.md`: "a chapter sets the
-            // player's start inventory"). Harmless for a fresh pick or "Restart Level" (the
-            // fallback and the real chapter values only ever differ, never conflict); required
-            // for a level reached through the exit trigger, whose carried-over health/armour
-            // (`App::apply_carry`) must raise a *real* chapter value, not the fallback.
+            // `CChapterInfoEntity` existed to read from; this one reads the level's own.
             session.respawn();
+        }
+        // T09-202: the chapter the level starts at gives the weapons, ammunition, health, armour
+        // and held weapon, raised by what was carried from the level before. A level without one
+        // (the test room) has the default weapons and the Colt up.
+        let carried = self.pending_carry.take();
+        let chapter = session.gameplay().chapter_start();
+        let mut start = chapter
+            .cloned()
+            .unwrap_or_default()
+            .level_start(carried.as_ref());
+        if chapter.is_none() && start.preferred_weapon.is_none() {
+            start.preferred_weapon = Some(viewmodel::DEFAULT_WEAPON.to_string());
+        }
+        session.raise_vitals_floor(start.health as f32, start.armor as f32);
+        let combo_weapons = self.combo_weapons;
+        let weapons = self.levels.vfs().map(|vfs| {
+            let mut weapons = chapter_start::armed(
+                &start,
+                viewmodel::DEFAULT_WEAPON,
+                AutoChangeWeapon::OnlyIfStronger,
+                &mut weapon_cache,
+                vfs,
+            );
+            weapons.set_combo_weapons(combo_weapons);
+            weapons
+        });
+        if weapons.is_some() {
+            tracing::info!(
+                health = start.health,
+                armor = start.armor,
+                weapons = ?start.weapons.keys().collect::<Vec<_>>(),
+                ammo = ?start.ammo,
+                held = ?weapons.as_ref().and_then(PlayerWeapons::current),
+                "level start inventory"
+            );
         }
         // T06-024: the level's sound entities and the weapon's sounds, registered with the audio (the loads run in the background; a moment is
         // given them here so that the first sound of the level is not lost to a file still being read).
@@ -731,16 +693,6 @@ impl App {
             debris: Default::default(),
             debris_clock: 0.0,
         })));
-        // T09-025b: a level reached through the exit trigger carries over the player's state
-        // (`docs/re/chapter-restore-players.md` boot type `CBT_LEVEL_CHANGED`, column A cell 2 —
-        // health/armour the larger of the chapter's and what the player had; weapons/ammo kept).
-        // `None` for a fresh pick or "Restart Level" (`App::start_loading`/`App::restart_level`
-        // never set `pending_carry`).
-        if let Some(carry) = self.pending_carry.take()
-            && let Some(Phase::Playing(playing)) = &mut self.phase
-        {
-            apply_carry(playing, &carry);
-        }
         self.capture_cursor(true);
     }
 

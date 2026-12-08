@@ -76,6 +76,7 @@ use crate::ai::{
 use crate::ai_moments::{self, MomentEnv, MomentLog};
 use crate::behavior;
 use crate::brain::{self, PuppetBrain};
+use crate::chapter_start;
 use crate::damage::{self, DamageReceiver, Dealer};
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
 use crate::enemy_attacks::{self, AttackAction, EnemyAttackCounts, EnemyAttackProfile};
@@ -1250,28 +1251,6 @@ impl DamageTarget for PuppetRuntime {
 /// puppet with the multi-spawner flag (84) has no link.
 /// The quantities of an ammunition pack record's list, by `ai_aiAmmoIndex`.
 fn pack_amounts(record: &Record) -> [u32; items::AMMO_INDICES] {
-    fn add(value: &RecordValue, amounts: &mut [u32; items::AMMO_INDICES]) {
-        match value {
-            RecordValue::List(entries) => entries.iter().for_each(|e| add(e, amounts)),
-            RecordValue::Struct(members) => {
-                let number = |name: &str| {
-                    members.iter().find_map(|m| match &m.value {
-                        RecordValue::Int(v) if m.name == name => u32::try_from(*v).ok(),
-                        _ => None,
-                    })
-                };
-                match (number("ai_aiAmmoIndex"), number("ai_slQuantity")) {
-                    (Some(index), Some(quantity)) => {
-                        if let Some(slot) = amounts.get_mut(index as usize) {
-                            *slot += quantity;
-                        }
-                    }
-                    _ => members.iter().for_each(|m| add(&m.value, amounts)),
-                }
-            }
-            _ => {}
-        }
-    }
     let mut amounts = [0; items::AMMO_INDICES];
     // The entity's own copy, else the list of its property record.
     let list = [
@@ -1285,7 +1264,13 @@ fn pack_amounts(record: &Record) -> [u32; items::AMMO_INDICES] {
             .filter(|v| !matches!(v, RecordValue::Ref(_)))
     });
     if let Some(list) = list {
-        add(list, &mut amounts);
+        let mut entries = Vec::new();
+        chapter_start::ammo_entries(list, &mut entries);
+        for (index, quantity) in entries {
+            if let Some(slot) = amounts.get_mut(index) {
+                *slot += quantity;
+            }
+        }
     }
     amounts
 }

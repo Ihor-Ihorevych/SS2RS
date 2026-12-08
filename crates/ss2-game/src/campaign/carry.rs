@@ -137,17 +137,18 @@ impl PlayerCarry {
         Ok(())
     }
 
-    /// **Chosen** (`CarryFloor`): this state raised to `floor` where it is lower: health and armor are the larger of the two, each key of the
-    /// maps has the larger count, and the preferred weapon stays this player's when there is one, else it is the floor's.
+    /// `CarryFloor`: this state raised to `floor` where it is lower: health and armor are the larger of the two, each key of the
+    /// maps has the larger count. The preferred weapon is the floor's when it names one, else this player's
+    /// (`docs/re/chapter-restore-players.md` section 2.3: the chapter's preferred weapon is selected last).
     #[must_use]
     pub fn merged_with_floor(&self, floor: &Self) -> Self {
         Self {
             health: self.health.max(floor.health),
             armor: self.armor.max(floor.armor),
-            preferred_weapon: self
+            preferred_weapon: floor
                 .preferred_weapon
                 .clone()
-                .or_else(|| floor.preferred_weapon.clone()),
+                .or_else(|| self.preferred_weapon.clone()),
             weapons: raise(&self.weapons, &floor.weapons),
             ammo: raise(&self.ammo, &floor.ammo),
             items: raise(&self.items, &floor.items),

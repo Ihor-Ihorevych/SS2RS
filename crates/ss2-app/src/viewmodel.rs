@@ -21,9 +21,8 @@
 //! owned-weapon set, current weapon and switch machinery, driven from `crate::app`'s own input (number keys and
 //! the mouse wheel, `docs/DEV_TOOLS.md`-style app wiring, not a game rule) and stepped every frame — decides the
 //! index; this module only turns *that* index into a GPU upload. [`weapon_request`] is the original's default
-//! key bindings for weapon selection. [`DEFAULT_WEAPON`] is still the level's starting current weapon (the Colt,
-//! one of the three
-//! `docs/re/weapon-pickups.md` section 2 starting weapons).
+//! key bindings for weapon selection. The weapon a level starts with is its chapter's
+//! ([`ss2_game::chapter_start`]); [`DEFAULT_WEAPON`] (the Colt) only for a level without one.
 //!
 //! **The Fire animation** (T09-036, module docs: "if that is simple"): [`load_weapon_viewmodel`] also finds the
 //! first animation named "Fire..." (the same convention `ss2_game::weapon_data`'s own recoil-animation fallback
@@ -68,7 +67,7 @@ use ss2_world::scene::{AnimationPlayer, PlayMode, SkinnedModelData};
 use crate::level_session::{alpha_cutoff, shade_look};
 use crate::muzzle::{ShotSlot, ViewModelSlots, WeaponShots};
 
-/// The weapon a fresh level shows (module docs: a fixed, simplified choice): the Colt, one of the three default
+/// The weapon of a level without a chapter (the test room): the Colt, one of the three default
 /// weapons (`docs/re/weapon-pickups.md` section 2: circular saw, zap gun, Colt) and the only one of the three
 /// that is a plain, one-handed, never-charging model.
 pub(crate) const DEFAULT_WEAPON: u16 = 12;
