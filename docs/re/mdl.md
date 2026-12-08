@@ -102,19 +102,33 @@ Counted over all LODs of all mesh instances (8,019 surfaces), 456 surfaces have 
 
 ## Bone palettes in models
 
-Skinned surfaces use the per-surface palette of `bmf.md`. In models with an **embedded skeleton** the palette resolves as follows (1,318 surfaces with a palette):
+Each entry in a [surface bone palette](bmf.md) is a file-local `IDENT`. Read its text from the
+`IDNT` table of the file that contains the mesh, then look up that exact name in the skeleton.
+Animation tracks use the same lookup (see `ans.md`, "Target ids"). The loader was corrected
+to use names in [PR #1122](https://github.com/Ihor-Ihorevych/SS2RS/pull/1122).
 
-| Palette entries | Surfaces |
-|---|---|
-| all are bone ids of skeleton LOD 0 | 1,044 |
-| all are bone ids of some skeleton LOD | 24 |
-| contain ids that are **no bone of the skeleton** | 250 |
+An external `.bmf` carries its own table. For `Primitive.bmf`, `SciFiSoldier.bmf` and
+`Male_Ingame.bmf`, every weight finds its bone by name. About a thousand of the Primitive's
+weights have no matching bone when read as raw ids, and the rest select a different bone.
+See the [standalone mesh census](skl.md#relation-to-meshes) for the same-folder comparison.
 
-A further 424 palette surfaces belong to models without an embedded skeleton (external or no skeleton). 36 skinned surfaces have an **empty** palette. So palette entries are 1-based bone ids in most cases, but 250 surfaces use ids beyond the skeleton (for example palette `{1, 6}` with a one-bone skeleton in `refrigerator.mdl`); what they address (destruction or mechanism parts?) is **open** (T01-057). The model's own skeleton thus explains 1,068 of 1,318 palettes.
+An embedded mesh and skeleton share the model's identifier table. T01-431 reran
+`tools/re/mdl_verify.py` over the Steam retail archives, comparing names and raw ids
+independently. Of 1,318 embedded-mesh surfaces with a palette and an embedded skeleton:
 
-**Palette entries are file-local `IDENT`s** (answered when the loader was corrected in PR #1122, and confirmed on the data). A palette entry names its bone through the identifier table of the file the mesh was read from, like an animation track's target (`ans.md`, "Target ids"). The entry's text is the bone's name. Inside a model, a bone's id in the embedded skeleton is also the `IDENT` of its name, so for an embedded mesh the two readings ("bone id" and "name through the model's identifiers") give the same bone. A recount by name gives exactly the table above: 1,044, 24 and 250. The 250 surfaces whose entries name no bone stay **open**.
+| Name lookup result | Surfaces |
+|---|---:|
+| Every name belongs to LOD 0 | 1,044 |
+| Every name occurs in the union of the skeleton's LODs, with at least one absent from LOD 0 | 24 |
+| At least one valid identifier names no bone in any LOD | 250 |
+| At least one identifier is invalid or empty | 0 |
 
-An **external `.bmf`** has its own identifier table, numbered alphabetically (`Chest`, `Head`, `Head_Jaw`, `L_Foot`, ...). Its palette entries are not bone ids of the model's skeleton. They must be looked up by name: take the entry's text in the `.bmf`, then find the bone of that name in the skeleton. For `Primitive.bmf`, `SciFiSoldier.bmf` and `Male_Ingame.bmf`, every weight finds its bone this way. Read as bone ids, about a thousand of the Primitive's weights name no bone, and the rest name the wrong one. This also explains the constant shifts of 1 to 3 that `skl.md` found for standalone `.bmf`/`.skl` pairs: the two files number the same names differently.
+The 1,068 full matches (81.0%) are the same count as for raw ids because the two structures
+share the table. Name resolution also confirms that the 250 misses are real within these
+embedded skeletons. For example, palette `{1, 6}` in `refrigerator.mdl` has a name missing
+from its one-bone skeleton. The role of those unmatched names remains open. A further
+424 embedded-mesh palette surfaces belong to models with no embedded skeleton. Across
+all embedded meshes, 36 skinned surfaces have an empty palette.
 
 ## External references (`RFIL` entries of all models)
 
@@ -129,7 +143,7 @@ An **external `.bmf`** has its own identifier table, numbered alphabetically (`C
 1. Require `CResourceFile` (object 0) and exactly one `CModelConfiguration` with `CResource.1 = 1`; ignore helper configurations (`CResource.1 = −1`).
 2. For every reference: null, external (in `EXOB`; the path is in `RFIL`) or an object in the main section; an unknown id is an error.
 3. Apply the mesh and skeleton invariants of `bmf.md` / `skl.md` to embedded objects.
-4. Bone lookups: ids from the palette or from a child's `.2` may not exist in the skeleton: treat them as "no bone" rather than indexing out of range.
+4. For bone lookups, resolve identifiers from the palette or from a child's `.2` in their source file. If the skeleton has no bone of that name, the lookup yields "no bone".
 5. Cap every count by the bytes remaining; models reach 3 MB.
 
 ## Test vector

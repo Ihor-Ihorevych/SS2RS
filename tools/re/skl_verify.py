@@ -8,6 +8,7 @@ Usage: python -I tools/re/skl_verify.py [DATA_DIR]      (DATA_DIR defaults to $S
 import collections, math, os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bmf_verify import palette_names  # noqa: E402
 from ctse_values import Obj, TreeDec, merged_files, parse  # noqa: E402
 
 
@@ -56,10 +57,12 @@ def palette_pairing(install):
     Heuristic pairing: only meshes and skeletons whose path contains `/sources/` are paired.
     """
     skeletons = {}
+    bone_names = {}
     for name, d in merged_files(install, ".skl").items():
         r = parse(d); objs, _ = TreeDec(d, r).objects()
         sk = next(o for o in objs.values() if isinstance(o, Obj) and o.type == "CSkeleton")
         skeletons[name] = {g(b, "SkeletonBone.1") for b in g(g(sk, "CSkeleton.1")[0], "CSkeletonLOD.2")}
+        bone_names[name] = palette_names(r["idnt"], skeletons[name]) - {None}
     folder = lambda n: n[:n.find("/sources/")] if "/sources/" in n else None
     result = collections.Counter()
     for name, d in sorted(merged_files(install, ".bmf").items()):
@@ -78,6 +81,19 @@ def palette_pairing(install):
         result["skinned meshes paired"] += 1
         result["palette = skeleton ids" if 0 in shifts else
                f"palette - {shifts[0]} = skeleton ids" if shifts else "no shift in -6..9 fits"] += 1
+        names = palette_names(r["idnt"], palette)
+        if None in names:
+            result["palettes with an invalid or empty identifier"] += 1
+        matches = sum(names <= bone_names[mate] for mate in mates)
+        candidate_count = "2+" if matches >= 2 else str(matches)
+        result[f"candidates matching every LOD 0 name: {candidate_count}"] += 1
+        if not matches:
+            best_coverage = max(len(names & bone_names[mate]) for mate in mates)
+            result["partial name match" if best_coverage else "no shared names"] += 1
+            print("mesh without a complete same-folder LOD 0 name match:", name)
+            for mate in mates:
+                missing = sorted(str(bone) for bone in names - bone_names[mate])
+                print(f"  {mate}: missing {missing}")
     return result
 
 

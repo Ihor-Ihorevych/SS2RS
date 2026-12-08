@@ -7,6 +7,31 @@ Design: [`../superpowers/specs/2026-11-21-ss2rs-design.md`](../superpowers/specs
 > *hypotheses from file names and tiny header peeks* until a spec in `docs/re/` confirms them.
 > Task lists will grow as the RE track (T01) produces specs. Sizes are rough.
 
+## Current focus (updated 2026-12-08)
+
+**Polish `1_1_jungle` and `1_2_ApproachingVillage`**, fixing what the owner reports from live play first. Work
+follows the behaviour port rules in [`AGENTS.md`](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/AGENTS.md) §0:
+no spec step, no long in-game tests, at most two agents at once. The milestones below are unchanged.
+
+**Delivered for these levels, mostly not yet confirmed by play:** weapons (keys, dual pistols, charged zap gun,
+hand model, level-start gear); enemies (movement, hit and death animation, walk speed, leap and charge, flight,
+player and characters block each other); scripted events (dropships, end door, secret teleporter, bombing);
+breakable scenery with debris; world, enemy, player and engine sounds; grass, ground, water, bloom, foliage
+light, animated materials and refraction.
+
+**Waiting for the owner**
+
+- The ZumZum boss fight (`T09-020b`, PR #1213) is not merged until it has been played. Before merging,
+  renumber its `T09-203` line, which `main` has since used.
+- `T07-060` and `T09-164` (mover clip events; they block `1_6`, `2_4`, `3_3`, `5_4`, `5_6`) are on hold.
+- Helicopters were reported too big; their size matches the data, so a picture of the original is needed.
+
+**Known gaps in these two levels:** hand grenades (`T09-206`), the rhino's charge (`T09-207`), water to wade or
+swim in (`T07-018`, `T09-098`), gear on respawn (`T09-203`), destruction leftovers (`T09-201`), two-weapon
+leftovers (`T09-192`), the radial weapon menu (`T09-186`), material passes and second UV maps (`T04-071`,
+`T04-072`), refraction and lightmap leftovers (`T04-079` to `T04-081`), remaining sounds (`T06-035`, `T06-036`).
+Enemies blocked in a crowd still run in place at times.
+
 ## 1. Tracks (one file each → fewer merge conflicts)
 
 | Track | File | Scope | Main crates |
@@ -49,10 +74,10 @@ Design: [`../superpowers/specs/2026-11-21-ss2rs-design.md`](../superpowers/specs
    internals only through a PR it owns approves. Cross-crate changes = RFC first.
 2. **Contracts before code.** Public traits/APIs between crates are defined in T00-014…T00-018 and
    frozen as `v0` stubs. Consumers code against stubs/mocks; they never wait for the real thing.
-3. **Spec → implement → verify.** RE people write specs (`docs/re/<topic>.md` with byte layouts,
-   invariants, confidence, test vectors). Implementers write Rust *from the spec*, never from
-   decompiler output. A spec marked `confidence: low` needs a second reviewer.
-4. **Clean-room discipline** (T00-005): no copying of SS1 or decompiled code; no proprietary files
+3. **Behaviour first.** Specs (`docs/re/<topic>.md` with byte layouts, invariants, confidence, test
+   vectors) are the first source where they exist, but an implementation task no longer waits for one:
+   see `CLEANROOM.md`, "Behaviour port". A spec marked `confidence: low` needs a second reviewer.
+4. **Our own code** (T00-005): no copying or translating of SS1 or decompiled code; no proprietary files
    in git; contributors declare provenance in PR template; DCO sign-off.
 5. **Data-gated tests**: tests needing game data use `ss2_testkit::require_game_data!()`
    (`SS2_DATA_DIR`) and skip when absent. Everything else must run on plain CI with
