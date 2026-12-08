@@ -299,6 +299,30 @@ fn carry_from_playing(playing: &Playing) -> PlayerCarry {
     chapter_start::carry_of(playing.weapons.as_ref(), vitals.health(), vitals.armor())
 }
 
+/// T09-203: after a death or a continue the current chapter gives the weapons and ammunition anew.
+fn reboot_player(playing: &mut Playing, vfs: Option<&dyn ss2_vfs::Vfs>, combo_weapons: bool) {
+    let Some(boot) = playing.session.take_boot() else {
+        return;
+    };
+    let before = carry_from_playing(playing);
+    let (Some(vfs), Some(start)) = (vfs, playing.session.boot_inventory(boot, &before)) else {
+        return;
+    };
+    if playing.weapons.is_none() {
+        return;
+    }
+    let mut weapons = chapter_start::armed(
+        &start,
+        viewmodel::DEFAULT_WEAPON,
+        AutoChangeWeapon::OnlyIfStronger,
+        &mut playing.weapon_cache,
+        vfs,
+    );
+    weapons.set_combo_weapons(combo_weapons);
+    tracing::info!(?boot, ammo = ?start.ammo, "the chapter's inventory after a death");
+    playing.weapons = Some(weapons);
+}
+
 struct App {
     state: AppState,
     menu: Menu,
@@ -791,6 +815,7 @@ impl App {
             return;
         };
         playing.session.continue_after_game_over();
+        reboot_player(playing, self.levels.vfs(), self.combo_weapons);
         if self.is_playing() {
             self.capture_cursor(true);
         }
@@ -1102,6 +1127,7 @@ impl App {
                     }
                 }
                 // T10-003: the hits the player took, as the edge of the screen they came from.
+                reboot_player(playing, self.levels.vfs(), self.combo_weapons);
                 let hits = playing.session.take_player_hits();
                 if !hits.is_empty() {
                     let camera = playing.session.camera();

@@ -739,6 +739,11 @@ fn death_from_an_enemy_attack_respawns_with_the_chapters_start_values() {
         "a cosmetic 'you died' state starts right away"
     );
     assert_eq!(s.feet(), start, "put back at the level's own start point");
+    assert_eq!(
+        s.take_boot(),
+        Some(crate::chapter_start::PlayerBoot::Respawn)
+    );
+    assert_eq!(s.take_boot(), None, "taken once");
 }
 
 /// T09-002: with only one life, a fatal hit is a game over, not a respawn — the player stays dead
@@ -788,7 +793,12 @@ fn running_out_of_lives_is_a_game_over_not_a_respawn_and_continuing_recovers() {
     assert!(s.game_over());
     assert_eq!(s.feet(), died_at);
 
+    assert_eq!(s.take_boot(), None, "no boot while the game is over");
     s.continue_after_game_over();
+    assert_eq!(
+        s.take_boot(),
+        Some(crate::chapter_start::PlayerBoot::Continue)
+    );
     assert!(!s.game_over());
     assert_eq!(
         s.game_mode().lives_left(),

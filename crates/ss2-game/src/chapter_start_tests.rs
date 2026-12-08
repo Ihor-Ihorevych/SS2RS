@@ -134,6 +134,45 @@ fn a_chapter_that_loses_weapons_drops_them_but_not_their_ammunition() {
 }
 
 #[test]
+fn a_death_gives_the_chapters_ammunition_for_the_weapons_held() {
+    // Held: the default three and the double shotgun (3) in hand, with too much ammunition and
+    // a Serious Bomb. The chapter adds the minigun (5), which a death does not give.
+    let mut before = chapter(1 << 3, 1.0).level_start(None);
+    before.ammo.insert("SeriousBombs".into(), 1);
+    before.preferred_weapon = Some("3".into());
+    let now = ChapterStart {
+        health: 100,
+        armor: 25,
+        preferred_weapon: Some(5),
+        ..chapter(1 << 5, 0.5)
+    };
+    let after = now.reboot(PlayerBoot::Respawn, &before, 1 << 6);
+    assert_eq!((after.health, after.armor), (100, 25));
+    assert_eq!(keys(&after), keys(&before));
+    assert_eq!(after.preferred_weapon.as_deref(), Some("3"));
+    let shells = ammo_cap(AmmoKind::Shells) / 2;
+    assert_eq!(ammo_in(&after, AmmoKind::Shells), shells);
+    assert_eq!(ammo_in(&after, AmmoKind::SeriousBombs), 0);
+}
+
+#[test]
+fn a_continue_adds_the_chapters_weapons_and_the_earlier_ones() {
+    let before = chapter(1 << 3, 1.0).level_start(None);
+    let now = ChapterStart {
+        preferred_weapon: Some(5),
+        ..chapter(1 << 5, 0.5)
+    };
+    let after = now.reboot(PlayerBoot::Continue, &before, 1 << 6);
+    let mut want = keys(&before);
+    want.extend([5, 6]);
+    want.sort_unstable();
+    assert_eq!(keys(&after), want);
+    assert_eq!(after.preferred_weapon.as_deref(), Some("5"));
+    let rockets = ammo_cap(AmmoKind::Rockets) / 2;
+    assert_eq!(ammo_in(&after, AmmoKind::Rockets), rockets);
+}
+
+#[test]
 fn without_a_preferred_weapon_the_first_favourite_that_can_fire_is_held() {
     // Only the default weapons: the zap gun comes before the Colt.
     assert_eq!(weapon_in_hand(&chapter(0, 0.0).level_start(None)), Some(1));
