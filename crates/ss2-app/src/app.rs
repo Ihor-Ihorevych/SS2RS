@@ -1498,6 +1498,9 @@ impl App {
                                 );
                             match renderer.set_skinned(draws) {
                                 Ok(()) => {
+                                    if let Some(world) = playing.world.as_mut() {
+                                        world.movers.resent();
+                                    }
                                     tracing::info!(
                                         total = puppet_report.total,
                                         resolved = puppet_report.resolved,

@@ -524,6 +524,11 @@ impl ActionRunner {
         std::mem::take(&mut self.effects)
     }
 
+    /// Say a sound a level script asked for (`PlaySchemeSound`), with the behaviours' own.
+    pub fn say(&mut self, request: SoundRequest) {
+        self.sounds.push(request);
+    }
+
     /// The sounds said since the last call.
     pub fn take_sounds(&mut self) -> Vec<SoundRequest> {
         std::mem::take(&mut self.sounds)
