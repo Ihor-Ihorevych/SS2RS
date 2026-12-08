@@ -6097,3 +6097,47 @@ fn damage_is_forgotten_a_quarter_second_after_the_last_hit() {
     hit_of(&mut world, id, 60.0, kind);
     assert_eq!(world.puppet(id).unwrap().accumulated_damage, 120);
 }
+
+#[test]
+fn a_bigger_puppet_plays_its_run_slower() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(7, 150, 200, 40, 50)]);
+    let id = report.entities[0].1.unwrap();
+    let puppet = world.puppets.get_mut(&id).unwrap();
+    puppet.params_path = Some("p.ep".into());
+    puppet.stretch = 1.5;
+    puppet.body = Some(crate::puppet_body::PuppetBody {
+        stretch: 2.0,
+        view_origin: Vec3::Y,
+        shoot_target: Vec3::Y,
+        max_health: None,
+    });
+    let run = crate::model_clips::ModelClips::with_clips([("Run".to_string(), 1.0)])
+        .with_moving_schemes(vec![ss2_format_mat::MovingAnimationScheme {
+            animations: vec![ss2_format_mat::MovingAnimation {
+                animation: "Run".into(),
+                term: false,
+                nominal: 6.0,
+                reverse: false,
+                pose: moving_anim::pose::STAND,
+                direction: ss2_format_mat::MOVING_ANY,
+                speed: ss2_format_mat::MOVING_ANY,
+                tools: Vec::new(),
+                readiness: ss2_format_mat::MOVING_ANY,
+                shield: -1,
+                emotion: ss2_format_mat::MOVING_ANY,
+            }],
+            transitions: Vec::new(),
+            base: ss2_format_mat::SchemeRef::None,
+        }]);
+    let clips = BTreeMap::from([("p.ep".to_string(), (Arc::new(run), 0.0))]);
+    let movement = Movement {
+        speed: 6.0,
+        relative: 0.0,
+        turn_rate: 0.0,
+    };
+    animate_movement(puppet, &clips, movement, 0.1);
+    // The clip's own speed, over a body three times the model's size.
+    let rate = puppet.locomotion.playing().unwrap().rate;
+    assert!((rate - 1.0 / 3.0).abs() < 1e-4, "{rate}");
+}
