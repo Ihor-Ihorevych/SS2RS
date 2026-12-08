@@ -269,7 +269,11 @@ code 0x51 and filter code 0xcb. On the checked Direct3D build those map to clamp
 minification and magnification, with mip filtering off.
 `Shaders.dll` SHA-256 `de7652d61f5af2ec8b218b902d09820b3ef76c1d796f23d66a31ea35374fd642`.
 `GfxD3D.dll` SHA-256 `88749b79be36f0c0dccb623c4f1712685b5af603b451e25ed3c5029bedcdf3ed`.
-The close-up game comparison in `2_6_BossArena` remains open.
+An offscreen Direct3D 9 check used the 300×128 source rectangle above, with green on its left
+half, blue on its right half and red beyond the rectangle. At (0.25, 0.5) the scratch sample
+was green (ARGB `ff25bc91`). At (1.1, 0.5) it was blue (`ff3055e0`), while the equivalent
+unclamped location in the full frame was red (`ffa02010`). This checks the crop and sampler
+with synthetic colors. The close-up game comparison in `2_6_BossArena` remains open.
 
 Graph classes seen: `CSineGraph`, `CStepUpGraph`, `CStepDownGraph`, `CStepGraph`, `CLinearGraph`, `CValueGraph`, `CRandomGraph`. Base members: `CGraph.7` stretch Y (the result's factor), `.8` stretch X (the phase is divided by it), `.10` a change counter. A control point is `CControlPoint.3` → a `Vector2f` (x, y). The classes' own members: `CLinearGraph.1` a frequency, `.2` the points; `CSineGraph`, `CStepUpGraph`, `CStepDownGraph` `.1` two points; `CStepGraph` `.1` two points, `.2` the step count; `CRandomGraph` `.3` a seed, `.4` two points; `CValueGraph` `.1` one point.
 
