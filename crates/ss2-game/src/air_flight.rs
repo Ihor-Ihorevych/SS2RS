@@ -20,8 +20,8 @@
 //!
 //! **Stand-ins, labelled:** no acceleration or deceleration of the flight (the speed is the
 //! nominal one at once); no flight model of aircraft (a plane can hover and turn on the spot like
-//! any flier); the air-attack mover (`CMCAirAttack`, the straight passes of the flying enemies'
-//! shooting processes) is not there; the level's solid geometry does not stop a flier (as
+//! any flier; the straight passes of the flying enemies' shooting processes are
+//! [`crate::air_pass`]'s); the level's solid geometry does not stop a flier (as
 //! before); fliers pass through each other and the walking characters; a flier that comes down on
 //! a player slides off his head instead of the original's physics pushing it. Flying bosses are
 //! PR #1213's (T09-020b), which moves them with the same altitude rule plus acceleration.

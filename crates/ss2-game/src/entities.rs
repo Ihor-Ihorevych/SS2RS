@@ -4578,6 +4578,18 @@ impl GameplayWorld {
                     .and_then(Vec3::try_normalize),
                 nominal_speed: nominal,
                 melee_busy: profile.attack_cooldown,
+                position: puppet.position,
+                foe_point: target.map(|t| foe_floor(t, &player_feet)),
+                airborne: puppet.ground.is_falling(),
+                // T09-089, **stand-in** for the hull contact: the two bodies' circles meet and
+                // overlap in height.
+                foe_touching: foe_position.is_some_and(|p| {
+                    let feet = foe_floor(p, &player_feet);
+                    let apart =
+                        Vec3::new(feet.x - puppet.position.x, 0.0, feet.z - puppet.position.z);
+                    apart.length() <= puppet.hull.radius + crate::hull::PLAYER_RADIUS + 0.1
+                        && (feet.y - puppet.position.y).abs() < crate::hull::PLAYER_HEIGHT
+                }),
             };
             // T09-079: the brain's event moments (boot, state change, the foe's death, a new foe,
             // the hits) are raised before this tick's band lookup, so what they start (a state
@@ -4735,7 +4747,10 @@ impl GameplayWorld {
                 destination: target,
                 horizontal_distance,
                 speed: nominal,
-                forced: matches!(action_tick.movement, action_run::Movement::Forced(_)),
+                forced: matches!(
+                    action_tick.movement,
+                    action_run::Movement::Forced(_) | action_run::Movement::Fly(_)
+                ),
                 line_clear: &|a, b| clear_line(physics, a, b, own_collider),
             });
             macro_events.extend(
@@ -5085,7 +5100,14 @@ impl GameplayWorld {
             let new_position = match action_tick.movement {
                 action_run::Movement::Free | action_run::Movement::Forced(_) => new_position,
                 action_run::Movement::Halt => puppet.position,
-                action_run::Movement::Step { by, .. } => puppet.position + by,
+                action_run::Movement::Step { by, .. } | action_run::Movement::Leap { by, .. } => {
+                    puppet.position + by
+                }
+                action_run::Movement::Fly(goal) => {
+                    let way =
+                        Vec3::new(goal.x - puppet.position.x, 0.0, goal.z - puppet.position.z);
+                    puppet.position + way.clamp_length_max(engagement.chase_speed * dt)
+                }
             };
             // T09-097: the body turns (`crate::facing`), and a puppet that is not facing its way
             // does not walk.
@@ -5110,6 +5132,14 @@ impl GameplayWorld {
                             Vec3::new(by.x, 0.0, by.z).length() / dt > facing::MIN_WANTED_SPEED
                         }),
                         look_ahead,
+                    ),
+                    action_run::Movement::Leap { by, .. } => {
+                        (Vec3::new(by.x, 0.0, by.z).try_normalize(), true)
+                    }
+                    action_run::Movement::Fly(goal) => (
+                        Vec3::new(goal.x - puppet.position.x, 0.0, goal.z - puppet.position.z)
+                            .try_normalize(),
+                        true,
                     ),
                 };
                 let walk = walk.filter(|_| {
@@ -5148,7 +5178,12 @@ impl GameplayWorld {
                     },
                 });
                 turned = result.turned;
-                if walk.is_some() && !result.thrust {
+                // A body in the air and a flier on its pass go on while they turn.
+                let committed = matches!(
+                    action_tick.movement,
+                    action_run::Movement::Leap { .. } | action_run::Movement::Fly(_)
+                );
+                if walk.is_some() && !result.thrust && !committed {
                     new_position = puppet.position;
                     thrust = false;
                 }
@@ -5186,7 +5221,11 @@ impl GameplayWorld {
                 };
                 let key = puppet.entity.to_u64();
                 let wanted = new_position - from;
-                let steered = if free {
+                let leaping = matches!(action_tick.movement, action_run::Movement::Leap { .. });
+                if let action_run::Movement::Leap { up: Some(up), .. } = action_tick.movement {
+                    puppet.ground.leap(from, up);
+                }
+                let steered = if free || leaping {
                     wanted
                 } else {
                     let crowd = &crowd;
@@ -5261,8 +5300,14 @@ impl GameplayWorld {
                 let steered = thrust
                     && matches!(
                         action_tick.movement,
-                        action_run::Movement::Free | action_run::Movement::Forced(_)
+                        action_run::Movement::Free
+                            | action_run::Movement::Forced(_)
+                            | action_run::Movement::Fly(_)
                     );
+                let pass = match action_tick.movement {
+                    action_run::Movement::Fly(goal) => Some(goal),
+                    _ => None,
+                };
                 let new_position = if puppet.medium() == Medium::Air {
                     let from = puppet.position;
                     let altitude = target.zip(puppet.brain.as_ref()).and_then(|(foe, brain)| {
@@ -5279,7 +5324,7 @@ impl GameplayWorld {
                     let flight = crate::air_flight::Flight {
                         from,
                         step: new_position - from,
-                        marker: steering.movement_goal_override,
+                        marker: pass.or(steering.movement_goal_override),
                         foe: target,
                         towards_foe: steering.mover == crate::movers::MoverKind::TowardsFoe,
                         altitude,

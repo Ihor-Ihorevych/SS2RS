@@ -1,0 +1,119 @@
+use super::*;
+
+/// A fixed draw.
+struct Half;
+
+impl UnitRng for Half {
+    fn next_unit(&mut self) -> f32 {
+        0.5
+    }
+}
+
+/// A foe `distance` metres ahead (-Z) of a puppet at the origin that faces it.
+fn ctx(distance: f32) -> ExecContext {
+    ExecContext {
+        forward: Vec3::NEG_Z,
+        foe_direction: Some(Vec3::NEG_Z),
+        foe_point: Some(Vec3::new(0.0, 0.0, -distance)),
+        horizontal_distance: Some(distance),
+        foe_angle_deg: Some(0.0),
+        foe_visible: true,
+        nominal_speed: 4.0,
+        ..ExecContext::default()
+    }
+}
+
+const DT: f32 = 0.1;
+
+fn leap() -> LeapRecord {
+    LeapRecord {
+        animation: "empty".to_string(),
+        forward: 1.5,
+        up: 0.5,
+        damage: 20.0,
+        damage_type: DamageType::Punch,
+        kick_impulse: 1500.0,
+        launch_heading: 0.0,
+        launch_pitch: 20.0,
+        run_away: 0.5,
+        wait_after: 0.0,
+    }
+}
+
+#[test]
+fn a_leap_jumps_by_the_records_tempo_hits_once_and_runs_on_when_it_missed() {
+    let mut at = ctx(6.0);
+    let mut run = LeapRun::start(&leap(), &at).unwrap();
+    let first = run.advance(DT, &at, None, &mut Half);
+    let Movement::Leap { by, up: Some(up) } = first.movement else {
+        panic!("{first:?}");
+    };
+    // 1.5 x 4 m/s forward, 0.5 x 4 m/s up.
+    assert!((by.z + 0.6).abs() < 1e-5 && (up - 2.0).abs() < 1e-5);
+    at.airborne = true;
+    at.foe_touching = true;
+    assert_eq!(run.advance(DT, &at, None, &mut Half).fires.len(), 1);
+    assert!(run.advance(DT, &at, None, &mut Half).fires.is_empty());
+
+    // A miss: on landing it runs on forward, then the behaviour ends.
+    let mut at = ctx(6.0);
+    let mut run = LeapRun::start(&leap(), &at).unwrap();
+    let mut ran = 0.0;
+    let mut ended = false;
+    for tick in 0..60 {
+        at.airborne = tick < 8;
+        let step = run.advance(DT, &at, None, &mut Half);
+        if let Movement::Step { by, .. } = step.movement {
+            ran -= by.z;
+        }
+        if step.done {
+            ended = true;
+            break;
+        }
+    }
+    // 0.5 s at 4 m/s (a tick more or less).
+    assert!(ended && (1.5..2.5).contains(&ran), "{ran}");
+}
+
+#[test]
+fn a_run_over_approaches_fast_then_runs_on_for_its_time_and_kicks_once() {
+    let record = RunOverRecord {
+        speed: 2.0,
+        time_min: 0.5,
+        time_max: 0.5,
+        run_through: 3.25,
+        kick_distance: 3.0,
+        post_wait: 0.2,
+        kick: MeleeSwing {
+            animation: "Kick".to_string(),
+            blasts: Vec::new(),
+        },
+    };
+    let mut at = ctx(10.0);
+    at.melee_busy = 0.1;
+    let mut run = RunOverRun::start(&record, 1, &at, &mut Half).unwrap();
+    assert!(!run.charging());
+    run.advance(DT, &at, None, &mut Half);
+    let step = run.advance(DT, &at, None, &mut Half);
+    let Movement::Step { by, .. } = step.movement else {
+        panic!("{step:?}");
+    };
+    assert!((by.z + 0.8).abs() < 1e-5, "twice the 4 m/s: {by}");
+    assert!(run.charging());
+    // Close enough: it runs on, kicks, waits and ends.
+    at.horizontal_distance = Some(2.0);
+    at.foe_distance = Some(0.0);
+    let mut hits = 0;
+    let mut ticks = 0;
+    loop {
+        let step = run.advance(DT, &at, None, &mut Half);
+        hits += step.fires.len();
+        ticks += 1;
+        assert!(ticks < 30);
+        if step.done {
+            break;
+        }
+    }
+    assert_eq!(hits, 1);
+    assert!(ticks >= 8, "{ticks}");
+}

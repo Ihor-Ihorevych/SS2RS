@@ -530,11 +530,12 @@ fn graph(g: &Graph) -> Result<ValueGraph, String> {
 
 /// The mover a `.cb` or `.ep` mover record stands for as the movement catalogue's kind
 /// (`puppet_rnd` draws the circling direction); the classes this crate has no steering for
-/// (`CMCAirAttack`, the marker movers) walk straight at the foe.
+/// (the marker movers) walk straight at the foe.
 #[must_use]
 pub fn mover_kind_of(mover: &Mover, puppet_rnd: f32) -> MoverKind {
     match &mover.kind {
-        CbMover::TowardsFoe | CbMover::Other => MoverKind::TowardsFoe,
+        // An air attack is flown by `crate::air_pass`; this is its kind for everything else.
+        CbMover::TowardsFoe | CbMover::AirAttack { .. } | CbMover::Other => MoverKind::TowardsFoe,
         CbMover::DontMove | CbMover::Dummy => MoverKind::DontMove,
         CbMover::AwayFromFoe => MoverKind::AwayFromFoe,
         CbMover::CircleAroundFoe {
