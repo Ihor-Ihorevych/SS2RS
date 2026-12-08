@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- Characters whose animation a level script plays can be heard (the neanderthals banging at the village wall in the second level), and a swing a script orders now hurts what it reaches when the character has someone to fight (T09-198).
 - The beam gun works: a continuous beam that burns through up to four things, spends plasma, sparks where it hits and can be heard (the beam itself is not drawn yet) (T09-015h).
 - The circular saw works: it spins up, cuts what is in front of you while you hold the trigger (up close it cuts three times as hard), shakes the view, and its engine and cutting can be heard (T09-015g).
 - Enemies are drawn at their real size (a bull soldier twice a man's, a Kleer three quarters of it, the

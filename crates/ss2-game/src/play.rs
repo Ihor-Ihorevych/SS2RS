@@ -1057,15 +1057,7 @@ impl PlaySession {
                 let direction = (rotation * blow.kick_direction_local())
                     .try_normalize()
                     .unwrap_or(away);
-                self.walker.velocity +=
-                    direction * blow.kick_impulse * crate::damage::KNOCKBACK_METRES_PER_IMPULSE;
-                self.apply_damage_to_player(Damage {
-                    amount: damage.trunc(),
-                    damage_type: blow.damage_type,
-                    dealer: Dealer::Puppet(owner),
-                    direction,
-                    point: eye,
-                });
+                self.blow_hits_player(owner, damage, &blow, direction);
             }
             _ => self.apply_damage_to_player(Damage {
                 amount: damage,
@@ -1306,6 +1298,9 @@ impl PlaySession {
         }
         for throw in self.gameplay.take_tool_throws() {
             self.launch_tool_throw(throw);
+        }
+        for blow in self.gameplay.take_script_blows() {
+            self.land_script_blow(&blow);
         }
         if hits.puppets_killed > 0 && self.gameplay.sync_deaths() > 0 {
             self.physics.set_dynamic(self.gameplay.colliders());
@@ -2239,6 +2234,9 @@ mod rides;
 
 #[path = "play_scenery.rs"]
 mod scenery;
+
+#[path = "play_blows.rs"]
+mod blows;
 pub use scenery::add_destruction_substitutes;
 
 #[cfg(test)]

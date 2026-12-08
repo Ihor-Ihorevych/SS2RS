@@ -83,11 +83,23 @@ enum Due {
     /// A clip's macro event, with where the model's attachments are (world space) then.
     ClipEvent(EntityId, String, Vec<(String, Vec3)>),
     Throw(ToolThrow),
+    /// A blow of a swing a script ordered (T09-198).
+    Swing(ScriptBlow),
+}
+
+/// A blow of a scripted swing whose time has come (`crate::play`, T09-198).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScriptBlow {
+    pub(crate) attacker: EntityId,
+    pub(crate) damage: f32,
+    pub(crate) blow: crate::enemy_attacks::Blow,
 }
 
 /// The world's side of the boss scripts.
 #[derive(Clone, Debug, Default)]
 pub(super) struct BossWorld {
+    /// Blows of scripted swings for the session to land.
+    blows: Vec<ScriptBlow>,
     registered: Option<(EntityId, String)>,
     /// Projectile classes of the tools the scripts name, by path.
     tools: BTreeMap<String, ProjectileClass>,
@@ -242,9 +254,10 @@ impl GameplayWorld {
     /// A script started (or stopped, `events` empty) a clip on puppet `id`: its macro events,
     /// `(seconds, name, attachment places in model space)`, replace the ones still owed.
     pub(super) fn owe_clip_events(&mut self, id: EntityId, events: Vec<ClipMoment>) {
-        self.boss
-            .due
-            .retain(|(_, d)| !matches!(d, Due::ClipEvent(e, ..) if *e == id));
+        self.boss.due.retain(|(_, d)| {
+            !matches!(d, Due::ClipEvent(e, ..) if *e == id)
+                && !matches!(d, Due::Swing(b) if b.attacker == id)
+        });
         let Some(world_from_model) = self.puppets.get(&id).map(|p| p.world_from_model()) else {
             return;
         };
@@ -255,6 +268,17 @@ impl GameplayWorld {
                 .collect();
             self.owe(seconds, Due::ClipEvent(id, name, places));
         }
+    }
+
+    /// A script's swing owes the blow `blow` of `damage` in `seconds`; what the puppet plays
+    /// next ([`Self::owe_clip_events`]) takes it back.
+    pub(super) fn owe_blow(&mut self, seconds: f32, blow: ScriptBlow) {
+        self.owe(seconds, Due::Swing(blow));
+    }
+
+    /// The blows of scripted swings since the last call.
+    pub(crate) fn take_script_blows(&mut self) -> Vec<ScriptBlow> {
+        std::mem::take(&mut self.boss.blows)
     }
 
     /// The runtime reached `tick`: send what is owed and answer `macNotifyIdle`.
@@ -275,6 +299,17 @@ impl GameplayWorld {
                     if self.puppets.get(&object).is_some_and(|p| p.alive) {
                         self.boss.attachments.insert(object, places);
                         self.boss_send(object, &name);
+                    }
+                }
+                // A blow needs a target (`docs/re/puppet-attacks.md` section 7 step 1): a
+                // character that has found no foe swings at nothing.
+                Due::Swing(blow) => {
+                    if self
+                        .puppets
+                        .get(&blow.attacker)
+                        .is_some_and(|p| p.alive && p.blackboard.foe.is_some())
+                    {
+                        self.boss.blows.push(blow);
                     }
                 }
                 Due::Throw(throw) => {
