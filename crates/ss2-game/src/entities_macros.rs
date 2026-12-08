@@ -203,7 +203,20 @@ impl WorldHost<'_> {
     /// the script used a plain or an `Async` action makes no difference here: none of these ever
     /// has to suspend a thread (module docs on [`crate::macros::ActionOutcome::Yield`]), so this
     /// always returns [`ActionOutcome::Done`] once the name itself is recognised.
-    fn spawner_action(&mut self, targets: &[EntityId], name: &str) -> ActionOutcome {
+    fn spawner_action(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+        args: &[MacroValue],
+    ) -> ActionOutcome {
+        // T09-159: the dropship (or aircraft) the spawnees are to come out of.
+        if name == "SetSpawnSource" {
+            let source = args.first().and_then(MacroValue::entity);
+            for &t in targets {
+                self.world.set_spawn_source(t, source);
+            }
+            return ActionOutcome::Done;
+        }
         if !SPAWNER_START_COMMANDS.contains(&name) {
             return ActionOutcome::Unsupported;
         }
@@ -301,7 +314,7 @@ impl MacroHost for WorldHost<'_> {
             .iter()
             .all(|&t| self.world.spawner_setups.contains_key(&t))
         {
-            return self.spawner_action(&targets, name);
+            return self.spawner_action(&targets, name, args);
         }
         // `Chapter.Start` (`chapter-restore.md` section 5): in the retail game the same
         // activation as the chapter's own `OnTrigger`.
