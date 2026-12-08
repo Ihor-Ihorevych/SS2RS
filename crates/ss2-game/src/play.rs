@@ -184,6 +184,8 @@ pub struct PlaySession {
     physics: QueryWorld,
     walk: WalkConfig,
     walker: Walker,
+    /// What holds the walker among the characters (module `bodies`).
+    grip: crate::solid_bodies::Grip,
     camera: FreeFlyCamera,
     mode: Mode,
     floor_limit: f32,
@@ -305,6 +307,7 @@ impl PlaySession {
             physics,
             walk,
             walker: Walker::new(start),
+            grip: crate::solid_bodies::Grip::default(),
             camera: FreeFlyCamera::new(start, FreeFlyConfig::default()),
             mode: Mode::Walk,
             floor_limit,
@@ -861,7 +864,18 @@ impl PlaySession {
                 let fields = self.gameplay.barrier_set();
                 let world = fields.around(&self.physics, BarrierMover::Player);
                 let stood = self.walker.grounded;
-                self.walker.step(&world, &self.walk, gravity, &walk, dt);
+                // T09-205: the characters' bodies are in the way too.
+                bodies::walk_among(
+                    &mut self.walker,
+                    &mut self.grip,
+                    &mut self.gameplay,
+                    &self.physics,
+                    &world,
+                    &self.walk,
+                    gravity,
+                    &walk,
+                    dt,
+                );
                 self.hear_walk(stood && walk.jump, dt);
                 // The fall-damage hook (T09-007): `ss2_game::fall_damage` always returns `None`
                 // today (no formula was found, `docs/re/puppet-damage.md`, T01-436 open), but the
@@ -2249,6 +2263,8 @@ mod scenery;
 
 #[path = "play_blows.rs"]
 mod blows;
+#[path = "play_bodies.rs"]
+mod bodies;
 pub use scenery::add_destruction_substitutes;
 
 #[cfg(test)]

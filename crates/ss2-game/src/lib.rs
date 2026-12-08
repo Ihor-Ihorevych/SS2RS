@@ -70,6 +70,7 @@ pub mod rules;
 pub mod senses;
 pub mod settings;
 pub mod sniper_zoom;
+pub mod solid_bodies;
 pub mod spawn_shapes;
 pub mod spectate;
 pub mod steer;
