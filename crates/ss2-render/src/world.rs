@@ -13,8 +13,10 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_render_api::material_animation::{ShadeAnimation, ShadeFrame};
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{
     CubeFace, Fog, MeshData, MeshVertex, SceneLight, TexelFormat, TextureData,
@@ -94,7 +96,7 @@ pub struct SkinnedDraw {
 /// `colour`, times twice each shade texel, plus the add texel times its colour; times the light unless `full_bright`;
 /// capped at 1. The alpha is the texel's alpha times `colour`'s. A blended look is drawn after everything opaque,
 /// depth-tested but not depth-written, and fades towards what leaves the frame unchanged in fog.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ShadeLook {
     /// The constant colour as stored (RGBA, 0 to 1); its RGB is doubled.
     pub colour: [f32; 4],
@@ -108,6 +110,72 @@ pub struct ShadeLook {
     pub shades: [Option<LayerTexture>; 3],
     /// The texture added on top, its colour the RGB added for a white texel.
     pub add: Option<LayerTexture>,
+    /// What the material's modifiers change every frame, at the clock of [`crate::Renderer::set_animation_time`]
+    /// (RFC 0013 amendment 21); `None` for a still look.
+    pub animation: Option<Arc<ShadeAnimation>>,
+}
+
+impl ShadeLook {
+    /// The numbers its modifiers change, as given.
+    fn frame(&self) -> ShadeFrame {
+        let mut layer_uv = [[1.0, 1.0, 0.0, 0.0]; 4];
+        for (uv, layer) in layer_uv
+            .iter_mut()
+            .zip(self.shades.iter().chain(std::iter::once(&self.add)))
+        {
+            if let Some(l) = layer {
+                *uv = l.uv;
+            }
+        }
+        ShadeFrame {
+            colour: self.colour,
+            base_uv: self.base_uv,
+            layer_uv,
+            add_colour: self
+                .add
+                .map_or([0.0; 3], |a| [a.colour[0], a.colour[1], a.colour[2]]),
+        }
+    }
+}
+
+/// A material uniform its look's modifiers rewrite every frame (RFC 0013 amendment 21).
+struct AnimatedMaterial {
+    buffer: wgpu::Buffer,
+    /// The uniform as built.
+    uniform: [f32; 44],
+    /// The look's numbers before the modifiers.
+    frame: ShadeFrame,
+    animation: Arc<ShadeAnimation>,
+    /// How many shade textures the look draws, and whether it draws its add texture.
+    shades: usize,
+    add: bool,
+}
+
+impl AnimatedMaterial {
+    /// Write the look as its modifiers make it at `time`.
+    fn update(&self, queue: &wgpu::Queue, time: f64) {
+        let mut frame = self.frame;
+        self.animation.apply(time, &mut frame);
+        let mut u = self.uniform;
+        write_frame(&mut u, &frame, self.shades, self.add);
+        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&u));
+    }
+}
+
+/// Write a shade look's numbers into the material uniform: its colour, base mapping, the tiling of its first `shades`
+/// shade textures and, when `add`, its add texture's colour and tiling.
+fn write_frame(u: &mut [f32; 44], frame: &ShadeFrame, shades: usize, add: bool) {
+    u[8..12].copy_from_slice(&frame.colour);
+    u[16..19].copy_from_slice(&frame.base_uv[..3]);
+    u[20..23].copy_from_slice(&frame.base_uv[3..]);
+    for (i, uv) in frame.layer_uv.iter().take(shades.min(3)).enumerate() {
+        u[24 + 4 * i..28 + 4 * i].copy_from_slice(uv);
+    }
+    if add {
+        u[36..39].copy_from_slice(&frame.add_colour);
+        u[39] = 1.0;
+        u[40..44].copy_from_slice(&frame.layer_uv[3]);
+    }
 }
 
 /// One mesh drawn with one look at many places.
@@ -187,6 +255,8 @@ struct GpuSkinnedMesh {
 struct GpuSkinnedDraw {
     mesh: u32,
     material: wgpu::BindGroup,
+    /// Its material's animation, when its look has one.
+    animated: Option<AnimatedMaterial>,
     /// The blended pipeline pair it is drawn with (index into [`ParticleBlend::ALL`]); `None`: opaque.
     blend: Option<usize>,
     /// The model-to-world matrix (one instance).
@@ -237,10 +307,9 @@ fn material_uniform(
         return u;
     };
     u[7] = 1.0;
-    u[8..12].copy_from_slice(&look.colour);
     u[12] = flag(look.full_bright);
     // The shade textures in use; the shader multiplies by the first `count` of them.
-    let count = views[..3].iter().take_while(|v| v.is_some()).count();
+    let count = shade_count(views);
     u[13] = count as f32;
     // What fog fades a blended surface towards: the value that leaves the frame as it is (-1: the fog colour).
     u[15] = match look.blend {
@@ -249,20 +318,19 @@ fn material_uniform(
         ParticleBlend::Modulate2x => 0.5,
         ParticleBlend::Opaque | ParticleBlend::Alpha | ParticleBlend::Premultiplied => -1.0,
     };
-    u[16..19].copy_from_slice(&look.base_uv[..3]);
     u[19] = flag(look.blend != ParticleBlend::Opaque);
-    u[20..23].copy_from_slice(&look.base_uv[3..]);
-    for (i, layer) in look.shades.iter().take(count).enumerate() {
-        if let Some(l) = layer {
-            u[24 + 4 * i..28 + 4 * i].copy_from_slice(&l.uv);
-        }
-    }
-    if let (Some(add), Some(_)) = (look.add, views[3]) {
-        u[36..39].copy_from_slice(&add.colour[..3]);
-        u[39] = 1.0;
-        u[40..44].copy_from_slice(&add.uv);
-    }
+    write_frame(
+        &mut u,
+        &look.frame(),
+        count,
+        look.add.is_some() && views[3].is_some(),
+    );
     u
+}
+
+/// How many shade textures a look with texture `views` draws: the first ones up to a missing one.
+fn shade_count(views: &[Option<&wgpu::TextureView>; 4]) -> usize {
+    views[..3].iter().take_while(|v| v.is_some()).count()
 }
 
 /// The size of a skinned instance's palette buffer.
@@ -283,6 +351,8 @@ struct GpuTexture {
 struct GpuBatch {
     mesh: u32,
     material: wgpu::BindGroup,
+    /// Its material's animation, when its look has one.
+    animated: Option<AnimatedMaterial>,
     /// As [`GpuSkinnedDraw::blend`].
     blend: Option<usize>,
     instances: Range<u32>,
@@ -358,6 +428,8 @@ pub(crate) struct WorldGpu {
     /// The static instances' coefficients of the last [`WorldGpu::set_world`], by placement and model box: a level
     /// redrawn with a moved attachment does not relight the rest.
     sh_cache: HashMap<([u32; 16], [u32; 6]), lighting::Sh>,
+    /// The clock materials' modifiers run at, in seconds ([`WorldGpu::set_animation_time`], RFC 0013 amendment 21).
+    animation_time: f64,
     /// The world camera of the last frame: the viewmodel is lit where it is in the world.
     last_camera: Option<Camera>,
 }
@@ -793,6 +865,7 @@ impl WorldGpu {
             lights: None,
             lights_generation: 0,
             sh_cache: HashMap::new(),
+            animation_time: 0.0,
             last_camera: None,
         }
     }
@@ -1030,7 +1103,7 @@ impl WorldGpu {
                 None => (&self.white, &self.samplers[3]),
             };
             let shade = b.shade.as_ref().map(|s| self.shade_look(s)).transpose()?;
-            let material = self.material_with(
+            let (material, animated) = self.material_with(
                 device,
                 view,
                 sampler,
@@ -1043,6 +1116,7 @@ impl WorldGpu {
             planned.push(GpuBatch {
                 mesh,
                 material,
+                animated,
                 blend: shade.and_then(|(_, b)| b),
                 instances: first..last,
             });
@@ -1085,6 +1159,11 @@ impl WorldGpu {
     /// [`WorldGpu::set_world`] on, for skinned draws and the view model from the next frame; `None` goes back to the
     /// flat camera light. Nothing changes if it returns an error (a light that does not pass
     /// [`SceneLight::validate`]).
+    /// Run materials' modifiers at `seconds` of the animation clock from the next frame on (RFC 0013 amendment 21).
+    pub(crate) fn set_animation_time(&mut self, seconds: f64) {
+        self.animation_time = seconds;
+    }
+
     pub(crate) fn set_lights(
         &mut self,
         lights: Option<Vec<SceneLight>>,
@@ -1141,9 +1220,11 @@ impl WorldGpu {
         lightmap: Option<&wgpu::TextureView>,
     ) -> wgpu::BindGroup {
         self.material_with(device, view, sampler, tint, cutoff, unlit, lightmap, None)
+            .0
     }
 
-    /// [`WorldGpu::material`] with a shade material's look (RFC 0013 amendment 17).
+    /// [`WorldGpu::material`] with a shade material's look (RFC 0013 amendment 17), and what its modifiers rewrite every
+    /// frame when it has them (amendment 21).
     #[allow(clippy::too_many_arguments)]
     fn material_with(
         &self,
@@ -1155,16 +1236,21 @@ impl WorldGpu {
         unlit: bool,
         lightmap: Option<&wgpu::TextureView>,
         shade: Option<&GpuShadeLook<'_>>,
-    ) -> wgpu::BindGroup {
+    ) -> (wgpu::BindGroup, Option<AnimatedMaterial>) {
         let uniform = material_uniform(tint, cutoff, unlit, lightmap.is_some(), self.srgb, shade);
         let lightmap = lightmap.unwrap_or(&self.white);
         let layer = |i: usize| shade.and_then(|s| s.views[i]).unwrap_or(&self.white);
+        let animation = shade.and_then(|s| s.look.animation.clone().map(|a| (s, a)));
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("world material"),
             contents: bytemuck::cast_slice(&uniform),
-            usage: wgpu::BufferUsages::UNIFORM,
+            usage: if animation.is_some() {
+                wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST
+            } else {
+                wgpu::BufferUsages::UNIFORM
+            },
         });
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("world material"),
             layout: &self.material_layout,
             entries: &[
@@ -1211,7 +1297,16 @@ impl WorldGpu {
                     resource: wgpu::BindingResource::Sampler(&self.samplers[3]),
                 },
             ],
-        })
+        });
+        let animated = animation.map(|(s, animation)| AnimatedMaterial {
+            buffer: params,
+            uniform,
+            frame: s.look.frame(),
+            animation,
+            shades: shade_count(&s.views),
+            add: s.look.add.is_some() && s.views[3].is_some(),
+        });
+        (group, animated)
     }
 
     /// `shade` with its textures looked up (shades 1 to 3, then the add texture), and the index of its blended
@@ -1388,7 +1483,7 @@ impl WorldGpu {
             None => (&self.white, &self.samplers[3]),
         };
         let shade = d.shade.as_ref().map(|s| self.shade_look(s)).transpose()?;
-        let material = self.material_with(
+        let (material, animated) = self.material_with(
             device,
             view,
             sampler,
@@ -1401,6 +1496,7 @@ impl WorldGpu {
         Ok(GpuSkinnedDraw {
             mesh,
             material,
+            animated,
             blend: shade.and_then(|(_, b)| b),
             instance,
             palette,
@@ -1687,6 +1783,10 @@ impl WorldGpu {
                 size,
             ));
         }
+        let animated = self.batches.iter().filter_map(|b| b.animated.as_ref());
+        for animated in animated.chain(self.skinned.iter().filter_map(|d| d.animated.as_ref())) {
+            animated.update(queue, self.animation_time);
+        }
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         // Culls the skinned draws below (T04-048); not the static batches, which have no per-instance bounds yet.
         let frustum = Frustum::from_camera(camera, aspect);
@@ -1842,6 +1942,13 @@ impl WorldGpu {
         };
         if self.viewmodel_draws.is_empty() {
             return;
+        }
+        for animated in self
+            .viewmodel_draws
+            .iter()
+            .filter_map(|d| d.animated.as_ref())
+        {
+            animated.update(queue, self.animation_time);
         }
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         // Built fresh every frame: the widening (`ViewModel` module docs) depends on this frame's aspect

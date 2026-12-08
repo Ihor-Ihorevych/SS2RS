@@ -253,7 +253,7 @@ fn load_parted(
 fn push_batches(batches: &mut Vec<WorldBatch>, model: &ItemModel, instances: &[Mat4]) {
     let placed: Vec<Mat4> = instances.iter().map(|t| *t * model.local_offset).collect();
     for (part, mesh) in model.model.parts.iter().zip(&model.meshes) {
-        let material = model.materials[part.material as usize];
+        let material = &model.materials[part.material as usize];
         batches.push(WorldBatch {
             mesh: *mesh,
             texture: material.base_texture.map(|t| model.textures[t as usize]),

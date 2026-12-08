@@ -120,12 +120,20 @@
 //!
 //! The game's standard material (`CShadeShaderArgs`, `mtr.md`) is more than its base texture (T04-067). Its
 //! constant colour `.1` multiplies the texture (doubled: mid grey leaves it as it is) and, when a gradient modifier
-//! drives `constant color`, the gradient's first colour is used (the cycle is not animated); `.6` is an add colour
+//! drives `constant color`, the gradient's first colour is the one given (its look before the clock runs); `.6` is an add colour
 //! whose alpha is its strength; the base texture is mapped by `.12`, `.13` (stretch), `.14`, `.15` (offset) and
 //! `.17` (a turn in degrees about the texture's centre); the groups `.20`, `.30`, `.40` are shade textures that
 //! multiply it, except that with an add colour the last of them is added instead. The common members say how it
 //! is drawn: `.1` the blend type, `.8` full bright (not lit). Such a material gets a [`ShadeMaterial`]. A shade
 //! texture on another UV map than the base texture's is left out: a part carries one set of coordinates. How it is drawn is the renderer's matter (RFC 0013 amendment 17).
+//!
+//! The config's modifiers (`mtr.md`, "Modifiers") become the look's [`ShadeAnimation`] (T04-070, RFC 0013
+//! amendment 21): a gradient or float graph whose target names `constant color`, `illumination`, a group's
+//! `N offset U/V` or `N stretch U/V`, or `0 rotation` drives that number from the animation clock; a target
+//! the look does not draw (a left-out group, a name the class has not) is dropped, and constant modifiers and the
+//! values a model hands down (a modifier's source name) are not read. A normal-mapped config
+//! (`CPixelightShaderArgs`) whose diffuse texture is moved this way (the jungle's waterfalls) is drawn as a shade
+//! material of its diffuse texture, so that it moves.
 //!
 //! ## Sky
 //!
@@ -273,6 +281,7 @@
 //! thread.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_core::{Error, Result};
@@ -287,6 +296,9 @@ use ss2_format_skl::Skeleton;
 use ss2_format_tex::{PixelFormat, Texture, WRAP_CLAMP};
 use ss2_format_wld::{Bloom, Haze, Light, LightKind, Marker, ModelRef, Sky, SkyFace, World};
 use ss2_render_api::Transform;
+use ss2_render_api::material_animation::{
+    GraphCurve, GraphKind, MaterialCurve, ShadeAnimation, ShadeLayer, ShadeTarget, ShadeTrack,
+};
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{
     AlphaMode, CubeFace, LayeredMaterial, MaterialData, MaterialLayer, MeshData, MeshVertex,
@@ -2170,9 +2182,11 @@ impl Loader<'_> {
         let water = (config.args_class == "CWaterShaderArgs")
             .then(|| self.water(config))
             .flatten();
-        let shade = (config.args_class == "CShadeShaderArgs")
-            .then(|| self.shade(config, uv_map))
-            .flatten();
+        let shade = match config.args_class.as_str() {
+            "CShadeShaderArgs" => self.shade(config, uv_map),
+            "CPixelightShaderArgs" => self.scrolling_pixelight(config),
+            _ => None,
+        };
         let data = MaterialData {
             base_color: if texture.is_some() {
                 [1.0; 4]
@@ -2202,7 +2216,7 @@ impl Loader<'_> {
         };
         texture_path(10)?;
         let stored = |c: u32| [16, 8, 0, 24].map(|s| ((c >> s) & 0xFF) as f32 / 255.0);
-        // A gradient on the constant colour replaces it every frame; it is drawn as at the start of its cycle.
+        // A gradient on the constant colour replaces it every frame; the colour given is the start of its cycle.
         let colour = config
             .modifiers
             .iter()
@@ -2251,6 +2265,15 @@ impl Loader<'_> {
                 ],
             })
         };
+        // Which material texture each texture group became, for the modifiers that move one.
+        let mut slots = vec![(10, ShadeLayer::Base)];
+        slots.extend(
+            groups
+                .iter()
+                .enumerate()
+                .map(|(i, (g, _))| (*g, ShadeLayer::Shade(i as u8))),
+        );
+        slots.extend(add_group.as_ref().map(|(g, _)| (*g, ShadeLayer::Add)));
         let mut shades = [None; 3];
         for (slot, g) in shades.iter_mut().zip(groups) {
             *slot = layer(g, [0.5; 4]);
@@ -2260,17 +2283,62 @@ impl Loader<'_> {
             let c = stored(add_colour);
             layer(g, [c[0] * strength, c[1] * strength, c[2] * strength, 1.0])
         });
+        let base = (
+            [float(12, 1.0), float(13, 1.0)],
+            [float(14, 0.0), float(15, 0.0)],
+            float(17, 0.0),
+        );
+        let animation = shade_animation(config, base, |name| {
+            shade_target(name, |group| {
+                slots.iter().find(|(g, _)| *g == group).map(|(_, l)| *l)
+            })
+        });
         Some(ShadeMaterial {
             colour: stored(colour),
             full_bright: matches!(config.common_param(8), Some(Param::Bool(true))),
             blend,
-            base_uv: ShadeMaterial::mapping(
-                [float(12, 1.0), float(13, 1.0)],
-                [float(14, 0.0), float(15, 0.0)],
-                float(17, 0.0),
-            ),
+            base_uv: ShadeMaterial::mapping(base.0, base.1, base.2),
             shades,
             add,
+            animation,
+        })
+    }
+
+    /// A normal-mapped (`CPixelightShaderArgs`) config whose diffuse texture a modifier moves or recolours, as a shade
+    /// material of its constant colour and diffuse mapping alone (RFC 0013 amendment 21: the `1_1_jungle` waterfalls
+    /// scroll); `None` for the others, which keep their plain look.
+    fn scrolling_pixelight(&mut self, config: &ShaderConfig) -> Option<ShadeMaterial> {
+        let float = |member: u32, default: f32| match config.param(member) {
+            Some(Param::Float(v)) if v.is_finite() => *v,
+            _ => default,
+        };
+        let base = (
+            [float(12, 1.0), float(13, 1.0)],
+            [float(14, 0.0), float(15, 0.0)],
+            float(17, 0.0),
+        );
+        if !matches!(
+            config.param(10),
+            Some(Param::Texture(TextureRef::External(_)))
+        ) {
+            return None;
+        }
+        let animation = shade_animation(config, base, pixelight_target)?;
+        let colour = match config.param(1) {
+            Some(Param::Color(c)) => *c,
+            _ => 0xFF7F_7F7F,
+        };
+        Some(ShadeMaterial {
+            colour: [16, 8, 0, 24].map(|s| ((colour >> s) & 0xFF) as f32 / 255.0),
+            full_bright: matches!(config.common_param(8), Some(Param::Bool(true))),
+            blend: match config.common_param(1) {
+                Some(Param::BlendType(b)) => ParticleBlend::from_gfu(*b),
+                _ => ParticleBlend::Opaque,
+            },
+            base_uv: ShadeMaterial::mapping(base.0, base.1, base.2),
+            shades: [None; 3],
+            add: None,
+            animation: Some(animation),
         })
     }
 
@@ -2460,6 +2528,87 @@ fn alpha_of(config: &ShaderConfig) -> AlphaMode {
 
 /// Every UV map id `material` uses: of all its configs, the UV map of each texture group whose
 /// texture is not empty (`mtr.md`: the UV map id is the member after its texture, "UV map ids").
+/// The animating modifiers of `config` (RFC 0013 amendment 21): every gradient and float graph whose target the
+/// shader class names (`target` turns a name into what it moves), in the config's order; `None` without one. `base`
+/// is the base texture's stretch, offset and turn. A modifier with a source name still runs: no model hands values
+/// down to its materials here.
+fn shade_animation(
+    config: &ShaderConfig,
+    base: ([f32; 2], [f32; 2], f32),
+    target: impl Fn(&str) -> Option<ShadeTarget>,
+) -> Option<Arc<ShadeAnimation>> {
+    let tracks: Vec<ShadeTrack> = config
+        .modifiers
+        .iter()
+        .filter_map(|m| {
+            let target = target(&m.target)?;
+            let curve = if let Some(g) = &m.graph {
+                MaterialCurve::Graph(GraphCurve {
+                    kind: match g.kind {
+                        ss2_format_mtr::GraphKind::Linear { frequency } => {
+                            GraphKind::Linear { frequency }
+                        }
+                        ss2_format_mtr::GraphKind::Sine => GraphKind::Sine,
+                        ss2_format_mtr::GraphKind::Ramp => GraphKind::Ramp,
+                        ss2_format_mtr::GraphKind::Steps { steps } => GraphKind::Steps { steps },
+                        ss2_format_mtr::GraphKind::Random { seed } => GraphKind::Random { seed },
+                        ss2_format_mtr::GraphKind::Value => GraphKind::Value,
+                    },
+                    stretch: g.stretch,
+                    points: g.points.clone(),
+                })
+            } else if m.class == "CGradientShaderModifier" && !m.gradient.is_empty() {
+                MaterialCurve::Gradient(m.gradient.clone())
+            } else {
+                return None;
+            };
+            Some(ShadeTrack {
+                target,
+                period: m.period.filter(|p| p.is_finite()).unwrap_or(0.0),
+                curve,
+            })
+        })
+        .collect();
+    let animation = ShadeAnimation { tracks, base };
+    (!animation.tracks.is_empty() && animation.is_valid()).then(|| Arc::new(animation))
+}
+
+/// What a shade config's argument named `name` is (`mtr.md`, "Modifiers": the names of `CShadeShaderArgs`), `layer`
+/// telling which material texture a texture group (`.20`, `.30`, `.40`) became; `None` for one that is not drawn.
+fn shade_target(name: &str, layer: impl Fn(u32) -> Option<ShadeLayer>) -> Option<ShadeTarget> {
+    let name = name.to_ascii_lowercase();
+    match name.as_str() {
+        "constant color" => return Some(ShadeTarget::Colour),
+        "illumination" => return Some(ShadeTarget::AddColour),
+        "0 rotation" => return Some(ShadeTarget::Rotation),
+        _ => {}
+    }
+    let (group, what) = name.split_once(' ')?;
+    let group: u32 = group.parse().ok().filter(|g| *g <= 3)?;
+    let layer = layer((group + 1) * 10)?;
+    match what {
+        "offset u" => Some(ShadeTarget::Offset { layer, axis: 0 }),
+        "offset v" => Some(ShadeTarget::Offset { layer, axis: 1 }),
+        "stretch u" => Some(ShadeTarget::Stretch { layer, axis: 0 }),
+        "stretch v" => Some(ShadeTarget::Stretch { layer, axis: 1 }),
+        _ => None,
+    }
+}
+
+/// What a `CPixelightShaderArgs` argument named `name` is, for the ones its diffuse texture is drawn with.
+fn pixelight_target(name: &str) -> Option<ShadeTarget> {
+    let layer = ShadeLayer::Base;
+    Some(match name.to_ascii_lowercase().as_str() {
+        "constant color" => ShadeTarget::Colour,
+        "diffuse offset u" => ShadeTarget::Offset { layer, axis: 0 },
+        "diffuse offset v" => ShadeTarget::Offset { layer, axis: 1 },
+        "diffuse stretch u" => ShadeTarget::Stretch { layer, axis: 0 },
+        "diffuse stretch v" => ShadeTarget::Stretch { layer, axis: 1 },
+        "diffuse rotation" => ShadeTarget::Rotation,
+        _ => return None,
+    })
+}
+
 fn material_uv_ids(material: &Material) -> Vec<u32> {
     material
         .configs

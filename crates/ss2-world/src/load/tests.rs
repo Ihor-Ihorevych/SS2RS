@@ -1381,7 +1381,7 @@ fn a_world_places_one_model_twice_once_mirrored() {
 
     // The material keeps its texture, an 8 x 8 BC1 with its whole chain.
     assert_eq!(scene.materials.len(), 1);
-    let material = scene.materials[model.parts[0].material as usize];
+    let material = &scene.materials[model.parts[0].material as usize];
     assert_eq!(material.base_texture, Some(0));
     assert_eq!(material.alpha, AlphaMode::Opaque);
     assert_eq!(scene.textures.len(), 1);
@@ -2368,7 +2368,7 @@ fn a_terrain_material_becomes_layered() {
     let (id, uv_map) = loader.material(Some(&material));
     assert_eq!(uv_map, Some(4));
     assert_eq!(mask_uv_map(&material), Some(3));
-    let data = loader.materials[id as usize];
+    let data = &loader.materials[id as usize];
     // Paths are kept lower case.
     let names: Vec<&str> = loader.texture_paths.iter().map(VfsPath::as_str).collect();
     let name = |t: u32| names[t as usize];
@@ -2452,7 +2452,7 @@ fn a_water_material_becomes_water() {
     let (id, uv_map) = loader.material(Some(&material));
     assert_eq!(uv_map, Some(4));
     assert_eq!(mask_uv_map(&material), Some(3));
-    let data = loader.materials[id as usize];
+    let data = &loader.materials[id as usize];
     let names: Vec<&str> = loader.texture_paths.iter().map(VfsPath::as_str).collect();
     let name = |t: u32| names[t as usize];
     let look = data.water.unwrap();
@@ -2555,17 +2555,35 @@ fn a_shade_material_carries_its_own_look() {
             modifiers: vec![Modifier {
                 class: "CGradientShaderModifier".into(),
                 target: "constant color".into(),
+                source: String::new(),
                 period: Some(0.3),
                 gradient: vec![(0.0, 0xFFDE_8110), (1.0, 0xFF00_0000)],
-            }],
+                graph: None,
+            }]
+            .into_iter()
+            .chain(
+                ["1 offset V", "3 offset U", "diffuse offset V"].map(|target| Modifier {
+                    class: "CFloatGraphShaderModifier".into(),
+                    target: target.into(),
+                    source: String::new(),
+                    period: Some(2.0),
+                    gradient: Vec::new(),
+                    graph: Some(ss2_format_mtr::Graph {
+                        kind: ss2_format_mtr::GraphKind::Ramp,
+                        stretch: [1.0, 1.0],
+                        points: vec![[0.0, 0.0], [1.0, -1.0]],
+                    }),
+                }),
+            )
+            .collect(),
         }],
         physical: ss2_format_mtr::PhysicalMaterial::None,
     };
     let (id, uv_map) = loader.material(Some(&material));
     assert_eq!(uv_map, Some(3));
-    let data = loader.materials[id as usize];
+    let data = &loader.materials[id as usize];
     assert_eq!(data.alpha, AlphaMode::Blend);
-    let look = data.shade.expect("a shade look");
+    let look = data.shade.as_ref().expect("a shade look");
     assert!(look.full_bright);
     assert_eq!(look.blend, ParticleBlend::Additive);
     // The gradient's first colour, not the stored one.
@@ -2583,6 +2601,26 @@ fn a_shade_material_carries_its_own_look() {
     assert_eq!(shades, ["noise20.tex", "noise40.tex"]);
     assert_eq!(look.shades[0].unwrap().uv, [0.5, 0.5, 0.1, 0.0]);
     assert!(look.add.is_none());
+    // The gradient pulses the colour, the graphs move the textures their names say (`.20` the first shade texture,
+    // `.40` the third); a name the shade class does not have moves nothing.
+    use ss2_render_api::material_animation::{ShadeLayer, ShadeTarget};
+    let animation = look.animation.as_ref().expect("the modifiers animate it");
+    let targets: Vec<ShadeTarget> = animation.tracks.iter().map(|t| t.target).collect();
+    assert_eq!(
+        targets,
+        [
+            ShadeTarget::Colour,
+            ShadeTarget::Offset {
+                layer: ShadeLayer::Shade(0),
+                axis: 1
+            },
+            ShadeTarget::Offset {
+                layer: ShadeLayer::Shade(2),
+                axis: 0
+            },
+        ]
+    );
+    assert_eq!(animation.base, ([2.0, 2.0], [0.5, 0.25], 0.0));
 }
 
 #[test]

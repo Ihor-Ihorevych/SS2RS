@@ -196,7 +196,7 @@ pub(crate) struct UploadReport {
 
 /// One part of one attachment's held model, uploaded once (T04-046): the mesh and material stay fixed; only the
 /// instance matrix (which follows the bone) is rebuilt every frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct AttachmentPart {
     mesh: MeshHandle,
     texture: Option<TextureHandle>,
@@ -239,7 +239,11 @@ pub(crate) struct WorldUpload {
 /// altogether.
 pub(crate) fn alpha_cutoff(material: &MaterialData) -> Option<f32> {
     // A surface the renderer blends without sorting (RFC 0013 amendment 17) keeps all of its texels.
-    if material.shade.is_some_and(|s| drawn_blended(s.blend)) {
+    if material
+        .shade
+        .as_ref()
+        .is_some_and(|s| drawn_blended(s.blend))
+    {
         return None;
     }
     if material.alpha == AlphaMode::Blend
@@ -269,7 +273,7 @@ pub(crate) fn shade_look(
     material: &MaterialData,
     texture: impl Fn(u32) -> Option<TextureHandle>,
 ) -> Option<ShadeLook> {
-    let s = material.shade?;
+    let s = material.shade.as_ref()?;
     let layer = |l: Option<ss2_render_api::scene_data::MaterialLayer>| {
         let l = l?;
         Some(LayerTexture {
@@ -299,6 +303,7 @@ pub(crate) fn shade_look(
         base_uv: s.base_uv,
         shades,
         add: layer(s.add),
+        animation: s.animation.clone(),
     })
 }
 
@@ -385,7 +390,7 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
             continue;
         }
         for part in &model.parts {
-            let material = scene.materials[part.material as usize];
+            let material = &scene.materials[part.material as usize];
             // T04-065: a layered ground goes to its own pass, with its mask coordinates.
             if let (Some(look), Some(mask_uvs)) = (material.layered, &part.mask_uvs) {
                 let mesh = renderer
@@ -534,7 +539,7 @@ fn upload_crumbs(
             if parts[m].is_none() {
                 let mut built = Vec::with_capacity(scene.models[m].parts.len());
                 for part in &scene.models[m].parts {
-                    let material = scene.materials[part.material as usize];
+                    let material = &scene.materials[part.material as usize];
                     built.push(CrumbPart {
                         mesh: renderer
                             .create_mesh(&part.mesh)
@@ -606,7 +611,7 @@ fn prepare_attachments(
                 && let Some(held) = &attachment.model
             {
                 for part in &held.parts {
-                    let material = scene.materials[part.material as usize];
+                    let material = &scene.materials[part.material as usize];
                     let mesh = renderer
                         .create_mesh(&part.mesh)
                         .map_err(|e| e.to_string())?;
@@ -687,7 +692,7 @@ fn set_world_with_attachments(
                 alpha_cutoff: part.alpha_cutoff,
                 instances: vec![world],
                 lightmap: None,
-                shade: part.shade,
+                shade: part.shade.clone(),
             });
             posed += 1;
         }
@@ -781,7 +786,7 @@ fn upload_skinned(
         let palette = model.palette_of(&inst.animation, 0.0);
         let lightmap = inst.lightmap.map(|t| textures[t as usize]);
         for (part, mesh) in model.parts.iter().zip(&meshes[m]) {
-            let material = scene.materials[part.material as usize];
+            let material = &scene.materials[part.material as usize];
             // A part without lightmap UVs cannot use a lightmap: it is lit like a model without one.
             let lightmap = part
                 .mesh
@@ -1054,8 +1059,9 @@ pub(crate) fn take_level_screenshot(
                 );
                 gameplay.set_door_collision(true);
                 renderer.set_skinned(draws).map_err(|e| e.to_string())?;
-                // The animation clock of a shot is the script time (0 without `--script`).
+                // The animation clock of a shot is the script time (0 without `--script`), the materials' too.
                 pose_skinned(&mut renderer, &scene, view.script)?;
+                renderer.set_animation_time(f64::from(view.script));
                 crate::mover_render::pose(
                     &mut renderer,
                     &mut uploaded.movers,

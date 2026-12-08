@@ -392,7 +392,7 @@ pub(crate) fn rebuild(
                     .unwrap_or_else(|| Aabb::new(Vec3::ZERO, Vec3::ZERO));
                 let first = draws.len();
                 for (part, mesh) in skinned.parts.iter().zip(meshes) {
-                    let material = model.materials[part.material as usize];
+                    let material = &model.materials[part.material as usize];
                     draws.push(SkinnedDraw {
                         mesh: *mesh,
                         texture: material.base_texture.map(|t| model.textures[t as usize]),
@@ -423,7 +423,7 @@ pub(crate) fn rebuild(
                 meshes,
             } => {
                 for (part, mesh) in static_model.parts.iter().zip(meshes) {
-                    let material = model.materials[part.material as usize];
+                    let material = &model.materials[part.material as usize];
                     batches.push(WorldBatch {
                         mesh: *mesh,
                         texture: material.base_texture.map(|t| model.textures[t as usize]),

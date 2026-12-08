@@ -115,19 +115,64 @@ pub enum TextureRef {
     Embedded(u32),
 }
 
-/// One animating modifier of a config (`CShaderArgs.1`): what it changes and, for a gradient, the colours it
-/// runs through. A float graph's curve is not decoded.
+/// One animating modifier of a config (`CShaderArgs.1`): what it changes and the colours or curve it runs
+/// through (`mtr.md`, "Modifiers").
 #[derive(Clone, Debug, PartialEq)]
 pub struct Modifier {
     /// Class name (`CConstantShaderModifier`, `CFloatGraphShaderModifier`, `CGradientShaderModifier`).
     pub class: String,
-    /// The argument it changes, by the name the file gives it (member `.2`, an identifier such as
+    /// The argument it changes, by the name the shader class gives it (member `.2`, an identifier such as
     /// `constant color` or `0 offset U`); empty when the file gives none.
     pub target: String,
+    /// The name of a value an enclosing model may hand down instead (member `.1`, for example `LeavesColor`); when
+    /// one of that name is there, it takes the target's place and this modifier's own value is not used. Empty for
+    /// none.
+    pub source: String,
     /// The cycle's length in seconds (member `.4` of a float graph or gradient modifier); `None` for the others.
     pub period: Option<f32>,
     /// A gradient modifier's keys as `(position 0 to 1, ARGB colour)`, in file order; empty for the others.
     pub gradient: Vec<(f32, u32)>,
+    /// A float graph modifier's curve (member `.3`); `None` for the others or a graph of an unknown class.
+    pub graph: Option<Graph>,
+}
+
+/// The curve of a float graph modifier (`CGraph` and its subclasses): its value at a phase `x` (0 to 1 of the
+/// modifier's cycle) is read at `x / stretch[0]` between its points, then multiplied by `stretch[1]`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Graph {
+    /// The class and what it alone carries.
+    pub kind: GraphKind,
+    /// The stretch along the phase and along the value (`CGraph.8`, `CGraph.7`).
+    pub stretch: [f32; 2],
+    /// The control points `(x, y)` in file order (one for a constant graph).
+    pub points: Vec<[f32; 2]>,
+}
+
+/// A float graph's class.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GraphKind {
+    /// `CLinearGraph`: straight lines through its points, repeated `frequency` times (`.1`) over their span.
+    Linear {
+        /// How many times the points' span is run through.
+        frequency: f32,
+    },
+    /// `CSineGraph`: one sine period from the first point's `x` to the second's, between their `y`.
+    Sine,
+    /// `CStepUpGraph` and `CStepDownGraph`: from the first point's `y` straight to the second's, held outside.
+    Ramp,
+    /// `CStepGraph`: from the first point's `y` to the second's in `steps` (`.2`) equal jumps.
+    Steps {
+        /// The number of jumps.
+        steps: i32,
+    },
+    /// `CRandomGraph`: a value drawn between the points' `y`, a new one each time the phase crosses another span
+    /// of the points' width; `seed` (`.3`) picks the draws.
+    Random {
+        /// Added to the span's number before drawing.
+        seed: i32,
+    },
+    /// `CValueGraph`: its one point's `y`.
+    Value,
 }
 
 impl Modifier {
@@ -304,19 +349,27 @@ fn modifier(container: &Container<'_>, decoded: &Decoded, id: u32) -> Modifier {
     let mut out = Modifier {
         class,
         target: String::new(),
+        source: String::new(),
         period: None,
         gradient: Vec::new(),
+        graph: None,
     };
     let Some(s) = object.and_then(|o| o.value.as_struct()) else {
         return out;
     };
     let types = &decoded.types;
     let member = |name: &str| types.member(s, &out.class, name);
-    if let Some(Value::Ident(i)) = member("2") {
-        out.target = container.ident(*i).unwrap_or_default().to_string();
-    }
+    let ident = |name: &str| match member(name) {
+        Some(Value::Ident(i)) => container.ident(*i).unwrap_or_default().to_string(),
+        _ => String::new(),
+    };
+    out.target = ident("2");
+    out.source = ident("1");
     if out.class != "CConstantShaderModifier" {
         out.period = member("4").and_then(Value::as_f64).map(|v| v as f32);
+    }
+    if out.class == "CFloatGraphShaderModifier" {
+        out.graph = member("3").and_then(|g| graph(decoded, g));
     }
     if out.class == "CGradientShaderModifier"
         && let Some(gradient) = member("3").and_then(Value::as_struct)
@@ -338,6 +391,74 @@ fn modifier(container: &Container<'_>, decoded: &Decoded, id: u32) -> Modifier {
             .collect();
     }
     out
+}
+
+/// The graph `value` (an object reference or an embedded instance); `None` for a class not listed in [`GraphKind`]
+/// or one without its points.
+fn graph(decoded: &Decoded, value: &Value) -> Option<Graph> {
+    let s = match value {
+        Value::Ref(Some(id)) => decoded.object(*id)?.value.as_struct()?,
+        other => other.as_struct()?,
+    };
+    let types = &decoded.types;
+    let class = types.type_name(s.type_id)?;
+    let float = |owner: &str, name: &str| {
+        types
+            .member(s, owner, name)
+            .and_then(Value::as_f64)
+            .map(|v| v as f32)
+    };
+    let int = |name: &str| {
+        types
+            .member(s, class, name)
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok())
+    };
+    let point = |p: &Value| {
+        let p = p.as_struct()?;
+        let at = types.member(p, "CControlPoint", "3")?.as_struct()?;
+        let coord = |n: &str| types.member(at, "Vector2f", n)?.as_f64().map(|v| v as f32);
+        Some([coord("1")?, coord("2")?])
+    };
+    let (kind, points_member) = match class {
+        "CLinearGraph" => (
+            GraphKind::Linear {
+                frequency: float(class, "1").unwrap_or(1.0),
+            },
+            "2",
+        ),
+        "CSineGraph" => (GraphKind::Sine, "1"),
+        "CStepUpGraph" | "CStepDownGraph" => (GraphKind::Ramp, "1"),
+        "CStepGraph" => (
+            GraphKind::Steps {
+                steps: int("2").unwrap_or(1),
+            },
+            "1",
+        ),
+        "CRandomGraph" => (
+            GraphKind::Random {
+                seed: int("3").unwrap_or(0),
+            },
+            "4",
+        ),
+        "CValueGraph" => (GraphKind::Value, "1"),
+        _ => return None,
+    };
+    let points: Vec<[f32; 2]> = match types.member(s, class, points_member)? {
+        Value::List(items) => items.iter().filter_map(point).collect(),
+        single => point(single).into_iter().collect(),
+    };
+    if points.is_empty() {
+        return None;
+    }
+    Some(Graph {
+        kind,
+        stretch: [
+            float("CGraph", "8").unwrap_or(1.0),
+            float("CGraph", "7").unwrap_or(1.0),
+        ],
+        points,
+    })
 }
 
 fn member_number(name: &str) -> Option<u32> {
@@ -811,8 +932,10 @@ mod tests {
             [Modifier {
                 class: "CConstantShaderModifier".into(),
                 target: String::new(),
+                source: String::new(),
                 period: None,
                 gradient: Vec::new(),
+                graph: None,
             }]
         );
     }
@@ -875,8 +998,10 @@ mod tests {
         let m = Modifier {
             class: "CGradientShaderModifier".into(),
             target: "constant color".into(),
+            source: String::new(),
             period: Some(0.3),
             gradient: vec![(0.25, 0xFF00_0000), (0.75, 0x80FF_8040)],
+            graph: None,
         };
         assert_eq!(m.gradient_colour(0.0), Some(0xFF00_0000));
         assert_eq!(m.gradient_colour(1.0), Some(0x80FF_8040));

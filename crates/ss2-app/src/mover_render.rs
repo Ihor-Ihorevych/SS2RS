@@ -123,7 +123,7 @@ pub(crate) fn build(
         let lightmap = inst.lightmap.map(|t| textures[t as usize]);
         let first = draws.len();
         for (part, mesh) in model.parts.iter().zip(&static_meshes[&inst.model]) {
-            let material = scene.materials[part.material as usize];
+            let material = &scene.materials[part.material as usize];
             draws.push(SkinnedDraw {
                 mesh: *mesh,
                 texture: material.base_texture.map(|t| textures[t as usize]),
@@ -171,7 +171,7 @@ pub(crate) fn build(
         let lightmap = inst.lightmap.map(|t| textures[t as usize]);
         let first = draws.len();
         for (part, mesh) in model.parts.iter().zip(&animated_meshes[&inst.model]) {
-            let material = scene.materials[part.material as usize];
+            let material = &scene.materials[part.material as usize];
             draws.push(SkinnedDraw {
                 mesh: *mesh,
                 texture: material.base_texture.map(|t| textures[t as usize]),

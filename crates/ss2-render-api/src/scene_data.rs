@@ -13,10 +13,13 @@
 //! assert_eq!(quad.bounds().unwrap().max.x, 1.0);
 //! ```
 
+use std::sync::Arc;
+
 use ss2_core::math::{Quat, Vec3};
 use ss2_core::{Error, Result};
 
 use crate::Aabb;
+use crate::material_animation::ShadeAnimation;
 use crate::particles::ParticleBlend;
 
 /// One vertex of a static mesh: 32 bytes, laid out for direct upload.
@@ -196,7 +199,7 @@ pub enum AlphaMode {
 }
 
 /// What a surface looks like, as far as the playable-MVP renderer needs.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MaterialData {
     /// Linear RGBA multiplier on the texture.
     pub base_color: [f32; 4],
@@ -222,7 +225,7 @@ pub struct MaterialData {
 /// The game works in the stored (sRGB-encoded) values: the base texel times twice the colour, times twice each
 /// shade texel, plus the add texel times the add colour; lit by the light around it unless full bright. Its alpha
 /// is the texel's alpha times the colour's.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ShadeMaterial {
     /// The constant colour as stored (sRGB-encoded RGBA, 0 to 1); the game doubles its RGB, so 0.5 leaves the texture
     /// as it is.
@@ -240,6 +243,9 @@ pub struct ShadeMaterial {
     /// An illumination texture added on top, its colour already multiplied by the strength (the colour's alpha
     /// is not used).
     pub add: Option<MaterialLayer>,
+    /// What the material's modifiers change over time (RFC 0013 amendment 21); `None` for a still material. The
+    /// numbers above are its look before any modifier runs.
+    pub animation: Option<Arc<ShadeAnimation>>,
 }
 
 impl ShadeMaterial {
@@ -364,7 +370,7 @@ impl MaterialData {
             let finite = s.colour.iter().chain(&s.base_uv).all(|c| c.is_finite())
                 && s.layers()
                     .all(|x| x.colour.iter().chain(&x.uv).all(|c| c.is_finite()));
-            if !finite {
+            if !finite || s.animation.as_ref().is_some_and(|a| !a.is_valid()) {
                 return bad(format!("shade {s:?}"));
             }
         }
