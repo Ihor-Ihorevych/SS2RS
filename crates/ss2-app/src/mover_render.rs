@@ -122,8 +122,15 @@ pub(crate) fn build(
         }
         let lightmap = inst.lightmap.map(|t| textures[t as usize]);
         let first = draws.len();
-        for (part, mesh) in model.parts.iter().zip(&static_meshes[&inst.model]) {
-            let material = &scene.materials[part.material as usize];
+        for (p, (part, mesh)) in model
+            .parts
+            .iter()
+            .zip(&static_meshes[&inst.model])
+            .enumerate()
+        {
+            // T04-077: with the materials this placement's own values make.
+            let material =
+                &scene.materials[scene.part_material(inst.materials, p, part.material) as usize];
             draws.push(SkinnedDraw {
                 mesh: *mesh,
                 texture: material.base_texture.map(|t| textures[t as usize]),
@@ -170,8 +177,14 @@ pub(crate) fn build(
         let palette = model.palette_of(&inst.animation, 0.0);
         let lightmap = inst.lightmap.map(|t| textures[t as usize]);
         let first = draws.len();
-        for (part, mesh) in model.parts.iter().zip(&animated_meshes[&inst.model]) {
-            let material = &scene.materials[part.material as usize];
+        for (p, (part, mesh)) in model
+            .parts
+            .iter()
+            .zip(&animated_meshes[&inst.model])
+            .enumerate()
+        {
+            let material =
+                &scene.materials[scene.part_material(inst.materials, p, part.material) as usize];
             draws.push(SkinnedDraw {
                 mesh: *mesh,
                 texture: material.base_texture.map(|t| textures[t as usize]),

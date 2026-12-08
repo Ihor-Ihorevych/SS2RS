@@ -16,6 +16,7 @@ ss2-core = { path = "../ss2-core" }
 ss2-assets = { path = "../ss2-assets" }
 ss2-meta = { path = "../ss2-meta" }
 ss2-format-mdl = { path = "../ss2-format-mdl" }
+ss2-format-mtr = { path = "../ss2-format-mtr" }
 ss2-format-tex = { path = "../ss2-format-tex" }
 
 [dev-dependencies]

@@ -370,8 +370,14 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
     // Placements without a lightmap share one batch per model part; each lightmapped placement gets its own, with its
     // lightmap (RFC 0013 amendment 2).
     // The instances of a placement that breaks, and of the models it turns into, are tagged (T09-163).
-    let mut shared: Vec<Vec<(Mat4, Tag)>> = vec![Vec::new(); scene.models.len()];
-    let mut lit: Vec<Vec<(Mat4, TextureHandle, Tag)>> = vec![Vec::new(); scene.models.len()];
+    // T04-077: placements whose own values change their model's materials share a batch only with those handing down
+    // the same values (keyed by their material list).
+    type Placed = (Mat4, Tag);
+    // A lightmapped placement: where, its lightmap, its tag and its material list.
+    type Lit = (Mat4, TextureHandle, Tag, Option<u32>);
+    let mut shared: Vec<std::collections::BTreeMap<Option<u32>, Vec<Placed>>> =
+        vec![std::collections::BTreeMap::new(); scene.models.len()];
+    let mut lit: Vec<Vec<Lit>> = vec![Vec::new(); scene.models.len()];
     let first_phase: std::collections::BTreeMap<usize, usize> = scene
         .breakables
         .iter()
@@ -388,8 +394,16 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
         }
         let tag = first_phase.get(&i).map(|&b| (b, 0));
         match inst.lightmap {
-            Some(l) => lit[m].push((inst.transform.matrix(), textures[l as usize], tag)),
-            None => shared[m].push((inst.transform.matrix(), tag)),
+            Some(l) => lit[m].push((
+                inst.transform.matrix(),
+                textures[l as usize],
+                tag,
+                inst.materials,
+            )),
+            None => shared[m]
+                .entry(inst.materials)
+                .or_default()
+                .push((inst.transform.matrix(), tag)),
         }
     }
     report.lightmapped = lit.iter().map(Vec::len).sum();
@@ -399,7 +413,10 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
         };
         for (k, &m) in breakable.phases.iter().enumerate() {
             if let Some(instances) = shared.get_mut(m as usize) {
-                instances.push((transform.matrix(), Some((b, k + 1))));
+                instances
+                    .entry(None)
+                    .or_default()
+                    .push((transform.matrix(), Some((b, k + 1))));
             }
         }
     }
@@ -418,65 +435,123 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
         if shared.is_empty() && lit.is_empty() {
             continue;
         }
-        for part in &model.parts {
-            let material = &scene.materials[part.material as usize];
-            // T04-065: a layered ground goes to its own pass, with its mask coordinates.
-            if let (Some(look), Some(mask_uvs)) = (&material.layered, &part.mask_uvs) {
-                let mesh = renderer
-                    .create_layered_mesh(&part.mesh, mask_uvs)
-                    .map_err(|e| e.to_string())?;
-                report.meshes += 1;
-                report.layered += 1;
-                let texture = |l: ss2_render_api::scene_data::MaterialLayer| LayerTexture {
-                    texture: textures[l.texture as usize],
-                    colour: l.colour,
-                    uv: l.uv,
+        for (p, part) in model.parts.iter().enumerate() {
+            // A part without lightmap UVs cannot use a lightmap: it is lit like a model without one.
+            let lightmap_uvs = part.mesh.lightmap_uvs.is_some();
+            // What this part is drawn with: one group per material list of the placements without a lightmap, one per
+            // lightmapped placement (RFC 0013 amendment 2), each with the part's material for that list (T04-077).
+            let mut groups: Vec<(u32, Vec<Placed>, Option<TextureHandle>)> = shared
+                .iter()
+                .map(|(set, placed)| {
+                    (
+                        scene.part_material(*set, p, part.material),
+                        placed.clone(),
+                        None,
+                    )
+                })
+                .collect();
+            groups.extend(lit.iter().map(|&(matrix, lightmap, tag, set)| {
+                (
+                    scene.part_material(set, p, part.material),
+                    vec![(matrix, tag)],
+                    lightmap_uvs.then_some(lightmap),
+                )
+            }));
+            // The part's meshes, made once for every group that needs one: plain, with the mask coordinates.
+            let mut plain: Option<MeshHandle> = None;
+            let mut masked: Option<MeshHandle> = None;
+            // Water is drawn without the lightmap: its placements go in one batch per material.
+            let mut water_groups: std::collections::BTreeMap<u32, Vec<Placed>> =
+                std::collections::BTreeMap::new();
+            for (material_id, placed, lightmap) in groups {
+                let material = &scene.materials[material_id as usize];
+                let count = unbroken(&placed);
+                // T04-065: a layered ground goes to its own pass, with its mask coordinates.
+                if let (Some(look), Some(mask_uvs)) = (&material.layered, &part.mask_uvs) {
+                    let mesh = match masked {
+                        Some(m) => m,
+                        None => {
+                            let m = renderer
+                                .create_layered_mesh(&part.mesh, mask_uvs)
+                                .map_err(|e| e.to_string())?;
+                            report.meshes += 1;
+                            report.layered += 1;
+                            *masked.insert(m)
+                        }
+                    };
+                    let texture = |l: ss2_render_api::scene_data::MaterialLayer| LayerTexture {
+                        texture: textures[l.texture as usize],
+                        colour: l.colour,
+                        uv: l.uv,
+                    };
+                    report.instances += count;
+                    layered.push(LayeredBatch {
+                        mesh,
+                        mask: LayerTexture {
+                            texture: textures[look.mask as usize],
+                            colour: [0.5; 4],
+                            uv: look.mask_uv,
+                        },
+                        layers: look.layers.map(|l| l.map(texture)),
+                        shades: look.shades.map(|l| l.map(texture)),
+                        instances: placed.iter().map(|s| s.0).collect(),
+                        lightmap,
+                        // T04-076: the layers' scrolling (lava, the fire place).
+                        animation: look.animation.clone(),
+                    });
+                    layered_tags.push(placed.iter().map(|s| s.1).collect());
+                    continue;
+                }
+                // T04-066: a water surface goes to its own pass, after the opaque world.
+                if material.water.is_some() {
+                    water_groups.entry(material_id).or_default().extend(placed);
+                    continue;
+                }
+                let mesh = match plain {
+                    Some(m) => m,
+                    None => {
+                        let m = renderer
+                            .create_mesh(&part.mesh)
+                            .map_err(|e| e.to_string())?;
+                        report.meshes += 1;
+                        *plain.insert(m)
+                    }
                 };
-                let batch = |instances: Vec<Mat4>, lightmap: Option<TextureHandle>| LayeredBatch {
+                report.instances += count;
+                batches.push(WorldBatch {
                     mesh,
-                    mask: LayerTexture {
-                        texture: textures[look.mask as usize],
-                        colour: [0.5; 4],
-                        uv: look.mask_uv,
-                    },
-                    layers: look.layers.map(|l| l.map(texture)),
-                    shades: look.shades.map(|l| l.map(texture)),
-                    instances,
+                    texture: material.base_texture.map(|t| textures[t as usize]),
+                    tint: material.base_color,
+                    alpha_cutoff: alpha_cutoff(material),
+                    instances: placed.iter().map(|s| s.0).collect(),
                     lightmap,
-                    // T04-076: the layers' scrolling (lava, the fire place).
-                    animation: look.animation.clone(),
-                };
-                if !shared.is_empty() {
-                    report.instances += unbroken(shared);
-                    layered.push(batch(shared.iter().map(|s| s.0).collect(), None));
-                    layered_tags.push(shared.iter().map(|s| s.1).collect());
-                }
-                let lightmap_uvs = part.mesh.lightmap_uvs.is_some();
-                for (matrix, lightmap, tag) in lit {
-                    report.instances += 1;
-                    layered.push(batch(vec![*matrix], lightmap_uvs.then_some(*lightmap)));
-                    layered_tags.push(vec![*tag]);
-                }
-                continue;
+                    shade: shade_look(material, |t| textures.get(t as usize).copied()),
+                });
+                batch_tags.push(placed.iter().map(|s| s.1).collect());
             }
-            // T04-066: a water surface goes to its own pass, after the opaque world.
-            if let Some(look) = &material.water {
-                let mask_uvs = part
-                    .mask_uvs
-                    .clone()
-                    .unwrap_or_else(|| vec![[0.0; 2]; part.mesh.vertices.len()]);
-                let mesh = renderer
-                    .create_layered_mesh(&part.mesh, &mask_uvs)
-                    .map_err(|e| e.to_string())?;
-                report.meshes += 1;
-                report.water += 1;
+            for (material_id, all) in water_groups {
+                let Some(look) = &scene.materials[material_id as usize].water else {
+                    continue;
+                };
+                let mesh = match masked {
+                    Some(m) => m,
+                    None => {
+                        let mask_uvs = part
+                            .mask_uvs
+                            .clone()
+                            .unwrap_or_else(|| vec![[0.0; 2]; part.mesh.vertices.len()]);
+                        let m = renderer
+                            .create_layered_mesh(&part.mesh, &mask_uvs)
+                            .map_err(|e| e.to_string())?;
+                        report.meshes += 1;
+                        report.water += 1;
+                        *masked.insert(m)
+                    }
+                };
                 let layer = |l: ss2_render_api::scene_data::MaterialLayer| {
                     (textures[l.texture as usize], l.uv)
                 };
-                let mut all = shared.clone();
-                all.extend(lit.iter().map(|&(m, _, tag)| (m, tag)));
                 report.instances += unbroken(&all);
-                let instances = all.iter().map(|s| s.0).collect();
                 water_tags.push(all.iter().map(|s| s.1).collect());
                 water.push(WaterBatch {
                     mesh,
@@ -494,34 +569,8 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                     wave_strength: look.wave_strength,
                     flatness: look.flatness,
                     animation: look.animation.clone(),
-                    instances,
+                    instances: all.iter().map(|s| s.0).collect(),
                 });
-                continue;
-            }
-            let mesh = renderer
-                .create_mesh(&part.mesh)
-                .map_err(|e| e.to_string())?;
-            report.meshes += 1;
-            let batch = |instances: Vec<Mat4>, lightmap: Option<TextureHandle>| WorldBatch {
-                mesh,
-                texture: material.base_texture.map(|t| textures[t as usize]),
-                tint: material.base_color,
-                alpha_cutoff: alpha_cutoff(material),
-                instances,
-                lightmap,
-                shade: shade_look(material, |t| textures.get(t as usize).copied()),
-            };
-            if !shared.is_empty() {
-                report.instances += unbroken(shared);
-                batches.push(batch(shared.iter().map(|s| s.0).collect(), None));
-                batch_tags.push(shared.iter().map(|s| s.1).collect());
-            }
-            // A part without lightmap UVs cannot use a lightmap: it is lit like a model without one.
-            let lightmap_uvs = part.mesh.lightmap_uvs.is_some();
-            for (matrix, lightmap, tag) in lit {
-                report.instances += 1;
-                batches.push(batch(vec![*matrix], lightmap_uvs.then_some(*lightmap)));
-                batch_tags.push(vec![*tag]);
             }
         }
     }
@@ -850,8 +899,10 @@ fn upload_skinned(
         let model = &scene.skinned_models[m];
         let palette = model.palette_of(&inst.animation, 0.0);
         let lightmap = inst.lightmap.map(|t| textures[t as usize]);
-        for (part, mesh) in model.parts.iter().zip(&meshes[m]) {
-            let material = &scene.materials[part.material as usize];
+        for (p, (part, mesh)) in model.parts.iter().zip(&meshes[m]).enumerate() {
+            // T04-077: with the materials this placement's own values make.
+            let material =
+                &scene.materials[scene.part_material(inst.materials, p, part.material) as usize];
             // A part without lightmap UVs cannot use a lightmap: it is lit like a model without one.
             let lightmap = part
                 .mesh

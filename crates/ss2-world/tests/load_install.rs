@@ -84,6 +84,78 @@ fn dm_dockingbay_loads() {
     }
 }
 
+/// What `1_1_jungle`'s placements hand down to their materials (T04-077): its palms are placed with a darker
+/// `constant color` than their material stores (`0xFF575757` over `0xFF787878` for most `Palm_02`s), so their
+/// leaves are drawn with that colour, and every list is valid for its model.
+#[test]
+fn jungle_palms_take_the_colour_their_placements_hand_down() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = discover_levels(&vfs).unwrap();
+    let info = level(&levels, "1_1_jungle");
+    let scene = load_level(&vfs, &info.wld, &LoadOptions::default(), &mut |_| {}).unwrap();
+    scene.validate().unwrap();
+    let with_set = scene
+        .instances
+        .iter()
+        .filter(|i| i.materials.is_some())
+        .count()
+        + scene
+            .skinned_instances
+            .iter()
+            .filter(|i| i.materials.is_some())
+            .count();
+    let groups: BTreeMap<(u32, Option<u32>), usize> = scene
+        .instances
+        .iter()
+        .filter(|i| i.lightmap.is_none())
+        .fold(BTreeMap::new(), |mut g, i| {
+            *g.entry((i.model, i.materials)).or_default() += 1;
+            g
+        });
+    let models: std::collections::BTreeSet<u32> = groups.keys().map(|k| k.0).collect();
+    eprintln!(
+        "1_1_jungle: {} material lists, {with_set} placements with one; {} unlit groups for {} models",
+        scene.material_sets.len(),
+        groups.len(),
+        models.len()
+    );
+    let skinned = scene.skinned_instances.iter().map(|i| {
+        let model = &scene.skinned_models[i.model as usize];
+        let own: Vec<u32> = model.parts.iter().map(|p| p.material).collect();
+        (&model.name, own, i.materials)
+    });
+    let placed = scene.instances.iter().map(|i| {
+        let model = &scene.models[i.model as usize];
+        let own: Vec<u32> = model.parts.iter().map(|p| p.material).collect();
+        (&model.name, own, i.materials)
+    });
+    let darker = skinned
+        .chain(placed)
+        .filter(|(name, _, _)| name.contains("plants/palm_02/"))
+        .filter(|(_, own, set)| {
+            own.iter().enumerate().any(|(p, &m)| {
+                let colour = |m: u32| {
+                    scene.materials[m as usize]
+                        .shade
+                        .as_ref()
+                        .map(|s| s.colour[0])
+                };
+                let (Some(stored), Some(drawn)) =
+                    (colour(m), colour(scene.part_material(*set, p, m)))
+                else {
+                    return false;
+                };
+                drawn < stored - 0.05
+            })
+        })
+        .count();
+    assert!(
+        darker > 0,
+        "no Palm_02 placement is darker than its material"
+    );
+}
+
 /// The two deathmatch levels whose skies are legacy (version 4-7) textures (`tex-legacy.md`):
 /// every sky face is a real image and no texture is replaced for being a legacy file. Before
 /// T02-041 their legacy textures were drawn white, each with a skipped line.

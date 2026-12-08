@@ -1,4 +1,4 @@
-//! ss2-format-wld — a minimal `.wld` world reader (roadmap T02-035, a slice of T02-020; specs
+//! ss2-format-wld â€” a minimal `.wld` world reader (roadmap T02-035, a slice of T02-020; specs
 //! `docs/re/wld-root.md`, `wld-geometry.md`, `wld-entities.md`, `wld-entity-schema.md`).
 //!
 //! A world is a CTSEMETA object graph with one `CWorld` root. Its entity list (`CWorld.1`) holds
@@ -50,7 +50,7 @@
 //!
 //! Coordinates are the file's: right-handed, y up. A rotation is stored as a quaternion
 //! `(x, y, z, w)`; the matrix of a placement is the rotation matrix with the translation as a
-//! column, and a model's matrix is `translation × rotation × scale` ([`StaticModel::transform`]).
+//! column, and a model's matrix is `translation Ã— rotation Ã— scale` ([`StaticModel::transform`]).
 //!
 //! ```ignore
 //! let world = ss2_format_wld::World::from_bytes(&bytes)?;
@@ -65,6 +65,7 @@ use ss2_assets::{AssetLoader, LoadContext};
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_core::{Error, Result};
 use ss2_format_mdl::Model;
+pub use ss2_format_mtr::Modifier;
 use ss2_format_tex::Texture;
 use ss2_meta::{
     Container, Decoded, FromValue, MetaDeserialize, Object, ObjectRef, TypeSystem, Value,
@@ -121,6 +122,11 @@ pub struct StaticModel {
     /// modifier, or when the chain to it is broken (no modifier list, a reference to an object
     /// that is not in the file, a modifier of the wrong shape).
     pub lightmap: Option<Lightmap>,
+    /// Every modifier of its model instance's list (`CModelInstance.4` â†’ `CShaderModifierList.1`), in list order:
+    /// the values this placement hands down to its model's materials (`mtr.md`, "Modifiers"; `wld-geometry.md`).
+    /// An oven modifier is listed by its class with the name it pushes the lightmap under (its `.1`) as the target
+    /// and nothing else ([`StaticModel::lightmap`] has the rest). Empty without a list or when it cannot be read.
+    pub modifiers: Vec<Modifier>,
 }
 
 /// An identifier as stored (`IDENT`): its index in the file's identifier table and its text.
@@ -133,7 +139,7 @@ pub struct Ident {
 }
 
 /// A placement's baked lightmap: the first `CTextureOvenShaderModifier` of its model instance's
-/// modifier list (`CModelInstance.4` → `CShaderModifierList.1`) and the texture it names
+/// modifier list (`CModelInstance.4` â†’ `CShaderModifierList.1`) and the texture it names
 /// (`wld-lighting.md`, "Baked lightmaps").
 ///
 /// Which of the mesh's UV streams the lightmap is sampled through is **not** stored here: the
@@ -148,10 +154,10 @@ pub struct Lightmap {
     pub texture_param: Ident,
     /// The shader parameter overridden with the UV map (`.2`; "3 uvmap").
     pub uv_param: Ident,
-    /// The UV map id (`.3` → `CShaderArgValUVMap.1`; "Shadow"): a per-world constant that names
+    /// The UV map id (`.3` â†’ `CShaderArgValUVMap.1`; "Shadow"): a per-world constant that names
     /// none of the mesh's streams. For diagnostics only.
     pub uv_map: Ident,
-    /// The object id of the lightmap texture (`.4` → `CShaderArgValTexture.1`) when it is a
+    /// The object id of the lightmap texture (`.4` â†’ `CShaderArgValTexture.1`) when it is a
     /// `CStaticTexture` object of the file, `None` otherwise.
     pub texture_object: Option<u32>,
     /// The decoded lightmap ([`Texture::from_object`]), or why it cannot be read (the texture
@@ -371,7 +377,7 @@ pub struct CrumbLayout {
     pub height: u32,
     /// The engine's caching tiles along x and z (`.4`, `.5`).
     pub tiles: (u32, u32),
-    /// `width × height` cells, row by row along x (`.6`): the high 16 bits are the ground height as a share
+    /// `width Ã— height` cells, row by row along x (`.6`): the high 16 bits are the ground height as a share
     /// of the box's height above its floor (0: no ground), bits 8 to 15 the baked shade, the low byte the bag
     /// (255: none).
     pub cells: Vec<u32>,
@@ -635,7 +641,7 @@ pub struct NavNode {
 }
 
 impl NavNode {
-    /// Whether the point `(x, z)` lies in this node's rectangle (`[x, x + width) × [z, z +
+    /// Whether the point `(x, z)` lies in this node's rectangle (`[x, x + width) Ã— [z, z +
     /// depth)`, `behavior-navigation-mover.md` section 3.2).
     #[must_use]
     pub fn contains_xz(&self, x: f32, z: f32) -> bool {
@@ -673,7 +679,7 @@ impl NavNode {
 /// The quadtree node-lookup grid (`CNavigationGrid`, `.30`) is not read: [`NavMesh::node_at`]
 /// scans every node instead (`wld-navigation.md` reader invariant 2 already forbids assuming a
 /// faster index lines up one to one with the nodes, so a linear scan is always correct, just not
-/// the fast path the real engine takes — a documented follow-up, T07-052/T07-054's own
+/// the fast path the real engine takes â€” a documented follow-up, T07-052/T07-054's own
 /// performance budget, not this task's).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NavMesh {
@@ -704,7 +710,7 @@ impl NavMesh {
 /// The parts of a `.wld` world this crate reads.
 #[derive(Clone, Debug, PartialEq)]
 pub struct World {
-    /// Gravity in m/s², y up (`CWorld.10`).
+    /// Gravity in m/sÂ², y up (`CWorld.10`).
     pub gravity: Vec3,
     /// The number of entities of the world (`CWorld.1`), of every class.
     pub entity_count: usize,
@@ -1399,9 +1405,9 @@ impl<'a> Graph<'a> {
         }
     }
 
-    /// The oven modifiers of a model instance's modifier list, in list order; empty when the
+    /// The modifier objects of a model instance's modifier list, in list order; empty when the
     /// instance has no list or the list cannot be read.
-    fn oven_modifiers(&self, instance: &Object) -> Vec<&'a Object> {
+    fn listed_modifiers(&self, instance: &Object) -> Vec<&'a Object> {
         let Ok(InstanceModifiers {
             list: ObjectRef(Some(list)),
         }) = self.typed(instance, "")
@@ -1417,7 +1423,41 @@ impl<'a> Graph<'a> {
         list.modifiers
             .iter()
             .filter_map(|r| r.0.and_then(|id| self.by_id.get(&id)).copied())
+            .collect()
+    }
+
+    /// The oven modifiers of a model instance's modifier list, in list order; empty when the
+    /// instance has no list or the list cannot be read.
+    fn oven_modifiers(&self, instance: &Object) -> Vec<&'a Object> {
+        self.listed_modifiers(instance)
+            .into_iter()
             .filter(|o| self.class_of(o) == OVEN_MODIFIER)
+            .collect()
+    }
+
+    /// Every modifier of a model instance's list ([`StaticModel::modifiers`]).
+    fn instance_modifiers(&self, instance: &Object) -> Vec<Modifier> {
+        self.listed_modifiers(instance)
+            .into_iter()
+            .map(|o| {
+                if self.class_of(o) == OVEN_MODIFIER {
+                    let pushed = self
+                        .typed::<OvenModifier>(o, "")
+                        .map(|oven| self.ident(oven.texture_param).name)
+                        .unwrap_or_default();
+                    Modifier {
+                        class: OVEN_MODIFIER.to_string(),
+                        target: pushed,
+                        source: String::new(),
+                        period: None,
+                        gradient: Vec::new(),
+                        graph: None,
+                        value: None,
+                    }
+                } else {
+                    Modifier::from_object(self.container, self.decoded, o.id)
+                }
+            })
             .collect()
     }
 
@@ -1743,6 +1783,7 @@ fn static_model(g: &Graph<'_>, o: &Object, serial: u32, name: String) -> Result<
         scale: instance.scale.into(),
         has_hull: entity.mechanism.0.is_some(),
         lightmap: g.lightmap(instance_object),
+        modifiers: g.instance_modifiers(instance_object),
     })
 }
 
