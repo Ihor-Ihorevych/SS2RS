@@ -176,6 +176,75 @@ In key order `1, 3, 9, 11, 0, 2, 4, 6, 14, 16, 18, 34`, the pixel suffixes are
 `BlendLayersShader_PP_`. Unlisted keys take the engine's error-draw path.
 The key order was verified from the installed module's initialized constants.
 
+**Reflection (class 1020).** The vertex program starts with `calcLight` or
+`fullBright` (common full-bright flag), then `trans`, all under `ReflectionShader_VP_`.
+The class treats the draw as flat when flat reflections are forced, the cube texture is
+missing, or fast flat reflections are enabled and there is no effective bump. Effective
+bump needs a bump map, a valid bump UV identifier, and positive bump strength. The shade
+test requires a shade texture, a valid shade UV identifier, and positive shade strength.
+
+| Draw | Vertex suffixes after `trans` |
+|---|---|
+| Flat | `reflFlat`, followed by `shade1` for a shaded draw |
+| Cube, effective bump | `reflBump`, `reflMatrix`, `texcBump11` below 2.0 or `texcBump2` from 2.0 |
+| Cube, no effective bump | `reflNoBump`, `reflMatrix`, `texcBump11` below 2.0 or `texcBump2` from 2.0 |
+
+On 2.0 and above, append `shade5` to shaded cube draws. The pixel dispatch starts with
+key 0 for flat or 2 for cube, plus 1 if shaded. At 2.0 and above, add 2 if offset mapping
+is enabled, the height texture is present, and bump strength times the clamped height
+coefficient is positive. Keys 0 through 5 resolve, in order, to
+`ReflectionShader_PP_flat`, `ReflectionShader_PP_flatShade`,
+`ReflectionShader_PP2_bump`, `ReflectionShader_PP2_bumpShade`,
+`ReflectionShader_PP2_offset`, and `ReflectionShader_PP2_offsetShade`. The vertex
+choice remains independent of that offset increment.
+
+Below 2.0, a cube's first pass uses `ReflectionShader_PP11_bump` whether shaded or not.
+A shaded cube adds a second pass that disables depth writes and uses
+`ReflectionShader_PP11_shadeOnly` with vertex fragments `fullBright`, `trans`,
+`bumpMap`, and `shade1`. Flat draws use the same `flat` and `flatShade` pixel
+labels on either tier.
+
+**Terrain (class 1040).** Layer count starts at two. It adds the contiguous textures
+starting in slot 3, stopping at the first missing texture through slot 5. The shade count
+is the number of available shade textures. A single shade in the second slot is passed
+as the only shade. The tier selects the pass list below. Entries are ordered pixel label
+suffixes under `TerrainShader_PP`; they describe the count in each pass rather than the
+total across the terrain draw.
+
+| Layers | Shades | 1.1 tier | 1.4 tier | 2.0 tier |
+|---:|---:|---|---|---|
+| 2 | 0 | `11_2lyr` | `11_2lyr` | `11_2lyr` |
+| 2 | 1 | `11_2lyr1shd` | `11_2lyr1shd` | `11_2lyr1shd` |
+| 2 | 2 | `11_2lyr`, `11_2shd` | `14_2lyr2shd` | `14_2lyr2shd` |
+| 3 | 0 | `11_3lyr` | `11_3lyr` | `11_3lyr` |
+| 3 | 1 | `11_3lyr`, `11_1shd` | `14_3lyr1shd` | `14_3lyr1shd` |
+| 3 | 2 | `11_3lyr`, `11_2shd` | `14_3lyr2shd` | `14_3lyr2shd` |
+| 4 | 0 | `11_3lyr`, `11_1lyr2` | `14_4lyr` | `14_4lyr` |
+| 4 | 1 | `11_3lyr`, `11_1lyr2`, `11_1shd` | `14_4lyr1shd` | `14_4lyr1shd` |
+| 4 | 2 | `11_3lyr`, `11_1lyr2`, `11_2shd` | `14_4lyr`, `11_2shd` | `20_4lyr2shd` |
+| 5 | 0 | `11_3lyr`, `11_2lyr2` | `14_5lyr` | `14_5lyr` |
+| 5 | 1 | `11_3lyr`, `11_2lyr2`, `11_1shd` | `14_5lyr`, `11_1shd` | `20_5lyr1shd` |
+| 5 | 2 | `11_3lyr`, `11_2lyr2`, `11_2shd` | `14_5lyr`, `11_2shd` | `20_5lyr2shd` |
+
+For each selected pass, start its vertex program at `TerrainShader_VP_base` and append
+the first N consecutive fragments from `TerrainShader_VP_inOut1` through `TerrainShader_VP_inOut7`. The draw
+helpers select N as follows.
+
+| N | Pixel suffixes |
+|---:|---|
+| 0 | `11_1shd` |
+| 1 | `11_2shd`, `11_1lyr2` |
+| 2 | `11_2lyr`, `11_2lyr2` |
+| 3 | `11_2lyr1shd`, `11_3lyr` |
+| 4 | `14_2lyr2shd`, `14_3lyr1shd`, `14_4lyr` |
+| 5 | `14_3lyr2shd`, `14_4lyr1shd`, `14_5lyr` |
+| 6 | `20_4lyr2shd`, `20_5lyr1shd` |
+| 7 | `20_5lyr2shd` |
+
+The pass order and vertex/pixel pairs were checked against the installed module's
+dispatch tables. A 2.0 terrain draw therefore still uses a lower-tier program if it
+already covers the resolved texture combination.
+
 The Direct3D backend encodes pixel program version as ten times the major version plus
 the minor version. The shader query can cap the effective version. The relevant tiers
 for these classes are 11 for 1.1 and 20 for 2.0. Terrain additionally registers its
@@ -192,7 +261,7 @@ for these classes are 11 for 1.1 and 20 for 2.0. Terrain additionally registers 
 
 ## Open questions
 
-1. The complete fragment and program selection for reflection and terrain. The other material classes' rules are given above.
+1. The runtime program selection for the billboard and bloom effects, outside the material classes covered above.
 2. What the `CT` prefix does, and the exact semantics of `col`, `txp` and `expp`.
 3. The register map of the pixel programs for the families whose pixel note is short (shade, blend: partly documented). **A pattern noted but not reconciled** (T01-408, `wld-lighting.md` "Baked lightmaps"): across the shade family's "full bright, N shade textures" pixel programs, each additional shade texture scales the overall output twice as hard as one fewer (identical on the Direct3D and OpenGL code paths, which reach it through different instruction sequences); net of that, each shade texture itself is combined with the base texture by a plain, unscaled multiply. Read naively this looks like a ×2 "overbright" brightness factor for a lightmapped draw, but a direct real-game visual comparison (T03-039b) found ×1, not ×2, matches the retail game, and T01-408 could not reconcile the two — treat the pixel-program pattern as an open question, not an answer. The full per-input register role (which input is the lightmap versus a detail or bump-adjacent "shade" texture in each family) also stays open.
 4. Which pixel generation the shipped PC game selected on which hardware (the loader), and how the 1.x programs differ visually from the 2.0 ones (quality tiers).
