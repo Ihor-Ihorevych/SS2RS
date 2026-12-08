@@ -1066,7 +1066,8 @@ fn with_dynamic_resolution_off_the_renderer_follows_the_quality_setting_s_render
 
 /// A real-install app on the test room with `weapon` equipped (owned, ammunition given, switched
 /// to) and the fire key up. Driven only through the scripted input and `receive_weapon`/ammunition
-/// grants, the way the rocket launcher test above does it.
+/// grants, the way the rocket launcher test above does it. `weapon` must be stronger than the Colt
+/// the level starts with, so that receiving it switches to it.
 fn app_holding(weapon: u16, ammo: Option<(ss2_game::weapon_data::AmmoKind, u32)>) -> App {
     const FRAME_BATCH: usize = 8;
     let dir = ss2_testkit::game_data_dir().expect("checked by the caller");
@@ -1083,13 +1084,6 @@ fn app_holding(weapon: u16, ammo: Option<(ss2_game::weapon_data::AmmoKind, u32)>
     if let Some(Phase::Playing(playing)) = &mut a.phase {
         let weapons = playing.weapons.as_mut().expect("game data: an inventory");
         weapons.receive_weapon(weapon);
-        // The zap gun is weaker than the Colt, so owning it does not switch to it by itself.
-        if weapon == 1 {
-            run_script(
-                &mut a,
-                [key(KeyCode::Digit2, true), key(KeyCode::Digit2, false)],
-            );
-        }
     }
     let current = |a: &App| match &a.phase {
         Some(Phase::Playing(p)) => p.weapons.as_ref().and_then(PlayerWeapons::current),
@@ -1160,20 +1154,28 @@ fn the_zap_gun_fires_a_weak_bolt_when_tapped_and_a_strong_one_when_charged() {
     assert_eq!(charged.direct_damage, 80.0, "{charged:?}");
 }
 
-/// The Klodovik gun in the app: a held trigger throws one 600-damage blast, spending one Klodovik.
+/// The Klodovik gun in the app: one pull of the trigger throws one 600-damage blast, spending one
+/// Klodovik. The trigger is let go once it is thrown: held on, the gun would empty itself and the
+/// zap gun it falls back to would fire before the first Klodovik goes off.
 #[test]
 fn the_klodovik_gun_fires_its_blast_and_spends_one_klodovik() {
     use ss2_game::weapon_data::AmmoKind;
     let _dir = ss2_testkit::require_game_data!();
     let mut a = app_holding(9, Some((AmmoKind::Klodovik, 3)));
-    fire_key(&mut a, true);
-    let e = run_until_explosion(&mut a);
-    fire_key(&mut a, false);
-    assert_eq!(e.direct_damage, 600.0, "{e:?}");
-    let Some(Phase::Playing(p)) = &a.phase else {
-        panic!("not playing")
+    let klodoviks = |a: &App| match &a.phase {
+        Some(Phase::Playing(p)) => p.weapons.as_ref().unwrap().ammo().count(AmmoKind::Klodovik),
+        _ => panic!("not playing"),
     };
-    assert!(p.weapons.as_ref().unwrap().ammo().count(AmmoKind::Klodovik) <= 2);
+    fire_key(&mut a, true);
+    let until = Instant::now() + Duration::from_secs(20);
+    while klodoviks(&a) == 3 {
+        assert!(Instant::now() < until, "nothing thrown");
+        run_script(&mut a, [ScriptStep::Frame, ScriptStep::Frame]);
+    }
+    fire_key(&mut a, false);
+    let e = run_until_explosion(&mut a);
+    assert_eq!(e.direct_damage, 600.0, "{e:?}");
+    assert_eq!(klodoviks(&a), 2);
 }
 
 /// The flamer in the app: holding the trigger sends flames (6 heat damage each) down the room.

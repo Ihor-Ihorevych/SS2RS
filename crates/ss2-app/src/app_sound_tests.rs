@@ -625,8 +625,8 @@ fn the_saw_cuts_a_target_and_its_engine_and_cutting_reach_the_output() {
         "no cuts after the release"
     );
 
-    // Away to the Colt: both sources fall silent.
-    tap(&mut r.app, KeyCode::Digit3);
+    // Away to the zap gun (key 2): both sources fall silent.
+    tap(&mut r.app, KeyCode::Digit2);
     r.play(1.5);
     let (state, playing) = saw(&r);
     assert_eq!(
