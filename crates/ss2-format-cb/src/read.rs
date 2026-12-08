@@ -191,6 +191,13 @@ pub(crate) fn read_mover(m: &ParamObject) -> Result<Mover> {
             inner_range: f32_of(m, "mc_fInnerRange")?,
             outer_range: f32_of(m, "mc_fOuterRange")?,
         },
+        "CMCAirAttack" => MoverKind::AirAttack {
+            altitude: graph_of(m, "mc_pgrAltitude")?,
+            max_altitude: graph_of(m, "mc_pgrMaxAltitude")?,
+            altitude_factor: f32_of(m, "mc_fAltitudeCorrectingFactor")?,
+            freeze_distance: f32_of(m, "mc_fFreezeDirectionDistance")?,
+            max_fly_away: f32_of(m, "mc_fMaxFlyAwayDistanceDistance")?,
+        },
         _ => MoverKind::Other,
     };
     Ok(Mover {

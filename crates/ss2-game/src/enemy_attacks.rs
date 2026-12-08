@@ -116,6 +116,7 @@ use ss2_sim::EntityId;
 
 use crate::ai::AiProfile;
 use crate::aim::AimSpec;
+use crate::charge::{LeapRecord, RunOverRecord};
 use crate::enemy_bullets::BulletShot;
 use crate::model_attach::Placement;
 use crate::projectile::{DamageType, ProjectileClass};
@@ -554,6 +555,10 @@ pub struct AttackTables {
     /// The same shooting processes' whole record ([`ShootSeries`]); a table built without them
     /// shoots with a stand-in.
     pub series: Vec<(String, ShootSeries)>,
+    /// `CLeapAttack`'s `la_idName` and the record.
+    pub leaps: Vec<(String, LeapRecord)>,
+    /// `CRunOverFoeAttack`'s `rof_idName` and the record.
+    pub run_overs: Vec<(String, RunOverRecord)>,
 }
 
 impl AttackTables {
@@ -567,6 +572,18 @@ impl AttackTables {
     #[must_use]
     pub fn shoot_named(&self, id: &str) -> Option<&ShootAttack> {
         self.shoot.iter().find(|(n, _)| n == id).map(|(_, a)| a)
+    }
+
+    /// The leap called `id`.
+    #[must_use]
+    pub fn leap_named(&self, id: &str) -> Option<&LeapRecord> {
+        self.leaps.iter().find(|(n, _)| n == id).map(|(_, a)| a)
+    }
+
+    /// The run-over called `id`.
+    #[must_use]
+    pub fn run_over_named(&self, id: &str) -> Option<&RunOverRecord> {
+        self.run_overs.iter().find(|(n, _)| n == id).map(|(_, a)| a)
     }
 
     /// The animation and blasts of the melee attack called `id`.
@@ -588,9 +605,12 @@ impl AttackTables {
     pub fn animation_ids(&self) -> (Vec<String>, Vec<String>) {
         let mut terms = std::collections::BTreeSet::new();
         let mut plain = std::collections::BTreeSet::new();
-        for (_, w) in &self.swings {
-            if !is_unset_id(&w.animation) {
-                terms.insert(w.animation.clone());
+        let swung = self.swings.iter().map(|(_, w)| &w.animation);
+        let leapt = self.leaps.iter().map(|(_, l)| &l.animation);
+        let kicked = self.run_overs.iter().map(|(_, r)| &r.kick.animation);
+        for animation in swung.chain(leapt).chain(kicked) {
+            if !is_unset_id(animation) {
+                terms.insert(animation.clone());
             }
         }
         for (_, sr) in &self.series {
@@ -637,9 +657,14 @@ fn objects_of<'a>(obj: &'a ParamObject, name: &str) -> impl Iterator<Item = &'a 
 
 /// The animation and every blast of one `CMeleeAttack`.
 fn melee_swing_of(ma: &ParamObject) -> MeleeSwing {
+    swing_of(ma, "ma_idAnimation", "sp_cmbMeleeBlasts")
+}
+
+/// An animation and the melee blasts in the list `blasts` of `ma`.
+fn swing_of(ma: &ParamObject, animation: &str, blasts: &str) -> MeleeSwing {
     MeleeSwing {
-        animation: ident_of(ma, "ma_idAnimation"),
-        blasts: objects_of(ma, "sp_cmbMeleeBlasts")
+        animation: ident_of(ma, animation),
+        blasts: objects_of(ma, blasts)
             .map(|b| MeleeBlast {
                 id: ident_of(b, "mb_idBlast"),
                 radius: as_f32(b, "mb_fDamageRadius").unwrap_or(0.0),
@@ -829,6 +854,38 @@ fn first_shoot_process(attack: &ParamObject, vfs: &dyn Vfs) -> Option<ShootAttac
     Some(shoot_process_of(sp, vfs))
 }
 
+fn leap_of(la: &ParamObject) -> LeapRecord {
+    let f = |name: &str| as_f32(la, name).unwrap_or(0.0);
+    LeapRecord {
+        animation: ident_of(la, "la_idAnimation"),
+        forward: f("la_fForwardVelocityMultiplier"),
+        up: f("la_fUpVelocityImpulse"),
+        damage: f("la_slInflictedDamage"),
+        damage_type: la
+            .find("la_dtDamageType")
+            .and_then(ParamValue::as_i64)
+            .map_or(DamageType::Punch, DamageType::from_raw),
+        kick_impulse: f("la_fFoeKickImpulse"),
+        launch_heading: f("la_fLaunchHeading"),
+        launch_pitch: f("la_fLaunchPitch"),
+        run_away: f("la_fRunAwayTime"),
+        wait_after: f("la_fWaitAfterAttackTime"),
+    }
+}
+
+fn run_over_of(rof: &ParamObject) -> RunOverRecord {
+    let f = |name: &str, default: f32| as_f32(rof, name).unwrap_or(default);
+    RunOverRecord {
+        speed: f("rof_fSpeedMultiplier", 1.0),
+        time_min: f("rof_fRunOverFoeTimeMin", 1.0),
+        time_max: f("rof_fRunOverFoeTimeMax", 1.0),
+        run_through: f("rof_fRunTroughDistance", -1.0),
+        kick_distance: f("rof_fKickAnimDistance", 0.0),
+        post_wait: f("rof_fPostAttackWait", 0.0),
+        kick: swing_of(rof, "rof_idKickAnim", "rof_cmbMeleeBlasts"),
+    }
+}
+
 /// Every melee attack and shooting process of `attack` by id (T09-063, [`AttackTables`]).
 fn attack_tables(attack: &ParamObject, vfs: &dyn Vfs) -> AttackTables {
     let mut tables = AttackTables::default();
@@ -846,6 +903,16 @@ fn attack_tables(attack: &ParamObject, vfs: &dyn Vfs) -> AttackTables {
         {
             tables.melee.push((id.clone(), a));
             tables.swings.push((id.clone(), melee_swing_of(ma)));
+        }
+    }
+    for la in objects("pa_claLeap") {
+        if let Some(ParamValue::Ident(id)) = la.find("la_idName") {
+            tables.leaps.push((id.clone(), leap_of(la)));
+        }
+    }
+    for rof in objects("pa_crofRunOverFoe") {
+        if let Some(ParamValue::Ident(id)) = rof.find("rof_idName") {
+            tables.run_overs.push((id.clone(), run_over_of(rof)));
         }
     }
     for sp in objects("pa_aspShoot") {

@@ -452,6 +452,16 @@ impl Ground {
 
     /// Where the puppet at `from` that wants to go to `to` (a move in the horizontal plane; the
     /// height of `to` is ignored) is after the step of `dt` seconds.
+    /// Take off from `from` with the vertical speed `speed` (a leap): the puppet is in the air
+    /// until it comes down on a floor again.
+    pub fn leap(&mut self, from: Vec3, speed: f32) {
+        self.footing = Footing::Falling {
+            speed,
+            peak: from.y,
+        };
+        self.at = Some(from);
+    }
+
     pub fn resolve<S: SpatialQuery + ?Sized>(
         &mut self,
         env: &GroundEnv<'_, S>,

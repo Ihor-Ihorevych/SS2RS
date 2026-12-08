@@ -626,6 +626,7 @@ fn every_real_event_moment_runs_on_every_real_behavior() {
         model: ss2_core::math::Mat4::IDENTITY,
         foe_body: None,
         puppet_rnd: 0.5,
+        ..ExecContext::default()
     };
     let players = [Vec3::new(0.0, 0.0, -20.0)];
     let env = MomentEnv {

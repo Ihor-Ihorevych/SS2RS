@@ -400,6 +400,8 @@ pub struct ShootRun {
     halt: bool,
     /// `sp_pmcCharacterMover` as the movement catalogue's kind, for the whole series.
     forced: Option<crate::movers::MoverKind>,
+    /// The same mover when it is `CMCAirAttack` ([`crate::air_pass`]).
+    air: Option<crate::air_pass::AirPass>,
     phase: Phase,
     /// Seconds since the order (the wait for the distance gives up on it).
     since_order: f32,
@@ -433,7 +435,12 @@ impl ShootRun {
             .forced_mover
             .as_ref()
             .map(|m| crate::behavior::mover_kind_of(m, ctx.puppet_rnd));
+        let air = series
+            .forced_mover
+            .as_ref()
+            .and_then(crate::air_pass::AirPass::of);
         let mut run = Self {
+            air,
             series,
             clips: clips.cloned(),
             blind: clips.is_none(),
@@ -459,6 +466,11 @@ impl ShootRun {
             run.enter_pose(ctx)
         };
         Some(run)
+    }
+
+    /// Where the series' air-attack mover flies to this tick, `None` for a series without one.
+    pub fn air_goal(&mut self, ctx: &ExecContext) -> Option<ss2_core::math::Vec3> {
+        self.air.as_mut().and_then(|a| a.goal(ctx))
     }
 
     /// The number of shots this series makes.
