@@ -2,7 +2,7 @@
 //! what a flying projectile and its burst sound like, what a pellet's hit sounds like, and what breaks.
 //!
 //! * A **projectile** plays two events of its **model's sound scheme**, the same names as its particle effects:
-//!   `Flying` as a loop that follows it and `Explosion` where it bursts, each heard as far as the projectile's
+//!   `Flying` as a sound that follows it (looped when the scheme says so) and `Explosion` where it bursts, each heard as far as the projectile's
 //!   parameter file says (`ss2_game::combat_fx_data::projectile_sounds`).
 //! * A **pellet** plays `BulletHit` of the sound scheme of the material it meets ([`ContactAudio`]), at most
 //!   [`IMPACTS_PER_FRAME`] of one frame's.
@@ -421,8 +421,8 @@ impl FightAudio {
                 && playing < MAX_FLYING
             {
                 let choices = self.book.choices(audio, vfs, &sounds.model, TRAIL_EVENT);
-                if let Some((sound, mut params)) = choose(choices, &mut self.rng) {
-                    params.looped = true;
+                // Looped when the scheme says so: a grenade's is the one sound of its launch.
+                if let Some((sound, params)) = choose(choices, &mut self.rng) {
                     let params = placed(params, projectile.position, sounds.flying);
                     started = audio
                         .play(sound, &params)

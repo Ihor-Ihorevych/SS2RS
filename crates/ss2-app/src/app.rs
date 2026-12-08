@@ -24,7 +24,7 @@ use ss2_game::play::{Mode, PlaySession};
 use ss2_game::projectile::ProjectileWorld;
 use ss2_game::rules::GameMode;
 use ss2_game::sniper_zoom::{self, SniperZoom};
-use ss2_game::weapon_data::WeaponDataCache;
+use ss2_game::weapon_data::{AmmoKind, WeaponDataCache};
 use ss2_game::weapon_state::WeaponEvent;
 use ss2_game::weapon_switch::{
     AutoChangeWeapon, Hand, InventoryEvent, PlayerWeapons, SwitchRequest,
@@ -274,6 +274,11 @@ fn hud_state_of(
         max_armor: ss2_game::player::MAX_ARMOR,
         ammo,
         left_ammo,
+        grenades: playing
+            .weapons
+            .as_ref()
+            .filter(|_| playing.session.riding().is_none())
+            .map(|w| w.ammo().count(AmmoKind::HandGrenades)),
         lives: playing.session.game_mode().lives_left(),
         score: Some(playing.session.game_mode().score()),
         crosshair: (alive && !zoomed).then_some(CrosshairShown {
@@ -1287,6 +1292,16 @@ impl App {
                             }
                         }
                     }
+                }
+
+                // T09-206: the hand grenade button throws one, beside the weapon in hand. Taken even
+                // when nothing can be thrown, so that a press is not kept for later.
+                if self.controls.take_throw_grenade()
+                    && let Some(vfs) = self.levels.vfs()
+                    && let Some(weapons) = playing.weapons.as_mut()
+                    && let Err(e) = playing.session.throw_hand_grenade(weapons.ammo_mut(), vfs)
+                {
+                    tracing::warn!(error = %e, "no hand grenade to throw");
                 }
 
                 // T09-016: items touched this frame — health/armour/treasure/life/power-up/key

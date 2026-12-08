@@ -527,6 +527,23 @@ fn armour_is_drawn_only_above_zero_and_ammunition_only_when_there_is_a_weapon_wi
     );
 }
 
+#[test]
+fn the_hand_grenades_are_counted_only_while_there_is_one() {
+    let hud = Hud::new();
+    let with = |grenades| {
+        let state = HudState {
+            grenades,
+            ..full_state()
+        };
+        let frame = draw(&hud, (1280, 720), &state);
+        let digits = count_of(&frame, HudImage::NumberFont);
+        (count_of(&frame, HudImage::Grenade), digits)
+    };
+    let (_, without) = with(None);
+    assert_eq!(with(Some(0)), (0, without));
+    assert_eq!(with(Some(12)), (1, without + 2));
+}
+
 /// The width of the fills of the first bar of `frame` (the health bar: the armour is absent).
 fn fill_widths(frame: &HudFrame) -> Vec<f32> {
     images(frame, HudImage::BarFillTile)

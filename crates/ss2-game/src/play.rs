@@ -212,6 +212,8 @@ pub struct PlaySession {
     fire_before: bool,
     throw_wound: Option<f32>,
     fire_taken: bool,
+    /// The hand grenade's throw data and interval (module `grenade`).
+    grenade: grenade::Throwing,
     /// The circular saw's view shake (T09-015g, `crate::circular_saw`).
     saw_shake: SawShake,
     /// What the saw's middle ray met and nobody has taken yet ([`Self::take_weapon_contacts`]).
@@ -326,6 +328,7 @@ impl PlaySession {
             fire_before: false,
             throw_wound: None,
             fire_taken: false,
+            grenade: grenade::Throwing::default(),
             scatter_rng: ScatterLcg::new(SCATTER_SEED),
             drive: None,
             ride_rng: ActionRng::for_key(SCATTER_SEED),
@@ -515,6 +518,7 @@ impl PlaySession {
         // T09-050: sim seconds played so far (`Self::stats`) — not wall-clock time.
         self.play_time += dt;
         self.saw_shake.advance(dt);
+        self.grenade.step(dt);
         // T09-072: keep the level's own spawn-count scaling fresh for whatever a script's
         // `SpawnSimple`/`SpawnGroup`/`SpawnMaintainGroup`/`RespawnByGroup` triggers this call
         // (`Self::effective_difficulty`'s own doc: a later difficulty/player-count/co-op change
@@ -2356,6 +2360,9 @@ fn ray_into_box(from: Vec3, along: Vec3, target: Aabb) -> Option<f32> {
     }
     (near <= far).then_some(near)
 }
+
+#[path = "play_grenade.rs"]
+mod grenade;
 
 #[path = "play_rides.rs"]
 mod rides;

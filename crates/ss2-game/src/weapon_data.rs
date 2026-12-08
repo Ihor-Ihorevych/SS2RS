@@ -262,6 +262,11 @@ impl Inventory {
         *c = c.saturating_add(amount).min(cap);
     }
 
+    /// Spend `amount` of `kind` if there is that much; whether it was spent.
+    pub fn take(&mut self, kind: AmmoKind, amount: u32) -> bool {
+        self.spend(Some(kind), amount)
+    }
+
     /// Whether `data`'s own ammunition (kind and per-shot cost) is affordable right now — the
     /// question [`AmmoSource::can_fire`] asks internally, exposed here so a caller comparing
     /// several weapons that are not the one actually current (T09-036's best-weapon rule) can ask

@@ -35,6 +35,7 @@ pub mod foe;
 pub mod free_body;
 pub mod freefly;
 pub mod ground;
+pub mod hand_grenade;
 pub mod hanging;
 pub mod hazards;
 pub mod hitscan;

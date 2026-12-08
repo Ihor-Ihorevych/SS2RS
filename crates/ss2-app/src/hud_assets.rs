@@ -162,6 +162,7 @@ impl HudAssets {
             (HudImage::Health, hud("health")),
             (HudImage::Armor, hud("armor")),
             (HudImage::Lives, hud("sam_life")),
+            (HudImage::Grenade, hud("grenade")),
             (HudImage::BarFillTile, hud("barfilltile")),
             (HudImage::BarFillCorner, hud("barfillcorner")),
             (HudImage::BarTile, hud("bartile")),
