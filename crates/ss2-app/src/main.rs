@@ -38,6 +38,7 @@ mod player_sound;
 mod profiling;
 mod projectile_render;
 mod puppet_render;
+mod scenery_render;
 mod screenshot;
 mod script_anim;
 mod speech_sound;

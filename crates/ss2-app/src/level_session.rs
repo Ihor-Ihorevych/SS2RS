@@ -1,6 +1,7 @@
 //! Game data for the app (T03-036): find and mount the player's install, list its levels, load one and put it on
 //! the GPU, and the offscreen `--level NAME --screenshot OUT` mode.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -19,7 +20,9 @@ use ss2_ui::Color;
 use ss2_vfs::levels::{LevelInfo, discover_levels};
 use ss2_vfs::{SystemEnvironment, Vfs};
 use ss2_world::load::{LoadOptions, load_level};
-use ss2_world::scene::{LevelScene, LoadProgress};
+use ss2_world::scene::{LevelScene, LoadProgress, PlacementRef};
+
+use crate::scenery_render::{SceneryDraws, Tag};
 
 /// What the world is cleared to behind the level (no sky yet).
 pub(crate) const SKY: Color = Color([0.4, 0.6, 0.8, 1.0]);
@@ -141,11 +144,10 @@ impl GameData {
         if detached > 0 {
             tracing::info!(level = %level.id, placements = detached, "placements carried by a mover set apart");
         }
-        // T09-027c: what the models a script destroys turn into.
-        let substitutes =
-            ss2_game::play::add_destruction_substitutes(self.vfs.as_ref(), &mut scene);
-        if substitutes > 0 {
-            tracing::info!(level = %level.id, substitutes, "substitute models of breakable placements");
+        // T09-027c/T09-163: what the models that break turn into.
+        let breakable = ss2_game::play::add_destruction_substitutes(self.vfs.as_ref(), &mut scene);
+        if breakable > 0 {
+            tracing::info!(level = %level.id, placements = breakable, "placements that can break");
         }
         for line in &scene.skipped {
             tracing::debug!(level = %level.id, "skipped: {line}");
@@ -222,7 +224,7 @@ struct AttachmentDraw {
 /// never move) are re-sent unchanged alongside the attachments' freshly computed instance matrices.
 pub(crate) struct WorldUpload {
     pub(crate) report: UploadReport,
-    static_batches: Vec<WorldBatch>,
+    pub(crate) static_batches: Vec<WorldBatch>,
     attachments: Vec<AttachmentDraw>,
     /// The level's own animated placements, posed at time 0 (T04-048, same draws [`upload_skinned`]
     /// built): [`Renderer::set_skinned`] replaces the whole skinned pool too, so T09-040's puppet
@@ -232,6 +234,8 @@ pub(crate) struct WorldUpload {
     /// Where the placements a mover carries sit in `base_skinned` (T07-059); `crate::mover_render::pose`
     /// moves them every frame.
     pub(crate) movers: crate::mover_render::MoverDraws,
+    /// The placements that break (T09-163); `crate::scenery_render::show` switches their phases.
+    pub(crate) scenery: crate::scenery_render::SceneryDraws,
 }
 
 /// How a material's alpha is drawn: blending is drawn as a cutout until the renderer sorts transparent surfaces,
@@ -364,22 +368,51 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
     }
     // Placements without a lightmap share one batch per model part; each lightmapped placement gets its own, with its
     // lightmap (RFC 0013 amendment 2).
-    let mut shared: Vec<Vec<Mat4>> = vec![Vec::new(); scene.models.len()];
-    let mut lit: Vec<Vec<(Mat4, TextureHandle)>> = vec![Vec::new(); scene.models.len()];
-    for inst in &scene.instances {
+    // The instances of a placement that breaks, and of the models it turns into, are tagged (T09-163).
+    let mut shared: Vec<Vec<(Mat4, Tag)>> = vec![Vec::new(); scene.models.len()];
+    let mut lit: Vec<Vec<(Mat4, TextureHandle, Tag)>> = vec![Vec::new(); scene.models.len()];
+    let first_phase: std::collections::BTreeMap<usize, usize> = scene
+        .breakables
+        .iter()
+        .enumerate()
+        .filter_map(|(b, breakable)| match breakable.placement {
+            PlacementRef::Static(i) => Some((i, b)),
+            PlacementRef::Animated(_) => None,
+        })
+        .collect();
+    for (i, inst) in scene.instances.iter().enumerate() {
         let m = inst.model as usize;
         if m >= scene.models.len() {
             continue;
         }
+        let tag = first_phase.get(&i).map(|&b| (b, 0));
         match inst.lightmap {
-            Some(l) => lit[m].push((inst.transform.matrix(), textures[l as usize])),
-            None => shared[m].push(inst.transform.matrix()),
+            Some(l) => lit[m].push((inst.transform.matrix(), textures[l as usize], tag)),
+            None => shared[m].push((inst.transform.matrix(), tag)),
         }
     }
     report.lightmapped = lit.iter().map(Vec::len).sum();
+    for (b, breakable) in scene.breakables.iter().enumerate() {
+        let Some((transform, _, _)) = scene.placement(breakable.placement) else {
+            continue;
+        };
+        for (k, &m) in breakable.phases.iter().enumerate() {
+            if let Some(instances) = shared.get_mut(m as usize) {
+                instances.push((transform.matrix(), Some((b, k + 1))));
+            }
+        }
+    }
+    // How many of `instances` the unbroken level shows.
+    let unbroken = |instances: &[(Mat4, Tag)]| {
+        let later = |tag: &Tag| tag.is_some_and(|(_, phase)| phase > 0);
+        instances.iter().filter(|(_, tag)| !later(tag)).count()
+    };
     let mut batches = Vec::new();
     let mut layered = Vec::new();
     let mut water = Vec::new();
+    let mut batch_tags: Vec<Vec<Tag>> = Vec::new();
+    let mut layered_tags: Vec<Vec<Tag>> = Vec::new();
+    let mut water_tags: Vec<Vec<Tag>> = Vec::new();
     for ((model, shared), lit) in scene.models.iter().zip(&shared).zip(&lit) {
         if shared.is_empty() && lit.is_empty() {
             continue;
@@ -411,13 +444,15 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                     lightmap,
                 };
                 if !shared.is_empty() {
-                    report.instances += shared.len();
-                    layered.push(batch(shared.clone(), None));
+                    report.instances += unbroken(shared);
+                    layered.push(batch(shared.iter().map(|s| s.0).collect(), None));
+                    layered_tags.push(shared.iter().map(|s| s.1).collect());
                 }
                 let lightmap_uvs = part.mesh.lightmap_uvs.is_some();
-                for (matrix, lightmap) in lit {
+                for (matrix, lightmap, tag) in lit {
                     report.instances += 1;
                     layered.push(batch(vec![*matrix], lightmap_uvs.then_some(*lightmap)));
+                    layered_tags.push(vec![*tag]);
                 }
                 continue;
             }
@@ -435,9 +470,11 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                 let layer = |l: ss2_render_api::scene_data::MaterialLayer| {
                     (textures[l.texture as usize], l.uv)
                 };
-                let mut instances = shared.clone();
-                instances.extend(lit.iter().map(|(m, _)| *m));
-                report.instances += instances.len();
+                let mut all = shared.clone();
+                all.extend(lit.iter().map(|&(m, _, tag)| (m, tag)));
+                report.instances += unbroken(&all);
+                let instances = all.iter().map(|s| s.0).collect();
+                water_tags.push(all.iter().map(|s| s.1).collect());
                 water.push(WaterBatch {
                     mesh,
                     reflection: textures[look.reflection as usize],
@@ -465,19 +502,35 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                 shade: shade_look(&material, |t| textures.get(t as usize).copied()),
             };
             if !shared.is_empty() {
-                report.instances += shared.len();
-                batches.push(batch(shared.clone(), None));
+                report.instances += unbroken(shared);
+                batches.push(batch(shared.iter().map(|s| s.0).collect(), None));
+                batch_tags.push(shared.iter().map(|s| s.1).collect());
             }
             // A part without lightmap UVs cannot use a lightmap: it is lit like a model without one.
             let lightmap_uvs = part.mesh.lightmap_uvs.is_some();
-            for (matrix, lightmap) in lit {
+            for (matrix, lightmap, tag) in lit {
                 report.instances += 1;
                 batches.push(batch(vec![*matrix], lightmap_uvs.then_some(*lightmap)));
+                batch_tags.push(vec![*tag]);
             }
         }
     }
+    let scenery = SceneryDraws::new(
+        scene,
+        (&mut batches, &batch_tags),
+        (&mut layered, &layered_tags),
+        (&mut water, &water_tags),
+    );
     let attachments = prepare_attachments(renderer, scene, &textures, &mut report)?;
-    set_world_with_attachments(renderer, scene, &batches, &attachments, &[], 0.0)?;
+    set_world_with_attachments(
+        renderer,
+        scene,
+        &batches,
+        &attachments,
+        &BTreeSet::new(),
+        &[],
+        0.0,
+    )?;
     let mut base_skinned = upload_skinned(renderer, scene, &textures, &mut report)?;
     // T07-059: the placements a mover carries ride in the same pool, right after the level's own animated ones.
     let movers = crate::mover_render::build(renderer, scene, &textures, &mut base_skinned)?;
@@ -504,6 +557,7 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
         attachments,
         base_skinned,
         movers,
+        scenery,
     })
 }
 
@@ -659,6 +713,7 @@ fn set_world_with_attachments(
     scene: &LevelScene,
     static_batches: &[WorldBatch],
     attachments: &[AttachmentDraw],
+    hidden: &BTreeSet<usize>,
     extra: &[WorldBatch],
     time: f32,
 ) -> Result<usize, String> {
@@ -671,7 +726,11 @@ fn set_world_with_attachments(
     let mut batches = static_batches.to_vec();
     batches.extend_from_slice(extra);
     let mut posed = 0;
-    for a in attachments {
+    // What hangs on a placement that is broken (T09-163) goes with it.
+    for a in attachments
+        .iter()
+        .filter(|a| !hidden.contains(&a.skinned_instance))
+    {
         let inst = &scene.skinned_instances[a.skinned_instance];
         let model = &scene.skinned_models[inst.model as usize];
         let palette = model.palette_of(&inst.animation, time);
@@ -720,6 +779,7 @@ pub(crate) fn pose_attachments(
         scene,
         &upload.static_batches,
         &upload.attachments,
+        &upload.scenery.hidden,
         extra,
         time,
     )
@@ -938,7 +998,7 @@ fn shoot_a_prop(
     };
     let direction = (at - eye).normalize_or_zero();
     for target in gameplay.damage_targets_mut() {
-        if Some(target.collider_id()) == hit.collider {
+        if ss2_game::projectile::met(&*target, &hit) {
             target.receive_damage(ss2_game::projectile::DamageHit {
                 amount: 40.0,
                 damage_type: ss2_game::projectile::DamageType::Piercing,

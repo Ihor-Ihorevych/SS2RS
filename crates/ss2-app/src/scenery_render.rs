@@ -1,0 +1,247 @@
+//! The scenery that breaks (T09-163, RFC 0013 amendment 21): a placement of
+//! [`LevelScene::breakables`] is drawn as the model of the phase the game says it is at.
+//!
+//! A baked static placement and each later phase's model are instances of the level's own batches,
+//! tagged with their breakable and phase; the batches are sent with only the instances of the
+//! current phases. An animated placement keeps its place in the skinned pool and is shrunk to
+//! nothing once broken.
+
+use std::collections::BTreeSet;
+
+use ss2_core::math::{Mat4, Vec3};
+use ss2_game::entities::GameplayWorld;
+use ss2_render::{LayeredBatch, Renderer, WaterBatch, WorldBatch};
+use ss2_world::scene::{LevelScene, PlacementRef};
+
+use crate::level_session::WorldUpload;
+
+/// Which breakable an instance belongs to and which of its phases it is; `None` for the rest of
+/// the level.
+pub(crate) type Tag = Option<(usize, usize)>;
+
+/// A batch the instances of which come and go.
+pub(crate) trait Instanced {
+    fn instances(&mut self) -> &mut Vec<Mat4>;
+}
+
+impl Instanced for WorldBatch {
+    fn instances(&mut self) -> &mut Vec<Mat4> {
+        &mut self.instances
+    }
+}
+
+impl Instanced for LayeredBatch {
+    fn instances(&mut self) -> &mut Vec<Mat4> {
+        &mut self.instances
+    }
+}
+
+impl Instanced for WaterBatch {
+    fn instances(&mut self) -> &mut Vec<Mat4> {
+        &mut self.instances
+    }
+}
+
+/// A list of batches and, for those that hold breakables, every instance they could show.
+#[derive(Default)]
+struct Switched(Vec<(usize, Vec<(Mat4, Tag)>)>);
+
+impl Switched {
+    /// `tags[i]` are those of the instances of `batches[i]`.
+    fn new<B: Instanced>(batches: &mut [B], tags: &[Vec<Tag>]) -> Self {
+        let switched = batches
+            .iter_mut()
+            .zip(tags)
+            .enumerate()
+            .filter(|(_, (_, tags))| tags.iter().any(Option::is_some))
+            .map(|(i, (b, tags))| {
+                let all = b.instances().iter().copied().zip(tags.iter().copied());
+                (i, all.collect())
+            })
+            .collect();
+        Self(switched)
+    }
+
+    /// Leave in `batches` what is there while breakable `b` is at phase `phases[b]`.
+    fn show<B: Instanced>(&self, batches: &mut [B], phases: &[usize]) {
+        for (i, all) in &self.0 {
+            if let Some(batch) = batches.get_mut(*i) {
+                *batch.instances() = shown(all, phases);
+            }
+        }
+    }
+}
+
+/// The instances of `all` there are at `phases`.
+fn shown(all: &[(Mat4, Tag)], phases: &[usize]) -> Vec<Mat4> {
+    all.iter()
+        .filter(|(_, tag)| tag.is_none_or(|(b, phase)| phases.get(b) == Some(&phase)))
+        .map(|(m, _)| *m)
+        .collect()
+}
+
+/// An animated breakable placement's draws in the skinned pool.
+struct Animated {
+    breakable: usize,
+    instance: usize,
+    first: usize,
+    count: usize,
+    transform: Mat4,
+}
+
+/// What [`crate::level_session::upload`] keeps to show scenery breaking.
+#[derive(Default)]
+pub(crate) struct SceneryDraws {
+    revision: u64,
+    phases: Vec<usize>,
+    world: Switched,
+    layered: Switched,
+    layered_batches: Vec<LayeredBatch>,
+    water: Switched,
+    water_batches: Vec<WaterBatch>,
+    animated: Vec<Animated>,
+    /// The animated placements of the scene that are broken.
+    pub(crate) hidden: BTreeSet<usize>,
+}
+
+impl SceneryDraws {
+    /// Take the batches of a level just built (all instances of every phase, tagged) and leave in
+    /// them what the unbroken level shows.
+    pub(crate) fn new(
+        scene: &LevelScene,
+        world: (&mut [WorldBatch], &[Vec<Tag>]),
+        layered: (&mut [LayeredBatch], &[Vec<Tag>]),
+        water: (&mut [WaterBatch], &[Vec<Tag>]),
+    ) -> Self {
+        let mut out = Self {
+            phases: vec![0; scene.breakables.len()],
+            world: Switched::new(world.0, world.1),
+            layered: Switched::new(layered.0, layered.1),
+            water: Switched::new(water.0, water.1),
+            ..Self::default()
+        };
+        out.world.show(world.0, &out.phases);
+        out.layered.show(layered.0, &out.phases);
+        out.water.show(water.0, &out.phases);
+        if !out.layered.0.is_empty() {
+            out.layered_batches = layered.0.to_vec();
+        }
+        if !out.water.0.is_empty() {
+            out.water_batches = water.0.to_vec();
+        }
+        // The skinned pool holds one draw per part of each animated placement, in order.
+        let mut first = 0;
+        let counts: Vec<(usize, usize)> = scene
+            .skinned_instances
+            .iter()
+            .map(|inst| {
+                let model = scene.skinned_models.get(inst.model as usize);
+                let count = model.map_or(0, |m| m.parts.len());
+                first += count;
+                (first - count, count)
+            })
+            .collect();
+        for (breakable, b) in scene.breakables.iter().enumerate() {
+            let PlacementRef::Animated(instance) = b.placement else {
+                continue;
+            };
+            if let (Some(&(first, count)), Some(inst)) =
+                (counts.get(instance), scene.skinned_instances.get(instance))
+            {
+                out.animated.push(Animated {
+                    breakable,
+                    instance,
+                    first,
+                    count,
+                    transform: inst.transform.matrix(),
+                });
+            }
+        }
+        out
+    }
+}
+
+/// Show the scenery as broken as `world` says. Nothing is done while nothing has changed.
+///
+/// # Errors
+/// The renderer refused the batches or a transform.
+pub(crate) fn show(
+    renderer: &mut Renderer,
+    upload: &mut WorldUpload,
+    world: &GameplayWorld,
+) -> Result<(), String> {
+    let scenery = &mut upload.scenery;
+    if world.scenery_revision() == scenery.revision {
+        return Ok(());
+    }
+    scenery.revision = world.scenery_revision();
+    scenery.phases.fill(0);
+    for (breakable, phase) in world.broken_scenery() {
+        if let Some(p) = scenery.phases.get_mut(breakable) {
+            *p = phase;
+        }
+    }
+    scenery.hidden.clear();
+    for a in &scenery.animated {
+        let broken = scenery.phases.get(a.breakable).is_some_and(|&p| p > 0);
+        let matrix = if broken {
+            scenery.hidden.insert(a.instance);
+            Mat4::from_scale(Vec3::ZERO)
+        } else {
+            a.transform
+        };
+        for draw in a.first..a.first + a.count {
+            // The pool is sent again from `base_skinned` when the roster changes.
+            if let Some(d) = upload.base_skinned.get_mut(draw) {
+                d.transform = matrix;
+            }
+            if draw < renderer.skinned_count() {
+                renderer
+                    .set_skinned_transform(draw, matrix)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    scenery
+        .world
+        .show(&mut upload.static_batches, &scenery.phases);
+    if !scenery.layered.0.is_empty() {
+        scenery
+            .layered
+            .show(&mut scenery.layered_batches, &scenery.phases);
+        renderer
+            .set_layered(scenery.layered_batches.clone())
+            .map_err(|e| e.to_string())?;
+    }
+    if !scenery.water.0.is_empty() {
+        scenery
+            .water
+            .show(&mut scenery.water_batches, &scenery.phases);
+        renderer
+            .set_water(scenery.water_batches.clone())
+            .map_err(|e| e.to_string())?;
+    }
+    renderer
+        .set_world(upload.static_batches.clone())
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_current_phase_of_a_breakable_is_shown() {
+        let at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
+        let all = [
+            (at(0.0), None),
+            (at(1.0), Some((0, 0))),
+            (at(2.0), Some((0, 1))),
+            (at(3.0), Some((1, 0))),
+        ];
+        assert_eq!(shown(&all, &[0, 0]), [at(0.0), at(1.0), at(3.0)]);
+        assert_eq!(shown(&all, &[1, 0]), [at(0.0), at(2.0), at(3.0)]);
+        // Past its last phase nothing of it is left.
+        assert_eq!(shown(&all, &[2, 1]), [at(0.0)]);
+    }
+}

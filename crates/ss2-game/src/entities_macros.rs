@@ -283,6 +283,10 @@ impl MacroHost for WorldHost<'_> {
         if let Some(outcome) = self.world.prop_action(&targets, name, args) {
             return outcome;
         }
+        // T09-163: what kind of damage a static model takes.
+        if let Some(outcome) = self.world.scenery_action(&targets, name, args) {
+            return outcome;
+        }
         // T09-158: the generic motors that hold the weight plates.
         if let Some(outcome) = self.world.motor_action(&targets, name, args) {
             return outcome;

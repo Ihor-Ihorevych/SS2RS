@@ -216,14 +216,14 @@ pub fn fire_hitscan(
         let direction = (orientation * local).try_normalize().unwrap_or(Vec3::NEG_Z);
         let range = class.range.max(0.0);
         let hit = ray_hit(world, origin, direction, range, &filter);
-        let (point, distance, collider) = match hit {
-            Some(h) => (h.point, h.distance, h.collider),
-            None => (origin + direction * range, range, None),
+        let (point, distance) = match hit {
+            Some(h) => (h.point, h.distance),
+            None => (origin + direction * range, range),
         };
-        let target = collider.and_then(|c| {
+        let target = hit.and_then(|h| {
             targets
                 .iter()
-                .find(|t| t.collider_id() == c)
+                .find(|t| crate::projectile::met(&***t, &h))
                 .map(|t| t.target_id())
         });
         let mut killed = false;
