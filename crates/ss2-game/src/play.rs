@@ -23,7 +23,7 @@
 use std::sync::Arc;
 
 use ss2_core::math::{Quat, Vec2, Vec3};
-use ss2_physics::controller::{WalkConfig, WalkInput, Walker};
+use ss2_physics::controller::{WalkConfig, WalkInput, Walker, WaterPose};
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{PhysMaterialId, QueryFilter, QueryWorld, SpatialQuery};
 use ss2_render_api::{Aabb, Camera, Projection};
@@ -263,6 +263,8 @@ pub struct PlaySession {
     player_hits: Vec<PlayerHit>,
     /// When the player cries out (T06-030).
     voice: crate::world_sounds::PlayerVoice,
+    /// The player's dive clock (T07-018, `crate::fluids`).
+    breath: crate::fluids::Breath,
     /// The player's own keys/power-ups/lives/score (T09-016, `crate::items` module docs): unlike
     /// [`PlaySession::vitals`], this does **not** reset on [`PlaySession::respawn`] — a death does
     /// not take back a key or a power-up already taken.
@@ -339,6 +341,7 @@ impl PlaySession {
             death_message: 0.0,
             player_hits: Vec::new(),
             voice: Default::default(),
+            breath: crate::fluids::Breath::default(),
             pickups: PlayerPickups::new(),
             kills: 0,
             play_time: 0.0,
@@ -807,7 +810,10 @@ impl PlaySession {
             };
         }
         match self.mode {
-            Mode::Walk if self.drive.is_some() => self.step_ride(input, dt),
+            Mode::Walk if self.drive.is_some() => {
+                self.step_ride(input, dt);
+                self.leave_water();
+            }
             Mode::Fly => {
                 let fly = FreeFlyInput {
                     movement: input.movement,
@@ -824,9 +830,11 @@ impl PlaySession {
                         wish: Vec2::ZERO,
                         sprinting: false,
                         vertical_velocity: 0.0,
+                        swimming: false,
                     },
                     dt,
                 );
+                self.leave_water();
             }
             Mode::Walk => {
                 // The look only (a step of 0 moves nothing), then walk along the new heading.
@@ -835,7 +843,15 @@ impl PlaySession {
                     ..FreeFlyInput::default()
                 };
                 self.camera.update(0.0, &look);
+                // T07-018: the water over the feet, and the keys that swim up and down in it.
+                let fluid = self.gameplay.fluid_at(
+                    self.walker.position,
+                    crate::player_hull::PLAYER_HULL_HEIGHT,
+                );
                 let walk = WalkInput {
+                    pitch: self.camera.pitch(),
+                    rise: f32::from(u8::from(input.jump)) - f32::from(u8::from(input.crouch)),
+                    fluid,
                     wish: Vec2::new(input.movement.x, input.movement.z),
                     yaw: self.camera.yaw(),
                     jump: input.jump,
@@ -876,7 +892,8 @@ impl PlaySession {
                     &walk,
                     dt,
                 );
-                self.hear_walk(stood && walk.jump, dt);
+                self.hear_walk(stood && walk.jump, walk.rise, dt);
+                self.step_water(dt);
                 // The fall-damage hook (T09-007): `ss2_game::fall_damage` always returns `None`
                 // today (no formula was found, `docs/re/puppet-damage.md`, T01-436 open), but the
                 // measurement-to-hook wiring is real.
@@ -898,6 +915,7 @@ impl PlaySession {
                         wish: walk.wish,
                         sprinting: walk.sprint && !self.walker.crouched(),
                         vertical_velocity: self.walker.velocity.y,
+                        swimming: self.walker.pose() != WaterPose::Land,
                     },
                     dt,
                 );
@@ -1448,18 +1466,88 @@ impl PlaySession {
 
     /// What the walk just done sounds like (T06-030): a jump, a landing, the footsteps.
     /// `pressed_jump`: the walker stood and was asked to jump.
-    fn hear_walk(&mut self, pressed_jump: bool, dt: f32) {
-        let jumped = pressed_jump && self.walker.velocity.y > 0.0;
-        if let Some(event) = self.voice.moved(self.walker.grounded, jumped, dt) {
+    fn hear_walk(&mut self, pressed_jump: bool, rise: f32, dt: f32) {
+        // T07-018: a jump out of the water cries out too when the wish is mostly up.
+        let jumped = (pressed_jump && self.walker.velocity.y > 0.0)
+            || (self.walker.jumped_from_water() && rise >= crate::fluids::LOUD_SWIM_JUMP);
+        // In the water the player is held, not falling.
+        let held = self.walker.grounded || self.walker.pose() != WaterPose::Land;
+        if let Some(event) = self.voice.moved(held, jumped, dt) {
             self.gameplay
                 .queue_world_sound(WorldSound::Player { event });
         }
         for step in self.walker.footsteps() {
-            self.gameplay.queue_world_sound(WorldSound::Step {
-                material: step.material,
-                position: step.position,
+            // T07-018: a step in shallow water splashes at the surface; deeper, a step is silent.
+            let sound = match step.fluid_surface {
+                Some(surface) if step.fluid_ratio > crate::fluids::WADE_FROM => {
+                    if step.fluid_ratio > crate::fluids::WADE_UP_TO {
+                        continue;
+                    }
+                    WorldSound::WaterStep {
+                        position: Vec3::new(step.position.x, surface, step.position.z),
+                    }
+                }
+                _ => WorldSound::Step {
+                    material: step.material,
+                    position: step.position,
+                },
+            };
+            self.gameplay.queue_world_sound(sound);
+        }
+    }
+
+    /// The player's breath under water (T07-018, `crate::fluids::Breath`): the dive's sounds, and
+    /// drowning once the breath is used up.
+    fn step_water(&mut self, dt: f32) {
+        if !self.vitals.is_alive() {
+            return;
+        }
+        let events = self.breath.step(
+            self.walker.fluid_ratio(),
+            dt,
+            crate::fluids::PLAYER_BREATH_SECONDS,
+            player::NOMINAL_HEALTH,
+        );
+        let voice = |gameplay: &mut GameplayWorld, event: &'static str| {
+            gameplay.queue_world_sound(WorldSound::Player { event });
+        };
+        if events.dived {
+            self.gameplay
+                .queue_world_sound(WorldSound::PlayerDiving { on: true });
+            voice(&mut self.gameplay, "DiveIn");
+        }
+        if let Some(inhale) = events.surfaced {
+            self.gameplay
+                .queue_world_sound(WorldSound::PlayerDiving { on: false });
+            voice(&mut self.gameplay, "DiveOut");
+            voice(&mut self.gameplay, inhale.event());
+        }
+        if events.bubbles {
+            voice(&mut self.gameplay, "UnderWaterBubbles");
+        }
+        if events.warning {
+            voice(&mut self.gameplay, "Drown");
+        }
+        if let Some(amount) = events.drowning {
+            let at = self.walker.position;
+            self.apply_damage_to_player(Damage {
+                amount,
+                damage_type: DamageType::Drowning,
+                dealer: Dealer::World,
+                direction: Vec3::ZERO,
+                point: at,
             });
         }
+    }
+
+    /// Out of the water at once (flying, a ride, a respawn): the dive ends without a sound but
+    /// its loop (T07-018).
+    fn leave_water(&mut self) {
+        if self.breath.is_under() {
+            self.gameplay
+                .queue_world_sound(WorldSound::PlayerDiving { on: false });
+        }
+        self.breath.reset();
     }
 
     fn apply_damage_to_player(&mut self, damage: Damage) {
@@ -1493,7 +1581,12 @@ impl PlaySession {
         }
         // T06-030: the death cry, or a cry of pain.
         let cry = if outcome.died {
-            Some("Death")
+            // T07-018: under water, the drowned cry.
+            Some(if self.breath.is_under() {
+                "DeathWater"
+            } else {
+                "Death"
+            })
         } else if outcome.scaled_amount > 0.0 {
             self.voice.wounded(outcome.scaled_amount)
         } else {
@@ -1546,6 +1639,7 @@ impl PlaySession {
             });
         self.vitals = PlayerVitals::spawn(start_health, start_armor);
         self.freezing = crate::hazards::Freezing::default();
+        self.leave_water();
     }
 
     /// **T09-025b**: the next level's own path once a script or a detector area has activated a
@@ -1772,6 +1866,13 @@ impl PlaySession {
         let shake = self.saw_shake.offset(f64::from(self.play_time));
         camera.position += camera.right() * shake.x + camera.up() * shake.y;
         camera.rotation *= Quat::from_rotation_z(-self.view.camera_roll());
+        // T07-018: the swim wobble.
+        let [heading, pitch, bank] = self.view.swim_wobble(f64::from(self.play_time));
+        if heading != 0.0 || pitch != 0.0 || bank != 0.0 {
+            camera.rotation *= Quat::from_rotation_y(heading)
+                * Quat::from_rotation_x(pitch)
+                * Quat::from_rotation_z(bank);
+        }
         camera
     }
 

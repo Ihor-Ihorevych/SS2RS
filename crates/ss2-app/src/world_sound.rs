@@ -315,7 +315,9 @@ impl FightAudio {
                 } => self.delivered(audio, vfs, projectile, *position),
                 WorldSound::PickedUp { .. }
                 | WorldSound::Player { .. }
-                | WorldSound::Step { .. } => {}
+                | WorldSound::Step { .. }
+                | WorldSound::WaterStep { .. }
+                | WorldSound::PlayerDiving { .. } => {}
             }
         }
     }

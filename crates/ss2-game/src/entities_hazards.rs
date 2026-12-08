@@ -1,13 +1,15 @@
 //! The level's killers and freezing zones (roadmap T09-142; the rules are [`crate::hazards`]):
 //! read from the level, followed where a mover carries them, and run against the player and the
-//! puppets. A child of `entities`.
+//! puppets; and its water (T07-018, [`crate::fluids`]). A child of `entities`.
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_meta::{Container, Decoded, Value};
 use ss2_sim::{EntityId, MemberKey, Record, RecordValue, SpawnReport};
 
 use super::{GameplayWorld, KILL_SENTINEL, player_entity_id, transform_matrix};
+use crate::fluids::{self, Fluid};
 use crate::hazards::{Killer, Zone, is_freezing};
+use ss2_physics::controller::FluidColumn;
 use crate::player_hull::PlayerHull;
 use crate::projectile::{DamageHit, DamageTarget, DamageType};
 use crate::triggers::Toucher;
@@ -71,6 +73,45 @@ fn primitive_hull(decoded: &Decoded, id: u32) -> Option<(i64, [f32; 3], Mat4)> {
     Some((kind, [size("2"), size("3"), size("4")], offset))
 }
 
+/// The numbers of a value, in order, however deep its structures go (a `Box3f` of two vectors).
+fn numbers(value: &Value, out: &mut Vec<f32>) {
+    match value {
+        Value::Struct(s) => s.values.iter().for_each(|v| numbers(v, out)),
+        other => {
+            if let Some(n) = other.as_f64() {
+                out.push(n as f32);
+            }
+        }
+    }
+}
+
+/// A fluid hull (`CFluidHull`): its box and its density. The hull sits where its entity does:
+/// the placement saved with it (`CAspect.4`) is its entity's in 20 of the 23 retail fluids, and
+/// in the other three it is stale (with it, the water of `1_5_city_suburbs` would lie at the
+/// world's origin instead of in the house whose water model it fills).
+fn fluid_hull(decoded: &Decoded, id: u32) -> Option<Fluid> {
+    let object = decoded
+        .objects
+        .iter()
+        .chain(&decoded.extra)
+        .find(|o| o.id == id)?;
+    let hull = object.value.as_struct()?;
+    let density = decoded
+        .types
+        .member(hull, "CFluidHull", "1")?
+        .as_f64()? as f32;
+    let mut corners = Vec::new();
+    numbers(decoded.types.member(hull, "CFluidHull", "3")?, &mut corners);
+    let [x0, y0, z0, x1, y1, z1] = corners[..] else {
+        return None;
+    };
+    Some(Fluid {
+        min: Vec3::new(x0.min(x1), y0.min(y1), z0.min(z1)),
+        max: Vec3::new(x0.max(x1), y0.max(y1), z0.max(z1)),
+        density,
+    })
+}
+
 fn number(record: &Record, owner: &str, name: &str) -> f32 {
     match record.find(&MemberKey::named(owner, name)) {
         Some(RecordValue::Float(v)) => *v as f32,
@@ -132,7 +173,7 @@ impl GameplayWorld {
                 healing,
             });
         }
-        if !spawned().any(|(r, _)| r.class == "SKillerEntity") {
+        if !spawned().any(|(r, _)| r.class == "SKillerEntity" || r.class == "CFluidEntity") {
             return;
         }
         let Ok(container) = Container::parse(wld_bytes) else {
@@ -141,6 +182,20 @@ impl GameplayWorld {
         let Ok(decoded) = container.decode_objects() else {
             return;
         };
+        // T07-018: the water. `CFluidEntity.1` is its fluid hull.
+        for (record, id) in spawned() {
+            if record.class != "CFluidEntity" {
+                continue;
+            }
+            let Some(RecordValue::Ref(Some(hull))) =
+                record.find(&MemberKey::named("CFluidEntity", "1"))
+            else {
+                continue;
+            };
+            if let Some(fluid) = fluid_hull(&decoded, *hull) {
+                self.fluids.insert(id, fluid);
+            }
+        }
         for (record, id) in spawned() {
             if record.class != "SKillerEntity" {
                 continue;
@@ -169,6 +224,33 @@ impl GameplayWorld {
             let placement = self.model.world_transform(id).ok()?;
             Some((id, killer, transform_matrix(&placement)))
         })
+    }
+
+    /// The level's water (T07-018), each box with the model-to-world matrix of its entity now
+    /// (the world's origin for water put in without a level file).
+    pub fn fluids(&self) -> impl Iterator<Item = (EntityId, &Fluid, Mat4)> + '_ {
+        self.fluids.iter().map(|(&id, fluid)| {
+            let placement = self
+                .model
+                .world_transform(id)
+                .map_or(Mat4::IDENTITY, |p| transform_matrix(&p));
+            (id, fluid, placement)
+        })
+    }
+
+    /// The water a body standing at `feet`, `height` tall, is in (T07-018): of the boxes over
+    /// its feet, the one with the highest surface that reaches it.
+    #[must_use]
+    pub fn fluid_at(&self, feet: Vec3, height: f32) -> Option<FluidColumn> {
+        if self.fluids.is_empty() {
+            return None;
+        }
+        fluids::deepest(
+            self.fluids()
+                .filter_map(|(_, fluid, placement)| fluid.column_at(placement, feet)),
+            feet.y,
+            height,
+        )
     }
 
     /// The level's freezing and healing boxes.
@@ -260,6 +342,11 @@ impl GameplayWorld {
     /// Add a freezing or healing box to a world made without a level file.
     pub(crate) fn insert_zone(&mut self, zone: Zone) {
         self.zones.push(zone);
+    }
+
+    /// Put water into a world made without a level file, at the world's origin, under `id`.
+    pub(crate) fn insert_fluid(&mut self, id: EntityId, fluid: Fluid) {
+        self.fluids.insert(id, fluid);
     }
 }
 

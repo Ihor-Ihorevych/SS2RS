@@ -2878,3 +2878,68 @@ fn a_scripted_swing_with_a_foe_hurts_everything_in_reach_but_the_swinger() {
     assert!(other > 0.0, "the character beside it");
     assert!(player > 0.0, "the player");
 }
+
+// --- T07-018: water ------------------------------------------------------------------------------
+
+/// The test room flooded from its floor (y = 0) up to `surface`.
+fn flooded(surface: f32) -> PlaySession {
+    let mut s = session();
+    s.gameplay.insert_fluid(
+        ss2_sim::EntityId::new(9_000, 0),
+        crate::fluids::Fluid {
+            min: Vec3::new(-100.0, -5.0, -100.0),
+            max: Vec3::new(100.0, surface, 100.0),
+            density: 1000.0,
+        },
+    );
+    s
+}
+
+#[test]
+fn under_water_the_player_dives_and_drowns_once_the_breath_is_used_up() {
+    let mut s = flooded(4.0);
+    run(&mut s, &PlayInput::default(), 0.5);
+    let heard = s.gameplay_mut().take_world_sounds();
+    assert!(heard.contains(&WorldSound::Player { event: "DiveIn" }));
+    assert!(heard.contains(&WorldSound::PlayerDiving { on: true }));
+    // The eye is under the surface, at the diving height.
+    assert!(s.camera().position.y < 4.0, "{}", s.camera().position);
+    run(&mut s, &PlayInput::default(), 59.0);
+    assert_eq!(s.health(), crate::player::NOMINAL_HEALTH);
+    run(&mut s, &PlayInput::default(), 2.0);
+    let health = s.health();
+    assert!(
+        health < crate::player::NOMINAL_HEALTH && health >= crate::player::NOMINAL_HEALTH - 20.0,
+        "{health}"
+    );
+    let heard = s.gameplay_mut().take_world_sounds();
+    assert!(heard.contains(&WorldSound::Player { event: "Drown" }));
+    assert!(heard.contains(&WorldSound::Player {
+        event: "UnderWaterBubbles"
+    }));
+}
+
+#[test]
+fn wading_steps_splash_at_the_surface_and_swimmers_float() {
+    let mut s = flooded(0.8);
+    run(&mut s, &forward(), 1.0);
+    let heard = s.gameplay_mut().take_world_sounds();
+    assert!(
+        heard
+            .iter()
+            .any(|e| matches!(e, WorldSound::WaterStep { position } if (position.y - 0.8).abs() < 1e-3))
+    );
+    assert!(!heard.iter().any(|e| matches!(e, WorldSound::Step { .. })));
+    assert!(s.grounded());
+
+    // Water up to the chin: the body floats off the floor, its eyes over the surface.
+    let mut deep = flooded(2.0);
+    run(&mut deep, &PlayInput::default(), 3.0);
+    assert!(!deep.grounded());
+    assert!(deep.feet().y > 0.5, "{}", deep.feet());
+    assert!(deep.camera().position.y > 2.0, "{}", deep.camera().position);
+    // Over the head, standing on the floor is diving: the diver stays down.
+    let mut under = flooded(3.0);
+    run(&mut under, &PlayInput::default(), 3.0);
+    assert!(under.camera().position.y < 3.0, "{}", under.camera().position);
+}

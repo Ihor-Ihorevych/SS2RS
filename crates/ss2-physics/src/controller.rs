@@ -31,6 +31,37 @@
 //! `ss2_game::fall_damage`'s hook — `docs/re/puppet-damage.md` found no fall-damage formula to
 //! reproduce, so that hook always returns `None`.
 //!
+//! ## Water (T07-018)
+//!
+//! When [`WalkInput::fluid`] names the water over the feet, the body measures every substep how
+//! much of it is under the surface ([`FluidColumn::ratio`], over the player's hull of
+//! [`WalkConfig::fluid_height`]) and takes the original's **poses** from that fraction (the
+//! legged movement step, read in the decompiled game code; `docs/re/puppet-legged-diving.md`
+//! section 1): **diving** over [`DIVE_RATIO`], **swimming** over [`SWIM_RATIO`], in a fluid at
+//! least as dense as [`SWIM_DENSITY`] and for a body that can swim; under that it walks (wades) as
+//! on land, at the land speed. Off the ground it keeps a water pose for [`POSE_HOLD`] after the
+//! water last held it, so a body bobbing at the swimming line does not flicker out of it.
+//!
+//! In a water pose the body moves at the water record's speed ([`WalkConfig::swim_speed`])
+//! along the look: swimming, the look's pitch counts only once it is more than 30 degrees down
+//! (looking down dives); diving it always counts. [`WalkInput::rise`] (the jump and crouch keys)
+//! moves up and down along the look's up. Swimming, an upward wish is not a swim: it is a **jump**
+//! out of the water at the land jump speed, at most once a second ([`SWIM_JUMP_GAP`]); a downward
+//! one dives. **Buoyancy** follows the original's per-pose body density (the mechanism's buoyancy
+//! multiplier: 500 swimming, 1000 diving, against the 1200 it was made for): a swimmer floats with
+//! half of the body under (the surface at the hull's middle, the eyes 0.4 m over it), a diver
+//! neither sinks nor rises. Coming up from a dive into the swimming pose stops the body, as the
+//! original's mechanism swap does. **Stand-ins**: the original drives a physical body with a
+//! motion joint and lets the physics float it; here the water record's acceleration (50) and
+//! deceleration (10) are rates of change of velocity, and the float is damped by a drag of
+//! [`WATER_DRAG`] per second that is not in the data. The swimming mechanism's second, lying
+//! capsule is not modelled (the body stays the upright one). A blocked swimmer steps up onto a
+//! ledge as a walker does, so a bank up to the step height over the swimmer's feet is climbed.
+//!
+//! The eye follows the pose: [`WalkConfig::swim_eye_height`] and
+//! [`WalkConfig::dive_eye_height`] in the water, and every change of the eye's height, crouching
+//! included, is a straight blend over [`EYE_BLEND`] (the player's view-origin interpolator).
+//!
 //! ```
 //! use ss2_core::math::{Vec2, Vec3};
 //! use ss2_physics::controller::{WalkConfig, WalkInput, Walker};
@@ -54,9 +85,47 @@
 
 use ss2_core::math::{Vec2, Vec3};
 
+pub use crate::fluid::FluidColumn;
 use crate::geometry::Ray;
 use crate::query::{Hit, PhysMaterialId, QueryFilter, Shape, SpatialQuery};
 use crate::spatial::Layers;
+
+/// Over this fraction of the body in the water, it dives (the legged movement step, T07-018).
+pub const DIVE_RATIO: f32 = 0.99;
+/// Over this fraction, it swims.
+pub const SWIM_RATIO: f32 = 0.5;
+/// The least density of a fluid that can be swum in.
+pub const SWIM_DENSITY: f32 = 1000.0;
+/// How long off the ground a body keeps its water pose after the water last held it, seconds.
+pub const POSE_HOLD: f32 = 0.5;
+/// The least time between two jumps out of the water (and since a jump on land), seconds.
+pub const SWIM_JUMP_GAP: f32 = 1.0;
+/// Swimming, the look's pitch moves the body only once it is lower than this, radians (-30°).
+pub const SWIM_FLAT_PITCH: f32 = -0.523_598_8;
+/// The least upward wish that is a jump out of the water.
+const UP_WISH: f32 = 0.01;
+/// The body's density in the swimming pose: the buoyancy multiplier's 500 (of the 1200 the
+/// mechanism was made for).
+const SWIM_BODY_DENSITY: f32 = 500.0;
+/// The body's density in the diving pose: 1000.
+const DIVE_BODY_DENSITY: f32 = 1000.0;
+/// **Stand-in**: how fast the water damps a floating body's vertical speed, per second of
+/// full submersion (the physics' own fluid drag is not known).
+pub const WATER_DRAG: f32 = 12.0;
+/// How long the eye takes to move to the height of a new pose, seconds.
+pub const EYE_BLEND: f32 = 0.1;
+
+/// What the water makes of the body (T07-018, module docs "Water").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WaterPose {
+    /// Not in the water, or only wading: walking.
+    #[default]
+    Land,
+    /// Swimming at the surface.
+    Swim,
+    /// All under.
+    Dive,
+}
 
 /// Length of one internal step, seconds.
 pub const SUBSTEP: f32 = 1.0 / 120.0;
@@ -109,6 +178,22 @@ pub struct WalkConfig {
     /// period between events is this divided by the current horizontal speed, so cadence scales
     /// with speed on its own.
     pub footstep_stride: f32,
+    /// Whether the body can swim (`MA_SWIM` of its moving abilities, T07-018); one that cannot
+    /// walks along the bottom of any water.
+    pub can_swim: bool,
+    /// How tall the body the water measures is (T07-018): the player's hull, not the walker's
+    /// slightly shorter collision body.
+    pub fluid_height: f32,
+    /// Height of the eyes above the feet while swimming (T07-018).
+    pub swim_eye_height: f32,
+    /// Height of the eyes above the feet while diving (T07-018).
+    pub dive_eye_height: f32,
+    /// Speed while swimming or diving (T07-018).
+    pub swim_speed: f32,
+    /// How fast the speed approaches the wished velocity in the water (T07-018).
+    pub swim_accel: f32,
+    /// How fast the speed drops in the water with no wish (T07-018).
+    pub swim_decel: f32,
 }
 
 impl WalkConfig {
@@ -152,6 +237,19 @@ impl WalkConfig {
         // crate has no animation system to read yet); tuned to feel like a walk cycle at the
         // nominal ground speed.
         footstep_stride: 0.9,
+        // `MA_SWIM` is set in the player's moving abilities (data, high: 45 = walk, swim, ...).
+        can_swim: true,
+        // The player's hull, `Player.mch`'s `Default` and `Swimming` capsules (data, high).
+        fluid_height: 2.2,
+        // Stored swim and dive view heights (high; `pbp_fViewHeightSwim`/`Dive`).
+        swim_eye_height: 1.5,
+        dive_eye_height: 1.1,
+        // The water environment record (data, high): nominal speed 6, acceleration 50,
+        // deceleration 10; the last two drive a joint force in the original and are rates here
+        // (module docs "Water").
+        swim_speed: 6.0,
+        swim_accel: 50.0,
+        swim_decel: 10.0,
     };
 }
 
@@ -186,6 +284,14 @@ pub struct WalkInput {
     /// (module docs, "Air control"), which this controller does not model at all, power-up or
     /// not — only the jump speed itself is applied here.
     pub jump_multiplier: f32,
+    /// The look's pitch in radians, positive up (T07-018): in the water the body swims along it
+    /// (module docs "Water"); on land it is not read.
+    pub pitch: f32,
+    /// Up (+1) or down (-1) in the water, from -1 to 1 (T07-018: the jump and crouch keys); on
+    /// land it is not read.
+    pub rise: f32,
+    /// The water over the feet, if any (T07-018).
+    pub fluid: Option<FluidColumn>,
 }
 
 impl Default for WalkInput {
@@ -200,6 +306,9 @@ impl Default for WalkInput {
             sprint: false,
             speed_multiplier: 1.0,
             jump_multiplier: 1.0,
+            pitch: 0.0,
+            rise: 0.0,
+            fluid: None,
         }
     }
 }
@@ -218,6 +327,10 @@ pub struct FootstepEvent {
     pub material: PhysMaterialId,
     /// The walker's horizontal speed at the moment of the step, metres per second.
     pub speed: f32,
+    /// How much of the body was in the water at the step (T07-018), 0 to 1.
+    pub fluid_ratio: f32,
+    /// The height of that water's surface, when there was water over the feet.
+    pub fluid_surface: Option<f32>,
 }
 
 /// A walking body.
@@ -247,6 +360,22 @@ pub struct Walker {
     /// How far the walker fell before landing this call, if it landed this call (T09-007);
     /// cleared at the start of every [`Walker::step`].
     landed_fall_height: Option<f32>,
+    /// What the water makes of the body (T07-018).
+    pose: WaterPose,
+    /// How much of the body is in the water, 0 to 1, and that water's density (T07-018).
+    fluid_ratio: f32,
+    fluid_density: f32,
+    /// Seconds since the water last held the body in a water pose (T07-018, [`POSE_HOLD`]).
+    water_hold: f32,
+    /// Seconds since the last jump, on land or out of the water (T07-018, [`SWIM_JUMP_GAP`]).
+    since_jump: f32,
+    /// The eye's blend between the heights of two poses (T07-018, [`EYE_BLEND`]): the height
+    /// it comes from, the one it goes to (none before the first step) and how long it has gone.
+    eye_from: f32,
+    eye_to: Option<f32>,
+    eye_blend: f32,
+    /// A jump out of the water happened during the last [`Walker::step`] (T07-018).
+    jumped_from_water: bool,
 }
 
 impl Walker {
@@ -263,18 +392,61 @@ impl Walker {
             footsteps: Vec::new(),
             air_peak_y: None,
             landed_fall_height: None,
+            pose: WaterPose::Land,
+            fluid_ratio: 0.0,
+            fluid_density: 0.0,
+            water_hold: POSE_HOLD,
+            since_jump: SWIM_JUMP_GAP,
+            eye_from: 0.0,
+            eye_to: None,
+            eye_blend: EYE_BLEND,
+            jumped_from_water: false,
         }
     }
 
-    /// Where the eyes are: [`WalkConfig::eye_height`], or [`WalkConfig::crouch_eye_height`]
-    /// while [`Walker::crouched`].
+    /// Where the eyes are: [`WalkConfig::eye_height`], [`WalkConfig::crouch_eye_height`] while
+    /// [`Walker::crouched`], and the swim and dive heights in the water (T07-018), blended over
+    /// [`EYE_BLEND`] after a change.
     pub fn eye(&self, cfg: &WalkConfig) -> Vec3 {
-        let h = if self.crouched {
-            cfg.crouch_eye_height
-        } else {
-            cfg.eye_height
+        let target = self.pose_eye(cfg);
+        let h = match self.eye_to {
+            Some(to) if self.eye_blend < EYE_BLEND => {
+                let t = (self.eye_blend / EYE_BLEND).clamp(0.0, 1.0);
+                self.eye_from + (to - self.eye_from) * t
+            }
+            _ => target,
         };
         self.position + Vec3::Y * h
+    }
+
+    /// The eye's height above the feet in the current pose, unblended.
+    fn pose_eye(&self, cfg: &WalkConfig) -> f32 {
+        match self.pose {
+            WaterPose::Swim => cfg.swim_eye_height,
+            WaterPose::Dive => cfg.dive_eye_height,
+            WaterPose::Land if self.crouched => cfg.crouch_eye_height,
+            WaterPose::Land => cfg.eye_height,
+        }
+    }
+
+    /// What the water makes of the body (T07-018).
+    pub fn pose(&self) -> WaterPose {
+        self.pose
+    }
+
+    /// How much of the body is in the water, from 0 to 1 (T07-018).
+    pub fn fluid_ratio(&self) -> f32 {
+        self.fluid_ratio
+    }
+
+    /// The density of the water the body is in (0 out of it; T07-018).
+    pub fn fluid_density(&self) -> f32 {
+        self.fluid_density
+    }
+
+    /// Whether the body jumped out of the water during the last [`Walker::step`] (T07-018).
+    pub fn jumped_from_water(&self) -> bool {
+        self.jumped_from_water
     }
 
     /// Crouched (T09-007): the body is shorter and the eyes are lower; set by
@@ -312,13 +484,74 @@ impl Walker {
         }
         self.footsteps.clear();
         self.landed_fall_height = None;
+        self.jumped_from_water = false;
         self.carry += dt.min(MAX_FRAME);
         // The jump press is taken once per frame, by the first substep that stands on ground.
         let mut jump = input.jump;
+        let elapsed = (self.carry / SUBSTEP).floor() * SUBSTEP;
         while self.carry >= SUBSTEP {
             self.carry -= SUBSTEP;
             self.substep(world, cfg, gravity, input, &mut jump);
         }
+        // The eye moves to the height of the pose it ended in (T07-018).
+        let target = self.pose_eye(cfg);
+        match self.eye_to {
+            Some(to) if to != target => {
+                self.eye_from = to;
+                self.eye_to = Some(target);
+                self.eye_blend = 0.0;
+            }
+            Some(_) => self.eye_blend = (self.eye_blend + elapsed).min(EYE_BLEND),
+            None => {
+                self.eye_to = Some(target);
+                self.eye_blend = EYE_BLEND;
+            }
+        }
+    }
+
+    /// The pose the water gives the body this substep (T07-018, module docs "Water").
+    fn take_pose(&mut self, cfg: &WalkConfig, input: &WalkInput) {
+        // The crouched hull is the crouched walker's own height.
+        let body = if self.crouched {
+            cfg.crouch_height
+        } else {
+            cfg.fluid_height
+        };
+        let (ratio, density) = input.fluid.map_or((0.0, 0.0), |c| {
+            (c.ratio(self.position.y, cfg.radius, body), c.density)
+        });
+        self.fluid_ratio = ratio;
+        self.fluid_density = if ratio > 0.0 { density } else { 0.0 };
+        let swims = cfg.can_swim && density >= SWIM_DENSITY;
+        let held = if swims && ratio > DIVE_RATIO {
+            Some(WaterPose::Dive)
+        } else if swims && ratio > SWIM_RATIO {
+            Some(WaterPose::Swim)
+        } else {
+            None
+        };
+        let pose = match held {
+            Some(pose) => {
+                self.water_hold = 0.0;
+                pose
+            }
+            None => {
+                self.water_hold += SUBSTEP;
+                if self.pose != WaterPose::Land && !self.grounded && self.water_hold < POSE_HOLD {
+                    self.pose
+                } else {
+                    WaterPose::Land
+                }
+            }
+        };
+        if self.pose == WaterPose::Dive && pose == WaterPose::Swim {
+            // Coming up: the swimming mechanism starts at rest.
+            self.velocity = Vec3::ZERO;
+        }
+        if pose != WaterPose::Land {
+            self.air_peak_y = None;
+        }
+        self.pose = pose;
     }
 
     fn substep(
@@ -330,6 +563,12 @@ impl Walker {
         jump: &mut bool,
     ) {
         let h = SUBSTEP;
+        self.since_jump += h;
+        self.take_pose(cfg, input);
+        if self.pose != WaterPose::Land {
+            self.swim_substep(world, cfg, gravity, input);
+            return;
+        }
         let was_grounded = self.grounded;
 
         // Crouch (T09-007): crouching down is always allowed; standing back up needs a short
@@ -403,6 +642,7 @@ impl Walker {
             self.grounded = false;
             *jump = false;
             jumped = true;
+            self.since_jump = 0.0;
         }
         if self.grounded {
             self.velocity.y = 0.0;
@@ -467,6 +707,8 @@ impl Walker {
                         position: self.position,
                         material: self.ground_material,
                         speed: h_speed,
+                        fluid_ratio: self.fluid_ratio,
+                        fluid_surface: input.fluid.map(|c| c.surface),
                     });
                 }
             }
@@ -476,6 +718,155 @@ impl Walker {
                     .map_or(self.position.y, |p| p.max(self.position.y)),
             );
         }
+    }
+
+    /// One substep swimming or diving (T07-018, module docs "Water").
+    fn swim_substep(
+        &mut self,
+        world: &dyn SpatialQuery,
+        cfg: &WalkConfig,
+        gravity: Vec3,
+        input: &WalkInput,
+    ) {
+        let h = SUBSTEP;
+        let dive = self.pose == WaterPose::Dive;
+        // The crouch key dives in the water: the body stands up as soon as there is room.
+        if self.crouched {
+            let needed = (cfg.height - cfg.crouch_height).max(0.0);
+            let crouch_top = (cfg.crouch_height - cfg.radius).max(cfg.radius);
+            let probe_from = self.position + Vec3::Y * crouch_top;
+            if needed <= 0.0
+                || cast_sphere(world, probe_from, cfg.radius, Vec3::Y * needed).is_none()
+            {
+                self.crouched = false;
+            }
+        }
+        let height = if self.crouched {
+            cfg.crouch_height
+        } else {
+            cfg.height
+        };
+
+        // The wished direction: the move keys and the rise along the look; swimming, the
+        // look's pitch counts only well below the horizon.
+        let wish = input.wish.clamp_length_max(1.0);
+        let rise = if input.rise.is_finite() {
+            input.rise.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        let pitch = if input.pitch.is_finite() && (dive || input.pitch < SWIM_FLAT_PITCH) {
+            input.pitch
+        } else {
+            0.0
+        };
+        let (sy, cy) = input.yaw.sin_cos();
+        let (sp, cp) = pitch.sin_cos();
+        let forward = Vec3::new(-sy * cp, sp, -cy * cp);
+        let up = Vec3::new(sy * sp, cp, cy * sp);
+        let right = Vec3::new(cy, 0.0, -sy);
+        let mut dir = right * wish.x + up * rise + forward * wish.y;
+        let flat = Vec2::new(dir.x, dir.z).length();
+        if flat > 1.0 {
+            dir.x /= flat;
+            dir.z /= flat;
+        }
+        dir.y = dir.y.clamp(-1.0, 1.0);
+        let wishes = dir.length_squared() > 1e-12;
+
+        // Swimming, up is a jump out of the water, once a second.
+        let mut jumped = false;
+        if !dive && dir.y >= UP_WISH {
+            if self.since_jump > SWIM_JUMP_GAP {
+                let power_up_jump =
+                    if input.jump_multiplier.is_finite() && input.jump_multiplier > 0.0 {
+                        input.jump_multiplier
+                    } else {
+                        1.0
+                    };
+                self.velocity.y = cfg.jump_speed * power_up_jump * dir.y;
+                self.since_jump = 0.0;
+                self.grounded = false;
+                self.jumped_from_water = true;
+                jumped = true;
+            }
+            dir.y = 0.0;
+        }
+
+        let power_up_speed = if input.speed_multiplier.is_finite() && input.speed_multiplier > 0.0
+        {
+            input.speed_multiplier
+        } else {
+            1.0
+        };
+        let target = dir * cfg.swim_speed * power_up_speed;
+        let rate = if wishes { cfg.swim_accel } else { cfg.swim_decel } * h;
+        // Buoyancy against gravity, by the pose's body density.
+        let g = gravity.length();
+        let body = if dive {
+            DIVE_BODY_DENSITY
+        } else {
+            SWIM_BODY_DENSITY
+        };
+        let lift = g * (self.fluid_ratio * self.fluid_density / body - 1.0);
+        if dive {
+            self.velocity = move_towards(self.velocity, target, rate);
+            self.velocity.y += lift * h;
+        } else {
+            let horizontal = move_towards(
+                Vec3::new(self.velocity.x, 0.0, self.velocity.z),
+                Vec3::new(target.x, 0.0, target.z),
+                rate,
+            );
+            self.velocity.x = horizontal.x;
+            self.velocity.z = horizontal.z;
+            if target.y < 0.0 {
+                self.velocity.y = move_towards(
+                    Vec3::Y * self.velocity.y,
+                    Vec3::Y * target.y,
+                    cfg.swim_accel * h,
+                )
+                .y;
+            } else if !jumped {
+                self.velocity.y += lift * h;
+                self.velocity.y -= self.velocity.y * (WATER_DRAG * self.fluid_ratio * h).min(1.0);
+            }
+        }
+        if self.grounded && self.velocity.y < 0.0 {
+            self.velocity.y = 0.0;
+        }
+
+        // Move, sliding along what is hit; a wall met may be a bank to climb onto.
+        let start = self.position;
+        let delta = self.velocity * h;
+        let blocked = self.slide(world, cfg, delta, height);
+        if !jumped
+            && wish != Vec2::ZERO
+            && blocked.is_some_and(|n| n.y.abs() < cfg.max_slope_cos)
+        {
+            self.try_step_up(world, cfg, start, delta, height);
+        }
+
+        // On the bottom, or on a bank, unless rising.
+        let mut grounded_now = false;
+        if self.velocity.y <= 0.0
+            && let Some(hit) = cast_sphere(
+                world,
+                self.position + Vec3::Y * cfg.radius,
+                cfg.radius,
+                Vec3::NEG_Y * (2.0 * SKIN),
+            )
+            && walkable(world, cfg, &hit)
+        {
+            if !hit.started_overlapping {
+                self.position.y -= (hit.distance - SKIN).max(0.0);
+            }
+            grounded_now = true;
+            self.velocity.y = 0.0;
+            self.ground_material = hit.material;
+        }
+        self.grounded = grounded_now;
+        self.footstep_phase = 0.0;
     }
 
     /// Move by `delta`, sliding along surfaces; `height` is this substep's effective body height

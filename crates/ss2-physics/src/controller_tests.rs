@@ -64,6 +64,7 @@ fn forward() -> WalkInput {
         sprint: false,
         speed_multiplier: 1.0,
         jump_multiplier: 1.0,
+        ..WalkInput::default()
     }
 }
 
@@ -76,6 +77,7 @@ fn idle() -> WalkInput {
         sprint: false,
         speed_multiplier: 1.0,
         jump_multiplier: 1.0,
+        ..WalkInput::default()
     }
 }
 
@@ -278,6 +280,7 @@ fn the_same_inputs_give_the_same_trace_and_frame_splits_do_not_matter() {
         sprint: false,
         speed_multiplier: 1.0,
         jump_multiplier: 1.0,
+        ..WalkInput::default()
     };
     let mut a = Walker::new(Vec3::new(0.0, 1.0, 0.0));
     let mut b = Walker::new(Vec3::new(0.0, 1.0, 0.0));
@@ -355,6 +358,7 @@ fn the_capsule_walker_is_deterministic_across_runs_and_frame_splits() {
         sprint: false,
         speed_multiplier: 1.0,
         jump_multiplier: 1.0,
+        ..WalkInput::default()
     };
     let bits = |v: Vec3| v.to_array().map(f32::to_bits);
     let a = run(&w, &mut Walker::new(Vec3::new(0.0, 0.5, 0.0)), &input, 3.0);
@@ -417,8 +421,14 @@ fn crouching_lowers_the_eye_and_the_body_and_sprint_does_not_change_the_pose() {
         DT,
     );
     assert!(p.crouched());
+    // T07-018: the eye blends down over a tenth of a second.
+    let crouch = WalkInput {
+        crouch: true,
+        ..idle()
+    };
+    run(&world(&[floor()]), &mut p, &crouch, 0.2);
     assert!(p.eye(&cfg).y < standing_eye, "{}", p.eye(&cfg));
-    assert_eq!(p.eye(&cfg).y, cfg.crouch_eye_height);
+    assert!((p.eye(&cfg).y - cfg.crouch_eye_height).abs() < 1e-4, "{}", p.eye(&cfg));
 }
 
 #[test]
@@ -724,6 +734,7 @@ fn crouch_sprint_and_footsteps_are_deterministic_across_runs_and_frame_splits() 
         sprint: true,
         speed_multiplier: 1.0,
         jump_multiplier: 1.0,
+        ..WalkInput::default()
     };
     let run_it = |dt: f32, frames: usize| {
         let mut p = Walker::new(Vec3::ZERO);
@@ -741,4 +752,194 @@ fn crouch_sprint_and_footsteps_are_deterministic_across_runs_and_frame_splits() 
     assert_eq!(a.0, c.0);
     assert_eq!(a.1, c.1);
     assert_eq!(a.2, c.2, "same total footsteps regardless of frame split");
+}
+
+// --- T07-018: water -----------------------------------------------------------------------------
+
+/// A pool: its floor 3 m down, its surface at y = 0, a bank of ground all round it 0.8 m over the
+/// surface (`bank` lifts it), and the water over the whole square.
+fn pool(bank: f32) -> (QueryWorld, FluidColumn) {
+    let w = world(&[
+        (Vec3::new(-20.0, -4.0, -20.0), Vec3::new(20.0, -3.0, 20.0)),
+        (Vec3::new(-20.0, -3.0, -20.0), Vec3::new(20.0, bank, -10.0)),
+    ]);
+    let water = FluidColumn {
+        surface: 0.0,
+        bottom: -3.0,
+        density: 1000.0,
+    };
+    (w, water)
+}
+
+fn swim(input: WalkInput, water: FluidColumn) -> WalkInput {
+    WalkInput {
+        fluid: Some(water),
+        ..input
+    }
+}
+
+#[test]
+fn a_body_dropped_in_deep_water_floats_with_half_of_it_under_and_its_eyes_over_the_surface() {
+    let (w, water) = pool(0.8);
+    let cfg = WalkConfig::PROVISIONAL;
+    let mut p = Walker::new(Vec3::new(0.0, -0.5, 0.0));
+    run(&w, &mut p, &swim(idle(), water), 4.0);
+    assert_eq!(p.pose(), WaterPose::Swim);
+    assert!(!p.grounded);
+    assert!(
+        (p.fluid_ratio() - SWIM_RATIO).abs() < 0.05,
+        "{}",
+        p.fluid_ratio()
+    );
+    let eye = p.eye(&cfg).y;
+    assert!(eye > 0.2 && eye < 0.6, "the eyes just over the water: {eye}");
+    // It stays there.
+    let before = p.position.y;
+    run(&w, &mut p, &swim(idle(), water), 2.0);
+    assert!((p.position.y - before).abs() < 0.05);
+}
+
+#[test]
+fn a_swimmer_swims_at_the_water_speed_and_a_wader_walks_at_the_land_speed() {
+    let cfg = WalkConfig::PROVISIONAL;
+    let (w, water) = pool(0.8);
+    let mut p = Walker::new(Vec3::new(0.0, -0.5, 10.0));
+    run(&w, &mut p, &swim(forward(), water), 2.0);
+    assert_eq!(p.pose(), WaterPose::Swim);
+    let speed = Vec2::new(p.velocity.x, p.velocity.z).length();
+    assert!((speed - cfg.swim_speed).abs() < 0.1, "{speed}");
+
+    // Knee-deep water over a floor: walking as on land.
+    let shallow = FluidColumn {
+        surface: 0.8,
+        bottom: -1.0,
+        density: 1000.0,
+    };
+    let mut q = Walker::new(Vec3::new(0.0, 0.0, 0.0));
+    let trace = run(&world(&[floor()]), &mut q, &swim(forward(), shallow), 2.0);
+    assert_eq!(q.pose(), WaterPose::Land);
+    assert!(q.grounded && q.fluid_ratio() > 0.1 && q.fluid_ratio() < SWIM_RATIO);
+    let speed = Vec2::new(q.velocity.x, q.velocity.z).length();
+    assert!((speed - cfg.speed).abs() < 0.1, "{speed}");
+    assert!(trace.last().unwrap().z < -10.0);
+    assert!(!q.footsteps().is_empty() || q.fluid_ratio() > 0.0);
+}
+
+#[test]
+fn the_crouch_key_dives_a_diver_hovers_and_the_jump_key_brings_it_back_up() {
+    let cfg = WalkConfig::PROVISIONAL;
+    let (w, water) = pool(0.8);
+    let mut p = Walker::new(Vec3::new(0.0, -0.5, 0.0));
+    run(&w, &mut p, &swim(idle(), water), 3.0);
+    let down = WalkInput {
+        rise: -1.0,
+        crouch: true,
+        ..idle()
+    };
+    run(&w, &mut p, &swim(down, water), 0.6);
+    assert_eq!(p.pose(), WaterPose::Dive);
+    assert!(!p.crouched(), "the crouch key dives, it does not crouch");
+    assert!(p.eye(&cfg).y < 0.0, "the eyes are under: {}", p.eye(&cfg));
+    // Let go: the diver neither sinks nor rises much.
+    run(&w, &mut p, &swim(idle(), water), 1.0);
+    let held = p.position.y;
+    run(&w, &mut p, &swim(idle(), water), 2.0);
+    assert!((p.position.y - held).abs() < 0.3, "{held} -> {}", p.position.y);
+    assert_eq!(p.pose(), WaterPose::Dive);
+    // Looking up and swimming forward: back to the surface, swimming (the swimmer's look is
+    // level, so nothing jumps it out of the water).
+    let up = WalkInput {
+        pitch: 0.8,
+        ..forward()
+    };
+    run(&w, &mut p, &swim(up, water), 1.5);
+    run(&w, &mut p, &swim(idle(), water), 2.0);
+    assert_eq!(p.pose(), WaterPose::Swim);
+    // The jump key under water swims straight up.
+    let mut q = Walker::new(Vec3::new(0.0, -2.9, 0.0));
+    let rise = WalkInput {
+        rise: 1.0,
+        ..idle()
+    };
+    run(&w, &mut q, &swim(idle(), water), 0.1);
+    assert_eq!(q.pose(), WaterPose::Dive);
+    run(&w, &mut q, &swim(rise, water), 0.3);
+    assert!(q.velocity.y > 1.0, "{}", q.velocity);
+}
+
+#[test]
+fn looking_down_while_swimming_forward_dives_and_looking_level_does_not() {
+    let (w, water) = pool(0.8);
+    let mut level = Walker::new(Vec3::new(0.0, -1.1, 10.0));
+    let ahead = WalkInput {
+        pitch: -0.3,
+        ..forward()
+    };
+    run(&w, &mut level, &swim(ahead, water), 1.0);
+    assert_eq!(level.pose(), WaterPose::Swim);
+    let mut steep = Walker::new(Vec3::new(0.0, -1.1, 10.0));
+    let down = WalkInput {
+        pitch: -0.8,
+        ..forward()
+    };
+    run(&w, &mut steep, &swim(down, water), 1.0);
+    assert_eq!(steep.pose(), WaterPose::Dive);
+}
+
+#[test]
+fn a_swimmer_climbs_out_onto_a_low_bank_and_jumps_out_of_the_water() {
+    let (w, water) = pool(0.8);
+    // Swim to the bank (it is at z < -10) and onto it.
+    let mut p = Walker::new(Vec3::new(0.0, -1.1, 0.0));
+    run(&w, &mut p, &swim(forward(), water), 4.0);
+    assert_eq!(p.pose(), WaterPose::Land);
+    assert!(p.grounded && p.position.y > 0.7, "{:?}", p.position);
+
+    // The jump key out of the water: up at the jump speed, once a second.
+    let mut q = Walker::new(Vec3::new(0.0, -1.1, 5.0));
+    run(&w, &mut q, &swim(idle(), water), 2.0);
+    let jump = WalkInput {
+        rise: 1.0,
+        jump: true,
+        ..idle()
+    };
+    let trace = run(&w, &mut q, &swim(jump, water), 0.5);
+    let top = trace.iter().map(|v| v.y).fold(f32::MIN, f32::max);
+    assert!(top > 0.0, "the feet leave the water: {top}");
+}
+
+#[test]
+fn water_too_thin_to_swim_in_is_walked_through() {
+    let thin = FluidColumn {
+        surface: 3.0,
+        bottom: -1.0,
+        density: 500.0,
+    };
+    let mut p = Walker::new(Vec3::new(0.0, 0.0, 0.0));
+    run(&world(&[floor()]), &mut p, &swim(forward(), thin), 1.0);
+    assert_eq!(p.pose(), WaterPose::Land);
+    assert!(p.grounded && p.fluid_ratio() > 0.99);
+}
+
+#[test]
+fn a_swimmer_is_deterministic_across_frame_splits() {
+    let (w, water) = pool(0.8);
+    let cfg = WalkConfig::PROVISIONAL;
+    let input = swim(
+        WalkInput {
+            pitch: -0.7,
+            rise: 0.5,
+            ..forward()
+        },
+        water,
+    );
+    let mut a = Walker::new(Vec3::new(0.0, -0.5, 5.0));
+    let mut b = a.clone();
+    for _ in 0..120 {
+        a.step(&w, &cfg, GRAVITY, &input, DT);
+    }
+    for _ in 0..240 {
+        b.step(&w, &cfg, GRAVITY, &input, DT / 2.0);
+    }
+    assert_eq!(a.position, b.position);
 }
