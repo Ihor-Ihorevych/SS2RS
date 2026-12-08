@@ -336,6 +336,10 @@ fn option_value(text: &str, name: &str) -> Option<f32> {
 
 pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<WorldUpload, String> {
     renderer.clear_world();
+    // Before the static batches, which take their light when they are set (RFC 0013 amendment 19, T04-073).
+    renderer
+        .set_lights(Some(scene.lights.clone()))
+        .map_err(|e| e.to_string())?;
     let mut report = UploadReport::default();
     let white = renderer
         .create_texture(&TextureData::solid([255, 255, 255, 255]))
@@ -464,7 +468,7 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                 report.instances += shared.len();
                 batches.push(batch(shared.clone(), None));
             }
-            // A part without lightmap UVs cannot use a lightmap: it is drawn by the flat light.
+            // A part without lightmap UVs cannot use a lightmap: it is lit like a model without one.
             let lightmap_uvs = part.mesh.lightmap_uvs.is_some();
             for (matrix, lightmap) in lit {
                 report.instances += 1;
@@ -778,7 +782,7 @@ fn upload_skinned(
         let lightmap = inst.lightmap.map(|t| textures[t as usize]);
         for (part, mesh) in model.parts.iter().zip(&meshes[m]) {
             let material = scene.materials[part.material as usize];
-            // A part without lightmap UVs cannot use a lightmap: it is drawn by the flat light.
+            // A part without lightmap UVs cannot use a lightmap: it is lit like a model without one.
             let lightmap = part
                 .mesh
                 .lightmap_uvs

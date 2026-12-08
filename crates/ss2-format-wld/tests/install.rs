@@ -825,3 +825,46 @@ fn the_crumbs_of_the_jungle() {
         assert!(c.max_distance >= 35.0 && c.fade_length > 0.0);
     }
 }
+
+/// The light sources of `1_1_Jungle` (T04-073, `lighting.md`): one sun with a 1024x1024 shadow buffer, and point
+/// and spot lights with a hot spot inside their fall-off.
+#[test]
+fn the_lights_of_the_jungle() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let path = files_with_extension(&vfs, "wld")
+        .into_iter()
+        .find(|p| p.as_str().to_ascii_lowercase().ends_with("/1_1_jungle.wld"))
+        .unwrap();
+    let world = World::from_bytes(&vfs.read(&path).unwrap()).unwrap();
+    let suns: Vec<_> = world
+        .lights
+        .iter()
+        .filter(|l| matches!(l.kind, ss2_format_wld::LightKind::Directional { .. }))
+        .collect();
+    let [sun] = suns.as_slice() else {
+        panic!("{} directional lights", suns.len());
+    };
+    assert_eq!(sun.color & 0xFF_FFFF, 0xDF_C88A);
+    assert_eq!(sun.ambient & 0xFF_FFFF, 0x3B_4A54);
+    assert!(!sun.dark);
+    assert_eq!(sun.intensity, 1.0);
+    let ss2_format_wld::LightKind::Directional { min, max, shadow } = &sun.kind else {
+        unreachable!()
+    };
+    assert!(min.cmplt(*max).all(), "{min} {max}");
+    let shadow = shadow.as_ref().expect("the sun's shadow buffer");
+    assert_eq!((shadow.width, shadow.height), (1024, 1024));
+    assert_eq!(shadow.depths.len(), 1024 * 1024);
+    assert_eq!(shadow.matrix[12..], [0.0, 0.0, 0.0, 1.0]);
+    let points = world.lights.len() - 1;
+    assert_eq!(points, 47);
+    for l in &world.lights {
+        if let ss2_format_wld::LightKind::Point {
+            hot_spot, fall_off, ..
+        } = l.kind
+        {
+            assert!(hot_spot >= 0.0 && fall_off >= hot_spot, "{l:?}");
+        }
+    }
+}

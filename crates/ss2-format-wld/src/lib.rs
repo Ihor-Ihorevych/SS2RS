@@ -40,9 +40,13 @@
 //!   each field's grid spacing, draw distance and fade, its bags of kinds (model, size range,
 //!   colour gradient), the baked layout of heights, shades and bags, and the placement of the
 //!   model it lies on and the light it is lit by ([`Crumbs`]).
+//! - the **light sources** (`CPointLightSource`, `CDirectionalLightSource`, T04-073; spec
+//!   `docs/re/wld-lighting.md`, `lighting.md`): colours, dark flag, dynamic intensity, world
+//!   placement, a point light's hot spot, fall-off and cone, a directional light's box and its
+//!   baked shadow buffer ([`Light`]).
 //!
-//! Everything else (lights, the grids, the physics bodies, scripts, the other entity classes) is
-//! left out; [`World::entity_count`] says how many entities the file has in all.
+//! Everything else (the grids, the physics bodies, scripts, the other entity classes) is left
+//! out; [`World::entity_count`] says how many entities the file has in all.
 //!
 //! Coordinates are the file's: right-handed, y up. A rotation is stored as a quaternion
 //! `(x, y, z, w)`; the matrix of a placement is the rotation matrix with the translation as a
@@ -395,6 +399,64 @@ pub struct CrumbLight {
     pub rotation: Quat,
 }
 
+/// One light source of the world (T04-073; `docs/re/wld-lighting.md`, "Source and property
+/// record", and `lighting.md`): the runtime source's own members, placed where its aspect is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Light {
+    /// The diffuse colour, `0xAARRGGBB` as stored (`CLightSource.1`; the alpha is not used).
+    pub color: u32,
+    /// The ambient colour, as `color` (`CLightSource.2`).
+    pub ambient: u32,
+    /// A dark light, which multiplies instead of adding (`CLightSource.3`).
+    pub dark: bool,
+    /// The dynamic lighting intensity (`CLightSource.6`).
+    pub intensity: f32,
+    /// World rotation of the source (`CAspect.7`); the light travels along its -Z axis.
+    pub rotation: Quat,
+    /// World translation of the source (`CAspect.7`).
+    pub translation: Vec3,
+    /// The class's own members.
+    pub kind: LightKind,
+}
+
+/// What kind of [`Light`] a source is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LightKind {
+    /// `CDirectionalLightSource`.
+    Directional {
+        /// The box the light acts in, in its own frame (`.1`).
+        min: Vec3,
+        /// See `min`.
+        max: Vec3,
+        /// The baked depth map for objects that move (`.15`), when the world has one.
+        shadow: Option<ShadowBuffer>,
+    },
+    /// `CPointLightSource` (a spot when the cone is below 2 pi).
+    Point {
+        /// Metres at full strength (`.1`).
+        hot_spot: f32,
+        /// Metres where the light ends (`.2`).
+        fall_off: f32,
+        /// Full cone angle at full strength, radians (`.6`).
+        cone: f32,
+        /// Full angle where it has faded out, radians (`.7`).
+        soft: f32,
+    },
+}
+
+/// A `CShadowBuffer` (`docs/re/lighting.md`, "Shadows").
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShadowBuffer {
+    /// Cells across (`.1`).
+    pub width: u32,
+    /// Cells down (`.2`).
+    pub height: u32,
+    /// World to the buffer, row by row (`.3`).
+    pub matrix: [f32; 16],
+    /// The depths, row by row (`.4`).
+    pub depths: Vec<u16>,
+}
+
 /// One face of the sky cube: the `CCubeRenderable` face members `.10` to `.15`, in that order
 /// (`docs/re/environment.md`, "Which face member is which direction").
 ///
@@ -681,6 +743,9 @@ pub struct World {
     pub nav_mesh: Option<NavMesh>,
     /// Every `SCrumbsEntity` (ground crumbs: grass and pebbles, T04-064), in entity-list order.
     pub crumbs: Vec<Crumbs>,
+    /// Every light source that can be read (T04-073), in object order; one that cannot is left
+    /// out.
+    pub lights: Vec<Light>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1059,6 +1124,51 @@ struct LightSource {
     color: u32,
     #[meta(owner = "CLightSource", name = "2")]
     ambient: u32,
+}
+
+#[derive(MetaDeserialize)]
+struct LightSourceRest {
+    #[meta(owner = "CLightSource", name = "3", default)]
+    dark: bool,
+}
+
+/// Read apart from [`LightSourceRest`]: a source without it has the full intensity.
+#[derive(MetaDeserialize)]
+struct LightIntensity {
+    #[meta(owner = "CLightSource", name = "6")]
+    intensity: f32,
+}
+
+#[derive(MetaDeserialize)]
+struct PointLightSource {
+    #[meta(owner = "CPointLightSource", name = "1")]
+    hot_spot: f32,
+    #[meta(owner = "CPointLightSource", name = "2")]
+    fall_off: f32,
+    #[meta(owner = "CPointLightSource", name = "6")]
+    cone: f32,
+    #[meta(owner = "CPointLightSource", name = "7")]
+    soft: f32,
+}
+
+#[derive(MetaDeserialize)]
+struct DirectionalLightSource {
+    #[meta(owner = "CDirectionalLightSource", name = "1")]
+    bounds: Box3f,
+    #[meta(owner = "CDirectionalLightSource", name = "15", default)]
+    shadow: ObjectRef,
+}
+
+#[derive(MetaDeserialize)]
+struct ShadowBufferRecord {
+    #[meta(owner = "CShadowBuffer", name = "1")]
+    width: u32,
+    #[meta(owner = "CShadowBuffer", name = "2")]
+    height: u32,
+    #[meta(owner = "CShadowBuffer", name = "3")]
+    matrix: Value,
+    #[meta(owner = "CShadowBuffer", name = "4")]
+    depths: Vec<u16>,
 }
 
 #[derive(MetaDeserialize)]
@@ -1472,6 +1582,7 @@ impl World {
             blooms: Vec::new(),
             nav_mesh,
             crumbs: Vec::new(),
+            lights: lights(&g),
         };
         for o in &decoded.objects {
             if g.class_of(o) != "CModelInstance" {
@@ -1897,6 +2008,79 @@ fn crumbs(g: &Graph<'_>, o: &Object, serial: u32, name: String) -> Result<Crumbs
         layout,
         target,
         light,
+    })
+}
+
+/// Every light source of the world that can be read, in object order (T04-073).
+fn lights(g: &Graph<'_>) -> Vec<Light> {
+    g.decoded
+        .objects
+        .iter()
+        .filter_map(|o| {
+            let class = g.class_of(o);
+            if class != "CPointLightSource" && class != "CDirectionalLightSource" {
+                return None;
+            }
+            let aspect: Aspect = g.typed(o, "").ok()?;
+            let source: LightSource = g.typed(o, "").ok()?;
+            let rest: LightSourceRest = g.typed(o, "").ok()?;
+            let kind = if class == "CPointLightSource" {
+                let p: PointLightSource = g.typed(o, "").ok()?;
+                LightKind::Point {
+                    hot_spot: p.hot_spot,
+                    fall_off: p.fall_off,
+                    cone: p.cone,
+                    soft: p.soft,
+                }
+            } else {
+                let d: DirectionalLightSource = g.typed(o, "").ok()?;
+                let b = &d.bounds;
+                LightKind::Directional {
+                    min: Vec3::new(b.x0, b.y0, b.z0),
+                    max: Vec3::new(b.x1, b.y1, b.z1),
+                    shadow: d
+                        .shadow
+                        .0
+                        .and_then(|id| g.by_id.get(&id))
+                        .and_then(|r| shadow_buffer(g, r)),
+                }
+            };
+            let (rotation, translation) = aspect.world.split();
+            Some(Light {
+                color: source.color,
+                ambient: source.ambient,
+                dark: rest.dark,
+                intensity: g
+                    .typed::<LightIntensity>(o, "")
+                    .map_or(1.0, |i| i.intensity),
+                rotation,
+                translation,
+                kind,
+            })
+        })
+        .collect()
+}
+
+/// A `CShadowBuffer` whose depths fill it; `None` for an empty or broken one.
+fn shadow_buffer(g: &Graph<'_>, o: &Object) -> Option<ShadowBuffer> {
+    let r: ShadowBufferRecord = g.typed(o, "").ok()?;
+    let s = r.matrix.as_struct()?;
+    let members = g.types().members(s.type_id)?;
+    let mut matrix = [0f32; 16];
+    for (i, m) in matrix.iter_mut().enumerate() {
+        let name = (i + 1).to_string();
+        let (_, v) = members
+            .iter()
+            .zip(&s.values)
+            .find(|(m, _)| m.owner_name == "Matrix44f" && m.name == name)?;
+        *m = f32::from_value(v, g.types()).ok()?;
+    }
+    let cells = r.width as usize * r.height as usize;
+    (cells > 0 && r.depths.len() == cells).then_some(ShadowBuffer {
+        width: r.width,
+        height: r.height,
+        matrix,
+        depths: r.depths,
     })
 }
 

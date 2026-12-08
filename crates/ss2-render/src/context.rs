@@ -1273,6 +1273,18 @@ impl Renderer {
         self.world.set_crumbs(&self.device, fields)
     }
 
+    /// Light models without a lightmap (trees, characters, items, the view model) from the level's own lights, as the
+    /// original does (RFC 0013 amendment 19, T04-073); `None` (the default) lights them with a flat light from the
+    /// camera. Static batches take it from the next [`Renderer::set_world`] on, so call it first; skinned draws and the
+    /// view model from the next frame. It is dropped with the world. Nothing changes if it returns an error (a light
+    /// that does not pass [`SceneLight::validate`](ss2_render_api::scene_data::SceneLight::validate)).
+    pub fn set_lights(
+        &mut self,
+        lights: Option<Vec<ss2_render_api::scene_data::SceneLight>>,
+    ) -> Result<(), RenderError> {
+        self.world.set_lights(lights)
+    }
+
     /// Upload a mesh for layered batches (RFC 0013 amendment 15, T04-065): `mask_uvs` are the blend mask's texture
     /// coordinates, one per vertex. The handle lasts until the world is dropped.
     pub fn create_layered_mesh(
