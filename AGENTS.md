@@ -3,6 +3,23 @@
 Project: SS2RS — open-source Rust engine that plays *Serious Sam 2* from the player's own data.
 Read first: `docs/superpowers/specs/2026-11-21-ss2rs-design.md`, `docs/roadmap/README.md`, `docs/DEV_TOOLS.md`.
 
+## 0. What we are doing now (updated 2026-12-08)
+
+These are the owner's current decisions. Where they differ from older text elsewhere, they win.
+
+- **Goal:** polish campaign levels `1_1_jungle` and `1_2_ApproachingVillage`, so that most game-wide faults are
+  found and fixed there. What the owner reports from live play comes first. The list is in
+  `docs/roadmap/README.md`, "Current focus".
+- **Behaviour port:** make the engine behave as the original does. An implementation task does not need a
+  `docs/re/` spec first; see `CLEANROOM.md` for what may be read and what may never be committed.
+- **The owner is the play tester.** Do not write or run long in-game tests (headless playthroughs, level
+  censuses, whole data-gated test binaries). Run fmt, clippy, guard and the quick unit tests of what you changed,
+  look at one rendered frame if something should be visible, push, and say what to try in the game.
+- **At most 2 agents at once.** Ask the owner before raising it.
+- **Keep the owner's machine usable:** test one crate at a time, filtered; limit build jobs; never stop or touch
+  a running `ss2-app`.
+- A report must say what was verified and what was not, and which behaviour is a stand-in.
+
 ## 1. Claim before you start (`[INPRG]` protocol)
 
 Many agents and people work in parallel. **A task nobody can see you working on is a task someone else
@@ -54,13 +71,14 @@ Limits: never merge while a check is red or pending, never merge a PR with confl
 
 ## 2. Hard rules (violations get the PR rejected)
 
-- **Clean room** (`CLEANROOM.md`): spec writers (T01) analyse binaries and write prose specs in `docs/re/`;
-  implementers write Rust from specs/public docs only. Never copy SS1 (GPL) code or decompiler output.
+- **Independent implementation** (`CLEANROOM.md`): the original may be studied to learn how it behaves; the code
+  is our own. Never copy or transliterate SS1 (GPL) code or decompiler output, and never commit decompiler text,
+  disassembly, addresses, offsets or the decompiler's generated names.
 - **Never commit game content**: `Serious Sam 2/`, `*.gro`, `*.dll`, `*.exe`, `.wld/.tex/.mdl/…`, Ghidra projects.
   The pre-commit hook (`git config core.hooksPath .githooks`) and CI (`cargo xtask guard`) enforce it.
 - **DCO**: every commit `git commit -s`. Commit/PR titles start with the task ID: `T02-006: …`.
 - **No unclaimed work**: do not do a roadmap task without a claim on `main` first (small fixes outside the
-  roadmap are fine).
+  roadmap are fine). Only the claim commit goes straight to `main`; a new roadmap line goes through a PR.
 - **Stay in your crate** (see `CODEOWNERS`); cross-crate API changes need an RFC (`docs/rfcs/`).
 - **Tests**: data-gated tests use `ss2_testkit::require_game_data!()` and must skip cleanly without `SS2_DATA_DIR`.
 - **Sim-safe crates** (`ss2-sim`, `ss2-physics`, `ss2-net`): no `HashMap`/`HashSet`, no wall-clock time.

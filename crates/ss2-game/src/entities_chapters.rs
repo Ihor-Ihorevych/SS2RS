@@ -40,6 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ss2_sim::{EntityId, Record, RecordValue, SpawnReport, World};
 
 use super::{GameplayWorld, MemberKey, TRIGGER_TICK_HZ};
+use crate::chapter_start::ChapterStart;
 use crate::triggers::GameEvent;
 
 /// Most links followed along a chapter chain (`SetCurrentChapter`'s own guard against a loop).
@@ -60,6 +61,8 @@ pub(super) struct Chapters {
     next_level: BTreeMap<EntityId, String>,
     /// `en_henCurrentChapter`.
     current: Option<EntityId>,
+    /// What each chapter gives a player who starts the level at it.
+    starts: BTreeMap<EntityId, ChapterStart>,
     /// `en_bFinished` of each chapter.
     finished: BTreeSet<EntityId>,
     /// The next level path of the last activated chapter that has one.
@@ -125,6 +128,7 @@ impl GameplayWorld {
                 continue;
             }
             self.chapters.all.insert(id);
+            self.chapters.starts.insert(id, ChapterStart::read(record));
             if let Some(next) = linked(
                 record,
                 &MemberKey::named("CChapterInfoEntity", "2"),
@@ -172,6 +176,14 @@ impl GameplayWorld {
         }
         self.chapters.start = Some(chapter);
         true
+    }
+
+    /// What the chapter the level starts at (the first, or [`Self::set_start_chapter`]'s) gives
+    /// the player; `None` for a level without a chapter chain.
+    #[must_use]
+    pub fn chapter_start(&self) -> Option<&ChapterStart> {
+        let id = self.chapters.start.or(self.chapters.first)?;
+        self.chapters.starts.get(&id)
     }
 
     /// A chapter's world position (where a player starts it), if `id` is one of the level's

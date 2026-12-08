@@ -81,10 +81,17 @@ fn each_key_takes_the_larger_count_and_keys_from_either_side_are_kept() {
 }
 
 #[test]
-fn the_preferred_weapon_stays_the_players_else_comes_from_the_start() {
+fn the_preferred_weapon_is_the_starts_else_stays_the_players() {
     assert_eq!(
         rich()
             .merged_with_floor(&start())
+            .preferred_weapon
+            .as_deref(),
+        Some("colt")
+    );
+    assert_eq!(
+        rich()
+            .merged_with_floor(&PlayerCarry::default())
             .preferred_weapon
             .as_deref(),
         Some("shotgun")

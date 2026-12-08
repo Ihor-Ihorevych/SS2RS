@@ -62,6 +62,7 @@ fn world(placed: f32, file: PuppetBody) -> (GameplayWorld, EntityId) {
         hull: Some(Hull::STAND_IN),
         body: Some(file),
         solids: Default::default(),
+        mass: None,
     };
     resolved.apply(world.puppet_mut(id).unwrap(), 0.0);
     (world, id)

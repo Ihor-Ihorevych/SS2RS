@@ -9,7 +9,7 @@ Usage: python -I tools/re/mdl_verify.py [DATA_DIR]      (DATA_DIR defaults to $S
 import collections, os, struct, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bmf_verify import check_mesh, g, path  # noqa: E402
+from bmf_verify import check_mesh, g, palette_names, path  # noqa: E402
 from ctse_values import Obj, Ref, TreeDec, merged_files, parse  # noqa: E402
 
 NULL = 0xFFFFFFFF
@@ -37,7 +37,7 @@ def main():
         sys.exit("pass the install folder (the one containing All_PC_01.gro) or set SS2_DATA_DIR")
     st = collections.Counter(); mesh_stats = collections.Counter(); covered = {"index": collections.defaultdict(list), "vertex": collections.defaultdict(list)}
     members = collections.defaultdict(collections.Counter); rfil_ext = collections.Counter(); child = collections.Counter(); anim = collections.Counter()
-    pal = collections.Counter(); skin = collections.Counter(); errors = collections.Counter()
+    pal = collections.Counter(); pal_names = collections.Counter(); skin = collections.Counter(); errors = collections.Counter()
     for name, d in sorted(merged_files(install, ".mdl").items()):
         r = parse(d); objs, _ = TreeDec(d, r).objects(); st["files"] += 1
         ext = {e[0] for e in r["exob"]}; ext_path = {e[0]: next(f[2] for f in r["rfil"] if f[0] == e[1]) for e in r["exob"]}
@@ -52,7 +52,10 @@ def main():
         members["children per model (bucketed)"][min(len(g(cfg, "CModelConfiguration.8")), 4)] += 1
         # skeleton
         sk_ref = g(cfg, "CModelConfiguration.2"); ids = None
-        if sk_ref.oid in objs: ids = bone_ids(objs[sk_ref.oid])
+        if sk_ref.oid in objs:
+            ids = bone_ids(objs[sk_ref.oid])
+            lod0_names = palette_names(r["idnt"], ids[0]) - {None}
+            all_bone_names = palette_names(r["idnt"], set().union(*ids)) - {None}
         # meshes
         for mi in g(cfg, "CModelConfiguration.3"):
             m = g(mi, "CMeshInstance.1"); members["CMeshInstance.1"][kind(m, objs, ext)] += 1
@@ -69,6 +72,18 @@ def main():
                 elif palette <= ids[0]: pal["... palette is a subset of the bone ids of skeleton LOD 0"] += 1
                 elif palette <= set().union(*ids): pal["... palette is a subset of the bone ids of some skeleton LOD"] += 1
                 else: pal["... palette has ids that are no bone of the skeleton"] += 1
+
+                if ids is None:
+                    continue
+                names = palette_names(r["idnt"], palette)
+                if None in names:
+                    pal_names["invalid or empty identifier"] += 1
+                elif names <= lod0_names:
+                    pal_names["all names match LOD 0"] += 1
+                elif names <= all_bone_names:
+                    pal_names["all names match across all LODs but not LOD 0"] += 1
+                else:
+                    pal_names["valid identifiers with a name missing from every LOD"] += 1
         # animation host
         for inst in g(hosts[0], "CAnimHost.1"):
             a = g(inst, "CAnimSetInstance.1"); anim[kind(a, objs, ext)] += 1
@@ -88,6 +103,7 @@ def main():
     for k, v in sorted(members.items()): print(f"{k}: {dict(sorted(v.items(), key=lambda kv: -kv[1]))}")
     print("animation host:", dict(anim)); print("children:", {k: v for k, v in sorted(child.items())})
     print("bone palettes:", dict(pal)); print("external files per type (entries):", dict(rfil_ext.most_common(14)))
+    print("embedded mesh bone palettes resolved by name:", dict(pal_names))
     print("embedded meshes, same checks as .bmf:", {k: v for k, v in sorted(mesh_stats.items()) if not k.startswith("weight sum")}, "errors:", dict(errors))
 
 

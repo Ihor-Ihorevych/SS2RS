@@ -119,7 +119,26 @@ bounds unmeasured. Preserve the signed stored values.
 
 ## Relation to meshes
 
-Skinned `.bmf` surfaces refer to bones through a per-surface **bone palette** (`bmf.md`): small positive ints, never 0. For the 44 skinned meshes that have a skeleton in the same model folder (heuristic pairing by the folder above `Sources/`; 15 more meshes have none), the palette entries are directly bone ids of LOD 0 in 15 cases; in 14 more they are shifted by a constant (by 1 in 6 meshes, by 2 in 1, by 3 in 7); in 15 they fit no shift in −6..9 (mostly weapon models). So the palette is **not** simply "bone id" everywhere. **Answered** (`mdl.md`, "Bone palettes in models"): a palette entry is an `IDENT` of the mesh's own file and names its bone by text. A standalone `.bmf` numbers its identifiers alphabetically, and a `.skl` numbers them in its own order, so the same bone name gets different numbers in the two files. That difference is the source of the shifts. Look a bone up by the entry's name, not by its number.
+Skinned `.bmf` surfaces refer to bones through a per-surface palette (see [mesh format](bmf.md)).
+Resolve each positive palette entry through the mesh file's `IDNT` table, then look up that exact
+name in the skeleton. Standalone meshes and skeletons number their identifier tables independently.
+A fixed numeric shift can coincide with the same names within part of a table.
+
+T01-431 ran both comparisons with `tools/re/skl_verify.py` on the Steam retail archives. For each
+mesh under `Sources/`, the candidates are standalone skeletons under `Sources/` in the same model
+folder. A candidate matches if its LOD 0 contains every palette name used across the mesh's
+surfaces. Of 44 skinned meshes with candidates, 41 (93.2%) match by name. There are 38 with a single
+matching candidate and 3 with multiple matches. All tested entries resolve to nonempty mesh
+identifiers. A further 15 mesh files in the folder scan have no same-folder candidate.
+
+Raw numbers matched for 15 of the 44 meshes. A constant shift of 1, 2 or 3 matched another 14
+(6, 1 and 7 meshes respectively). The other 15 fit no shift from −6 through 9.
+
+The three remaining meshes share names with their candidates but have an unmatched name:
+`circularsaw_l.bmf` (`Blades_L`), `flamer_new.bmf` (`Flamer`), and `KlodovikLogo.bmf`
+(`L_Shoulder`). These are results of the folder heuristic. Use the model's resource references
+to choose a skeleton for runtime binding. See `mdl.md`, "Bone palettes in models",
+for meshes that share their identifier table with the skeleton.
 
 ## Invariants for a reader
 

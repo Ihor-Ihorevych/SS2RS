@@ -13,5 +13,5 @@ Task ID(s): <!-- e.g. T02-006 — the PR title must start with it -->
 - [ ] `cargo fmt`, `cargo clippy -D warnings` and `cargo deny check` pass
 - [ ] Public items are documented; the spec/RFC is updated if behavior or a contract changed
 - [ ] **No proprietary files** (no game data, binaries, Ghidra projects) — `cargo xtask guard` passes
-- [ ] **Provenance:** I wrote this from specs (`docs/re/`), public docs or my own measurements — **not** from decompiler output or from Serious Engine 1 (GPL) code
+- [ ] **Provenance:** this is my own code, **not** copied or translated from decompiler output or Serious Engine 1 (GPL) code; the summary says which specs I consulted, whether the decompiled tree was, and what came from machine code (`CLEANROOM.md`)
 - [ ] Every commit is signed off (`git commit -s`, DCO)
