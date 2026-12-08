@@ -535,6 +535,44 @@ fn fill_widths(frame: &HudFrame) -> Vec<f32> {
         .collect()
 }
 
+/// T10-042: on a wide window the bar keeps its length: the holder's tiles touch end to end and the holder ends where a
+/// full fill ends, 128 canvas units (bar 120 and its rounded end 8) from the bar's start, about 375 pixels from the
+/// left at 1920x1080 as in the original (it was about 460, with gaps between the tiles past the fill).
+#[test]
+fn the_bar_is_as_long_as_its_scaled_length_on_a_wide_window() {
+    let hud = Hud::new();
+    let state = HudState {
+        health: 100.0,
+        armor: 0.0,
+        ..HudState::default()
+    };
+    let window = (1920, 1080);
+    let m = HudMetrics::new(window.0, window.1).unwrap();
+    let frame = draw(&hud, window, &state);
+    let tiles = images(&frame, HudImage::BarTile);
+    assert_eq!(tiles.len(), 12, "120 units in tiles of 10");
+    for pair in tiles.windows(2) {
+        assert!((pair[0].x + pair[0].w - pair[1].x).abs() < 0.01, "{pair:?}");
+    }
+    let start = tiles[0].x;
+    let holder_end = images(&frame, HudImage::BarCorner)
+        .iter()
+        .map(|r| r.x + r.w)
+        .next()
+        .unwrap();
+    let fill_end = images(&frame, HudImage::BarFillCorner)
+        .iter()
+        .map(|r| r.x + r.w)
+        .next()
+        .unwrap();
+    assert!((holder_end - (start + m.len(128.0))).abs() < 0.01);
+    assert!(
+        (fill_end - holder_end).abs() < 0.01,
+        "{fill_end} vs {holder_end}"
+    );
+    assert!((370.0..380.0).contains(&holder_end), "{holder_end}");
+}
+
 #[test]
 fn the_bars_follow_the_value_in_two_halves() {
     let hud = Hud::new();
