@@ -2374,7 +2374,7 @@ fn a_terrain_material_becomes_layered() {
     let name = |t: u32| names[t as usize];
     // The first layer stays the base texture.
     assert_eq!(data.base_texture.map(name), Some("layer10.tex"));
-    let look = data.layered.unwrap();
+    let look = data.layered.as_ref().unwrap();
     assert_eq!(name(look.mask), "mask.tex");
     assert_eq!(look.mask_uv, [1.0, 1.0, 0.0, 0.0]);
     let first = look.layers[0].unwrap();
@@ -2393,8 +2393,51 @@ fn a_terrain_material_becomes_layered() {
     assert_eq!(look.shades[0].map(|s| name(s.texture)), Some("stain.tex"));
     assert_eq!(look.shades[0].unwrap().uv, [2.0, 2.0, 0.0, 0.0]);
     assert!(look.shades[1].is_none());
+    assert!(look.animation.is_none());
     // The same config again is the same scene material.
     assert_eq!(loader.material(Some(&material)).0, id);
+    // Modifiers on a drawn layer's and the shade's tiling run; one on the empty fifth layer is left out.
+    let line = |target: &str| ss2_format_mtr::Modifier {
+        class: "CFloatGraphShaderModifier".into(),
+        target: target.into(),
+        source: String::new(),
+        period: Some(5.0),
+        gradient: Vec::new(),
+        graph: Some(ss2_format_mtr::Graph {
+            kind: ss2_format_mtr::GraphKind::Linear { frequency: 1.0 },
+            stretch: [1.0, 1.0],
+            points: vec![[0.0, 0.0], [1.0, -1.0]],
+        }),
+    };
+    let mut moving = terrain_material();
+    moving.configs[0].modifiers = vec![
+        line("2 layer offset V"),
+        line("5 layer offset U"),
+        line("1 shade offset U"),
+    ];
+    let (id, _) = loader.material(Some(&moving));
+    let look = loader.materials[id as usize].layered.as_ref().unwrap();
+    let targets: Vec<LayeredTarget> = look
+        .animation
+        .as_ref()
+        .unwrap()
+        .tracks
+        .iter()
+        .map(|t| t.target)
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            LayeredTarget {
+                texture: 1,
+                value: 3
+            },
+            LayeredTarget {
+                texture: 5,
+                value: 2
+            }
+        ]
+    );
 }
 
 #[test]
@@ -2444,18 +2487,45 @@ fn a_water_material_becomes_water() {
                     (21, Param::UvMap(4)),
                     (22, Param::Float(2.0)),
                     (23, Param::Float(2.0)),
+                    (6, Param::Float(1000.0)),
+                    (7, Param::Float(1.0)),
+                    (8, Param::Float(0.95)),
+                    (28, Param::Float(0.8)),
+                    (30, Param::Float(0.15)),
+                    (31, Param::Float(1.0)),
+                    (42, Param::Float(30.0)),
                 ],
             ),
         ],
         physical: ss2_format_mtr::PhysicalMaterial::None,
     };
+    // `1_2_ApproachingVillage`'s river: its first wave travels, its bump map scrolls; a target the water has not is
+    // left out.
+    let ramp = |target: &str, period: f32, to: f32| ss2_format_mtr::Modifier {
+        class: "CFloatGraphShaderModifier".into(),
+        target: target.into(),
+        source: String::new(),
+        period: Some(period),
+        gradient: Vec::new(),
+        graph: Some(ss2_format_mtr::Graph {
+            kind: ss2_format_mtr::GraphKind::Ramp,
+            stretch: [1.0, 1.0],
+            points: vec![[0.0, 0.0], [1.0, to]],
+        }),
+    };
+    let mut material = material;
+    material.configs[1].modifiers = vec![
+        ramp("1 wave offset", 5.0, 1.0),
+        ramp("bump offset V", 30.0, -1.0),
+        ramp("fade start", 1.0, 1.0),
+    ];
     let (id, uv_map) = loader.material(Some(&material));
     assert_eq!(uv_map, Some(4));
     assert_eq!(mask_uv_map(&material), Some(3));
     let data = &loader.materials[id as usize];
     let names: Vec<&str> = loader.texture_paths.iter().map(VfsPath::as_str).collect();
     let name = |t: u32| names[t as usize];
-    let look = data.water.unwrap();
+    let look = data.water.as_ref().unwrap();
     assert!(data.layered.is_none());
     assert_eq!(name(look.reflection), "shine.tex");
     assert_eq!(look.mask.map(|m| name(m.texture)), Some("rivermask.tex"));
@@ -2473,6 +2543,58 @@ fn a_water_material_becomes_water() {
     );
     assert_eq!(look.fresnel, 0.2);
     assert_eq!(data.textures().count(), 3);
+    assert_eq!(
+        (
+            look.flatness,
+            look.wave_strength,
+            look.ripple,
+            look.scattering
+        ),
+        (1000.0, 1.0, 0.95, 0.8)
+    );
+    assert_eq!(look.waves[0], [0.15, 1.0, 0.0, 0.0]);
+    assert_eq!(look.waves[1], [0.0, 1.0, 30.0, 0.0]);
+    let tracks = &look.animation.as_ref().unwrap().tracks;
+    let targets: Vec<WaterTarget> = tracks.iter().map(|t| t.target).collect();
+    assert_eq!(
+        targets,
+        [
+            WaterTarget::Wave { wave: 0, value: 3 },
+            WaterTarget::BumpOffset { axis: 1 }
+        ]
+    );
+    assert_eq!(tracks[1].period, 30.0);
+}
+
+#[test]
+fn the_water_and_terrain_argument_names_are_read() {
+    assert_eq!(
+        water_target("4 wave direction"),
+        Some(WaterTarget::Wave { wave: 3, value: 2 })
+    );
+    assert_eq!(
+        water_target("bump stretch U"),
+        Some(WaterTarget::BumpStretch { axis: 0 })
+    );
+    assert_eq!(water_target("5 wave offset"), None);
+    assert_eq!(water_target("bump ofset V"), None, "a misspelt name");
+    assert_eq!(
+        layered_target("2 layer offset V"),
+        Some(LayeredTarget {
+            texture: 1,
+            value: 3
+        })
+    );
+    assert_eq!(
+        layered_target("1 shade stretch U"),
+        Some(LayeredTarget {
+            texture: 5,
+            value: 0
+        })
+    );
+    assert_eq!(layered_target("6 layer offset U"), None);
+    assert_eq!(layered_target("1 layer rotation"), None);
+    assert_eq!(layered_target("1 offset V"), None);
 }
 
 #[test]

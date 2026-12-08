@@ -105,16 +105,22 @@
 //! keeps the first layer as its base texture and gets a [`LayeredMaterial`]; the parts drawn with it carry the
 //! mask's coordinates in [`ModelPart::mask_uvs`]. The layers use the mesh's coordinates (the first layer's UV
 //! map; in the retail terrains every layer names the same one). How the layers combine is the renderer's matter
-//! (RFC 0013 amendment 15).
+//! (RFC 0013 amendment 15). Its float graph modifiers on `N layer stretch/offset U/V` (layers 1 to 5)
+//! and `N shade ...` (shades 1 and 2) of a drawn texture become the look's [`LayeredAnimation`] (T04-076, RFC 0013
+//! amendment 23): the `04_Kleer` lava scrolls.
 //!
 //! ## Water
 //!
 //! A water material (`CWaterShaderArgs`, `mtr.md`) has no base colour texture (T04-066): `.1` is its colour, `.2` a
 //! reflection image, `.3` how much less opaque it is seen straight on, `.10` a shade mask over its own UV map (`.11`)
-//! and `.20` a bump map (UV map `.21`, tiling `.22` to `.25`). Such a material gets a [`WaterMaterial`] and its parts
-//! carry the mask's coordinates in [`ModelPart::mask_uvs`]; the mesh's own coordinates are the bump map's. When a
+//! and `.20` a bump map (UV map `.21`, tiling `.22` to `.25`, turn `.27`, scattering `.28`). `.6` is the distance at
+//! which the waves fade out, `.7` their strength, `.8` the ripple bias, and the groups `.30` to `.60` the four waves'
+//! height, length, direction and offset (T04-076). Such a material gets a [`WaterMaterial`] and its parts carry the
+//! mask's coordinates in [`ModelPart::mask_uvs`]; the mesh's own coordinates are the bump map's. Its modifiers on
+//! `constant color`, `N wave height/length/direction/offset` and `bump stretch/offset U/V`, `bump rotation` become
+//! the look's [`WaterAnimation`] (RFC 0013 amendment 23): the rivers' waves travel and their bump maps scroll. When a
 //! material also has a refraction config, the water config is the one read. How it is drawn is the renderer's matter
-//! (RFC 0013 amendment 16).
+//! (RFC 0013 amendments 16 and 23).
 //!
 //! ## Shade materials
 //!
@@ -297,7 +303,8 @@ use ss2_format_tex::{PixelFormat, Texture, WRAP_CLAMP};
 use ss2_format_wld::{Bloom, Haze, Light, LightKind, Marker, ModelRef, Sky, SkyFace, World};
 use ss2_render_api::Transform;
 use ss2_render_api::material_animation::{
-    GraphCurve, GraphKind, MaterialCurve, ShadeAnimation, ShadeLayer, ShadeTarget, ShadeTrack,
+    GraphCurve, GraphKind, LayeredAnimation, LayeredTarget, MaterialCurve, MaterialTrack,
+    ShadeAnimation, ShadeLayer, ShadeTarget, WaterAnimation, WaterTarget,
 };
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{
@@ -2433,6 +2440,16 @@ impl Loader<'_> {
             Some(Param::Color(c)) => [16, 8, 0, 24].map(|s| ((c >> s) & 0xFF) as f32 / 255.0),
             _ => [0.5, 0.5, 0.5, 0.5],
         };
+        // The waves' groups `.30` to `.60`: height, length, direction, offset.
+        let waves = [30, 40, 50, 60].map(|g| {
+            [
+                float(g, 0.0),
+                float(g + 1, 1.0),
+                float(g + 2, 0.0),
+                float(g + 3, 0.0),
+            ]
+        });
+        let tracks = material_tracks(config, water_target);
         Some(WaterMaterial {
             reflection,
             // The mask's group has no tiling members.
@@ -2442,8 +2459,16 @@ impl Loader<'_> {
                 uv: [1.0, 1.0, 0.0, 0.0],
             }),
             bump: layer(bump, 20),
+            bump_rotation: float(27, 0.0),
+            // The original's clamps (it applies them every frame; no modifier moves these).
+            scattering: float(28, 0.0).clamp(0.0, 1.0),
             colour,
             fresnel: float(3, 0.0).clamp(0.0, 1.0),
+            ripple: float(8, 0.0).clamp(0.0, 2.0),
+            waves,
+            wave_strength: float(7, 0.0).clamp(0.0, 2.0),
+            flatness: float(6, 1.0).max(1.0),
+            animation: (!tracks.is_empty()).then(|| Arc::new(WaterAnimation { tracks })),
         })
     }
 
@@ -2484,11 +2509,24 @@ impl Loader<'_> {
         };
         let layers = [10, 20, 30, 40, 50].map(&mut layer);
         let shades = [60, 70].map(&mut layer);
+        // A modifier on a texture that is not drawn changes nothing seen; it is left out.
+        let drawn = |t: &LayeredTarget| {
+            let t = usize::from(t.texture);
+            layers
+                .get(t)
+                .or_else(|| shades.get(t - 5))
+                .is_some_and(Option::is_some)
+        };
+        let tracks: Vec<_> = material_tracks(config, layered_target)
+            .into_iter()
+            .filter(|t| drawn(&t.target))
+            .collect();
         layers.iter().any(Option::is_some).then(|| LayeredMaterial {
             mask,
             mask_uv: [float(3, 1.0), float(4, 1.0), float(5, 0.0), float(6, 0.0)],
             layers,
             shades,
+            animation: (!tracks.is_empty()).then(|| Arc::new(LayeredAnimation { tracks })),
         })
     }
 
@@ -2593,7 +2631,20 @@ fn shade_animation(
     base: ([f32; 2], [f32; 2], f32),
     target: impl Fn(&str) -> Option<ShadeTarget>,
 ) -> Option<Arc<ShadeAnimation>> {
-    let tracks: Vec<ShadeTrack> = config
+    let animation = ShadeAnimation {
+        tracks: material_tracks(config, target),
+        base,
+    };
+    (!animation.tracks.is_empty() && animation.is_valid()).then(|| Arc::new(animation))
+}
+
+/// Every gradient and float graph modifier of `config` whose target `target` turns into a value of the look, in the
+/// config's order (RFC 0013 amendments 22 and 23).
+fn material_tracks<T>(
+    config: &ShaderConfig,
+    target: impl Fn(&str) -> Option<T>,
+) -> Vec<MaterialTrack<T>> {
+    config
         .modifiers
         .iter()
         .filter_map(|m| {
@@ -2618,15 +2669,67 @@ fn shade_animation(
             } else {
                 return None;
             };
-            Some(ShadeTrack {
+            Some(MaterialTrack {
                 target,
                 period: m.period.filter(|p| p.is_finite()).unwrap_or(0.0),
                 curve,
             })
         })
-        .collect();
-    let animation = ShadeAnimation { tracks, base };
-    (!animation.tracks.is_empty() && animation.is_valid()).then(|| Arc::new(animation))
+        .filter(MaterialTrack::is_valid)
+        .collect()
+}
+
+/// What a `CWaterShaderArgs` argument named `name` is (`mtr.md`, "Modifiers"), for the ones the water surface is drawn
+/// with.
+fn water_target(name: &str) -> Option<WaterTarget> {
+    let name = name.to_ascii_lowercase();
+    Some(match name.as_str() {
+        "constant color" => WaterTarget::Colour,
+        "bump stretch u" => WaterTarget::BumpStretch { axis: 0 },
+        "bump stretch v" => WaterTarget::BumpStretch { axis: 1 },
+        "bump offset u" => WaterTarget::BumpOffset { axis: 0 },
+        "bump offset v" => WaterTarget::BumpOffset { axis: 1 },
+        "bump rotation" => WaterTarget::BumpRotation,
+        _ => {
+            let (wave, what) = name.split_once(" wave ")?;
+            let wave: u8 = wave.parse().ok().filter(|w| (1..=4).contains(w))?;
+            let value = match what {
+                "height" => 0,
+                "length" => 1,
+                "direction" => 2,
+                "offset" => 3,
+                _ => return None,
+            };
+            WaterTarget::Wave {
+                wave: wave - 1,
+                value,
+            }
+        }
+    })
+}
+
+/// What a `CTerrainShaderArgs` argument named `name` is (`N layer stretch U` ... `N layer offset V` for the layers 1
+/// to 5, `N shade ...` for the shades 1 and 2), for the tilings the layered ground is drawn with.
+fn layered_target(name: &str) -> Option<LayeredTarget> {
+    let name = name.to_ascii_lowercase();
+    let mut words = name.split(' ');
+    let n: u8 = words.next()?.parse().ok()?;
+    let texture = match (words.next()?, n) {
+        ("layer", 1..=5) => n - 1,
+        ("shade", 1..=2) => n + 4,
+        _ => return None,
+    };
+    let value = match (words.next()?, words.next()?) {
+        ("stretch", "u") => 0,
+        ("stretch", "v") => 1,
+        ("offset", "u") => 2,
+        ("offset", "v") => 3,
+        _ => return None,
+    };
+    words
+        .next()
+        .is_none()
+        .then_some(LayeredTarget { texture, value })
 }
 
 /// What a shade config's argument named `name` is (`mtr.md`, "Modifiers": the names of `CShadeShaderArgs`), `layer`

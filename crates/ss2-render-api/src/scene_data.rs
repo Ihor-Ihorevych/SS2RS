@@ -19,7 +19,7 @@ use ss2_core::math::{Quat, Vec3};
 use ss2_core::{Error, Result};
 
 use crate::Aabb;
-use crate::material_animation::ShadeAnimation;
+use crate::material_animation::{LayeredAnimation, ShadeAnimation, WaterAnimation};
 use crate::particles::ParticleBlend;
 
 /// One vertex of a static mesh: 32 bytes, laid out for direct upload.
@@ -274,18 +274,37 @@ impl ShadeMaterial {
 /// A water surface (the game's water material, RFC 0013 amendment 16): see-through, showing a reflection image laid
 /// on the screen and rippled by a tiled bump map, tinted by its colour and a shade mask, more opaque at grazing angles.
 /// The mask uses the mesh part's second coordinates, the bump map the mesh's own.
-#[derive(Clone, Copy, Debug, PartialEq)]
+///
+/// Up to four waves move the surface (RFC 0013 amendment 23): each lifts it along its normal by `height * sin(2 pi
+/// (x cos d + z sin d - offset) / length)` in the mesh's own space, `d` its direction, and tilts its normal, which
+/// moves the bump map and the reflection.
+#[derive(Clone, Debug, PartialEq)]
 pub struct WaterMaterial {
     /// The reflection image.
     pub reflection: u32,
     /// The bump map and its tiling (its colour is not used).
     pub bump: Option<MaterialLayer>,
+    /// The bump map's turn in degrees about the texture's centre.
+    pub bump_rotation: f32,
+    /// How much of the bump map is read a second time, swapped and stretched, and mixed in (0 to 1).
+    pub scattering: f32,
     /// The shade mask and its tiling (its colour is not used).
     pub mask: Option<MaterialLayer>,
     /// The colour as the game stores it (sRGB-encoded RGBA, 0 to 1); its alpha is the translucency.
     pub colour: [f32; 4],
     /// How much less opaque the surface is seen straight on than at a grazing angle (0 to 1).
     pub fresnel: f32,
+    /// How far the bump map moves the reflection, in tenths of the screen (0 to 2).
+    pub ripple: f32,
+    /// The waves' height, length, direction (degrees about the vertical) and offset, as the material gives them.
+    pub waves: [[f32; 4]; 4],
+    /// What the waves' heights are multiplied by (0 to 2; 0: no waves).
+    pub wave_strength: f32,
+    /// The distance from the eye at which the waves have faded out (at least 1).
+    pub flatness: f32,
+    /// What the material's modifiers change over time; `None` for a still surface. The numbers above are its look
+    /// before any modifier runs.
+    pub animation: Option<Arc<WaterAnimation>>,
 }
 
 /// One texture of a [`LayeredMaterial`]: what it is, its colour and how it is tiled.
@@ -306,7 +325,7 @@ pub struct MaterialLayer {
 /// The colour is the first layer; each next layer is laid over it by its own alpha times one channel of the mask
 /// (the second layer by the mask's alpha, the third by its blue, the fourth by its green, the fifth by its red). The
 /// layers use the mesh's texture coordinates; the mask uses its own (the mesh part's second set).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LayeredMaterial {
     /// The blend mask; its colour channels are weights, not colours.
     pub mask: u32,
@@ -316,6 +335,9 @@ pub struct LayeredMaterial {
     pub layers: [Option<MaterialLayer>; 5],
     /// The shade textures: the result is multiplied by twice each of them.
     pub shades: [Option<MaterialLayer>; 2],
+    /// What the material's modifiers change over time (the layers' and shades' tilings, RFC 0013 amendment 23); `None`
+    /// for a still ground.
+    pub animation: Option<Arc<LayeredAnimation>>,
 }
 
 impl MaterialData {
@@ -351,18 +373,29 @@ impl MaterialData {
                     .chain(&l.shades)
                     .flatten()
                     .all(|x| x.colour.iter().chain(&x.uv).all(|c| c.is_finite()));
-            if !finite {
+            if !finite || l.animation.as_ref().is_some_and(|a| !a.is_valid()) {
                 return bad(format!("layers {l:?}"));
             }
         }
         if let Some(w) = &self.water {
-            let finite = w.colour.iter().all(|c| c.is_finite())
-                && w.fresnel.is_finite()
+            let finite = w
+                .colour
+                .iter()
+                .chain(w.waves.iter().flatten())
+                .chain([
+                    &w.fresnel,
+                    &w.bump_rotation,
+                    &w.scattering,
+                    &w.ripple,
+                    &w.wave_strength,
+                    &w.flatness,
+                ])
+                .all(|c| c.is_finite())
                 && w.bump
                     .iter()
                     .chain(&w.mask)
                     .all(|x| x.uv.iter().all(|c| c.is_finite()));
-            if !finite {
+            if !finite || w.animation.as_ref().is_some_and(|a| !a.is_valid()) {
                 return bad(format!("water {w:?}"));
             }
         }

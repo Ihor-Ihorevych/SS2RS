@@ -311,10 +311,6 @@ pub(crate) fn shade_look(
     })
 }
 
-/// How far, in screen widths, a water surface's bump map moves its reflection (T04-066): the game moves it by waves
-/// it animates, which are not drawn; this small still ripple stands in for them.
-const WATER_RIPPLE: f32 = 0.02;
-
 /// Put `scene` on the GPU as the renderer's world, replacing what was there: one mesh and one batch per model part,
 /// with every placement of its model.
 ///
@@ -425,7 +421,7 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
         for part in &model.parts {
             let material = &scene.materials[part.material as usize];
             // T04-065: a layered ground goes to its own pass, with its mask coordinates.
-            if let (Some(look), Some(mask_uvs)) = (material.layered, &part.mask_uvs) {
+            if let (Some(look), Some(mask_uvs)) = (&material.layered, &part.mask_uvs) {
                 let mesh = renderer
                     .create_layered_mesh(&part.mesh, mask_uvs)
                     .map_err(|e| e.to_string())?;
@@ -447,6 +443,8 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                     shades: look.shades.map(|l| l.map(texture)),
                     instances,
                     lightmap,
+                    // T04-076: the layers' scrolling (lava, the fire place).
+                    animation: look.animation.clone(),
                 };
                 if !shared.is_empty() {
                     report.instances += unbroken(shared);
@@ -462,7 +460,7 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                 continue;
             }
             // T04-066: a water surface goes to its own pass, after the opaque world.
-            if let Some(look) = material.water {
+            if let Some(look) = &material.water {
                 let mask_uvs = part
                     .mask_uvs
                     .clone()
@@ -484,11 +482,18 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                     mesh,
                     reflection: textures[look.reflection as usize],
                     bump: look.bump.map(layer),
+                    bump_rotation: look.bump_rotation,
+                    scattering: look.scattering,
                     // A mask without its own coordinates would be read at one texel.
                     mask: look.mask.filter(|_| part.mask_uvs.is_some()).map(layer),
                     colour: look.colour,
                     fresnel: look.fresnel,
-                    ripple: WATER_RIPPLE,
+                    ripple: look.ripple,
+                    // T04-076: the waves and their modifiers (the rivers' travelling waves, scrolling bump maps).
+                    waves: look.waves,
+                    wave_strength: look.wave_strength,
+                    flatness: look.flatness,
+                    animation: look.animation.clone(),
                     instances,
                 });
                 continue;
