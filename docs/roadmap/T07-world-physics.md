@@ -19,7 +19,7 @@ the server can reconcile (T08-009).
 - [ ] **T07-005** · Character controller matching the original: accel/friction, air control, jump, gravity, step-up, slope sliding, crouch, swim/fly volumes, ladders, moving platforms · `XL` → split by mode · `P0` · Deps: T01-024
 - [ ] **T07-019** · Movement validation harness: replay recorded inputs/oracle CSV (T01-039) through controller, report positional error per tick · `M` · `P0` · Deps: T01-039
 - [x] **T07-020** · Free-fly/noclip debug camera (needed before the controller is ready): `ss2_game::freefly` (`docs/FREEFLY.md`); the app's input wiring is part of T03-033/T10 · `S` · `P0` · 🟢
-- [ ] **T07-018** · Water/liquids: swimming, buoyancy, damage/slime volumes, splash events · `M` · `P1`
+- [~] **T07-018** [INPRG @Ihor-Ihorevych/agent · branch `T07-018-water-liquids-swimming-buoyancy` · 2026-12-08] · Water/liquids: swimming, buoyancy, damage/slime volumes, splash events · `M` · `P1`
 
 ## Physics objects & world interaction
 - [ ] **T07-007** · Rigid bodies for props/debris/gibs; sleeping; configurable budget caps (so a low tier is possible later) · `L` · `P1`
