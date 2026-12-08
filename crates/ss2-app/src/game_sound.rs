@@ -51,6 +51,7 @@ use crate::enemy_sound::EnemyAudio;
 use crate::minigun_sound::MinigunAudio;
 use crate::model_sounds::{Alternative, WeaponClip, weapon_cues};
 use crate::player_sound::PlayerAudio;
+use crate::puppet_loops::PuppetLoops;
 use crate::puppet_render::Playing;
 use crate::speech_sound::SpeechAudio;
 use crate::weapon_loops::{BeamAudio, ChargeAudio, ContactAudio, SawAudio};
@@ -625,6 +626,8 @@ pub(crate) struct LevelAudio {
     doors: DoorAudio,
     /// What the puppets' animations sound like (T06-030, `crate::anim_sound`).
     anims: AnimAudio,
+    /// The engines and other loops of the puppets (T06-034, `crate::puppet_loops`).
+    puppets: PuppetLoops,
     /// The minigun's spin, fire and click (T06-030, `crate::minigun_sound`).
     minigun: MinigunAudio,
 }
@@ -757,6 +760,7 @@ impl AppAudio {
         let mut enemies = EnemyAudio::new();
         let mut doors = DoorAudio::new();
         let mut anims = AnimAudio::new(ss2_world::collision::physical_materials(session.scene()));
+        let mut puppets = PuppetLoops::new();
         let mut fight = FightAudio::new(ss2_world::collision::physical_materials(session.scene()));
         let mut player =
             PlayerAudio::new(ss2_world::collision::physical_materials(session.scene()));
@@ -783,6 +787,18 @@ impl AppAudio {
                         .alive_props()
                         .filter_map(|p| p.model_path.clone());
                     fight.prepare_breakables(audio, vfs, breakables);
+                    fight.prepare_carriers(
+                        audio,
+                        vfs,
+                        session.gameplay().spawn_effect_carrier_files(),
+                    );
+                    for params in session
+                        .gameplay()
+                        .alive_puppets()
+                        .filter_map(|p| p.params_path.as_deref())
+                    {
+                        puppets.prepare(audio, vfs, params);
+                    }
                     for sound in session.gameplay().spawn_effect_sound_files() {
                         audio.resources().sound(&sound);
                     }
@@ -823,6 +839,7 @@ impl AppAudio {
             speech: SpeechAudio::default(),
             doors,
             anims,
+            puppets,
         };
         // A level that starts with the saw in hand has its engine running.
         if let (Some(vfs), Some(to)) = (vfs, weapon) {
@@ -907,6 +924,13 @@ impl AppAudio {
             sounds.doors.sync(audio, vfs, session.gameplay());
             sounds.anims.sync(audio, vfs, session.gameplay());
             sounds.anims.statics(audio, vfs, session.gameplay());
+            sounds.puppets.world(
+                audio,
+                vfs,
+                sounds.level.clock,
+                session.camera().position,
+                session.gameplay(),
+            );
         }
     }
 

@@ -139,7 +139,8 @@ pub(super) enum EffectConfig {
 /// (the original's `CSpawnDelayerEntity`); with none of them it is made at once. The particle
 /// effect is handed to the presentation layer as an [`EffectEvent`] and its sound as a
 /// [`crate::world_sounds::WorldSound::Spawned`]; a projectile's flight is not modelled, so a
-/// projectile-carried spawnee also appears after the delay.
+/// projectile-carried spawnee also appears after the delay, with the projectile's burst heard
+/// there then ([`crate::world_sounds::WorldSound::Delivered`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpawnEffect {
     /// `sfx_fSpawnDelay`, seconds.
@@ -152,6 +153,8 @@ pub struct SpawnEffect {
     pub sound: Option<String>,
     /// `sfxc_idNoAnimAttachment`: where on a spawn source a spawnee leaves it.
     pub source_attachment: Option<String>,
+    /// `sfxc_pgppProjectileParams`: the file of the projectile that carries the spawnee.
+    pub carrier: Option<String>,
 }
 
 /// The attachment of a spawn source when the configuration names none.
@@ -180,6 +183,8 @@ pub(super) struct DelayedSpawn {
     template: Arc<Record>,
     origin: Placement,
     launch: Launch,
+    /// The projectile that carries it.
+    carrier: Option<String>,
 }
 
 /// How a new spawnee leaves its spawner (`SpawnOneSpawnee` rule 8).
@@ -1238,6 +1243,7 @@ impl GameplayWorld {
                 template,
                 origin,
                 launch,
+                carrier: self.spawn_effect(&extras).and_then(|e| e.carrier.clone()),
             });
         } else if let Some(id) = self.make_spawnee(spawner, &template, origin, launch) {
             made.push(id);
@@ -1487,6 +1493,13 @@ fn effect_of(object: &Record) -> SpawnEffect {
             Some(RecordValue::Text(name)) if !name.is_empty() => Some(name.clone()),
             _ => None,
         },
+        carrier: match object.find(&MemberKey::named(
+            "CSpawnEffectConfiguration",
+            "sfxc_pgppProjectileParams",
+        )) {
+            Some(RecordValue::File(path)) => Some(path.clone()),
+            _ => None,
+        },
     }
 }
 
@@ -1556,6 +1569,9 @@ fn read_sfc(bytes: &[u8]) -> Option<SpawnEffect> {
                     .map(str::to_string),
                 _ => None,
             },
+            carrier: member("sfxc_pgppProjectileParams")
+                .and_then(ss2_meta::Value::as_ref_id)
+                .and_then(file_of),
         });
     }
     None
@@ -1678,6 +1694,7 @@ impl GameplayWorld {
                     effect: None,
                     sound: None,
                     source_attachment: None,
+                    carrier: None,
                 }),
             );
         }
@@ -1709,6 +1726,15 @@ impl GameplayWorld {
         self.spawner_setups
             .values()
             .filter_map(|s| self.spawn_effect(&s.extras)?.sound.clone())
+            .collect()
+    }
+
+    /// Every projectile file a spawner of the level may carry its spawnee in.
+    #[must_use]
+    pub fn spawn_effect_carrier_files(&self) -> std::collections::BTreeSet<String> {
+        self.spawner_setups
+            .values()
+            .filter_map(|s| self.spawn_effect(&s.extras)?.carrier.clone())
             .collect()
     }
 
@@ -1921,6 +1947,13 @@ impl GameplayWorld {
         due.sort_by(|a, b| a.due.total_cmp(&b.due));
         for d in due {
             if let Some(id) = self.make_spawnee(d.spawner, &d.template, d.origin, d.launch) {
+                if let Some(projectile) = d.carrier {
+                    self.sounds
+                        .push(crate::world_sounds::WorldSound::Delivered {
+                            projectile,
+                            position: d.origin.position,
+                        });
+                }
                 made.push(id);
             }
         }

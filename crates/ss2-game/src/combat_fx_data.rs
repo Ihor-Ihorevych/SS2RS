@@ -222,13 +222,15 @@ pub struct SoundRange {
     pub fall_off: f32,
 }
 
-/// How far a puppet's own sounds and its footsteps are heard.
+/// How far a puppet's own sounds, its moving sounds and its footsteps are heard.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PuppetSoundRanges {
     /// The puppet's own sounds (shots, cries, swings).
     pub puppet: SoundRange,
     /// Its footsteps.
     pub step: SoundRange,
+    /// Its moving and not-moving loops.
+    pub moving: SoundRange,
 }
 
 /// What one puppet parameter file says of those ranges (`SPuppetEffectParams`); what it does not
@@ -239,6 +241,8 @@ pub struct PuppetSoundOverrides {
     pub puppet: [Option<f32>; 2],
     /// Hot spot and fall-off of the step sounds.
     pub step: [Option<f32>; 2],
+    /// Hot spot and fall-off of the moving sounds.
+    pub moving: [Option<f32>; 2],
 }
 
 impl PuppetSoundOverrides {
@@ -253,6 +257,11 @@ impl PuppetSoundOverrides {
         PuppetSoundRanges {
             puppet: of(self.puppet, 10.0, fall_off),
             step: of(self.step, step_hot_spot, 25.0),
+            moving: if evil {
+                of(self.moving, 5.0, 125.0)
+            } else {
+                of(self.moving, 10.0, 50.0)
+            },
         }
     }
 }
@@ -281,6 +290,10 @@ pub fn puppet_sound_overrides(vfs: &dyn Vfs, params_path: &str) -> PuppetSoundOv
         step: [
             number("pfx_fStepSoundsHotSpot"),
             number("pfx_fStepSoundsFallOff"),
+        ],
+        moving: [
+            number("pfx_fMovingSoundsHotSpot"),
+            number("pfx_fMovingSoundsFallOff"),
         ],
     }
 }

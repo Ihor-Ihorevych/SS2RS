@@ -97,6 +97,15 @@ fn the_retail_fight_is_heard() {
     fight.world(&mut audio, &vfs, &[spawned]);
     assert_eq!(fight.spawning(&audio), 1);
 
+    let hatched = WorldSound::Delivered {
+        projectile:
+            "Content/SeriousSam2/Databases/GenericProjectiles/Spawning_projectiles/SpawnEgg.ep"
+                .to_owned(),
+        position: Vec3::ZERO,
+    };
+    fight.world(&mut audio, &vfs, &[hatched]);
+    assert_eq!(fight.spawning(&audio), 2, "the egg's burst");
+
     let death = CombatFx::Death(DeathBurst {
         entity: EntityId::new(1, 0),
         params_path: "Content/SeriousSam2/Databases/Puppets/Enemies/SciFi_Grunt.ep".to_owned(),

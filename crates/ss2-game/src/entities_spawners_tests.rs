@@ -544,6 +544,11 @@ fn a_spawn_effect_delays_the_spawnee_but_not_its_counting() {
             "sfxc_pbsSound",
             RecordValue::File("Appear.wav".into()),
         ),
+        RecordMember::new(
+            "CSpawnEffectConfiguration",
+            "sfxc_pgppProjectileParams",
+            RecordValue::File("Egg.ep".into()),
+        ),
     ];
     world.set_spawner_objects([(920, effect)].into());
     let spawner = with_member(
@@ -584,6 +589,14 @@ fn a_spawn_effect_delays_the_spawnee_but_not_its_counting() {
     assert_eq!(late.len(), 1);
     near(late[0].0 - 0.5, 0.9 + hops(3.0) - 0.5);
     assert_eq!(world.named_event_counts().get("SpawneeAvailable"), Some(&1));
+    // T06-034: the projectile that carried it bursts as it appears.
+    assert!(
+        matches!(
+            world.take_world_sounds().as_slice(),
+            [crate::world_sounds::WorldSound::Delivered { projectile, .. }] if projectile == "Egg.ep"
+        ),
+        "the carrier's burst"
+    );
 }
 
 #[test]
