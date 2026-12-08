@@ -130,6 +130,57 @@ it appends `RefractionShader_VP_pixProjMap` and uses `RefractionShader_PP20_bump
 that tier it appends `RefractionShader_VP_vexProjMap` and uses `RefractionShader_PP11_bump`.
 See `mtr.md`, "Refraction", for the rectangle-size and material gates.
 
+**PolyBump (class 1050).** The vertex header is `PolyBumpShader_VP_bump`. The class enables
+the specular variant when the RGB product of the material's specular color and the
+draw's average light is nonzero. Below pixel-shader 2.0, that variant appends
+`PolyBumpShader_VP_spec2` and selects `PolyBumpShader_PP_bumpSpec`; the base variant
+uses `PolyBumpShader_PP_bumpOnly`. At 2.0 or above, specular appends
+`PolyBumpShader_VP_spec5`. Offset mapping requires the 2.0 tier, the global offset-mapping
+switch enabled, a height texture, and a positive product of the clamped bump strength
+and height bias. It appends `PolyBumpShader_VP_viewOut` after the optional specular
+fragment. The four 2.0 pixel suffixes are `bumpOnly`, `bumpSpec`, `offsetBump`, and
+`offsetSpec`, all under `PolyBumpShader_PP2_`.
+
+**Water (class 1070).** Start with `WaterShader_VP_header`. Append
+`WaterShader_VP_wavy` when the clamped wave strength is positive and any clamped
+wave height is nonzero; append `WaterShader_VP_flat` otherwise. Then append
+`WaterShader_VP_mainCalc`. A bump texture, a valid bump UV identifier and positive
+ripple bias enable the bumped pixel variant. Below pixel-shader 2.0, that variant uses
+`WaterShader_VP_vexProjMap` and `WaterShader_PP11_bump`. At 2.0 and above, it uses
+`WaterShader_VP_pixProjMap` and `WaterShader_PP20_bump`. A draw without a valid bump
+variant uses `WaterShader_VP_pixProjMap` and `WaterShader_PP_flat` on both tiers.
+A wavy vertex program can pair with a flat pixel program.
+
+**Blend layers (class 1030).** The vertex order is `BlendLayersShader_VP_header`, then
+`CalcLight` or `FullBright`, optional `ColorMap`, `Output`, optional `3rdTex` and
+optional `4thTex` (all under `BlendLayersShader_VP_`). The lighting and color-stream
+checks are the same as in shade. The last two blocks follow the presence of slots 3 and 4.
+
+The first two texture slots must exist. A mask in slot 2 needs a following slot 3
+texture, and a mask in slot 3 needs a slot 4 texture. These are the pixel selection
+key rules. Mask and mask-as-shade are the first and second BOOL after each texture
+slot's UV identifier, respectively.
+
+| Contribution to the key (OR together) | Condition |
+|---:|---|
+| 1 | Slot 1 is not a mask |
+| 2 | The mask and mask-as-shade flags are both set on slot 1 or both set on slot 2 |
+| 4 | Slot 3 has a texture and neither slot 2 nor slot 3 is a mask |
+| 8 | Slot 4 has a texture and slot 3 is not a mask |
+| 16 or 32 | Slot 3 has a texture and is a mask. Use 32 if its mask-as-shade flag is set, otherwise 16 |
+
+In key order `1, 3, 9, 11, 0, 2, 4, 6, 14, 16, 18, 34`, the pixel suffixes are
+`L0_M1_L1`, `L0_M1S_L1`, `L0_M1_L1_S`, `L0_M1S_L1_S`,
+`M1_L1`, `M1S_L1`, `M1_L1_S`, `M1S_L1_S`, `M1S_L1_S_S`,
+`M1_L1_M2_L2`, `M1S_L1_M2_L2`, and `M1S_L1_M2S_L2`, all under
+`BlendLayersShader_PP_`. Unlisted keys take the engine's error-draw path.
+The key order was verified from the installed module's initialized constants.
+
+The Direct3D backend encodes pixel program version as ten times the major version plus
+the minor version. The shader query can cap the effective version. The relevant tiers
+for these classes are 11 for 1.1 and 20 for 2.0. Terrain additionally registers its
+1.4 entries at version 14, retaining its lower-tier entries.
+
 ## Reader invariants
 
 1. Labels are unique and the file ends after the last program's `END`; accept the one empty stub.
@@ -141,7 +192,7 @@ See `mtr.md`, "Refraction", for the rectangle-size and material gates.
 
 ## Open questions
 
-1. The precise fragment and program selection for the five remaining material classes. The rules for shade, specular, and refraction are given above.
+1. The complete fragment and program selection for reflection and terrain. The other material classes' rules are given above.
 2. What the `CT` prefix does, and the exact semantics of `col`, `txp` and `expp`.
 3. The register map of the pixel programs for the families whose pixel note is short (shade, blend: partly documented). **A pattern noted but not reconciled** (T01-408, `wld-lighting.md` "Baked lightmaps"): across the shade family's "full bright, N shade textures" pixel programs, each additional shade texture scales the overall output twice as hard as one fewer (identical on the Direct3D and OpenGL code paths, which reach it through different instruction sequences); net of that, each shade texture itself is combined with the base texture by a plain, unscaled multiply. Read naively this looks like a ×2 "overbright" brightness factor for a lightmapped draw, but a direct real-game visual comparison (T03-039b) found ×1, not ×2, matches the retail game, and T01-408 could not reconcile the two — treat the pixel-program pattern as an open question, not an answer. The full per-input register role (which input is the lightmap versus a detail or bump-adjacent "shade" texture in each family) also stays open.
 4. Which pixel generation the shipped PC game selected on which hardware (the loader), and how the 1.x programs differ visually from the 2.0 ones (quality tiers).
