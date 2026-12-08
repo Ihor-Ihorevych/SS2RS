@@ -558,6 +558,17 @@ impl ContactAudio {
     /// Play what the material of `contact`'s surface has for its event, there (nothing when it
     /// has nothing).
     pub(crate) fn play(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, contact: &WeaponContact) {
+        self.play_within(audio, vfs, contact, self.range);
+    }
+
+    /// [`Self::play`], heard within `range` (hot spot, fall-off) instead.
+    pub(crate) fn play_within(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        contact: &WeaponContact,
+        range: (f32, f32),
+    ) {
         let Some(material) = self.material_of(vfs, &contact.impact.surface) else {
             return;
         };
@@ -569,7 +580,7 @@ impl ContactAudio {
         };
         let sound = *sound;
         let chosen = chosen.clone();
-        let params = contact_params(&chosen, contact.impact.point, self.range, u);
+        let params = contact_params(&chosen, contact.impact.point, range, u);
         let slot = self.next;
         self.next = (slot + 1) % CONTACT_VOICES;
         if let Some(old) = self.voices[slot].take() {

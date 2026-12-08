@@ -25,7 +25,7 @@ use std::sync::Arc;
 use ss2_core::math::{Quat, Vec2, Vec3};
 use ss2_physics::controller::{WalkConfig, WalkInput, Walker};
 use ss2_physics::geometry::Ray;
-use ss2_physics::query::{QueryWorld, SpatialQuery};
+use ss2_physics::query::{PhysMaterialId, QueryFilter, QueryWorld, SpatialQuery};
 use ss2_render_api::{Aabb, Camera, Projection};
 use ss2_sim::SpawnReport;
 use ss2_vfs::Vfs;
@@ -1787,6 +1787,18 @@ impl PlaySession {
     /// Walking or flying.
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+
+    /// The physical material of the level's ground under `feet`, when there is ground within a
+    /// step of them (T06-016: what a puppet's footstep sounds like).
+    #[must_use]
+    pub fn ground_material(&self, feet: Vec3) -> Option<PhysMaterialId> {
+        let ray = Ray::new(feet + Vec3::Y * 0.5, Vec3::NEG_Y)?;
+        let filter = QueryFilter {
+            dynamics: false,
+            ..QueryFilter::default()
+        };
+        self.physics.raycast(&ray, 1.5, &filter).map(|h| h.material)
     }
 
     /// The walker's feet.
