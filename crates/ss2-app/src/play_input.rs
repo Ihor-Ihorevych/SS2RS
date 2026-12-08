@@ -3,7 +3,8 @@
 //! Keyboard and mouse: W/A/S/D move, the mouse looks, Space jumps (rises while flying), Ctrl or C crouches while
 //! walking and sinks while flying, Shift sprints while walking and flies faster while flying (T09-007: both are
 //! context-sensitive on the same keys, since the walker only does one or the other depending on mode), F switches
-//! between walking and flying, E uses what is looked at. Gamepad: the left stick moves, the right stick looks, South (A/Cross) jumps or
+//! between walking and flying, E uses what is looked at, the middle mouse button (D-pad up on a gamepad) throws a
+//! hand grenade, as the original binds it. Gamepad: the left stick moves, the right stick looks, South (A/Cross) jumps or
 //! rises, East (B/Circle) crouches or sinks, Left Bumper sprints or flies faster, North (Y/Triangle) switches
 //! flying, West (X/Square) uses.
 
@@ -36,6 +37,8 @@ pub(crate) struct PlayControls {
     fire_held: bool,
     /// The right mouse button, held: the left hand's fire with combo weapons (T09-037).
     alt_fire_held: bool,
+    /// The hand grenade button was pressed since it was last taken (T09-206).
+    throw_grenade: bool,
 }
 
 impl PlayControls {
@@ -86,6 +89,7 @@ impl PlayControls {
                 GamepadButton::LeftBumper => self.pad_left_bumper = pressed,
                 GamepadButton::North if pressed => self.toggle_fly = true,
                 GamepadButton::West if pressed => self.use_object = true,
+                GamepadButton::DPadUp if pressed => self.throw_grenade = true,
                 _ => {}
             },
             InputEvent::GamepadDisconnected(_) => {
@@ -107,6 +111,12 @@ impl PlayControls {
             } => {
                 self.alt_fire_held = pressed;
             }
+            InputEvent::MouseButton {
+                button: MouseButton::Middle,
+                pressed: true,
+            } => {
+                self.throw_grenade = true;
+            }
             _ => {}
         }
     }
@@ -119,6 +129,12 @@ impl PlayControls {
     /// The alternative fire key, held.
     pub(crate) fn alt_fire_held(&self) -> bool {
         self.alt_fire_held
+    }
+
+    /// Whether the hand grenade button was pressed since the last call. One press, one throw:
+    /// holding it does nothing more.
+    pub(crate) fn take_throw_grenade(&mut self) -> bool {
+        std::mem::take(&mut self.throw_grenade)
     }
 
     /// The choose-left-weapon key (Left Alt), held.
@@ -337,6 +353,27 @@ mod tests {
             pressed: false,
         });
         assert!(!c.fire_held());
+    }
+
+    #[test]
+    fn the_middle_button_or_pad_up_throws_once_per_press() {
+        let mut c = PlayControls::default();
+        let middle = |pressed| InputEvent::MouseButton {
+            button: MouseButton::Middle,
+            pressed,
+        };
+        c.on_event(&middle(true));
+        assert!(!c.fire_held(), "not the fire key");
+        assert!(c.take_throw_grenade());
+        assert!(!c.take_throw_grenade(), "held: no second throw");
+        c.on_event(&middle(false));
+        assert!(!c.take_throw_grenade());
+        c.on_event(&InputEvent::GamepadButton {
+            pad: GamepadId(0),
+            button: GamepadButton::DPadUp,
+            pressed: true,
+        });
+        assert!(c.take_throw_grenade());
     }
 
     #[test]

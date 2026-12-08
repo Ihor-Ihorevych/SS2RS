@@ -63,6 +63,8 @@ pub enum HudImage {
     Armor,
     /// The lives icon (`Hud/Sam_life`).
     Lives,
+    /// The hand grenade counter's icon (`Hud/grenade`).
+    Grenade,
     /// The fill of a bar, a 4 by 32 strip stretched along it.
     BarFillTile,
     /// The rounded end of a bar's fill.
