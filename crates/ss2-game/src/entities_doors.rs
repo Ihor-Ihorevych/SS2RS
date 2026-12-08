@@ -1,9 +1,9 @@
 //! What a closed door collides with (T09-178).
 //!
 //! A door makes a mechanism from the template of its model that its record names, scaled by the
-//! record's stretch, and its primitive hulls stop the player: the same templates a prop uses
-//! ([`crate::prop_hulls`]). A door whose model gives no hull here keeps the box round the model
-//! (T07-055).
+//! record's stretch, and its primitive hulls stop the player and the puppets: the same templates a
+//! prop uses ([`crate::prop_hulls`]). A door whose model gives no hull here keeps the box round the
+//! model (T07-055).
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId};
@@ -13,6 +13,12 @@ use ss2_vfs::{Vfs, VfsPath};
 
 use super::{DOOR_COLLIDER_HALF_EXTENTS, GameplayWorld, vec3_member};
 use crate::prop_hulls::{DEFAULT_MECHANISM, PlacedHull, PropMechanism};
+
+/// The layers of a closed door's colliders: [`Layers::BODY`] for the puppets, the shots and the
+/// props, and [`Layers::PLATFORM`], the moving layer the player's walking body collides with
+/// (`ss2_physics::controller`), as a fixed prop's (`crate::entities_props`). On `BODY` alone the
+/// player walked through a closed door that is drawn shut.
+const DOOR_LAYERS: Layers = Layers(Layers::BODY.0 | Layers::PLATFORM.0);
 
 /// A door's stretch and the hulls it has when closed.
 #[derive(Clone, Debug)]
@@ -99,7 +105,7 @@ impl GameplayWorld {
             .flat_map(|(&id, _)| {
                 let collider = move |shape, position| DynamicCollider {
                     id: ColliderId(id.to_u64()),
-                    layers: Layers::BODY,
+                    layers: DOOR_LAYERS,
                     shape,
                     position,
                     material: PhysMaterialId::default(),

@@ -1730,6 +1730,60 @@ fn an_enabled_barrier_stops_the_player_and_a_disabled_one_lets_them_through() {
     );
 }
 
+/// A closed door stops the player, as it stops a puppet; an open one lets the player through. Its
+/// colliders were once on the puppets' layer only, so the player walked through a door drawn shut
+/// (`1_1_jungle`'s `Door001`).
+#[test]
+fn a_closed_door_stops_the_player_and_an_open_one_lets_them_through() {
+    use crate::macros::MacroValue;
+
+    let mut s = session();
+    let feet = s.feet();
+    // A door with no model, 2 m wide and 6 m tall: its collider is the box round it.
+    let door = Record {
+        placement: Some(Transform::from_translation([feet.x, feet.y + 3.0, 2.0])),
+        ..Record::new(1, "SDoorEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(1))
+    // Locked, so that walking into it does not open it.
+    .member("SDoorProperties", "13", RecordValue::Int(1))
+    .member("SDoorProperties", "8", RecordValue::Float(1.0))
+    .member("SDoorProperties", "9", RecordValue::Text("Open".into()));
+    let report = s.gameplay_mut().spawn_records(&[door]);
+    let id = report.entities[0].1.unwrap();
+    s.gameplay_mut().set_door_collision(true);
+    s.gameplay_mut()
+        .set_door_collider_half_extents(id, Vec3::new(1.0, 3.0, 0.15));
+
+    run(&mut s, &forward(), 2.5);
+    assert!(
+        s.feet().z > 2.3,
+        "stopped in front of the closed door at z = 2: {}",
+        s.feet()
+    );
+
+    for action in ["Unlock", "Open"] {
+        let outcome = s
+            .gameplay_mut()
+            .action_for_test(MacroValue::Entity(id), action, &[]);
+        assert!(
+            matches!(outcome, crate::macros::ActionOutcome::Done),
+            "{action}"
+        );
+    }
+    run(&mut s, &PlayInput::default(), 1.5);
+    assert!(
+        !s.gameplay().door(id).unwrap().blocking(),
+        "the door is open"
+    );
+    run(&mut s, &forward(), 1.5);
+    assert!(
+        s.feet().z < 1.8,
+        "walked on through the open door: {}",
+        s.feet()
+    );
+}
+
 // ---- T09-087: death that hurts ------------------------------------------------------------------
 
 /// Kamikaze's own numbers (`kamikaze.ep`: damage 30, hot spot 2.5, fall-off 6).
