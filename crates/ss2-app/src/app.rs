@@ -1699,7 +1699,8 @@ impl App {
                         playing.session.gameplay(),
                         playing.animation_time as f32,
                     );
-                    self.sound.animations(&mut playing.sounds, vfs, now);
+                    self.sound
+                        .animations(&mut playing.sounds, vfs, &playing.session, now);
                 }
                 // T07-055: every drawn, animated door's own pose follows its live
                 // `DoorRuntime::openness` every frame, independent of the rebuild above.
