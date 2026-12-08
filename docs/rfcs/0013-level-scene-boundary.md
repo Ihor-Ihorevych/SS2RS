@@ -654,7 +654,7 @@ corrected the lightmap factor.
 - A lightmap is doubled in stored values (its grey 127 is full light), on static and skinned draws and on full-bright
   shade surfaces alike, as the terrain already did (amendment 15). This replaces T03-039b's x1.
 - Not changed: models without a lightmap keep the flat light (the original lights them from the level's lights), and
-  the view model is still drawn after the bloom.
+  the view model is still drawn after the bloom (amendments 19 and 20 change both).
 
 ### Amendment 19: models lit by the level's own lights (T04-073)
 
@@ -688,6 +688,20 @@ colour channel, which its shade vertex program evaluates at each normal (`docs/r
   vertex (the light is clamped per pixel). The crumbs keep their own light (amendment 14).
 
 `World` and `LevelScene` gain a field; their literals gain `lights: Vec::new()`.
+
+### Amendment 20: the view model before the bloom (T04-075)
+
+The held weapon was drawn after the bloom, so its glowing parts (the zap gun's orange panels) did not glow. The
+original queues the weapon's rendering command before its post-processing effects (the bloom), and after the haze, in
+the one sorted command list of the view; the weapon's own projection and depth range are set when its command runs.
+
+- `ss2_render::Renderer` draws the viewmodel pass right after the world pass into the same target, then runs the
+  blooms on both. Without a bloom nothing changes.
+- With a render scale below 1 the view model is now drawn with the world at the scaled size and upscaled with it,
+  where it was drawn at the window's size after the upscale (T04-020b).
+- The view model is still not fogged (the original's haze comes before the weapon).
+
+No signature changes.
 
 - **Feed the RFC 0002 `RenderWorld` contract directly.** It refers to models by `ModelId` through a resource
   registry that has no implementation behind it; building that first (T04-026) is more work than the MVP

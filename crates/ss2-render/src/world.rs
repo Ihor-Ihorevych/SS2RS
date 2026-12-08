@@ -1826,7 +1826,7 @@ impl WorldGpu {
     }
 
     /// Draw the viewmodel pass (T04-030, `ss2_render::viewmodel`) into `view`, which already holds whatever the
-    /// world pass (and bloom) drew: its own camera, its own depth attachment (cleared fresh here, never the
+    /// world pass drew (the bloom runs after it, RFC 0013 amendment 20): its own camera, its own depth attachment (cleared fresh here, never the
     /// world's `depth`), landing on top of everything so far. Does nothing with no viewmodel set, or an empty
     /// one.
     pub(crate) fn encode_viewmodel(
