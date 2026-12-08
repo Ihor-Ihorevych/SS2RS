@@ -62,6 +62,7 @@ use crate::play::{Levels, Loading, draw_hud};
 use crate::play_input::PlayControls;
 use crate::projectile_render::{Bodies, ProjectileModels};
 use crate::puppet_render::{self, PuppetDraws, PuppetModelCache};
+use crate::scenery_render;
 use crate::script_anim::ScriptDraw;
 use crate::state::{AppState, Effects, Scene};
 use crate::viewmodel::{self, Posed, WeaponViewModel};
@@ -1528,6 +1529,14 @@ impl App {
                         }
                         playing.puppet_alive_at_build = Some((alive, corpses));
                     }
+                }
+                // T09-163: the scenery that has broken shows its next phase.
+                if let Some(renderer) = self.renderer.as_mut()
+                    && let Some(world) = playing.world.as_mut()
+                    && let Err(e) =
+                        scenery_render::show(renderer, world, playing.session.gameplay())
+                {
+                    tracing::warn!(error = %e, "broken scenery not drawn");
                 }
                 // T09-061: resolve every still-in-the-world item's own static model, falling back
                 // to `debug_viz::draw_items`'s box for any left unresolved. Rebuilt into

@@ -500,6 +500,10 @@ pub struct LevelScene {
     /// everything else never contain them, the app draws them at their live placement and the game collides them
     /// there. Empty as loaded.
     pub movable: MovablePlacements,
+    /// The placements of [`LevelScene::instances`] and [`LevelScene::skinned_instances`] the game can break where they
+    /// stand, with the models they turn into (RFC 0013 amendment 21). Empty as loaded; filled after
+    /// [`LevelScene::detach_entities`], which moves placements.
+    pub breakables: Vec<Breakable>,
     /// The ground crumbs (grass tufts, pebbles), one field per crumbs entity in the file's list order (RFC 0013
     /// amendment 14, T04-064). Their models are in [`LevelScene::models`]; nothing collides with them.
     pub crumbs: Vec<CrumbField>,
@@ -563,6 +567,26 @@ impl Crumb {
             self.position,
         )
     }
+}
+
+/// One placement of a [`LevelScene`] by its place in the list it is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlacementRef {
+    /// [`LevelScene::instances`].
+    Static(usize),
+    /// [`LevelScene::skinned_instances`].
+    Animated(usize),
+}
+
+/// A placement that can break where it stands (RFC 0013 amendment 21): the placement itself is its first phase, and
+/// each later one is a model of [`LevelScene::models`] that stands at the same place instead, once its turn comes.
+/// The scene only says what there is: which phase is shown and collided is the game's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Breakable {
+    /// The placement.
+    pub placement: PlacementRef,
+    /// The models of the phases after the first, in order.
+    pub phases: Vec<u32>,
 }
 
 /// The placements [`LevelScene::detach_entities`] took out of a scene so the game can move them (roadmap T07-059).
@@ -821,6 +845,21 @@ pub struct LoadProgress {
 }
 
 impl LevelScene {
+    /// The transform, whether it collides, and the entity serial of the placement `at`, if there is one.
+    #[must_use]
+    pub fn placement(&self, at: PlacementRef) -> Option<(Transform, bool, Option<u32>)> {
+        match at {
+            PlacementRef::Static(i) => self
+                .instances
+                .get(i)
+                .map(|p| (p.transform, p.collidable, p.entity)),
+            PlacementRef::Animated(i) => self
+                .skinned_instances
+                .get(i)
+                .map(|p| (p.transform, p.collidable, p.entity)),
+        }
+    }
+
     /// Take every placement whose entity serial is in `serials` out of [`LevelScene::instances`] and
     /// [`LevelScene::skinned_instances`] and keep it in [`LevelScene::movable`] (roadmap T07-059): the game moves
     /// these, so they must neither be baked into the static batches nor into the static collision
@@ -967,6 +1006,15 @@ impl LevelScene {
         for (i, b) in self.blooms.iter().enumerate() {
             if let Some(problem) = bloom_problem(b) {
                 return bad(format!("bloom {i} {problem}"));
+            }
+        }
+        for (i, b) in self.breakables.iter().enumerate() {
+            if self.placement(b.placement).is_none()
+                || b.phases.iter().any(|&m| m as usize >= self.models.len())
+            {
+                return bad(format!(
+                    "breakable {i} names a missing placement or model: {b:?}"
+                ));
             }
         }
         for (i, f) in self.crumbs.iter().enumerate() {
@@ -1325,6 +1373,7 @@ impl LevelScene {
             skinned_models: Vec::new(),
             skinned_instances: Vec::new(),
             movable: MovablePlacements::default(),
+            breakables: Vec::new(),
             crumbs: Vec::new(),
             lights: Vec::new(),
         }

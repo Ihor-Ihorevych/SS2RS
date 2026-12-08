@@ -742,6 +742,21 @@ animation clock and writes the result over the argument the modifier names by it
 - **Let format crates produce `LevelScene` themselves.** Rejected: format crates stay independent of the
   renderer and world crates; the adapter lives in `ss2-world`.
 
+### Amendment 21: placements that break where they stand (T09-163)
+
+Houses, palms and rocks can be shot to pieces. They are too many to take out of the batches and the static mesh (a village
+level has some 250), so they stay where they are and the scene says what each turns into:
+
+- `LevelScene::breakables: Vec<Breakable>`, empty as loaded. A `Breakable` names a placement (`PlacementRef::Static` or
+  `Animated`) and the models of its later phases (`phases`, indices into `models`). `LevelScene::placement(PlacementRef)`
+  gives the placement's transform, collision flag and entity serial.
+- `LevelScene::add_models(vfs, paths, options)` loads models into the tables without placing them.
+- `collision::build_static` puts the later phases' triangles into the static world and takes them out until their turn
+  (RFC 0007 amendment 3); `collision::breakable_triangles(scene)` says which triangles each phase of each breakable is.
+  Triangles without area are now left out before the mesh is built, so the materials stay in step with the triangles.
+
+The game decides which phase is shown and collided; the app leaves the others out of the batches.
+
 ## Compatibility and migration
 
 All additions; no existing signature changes. New dependencies: `ss2-render -> ss2-render-api` (already in
