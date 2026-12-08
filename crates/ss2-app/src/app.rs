@@ -200,6 +200,9 @@ struct Playing {
     muzzle: Muzzle,
     /// The `animation_time` the particles were last stepped to.
     particles_clock: f64,
+    /// The pieces of the models that broke (T09-160), and when they were last moved.
+    debris: crate::debris_view::DebrisView,
+    debris_clock: f64,
 }
 
 /// **T09-025b, Chosen**: how long the "LEVEL COMPLETE" HUD message (and the log line) show
@@ -725,6 +728,8 @@ impl App {
             bodies_sent: false,
             muzzle: Muzzle::default(),
             particles_clock: 0.0,
+            debris: Default::default(),
+            debris_clock: 0.0,
         })));
         // T09-025b: a level reached through the exit trigger carries over the player's state
         // (`docs/re/chapter-restore-players.md` boot type `CBT_LEVEL_CHANGED`, column A cell 2 —
@@ -1618,7 +1623,7 @@ impl App {
                     playing.animation_time as f32,
                 );
                 // T04-056: the projectiles' bodies, their solid parts with the world too.
-                let bodies = match (self.renderer.as_mut(), self.levels.vfs()) {
+                let mut bodies = match (self.renderer.as_mut(), self.levels.vfs()) {
                     (Some(renderer), Some(vfs)) => playing.projectile_models.draw(
                         renderer,
                         vfs,
@@ -1626,6 +1631,17 @@ impl App {
                     ),
                     _ => Bodies::default(),
                 };
+                // T09-160: the pieces of broken models fly with the projectiles' bodies.
+                if let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.levels.vfs()) {
+                    let dt = (playing.animation_time - playing.debris_clock) as f32;
+                    playing.debris_clock = playing.animation_time;
+                    let gravity = playing.session.scene().gravity;
+                    let world = playing.session.collision_world();
+                    let pieces = playing
+                        .debris
+                        .draw(renderer, vfs, world, gravity, dt.min(0.1));
+                    bodies.batches.extend(pieces);
+                }
                 let bodies_gone = playing.bodies_sent && bodies.batches.is_empty();
                 playing.bodies_sent = !bodies.batches.is_empty();
                 // T07-055: a door with no animated build draws as a static batch too (same
@@ -1941,6 +1957,7 @@ impl App {
                 if let Some(vfs) = self.levels.vfs() {
                     let live: Vec<_> = playing.session.projectiles().views().collect();
                     self.sound.fight(&mut playing.sounds, vfs, &events, &live);
+                    playing.debris.take(&events, vfs);
                 }
                 if let Some(particles) = playing.particles.as_mut() {
                     let dt = (playing.animation_time - playing.particles_clock) as f32;

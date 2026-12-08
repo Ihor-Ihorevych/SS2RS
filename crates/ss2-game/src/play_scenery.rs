@@ -191,6 +191,7 @@ fn static_setups(vfs: &dyn Vfs, scene: &LevelScene) -> Vec<StaticSetup> {
             bounds,
             triangles: ranges.get(index).cloned().unwrap_or_default(),
             scene_index: Some(index),
+            stretch: at.scale.y,
             phases,
         });
     }
@@ -226,6 +227,7 @@ fn static_setups(vfs: &dyn Vfs, scene: &LevelScene) -> Vec<StaticSetup> {
             bounds,
             triangles: Vec::new(),
             scene_index: None,
+            stretch: at.scale.y,
             phases,
         });
     }

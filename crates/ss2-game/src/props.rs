@@ -63,10 +63,27 @@ pub const NON_PLAYER_MULTIPLIER: f32 = 6.0;
 /// What the model's first configuration for the PC says about a break.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Custom {
+    /// The damage dealt around the model when it breaks (`mdcd_slRangeDamage`).
+    pub range: Option<RangeDamage>,
     /// `mdcd_slHealth`: the sum of damage above which the prop breaks (-1: any hit).
     pub health: i32,
     /// `mdcd_mbtBodyType` (`ModelBodyType` 0 to 6): which damage types the body shrugs off.
     pub body_type: u32,
+}
+
+/// The damage a breaking model deals around itself (`mdcd_slRangeDamage` and its companions).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RangeDamage {
+    /// The damage at the middle (`mdcd_slRangeDamage`).
+    pub damage: f32,
+    /// Full damage up to here, metres (`mdcd_fDamageHotSpot`).
+    pub hot_spot: f32,
+    /// No damage from here on, metres (`mdcd_fDamageFalloff`).
+    pub falloff: f32,
+    /// `mdcd_fForceImpulse`.
+    pub impulse: f32,
+    /// `mdcd_fForceImpulseUpRatio`.
+    pub up_ratio: f32,
 }
 
 /// Where a break leads.
@@ -167,6 +184,7 @@ pub fn read_model(bytes: &[u8]) -> Option<ModelDestruction> {
         .and_then(Value::as_ref_id)
         .and_then(|id| struct_of(&decoded, id))
         .map(|c| Custom {
+            range: range_damage(&decoded, c),
             health: member(&decoded, c, "CModelDestructionCustomData", "mdcd_slHealth")
                 .and_then(Value::as_i64)
                 .map_or(-1, |v| v as i32),
@@ -193,6 +211,29 @@ pub fn read_model(bytes: &[u8]) -> Option<ModelDestruction> {
                 }),
         };
     Some(out)
+}
+
+/// The damage around a breaking model of the custom data `c`; `None` when it deals none.
+fn range_damage(decoded: &Decoded, c: &Struct) -> Option<RangeDamage> {
+    let value = |name: &str| member(decoded, c, "CModelDestructionCustomData", name);
+    let read = |name: &str| {
+        value(name)
+            .and_then(Value::as_f64)
+            .map(|v| v as f32)
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0)
+    };
+    // A whole number in the file (`SLONG`), unlike its companions.
+    let damage = value("mdcd_slRangeDamage")
+        .and_then(Value::as_i64)
+        .unwrap_or(0) as f32;
+    (damage > 0.0).then(|| RangeDamage {
+        damage,
+        hot_spot: read("mdcd_fDamageHotSpot"),
+        falloff: read("mdcd_fDamageFalloff"),
+        impulse: read("mdcd_fForceImpulse"),
+        up_ratio: read("mdcd_fForceImpulseUpRatio"),
+    })
 }
 
 /// Read the model at `path` through `vfs`.

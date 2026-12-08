@@ -275,7 +275,11 @@ impl FightAudio {
                     }
                     self.broke(audio, vfs, &model, position);
                 }
-                CombatFx::Impact(_) | CombatFx::Touch { .. } | CombatFx::Ignite { .. } => {}
+                // A model's break sounds come as `WorldSound::Broke`.
+                CombatFx::Impact(_)
+                | CombatFx::Touch { .. }
+                | CombatFx::Ignite { .. }
+                | CombatFx::Broke(_) => {}
             }
         }
     }

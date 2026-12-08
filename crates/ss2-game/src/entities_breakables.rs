@@ -46,6 +46,8 @@ pub struct StaticSetup {
     pub triangles: Vec<Range<u32>>,
     /// Its place in [`ss2_world::scene::LevelScene::breakables`].
     pub scene_index: Option<usize>,
+    /// Its size factor, for the effects of a break.
+    pub stretch: f32,
 }
 
 #[cfg(test)]
@@ -62,6 +64,7 @@ impl StaticSetup {
             bounds: vec![Aabb::new(Vec3::ZERO, Vec3::ZERO)],
             triangles: Vec::new(),
             scene_index: None,
+            stretch: 1.0,
         }
     }
 }
@@ -419,6 +422,14 @@ impl GameplayWorld {
                     break;
                 };
                 let model = phase.model.clone();
+                let range = phase.custom.as_ref().and_then(|c| c.range);
+                let broke = crate::debris::ModelBreak {
+                    model: model.clone(),
+                    position: placement.position,
+                    rotation: placement.rotation,
+                    stretch: s.setup.stretch,
+                };
+                let collider = s.collider();
                 let from = s.phase;
                 s.phase += 1;
                 s.accumulator = Accumulator::FRESH;
@@ -427,6 +438,7 @@ impl GameplayWorld {
                 // T06-030: the sounds of the phase that breaks.
                 self.sounds
                     .push(crate::world_sounds::WorldSound::Broke { model, position });
+                self.note_model_break(id, collider, broke, range);
                 made += 1;
                 if !every_phase {
                     break;

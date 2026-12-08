@@ -9,6 +9,7 @@ mod cutscene_view;
 mod data_location;
 #[cfg(test)]
 mod data_location_tests;
+mod debris_view;
 mod demo_compare;
 mod demo_pickups;
 mod demo_view;

@@ -655,7 +655,8 @@ pub struct PuppetRuntime {
 }
 
 /// The explosion of a puppet that died with `pdp_bExplodes` (T09-087), for the session to apply:
-/// who is hurt, how much and how far is [`enemy_attacks::DeathExplosion`]'s.
+/// who is hurt, how much and how far is [`enemy_attacks::DeathExplosion`]'s. Also the damage
+/// around a model that broke (T09-160).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PuppetExplosion {
     /// The exploding puppet: the dealer, and the one entity the blast never hurts.
@@ -2059,6 +2060,8 @@ pub struct GameplayWorld {
     pending_explosions: Vec<PuppetExplosion>,
     /// The exploding deaths not yet taken by the presentation ([`Self::take_death_bursts`]).
     death_bursts: Vec<crate::combat_fx::DeathBurst>,
+    /// The models broken and not yet taken by the presentation ([`Self::take_model_breaks`]).
+    model_breaks: Vec<crate::debris::ModelBreak>,
     /// The level's macro interpreter (T09-070, `crate::macros` module docs).
     macros: MacroRuntime,
     /// The events raised while the scripts run; `None` when they are not running.
@@ -2295,6 +2298,7 @@ impl GameplayWorld {
             no_auto_aim: std::collections::BTreeSet::new(),
             pending_explosions: Vec::new(),
             death_bursts: Vec::new(),
+            model_breaks: Vec::new(),
             macros: MacroRuntime::new(TRIGGER_TICK_HZ),
             held_script_events: None,
             macro_pending: Vec::new(),

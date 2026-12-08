@@ -315,6 +315,7 @@ fn a_substitute_takes_the_broken_models_place() {
     };
     let around = ss2_render_api::Aabb::new(Vec3::ZERO, Vec3::ONE);
     world.register_static_breakables(vec![crate::entities::StaticSetup {
+        stretch: 1.0,
         serial: 7,
         phases: vec![phase(first), phase("broken.mdl".into())],
         bounds: vec![around, around],

@@ -1,10 +1,13 @@
 //! What the presentation layer reads of the puppets for the effects of a fight (roadmap T04-054, [`crate::combat_fx`]):
-//! which exploded as they died, what a collider belongs to, and which burn. Presentation only: nothing here changes
-//! the game.
+//! which exploded as they died, what a collider belongs to, and which burn. And what a model that broke leaves behind
+//! (T09-160): the note of it for the presentation and the damage around it.
 
-use super::{EffectEvent, GameplayWorld, PuppetRuntime};
+use super::{EffectEvent, GameplayWorld, PuppetExplosion, PuppetRuntime};
 use crate::combat_fx::{BurningPuppet, DeathBurst, MAX_QUEUED};
+use crate::debris::ModelBreak;
+use crate::enemy_attacks::DeathExplosion;
 use crate::projectile::{DamageTarget, TargetId};
+use crate::props::RangeDamage;
 use ss2_physics::query::ColliderId;
 use ss2_sim::EntityId;
 
@@ -25,6 +28,44 @@ pub(super) fn note_death_burst(bursts: &mut Vec<DeathBurst>, puppet: &PuppetRunt
 }
 
 impl GameplayWorld {
+    /// A model of the entity `entity` broke: note it for the presentation ([`Self::take_model_breaks`]) and, when
+    /// its data has range damage, leave an explosion for the session ([`Self::take_death_explosions`]).
+    pub(super) fn note_model_break(
+        &mut self,
+        entity: EntityId,
+        collider: ColliderId,
+        broke: ModelBreak,
+        range: Option<RangeDamage>,
+    ) {
+        if let Some(r) = range {
+            self.pending_explosions.push(PuppetExplosion {
+                entity,
+                // The dealer is never hurt by its own blast: the model's later phase stands.
+                dealer: TargetId(entity.to_u64() + 1),
+                collider,
+                position: broke.position,
+                explosion: DeathExplosion {
+                    threshold: 0,
+                    ignore_bullets: false,
+                    damage: r.damage,
+                    falloff: r.falloff.max(r.hot_spot),
+                    hotspot: r.hot_spot,
+                    impulse: r.impulse,
+                    up_ratio: r.up_ratio,
+                },
+            });
+        }
+        if self.model_breaks.len() >= MAX_QUEUED {
+            self.model_breaks.remove(0);
+        }
+        self.model_breaks.push(broke);
+    }
+
+    /// The models that broke since the last call, oldest first (presentation only).
+    pub fn take_model_breaks(&mut self) -> Vec<ModelBreak> {
+        std::mem::take(&mut self.model_breaks)
+    }
+
     /// The puppets that exploded as they died since the last call, oldest first (presentation only; the damage of
     /// the explosion is [`Self::take_death_explosions`]').
     pub fn take_death_bursts(&mut self) -> Vec<DeathBurst> {
