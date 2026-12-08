@@ -62,6 +62,7 @@ use crate::weapon_fire::{self, FireOutcome, Placement};
 use crate::weapon_switch::PlayerWeapons;
 use crate::weights;
 use crate::world_sounds::WorldSound;
+use crate::{campaign::PlayerCarry, chapter_start::PlayerBoot};
 
 /// The player's own [`TargetId`] (T09-035; T09-001 gives the spawned puppets their own distinct
 /// ids, derived from their [`ss2_sim::EntityId`], so `0` stays free for the player — nothing a
@@ -212,6 +213,8 @@ pub struct PlaySession {
     fire_before: bool,
     throw_wound: Option<f32>,
     fire_taken: bool,
+    /// A death or a continue whose weapons and ammunition are still to be given (T09-203).
+    boot: Option<PlayerBoot>,
     /// The hand grenade's throw data and interval (module `grenade`).
     grenade: grenade::Throwing,
     /// The circular saw's view shake (T09-015g, `crate::circular_saw`).
@@ -326,6 +329,7 @@ impl PlaySession {
             fire_before: false,
             throw_wound: None,
             fire_taken: false,
+            boot: None,
             grenade: grenade::Throwing::default(),
             scatter_rng: ScatterLcg::new(SCATTER_SEED),
             drive: None,
@@ -1515,6 +1519,7 @@ impl PlaySession {
                 DeathOutcome::Respawn => {
                     tracing::info!(dealer = ?damage.dealer, "T09-006/T09-002: the player died; respawning");
                     self.respawn();
+                    self.boot = Some(PlayerBoot::Respawn);
                 }
                 DeathOutcome::GameOver => {
                     tracing::info!(dealer = ?damage.dealer, "T09-002: the player died with no lives left; game over");
@@ -1542,12 +1547,16 @@ impl PlaySession {
         self.camera.look_at(eye + Vec3::new(-sin, 0.0, -cos));
         self.view = PlayerView::new();
         self.last_fall_damage = None;
-        let (start_health, start_armor) = self
-            .gameplay
-            .nearest_player_start(start.position)
-            .map_or((player::NOMINAL_HEALTH, player::DEFAULT_START_ARMOR), |p| {
-                (p.start_health, p.start_armor)
-            });
+        // The chapter the player is in; a level without a chain has the marker at its start.
+        let (start_health, start_armor) = match self.gameplay.current_chapter_start() {
+            Some(chapter) => (chapter.health as f32, chapter.armor as f32),
+            None => self
+                .gameplay
+                .nearest_player_start(start.position)
+                .map_or((player::NOMINAL_HEALTH, player::DEFAULT_START_ARMOR), |p| {
+                    (p.start_health, p.start_armor)
+                }),
+        };
         self.vitals = PlayerVitals::spawn(start_health, start_armor);
         self.freezing = crate::hazards::Freezing::default();
     }
@@ -2039,6 +2048,23 @@ impl PlaySession {
     pub fn continue_after_game_over(&mut self) {
         self.game_mode.continue_after_game_over();
         self.respawn();
+        self.boot = Some(PlayerBoot::Continue);
+    }
+
+    /// The death or continue since the last call, whose weapons and ammunition the owner of the
+    /// player's inventory has to take from [`Self::boot_inventory`] (health and armour are set
+    /// already).
+    pub fn take_boot(&mut self) -> Option<PlayerBoot> {
+        self.boot.take()
+    }
+
+    /// What `boot` gives a player who held `before`, from the current chapter
+    /// ([`ChapterStart::reboot`](crate::chapter_start::ChapterStart::reboot)); `None` for a level
+    /// without chapters, which leaves the inventory as it is.
+    #[must_use]
+    pub fn boot_inventory(&self, boot: PlayerBoot, before: &PlayerCarry) -> Option<PlayerCarry> {
+        let chapter = self.gameplay.current_chapter_start()?;
+        Some(chapter.reboot(boot, before, self.gameplay.earlier_chapter_weapons()))
     }
 
     /// The level being played.

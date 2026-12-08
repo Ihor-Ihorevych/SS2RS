@@ -5192,6 +5192,29 @@ fn set_flag(var: &str) -> ss2_sim::wld_macro::MacroStatement {
 }
 
 #[test]
+fn the_current_chapter_gives_its_gear_and_counts_the_earlier_weapons() {
+    let mut records = chapter_chain_records(1, [10, 11, 12], 20);
+    for (k, record) in records[1..4].iter_mut().enumerate() {
+        *record = record.clone().member(
+            "CChapterInfoEntity",
+            "en_ulWeaponsAddedToPlayer",
+            RecordValue::Int(1 << (k + 2)),
+        );
+    }
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&records);
+    let last = report.entities[3].1.unwrap();
+    let weapons = |w: &GameplayWorld| w.current_chapter_start().unwrap().weapons;
+    assert_eq!((weapons(&world), world.earlier_chapter_weapons()), (4, 0));
+    assert!(world.set_start_chapter(last));
+    world.start_first_chapter();
+    assert_eq!(
+        (weapons(&world), world.earlier_chapter_weapons()),
+        (16, 4 | 8)
+    );
+}
+
+#[test]
 fn the_first_chapter_is_started_after_the_macro_boot_so_a_script_waiting_on_it_runs() {
     use crate::macros::MacroValue;
 
