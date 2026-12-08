@@ -446,7 +446,16 @@ impl Hud {
         if (res.image_size)(HudImage::BarFillTile).is_none() {
             return;
         }
-        let (x, y) = (pos.0 + cfg.rel.0, pos.1 + cfg.rel.1);
+        // The bar starts at a canvas position; everything along it is a length, scaled like every other size (T10-042:
+        // placing each tile at a canvas position stretched the bar on a wide window, cut gaps between the holder's
+        // tiles and left the holder sticking out past the fill).
+        let start = m.point(pos.0 + cfg.rel.0, pos.1 + cfg.rel.1);
+        let along = |at: f32, w: f32| Rect {
+            x: start.x + m.len(at),
+            y: start.y,
+            w: m.len(w),
+            h: m.len(BAR_HEIGHT),
+        };
         // The holder: the outline strip over the whole length, with its rounded end.
         // The holder's strip is a 4-texel gradient meant to repeat: one copy every `HOLDER_TILE` canvas units
         // (`hbc_fTilingHolderLength`), the last cut off.
@@ -455,7 +464,7 @@ impl Hud {
             let run = HOLDER_TILE.min(cfg.length - at);
             out.image_uv(
                 HudImage::BarTile,
-                m.rect(x + at, y, run, BAR_HEIGHT),
+                along(at, run),
                 [0.0, 0.0, run / HOLDER_TILE, 1.0],
                 Color(cfg.holder),
             );
@@ -463,7 +472,7 @@ impl Hud {
         }
         out.image(
             HudImage::BarCorner,
-            m.rect(x + cfg.length, y, BAR_CAP, BAR_HEIGHT),
+            along(cfg.length, BAR_CAP),
             Color(cfg.holder),
         );
         for (fraction, color) in [(first, cfg.phase1), (second, cfg.phase2)] {
@@ -471,16 +480,8 @@ impl Hud {
                 continue;
             }
             let len = cfg.length * fraction;
-            out.image(
-                HudImage::BarFillTile,
-                m.rect(x, y, len, BAR_HEIGHT),
-                Color(color),
-            );
-            out.image(
-                HudImage::BarFillCorner,
-                m.rect(x + len, y, BAR_CAP, BAR_HEIGHT),
-                Color(color),
-            );
+            out.image(HudImage::BarFillTile, along(0.0, len), Color(color));
+            out.image(HudImage::BarFillCorner, along(len, BAR_CAP), Color(color));
         }
     }
 
