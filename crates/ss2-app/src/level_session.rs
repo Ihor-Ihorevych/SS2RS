@@ -373,10 +373,11 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
     // T04-077: placements whose own values change their model's materials share a batch only with those handing down
     // the same values (keyed by their material list).
     type Placed = (Mat4, Tag);
+    // A lightmapped placement: where, its lightmap, its tag and its material list.
+    type Lit = (Mat4, TextureHandle, Tag, Option<u32>);
     let mut shared: Vec<std::collections::BTreeMap<Option<u32>, Vec<Placed>>> =
         vec![std::collections::BTreeMap::new(); scene.models.len()];
-    let mut lit: Vec<Vec<(Mat4, TextureHandle, Tag, Option<u32>)>> =
-        vec![Vec::new(); scene.models.len()];
+    let mut lit: Vec<Vec<Lit>> = vec![Vec::new(); scene.models.len()];
     let first_phase: std::collections::BTreeMap<usize, usize> = scene
         .breakables
         .iter()

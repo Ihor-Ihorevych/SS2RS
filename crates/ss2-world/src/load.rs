@@ -1164,16 +1164,16 @@ fn scene_of_world(
     (scene, loader.report)
 }
 
+/// The material list made for each model (whether animated, its index) and frame, if any.
+type SetsMade = BTreeMap<(bool, u32, String), Option<u32>>;
+
 /// The material list ([`Instance::materials`]) of a placement of `model` (`.0` whether it is an animated model's)
 /// whose parts' own materials are `own` and whose instance's modifier list is `modifiers` (T04-077); `None` when it
 /// changes none. Placements of one model handing down the same values share one list (`sets`: the lists, and the
 /// list already made for each model and frame).
 fn placement_set(
     loader: &mut Loader<'_>,
-    sets: (
-        &mut Vec<Vec<u32>>,
-        &mut BTreeMap<(bool, u32, String), Option<u32>>,
-    ),
+    sets: (&mut Vec<Vec<u32>>, &mut SetsMade),
     model: (bool, u32),
     own: &[u32],
     modifiers: &[ss2_format_mtr::Modifier],
