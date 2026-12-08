@@ -128,7 +128,7 @@ pieces needed either more read-world behaviour `enemy-runtime-behavior.md`/`pupp
 already specify in full but this task's budget had no room to wire, or a `.cb` reader this
 codebase does not have at all yet.
 
-- [ ] **T09-057** · Run-over attacks: `CRunOverFoeAttack`'s own state machine (`ROFS_*` stages,
+- [~] **T09-057** [INPRG @Ihor-Ihorevych/agent · branch `T09-057-run-over-attacks-crunoverfoeattack` · 2026-12-08] · Run-over attacks: `CRunOverFoeAttack`'s own state machine (`ROFS_*` stages,
   `rof_fSpeedMultiplier`/`RunOverFoeTimeMin`/`Max`/`RunTroughDistance`/`KickAnimDistance` —
   `puppet-attacks.md` open question 4, T01-152) ending in the shared melee-blast damage function
   (`OnAnimEventMeleeDamage`, section 7, already read in full and already this task's own
