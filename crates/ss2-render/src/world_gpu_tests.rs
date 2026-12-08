@@ -113,6 +113,7 @@ fn an_additive_shade_surface_adds_its_colour_to_what_is_behind() {
             base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
             shades: [None; 3],
             add: None,
+            animation: None,
         }),
         ..batch(mesh, [1.0; 4], -3.0)
     };
@@ -123,6 +124,54 @@ fn an_additive_shade_surface_adds_its_colour_to_what_is_behind() {
         "{:?}",
         px(&img, 32, 32)
     );
+}
+
+/// A shade look's modifiers (RFC 0013 amendment 22) run at the clock `set_animation_time` gives: a gradient on the
+/// colour turns the additive square in front of red from green at 0 s to blue at 1 s, half its 2 s cycle.
+#[test]
+fn a_shade_look_s_gradient_runs_at_the_animation_clock() {
+    use ss2_render_api::material_animation::{
+        MaterialCurve, ShadeAnimation, ShadeTarget, ShadeTrack,
+    };
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    let animation = ShadeAnimation {
+        tracks: vec![ShadeTrack {
+            target: ShadeTarget::Colour,
+            period: 2.0,
+            curve: MaterialCurve::Gradient(vec![
+                (0.0, 0xFF00_8000),
+                (0.5, 0xFF00_0080),
+                (1.0, 0xFF00_8000),
+            ]),
+        }],
+        base: ([1.0, 1.0], [0.0, 0.0], 0.0),
+    };
+    let glow = WorldBatch {
+        shade: Some(crate::ShadeLook {
+            colour: [0.0, 0.0, 0.0, 1.0],
+            full_bright: true,
+            blend: ss2_render_api::particles::ParticleBlend::Additive,
+            base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+            shades: [None; 3],
+            add: None,
+            animation: Some(std::sync::Arc::new(animation)),
+        }),
+        ..batch(mesh, [1.0; 4], -3.0)
+    };
+    r.set_world(vec![glow, batch(mesh, RED, -6.0)]).unwrap();
+    let at = |r: &mut crate::Renderer, t: f64| {
+        r.set_animation_time(t);
+        let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+        px(&img, 32, 32)
+    };
+    let start = at(&mut r, 0.0);
+    let half = at(&mut r, 1.0);
+    assert!(start[1] > 200 && start[2] < 20, "{start:?}");
+    assert!(half[2] > 200 && half[1] < 20, "{half:?}");
 }
 
 /// With the level's lights (RFC 0013 amendment 19) a lit shade surface is the texel times four times its colour times
@@ -144,6 +193,7 @@ fn a_shade_surface_is_lit_by_the_level_s_sun_from_the_front_only() {
             base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
             shades: [None; 3],
             add: None,
+            animation: None,
         }),
         ..batch(mesh, [1.0; 4], -3.0)
     };

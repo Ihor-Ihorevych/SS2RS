@@ -47,6 +47,7 @@ pub mod frame_timing;
 pub mod gpu_resources;
 mod ids;
 pub mod lod;
+pub mod material_animation;
 pub mod particles;
 pub mod quality;
 mod renderer;

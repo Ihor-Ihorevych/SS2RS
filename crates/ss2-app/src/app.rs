@@ -1744,6 +1744,9 @@ impl App {
                         playing.left_muzzle.clear();
                     }
                     let view = playing.session.view();
+                    // T04-070: the materials' modifiers run at the animation clock (scrolling waterfalls, the zap
+                    // gun's pulsing nozzle).
+                    renderer.set_animation_time(playing.animation_time);
                     // T09-155, T09-187: the weapon in view follows its machine and the charge.
                     if let Some(vm) = playing.viewmodel.as_mut()
                         && let Some(vfs) = self.levels.vfs()

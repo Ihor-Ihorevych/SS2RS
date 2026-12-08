@@ -726,6 +726,37 @@ level has some 250), so they stay where they are and the scene says what each tu
 
 The game decides which phase is shown and collided; the app leaves the others out of the batches.
 
+### Amendment 22: material modifiers (T04-070)
+
+Amendment 17 drew a gradient's first colour and left every offset at rest, so the jungle's waterfalls stood still and
+the zap gun's panels did not pulse. The original evaluates each animating modifier of a material every frame at the
+animation clock and writes the result over the argument the modifier names by its display name (`docs/re/mtr.md`,
+"Modifiers", which also gives the graphs' formulas).
+
+- `ss2_format_mtr::Modifier` gains `source: String` (`.1`, the name a model may hand a value down under) and
+  `graph: Option<Graph>` (a float graph's kind, stretch and points); `target` is `.2`, a display name.
+- New module `ss2_render_api::material_animation`: `ShadeAnimation` (tracks of a `ShadeTarget`, a period and a
+  `MaterialCurve`, a gradient or a `GraphCurve`, plus the base texture's stretch, offset and turn as given) with
+  `apply(time, &mut ShadeFrame)`, and `phase`. A target is the constant colour, the add colour (`illumination`), or a
+  texture's offset or stretch along `u` or `v` (the base texture, shade texture 0 to 2, the add texture), or the base
+  texture's turn.
+- `ShadeMaterial::animation: Option<Arc<ShadeAnimation>>`; `ShadeMaterial` and `MaterialData` are no longer `Copy`,
+  and every `ShadeMaterial` literal gains `animation: None`. `validate` refuses an animation with a non-finite number
+  or a graph without points; a track on a texture the look does not draw changes nothing. The look's numbers stay its look before any modifier runs (a
+  gradient on the colour gives its first colour, as before).
+- The loader reads a shade config's gradients and float graphs whose target it draws. A normal-mapped config
+  (`CPixelightShaderArgs`) whose diffuse texture a modifier moves or recolours becomes a shade material of its
+  diffuse texture (colour `.1`, the common blend and full-bright members, mapping `.12` to `.17`), so the waterfalls
+  move; other normal-mapped configs are unchanged.
+- `ss2_render::ShadeLook::animation` (no longer `Copy`) and `Renderer::set_animation_time(f64)`: the renderer keeps the
+  uniform of every static batch, skinned draw and view-model draw whose look animates, and rewrites it before each
+  frame at that clock. The app gives `animation_time` every frame (the clock the models' animations already run on);
+  a level screenshot gives its `--script` time.
+- Left out: the random graph draws from its own generator, not the engine's table (the same flicker, other numbers);
+  constant modifiers and values handed down by a model (a modifier with a source name the frame holds); the
+  modifiers of water, terrain, refraction, specular and other classes; argument targets other than the ones above
+  (`fade start`, `bump strength`, ...).
+
 ## Compatibility and migration
 
 All additions; no existing signature changes. New dependencies: `ss2-render -> ss2-render-api` (already in
