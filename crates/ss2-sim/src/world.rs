@@ -145,6 +145,7 @@ pub trait World {
     fn drain_lifecycle(&mut self) -> Vec<LifecycleEvent>;
 }
 
+#[derive(Clone)]
 struct Entity {
     class: ClassId,
     parent: Option<EntityId>,
@@ -152,6 +153,7 @@ struct Entity {
     values: Vec<PropertyValue>,
 }
 
+#[derive(Clone)]
 struct Slot {
     generation: u32,
     entity: Option<Entity>,
@@ -161,6 +163,7 @@ struct Slot {
 pub const DEFAULT_MAX_ENTITIES: usize = 1 << 20;
 
 /// The reference [`World`]: a vector of slots. Plain and deterministic, not fast.
+#[derive(Clone)]
 pub struct SimpleWorld {
     registry: ClassRegistry,
     slots: Vec<Slot>,

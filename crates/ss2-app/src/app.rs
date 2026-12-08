@@ -299,6 +299,16 @@ fn carry_from_playing(playing: &Playing) -> PlayerCarry {
     chapter_start::carry_of(playing.weapons.as_ref(), vitals.health(), vitals.armor())
 }
 
+/// T09-209: after the level went back to the chapter's start, what the app keeps of the old one is
+/// dropped; what is keyed on the world's own counters follows by itself.
+fn drop_what_was_restored(playing: &mut Playing) {
+    if playing.session.take_restored() {
+        playing.script_draw = Default::default();
+        playing.sniper_zoom = None;
+        playing.debris = Default::default();
+    }
+}
+
 /// T09-203: after a death or a continue the current chapter gives the weapons and ammunition anew.
 fn reboot_player(playing: &mut Playing, vfs: Option<&dyn ss2_vfs::Vfs>, combo_weapons: bool) {
     let Some(boot) = playing.session.take_boot() else {
@@ -815,6 +825,7 @@ impl App {
             return;
         };
         playing.session.continue_after_game_over();
+        drop_what_was_restored(playing);
         reboot_player(playing, self.levels.vfs(), self.combo_weapons);
         if self.is_playing() {
             self.capture_cursor(true);
@@ -1127,7 +1138,13 @@ impl App {
                     }
                 }
                 // T10-003: the hits the player took, as the edge of the screen they came from.
+                drop_what_was_restored(playing);
                 reboot_player(playing, self.levels.vfs(), self.combo_weapons);
+                // T09-209: a chapter has begun; a death gives back what is held now.
+                if playing.session.checkpoint_wants_carry() && playing.weapons.is_some() {
+                    let carry = carry_from_playing(playing);
+                    playing.session.set_checkpoint_carry(carry);
+                }
                 let hits = playing.session.take_player_hits();
                 if !hits.is_empty() {
                     let camera = playing.session.camera();

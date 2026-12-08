@@ -216,7 +216,7 @@ impl PlaySession {
         self.drive = Some(drive);
         if fallen {
             self.respawns += 1;
-            self.respawn();
+            self.return_pending = true;
         }
     }
 

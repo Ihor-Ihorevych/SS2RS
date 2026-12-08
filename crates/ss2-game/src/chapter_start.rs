@@ -187,9 +187,8 @@ impl ChapterStart {
     /// a bit per weapon the chapters before this one add.
     ///
     /// A continue adds the chapter's and the earlier weapons and takes up the chapter's preferred
-    /// one. A death keeps the weapons and the one in hand. **Stand-in**: the original goes back to
-    /// the weapons held when the chapter began, but it also puts the chapter's pickups back, which
-    /// the port does not.
+    /// one. A death keeps the weapons of `before` and the one in hand, which the session gives as
+    /// what was held when the chapter began (T09-209, [`crate::play::PlaySession::boot_inventory`]).
     #[must_use]
     pub fn reboot(&self, boot: PlayerBoot, before: &PlayerCarry, earlier: u32) -> PlayerCarry {
         let held: Vec<u16> = before

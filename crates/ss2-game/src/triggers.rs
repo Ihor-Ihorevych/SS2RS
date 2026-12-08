@@ -151,7 +151,7 @@ pub enum GameEvent {
 
 /// Where delivered events land: a plain recorder (module docs on why classification happens one
 /// level up, in `GameplayWorld`, not here).
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct TriggerSink {
     log: Vec<GameEvent>,
 }
@@ -546,6 +546,21 @@ pub struct TriggerRouter {
     sink: TriggerSink,
     tick: u64,
     remainder: TickRemainder,
+}
+
+impl Clone for TriggerRouter {
+    fn clone(&self) -> Self {
+        let mut bus = self.bus.copy_without_subscribers();
+        bus.subscribe("record", TriggerSink::record)
+            .expect("a fresh bus has no subscriber of that name");
+        Self {
+            areas: self.areas.clone(),
+            bus,
+            sink: self.sink.clone(),
+            tick: self.tick,
+            remainder: self.remainder,
+        }
+    }
 }
 
 impl Default for TriggerRouter {
