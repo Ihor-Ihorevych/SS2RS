@@ -500,6 +500,7 @@ impl GameplayWorld {
                     | "PlayAnimNet"
                     | "StopAnimNet"
                     | "AttackMelee"
+                    | "AttackShoot"
             )
             .then_some(1)
         } else if all(&|t| self.anims.cameras.contains_key(t)) {
@@ -677,6 +678,15 @@ impl GameplayWorld {
             return false;
         }
         let clip = args.first().and_then(MacroValue::as_str).unwrap_or("");
+        if name == "AttackShoot" {
+            // T09-194: `AttackShoot(attack, shots, _)`. The script does not wait for the series
+            // (every use in the data read so far is `async`); the third argument is not read.
+            let shots = args.get(1).and_then(MacroValue::number).unwrap_or(1.0) as i32;
+            if let Some(puppet) = self.puppets.get_mut(&id) {
+                puppet.actions.order_shot(clip, shots);
+            }
+            return false;
+        }
         if name == "AttackMelee" {
             return self.scripted_swing(id, clip);
         }

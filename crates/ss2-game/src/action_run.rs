@@ -333,6 +333,8 @@ pub struct ActionRunner {
     /// The foe manager's switches.
     pub foe: FoePolicy,
     latent: Option<Latent>,
+    /// A level script's `AttackShoot` waiting for the next tick: the attack and the shots.
+    ordered: Option<(String, i32)>,
     rng: ActionRng,
     /// The behaviour's animation ids resolved for the puppet's model (module docs).
     clips: Option<SharedClips>,
@@ -358,6 +360,7 @@ impl ActionRunner {
             status: PuppetStatus::default(),
             foe: FoePolicy::default(),
             latent: None,
+            ordered: None,
             rng: ActionRng::for_key(key ^ 0x7F4A_7C15_B5AD_4ECE),
             clips: None,
             halt_now: false,
@@ -403,6 +406,40 @@ impl ActionRunner {
         self.latent.as_ref().and_then(find)
     }
 
+    /// A level script orders `shots` shots of the shooting process `attack` (empty: the puppet's
+    /// first one). The series takes the place of whatever is running at the next tick
+    /// (`docs/re/puppet-attacks.md` section 3).
+    pub fn order_shot(&mut self, attack: &str, shots: i32) {
+        self.ordered = Some((attack.to_string(), shots));
+    }
+
+    /// The series of an ordered attack; the puppet's mover goes on steering unless the process
+    /// says it must stop.
+    fn ordered_series(
+        &mut self,
+        brain: &PuppetBrain,
+        attack: &str,
+        shots: i32,
+        ctx: &ExecContext,
+    ) -> Option<ShootRun> {
+        let id = if attack.is_empty() {
+            brain.attacks.shoot.first()?.0.as_str()
+        } else {
+            attack
+        };
+        let draw = attack_run::ShootDraw {
+            count: shots.max(1),
+            stop: false,
+        };
+        ShootRun::start(
+            brain.attacks.shoot_named(id)?,
+            brain.attacks.series_named(id),
+            self.clips.as_ref(),
+            draw,
+            ctx,
+        )
+    }
+
     /// Start the action at `index` (a class [`handles`] accepts) the way the selection does:
     /// `Some(Executed::Handled)` when it started, `None` when it was refused.
     pub fn start(
@@ -439,6 +476,13 @@ impl ActionRunner {
         {
             self.foe.forced_until = None;
             self.effects.push(WorldEffect::LoseFoe);
+        }
+        if let Some((attack, shots)) = self.ordered.take()
+            && let Some(brain) = brain
+            && let Some(run) = self.ordered_series(brain, &attack, shots, ctx)
+        {
+            self.interrupt();
+            self.latent = Some(Latent::Shoot(Box::new(run)));
         }
         let mut movement = if std::mem::take(&mut self.halt_now) {
             Movement::Halt
@@ -492,6 +536,7 @@ impl ActionRunner {
             self.end_local_move(&m);
         }
         self.latent = None;
+        self.ordered = None;
     }
 
     /// Give the sounds said so far the speaker's entity, place and parameter file.
