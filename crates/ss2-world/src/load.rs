@@ -190,9 +190,10 @@
 //! The cube's placement (T07-039; `environment.md`, "Placement: the cube is rotated, never
 //! translated", T01-409, and reader invariant 7) is the sky entity's `en_qvPlacement` **rotation**,
 //! applied in full and normalised (44 of the 58 retail skies are turned, all about +Y); its
-//! position is never used, the cube stays centred on the viewer. The size is the record's `.2`
-//! (`en_fSize`, 64 in 56 skies) and the viewer height the record's `.3` (`en_fViewerY`, -6.66 to
-//! 4.52), both as stored: the spec reads `en_fViewerY` as the viewer's vertical offset in the cube,
+//! position is never used, the cube stays centred on the viewer. The size is half the record's `.2`
+//! (`en_fSize`, the cube's edge, 64 in 56 skies; T04-069) and the viewer height the record's `.3`
+//! (`en_fViewerY`, -6.66 to 4.52) as stored: the spec reads `en_fViewerY` as the viewer's vertical
+//! offset in the cube,
 //! which is what [`SkyData::viewer_height`] holds (positive: the viewer above the centre; the spec
 //! leaves the exact combination with the camera open). A rotation that cannot be normalised, a
 //! size that is not positive or a height that is not finite is replaced (no turn, 64, 0) with a
@@ -226,8 +227,8 @@
 //! world's entity-list order (T07-049; RFC 0013 amendment 6). The box and its turn are made as for
 //! a haze: the record's size (`.2`, `.3`, `.4`) centred on the bloom renderable's world placement,
 //! in the renderable's normalised world rotation (a rotation that cannot be normalised is replaced
-//! by none with a skipped line). The colour is the stored `0xAARRGGBB` made linear like a haze's
-//! (red, green and blue as sRGB, the alpha byte `/ 255`). The numbers are the record's, through
+//! by none with a skipped line). The colour is the stored `0xAARRGGBB`, each byte `/ 255` and not
+//! made linear (RFC 0013 amendment 18). The numbers are the record's, through
 //! the clamps the engine applies when it copies the record into the renderable (T01-417):
 //! `fade_margin` is `.5` raised to 0 and then to [`HazeVolume::MIN_FADE_MARGIN`] (the render-time
 //! floor), `strength` `.6` in `[0, 2]`, `ramp` the record's **second** `.21` in `[0, 2]`, `blur`
@@ -1408,7 +1409,8 @@ fn bloom_volume(b: &Bloom, skipped: &mut Vec<String>) -> Option<BloomVolume> {
 const SKY_EXTENT_PER_SIZE: f32 = 0.5;
 
 /// The placement of the sky cube (`environment.md`, T01-409): the entity's rotation normalised
-/// (its position is never used), the size and the viewer height as stored. A value that cannot be
+/// (its position is never used), the entity's size (its edge, not yet halved) and the viewer height
+/// as stored. A value that cannot be
 /// used is replaced by the unplaced one with a line in `skipped`.
 fn sky_placement(s: &Sky, skipped: &mut Vec<String>) -> (Quat, f32, f32) {
     let length = s.rotation.length();

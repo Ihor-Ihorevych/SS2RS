@@ -397,9 +397,10 @@ fn every_sky_loads() {
         };
         skies += 1;
         // The placement (`environment.md`, T01-409): the entity's rotation, normalised, never
-        // its position; the size and the viewer height as stored.
+        // its position. The entity's size is the cube's edge, so the scene's half-extent is half
+        // of it (T04-069); the viewer height is as stored.
         if !got.rotation.abs_diff_eq(want.rotation.normalize(), 1e-6)
-            || (got.size, got.viewer_height) != (want.size, want.viewer_y)
+            || (got.size, got.viewer_height) != (0.5 * want.size, want.viewer_y)
         {
             failures.push(format!(
                 "{}: placement {:?} {} {} of {want:?}",
@@ -552,22 +553,9 @@ fn every_bloom_loads() {
     let mut seen = std::collections::BTreeSet::new();
     let (mut blooms, mut worlds, mut examples) = (0, 0, 0);
     let mut failures = Vec::new();
-    let lin = |b: u32| {
-        let c = b as f32 / 255.0;
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    let linear = |argb: u32| {
-        [
-            lin((argb >> 16) & 0xFF),
-            lin((argb >> 8) & 0xFF),
-            lin(argb & 0xFF),
-            (argb >> 24) as f32 / 255.0,
-        ]
-    };
+    // The stored bytes, not made linear: the bloom chain works in the frame's stored values
+    // (`environment.md`, "What `efxBloom` computes").
+    let stored = |argb: u32| [16, 8, 0, 24].map(|shift| ((argb >> shift) & 0xFF) as f32 / 255.0);
     for info in &levels {
         let bytes = vfs.read(&info.wld).unwrap();
         if !seen.insert(bytes.clone()) {
@@ -601,7 +589,7 @@ fn every_bloom_loads() {
             // The box is the record's size about the renderable's world position, in its turned
             // frame; the numbers are the record's (no retail value is clamped).
             let centre = got.rotation * ((got.min + got.max) / 2.0);
-            let colour = linear(want.color);
+            let colour = stored(want.color);
             if !centre.abs_diff_eq(want.translation, 1e-2)
                 || !(got.max - got.min).abs_diff_eq(want.size, 1e-2)
                 || got.fade(want.translation) != 1.0
@@ -630,7 +618,7 @@ fn every_bloom_loads() {
                 assert!(
                     b.colour
                         .iter()
-                        .zip(linear(colour))
+                        .zip(stored(colour))
                         .all(|(a, w)| (a - w).abs() < 1e-6),
                     "{b:?}"
                 );
