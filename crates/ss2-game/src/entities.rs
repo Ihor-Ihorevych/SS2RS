@@ -5367,7 +5367,8 @@ fn animate_movement(
     let step = moving_anim::Step {
         speed: movement.speed,
         slow_limit,
-        stretch: puppet.stretch,
+        // The whole size: a bigger body covers more ground with one step.
+        stretch: puppet.puppet_stretch(),
         dt,
     };
     let seed = puppet.entity.to_u64();
