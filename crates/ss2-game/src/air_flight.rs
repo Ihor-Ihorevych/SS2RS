@@ -1,0 +1,165 @@
+//! How a flying character moves (roadmap T09-199): in three dimensions, at the height its
+//! behaviour wants over its foe.
+//!
+//! **What the original does** (`docs/re/behavior-mover-steering.md` 1.3 and 1.4). A mover of a character that moves in a 3-D area (a
+//! flier or a swimmer) passes its goal point through `AdjustGPAltitude`: when the behaviour has an
+//! altitude graph (`cb_pgrAltitudeMin`, averaged with `cb_pgrAltitudeMax` when there is one) and
+//! the way to the point is not straight up or down (the horizontal part of the unit vector to it
+//! is longer than 0.1), the point becomes one move-period step of travel along that way, at the
+//! graph's height (over the 3-D distance to the foe) above the foe. Straight over or under the
+//! point it is left as it is: a flier over its foe comes down at him. Without a graph the point
+//! is the mover's own: `CMCTowardsFoe` flies at the foe in three dimensions. The body then flies
+//! towards that point at its nominal speed, and the physics keeps it out of the player's body and
+//! the level.
+//!
+//! **Here** the mover's horizontal step (crate `ai`) gives the way; [`step`] turns it into a
+//! flight towards the original's goal point. The caller then keeps the body out of the players
+//! ([`crate::hull::Crowd::keep_flier_out`]): before this a flier kept the height it was placed at
+//! and walked the horizontal plane, so a mover that runs at the foe ended straight over his head
+//! or, placed low, inside him.
+//!
+//! **Stand-ins, labelled:** no acceleration or deceleration of the flight (the speed is the
+//! nominal one at once); no flight model of aircraft (a plane can hover and turn on the spot like
+//! any flier); the air-attack mover (`CMCAirAttack`, the straight passes of the flying enemies'
+//! shooting processes) is not there; the level's solid geometry does not stop a flier (as
+//! before); fliers pass through each other and the walking characters; a flier that comes down on
+//! a player slides off his head instead of the original's physics pushing it. Flying bosses are
+//! PR #1213's (T09-020b), which moves them with the same altitude rule plus acceleration.
+//!
+//! Sim-safe: no clock, no hash maps.
+
+use ss2_core::math::Vec3;
+
+/// The move period `T` of a flier's mover, seconds: its goal point is this much travel away.
+/// **Stand-in:** the air-attack movers' period (`behavior-mover-steering.md` 8) for every flier,
+/// not the band's own period graph.
+pub const MOVE_PERIOD: f32 = 0.1;
+
+/// The horizontal part of the unit vector to the goal under which the point is straight over or
+/// under the flier and is not moved (`AdjustGPAltitude`).
+const STEEP: f32 = 0.1;
+
+/// The height over its foe a behaviour wants at `distance` (3-D, metres): the minimum graph, or
+/// half way between it and the maximum graph when there is one. `None` without a minimum graph
+/// or for one that cannot be evaluated.
+#[must_use]
+pub fn wanted_height(
+    min: Option<&ss2_format_cb::Graph>,
+    max: Option<&ss2_format_cb::Graph>,
+    distance: f32,
+) -> Option<f32> {
+    let low = graph_value(min?, distance)?;
+    Some(
+        max.and_then(|g| graph_value(g, distance))
+            .map_or(low, |high| (high + low) * 0.5),
+    )
+}
+
+/// A graph's value at `x`. **Stand-in:** a step graph (`CStepUpGraph`, `CStepDownGraph`: the
+/// harpy's altitude graphs) is read as the line through its control points, which its steps
+/// follow; how many steps it has was not read.
+fn graph_value(graph: &ss2_format_cb::Graph, x: f32) -> Option<f32> {
+    match graph {
+        ss2_format_cb::Graph::Other {
+            class,
+            scale,
+            points,
+        } if (class == "CStepUpGraph" || class == "CStepDownGraph") && !points.is_empty() => {
+            ss2_format_cb::Graph::Linear {
+                x_scale: 1.0,
+                y_scale: *scale,
+                points: points.clone(),
+            }
+            .value(x)
+        }
+        other => other.value(x),
+    }
+}
+
+/// What one tick of flight is made of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flight {
+    /// Where the flier is.
+    pub from: Vec3,
+    /// The mover's step this tick in the horizontal plane (its direction is the way to go; zero
+    /// when the mover stands).
+    pub step: Vec3,
+    /// A marker or route point the flier is sent to: flown at straight, in three dimensions.
+    pub marker: Option<Vec3>,
+    /// The foe's point the mover steers by, `None` without a foe.
+    pub foe: Option<Vec3>,
+    /// The mover runs at the foe (`CMCTowardsFoe`): without an altitude its goal is the foe's
+    /// point itself.
+    pub towards_foe: bool,
+    /// The height the behaviour wants to fly at (the foe's floor plus [`wanted_height`]), `None`
+    /// when it has no altitude graph.
+    pub altitude: Option<f32>,
+    /// The nominal speed, metres per second.
+    pub speed: f32,
+    /// The tick, seconds.
+    pub dt: f32,
+}
+
+/// Where the flier is after the tick ([`Flight`]): towards the goal point of the original, by at
+/// most its speed times the tick.
+#[must_use]
+pub fn step(flight: &Flight) -> Vec3 {
+    let Flight {
+        from,
+        step,
+        marker,
+        foe,
+        towards_foe,
+        altitude,
+        speed,
+        dt,
+    } = *flight;
+    let travel = (speed * dt).max(0.0);
+    let way = Vec3::new(step.x, 0.0, step.z).try_normalize();
+    let goal = match (marker, foe) {
+        (Some(marker), _) => Some(marker),
+        (None, Some(foe)) => {
+            let to_foe = foe - from;
+            let distance = to_foe.length();
+            let flat = Vec3::new(to_foe.x, 0.0, to_foe.z).length();
+            // Straight over or under the foe the running mover's point is left alone: the foe.
+            let steep = distance > 1e-4 && flat <= STEEP * distance;
+            match (way, altitude) {
+                _ if towards_foe && steep => Some(foe),
+                (Some(_), None) if towards_foe => Some(foe),
+                (Some(way), Some(altitude)) => {
+                    // One move period along the way (the horizontal part of the unit vector to
+                    // the foe long, for a mover that runs at him), at the wanted height.
+                    let along = if towards_foe && distance > 1e-4 {
+                        flat / distance
+                    } else {
+                        1.0
+                    };
+                    let reach = speed * MOVE_PERIOD * along;
+                    Some(Vec3::new(
+                        from.x + way.x * reach,
+                        altitude,
+                        from.z + way.z * reach,
+                    ))
+                }
+                _ => None,
+            }
+        }
+        (None, None) => None,
+    };
+    let Some(goal) = goal else {
+        // Nothing to change the height for: the mover's own step at the flier's height.
+        return Vec3::new(from.x + step.x, from.y, from.z + step.z);
+    };
+    let to_goal = goal - from;
+    let distance = to_goal.length();
+    if distance <= travel || distance <= 1e-6 {
+        goal
+    } else {
+        from + to_goal * (travel / distance)
+    }
+}
+
+#[cfg(test)]
+#[path = "air_flight_tests.rs"]
+mod tests;

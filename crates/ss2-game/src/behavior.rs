@@ -163,6 +163,11 @@ pub struct CompiledBehavior {
     pub sense_range: f32,
     /// `cb_fThreatRange`: a possible foe nearer than this takes over ([`crate::foe`]).
     pub threat_range: f32,
+    /// `cb_pgrAltitudeMin`: how high over its foe a flier or swimmer wants to be, by the
+    /// distance to it.
+    pub altitude_min: Option<ss2_format_cb::Graph>,
+    /// `cb_pgrAltitudeMax`.
+    pub altitude_max: Option<ss2_format_cb::Graph>,
     /// `fad_fAutoChangeFoeChance`: the chance of changing foes after an attack.
     pub auto_change_foe_chance: f32,
     /// The behaviour-wide handler.
@@ -239,6 +244,8 @@ impl CompiledBehavior {
             active_range: cb.active_range,
             sense_range: cb.sense_range,
             threat_range: cb.threat_range,
+            altitude_min: cb.altitude_min.clone(),
+            altitude_max: cb.altitude_max.clone(),
             auto_change_foe_chance: cb.auto_change_foe_chance,
             handler,
             states,
