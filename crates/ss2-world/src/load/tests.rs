@@ -1831,9 +1831,13 @@ fn the_village_bloom_becomes_a_turned_volume_with_its_chain_numbers() {
         (v.strength, v.ramp, v.blur, v.balance, v.high_pass),
         (1.2422, 1.5, 1.0, 1.0, 0.15)
     );
-    // 0x46, 0x3c, 0x26 taken as sRGB, made linear; the alpha byte 0xff carried.
-    let lin = |b: f32| ((b / 255.0 + 0.055) / 1.055).powf(2.4);
-    for (got, want) in v.colour.iter().zip([lin(70.0), lin(60.0), lin(38.0), 1.0]) {
+    // 0x46, 0x3c, 0x26 as stored; the alpha byte 0xff carried.
+    let stored = |b: f32| b / 255.0;
+    for (got, want) in v
+        .colour
+        .iter()
+        .zip([stored(70.0), stored(60.0), stored(38.0), 1.0])
+    {
         assert!((got - want).abs() < 1e-6, "{:?}", v.colour);
     }
     // The box is 400 x 148 x 400 in the bloom's own (turned) frame, centred on its placement.

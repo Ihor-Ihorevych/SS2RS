@@ -108,6 +108,8 @@ pub struct Renderer {
     /// The bloom chain and the blooms of the next frames ([`Renderer::set_blooms`]).
     bloom: BloomGpu,
     blooms: Vec<Bloom>,
+    /// The video option scaling every bloom ([`Renderer::set_bloom_bias`]).
+    bloom_bias: f32,
     /// The share of the window the world (and bloom) are rendered at before being upscaled to it (roadmap
     /// T04-020b, [`Renderer::set_render_scale`]); the UI is always drawn at the window's own resolution. 1.0
     /// draws the world straight into the window (no offscreen target, no upscale pass).
@@ -381,6 +383,7 @@ impl Renderer {
             world,
             bloom,
             blooms: Vec::new(),
+            bloom_bias: crate::bloom::DEFAULT_BLOOM_BIAS,
             render_scale: 1.0,
             scaled_target: None,
             blit_vertices,
@@ -991,8 +994,14 @@ impl Renderer {
                 camera,
                 clear,
             );
-            self.bloom
-                .encode(&self.device, encoder, view, size, &self.blooms);
+            self.bloom.encode(
+                &self.device,
+                encoder,
+                view,
+                size,
+                &self.blooms,
+                self.bloom_bias,
+            );
         }
     }
 
@@ -1402,6 +1411,16 @@ impl Renderer {
         }
         self.blooms = blooms.to_vec();
         Ok(())
+    }
+
+    /// Scale every bloom by `bias`, the original's video option `efx_fBloomBias` (clamped to 0..=10, as the original
+    /// does; below 0.1 no bloom is drawn; the engine's default is 1, RFC 0013 amendment 18).
+    pub fn set_bloom_bias(&mut self, bias: f32) {
+        self.bloom_bias = if bias.is_finite() {
+            bias.clamp(0.0, 10.0)
+        } else {
+            crate::bloom::DEFAULT_BLOOM_BIAS
+        };
     }
 
     /// Drop every mesh, texture and batch of the world, the skinned meshes and instances, and the sky.

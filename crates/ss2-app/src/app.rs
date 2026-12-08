@@ -1415,6 +1415,10 @@ impl App {
                     match upload(renderer, playing.session.scene()) {
                         Ok(uploaded) => {
                             tracing::info!(level = %playing.name, report = ?uploaded.report, "level on the GPU");
+                            // RFC 0013 amendment 18: the bloom bias the original's options hold.
+                            if let Some(vfs) = self.levels.vfs() {
+                                renderer.set_bloom_bias(crate::level_session::bloom_bias(vfs));
+                            }
                             playing.uploaded = Some(renderer.world_generation());
                             playing.world = Some(uploaded);
                             // T09-040: a device rebuild (or the first upload) drops every mesh/texture

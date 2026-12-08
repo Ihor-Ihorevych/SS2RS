@@ -1,14 +1,16 @@
-// The bloom chain (RFC 0013 amendment 6, `docs/re/environment.md` "Bloom"): a full-screen triangle per pass.
+// The bloom chain (RFC 0013 amendments 6 and 18, `docs/re/environment.md` "Bloom"): a full-screen triangle per pass, in
+// the values the frame stores.
 
 struct Params {
     // The source texture's texel size in UV.
     texel: vec2<f32>,
-    // The two blur taps, in source texels.
-    tap_a: vec2<f32>,
-    tap_b: vec2<f32>,
-    // x: the high-pass strength in 0..=1.
-    k: vec2<f32>,
-    // rgb: the tint (the ramp colour in the tint pass, the bloom colour times the fade in the add pass).
+    // The blur pass's tap spacing in UV (the taps sit at 0, +-1.5, +-3.5 and +-5.5 times it).
+    spacing: vec2<f32>,
+    // The blur weights of the centre and the three tap pairs, times the intensity.
+    weights: vec4<f32>,
+    // x: the high-pass amount in 0..=1.
+    k: vec4<f32>,
+    // rgb: what the add pass multiplies the blurred image by.
     tint: vec4<f32>,
 };
 
@@ -30,30 +32,42 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VertexOut {
     return out;
 }
 
-// A 4x4 box around `uv` from four bilinear taps.
-fn box4(uv: vec2<f32>) -> vec3<f32> {
-    let t = p.texel;
-    return (textureSample(src, src_sampler, uv + t * vec2<f32>(-1.0, -1.0)).rgb
-        + textureSample(src, src_sampler, uv + t * vec2<f32>(1.0, -1.0)).rgb
-        + textureSample(src, src_sampler, uv + t * vec2<f32>(-1.0, 1.0)).rgb
-        + textureSample(src, src_sampler, uv + t * vec2<f32>(1.0, 1.0)).rgb) * 0.25;
-}
-
-// A quarter-size step: the box filter, drawn twice at the two blur taps and averaged.
+// A quarter-size step: the 4x4 texels around `uv`, averaged from four bilinear taps.
 @fragment
 fn fs_down(f: VertexOut) -> @location(0) vec4<f32> {
-    let a = box4(f.uv + p.tap_a * p.texel);
-    let b = box4(f.uv + p.tap_b * p.texel);
-    return vec4<f32>((a + b) * 0.5, 1.0);
+    let t = p.texel;
+    let c = (textureSample(src, src_sampler, f.uv + t * vec2<f32>(-1.0, -1.0)).rgb
+        + textureSample(src, src_sampler, f.uv + t * vec2<f32>(1.0, -1.0)).rgb
+        + textureSample(src, src_sampler, f.uv + t * vec2<f32>(-1.0, 1.0)).rgb
+        + textureSample(src, src_sampler, f.uv + t * vec2<f32>(1.0, 1.0)).rgb) * 0.25;
+    return vec4<f32>(c, 1.0);
 }
 
-// The high-pass (only what is brighter than 1 - k survives, stretched back to 0..1) and the ramp tint.
+// The contrast pass: the texel times a curve of its weighted brightness x, 2x^2 - x^3 blended towards x^8 by k.
 @fragment
-fn fs_tint(f: VertexOut) -> @location(0) vec4<f32> {
+fn fs_high(f: VertexOut) -> @location(0) vec4<f32> {
     let c = textureSample(src, src_sampler, f.uv).rgb;
-    let k = max(p.k.x, 1e-3);
-    let bright = max(c - vec3<f32>(1.0 - k), vec3<f32>(0.0)) / k;
-    return vec4<f32>(bright * p.tint.rgb, 1.0);
+    let x = dot(c, vec3<f32>(0.35, 0.5, 0.25));
+    let x2 = x * x;
+    let soft = 2.0 * x2 - x2 * x;
+    let x4 = x2 * x2;
+    let hard = x4 * x4;
+    let y = clamp(soft + (hard - soft) * p.k.x, 0.0, 1.0);
+    return vec4<f32>(clamp(c * y, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+
+// One axis of the blur: the centre and three tap pairs, weighted; the original's 8-bit canvases cap it at 1.
+@fragment
+fn fs_blur(f: VertexOut) -> @location(0) vec4<f32> {
+    let d = p.spacing;
+    var c = textureSample(src, src_sampler, f.uv).rgb * p.weights.x;
+    c += (textureSample(src, src_sampler, f.uv + d * 1.5).rgb
+        + textureSample(src, src_sampler, f.uv - d * 1.5).rgb) * p.weights.y;
+    c += (textureSample(src, src_sampler, f.uv + d * 3.5).rgb
+        + textureSample(src, src_sampler, f.uv - d * 3.5).rgb) * p.weights.z;
+    c += (textureSample(src, src_sampler, f.uv + d * 5.5).rgb
+        + textureSample(src, src_sampler, f.uv - d * 5.5).rgb) * p.weights.w;
+    return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 
 // Added onto the frame (the pipeline blends One + One on colour only).

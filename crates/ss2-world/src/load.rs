@@ -1119,12 +1119,8 @@ fn bloom_volume(b: &Bloom, skipped: &mut Vec<String>) -> Option<BloomVolume> {
         min: centre - b.size / 2.0,
         max: centre + b.size / 2.0,
         rotation,
-        colour: [
-            sky::srgb_to_linear(channel(16)),
-            sky::srgb_to_linear(channel(8)),
-            sky::srgb_to_linear(channel(0)),
-            channel(24),
-        ],
+        // As stored: the bloom chain works in the frame's stored values (RFC 0013 amendment 18).
+        colour: [channel(16), channel(8), channel(0), channel(24)],
         fade_margin: b.fade.max(0.0).max(HazeVolume::MIN_FADE_MARGIN),
         strength: b.strength.clamp(0.0, 2.0),
         blur: b.blur.clamp(0.0, 8.0),

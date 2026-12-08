@@ -312,6 +312,28 @@ const WATER_RIPPLE: f32 = 0.02;
 /// # Errors
 /// When a mesh cannot be uploaded or the batches are refused (the scene was validated by the loader, so this means a
 /// GPU problem).
+/// Where the original keeps its options (the install's own `Sam2.ini`).
+const OPTIONS_FILE: &str = "Content/SeriousSam2/Sam2.ini";
+
+/// The bloom bias the original runs with: `efx_fBloomBias` in the install's options file (RFC 0013 amendment 18; the
+/// menu writes 0, 0.8, 1, 1.1 or 1.2 there), or the engine's default 1 when it is missing or unreadable.
+pub(crate) fn bloom_bias(vfs: &dyn Vfs) -> f32 {
+    ss2_vfs::VfsPath::new(OPTIONS_FILE)
+        .ok()
+        .and_then(|path| vfs.read(&path).ok())
+        .and_then(|bytes| option_value(&String::from_utf8_lossy(&bytes), "efx_fBloomBias"))
+        .filter(|v| v.is_finite())
+        .unwrap_or(ss2_render::DEFAULT_BLOOM_BIAS)
+}
+
+/// The number set for `name` in an options file of `name = value;` lines (the last one wins).
+fn option_value(text: &str, name: &str) -> Option<f32> {
+    text.lines().rev().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == name).then(|| value.trim().trim_end_matches(';').trim().parse().ok())?
+    })
+}
+
 pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<WorldUpload, String> {
     renderer.clear_world();
     let mut report = UploadReport::default();
@@ -1181,6 +1203,7 @@ pub(crate) fn take_level_screenshot(
     renderer.set_fog(fog).map_err(|e| e.to_string())?;
     let blooms = scene.blooms_at(camera.position);
     renderer.set_blooms(&blooms).map_err(|e| e.to_string())?;
+    renderer.set_bloom_bias(bloom_bias(game.vfs()));
     // T04-049: the player's view-model weapon, the same fixed default the interactive app starts a level with.
     let weapon = view
         .hud
@@ -1287,6 +1310,21 @@ mod tests {
     use super::*;
     use ss2_render::RenderError;
     use ss2_vfs::MemoryVfs;
+
+    /// The bloom bias comes from the original's own options file, else the engine's default.
+    #[test]
+    fn the_bloom_bias_is_the_original_s_option() {
+        let mut vfs = MemoryVfs::new();
+        assert_eq!(bloom_bias(&vfs), ss2_render::DEFAULT_BLOOM_BIAS);
+        let ini = "[ProcRender]\r\nefx_fBloomBias = 1.2;\r\nefx_fParticleBias = 2;\r\n";
+        vfs.insert(OPTIONS_FILE, ini.as_bytes().to_vec()).unwrap();
+        assert_eq!(bloom_bias(&vfs), 1.2);
+        assert_eq!(option_value("a = 1;\nb=x;\n", "b"), None);
+        assert_eq!(
+            option_value("efx_fBloomBias=0;", "efx_fBloomBias"),
+            Some(0.0)
+        );
+    }
 
     /// The glass stand-in is see-through, not a cutout that drops it altogether.
     #[test]

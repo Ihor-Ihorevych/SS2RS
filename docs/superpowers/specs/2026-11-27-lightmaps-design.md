@@ -68,5 +68,11 @@ images kept locally, never committed):
   light seams (the T07-035 experiment).
 - **Brightness:** x1 (the lightmap sampled as sRGB, multiplied once). It reads natural next to the sky; a display
   space x2 overbright is blown out in the city. The factor stays x1 until T01-408 finds the original's.
+- **Brightness, revised (T04-068, 2026-12-08): x2 in stored values.** The shade programs double every shade texture,
+  and a lightmap is one; its neutral grey (127) is then full light. A frame of the original at the `1_1_jungle` start,
+  next to ours, settles it: the lightmapped stones measured 41 (x1) against the original's 77, and 76 at x2; the
+  hut, the totem and the cliff match too. The terrain already doubled its lightmap (T04-065) and matched. The
+  earlier x2 trial was judged by eye without the original next to it, on a target that was not yet working in
+  stored values. RFC 0013 amendment 18.
 - 87.8 % of lit placements draw their lightmap (T07-035); the rest stay flat-lit until the stream choice learns the
   cases with no or several candidate streams.

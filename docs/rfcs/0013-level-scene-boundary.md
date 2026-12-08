@@ -301,7 +301,8 @@ renderer can draw the original's bloom:
   repeated quarter-size downscale with the two-tap blur (offsets of 1.5 texels scaled by `blur`, split by
   `balance`) until both sides are at most 128; one high-pass pass (`high_pass * sqrt(intensity)`, at most 1); one
   pass tinting by the fixed three-colour ramp at `ramp`; an additive composite of `colour` (RGB times `fade`, at
-  most 1; alpha not faded) onto the frame.
+  most 1; alpha not faded) onto the frame. *(The chain's formulas and the colour's encoding are corrected by
+  amendment 18.)*
 
 ### Amendment 7: skinned meshes (T04-006)
 
@@ -630,7 +631,30 @@ full-bright orange nozzle as a grey logo, its plasma panels dull and its lightni
 The new members are additions; every `MaterialData` literal gains `shade: None`, every `WorldBatch` and
 `SkinnedDraw` literal `shade: None`.
 
-## Alternatives considered
+### Amendment 18: the original's bloom and lightmap brightness (T04-068)
+
+The jungle start was duller than the original: clouds grey instead of white, lightmapped stones, huts and cliffs half
+as bright, and no glow. Reading `efxBloom` with the shipped `BloomEffect` programs end to end (`docs/re/environment.md`,
+"What `efxBloom` computes") corrected amendment 6's chain; the shade programs' doubling and a frame of the original
+corrected the lightmap factor.
+
+- `Bloom::colour` (and `BloomVolume::colour`) is the stored colour (`0xAARRGGBB` bytes / 255), not linear: the chain
+  works in the frame's stored values. On an sRGB target the renderer reads and writes the bloom's scene texture through
+  a view without the sRGB decoding.
+- `Renderer::set_bloom_bias(f32)` sets the video option `efx_fBloomBias` (clamped to 0..=10; below 0.1 no bloom), and
+  `ss2_render::DEFAULT_BLOOM_BIAS` is the engine's default, 1. The app reads the value from the install's own
+  `Content/SeriousSam2/Sam2.ini` (`[ProcRender]`; the menu writes 0, 0.8, 1, 1.1 or 1.2 there), else 1.
+- The chain per bloom, replacing amendment 6's: `intensity = clamp(fade * strength * bias, 0, 2)` (skipped below 0.01);
+  quarter-size steps from the frame's size, a side never below 128, until both are 128, each a 4x4 average; a contrast
+  pass `texel * clamp(f0 + (x^8 - f0) * k, 0, 1)` with `x = 0.35 r + 0.5 g + 0.25 b`, `f0 = 2x^2 - x^3` and
+  `k = min(high_pass / sqrt(bias), 1)`; a horizontal then a vertical blur with the centre and taps at 1.5, 3.5 and 5.5
+  times `blur / 128` (`balance` below 1 narrows the horizontal spacing, above 1 the vertical one), weighted by the
+  fixed table at `ramp` (it is the blur's width, not a tint) times the intensity, each pass capped at 1; then added to
+  the frame times `2 * min(colour.rgb * sqrt(bias), 1) * colour.a`. The fade no longer scales the colour.
+- A lightmap is doubled in stored values (its grey 127 is full light), on static and skinned draws and on full-bright
+  shade surfaces alike, as the terrain already did (amendment 15). This replaces T03-039b's x1.
+- Not changed: models without a lightmap keep the flat light (the original lights them from the level's lights), and
+  the view model is still drawn after the bloom.
 
 - **Feed the RFC 0002 `RenderWorld` contract directly.** It refers to models by `ModelId` through a resource
   registry that has no implementation behind it; building that first (T04-026) is more work than the MVP

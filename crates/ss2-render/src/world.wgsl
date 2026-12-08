@@ -166,8 +166,17 @@ fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
     let shade = select(lit, 1.0, material.params.y > 0.5);
     // Sampled for every fragment (uniform control flow); used only when the material is lightmapped.
     let baked = textureSample(lightmap_texture, lightmap_sampler, f.lightmap_uv).rgb;
-    let light = select(vec3<f32>(shade), baked, material.params.z > 0.5);
-    var colour = texel.rgb * light;
+    let lightmapped = material.params.z > 0.5;
+    // The game draws a lightmap as one more shade texture, so it is doubled in stored values: its neutral grey
+    // (127) is full light (RFC 0013 amendment 18).
+    let light = select(stored(vec3<f32>(shade)), 2.0 * stored(baked), lightmapped);
+    var colour = texel.rgb * shade;
+    if lightmapped {
+        colour = min(stored(texel.rgb) * light, vec3<f32>(1.0));
+        if material.look.z > 0.5 {
+            colour = pow(colour, vec3<f32>(2.2));
+        }
+    }
     if shaded {
         // The game's shade program in stored values: twice the colour, twice each shade, the add texture on top,
         // the light unless full bright, capped at 1 (RFC 0013 amendment 17).
@@ -182,8 +191,9 @@ fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
         if count > 2.5 {
             c = c * 2.0 * stored(textureSample(shade_3, tiled, tile(f.uv, material.shade_uv[2])).rgb);
         }
-        if material.look.x < 0.5 {
-            c = c * stored(light);
+        // A lightmap is drawn even on a full-bright surface (the game bakes it into a shade slot).
+        if material.look.x < 0.5 || lightmapped {
+            c = c * light;
         }
         if material.add_colour.w > 0.5 {
             let added = stored(textureSample(add_texture, tiled, tile(f.uv, material.add_uv)).rgb);

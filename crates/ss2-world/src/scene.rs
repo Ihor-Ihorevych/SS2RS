@@ -595,7 +595,7 @@ pub struct BloomVolume {
     pub max: Vec3,
     /// How the volume's frame is turned about the world origin.
     pub rotation: Quat,
-    /// Linear RGBA added at the end of the chain (renderable `.3`).
+    /// RGBA as stored (sRGB-encoded, 0 to 1) that the chain's result is multiplied by (renderable `.3`).
     pub colour: [f32; 4],
     /// The edge fade distance (`.2`), at least [`HazeVolume::MIN_FADE_MARGIN`].
     pub fade_margin: f32,
