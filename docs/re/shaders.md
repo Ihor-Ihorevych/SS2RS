@@ -81,6 +81,175 @@ Examples of the family notes: the bump families need **tangents** (`v2` with bin
 
 **What a reimplementation needs from this spec**: for each family, the list of inputs, the lighting model (SH ambient, optional directional/specular), the texture combination rules the variant names describe, the fog and distance-fade formulas, and the effect-specific maths (water waves, billboard rotation, bloom kernels). The programs themselves are the authoritative statement of those formulas; T05-001 (a parser of this assembly) and T05 tasks may read them. This spec deliberately stops at the structure so that no program text is copied into the repository.
 
+### Confirmed class selection (T05-005)
+
+The shader module registers the material classes at startup. A material config names the
+shader class and supplies its arguments. The registered class prepares vertex and pixel
+program combinations at initialization and selects among them at draw time using the resolved
+arguments and available streams. The original loader searches the program text for a
+class-supplied label including its colon, extracts through the following `END` marker and
+removes the label line before using the body. The library index uses structural labels and
+tracks comments, so it can represent an unused empty entry without borrowing the next body. The steps below come from the local `decomp.zip` export of
+`Shaders.dll`, checked against the installed DLL when the export did not show a
+concatenation operand. The checked binary SHA-256 is
+`de7652d61f5af2ec8b218b902d09820b3ef76c1d796f23d66a31ea35374fd642`.
+
+**Shade (class 1000).** The vertex header is `ShadeShader_VP_CalcLight` when the draw has a
+normal channel and `full bright` is false. Otherwise it is `ShadeShader_VP_FullBright`.
+Append `ShadeShader_VP_ColorMap` if the color-map identifier resolves to a vertex-color
+channel, then always append `ShadeShader_VP_Output`. Count the available additional textures
+in slots 1–3 (argument groups `.20`, `.30`, `.40`). Append the corresponding
+`ShadeShader_VP_1Shade`, `ShadeShader_VP_2Shades`, or `ShadeShader_VP_3Shades` for counts
+1–3. At count 0 there is no extra UV fragment. A missing base texture is bound as gray and
+has no effect on the count.
+
+| Additional textures | Pixel label suffix, illumination alpha zero | Pixel label suffix, other illumination alpha |
+|---:|---|---|
+| 0 | `base` | `base` |
+| 1 | `1shade` | `1add` |
+| 2 | `2shades` | `1shade1add` |
+| 3 | `3shades` | `2shades1add` |
+
+These are the suffixes of `ShadeShader_PP_`. The alpha comes from the `illumination` color
+(shade argument `.6`). For example, shade slots 1 and 3 assigned, full bright, a resolved
+color map, and nonzero illumination alpha produce `FullBright` → `ColorMap` → `Output`
+→ `2Shades` on the vertex side and `ShadeShader_PP_1shade1add` on the pixel side.
+
+**Specular (class 1010).** A draw that passes the specular enable and fade gates uses the
+pair chosen at initialization. On a pixel-shader 2.0-capable device append
+`SpecularShader_VP_sendSpec` to `SpecularShader_VP_main` and use
+`SpecularShader_PP2_glos`. Below that tier append `SpecularShader_VP_calcSpec` and use
+`SpecularShader_PP_glos`. The specular material changes the constants, textures, and UV
+bindings on this path. It uses the same vertex and pixel program pair within a tier.
+
+**Refraction (class 1025).** The header is `RefractionShader_VP_main`. The flat draw appends
+`RefractionShader_VP_pixProjMap` and uses `RefractionShader_PP_flat` on either tier.
+The bump draw needs a bump texture, a valid bump UV identifier, and absolute ripple strength
+after the size fade and 0.1 scale of at least 0.001. On a pixel-shader 2.0-capable device
+it appends `RefractionShader_VP_pixProjMap` and uses `RefractionShader_PP20_bump`; below
+that tier it appends `RefractionShader_VP_vexProjMap` and uses `RefractionShader_PP11_bump`.
+See `mtr.md`, "Refraction", for the rectangle-size and material gates.
+
+**PolyBump (class 1050).** The vertex header is `PolyBumpShader_VP_bump`. The class enables
+the specular variant when the RGB product of the material's specular color and the
+draw's average light is nonzero. Below pixel-shader 2.0, that variant appends
+`PolyBumpShader_VP_spec2` and selects `PolyBumpShader_PP_bumpSpec`; the base variant
+uses `PolyBumpShader_PP_bumpOnly`. At 2.0 or above, specular appends
+`PolyBumpShader_VP_spec5`. Offset mapping requires the 2.0 tier, the global offset-mapping
+switch enabled, a height texture, and a positive product of the clamped bump strength
+and height bias. It appends `PolyBumpShader_VP_viewOut` after the optional specular
+fragment. The four 2.0 pixel suffixes are `bumpOnly`, `bumpSpec`, `offsetBump`, and
+`offsetSpec`, all under `PolyBumpShader_PP2_`.
+
+**Water (class 1070).** Start with `WaterShader_VP_header`. Append
+`WaterShader_VP_wavy` when the clamped wave strength is positive and any clamped
+wave height is nonzero; append `WaterShader_VP_flat` otherwise. Then append
+`WaterShader_VP_mainCalc`. A bump texture, a valid bump UV identifier and positive
+ripple bias enable the bumped pixel variant. Below pixel-shader 2.0, that variant uses
+`WaterShader_VP_vexProjMap` and `WaterShader_PP11_bump`. At 2.0 and above, it uses
+`WaterShader_VP_pixProjMap` and `WaterShader_PP20_bump`. A draw without a valid bump
+variant uses `WaterShader_VP_pixProjMap` and `WaterShader_PP_flat` on both tiers.
+A wavy vertex program can pair with a flat pixel program.
+
+**Blend layers (class 1030).** The vertex order is `BlendLayersShader_VP_header`, then
+`CalcLight` or `FullBright`, optional `ColorMap`, `Output`, optional `3rdTex` and
+optional `4thTex` (all under `BlendLayersShader_VP_`). The lighting and color-stream
+checks are the same as in shade. The last two blocks follow the presence of slots 3 and 4.
+
+The first two texture slots must exist. A mask in slot 2 needs a following slot 3
+texture, and a mask in slot 3 needs a slot 4 texture. These are the pixel selection
+key rules. Mask and mask-as-shade are the first and second BOOL after each texture
+slot's UV identifier, respectively.
+
+| Contribution to the key (OR together) | Condition |
+|---:|---|
+| 1 | Slot 1 is not a mask |
+| 2 | The mask and mask-as-shade flags are both set on slot 1 or both set on slot 2 |
+| 4 | Slot 3 has a texture and neither slot 2 nor slot 3 is a mask |
+| 8 | Slot 4 has a texture and slot 3 is not a mask |
+| 16 or 32 | Slot 3 has a texture and is a mask. Use 32 if its mask-as-shade flag is set, otherwise 16 |
+
+In key order `1, 3, 9, 11, 0, 2, 4, 6, 14, 16, 18, 34`, the pixel suffixes are
+`L0_M1_L1`, `L0_M1S_L1`, `L0_M1_L1_S`, `L0_M1S_L1_S`,
+`M1_L1`, `M1S_L1`, `M1_L1_S`, `M1S_L1_S`, `M1S_L1_S_S`,
+`M1_L1_M2_L2`, `M1S_L1_M2_L2`, and `M1S_L1_M2S_L2`, all under
+`BlendLayersShader_PP_`. Unlisted keys take the engine's error-draw path.
+The key order was verified from the installed module's initialized constants.
+
+**Reflection (class 1020).** The vertex program starts with `calcLight` or
+`fullBright` (common full-bright flag), then `trans`, all under `ReflectionShader_VP_`.
+The class treats the draw as flat when flat reflections are forced, the cube texture is
+missing, or fast flat reflections are enabled and there is no effective bump. Effective
+bump needs a bump map, a valid bump UV identifier, and positive bump strength. The shade
+test requires a shade texture, a valid shade UV identifier, and positive shade strength.
+
+| Draw | Vertex suffixes after `trans` |
+|---|---|
+| Flat | `reflFlat`, followed by `shade1` for a shaded draw |
+| Cube, effective bump | `reflBump`, `reflMatrix`, `texcBump11` below 2.0 or `texcBump2` from 2.0 |
+| Cube, no effective bump | `reflNoBump`, `reflMatrix`, `texcBump11` below 2.0 or `texcBump2` from 2.0 |
+
+On 2.0 and above, append `shade5` to shaded cube draws. The pixel dispatch starts with
+key 0 for flat or 2 for cube, plus 1 if shaded. At 2.0 and above, add 2 if offset mapping
+is enabled, the height texture is present, and bump strength times the clamped height
+coefficient is positive. Keys 0 through 5 resolve, in order, to
+`ReflectionShader_PP_flat`, `ReflectionShader_PP_flatShade`,
+`ReflectionShader_PP2_bump`, `ReflectionShader_PP2_bumpShade`,
+`ReflectionShader_PP2_offset`, and `ReflectionShader_PP2_offsetShade`. The vertex
+choice remains independent of that offset increment.
+
+Below 2.0, a cube's first pass uses `ReflectionShader_PP11_bump` whether shaded or not.
+A shaded cube adds a second pass that disables depth writes and uses
+`ReflectionShader_PP11_shadeOnly` with vertex fragments `fullBright`, `trans`,
+`bumpMap`, and `shade1`. Flat draws use the same `flat` and `flatShade` pixel
+labels on either tier.
+
+**Terrain (class 1040).** Layer count starts at two. It adds the contiguous textures
+starting in slot 3, stopping at the first missing texture through slot 5. The shade count
+is the number of available shade textures. A single shade in the second slot is passed
+as the only shade. The tier selects the pass list below. Entries are ordered pixel label
+suffixes under `TerrainShader_PP`; they describe the count in each pass rather than the
+total across the terrain draw.
+
+| Layers | Shades | 1.1 tier | 1.4 tier | 2.0 tier |
+|---:|---:|---|---|---|
+| 2 | 0 | `11_2lyr` | `11_2lyr` | `11_2lyr` |
+| 2 | 1 | `11_2lyr1shd` | `11_2lyr1shd` | `11_2lyr1shd` |
+| 2 | 2 | `11_2lyr`, `11_2shd` | `14_2lyr2shd` | `14_2lyr2shd` |
+| 3 | 0 | `11_3lyr` | `11_3lyr` | `11_3lyr` |
+| 3 | 1 | `11_3lyr`, `11_1shd` | `14_3lyr1shd` | `14_3lyr1shd` |
+| 3 | 2 | `11_3lyr`, `11_2shd` | `14_3lyr2shd` | `14_3lyr2shd` |
+| 4 | 0 | `11_3lyr`, `11_1lyr2` | `14_4lyr` | `14_4lyr` |
+| 4 | 1 | `11_3lyr`, `11_1lyr2`, `11_1shd` | `14_4lyr1shd` | `14_4lyr1shd` |
+| 4 | 2 | `11_3lyr`, `11_1lyr2`, `11_2shd` | `14_4lyr`, `11_2shd` | `20_4lyr2shd` |
+| 5 | 0 | `11_3lyr`, `11_2lyr2` | `14_5lyr` | `14_5lyr` |
+| 5 | 1 | `11_3lyr`, `11_2lyr2`, `11_1shd` | `14_5lyr`, `11_1shd` | `20_5lyr1shd` |
+| 5 | 2 | `11_3lyr`, `11_2lyr2`, `11_2shd` | `14_5lyr`, `11_2shd` | `20_5lyr2shd` |
+
+For each selected pass, start its vertex program at `TerrainShader_VP_base` and append
+the first N consecutive fragments from `TerrainShader_VP_inOut1` through `TerrainShader_VP_inOut7`. The draw
+helpers select N as follows.
+
+| N | Pixel suffixes |
+|---:|---|
+| 0 | `11_1shd` |
+| 1 | `11_2shd`, `11_1lyr2` |
+| 2 | `11_2lyr`, `11_2lyr2` |
+| 3 | `11_2lyr1shd`, `11_3lyr` |
+| 4 | `14_2lyr2shd`, `14_3lyr1shd`, `14_4lyr` |
+| 5 | `14_3lyr2shd`, `14_4lyr1shd`, `14_5lyr` |
+| 6 | `20_4lyr2shd`, `20_5lyr1shd` |
+| 7 | `20_5lyr2shd` |
+
+The pass order and vertex/pixel pairs were checked against the installed module's
+dispatch tables. A 2.0 terrain draw therefore still uses a lower-tier program if it
+already covers the resolved texture combination.
+
+The Direct3D backend encodes pixel program version as ten times the major version plus
+the minor version. The shader query can cap the effective version. The relevant tiers
+for these classes are 11 for 1.1 and 20 for 2.0. Terrain additionally registers its
+1.4 entries at version 14, retaining its lower-tier entries.
+
 ## Reader invariants
 
 1. Labels are unique and the file ends after the last program's `END`; accept the one empty stub.
@@ -92,7 +261,7 @@ Examples of the family notes: the bump families need **tangents** (`v2` with bin
 
 ## Open questions
 
-1. The exact rule for combining fragments (order, which are optional) and the mapping from material arguments to program names for each class: needs the class code (`Shaders.dll`; T01-059 with this task's successors).
+1. The runtime program selection for the billboard and bloom effects, outside the material classes covered above.
 2. What the `CT` prefix does, and the exact semantics of `col`, `txp` and `expp`.
 3. The register map of the pixel programs for the families whose pixel note is short (shade, blend: partly documented). **A pattern noted but not reconciled** (T01-408, `wld-lighting.md` "Baked lightmaps"): across the shade family's "full bright, N shade textures" pixel programs, each additional shade texture scales the overall output twice as hard as one fewer (identical on the Direct3D and OpenGL code paths, which reach it through different instruction sequences); net of that, each shade texture itself is combined with the base texture by a plain, unscaled multiply. Read naively this looks like a ×2 "overbright" brightness factor for a lightmapped draw, but a direct real-game visual comparison (T03-039b) found ×1, not ×2, matches the retail game, and T01-408 could not reconcile the two — treat the pixel-program pattern as an open question, not an answer. The full per-input register role (which input is the lightmap versus a detail or bump-adjacent "shade" texture in each family) also stays open.
 4. Which pixel generation the shipped PC game selected on which hardware (the loader), and how the 1.x programs differ visually from the 2.0 ones (quality tiers).
