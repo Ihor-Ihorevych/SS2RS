@@ -1,5 +1,5 @@
-//! The in-game HUD (roadmap T10-003): health, armour, the ammunition of the weapon in hand, lives and score, the
-//! crosshair, the damage edges, the weapon list ([`weapons`]), the lines scripts make people say and the
+//! The in-game HUD (roadmap T10-003): health, armour, the ammunition of the weapon in hand, the hand grenades,
+//! lives and score, the crosshair, the damage edges, the weapon list ([`weapons`]), the lines scripts make people say and the
 //! "picked up" line.
 //!
 //! **Where the layout comes from.** `docs/re/hud-classes.md`, `hud-classes-params.md` and `hud-classes-simple.md`
@@ -128,6 +128,14 @@ const LIVES: SimpleCfg = SimpleCfg {
     bar: None,
 };
 
+/// `SBombsSimpleHudElementParams`: the number of hand grenades, **right** aligned at its offset.
+const BOMBS: SimpleCfg = SimpleCfg {
+    pos: (450.0, 420.0),
+    text: (34.85, 23.87, 4.0),
+    icon: (0.0, 0.0, 0.225),
+    bar: None,
+};
+
 /// `SRightAmmoHudElementParams` (`SAmmoHudElementParams` members): the icon sits 40 units left of and 20 above the
 /// position with a stretch of 0.2, the text at the position, **right** aligned (`ahep_haHorizontalAlign` 2).
 const AMMO_POS: (f32, f32) = (610.0, 445.0);
@@ -140,13 +148,14 @@ const POINTS_POS: (f32, f32) = (320.0, 32.0);
 
 /// The positions this module draws its elements at, by the data class of the entry in `Databases/HudParams.rsc`
 /// (so a test with the install can compare them with the file).
-pub fn element_positions() -> [(&'static str, (f32, f32)); 7] {
+pub fn element_positions() -> [(&'static str, (f32, f32)); 8] {
     [
         ("SHorizontalWeaponsListHudElementParams", weapons::POSITION),
         ("SHealthSimpleHudElementParams", HEALTH.pos),
         ("SArmorSimpleHudElementParams", ARMOR.pos),
         ("SLivesSimpleHudElementParams", LIVES.pos),
         ("SPointsSimpleHudElementParams", POINTS_POS),
+        ("SBombsSimpleHudElementParams", BOMBS.pos),
         ("SRightAmmoHudElementParams", AMMO_POS),
         ("SLeftAmmoHudElementParams", LEFT_AMMO_POS),
     ]
@@ -192,6 +201,8 @@ pub struct HudState {
     pub ammo: Option<AmmoShown>,
     /// The left hand's ammunition, when it holds a weapon with another kind than the right's.
     pub left_ammo: Option<AmmoShown>,
+    /// The hand grenades carried; the element is shown only while there is one, and not in a ride.
+    pub grenades: Option<u32>,
     /// The lives left; `None` in a mode without lives (the element is not shown).
     pub lives: Option<u32>,
     /// The score; `None` shows no score.
@@ -212,6 +223,7 @@ impl Default for HudState {
             max_armor: 200.0,
             ammo: None,
             left_ammo: None,
+            grenades: None,
             lives: None,
             score: None,
             crosshair: None,
@@ -231,13 +243,14 @@ pub struct HudResources<'a> {
 }
 
 /// The number of values whose change shakes their text.
-const SHAKING: usize = 5;
+const SHAKING: usize = 6;
 /// Indexes into the shake table.
 const S_HEALTH: usize = 0;
 const S_ARMOR: usize = 1;
 const S_AMMO: usize = 2;
 const S_LIVES: usize = 3;
 const S_SCORE: usize = 4;
+const S_BOMBS: usize = 5;
 
 /// The HUD's own state: the shakes of changing numbers, the damage flashes and the message lines.
 #[derive(Clone, Debug, PartialEq)]
@@ -292,6 +305,7 @@ impl Hud {
             state.ammo.and_then(|a| a.count).map(i64::from),
             state.lives.map(i64::from),
             state.score,
+            state.grenades.map(i64::from),
         ];
         for ((last, since), now) in self.last.iter_mut().zip(&mut self.since).zip(now) {
             *since = (*since + dt).min(SHAKE_END);
@@ -383,6 +397,18 @@ impl Hud {
         }
         if let Some(ammo) = state.left_ammo {
             self.ammo(&m, res, out, ammo, LEFT_AMMO_POS);
+        }
+        if let Some(count) = state.grenades.filter(|&n| n > 0) {
+            // The icon is a simple element's; its number is right aligned, so drawn here.
+            let image = Some(HudImage::Grenade);
+            self.simple(&m, res, out, &BOMBS, S_BOMBS, image, 0.0, 0.0, None);
+            let (sx, sy) = self.shake(S_BOMBS, BOMBS.text.2);
+            let at = m.point(
+                BOMBS.pos.0 + BOMBS.text.0 + sx,
+                BOMBS.pos.1 + BOMBS.text.1 + sy,
+            );
+            let (n, scale) = (i64::from(count), NUMBER_SCALE);
+            number_text(&m, res, out, n, at, HAlign::Right, scale, WHITE);
         }
         if let Some(list) = &state.weapons {
             weapons::draw(&m, res, out, list);
