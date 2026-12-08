@@ -34,7 +34,10 @@ fn the_water_of_the_retail_worlds_is_read() {
         let fluids: Vec<_> = world.fluids().collect();
         read += fluids.len();
         for (_, fluid, placement) in &fluids {
-            assert!(fluid.density > 0.0 && fluid.max.cmpgt(fluid.min).all(), "{fluid:?}");
+            assert!(
+                fluid.density > 0.0 && fluid.max.cmpgt(fluid.min).all(),
+                "{fluid:?}"
+            );
             // Over the middle of the box, the column is the box.
             let middle = placement.transform_point3((fluid.min + fluid.max) / 2.0);
             let column = fluid.column_at(*placement, middle).unwrap();
@@ -90,7 +93,8 @@ fn swim(
     let mut closest = f32::MAX;
     for _ in 0..(40.0 / DT) as usize {
         if let Some(g) = goal {
-            closest = closest.min(Vec2::new(g.x - walker.position.x, g.z - walker.position.z).length());
+            closest =
+                closest.min(Vec2::new(g.x - walker.position.x, g.z - walker.position.z).length());
         }
         let yaw = goal.map_or(yaw, |g| {
             let to = g - walker.position;
@@ -171,7 +175,14 @@ fn a_swimmer_dropped_anywhere_in_the_first_levels_water_gets_out() {
             for &start in &starts {
                 let mut out = false;
                 for d in 0..8 {
-                    match swim(&world, &physics, gravity, start, d as f32 * 0.785_398_2, None) {
+                    match swim(
+                        &world,
+                        &physics,
+                        gravity,
+                        start,
+                        d as f32 * std::f32::consts::FRAC_PI_4,
+                        None,
+                    ) {
                         Swim::Out(at) => {
                             shores.push(at);
                             out = true;

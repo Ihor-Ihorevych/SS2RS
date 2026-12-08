@@ -848,10 +848,9 @@ impl PlaySession {
                 };
                 self.camera.update(0.0, &look);
                 // T07-018: the water over the feet, and the keys that swim up and down in it.
-                let fluid = self.gameplay.fluid_at(
-                    self.walker.position,
-                    crate::player_hull::PLAYER_HULL_HEIGHT,
-                );
+                let fluid = self
+                    .gameplay
+                    .fluid_at(self.walker.position, crate::player_hull::PLAYER_HULL_HEIGHT);
                 let walk = WalkInput {
                     pitch: self.camera.pitch(),
                     rise: f32::from(u8::from(input.jump)) - f32::from(u8::from(input.crouch)),

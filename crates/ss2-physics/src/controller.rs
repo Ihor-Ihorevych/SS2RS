@@ -101,7 +101,7 @@ pub const POSE_HOLD: f32 = 0.5;
 /// The least time between two jumps out of the water (and since a jump on land), seconds.
 pub const SWIM_JUMP_GAP: f32 = 1.0;
 /// Swimming, the look's pitch moves the body only once it is lower than this, radians (-30°).
-pub const SWIM_FLAT_PITCH: f32 = -0.523_598_8;
+pub const SWIM_FLAT_PITCH: f32 = -std::f32::consts::FRAC_PI_6;
 /// The least upward wish that is a jump out of the water.
 const UP_WISH: f32 = 0.01;
 /// The body's density in the swimming pose: the buoyancy multiplier's 500 (of the 1200 the
@@ -793,14 +793,17 @@ impl Walker {
             dir.y = 0.0;
         }
 
-        let power_up_speed = if input.speed_multiplier.is_finite() && input.speed_multiplier > 0.0
-        {
+        let power_up_speed = if input.speed_multiplier.is_finite() && input.speed_multiplier > 0.0 {
             input.speed_multiplier
         } else {
             1.0
         };
         let target = dir * cfg.swim_speed * power_up_speed;
-        let rate = if wishes { cfg.swim_accel } else { cfg.swim_decel } * h;
+        let rate = if wishes {
+            cfg.swim_accel
+        } else {
+            cfg.swim_decel
+        } * h;
         // Buoyancy against gravity, by the pose's body density.
         let g = gravity.length();
         let body = if dive {
@@ -840,10 +843,7 @@ impl Walker {
         let start = self.position;
         let delta = self.velocity * h;
         let blocked = self.slide(world, cfg, delta, height);
-        if !jumped
-            && wish != Vec2::ZERO
-            && blocked.is_some_and(|n| n.y.abs() < cfg.max_slope_cos)
-        {
+        if !jumped && wish != Vec2::ZERO && blocked.is_some_and(|n| n.y.abs() < cfg.max_slope_cos) {
             self.try_step_up(world, cfg, start, delta, height);
         }
 

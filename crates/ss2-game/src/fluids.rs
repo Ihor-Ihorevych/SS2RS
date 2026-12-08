@@ -64,11 +64,7 @@ impl Fluid {
         if !(inside(local.x, self.min.x, self.max.x) && inside(local.z, self.min.z, self.max.z)) {
             return None;
         }
-        let at = |y: f32| {
-            to_world
-                .transform_point3(Vec3::new(local.x, y, local.z))
-                .y
-        };
+        let at = |y: f32| to_world.transform_point3(Vec3::new(local.x, y, local.z)).y;
         let (a, b) = (at(self.min.y), at(self.max.y));
         Some(FluidColumn {
             surface: a.max(b),
@@ -81,7 +77,11 @@ impl Fluid {
 /// Of `columns` (each fluid over a point), the one a body standing at `feet`, `height` tall, is
 /// in: the highest surface among those whose box reaches the body.
 #[must_use]
-pub fn deepest(columns: impl IntoIterator<Item = FluidColumn>, feet: f32, height: f32) -> Option<FluidColumn> {
+pub fn deepest(
+    columns: impl IntoIterator<Item = FluidColumn>,
+    feet: f32,
+    height: f32,
+) -> Option<FluidColumn> {
     columns
         .into_iter()
         .filter(|c| c.surface > feet && c.bottom < feet + height)
@@ -186,7 +186,8 @@ impl Breath {
         }
         let now = before + dt;
         self.dived = Some(now);
-        let crossed = |period: f32, from: f32, to: f32| (to / period).floor() > (from / period).floor();
+        let crossed =
+            |period: f32, from: f32, to: f32| (to / period).floor() > (from / period).floor();
         out.bubbles = crossed(BUBBLE_PERIOD, before, now);
         out.warning = used(now) > WARNING_FRACTION && crossed(WARNING_PERIOD, before, now);
         if now > period && crossed(DROWNING_PERIOD, (before - period).max(0.0), now - period) {

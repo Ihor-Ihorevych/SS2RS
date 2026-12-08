@@ -572,7 +572,14 @@ impl ContactAudio {
         let Some(material) = self.material_of(vfs, &contact.impact.surface) else {
             return;
         };
-        self.play_material(audio, vfs, &material, contact.event, contact.impact.point, range);
+        self.play_material(
+            audio,
+            vfs,
+            &material,
+            contact.event,
+            contact.impact.point,
+            range,
+        );
     }
 
     /// Play what the material file `material` has for `event` at `point`, heard within `range`

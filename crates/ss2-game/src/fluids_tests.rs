@@ -20,7 +20,10 @@ fn fired(period: f32, health: f32, seconds: f32, pick: impl Fn(&BreathEvents) ->
 
 #[test]
 fn bubbles_warnings_and_drowning_come_when_the_spec_says() {
-    assert_eq!(fired(5.0, 100.0, 12.0, |e| e.bubbles), [3.0, 6.0, 9.0, 12.0]);
+    assert_eq!(
+        fired(5.0, 100.0, 12.0, |e| e.bubbles),
+        [3.0, 6.0, 9.0, 12.0]
+    );
     assert_eq!(
         fired(5.0, 100.0, 12.0, |e| e.warning),
         [4.0, 6.0, 8.0, 10.0, 12.0]
@@ -38,7 +41,12 @@ fn bubbles_warnings_and_drowning_come_when_the_spec_says() {
 
 #[test]
 fn drowning_takes_a_tenth_of_the_nominal_health() {
-    for (health, hit) in [(100.0, Some(10.0)), (96.0, Some(9.0)), (5000.0, Some(500.0)), (9.0, None)] {
+    for (health, hit) in [
+        (100.0, Some(10.0)),
+        (96.0, Some(9.0)),
+        (5000.0, Some(500.0)),
+        (9.0, None),
+    ] {
         let mut breath = Breath::default();
         breath.step(1.0, STEP, 5.0, health);
         let mut got = None;
@@ -53,7 +61,11 @@ fn drowning_takes_a_tenth_of_the_nominal_health() {
 
 #[test]
 fn surfacing_inhales_by_how_much_breath_was_used() {
-    for (under, inhale) in [(0.5, Inhale::Easy), (1.5, Inhale::Medium), (4.5, Inhale::Hard)] {
+    for (under, inhale) in [
+        (0.5, Inhale::Easy),
+        (1.5, Inhale::Medium),
+        (4.5, Inhale::Hard),
+    ] {
         let mut breath = Breath::default();
         breath.step(1.0, STEP, 5.0, 100.0);
         for _ in 0..(under / STEP).round() as usize {
@@ -90,7 +102,11 @@ fn a_box_gives_its_top_and_bottom_over_a_point_inside_its_sides() {
         .column_at(placement, Vec3::new(105.0, 50.0, 2.0))
         .unwrap();
     assert_eq!((c.surface, c.bottom, c.density), (21.0, 19.0, 1000.0));
-    assert!(fluid.column_at(placement, Vec3::new(115.0, 20.0, 0.0)).is_none());
+    assert!(
+        fluid
+            .column_at(placement, Vec3::new(115.0, 20.0, 0.0))
+            .is_none()
+    );
     // Of two, the body is in the one that reaches it with the highest surface.
     let low = FluidColumn {
         surface: 0.0,

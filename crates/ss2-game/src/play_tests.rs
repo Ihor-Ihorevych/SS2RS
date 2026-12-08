@@ -2909,7 +2909,7 @@ fn under_water_the_player_dives_and_drowns_once_the_breath_is_used_up() {
     run(&mut s, &PlayInput::default(), 2.0);
     let health = s.health();
     assert!(
-        health < crate::player::NOMINAL_HEALTH && health >= crate::player::NOMINAL_HEALTH - 20.0,
+        (crate::player::NOMINAL_HEALTH - 20.0..crate::player::NOMINAL_HEALTH).contains(&health),
         "{health}"
     );
     let heard = s.gameplay_mut().take_world_sounds();
@@ -2924,11 +2924,9 @@ fn wading_steps_splash_at_the_surface_and_swimmers_float() {
     let mut s = flooded(0.8);
     run(&mut s, &forward(), 1.0);
     let heard = s.gameplay_mut().take_world_sounds();
-    assert!(
-        heard
-            .iter()
-            .any(|e| matches!(e, WorldSound::WaterStep { position } if (position.y - 0.8).abs() < 1e-3))
-    );
+    assert!(heard.iter().any(
+        |e| matches!(e, WorldSound::WaterStep { position } if (position.y - 0.8).abs() < 1e-3)
+    ));
     assert!(!heard.iter().any(|e| matches!(e, WorldSound::Step { .. })));
     assert!(s.grounded());
 
@@ -2941,5 +2939,9 @@ fn wading_steps_splash_at_the_surface_and_swimmers_float() {
     // Over the head, standing on the floor is diving: the diver stays down.
     let mut under = flooded(3.0);
     run(&mut under, &PlayInput::default(), 3.0);
-    assert!(under.camera().position.y < 3.0, "{}", under.camera().position);
+    assert!(
+        under.camera().position.y < 3.0,
+        "{}",
+        under.camera().position
+    );
 }

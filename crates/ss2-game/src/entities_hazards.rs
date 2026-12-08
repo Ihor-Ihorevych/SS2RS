@@ -9,10 +9,10 @@ use ss2_sim::{EntityId, MemberKey, Record, RecordValue, SpawnReport};
 use super::{GameplayWorld, KILL_SENTINEL, player_entity_id, transform_matrix};
 use crate::fluids::{self, Fluid};
 use crate::hazards::{Killer, Zone, is_freezing};
-use ss2_physics::controller::FluidColumn;
 use crate::player_hull::PlayerHull;
 use crate::projectile::{DamageHit, DamageTarget, DamageType};
 use crate::triggers::Toucher;
+use ss2_physics::controller::FluidColumn;
 
 /// What the killers did in one step.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -96,10 +96,7 @@ fn fluid_hull(decoded: &Decoded, id: u32) -> Option<Fluid> {
         .chain(&decoded.extra)
         .find(|o| o.id == id)?;
     let hull = object.value.as_struct()?;
-    let density = decoded
-        .types
-        .member(hull, "CFluidHull", "1")?
-        .as_f64()? as f32;
+    let density = decoded.types.member(hull, "CFluidHull", "1")?.as_f64()? as f32;
     let mut corners = Vec::new();
     numbers(decoded.types.member(hull, "CFluidHull", "3")?, &mut corners);
     let [x0, y0, z0, x1, y1, z1] = corners[..] else {

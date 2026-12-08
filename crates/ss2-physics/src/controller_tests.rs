@@ -428,7 +428,11 @@ fn crouching_lowers_the_eye_and_the_body_and_sprint_does_not_change_the_pose() {
     };
     run(&world(&[floor()]), &mut p, &crouch, 0.2);
     assert!(p.eye(&cfg).y < standing_eye, "{}", p.eye(&cfg));
-    assert!((p.eye(&cfg).y - cfg.crouch_eye_height).abs() < 1e-4, "{}", p.eye(&cfg));
+    assert!(
+        (p.eye(&cfg).y - cfg.crouch_eye_height).abs() < 1e-4,
+        "{}",
+        p.eye(&cfg)
+    );
 }
 
 #[test]
@@ -792,7 +796,10 @@ fn a_body_dropped_in_deep_water_floats_with_half_of_it_under_and_its_eyes_over_t
         p.fluid_ratio()
     );
     let eye = p.eye(&cfg).y;
-    assert!(eye > 0.2 && eye < 0.6, "the eyes just over the water: {eye}");
+    assert!(
+        eye > 0.2 && eye < 0.6,
+        "the eyes just over the water: {eye}"
+    );
     // It stays there.
     let before = p.position.y;
     run(&w, &mut p, &swim(idle(), water), 2.0);
@@ -844,7 +851,11 @@ fn the_crouch_key_dives_a_diver_hovers_and_the_jump_key_brings_it_back_up() {
     run(&w, &mut p, &swim(idle(), water), 1.0);
     let held = p.position.y;
     run(&w, &mut p, &swim(idle(), water), 2.0);
-    assert!((p.position.y - held).abs() < 0.3, "{held} -> {}", p.position.y);
+    assert!(
+        (p.position.y - held).abs() < 0.3,
+        "{held} -> {}",
+        p.position.y
+    );
     assert_eq!(p.pose(), WaterPose::Dive);
     // Looking up and swimming forward: back to the surface, swimming (the swimmer's look is
     // level, so nothing jumps it out of the water).
