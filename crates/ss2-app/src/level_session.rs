@@ -842,6 +842,17 @@ pub(crate) fn pose_skinned(
     Ok(draw)
 }
 
+/// The longest a level shot runs the level's effects before it is taken (T04-069), in seconds.
+const SHOT_SETTLE_MAX: f32 = 30.0;
+
+/// The turn of a camera that looks along the unit vector `forward`: a heading, then a pitch, and no roll, so the
+/// horizon stays level as it does in play (`--look`, T04-069).
+fn look_rotation(forward: Vec3) -> Quat {
+    let heading = (-forward.x).atan2(-forward.z);
+    let pitch = forward.y.clamp(-1.0, 1.0).asin();
+    Quat::from_rotation_y(heading) * Quat::from_rotation_x(pitch)
+}
+
 /// The camera at the level's start: at eye height above the start point, facing its heading.
 pub(crate) fn start_camera(scene: &LevelScene) -> Camera {
     let start = scene.start();
@@ -1123,13 +1134,18 @@ pub(crate) fn take_level_screenshot(
         }
     }
     let mut camera = start_camera(&scene);
+    // The field of view the game's main view has at the shot's aspect (`player_view::main_view_fov_y`), so a shot
+    // frames what the player sees.
+    if let ss2_render_api::Projection::Perspective { fov_y, .. } = &mut camera.projection {
+        *fov_y = ss2_game::player_view::main_view_fov_y(size.0 as f32 / size.1 as f32);
+    }
     if let Some(eye) = view.eye {
         let eye = Vec3::from_array(eye);
         camera.position = eye;
         if let Some(look) = view.look {
             let forward = (Vec3::from_array(look) - eye).normalize_or_zero();
             if forward != Vec3::ZERO {
-                camera.rotation = Quat::from_rotation_arc(Vec3::NEG_Z, forward);
+                camera.rotation = look_rotation(forward);
             }
         }
     }
@@ -1157,14 +1173,20 @@ pub(crate) fn take_level_screenshot(
             eprintln!("cutscene camera {:?} is the view", shot.entity);
         }
     }
-    // T04-013: without `--script` the level's effect entities run two seconds as seen from the shot's camera;
-    // `--no-particles` leaves them out to compare.
+    // T04-013: without `--script` the level's effect entities run as seen from the shot's camera, T04-069: as long as
+    // their particles take to reach their full count (at least two seconds, at most [`SHOT_SETTLE_MAX`]), so a shot
+    // shows the level as the player finds it a few seconds in; `--no-particles` leaves them out to compare.
     if !view.no_particles {
         let particles = particles.get_or_insert_with(|| {
             crate::particles_view::LevelParticles::load(&gameplay, game.vfs())
         });
         let started = std::time::Instant::now();
-        let steps = if particles_ran > 0.0 { 0 } else { 120 };
+        let settle = particles.settle_time().clamp(2.0, SHOT_SETTLE_MAX);
+        let steps = if particles_ran > 0.0 {
+            0
+        } else {
+            (settle * 60.0).ceil() as u32
+        };
         for _ in 0..steps {
             particles.update(&mut gameplay, 1.0 / 60.0, camera.position);
         }
@@ -1364,6 +1386,24 @@ mod tests {
     fn an_explicit_data_folder_wins() {
         let dir = Path::new("C:/somewhere/ss2");
         assert_eq!(data_dir(Some(dir)).unwrap(), dir);
+    }
+
+    #[test]
+    fn a_look_direction_turns_the_camera_without_roll() {
+        for forward in [
+            Vec3::new(-0.968, 0.3, 0.25),
+            Vec3::new(0.2, -0.5, -1.0),
+            Vec3::NEG_Z,
+            Vec3::X,
+        ] {
+            let forward = forward.normalize();
+            let r = look_rotation(forward);
+            assert!((r * Vec3::NEG_Z - forward).length() < 1e-5, "{forward:?}");
+            assert!(
+                (r * Vec3::X).y.abs() < 1e-5,
+                "the right stays level: {forward:?}"
+            );
+        }
     }
 
     #[test]

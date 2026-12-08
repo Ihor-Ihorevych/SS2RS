@@ -981,7 +981,8 @@ fn scene_of_world(
             faces,
             tint: sky::tint(s.color),
             rotation,
-            size,
+            // The entity's size is the cube's edge: the engine draws its faces half of it from the centre (T04-069).
+            size: SKY_EXTENT_PER_SIZE * size,
             viewer_height,
         }
     });
@@ -1128,6 +1129,11 @@ fn bloom_volume(b: &Bloom, skipped: &mut Vec<String>) -> Option<BloomVolume> {
         ramp: b.ramp.clamp(0.0, 2.0),
     })
 }
+
+/// The drawn sky cube's half-extent per unit of the entity's size (`environment.md`, "The cube's extent and the
+/// background view", T04-069): a size-64 sky has its faces 32 units from its centre, which is what the viewer's height
+/// is measured against.
+const SKY_EXTENT_PER_SIZE: f32 = 0.5;
 
 /// The placement of the sky cube (`environment.md`, T01-409): the entity's rotation normalised
 /// (its position is never used), the size and the viewer height as stored. A value that cannot be

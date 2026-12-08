@@ -453,10 +453,11 @@ pub struct SkyData {
     /// How the cube is turned in the world (the sky entity's placement rotation, applied in full; its position is
     /// never used: the cube is centred on the viewer). `docs/re/environment.md`, T01-409.
     pub rotation: Quat,
-    /// The cube's half-extent (centre to face) in world units: 64 in most levels (`docs/re/environment.md`).
+    /// The cube's half-extent (centre to face) in world units: half the sky entity's size, so 32 in most levels
+    /// (`docs/re/environment.md`, "The cube's extent and the background view", T04-069).
     pub size: f32,
-    /// The viewer's height inside the cube, relative to its centre, in the same units as `size` (the sign is the
-    /// spec's open question: positive puts the viewer above the centre, so the horizon drops).
+    /// The viewer's height inside the cube, relative to its centre, in the same units as `size`: positive puts the
+    /// viewer above the centre, so the horizon drops (the game raises the background viewer by it, T04-069).
     pub viewer_height: f32,
 }
 
