@@ -1432,6 +1432,15 @@ impl PlaySession {
         self.freezing.ratio()
     }
 
+    /// How full the air bar of a diving player is ([`crate::fluids::Breath::air_bar`]); `None`
+    /// when there is none to show.
+    #[must_use]
+    pub fn air_bar(&self) -> Option<f32> {
+        self.breath
+            .air_bar(crate::fluids::PLAYER_BREATH_SECONDS)
+            .filter(|_| self.vitals.is_alive())
+    }
+
     /// The Serious Bomb goes off (T09-015, `CSeriousBombWeaponEntity::Explode`, run when the weapon
     /// machine reports [`crate::weapon_state::WeaponEvent::FuseBurned`]): every living puppet is
     /// hit by a [`projectile::DamageType::SeriousBomb`] hit of the largest amount there is, which

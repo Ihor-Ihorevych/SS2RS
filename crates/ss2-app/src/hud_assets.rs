@@ -161,6 +161,7 @@ impl HudAssets {
         let simple = [
             (HudImage::Health, hud("health")),
             (HudImage::Armor, hud("armor")),
+            (HudImage::Oxygen, hud("oxygen")),
             (HudImage::Lives, hud("sam_life")),
             (HudImage::Grenade, hud("grenade")),
             (HudImage::BarFillTile, hud("barfilltile")),

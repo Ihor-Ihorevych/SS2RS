@@ -61,6 +61,8 @@ pub enum HudImage {
     Health,
     /// The armour icon (`Hud/Armor`).
     Armor,
+    /// The air bar's icon (`Hud/Oxygen`).
+    Oxygen,
     /// The lives icon (`Hud/Sam_life`).
     Lives,
     /// The hand grenade counter's icon (`Hud/grenade`).

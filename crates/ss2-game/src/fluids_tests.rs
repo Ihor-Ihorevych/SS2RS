@@ -121,3 +121,22 @@ fn a_box_gives_its_top_and_bottom_over_a_point_inside_its_sides() {
     assert_eq!(deepest([low, far], -1.0, 2.2), Some(low));
     assert_eq!(deepest([low, far], 5.0, 2.2), None);
 }
+
+#[test]
+fn the_air_bar_comes_up_half_way_through_the_breath_and_empties_by_the_drowning() {
+    let mut breath = Breath::default();
+    let period = 20.0;
+    assert_eq!(breath.air_bar(period), None);
+    breath.step(1.0, 0.0, period, 100.0);
+    let mut after = |seconds: f32| {
+        breath.step(1.0, seconds, period, 100.0);
+        breath.air_bar(period)
+    };
+    assert_eq!(after(9.0), None);
+    assert_eq!(after(1.0), Some(1.0));
+    assert_eq!(after(5.0), Some(0.5));
+    assert_eq!(after(5.0), Some(0.0));
+    assert_eq!(after(5.0), Some(0.0), "drowning: still shown, empty");
+    breath.step(0.0, 0.1, period, 100.0);
+    assert_eq!(breath.air_bar(period), None, "up again");
+}

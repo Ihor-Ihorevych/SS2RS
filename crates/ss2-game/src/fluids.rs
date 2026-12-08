@@ -154,6 +154,16 @@ impl Breath {
         self.dived.is_some()
     }
 
+    /// How full the HUD's air bar is for a breath of `period` seconds (`CAirSimpleHudElement`,
+    /// T10-043): `None` above water and for the first half of the breath; then from full down to
+    /// empty as drowning starts, and empty from there on.
+    #[must_use]
+    pub fn air_bar(&self, period: f32) -> Option<f32> {
+        let half = period / 2.0;
+        let dived = self.dived.filter(|&d| half > 0.0 && d >= half)?;
+        Some((1.0 - (dived - half) / half).clamp(0.0, 1.0))
+    }
+
     /// One step of `dt` seconds with `ratio` of the body in the water, for a breath of `period`
     /// seconds and a body of `nominal_health`.
     pub fn step(&mut self, ratio: f32, dt: f32, period: f32, nominal_health: f32) -> BreathEvents {
