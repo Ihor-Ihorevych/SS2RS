@@ -625,8 +625,8 @@ full-bright orange nozzle as a grey logo, its plasma panels dull and its lightni
   premultiplied blending depend on the order of the surfaces, so they stay a cutout (blend opaque) until the
   renderer sorts transparent surfaces.
 - Not drawn: the modifiers' animation (colours stay at the start of their gradient, scrolling and random offsets
-  stay at rest), a material's other configs (the specular and reflection passes), and shade textures on another UV
-  map.
+  stay at rest), a material's other configs (the specular and reflection passes; drawn since amendment 26), and shade
+  textures on another UV map.
 
 The new members are additions; every `MaterialData` literal gains `shade: None`, every `WorldBatch` and
 `SkinnedDraw` literal `shade: None`.
@@ -841,6 +841,44 @@ The original draws a refracting surface over a copy of the picture drawn so far 
   glass switches with its phase like the rest.
 - Left out: refraction on carried, animated and held placements (they keep the faint pane), and the original's
   per-object copy of only the object's screen rectangle (the whole picture is copied once a frame).
+
+### Amendment 26: a material's later configs (T04-071)
+
+Only one config of a preset was drawn, so the specular and reflection layers of the zap gun (its plasma panels' shine,
+its body's reflection) and of many other models were missing. The original draws every PC config of a preset in turn,
+each as its own pass with its own blend type, depth tested "less or equal" (`docs/re/mtr.md`, "Several configs",
+"Specular", "Reflection").
+
+- `ss2_render_api::scene_data::MaterialData` gains `passes: Vec<MaterialPass>`: the configs after the one its other
+  fields draw, in order. A `MaterialPass` is its own base texture, its alpha test and a `PassProgram`: `Shade`
+  (`ShadeMaterial`), `Specular` (`SpecularMaterial`: colour, highlight colour, exponent, gloss attenuation, full
+  bright, blend, the diffuse mapping, detail and shade maps) or `Reflection` (`ReflectionMaterial`: colour, cube map,
+  the opacity's two angle terms, bump map and power, shade map and strength, full bright, blend). The two new
+  structs and `TiledTexture` (a texture and its tiling) take the texture's type as a parameter, `u32` by default, so
+  the renderer uses them with its handles. `validate` and `textures` cover the passes.
+- `TextureData` gains `cube: bool`: six square faces per level, in the order +X, −X, +Y, −Y, +Z, −Z; the loader reads
+  cube maps (they were refused before) and the renderer uploads them as cube textures.
+- `ss2_render::WorldBatch` and `SkinnedDraw` gain `passes: Vec<PassLook>` (`ss2_render::PassLook`: texture, alpha
+  cutoff, `PassLookProgram::{Shade, Specular, Reflection}`). Each pass is drawn right after its draw, with the same
+  vertices and placements, depth tested greater-or-equal (reverse-Z) so it lands on what the draw left in front; an
+  unblended pass writes depth, a blended one does not. A shade pass uses the world shader; specular and reflection
+  passes their own (`passes.wgsl`), with the same vertex stages. Pipelines are built the first time a level or weapon
+  needs one.
+- The specular program's light is the **average light** of the lights around the model (its direction and colour,
+  computed with the light probe's coefficients and given per static instance and per skinned draw); the reflection
+  needs the turn from a draw's space to the world (the view model's is the camera's), given with a skinned draw's
+  lighting. A reflection's bump map is turned into the world by a tangent frame taken from the screen-space
+  derivatives of the position and the texture coordinates, since meshes carry no tangents.
+- The app builds the passes of every model it draws (`level_session::pass_looks`); a pass's blend type is drawn as
+  it is, alpha blending included (it lands on its own first config's pixels, so the order of surfaces does not
+  matter as it does for a first config).
+- Left out: configs before the one drawn first (a preset whose first config has no base texture), configs of the
+  other classes after the first (normal-mapped, terrain, blend), a pass whose own texture is on another UV map, the
+  reflection's height-map (parallax) variant, and a first config that is itself specular or reflection (still drawn
+  as its plain texture).
+
+The new members are additions; every `MaterialData` literal gains `passes: Vec::new()`, every `TextureData` literal
+`cube: false`, every `WorldBatch` and `SkinnedDraw` literal `passes: Vec::new()`.
 
 ## Compatibility and migration
 

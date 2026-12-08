@@ -33,7 +33,7 @@ fn px(img: &ImageRgba8, x: u32, y: u32) -> [u8; 4] {
     img.pixels[i..i + 4].try_into().unwrap()
 }
 
-fn close(a: [u8; 4], b: [u8; 4], tolerance: u8) -> bool {
+fn close<const N: usize>(a: [u8; N], b: [u8; N], tolerance: u8) -> bool {
     a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= tolerance)
 }
 
@@ -64,6 +64,7 @@ fn batch(mesh: crate::MeshHandle, tint: [f32; 4], z: f32) -> WorldBatch {
         instances: vec![at(z)],
         lightmap: None,
         shade: None,
+        passes: Vec::new(),
     }
 }
 
@@ -115,6 +116,7 @@ fn an_additive_shade_surface_adds_its_colour_to_what_is_behind() {
             add: None,
             animation: None,
         }),
+        passes: Vec::new(),
         ..batch(mesh, [1.0; 4], -3.0)
     };
     r.set_world(vec![glow, batch(mesh, RED, -6.0)]).unwrap();
@@ -160,6 +162,7 @@ fn a_shade_look_s_gradient_runs_at_the_animation_clock() {
             add: None,
             animation: Some(std::sync::Arc::new(animation)),
         }),
+        passes: Vec::new(),
         ..batch(mesh, [1.0; 4], -3.0)
     };
     r.set_world(vec![glow, batch(mesh, RED, -6.0)]).unwrap();
@@ -195,6 +198,7 @@ fn a_shade_surface_is_lit_by_the_level_s_sun_from_the_front_only() {
             add: None,
             animation: None,
         }),
+        passes: Vec::new(),
         ..batch(mesh, [1.0; 4], -3.0)
     };
     // Towards the light is the light's +Z: the identity faces the square, a half turn faces away.
@@ -230,6 +234,183 @@ fn a_shade_surface_is_lit_by_the_level_s_sun_from_the_front_only() {
     let mut bad = sun(Quat::IDENTITY);
     bad.intensity = f32::NAN;
     assert!(r.set_lights(Some(vec![bad])).is_err());
+}
+
+/// A material's later config (RFC 0013 amendment 26) lands on the pixels its first config drew: an additive shade pass
+/// over a red square adds its green there, and a nearer square drawn either before or after hides both.
+#[test]
+fn a_later_config_lands_on_its_first_configs_pixels() {
+    use ss2_render_api::particles::ParticleBlend;
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    let pass = crate::PassLook {
+        texture: None,
+        alpha_cutoff: None,
+        program: crate::PassLookProgram::Shade(crate::ShadeLook {
+            colour: [0.0, 0.25, 0.0, 1.0],
+            full_bright: true,
+            blend: ParticleBlend::Additive,
+            base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+            shades: [None; 3],
+            add: None,
+            animation: None,
+        }),
+    };
+    let red = WorldBatch {
+        passes: vec![pass],
+        ..batch(mesh, RED, -6.0)
+    };
+    r.set_world(vec![red.clone()]).unwrap();
+    let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    assert!(
+        close(px(&img, 32, 32), [255, 128, 0, 255], 3),
+        "{:?}",
+        px(&img, 32, 32)
+    );
+    assert_eq!(
+        px(&img, 0, 0),
+        SKY_PX,
+        "nothing where the first config drew nothing"
+    );
+    let blue = [0.0, 0.0, 1.0, 1.0];
+    for order in [
+        vec![red.clone(), batch(mesh, blue, -3.0)],
+        vec![batch(mesh, blue, -3.0), red.clone()],
+    ] {
+        r.set_world(order).unwrap();
+        let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+        assert!(
+            close(px(&img, 32, 32), [0, 0, 255, 255], 2),
+            "{:?}",
+            px(&img, 32, 32)
+        );
+    }
+}
+
+/// A reflection pass (RFC 0013 amendment 26) shows its cube map in the direction the eye sees mirrored, in the game's
+/// space against the cube's Direct3D faces: a square facing the camera mirrors the view straight back, towards the
+/// game's +Z, which is the cube's -Z face; full bright its colour is halved and times four.
+#[test]
+fn a_reflection_pass_mirrors_the_view_into_its_cube_map() {
+    use ss2_render_api::particles::ParticleBlend;
+    use ss2_render_api::scene_data::ReflectionMaterial;
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    // Faces +X, -X, +Y, -Y, +Z blue; -Z green.
+    let mut faces = Vec::new();
+    for face in 0..6 {
+        faces.extend(if face == 5 {
+            [0, 255, 0, 255]
+        } else {
+            [0, 0, 255, 255]
+        });
+    }
+    let cube = r
+        .create_texture(&TextureData {
+            width: 1,
+            height: 1,
+            format: TexelFormat::Rgba8,
+            mips: vec![faces],
+            repeat_u: false,
+            repeat_v: false,
+            cube: true,
+        })
+        .unwrap();
+    let reflection = |cube: Option<TextureHandle>| crate::PassLook {
+        texture: None,
+        alpha_cutoff: None,
+        program: crate::PassLookProgram::Reflection(ReflectionMaterial {
+            colour: [0.25, 0.25, 0.25, 1.0],
+            cube,
+            fresnel: [0.0, 1.0],
+            bump: None,
+            bump_power: 1.0,
+            shade: None,
+            shade_strength: 0.5,
+            full_bright: true,
+            blend: ParticleBlend::Additive,
+        }),
+    };
+    let mut shot = |pass: crate::PassLook| {
+        r.set_world(vec![WorldBatch {
+            passes: vec![pass],
+            ..batch(mesh, RED, -3.0)
+        }])
+        .unwrap();
+        let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+        px(&img, 32, 32)
+    };
+    let mirrored = shot(reflection(Some(cube)));
+    assert!(close(mirrored, [255, 128, 0, 255], 3), "{mirrored:?}");
+    let white = shot(reflection(None));
+    assert!(
+        close(white, [255, 128, 128, 255], 3),
+        "without a cube map a white one: {white:?}"
+    );
+}
+
+/// A specular pass (RFC 0013 amendment 26) adds the highlight of the light around the model: a sun behind the camera
+/// facing a square lights its centre, where the half vector is the normal, with its colour, half darkened without
+/// gloss, times the neutral greys of the detail and shade maps; no highlight without lights.
+#[test]
+fn a_specular_pass_adds_the_highlight_of_the_average_light() {
+    use ss2_render_api::particles::ParticleBlend;
+    use ss2_render_api::scene_data::{SceneLight, SceneLightKind, SpecularMaterial};
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    let shiny = WorldBatch {
+        passes: vec![crate::PassLook {
+            texture: None,
+            alpha_cutoff: None,
+            program: crate::PassLookProgram::Specular(SpecularMaterial {
+                colour: [0.0, 0.0, 0.0, 1.0],
+                specular_colour: [1.0, 1.0, 1.0],
+                power: 1.0,
+                gloss: 0.0,
+                full_bright: true,
+                blend: ParticleBlend::Additive,
+                base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+                detail: None,
+                shade: None,
+            }),
+        }],
+        ..batch(mesh, RED, -3.0)
+    };
+    let sun = SceneLight {
+        colour: 0x20_2020,
+        ambient: 0,
+        dark: false,
+        intensity: 1.0,
+        rotation: Quat::IDENTITY,
+        position: Vec3::ZERO,
+        kind: SceneLightKind::Directional {
+            min: Vec3::splat(-100.0),
+            max: Vec3::splat(100.0),
+            shadow: None,
+        },
+    };
+    let mut shot = |lights: Option<Vec<SceneLight>>| {
+        r.set_lights(lights).unwrap();
+        r.set_world(vec![shiny.clone()]).unwrap();
+        let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+        px(&img, 32, 32)
+    };
+    // 0x20 / 255 of light, times 0.5 (no gloss), times the greys 0.502 x 16: about a half, added to the red square
+    // (itself lit by the sun).
+    let lit = shot(Some(vec![sun]));
+    assert!(close([lit[1], lit[2]], [128, 128], 4), "{lit:?}");
+    assert!(lit[0] > 128, "{lit:?}");
+    let unlit = shot(None);
+    assert!(close(unlit, [255, 0, 0, 255], 2), "{unlit:?}");
 }
 
 #[test]
@@ -276,6 +457,7 @@ fn textures_are_sampled_and_tinted_and_cut_out() {
             mips: vec![texels],
             repeat_u: false,
             repeat_v: false,
+            cube: false,
         })
         .unwrap();
     let textured = |tint: [f32; 4], cutoff: Option<f32>, texture: TextureHandle| WorldBatch {
@@ -312,6 +494,7 @@ fn bc1_textures_upload_when_the_adapter_supports_them() {
         mips: vec![red_block.clone(), red_block.clone(), red_block],
         repeat_u: true,
         repeat_v: true,
+        cube: false,
     };
     if !r.supports(TexelFormat::Bc1) {
         assert!(r.create_texture(&data).is_err());
@@ -430,6 +613,7 @@ fn upload(r: &mut Renderer, scene: &LevelScene) -> Vec<WorldBatch> {
                 instances: instances.clone(),
                 lightmap: None,
                 shade: None,
+                passes: Vec::new(),
             });
         }
     }
@@ -705,6 +889,7 @@ fn lit_floor(r: &mut Renderer) -> ImageRgba8 {
         instances: vec![floor.transform.matrix()],
         lightmap: Some(lightmap),
         shade: None,
+        passes: Vec::new(),
     }])
     .unwrap();
     let above = Camera {
@@ -1186,6 +1371,7 @@ fn a_refracting_surface_shows_the_picture_behind_moved_by_its_bump_map() {
             mips: vec![vec![255, 128, 128, 255]],
             repeat_u: true,
             repeat_v: true,
+            cube: false,
         })
         .unwrap();
     // The 2 m square 3 m away: 58 % of the screen across, at full strength; its corners' angle term is 0.82.

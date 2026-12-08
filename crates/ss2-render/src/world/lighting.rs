@@ -82,10 +82,8 @@ impl LevelLights {
         }
     }
 
-    /// The coefficients of a model drawn with `transform` (model to world) whose own box is `bounds`, with the light
-    /// directions turned by `frame` (the identity for a world draw; the camera's inverse rotation for the view model,
-    /// whose normals are in camera space).
-    pub(crate) fn sh(&self, transform: Mat4, bounds: Aabb, frame: Quat) -> Sh {
+    /// The ambient colour and the distant lights that reach a model drawn with `transform` whose own box is `bounds`.
+    fn gather(&self, transform: Mat4, bounds: Aabb) -> (u32, Vec<Distant>) {
         let target = Target::new(transform, bounds);
         let mut ambient = 0u32;
         let mut distant: Vec<Distant> = Vec::new();
@@ -117,42 +115,120 @@ impl LevelLights {
             };
             distant.extend(d);
         }
-        let mut c = [[0f32; 3]; 9];
-        c[0] = rgb(ambient);
-        for d in distant {
-            let colour = d.colour & 0xff_ffff;
-            if (!d.dark && colour == 0) || (d.dark && colour == 0xff_ffff) {
-                continue;
-            }
-            let col = rgb(colour);
-            if d.dark {
-                for coefficient in &mut c {
-                    for (v, k) in coefficient.iter_mut().zip(col) {
-                        *v *= k;
-                    }
-                }
-                continue;
-            }
-            let t = (frame * d.towards).normalize_or_zero();
-            let basis = [
-                K0,
-                K1 * t.x,
-                K1 * t.y,
-                K1 * t.z,
-                K2 * t.z * t.x,
-                K2 * t.z * t.y,
-                K2 * t.y * t.x,
-                K3 * (3.0 * t.z * t.z - 1.0),
-                K4 * (t.x * t.x - t.y * t.y),
-            ];
-            for (coefficient, b) in c.iter_mut().zip(basis) {
+        (ambient, distant)
+    }
+
+    /// The one light the original's specular program shines with (RFC 0013 amendment 26, T04-071): the direction
+    /// towards the lights around a model, each weighted by its brightness (a dark light by how dark it is), turned by
+    /// `frame` as in [`LevelLights::sh`]; and the colour of the additive lights seen from that direction, each
+    /// darkened by the dark lights, in stored values 0 to 1. Without a light: straight down -Z and black.
+    #[cfg(test)]
+    pub(crate) fn average(&self, transform: Mat4, bounds: Aabb, frame: Quat) -> AverageLight {
+        let (_, distant) = self.gather(transform, bounds);
+        average(&distant, frame)
+    }
+
+    /// [`LevelLights::sh`] and [`LevelLights::average`] at once.
+    pub(crate) fn light(&self, transform: Mat4, bounds: Aabb, frame: Quat) -> (Sh, AverageLight) {
+        let (ambient, distant) = self.gather(transform, bounds);
+        let average = average(&distant, frame);
+        (sh(ambient, distant, frame), average)
+    }
+}
+
+/// [`LevelLights::average`] of the gathered `distant` lights.
+fn average(distant: &[Distant], frame: Quat) -> AverageLight {
+    let luminance = |c: u32| {
+        let [r, g, b] = channels(c);
+        (r * 72 + g * 152 + b * 33) as f32 / (256.0 * 255.0)
+    };
+    let mut sum = Vec3::ZERO;
+    for d in distant {
+        let l = luminance(d.colour);
+        sum += d.towards * if d.dark { 1.0 - l } else { l };
+    }
+    let Some(direction) = sum.try_normalize() else {
+        return AverageLight {
+            direction: [0.0, 0.0, -1.0],
+            colour: [0.0; 3],
+        };
+    };
+    let mut colour = [0f32; 3];
+    for d in distant.iter().filter(|d| !d.dark) {
+        let k = direction.dot(d.towards).max(0.0);
+        for (c, v) in colour.iter_mut().zip(rgb(d.colour)) {
+            *c = (*c + v * k).min(1.0);
+        }
+    }
+    for d in distant.iter().filter(|d| d.dark) {
+        let k = direction.dot(d.towards).max(0.0);
+        for (c, v) in colour.iter_mut().zip(rgb(d.colour)) {
+            *c *= (v - 1.0) * k + 1.0;
+        }
+    }
+    AverageLight {
+        direction: (frame * direction).normalize_or_zero().to_array(),
+        colour,
+    }
+}
+
+/// The light of [`LevelLights::average`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AverageLight {
+    /// The unit direction towards the light.
+    pub(crate) direction: [f32; 3],
+    /// Its colour in stored values, 0 to 1.
+    pub(crate) colour: [f32; 3],
+}
+
+impl LevelLights {
+    /// The coefficients of a model drawn with `transform` (model to world) whose own box is `bounds`, with the light
+    /// directions turned by `frame` (the identity for a world draw; the camera's inverse rotation for the view model,
+    /// whose normals are in camera space).
+    #[cfg(test)]
+    pub(crate) fn sh(&self, transform: Mat4, bounds: Aabb, frame: Quat) -> Sh {
+        let (ambient, distant) = self.gather(transform, bounds);
+        sh(ambient, distant, frame)
+    }
+}
+
+/// [`LevelLights::sh`] of the gathered `ambient` and `distant` lights.
+fn sh(ambient: u32, distant: Vec<Distant>, frame: Quat) -> Sh {
+    let mut c = [[0f32; 3]; 9];
+    c[0] = rgb(ambient);
+    for d in distant {
+        let colour = d.colour & 0xff_ffff;
+        if (!d.dark && colour == 0) || (d.dark && colour == 0xff_ffff) {
+            continue;
+        }
+        let col = rgb(colour);
+        if d.dark {
+            for coefficient in &mut c {
                 for (v, k) in coefficient.iter_mut().zip(col) {
-                    *v += k * b;
+                    *v *= k;
                 }
+            }
+            continue;
+        }
+        let t = (frame * d.towards).normalize_or_zero();
+        let basis = [
+            K0,
+            K1 * t.x,
+            K1 * t.y,
+            K1 * t.z,
+            K2 * t.z * t.x,
+            K2 * t.z * t.y,
+            K2 * t.y * t.x,
+            K3 * (3.0 * t.z * t.z - 1.0),
+            K4 * (t.x * t.x - t.y * t.y),
+        ];
+        for (coefficient, b) in c.iter_mut().zip(basis) {
+            for (v, k) in coefficient.iter_mut().zip(col) {
+                *v += k * b;
             }
         }
-        std::array::from_fn(|i| if i < 27 { c[i % 9][i / 9] } else { 0.0 })
     }
+    std::array::from_fn(|i| if i < 27 { c[i % 9][i / 9] } else { 0.0 })
 }
 
 /// Evaluate `sh` at the unit normal `n`, per channel (the world shader's sum, for tests).
@@ -420,6 +496,48 @@ mod tests {
 
     fn close(a: [f32; 3], b: [f32; 3]) -> bool {
         a.iter().zip(b).all(|(x, y)| (x - y).abs() < 2e-3)
+    }
+
+    /// The specular program's one light (RFC 0013 amendment 26): towards the brighter of two suns, the colour of
+    /// each sun seen from there, darkened by a dark light; turned by the frame; black and down -Z with none.
+    #[test]
+    fn the_average_light_leans_to_the_brighter_light() {
+        let up = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+        let mut dim = sun(Quat::IDENTITY);
+        dim.colour = 0x40_4040;
+        let lights = LevelLights::new(vec![sun(up), dim.clone()]);
+        let a = lights.average(Mat4::IDENTITY, unit_box(), Quat::IDENTITY);
+        let d = Vec3::from(a.direction);
+        assert!((d.length() - 1.0).abs() < 1e-5);
+        assert!(d.y > d.z && d.z > 0.0 && d.x.abs() < 1e-5, "{d:?}");
+        let k = |towards: Vec3| d.dot(towards).max(0.0);
+        let want: [f32; 3] = std::array::from_fn(|i| {
+            (rgb(SUN_COLOUR)[i] * k(Vec3::Y) + rgb(0x40_4040)[i] * k(Vec3::Z)).min(1.0)
+        });
+        assert!(close(a.colour, want), "{:?} vs {want:?}", a.colour);
+        let turned = lights.average(Mat4::IDENTITY, unit_box(), Quat::from_rotation_y(1.0));
+        assert!(Vec3::from(turned.direction).distance(Quat::from_rotation_y(1.0) * d) < 1e-5);
+        // A black dark light from the same side as the bright sun takes all of its colour seen from there.
+        let mut dark = sun(up);
+        dark.dark = true;
+        dark.colour = 0;
+        let darkened = LevelLights::new(vec![sun(up), dark]).average(
+            Mat4::IDENTITY,
+            unit_box(),
+            Quat::IDENTITY,
+        );
+        assert!(close(darkened.colour, [0.0; 3]), "{:?}", darkened.colour);
+        let none =
+            LevelLights::new(vec![dim_off()]).average(Mat4::IDENTITY, unit_box(), Quat::IDENTITY);
+        assert_eq!(none.direction, [0.0, 0.0, -1.0]);
+        assert_eq!(none.colour, [0.0; 3]);
+    }
+
+    /// A light that is there but gives nothing.
+    fn dim_off() -> SceneLight {
+        let mut l = sun(Quat::IDENTITY);
+        l.colour = 0;
+        l
     }
 
     #[test]

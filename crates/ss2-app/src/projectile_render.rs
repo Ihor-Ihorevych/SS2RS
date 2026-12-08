@@ -556,6 +556,7 @@ impl ProjectileModels {
                 instances: instances.clone(),
                 lightmap: None,
                 shade: None,
+                passes: Vec::new(),
             }));
             for (texture, glow) in &pose.glow {
                 let vertices = instances

@@ -90,7 +90,8 @@ use ss2_game::entities::{Alignment, GameplayWorld, MacroAnimMode, PuppetRuntime}
 use ss2_game::puppet_anim::AnimIntent;
 use ss2_game::weapon_data::nth_member;
 use ss2_render::{
-    MeshHandle, Renderer, ShadeLook, SkinnedDraw, SkinnedMeshHandle, TextureHandle, WorldBatch,
+    MeshHandle, PassLook, Renderer, ShadeLook, SkinnedDraw, SkinnedMeshHandle, TextureHandle,
+    WorldBatch,
 };
 use ss2_render_api::Aabb;
 use ss2_render_api::scene_data::{MaterialData, TextureData};
@@ -100,7 +101,7 @@ use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
 use ss2_world::scene::{AnimationPlayer, PlayMode, SkeletalAnimation, SkinnedModelData};
 
-use crate::level_session::{alpha_cutoff, shade_look};
+use crate::level_session::{alpha_cutoff, pass_looks, shade_look};
 use crate::script_anim::{ScriptAnims, base_pose, mix_pose};
 
 /// Position of `SPuppetBodyParams` among `SPuppetParams`'s own 18 declared members (module docs;
@@ -250,6 +251,8 @@ struct HeldPart {
     tint: [f32; 4],
     alpha_cutoff: Option<f32>,
     shade: Option<ShadeLook>,
+    /// Its material's later configs (RFC 0013 amendment 26).
+    passes: Vec<PassLook>,
 }
 
 /// A visible, filled attachment slot of a puppet's model: the bone it follows (an index into the
@@ -360,6 +363,7 @@ fn upload_held(
                     tint: material.base_color,
                     alpha_cutoff: alpha_cutoff(material),
                     shade: shade_look(material, |t| textures.get(t as usize).copied()),
+                    passes: pass_looks(material, |t| textures.get(t as usize).copied()),
                 }),
                 Err(e) => tracing::warn!(
                     model = model_path,
@@ -466,6 +470,7 @@ fn upload_static(renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) -> Ve
                 tint: material.base_color,
                 alpha_cutoff: alpha_cutoff(material),
                 shade: shade_look(material, |t| textures.get(t as usize).copied().flatten()),
+                passes: pass_looks(material, |t| textures.get(t as usize).copied().flatten()),
             })
         })
         .collect()
@@ -555,6 +560,7 @@ fn push_draws(draws: &mut Vec<SkinnedDraw>, model: &PuppetModel, transform: Mat4
             bounds,
             lightmap: None,
             shade: shade_look(material, |t| model.textures.get(t as usize).copied()),
+            passes: pass_looks(material, |t| model.textures.get(t as usize).copied()),
         });
         pushed += 1;
     }
@@ -987,6 +993,7 @@ pub(crate) fn attachment_batches(
                 instances: vec![*transform],
                 lightmap: None,
                 shade: part.shade.clone(),
+                passes: part.passes.clone(),
             });
         }
     }
@@ -1019,6 +1026,7 @@ pub(crate) fn attachment_batches(
                     instances: vec![world],
                     lightmap: None,
                     shade: part.shade.clone(),
+                    passes: part.passes.clone(),
                 });
             }
         }

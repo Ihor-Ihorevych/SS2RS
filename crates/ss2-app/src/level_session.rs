@@ -9,8 +9,8 @@ use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::controller::WalkConfig;
 use ss2_render::{
     CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile, LayerTexture,
-    LayeredBatch, MeshHandle, RefractionBatch, Renderer, ShadeLook, SkinnedDraw, SkyBatch,
-    TextureHandle, WaterBatch, WorldBatch,
+    LayeredBatch, MeshHandle, PassLook, PassLookProgram, RefractionBatch, Renderer, ShadeLook,
+    SkinnedDraw, SkyBatch, TextureHandle, WaterBatch, WorldBatch,
 };
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{AlphaMode, MaterialData, TextureData};
@@ -205,6 +205,8 @@ struct AttachmentPart {
     tint: [f32; 4],
     alpha_cutoff: Option<f32>,
     shade: Option<ShadeLook>,
+    /// Its material's later configs (RFC 0013 amendment 26).
+    passes: Vec<PassLook>,
 }
 
 /// One visible, filled attachment of one animated placement (T04-046): which bone of the placement's own palette
@@ -309,6 +311,80 @@ pub(crate) fn shade_look(
         add: layer(s.add),
         animation: s.animation.clone(),
     })
+}
+
+/// A material's later configs for the renderer (RFC 0013 amendment 26, T04-071), its textures looked up by `texture`:
+/// each drawn over the one before with its own blend type, as the original draws a preset. A texture that is missing
+/// is drawn as the program's stand-in (a shade pass without its base texture is left out).
+pub(crate) fn pass_looks(
+    material: &MaterialData,
+    texture: impl Fn(u32) -> Option<TextureHandle>,
+) -> Vec<PassLook> {
+    use ss2_render_api::scene_data::{PassProgram, TiledTexture};
+    let tiled = |t: Option<TiledTexture>| {
+        let t = t?;
+        Some(TiledTexture {
+            texture: texture(t.texture)?,
+            uv: t.uv,
+        })
+    };
+    material
+        .passes
+        .iter()
+        .filter_map(|p| {
+            let program = match &p.program {
+                PassProgram::Shade(s) => {
+                    let shade = MaterialData {
+                        shade: Some(s.clone()),
+                        passes: Vec::new(),
+                        ..MaterialData::FALLBACK
+                    };
+                    let mut look = shade_look(&shade, &texture)?;
+                    // A pass lands on its first config's pixels, so its blending does not depend on the order.
+                    look.blend = s.blend;
+                    PassLookProgram::Shade(look)
+                }
+                PassProgram::Specular(s) => {
+                    PassLookProgram::Specular(ss2_render_api::scene_data::SpecularMaterial {
+                        colour: s.colour,
+                        specular_colour: s.specular_colour,
+                        power: s.power,
+                        gloss: s.gloss,
+                        full_bright: s.full_bright,
+                        blend: s.blend,
+                        base_uv: s.base_uv,
+                        detail: tiled(s.detail),
+                        shade: tiled(s.shade),
+                    })
+                }
+                PassProgram::Reflection(r) => {
+                    PassLookProgram::Reflection(ss2_render_api::scene_data::ReflectionMaterial {
+                        colour: r.colour,
+                        cube: r.cube.and_then(&texture),
+                        fresnel: r.fresnel,
+                        bump: tiled(r.bump),
+                        bump_power: r.bump_power,
+                        shade: tiled(r.shade),
+                        shade_strength: r.shade_strength,
+                        full_bright: r.full_bright,
+                        blend: r.blend,
+                    })
+                }
+            };
+            let texture = p.texture.and_then(&texture);
+            if matches!(program, PassLookProgram::Shade(_)) && texture.is_none() {
+                return None;
+            }
+            Some(PassLook {
+                texture,
+                alpha_cutoff: match p.alpha {
+                    AlphaMode::Mask { cutoff } => Some(cutoff),
+                    _ => None,
+                },
+                program,
+            })
+        })
+        .collect()
 }
 
 /// Put `scene` on the GPU as the renderer's world, replacing what was there: one mesh and one batch per model part,
@@ -529,6 +605,7 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                     instances: placed.iter().map(|s| s.0).collect(),
                     lightmap,
                     shade: shade_look(material, |t| textures.get(t as usize).copied()),
+                    passes: pass_looks(material, |t| textures.get(t as usize).copied()),
                 });
                 batch_tags.push(placed.iter().map(|s| s.1).collect());
             }
@@ -761,6 +838,7 @@ fn prepare_attachments(
                         tint: material.base_color,
                         alpha_cutoff: alpha_cutoff(material),
                         shade: shade_look(material, |t| textures.get(t as usize).copied()),
+                        passes: pass_looks(material, |t| textures.get(t as usize).copied()),
                     });
                 }
             }
@@ -837,6 +915,7 @@ fn set_world_with_attachments(
                 instances: vec![world],
                 lightmap: None,
                 shade: part.shade.clone(),
+                passes: part.passes.clone(),
             });
             posed += 1;
         }
@@ -951,6 +1030,7 @@ fn upload_skinned(
                 bounds: bounds[m],
                 lightmap,
                 shade: shade_look(material, |t| textures.get(t as usize).copied()),
+                passes: pass_looks(material, |t| textures.get(t as usize).copied()),
             });
         }
     }
@@ -1495,6 +1575,7 @@ mod tests {
             water: None,
             shade: None,
             refraction: None,
+            passes: Vec::new(),
         };
         assert_eq!(alpha_cutoff(&pane), Some(-1.0));
         let textured = MaterialData {

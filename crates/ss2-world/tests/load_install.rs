@@ -1593,3 +1593,46 @@ fn the_hanging_platform_s_model_parts_by_its_slab_s_bone() {
     }
     assert!(ss2_world::load::load_model_parted_by_bone(&vfs, &path, "Nothing", &options).is_err());
 }
+
+/// T04-071: the zap gun's later configs are kept as passes (RFC 0013 amendment 26): its plasma panels' shade config is
+/// followed by a full-bright additive specular one, its body's normal-mapped config by a cube-map reflection whose bump
+/// map is on the body's own coordinates.
+#[test]
+fn the_zap_guns_panels_shine_and_its_body_reflects() {
+    use ss2_render_api::particles::ParticleBlend;
+    use ss2_render_api::scene_data::PassProgram;
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let path = VfsPath::new("Content/SeriousSam2/Models/Weapons/ZapGun/ZapGun_FP.mdl").unwrap();
+    let model =
+        ss2_world::load::load_standalone_model(&vfs, &path, &LoadOptions::default()).unwrap();
+    let passes = || model.materials.iter().flat_map(|m| &m.passes);
+    let specular = passes()
+        .find_map(|p| match &p.program {
+            PassProgram::Specular(s) => Some(s),
+            _ => None,
+        })
+        .expect("a panel's specular pass");
+    assert_eq!(specular.blend, ParticleBlend::AdditiveAlpha);
+    assert!(specular.full_bright);
+    assert_eq!(specular.colour, [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(specular.power, 10.0);
+    let reflection = passes()
+        .find_map(|p| match &p.program {
+            PassProgram::Reflection(r) => Some(r),
+            _ => None,
+        })
+        .expect("the body's reflection pass");
+    assert_eq!(reflection.blend, ParticleBlend::AdditiveAlpha);
+    let cube = reflection.cube.expect("a cube map");
+    assert!(model.textures[cube as usize].cube, "read as a cube map");
+    assert!(
+        reflection.bump.is_some(),
+        "the bump map is on the body's coordinates"
+    );
+    assert_eq!(
+        reflection.fresnel,
+        [0.0, 1.0],
+        "no fresnel: the same at every angle"
+    );
+}

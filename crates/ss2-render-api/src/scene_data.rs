@@ -129,8 +129,12 @@ pub struct TextureData {
     pub height: u32,
     /// Encoding of every level.
     pub format: TexelFormat,
-    /// Level 0 first; each next level halves both sides (never below 1). At least one level.
+    /// Level 0 first; each next level halves both sides (never below 1). At least one level. A cube map's level holds
+    /// its six faces back to back.
     pub mips: Vec<Vec<u8>>,
+    /// A cube map (RFC 0013 amendment 26, T04-071): six square faces in the order +X, -X, +Y, -Y, +Z, -Z (the
+    /// game's and Direct3D's), each level holding all six; `false` for a flat texture.
+    pub cube: bool,
     /// Repeat (`true`) or clamp (`false`) along U.
     pub repeat_u: bool,
     /// Repeat (`true`) or clamp (`false`) along V.
@@ -147,11 +151,12 @@ impl TextureData {
             mips: vec![rgba.to_vec()],
             repeat_u: true,
             repeat_v: true,
+            cube: false,
         }
     }
 
     /// Check sizes: non-zero, at most a full mip chain, each level exactly as long as its format
-    /// needs.
+    /// needs (six times that for a cube map, whose faces are square).
     ///
     /// # Errors
     /// [`Error::Invalid`] describing the first problem found.
@@ -160,6 +165,13 @@ impl TextureData {
         if self.width == 0 || self.height == 0 {
             return bad(format!("size {}x{}", self.width, self.height));
         }
+        if self.cube && self.width != self.height {
+            return bad(format!(
+                "a {}x{} cube map is not square",
+                self.width, self.height
+            ));
+        }
+        let faces = if self.cube { 6 } else { 1 };
         let full_chain = 32 - self.width.max(self.height).leading_zeros();
         if self.mips.is_empty() || self.mips.len() > full_chain as usize {
             return bad(format!(
@@ -171,7 +183,7 @@ impl TextureData {
         }
         for (i, level) in self.mips.iter().enumerate() {
             let (w, h) = ((self.width >> i).max(1), (self.height >> i).max(1));
-            let want = self.format.level_size(w, h);
+            let want = self.format.level_size(w, h) * faces;
             if level.len() as u64 != want {
                 return bad(format!(
                     "level {i} ({w}x{h} {:?}) has {} bytes, needs {want}",
@@ -220,6 +232,104 @@ pub struct MaterialData {
     /// A refracting surface, glass and the like (RFC 0013 amendment 25, T04-078): what is behind it, bent by a bump
     /// map; `None` for the others. `base_color` and `alpha` are a faint pane for whoever does not draw refraction.
     pub refraction: Option<RefractionMaterial>,
+    /// The game's configs of this material after the one the fields above draw, each drawn over it in order with its
+    /// own blend type, as the original draws every config of a preset (RFC 0013 amendment 26, T04-071); empty for a
+    /// material of one config. A config of a class without a [`PassProgram`] is left out.
+    pub passes: Vec<MaterialPass>,
+}
+
+/// One config of a material drawn as its own pass over the ones before it (RFC 0013 amendment 26, T04-071), on the
+/// same mesh and its one set of texture coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaterialPass {
+    /// The pass's base texture: a shade pass's base texture or a specular pass's diffuse map (`None`: mid grey for a
+    /// specular pass); not used by a reflection pass.
+    pub texture: Option<u32>,
+    /// The config's alpha test ([`AlphaMode::Blend`] is not used: a blended pass says so in its program's blend).
+    pub alpha: AlphaMode,
+    /// How the pass is drawn.
+    pub program: PassProgram,
+}
+
+/// The program a [`MaterialPass`] is drawn with.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PassProgram {
+    /// The shade program ([`ShadeMaterial`]).
+    Shade(ShadeMaterial),
+    /// The specular program ([`SpecularMaterial`]).
+    Specular(SpecularMaterial),
+    /// The cube-map reflection program ([`ReflectionMaterial`]).
+    Reflection(ReflectionMaterial),
+}
+
+/// A texture tiled over the mesh's coordinates: `uv * (uv[0], uv[1]) + (uv[2], uv[3])`. `T` names the texture: an
+/// index into the scene's texture list in a scene, a renderer's handle in a draw.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TiledTexture<T = u32> {
+    /// The texture.
+    pub texture: T,
+    /// Its tiling.
+    pub uv: [f32; 4],
+}
+
+impl PassProgram {
+    /// How the pass is laid over what is behind it.
+    pub fn blend(&self) -> ParticleBlend {
+        match self {
+            Self::Shade(s) => s.blend,
+            Self::Specular(s) => s.blend,
+            Self::Reflection(r) => r.blend,
+        }
+    }
+}
+
+/// The game's specular material (`CSpecularShaderArgs`, `docs/re/mtr.md` "Specular"): a diffuse map lit by the light
+/// around it, times a detail map and a shade map, plus a highlight of the strongest light around the model (RFC 0013
+/// amendment 26). Worked in stored values like a shade material. A missing texture reads mid grey (alpha 1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpecularMaterial<T = u32> {
+    /// The diffuse colour as stored (sRGB-encoded RGBA, 0 to 1); its alpha is the opacity.
+    pub colour: [f32; 4],
+    /// The highlight's colour as stored (RGB, 0 to 1); the light's colour multiplies it.
+    pub specular_colour: [f32; 3],
+    /// The highlight's exponent (1 to 127).
+    pub power: f32,
+    /// How much the diffuse map darkens the highlight (0: not at all, 1: fully).
+    pub gloss: f32,
+    /// Not lit: a constant half light instead of the light around it (the highlight stays).
+    pub full_bright: bool,
+    /// How it is laid over what is behind it (the config's `GfuBlendType`).
+    pub blend: ParticleBlend,
+    /// The diffuse map's mapping, as [`ShadeMaterial::base_uv`].
+    pub base_uv: [f32; 6],
+    /// The detail map (its alpha is the gloss map); `None`: mid grey, alpha 1.
+    pub detail: Option<TiledTexture<T>>,
+    /// The shade map; `None`: mid grey.
+    pub shade: Option<TiledTexture<T>>,
+}
+
+/// The game's reflection material (`CReflectionShaderArgs`, `docs/re/mtr.md` "Reflection"): a cube map seen in the
+/// surface, bent by a bump map, lit by the light around it, faded by the viewing angle (RFC 0013 amendment 26).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReflectionMaterial<T = u32> {
+    /// The colour as stored (sRGB-encoded RGBA, 0 to 1); its alpha is the opacity.
+    pub colour: [f32; 4],
+    /// The cube map (a [`TextureData::cube`] texture); `None`: a white cube.
+    pub cube: Option<T>,
+    /// The opacity's angle terms: `max(n · e, 0)² × fresnel[0] + fresnel[1]`, `e` the unit vector towards the eye.
+    pub fresnel: [f32; 2],
+    /// The bump map (normals in its colour, the gloss in its alpha); `None`: the surface's own normal and full gloss.
+    pub bump: Option<TiledTexture<T>>,
+    /// How far the bump map tilts the normal (0 to 2).
+    pub bump_power: f32,
+    /// The shade map; `None`: no shade.
+    pub shade: Option<TiledTexture<T>>,
+    /// How much of the shade map is used (0: none, 1: all of it).
+    pub shade_strength: f32,
+    /// Not lit: a constant half light instead of the light around it.
+    pub full_bright: bool,
+    /// How it is laid over what is behind it (the config's `GfuBlendType`).
+    pub blend: ParticleBlend,
 }
 
 /// How the game's shade material (`CShadeShaderArgs`, `mtr.md`) draws a surface beyond its base texture (RFC 0013
@@ -377,6 +487,7 @@ impl MaterialData {
         water: None,
         shade: None,
         refraction: None,
+        passes: Vec::new(),
     };
 
     /// Check that colours and the cutoff are finite and in range.
@@ -448,6 +559,11 @@ impl MaterialData {
                 return bad(format!("shade {s:?}"));
             }
         }
+        for p in &self.passes {
+            if !p.is_valid() {
+                return bad(format!("pass {p:?}"));
+            }
+        }
         Ok(())
     }
 
@@ -475,12 +591,72 @@ impl MaterialData {
             .refraction
             .iter()
             .flat_map(|r| r.bump.iter().chain(&r.mask).map(|x| x.texture));
+        let passes = self.passes.iter().flat_map(MaterialPass::textures);
         self.base_texture
             .into_iter()
             .chain(layered)
             .chain(water)
             .chain(shade)
             .chain(refraction)
+            .chain(passes)
+    }
+}
+
+impl MaterialPass {
+    /// Whether every number is finite and in range.
+    pub fn is_valid(&self) -> bool {
+        let layers_ok = |l: &[&Option<TiledTexture>]| {
+            l.iter()
+                .copied()
+                .flatten()
+                .all(|x| x.uv.iter().all(|c| c.is_finite()))
+        };
+        let alpha_ok = match self.alpha {
+            AlphaMode::Mask { cutoff } => (0.0..=1.0).contains(&cutoff),
+            _ => true,
+        };
+        alpha_ok
+            && match &self.program {
+                PassProgram::Shade(s) => {
+                    s.colour.iter().chain(&s.base_uv).all(|c| c.is_finite())
+                        && s.layers()
+                            .all(|x| x.colour.iter().chain(&x.uv).all(|c| c.is_finite()))
+                        && s.animation.as_ref().is_none_or(|a| a.is_valid())
+                }
+                PassProgram::Specular(s) => {
+                    s.colour
+                        .iter()
+                        .chain(&s.specular_colour)
+                        .chain(&s.base_uv)
+                        .chain([&s.power, &s.gloss])
+                        .all(|c| c.is_finite())
+                        && layers_ok(&[&s.detail, &s.shade])
+                }
+                PassProgram::Reflection(r) => {
+                    r.colour
+                        .iter()
+                        .chain(&r.fresnel)
+                        .chain([&r.bump_power, &r.shade_strength])
+                        .all(|c| c.is_finite())
+                        && layers_ok(&[&r.bump, &r.shade])
+                }
+            }
+    }
+
+    /// Every texture the pass names: its own base texture, then its program's.
+    pub fn textures(&self) -> impl Iterator<Item = u32> + '_ {
+        let program: Vec<u32> = match &self.program {
+            PassProgram::Shade(s) => s.layers().map(|x| x.texture).collect(),
+            PassProgram::Specular(s) => {
+                s.detail.iter().chain(&s.shade).map(|x| x.texture).collect()
+            }
+            PassProgram::Reflection(r) => r
+                .cube
+                .into_iter()
+                .chain(r.bump.iter().chain(&r.shade).map(|x| x.texture))
+                .collect(),
+        };
+        self.texture.into_iter().chain(program)
     }
 }
 
@@ -841,7 +1017,25 @@ mod tests {
             mips,
             repeat_u: true,
             repeat_v: true,
+            cube: false,
         }
+    }
+
+    #[test]
+    fn a_cube_map_holds_six_square_faces_per_level() {
+        let mut cube = chain(TexelFormat::Bc1, 8, 8, 2);
+        cube.cube = true;
+        assert!(cube.validate().is_err(), "one face's bytes per level");
+        for level in &mut cube.mips {
+            let one = level.clone();
+            for _ in 0..5 {
+                level.extend_from_slice(&one);
+            }
+        }
+        cube.validate().unwrap();
+        let mut tall = chain(TexelFormat::Rgba8, 4, 8, 1);
+        tall.cube = true;
+        assert!(tall.validate().is_err(), "not square");
     }
 
     #[test]

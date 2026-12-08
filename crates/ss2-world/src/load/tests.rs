@@ -2069,7 +2069,7 @@ fn dxt_textures_keep_their_mips_and_drop_the_top_ones_above_the_limit() {
 }
 
 #[test]
-fn a_block_texture_that_is_not_a_multiple_of_four_or_a_cube_map_is_refused() {
+fn a_block_texture_that_is_not_a_multiple_of_four_or_a_flat_cube_map_is_refused() {
     let t = tex(PixelFormat::Dxt1, 2, 2, dxt_bytes(2, 2, 8));
     assert!(
         texture_data(&t, 2048)
@@ -2079,9 +2079,26 @@ fn a_block_texture_that_is_not_a_multiple_of_four_or_a_cube_map_is_refused() {
     // Dropping mips down to 2 x 2 is refused the same way.
     let t = tex(PixelFormat::Dxt1, 8, 8, dxt_bytes(8, 8, 8));
     assert!(texture_data(&t, 2).is_err());
-    let mut cube = tex(PixelFormat::Dxt1, 4, 4, dxt_bytes(4, 4, 8).repeat(6));
+    let mut flat = tex(PixelFormat::Dxt1, 8, 4, dxt_bytes(8, 4, 8).repeat(6));
+    flat.faces = 6;
+    assert!(texture_data(&flat, 2048).unwrap_err().contains("cube"));
+}
+
+/// T04-071: a cube map keeps its six faces in each level, in the file's order (+X, -X, +Y, -Y, +Z, -Z).
+#[test]
+fn a_cube_map_keeps_its_six_faces_in_each_level() {
+    let faces: Vec<u8> = (0..6u8)
+        .flat_map(|f| dxt_bytes(4, 4, 8).into_iter().map(move |b| b + 10 * f))
+        .collect();
+    let mut cube = tex(PixelFormat::Dxt1, 4, 4, faces);
     cube.faces = 6;
-    assert!(texture_data(&cube, 2048).unwrap_err().contains("cube"));
+    let t = texture_data(&cube, 2048).unwrap();
+    assert!(t.cube);
+    assert_eq!(t.mips.len(), 3);
+    let first: Vec<u8> = (0..6u8).flat_map(|f| [10 * f; 8]).collect();
+    assert_eq!(t.mips[0], first);
+    let last: Vec<u8> = (0..6u8).flat_map(|f| [10 * f + 2; 8]).collect();
+    assert_eq!(t.mips[2], last);
 }
 
 #[test]
