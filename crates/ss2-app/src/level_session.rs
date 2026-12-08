@@ -9,8 +9,8 @@ use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::controller::WalkConfig;
 use ss2_render::{
     CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile, LayerTexture,
-    LayeredBatch, MeshHandle, Renderer, ShadeLook, SkinnedDraw, SkyBatch, TextureHandle,
-    WaterBatch, WorldBatch,
+    LayeredBatch, MeshHandle, RefractionBatch, Renderer, ShadeLook, SkinnedDraw, SkyBatch,
+    TextureHandle, WaterBatch, WorldBatch,
 };
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{AlphaMode, MaterialData, TextureData};
@@ -431,6 +431,8 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
     let mut batch_tags: Vec<Vec<Tag>> = Vec::new();
     let mut layered_tags: Vec<Vec<Tag>> = Vec::new();
     let mut water_tags: Vec<Vec<Tag>> = Vec::new();
+    let mut refraction = Vec::new();
+    let mut refraction_tags: Vec<Vec<Tag>> = Vec::new();
     for ((model, shared), lit) in scene.models.iter().zip(&shared).zip(&lit) {
         if shared.is_empty() && lit.is_empty() {
             continue;
@@ -502,8 +504,9 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                     layered_tags.push(placed.iter().map(|s| s.1).collect());
                     continue;
                 }
-                // T04-066: a water surface goes to its own pass, after the opaque world.
-                if material.water.is_some() {
+                // T04-066: a water surface goes to its own pass, after the opaque world; T04-078: glass to its own,
+                // over a copy of the opaque world. Neither is drawn with the lightmap.
+                if material.water.is_some() || material.refraction.is_some() {
                     water_groups.entry(material_id).or_default().extend(placed);
                     continue;
                 }
@@ -530,9 +533,7 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                 batch_tags.push(placed.iter().map(|s| s.1).collect());
             }
             for (material_id, all) in water_groups {
-                let Some(look) = &scene.materials[material_id as usize].water else {
-                    continue;
-                };
+                let material = &scene.materials[material_id as usize];
                 let mesh = match masked {
                     Some(m) => m,
                     None => {
@@ -544,13 +545,39 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                             .create_layered_mesh(&part.mesh, &mask_uvs)
                             .map_err(|e| e.to_string())?;
                         report.meshes += 1;
-                        report.water += 1;
                         *masked.insert(m)
                     }
                 };
                 let layer = |l: ss2_render_api::scene_data::MaterialLayer| {
                     (textures[l.texture as usize], l.uv)
                 };
+                if material.water.is_none() {
+                    report.instances += unbroken(&all);
+                }
+                if let Some(look) = &material.refraction {
+                    refraction_tags.push(all.iter().map(|s| s.1).collect());
+                    refraction.push(RefractionBatch {
+                        mesh,
+                        bounds: part
+                            .mesh
+                            .bounds()
+                            .unwrap_or_else(|| Aabb::new(Default::default(), Default::default())),
+                        bump: look.bump.map(layer),
+                        // A mask without its own coordinates would be read at one texel.
+                        mask: look.mask.filter(|_| part.mask_uvs.is_some()).map(layer),
+                        colour: look.colour,
+                        distortion: look.distortion,
+                        ripple: look.ripple,
+                        two_sided: look.two_sided,
+                        animation: look.animation.clone(),
+                        instances: all.iter().map(|s| s.0).collect(),
+                    });
+                }
+                // A river's refraction is drawn under its surface.
+                let Some(look) = &material.water else {
+                    continue;
+                };
+                report.water += 1;
                 report.instances += unbroken(&all);
                 water_tags.push(all.iter().map(|s| s.1).collect());
                 water.push(WaterBatch {
@@ -579,6 +606,7 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
         (&mut batches, &batch_tags),
         (&mut layered, &layered_tags),
         (&mut water, &water_tags),
+        (&mut refraction, &refraction_tags),
     );
     let attachments = prepare_attachments(renderer, scene, &textures, &mut report)?;
     set_world_with_attachments(
@@ -609,6 +637,9 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
     renderer.set_sky(sky).map_err(|e| e.to_string())?;
     renderer.set_layered(layered).map_err(|e| e.to_string())?;
     renderer.set_water(water).map_err(|e| e.to_string())?;
+    renderer
+        .set_refraction(refraction)
+        .map_err(|e| e.to_string())?;
     report.crumbs = upload_crumbs(renderer, scene, &textures)?;
     Ok(WorldUpload {
         report,
@@ -1463,6 +1494,7 @@ mod tests {
             layered: None,
             water: None,
             shade: None,
+            refraction: None,
         };
         assert_eq!(alpha_cutoff(&pane), Some(-1.0));
         let textured = MaterialData {

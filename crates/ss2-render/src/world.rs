@@ -34,6 +34,7 @@ use crate::world::layered::LayerTexture;
 pub(crate) mod crumbs;
 pub(crate) mod layered;
 pub(crate) mod lighting;
+pub(crate) mod refraction;
 pub(crate) mod water;
 
 /// The depth buffer's format.
@@ -419,6 +420,8 @@ pub(crate) struct WorldGpu {
     layered: layered::LayeredGpu,
     /// The water surfaces (RFC 0013 amendment 16, T04-066), drawn after the opaque world.
     water: water::WaterGpu,
+    /// The refracting surfaces (RFC 0013 amendment 25, T04-078), drawn over a copy of the opaque world, before the water.
+    refraction: refraction::RefractionGpu,
     /// The particles of the viewmodel pass, in its own camera space ([`WorldGpu::set_viewmodel_particles`], T04-050).
     viewmodel_particles: ParticlesGpu,
     /// The level's own lights ([`WorldGpu::set_lights`], RFC 0013 amendment 19); `None`: the flat camera light.
@@ -823,6 +826,7 @@ impl WorldGpu {
         let crumbs = crumbs::CrumbsGpu::new(device, format, &camera_layout, &material_layout);
         let layered = layered::LayeredGpu::new(device, format, &camera_layout);
         let water = water::WaterGpu::new(device, format, &camera_layout);
+        let refraction = refraction::RefractionGpu::new(device, format, &camera_layout);
         Self {
             pipeline,
             sky_pipeline,
@@ -861,6 +865,7 @@ impl WorldGpu {
             crumbs,
             layered,
             water,
+            refraction,
             viewmodel_particles: ParticlesGpu::new(device, format),
             lights: None,
             lights_generation: 0,
@@ -897,6 +902,7 @@ impl WorldGpu {
         self.crumbs.clear();
         self.layered.clear();
         self.water.clear();
+        self.refraction.clear();
         self.lights = None;
         self.lights_generation += 1;
         self.sh_cache.clear();
@@ -1790,6 +1796,8 @@ impl WorldGpu {
         // T04-076: the water's waves and bump maps, the layered grounds' tilings.
         self.water.update(queue, self.animation_time, self.srgb);
         self.layered.update(queue, self.animation_time);
+        self.refraction
+            .update(queue, camera, size, self.animation_time, self.srgb);
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         // Culls the skinned draws below (T04-048); not the static batches, which have no per-instance bounds yet.
         let frustum = Frustum::from_camera(camera, aspect);
@@ -1859,7 +1867,12 @@ impl WorldGpu {
                 depth_ops: Some(wgpu::Operations {
                     // Reverse-Z: far is 0.
                     load: wgpu::LoadOp::Clear(0.0),
-                    store: wgpu::StoreOp::Discard,
+                    // Kept for the second part of the pass when something refracts.
+                    store: if self.refraction.is_empty() {
+                        wgpu::StoreOp::Discard
+                    } else {
+                        wgpu::StoreOp::Store
+                    },
                 }),
                 stencil_ops: None,
             }),
@@ -1916,9 +1929,67 @@ impl WorldGpu {
                 pass.draw_indexed(0..mesh.index_count, 0, 0..1);
             }
         }
-        // Water after the opaque geometry, which shows through it (T04-066).
+        // Water after the opaque geometry, which shows through it (T04-066); after the refraction when something
+        // refracts (a river's refraction is drawn under its surface, T04-078).
         pass.set_bind_group(0, &self.camera_group, &[]);
-        self.water.encode(&mut pass, &self.meshes);
+        if self.refraction.is_empty() {
+            self.water.encode(&mut pass, &self.meshes);
+        }
+        // T04-078: what refracts reads a copy of the picture so far, so the pass stops here and goes on after the copy.
+        let mut pass = if self.refraction.is_empty() {
+            pass
+        } else {
+            drop(pass);
+            let target = view.texture();
+            let copyable = target.usage().contains(wgpu::TextureUsages::COPY_SRC);
+            let copy = self.refraction.prepare(
+                device,
+                queue,
+                camera,
+                &self.samplers[0],
+                &self.white,
+                copyable.then_some((target, size)),
+            );
+            if let Some(copy) = copy {
+                encoder.copy_texture_to_texture(
+                    target.as_image_copy(),
+                    copy.as_image_copy(),
+                    wgpu::Extent3d {
+                        width: size.0,
+                        height: size.1,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("world after the refraction copy"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.camera_group, &[]);
+            self.refraction.encode(&mut pass, &self.meshes, copyable);
+            pass.set_bind_group(0, &self.camera_group, &[]);
+            self.water.encode(&mut pass, &self.meshes);
+            pass
+        };
         // Blended surfaces of the world and its models after everything opaque (RFC 0013 amendment 17).
         self.encode_blended(&mut pass, &frustum);
         // The blended particles after the opaque geometry, depth-tested against it (T04-013).

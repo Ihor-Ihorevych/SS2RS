@@ -195,6 +195,16 @@ fn arguments(class: &str) -> Vec<(u32, String)> {
                 tiling(&mut add, g + 2, &format!("{n} shade"));
             }
         }
+        // T04-078: the bump group's names are the water class's.
+        "CRefractionShaderArgs" => {
+            add(1, "refraction color".into());
+            add(3, "distortion bias".into());
+            add(11, "bump map".into());
+            add(12, "bump uvmap".into());
+            tiling(&mut add, 13, "bump");
+            add(20, "shade mask texture".into());
+            add(21, "shade mask uvmap".into());
+        }
         _ => {}
     }
     out

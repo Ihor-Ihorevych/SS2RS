@@ -1151,3 +1151,85 @@ fn render_scale_golden_images_are_unchanged_at_scale_1_0() {
     let after = r.render_world_to_image(&camera(), None, SKY).unwrap();
     assert_eq!(before.pixels, after.pixels, "1.0 is pixel-identical again");
 }
+
+/// A refracting surface (RFC 0013 amendment 25, T04-078) shows the picture behind it moved by its bump map: with a
+/// mid-grey colour and no mask it passes the picture through unchanged, and a bump map that points along +x moves it
+/// right by a tenth of the ripple, times the square of the angle term (per vertex, as the game's program) and the
+/// share of the screen the surface covers. Behind it the left half is red and the right half green, so a point just
+/// left of the middle shows green once moved.
+#[test]
+fn a_refracting_surface_shows_the_picture_behind_moved_by_its_bump_map() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((128, 128)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    // Each half: a square 20 m wide whose inner edge is on the middle of the screen.
+    let half = |x: f32, tint| WorldBatch {
+        instances: vec![
+            Mat4::from_translation(Vec3::new(x, 0.0, -6.0)) * Mat4::from_scale(Vec3::splat(10.0)),
+        ],
+        ..batch(mesh, tint, -6.0)
+    };
+    r.set_world(vec![half(-10.0, RED), half(10.0, GREEN)])
+        .unwrap();
+    let pane = square();
+    let layered = r
+        .create_layered_mesh(&pane, &vec![[0.0; 2]; pane.vertices.len()])
+        .unwrap();
+    // Every texel (255, 128): the bump points along +x.
+    let bump = r
+        .create_texture(&TextureData {
+            width: 1,
+            height: 1,
+            format: TexelFormat::Rgba8,
+            mips: vec![vec![255, 128, 128, 255]],
+            repeat_u: true,
+            repeat_v: true,
+        })
+        .unwrap();
+    // The 2 m square 3 m away: 58 % of the screen across, at full strength; its corners' angle term is 0.82.
+    let refraction = |ripple: f32| crate::RefractionBatch {
+        mesh: layered,
+        bounds: ss2_render_api::Aabb::new(Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0)),
+        bump: Some((bump, [1.0, 1.0, 0.0, 0.0])),
+        mask: None,
+        colour: [0.5, 0.5, 0.5, 1.0],
+        distortion: 0.0,
+        ripple,
+        two_sided: false,
+        animation: None,
+        instances: vec![at(-3.0)],
+    };
+    // No ripple: the picture as it is.
+    r.set_refraction(vec![refraction(0.0)]).unwrap();
+    let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    assert!(
+        close(px(&img, 58, 64), [255, 0, 0, 255], 3),
+        "{:?}",
+        px(&img, 58, 64)
+    );
+    assert!(
+        close(px(&img, 70, 64), [0, 255, 0, 255], 3),
+        "{:?}",
+        px(&img, 70, 64)
+    );
+    // A ripple of 2: moved by 0.2 x 0.82 x 0.58 of the screen, about 12 pixels; outside the square nothing moves.
+    r.set_refraction(vec![refraction(2.0)]).unwrap();
+    let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    assert!(
+        close(px(&img, 58, 64), [0, 255, 0, 255], 3),
+        "{:?}",
+        px(&img, 58, 64)
+    );
+    assert!(
+        close(px(&img, 48, 64), [255, 0, 0, 255], 3),
+        "{:?}",
+        px(&img, 48, 64)
+    );
+    assert!(
+        close(px(&img, 10, 64), [255, 0, 0, 255], 3),
+        "{:?}",
+        px(&img, 10, 64)
+    );
+}

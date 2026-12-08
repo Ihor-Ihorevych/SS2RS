@@ -156,6 +156,53 @@ fn jungle_palms_take_the_colour_their_placements_hand_down() {
     );
 }
 
+/// `1_1_jungle`'s teleporter refracts (T04-078): its glass part has a refraction material whose bump map scrolls (its
+/// `bump offset V` modifier), with the faint pane under it for whoever does not draw refraction.
+#[test]
+fn the_jungle_teleporter_refracts_with_a_scrolling_bump_map() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = discover_levels(&vfs).unwrap();
+    let info = level(&levels, "1_1_jungle");
+    let scene = load_level(&vfs, &info.wld, &LoadOptions::default(), &mut |_| {}).unwrap();
+    let portals: Vec<_> = scene
+        .instances
+        .iter()
+        .chain(&scene.movable.instances)
+        .filter(|i| {
+            scene.models[i.model as usize]
+                .name
+                .contains("architecture/teleport_01/")
+        })
+        .collect();
+    assert!(!portals.is_empty(), "no teleporter placed");
+    for p in &portals {
+        eprintln!("teleporter at {:?}", p.transform.translation);
+        let model = &scene.models[p.model as usize];
+        let refracting: Vec<_> = model
+            .parts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, part)| {
+                let m =
+                    &scene.materials[scene.part_material(p.materials, i, part.material) as usize];
+                m.refraction.as_ref()
+            })
+            .collect();
+        assert!(
+            !refracting.is_empty(),
+            "{} has no refracting part",
+            model.name
+        );
+        assert!(
+            refracting
+                .iter()
+                .any(|r| r.bump.is_some() && r.animation.is_some()),
+            "{refracting:?}"
+        );
+    }
+}
+
 /// The two deathmatch levels whose skies are legacy (version 4-7) textures (`tex-legacy.md`):
 /// every sky face is a real image and no texture is replaced for being a legacy file. Before
 /// T02-041 their legacy textures were drawn white, each with a skipped line.
