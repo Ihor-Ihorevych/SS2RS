@@ -1421,6 +1421,7 @@ impl LevelScene {
                 water: None,
                 shade: None,
                 refraction: None,
+                passes: Vec::new(),
             }],
             textures: std::iter::once(checker_texture())
                 .chain(CubeFace::ALL.map(test_sky_face))
@@ -1627,6 +1628,7 @@ pub fn test_lightmap() -> TextureData {
         mips: vec![texels],
         repeat_u: false,
         repeat_v: false,
+        cube: false,
     }
 }
 
@@ -1667,6 +1669,7 @@ pub fn test_sky_face(face: CubeFace) -> TextureData {
         mips: vec![texels],
         repeat_u: false,
         repeat_v: false,
+        cube: false,
     }
 }
 
@@ -1743,6 +1746,7 @@ fn checker_texture() -> TextureData {
         mips,
         repeat_u: true,
         repeat_v: true,
+        cube: false,
     }
 }
 

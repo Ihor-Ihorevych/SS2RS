@@ -30,10 +30,12 @@ use crate::debug_lines::DebugLinesGpu;
 use crate::particles::{ParticlesGpu, blend_state};
 use crate::viewmodel::ViewModel;
 use crate::world::layered::LayerTexture;
+use crate::world::passes::{GpuPass, PassLook};
 
 pub(crate) mod crumbs;
 pub(crate) mod layered;
 pub(crate) mod lighting;
+pub(crate) mod passes;
 pub(crate) mod refraction;
 pub(crate) mod water;
 
@@ -88,6 +90,8 @@ pub struct SkinnedDraw {
     /// The game's shade material's own look (RFC 0013 amendment 17, T04-067); `None` draws the texture and `tint`
     /// as before.
     pub shade: Option<ShadeLook>,
+    /// The material's later configs, drawn over it in order (RFC 0013 amendment 26, T04-071).
+    pub passes: Vec<PassLook>,
 }
 
 /// How a surface of the game's shade material is drawn (RFC 0013 amendment 17, T04-067; the numbers of
@@ -140,7 +144,7 @@ impl ShadeLook {
 }
 
 /// A material uniform its look's modifiers rewrite every frame (RFC 0013 amendment 22).
-struct AnimatedMaterial {
+pub(crate) struct AnimatedMaterial {
     buffer: wgpu::Buffer,
     /// The uniform as built.
     uniform: [f32; 44],
@@ -200,6 +204,8 @@ pub struct WorldBatch {
     /// The game's shade material's own look (RFC 0013 amendment 17, T04-067); `None` draws the texture and `tint`
     /// as before.
     pub shade: Option<ShadeLook>,
+    /// The material's later configs, drawn over it in order at every place (RFC 0013 amendment 26, T04-071).
+    pub passes: Vec<PassLook>,
 }
 
 /// The level's sky (RFC 0013 amendment 1): one texture per [`CubeFace`] in its order, each image in the face's
@@ -260,6 +266,8 @@ struct GpuSkinnedDraw {
     animated: Option<AnimatedMaterial>,
     /// The blended pipeline pair it is drawn with (index into [`ParticleBlend::ALL`]); `None`: opaque.
     blend: Option<usize>,
+    /// Its material's later configs (RFC 0013 amendment 26).
+    passes: Vec<GpuPass>,
     /// The model-to-world matrix (one instance).
     instance: wgpu::Buffer,
     /// [`MAX_BONES`] skin matrices.
@@ -272,7 +280,8 @@ struct GpuSkinnedDraw {
     /// The draw's [`SkinnedDraw::bounds`], in the mesh's own space; culled against the camera's frustum in
     /// `transform`'s world space (T04-048).
     bounds: Aabb,
-    /// The level lights' coefficients for this draw (group 2, binding 1; RFC 0013 amendment 19).
+    /// The level lights' coefficients for this draw, then its average light and the turn from its space to the world
+    /// (group 2, binding 1; RFC 0013 amendments 19 and 26).
     sh: wgpu::Buffer,
     /// The box the draw is lit for: around the bind poses of every draw given with the same transform (the parts of
     /// one model).
@@ -312,13 +321,7 @@ fn material_uniform(
     // The shade textures in use; the shader multiplies by the first `count` of them.
     let count = shade_count(views);
     u[13] = count as f32;
-    // What fog fades a blended surface towards: the value that leaves the frame as it is (-1: the fog colour).
-    u[15] = match look.blend {
-        ParticleBlend::Additive | ParticleBlend::AdditiveAlpha | ParticleBlend::Darken => 0.0,
-        ParticleBlend::Multiply => 1.0,
-        ParticleBlend::Modulate2x => 0.5,
-        ParticleBlend::Opaque | ParticleBlend::Alpha | ParticleBlend::Premultiplied => -1.0,
-    };
+    u[15] = fog_neutral(look.blend);
     u[19] = flag(look.blend != ParticleBlend::Opaque);
     write_frame(
         &mut u,
@@ -329,6 +332,16 @@ fn material_uniform(
     u
 }
 
+/// What fog fades a surface blended with `blend` towards: the value that leaves the frame as it is (-1: the fog colour).
+fn fog_neutral(blend: ParticleBlend) -> f32 {
+    match blend {
+        ParticleBlend::Additive | ParticleBlend::AdditiveAlpha | ParticleBlend::Darken => 0.0,
+        ParticleBlend::Multiply => 1.0,
+        ParticleBlend::Modulate2x => 0.5,
+        ParticleBlend::Opaque | ParticleBlend::Alpha | ParticleBlend::Premultiplied => -1.0,
+    }
+}
+
 /// How many shade textures a look with texture `views` draws: the first ones up to a missing one.
 fn shade_count(views: &[Option<&wgpu::TextureView>; 4]) -> usize {
     views[..3].iter().take_while(|v| v.is_some()).count()
@@ -337,14 +350,22 @@ fn shade_count(views: &[Option<&wgpu::TextureView>; 4]) -> usize {
 /// The size of a skinned instance's palette buffer.
 const PALETTE_BYTES: u64 = (MAX_BONES * 64) as u64;
 
-/// The size of one target's level-light coefficients (RFC 0013 amendment 19).
-const SH_BYTES: u64 = (lighting::SH_FLOATS * 4) as u64;
+/// The floats of a skinned draw's lighting: its level-light coefficients (RFC 0013 amendment 19), its average light's
+/// direction and colour (two `vec4`s) and the turn from its space to the world (three `vec4` rows; amendment 26).
+const LIGHTING_FLOATS: usize = lighting::SH_FLOATS + 8 + 12;
 
-/// The floats of one static instance: its matrix, then its level-light coefficients.
-const INSTANCE_FLOATS: usize = 16 + lighting::SH_FLOATS;
+/// The size of a skinned draw's lighting.
+const LIGHTING_BYTES: u64 = (LIGHTING_FLOATS * 4) as u64;
+
+/// The floats of one static instance: its matrix, then its level-light coefficients, then its average light's
+/// direction and colour (RFC 0013 amendment 26).
+const INSTANCE_FLOATS: usize = 16 + lighting::SH_FLOATS + 8;
 
 struct GpuTexture {
+    /// The texture (a cube map's first face).
     view: wgpu::TextureView,
+    /// A cube map's view as a cube (RFC 0013 amendment 26).
+    cube: Option<wgpu::TextureView>,
     repeat_u: bool,
     repeat_v: bool,
 }
@@ -356,6 +377,8 @@ struct GpuBatch {
     animated: Option<AnimatedMaterial>,
     /// As [`GpuSkinnedDraw::blend`].
     blend: Option<usize>,
+    /// As [`GpuSkinnedDraw::passes`].
+    passes: Vec<GpuPass>,
     instances: Range<u32>,
 }
 
@@ -428,13 +451,15 @@ pub(crate) struct WorldGpu {
     lights: Option<lighting::LevelLights>,
     /// Bumped by every [`WorldGpu::set_lights`], so skinned draws relight.
     lights_generation: u64,
-    /// The static instances' coefficients of the last [`WorldGpu::set_world`], by placement and model box: a level
-    /// redrawn with a moved attachment does not relight the rest.
-    sh_cache: HashMap<([u32; 16], [u32; 6]), lighting::Sh>,
+    /// The static instances' coefficients and average light of the last [`WorldGpu::set_world`], by placement and model
+    /// box: a level redrawn with a moved attachment does not relight the rest.
+    sh_cache: HashMap<([u32; 16], [u32; 6]), [f32; INSTANCE_FLOATS - 16]>,
     /// The clock materials' modifiers run at, in seconds ([`WorldGpu::set_animation_time`], RFC 0013 amendment 22).
     animation_time: f64,
     /// The world camera of the last frame: the viewmodel is lit where it is in the world.
     last_camera: Option<Camera>,
+    /// The pipelines of the materials' later configs (RFC 0013 amendment 26).
+    passes: passes::PassesGpu,
 }
 
 impl WorldGpu {
@@ -604,7 +629,7 @@ impl WorldGpu {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: wgpu::BufferSize::new(SH_BYTES),
+                        min_binding_size: wgpu::BufferSize::new(LIGHTING_BYTES),
                     },
                     count: None,
                 },
@@ -827,6 +852,14 @@ impl WorldGpu {
         let layered = layered::LayeredGpu::new(device, format, &camera_layout);
         let water = water::WaterGpu::new(device, format, &camera_layout);
         let refraction = refraction::RefractionGpu::new(device, format, &camera_layout);
+        let passes = passes::PassesGpu::new(
+            device,
+            queue,
+            format,
+            &camera_layout,
+            &material_layout,
+            &palette_layout,
+        );
         Self {
             pipeline,
             sky_pipeline,
@@ -872,6 +905,7 @@ impl WorldGpu {
             sh_cache: HashMap::new(),
             animation_time: 0.0,
             last_camera: None,
+            passes,
         }
     }
 
@@ -993,7 +1027,20 @@ impl WorldGpu {
         };
         let mip_level_count = u32::try_from(texture.mips.len())
             .map_err(|_| RenderError::World("too many mip levels".into()))?;
-        let data: Vec<u8> = texture.mips.concat();
+        let layers = if texture.cube { 6 } else { 1 };
+        // Each level holds a cube map's six faces; the upload wants each face's levels together.
+        let data: Vec<u8> = if texture.cube {
+            (0..6)
+                .flat_map(|f| {
+                    texture.mips.iter().flat_map(move |level| {
+                        let face = level.len() / 6;
+                        level[f * face..(f + 1) * face].iter().copied()
+                    })
+                })
+                .collect()
+        } else {
+            texture.mips.concat()
+        };
         let gpu = device.create_texture_with_data(
             queue,
             &wgpu::TextureDescriptor {
@@ -1001,7 +1048,7 @@ impl WorldGpu {
                 size: wgpu::Extent3d {
                     width: w,
                     height: h,
-                    depth_or_array_layers: 1,
+                    depth_or_array_layers: layers,
                 },
                 mip_level_count,
                 sample_count: 1,
@@ -1016,7 +1063,17 @@ impl WorldGpu {
         let index = u32::try_from(self.textures.len())
             .map_err(|_| RenderError::World("too many textures".into()))?;
         self.textures.push(GpuTexture {
-            view: gpu.create_view(&wgpu::TextureViewDescriptor::default()),
+            view: gpu.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                array_layer_count: Some(1),
+                ..Default::default()
+            }),
+            cube: texture.cube.then(|| {
+                gpu.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::Cube),
+                    ..Default::default()
+                })
+            }),
             repeat_u: texture.repeat_u,
             repeat_v: texture.repeat_v,
         });
@@ -1077,24 +1134,23 @@ impl WorldGpu {
                 .map_err(|_| RenderError::World("too many instances".into()))?;
             for m in &b.instances {
                 matrices.extend_from_slice(&m.to_cols_array());
-                // A lightmapped surface ignores the coefficients.
-                let sh = match (&self.lights, b.lightmap) {
-                    (Some(lights), None) => {
+                // A lightmapped surface ignores the coefficients; its later configs do not (RFC 0013 amendment 26).
+                let lit = match &self.lights {
+                    Some(lights) if b.lightmap.is_none() || !b.passes.is_empty() => {
                         let bounds = boxes
                             .get(&matrix_key(m))
                             .copied()
                             .unwrap_or(self.meshes[mesh as usize].bounds);
                         let key = (matrix_key(m), aabb_key(bounds));
                         *cache.entry(key).or_insert_with(|| {
-                            self.sh_cache
-                                .get(&key)
-                                .copied()
-                                .unwrap_or_else(|| lights.sh(*m, bounds, Quat::IDENTITY))
+                            self.sh_cache.get(&key).copied().unwrap_or_else(|| {
+                                lit_floats(lights.light(*m, bounds, Quat::IDENTITY))
+                            })
                         })
                     }
-                    _ => [0.0; lighting::SH_FLOATS],
+                    _ => [0.0; INSTANCE_FLOATS - 16],
                 };
-                matrices.extend_from_slice(&sh);
+                matrices.extend_from_slice(&lit);
             }
             let last = u32::try_from(matrices.len() / INSTANCE_FLOATS)
                 .map_err(|_| RenderError::World("too many instances".into()))?;
@@ -1124,6 +1180,9 @@ impl WorldGpu {
                 material,
                 animated,
                 blend: shade.and_then(|(_, b)| b),
+                passes: self
+                    .build_passes(device, &b.passes)
+                    .map_err(|e| RenderError::World(format!("batch {i}: {e}")))?,
                 instances: first..last,
             });
         }
@@ -1206,8 +1265,20 @@ impl WorldGpu {
             if d.lit_for == Some((world, generation)) {
                 continue;
             }
-            let sh = lights.sh(world, d.lit_box, frame);
-            queue.write_buffer(&d.sh, 0, bytemuck::cast_slice(&sh));
+            let mut lit = [0f32; LIGHTING_FLOATS];
+            lit[..INSTANCE_FLOATS - 16]
+                .copy_from_slice(&lit_floats(lights.light(world, d.lit_box, frame)));
+            // The turn from the draw's space to the world, by rows: the inverse of `frame`.
+            let to_world = Mat4::from_quat(frame.inverse()).transpose();
+            for (row, axis) in lit[INSTANCE_FLOATS - 16..]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip([to_world.x_axis, to_world.y_axis, to_world.z_axis])
+            {
+                row.copy_from_slice(&axis.to_array());
+            }
+            queue.write_buffer(&d.sh, 0, bytemuck::cast_slice(&lit));
             d.lit_for = Some((world, generation));
         }
     }
@@ -1458,7 +1529,7 @@ impl WorldGpu {
         });
         let sh = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("skinned lighting"),
-            size: SH_BYTES,
+            size: LIGHTING_BYTES,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1504,6 +1575,7 @@ impl WorldGpu {
             material,
             animated,
             blend: shade.and_then(|(_, b)| b),
+            passes: self.build_passes(device, &d.passes)?,
             instance,
             palette,
             palette_group,
@@ -1789,8 +1861,17 @@ impl WorldGpu {
                 size,
             ));
         }
-        let animated = self.batches.iter().filter_map(|b| b.animated.as_ref());
-        for animated in animated.chain(self.skinned.iter().filter_map(|d| d.animated.as_ref())) {
+        let batches = self.batches.iter().flat_map(|b| {
+            b.animated
+                .iter()
+                .chain(b.passes.iter().filter_map(|p| p.animated.as_ref()))
+        });
+        let skinned = self.skinned.iter().flat_map(|d| {
+            d.animated
+                .iter()
+                .chain(d.passes.iter().filter_map(|p| p.animated.as_ref()))
+        });
+        for animated in batches.chain(skinned) {
             animated.update(queue, self.animation_time);
         }
         // T04-076: the water's waves and bump maps, the layered grounds' tilings.
@@ -1906,6 +1987,10 @@ impl WorldGpu {
                 pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.index_count, 0, b.instances.clone());
+                if !b.passes.is_empty() {
+                    self.draw_batch_passes(&mut pass, b);
+                    pass.set_pipeline(&self.pipeline);
+                }
             }
         }
         pass.set_bind_group(0, &self.camera_group, &[]);
@@ -1927,6 +2012,10 @@ impl WorldGpu {
                 pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                if !d.passes.is_empty() {
+                    self.draw_skinned_passes(&mut pass, d);
+                    pass.set_pipeline(&self.skinned_pipeline);
+                }
             }
         }
         // Water after the opaque geometry, which shows through it (T04-066); after the refraction when something
@@ -2017,11 +2106,11 @@ impl WorldGpu {
         if self.viewmodel_draws.is_empty() {
             return;
         }
-        for animated in self
-            .viewmodel_draws
-            .iter()
-            .filter_map(|d| d.animated.as_ref())
-        {
+        for animated in self.viewmodel_draws.iter().flat_map(|d| {
+            d.animated
+                .iter()
+                .chain(d.passes.iter().filter_map(|p| p.animated.as_ref()))
+        }) {
             animated.update(queue, self.animation_time);
         }
         let aspect = size.0 as f32 / size.1.max(1) as f32;
@@ -2122,6 +2211,7 @@ impl WorldGpu {
             };
             pass.set_pipeline(pipeline);
             self.draw_skinned(&mut pass, d);
+            self.draw_skinned_passes(&mut pass, d);
         }
         // After the weapon, depth-tested against it without writing depth (T04-050).
         self.viewmodel_particles.encode(&mut pass);
@@ -2159,6 +2249,7 @@ impl WorldGpu {
                 pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.index_count, 0, b.instances.clone());
+                self.draw_batch_passes(pass, b);
             }
         }
         for d in &self.skinned {
@@ -2170,6 +2261,35 @@ impl WorldGpu {
             }
             pass.set_pipeline(pipeline);
             self.draw_skinned(pass, d);
+            self.draw_skinned_passes(pass, d);
+        }
+    }
+
+    /// A static batch's later configs (RFC 0013 amendment 26), with its mesh and instances already bound; leaves the
+    /// last pass's pipeline set.
+    fn draw_batch_passes(&self, pass: &mut wgpu::RenderPass<'_>, b: &GpuBatch) {
+        let mesh = &self.meshes[b.mesh as usize];
+        for p in &b.passes {
+            let Some((pipeline, _)) = self.passes.built(p) else {
+                continue;
+            };
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(1, &p.material, &[]);
+            pass.draw_indexed(0..mesh.index_count, 0, b.instances.clone());
+        }
+    }
+
+    /// A skinned draw's later configs (RFC 0013 amendment 26), with the draw already bound; leaves the last pass's
+    /// pipeline set.
+    fn draw_skinned_passes(&self, pass: &mut wgpu::RenderPass<'_>, d: &GpuSkinnedDraw) {
+        let mesh = &self.skinned_meshes[d.mesh as usize];
+        for p in &d.passes {
+            let Some((_, pipeline)) = self.passes.built(p) else {
+                continue;
+            };
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(1, &p.material, &[]);
+            pass.draw_indexed(0..mesh.index_count, 0, 0..1);
         }
     }
 }
@@ -2197,6 +2317,18 @@ fn share_lit_boxes(draws: &mut [GpuSkinnedDraw]) {
             d.lit_box = *b;
         }
     }
+}
+
+/// A static instance's lighting after its matrix: the coefficients, then the average light's direction and colour
+/// (each padded to a `vec4`).
+fn lit_floats(
+    (sh, average): (lighting::Sh, lighting::AverageLight),
+) -> [f32; INSTANCE_FLOATS - 16] {
+    let mut out = [0f32; INSTANCE_FLOATS - 16];
+    out[..lighting::SH_FLOATS].copy_from_slice(&sh);
+    out[lighting::SH_FLOATS..lighting::SH_FLOATS + 3].copy_from_slice(&average.direction);
+    out[lighting::SH_FLOATS + 4..lighting::SH_FLOATS + 7].copy_from_slice(&average.colour);
+    out
 }
 
 /// A placement as a map key (its exact bits).

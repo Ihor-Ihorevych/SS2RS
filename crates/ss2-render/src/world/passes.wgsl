@@ -1,0 +1,281 @@
+// The later configs of a material drawn as their own passes (RFC 0013 amendment 26, T04-071): the game's specular and
+// cube-map reflection programs, over what the material's first config drew. The vertex stages are the world shader's
+// (`world.wgsl`), position for position, so a pass lands on exactly the depth its first config wrote.
+
+struct Camera {
+    view_proj: mat4x4<f32>,
+    light_dir: vec4<f32>,
+    eye: vec4<f32>,
+    fog_colour: vec4<f32>,
+    fog_range: vec4<f32>,
+};
+
+struct Pass {
+    // x: 0 = specular, 1 = reflection; y: 1 = an sRGB target (textures come in linear); z: what fog fades the pass
+    // towards (-1: the fog colour); w: the alpha cutoff (0 keeps all).
+    kind: vec4<f32>,
+    // The stored colour; a: the opacity.
+    colour: vec4<f32>,
+    // Specular: rgb the highlight's colour, w its exponent. Reflection: x, y the opacity's angle terms, z the bump's
+    // power, w the shade map's strength.
+    a: vec4<f32>,
+    // Specular: x the gloss, y 1 = full bright, z 1 = a diffuse map, w 1 = a detail map. Reflection: x 1 = a bump map,
+    // y 1 = a shade map, z 1 = full bright, w 1 = a cube map.
+    b: vec4<f32>,
+    // Specular: x 1 = a shade map; y 1 = blended (the alpha is written for the blend unit).
+    c: vec4<f32>,
+    // The diffuse map's mapping: u' = dot(base_u.xyz, (u, v, 1)), v' likewise.
+    base_u: vec4<f32>,
+    base_v: vec4<f32>,
+    // The detail (specular) or bump (reflection) map's tiling: uv * xy + zw.
+    detail_uv: vec4<f32>,
+    // The shade map's tiling.
+    shade_uv: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> camera: Camera;
+@group(1) @binding(0) var<uniform> params: Pass;
+@group(1) @binding(1) var base_texture: texture_2d<f32>;
+@group(1) @binding(2) var base_sampler: sampler;
+@group(1) @binding(3) var detail_texture: texture_2d<f32>;
+@group(1) @binding(4) var shade_texture: texture_2d<f32>;
+@group(1) @binding(5) var tiled: sampler;
+@group(1) @binding(6) var cube_texture: texture_cube<f32>;
+@group(1) @binding(7) var cube_sampler: sampler;
+
+struct Palette {
+    bones: array<mat4x4<f32>, 256>,
+};
+@group(2) @binding(0) var<uniform> palette: Palette;
+
+// A skinned draw's lighting: the level-light coefficients (as `world.wgsl`), then the average light's direction and
+// colour, then the rotation from the draw's space to the world (the view model's is the camera's).
+struct Lighting {
+    c: array<vec4<f32>, 7>,
+    towards: vec4<f32>,
+    colour: vec4<f32>,
+    to_world: array<vec4<f32>, 3>,
+};
+@group(2) @binding(1) var<uniform> skinned_lighting: Lighting;
+
+fn level_light(s: array<vec4<f32>, 7>, n: vec3<f32>) -> vec3<f32> {
+    let b0 = vec4<f32>(1.0, n.x, n.y, n.z);
+    let b1 = vec4<f32>(n.x * n.z, n.z * n.y, n.y * n.x, 3.0 * n.z * n.z - 1.0);
+    let b8 = n.x * n.x - n.y * n.y;
+    let r = dot(s[0], b0) + dot(s[1], b1) + s[2].x * b8;
+    let g = dot(vec4<f32>(s[2].yzw, s[3].x), b0) + dot(vec4<f32>(s[3].yzw, s[4].x), b1) + s[4].y * b8;
+    let b = dot(vec4<f32>(s[4].zw, s[5].xy), b0) + dot(vec4<f32>(s[5].zw, s[6].xy), b1) + s[6].z * b8;
+    return vec3<f32>(r, g, b);
+}
+
+fn unit(n: vec3<f32>) -> vec3<f32> {
+    let l = length(n);
+    return select(vec3<f32>(0.0, 1.0, 0.0), n / l, l > 1e-8);
+}
+
+struct VertexIn {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) model_0: vec4<f32>,
+    @location(4) model_1: vec4<f32>,
+    @location(5) model_2: vec4<f32>,
+    @location(6) model_3: vec4<f32>,
+    @location(7) sh_0: vec4<f32>,
+    @location(8) sh_1: vec4<f32>,
+    @location(9) sh_2: vec4<f32>,
+    @location(10) sh_3: vec4<f32>,
+    @location(11) sh_4: vec4<f32>,
+    @location(12) sh_5: vec4<f32>,
+    @location(13) sh_6: vec4<f32>,
+    // The instance's average light: its direction, and its colour.
+    @location(14) towards: vec4<f32>,
+    @location(15) light: vec4<f32>,
+};
+
+struct VertexOut {
+    @builtin(position) @invariant clip: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) world: vec3<f32>,
+    // The level's light at the vertex, in stored values (unclamped).
+    @location(3) level: vec3<f32>,
+    @location(4) towards: vec3<f32>,
+    @location(5) light: vec3<f32>,
+    // The rotation from the draw's space to the world, by rows.
+    @location(6) to_world_0: vec3<f32>,
+    @location(7) to_world_1: vec3<f32>,
+    @location(8) to_world_2: vec3<f32>,
+};
+
+@vertex
+fn vs_main(v: VertexIn) -> VertexOut {
+    let model = mat4x4<f32>(v.model_0, v.model_1, v.model_2, v.model_3);
+    var out: VertexOut;
+    let world = model * vec4<f32>(v.position, 1.0);
+    out.clip = camera.view_proj * world;
+    out.world = world.xyz;
+    out.normal = (model * vec4<f32>(v.normal, 0.0)).xyz;
+    out.uv = v.uv;
+    let sh = array<vec4<f32>, 7>(v.sh_0, v.sh_1, v.sh_2, v.sh_3, v.sh_4, v.sh_5, v.sh_6);
+    out.level = level_light(sh, unit(out.normal));
+    out.towards = v.towards.xyz;
+    out.light = v.light.rgb;
+    out.to_world_0 = vec3<f32>(1.0, 0.0, 0.0);
+    out.to_world_1 = vec3<f32>(0.0, 1.0, 0.0);
+    out.to_world_2 = vec3<f32>(0.0, 0.0, 1.0);
+    return out;
+}
+
+struct SkinnedIn {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) model_0: vec4<f32>,
+    @location(4) model_1: vec4<f32>,
+    @location(5) model_2: vec4<f32>,
+    @location(6) model_3: vec4<f32>,
+    @location(8) joints: vec4<u32>,
+    @location(9) weights: vec4<f32>,
+};
+
+@vertex
+fn vs_skinned(v: SkinnedIn) -> VertexOut {
+    let total = v.weights.x + v.weights.y + v.weights.z + v.weights.w;
+    var skin = mat4x4<f32>(
+        vec4<f32>(1.0, 0.0, 0.0, 0.0),
+        vec4<f32>(0.0, 1.0, 0.0, 0.0),
+        vec4<f32>(0.0, 0.0, 1.0, 0.0),
+        vec4<f32>(0.0, 0.0, 0.0, 1.0),
+    );
+    if total > 0.0 {
+        let w = v.weights / total;
+        let j = min(v.joints, vec4<u32>(255u));
+        skin = palette.bones[j.x] * w.x + palette.bones[j.y] * w.y + palette.bones[j.z] * w.z
+            + palette.bones[j.w] * w.w;
+    }
+    let model = mat4x4<f32>(v.model_0, v.model_1, v.model_2, v.model_3);
+    var out: VertexOut;
+    let world = model * (skin * vec4<f32>(v.position, 1.0));
+    out.clip = camera.view_proj * world;
+    out.world = world.xyz;
+    out.normal = (model * (skin * vec4<f32>(v.normal, 0.0))).xyz;
+    out.uv = v.uv;
+    out.level = level_light(skinned_lighting.c, unit(out.normal));
+    out.towards = skinned_lighting.towards.xyz;
+    out.light = skinned_lighting.colour.rgb;
+    out.to_world_0 = skinned_lighting.to_world[0].xyz;
+    out.to_world_1 = skinned_lighting.to_world[1].xyz;
+    out.to_world_2 = skinned_lighting.to_world[2].xyz;
+    return out;
+}
+
+// A sampled colour as the game stored it (the inverse of the sampler's sRGB decoding on an sRGB target).
+fn stored(c: vec3<f32>) -> vec3<f32> {
+    if params.kind.y > 0.5 {
+        return pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    }
+    return c;
+}
+
+fn tile(uv: vec2<f32>, t: vec4<f32>) -> vec2<f32> {
+    return uv * t.xy + t.zw;
+}
+
+// The game's stand-in for a missing texture: mid grey (128), opaque.
+const GREY: vec4<f32> = vec4<f32>(0.502, 0.502, 0.502, 1.0);
+
+// A texel of `t` in stored values, or the grey stand-in when `present` is 0.
+fn texel(t: texture_2d<f32>, s: sampler, uv: vec2<f32>, present: f32) -> vec4<f32> {
+    let x = textureSample(t, s, uv);
+    return select(GREY, vec4<f32>(stored(x.rgb), x.a), present > 0.5);
+}
+
+// The game's specular program (`docs/re/mtr.md`, "Specular"): the diffuse map lit by the light around the model (or a
+// constant half light when full bright) times the detail map, plus a highlight of the average light, all times the
+// shade map, in stored values with the neutral greys of the detail and shade maps as one.
+fn specular(f: VertexOut) -> vec4<f32> {
+    let p = vec3<f32>(f.uv, 1.0);
+    let uv = vec2<f32>(dot(params.base_u.xyz, p), dot(params.base_v.xyz, p));
+    let diffuse = texel(base_texture, base_sampler, uv, params.b.z);
+    let detail = texel(detail_texture, tiled, tile(f.uv, params.detail_uv), params.b.w);
+    let shade = texel(shade_texture, tiled, tile(f.uv, params.shade_uv), params.c.x);
+    let lit = camera.fog_range.w > 0.5 && params.b.y < 0.5;
+    let light = select(vec3<f32>(0.5), f.level, lit) * params.colour.rgb;
+    let n = unit(f.normal);
+    let towards_eye = unit(camera.eye.xyz - f.world);
+    let h = unit(unit(f.towards) + towards_eye);
+    let highlight = pow(clamp(dot(n, h), 0.0, 1.0), params.a.w) * detail.a;
+    let gloss = params.b.x * 0.5;
+    let darkened = diffuse.rgb * gloss + (0.5 - gloss);
+    let c = (f.light * params.a.rgb * highlight * darkened + diffuse.rgb * light * detail.rgb) * shade.rgb * 16.0;
+    return vec4<f32>(c, diffuse.a * params.colour.a);
+}
+
+// The game's reflection program (`docs/re/mtr.md`, "Reflection"): the cube map in the direction the eye sees mirrored
+// in the (bump-mapped) surface, times the light and the colour, fading in or out with the viewing angle.
+fn reflection(f: VertexOut) -> vec4<f32> {
+    let n = unit(f.normal);
+    let towards_eye = unit(camera.eye.xyz - f.world);
+    let lit = camera.fog_range.w > 0.5 && params.b.z < 0.5;
+    let tint = clamp(select(vec3<f32>(0.5), f.level, lit) * params.colour.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let facing = max(dot(n, towards_eye), 0.0);
+    let opacity = clamp(params.colour.a * (facing * facing * params.a.x + params.a.y), 0.0, 1.0);
+    // The bump map's normal, its sideways part scaled by the power, in the frame the mesh's coordinates run along.
+    let bump = textureSample(base_texture, base_sampler, tile(f.uv, params.detail_uv));
+    var normal = n;
+    var gloss = 1.0;
+    if params.b.x > 0.5 {
+        var t = bump.rgb * 2.0 - 1.0;
+        t = vec3<f32>(t.xy * params.a.z, t.z);
+        let dp1 = dpdx(f.world);
+        let dp2 = dpdy(f.world);
+        let duv1 = dpdx(f.uv);
+        let duv2 = dpdy(f.uv);
+        let dp2perp = cross(dp2, n);
+        let dp1perp = cross(n, dp1);
+        let tangent = dp2perp * duv1.x + dp1perp * duv2.x;
+        let bitangent = dp2perp * duv1.y + dp1perp * duv2.y;
+        let scale = inverseSqrt(max(max(dot(tangent, tangent), dot(bitangent, bitangent)), 1e-20));
+        normal = unit(tangent * scale * t.x + bitangent * scale * t.y + n * t.z);
+        gloss = bump.a;
+    }
+    let mirrored = 2.0 * normal * dot(normal, towards_eye) - towards_eye * dot(normal, normal);
+    let turned = vec3<f32>(dot(f.to_world_0, mirrored), dot(f.to_world_1, mirrored), dot(f.to_world_2, mirrored));
+    // A draw not lit yet has no turn: it is in the world.
+    let world = select(mirrored, turned, dot(f.to_world_0, f.to_world_0) > 0.5);
+    // The game's space against the cube map's (Direct3D's) faces: Z turns round.
+    let sampled = textureSample(cube_texture, cube_sampler, vec3<f32>(world.x, world.y, -world.z));
+    let cube = select(vec3<f32>(1.0), stored(sampled.rgb), params.b.w > 0.5);
+    let shade = stored(textureSample(shade_texture, tiled, tile(f.uv, params.shade_uv)).rgb);
+    var c = cube * tint * 4.0;
+    if params.b.y > 0.5 {
+        c = cube * tint * mix(vec3<f32>(0.5), shade, params.a.w) * 8.0;
+    }
+    return vec4<f32>(c, gloss * opacity);
+}
+
+@fragment
+fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
+    var out: vec4<f32>;
+    if params.kind.x < 0.5 {
+        out = specular(f);
+    } else {
+        out = reflection(f);
+    }
+    if out.a < params.kind.w {
+        discard;
+    }
+    var colour = min(out.rgb, vec3<f32>(1.0));
+    if params.kind.y > 0.5 {
+        colour = pow(colour, vec3<f32>(2.2));
+    }
+    // Linear fog in view depth, as the world shader's.
+    let d = dot(f.world - camera.eye.xyz, camera.light_dir.xyz);
+    let span = max(camera.fog_range.y - camera.fog_range.x, 1e-4);
+    let amount = camera.fog_colour.a * clamp((d - camera.fog_range.x) / span, 0.0, 1.0);
+    if params.kind.z >= 0.0 {
+        return vec4<f32>(mix(colour, vec3<f32>(params.kind.z), amount), out.a);
+    }
+    return vec4<f32>(mix(colour, camera.fog_colour.rgb, amount), select(1.0, out.a, params.c.y > 0.5));
+}

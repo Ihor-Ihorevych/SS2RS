@@ -110,6 +110,7 @@ fn draw(mesh: SkinnedMeshHandle, palette: Vec<Mat4>) -> SkinnedDraw {
         bounds: Aabb::new(Vec3::splat(-10.0), Vec3::splat(10.0)),
         lightmap: None,
         shade: None,
+        passes: Vec::new(),
     }
 }
 
@@ -197,6 +198,7 @@ fn the_bind_pose_matches_the_static_path() {
         instances: vec![transform],
         lightmap: None,
         shade: None,
+        passes: Vec::new(),
     }])
     .unwrap();
     let static_img = r
@@ -272,6 +274,7 @@ fn a_lit_skinned_draw_in_the_bind_pose_matches_the_static_path() {
         instances: vec![transform],
         lightmap: Some(lightmap),
         shade: None,
+        passes: Vec::new(),
     }])
     .unwrap();
     let static_img = r

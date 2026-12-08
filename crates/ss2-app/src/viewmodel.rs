@@ -64,7 +64,7 @@ use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
 use ss2_world::scene::{AnimationPlayer, PlayMode, SkinnedModelData};
 
-use crate::level_session::{alpha_cutoff, shade_look};
+use crate::level_session::{alpha_cutoff, pass_looks, shade_look};
 use crate::muzzle::{ShotSlot, ViewModelSlots, WeaponShots};
 
 /// The weapon of a level without a chapter (the test room): the Colt, one of the three default
@@ -660,6 +660,7 @@ pub(crate) fn pose(upload: &WeaponViewModel, time: f32, view: &PlayerView) -> Vi
                 bounds,
                 lightmap: None,
                 shade: shade_look(material, |t| upload.textures.get(t as usize).copied()),
+                passes: pass_looks(material, |t| upload.textures.get(t as usize).copied()),
             }
         })
         .collect();
