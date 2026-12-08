@@ -11,7 +11,8 @@
 //!   `macNotifyIdle` (an `Idle` event once the brain runs nothing).
 //! * `macSetPlacementEntity`, `macSetPlacement`, `macGetAttachmentAbsolutePlacement` (as of the
 //!   last clip event of the puppet), `macGetFoe`, `macInflictDamage`, `DropDead`,
-//!   `PauseSpawning`.
+//!   `PauseSpawning`, and `macTeleport` (a puppet is placed like `macSetPlacementEntity`; the
+//!   player also turns to face the marker's way).
 //! * The `CSamMacroEvent`s of a clip a script plays (`LeftFistDown`, `RightFistDown`).
 //! * The balistas: `macDrawTool` and `macThrowToolAtTargetEntity` with their `ToolDrawn` and
 //!   `ToolThrown`; the shot itself is a [`ToolThrow`] the play session launches.
@@ -24,7 +25,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ss2_core::math::Vec3;
+use ss2_core::math::{Quat, Vec3};
 use ss2_format_cb::MomentHandler;
 use ss2_sim::record::{Record, RecordValue};
 use ss2_sim::{EntityId, Transform};
@@ -92,6 +93,8 @@ pub(super) struct BossWorld {
     attachments: BTreeMap<EntityId, Vec<(String, Vec3)>>,
     throws: Vec<ToolThrow>,
     player_damage: Vec<f32>,
+    /// Where a script's `macTeleport` put the player: the feet and the way to face.
+    player_teleport: Option<(Vec3, Vec3)>,
     killed: usize,
 }
 
@@ -191,6 +194,26 @@ impl GameplayWorld {
     /// Damage scripts dealt the player since the last call.
     pub(crate) fn take_script_player_damage(&mut self) -> Vec<f32> {
         std::mem::take(&mut self.boss.player_damage)
+    }
+
+    /// Where a script's `macTeleport` moved the player since the last call: the new feet
+    /// position and the direction to face (level).
+    pub(crate) fn take_script_teleport(&mut self) -> Option<(Vec3, Vec3)> {
+        self.boss.player_teleport.take()
+    }
+
+    /// The marker a teleport goes to: its place and the way it faces, flattened.
+    fn teleport_place(&self, to: EntityId) -> Option<(Vec3, Vec3)> {
+        let at = self.entity_position(to)?;
+        let facing = self
+            .model
+            .world_transform(to)
+            .map_or(Quat::IDENTITY, |t| Quat::from_array(t.rotation).normalize());
+        let forward = facing * Vec3::NEG_Z;
+        let forward = Vec3::new(forward.x, 0.0, forward.z)
+            .try_normalize()
+            .unwrap_or(Vec3::NEG_Z);
+        Some((at, forward))
     }
 
     /// How many puppets scripts have killed since the last call.
@@ -311,7 +334,7 @@ impl GameplayWorld {
             }
             return Some(ActionOutcome::Done);
         }
-        const PUPPET_ACTIONS: [&str; 13] = [
+        const PUPPET_ACTIONS: [&str; 14] = [
             "macDisableAI",
             "macEnableAI",
             "LoseFoe",
@@ -320,6 +343,7 @@ impl GameplayWorld {
             "ExecuteAIMoment",
             "macNotifyIdle",
             "macSetPlacementEntity",
+            "macTeleport",
             "macInflictDamage",
             "DropDead",
             "macSetLookTarget",
@@ -338,7 +362,16 @@ impl GameplayWorld {
                 any = true;
                 continue;
             }
-            let place = (name == "macSetPlacementEntity")
+            // T09-195: the player is the session's to move.
+            if name == "macTeleport" && super::player_slot_of(id).is_some() {
+                let to = args.first().and_then(MacroValue::entity);
+                if let Some(place) = to.and_then(|e| self.teleport_place(e)) {
+                    self.boss.player_teleport = Some(place);
+                }
+                any = true;
+                continue;
+            }
+            let place = matches!(name, "macSetPlacementEntity" | "macTeleport")
                 .then(|| args.first().and_then(MacroValue::entity))
                 .flatten()
                 .and_then(|e| self.entity_position(e));
@@ -368,7 +401,7 @@ impl GameplayWorld {
                 }
                 "ExecuteAIMoment" => puppet.script.forced_moment = Some(text.to_string()),
                 "macNotifyIdle" => puppet.script.notify_idle = true,
-                "macSetPlacementEntity" => {
+                "macSetPlacementEntity" | "macTeleport" => {
                     if let Some(at) = place {
                         place_puppet(&mut self.model, puppet, at, 0.0);
                     }
