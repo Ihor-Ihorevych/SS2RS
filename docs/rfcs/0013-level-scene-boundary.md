@@ -875,10 +875,33 @@ each as its own pass with its own blend type, depth tested "less or equal" (`doc
 - Left out: configs before the one drawn first (a preset whose first config has no base texture), configs of the
   other classes after the first (normal-mapped, terrain, blend), a pass whose own texture is on another UV map, the
   reflection's height-map (parallax) variant, and a first config that is itself specular or reflection (still drawn
-  as its plain texture).
+  as its plain texture; drawn by its own program since amendment 27).
 
 The new members are additions; every `MaterialData` literal gains `passes: Vec::new()`, every `TextureData` literal
 `cube: false`, every `WorldBatch` and `SkinnedDraw` literal `passes: Vec::new()`.
+
+### Amendment 27: a first config drawn by its own program (T04-082)
+
+A preset whose first config is a specular one (746 presets: the tank's and many enemies' bodies, rocks, the basketball
+hoop of the jungle) or a reflection one (148) was still drawn as a plain texture, and its later configs were not
+drawn at all. The original draws the first config like any other, with its own program (`docs/re/mtr.md`, "Several
+configs").
+
+- `ss2_render_api::scene_data::MaterialPass` gains `replaces_base: bool`. The loader turns such a first config into
+  the first pass with `replaces_base` set, followed by every PC config after it as amendment 26 has them. The mesh
+  part is built on the coordinates of the first config's first texture (its diffuse, bump, detail or shade map), and
+  a later pass whose texture is on other coordinates is left out. The other fields of the `MaterialData` stay a
+  stand-in for a renderer without passes. `validate` refuses `replaces_base` on any pass but the first. The values a
+  placement hands down reach the first config's modifiers too.
+- `ss2_render::PassLook` gains `replaces_base: bool`. A draw whose first pass replaces it skips its own draw call
+  (its vertices, placements and lighting stay bound for the passes) and the first pass is drawn in its place:
+  unblended, with the opaque pass pipeline (depth tested greater-or-equal, reverse-Z, and depth written) among the
+  opaque draws; blended, among the blended ones with its blend type. A later pass that replaces the draw is an error.
+- The app hands the flag on (`level_session::pass_looks`). As for a draw, an order-dependent blend (alpha,
+  premultiplied) on a replacing pass becomes an alpha-tested opaque one (cutoff 0.5) until the renderer sorts
+  transparent surfaces.
+
+The new members are additions; every `MaterialPass` and `PassLook` literal gains `replaces_base: false`.
 
 ## Compatibility and migration
 

@@ -375,13 +375,24 @@ pub(crate) fn pass_looks(
             if matches!(program, PassLookProgram::Shade(_)) && texture.is_none() {
                 return None;
             }
+            let mut alpha_cutoff = match p.alpha {
+                AlphaMode::Mask { cutoff } => Some(cutoff),
+                _ => None,
+            };
+            // T04-082: a first config drawn in place of the draw lands on no pixels of its own, so its blending depends
+            // on the order: alpha and premultiplied blending are a cutout until the renderer sorts, as a draw's.
+            let mut program = program;
+            if p.replaces_base && !drawn_blended(program.blend()) {
+                if program.blend() != ParticleBlend::Opaque {
+                    alpha_cutoff = alpha_cutoff.or(Some(0.5));
+                }
+                program.set_blend(ParticleBlend::Opaque);
+            }
             Some(PassLook {
                 texture,
-                alpha_cutoff: match p.alpha {
-                    AlphaMode::Mask { cutoff } => Some(cutoff),
-                    _ => None,
-                },
+                alpha_cutoff,
                 program,
+                replaces_base: p.replaces_base,
             })
         })
         .collect()

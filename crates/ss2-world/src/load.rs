@@ -172,7 +172,11 @@
 //! as the original clamps them. A config of another class, a pass whose own texture is on other coordinates than the
 //! first config's and a shade pass without a base texture are left out; so is the water's refraction config (drawn
 //! as the water's, above). Configs before the first one drawn (a preset whose first config has no base texture
-//! while a later one has) are still not drawn. How a pass is drawn is the renderer's matter (RFC 0013 amendment 26).
+//! while a later one has) are still not drawn, except a first config of the specular or reflection class (T04-082):
+//! that one becomes the first pass, [`MaterialPass::replaces_base`], drawn in place of the fields of
+//! [`MaterialData`] (which stay as above, a stand-in), and every PC config after it a pass over it, all on the
+//! coordinates of its first texture (diffuse, bump, detail or shade map). How a pass is drawn is the renderer's matter
+//! (RFC 0013 amendments 26 and 27).
 //!
 //! ## Sky
 //!
@@ -2469,9 +2473,14 @@ impl Loader<'_> {
         };
         // Presets that look alike but take what is handed down differently stay apart, so that a placement can
         // rebuild a part's material from the one preset recorded for it (`Loader::material_presets`).
-        let takes_values: Vec<&ss2_format_mtr::Modifier> = stored
-            .modifiers
+        // A first config drawn by its own program (below) takes values too.
+        let drawn_first = pc
+            .first()
+            .filter(|c| program_first(c) && !std::ptr::eq(**c, stored));
+        let takes_values: Vec<&ss2_format_mtr::Modifier> = drawn_first
             .iter()
+            .flat_map(|c| &c.modifiers)
+            .chain(&stored.modifiers)
             .filter(|m| m.class == "CConstantShaderModifier" || !m.source.is_empty())
             .collect();
         let salt = if takes_values.is_empty() {
@@ -2515,18 +2524,47 @@ impl Loader<'_> {
             "CPixelightShaderArgs" => self.scrolling_pixelight(config),
             _ => None,
         };
-        // T04-071: the configs after the one drawn above, each drawn over it as the original draws a preset (a water
-        // surface's other config is its refraction, above).
-        let later: Vec<ShaderConfig> = if water.is_some() {
-            Vec::new()
-        } else {
-            pc.iter()
-                .skip_while(|c| !std::ptr::eq(**c, stored))
-                .skip(1)
-                .map(|c| frame::effective(c, outer))
-                .collect()
+        // T04-082: a first config of the specular or reflection class is drawn by its own program in place of the
+        // fields above (a stand-in), and every config after it over it, on that config's coordinates.
+        let first = pc
+            .first()
+            .filter(|c| water.is_none() && program_first(c))
+            .and_then(|c| {
+                let c = frame::effective(c, outer);
+                let uv = program_uv_map(&c).or(uv_map);
+                let pass = self.pass(&c, uv)?;
+                Some((
+                    MaterialPass {
+                        replaces_base: true,
+                        ..pass
+                    },
+                    uv,
+                ))
+            });
+        let (uv_map, passes) = match first {
+            Some((first, uv)) => {
+                let later: Vec<ShaderConfig> =
+                    pc[1..].iter().map(|c| frame::effective(c, outer)).collect();
+                let mut passes = vec![first];
+                passes.extend(later.iter().filter_map(|c| self.pass(c, uv)));
+                (uv, passes)
+            }
+            None => {
+                // T04-071: the configs after the one drawn above, each drawn over it as the original draws a preset (a
+                // water surface's other config is its refraction, above).
+                let later: Vec<ShaderConfig> = if water.is_some() {
+                    Vec::new()
+                } else {
+                    pc.iter()
+                        .skip_while(|c| !std::ptr::eq(**c, stored))
+                        .skip(1)
+                        .map(|c| frame::effective(c, outer))
+                        .collect()
+                };
+                let passes = later.iter().filter_map(|c| self.pass(c, uv_map)).collect();
+                (uv_map, passes)
+            }
         };
-        let passes = later.iter().filter_map(|c| self.pass(c, uv_map)).collect();
         let data = MaterialData {
             base_color: if texture.is_some() {
                 [1.0; 4]
@@ -2659,6 +2697,7 @@ impl Loader<'_> {
             texture,
             alpha,
             program,
+            replaces_base: false,
         })
     }
 
@@ -3034,6 +3073,34 @@ fn is_glass(material: &Material) -> bool {
             .any(|c| c.platform_mask & 0x1 != 0 && c.args_class == class)
     };
     has("CRefractionShaderArgs") && !has("CWaterShaderArgs")
+}
+
+/// Whether a preset's first config is drawn by its own pass program in place of the plain base draw (module docs,
+/// "Passes"; T04-082): a specular or reflection config.
+fn program_first(config: &ShaderConfig) -> bool {
+    matches!(
+        config.args_class.as_str(),
+        "CSpecularShaderArgs" | "CReflectionShaderArgs"
+    )
+}
+
+/// The coordinates a specular or reflection config is drawn on: those of its first texture of the diffuse, bump,
+/// detail and shade maps it has (`None` without one).
+fn program_uv_map(config: &ShaderConfig) -> Option<u32> {
+    let members: &[u32] = match config.args_class.as_str() {
+        "CSpecularShaderArgs" => &[21, 10, 30],
+        "CReflectionShaderArgs" => &[20, 10],
+        _ => &[],
+    };
+    members
+        .iter()
+        .find(|m| {
+            matches!(
+                config.param(**m),
+                Some(Param::Texture(TextureRef::External(_)))
+            )
+        })
+        .and_then(|m| config.uv_map_of(*m))
 }
 
 /// The alpha mode of a config (`mtr.md`, "Common parameters"): a blend type above `0x1F4`

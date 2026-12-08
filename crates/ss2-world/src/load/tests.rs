@@ -2786,3 +2786,123 @@ fn a_shade_mapping_turns_about_the_texture_s_centre() {
     let (u, v) = at(turned, 1.0, 0.5);
     assert!((u - 0.5).abs() < 1e-6 && (v - 1.0).abs() < 1e-6, "{u} {v}");
 }
+
+/// T04-082: a preset whose first config is a specular one (the tank's body, `mtr.md` "Test vector") or a reflection one
+/// is drawn by that config's own program in place of its plain base texture, and every config after it over it, on the
+/// coordinates of its first texture.
+#[test]
+fn a_first_specular_or_reflection_config_is_drawn_by_its_own_program() {
+    use ss2_format_mtr::{ShaderClass, ShaderConfig};
+    use ss2_render_api::scene_data::PassProgram;
+    let vfs = MemoryVfs::new();
+    let mut loader = Loader {
+        vfs: &vfs,
+        skipped: Vec::new(),
+        materials: Vec::new(),
+        material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
+        texture_paths: Vec::new(),
+        texture_ids: BTreeMap::new(),
+        mtr_cache: BTreeMap::new(),
+        skeleton_cache: BTreeMap::new(),
+        anim_cache: BTreeMap::new(),
+        report: LightmapReport::default(),
+    };
+    let tex = |path: &str| Param::Texture(TextureRef::External(path.into()));
+    let config = |shader, class: &str, params| ShaderConfig {
+        shader,
+        platform_mask: 0x3,
+        args_class: class.into(),
+        common: Vec::new(),
+        params,
+        modifiers: Vec::new(),
+    };
+    let preset = |configs| Material {
+        id: 3,
+        configs,
+        physical: ss2_format_mtr::PhysicalMaterial::None,
+    };
+    let tank = preset(vec![config(
+        ShaderClass::Specular,
+        "CSpecularShaderArgs",
+        vec![
+            (1, Param::Float(0.5)),
+            (8, Param::Float(30.0)),
+            (9, Param::Color(0xFF7F_7F7F)),
+            (10, Param::Texture(TextureRef::None)),
+            (11, Param::UvMap(0)),
+            (20, Param::Color(0xFF7B_6840)),
+            (21, tex("Body.tex")),
+            (22, Param::UvMap(1)),
+        ],
+    )]);
+    let (id, uv_map) = loader.material(Some(&tank));
+    assert_eq!(uv_map, Some(1), "the diffuse map's coordinates");
+    let data = loader.materials[id as usize].clone();
+    data.validate().unwrap();
+    let names: Vec<String> = loader
+        .texture_paths
+        .iter()
+        .map(|p| p.as_str().to_owned())
+        .collect();
+    // The plain base texture stays as a stand-in.
+    assert_eq!(
+        data.base_texture.map(|t| names[t as usize].as_str()),
+        Some("body.tex")
+    );
+    let [first] = data.passes.as_slice() else {
+        panic!("one pass: {:?}", data.passes);
+    };
+    assert!(first.replaces_base);
+    assert_eq!(first.texture, data.base_texture);
+    let PassProgram::Specular(s) = &first.program else {
+        panic!("a specular pass: {first:?}");
+    };
+    assert_eq!(s.power, 30.0);
+    assert_eq!(s.colour[0], 0x7B as f32 / 255.0);
+    assert!(s.detail.is_none());
+
+    // A reflection first, a shade config after it: the shade config is a pass over the reflection, though the
+    // stand-in draws its texture.
+    let chrome = preset(vec![
+        config(
+            ShaderClass::Reflection,
+            "CReflectionShaderArgs",
+            vec![
+                (2, tex("Cube.tex")),
+                (20, tex("Bump.tex")),
+                (21, Param::UvMap(4)),
+            ],
+        ),
+        config(
+            ShaderClass::Shade,
+            "CShadeShaderArgs",
+            vec![(10, tex("Paint.tex")), (11, Param::UvMap(4))],
+        ),
+    ]);
+    let (id, uv_map) = loader.material(Some(&chrome));
+    assert_eq!(uv_map, Some(4));
+    let data = &loader.materials[id as usize];
+    let kinds: Vec<(bool, &str)> = data
+        .passes
+        .iter()
+        .map(|p| {
+            let kind = match p.program {
+                PassProgram::Shade(_) => "shade",
+                PassProgram::Specular(_) => "specular",
+                PassProgram::Reflection(_) => "reflection",
+            };
+            (p.replaces_base, kind)
+        })
+        .collect();
+    assert_eq!(kinds, [(true, "reflection"), (false, "shade")]);
+
+    // A shade config first keeps its plain draw: no pass replaces it.
+    let plain = preset(vec![config(
+        ShaderClass::Shade,
+        "CShadeShaderArgs",
+        vec![(10, tex("Paint.tex")), (11, Param::UvMap(4))],
+    )]);
+    let (id, _) = loader.material(Some(&plain));
+    assert!(loader.materials[id as usize].passes.is_empty());
+}

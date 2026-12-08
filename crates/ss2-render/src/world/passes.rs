@@ -6,6 +6,10 @@
 //! tested "greater or equal" (reverse-Z): a shade config with the world shader, a specular or reflection config with
 //! `passes.wgsl`. An unblended pass writes depth; a blended one does not. The pipelines are built the first time a
 //! pass needs one, so a level without passes builds none.
+//!
+//! A material whose first config is itself a specular or reflection one (RFC 0013 amendment 27, T04-082) has that
+//! config as its first pass, [`PassLook::replaces_base`]: the draw itself is not drawn and the pass takes its place,
+//! among the opaque surfaces (depth tested and written as the draw would be) or, blended, among the blended ones.
 
 use std::sync::OnceLock;
 
@@ -32,6 +36,10 @@ pub struct PassLook {
     pub alpha_cutoff: Option<f32>,
     /// The program it is drawn with.
     pub program: PassLookProgram,
+    /// The draw's own first config (RFC 0013 amendment 27, T04-082): drawn **in place of** the draw (its texture,
+    /// tint and shade look are not drawn), in the draw's place among the opaque or blended surfaces by this pass's
+    /// blend, depth written when unblended. Only a draw's first pass can be one.
+    pub replaces_base: bool,
 }
 
 /// The program of a [`PassLook`].
@@ -46,11 +54,21 @@ pub enum PassLookProgram {
 }
 
 impl PassLookProgram {
-    fn blend(&self) -> ParticleBlend {
+    /// How the pass is laid over what is behind it.
+    pub fn blend(&self) -> ParticleBlend {
         match self {
             Self::Shade(s) => s.blend,
             Self::Specular(s) => s.blend,
             Self::Reflection(r) => r.blend,
+        }
+    }
+
+    /// Lay the pass over what is behind it with `blend` instead.
+    pub fn set_blend(&mut self, blend: ParticleBlend) {
+        match self {
+            Self::Shade(s) => s.blend = blend,
+            Self::Specular(s) => s.blend = blend,
+            Self::Reflection(r) => r.blend = blend,
         }
     }
 }
@@ -72,6 +90,16 @@ pub(crate) struct GpuPass {
     pub(crate) material: wgpu::BindGroup,
     /// Its material's animation, when a shade look has one.
     pub(crate) animated: Option<AnimatedMaterial>,
+    /// Drawn in place of its draw ([`PassLook::replaces_base`]).
+    pub(crate) replaces_base: bool,
+}
+
+/// How a draw whose passes are `passes` is placed among the surfaces: `Some(None)` among the opaque ones and
+/// `Some(Some(mode))` among the blended ones with blend mode `mode` (its place in [`ParticleBlend::ALL`]) when its first
+/// pass replaces it (RFC 0013 amendment 27); `None` when the draw is drawn itself.
+pub(crate) fn replaced_blend(passes: &[GpuPass]) -> Option<Option<usize>> {
+    let first = passes.first().filter(|p| p.replaces_base)?;
+    Some((ParticleBlend::ALL[first.mode] != ParticleBlend::Opaque).then_some(first.mode))
 }
 
 /// The floats of a program pass's uniform (`Pass` in `passes.wgsl`).
@@ -420,6 +448,11 @@ impl WorldGpu {
         device: &wgpu::Device,
         looks: &[PassLook],
     ) -> Result<Vec<GpuPass>, RenderError> {
+        if looks.iter().skip(1).any(|l| l.replaces_base) {
+            return Err(RenderError::World(
+                "only a draw's first pass can replace it".into(),
+            ));
+        }
         looks.iter().map(|l| self.build_pass(device, l)).collect()
     }
 
@@ -583,6 +616,7 @@ impl WorldGpu {
             mode,
             material,
             animated,
+            replaces_base: look.replaces_base,
         })
     }
 }
