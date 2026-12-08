@@ -115,7 +115,7 @@ fn a_destroyed_static_model_with_no_substitute_is_gone() {
     let mut world = GameplayWorld::new();
     let report = world.spawn_records(&[model(1), model(2)]);
     let (a, b) = (report.entities[0].1.unwrap(), report.entities[1].1.unwrap());
-    world.set_static_break_vanishes(1);
+    world.register_static_breakables(vec![crate::entities::StaticSetup::vanishing(1)]);
     assert!(matches!(
         act(&mut world, a, "macDestroyOnePhase"),
         ActionOutcome::Done

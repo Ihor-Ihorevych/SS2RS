@@ -81,6 +81,13 @@ and 1,769 of the 2,354 boxes and capsules are turned off the world's axes. So pa
   collider it enters.
 - **Left to T07-046:** turned shapes as probes, against the static world, and box probes against them.
 
+## Amendment 3: triangles taken out of the static world (T09-163)
+
+Scenery that breaks (houses, palms, rocks) is part of the static mesh. `QueryWorld::set_static_solid(&[(Range<u32>, bool)])` (and
+`TriMesh::set_solid`) takes triangle ranges out of every query or puts them back, without building the tree again; every triangle
+keeps its index. The builder of the world (`ss2-world`, RFC 0013 amendment 21) includes the triangles of the later destruction phases
+from the start and takes them out until their turn. Additive.
+
 ## Alternatives considered
 
 - **Return a list of all hits** instead of the nearest: more general (penetration, piercing bullets) but every caller then sorts and filters. A `raycast_all` can be added without changing these calls.

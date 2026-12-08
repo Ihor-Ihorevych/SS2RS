@@ -247,8 +247,9 @@ pub fn cut(
         };
         let mut target = None;
         let mut killed = false;
-        if let Some(collider) = hit.collider
-            && let Some(t) = targets.iter_mut().find(|t| t.collider_id() == collider)
+        if let Some(t) = targets
+            .iter_mut()
+            .find(|t| crate::projectile::met(&***t, &hit))
         {
             target = Some(t.target_id());
             if amount != 0.0 {

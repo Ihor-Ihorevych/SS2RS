@@ -226,6 +226,7 @@ impl GameplayWorld {
                         p.report_damage = true;
                     } else {
                         self.damage_reports.insert(t);
+                        self.report_static_damage(t);
                     }
                 }
                 Some(ActionOutcome::Done)
@@ -292,7 +293,7 @@ impl GameplayWorld {
                 id
             })
             .collect();
-        for id in fired {
+        for id in fired.into_iter().chain(self.take_damaged_scenery()) {
             self.triggers.send_after(
                 GameEvent::Named {
                     name: "Damaged".into(),

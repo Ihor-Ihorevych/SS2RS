@@ -202,6 +202,55 @@ pub fn read_path(vfs: &dyn Vfs, path: &str) -> Option<ModelDestruction> {
     read_model(&bytes)
 }
 
+/// One model of a [`destruction_chain`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct PhaseData {
+    /// The model's file.
+    pub model: String,
+    /// Its health and body type; `None`: it cannot be hurt.
+    pub custom: Option<Custom>,
+    /// It has a destruction configuration: a break takes it on (to the next model of the chain,
+    /// or away).
+    pub breaks: bool,
+}
+
+/// The longest chain followed (the retail chains are a handful of models).
+const CHAIN_LIMIT: usize = 16;
+
+/// The models the model at `path` goes through as it breaks, its own first: each one's
+/// substitute after it, until a model cannot break or names none. Empty when `path` cannot break.
+#[must_use]
+pub fn destruction_chain(vfs: &dyn Vfs, path: &str) -> Vec<PhaseData> {
+    let mut chain: Vec<PhaseData> = Vec::new();
+    let mut next = Some(path.to_string());
+    while let Some(path) = next.take() {
+        let Some(data) = read_path(vfs, &path) else {
+            break;
+        };
+        if chain.is_empty() && !data.breakable {
+            break;
+        }
+        if let Substitute::Model(substitute) = &data.substitute
+            && data.breakable
+            && chain.len() + 1 < CHAIN_LIMIT
+            && !substitute.eq_ignore_ascii_case(&path)
+            && !chain
+                .iter()
+                .any(|p| p.model.eq_ignore_ascii_case(substitute))
+        {
+            next = Some(substitute.clone());
+        }
+        chain.push(PhaseData {
+            model: path,
+            custom: data.custom,
+            // A substitute kept inside the destruction file is not shown yet (T09-160), so such
+            // a model stays as it is.
+            breaks: data.breakable && data.substitute != Substitute::Embedded,
+        });
+    }
+    chain
+}
+
 /// Whether `path` is a model [`ss2_format_mdl`] can read (for a census of what the props name).
 #[must_use]
 pub fn is_model(vfs: &dyn Vfs, path: &str) -> bool {

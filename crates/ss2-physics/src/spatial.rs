@@ -12,6 +12,7 @@
 //! capsule, a character) and the BVH prunes the rest. The queries are checked against brute force.
 
 use std::fmt;
+use std::ops::Range;
 
 use crate::geometry::{Aabb, Capsule, Ray, SweepHit, closest_points_segment_segment};
 use ss2_core::math::Vec3;
@@ -323,6 +324,17 @@ impl<T> Bvh<T> {
                     stack.push(right);
                     stack.push(left);
                 }
+            }
+        }
+    }
+
+    /// Give each item the layers `layers_of` names for it (`None`: as they are). The masks of the
+    /// tree's nodes are not made again, so an item may only be given layers it was built with, or
+    /// fewer.
+    fn set_item_layers(&mut self, layers_of: impl Fn(&T) -> Option<Layers>) {
+        for item in &mut self.items {
+            if let Some(layers) = layers_of(&item.value) {
+                item.layers = layers;
             }
         }
     }
@@ -995,6 +1007,26 @@ impl TriMesh {
             .map(|(i, (t, l))| (t.aabb(), *l, i as u32))
             .collect();
         self.bvh = Bvh::build(items);
+    }
+
+    /// Take triangles out of every query, or put them back: `(range, solid)` in order, a later
+    /// entry winning. A removed triangle keeps its index, so the others keep theirs (a broken
+    /// piece of scenery, RFC 0007 amendment 3). [`TriMesh::set_all_layers`] puts all back.
+    pub fn set_solid(&mut self, changes: &[(Range<u32>, bool)]) {
+        if changes.is_empty() {
+            return;
+        }
+        let layers = &self.layers;
+        self.bvh.set_item_layers(|&i| {
+            let change = changes.iter().rev().find(|(range, _)| range.contains(&i));
+            change.map(|&(_, solid)| {
+                if solid {
+                    layers[i as usize]
+                } else {
+                    Layers::NONE
+                }
+            })
+        });
     }
 
     /// How many triangles the mesh has.

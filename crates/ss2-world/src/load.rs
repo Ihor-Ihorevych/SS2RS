@@ -485,6 +485,33 @@ impl LevelScene {
         transform: Transform,
         entity: u32,
     ) -> Result<()> {
+        let model = self
+            .add_models(vfs, std::slice::from_ref(path), options)
+            .pop()
+            .unwrap_or_else(|| Err(Error::invalid("substitute model", "not read")))?;
+        let collidable = self
+            .models
+            .get(model as usize)
+            .is_some_and(|m| m.collision.is_some());
+        self.movable.instances.push(Instance {
+            model,
+            transform,
+            collidable,
+            lightmap: None,
+            entity: Some(entity),
+        });
+        Ok(())
+    }
+
+    /// Add the `.mdl` files at `paths`, with their collision, to [`LevelScene::models`] without
+    /// placing them (RFC 0013, amendment 21): what breakable placements turn into. One loader reads
+    /// them all, so they share their textures. Returns each one's place in the models, in order.
+    pub fn add_models(
+        &mut self,
+        vfs: &dyn Vfs,
+        paths: &[VfsPath],
+        options: &LoadOptions,
+    ) -> Vec<Result<u32>> {
         let mut loader = Loader {
             vfs,
             skipped: Vec::new(),
@@ -497,38 +524,66 @@ impl LevelScene {
             anim_cache: BTreeMap::new(),
             report: LightmapReport::default(),
         };
-        let built = loader
-            .model(path, true, 0)
-            .map_err(|e| Error::invalid("substitute model", format!("{}: {e}", path.as_str())))?;
-        let paths = std::mem::take(&mut loader.texture_paths);
-        // The model's own tables go after the level's.
+        let built: Vec<Result<ModelData>> = paths
+            .iter()
+            .map(|path| {
+                loader.model(path, true, 0).map(|b| b.model).map_err(|e| {
+                    Error::invalid("substitute model", format!("{}: {e}", path.as_str()))
+                })
+            })
+            .collect();
+        let textures = std::mem::take(&mut loader.texture_paths);
+        // The models' own tables go after the level's.
         let index = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         let (first_texture, first_material) =
             (index(self.textures.len()), index(self.materials.len()));
-        for p in &paths {
+        for p in &textures {
             let texture = loader.texture(p, options.max_texture_size);
             self.textures.push(texture);
         }
-        self.materials
-            .extend(loader.materials.drain(..).map(|mut m| {
-                m.base_texture = m.base_texture.map(|t| t + first_texture);
-                m
-            }));
-        let mut model = built.model;
-        for part in &mut model.parts {
-            part.material += first_material;
-        }
+        self.materials.extend(
+            loader
+                .materials
+                .drain(..)
+                .map(|m| with_textures_from(m, first_texture)),
+        );
         self.skipped.append(&mut loader.skipped);
-        self.movable.instances.push(Instance {
-            model: index(self.models.len()),
-            transform,
-            collidable: model.collision.is_some(),
-            lightmap: None,
-            entity: Some(entity),
-        });
-        self.models.push(model);
-        Ok(())
+        built
+            .into_iter()
+            .map(|model| {
+                let mut model = model?;
+                for part in &mut model.parts {
+                    part.material += first_material;
+                }
+                self.models.push(model);
+                Ok(index(self.models.len() - 1))
+            })
+            .collect()
     }
+}
+
+/// `material` with every texture it names moved on by `first` places.
+fn with_textures_from(mut material: MaterialData, first: u32) -> MaterialData {
+    let layer = |l: &mut Option<MaterialLayer>| {
+        if let Some(l) = l {
+            l.texture += first;
+        }
+    };
+    material.base_texture = material.base_texture.map(|t| t + first);
+    if let Some(m) = &mut material.layered {
+        m.mask += first;
+        m.layers.iter_mut().chain(&mut m.shades).for_each(layer);
+    }
+    if let Some(m) = &mut material.water {
+        m.reflection += first;
+        layer(&mut m.bump);
+        layer(&mut m.mask);
+    }
+    if let Some(m) = &mut material.shade {
+        m.shades.iter_mut().for_each(layer);
+        layer(&mut m.add);
+    }
+    material
 }
 
 /// The model at `path` built static as [`load_standalone_model`] builds it, with the triangles that the
@@ -1036,6 +1091,7 @@ fn scene_of_world(
         skinned_models,
         skinned_instances,
         movable: crate::scene::MovablePlacements::default(),
+        breakables: Vec::new(),
         crumbs,
         lights,
     };

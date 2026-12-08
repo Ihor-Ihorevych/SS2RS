@@ -18,12 +18,15 @@
 //! assert!(hit.point.y.abs() < 1e-4); // the floor's top
 //! ```
 
+use std::collections::BTreeMap;
+use std::ops::Range;
+
 use ss2_core::math::{Mat4, Vec3};
 use ss2_core::{Error, Result};
 use ss2_physics::query::{PhysMaterialId, QueryWorld};
-use ss2_physics::spatial::TriMesh;
+use ss2_physics::spatial::{TriMesh, Triangle};
 
-use crate::scene::{CollisionData, LevelScene};
+use crate::scene::{CollisionData, LevelScene, PlacementRef};
 
 /// The physical materials (`.mat` paths) the collision of `scene`'s models names, each once (compared without
 /// regard to case), in model order. A static triangle of [`build_static`]'s world has the material id 1 plus its
@@ -52,17 +55,51 @@ pub fn physical_materials(scene: &LevelScene) -> Vec<String> {
     out
 }
 
-/// Build the static collision world of `scene`.
-///
-/// # Errors
-/// [`Error::Invalid`] if the collision data is broken (run [`LevelScene::validate`] first) or
-/// has more vertices than a `u32` index can reach.
-pub fn build_static(scene: &LevelScene) -> Result<QueryWorld> {
+/// One placement of the static world: its model's collision, where it is, and the breakable phase it
+/// is.
+struct Placed<'a> {
+    what: String,
+    name: &'a str,
+    collision: &'a CollisionData,
+    matrix: Mat4,
+    /// `(breakable, phase)` when it is one of [`LevelScene::breakables`].
+    phase: Option<(usize, usize)>,
+}
+
+impl Placed<'_> {
+    /// The triangles the mesh keeps (it drops those with no area): the local index and the corners.
+    fn triangles(&self) -> impl Iterator<Item = (usize, [u32; 3])> + '_ {
+        let corners = |i: u32| {
+            let at = self.collision.positions.get(i as usize);
+            self.matrix
+                .transform_point3(at.copied().unwrap_or(Vec3::ZERO))
+        };
+        self.collision
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .enumerate()
+            .filter(move |(_, [a, b, c])| {
+                !Triangle::new(corners(*a), corners(*b), corners(*c)).is_degenerate()
+            })
+            .map(|(t, corners)| (t, *corners))
+    }
+}
+
+/// What goes into the static world, in order: the static placements, the animated ones, then the
+/// later phases of the breakable ones.
+fn placed(scene: &LevelScene) -> Result<Vec<Placed<'_>>> {
     let bad = |detail: String| Error::invalid("collision", detail);
-    let mut positions: Vec<Vec3> = Vec::new();
-    let mut indices: Vec<u32> = Vec::new();
-    // (what, model name, collision, model to world) of every collidable placement.
-    let mut placed: Vec<(String, &str, &CollisionData, Mat4)> = Vec::new();
+    let mut first_phase: BTreeMap<(bool, usize), usize> = BTreeMap::new();
+    for (b, breakable) in scene.breakables.iter().enumerate() {
+        let key = match breakable.placement {
+            PlacementRef::Static(i) => (false, i),
+            PlacementRef::Animated(i) => (true, i),
+        };
+        first_phase.insert(key, b);
+    }
+    let mut out: Vec<Placed<'_>> = Vec::new();
     for (i, inst) in scene.instances.iter().enumerate() {
         if !inst.collidable {
             continue;
@@ -72,8 +109,13 @@ pub fn build_static(scene: &LevelScene) -> Result<QueryWorld> {
             .get(inst.model as usize)
             .ok_or_else(|| bad(format!("instance {i} names a missing model {}", inst.model)))?;
         if let Some(c) = &model.collision {
-            let what = format!("model {}", inst.model);
-            placed.push((what, &model.name, c, inst.transform.matrix()));
+            out.push(Placed {
+                what: format!("model {}", inst.model),
+                name: &model.name,
+                collision: c,
+                matrix: inst.transform.matrix(),
+                phase: first_phase.get(&(false, i)).map(|&b| (b, 0)),
+            });
         }
     }
     for (i, inst) in scene.skinned_instances.iter().enumerate() {
@@ -90,28 +132,97 @@ pub fn build_static(scene: &LevelScene) -> Result<QueryWorld> {
                 ))
             })?;
         if let Some(c) = &model.collision {
-            let what = format!("skinned model {}", inst.model);
-            placed.push((what, &model.name, c, inst.transform.matrix()));
+            out.push(Placed {
+                what: format!("skinned model {}", inst.model),
+                name: &model.name,
+                collision: c,
+                matrix: inst.transform.matrix(),
+                phase: first_phase.get(&(true, i)).map(|&b| (b, 0)),
+            });
         }
     }
-    for &(ref what, name, c, m) in &placed {
-        let base = u32::try_from(positions.len())
-            .map_err(|_| bad("more vertices than a u32 index reaches".to_string()))?;
-        if let Some(x) = c.indices.iter().find(|x| **x as usize >= c.positions.len()) {
+    for (b, breakable) in scene.breakables.iter().enumerate() {
+        let Some((transform, true, _)) = scene.placement(breakable.placement) else {
+            continue;
+        };
+        for (k, &m) in breakable.phases.iter().enumerate() {
+            let model = scene
+                .models
+                .get(m as usize)
+                .ok_or_else(|| bad(format!("breakable {b} names a missing model {m}")))?;
+            if let Some(c) = &model.collision {
+                out.push(Placed {
+                    what: format!("model {m}"),
+                    name: &model.name,
+                    collision: c,
+                    matrix: transform.matrix(),
+                    phase: Some((b, k + 1)),
+                });
+            }
+        }
+    }
+    for p in &out {
+        let n = p.collision.positions.len();
+        if let Some(x) = p.collision.indices.iter().find(|x| **x as usize >= n) {
             return Err(bad(format!(
-                "{what} ({name}) index {x} of {} positions",
-                c.positions.len()
+                "{} ({}) index {x} of {n} positions",
+                p.what, p.name
             )));
         }
-        positions.extend(c.positions.iter().map(|p| m.transform_point3(*p)));
-        indices.extend(c.indices.iter().map(|x| base + x));
     }
-    let mesh = TriMesh::new(&positions, &indices).map_err(|e| bad(e.to_string()))?;
+    Ok(out)
+}
+
+/// The triangles of [`build_static`]'s world that are each of [`LevelScene::breakables`], by phase:
+/// the placement's own first, then each later phase's; an empty range for a phase that collides with
+/// nothing.
+///
+/// # Errors
+/// As [`build_static`].
+pub fn breakable_triangles(scene: &LevelScene) -> Result<Vec<Vec<Range<u32>>>> {
+    let mut out: Vec<Vec<Range<u32>>> = scene
+        .breakables
+        .iter()
+        .map(|b| vec![0..0; b.phases.len() + 1])
+        .collect();
+    let mut first = 0u32;
+    for p in placed(scene)? {
+        let count = u32::try_from(p.triangles().count()).unwrap_or(u32::MAX);
+        let end = first.saturating_add(count);
+        if let Some((b, k)) = p.phase {
+            out[b][k] = first..end;
+        }
+        first = end;
+    }
+    Ok(out)
+}
+
+/// Build the static collision world of `scene`. The later phases of [`LevelScene::breakables`] are
+/// in it from the start and taken out ([`QueryWorld::set_static_solid`] puts them back,
+/// [`breakable_triangles`] says which they are).
+///
+/// # Errors
+/// [`Error::Invalid`] if the collision data is broken (run [`LevelScene::validate`] first) or
+/// has more vertices than a `u32` index can reach.
+pub fn build_static(scene: &LevelScene) -> Result<QueryWorld> {
+    let bad = |detail: String| Error::invalid("collision", detail);
+    let mut positions: Vec<Vec3> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
     // The physical material of each triangle: 1 plus its place in `physical_materials`, 0 for none.
     let table = physical_materials(scene);
-    let mut materials = Vec::with_capacity(mesh.triangle_count());
-    for (_, _, c, _) in &placed {
-        let ids: Vec<PhysMaterialId> = c
+    let mut materials: Vec<PhysMaterialId> = Vec::new();
+    let mut later: Vec<(Range<u32>, bool)> = Vec::new();
+    for p in &placed(scene)? {
+        let base = u32::try_from(positions.len())
+            .map_err(|_| bad("more vertices than a u32 index reaches".to_string()))?;
+        positions.extend(
+            p.collision
+                .positions
+                .iter()
+                .map(|v| p.matrix.transform_point3(*v)),
+        );
+        let ids: Vec<PhysMaterialId> = p
+            .collision
             .surfaces
             .materials
             .iter()
@@ -120,19 +231,28 @@ pub fn build_static(scene: &LevelScene) -> Result<QueryWorld> {
                 PhysMaterialId(at.and_then(|i| u16::try_from(i + 1).ok()).unwrap_or(0))
             })
             .collect();
-        materials.extend((0..c.indices.len() / 3).map(|t| {
-            let local = c.surfaces.triangles.get(t).copied().unwrap_or(0);
-            usize::from(local)
-                .checked_sub(1)
-                .and_then(|i| ids.get(i).copied())
-                .unwrap_or_default()
-        }));
+        let first = u32::try_from(materials.len()).unwrap_or(u32::MAX);
+        for (t, corners) in p.triangles() {
+            indices.extend(corners.map(|x| base + x));
+            let local = p.collision.surfaces.triangles.get(t).copied().unwrap_or(0);
+            materials.push(
+                usize::from(local)
+                    .checked_sub(1)
+                    .and_then(|i| ids.get(i).copied())
+                    .unwrap_or_default(),
+            );
+        }
+        if p.phase.is_some_and(|(_, k)| k > 0) {
+            let end = u32::try_from(materials.len()).unwrap_or(u32::MAX);
+            later.push((first..end, false));
+        }
     }
-    materials.resize(mesh.triangle_count(), PhysMaterialId(0));
+    let mesh = TriMesh::new(&positions, &indices).map_err(|e| bad(e.to_string()))?;
     let mut world = QueryWorld::new();
     world
         .set_static(mesh, materials)
         .map_err(|e| bad(e.to_string()))?;
+    world.set_static_solid(&later);
     Ok(world)
 }
 
@@ -276,5 +396,33 @@ mod tests {
         let mut room = LevelScene::test_room();
         room.instances[0].model = 42;
         assert!(build_static(&room).is_err());
+    }
+
+    #[test]
+    fn the_later_phase_of_a_breakable_waits_its_turn() {
+        use crate::scene::{Breakable, PlacementRef};
+        let mut room = LevelScene::test_room();
+        // The low step (0.4 m) breaks into a model that stands twice as high.
+        let mut taller = room.models[room.instances[5].model as usize].clone();
+        for p in &mut taller.collision.as_mut().unwrap().positions {
+            p.y *= 2.0;
+        }
+        room.models.push(taller);
+        room.breakables = vec![Breakable {
+            placement: PlacementRef::Static(5),
+            phases: vec![room.models.len() as u32 - 1],
+        }];
+        let ranges = breakable_triangles(&room).unwrap();
+        let mut world = build_static(&room).unwrap();
+        let before = down_from(3.0, -3.0, &world).unwrap();
+        assert!((before - 0.4).abs() < 1e-4, "{before}");
+        // Broken: the first phase leaves and the second comes.
+        world.set_static_solid(&[(ranges[0][0].clone(), false), (ranges[0][1].clone(), true)]);
+        let after = down_from(3.0, -3.0, &world).unwrap();
+        assert!((after - before).abs() > 0.1, "{after}");
+        // Gone altogether: the floor.
+        world.set_static_solid(&[(ranges[0][1].clone(), false)]);
+        let gone = down_from(3.0, -3.0, &world).unwrap();
+        assert!(gone.abs() < 1e-4, "{gone}");
     }
 }

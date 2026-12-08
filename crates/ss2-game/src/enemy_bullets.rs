@@ -450,10 +450,8 @@ pub fn fire_rays(
             _ => match world_hit {
                 None => (origin + direction * shot.reach, shot.reach, RayEnd::Nothing),
                 Some(h) => {
-                    let target = h.collider.and_then(|c| {
-                        puppets
-                            .iter()
-                            .position(|t| t.collider_id() == c && t.target_id() != ctx.owner)
+                    let target = puppets.iter().position(|t| {
+                        crate::projectile::met(&**t, &h) && t.target_id() != ctx.owner
                     });
                     let end = match target {
                         Some(i) if amount != 0.0 => {

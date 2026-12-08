@@ -426,6 +426,15 @@ pub trait DamageTarget {
             .map(|p| (*p - centre).length())
             .fold(f32::INFINITY, f32::min)
     }
+    /// [`Self::blast_points`] as a blast at `centre` sees them: a target as big as a house is
+    /// met at its nearest.
+    fn blast_points_at(&self, _centre: Vec3) -> [Vec3; 3] {
+        self.blast_points()
+    }
+    /// Whether `triangle` of the static world is this target's (scenery that breaks, T09-163).
+    fn owns_triangle(&self, _triangle: u32) -> bool {
+        false
+    }
     /// How fast the target is moving, for a homing projectile's lead (`SeekParams::prediction_ratio`).
     /// Zero by default: this engine's puppets are moved by their own AI step, not by a velocity
     /// the projectile could read, so a target that does not say anything is taken as standing
@@ -450,6 +459,17 @@ pub trait DamageTarget {
     /// the two into one call. Returns whether this hit was fatal, for a caller that wants kill
     /// credit (e.g. [`apply_explosion`]'s own [`KillCredit`]s).
     fn receive_damage(&mut self, hit: DamageHit) -> bool;
+}
+
+/// Whether `hit` met `target`: its collider, or a triangle of the static world that is its.
+#[must_use]
+pub fn met(target: &dyn DamageTarget, hit: &ss2_physics::query::Hit) -> bool {
+    match hit.collider {
+        Some(collider) => target.collider_id() == collider,
+        None => hit
+            .triangle
+            .is_some_and(|triangle| target.owns_triangle(triangle)),
+    }
 }
 
 /// The area damage at `distance` from the blast centre, given the resolved hot-spot radius,
@@ -928,12 +948,10 @@ impl ProjectileWorld {
             && h.distance <= delta.length()
         {
             p.position = h.point + h.normal * PROBE_RADIUS;
-            let touched = h
-                .collider
-                .and_then(|c| targets.iter().find(|t| t.collider_id() == c))
-                .map(|t| t.target_id());
+            let touched = targets.iter().find(|t| met(**t, &h)).map(|t| t.target_id());
             let bursts = p.class.explodes_on_first_touch
-                || (touched.is_some() && p.class.explodes_on_puppets)
+                // Scenery that breaks is part of the static world, not a puppet.
+                || (touched.is_some() && h.collider.is_some() && p.class.explodes_on_puppets)
                 || p.bounces_left == 0;
             if bursts && !too_young_to_explode {
                 let contact = ProjectileContact {

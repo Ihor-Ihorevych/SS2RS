@@ -131,9 +131,12 @@ mod timer;
 
 #[path = "entities_aimed.rs"]
 mod aimed;
+#[path = "entities_breakables.rs"]
+mod breakables;
 #[path = "entities_rides.rs"]
 mod rides_glue;
 pub use aimed::AimedPuppet;
+pub use breakables::{StaticBreakable, StaticSetup};
 #[path = "entities_use.rs"]
 mod usage;
 pub use usage::{USAGE_DISTANCE, UsageTarget};
@@ -2134,6 +2137,8 @@ pub struct GameplayWorld {
     carried: Option<EntityId>,
     /// Changes whenever the props' draw changes.
     props_revision: u64,
+    /// The static models that break (T09-163, `breakables`).
+    scenery: breakables::Scenery,
     /// Counts the item steps that moved an item ([`Self::items_revision`]).
     items_revision: u64,
     /// The death spawners that have fired (`en_bDeathSpawningEnded`).
@@ -2327,6 +2332,7 @@ impl GameplayWorld {
             motors: BTreeMap::new(),
             carried: None,
             props_revision: 0,
+            scenery: breakables::Scenery::default(),
             items_revision: 0,
             death_spawned: std::collections::BTreeSet::new(),
             entity_of_record: BTreeMap::new(),
@@ -2994,6 +3000,7 @@ impl GameplayWorld {
         // T09-075: the puppets' death spawners (needs the spawner setups just collected).
         self.collect_death_spawners(records, &report);
         self.collect_level_flow(records, &report);
+        self.collect_scenery(records, &report);
         self.collect_macro_anims(records, &report);
         self.collect_barriers(records, &report);
         // T07-059: which static placements a mover carries, with their rest placement.
@@ -3100,6 +3107,14 @@ impl GameplayWorld {
                     .filter(|p| p.present())
                     .map(|p| p as &mut dyn DamageTarget),
             )
+            // T09-163: and the scenery that breaks.
+            .chain(
+                self.scenery
+                    .roster
+                    .values_mut()
+                    .filter(|s| s.damageable() && !self.flow.hidden.contains(&s.entity))
+                    .map(|s| s as &mut dyn DamageTarget),
+            )
             .collect()
     }
 
@@ -3119,6 +3134,13 @@ impl GameplayWorld {
                     .filter(|p| p.present())
                     .map(|p| p as &dyn DamageTarget),
             )
+            .chain(
+                self.scenery
+                    .roster
+                    .values()
+                    .filter(|s| s.damageable() && !self.flow.hidden.contains(&s.entity))
+                    .map(|s| s as &dyn DamageTarget),
+            )
             .collect()
     }
 
@@ -3132,7 +3154,7 @@ impl GameplayWorld {
         self.note_deaths();
         // T09-084: the props the last hits broke (their death spawners fire here, so the
         // spawnee exists before the colliders are rebuilt).
-        let broken = self.process_prop_breaks();
+        let broken = self.process_prop_breaks() + self.process_static_breaks();
         let dead: Vec<EntityId> = self
             .puppets
             .iter()
@@ -3830,6 +3852,7 @@ impl GameplayWorld {
             return;
         }
         self.tick_props(dt);
+        self.tick_scenery(dt);
         for door in self.doors.values_mut() {
             door.tick(dt);
         }
