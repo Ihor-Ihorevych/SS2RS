@@ -15,6 +15,16 @@
 //! health every second. Surfacing plays one of three inhale sounds by how much of the breath was
 //! used. The player's breath period is 60 s (`PlayerPuppet.ep`).
 //!
+//! **What touches water** (T07-063, from the data and the decompiled original, medium). The visible
+//! water surfaces of `1_1_jungle` and `1_2_approachingvillage` are models **without a collision hull**, and the original's
+//! rays test a fluid's box only while a switch is on that nothing but its navigation-mesh builder
+//! turns on. So pellets, beams and projectiles go straight through the surface, without a splash or a
+//! sound, and hit or burst on what lies under it; `ss2_physics` does the same, as a fluid is not in
+//! the collision world. A water surface that **is** solid (some swamps and pools of later levels)
+//! is an ordinary surface of the water material and splashes like one (`crate::combat_fx`). Going
+//! in has no particle effect either: the dive's sounds only. The player's wading steps and its
+//! bubbles are the water's particles (`crate::combat_fx::CombatFx`).
+//!
 //! Sim-safe: deterministic, no clock, no hash maps.
 
 use ss2_core::math::{Mat4, Vec3};

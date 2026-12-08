@@ -9,11 +9,14 @@
 //! * a **hitscan pellet** that meets a surface ([`SurfaceImpact`]), and a weapon that touches one
 //!   ([`CombatFx::Touch`]);
 //! * a **puppet that explodes** as it dies ([`DeathBurst`], `pdp_bExplodes`);
-//! * a **flame** that takes hold of a puppet ([`CombatFx::Ignite`]) and which puppets burn ([`BurningPuppet`]).
+//! * a **flame** that takes hold of a puppet ([`CombatFx::Ignite`]) and which puppets burn ([`BurningPuppet`]);
+//! * the player's **water** (T07-063): a wading step ([`CombatFx::Wade`]) and a diver's bubbles
+//!   ([`CombatFx::Bubbles`]). A shot that meets water makes no event: the original's rays and flying things go
+//!   straight through a water surface (`crate::fluids`, "What touches water").
 
 use std::collections::VecDeque;
 
-use ss2_core::math::{Mat4, Vec3};
+use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::ballistics::{ignore_collider, ray_hit};
 use ss2_physics::query::{ColliderId, PhysMaterialId, SpatialQuery};
 use ss2_sim::EntityId;
@@ -166,6 +169,20 @@ pub enum CombatFx {
         event: &'static str,
         /// The surface, where and from which way.
         impact: SurfaceImpact,
+    },
+    /// The player put a foot down in shallow water (T07-063): the `Step` effect of the world's shallow-water
+    /// material ([`crate::world_sounds::SHALLOW_WATER_MATERIAL`]) at the surface.
+    Wade {
+        /// Where the leg meets the surface.
+        point: Vec3,
+    },
+    /// The diving player breathes out (T07-063): the `UnderWaterBubbles` effect of the player model's particle
+    /// scheme at the eye.
+    Bubbles {
+        /// The eye.
+        position: Vec3,
+        /// Which way it looks.
+        rotation: Quat,
     },
     /// A flame took hold of a puppet at `point`.
     Ignite {

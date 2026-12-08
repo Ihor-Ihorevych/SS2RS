@@ -24,7 +24,7 @@ use crate::weapon_loops::ContactAudio;
 use crate::world_sound::{SchemeBook, Voices, choose};
 
 /// The player's model; its sound scheme holds the voice.
-const PLAYER_MODEL: &str = "Content/SeriousSam2/Models/Player/SeriousSam/SeriousSam.mdl";
+pub(crate) const PLAYER_MODEL: &str = "Content/SeriousSam2/Models/Player/SeriousSam/SeriousSam.mdl";
 /// The events asked of the bank when a level starts.
 const VOICE_EVENTS: [&str; 14] = [
     "Jump",
