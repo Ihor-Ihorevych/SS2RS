@@ -70,9 +70,18 @@ pub(crate) struct MoverDraws {
     parts: Vec<PartDraws>,
     /// The matrix each part was last given, so an unmoved part costs nothing.
     last: Vec<Mat4>,
+    /// The pool was sent again since: the renderer has the baked matrices, whatever `last` says.
+    resent: bool,
 }
 
 impl MoverDraws {
+    /// Say that the renderer's skinned pool was replaced by one that starts with the draws [`build`]
+    /// appended: every placement stands where it was baked again, so the next [`pose`] places them
+    /// all anew (a script's broken door would otherwise be drawn again).
+    pub(crate) fn resent(&mut self) {
+        self.resent = true;
+    }
+
     /// Where placement `part` (the scene's static carried ones, then its animated ones) has its draws
     /// in the renderer's skinned pool: `(first, count)`.
     pub(crate) fn draw_range(&self, part: usize) -> Option<(usize, usize)> {
@@ -213,7 +222,7 @@ pub(crate) fn pose(
             return Ok(moved);
         }
         let matrix = world.mover_part_matrix(i);
-        if matrix != draws.last[i] {
+        if draws.resent || matrix != draws.last[i] {
             for draw in part.first..part.first + part.count {
                 renderer
                     .set_skinned_transform(draw, matrix)
@@ -231,6 +240,7 @@ pub(crate) fn pose(
             }
         }
     }
+    draws.resent = false;
     Ok(moved)
 }
 
@@ -434,6 +444,15 @@ mod tests {
             pose(&mut renderer, &mut uploaded.movers, &room, &world, 0.0),
             Ok(0)
         );
+        // The app sends the pool again when a puppet spawns or dies: the placement is put back where
+        // it had got to, not left at the matrix it was baked with.
+        renderer.set_skinned(uploaded.base_skinned.clone()).unwrap();
+        uploaded.movers.resent();
+        assert_eq!(
+            pose(&mut renderer, &mut uploaded.movers, &room, &world, 0.0),
+            Ok(1)
+        );
+        assert_eq!(shot(&mut renderer), after);
     }
 
     fn lift_6m() -> ss2_format_ans::Animation {
