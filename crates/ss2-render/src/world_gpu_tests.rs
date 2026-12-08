@@ -258,6 +258,7 @@ fn a_later_config_lands_on_its_first_configs_pixels() {
             add: None,
             animation: None,
         }),
+        replaces_base: false,
     };
     let red = WorldBatch {
         passes: vec![pass],
@@ -336,6 +337,7 @@ fn a_reflection_pass_mirrors_the_view_into_its_cube_map() {
             full_bright: true,
             blend: ParticleBlend::Additive,
         }),
+        replaces_base: false,
     };
     let mut shot = |pass: crate::PassLook| {
         r.set_world(vec![WorldBatch {
@@ -382,6 +384,7 @@ fn a_specular_pass_adds_the_highlight_of_the_average_light() {
                 detail: None,
                 shade: None,
             }),
+            replaces_base: false,
         }],
         ..batch(mesh, RED, -3.0)
     };
@@ -411,6 +414,60 @@ fn a_specular_pass_adds_the_highlight_of_the_average_light() {
     assert!(lit[0] > 128, "{lit:?}");
     let unlit = shot(None);
     assert!(close(unlit, [255, 0, 0, 255], 2), "{unlit:?}");
+}
+
+/// A material whose first config is a specular one (RFC 0013 amendment 27) is drawn by that pass in place of its draw:
+/// the red stand-in is not seen, the pass's grey diffuse colour full bright is, and the pass writes depth as the draw
+/// would (a farther square drawn after it stays hidden); blended, it lies over what is behind it instead.
+#[test]
+fn a_first_config_drawn_by_its_own_program_replaces_the_draw() {
+    use ss2_render_api::particles::ParticleBlend;
+    use ss2_render_api::scene_data::SpecularMaterial;
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    let specular = |blend: ParticleBlend| crate::PassLook {
+        texture: None,
+        alpha_cutoff: None,
+        program: crate::PassLookProgram::Specular(SpecularMaterial {
+            colour: [0.5, 0.5, 0.5, 1.0],
+            specular_colour: [0.0; 3],
+            power: 1.0,
+            gloss: 0.0,
+            full_bright: true,
+            blend,
+            base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+            detail: None,
+            shade: None,
+        }),
+        replaces_base: true,
+    };
+    let body = |blend| WorldBatch {
+        passes: vec![specular(blend)],
+        ..batch(mesh, RED, -3.0)
+    };
+    // The grey diffuse (0.502) times the half light, the colour 0.5, the greys of the detail and shade maps and 16:
+    // about a half.
+    r.set_world(vec![body(ParticleBlend::Opaque), batch(mesh, GREEN, -6.0)])
+        .unwrap();
+    let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    let centre = px(&img, 32, 32);
+    assert!(close(centre, [128, 128, 128, 255], 4), "{centre:?}");
+    // Blended additively, it adds that grey to the green behind it and hides nothing.
+    r.set_world(vec![
+        body(ParticleBlend::Additive),
+        batch(mesh, GREEN, -6.0),
+    ])
+    .unwrap();
+    let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    let centre = px(&img, 32, 32);
+    assert!(close(centre, [128, 255, 128, 255], 4), "{centre:?}");
+    // Only a draw's first pass can replace it.
+    let mut twice = body(ParticleBlend::Opaque);
+    twice.passes.push(specular(ParticleBlend::Opaque));
+    assert!(r.set_world(vec![twice]).is_err());
 }
 
 #[test]

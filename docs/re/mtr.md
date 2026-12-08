@@ -265,7 +265,9 @@ shade configs, a reflection or a specular config after a shade or normal-mapped 
 one. The depth compare (`.2`) of every retail config is `0x2A`; the engine's comparison table maps `0x29`, `0x2A`,
 `0x2B` to Direct3D's `LESS`, `LESSEQUAL` and `EQUAL`, so a later config lands on the pixels the first one drew. A
 config without a texture in a slot binds the engine's default texture of that slot's kind: mid grey (128, opaque) for
-colour maps, the flat normal for normal maps, transparent grey and black for the others.
+colour maps, the flat normal for normal maps, transparent grey and black for the others. A first config of the
+specular or reflection class is no exception: it is drawn by its own program like a later one, depth written when
+unblended (T04-082).
 
 ### Specular (T04-071, from the specular shader's code and the shipped `SpecularShader_*` programs in `Bin/GPU-Programs.asm`)
 

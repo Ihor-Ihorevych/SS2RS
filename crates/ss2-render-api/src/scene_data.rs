@@ -234,7 +234,9 @@ pub struct MaterialData {
     pub refraction: Option<RefractionMaterial>,
     /// The game's configs of this material after the one the fields above draw, each drawn over it in order with its
     /// own blend type, as the original draws every config of a preset (RFC 0013 amendment 26, T04-071); empty for a
-    /// material of one config. A config of a class without a [`PassProgram`] is left out.
+    /// material of one config. A config of a class without a [`PassProgram`] is left out. When the first pass
+    /// [`MaterialPass::replaces_base`], the material's first config is that pass, drawn in place of the fields above
+    /// (RFC 0013 amendment 27, T04-082).
     pub passes: Vec<MaterialPass>,
 }
 
@@ -249,6 +251,11 @@ pub struct MaterialPass {
     pub alpha: AlphaMode,
     /// How the pass is drawn.
     pub program: PassProgram,
+    /// The material's first config, a specular or reflection one (RFC 0013 amendment 27, T04-082): drawn **in place
+    /// of** the surface the fields of its [`MaterialData`] describe (they stay a stand-in for a renderer without
+    /// passes), depth tested and, unblended, depth written as that surface would be. Only a material's first pass can
+    /// be one.
+    pub replaces_base: bool,
 }
 
 /// The program a [`MaterialPass`] is drawn with.
@@ -559,9 +566,14 @@ impl MaterialData {
                 return bad(format!("shade {s:?}"));
             }
         }
-        for p in &self.passes {
+        for (i, p) in self.passes.iter().enumerate() {
             if !p.is_valid() {
                 return bad(format!("pass {p:?}"));
+            }
+            if p.replaces_base && i > 0 {
+                return bad(format!(
+                    "pass {i} replaces the base draw, only the first can"
+                ));
             }
         }
         Ok(())
@@ -1153,5 +1165,31 @@ mod tests {
         assert!(m.validate().is_err());
         m.alpha = AlphaMode::Mask { cutoff: 0.5 };
         m.validate().unwrap();
+    }
+
+    /// T04-082: only a material's first pass can be drawn in place of it.
+    #[test]
+    fn only_the_first_pass_replaces_the_base() {
+        let pass = |replaces_base| MaterialPass {
+            texture: None,
+            alpha: AlphaMode::Opaque,
+            program: PassProgram::Reflection(ReflectionMaterial {
+                colour: [0.5; 4],
+                cube: None,
+                fresnel: [0.0, 1.0],
+                bump: None,
+                bump_power: 1.0,
+                shade: None,
+                shade_strength: 0.5,
+                full_bright: false,
+                blend: ParticleBlend::Opaque,
+            }),
+            replaces_base,
+        };
+        let mut m = MaterialData::FALLBACK;
+        m.passes = vec![pass(true), pass(false)];
+        m.validate().unwrap();
+        m.passes = vec![pass(false), pass(true)];
+        assert!(m.validate().is_err());
     }
 }

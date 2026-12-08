@@ -266,6 +266,9 @@ struct GpuSkinnedDraw {
     animated: Option<AnimatedMaterial>,
     /// The blended pipeline pair it is drawn with (index into [`ParticleBlend::ALL`]); `None`: opaque.
     blend: Option<usize>,
+    /// Its first pass is drawn in its place (RFC 0013 amendment 27): the draw itself is not drawn, `blend` is the
+    /// pass's.
+    replaced: bool,
     /// Its material's later configs (RFC 0013 amendment 26).
     passes: Vec<GpuPass>,
     /// The model-to-world matrix (one instance).
@@ -377,6 +380,8 @@ struct GpuBatch {
     animated: Option<AnimatedMaterial>,
     /// As [`GpuSkinnedDraw::blend`].
     blend: Option<usize>,
+    /// As [`GpuSkinnedDraw::replaced`].
+    replaced: bool,
     /// As [`GpuSkinnedDraw::passes`].
     passes: Vec<GpuPass>,
     instances: Range<u32>,
@@ -1175,14 +1180,17 @@ impl WorldGpu {
                 lightmap.map(|l| &l.view),
                 shade.as_ref().map(|(s, _)| s),
             );
+            let passes = self
+                .build_passes(device, &b.passes)
+                .map_err(|e| RenderError::World(format!("batch {i}: {e}")))?;
+            let replaced = passes::replaced_blend(&passes);
             planned.push(GpuBatch {
                 mesh,
                 material,
                 animated,
-                blend: shade.and_then(|(_, b)| b),
-                passes: self
-                    .build_passes(device, &b.passes)
-                    .map_err(|e| RenderError::World(format!("batch {i}: {e}")))?,
+                blend: replaced.unwrap_or_else(|| shade.and_then(|(_, b)| b)),
+                replaced: replaced.is_some(),
+                passes,
                 instances: first..last,
             });
         }
@@ -1570,12 +1578,15 @@ impl WorldGpu {
             lightmap.map(|l| &l.view),
             shade.as_ref().map(|(s, _)| s),
         );
+        let passes = self.build_passes(device, &d.passes)?;
+        let replaced = passes::replaced_blend(&passes);
         Ok(GpuSkinnedDraw {
             mesh,
             material,
             animated,
-            blend: shade.and_then(|(_, b)| b),
-            passes: self.build_passes(device, &d.passes)?,
+            blend: replaced.unwrap_or_else(|| shade.and_then(|(_, b)| b)),
+            replaced: replaced.is_some(),
+            passes,
             instance,
             palette,
             palette_group,
@@ -1986,7 +1997,9 @@ impl WorldGpu {
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, b.instances.clone());
+                if !b.replaced {
+                    pass.draw_indexed(0..mesh.index_count, 0, b.instances.clone());
+                }
                 if !b.passes.is_empty() {
                     self.draw_batch_passes(&mut pass, b);
                     pass.set_pipeline(&self.pipeline);
@@ -2011,7 +2024,9 @@ impl WorldGpu {
                 pass.set_vertex_buffer(1, d.instance.slice(..));
                 pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                if !d.replaced {
+                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                }
                 if !d.passes.is_empty() {
                     self.draw_skinned_passes(&mut pass, d);
                     pass.set_pipeline(&self.skinned_pipeline);
@@ -2219,7 +2234,8 @@ impl WorldGpu {
 }
 
 impl WorldGpu {
-    /// One skinned draw with the pipeline and camera already set.
+    /// One skinned draw with the pipeline and camera already set; only bound when its first pass replaces it (RFC 0013
+    /// amendment 27).
     fn draw_skinned(&self, pass: &mut wgpu::RenderPass<'_>, d: &GpuSkinnedDraw) {
         let mesh = &self.skinned_meshes[d.mesh as usize];
         pass.set_bind_group(1, &d.material, &[]);
@@ -2228,7 +2244,9 @@ impl WorldGpu {
         pass.set_vertex_buffer(1, d.instance.slice(..));
         pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
         pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+        if !d.replaced {
+            pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+        }
     }
 
     /// The blended static batches, then the blended skinned draws, each with its blend mode's pipeline, in the order
@@ -2248,7 +2266,9 @@ impl WorldGpu {
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, b.instances.clone());
+                if !b.replaced {
+                    pass.draw_indexed(0..mesh.index_count, 0, b.instances.clone());
+                }
                 self.draw_batch_passes(pass, b);
             }
         }
