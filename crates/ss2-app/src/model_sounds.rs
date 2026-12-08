@@ -25,6 +25,8 @@ use ss2_vfs::{Vfs, VfsPath};
 
 /// The platform bit of an `EPlatform` mask that the PC build plays.
 const PC: u32 = 1;
+/// The bit of a scheme alternative's `SndFlags` that makes it loop.
+const LOOPING: u32 = 1;
 /// Deepest chain of base schemes followed.
 const MAX_BASES: usize = 8;
 
@@ -41,6 +43,9 @@ pub(crate) struct Alternative {
     pub pitch: f32,
     /// Random pitch variation (see `crate::game_sound::vary_pitch`).
     pub variation: f32,
+    /// A sound that goes on until it is stopped. Only the puppets' loops
+    /// (`crate::puppet_loops`) play it as one.
+    pub looped: bool,
 }
 
 /// A sound a weapon plays when it fires: `delay` seconds after the shot, one of `alternatives`.
@@ -232,6 +237,44 @@ fn lookup(
     }
 }
 
+/// The weight of `event`'s empty slots, following the scheme's base as [`event_alternatives`]
+/// does: how often the event plays nothing.
+pub(crate) fn event_silence(vfs: &dyn Vfs, scheme: &SchemeRef<SoundScheme>, event: &str) -> u32 {
+    silence(vfs, scheme, event, 0)
+}
+
+fn silence(vfs: &dyn Vfs, scheme: &SchemeRef<SoundScheme>, event: &str, depth: usize) -> u32 {
+    if depth > MAX_BASES {
+        return 0;
+    }
+    let loaded;
+    let scheme = match scheme {
+        SchemeRef::None => return 0,
+        SchemeRef::Embedded(s) => s.as_ref(),
+        SchemeRef::External(path) => {
+            let read = VfsPath::new(path)
+                .and_then(|p| vfs.read(&p))
+                .and_then(|b| SoundScheme::from_bytes(&b));
+            match read {
+                Ok(s) => {
+                    loaded = s;
+                    &loaded
+                }
+                Err(_) => return 0,
+            }
+        }
+    };
+    match scheme.event(event) {
+        Some(e) if !e.alternatives.is_empty() => e
+            .alternatives
+            .iter()
+            .filter(|a| a.platform_mask & PC != 0 && a.sound.is_none())
+            .map(|a| u32::try_from(a.weight.max(0)).unwrap_or(0))
+            .sum(),
+        _ => silence(vfs, &scheme.base, event, depth + 1),
+    }
+}
+
 fn in_scheme(vfs: &dyn Vfs, scheme: &SoundScheme, event: &str, depth: usize) -> Vec<Alternative> {
     match scheme.event(event) {
         Some(e) if !e.alternatives.is_empty() => e
@@ -245,6 +288,7 @@ fn in_scheme(vfs: &dyn Vfs, scheme: &SoundScheme, event: &str, depth: usize) -> 
                     volume: a.volume.clamp(0.0, 1.0),
                     pitch: a.pitch,
                     variation: a.variation,
+                    looped: a.flags & LOOPING != 0,
                 })
             })
             .collect(),
@@ -350,6 +394,7 @@ fn own_sound(event: &AnimEvent) -> Option<Alternative> {
             volume: number("ae_fVolume", 1.0).clamp(0.0, 1.0),
             pitch: number("ae_fPitch", 1.0),
             variation: number("ae_fPitchRnd", 0.0),
+            looped: false,
         }),
         _ => None,
     }

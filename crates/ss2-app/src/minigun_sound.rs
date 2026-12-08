@@ -5,7 +5,8 @@
 //! loops the fire sound while bullets leave; the trigger clicks on press and on release. Not
 //! placed, like the other sounds of the player's own weapon.
 //!
-//! The dry-fire click loop is not played.
+//! The original's muzzle source also has a looped dry-fire click that nothing was found to ask for,
+//! and an empty minigun is switched away from at once: it is not played.
 //!
 //! Presentation only: it follows the weapon machine's events.
 

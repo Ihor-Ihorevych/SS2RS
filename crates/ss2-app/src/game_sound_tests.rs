@@ -247,6 +247,7 @@ fn the_weapon_has_four_sound_sources() {
                     volume: 1.0,
                     pitch: 1.0,
                     variation: 0.05,
+                    looped: false,
                 },
             )],
         }],
@@ -284,6 +285,7 @@ fn a_weapon_sound_with_a_delay_plays_when_its_time_comes() {
                     volume: 0.8,
                     pitch: 1.0,
                     variation: 0.0,
+                    looped: false,
                 },
             )],
         }],
@@ -326,6 +328,7 @@ fn reloading_is_heard_and_putting_down_drops_the_rest() {
                 volume: 1.0,
                 pitch: 1.0,
                 variation: 0.0,
+                looped: false,
             },
         )],
     };

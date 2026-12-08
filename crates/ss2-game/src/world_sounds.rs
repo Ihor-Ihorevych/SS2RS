@@ -33,6 +33,13 @@ pub enum WorldSound {
         /// Where.
         position: Vec3,
     },
+    /// A spawnee a projectile carried has appeared: the projectile's burst, where it lands.
+    Delivered {
+        /// The projectile's parameter file.
+        projectile: String,
+        /// Where.
+        position: Vec3,
+    },
     /// The player took an item: `Pickup` of the item model's sound scheme.
     PickedUp {
         /// The item's `.mdl`.

@@ -8,7 +8,8 @@
 //!   [`IMPACTS_PER_FRAME`] of one frame's.
 //! * A **puppet that explodes** plays `Explode` of its model's scheme and the sounds of its model's destruction
 //!   configuration; a **prop phase that breaks** plays its destruction sounds.
-//! * A **spawn effect** plays its sound where the enemy is about to appear.
+//! * A **spawn effect** plays its sound where the enemy is about to appear; one that a projectile carries
+//!   (an egg, a blob of vomit) is heard bursting where the enemy appears, as its flight is not modelled.
 //!
 //! Presentation only: it reads the gameplay's events (`ss2_game::combat_fx`, `ss2_game::world_sounds`).
 
@@ -29,7 +30,7 @@ use ss2_game::world_sounds::WorldSound;
 use ss2_vfs::{Vfs, VfsPath};
 
 use crate::game_sound::{SoundRng, vary_pitch};
-use crate::model_sounds::{Alternative, event_alternatives, model_scheme};
+use crate::model_sounds::{Alternative, event_alternatives, event_silence, model_scheme};
 use crate::puppet_render::resolve_model_path;
 use crate::weapon_loops::{ContactAudio, pick};
 
@@ -62,6 +63,15 @@ pub(crate) struct SchemeBook {
 }
 
 impl SchemeBook {
+    /// The weight of `event`'s empty slots: how often it plays nothing.
+    pub(crate) fn silence(&mut self, vfs: &dyn Vfs, model: &str, event: &str) -> u32 {
+        self.schemes
+            .entry(model.to_ascii_lowercase())
+            .or_insert_with(|| read_scheme(vfs, model))
+            .as_ref()
+            .map_or(0, |scheme| event_silence(vfs, scheme, event))
+    }
+
     /// The alternatives of `event` in the sound scheme of the model file `model`.
     pub(crate) fn choices(
         &mut self,
@@ -170,6 +180,8 @@ pub(crate) struct FightAudio {
     book: SchemeBook,
     /// What each projectile file sounds like; `None` until [`Self::prepare`].
     projectiles: Option<BTreeMap<ProjectileSource, ProjectileSounds>>,
+    /// What each projectile that carries spawnees sounds like (`None`: unreadable).
+    carriers: BTreeMap<String, Option<ProjectileSounds>>,
     /// The flying loop of each live projectile (`None`: it has none).
     flying: BTreeMap<ProjectileId, Option<VoiceId>>,
     impacts: ContactAudio,
@@ -186,6 +198,7 @@ impl FightAudio {
         Self {
             book: SchemeBook::default(),
             projectiles: None,
+            carriers: BTreeMap::new(),
             flying: BTreeMap::new(),
             impacts: ContactAudio::with_range(materials, BULLET_RANGE),
             bursts: Voices::new(BURST_VOICES),
@@ -296,10 +309,58 @@ impl FightAudio {
                     let params = placed(PlayParams::sfx(), *position, PUPPET_RANGE);
                     self.spawns.play(audio, sound, &params);
                 }
+                WorldSound::Delivered {
+                    projectile,
+                    position,
+                } => self.delivered(audio, vfs, projectile, *position),
                 WorldSound::PickedUp { .. }
                 | WorldSound::Player { .. }
                 | WorldSound::Step { .. } => {}
             }
+        }
+    }
+
+    /// Read what the projectiles that carry spawnees sound like, so it is there by then.
+    pub(crate) fn prepare_carriers(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        files: impl IntoIterator<Item = String>,
+    ) {
+        for file in files {
+            self.carrier(audio, vfs, &file);
+        }
+    }
+
+    fn carrier(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        file: &str,
+    ) -> Option<&ProjectileSounds> {
+        if !self.carriers.contains_key(file) {
+            let sounds = combat_fx_data::projectile_sounds(vfs, file)
+                .map_err(|why| tracing::warn!("no spawn projectile sounds: {why}"))
+                .ok();
+            if let Some(sounds) = &sounds {
+                self.book
+                    .choices(audio, vfs, &sounds.model, EXPLOSION_EVENT);
+            }
+            self.carriers.insert(file.to_owned(), sounds);
+        }
+        self.carriers.get(file)?.as_ref()
+    }
+
+    /// The burst of the projectile `file` that brought a spawnee to `position`.
+    fn delivered(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, file: &str, position: Vec3) {
+        let Some(sounds) = self.carrier(audio, vfs, file) else {
+            return;
+        };
+        let (model, range) = (sounds.model.clone(), sounds.explosion);
+        let choices = self.book.choices(audio, vfs, &model, EXPLOSION_EVENT);
+        if let Some((sound, params)) = choose(choices, &mut self.rng) {
+            self.spawns
+                .play(audio, sound, &placed(params, position, range));
         }
     }
 
