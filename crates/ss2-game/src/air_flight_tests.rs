@@ -1,0 +1,111 @@
+use ss2_format_cb::Graph;
+
+use super::*;
+
+fn flight(from: Vec3, step: Vec3, foe: Vec3, towards_foe: bool, altitude: Option<f32>) -> Flight {
+    Flight {
+        from,
+        step,
+        marker: None,
+        foe: Some(foe),
+        towards_foe,
+        altitude,
+        speed: 10.0,
+        dt: 0.1,
+    }
+}
+
+#[test]
+fn the_height_is_the_minimum_graph_or_half_way_to_the_maximum() {
+    let min = Graph::Linear {
+        x_scale: 1.0,
+        y_scale: 1.0,
+        points: vec![(0.0, 3.0), (20.0, 6.0)],
+    };
+    let max = Graph::Constant(10.0);
+    assert_eq!(wanted_height(Some(&min), None, 10.0), Some(4.5));
+    assert_eq!(wanted_height(Some(&min), Some(&max), 0.0), Some(6.5));
+    assert_eq!(wanted_height(None, Some(&max), 0.0), None);
+}
+
+#[test]
+fn a_step_graph_is_read_as_the_line_its_steps_follow() {
+    let harpy = Graph::Other {
+        class: "CStepUpGraph".into(),
+        scale: 1.0,
+        points: vec![(0.0, -1.0), (70.0, 20.0)],
+    };
+    assert_eq!(wanted_height(Some(&harpy), None, 35.0), Some(9.5));
+    let unknown = Graph::Other {
+        class: "CCombineGraph".into(),
+        scale: 1.0,
+        points: vec![],
+    };
+    assert_eq!(wanted_height(Some(&unknown), None, 35.0), None);
+}
+
+#[test]
+fn a_flier_far_above_comes_down_to_its_height_over_the_foe() {
+    // 15 m up, 30 m away: the goal is one move period along, 4 m over the foe.
+    let from = Vec3::new(0.0, 15.0, 0.0);
+    let foe = Vec3::new(30.0, 0.0, 0.0);
+    let mut at = from;
+    while foe.x - at.x > 5.0 {
+        let towards = Vec3::new(foe.x - at.x, 0.0, foe.z - at.z);
+        let next = step_of(at, towards.clamp_length_max(1.0), foe, Some(4.0));
+        assert!(next.x > at.x, "it does not get nearer: {next}");
+        at = next;
+    }
+    assert!((at.y - 4.0).abs() < 0.5, "{at}");
+}
+
+fn step_of(from: Vec3, step: Vec3, foe: Vec3, altitude: Option<f32>) -> Vec3 {
+    super::step(&flight(from, step, foe, true, altitude))
+}
+
+#[test]
+fn straight_over_its_foe_a_running_flier_dives_at_him() {
+    // Before, it stayed at its own height over the player's head.
+    let from = Vec3::new(0.0, 15.0, 0.0);
+    let foe = Vec3::new(0.05, 1.7, 0.0);
+    let to = step_of(from, Vec3::ZERO, foe, Some(10.0));
+    assert!(to.y < from.y - 0.9, "{to}");
+    assert!((to.x - from.x).abs() < 0.1);
+}
+
+#[test]
+fn without_a_graph_a_running_flier_flies_at_the_foe_in_three_dimensions() {
+    let from = Vec3::new(0.0, 10.0, 0.0);
+    let foe = Vec3::new(10.0, 0.0, 0.0);
+    let to = step_of(from, Vec3::new(1.0, 0.0, 0.0), foe, None);
+    let expected = from + (foe - from).normalize();
+    assert!((to - expected).length() < 1e-4, "{to}");
+}
+
+#[test]
+fn a_flier_whose_mover_stands_does_not_move() {
+    let from = Vec3::new(0.0, 10.0, 0.0);
+    let foe = Vec3::new(30.0, 0.0, 0.0);
+    let f = flight(from, Vec3::ZERO, foe, false, Some(4.0));
+    assert_eq!(step(&f), from);
+}
+
+#[test]
+fn a_marker_is_flown_at_straight() {
+    let from = Vec3::new(0.0, 10.0, 0.0);
+    let f = Flight {
+        marker: Some(Vec3::new(0.0, 20.0, 0.0)),
+        ..flight(from, Vec3::X, Vec3::ZERO, true, Some(4.0))
+    };
+    assert_eq!(step(&f), Vec3::new(0.0, 11.0, 0.0));
+}
+
+#[test]
+fn without_a_foe_the_mover_s_step_is_kept_at_the_flier_s_height() {
+    let from = Vec3::new(0.0, 10.0, 0.0);
+    let f = Flight {
+        foe: None,
+        ..flight(from, Vec3::new(0.5, 0.0, 0.0), Vec3::ZERO, true, Some(4.0))
+    };
+    assert_eq!(step(&f), Vec3::new(0.5, 10.0, 0.0));
+}

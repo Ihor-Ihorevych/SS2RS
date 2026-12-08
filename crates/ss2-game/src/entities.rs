@@ -4418,9 +4418,15 @@ impl GameplayWorld {
             .collect();
         // A player's position here is what the puppets look at (its eye); the body they keep out
         // of stands on its feet.
-        for (slot, &position) in (0u32..).zip(player_positions) {
-            let hull = self.player_hulls.get(&player_entity_id(slot));
-            crowd.add_player(hull.map_or(position, |h| h.feet));
+        let player_feet: Vec<Vec3> = (0u32..)
+            .zip(player_positions)
+            .map(|(slot, &position)| {
+                let hull = self.player_hulls.get(&player_entity_id(slot));
+                hull.map_or(position, |h| h.feet)
+            })
+            .collect();
+        for &feet in &player_feet {
+            crowd.add_player(feet);
         }
         let path_budget = &mut self.path_budget;
         let (path_markers, tactics) = (&self.markers, &self.tactics);
@@ -5062,6 +5068,7 @@ impl GameplayWorld {
             // does not walk.
             let mut turned = 0.0;
             let mut new_position = new_position;
+            let mut thrust = true;
             if !puppet.fixed_mount
                 && let Some(motion) = puppet.motion
                 && let Some(env) = motion.environment(puppet.medium())
@@ -5120,6 +5127,7 @@ impl GameplayWorld {
                 turned = result.turned;
                 if walk.is_some() && !result.thrust {
                     new_position = puppet.position;
+                    thrust = false;
                 }
             }
             // T09-105: the walk the puppet wants, before anything holds it back.
@@ -5224,14 +5232,61 @@ impl GameplayWorld {
                 let held = want > 1e-4 && got < 0.5 * want;
                 puppet.steer.note_move(held);
                 landed
-            } else if barrier_set.is_empty() {
-                new_position
             } else {
-                barrier_set.constrain(
-                    puppet.position,
-                    new_position,
-                    &BarrierBody::puppet(barrier_modes.mode_of(puppet.entity)),
-                )
+                // T09-199: a flier flies in three dimensions, at the height its behaviour wants
+                // over its foe, and does not fly into the players (`crate::air_flight`).
+                let steered = thrust
+                    && matches!(
+                        action_tick.movement,
+                        action_run::Movement::Free | action_run::Movement::Forced(_)
+                    );
+                let new_position = if puppet.medium() == Medium::Air {
+                    let from = puppet.position;
+                    let altitude = target.zip(puppet.brain.as_ref()).and_then(|(foe, brain)| {
+                        let floor = foe_floor(foe, &player_feet);
+                        let height = crate::air_flight::wanted_height(
+                            brain.def.altitude_min.as_ref(),
+                            brain.def.altitude_max.as_ref(),
+                            from.distance(floor),
+                        )?;
+                        Some(floor.y + height.max(-puppet.hull.bottom))
+                    });
+                    // One that is turning to its way does not fly (T09-097), and an action's own
+                    // move is its own; either still slides off a player's head.
+                    let flight = crate::air_flight::Flight {
+                        from,
+                        step: new_position - from,
+                        marker: steering.movement_goal_override,
+                        foe: target,
+                        towards_foe: steering.mover == crate::movers::MoverKind::TowardsFoe,
+                        altitude,
+                        speed: engagement.chase_speed,
+                        dt,
+                    };
+                    let flown = if steered {
+                        crate::air_flight::step(&flight)
+                    } else {
+                        new_position
+                    };
+                    let me = crate::hull::Body {
+                        feet: from,
+                        radius: puppet.hull.radius,
+                        bottom: puppet.hull.bottom,
+                        top: puppet.hull.top,
+                    };
+                    crowd.keep_flier_out(puppet.entity.to_u64(), &me, from, flown)
+                } else {
+                    new_position
+                };
+                if barrier_set.is_empty() {
+                    new_position
+                } else {
+                    barrier_set.constrain(
+                        puppet.position,
+                        new_position,
+                        &BarrierBody::puppet(barrier_modes.mode_of(puppet.entity)),
+                    )
+                }
             };
             let speed = if dt > 0.0 {
                 Vec3::new(
@@ -5438,6 +5493,18 @@ fn distance_to_segment(point: Vec3, a: Vec3, b: Vec3) -> f32 {
 
 /// Whether nothing blocks the straight line from `from` to `to`, not even another puppet
 /// (`CanSeeFoe`'s line of sight, T09-087); `own_collider` is left out of the cast.
+/// The floor under a flier's foe (T09-199): the feet of the player standing under `foe`, or the
+/// point itself for a foe that is not a player.
+fn foe_floor(foe: Vec3, player_feet: &[Vec3]) -> Vec3 {
+    player_feet
+        .iter()
+        .copied()
+        .filter(|feet| Vec3::new(feet.x - foe.x, 0.0, feet.z - foe.z).length() < 1.0)
+        .filter(|feet| feet.y <= foe.y)
+        .min_by(|a, b| a.distance_squared(foe).total_cmp(&b.distance_squared(foe)))
+        .unwrap_or(foe)
+}
+
 fn clear_line<S: SpatialQuery>(
     physics: &S,
     from: Vec3,
