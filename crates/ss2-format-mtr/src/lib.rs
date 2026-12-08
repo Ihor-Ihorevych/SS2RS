@@ -1,4 +1,4 @@
-//! ss2-format-mtr — the `.mtr` material loader (roadmap T02-018; spec `docs/re/mtr.md`).
+//! ss2-format-mtr â€” the `.mtr` material loader (roadmap T02-018; spec `docs/re/mtr.md`).
 //!
 //! A `.mtr` file holds one or more **shader presets** (`CShaderPreset`): a short list of *configs*,
 //! each pairing a shader class of the engine (an external reference, identified by its class code)
@@ -134,6 +134,9 @@ pub struct Modifier {
     pub gradient: Vec<(f32, u32)>,
     /// A float graph modifier's curve (member `.3`); `None` for the others or a graph of an unknown class.
     pub graph: Option<Graph>,
+    /// A constant modifier's value (member `.3`, a value wrapper as the arguments' own); `None` for the others or a
+    /// value that cannot be read.
+    pub value: Option<Param>,
 }
 
 /// The curve of a float graph modifier (`CGraph` and its subclasses): its value at a phase `x` (0 to 1 of the
@@ -213,9 +216,9 @@ pub struct ShaderConfig {
     pub shader: ShaderClass,
     /// `EPlatform` mask of the config (bit 0 PC, bit 1 Xbox).
     pub platform_mask: u32,
-    /// The arguments class (`CShadeShaderArgs`, `CSpecularShaderArgs`, …).
+    /// The arguments class (`CShadeShaderArgs`, `CSpecularShaderArgs`, â€¦).
     pub args_class: String,
-    /// The members every arguments class shares (`CShaderCommonParams.1`, `.2`, `.5` …): blend
+    /// The members every arguments class shares (`CShaderCommonParams.1`, `.2`, `.5` â€¦): blend
     /// type, depth comparison and switches, by member number.
     pub common: Vec<(u32, Param)>,
     /// The members of the arguments class itself, by member number, in file order.
@@ -338,8 +341,17 @@ fn external_path(container: &Container<'_>, id: u32) -> Option<String> {
     Some(container.files.get(e.file_ref as usize)?.path.to_string())
 }
 
-/// The modifier object `id`: its class, target name, period and gradient keys (members that are missing or of
-/// another shape are left empty: a modifier never fails the material).
+impl Modifier {
+    /// Read the modifier object `id` of a decoded file (a material's, a model's or a world's model instance list):
+    /// its class, names, period, gradient keys, graph and constant value. Members that are missing or of another
+    /// shape are left empty: a modifier never fails what holds it.
+    pub fn from_object(container: &Container<'_>, decoded: &Decoded, id: u32) -> Self {
+        modifier(container, decoded, id)
+    }
+}
+
+/// The modifier object `id`: its class, target name, period, gradient keys and constant value (members that are
+/// missing or of another shape are left empty: a modifier never fails the material).
 fn modifier(container: &Container<'_>, decoded: &Decoded, id: u32) -> Modifier {
     let object = decoded.object(id);
     let class = object
@@ -353,6 +365,7 @@ fn modifier(container: &Container<'_>, decoded: &Decoded, id: u32) -> Modifier {
         period: None,
         gradient: Vec::new(),
         graph: None,
+        value: None,
     };
     let Some(s) = object.and_then(|o| o.value.as_struct()) else {
         return out;
@@ -365,7 +378,14 @@ fn modifier(container: &Container<'_>, decoded: &Decoded, id: u32) -> Modifier {
     };
     out.target = ident("2");
     out.source = ident("1");
-    if out.class != "CConstantShaderModifier" {
+    if out.class == "CConstantShaderModifier" {
+        // The value wrapper: an object of the file or stored in place.
+        out.value = match member("3") {
+            Some(Value::Ref(Some(id))) => decoded.object(*id).map(|o| &o.value),
+            other => other,
+        }
+        .and_then(|v| param_of(container, decoded, v).ok());
+    } else {
         out.period = member("4").and_then(Value::as_f64).map(|v| v as f32);
     }
     if out.class == "CFloatGraphShaderModifier" {
@@ -936,6 +956,7 @@ mod tests {
                 period: None,
                 gradient: Vec::new(),
                 graph: None,
+                value: None,
             }]
         );
     }
@@ -1002,6 +1023,7 @@ mod tests {
             period: Some(0.3),
             gradient: vec![(0.25, 0xFF00_0000), (0.75, 0x80FF_8040)],
             graph: None,
+            value: None,
         };
         assert_eq!(m.gradient_colour(0.0), Some(0xFF00_0000));
         assert_eq!(m.gradient_colour(1.0), Some(0x80FF_8040));

@@ -794,6 +794,33 @@ moves the bump map and the reflection; its modifiers make the waves travel and t
 
 `WaterMaterial`, `LayeredMaterial`, `WaterBatch` and `LayeredBatch` literals gain the new fields.
 
+### Amendment 24: constant modifiers and values a placement hands down (T04-077)
+
+Amendment 22 left out constant modifiers and the values a model hands down, so the palms of `1_1_jungle` were drawn
+with the colour their material stores (`0xFF787878`) where nearly every placement gives a darker one (`0xFF575757`),
+and a tree's leaves ignored their `LeavesColor`. The original keeps a stack of modifier frames while it draws
+(`docs/re/mtr.md`, "Modifiers"): a model instance pushes its own modifier list (`CModelInstance.4`), a material's
+shader pushes a copy of the outer frame plus its config's modifiers, and an argument reads the first value of its
+display name and kind. A modifier with a source name that the frame holds renames that value instead of adding its
+own, so a placement's value reaches the material under the name the material asks for.
+
+- `ss2_format_mtr::Modifier` gains `value: Option<Param>` (a constant modifier's `.3`) and `Modifier::from_object`.
+- `ss2_format_wld::StaticModel` gains `modifiers: Vec<Modifier>`: the instance's whole list, an oven modifier listed by
+  its class with the name it pushes the lightmap under as the target.
+- `ss2_world::scene::Instance` and `SkinnedInstance` gain `materials: Option<u32>`, an index into the new
+  `LevelScene::material_sets: Vec<Vec<u32>>` (one material per part of the placement's model); `None` draws each part
+  with its own material. `LevelScene::part_material(materials, part, own)` picks one; `validate` checks every index
+  and that a list has one entry per part. Placements of one model that hand down the same values share a list.
+- The loader reads every config in its frame: a winning constant overwrites the stored argument; a winning gradient or
+  float graph is the one modifier on that argument, named by it. A UV map is never overwritten (the mesh's
+  coordinates were picked by the stored one), nor is an argument by a texture embedded in the world, nor the look's
+  base texture by none. Common members (blend type, alpha test and threshold, double sided, full bright) take
+  constants.
+- The app groups a model's unlit placements by their list (one batch per list and part), draws a lightmapped,
+  animated or carried placement's parts with its list, and makes each part's mesh once.
+- Left out: a material that renames the placement's lightmap away (`3 texture` to `Ignore Texture` and the like)
+  still gets it; modifier lists on mesh surfaces (one in the retail data) are not read.
+
 ## Compatibility and migration
 
 All additions; no existing signature changes. New dependencies: `ss2-render -> ss2-render-api` (already in

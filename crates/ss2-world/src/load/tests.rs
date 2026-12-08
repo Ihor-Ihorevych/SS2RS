@@ -1763,7 +1763,7 @@ fn the_village_haze_becomes_a_hard_edged_turned_volume() {
 #[test]
 fn a_hazes_far_is_clamped_and_its_colour_alpha_carried() {
     let mut skipped = Vec::new();
-    // `1_6_inside_temple`'s third haze: `.6` = -25, `.7` = 0 → far = max(-25, 0.01, 0) = 0.01;
+    // `1_6_inside_temple`'s third haze: `.6` = -25, `.7` = 0 ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ far = max(-25, 0.01, 0) = 0.01;
     // `6_1_compound`'s first: `.6` = 0, `.7` = 20, `.5` = 0; an ARGB colour with alpha 0xD5.
     let mut h = village_haze();
     (h.near, h.far, h.fade, h.color) = (-25.0, 0.0, 0.5, 0xd53a_994b);
@@ -2357,6 +2357,7 @@ fn a_terrain_material_becomes_layered() {
         skipped: Vec::new(),
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -2399,6 +2400,7 @@ fn a_terrain_material_becomes_layered() {
     // Modifiers on a drawn layer's and the shade's tiling run; one on the empty fifth layer is left out.
     let line = |target: &str| ss2_format_mtr::Modifier {
         class: "CFloatGraphShaderModifier".into(),
+        value: None,
         target: target.into(),
         source: String::new(),
         period: Some(5.0),
@@ -2449,6 +2451,7 @@ fn a_water_material_becomes_water() {
         skipped: Vec::new(),
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -2503,6 +2506,7 @@ fn a_water_material_becomes_water() {
     // left out.
     let ramp = |target: &str, period: f32, to: f32| ss2_format_mtr::Modifier {
         class: "CFloatGraphShaderModifier".into(),
+        value: None,
         target: target.into(),
         source: String::new(),
         period: Some(period),
@@ -2637,6 +2641,7 @@ fn a_shade_material_carries_its_own_look() {
         skipped: Vec::new(),
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -2676,6 +2681,7 @@ fn a_shade_material_carries_its_own_look() {
             params,
             modifiers: vec![Modifier {
                 class: "CGradientShaderModifier".into(),
+                value: None,
                 target: "constant color".into(),
                 source: String::new(),
                 period: Some(0.3),
@@ -2686,6 +2692,7 @@ fn a_shade_material_carries_its_own_look() {
             .chain(
                 ["1 offset V", "3 offset U", "diffuse offset V"].map(|target| Modifier {
                     class: "CFloatGraphShaderModifier".into(),
+                    value: None,
                     target: target.into(),
                     source: String::new(),
                     period: Some(2.0),

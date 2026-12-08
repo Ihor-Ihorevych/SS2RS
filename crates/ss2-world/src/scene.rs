@@ -105,6 +105,10 @@ pub struct Instance {
     /// on every placement of a world; procedural geometry has none). It is how the game finds a placement it
     /// moves ([`LevelScene::detach_entities`], roadmap T07-059).
     pub entity: Option<u32>,
+    /// The materials this placement draws its model's parts with, when the values it hands down to them change any
+    /// (RFC 0013 amendment 24, T04-077): an index into [`LevelScene::material_sets`]; `None` draws each part with
+    /// its own [`ModelPart::material`]. See [`LevelScene::part_material`].
+    pub materials: Option<u32>,
 }
 
 /// One drawable piece of an animated model: a skinned mesh with one material (RFC 0013 amendment 8).
@@ -384,7 +388,7 @@ impl SkinnedModelData {
     /// The player a freshly placed instance starts with (module docs, "Animated models"; T04-048): its chosen
     /// [`SkinnedModelData::default_animation`], looping from the scene's start (`0.0`) if the name reads as a
     /// resting loop ([`is_idle_or_default`]), else held at its first frame ([`AnimationPlayer::held`]) until
-    /// something gives the placement a real start — an action should not play itself.
+    /// something gives the placement a real start Ã¢â‚¬â€ an action should not play itself.
     pub fn default_player(&self) -> AnimationPlayer {
         let loops = self
             .animations
@@ -429,6 +433,8 @@ pub struct SkinnedInstance {
     pub lightmap: Option<u32>,
     /// The world entity's serial, with the rules of [`Instance::entity`].
     pub entity: Option<u32>,
+    /// The materials of its model's parts for this placement, with the rules of [`Instance::materials`].
+    pub materials: Option<u32>,
 }
 
 /// A place a player can start.
@@ -510,6 +516,11 @@ pub struct LevelScene {
     /// The level's own lights (RFC 0013 amendment 19, T04-073), what the original lights models without a lightmap
     /// with; in the file's object order.
     pub lights: Vec<SceneLight>,
+    /// Per-placement material lists (RFC 0013 amendment 24, T04-077): each is one material per part of the models
+    /// whose placements name it ([`Instance::materials`], [`SkinnedInstance::materials`]), as many as the model has
+    /// parts. The original reads a material's arguments from what the placement hands down (its own colours, a
+    /// tree's `LeavesColor`, a terrain's layer colours) before the stored values.
+    pub material_sets: Vec<Vec<u32>>,
 }
 
 /// One field of ground crumbs (RFC 0013 amendment 14): many small copies of a few models scattered over the
@@ -845,6 +856,18 @@ pub struct LoadProgress {
 }
 
 impl LevelScene {
+    /// The material a placement whose material list is `materials` ([`Instance::materials`],
+    /// [`SkinnedInstance::materials`]) draws part `part` of its model with: the list's entry, or `own` (the part's
+    /// own material) without a list or when the list does not reach that part.
+    #[must_use]
+    pub fn part_material(&self, materials: Option<u32>, part: usize, own: u32) -> u32 {
+        materials
+            .and_then(|s| self.material_sets.get(s as usize))
+            .and_then(|set| set.get(part))
+            .copied()
+            .unwrap_or(own)
+    }
+
     /// The transform, whether it collides, and the entity serial of the placement `at`, if there is one.
     #[must_use]
     pub fn placement(&self, at: PlacementRef) -> Option<(Transform, bool, Option<u32>)> {
@@ -964,6 +987,19 @@ impl LevelScene {
             if !transform_ok(t) {
                 return bad(format!("instance {i} has a bad transform {t:?}"));
             }
+            self.validate_material_set(
+                &format!("instance {i}"),
+                inst.materials,
+                self.models[inst.model as usize].parts.len(),
+            )?;
+        }
+        for (i, set) in self.material_sets.iter().enumerate() {
+            if let Some(m) = set.iter().find(|m| **m as usize >= self.materials.len()) {
+                return bad(format!(
+                    "material set {i} names material {m} of {}",
+                    self.materials.len()
+                ));
+            }
         }
         self.validate_skinned()?;
         if let Some(sky) = &self.sky {
@@ -1026,6 +1062,35 @@ impl LevelScene {
             l.validate().map_err(|e| wrap(format!("light {i}"), e))?;
         }
         Ok(())
+    }
+
+    /// A placement's material list ([`Instance::materials`]) must exist and have one material per part of its model.
+    fn validate_material_set(
+        &self,
+        what: &str,
+        materials: Option<u32>,
+        parts: usize,
+    ) -> Result<()> {
+        let Some(s) = materials else {
+            return Ok(());
+        };
+        match self.material_sets.get(s as usize) {
+            Some(set) if set.len() == parts => Ok(()),
+            Some(set) => Err(Error::invalid(
+                "level scene",
+                format!(
+                    "{what} names material set {s} of {} materials for {parts} parts",
+                    set.len()
+                ),
+            )),
+            None => Err(Error::invalid(
+                "level scene",
+                format!(
+                    "{what} names material set {s} of {}",
+                    self.material_sets.len()
+                ),
+            )),
+        }
     }
 
     /// The checks of [`LevelScene::validate`] for the animated models and their placements.
@@ -1152,6 +1217,11 @@ impl LevelScene {
             if inst.animation.start.is_nan() {
                 return bad(format!("skinned instance {i} has a NaN animation start"));
             }
+            self.validate_material_set(
+                &format!("skinned instance {i}"),
+                inst.materials,
+                self.skinned_models[inst.model as usize].parts.len(),
+            )?;
         }
         Ok(())
     }
@@ -1289,6 +1359,7 @@ impl LevelScene {
             collidable: true,
             lightmap: None,
             entity: None,
+            materials: None,
         };
         let id = Quat::IDENTITY;
         let ramp = 20f32.to_radians();
@@ -1376,6 +1447,7 @@ impl LevelScene {
             breakables: Vec::new(),
             crumbs: Vec::new(),
             lights: Vec::new(),
+            material_sets: Vec::new(),
         }
     }
 
@@ -1393,6 +1465,7 @@ impl LevelScene {
             animation: AnimationPlayer::looping(0, 0.0),
             lightmap: None,
             entity: None,
+            materials: None,
         });
         room
     }
@@ -1854,6 +1927,7 @@ mod tests {
             collidable: false,
             lightmap: None,
             entity: None,
+            materials: None,
         });
         let after = room.bounds().unwrap();
         assert!(after.max.x >= 100.5 && after.min == before.min);

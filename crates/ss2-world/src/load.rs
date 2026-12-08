@@ -88,7 +88,7 @@
 //! RFC 0013 amendment 10) is the same as the static build's: every [`crate::scene::SkinnedPart`]'s mesh gets
 //! lightmap UVs from that position too, so a lit placement of an animated model gets
 //! [`crate::scene::SkinnedInstance::lightmap`] exactly when a lit static placement of the same model would get
-//! [`Instance::lightmap`] — through [`LightmapReport::lightmapped`], `unlit_no_uvs` and `unlit_texture`, shared
+//! [`Instance::lightmap`] Ã¢â‚¬â€ through [`LightmapReport::lightmapped`], `unlit_no_uvs` and `unlit_texture`, shared
 //! with the static placements. The one piece of the static rule an animated model does not get is the
 //! **per-placement** tie-break of stage 2 (several candidate streams tied on overlap): a static model can
 //! duplicate itself into a stream-specific variant per placement, but an animated model's mesh is bound to one
@@ -136,8 +136,12 @@
 //! The config's modifiers (`mtr.md`, "Modifiers") become the look's [`ShadeAnimation`] (T04-070, RFC 0013
 //! amendment 22): a gradient or float graph whose target names `constant color`, `illumination`, a group's
 //! `N offset U/V` or `N stretch U/V`, or `0 rotation` drives that number from the animation clock; a target
-//! the look does not draw (a left-out group, a name the class has not) is dropped, and constant modifiers and the
-//! values a model hands down (a modifier's source name) are not read. A normal-mapped config
+//! the look does not draw (a left-out group, a name the class has not) is dropped. Before that, the config is read
+//! in its frame of modifiers (T04-077, RFC 0013 amendment 24, `frame.rs`): a constant modifier sets its argument (a
+//! leaves material's `LeavesColor` → `constant color`), and a value a placement hands down (its model instance's
+//! list) wins over the material's own, under the name the material renames it to; the first value pushed for a
+//! name wins. Each placement whose list changes a part's material gets its own [`LevelScene::material_sets`] list.
+//! A lightmap a material renames away (to `Ignore Texture` and the like) is still drawn. A normal-mapped config
 //! (`CPixelightShaderArgs`) whose diffuse texture is moved this way (the jungle's waterfalls) is drawn as a shade
 //! material of its diffuse texture, so that it moves.
 //!
@@ -176,7 +180,7 @@
 //! frame" (T01-070), so the volume keeps the renderable's world **rotation** (13 retail hazes are
 //! turned, 11 of them without a parent; the world placement of an attached haze already includes
 //! its parent's, `wld-geometry.md`), normalised, with the box's corners expressed in that turned
-//! frame: `min = R⁻¹·t − size/2`, `max = R⁻¹·t + size/2`. A rotation that cannot be normalised is
+//! frame: `min = RÃ¢ÂÂ»Ã‚Â¹Ã‚Â·t Ã¢Ë†â€™ size/2`, `max = RÃ¢ÂÂ»Ã‚Â¹Ã‚Â·t + size/2`. A rotation that cannot be normalised is
 //! replaced by none with a skipped line. The colour is the stored `0xAARRGGBB`: red, green and blue
 //! taken as sRGB and made linear like the sky's tint, the alpha byte carried as it is (`/ 255`; the
 //! engine reads it, what for is open). `fade_margin` is `.5` raised to
@@ -319,6 +323,7 @@ use crate::scene::{
     LoadProgress, LoadStage, ModelData, ModelPart, SkinnedInstance, SkinnedModelData, SkyData,
     SpawnPoint,
 };
+use frame::Frame;
 
 /// How to load a level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -448,7 +453,7 @@ pub struct StandaloneModel {
 
 /// Read and build the `.mdl` at `path` on its own (T04-049): the same build a `.wld` placement of it would get
 /// (`Loader::model`, animated when the model allows it), but with its own material and texture tables rather
-/// than sharing a whole level's. Used for a model that is never placed in a world — a weapon's (or any other
+/// than sharing a whole level's. Used for a model that is never placed in a world Ã¢â‚¬â€ a weapon's (or any other
 /// object's) first-person view-model.
 ///
 /// # Errors
@@ -465,6 +470,7 @@ pub fn load_standalone_model(
         skipped: Vec::new(),
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -518,6 +524,7 @@ impl LevelScene {
             collidable,
             lightmap: None,
             entity: Some(entity),
+            materials: None,
         });
         Ok(())
     }
@@ -536,6 +543,7 @@ impl LevelScene {
             skipped: Vec::new(),
             materials: Vec::new(),
             material_ids: BTreeMap::new(),
+            material_presets: BTreeMap::new(),
             texture_paths: Vec::new(),
             texture_ids: BTreeMap::new(),
             mtr_cache: BTreeMap::new(),
@@ -625,6 +633,7 @@ pub fn load_model_parted_by_bone(
         skipped: Vec::new(),
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -683,6 +692,7 @@ fn scene_of_world(
         skipped: Vec::new(),
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -825,6 +835,7 @@ fn scene_of_world(
                 // Set after the textures, below, exactly like a static placement's (T04-047).
                 lightmap: None,
                 entity: Some(m.serial),
+                materials: None,
             });
             skinned_instance_source.push(m);
             continue;
@@ -836,8 +847,42 @@ fn scene_of_world(
             // Set after the textures, below.
             lightmap: None,
             entity: Some(m.serial),
+            materials: None,
         });
         instance_source.push(m);
+    }
+
+    // T04-077: what each placement hands down to its model's materials (its instance's modifier list), before the
+    // textures are read: a material it changes may name another texture.
+    let mut material_sets: Vec<Vec<u32>> = Vec::new();
+    let mut sets_by_frame = BTreeMap::new();
+    for (instance, m) in instances.iter_mut().zip(&instance_source) {
+        let own: Vec<u32> = models[instance.model as usize]
+            .parts
+            .iter()
+            .map(|p| p.material)
+            .collect();
+        instance.materials = placement_set(
+            &mut loader,
+            (&mut material_sets, &mut sets_by_frame),
+            (false, instance.model),
+            &own,
+            &m.modifiers,
+        );
+    }
+    for (instance, m) in skinned_instances.iter_mut().zip(&skinned_instance_source) {
+        let own: Vec<u32> = skinned_models[instance.model as usize]
+            .parts
+            .iter()
+            .map(|p| p.material)
+            .collect();
+        instance.materials = placement_set(
+            &mut loader,
+            (&mut material_sets, &mut sets_by_frame),
+            (true, instance.model),
+            &own,
+            &m.modifiers,
+        );
     }
 
     // T04-064: the models of the ground crumbs, each once (a model also placed as a static model is shared), before
@@ -1003,7 +1048,7 @@ fn scene_of_world(
     // parts got lightmap UVs from the same stream (`Loader::skinned`'s `lightmap_stream`). Ties among several
     // candidate streams are not re-chosen per placement here (`Built::lightmap_stream`'s doc): every instance of a
     // tied model gets the model's one stream, so `unlit_animated` only still counts a placement whose model (and so
-    // every placement of it, static or animated alike) has no lightmap UVs or texture at all — a case already
+    // every placement of it, static or animated alike) has no lightmap UVs or texture at all Ã¢â‚¬â€ a case already
     // covered by `unlit_no_uvs`/`unlit_texture` below, leaving nothing left for it to count in the retail data
     // measured so far.
     for (instance, m) in skinned_instances.iter_mut().zip(&skinned_instance_source) {
@@ -1113,9 +1158,41 @@ fn scene_of_world(
         breakables: Vec::new(),
         crumbs,
         lights,
+        material_sets,
     };
     debug_assert!(scene.validate().is_ok(), "{:?}", scene.validate());
     (scene, loader.report)
+}
+
+/// The material list ([`Instance::materials`]) of a placement of `model` (`.0` whether it is an animated model's)
+/// whose parts' own materials are `own` and whose instance's modifier list is `modifiers` (T04-077); `None` when it
+/// changes none. Placements of one model handing down the same values share one list (`sets`: the lists, and the
+/// list already made for each model and frame).
+fn placement_set(
+    loader: &mut Loader<'_>,
+    sets: (
+        &mut Vec<Vec<u32>>,
+        &mut BTreeMap<(bool, u32, String), Option<u32>>,
+    ),
+    model: (bool, u32),
+    own: &[u32],
+    modifiers: &[ss2_format_mtr::Modifier],
+) -> Option<u32> {
+    let frame = Frame::of(modifiers);
+    if !frame.hands_down_anything() {
+        return None;
+    }
+    let (lists, made) = sets;
+    let key = (model.0, model.1, format!("{frame:?}"));
+    if let Some(s) = made.get(&key) {
+        return *s;
+    }
+    let s = loader.placement_materials(own, &frame).map(|set| {
+        lists.push(set);
+        index_u32(lists.len() - 1)
+    });
+    made.insert(key, s);
+    s
 }
 
 /// The scene's copy of one light source (RFC 0013 amendment 19); `None` with a line in `skipped` when its numbers
@@ -1393,6 +1470,9 @@ struct Loader<'a> {
     skipped: Vec<String>,
     materials: Vec<MaterialData>,
     material_ids: BTreeMap<MaterialKey, u32>,
+    /// The first preset each material was built from with nothing handed down: what a placement's own values are
+    /// applied to (T04-077, [`Loader::placement_materials`]).
+    material_presets: BTreeMap<u32, Material>,
     /// Distinct textures in order of first use; read after the models.
     texture_paths: Vec<VfsPath>,
     texture_ids: BTreeMap<VfsPath, u32>,
@@ -2201,8 +2281,19 @@ impl Loader<'_> {
         material
     }
 
-    /// The scene material for a preset (de-duplicated) and the UV map id of its base colour.
+    /// The scene material for a preset (de-duplicated) and the UV map id of its base colour, as the preset draws
+    /// when nothing is handed down to it (its own constant modifiers applied, T04-077).
     fn material(&mut self, material: Option<&Material>) -> (u32, Option<u32>) {
+        let (id, uv_map) = self.material_in(material, &Frame::default());
+        if let Some(m) = material {
+            self.material_presets.entry(id).or_insert_with(|| m.clone());
+        }
+        (id, uv_map)
+    }
+
+    /// [`Loader::material`] with the values a placement hands down in `outer` (module docs, "Shade materials";
+    /// `frame`).
+    fn material_in(&mut self, material: Option<&Material>, outer: &Frame) -> (u32, Option<u32>) {
         let Some(m) = material else {
             return (self.intern(MaterialData::FALLBACK), None);
         };
@@ -2220,9 +2311,23 @@ impl Loader<'_> {
             .or(pc.first())
             .copied()
             .or(m.configs.first());
-        let Some(config) = config else {
+        let Some(stored) = config else {
             return (self.intern(MaterialData::FALLBACK), None);
         };
+        // Presets that look alike but take what is handed down differently stay apart, so that a placement can
+        // rebuild a part's material from the one preset recorded for it (`Loader::material_presets`).
+        let takes_values: Vec<&ss2_format_mtr::Modifier> = stored
+            .modifiers
+            .iter()
+            .filter(|m| m.class == "CConstantShaderModifier" || !m.source.is_empty())
+            .collect();
+        let salt = if takes_values.is_empty() {
+            String::new()
+        } else {
+            format!("{takes_values:?}")
+        };
+        let effective = frame::effective(stored, outer);
+        let config = &effective;
         let uv_map = if config.args_class == "CWaterShaderArgs" {
             config.uv_map_of(20)
         } else {
@@ -2230,15 +2335,17 @@ impl Loader<'_> {
                 .base_color_slot()
                 .and_then(|slot| config.uv_map_of(slot))
         };
-        let texture = m
+        let texture = config
             .base_color_texture()
-            .and_then(|raw| match VfsPath::new(raw) {
-                Ok(p) => Some(self.texture_id(p)),
-                Err(e) => {
-                    self.skip(format!("texture `{raw}`: {e}"));
-                    None
-                }
-            });
+            .or_else(|| m.base_color_texture())
+            .map(str::to_string);
+        let texture = texture.as_deref().and_then(|raw| match VfsPath::new(raw) {
+            Ok(p) => Some(self.texture_id(p)),
+            Err(e) => {
+                self.skip(format!("texture `{raw}`: {e}"));
+                None
+            }
+        });
         let layered = (config.args_class == "CTerrainShaderArgs")
             .then(|| self.layered(config))
             .flatten();
@@ -2263,7 +2370,7 @@ impl Loader<'_> {
             water,
             shade,
         };
-        (self.intern(data), uv_map)
+        (self.intern_salted(data, &salt), uv_map)
     }
 
     /// A shade config's own settings (module docs, "Shade materials"); `None` without a base texture (the grey
@@ -2531,8 +2638,29 @@ impl Loader<'_> {
     }
 
     fn intern(&mut self, data: MaterialData) -> u32 {
+        self.intern_salted(data, "")
+    }
+
+    /// The material of each part (`own`, the parts' own materials) for a placement handing down `frame` (T04-077):
+    /// each part's material rebuilt from the preset recorded for it; `None` when that changes none. A part without
+    /// a recorded preset (the glass pane, the grey stand-in) keeps its own.
+    fn placement_materials(&mut self, own: &[u32], frame: &Frame) -> Option<Vec<u32>> {
+        let set: Vec<u32> = own
+            .iter()
+            .map(|&m| match self.material_presets.get(&m).cloned() {
+                Some(preset) => self.material_in(Some(&preset), frame).0,
+                None => m,
+            })
+            .collect();
+        (set != own).then_some(set)
+    }
+
+    /// [`Loader::intern`], kept apart from an equal material with another `salt`.
+    fn intern_salted(&mut self, data: MaterialData, salt: &str) -> u32 {
         let next = index_u32(self.materials.len());
-        let id = *self.material_ids.entry(material_key(&data)).or_insert(next);
+        let mut key = material_key(&data);
+        key.5.push_str(salt);
+        let id = *self.material_ids.entry(key).or_insert(next);
         if id == next {
             self.materials.push(data);
         }
@@ -2624,8 +2752,8 @@ fn alpha_of(config: &ShaderConfig) -> AlphaMode {
 /// texture is not empty (`mtr.md`: the UV map id is the member after its texture, "UV map ids").
 /// The animating modifiers of `config` (RFC 0013 amendment 22): every gradient and float graph whose target the
 /// shader class names (`target` turns a name into what it moves), in the config's order; `None` without one. `base`
-/// is the base texture's stretch, offset and turn. A modifier with a source name still runs: no model hands values
-/// down to its materials here.
+/// is the base texture's stretch, offset and turn. `config` is already read in its frame (`frame::effective`): each
+/// curve here is the one that won its argument, named by the argument.
 fn shade_animation(
     config: &ShaderConfig,
     base: ([f32; 2], [f32; 2], f32),
@@ -3066,6 +3194,7 @@ fn halve(rgba: &[u8], w: u32, h: u32) -> (Vec<u8>, u32, u32) {
 }
 
 mod crumbs;
+mod frame;
 mod lightmap;
 mod skin;
 mod sky;
