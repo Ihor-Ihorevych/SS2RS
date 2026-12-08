@@ -2148,7 +2148,7 @@ fn the_sky_faces_go_to_their_cube_faces_through_the_texture_path() {
 }
 
 #[test]
-fn the_sky_is_turned_by_its_entitys_rotation_and_keeps_its_size_and_viewer_height() {
+fn the_sky_is_turned_by_its_entitys_rotation_and_keeps_its_extent_and_viewer_height() {
     let (scene, _) = load(&CountingVfs::new(&sky_files()));
     let sky = scene.sky.unwrap();
     // The stored rotation, normalised; the position (100, -50, 7) is not used anywhere.
@@ -2159,7 +2159,8 @@ fn the_sky_is_turned_by_its_entitys_rotation_and_keeps_its_size_and_viewer_heigh
         sky.rotation
     );
     assert!((yaw_of(sky.rotation).to_degrees() - SKY_TURN).abs() < 1e-4);
-    assert_eq!((sky.size, sky.viewer_height), (48.0, -2.5));
+    // The entity's size 48 is the cube's edge: its faces stand 24 from the centre (T04-069).
+    assert_eq!((sky.size, sky.viewer_height), (24.0, -2.5));
     assert_eq!(skipped_mentions(&scene, "sky:"), 0);
 }
 

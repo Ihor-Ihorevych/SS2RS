@@ -33,8 +33,26 @@ fn a_level_effect_entity_is_drawn() {
     let (flame, bare) = (brightest(&with), brightest(&without));
     eprintln!("village torch: {n} pixels differ; brightest red {flame:?} with, {bare:?} without");
     assert!(n > 200, "no flame drawn: {n} pixels differ");
+    // Redder, not only brighter: the stick's lit top is pale but bright since lightmaps are doubled (T04-068).
+    let redness = |p: [u8; 3]| i32::from(p[0]) - i32::from(p[2]);
     assert!(
-        flame[0] > 200 && u32::from(flame[0]) > u32::from(bare[0]) + 40 && flame[0] > flame[2],
+        flame[0] > 200 && redness(flame) > redness(bare) + 40 && flame[0] > flame[2],
         "{flame:?} vs {bare:?}"
     );
+}
+
+/// `1_1_jungle`'s volcano smoke (T04-069): its particles live up to eight seconds and start at once, so a level shot
+/// runs the effects eight seconds for the column to reach its full height (two, as before, left a stub).
+#[test]
+fn the_volcano_smoke_settles_in_its_particles_longest_life() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let mut files = super::EffectFiles::new();
+    let smoke = super::load_file(
+        &mut files,
+        &vfs,
+        "Content/SeriousSam2/Effects/Generic/Smoke/VolcanoSmoke_Big.pfx",
+    )
+    .expect("the volcano smoke reads");
+    assert_eq!(super::settle_time(&smoke), 8.0);
 }
