@@ -1,39 +1,50 @@
-//! What a puppet's animations sound like (roadmap T06-030): an enemy's shot, swing, roar or fall
-//! is a **sound event** of the animation it plays, naming an event of its model's sound scheme.
-//! It plays as the drawn animation passes the event, from where the puppet is.
+//! What animations sound like (roadmap T06-030, T06-016).
 //!
-//! The footstep events of puppets (`SAnimEventStep`) are not played. All of them are heard at the
-//! puppet sound range, whichever of the puppet's sources the original uses.
+//! * A **puppet's** shot, swing, roar or fall is a **sound event** of the animation it plays, naming
+//!   an event of its model's sound scheme. It plays as the drawn animation passes the event, from
+//!   where the puppet is, as far as the puppet's parameters say.
+//! * Its **footstep events** (`SAnimEventStep`) play `Step` of the sound scheme of the ground's
+//!   material under it. The foot's own place is not used (**stand-in**: the puppet's feet), and
+//!   there is no water step (there is no water).
+//! * A **static model** a script animates (the switches) plays the sound events of that clip, as far
+//!   as its record says. Clips a static model plays by itself are not heard.
 //!
-//! Presentation only: it follows what is drawn (`crate::puppet_render::playing`).
+//! Presentation only: it follows what is drawn (`crate::puppet_render::playing`) and the clips the
+//! scripts started.
 
 use std::collections::BTreeMap;
 
 use ss2_audio_api::Audio;
-use ss2_game::combat_fx_data::SoundRange;
-use ss2_game::entities::GameplayWorld;
+use ss2_core::math::Vec3;
+use ss2_game::combat_fx::{Surface, SurfaceImpact};
+use ss2_game::combat_fx_data::{PuppetSoundOverrides, puppet_sound_overrides};
+use ss2_game::entities::{GameplayWorld, MacroAnimMode};
+use ss2_game::weapon_contact::WeaponContact;
+use ss2_physics::query::PhysMaterialId;
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 
 use crate::game_sound::SoundRng;
-use crate::model_sounds::anim_sounds;
+use crate::model_sounds::{AnimCue, anim_sounds};
 use crate::puppet_render::{Playing, resolve_model_path};
+use crate::weapon_loops::ContactAudio;
 use crate::world_sound::{SchemeBook, Voices, choose, placed};
 
-/// The global parameters' puppet sound range (hot spot, fall-off), metres.
-const PUPPET_RANGE: SoundRange = SoundRange {
-    hot_spot: 10.0,
-    fall_off: 150.0,
-};
+/// The event of a material's scheme played for a footstep.
+const STEP_EVENT: &str = "Step";
 /// The most animation sounds at once. **Chosen.**
 const VOICES: usize = 16;
+/// The most static models' animation sounds at once. **Chosen.**
+const STATIC_VOICES: usize = 8;
 /// How far into a newly started animation an event still counts, seconds.
 const LATE: f32 = 0.1;
 
-/// The sound events of one kind of puppet: by animation name (lower case), when and what.
+/// The animation sounds of one model: by animation name (lower case), when and what.
 struct Table {
     model: String,
-    clips: BTreeMap<String, Vec<(f32, String)>>,
+    clips: BTreeMap<String, Vec<(f32, AnimCue)>>,
+    /// A puppet's own hearing ranges.
+    ranges: PuppetSoundOverrides,
 }
 
 /// The animation sounds of the level being played.
@@ -44,20 +55,48 @@ pub(crate) struct AnimAudio {
     /// Each puppet's animation and how far it was heard.
     heard: BTreeMap<EntityId, (String, f32)>,
     voices: Voices,
+    /// The puppets' footsteps, on their own sources so they cut nothing else off.
+    steps: ContactAudio,
+    /// The static models' tables, by model file.
+    static_tables: BTreeMap<String, Option<Table>>,
+    /// How far each static model's script clip (and when it started) was heard.
+    static_heard: BTreeMap<(EntityId, String), (u64, f32)>,
+    static_voices: Voices,
     rng: SoundRng,
     /// `GameplayWorld::roster_serial` last prepared for.
     roster: Option<u64>,
 }
 
 impl AnimAudio {
-    pub(crate) fn new() -> Self {
+    /// For a level whose static materials are `materials`.
+    pub(crate) fn new(materials: Vec<String>) -> Self {
         Self {
             book: SchemeBook::default(),
             tables: BTreeMap::new(),
             heard: BTreeMap::new(),
             voices: Voices::new(VOICES),
+            steps: ContactAudio::new(materials),
+            static_tables: BTreeMap::new(),
+            static_heard: BTreeMap::new(),
+            static_voices: Voices::new(STATIC_VOICES),
             rng: SoundRng::new(0xA71_0030),
             roster: None,
+        }
+    }
+
+    /// Ask the bank for the level's footsteps and for what the static models its scripts animate
+    /// sound like.
+    pub(crate) fn prepare(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        gameplay: &GameplayWorld,
+    ) {
+        self.steps.prepare(audio, vfs, STEP_EVENT);
+        for used in gameplay.animation_census() {
+            if used.kind == "static model" && !used.model.is_empty() {
+                self.static_table(audio, vfs, &used.model);
+            }
         }
     }
 
@@ -82,28 +121,29 @@ impl AnimAudio {
         let table = VfsPath::new(params)
             .ok()
             .and_then(|p| resolve_model_path(vfs, &p))
-            .and_then(|model| {
-                let events = anim_sounds(vfs, &model)
-                    .map_err(|why| tracing::warn!("no animation sounds: {why}"))
-                    .ok()?;
-                let mut clips = BTreeMap::<String, Vec<(f32, String)>>::new();
-                for e in events {
-                    self.book.choices(audio, vfs, &model, &e.event);
-                    clips
-                        .entry(e.clip.to_ascii_lowercase())
-                        .or_default()
-                        .push((e.delay, e.event));
-                }
-                Some(Table { model, clips })
+            .and_then(|model| read_table(&mut self.book, audio, vfs, model))
+            .map(|table| Table {
+                ranges: puppet_sound_overrides(vfs, params),
+                ..table
             });
         self.tables.insert(params.to_owned(), table);
     }
 
-    /// Play the events the animations have passed since the last frame.
+    fn static_table(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, model: &str) {
+        if !self.static_tables.contains_key(model) {
+            let table = read_table(&mut self.book, audio, vfs, model.to_owned());
+            self.static_tables.insert(model.to_owned(), table);
+        }
+    }
+
+    /// Play the events the puppets' animations have passed since the last frame. `ground` is the
+    /// material under a place; footsteps out of earshot of `ears` are left out.
     pub(crate) fn hear<'a>(
         &mut self,
         audio: &mut dyn Audio,
         vfs: &dyn Vfs,
+        ears: Vec3,
+        ground: &dyn Fn(Vec3) -> Option<PhysMaterialId>,
         playing: impl Iterator<Item = Playing<'a>>,
     ) {
         let mut seen = BTreeMap::new();
@@ -118,30 +158,142 @@ impl AnimAudio {
             let Some(events) = table.clips.get(&now.clip.to_ascii_lowercase()) else {
                 continue;
             };
-            for (delay, event) in events {
-                // `from > mark` means the loop wrapped.
-                let hit = if from <= mark {
-                    *delay > from && *delay <= mark
-                } else {
-                    *delay > from || *delay <= mark
-                };
-                if !hit {
+            let ranges = table.ranges.ranges(now.evil);
+            for (delay, cue) in events {
+                if !crossed(*delay, from, mark) {
                     continue;
                 }
-                let choices = self.book.choices(audio, vfs, &table.model, event);
-                if let Some((sound, params)) = choose(choices, &mut self.rng) {
-                    let params = placed(params, now.position, PUPPET_RANGE);
-                    self.voices.play(audio, sound, &params);
+                match cue {
+                    AnimCue::Scheme(event) => {
+                        let choices = self.book.choices(audio, vfs, &table.model, event);
+                        if let Some((sound, params)) = choose(choices, &mut self.rng) {
+                            let params = placed(params, now.position, ranges.puppet);
+                            self.voices.play(audio, sound, &params);
+                        }
+                    }
+                    AnimCue::Step => {
+                        if ears.distance(now.position) >= ranges.step.fall_off {
+                            continue;
+                        }
+                        let Some(material) = ground(now.position) else {
+                            continue;
+                        };
+                        self.steps.play_within(
+                            audio,
+                            vfs,
+                            &WeaponContact {
+                                event: STEP_EVENT,
+                                impact: SurfaceImpact {
+                                    surface: Surface::World(material),
+                                    point: now.position,
+                                    normal: Vec3::Y,
+                                    direction: Vec3::NEG_Y,
+                                },
+                            },
+                            (ranges.step.hot_spot, ranges.step.fall_off),
+                        );
+                    }
                 }
             }
         }
         self.heard = seen;
     }
 
+    /// Play the events the static models' script clips have passed since the last frame.
+    pub(crate) fn statics(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        gameplay: &GameplayWorld,
+    ) {
+        let mut seen = BTreeMap::new();
+        for id in gameplay.script_animated() {
+            let Some((model, range)) = gameplay.static_model_sound(id) else {
+                continue;
+            };
+            let Some(position) = gameplay.entity_position(id) else {
+                continue;
+            };
+            self.static_table(audio, vfs, model);
+            for clip in gameplay.macro_animations(id) {
+                let key = (id, clip.clip.to_ascii_lowercase());
+                let since = gameplay.macro_clock_seconds()
+                    - GameplayWorld::macro_tick_seconds(clip.started_tick);
+                let looped = clip.mode == MacroAnimMode::Loop;
+                let at = (since + clip.offset).max(0.0);
+                let phase = match clip.seconds.filter(|s| *s > 0.0) {
+                    Some(length) if looped => at.rem_euclid(length),
+                    Some(length) => at.min(length),
+                    None => at,
+                };
+                let before = self
+                    .static_heard
+                    .get(&key)
+                    .filter(|(tick, _)| *tick == clip.started_tick);
+                let (from, mark) = passed(before.map(|b| b.1), phase, looped);
+                seen.insert(key.clone(), (clip.started_tick, mark));
+                let Some(Some(table)) = self.static_tables.get(model) else {
+                    continue;
+                };
+                for (delay, cue) in table.clips.get(&key.1).into_iter().flatten() {
+                    let AnimCue::Scheme(event) = cue else {
+                        continue;
+                    };
+                    if !crossed(*delay, from, mark) {
+                        continue;
+                    }
+                    let choices = self.book.choices(audio, vfs, &table.model, event);
+                    if let Some((sound, params)) = choose(choices, &mut self.rng) {
+                        let params = placed(params, position, range);
+                        self.static_voices.play(audio, sound, &params);
+                    }
+                }
+            }
+        }
+        self.static_heard = seen;
+    }
+
     /// How many animation sounds are playing.
     #[cfg(test)]
     pub(crate) fn playing(&self, audio: &dyn Audio) -> usize {
         self.voices.playing(audio)
+    }
+}
+
+/// The sounds in the animations of `model`, asked of the bank.
+fn read_table(
+    book: &mut SchemeBook,
+    audio: &mut dyn Audio,
+    vfs: &dyn Vfs,
+    model: String,
+) -> Option<Table> {
+    let events = anim_sounds(vfs, &model)
+        .map_err(|why| tracing::warn!("no animation sounds: {why}"))
+        .ok()?;
+    let mut clips = BTreeMap::<String, Vec<(f32, AnimCue)>>::new();
+    for e in events {
+        if let AnimCue::Scheme(event) = &e.cue {
+            book.choices(audio, vfs, &model, event);
+        }
+        clips
+            .entry(e.clip.to_ascii_lowercase())
+            .or_default()
+            .push((e.delay, e.cue));
+    }
+    Some(Table {
+        model,
+        clips,
+        ranges: PuppetSoundOverrides::default(),
+    })
+}
+
+/// Whether an event at `delay` lies in the span [`passed`] gave; `from > mark` means the loop
+/// wrapped.
+fn crossed(delay: f32, from: f32, mark: f32) -> bool {
+    if from <= mark {
+        delay > from && delay <= mark
+    } else {
+        delay > from || delay <= mark
     }
 }
 

@@ -55,6 +55,7 @@ use ss2_vfs::Vfs;
 
 use super::{GameplayWorld, MemberKey, TRIGGER_TICK_HZ};
 use crate::camera_shot::{CameraDefaults, CameraShot, sample_camera};
+use crate::combat_fx_data::SoundRange;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::model_clips::{ModelClips, SetCache};
 use crate::triggers::GameEvent;
@@ -208,6 +209,8 @@ pub(super) struct MacroAnims {
     ended: Vec<EntityId>,
     /// Every static model entity and the model file its record names.
     static_models: BTreeMap<EntityId, Option<String>>,
+    /// How far each one's animation sounds are heard (`ep_fSoundHotSpot`, `ep_fSoundFallOff`).
+    static_ranges: BTreeMap<EntityId, SoundRange>,
     static_clips: BTreeMap<EntityId, Arc<ModelClips>>,
     /// Each character kind's model clips and default lerp time, by parameter file.
     pub(super) puppet_clips: BTreeMap<String, (Arc<ModelClips>, f32)>,
@@ -250,6 +253,20 @@ impl GameplayWorld {
                         _ => None,
                     };
                     self.anims.static_models.insert(id, path);
+                    let number = |n: &str, default: f32| match record
+                        .find(&MemberKey::named("CStaticModelProperties", n))
+                    {
+                        Some(ss2_sim::RecordValue::Float(v)) if v.is_finite() => *v as f32,
+                        Some(ss2_sim::RecordValue::Int(v)) => *v as f32,
+                        _ => default,
+                    };
+                    self.anims.static_ranges.insert(
+                        id,
+                        SoundRange {
+                            hot_spot: number("ep_fSoundHotSpot", 10.0),
+                            fall_off: number("ep_fSoundFallOff", 50.0),
+                        },
+                    );
                 }
                 CAMERA_CLASS => {
                     let default_clip =
@@ -1008,6 +1025,13 @@ impl GameplayWorld {
             .iter()
             .filter(|(_, list)| !list.is_empty())
             .map(|(&id, _)| id)
+    }
+
+    /// The model file of static model entity `id` and how far its animation sounds are heard.
+    #[must_use]
+    pub fn static_model_sound(&self, id: EntityId) -> Option<(&str, SoundRange)> {
+        let model = self.anims.static_models.get(&id)?.as_deref()?;
+        Some((model, *self.anims.static_ranges.get(&id)?))
     }
 
     /// The static model entity whose serial in the level file is `serial` (`CEntity.1`), the link

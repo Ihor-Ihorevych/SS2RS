@@ -21,7 +21,7 @@ fn a_retail_soldier_s_animation_is_heard() {
     let dir = ss2_testkit::require_game_data!();
     let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
     let mut audio = NullAudio::new();
-    let mut anims = AnimAudio::new();
+    let mut anims = AnimAudio::new(Vec::new());
     anims.table(&mut audio, &vfs, GRUNT);
     let table = anims.tables[GRUNT]
         .as_ref()
@@ -41,11 +41,41 @@ fn a_retail_soldier_s_animation_is_heard() {
             phase,
             looped: false,
             position: Vec3::ZERO,
+            evil: true,
         };
-        anims.hear(audio, &vfs, std::iter::once(now));
+        anims.hear(audio, &vfs, Vec3::ZERO, &|_| None, std::iter::once(now));
     };
     frame(&mut anims, &mut audio, delay);
     assert_eq!(anims.playing(&audio), 1);
     frame(&mut anims, &mut audio, delay + 0.05);
     assert_eq!(anims.playing(&audio), 1);
+}
+
+/// The retail files (data-gated): a switch of the first level that a script plays is heard as it
+/// moves and as it closes, and a soldier's foot comes down on the ground.
+#[test]
+fn a_retail_switch_and_footstep_are_heard() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let mut audio = NullAudio::new();
+    let mut anims = AnimAudio::new(Vec::new());
+    let switch = "Content/SeriousSam2/Models/Levels/01_Mdigbo/Objects/Switch/Switch.mdl";
+    anims.static_table(&mut audio, &vfs, switch);
+    let table = anims.static_tables[switch].as_ref().expect("it has sounds");
+    let events = &table.clips["switch"];
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert!((events[1].0 - 2.0).abs() < 0.05, "{events:?}");
+
+    anims.table(&mut audio, &vfs, GRUNT);
+    let grunt = anims.tables[GRUNT].as_ref().unwrap();
+    assert!(
+        grunt
+            .clips
+            .values()
+            .flatten()
+            .any(|(_, c)| *c == AnimCue::Step),
+        "the soldier's walk has footsteps"
+    );
+    let ranges = grunt.ranges.ranges(true);
+    assert_eq!((ranges.step.hot_spot, ranges.step.fall_off), (1.0, 25.0));
 }

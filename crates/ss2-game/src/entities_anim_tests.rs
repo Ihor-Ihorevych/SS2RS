@@ -625,3 +625,20 @@ fn a_scripted_melee_swing_holds_the_script_for_the_swings_clip() {
     ticks(&mut world, 10);
     assert_eq!(count(&world, "Done"), 1);
 }
+
+#[test]
+fn a_static_model_s_sounds_are_heard_as_far_as_its_record_says() {
+    let near = static_model(2).member(
+        "CStaticModelProperties",
+        "ep_fSoundFallOff",
+        RecordValue::Float(20.0),
+    );
+    let (world, ids) = spawn(&[static_model(1), near]);
+    let range = |i: usize| {
+        let (model, range) = world.static_model_sound(ids[i]).unwrap();
+        assert_eq!(model, MODEL);
+        (range.hot_spot, range.fall_off)
+    };
+    assert_eq!(range(0), (10.0, 50.0));
+    assert_eq!(range(1), (10.0, 20.0));
+}

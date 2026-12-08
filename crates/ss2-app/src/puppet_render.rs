@@ -86,7 +86,7 @@ use std::collections::BTreeMap;
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_format_ep::{EntityParams, ParamValue};
-use ss2_game::entities::{GameplayWorld, MacroAnimMode, PuppetRuntime};
+use ss2_game::entities::{Alignment, GameplayWorld, MacroAnimMode, PuppetRuntime};
 use ss2_game::puppet_anim::AnimIntent;
 use ss2_game::weapon_data::nth_member;
 use ss2_render::{
@@ -799,6 +799,8 @@ pub(crate) struct Playing<'a> {
     pub phase: f32,
     pub looped: bool,
     pub position: Vec3,
+    /// Whether it is an enemy: how far it is heard.
+    pub evil: bool,
 }
 
 /// What everything drawn with a model plays at `time` seconds. A clip a level script started
@@ -842,6 +844,10 @@ pub(crate) fn playing<'a>(
             phase,
             looped,
             position: slot.transform.w_axis.truncate(),
+            // A body is no longer on the roster: only an enemy's is noisy.
+            evil: world
+                .puppet(id)
+                .is_none_or(|p| p.alignment == Alignment::Evil),
         })
     })
 }
