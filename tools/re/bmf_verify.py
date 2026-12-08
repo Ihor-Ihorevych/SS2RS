@@ -21,6 +21,14 @@ def g(o, name): return o.get(name)
 def path(o): return (g(o, "CRenderMeshElementPath.1"), g(o, "CRenderMeshElementPath.2"), g(o, "CRenderMeshElementPath.3"))
 
 
+def palette_names(identifiers, palette):
+    """Resolve file-local identifiers, retaining None for invalid or empty entries."""
+    return {
+        (identifiers[entry] or None) if 0 < entry < len(identifiers) else None
+        for entry in palette
+    }
+
+
 def buffer_bytes(objs, holder):
     ref = g(holder, "VBufferHolder.1")
     return None if ref.oid == NULL else g(objs[ref.oid], "GFXHANDLE.2")
