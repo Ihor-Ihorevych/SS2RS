@@ -186,6 +186,31 @@ impl GameplayWorld {
         self.chapters.starts.get(&id)
     }
 
+    /// What the chapter the player is in gives: the current one, and before the scripts boot the
+    /// one the level starts at. `None` for a level without a chapter chain.
+    #[must_use]
+    pub fn current_chapter_start(&self) -> Option<&ChapterStart> {
+        match self.chapters.current {
+            Some(id) => self.chapters.starts.get(&id),
+            None => self.chapter_start(),
+        }
+    }
+
+    /// A bit per weapon that the chapters before the current one add, counted from the last of
+    /// them that takes the weapons away (`AddWeaponsFromPastChapters`).
+    #[must_use]
+    pub fn earlier_chapter_weapons(&self) -> u32 {
+        let current = self.chapters.current;
+        self.chapter_chain()
+            .into_iter()
+            .take_while(|&c| current.is_some_and(|now| c != now))
+            .filter_map(|c| self.chapters.starts.get(&c))
+            .fold(0, |bits, chapter| {
+                let kept = if chapter.lose_weapons { 0 } else { bits };
+                kept | chapter.weapons
+            })
+    }
+
     /// A chapter's world position (where a player starts it), if `id` is one of the level's
     /// chapters.
     #[must_use]
