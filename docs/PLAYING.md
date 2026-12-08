@@ -17,6 +17,11 @@ ss2-app --level dm_dockingbay --screenshot out.png --size 1920x1080   # offscree
 ss2-app --level 3_2_chifang_city --screenshot hud.png --script 2 --hud --health 40 --armor 60 --weapon 6 --ammo 24 --hit -1,0,0,35   # with the HUD and given values
 ```
 
+A level screenshot is framed with the game's own field of view (80 degrees across at 4:3, wider on wider screens) and,
+without `--script`, runs the level's effects as long as their particles take to reach their full count (at least two
+seconds, at most 30), so a smoke column that rises in the player's first seconds stands as tall as when they look at
+it. `--eye X,Y,Z --look X,Y,Z` places the camera; it turns without roll, as the player's view does.
+
 The game data folder is `--data`, else `SS2_DATA_DIR`, else the folder you chose in the **first-run wizard** the last
 time; each is checked again at every start. When none of them is usable (the first start, or the folder moved), the
 window first shows the wizard: it lists the installs it finds (Steam, the registry, common folders), or you type the
