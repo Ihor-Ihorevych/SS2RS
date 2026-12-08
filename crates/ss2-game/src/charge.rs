@@ -1,0 +1,402 @@
+//! The two attacks that carry a puppet into its foe: the leap (`SBALeapOntoFoe`, roadmap
+//! T09-089) and the run-over (`SBARunOverFoe`, T09-057). Without them an enemy whose behaviour
+//! asks for one in its middle distance only walks on, into the backs of the ones already there.
+//!
+//! **The leap** (`docs/re/behavior-generic-puppet.md` 2.2, `puppet-legged-sequences.md` 2): turn
+//! until it can thrust towards the foe, then jump with the desired tempo
+//! `(d.x m, d.y m + u, d.z m)` times the nominal speed (`d` the unit way to the foe, `m` and `u`
+//! the record's two numbers); one hit per leap, on touching the foe; on landing (not before
+//! 0.5 s) it runs on forward for the record's time if it touched nobody, then waits.
+//!
+//! **The run-over** (`behavior-generic-puppet.md` 5): turn, approach at the record's speed
+//! multiplier (the charging emotion) until closer than the run-through distance, run straight on
+//! for the drawn run time, kicking once when the foe is within the kick distance and ahead, then
+//! wait.
+//!
+//! **Stand-ins, labelled:** "can thrust towards the foe" is [`THRUST_ANGLE`], given up on after
+//! [`TURN_LIMIT`]; the jump's flight is a plain ballistic arc (the movement step that performs it
+//! was not read); the foe is touched when the bodies are [`ExecContext::foe_touching`] (the
+//! original: the physics' contact), and only the foe, not another puppet; the leap's rotate
+//! animations are not played; the run-over's turn after it is left to the mover; the distances to
+//! the foe are the horizontal ones.
+//!
+//! Sim-safe: no clock, no hash maps.
+
+use ss2_core::math::Vec3;
+
+use crate::action_run::Movement;
+use crate::action_select::UnitRng;
+use crate::attack_run::{Fire, MeleeRun};
+use crate::brain::ExecContext;
+use crate::enemy_attacks::{Blow, MeleeAttack, MeleeSwing, is_unset_id};
+use crate::model_clips::SharedClips;
+use crate::projectile::DamageType;
+
+/// The heading error under which a puppet can thrust towards its foe, degrees (**stand-in**).
+pub const THRUST_ANGLE: f32 = 45.0;
+/// How long it turns for before it goes anyway, seconds (**stand-in**: the original has no limit).
+pub const TURN_LIMIT: f32 = 2.0;
+/// A landing counts from this long after the jump (`OnGenGroundTouched`).
+pub const LANDING_AFTER: f32 = 0.5;
+/// A leap that never lands ends after this, seconds (**stand-in**).
+const AIR_LIMIT: f32 = 5.0;
+
+/// `CLeapAttack`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeapRecord {
+    /// `la_idAnimation`, a term of the model's animation scheme.
+    pub animation: String,
+    /// `la_fForwardVelocityMultiplier`.
+    pub forward: f32,
+    /// `la_fUpVelocityImpulse`.
+    pub up: f32,
+    /// `la_slInflictedDamage`.
+    pub damage: f32,
+    /// `la_dtDamageType`.
+    pub damage_type: DamageType,
+    /// `la_fFoeKickImpulse`.
+    pub kick_impulse: f32,
+    /// `la_fLaunchHeading`, degrees.
+    pub launch_heading: f32,
+    /// `la_fLaunchPitch`, degrees.
+    pub launch_pitch: f32,
+    /// `la_fRunAwayTime`, seconds.
+    pub run_away: f32,
+    /// `la_fWaitAfterAttackTime`, seconds.
+    pub wait_after: f32,
+}
+
+/// `CRunOverFoeAttack`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunOverRecord {
+    /// `rof_fSpeedMultiplier`.
+    pub speed: f32,
+    /// `rof_fRunOverFoeTimeMin`, seconds.
+    pub time_min: f32,
+    /// `rof_fRunOverFoeTimeMax`, seconds.
+    pub time_max: f32,
+    /// `rof_fRunTroughDistance`, metres (`-1`: run at the foe from the start).
+    pub run_through: f32,
+    /// `rof_fKickAnimDistance`, metres.
+    pub kick_distance: f32,
+    /// `rof_fPostAttackWait`, seconds.
+    pub post_wait: f32,
+    /// `rof_idKickAnim` and `rof_cmbMeleeBlasts`.
+    pub kick: MeleeSwing,
+}
+
+/// What a charge did this tick.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChargeStep {
+    /// What it does to the movement.
+    pub movement: Movement,
+    /// The blows that landed.
+    pub fires: Vec<Fire>,
+    /// The behaviour ended.
+    pub done: bool,
+}
+
+impl ChargeStep {
+    fn of(movement: Movement) -> Self {
+        Self {
+            movement,
+            fires: Vec::new(),
+            done: false,
+        }
+    }
+
+    fn over() -> Self {
+        Self {
+            done: true,
+            ..Self::of(Movement::Halt)
+        }
+    }
+}
+
+fn can_thrust(ctx: &ExecContext) -> bool {
+    ctx.foe_angle_deg.is_none_or(|a| a.abs() <= THRUST_ANGLE)
+}
+
+/// A step of `speed` metres per second along `way`, facing it.
+fn run(way: Vec3, speed: f32, dt: f32) -> Movement {
+    Movement::Step {
+        by: way * (speed * dt),
+        look_ahead: true,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LeapStage {
+    Turn { left: f32 },
+    Air { tempo: Vec3, elapsed: f32 },
+    RunAway { way: Vec3, left: f32 },
+    Wait { left: f32 },
+}
+
+/// A leap in progress.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeapRun {
+    record: LeapRecord,
+    clip: Option<String>,
+    hit: bool,
+    stage: LeapStage,
+}
+
+impl LeapRun {
+    /// A leap by `record`; `None` without a foe to leap at.
+    #[must_use]
+    pub fn start(record: &LeapRecord, ctx: &ExecContext) -> Option<Self> {
+        ctx.foe_point?;
+        Some(Self {
+            record: record.clone(),
+            clip: None,
+            hit: false,
+            stage: LeapStage::Turn { left: TURN_LIMIT },
+        })
+    }
+
+    /// The clip it plays now, if one.
+    #[must_use]
+    pub fn clip(&self) -> Option<&str> {
+        match self.stage {
+            LeapStage::Air { .. } => self.clip.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Advance by `dt`.
+    pub fn advance(
+        &mut self,
+        dt: f32,
+        ctx: &ExecContext,
+        clips: Option<&SharedClips>,
+        rng: &mut dyn UnitRng,
+    ) -> ChargeStep {
+        match self.stage {
+            LeapStage::Turn { left } => {
+                let Some(foe) = ctx.foe_point else {
+                    return ChargeStep::over();
+                };
+                if left > 0.0 && !can_thrust(ctx) {
+                    self.stage = LeapStage::Turn { left: left - dt };
+                    let way = ctx.foe_direction.unwrap_or(ctx.forward);
+                    return ChargeStep::of(run(way, ctx.nominal_speed, dt));
+                }
+                let d = (foe - ctx.position).try_normalize().unwrap_or(ctx.forward);
+                let m = self.record.forward;
+                let tempo =
+                    Vec3::new(d.x * m, d.y * m + self.record.up, d.z * m) * ctx.nominal_speed;
+                self.clip = clips
+                    .filter(|_| !is_unset_id(&self.record.animation))
+                    .and_then(|t| t.pick(&self.record.animation, || rng.next_unit()))
+                    .map(|p| p.clip);
+                self.stage = LeapStage::Air {
+                    tempo,
+                    elapsed: 0.0,
+                };
+                ChargeStep::of(Movement::Leap {
+                    by: Vec3::new(tempo.x, 0.0, tempo.z) * dt,
+                    up: Some(tempo.y),
+                })
+            }
+            LeapStage::Air { tempo, elapsed } => {
+                let elapsed = elapsed + dt;
+                let flat = Vec3::new(tempo.x, 0.0, tempo.z);
+                let mut step = ChargeStep::of(Movement::Leap {
+                    by: flat * dt,
+                    up: None,
+                });
+                if ctx.foe_touching && !self.hit {
+                    self.hit = true;
+                    step.fires.push(Fire::Melee {
+                        damage: self.record.damage,
+                        blow: Blow {
+                            damage_type: self.record.damage_type,
+                            kick_impulse: self.record.kick_impulse,
+                            launch_heading: self.record.launch_heading,
+                            launch_pitch: self.record.launch_pitch,
+                            ..Blow::STAND_IN
+                        },
+                    });
+                }
+                self.stage = if (elapsed >= LANDING_AFTER && !ctx.airborne) || elapsed >= AIR_LIMIT
+                {
+                    // It runs on only when it touched nobody.
+                    let way = flat.try_normalize().unwrap_or(ctx.forward);
+                    let left = if self.hit { 0.0 } else { self.record.run_away };
+                    LeapStage::RunAway { way, left }
+                } else {
+                    LeapStage::Air { tempo, elapsed }
+                };
+                step
+            }
+            LeapStage::RunAway { way, left } => {
+                if left > 0.0 {
+                    self.stage = LeapStage::RunAway {
+                        way,
+                        left: left - dt,
+                    };
+                    ChargeStep::of(run(way, ctx.nominal_speed, dt))
+                } else {
+                    self.stage = LeapStage::Wait {
+                        left: self.record.wait_after,
+                    };
+                    ChargeStep::of(Movement::Halt)
+                }
+            }
+            LeapStage::Wait { left } => {
+                if left > 0.0 {
+                    self.stage = LeapStage::Wait { left: left - dt };
+                    ChargeStep::of(Movement::Halt)
+                } else {
+                    ChargeStep::over()
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum OverStage {
+    Turn { left: f32 },
+    Approach,
+    Over { way: Option<Vec3>, elapsed: f32 },
+    Wait { left: f32 },
+}
+
+/// A run-over in progress.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunOverRun {
+    record: RunOverRecord,
+    time: f32,
+    kicked: bool,
+    kick: Option<MeleeRun>,
+    stage: OverStage,
+    /// The charging emotion is still on (it goes when the foe is behind).
+    charging: bool,
+    /// The emotion to go back to.
+    pub saved_emotion: u32,
+}
+
+impl RunOverRun {
+    /// A run-over by `record`; `None` without a foe.
+    pub fn start(
+        record: &RunOverRecord,
+        emotion: u32,
+        ctx: &ExecContext,
+        rng: &mut dyn UnitRng,
+    ) -> Option<Self> {
+        ctx.foe_direction?;
+        let span = record.time_max - record.time_min;
+        Some(Self {
+            time: record.time_min + rng.next_unit() * span,
+            record: record.clone(),
+            kicked: false,
+            kick: None,
+            stage: OverStage::Turn { left: TURN_LIMIT },
+            charging: true,
+            saved_emotion: emotion,
+        })
+    }
+
+    /// Whether the puppet shows the charging emotion now.
+    #[must_use]
+    pub fn charging(&self) -> bool {
+        self.charging && !matches!(self.stage, OverStage::Turn { .. })
+    }
+
+    /// The clip it plays now, if one (the kick).
+    #[must_use]
+    pub fn clip(&self) -> Option<&str> {
+        self.kick.as_ref().and_then(MeleeRun::clip)
+    }
+
+    /// Advance by `dt`.
+    pub fn advance(
+        &mut self,
+        dt: f32,
+        ctx: &ExecContext,
+        clips: Option<&SharedClips>,
+        rng: &mut dyn UnitRng,
+    ) -> ChargeStep {
+        let speed = ctx.nominal_speed * self.record.speed;
+        let behind = ctx.foe_angle_deg.is_some_and(|a| a.abs() > 90.0);
+        match self.stage {
+            OverStage::Turn { left } => {
+                let Some(way) = ctx.foe_direction else {
+                    return ChargeStep::over();
+                };
+                self.stage = if left > 0.0 && !can_thrust(ctx) {
+                    OverStage::Turn { left: left - dt }
+                } else {
+                    OverStage::Approach
+                };
+                ChargeStep::of(run(way, ctx.nominal_speed, dt))
+            }
+            OverStage::Approach => {
+                let (Some(way), Some(distance)) = (ctx.foe_direction, ctx.horizontal_distance)
+                else {
+                    return ChargeStep::over();
+                };
+                let through = self.record.run_through;
+                if !behind && through >= 0.0 && distance >= through {
+                    return ChargeStep::of(run(way, speed, dt));
+                }
+                self.stage = OverStage::Over {
+                    way: (through >= 0.0).then_some(ctx.forward),
+                    elapsed: 0.0,
+                };
+                ChargeStep::of(run(way, speed, dt))
+            }
+            OverStage::Over { way, elapsed } => {
+                let elapsed = elapsed + dt;
+                self.stage = OverStage::Over { way, elapsed };
+                self.charging &= !behind;
+                let ahead = way.or(ctx.foe_direction).unwrap_or(ctx.forward);
+                let mut step = ChargeStep::of(run(ahead, speed, dt));
+                let close = ctx
+                    .horizontal_distance
+                    .is_some_and(|d| d < self.record.kick_distance);
+                if !self.kicked
+                    && !is_unset_id(&self.record.kick.animation)
+                    && close
+                    && can_thrust(ctx)
+                {
+                    let first = self.record.kick.blasts.first();
+                    let attack = MeleeAttack {
+                        range: first.map_or(0.0, |b| b.radius),
+                        damage: first.map_or(0.0, |b| b.damage),
+                    };
+                    self.kick = MeleeRun::start(&attack, Some(&self.record.kick), clips, rng, ctx);
+                    self.kicked = self.kick.is_some();
+                }
+                if let Some(kick) = &mut self.kick {
+                    let swung = kick.advance(dt, ctx);
+                    step.fires = swung.fires;
+                    if swung.done {
+                        self.kick = None;
+                    }
+                }
+                if elapsed >= self.time && self.kick.is_none() {
+                    self.stage = OverStage::Wait {
+                        left: self.record.post_wait,
+                    };
+                    self.charging = false;
+                }
+                step
+            }
+            OverStage::Wait { left } => {
+                if left > 0.0 {
+                    self.stage = OverStage::Wait { left: left - dt };
+                    ChargeStep::of(Movement::Halt)
+                } else {
+                    ChargeStep::over()
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "charge_tests.rs"]
+mod tests;

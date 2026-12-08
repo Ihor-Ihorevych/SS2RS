@@ -221,7 +221,12 @@ fn a_state_change_resolves_by_name_and_the_leap_is_refused() {
                 },
                 1.0,
             ),
-            action(CbAction::LeapOntoFoe { id: "Jump".into() }, 1.0),
+            action(
+                CbAction::Unknown {
+                    class: "SBASomethingElse".into(),
+                },
+                1.0,
+            ),
         ],
     );
     let brain = brain_of(&cb);
@@ -236,7 +241,7 @@ fn a_state_change_resolves_by_name_and_the_leap_is_refused() {
         results.contains(&Resolved::Runner),
         "an animation goes to the puppet's action runner (T09-086)"
     );
-    assert!(results.contains(&Resolved::Unsupported("SBALeapOntoFoe")));
+    assert!(results.contains(&Resolved::Unsupported("SBASomethingElse")));
     for &i in &ids {
         if matches!(
             resolve_action(&brain, i),
@@ -248,7 +253,7 @@ fn a_state_change_resolves_by_name_and_the_leap_is_refused() {
     assert!(is_executable(brain.def.action(ids[2]).unwrap()));
     assert!(
         !is_executable(brain.def.action(ids[3]).unwrap()),
-        "the leap"
+        "an unknown class"
     );
 }
 

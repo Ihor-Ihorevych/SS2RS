@@ -66,7 +66,7 @@
 //!
 //! ## Not here
 //!
-//! `SBARunOverFoe` (T09-057) and `SBALeapOntoFoe` stay refused. The event moments that most
+//! `SBARunOverFoe` and `SBALeapOntoFoe` are [`crate::charge`]'s. The event moments that most
 //! `SBAAnimation` and `CBAPlaySound` objects hang on (`Damage`, `FoeAssigned`) are raised by
 //! [`crate::ai_moments`] (T09-079); these actions run unchanged from there.
 
@@ -79,6 +79,7 @@ use crate::ai::AttackKind;
 use crate::ai::{AttackEvent, AttackGeometry};
 use crate::attack_run::{self, Fire, MeleeRun, ShootRun};
 use crate::brain::{self, ExecContext, Executed, PuppetBrain};
+use crate::charge::{LeapRun, RunOverRun};
 use crate::entities::PuppetRuntime;
 use crate::foe::{Foe, Rank};
 use crate::model_clips::{PickedClip, SharedClips};
@@ -100,6 +101,8 @@ pub const MAX_PENDING_SOUNDS: usize = 16;
 
 /// `CE_NORMAL`: the emotion a puppet has until an action sets another (`puppet-classes.md`).
 pub const EMOTION_NORMAL: u32 = 1;
+/// `CE_CHARGE`: what a run-over shows while it charges.
+pub const EMOTION_CHARGE: u32 = 4;
 
 /// `CSS_NOT_SHIELDED`.
 pub const SHIELD_NONE: u32 = 0;
@@ -270,6 +273,16 @@ pub enum Movement {
         /// The action's `balm_bLookAhead`: face the way it steps, else look at the foe.
         look_ahead: bool,
     },
+    /// A leap: the puppet moves by this much along the ground this tick whatever is in its way
+    /// to turn it, and takes off with this vertical speed on the first one.
+    Leap {
+        /// The horizontal displacement.
+        by: Vec3,
+        /// The vertical take-off speed, metres per second.
+        up: Option<f32>,
+    },
+    /// A flier's air-attack mover ([`crate::air_pass`]): fly at this point.
+    Fly(Vec3),
 }
 
 /// The generic behaviour that is running.
@@ -287,6 +300,10 @@ enum Latent {
     Melee(Box<MeleeRun>),
     /// A series of shots (`SBAShoot`).
     Shoot(Box<ShootRun>),
+    /// A leap (`SBALeapOntoFoe`, [`crate::charge`]).
+    Leap(Box<LeapRun>),
+    /// A run-over (`SBARunOverFoe`).
+    RunOver(Box<RunOverRun>),
     LocalMove(Box<LocalMove>),
     List {
         /// The list's action-table index.
@@ -399,6 +416,8 @@ impl ActionRunner {
                 Latent::Animation { id, .. } => Some(id),
                 Latent::Melee(m) => m.clip(),
                 Latent::Shoot(s) => s.clip(),
+                Latent::Leap(l) => l.clip(),
+                Latent::RunOver(r) => r.clip(),
                 Latent::List { child, .. } => child.as_deref().and_then(find),
                 _ => None,
             }
@@ -537,8 +556,10 @@ impl ActionRunner {
     /// A knock-out (or anything else that cancels the brain's behaviour) drops the running
     /// generic behaviour.
     pub fn interrupt(&mut self) {
-        if let Some(Latent::LocalMove(m)) = self.latent.take() {
-            self.end_local_move(&m);
+        match self.latent.take() {
+            Some(Latent::LocalMove(m)) => self.end_local_move(&m),
+            Some(latent) => self.end_charge(&latent),
+            None => {}
         }
         self.latent = None;
         self.ordered = None;
@@ -600,6 +621,26 @@ impl ActionRunner {
                     Some(run) => Started::Latent(Latent::Shoot(Box::new(run))),
                     None => Started::Refused,
                 }
+            }
+            ActionKind::LeapOntoFoe { id } => brain
+                .attacks
+                .leap_named(id)
+                .filter(|_| ctx.legged && !ctx.airborne)
+                .and_then(|record| LeapRun::start(record, ctx))
+                .map_or(Started::Refused, |run| {
+                    Started::Latent(Latent::Leap(Box::new(run)))
+                }),
+            ActionKind::RunOverFoe { id, .. } => {
+                let emotion = self.status.emotion;
+                let rng = &mut self.rng;
+                brain
+                    .attacks
+                    .run_over_named(id)
+                    .filter(|_| ctx.legged)
+                    .and_then(|record| RunOverRun::start(record, emotion, ctx, rng))
+                    .map_or(Started::Refused, |run| {
+                        Started::Latent(Latent::RunOver(Box::new(run)))
+                    })
             }
             ActionKind::Animation { id, move_during } => {
                 let _ = move_during;
@@ -727,9 +768,7 @@ impl ActionRunner {
                 }
                 None => Started::Refused,
             },
-            ActionKind::RunOverFoe { .. }
-            | ActionKind::LeapOntoFoe { .. }
-            | ActionKind::Unknown { .. } => Started::Refused,
+            ActionKind::Unknown { .. } => Started::Refused,
         }
     }
 
@@ -881,14 +920,33 @@ impl ActionRunner {
                 let step = run.advance(dt, ctx);
                 self.record(step.fires);
                 self.attack_ended |= step.done;
+                let air = run.air_goal(ctx).filter(|_| !step.done);
                 (
-                    match (step.halt, step.forced_mover) {
-                        (true, _) => Movement::Halt,
-                        (false, Some(mover)) => Movement::Forced(mover),
-                        (false, None) => Movement::Free,
+                    match (step.halt, air, step.forced_mover) {
+                        (true, ..) => Movement::Halt,
+                        (false, Some(goal), _) => Movement::Fly(goal),
+                        (false, None, Some(mover)) => Movement::Forced(mover),
+                        (false, None, None) => Movement::Free,
                     },
                     (!step.done).then_some(Latent::Shoot(run)),
                 )
+            }
+            Latent::Leap(mut run) => {
+                let step = run.advance(dt, ctx, self.clips.as_ref(), &mut self.rng);
+                self.record(step.fires);
+                self.attack_ended |= step.done;
+                (step.movement, (!step.done).then_some(Latent::Leap(run)))
+            }
+            Latent::RunOver(mut run) => {
+                let step = run.advance(dt, ctx, self.clips.as_ref(), &mut self.rng);
+                self.record(step.fires);
+                self.attack_ended |= step.done;
+                self.status.emotion = if run.charging() && !step.done {
+                    EMOTION_CHARGE
+                } else {
+                    run.saved_emotion
+                };
+                (step.movement, (!step.done).then_some(Latent::RunOver(run)))
             }
             Latent::LocalMove(mut m) => {
                 let movement = if m.wait_before > 0.0 {
@@ -942,6 +1000,17 @@ impl ActionRunner {
                     (movement, None)
                 }
             }
+        }
+    }
+
+    /// Give back what an interrupted run-over borrowed, alone or inside a list.
+    fn end_charge(&mut self, latent: &Latent) {
+        match latent {
+            Latent::RunOver(run) => self.status.emotion = run.saved_emotion,
+            Latent::List {
+                child: Some(child), ..
+            } => self.end_charge(child),
+            _ => {}
         }
     }
 
@@ -1031,10 +1100,7 @@ pub fn finish_tick(
 pub fn handles(kind: &ActionKind) -> bool {
     !matches!(
         kind,
-        ActionKind::ChangeState { .. }
-            | ActionKind::RunOverFoe { .. }
-            | ActionKind::LeapOntoFoe { .. }
-            | ActionKind::Unknown { .. }
+        ActionKind::ChangeState { .. } | ActionKind::Unknown { .. }
     )
 }
 

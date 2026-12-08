@@ -21,10 +21,7 @@
 //!   1). [`execute_in`] is the entry the think loop uses; [`execute`] answers only the state
 //!   change.
 //!
-//! `SBARunOverFoe` and `SBALeapOntoFoe` are still **parsed and refused** (the action is "not
-//! started": nothing happens and the search ends, as when the original's puppet refuses an
-//! action; nothing is faked): the run-over has its own roadmap line (T09-057), the leap needs the
-//! puppet's leap sequence.
+//! `SBARunOverFoe` and `SBALeapOntoFoe` run by their `.ep` records ([`crate::charge`]).
 //!
 //! An id the puppet's `.ep` does not know (`levitator.cb`'s `Kick`, `zumzum.cb`'s three shots,
 //! `enemy-runtime-behavior.md` section 1) makes the action fail, as the original's console error
@@ -161,6 +158,14 @@ pub struct ExecContext {
     /// The puppet's own fixed random number in `[0, 1)` (`en_fRnd`'s stand-in): the circling
     /// direction a forced mover draws.
     pub puppet_rnd: f32,
+    /// Where the puppet is.
+    pub position: Vec3,
+    /// The floor point under the foe it steers at, `None` without one.
+    pub foe_point: Option<Vec3>,
+    /// The puppet is in the air (a jump or a fall).
+    pub airborne: bool,
+    /// The puppet's body touches the foe's.
+    pub foe_touching: bool,
 }
 
 /// Look up what the action at `index` of the behaviour's table is.
