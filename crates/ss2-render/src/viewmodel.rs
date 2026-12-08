@@ -1,5 +1,6 @@
 //! The weapon viewmodel pass (roadmap T04-030, `docs/re/weapon-view.md`): the first-person weapon is drawn
-//! **after** the world, with its **own** projection, and lands on top of everything drawn so far.
+//! **after** the world, with its **own** projection, and lands on top of everything drawn so far; the bloom runs
+//! after it, as the original queues the held weapon before its post-processing effects (RFC 0013 amendment 20).
 //!
 //! The original (`docs/re/weapon-view.md` section 4) builds the weapon's projection from its own horizontal
 //! field of view and near plane (`bwrp_fFOV`, `bwrp_fFrontClipDist`, 0.1 in every retail file) and squeezes the

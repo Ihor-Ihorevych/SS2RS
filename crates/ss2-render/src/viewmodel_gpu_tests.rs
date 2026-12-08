@@ -438,3 +438,57 @@ fn viewmodel_particles_are_drawn_with_the_weapon() {
         .unwrap();
     assert!(viewmodel_at(&after, &vm, front)[1] < 20);
 }
+
+/// The view model is drawn before the bloom, as the original queues the held weapon before its post-processing
+/// effects (RFC 0013 amendment 20): a bright weapon glows past its own edge.
+#[test]
+fn the_viewmodel_glows_in_the_bloom() {
+    let _gpu = gpu_test_guard();
+    let mut r = match Renderer::new_offscreen((256, 256)) {
+        Ok(r) => r,
+        Err(RenderError::NoAdapter(reason)) => {
+            eprintln!("SKIPPED (no GPU adapter): {reason}");
+            return;
+        }
+        Err(e) => panic!("renderer creation failed: {e}"),
+    };
+    let skeleton = one_bone();
+    let mesh = r.create_skinned_mesh(&quad(&skeleton, 0.3)).unwrap();
+    let mut draw = viewmodel_draw(
+        mesh,
+        &skeleton,
+        Mat4::from_translation(Vec3::new(0.0, 0.0, -1.0)),
+    );
+    draw.tint = [1.0; 4];
+    r.set_viewmodel(Some(ViewModel {
+        draws: vec![draw],
+        fov_x_at_4_3: 1.0,
+        near: 0.1,
+    }))
+    .unwrap();
+    let black = Color([0.0, 0.0, 0.0, 1.0]);
+    let plain = r
+        .render_world_to_image(&Camera::default(), None, black)
+        .unwrap();
+    let edge = (0..128)
+        .find(|&x| px(&plain, x, 128)[0] > 200)
+        .expect("the view model is drawn");
+    assert!(edge > 12, "there is black to the left of it: {edge}");
+    let outside = edge - 6;
+    assert_eq!(px(&plain, outside, 128)[..3], [0, 0, 0]);
+    r.set_blooms(&[ss2_render_api::scene_data::Bloom {
+        colour: [1.0; 4],
+        fade: 1.0,
+        strength: 1.0,
+        blur: 1.0,
+        balance: 1.0,
+        high_pass: 1.0,
+        ramp: 2.0,
+    }])
+    .unwrap();
+    let bloomed = r
+        .render_world_to_image(&Camera::default(), None, black)
+        .unwrap();
+    let glow = px(&bloomed, outside, 128);
+    assert!(glow[0] > 8, "the glow reaches past the edge: {glow:?}");
+}

@@ -533,7 +533,7 @@ impl Renderer {
         }
     }
 
-    /// The share of the window the world (and bloom) are rendered at, 0.5 to 1.0 (roadmap T04-020b,
+    /// The share of the window the world, the view model and the bloom are rendered at, 0.5 to 1.0 (roadmap T04-020b,
     /// `ss2_render_api::quality::QualitySettings::render_scale` and `DynamicResolution::scale`); the UI is
     /// always drawn at the window's own resolution. A value outside that range is clamped; a non-finite one is
     /// ignored. 1.0 (the default) draws the world straight into the window, with no offscreen target or
@@ -937,9 +937,9 @@ impl Renderer {
         let Some(camera) = camera else {
             return Some(clear);
         };
-        // Render scale (roadmap T04-020b): below 1.0 the world (and bloom) are drawn into an offscreen target
-        // at the scaled size and then upscaled into `view` with linear filtering; at 1.0 (the default) they go
-        // straight into `view`, exactly as before the setting existed.
+        // Render scale (roadmap T04-020b): below 1.0 the world, the view model and the bloom are drawn into an
+        // offscreen target at the scaled size and then upscaled into `view` with linear filtering; at 1.0 (the
+        // default) they go straight into `view`, exactly as before the setting existed.
         if self.render_scale < 0.999 && size.0 > 0 && size.1 > 0 {
             let world_size = scaled_size(size, self.render_scale);
             self.ensure_scaled_target(world_size);
@@ -954,16 +954,13 @@ impl Renderer {
         } else {
             self.encode_world_pass(encoder, view, size, camera, clear);
         }
-        // The viewmodel pass (T04-030) lands on top of the world (and bloom) result in `view`, before the 2D
-        // pass draws over everything. It is always drawn at the window's own resolution, not the render scale:
-        // `view` and `size` here are the real window, never the scaled offscreen target above.
-        self.world
-            .encode_viewmodel(&self.device, &self.queue, encoder, view, size);
         None
     }
 
-    /// The world (and bloom, if any) into `view` at `size`, with no render-scale upscale: either straight into
-    /// `view`, or into the bloom's own scene texture with the bloom result copied to `view`.
+    /// The world, then the view model on top of it, then the bloom (if any) into `view` at `size`, with no
+    /// render-scale upscale: either straight into `view`, or into the bloom's own scene texture with the bloom result
+    /// copied to `view`. The view model is drawn before the bloom, as the original queues the held weapon before its
+    /// post-processing effects, so its glowing parts glow too (RFC 0013 amendment 20).
     fn encode_world_pass(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -982,6 +979,8 @@ impl Renderer {
                 camera,
                 clear,
             );
+            self.world
+                .encode_viewmodel(&self.device, &self.queue, encoder, view, size);
         } else {
             // The world goes into the bloom's own texture, the blooms run on it, and the result is copied to `view`.
             let scene = self.bloom.scene(&self.device, size).clone();
@@ -994,6 +993,8 @@ impl Renderer {
                 camera,
                 clear,
             );
+            self.world
+                .encode_viewmodel(&self.device, &self.queue, encoder, &scene, size);
             self.bloom.encode(
                 &self.device,
                 encoder,
@@ -1357,8 +1358,8 @@ impl Renderer {
     }
 
     /// Replace what the viewmodel pass draws (`None`: nothing) from the next frame on: the first-person weapon,
-    /// drawn after the world in its own projection, landing on top of everything (T04-030,
-    /// `ss2_render::viewmodel`). Nothing changes if it returns an error (an out-of-range field of view or near
+    /// drawn after the world in its own projection, landing on top of it, before the bloom (T04-030,
+    /// `ss2_render::viewmodel`, RFC 0013 amendment 20). Nothing changes if it returns an error (an out-of-range field of view or near
     /// plane, or a draw with a stale or unknown mesh, a wrong-length palette or a non-finite value).
     pub fn set_viewmodel(&mut self, viewmodel: Option<ViewModel>) -> Result<(), RenderError> {
         self.world.set_viewmodel(&self.device, viewmodel)
