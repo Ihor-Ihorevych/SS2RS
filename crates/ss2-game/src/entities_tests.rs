@@ -3238,7 +3238,8 @@ fn a_detector_drives_a_macro_handler_end_to_end() {
         functions: vec![MacroFunction {
             name: "Main".into(),
             class: String::new(),
-            body: block(vec![]),
+            // As the retail scripts do: the handler lasts as long as the function (T09-020b).
+            body: block(vec![MacroStatement::Wait(BoolExpr::False)]),
             handlers: vec![MacroHandler {
                 id: 1,
                 condition: BoolExpr::Every(Box::new(on("Platform", "Moved"))),
@@ -3426,12 +3427,15 @@ fn a_script_starts_a_spawner_with_spawn_group_and_waits_for_the_group_to_die() {
         functions: vec![MacroFunction {
             name: "Main".into(),
             class: String::new(),
-            body: block(vec![MacroStatement::Action {
-                object: ObjExpr::Var("Spawner".into()),
-                name: "SpawnGroup".into(),
-                args: vec![],
-                is_async: false,
-            }]),
+            body: block(vec![
+                MacroStatement::Action {
+                    object: ObjExpr::Var("Spawner".into()),
+                    name: "SpawnGroup".into(),
+                    args: vec![],
+                    is_async: false,
+                },
+                MacroStatement::Wait(BoolExpr::False),
+            ]),
             handlers: vec![
                 MacroHandler {
                     id: 1,
@@ -6112,6 +6116,8 @@ fn a_bigger_puppet_plays_its_run_slower() {
         view_origin: Vec3::Y,
         shoot_target: Vec3::Y,
         max_health: None,
+        healing: None,
+        kick: None,
     });
     let run = crate::model_clips::ModelClips::with_clips([("Run".to_string(), 1.0)])
         .with_moving_schemes(vec![ss2_format_mat::MovingAnimationScheme {

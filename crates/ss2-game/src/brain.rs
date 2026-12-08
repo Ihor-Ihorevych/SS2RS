@@ -124,6 +124,10 @@ pub struct ExecContext {
     pub closest_player: Option<usize>,
     /// The brain's mover reason is `MR_AREA` (a local move may only start then).
     pub mover_is_area: bool,
+    /// The brain's mover is a tactic's or the navigation's (mover reason neither `MR_NONE` nor
+    /// `MR_AREA`): a shooting process then does not force its own mover on the puppet
+    /// (`PrepareForCGS`, T09-020b).
+    pub mover_held: bool,
     /// The puppet is a legged one (emotion and shield actions refuse otherwise; here: not a
     /// fixed mount).
     pub legged: bool,

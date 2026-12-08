@@ -1014,4 +1014,18 @@ fn a_series_forces_its_mover_from_the_order_to_the_end_and_a_stopped_puppet_stay
     // Without a mover record nothing is forced.
     let mut run = start_series(series(), 1, false);
     assert_eq!(run.advance(DT, &ctx()).forced_mover, None);
+    // T09-020b: a puppet on a tactic keeps the tactic's mover (`PrepareForCGS`).
+    let held = ExecContext {
+        mover_held: true,
+        ..ctx()
+    };
+    let mut run = ShootRun::start(
+        &process(),
+        Some(&s),
+        Some(&shot_clips()),
+        draw(2, false),
+        &held,
+    )
+    .unwrap();
+    assert_eq!(run.advance(DT, &held).forced_mover, None);
 }

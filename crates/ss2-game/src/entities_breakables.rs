@@ -89,6 +89,10 @@ pub struct StaticBreakable {
     /// `ReportDamage`: the next damage sends `Damaged`.
     report: bool,
     damaged: bool,
+    /// T09-020b: the amount of the last hit as it came in (`GetLastDamage`) and who dealt it
+    /// (`GetLastDamager`).
+    last_damage: f32,
+    last_damager: Option<TargetId>,
 }
 
 impl StaticBreakable {
@@ -108,6 +112,16 @@ impl StaticBreakable {
     #[must_use]
     pub fn model(&self) -> Option<&str> {
         self.setup.phases.get(self.phase).map(|p| p.model.as_str())
+    }
+
+    /// `IsDestroyed` (`CStaticModelEntity::IsDestroyed`): nothing is left of it, or it stands as a
+    /// model that cannot break any more in place of the one placed.
+    #[must_use]
+    pub fn is_destroyed(&self) -> bool {
+        self.setup
+            .phases
+            .get(self.phase)
+            .is_none_or(|p| !p.breaks && self.phase > 0)
     }
 
     /// Whether a hit does anything to it.
@@ -194,8 +208,21 @@ impl DamageTarget for StaticBreakable {
             .is_some_and(|c| c.health >= 0)
     }
 
-    /// `CStaticModelEntity::OnReceiveDamage` (module docs). Never a kill.
+    /// `CStaticModelEntity::OnReceiveDamage` (module docs). Never a kill. The hit is noted
+    /// (`GetLastDamage`, `GetLastDamager`, `ReportDamage`) whether or not the model can be hurt.
     fn receive_damage(&mut self, hit: DamageHit) -> bool {
+        if self.gone() {
+            return false;
+        }
+        let kick = props::damage_raw(hit.damage_type) == 7;
+        if (kick && self.no_kick) || (!kick && self.only_kick) {
+            return false;
+        }
+        self.last_damage = hit.amount;
+        self.last_damager = Some(hit.dealer);
+        if std::mem::take(&mut self.report) {
+            self.damaged = true;
+        }
         let Some(custom) = self
             .setup
             .phases
@@ -204,13 +231,6 @@ impl DamageTarget for StaticBreakable {
         else {
             return false;
         };
-        let kick = props::damage_raw(hit.damage_type) == 7;
-        if (kick && self.no_kick) || (!kick && self.only_kick) {
-            return false;
-        }
-        if std::mem::take(&mut self.report) {
-            self.damaged = true;
-        }
         let applied = props::applied_damage(
             hit.amount,
             hit.damage_type,
@@ -312,6 +332,8 @@ impl GameplayWorld {
                     no_cascade: false,
                     report: self.damage_reports.contains(&entity),
                     damaged: false,
+                    last_damage: 0.0,
+                    last_damager: None,
                 },
             );
             taken += 1;
@@ -478,6 +500,30 @@ impl GameplayWorld {
             }
         }
         Some(ActionOutcome::Done)
+    }
+
+    /// `IsDestroyed`, `GetLastDamage` and `GetLastDamager` of a static model on the roster;
+    /// `None` for another call or target.
+    pub(super) fn scenery_call(&self, id: EntityId, name: &str) -> Option<MacroValue> {
+        let s = self.scenery.roster.get(&id)?;
+        Some(match name {
+            "IsDestroyed" => MacroValue::Bool(s.is_destroyed()),
+            // The original keeps the amount as a whole number.
+            "GetLastDamage" => MacroValue::Int(s.last_damage as i64),
+            "GetLastDamager" => s
+                .last_damager
+                .and_then(|dealer| {
+                    if dealer == PLAYER_TARGET {
+                        return Some(super::player_entity_id(0));
+                    }
+                    self.puppets
+                        .values()
+                        .find(|p| p.target_id() == dealer)
+                        .map(|p| p.entity)
+                })
+                .map_or(MacroValue::Null, MacroValue::Entity),
+            _ => return None,
+        })
     }
 
     /// Arm `ReportDamage` on the static model `id` when it is on the roster.

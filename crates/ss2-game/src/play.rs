@@ -1307,6 +1307,7 @@ impl PlaySession {
         let mut hits = self.gameplay.step_killers(player, dt);
         // T09-020a: what the boss scripts did to the fight.
         hits.puppets_killed += self.gameplay.take_script_kills();
+        self.walker.velocity += self.gameplay.take_player_push();
         for amount in self.gameplay.take_script_player_damage() {
             hits.player.push((amount, DamageType::Unset));
         }

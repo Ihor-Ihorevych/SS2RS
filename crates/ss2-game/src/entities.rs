@@ -165,8 +165,11 @@ mod foes_glue;
 mod senses_glue;
 pub use foes_glue::AttackTarget;
 
+#[path = "entities_air.rs"]
+mod air;
 #[path = "entities_props.rs"]
 mod props_glue;
+pub use air::Vigour;
 // T09-158: weight plates, motors and carried props.
 #[path = "entities_plates.rs"]
 mod plates_glue;
@@ -505,6 +508,8 @@ pub struct PuppetRuntime {
     pub invulnerable: bool,
     /// What the scripts have made of it (T09-020a, `boss` module).
     pub script: ScriptState,
+    /// T09-020b: healing, and the flight and kicks of a flying boss.
+    pub vigour: Vigour,
     /// `ReportDamage` (T09-076): armed, the next hit that takes health sends a `Damaged` event
     /// (`Self::damaged_pending`) and disarms.
     pub report_damage: bool,
@@ -2468,6 +2473,7 @@ impl GameplayWorld {
             max_health: health,
             invulnerable: false,
             script: ScriptState::default(),
+            vigour: Vigour::default(),
             report_damage: false,
             damaged_pending: false,
             armor,
@@ -3115,7 +3121,7 @@ impl GameplayWorld {
                 self.scenery
                     .roster
                     .values_mut()
-                    .filter(|s| s.damageable() && !self.flow.hidden.contains(&s.entity))
+                    .filter(|s| !s.gone() && !self.flow.hidden.contains(&s.entity))
                     .map(|s| s as &mut dyn DamageTarget),
             )
             .collect()
@@ -3141,7 +3147,7 @@ impl GameplayWorld {
                 self.scenery
                     .roster
                     .values()
-                    .filter(|s| s.damageable() && !self.flow.hidden.contains(&s.entity))
+                    .filter(|s| !s.gone() && !self.flow.hidden.contains(&s.entity))
                     .map(|s| s as &dyn DamageTarget),
             )
             .collect()
@@ -4371,6 +4377,7 @@ impl GameplayWorld {
         }
         self.ai_time += dt;
         let now = self.ai_time;
+        self.step_vigour(dt);
         // T09-079: the world-info entity counts the puppets that have a foe once per second
         // (`UpdateHostilityGraph`; players never count, a puppet without a behaviour has no foe
         // manager).
@@ -4454,6 +4461,8 @@ impl GameplayWorld {
         for &feet in &player_feet {
             crowd.add_player(feet);
         }
+        // What a flier keeps out of (`air` module docs).
+        let breakables = self.flier_obstacles();
         let path_budget = &mut self.path_budget;
         let (path_markers, tactics) = (&self.markers, &self.tactics);
         let mut macro_events: Vec<(EntityId, String)> = Vec::new();
@@ -4574,6 +4583,7 @@ impl GameplayWorld {
                 now,
                 closest_player: crate::ai::closest_index(puppet.position, player_positions),
                 mover_is_area: puppet.blackboard.mover_reason == crate::ai::MoverReason::Area,
+                mover_held: false,
                 legged: !puppet.fixed_mount,
                 forward: puppet_forward(puppet),
                 foe_direction: target
@@ -4719,6 +4729,10 @@ impl GameplayWorld {
             // T09-086: the generic behaviour a list/animation/wait/local-move action started
             // keeps running here, and holds the think point back until it ends.
             exec_ctx.mover_is_area = puppet.blackboard.mover_reason == crate::ai::MoverReason::Area;
+            exec_ctx.mover_held = !matches!(
+                puppet.blackboard.mover_reason,
+                crate::ai::MoverReason::None | crate::ai::MoverReason::Area
+            );
             // `GetCurrentNominalVelocity` includes the band's multipliers (a local move walks by it).
             exec_ctx.nominal_speed = engagement.chase_speed;
             // T09-087: `GetMatchDesiredLookTime`, the turn to the foe at the standing turn rate.
@@ -5199,8 +5213,74 @@ impl GameplayWorld {
             );
             // A fixed mount never changes place: whatever the chase mover asked for is dropped and
             // the gun turns towards the foe instead (`crate::turret`).
+            let free_flight = puppet.flies_free()
+                && matches!(
+                    action_tick.movement,
+                    action_run::Movement::Free | action_run::Movement::Forced(_)
+                );
             let new_position = if puppet.fixed_mount {
                 puppet.position
+            } else if free_flight {
+                // T09-020b: a flying boss goes up and down too (`air` module docs).
+                use crate::movers::MoverKind;
+                let speed = engagement.chase_speed;
+                // The behaviour's altitude over the foe's feet; the body rests on the floor the
+                // foe stands on at the lowest.
+                let aloft = target.zip(puppet.brain.as_ref()).and_then(|(foe, brain)| {
+                    let feet = player_feet.iter().copied().min_by(|a, b| {
+                        a.distance_squared(foe).total_cmp(&b.distance_squared(foe))
+                    })?;
+                    let height = air::wanted_height(
+                        brain.def.altitude_min.as_ref(),
+                        brain.def.altitude_max.as_ref(),
+                        puppet.position.distance(feet),
+                    )?;
+                    Some((feet, height.max(-puppet.hull.bottom)))
+                });
+                let adjust = |point: Vec3, feet: Vec3, height: f32| {
+                    let step = speed * air::MOVE_PERIOD;
+                    air::adjust_altitude(puppet.position, point, feet.y, height, step)
+                };
+                let goal = match (steering.mover, steering.movement_goal_override) {
+                    (MoverKind::DontMove, _) => None,
+                    (_, Some(marker)) => Some((marker, false)),
+                    // `CMCTowardsFoe`: at the foe, at the altitude over him, on through him.
+                    (MoverKind::TowardsFoe, None) => {
+                        target.map(|t| (aloft.map_or(t, |(feet, h)| adjust(feet, feet, h)), true))
+                    }
+                    _ => Some((
+                        aloft.map_or(new_position, |(feet, h)| adjust(new_position, feet, h)),
+                        false,
+                    )),
+                };
+                let thrust = puppet
+                    .motion
+                    .as_ref()
+                    .and_then(|m| m.environment(puppet.medium()))
+                    .map_or((0.0, 0.0), |env| (env.acceleration, env.deceleration));
+                let to = match goal {
+                    Some((goal, pass)) => air::fly(
+                        &mut puppet.vigour,
+                        puppet.position,
+                        goal,
+                        pass,
+                        speed,
+                        thrust,
+                        dt,
+                    ),
+                    None => {
+                        puppet.vigour.stop_flying();
+                        puppet.position
+                    }
+                };
+                // A scripted flight to a marker goes where it is sent.
+                if steering.movement_goal_override.is_some() {
+                    to
+                } else {
+                    let floor = aloft.map_or(to.y, |(feet, _)| feet.y - puppet.hull.bottom);
+                    let to = Vec3::new(to.x, to.y.max(floor.min(puppet.position.y)), to.z);
+                    air::keep_out(puppet.position, to, &puppet.hull, &breakables)
+                }
             } else if puppet.walks_on_ground() {
                 // T09-130: the feelers and the de-blocking turn the step, then the hull keeps the
                 // puppet out of the barrier fields, the other puppets and the level's solid

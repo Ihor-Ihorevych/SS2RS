@@ -59,6 +59,8 @@ pub struct ScriptState {
     pub boss: bool,
     /// A script set the health (`macSetHealth`).
     pub health_set: bool,
+    /// `macAllowRecharging(false)`: its healing does not run.
+    pub no_recharge: bool,
 }
 
 /// A projectile a character was told to throw at a target, for the play session to launch.
@@ -107,6 +109,8 @@ pub(super) struct BossWorld {
     attachments: BTreeMap<EntityId, Vec<(String, Vec3)>>,
     throws: Vec<ToolThrow>,
     player_damage: Vec<f32>,
+    /// The speed kicks have thrown the player off with, not yet applied.
+    player_push: Vec3,
     /// Where a script's `macTeleport` put the player: the feet and the way to face.
     player_teleport: Option<(Vec3, Vec3)>,
     killed: usize,
@@ -205,7 +209,18 @@ impl GameplayWorld {
         std::mem::take(&mut self.boss.throws)
     }
 
-    /// Damage scripts dealt the player since the last call.
+    /// The boss's own body hurt the player and threw him off (its kick).
+    pub(super) fn boss_kicks_player(&mut self, amount: f32, push: Vec3) {
+        self.boss.player_damage.push(amount);
+        self.boss.player_push += push;
+    }
+
+    /// The speed kicks gave the player since the last call.
+    pub(crate) fn take_player_push(&mut self) -> Vec3 {
+        std::mem::take(&mut self.boss.player_push)
+    }
+
+    /// Damage the boss and its scripts dealt the player since the last call.
     pub(crate) fn take_script_player_damage(&mut self) -> Vec<f32> {
         std::mem::take(&mut self.boss.player_damage)
     }
@@ -371,7 +386,8 @@ impl GameplayWorld {
             }
             return Some(ActionOutcome::Done);
         }
-        const PUPPET_ACTIONS: [&str; 15] = [
+        const PUPPET_ACTIONS: [&str; 16] = [
+            "macAllowRecharging",
             "macDisableAI",
             "macEnableAI",
             "LoseFoe",
@@ -424,6 +440,10 @@ impl GameplayWorld {
                     puppet.blackboard.forget();
                 }
                 "macEnableAI" => puppet.script.ai_disabled = false,
+                // A missing argument allows.
+                "macAllowRecharging" => {
+                    puppet.script.no_recharge = args.first().is_some_and(|a| !a.truthy());
+                }
                 "LoseFoe" => puppet.blackboard.forget(),
                 // T09-173: an unknown name changes nothing.
                 "macSetThreatSensitivity" => {

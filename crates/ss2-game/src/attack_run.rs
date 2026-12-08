@@ -59,8 +59,9 @@
 //! A blast of **bullets** (`bf_ctBullets` above 0, 22 blasts, T09-112) leaves at the same event as
 //! a projectile does, as [`Fire::Bullets`] (see [`crate::enemy_bullets`]).
 //!
-//! Not modelled: the character mover a process may force for its duration (`sp_pmcCharacterMover`,
-//! 17 of 123 processes), the look time back to the default pose after the series and the
+//! The character mover a process may force for its duration (`sp_pmcCharacterMover`, 17 of 123
+//! processes) is forced only when the brain's mover is the band's or none
+//! ([`ExecContext::mover_held`]). Not modelled: the look time back to the default pose after the series and the
 //! ammunition counter (placed puppets have unlimited ammunition). Where a shot leaves from (the
 //! blast's attachment at the event) and how it is aimed ([`crate::aim`]) travel with the
 //! [`Fire`]; [`crate::play`] does the aiming.
@@ -437,14 +438,12 @@ impl ShootRun {
         if !series.shoot_unseen && !ctx.foe_visible {
             return None;
         }
-        let series_forced = series
-            .forced_mover
-            .as_ref()
-            .map(|m| crate::behavior::mover_kind_of(m, ctx.puppet_rnd));
-        let air = series
-            .forced_mover
-            .as_ref()
-            .and_then(crate::air_pass::AirPass::of);
+        // `PrepareForCGS` forces the process's mover only on a brain whose mover reason is
+        // `MR_NONE` or `MR_AREA`: a puppet on a tactic (ZumZum on its markers) keeps it and
+        // shoots from where the tactic takes it (T09-020b, read in the decompiled game code).
+        let own_mover = series.forced_mover.as_ref().filter(|_| !ctx.mover_held);
+        let series_forced = own_mover.map(|m| crate::behavior::mover_kind_of(m, ctx.puppet_rnd));
+        let air = own_mover.and_then(crate::air_pass::AirPass::of);
         let mut run = Self {
             air,
             series,

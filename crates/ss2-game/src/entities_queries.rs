@@ -156,6 +156,14 @@ impl GameplayWorld {
             "macGetNominalHealth" => self
                 .script_nominal_health(target.entity()?)
                 .map(MacroValue::Int),
+            // T09-020b: the static models that break.
+            "IsDestroyed" | "GetLastDamage" | "GetLastDamager"
+                if target
+                    .entity()
+                    .is_some_and(|id| self.static_breakable(id).is_some()) =>
+            {
+                self.scenery_call(target.entity()?, name)
+            }
             "IsDestroyed" => {
                 // `CPuppetEntity::IsDestroyed` is "not alive"; a dormant template never lived.
                 let id = target.entity()?;

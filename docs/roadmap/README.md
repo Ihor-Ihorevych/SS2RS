@@ -16,13 +16,12 @@ no spec step, no long in-game tests, at most two agents at once. The milestones 
 **Delivered for these levels, mostly not yet confirmed by play:** weapons (keys, dual pistols, charged zap gun,
 hand model, level-start gear); enemies (movement, hit and death animation, walk speed, leap and charge, flight,
 player and characters block each other); scripted events (dropships, end door, secret teleporter, bombing);
-breakable scenery with debris; world, enemy, player and engine sounds; grass, ground, water, bloom, foliage
+the ZumZum boss fight (merged
+after the owner's go-ahead); breakable scenery with debris; world, enemy, player and engine sounds; grass, ground, water, bloom, foliage
 light, animated materials and refraction.
 
 **Waiting for the owner**
 
-- The ZumZum boss fight (`T09-020b`, PR #1213) is not merged until it has been played. Before merging,
-  renumber its `T09-203` line, which `main` has since used.
 - `T07-060` and `T09-164` (mover clip events; they block `1_6`, `2_4`, `3_3`, `5_4`, `5_6`) are on hold.
 - Helicopters were reported too big; their size matches the data, so a picture of the original is needed.
 
