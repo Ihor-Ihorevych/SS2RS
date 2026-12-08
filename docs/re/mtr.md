@@ -167,13 +167,35 @@ The `CShaderArgValUVMap` value is a **UV map id**, matched against the per-slot 
 
 | Class | Members | Count |
 |---|---|---|
-| `CConstantShaderModifier` | `CShaderModifier.1` = `EPlatform`; `.1`, `.2` ints (target); `.3` → a value wrapper (for example a colour) | 685 |
-| `CFloatGraphShaderModifier` | `EPlatform`; `.1` (target id: 0 in 626, else 4, 20, 30, 56), `.2` int, `.3` → a **graph**, `.4` float (3.0 in the sample), `.5` a value wrapper | 644 |
-| `CGradientShaderModifier` | `EPlatform`; `.1` (0 in 143), `.2`, `.3` a list of (position, ARGB colour) keys, `.4`, `.5` a value wrapper | 150 |
+| `CConstantShaderModifier` | `CShaderModifier.1` = `EPlatform`; `.1` source, `.2` target (both `IDENT`s, names); `.3` → a value wrapper (for example a colour) | 685 |
+| `CFloatGraphShaderModifier` | `EPlatform`; `.1` source (empty in 626), `.2` target, `.3` → a **graph**, `.4` float, the period in seconds (3.0 in the sample), `.5` a value wrapper | 644 |
+| `CGradientShaderModifier` | `EPlatform`; `.1` source (empty in 143), `.2` target, `.3` a list of (position, ARGB colour) keys, `.4` the period, `.5` a value wrapper | 150 |
 
-Graph classes seen: `CSineGraph`, `CStepUpGraph`, `CStepDownGraph`, `CStepGraph`, `CLinearGraph`, `CValueGraph`, `CRandomGraph`; each has base members `CGraph.7`…`.12` and a key list of (time, value) pairs (the pair members hold floats; a period-like value `360` appears in the sine graph).
+**The target is an argument's display name (T04-070).** An `IDENT` is stored as a name; the "numeric ids" 0/4/20/30/56 read earlier were indices into the file's name table. `.2` is the name under which the arguments class shows the member it overwrites, `.1` a source name a model may hand a value down under (see below). The names are those of the arguments classes' own member tables (`Shaders.dll` metadata), case as stored:
 
-**The modifier mechanism (T01-059: `Engine.dll`, read in full).** Every modifier's `ApplyModifications` ends by calling `shaModifyValue(IDENT, IDENT, CShaderArgumentValue*)`, a generic function backed by a per-frame **override stack** (grown and popped around a shader's use, `shaPushModifiers`): it asks the new value's own `mdGetDataType()` and searches the current stack frame for an existing entry whose id matches the *first* `IDENT` and whose stored type matches; whatever code later reads a shader argument presumably checks this same stack for an override before falling back to the stored constant. `CConstantShaderModifier` pushes a fixed value (its own `.3`) every time; `CFloatGraphShaderModifier` first computes `phase = fmod(now, .4) / .4` (confirming **`.4` is the cycle's period in seconds**, matching the sample value 3.0), evaluates the graph at that `phase` (a virtual call), and pushes the result. Both pass their own two int members (the data's "target id", 0/4/20/30/56, and a second one the existing doc calls plain "int") as the two `IDENT` arguments; the exact roles of the first versus the second — which one is the lookup key and which is written into a matching entry on a repeat call — were read but not resolved to a one-sentence rule (**medium-low**), and which concrete argument-object member each numeric id names was not found at all: that needs the argument-reading code, inside the un-decompiled `Shaders.dll` (T01-020).
+| Class | Display name → member |
+|---|---|
+| `CShadeShaderArgs` | `constant color` `.1`, `color map` `.2`, `illumination` `.6`; `0 texture` `.10`, `0 uvmap` `.11`, `0 stretch U`/`V` `.12`/`.13`, `0 offset U`/`V` `.14`/`.15`, `0 rotation` `.17`; `N texture`, `N uvmap`, `N stretch U`/`V`, `N offset U`/`V` for N = 1, 2, 3 at the groups `.20`, `.30`, `.40` (+0 … +5); `fade start`/`end` `.50`/`.51` |
+| `CPixelightShaderArgs` | `constant color` `.1`, `bump strength` `.5`; `diffuse texture`, `diffuse uvmap`, `diffuse stretch U`/`V`, `diffuse offset U`/`V`, `diffuse rotation` at `.10` … `.17` (the shade class's group 0 layout); `normal/gloss map` `.20` and `normal uvmap`, `normal stretch`/`offset U`/`V` at `.21` … `.25`; `height map` `.30`, `height bias` `.31`; `specular color` `.40`, `specular power` `.42` |
+
+Other classes (water `N wave offset`, `bump offset`; terrain layers; refraction) name their members the same way.
+
+Graph classes seen: `CSineGraph`, `CStepUpGraph`, `CStepDownGraph`, `CStepGraph`, `CLinearGraph`, `CValueGraph`, `CRandomGraph`. Base members: `CGraph.7` stretch Y (the result's factor), `.8` stretch X (the phase is divided by it), `.10` a change counter. A control point is `CControlPoint.3` → a `Vector2f` (x, y). The classes' own members: `CLinearGraph.1` a frequency, `.2` the points; `CSineGraph`, `CStepUpGraph`, `CStepDownGraph` `.1` two points; `CStepGraph` `.1` two points, `.2` the step count; `CRandomGraph` `.3` a seed, `.4` two points; `CValueGraph` `.1` one point.
+
+**What a graph gives (T04-070, from the original's code).** With `x` the phase over stretch X, (x0, y0) and (x1, y1) the first two points, and the result times stretch Y:
+
+- **Sine**: `y0 + (y1 - y0) * sin(2π (x - x0) / (x1 - x0))`.
+- **Step up / step down** (one code): `y0` before `x0`, `y1` from `x1` on, a straight line between.
+- **Step**: `y0 + trunc((x - x0) / ((x1 - x0) / n)) * (y1 - y0) / n` for `n` steps.
+- **Random**: draw `trunc((x - x0) / (x1 - x0) + seed)` picks a number `r` in [0, 1) from the engine's random table; `y0 + (y1 - y0) * r`.
+- **Value**: its point's `y`.
+- **Linear**: `y0` at or before the first point (or with one point), the last point's `y` at or after the last; between, `x` is wrapped `x0 + fmod((x - x0) * frequency, span)` and the segment it falls in is interpolated (an `x` on a segment's end takes the earlier segment; two points at one `x` give their average).
+
+A gradient gives the first key's colour before the first key, the last key's after the last, and interpolates between.
+
+**The clock.** `phase = fmod(t, period) / period` (0 for a period of 0), with `t` the animation clock in seconds (32.32 fixed point in the engine). A modifier's value replaces the stored argument, it is not added.
+
+**The modifier mechanism (T01-059: `Engine.dll`, read in full).** Every modifier's `ApplyModifications` ends by calling `shaModifyValue(IDENT, IDENT, CShaderArgumentValue*)`, a generic function backed by a per-frame **override stack** (grown and popped around a shader's use, `shaPushModifiers`): it asks the new value's own `mdGetDataType()` and searches the current stack frame for an existing entry whose id matches the *first* `IDENT` and whose stored type matches; whatever code later reads a shader argument presumably checks this same stack for an override before falling back to the stored constant. `CConstantShaderModifier` pushes a fixed value (its own `.3`) every time; `CFloatGraphShaderModifier` first computes `phase = fmod(now, .4) / .4` (confirming **`.4` is the cycle's period in seconds**, matching the sample value 3.0), evaluates the graph at that `phase` (a virtual call), and pushes the result. Both pass their `.1` and `.2` as the two `IDENT` arguments. **Resolved by T04-070:** when `.1` is a name and the frame already holds an entry under it of the same type (one an outer model handed down), that entry is renamed to `.2` and the modifier's own value is dropped; otherwise the value is pushed under `.2`. When a shader runs, its arguments object reads each member through its display name, taking an entry of that name and type from the frame (the rendering pushes a frame per shader, starting from a copy of the outer one).
 
 ## Reader invariants
 
@@ -189,7 +211,7 @@ Graph classes seen: `CSineGraph`, `CStepUpGraph`, `CStepDownGraph`, `CStepGraph`
 
 ## Open questions
 
-- What the shader classes compute and how a class picks a program stays T01-020 (needs `Shaders.dll`, not decompiled here). **Answered by T01-059** for the rest: the blend types now trace to real Direct3D `SetRenderState(D3DRS_SRCBLEND/DESTBLEND, ...)` calls through a confirmed 8-entry table ("The blend mechanism" above) — the table's own `0x1F7` entry (src = dst) independently confirms `pfx.md`'s additive reading; `ColorMap` is confirmed to be an `IDENT`, always the "no identifier" sentinel in retail data, not a plain unused int; the modifier/graph mechanism (`shaModifyValue`, the override stack, the graph's time/period evaluation) is read in full. Still open: the named D3D blend factor behind each engine-internal code (the second lookup table's address was not found), the common bools' exact rule, the per-class unexplained floats (`.50`/`.51`, `.5`, ...), and which argument-object member each modifier's numeric target id names (needs `Shaders.dll`).
+- What the shader classes compute and how a class picks a program stays T01-020 (needs `Shaders.dll`, not decompiled here). **Answered by T01-059** for the rest: the blend types now trace to real Direct3D `SetRenderState(D3DRS_SRCBLEND/DESTBLEND, ...)` calls through a confirmed 8-entry table ("The blend mechanism" above) — the table's own `0x1F7` entry (src = dst) independently confirms `pfx.md`'s additive reading; `ColorMap` is confirmed to be an `IDENT`, always the "no identifier" sentinel in retail data, not a plain unused int; the modifier/graph mechanism (`shaModifyValue`, the override stack, the graph's time/period evaluation) is read in full. Still open: the named D3D blend factor behind each engine-internal code (the second lookup table's address was not found), the common bools' exact rule, the per-class unexplained floats (`.50`/`.51`, `.5`, ...), (which argument a modifier names is answered: "Modifiers" above).
 - Whether presets with several configs choose by platform or by quality (the `EPlatform` bits are decoded: `gui.md`; the masks hardly differ, so quality is the likelier switch).
 - Colour byte order (the top byte is alpha); not newly resolved.
 - What the engine draws for surfaces without a preset (88 in `.bmf`, see `bmf.md`).

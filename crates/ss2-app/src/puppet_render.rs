@@ -544,17 +544,17 @@ fn push_draws(draws: &mut Vec<SkinnedDraw>, model: &PuppetModel, transform: Mat4
         .unwrap_or_else(|| Aabb::new(Vec3::ZERO, Vec3::ZERO));
     let mut pushed = 0;
     for (part, mesh) in model.skinned.parts.iter().zip(&model.meshes) {
-        let material = model.materials[part.material as usize];
+        let material = &model.materials[part.material as usize];
         draws.push(SkinnedDraw {
             mesh: *mesh,
             texture: material.base_texture.map(|t| model.textures[t as usize]),
             tint: material.base_color,
-            alpha_cutoff: alpha_cutoff(&material),
+            alpha_cutoff: alpha_cutoff(material),
             transform,
             palette: palette.clone(),
             bounds,
             lightmap: None,
-            shade: shade_look(&material, |t| model.textures.get(t as usize).copied()),
+            shade: shade_look(material, |t| model.textures.get(t as usize).copied()),
         });
         pushed += 1;
     }
@@ -980,7 +980,7 @@ pub(crate) fn attachment_batches(
                 alpha_cutoff: part.alpha_cutoff,
                 instances: vec![*transform],
                 lightmap: None,
-                shade: part.shade,
+                shade: part.shade.clone(),
             });
         }
     }
@@ -1012,7 +1012,7 @@ pub(crate) fn attachment_batches(
                     alpha_cutoff: part.alpha_cutoff,
                     instances: vec![world],
                     lightmap: None,
-                    shade: part.shade,
+                    shade: part.shade.clone(),
                 });
             }
         }

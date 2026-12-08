@@ -650,17 +650,17 @@ pub(crate) fn pose(upload: &WeaponViewModel, time: f32, view: &PlayerView) -> Vi
         .iter()
         .zip(&upload.meshes)
         .map(|(part, mesh)| {
-            let material = upload.materials[part.material as usize];
+            let material = &upload.materials[part.material as usize];
             SkinnedDraw {
                 mesh: *mesh,
                 texture: material.base_texture.map(|t| upload.textures[t as usize]),
                 tint: material.base_color,
-                alpha_cutoff: alpha_cutoff(&material),
+                alpha_cutoff: alpha_cutoff(material),
                 transform,
                 palette: palette.clone(),
                 bounds,
                 lightmap: None,
-                shade: shade_look(&material, |t| upload.textures.get(t as usize).copied()),
+                shade: shade_look(material, |t| upload.textures.get(t as usize).copied()),
             }
         })
         .collect();

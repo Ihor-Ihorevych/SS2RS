@@ -1274,6 +1274,13 @@ impl Renderer {
         self.world.set_crumbs(&self.device, fields)
     }
 
+    /// Run the materials' modifiers (scrolling, pulsing and flickering shade looks, RFC 0013 amendment 22) at
+    /// `seconds` of the animation clock from the next frame on; the app gives its own clock every frame (the clock
+    /// starts at 0).
+    pub fn set_animation_time(&mut self, seconds: f64) {
+        self.world.set_animation_time(seconds);
+    }
+
     /// Light models without a lightmap (trees, characters, items, the view model) from the level's own lights, as the
     /// original does (RFC 0013 amendment 19, T04-073); `None` (the default) lights them with a flat light from the
     /// camera. Static batches take it from the next [`Renderer::set_world`] on, so call it first; skinned draws and the
