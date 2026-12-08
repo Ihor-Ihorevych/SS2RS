@@ -359,6 +359,10 @@ impl MacroHost for WorldHost<'_> {
 
     fn call(&mut self, target: &MacroValue, name: &str, args: &[MacroValue]) -> Option<MacroValue> {
         match name {
+            // T09-161: a fraction in [0, 1) (the dino's patrol pauses, the neanderthals' delays).
+            "macRnd" => Some(MacroValue::Float(f64::from(
+                self.world.script_rng.next_fraction(),
+            ))),
             // T09-080: the character's `PlayAnimNet` also answers the clip's length.
             "PlayAnimNet" => {
                 let target = target.entity()?;

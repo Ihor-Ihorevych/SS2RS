@@ -2083,6 +2083,8 @@ pub struct GameplayWorld {
     /// docs): a stream of their own, so the level places its spawnees the same way every run.
     spawn_table: crate::spawn_shapes::SpawnTable,
     spawn_fresh: crate::spawn_shapes::SpawnRng,
+    /// The level scripts' own random numbers (`macRnd`).
+    script_rng: crate::spawn_shapes::SpawnRng,
     /// The world's gravity for a markers launcher's throw (the level's own is `(0, -30, 0)`).
     spawn_gravity: f32,
     /// The level's killers (module `hazard_glue`).
@@ -2301,6 +2303,7 @@ impl GameplayWorld {
                 crate::spawn_shapes::SPAWN_TABLE_SEED,
             ),
             spawn_fresh: crate::spawn_shapes::SpawnRng::new(crate::spawn_shapes::SPAWN_TABLE_SEED),
+            script_rng: crate::spawn_shapes::SpawnRng::new(1),
             spawn_gravity: 30.0,
             killers: BTreeMap::new(),
             zones: Vec::new(),

@@ -844,3 +844,32 @@ fn the_picker_of_an_item_is_the_player_who_took_it() {
         Some(MacroValue::Entity(player_entity_id(0)))
     );
 }
+
+#[test]
+fn a_script_names_the_senses_and_has_a_character_speak() {
+    use crate::senses::Sensitivity;
+    let mut world = GameplayWorld::new();
+    let ids = spawn(&mut world, &[puppet_at(1, [1.0, 0.0, 2.0], 100)]);
+    let act = |world: &mut GameplayWorld, name: &str, text: &str| {
+        let done = world.boss_action(&ids, name, &[MacroValue::Str(text.into())]);
+        assert!(matches!(done, Some(ActionOutcome::Done)));
+    };
+    let senses = |world: &GameplayWorld| {
+        let puppet = world.puppet(ids[0]).unwrap();
+        (puppet.senses.sensitivity, puppet.script.deaf)
+    };
+    act(&mut world, "macSetThreatSensitivity", "Dead horse");
+    assert_eq!(senses(&world), (Sensitivity::DeadHorse, true));
+    act(&mut world, "macSetThreatSensitivity", "See Through Walls");
+    assert_eq!(senses(&world), (Sensitivity::SeeThroughWalls, false));
+    act(&mut world, "macSetThreatSensitivity", "Sharp as a knife");
+    assert_eq!(senses(&world), (Sensitivity::SeeThroughWalls, false));
+    act(&mut world, "PlaySchemeSound", "Panic");
+    let said = world.drain_sound_requests();
+    assert_eq!(said.len(), 1);
+    assert_eq!(
+        (said[0].entity, said[0].scheme_id.as_str()),
+        (ids[0], "Panic")
+    );
+    assert_eq!(said[0].position, Vec3::new(1.0, 0.0, 2.0));
+}

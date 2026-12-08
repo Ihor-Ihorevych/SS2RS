@@ -5,8 +5,9 @@
 //! * `RegisterBoss`: the world's boss. A registered boss ignores an **instant kill** (so the
 //!   `DropDead` the arena sends to every evil character spares it).
 //! * `macDisableAI`/`macEnableAI`: the brain neither looks nor acts. `LoseFoe`, and
-//!   `macSetThreatSensitivity("Dead horse")`: no senses until another sensitivity is set (the
-//!   other sensitivities are all the default senses here).
+//!   `macSetThreatSensitivity`: the senses' level by its name ([`Sensitivity::from_name`]);
+//!   "Dead horse" is no senses at all.
+//! * `PlaySchemeSound`: a sound of the model's scheme, queued with the behaviours' own.
 //! * `ChangeState`, `ExecuteAIMoment` (a named moment of the placed puppet's own handler) and
 //!   `macNotifyIdle` (an `Idle` event once the brain runs nothing).
 //! * `macSetPlacementEntity`, `macSetPlacement`, `macGetAttachmentAbsolutePlacement` (as of the
@@ -35,6 +36,7 @@ use super::{GameplayWorld, TRIGGER_TICK_HZ, place_puppet, player_entity_id};
 use crate::foe::Foe;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::projectile::{DamageHit, DamageTarget, DamageType, ProjectileClass};
+use crate::senses::Sensitivity;
 use crate::triggers::GameEvent;
 
 /// How long drawing a tool takes, and how long throwing it takes.
@@ -334,11 +336,12 @@ impl GameplayWorld {
             }
             return Some(ActionOutcome::Done);
         }
-        const PUPPET_ACTIONS: [&str; 14] = [
+        const PUPPET_ACTIONS: [&str; 15] = [
             "macDisableAI",
             "macEnableAI",
             "LoseFoe",
             "macSetThreatSensitivity",
+            "PlaySchemeSound",
             "ChangeState",
             "ExecuteAIMoment",
             "macNotifyIdle",
@@ -387,7 +390,24 @@ impl GameplayWorld {
                 }
                 "macEnableAI" => puppet.script.ai_disabled = false,
                 "LoseFoe" => puppet.blackboard.forget(),
-                "macSetThreatSensitivity" => puppet.script.deaf = text == "Dead horse",
+                // T09-173: an unknown name changes nothing.
+                "macSetThreatSensitivity" => {
+                    if let Some(sensitivity) = Sensitivity::from_name(text) {
+                        puppet.senses.sensitivity = sensitivity;
+                        puppet.script.deaf = sensitivity == Sensitivity::DeadHorse;
+                    }
+                }
+                // T09-161: a sound of the model's own scheme, said where it stands.
+                "PlaySchemeSound" => {
+                    if puppet.alive && !text.is_empty() {
+                        puppet.actions.say(crate::action_run::SoundRequest {
+                            entity: id,
+                            position: puppet.position,
+                            scheme_id: text.to_owned(),
+                            params_path: puppet.params_path.clone(),
+                        });
+                    }
+                }
                 "ChangeState" => {
                     let state = puppet
                         .brain
