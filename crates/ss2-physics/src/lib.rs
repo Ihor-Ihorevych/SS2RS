@@ -2,6 +2,7 @@
 
 pub mod ballistics;
 pub mod controller;
+pub mod fluid;
 pub mod geometry;
 pub mod lagcomp;
 pub mod query;

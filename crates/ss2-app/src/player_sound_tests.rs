@@ -35,4 +35,19 @@ fn the_retail_player_is_heard() {
         ],
     );
     assert_eq!(player.playing(&audio), [0, 1, 1]);
+    // T07-018: a wading step, and the diving loop on and off.
+    player.world(
+        &mut audio,
+        &vfs,
+        &[
+            WorldSound::WaterStep {
+                position: Vec3::ZERO,
+            },
+            WorldSound::PlayerDiving { on: true },
+        ],
+    );
+    assert_eq!(player.playing(&audio), [0, 1, 2]);
+    assert!(player.diving(&audio));
+    player.world(&mut audio, &vfs, &[WorldSound::PlayerDiving { on: false }]);
+    assert!(!player.diving(&audio));
 }

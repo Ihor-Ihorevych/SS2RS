@@ -2100,6 +2100,8 @@ pub struct GameplayWorld {
     killers: BTreeMap<EntityId, crate::hazards::Killer>,
     /// The level's freezing and healing boxes.
     zones: Vec<crate::hazards::Zone>,
+    /// The level's water (T07-018, module `hazard_glue`).
+    fluids: BTreeMap<EntityId, crate::fluids::Fluid>,
     /// The simulation seconds the killers have run.
     hazard_clock: f64,
     /// When each item a player touches without needing it last said so (module `item_hulls`).
@@ -2319,6 +2321,7 @@ impl GameplayWorld {
             spawn_gravity: 30.0,
             killers: BTreeMap::new(),
             zones: Vec::new(),
+            fluids: BTreeMap::new(),
             hazard_clock: 0.0,
             refused_items: BTreeMap::new(),
             flights: BTreeMap::new(),
