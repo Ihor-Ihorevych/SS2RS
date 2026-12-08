@@ -1399,7 +1399,10 @@ mod tests {
             let forward = forward.normalize();
             let r = look_rotation(forward);
             assert!((r * Vec3::NEG_Z - forward).length() < 1e-5, "{forward:?}");
-            assert!((r * Vec3::X).y.abs() < 1e-5, "the right stays level: {forward:?}");
+            assert!(
+                (r * Vec3::X).y.abs() < 1e-5,
+                "the right stays level: {forward:?}"
+            );
         }
     }
 
