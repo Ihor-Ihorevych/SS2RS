@@ -795,3 +795,52 @@ fn is_inside_probes_a_puppet_with_its_hull_s_box() {
         Some(MacroValue::Bool(false))
     );
 }
+
+#[test]
+fn a_teleported_player_goes_to_the_marker_and_faces_its_way() {
+    let mut world = GameplayWorld::new();
+    let mut record = static_model(1, [3.0, 4.0, 5.0]);
+    // A quarter turn to the left: forward is along -X.
+    let half = std::f32::consts::FRAC_PI_4;
+    record.placement = Some(Transform::new(
+        [0.0, half.sin(), 0.0, half.cos()],
+        [3.0, 4.0, 5.0],
+    ));
+    let report = world.spawn_records(&[record]);
+    let marker = report.entities[0].1.unwrap();
+    let player = world.sync_player(0, Vec3::ZERO, true, 100.0);
+    let done = world.boss_action(&[player], "macTeleport", &[MacroValue::Entity(marker)]);
+    assert!(matches!(done, Some(ActionOutcome::Done)));
+    let (feet, forward) = world.take_script_teleport().unwrap();
+    assert!((feet - Vec3::new(3.0, 4.0, 5.0)).length() < 1e-4);
+    assert!((forward - Vec3::NEG_X).length() < 1e-4, "{forward}");
+    assert!(world.take_script_teleport().is_none());
+}
+
+#[test]
+fn the_picker_of_an_item_is_the_player_who_took_it() {
+    let mut world = GameplayWorld::new();
+    let item = Record {
+        placement: Some(Transform::from_translation([0.0, 0.0, 0.0])),
+        ..Record::new(1, "STreasureItemSEntity")
+    }
+    .member(
+        "CEntityProperties",
+        "4",
+        RecordValue::Text("STreasureItemSEntity".into()),
+    )
+    .member("CEntity", "1", RecordValue::Int(1));
+    let report = world.spawn_records(&[item]);
+    let item = report.entities[0].1.unwrap();
+    let picker =
+        |world: &GameplayWorld| world.query_call(&MacroValue::Entity(item), "GetPicker", &[]);
+    assert_eq!(picker(&world), Some(MacroValue::Null));
+    let mut vitals = crate::player::PlayerVitals::spawn(100.0, 0.0);
+    let hull = crate::player_hull::PlayerHull::posed(Vec3::ZERO, false);
+    let mut pickups = crate::items::PlayerPickups::new();
+    let _ = world.collect_pickups(&hull, &mut vitals, &mut pickups, None);
+    assert_eq!(
+        picker(&world),
+        Some(MacroValue::Entity(player_entity_id(0)))
+    );
+}

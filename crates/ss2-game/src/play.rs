@@ -571,6 +571,11 @@ impl PlaySession {
         // today, same as the level-exit check just above. T09-070: this also boots (first call)
         // and ticks the level's macro scripts (`crate::macros` module docs).
         self.gameplay.think_triggers(dt, self.feet());
+        // T09-195: a script moved the player (applied before the areas are tested again).
+        if let Some((feet, forward)) = self.gameplay.take_script_teleport() {
+            self.teleport(feet);
+            self.look_at(self.camera.position() + forward);
+        }
         // T06-005: the world's music follows the fights (after the scripts, which may force a track).
         self.gameplay.step_music(dt);
         // T07-012: advance every door's and animated mover's own state machine

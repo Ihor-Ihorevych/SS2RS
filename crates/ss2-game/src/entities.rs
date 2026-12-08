@@ -2099,6 +2099,8 @@ pub struct GameplayWorld {
     launch_velocities: BTreeMap<EntityId, Vec3>,
     /// T09-159: the puppet each spawner's spawnees come out of (`SetSpawnSource`).
     spawn_sources: BTreeMap<EntityId, EntityId>,
+    /// The items a player has taken, for a script's `GetPicker`.
+    picked_items: BTreeSet<EntityId>,
     /// Who sits in which ride (module `rides_glue`).
     rides: rides_glue::RideState,
     /// The items picked, or spawnees killed, of each spawner that runs no procedure.
@@ -2307,6 +2309,7 @@ impl GameplayWorld {
             flights: BTreeMap::new(),
             launch_velocities: BTreeMap::new(),
             spawn_sources: BTreeMap::new(),
+            picked_items: BTreeSet::new(),
             rides: rides_glue::RideState::default(),
             gone_without_procedure: BTreeMap::new(),
             spawn_one_count: BTreeMap::new(),
@@ -4143,6 +4146,7 @@ impl GameplayWorld {
                         .push(crate::world_sounds::WorldSound::PickedUp { model });
                 }
                 self.refused_items.remove(id);
+                self.picked_items.insert(*id);
                 // T09-083: an item a spawner made counts as picked for it and its scripts.
                 self.credit_spawnee_pick(*id);
                 // T09-142: and the item itself says so (`item-classes.md` section 5 rule 3).
