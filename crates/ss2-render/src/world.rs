@@ -1787,6 +1787,9 @@ impl WorldGpu {
         for animated in animated.chain(self.skinned.iter().filter_map(|d| d.animated.as_ref())) {
             animated.update(queue, self.animation_time);
         }
+        // T04-076: the water's waves and bump maps, the layered grounds' tilings.
+        self.water.update(queue, self.animation_time, self.srgb);
+        self.layered.update(queue, self.animation_time);
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         // Culls the skinned draws below (T04-048); not the static batches, which have no per-instance bounds yet.
         let frustum = Frustum::from_camera(camera, aspect);

@@ -757,6 +757,43 @@ animation clock and writes the result over the argument the modifier names by it
   modifiers of water, terrain, refraction, specular and other classes; argument targets other than the ones above
   (`fade start`, `bump strength`, ...).
 
+### Amendment 23: water waves and the modifiers of water and layered ground (T04-076)
+
+Amendment 16 drew water flat and still, and amendment 22 ran only the shade looks' modifiers, so the rivers of
+`1_1_jungle` and `1_2_ApproachingVillage` did not move. The original's water shader (`CWaterShader` with the shipped
+`WaterShader_*` programs, `docs/re/mtr.md`, "Water") lifts the surface by four waves and tilts its normal, which
+moves the bump map and the reflection; its modifiers make the waves travel and the bump map scroll.
+
+- `ss2_render_api::material_animation`: `MaterialTrack<T>` (a target, a period and a `MaterialCurve`, with `number`,
+  `colour` and `is_valid`); `ShadeTrack` is now `MaterialTrack<ShadeTarget>` (its literals are unchanged).
+  `WaterAnimation` (tracks of a `WaterTarget`: the colour, a wave's height, length, direction or offset, the bump
+  map's stretch, offset or turn) with `apply(time, &mut WaterFrame)`; `LayeredAnimation` (tracks of a
+  `LayeredTarget`: one of the stretch and offset numbers of a layer or a shade) with `apply(time, &mut [[f32; 4]; 7])`.
+- `WaterMaterial` gains `bump_rotation` (`.27`), `scattering` (`.28`), `ripple` (the ripple bias `.8`), `waves`
+  (height, length, direction in degrees and offset of the groups `.30` to `.60`), `wave_strength` (`.7`), `flatness`
+  (`.6`) and `animation: Option<Arc<WaterAnimation>>`; `LayeredMaterial` gains `animation:
+  Option<Arc<LayeredAnimation>>`. Neither is `Copy` any more. `validate` checks the new numbers.
+- The loader reads them, and a water config's modifiers on `constant color`, `N wave height/length/direction/offset`,
+  `bump stretch/offset U/V` and `bump rotation`, and a terrain config's on `N layer stretch/offset U/V` (layers 1 to 5)
+  and `N shade ...` (shades 1, 2) whose texture is drawn.
+- `ss2_render::WaterBatch` gains the same numbers and `animation`; `LayeredBatch` gains `animation`. The renderer
+  rewrites an animated batch's uniform before each frame at the clock of `Renderer::set_animation_time`.
+- The water pass now draws the original's program: each wave lifts the vertex along its normal by
+  `height * strength * fade * sin(2 pi (x cos d + z sin d - offset) / length)` in the mesh's own space, `fade` falling
+  from 1 at the eye to 0 at the flatness distance; the normal's `x` and `z` lose the summed `height * strength * fade *
+  cos(...)` times the sum of the four directions; the bump map is mapped as a shade texture (stretch, offset, turn) and
+  moved by minus a hundredth of the tilted normal's `x`, `z`; the reflection's screen position moves by minus 0.75 of
+  them in clip space; the bump map is read again at its coordinates swapped and times 0.75, and the two are mixed by
+  `1 - 0.75 * scattering`; the ripple is a tenth of the ripple bias (it was a fixed 0.02). Heights below 0 count as 0,
+  lengths below 0.01 as 0.01.
+- The wave weights the original reads from a skinned mesh's bone weights are not used: static water has none, so every
+  wave is at full strength, as in the original.
+- Left out: the refraction configs (the portal's `bump offset V`, the rivers' refraction of what is under them) are not
+  drawn at all, so their modifiers do not run; the light probe stays a constant; a layer's turn (`N layer rotation`) is
+  not drawn.
+
+`WaterMaterial`, `LayeredMaterial`, `WaterBatch` and `LayeredBatch` literals gain the new fields.
+
 ## Compatibility and migration
 
 All additions; no existing signature changes. New dependencies: `ss2-render -> ss2-render-api` (already in

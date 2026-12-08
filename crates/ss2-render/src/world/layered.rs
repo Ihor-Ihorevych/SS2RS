@@ -6,9 +6,13 @@
 //! (alpha, blue, green, red for the second to the fifth); the shades then darken it, the lightmap standing in for the
 //! second shade (the slot the game bakes it into): one shade doubles, two are multiplied, doubled, capped at 1 and
 //! doubled again. The layers' colours are doubled too and everything is worked in the stored (sRGB-encoded) values,
-//! as the game's programs do; there is no other light.
+//! as the game's programs do; there is no other light. The material's modifiers move the layers' and shades' tilings
+//! every frame at the animation clock (RFC 0013 amendment 23, T04-076).
+
+use std::sync::Arc;
 
 use ss2_core::math::Mat4;
+use ss2_render_api::material_animation::LayeredAnimation;
 use wgpu::util::DeviceExt;
 
 use super::{DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu};
@@ -41,11 +45,61 @@ pub struct LayeredBatch {
     pub instances: Vec<Mat4>,
     /// A lightmap (with the mesh's lightmap coordinates), used as the second shade; `None`: none.
     pub lightmap: Option<TextureHandle>,
+    /// What the material's modifiers change every frame (the layers' and shades' tilings), at the clock of
+    /// [`crate::Renderer::set_animation_time`]; `None` for a still ground.
+    pub animation: Option<Arc<LayeredAnimation>>,
+}
+
+impl LayeredBatch {
+    /// The five layers' then the two shades' tilings, as given (`[1, 1, 0, 0]` for a missing one).
+    fn tilings(&self) -> [[f32; 4]; 7] {
+        let mut out = [[1.0, 1.0, 0.0, 0.0]; 7];
+        for (t, l) in out.iter_mut().zip(self.layers.iter().chain(&self.shades)) {
+            if let Some(l) = l {
+                *t = l.uv;
+            }
+        }
+        out
+    }
+}
+
+/// A layered batch whose modifiers rewrite its tilings every frame.
+struct AnimatedLayered {
+    /// The uniform as built.
+    uniform: [f32; UNIFORM_FLOATS],
+    /// The tilings before the modifiers ([`LayeredBatch::tilings`]).
+    tilings: [[f32; 4]; 7],
+    /// A lone second shade drawn in the first shade's slot.
+    shade_moved: bool,
+    animation: Arc<LayeredAnimation>,
+}
+
+impl AnimatedLayered {
+    /// The uniform with the tilings the modifiers give at `time`.
+    fn uniform_at(&self, time: f64) -> [f32; UNIFORM_FLOATS] {
+        let mut tilings = self.tilings;
+        self.animation.apply(time, &mut tilings);
+        let mut u = self.uniform;
+        for (i, t) in tilings[..5].iter().enumerate() {
+            u[20 + 4 * i..24 + 4 * i].copy_from_slice(t);
+        }
+        let shades = if self.shade_moved {
+            [tilings[6], tilings[5]]
+        } else {
+            [tilings[5], tilings[6]]
+        };
+        for (i, t) in shades.iter().enumerate() {
+            u[40 + 4 * i..44 + 4 * i].copy_from_slice(t);
+        }
+        u
+    }
 }
 
 struct GpuLayered {
     mesh: u32,
     material: wgpu::BindGroup,
+    params: wgpu::Buffer,
+    animated: Option<AnimatedLayered>,
     instances: wgpu::Buffer,
     count: u32,
 }
@@ -179,6 +233,15 @@ impl LayeredGpu {
         self.batches.clear();
     }
 
+    /// Rewrite the tilings of every batch whose modifiers run, at `time` seconds of the animation clock.
+    pub(super) fn update(&self, queue: &wgpu::Queue, time: f64) {
+        for b in &self.batches {
+            if let Some(a) = &b.animated {
+                queue.write_buffer(&b.params, 0, bytemuck::cast_slice(&a.uniform_at(time)));
+            }
+        }
+    }
+
     /// Draw the batches. The camera bind group must be set on `pass` already.
     pub(super) fn encode(&self, pass: &mut wgpu::RenderPass<'_>, meshes: &[GpuMesh]) {
         if self.batches.is_empty() {
@@ -236,7 +299,10 @@ fn batch_problem(i: usize, b: &LayeredBatch) -> Option<String> {
     let numbers = std::iter::once(&b.mask)
         .chain(b.layers.iter().chain(&b.shades).flatten())
         .all(|l| l.colour.iter().chain(&l.uv).all(|c| c.is_finite()));
-    if !numbers || !b.instances.iter().all(Mat4::is_finite) {
+    if !numbers
+        || !b.instances.iter().all(Mat4::is_finite)
+        || b.animation.as_ref().is_some_and(|a| !a.is_valid())
+    {
         return Some(format!("layered batch {i} has a non-finite number"));
     }
     None
@@ -317,10 +383,21 @@ impl WorldGpu {
             if b.instances.is_empty() {
                 continue;
             }
+            let uniform = uniform_of(&ordered, self.srgb);
             let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("layered material"),
-                contents: bytemuck::cast_slice(&uniform_of(&ordered, self.srgb)),
-                usage: wgpu::BufferUsages::UNIFORM,
+                contents: bytemuck::cast_slice(&uniform),
+                usage: if b.animation.is_some() {
+                    wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST
+                } else {
+                    wgpu::BufferUsages::UNIFORM
+                },
+            });
+            let animated = b.animation.clone().map(|animation| AnimatedLayered {
+                uniform,
+                tilings: b.tilings(),
+                shade_moved: b.shades[0].is_none() && b.shades[1].is_some(),
+                animation,
             });
             let mut entries = vec![
                 wgpu::BindGroupEntry {
@@ -364,6 +441,8 @@ impl WorldGpu {
             built.push(GpuLayered {
                 mesh,
                 material,
+                params,
+                animated,
                 instances,
                 count: u32::try_from(b.instances.len())
                     .map_err(|_| RenderError::World("too many instances".into()))?,
@@ -398,6 +477,7 @@ mod tests {
             shades: [None, Some(layer)],
             instances: vec![Mat4::IDENTITY],
             lightmap: None,
+            animation: None,
         }
     }
 
@@ -420,5 +500,42 @@ mod tests {
         let mut b = batch();
         b.mask.uv[1] = f32::NAN;
         assert!(batch_problem(0, &b).is_some());
+    }
+
+    #[test]
+    fn the_modifiers_rewrite_the_tilings_with_a_lone_second_shade_moved_first() {
+        use ss2_render_api::material_animation::{
+            GraphCurve, GraphKind, LayeredTarget, MaterialCurve, MaterialTrack,
+        };
+        let b = batch();
+        let line = |texture: u8, value: u8| MaterialTrack {
+            target: LayeredTarget { texture, value },
+            period: 2.0,
+            curve: MaterialCurve::Graph(GraphCurve {
+                kind: GraphKind::Linear { frequency: 1.0 },
+                stretch: [1.0, 1.0],
+                points: vec![[0.0, 0.0], [1.0, -1.0]],
+            }),
+        };
+        let a = AnimatedLayered {
+            uniform: uniform_of(&b, true),
+            tilings: b.tilings(),
+            shade_moved: true,
+            animation: Arc::new(LayeredAnimation {
+                tracks: vec![line(2, 3), line(6, 2)],
+            }),
+        };
+        let u = a.uniform_at(1.0);
+        assert_eq!(
+            &u[28..32],
+            &[30.0, 20.0, 0.0, -0.5],
+            "the third layer's offset v"
+        );
+        assert_eq!(&u[20..24], &[30.0, 20.0, 0.0, 0.0], "the first layer stays");
+        assert_eq!(
+            &u[40..44],
+            &[30.0, 20.0, -0.5, 0.0],
+            "the second shade, drawn first"
+        );
     }
 }

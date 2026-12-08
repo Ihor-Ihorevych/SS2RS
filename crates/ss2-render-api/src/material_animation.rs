@@ -6,7 +6,9 @@
 //! texture offset, stretch or turn. The phase of a modifier is the clock modulo its period, divided by the period
 //! (always 0 for a period of 0). A graph is read at `phase / stretch[0]` and its value multiplied by `stretch[1]`.
 //!
-//! [`ShadeAnimation::apply`] does this for the numbers the renderer draws a shade surface with ([`ShadeFrame`]).
+//! [`ShadeAnimation::apply`] does this for the numbers the renderer draws a shade surface with ([`ShadeFrame`]),
+//! [`WaterAnimation::apply`] for a water surface's waves, bump map and colour ([`WaterFrame`], T04-076) and
+//! [`LayeredAnimation::apply`] for a layered ground's tilings (RFC 0013 amendment 23).
 
 /// One value a shade material's modifier changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,15 +96,176 @@ pub enum GraphKind {
     Value,
 }
 
-/// One animating modifier of a shade material.
+/// One animating modifier of a material: what it changes (`T`, a target of the material's class), its cycle and its
+/// curve.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ShadeTrack {
+pub struct MaterialTrack<T> {
     /// What it changes.
-    pub target: ShadeTarget,
+    pub target: T,
     /// The length of its cycle in seconds (0: always at the start).
     pub period: f32,
     /// What it runs through.
     pub curve: MaterialCurve,
+}
+
+/// One animating modifier of a shade material.
+pub type ShadeTrack = MaterialTrack<ShadeTarget>;
+
+impl<T> MaterialTrack<T> {
+    /// A float graph's value at `time` (seconds of the animation clock); `None` for a gradient or a value that is not
+    /// finite.
+    pub fn number(&self, time: f64) -> Option<f32> {
+        match &self.curve {
+            MaterialCurve::Graph(g) => {
+                Some(g.value(phase(time, self.period))).filter(|v| v.is_finite())
+            }
+            MaterialCurve::Gradient(_) => None,
+        }
+    }
+
+    /// A gradient's colour (`0xAARRGGBB`) at `time`; `None` for a float graph or a gradient without keys.
+    pub fn colour(&self, time: f64) -> Option<u32> {
+        match &self.curve {
+            MaterialCurve::Gradient(keys) => gradient(keys, phase(time, self.period)),
+            MaterialCurve::Graph(_) => None,
+        }
+    }
+
+    /// Whether its period and curve are finite and a graph has its points.
+    pub fn is_valid(&self) -> bool {
+        self.period.is_finite()
+            && match &self.curve {
+                MaterialCurve::Gradient(keys) => keys.iter().all(|(at, _)| at.is_finite()),
+                MaterialCurve::Graph(g) => {
+                    !g.points.is_empty()
+                        && match g.kind {
+                            GraphKind::Linear { frequency } => frequency.is_finite(),
+                            _ => true,
+                        }
+                        && g.stretch.iter().all(|c| c.is_finite())
+                        && g.points.iter().flatten().all(|c| c.is_finite())
+                }
+            }
+    }
+}
+
+/// One value of a water material (`CWaterShaderArgs`, `mtr.md`) a modifier changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaterTarget {
+    /// The colour (`constant color`, member `.1`): a gradient's colour as stored RGBA.
+    Colour,
+    /// One of a wave's numbers (`N wave height`, `length`, `direction`, `offset` for `N` = 1 to 4).
+    Wave {
+        /// Which wave, 0 to 3.
+        wave: u8,
+        /// Which of its numbers: 0 height, 1 length, 2 direction, 3 offset (the order of [`WaterFrame::waves`]).
+        value: u8,
+    },
+    /// The bump map's stretch (`bump stretch U`, `V`), `axis` 0 for `u`, 1 for `v`.
+    BumpStretch {
+        /// 0 for `u`, 1 for `v`.
+        axis: u8,
+    },
+    /// The bump map's offset (`bump offset U`, `V`).
+    BumpOffset {
+        /// 0 for `u`, 1 for `v`.
+        axis: u8,
+    },
+    /// The bump map's turn in degrees (`bump rotation`).
+    BumpRotation,
+}
+
+/// The numbers of a water surface that modifiers change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterFrame {
+    /// The colour (stored RGBA, 0 to 1).
+    pub colour: [f32; 4],
+    /// The four waves' height, length, direction (degrees) and offset, as the material gives them.
+    pub waves: [[f32; 4]; 4],
+    /// The bump map's `[stretch u, stretch v, offset u, offset v]`.
+    pub bump: [f32; 4],
+    /// The bump map's turn in degrees.
+    pub bump_rotation: f32,
+}
+
+/// The animating modifiers of a water material (RFC 0013 amendment 23), in the material's order: a later one over the
+/// same value wins.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaterAnimation {
+    /// The modifiers.
+    pub tracks: Vec<MaterialTrack<WaterTarget>>,
+}
+
+impl WaterAnimation {
+    /// Write the modifiers' values at `time` (seconds of the animation clock) over `frame`.
+    pub fn apply(&self, time: f64, frame: &mut WaterFrame) {
+        for track in &self.tracks {
+            match track.target {
+                WaterTarget::Colour => {
+                    if let Some(c) = track.colour(time) {
+                        frame.colour = stored(c);
+                    }
+                }
+                target => {
+                    let Some(v) = track.number(time) else {
+                        continue;
+                    };
+                    match target {
+                        WaterTarget::Wave { wave, value } => {
+                            frame.waves[usize::from(wave & 3)][usize::from(value & 3)] = v;
+                        }
+                        WaterTarget::BumpStretch { axis } => frame.bump[usize::from(axis & 1)] = v,
+                        WaterTarget::BumpOffset { axis } => {
+                            frame.bump[2 + usize::from(axis & 1)] = v
+                        }
+                        WaterTarget::BumpRotation => frame.bump_rotation = v,
+                        WaterTarget::Colour => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// Check that every number is finite and every graph has its points.
+    pub fn is_valid(&self) -> bool {
+        self.tracks.iter().all(MaterialTrack::is_valid)
+    }
+}
+
+/// One tiling number of a layered (terrain) material a modifier changes (`N layer offset U`, `N shade stretch V`, ...).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayeredTarget {
+    /// Which texture: 0 to 4 the layers, 5 and 6 the shades (the order of [`LayeredAnimation::apply`]'s tilings).
+    pub texture: u8,
+    /// Which number of its `[stretch u, stretch v, offset u, offset v]`.
+    pub value: u8,
+}
+
+/// The animating modifiers of a layered (terrain) material (RFC 0013 amendment 23), in the material's order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayeredAnimation {
+    /// The modifiers.
+    pub tracks: Vec<MaterialTrack<LayeredTarget>>,
+}
+
+impl LayeredAnimation {
+    /// Write the modifiers' values at `time` over `tilings`: the five layers' then the two shades'
+    /// `[stretch u, stretch v, offset u, offset v]`.
+    pub fn apply(&self, time: f64, tilings: &mut [[f32; 4]; 7]) {
+        for track in &self.tracks {
+            if let Some(v) = track.number(time) {
+                let t = track.target;
+                if let Some(tiling) = tilings.get_mut(usize::from(t.texture)) {
+                    tiling[usize::from(t.value & 3)] = v;
+                }
+            }
+        }
+    }
+
+    /// Check that every number is finite and every graph has its points.
+    pub fn is_valid(&self) -> bool {
+        self.tracks.iter().all(MaterialTrack::is_valid)
+    }
 }
 
 /// The animating modifiers of a shade material, with the base texture's own numbers (its mapping is rebuilt from them
@@ -190,21 +353,7 @@ impl ShadeAnimation {
         let (scale, offset, degrees) = self.base;
         scale.iter().chain(&offset).all(|c| c.is_finite())
             && degrees.is_finite()
-            && self.tracks.iter().all(|t| {
-                t.period.is_finite()
-                    && match &t.curve {
-                        MaterialCurve::Gradient(keys) => keys.iter().all(|(at, _)| at.is_finite()),
-                        MaterialCurve::Graph(g) => {
-                            !g.points.is_empty()
-                                && match g.kind {
-                                    GraphKind::Linear { frequency } => frequency.is_finite(),
-                                    _ => true,
-                                }
-                                && g.stretch.iter().all(|c| c.is_finite())
-                                && g.points.iter().flatten().all(|c| c.is_finite())
-                        }
-                    }
-            })
+            && self.tracks.iter().all(MaterialTrack::is_valid)
     }
 }
 
@@ -492,5 +641,78 @@ mod tests {
         assert_eq!(frame.layer_uv[0], [1.0, 1.0, 0.0, 0.0]);
         let half = 128.0 / 255.0;
         assert_eq!(frame.add_colour, [half, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_rivers_waves_travel_and_its_bump_map_scrolls() {
+        // `1_2_ApproachingVillage`'s river: `1 wave offset` ramps 0 to 1 over 5 s, `bump offset V` 0 to -1 over 30 s.
+        let ramp = |to: f32| {
+            MaterialCurve::Graph(graph(GraphKind::Ramp, [1.0, 1.0], &[[0.0, 0.0], [1.0, to]]))
+        };
+        let anim = WaterAnimation {
+            tracks: vec![
+                MaterialTrack {
+                    target: WaterTarget::Wave { wave: 0, value: 3 },
+                    period: 5.0,
+                    curve: ramp(1.0),
+                },
+                MaterialTrack {
+                    target: WaterTarget::BumpOffset { axis: 1 },
+                    period: 30.0,
+                    curve: ramp(-1.0),
+                },
+                MaterialTrack {
+                    target: WaterTarget::Colour,
+                    period: 1.0,
+                    curve: MaterialCurve::Gradient(vec![(0.0, 0xFF00_00FF)]),
+                },
+            ],
+        };
+        assert!(anim.is_valid());
+        let mut frame = WaterFrame {
+            colour: [0.5; 4],
+            waves: [[0.15, 1.0, 0.0, 0.0]; 4],
+            bump: [2.0, 2.0, 0.0, 0.0],
+            bump_rotation: 0.0,
+        };
+        anim.apply(7.5, &mut frame);
+        assert_eq!(frame.waves[0], [0.15, 1.0, 0.0, 0.5]);
+        assert_eq!(frame.waves[1], [0.15, 1.0, 0.0, 0.0]);
+        assert_eq!(frame.bump, [2.0, 2.0, 0.0, -0.25]);
+        assert_eq!(frame.colour, [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn a_layered_grounds_tilings_scroll_and_the_rest_stay() {
+        let anim = LayeredAnimation {
+            tracks: vec![MaterialTrack {
+                target: LayeredTarget {
+                    texture: 1,
+                    value: 3,
+                },
+                period: 1.0,
+                curve: MaterialCurve::Graph(graph(
+                    GraphKind::Linear { frequency: 1.0 },
+                    [1.0, 1.0],
+                    &[[0.0, 0.0], [1.0, 1.0]],
+                )),
+            }],
+        };
+        assert!(anim.is_valid());
+        let mut tilings = [[1.0, 1.0, 0.0, 0.0]; 7];
+        anim.apply(2.25, &mut tilings);
+        assert_eq!(tilings[1], [1.0, 1.0, 0.0, 0.25]);
+        assert_eq!(tilings[0], [1.0, 1.0, 0.0, 0.0]);
+        let bad = LayeredAnimation {
+            tracks: vec![MaterialTrack {
+                target: LayeredTarget {
+                    texture: 0,
+                    value: 0,
+                },
+                period: f32::NAN,
+                curve: MaterialCurve::Gradient(Vec::new()),
+            }],
+        };
+        assert!(!bad.is_valid());
     }
 }

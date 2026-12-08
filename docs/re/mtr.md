@@ -178,7 +178,36 @@ The `CShaderArgValUVMap` value is a **UV map id**, matched against the per-slot 
 | `CShadeShaderArgs` | `constant color` `.1`, `color map` `.2`, `illumination` `.6`; `0 texture` `.10`, `0 uvmap` `.11`, `0 stretch U`/`V` `.12`/`.13`, `0 offset U`/`V` `.14`/`.15`, `0 rotation` `.17`; `N texture`, `N uvmap`, `N stretch U`/`V`, `N offset U`/`V` for N = 1, 2, 3 at the groups `.20`, `.30`, `.40` (+0 … +5); `fade start`/`end` `.50`/`.51` |
 | `CPixelightShaderArgs` | `constant color` `.1`, `bump strength` `.5`; `diffuse texture`, `diffuse uvmap`, `diffuse stretch U`/`V`, `diffuse offset U`/`V`, `diffuse rotation` at `.10` … `.17` (the shade class's group 0 layout); `normal/gloss map` `.20` and `normal uvmap`, `normal stretch`/`offset U`/`V` at `.21` … `.25`; `height map` `.30`, `height bias` `.31`; `specular color` `.40`, `specular power` `.42` |
 
-Other classes (water `N wave offset`, `bump offset`; terrain layers; refraction) name their members the same way.
+| `CWaterShaderArgs` (T04-076) | `constant color` `.1`, `reflection texture` `.2`, `fresnel term` `.3`, `flatness distance` `.6`, `wave strength` `.7`, `ripple bias` `.8`; `shade mask texture` `.10`, `shade mask uvmap` `.11`; `bump map` `.20`, `bump uvmap` `.21`, `bump stretch U`/`V` `.22`/`.23`, `bump offset U`/`V` `.24`/`.25`, `bump rotation` `.27`, `bump scattering` `.28`; `N wave height`, `N wave length`, `N wave direction`, `N wave offset` for N = 1 to 4 at the groups `.30`, `.40`, `.50`, `.60` (+0 … +3) |
+| `CTerrainShaderArgs` (T04-076) | `N layer color`, `N layer texture`, `N layer uvmap`, `N layer stretch U`/`V`, `N layer offset U`/`V` for N = 1 to 5 at the groups `.10` … `.50` (`N layer rotation` for 1 to 3); `N shade texture`, `N shade uvmap`, `N shade stretch U`/`V`, `N shade offset U`/`V` for N = 1, 2 at `.60`, `.70`; `mask uvmap` `.2` |
+
+The refraction class (`CRefractionShaderArgs`) has `refraction color`, `distortion bias` and the bump map's names as the water class (`bump offset V` and so on). Names are matched without regard to case; a misspelt target in the data (`bump ofset V` in `NewRiver.mdl`'s refraction config) names nothing.
+
+### Water (T04-076, from the water shader's code and the shipped `WaterShader_*` programs in `Bin/GPU-Programs.asm`)
+
+Every frame, after its modifiers, the water shader clamps its arguments: wave lengths to at least 0.01, wave heights
+to at least 0, the flatness distance to at least 1, the wave strength and the ripple bias to 0 … 2, the fresnel term
+and the bump scattering to 0 … 1. The waves are drawn (the "wavy" program) when the strength is above 0 and a height is
+not 0. Per vertex, in the mesh's own space:
+
+- the weights of the four waves are the strength, except on a mesh with skinning weights, whose four weights (as the
+  program swizzles them) times the strength are used: a static mesh such as a river uses the strength alone;
+- each amplitude is height × weight × `clamp(1 − distance(eye, vertex) / flatness, 0, 1)`;
+- with `d` a wave's direction in degrees, its phase is `(x cos d + z sin d − offset) / length`, taken modulo 1 and
+  turned into an angle from −π to π (the program evaluates sine and cosine by series);
+- the vertex moves along its normal by the sum of amplitude × sine; the normal's `x` and `z` lose the sum of
+  amplitude × cosine times the **sum of the four directions** `(cos d, sin d)` (one factor for all four), and the
+  normal is renormalised;
+- the bump map's coordinates are the mesh's own mapped by stretch, offset and turn (the same 2×3 mapping as a shade
+  texture's, the turn about the texture's centre) minus 0.01 × the normal's `(x, z)`;
+- the reflection is projected from the clip position moved by −0.75 × the normal's `(x, z)`.
+
+Per pixel (the pixel shader 2.0 program): the bump map is read at its coordinates and at those coordinates swapped and
+times 0.75; the two are mixed, the plain one weighted `1 − 0.75 × scattering`, and turned from 0 … 1 into −1 … 1; the
+reflection is read at its projected position plus that times 0.1 × the ripple bias (in screen units); the shade mask
+times the vertex colour (the light probe times the constant colour; alpha the fresnel factor `1 − fresnel term ×
+(n · v)` times the colour's alpha, times a fog factor) times the reflection times 8 is the result. The flat program
+(no waves) passes the normal unchanged.
 
 Graph classes seen: `CSineGraph`, `CStepUpGraph`, `CStepDownGraph`, `CStepGraph`, `CLinearGraph`, `CValueGraph`, `CRandomGraph`. Base members: `CGraph.7` stretch Y (the result's factor), `.8` stretch X (the phase is divided by it), `.10` a change counter. A control point is `CControlPoint.3` → a `Vector2f` (x, y). The classes' own members: `CLinearGraph.1` a frequency, `.2` the points; `CSineGraph`, `CStepUpGraph`, `CStepDownGraph` `.1` two points; `CStepGraph` `.1` two points, `.2` the step count; `CRandomGraph` `.3` a seed, `.4` two points; `CValueGraph` `.1` one point.
 
