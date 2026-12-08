@@ -217,6 +217,9 @@ pub struct MaterialData {
     /// The game's shade material's own settings (RFC 0013 amendment 17, T04-067); `None` for the others, which
     /// are drawn from the base texture, `base_color` and `alpha` alone.
     pub shade: Option<ShadeMaterial>,
+    /// A refracting surface, glass and the like (RFC 0013 amendment 25, T04-078): what is behind it, bent by a bump
+    /// map; `None` for the others. `base_color` and `alpha` are a faint pane for whoever does not draw refraction.
+    pub refraction: Option<RefractionMaterial>,
 }
 
 /// How the game's shade material (`CShadeShaderArgs`, `mtr.md`) draws a surface beyond its base texture (RFC 0013
@@ -307,6 +310,29 @@ pub struct WaterMaterial {
     pub animation: Option<Arc<WaterAnimation>>,
 }
 
+/// A refracting surface (the game's refraction material, `CRefractionShaderArgs`, RFC 0013 amendment 25): the picture
+/// already drawn behind it, read where the surface's normal and a tiled bump map bend it, times its colour and shade
+/// mask (`docs/re/mtr.md`, "Refraction").
+#[derive(Clone, Debug, PartialEq)]
+pub struct RefractionMaterial {
+    /// The colour as the game stores it (sRGB-encoded RGBA, 0 to 1). Seen straight on it tints what is behind; at a
+    /// grazing angle it fades to mid grey, which leaves it as it is. Its alpha is the opacity.
+    pub colour: [f32; 4],
+    /// How far the surface's normal moves what is seen through it (`distortion bias`, -2 to 2).
+    pub distortion: f32,
+    /// How far the bump map moves it (the member after the distortion, -2 to 2; a tenth of it is used).
+    pub ripple: f32,
+    /// The bump map and its tiling (its colour is not used); `None`: no ripple. It uses the mesh's own coordinates.
+    pub bump: Option<MaterialLayer>,
+    /// The shade mask and its tiling over the mask coordinates (its colour is not used); `None`: mid grey.
+    pub mask: Option<MaterialLayer>,
+    /// Both faces bend the picture alike (the material's last switch): the angle term may go below 0.
+    pub two_sided: bool,
+    /// What the material's modifiers change over time: its colour and the bump map's stretch and offset, as a water
+    /// surface's ([`WaterAnimation`]); `None` for a still surface.
+    pub animation: Option<Arc<WaterAnimation>>,
+}
+
 /// One texture of a [`LayeredMaterial`]: what it is, its colour and how it is tiled.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialLayer {
@@ -350,6 +376,7 @@ impl MaterialData {
         layered: None,
         water: None,
         shade: None,
+        refraction: None,
     };
 
     /// Check that colours and the cutoff are finite and in range.
@@ -399,6 +426,20 @@ impl MaterialData {
                 return bad(format!("water {w:?}"));
             }
         }
+        if let Some(r) = &self.refraction {
+            let finite = r
+                .colour
+                .iter()
+                .chain([&r.distortion, &r.ripple])
+                .all(|c| c.is_finite())
+                && r.bump
+                    .iter()
+                    .chain(&r.mask)
+                    .all(|x| x.uv.iter().all(|c| c.is_finite()));
+            if !finite || r.animation.as_ref().is_some_and(|a| !a.is_valid()) {
+                return bad(format!("refraction {r:?}"));
+            }
+        }
         if let Some(s) = &self.shade {
             let finite = s.colour.iter().chain(&s.base_uv).all(|c| c.is_finite())
                 && s.layers()
@@ -411,7 +452,8 @@ impl MaterialData {
     }
 
     /// Every texture the material names: the base texture, a layered material's mask, layers and shades, a
-    /// water surface's reflection, bump map and mask, then a shade material's shade and add textures.
+    /// water surface's reflection, bump map and mask, a shade material's shade and add textures, then a refracting
+    /// surface's bump map and mask.
     pub fn textures(&self) -> impl Iterator<Item = u32> + '_ {
         let shade = self
             .shade
@@ -429,11 +471,16 @@ impl MaterialData {
         let water = self.water.iter().flat_map(|w| {
             std::iter::once(w.reflection).chain(w.bump.iter().chain(&w.mask).map(|x| x.texture))
         });
+        let refraction = self
+            .refraction
+            .iter()
+            .flat_map(|r| r.bump.iter().chain(&r.mask).map(|x| x.texture));
         self.base_texture
             .into_iter()
             .chain(layered)
             .chain(water)
             .chain(shade)
+            .chain(refraction)
     }
 }
 

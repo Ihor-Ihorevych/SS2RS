@@ -119,8 +119,20 @@
 //! mask's coordinates in [`ModelPart::mask_uvs`]; the mesh's own coordinates are the bump map's. Its modifiers on
 //! `constant color`, `N wave height/length/direction/offset` and `bump stretch/offset U/V`, `bump rotation` become
 //! the look's [`WaterAnimation`] (RFC 0013 amendment 23): the rivers' waves travel and their bump maps scroll. When a
-//! material also has a refraction config, the water config is the one read. How it is drawn is the renderer's matter
-//! (RFC 0013 amendments 16 and 23).
+//! material also has a refraction config (the rivers, `water_01`), the water config is the look and the refraction
+//! config is read too, into [`MaterialData::refraction`]: what is under the surface, bent, drawn before it. How it is
+//! drawn is the renderer's matter (RFC 0013 amendments 16, 23 and 25).
+//!
+//! ## Glass and refraction
+//!
+//! A refraction config (`CRefractionShaderArgs`, `mtr.md` "Refraction", T04-078) bends the picture already drawn
+//! behind its surface: `.1` its colour (mid grey leaves the picture as it is), `.3` how far the surface's normal moves
+//! it, `.10` how far a bump map does (`.11`, UV map `.12`, tiling `.13` to `.16`), `.20` a shade mask (UV map `.21`)
+//! and `.30` a surface bent alike from both sides. A glass part (the bottles, glasses, windows, the teleporter) gets
+//! the faint `GLASS` pane with that [`RefractionMaterial`] over it, read in its modifier frame like any material; its
+//! modifiers on `refraction color` and `bump stretch/offset U/V` become the look's animation (the teleporter's bump map
+//! scrolls). A part with a refraction material carries the mask's coordinates in [`ModelPart::mask_uvs`] when it has a
+//! mask.
 //!
 //! ## Shade materials
 //!
@@ -313,7 +325,8 @@ use ss2_render_api::material_animation::{
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{
     AlphaMode, CubeFace, LayeredMaterial, MaterialData, MaterialLayer, MeshData, MeshVertex,
-    SceneLight, SceneLightKind, ShadeMaterial, ShadowMap, TexelFormat, TextureData, WaterMaterial,
+    RefractionMaterial, SceneLight, SceneLightKind, ShadeMaterial, ShadowMap, TexelFormat,
+    TextureData, WaterMaterial,
 };
 use ss2_render_api::skinning::{BoneTransform, SkeletonData};
 use ss2_vfs::{Vfs, VfsPath};
@@ -609,6 +622,10 @@ fn with_textures_from(mut material: MaterialData, first: u32) -> MaterialData {
     if let Some(m) = &mut material.shade {
         m.shades.iter_mut().for_each(layer);
         layer(&mut m.add);
+    }
+    if let Some(m) = &mut material.refraction {
+        layer(&mut m.bump);
+        layer(&mut m.mask);
     }
     material
 }
@@ -1431,7 +1448,10 @@ fn material_key(m: &MaterialData) -> MaterialKey {
         cutoff,
         m.base_color.map(f32::to_bits),
         m.double_sided,
-        format!("{:?} {:?} {:?}", m.layered, m.water, m.shade),
+        format!(
+            "{:?} {:?} {:?} {:?}",
+            m.layered, m.water, m.shade, m.refraction
+        ),
     )
 }
 
@@ -1471,8 +1491,9 @@ struct Loader<'a> {
     materials: Vec<MaterialData>,
     material_ids: BTreeMap<MaterialKey, u32>,
     /// The first preset each material was built from with nothing handed down: what a placement's own values are
-    /// applied to (T04-077, [`Loader::placement_materials`]).
-    material_presets: BTreeMap<u32, Material>,
+    /// applied to (T04-077, [`Loader::placement_materials`]); `true` for the refraction a glass part is drawn with
+    /// ([`Loader::glass_in`]).
+    material_presets: BTreeMap<u32, (Material, bool)>,
     /// Distinct textures in order of first use; read after the models.
     texture_paths: Vec<VfsPath>,
     texture_ids: BTreeMap<VfsPath, u32>,
@@ -2173,9 +2194,22 @@ impl Loader<'_> {
                 let mask_map = mask_map.filter(|_| data.layered.is_some() || data.water.is_some());
                 add(&mut parts, material, surface, uv_map, mask_map);
             }
-            if glass {
-                let material = self.intern(GLASS);
-                add(&mut parts, material, surface, None, None);
+            if let Some(m) = material.as_ref().filter(|_| glass) {
+                // T04-078: drawn by its refraction config, its bump map on that config's UV map and its shade
+                // mask on its own.
+                let (material, uv_map) = self.glass(m);
+                let mask_map = m
+                    .configs
+                    .iter()
+                    .find(|c| c.platform_mask & 0x1 != 0 && c.args_class == "CRefractionShaderArgs")
+                    .and_then(|c| c.uv_map_of(20))
+                    .filter(|_| {
+                        self.materials[material as usize]
+                            .refraction
+                            .as_ref()
+                            .is_some_and(|r| r.mask.is_some())
+                    });
+                add(&mut parts, material, surface, uv_map, mask_map);
             }
         }
         let mut kept = Vec::with_capacity(parts.len());
@@ -2286,9 +2320,87 @@ impl Loader<'_> {
     fn material(&mut self, material: Option<&Material>) -> (u32, Option<u32>) {
         let (id, uv_map) = self.material_in(material, &Frame::default());
         if let Some(m) = material {
-            self.material_presets.entry(id).or_insert_with(|| m.clone());
+            self.material_presets
+                .entry(id)
+                .or_insert_with(|| (m.clone(), false));
         }
         (id, uv_map)
+    }
+
+    /// The scene material a glass part is drawn with (T04-078): the preset's refraction config as a
+    /// [`RefractionMaterial`] over a faint pane, and the UV map id of its bump map.
+    fn glass(&mut self, material: &Material) -> (u32, Option<u32>) {
+        let (id, uv_map) = self.glass_in(material, &Frame::default());
+        self.material_presets
+            .entry(id)
+            .or_insert_with(|| (material.clone(), true));
+        (id, uv_map)
+    }
+
+    /// [`Loader::glass`] with the values a placement hands down in `outer`.
+    fn glass_in(&mut self, material: &Material, outer: &Frame) -> (u32, Option<u32>) {
+        let Some(stored) = material
+            .configs
+            .iter()
+            .find(|c| c.platform_mask & 0x1 != 0 && c.args_class == "CRefractionShaderArgs")
+        else {
+            return (self.intern(GLASS), None);
+        };
+        let config = frame::effective(stored, outer);
+        let refraction = self.refraction(&config);
+        let data = MaterialData {
+            refraction: Some(refraction),
+            ..GLASS
+        };
+        (self.intern(data), config.uv_map_of(11))
+    }
+
+    /// A refraction config as a [`RefractionMaterial`] (module docs, "Glass"). The original clamps both strengths to
+    /// -2 ... 2; the mask's group has no tiling members.
+    fn refraction(&mut self, config: &ShaderConfig) -> RefractionMaterial {
+        let float = |member: u32, default: f32| match config.param(member) {
+            Some(Param::Float(v)) if v.is_finite() => *v,
+            _ => default,
+        };
+        let mut texture = |member: u32| match config.param(member) {
+            Some(Param::Texture(TextureRef::External(raw))) => match VfsPath::new(raw) {
+                Ok(p) => Some(self.texture_id(p)),
+                Err(e) => {
+                    self.skip(format!("texture `{raw}`: {e}"));
+                    None
+                }
+            },
+            _ => None,
+        };
+        let bump = texture(11).map(|texture| MaterialLayer {
+            texture,
+            colour: [0.5, 0.5, 0.5, 1.0],
+            uv: [
+                float(13, 1.0),
+                float(14, 1.0),
+                float(15, 0.0),
+                float(16, 0.0),
+            ],
+        });
+        let mask = texture(20).map(|texture| MaterialLayer {
+            texture,
+            colour: [0.5, 0.5, 0.5, 1.0],
+            uv: [1.0, 1.0, 0.0, 0.0],
+        });
+        let colour = match config.param(1) {
+            Some(Param::Color(c)) => [16, 8, 0, 24].map(|s| ((c >> s) & 0xFF) as f32 / 255.0),
+            _ => [0.5, 0.5, 0.5, 1.0],
+        };
+        let tracks = material_tracks(config, refraction_target);
+        RefractionMaterial {
+            colour,
+            distortion: float(3, 1.0).clamp(-2.0, 2.0),
+            ripple: float(10, 1.0).clamp(-2.0, 2.0),
+            bump,
+            mask,
+            two_sided: matches!(config.param(30), Some(Param::Bool(true))),
+            animation: (!tracks.is_empty()).then(|| Arc::new(WaterAnimation { tracks })),
+        }
     }
 
     /// [`Loader::material`] with the values a placement hands down in `outer` (module docs, "Shade materials";
@@ -2352,6 +2464,11 @@ impl Loader<'_> {
         let water = (config.args_class == "CWaterShaderArgs")
             .then(|| self.water(config))
             .flatten();
+        // T04-078: a water surface's refraction config draws what is under it, bent.
+        let refraction = match pc.iter().find(|c| c.args_class == "CRefractionShaderArgs") {
+            Some(r) if water.is_some() => Some(self.refraction(&frame::effective(r, outer))),
+            _ => None,
+        };
         let shade = match config.args_class.as_str() {
             "CShadeShaderArgs" => self.shade(config, uv_map),
             "CPixelightShaderArgs" => self.scrolling_pixelight(config),
@@ -2369,6 +2486,7 @@ impl Loader<'_> {
             layered,
             water,
             shade,
+            refraction,
         };
         (self.intern_salted(data, &salt), uv_map)
     }
@@ -2648,7 +2766,8 @@ impl Loader<'_> {
         let set: Vec<u32> = own
             .iter()
             .map(|&m| match self.material_presets.get(&m).cloned() {
-                Some(preset) => self.material_in(Some(&preset), frame).0,
+                Some((preset, false)) => self.material_in(Some(&preset), frame).0,
+                Some((preset, true)) => self.glass_in(&preset, frame).0,
                 None => m,
             })
             .collect();
@@ -2706,8 +2825,8 @@ impl Loader<'_> {
     }
 }
 
-/// **Stand-in** for what is not drawn of glass (the refraction of what is behind it and the
-/// reflection of the surroundings): a faint pane, so that a glass thing is seen.
+/// Glass for whoever does not draw refraction (T04-078: a glass part's material has a [`RefractionMaterial`] over
+/// this): a faint pane, so that a glass thing is seen.
 const GLASS: MaterialData = MaterialData {
     base_color: [0.75, 0.85, 0.9, 0.25],
     base_texture: None,
@@ -2716,6 +2835,7 @@ const GLASS: MaterialData = MaterialData {
     layered: None,
     water: None,
     shade: None,
+    refraction: None,
 };
 
 /// Whether a preset refracts on PC and is not water: rivers and pools refract too, and their
@@ -2833,6 +2953,19 @@ fn water_target(name: &str) -> Option<WaterTarget> {
                 value,
             }
         }
+    })
+}
+
+/// What a `CRefractionShaderArgs` argument named `name` is (T04-078), for the ones a refracting surface is drawn with:
+/// its colour and the bump map's tiling, as a water surface's.
+fn refraction_target(name: &str) -> Option<WaterTarget> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "refraction color" => WaterTarget::Colour,
+        "bump stretch u" => WaterTarget::BumpStretch { axis: 0 },
+        "bump stretch v" => WaterTarget::BumpStretch { axis: 1 },
+        "bump offset u" => WaterTarget::BumpOffset { axis: 0 },
+        "bump offset v" => WaterTarget::BumpOffset { axis: 1 },
+        _ => return None,
     })
 }
 

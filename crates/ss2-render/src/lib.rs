@@ -43,6 +43,7 @@ pub use ui_frame::{Filter, ImageDraw, ImageHandle, NineSliceDraw, UiCommand, UiF
 pub use viewmodel::ViewModel;
 pub use world::crumbs::{CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile};
 pub use world::layered::{LayerTexture, LayeredBatch};
+pub use world::refraction::RefractionBatch;
 pub use world::water::WaterBatch;
 pub use world::{
     MeshHandle, ShadeLook, SkinnedDraw, SkinnedMeshHandle, SkyBatch, TextureHandle, WorldBatch,

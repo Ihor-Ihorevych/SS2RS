@@ -566,6 +566,9 @@ pub(crate) struct Gpu {
     pub config: GpuConfig,
     /// How a window surface blends with what is behind it (`Auto` without a surface).
     pub alpha_mode: wgpu::CompositeAlphaMode,
+    /// What a window surface's frames are made for: drawn into, and copied from when the surface allows it (the
+    /// refraction reads a copy of the picture, T04-078).
+    pub surface_usage: wgpu::TextureUsages,
 }
 
 /// A new instance for `config`: with only the chosen backend if one was chosen.
@@ -658,6 +661,10 @@ pub(crate) async fn request_gpu(
         let alpha_mode = surface
             .and_then(|s| s.get_capabilities(&adapter).alpha_modes.first().copied())
             .unwrap_or(wgpu::CompositeAlphaMode::Auto);
+        let surface_usage = surface.map_or(wgpu::TextureUsages::RENDER_ATTACHMENT, |s| {
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | (s.get_capabilities(&adapter).usages & wgpu::TextureUsages::COPY_SRC)
+        });
         let report = DeviceReport::collect(&adapter, &device, tier, surface);
         for line in report.lines() {
             tracing::info!("{line}");
@@ -671,6 +678,7 @@ pub(crate) async fn request_gpu(
             report,
             config: config.clone(),
             alpha_mode,
+            surface_usage,
         });
     }
     Err(RenderError::NoAdapter(last_error))

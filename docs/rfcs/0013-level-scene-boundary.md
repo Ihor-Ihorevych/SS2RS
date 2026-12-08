@@ -821,6 +821,27 @@ own, so a placement's value reaches the material under the name the material ask
 - Left out: a material that renames the placement's lightmap away (`3 texture` to `Ignore Texture` and the like)
   still gets it; modifier lists on mesh surfaces (one in the retail data) are not read.
 
+### Amendment 25: refraction (T04-078)
+
+Glass was a faint stand-in pane and the refraction configs (`CRefractionShaderArgs`, 38 in the retail data) were not
+read, so a glass bottle showed nothing of what is behind it and the rivers' refraction (their bed, bent) was missing.
+The original draws a refracting surface over a copy of the picture drawn so far (`docs/re/mtr.md`, "Refraction").
+
+- `ss2_render_api::scene_data::MaterialData` gains `refraction: Option<RefractionMaterial>`: colour, distortion,
+  ripple, bump map and shade mask (texture and tiling each), whether it is bent alike from both sides, and the
+  modifiers on its colour and bump tiling (a `WaterAnimation`). `validate` and `textures` cover it. A glass part keeps
+  the faint pane in the other fields for a renderer that does not draw refraction; a water material may carry one too
+  (drawn under its surface).
+- `ss2_render::RefractionBatch` (mesh made with `create_layered_mesh`, its model-space box, the look, the placements)
+  and `Renderer::set_refraction`. The world pass is split when a placement is big enough on the screen to refract:
+  after the opaque world, the picture is copied, the refracting surfaces are drawn over it, then the water and the
+  blended surfaces. A target that cannot be copied shows mid grey through them (as the original with no picture).
+  Window surfaces ask for `COPY_SRC` when the adapter allows it; the bloom and scaled targets have it.
+- The app sends every static placement's refracting parts (lightmapped or not) as refraction batches; breakable
+  glass switches with its phase like the rest.
+- Left out: refraction on carried, animated and held placements (they keep the faint pane), and the original's
+  per-object copy of only the object's screen rectangle (the whole picture is copied once a frame).
+
 ## Compatibility and migration
 
 All additions; no existing signature changes. New dependencies: `ss2-render -> ss2-render-api` (already in

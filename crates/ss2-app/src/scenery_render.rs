@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_game::entities::GameplayWorld;
-use ss2_render::{LayeredBatch, Renderer, WaterBatch, WorldBatch};
+use ss2_render::{LayeredBatch, RefractionBatch, Renderer, WaterBatch, WorldBatch};
 use ss2_world::scene::{LevelScene, PlacementRef};
 
 use crate::level_session::WorldUpload;
@@ -37,6 +37,12 @@ impl Instanced for LayeredBatch {
 }
 
 impl Instanced for WaterBatch {
+    fn instances(&mut self) -> &mut Vec<Mat4> {
+        &mut self.instances
+    }
+}
+
+impl Instanced for RefractionBatch {
     fn instances(&mut self) -> &mut Vec<Mat4> {
         &mut self.instances
     }
@@ -99,6 +105,9 @@ pub(crate) struct SceneryDraws {
     layered_batches: Vec<LayeredBatch>,
     water: Switched,
     water_batches: Vec<WaterBatch>,
+    /// The glass that breaks (T04-078).
+    refraction: Switched,
+    refraction_batches: Vec<RefractionBatch>,
     animated: Vec<Animated>,
     /// The animated placements of the scene that are broken.
     pub(crate) hidden: BTreeSet<usize>,
@@ -112,22 +121,28 @@ impl SceneryDraws {
         world: (&mut [WorldBatch], &[Vec<Tag>]),
         layered: (&mut [LayeredBatch], &[Vec<Tag>]),
         water: (&mut [WaterBatch], &[Vec<Tag>]),
+        refraction: (&mut [RefractionBatch], &[Vec<Tag>]),
     ) -> Self {
         let mut out = Self {
             phases: vec![0; scene.breakables.len()],
             world: Switched::new(world.0, world.1),
             layered: Switched::new(layered.0, layered.1),
             water: Switched::new(water.0, water.1),
+            refraction: Switched::new(refraction.0, refraction.1),
             ..Self::default()
         };
         out.world.show(world.0, &out.phases);
         out.layered.show(layered.0, &out.phases);
         out.water.show(water.0, &out.phases);
+        out.refraction.show(refraction.0, &out.phases);
         if !out.layered.0.is_empty() {
             out.layered_batches = layered.0.to_vec();
         }
         if !out.water.0.is_empty() {
             out.water_batches = water.0.to_vec();
+        }
+        if !out.refraction.0.is_empty() {
+            out.refraction_batches = refraction.0.to_vec();
         }
         // The skinned pool holds one draw per part of each animated placement, in order.
         let mut first = 0;
@@ -219,6 +234,14 @@ pub(crate) fn show(
             .show(&mut scenery.water_batches, &scenery.phases);
         renderer
             .set_water(scenery.water_batches.clone())
+            .map_err(|e| e.to_string())?;
+    }
+    if !scenery.refraction.0.is_empty() {
+        scenery
+            .refraction
+            .show(&mut scenery.refraction_batches, &scenery.phases);
+        renderer
+            .set_refraction(scenery.refraction_batches.clone())
             .map_err(|e| e.to_string())?;
     }
     renderer

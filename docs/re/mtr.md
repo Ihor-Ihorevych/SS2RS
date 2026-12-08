@@ -209,6 +209,32 @@ times the vertex colour (the light probe times the constant colour; alpha the fr
 (n · v)` times the colour's alpha, times a fog factor) times the reflection times 8 is the result. The flat program
 (no waves) passes the normal unchanged.
 
+### Refraction (T04-078, from the refraction shader's code and the shipped `RefractionShader_*` programs in `Bin/GPU-Programs.asm`)
+
+Members of `CRefractionShaderArgs` (display names from the string table of `Shaders.dll`; numbers checked against the
+retail glass, bottle, teleporter, `NewRiver.mdl` and `Water_01/Water.mdl` materials): `.1` `refraction color`, `.3`
+`distortion bias` (clamped to −2 … 2, default 1), `.10` the ripple strength (clamped to −2 … 2, default 1; its display
+name was not found), `.11` `bump map`, `.12` its UV map, `.13`/`.14` `bump stretch U/V`, `.15`/`.16` `bump offset U/V`,
+`.20` `shade mask texture`, `.21` its UV map, `.30` a flag: the surface is bent alike from both sides.
+
+Before drawing, the shader takes the object's box on the screen: with two or more of its corners behind the eye the
+whole screen, else the rectangle its corners span. With `p` that rectangle's pixels, the strength is
+`min(p − 1024, 4096) / 4096`; at 0 or below the object is not drawn. That rectangle of the picture drawn so far is
+copied to a texture, so the ripple below is in units of the rectangle. The bump map is used when there is one and
+a tenth of the ripple strength is at least 0.001; without it the flat program runs. Without a shade mask a mid-grey
+texture is bound.
+
+Per vertex: the normal and position in view space; `f = max(n · v, m)` with `m` −1 for a two-sided surface, else 0;
+the colour is `0.5 + (refraction color − 0.5) × f²` (grey at a grazing angle), its alpha the colour's alpha times the
+strength. The clip position minus the view normal's `(x, y)` × `f` × distortion × strength gives the picture's
+coordinates (`x × 0.5 + 0.5 w`, `−y × 0.5 + 0.5 w`, then into the rectangle); the ripple is `f²` × strength × a tenth
+of the ripple strength, times `w`.
+
+Per pixel: the bump map's texel turned from 0 … 1 into −1 … 1, times the ripple and the mask's alpha, moves the
+picture's coordinates; the result is the colour × the shade mask × the picture × 4, its alpha the colour's alpha ×
+the mask's. Mid grey colour and mask leave the picture as it is. The program notes that the distortion should fade
+near the clip planes and does not: close to the eye a surface bends the picture a long way.
+
 Graph classes seen: `CSineGraph`, `CStepUpGraph`, `CStepDownGraph`, `CStepGraph`, `CLinearGraph`, `CValueGraph`, `CRandomGraph`. Base members: `CGraph.7` stretch Y (the result's factor), `.8` stretch X (the phase is divided by it), `.10` a change counter. A control point is `CControlPoint.3` → a `Vector2f` (x, y). The classes' own members: `CLinearGraph.1` a frequency, `.2` the points; `CSineGraph`, `CStepUpGraph`, `CStepDownGraph` `.1` two points; `CStepGraph` `.1` two points, `.2` the step count; `CRandomGraph` `.3` a seed, `.4` two points; `CValueGraph` `.1` one point.
 
 **What a graph gives (T04-070, from the original's code).** With `x` the phase over stretch X, (x0, y0) and (x1, y1) the first two points, and the result times stretch Y:

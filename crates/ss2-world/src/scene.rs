@@ -1420,6 +1420,7 @@ impl LevelScene {
                 layered: None,
                 water: None,
                 shade: None,
+                refraction: None,
             }],
             textures: std::iter::once(checker_texture())
                 .chain(CubeFace::ALL.map(test_sky_face))

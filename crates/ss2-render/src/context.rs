@@ -172,7 +172,7 @@ impl Renderer {
             &gpu_config,
         ))?;
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: gpu.surface_usage,
             format: gpu.format,
             width: size.0.max(1),
             height: size.1.max(1),
@@ -208,6 +208,7 @@ impl Renderer {
             report,
             config,
             alpha_mode: _,
+            surface_usage: _,
         } = gpu;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ui"),
@@ -468,6 +469,7 @@ impl Renderer {
                 mut config,
             } => {
                 config.format = gpu.format;
+                config.usage = gpu.surface_usage;
                 if self.size.0 > 0 && self.size.1 > 0 {
                     surface.configure(&gpu.device, &config);
                 }
@@ -797,6 +799,7 @@ impl Renderer {
                     report: self.report.clone(),
                     config: self.config.clone(),
                     alpha_mode: wgpu::CompositeAlphaMode::Auto,
+                    surface_usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 };
                 let mut temporary = Self::build(gpu, Target::Offscreen { texture }, size);
                 // The images are made again in the temporary renderer's own format.
@@ -1025,8 +1028,10 @@ impl Renderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: self.format,
+                // COPY_SRC: the refraction reads a copy of the picture (T04-078).
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1314,6 +1319,16 @@ impl Renderer {
     /// [`Self::create_layered_mesh`]. Nothing changes if it returns an error.
     pub fn set_water(&mut self, batches: Vec<crate::WaterBatch>) -> Result<(), RenderError> {
         self.world.set_water(&self.device, batches)
+    }
+
+    /// Replace the refracting surfaces the world draws (RFC 0013 amendment 25, T04-078): glass and the like, drawn
+    /// over a copy of the opaque world, before the water; their meshes are made with [`Self::create_layered_mesh`].
+    /// A target that cannot be copied shows mid grey through them. Nothing changes if it returns an error.
+    pub fn set_refraction(
+        &mut self,
+        batches: Vec<crate::RefractionBatch>,
+    ) -> Result<(), RenderError> {
+        self.world.set_refraction(&self.device, batches)
     }
 
     /// Upload a skinned mesh for the world (RFC 0013 amendment 7). The handle lasts until the world is dropped.

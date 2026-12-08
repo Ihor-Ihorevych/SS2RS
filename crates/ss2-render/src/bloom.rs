@@ -256,8 +256,10 @@ impl BloomGpu {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: stored,
+                // COPY_SRC: the refraction reads a copy of the picture (T04-078).
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[self.format],
             });
             let view = |format| {

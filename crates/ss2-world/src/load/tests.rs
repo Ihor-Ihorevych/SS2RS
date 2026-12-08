@@ -2468,7 +2468,7 @@ fn a_water_material_becomes_water() {
         params,
         modifiers: Vec::new(),
     };
-    // A preset's refraction config comes first; the water config is the one drawn.
+    // A preset's refraction config comes first; the water config is the look, the refraction drawn under it.
     let material = Material {
         id: 4,
         configs: vec![
@@ -2546,7 +2546,10 @@ fn a_water_material_becomes_water() {
         ]
     );
     assert_eq!(look.fresnel, 0.2);
-    assert_eq!(data.textures().count(), 3);
+    // T04-078: the refraction config is read too, drawn under the surface.
+    let refraction = data.refraction.as_ref().unwrap();
+    assert_eq!(refraction.bump.map(|b| name(b.texture)), Some("bend.tex"));
+    assert_eq!(data.textures().count(), 4);
     assert_eq!(
         (
             look.flatness,
