@@ -259,6 +259,13 @@ pub(super) struct Scenery {
     revision: u64,
 }
 
+impl Scenery {
+    /// Set the counter a renderer watches ([`GameplayWorld::scenery_revision`]).
+    pub(super) fn set_revision(&mut self, revision: u64) {
+        self.revision = revision;
+    }
+}
+
 impl GameplayWorld {
     /// Read what the static models' records say about breaking. Called by
     /// [`Self::spawn_records`], after the spawners are known.
@@ -374,6 +381,23 @@ impl GameplayWorld {
             .values()
             .filter(|s| s.phase > 0)
             .filter_map(|s| Some((s.setup.scene_index?, s.phase)))
+    }
+
+    /// Which triangles of the static world every breakable's phases are, and whether they are
+    /// solid now: what a copy of this world put back needs of the collision world (T09-209).
+    pub(crate) fn static_solidity(&self) -> Vec<(Range<u32>, bool)> {
+        self.scenery
+            .roster
+            .values()
+            .flat_map(|s| {
+                s.setup
+                    .triangles
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| !r.is_empty())
+                    .map(|(phase, r)| (r.clone(), phase == s.phase))
+            })
+            .collect()
     }
 
     /// Make the breaks asked for and return the changes of the static collision world since the

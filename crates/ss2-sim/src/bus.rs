@@ -111,6 +111,7 @@ impl<E> Outbox<E> {
     }
 }
 
+#[derive(Clone)]
 struct Queued<E> {
     due: u64,
     seq: u64,
@@ -159,6 +160,21 @@ impl<W, E: Clone> EventBus<W, E> {
             subscribers: Vec::new(),
             replicated: Vec::new(),
             dropped: 0,
+        }
+    }
+
+    /// A copy of the bus with everything queued and no subscribers (a handler cannot be copied):
+    /// the caller subscribes its own again.
+    #[must_use]
+    pub fn copy_without_subscribers(&self) -> Self {
+        Self {
+            config: self.config,
+            tick: self.tick,
+            next_seq: self.next_seq,
+            queue: self.queue.clone(),
+            subscribers: Vec::new(),
+            replicated: self.replicated.clone(),
+            dropped: self.dropped,
         }
     }
 

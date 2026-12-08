@@ -922,6 +922,17 @@ impl GameplayWorld {
         &self.flow.sound_setups
     }
 
+    /// The secrets `other` has found stay found here (T09-209: a death does not unfind them).
+    pub(super) fn keep_secrets_of(&mut self, other: &Self) {
+        self.flow.secrets.clone_from(&other.flow.secrets);
+        self.flow.secrets_found = other.flow.secrets_found;
+    }
+
+    /// Queue a command for the layer that plays the static sounds.
+    pub(super) fn push_static_sound(&mut self, command: StaticSoundCommand) {
+        self.flow.sound_commands.push(command);
+    }
+
     /// Take the accepted `PlayOnce`/`PlayLooping`/`Stop`/`StopLooping` commands since the last call, in order (the audio layer plays them).
     pub fn take_static_sound_commands(&mut self) -> Vec<StaticSoundCommand> {
         std::mem::take(&mut self.flow.sound_commands)

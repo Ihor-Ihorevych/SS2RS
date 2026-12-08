@@ -141,6 +141,7 @@ mod rides_glue;
 mod solid_glue;
 pub use aimed::AimedPuppet;
 pub use breakables::{StaticBreakable, StaticSetup};
+pub use chapters::ChapterPlacement;
 #[path = "entities_use.rs"]
 mod usage;
 pub use usage::{USAGE_DISTANCE, UsageTarget};
@@ -1988,11 +1989,40 @@ impl std::fmt::Display for GameplayError {
 
 impl std::error::Error for GameplayError {}
 
+/// The entity model, with a `Clone` of its own for the checkpoint a death goes back to (T09-209).
+struct Model(EntityModel<SimpleWorld>);
+
+impl Clone for Model {
+    fn clone(&self) -> Self {
+        // No gameplay class registers a behaviour (`register`), which is what cannot be copied.
+        Self(
+            self.0
+                .copy_without_behaviors()
+                .expect("no gameplay class has a behaviour"),
+        )
+    }
+}
+
+impl std::ops::Deref for Model {
+    type Target = EntityModel<SimpleWorld>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Model {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
 /// The game's own class registry plus the spawned entities of one level: the class registration
 /// (module docs' scope), the puppet damage roster ([`PuppetRuntime`]) and the physics colliders
 /// that stand in for them.
+#[derive(Clone)]
 pub struct GameplayWorld {
-    model: EntityModel<SimpleWorld>,
+    model: Model,
     classes: GameClasses,
     puppets: BTreeMap<EntityId, PuppetRuntime>,
     /// The damage targets of the puppets that are not evil ([`PuppetRuntime::friends`]).
@@ -2276,7 +2306,7 @@ impl GameplayWorld {
         let mut classes = Classes::new();
         let game_classes = register(&mut classes).expect("the gameplay classes are valid");
         Self {
-            model: EntityModel::simple(classes, 60),
+            model: Model(EntityModel::simple(classes, 60)),
             classes: game_classes,
             puppets: BTreeMap::new(),
             friends: Arc::default(),
@@ -2414,7 +2444,7 @@ impl GameplayWorld {
 
     /// The underlying entity model (read-only: inspect properties, transforms and counts).
     #[must_use]
-    pub const fn model(&self) -> &EntityModel<SimpleWorld> {
+    pub fn model(&self) -> &EntityModel<SimpleWorld> {
         &self.model
     }
 
