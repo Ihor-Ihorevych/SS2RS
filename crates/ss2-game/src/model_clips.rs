@@ -194,6 +194,8 @@ pub struct ModelClips {
     schemes: Vec<AnimationScheme>,
     /// The moving-animation scheme chain ([`crate::moving_anim`]), the model's own first.
     moving: Vec<MovingAnimationScheme>,
+    /// Every attachment of the model at its rest pose, in model space, by name.
+    rest: Vec<(String, Placement)>,
 }
 
 /// External animation sets already read, by path: each one's clip names and lengths.
@@ -282,6 +284,10 @@ impl ModelClips {
         let model = Model::from_bytes(&bytes).map_err(|e| format!("{model_path}: {e}"))?;
         let rig = AttachmentRig::from_model(vfs, &model);
         let names = rig.names();
+        let rest = names
+            .iter()
+            .filter_map(|n| Some((n.clone(), rig.place_at_rest(n)?)))
+            .collect();
         let mut clips = Vec::new();
         for source in &model.anim_sets {
             match source {
@@ -325,6 +331,7 @@ impl ModelClips {
             clips,
             schemes,
             moving,
+            rest,
         })
     }
 
@@ -363,6 +370,7 @@ impl ModelClips {
                 .collect(),
             schemes: Vec::new(),
             moving: Vec::new(),
+            rest: Vec::new(),
         }
     }
 
@@ -373,6 +381,7 @@ impl ModelClips {
             clips: clips.into_iter().collect(),
             schemes: Vec::new(),
             moving: Vec::new(),
+            rest: Vec::new(),
         }
     }
 
@@ -380,6 +389,22 @@ impl ModelClips {
     #[must_use]
     pub fn with_moving_schemes(mut self, moving: Vec<MovingAnimationScheme>) -> Self {
         self.moving = moving;
+        self
+    }
+
+    /// Attachment `name` (ignoring ASCII case) with the model at rest, in model space.
+    #[must_use]
+    pub fn rest_attachment(&self, name: &str) -> Option<Placement> {
+        self.rest
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, p)| *p)
+    }
+
+    /// The model with these rest attachments (tests and callers that know them already).
+    #[must_use]
+    pub fn with_rest_attachments(mut self, rest: Vec<(String, Placement)>) -> Self {
+        self.rest = rest;
         self
     }
 
@@ -678,6 +703,7 @@ mod tests {
             clips: clips.iter().map(|(n, s)| Clip::plain(*n, *s)).collect(),
             schemes,
             moving: Vec::new(),
+            rest: Vec::new(),
         }
     }
 

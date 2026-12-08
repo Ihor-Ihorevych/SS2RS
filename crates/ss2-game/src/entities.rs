@@ -2097,6 +2097,8 @@ pub struct GameplayWorld {
     flights: BTreeMap<EntityId, flight::Flight>,
     /// What each launched spawnee left its spawner with ([`Self::launch_velocity`]).
     launch_velocities: BTreeMap<EntityId, Vec3>,
+    /// T09-159: the puppet each spawner's spawnees come out of (`SetSpawnSource`).
+    spawn_sources: BTreeMap<EntityId, EntityId>,
     /// Who sits in which ride (module `rides_glue`).
     rides: rides_glue::RideState,
     /// The items picked, or spawnees killed, of each spawner that runs no procedure.
@@ -2304,6 +2306,7 @@ impl GameplayWorld {
             refused_items: BTreeMap::new(),
             flights: BTreeMap::new(),
             launch_velocities: BTreeMap::new(),
+            spawn_sources: BTreeMap::new(),
             rides: rides_glue::RideState::default(),
             gone_without_procedure: BTreeMap::new(),
             spawn_one_count: BTreeMap::new(),
