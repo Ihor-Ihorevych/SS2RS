@@ -86,7 +86,7 @@ use std::collections::BTreeMap;
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_format_ep::{EntityParams, ParamValue};
-use ss2_game::entities::{GameplayWorld, PuppetRuntime};
+use ss2_game::entities::{GameplayWorld, MacroAnimMode, PuppetRuntime};
 use ss2_game::puppet_anim::AnimIntent;
 use ss2_game::weapon_data::nth_member;
 use ss2_render::{
@@ -98,7 +98,7 @@ use ss2_render_api::skinning::attachment_transform;
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
-use ss2_world::scene::{AnimationPlayer, PlayMode, SkinnedModelData};
+use ss2_world::scene::{AnimationPlayer, PlayMode, SkeletalAnimation, SkinnedModelData};
 
 use crate::level_session::{alpha_cutoff, shade_look};
 use crate::script_anim::{ScriptAnims, base_pose, mix_pose};
@@ -801,25 +801,35 @@ pub(crate) struct Playing<'a> {
     pub position: Vec3,
 }
 
-/// What everything drawn with a model plays at `time` seconds.
+/// What everything drawn with a model plays at `time` seconds. A clip a level script started
+/// on a living puppet is what it plays while it runs (T09-198: the swings at the village wall of
+/// `1_2` are heard).
 pub(crate) fn playing<'a>(
     draws: &'a PuppetDraws,
     cache: &'a PuppetModelCache,
+    world: &'a GameplayWorld,
     time: f32,
 ) -> impl Iterator<Item = Playing<'a>> + 'a {
     draws.slots.iter().filter_map(move |(&id, slot)| {
         let model = cache.models.get(&slot.ep_path)?.as_ref()?;
-        let animation = model
-            .skinned
-            .animations
-            .get(slot.player.animation as usize)?;
-        // A held first frame never starts.
-        let since = slot
-            .player
-            .start
-            .is_finite()
-            .then_some(time - slot.player.start)?;
-        let looped = slot.player.mode == PlayMode::Loop;
+        let scripted = slot
+            .living_intent
+            .and_then(|_| script_clip(&model.skinned, world, id));
+        let (animation, since, looped) = match scripted {
+            Some(clip) => clip,
+            None => (
+                model
+                    .skinned
+                    .animations
+                    .get(slot.player.animation as usize)?,
+                // A held first frame never starts.
+                slot.player
+                    .start
+                    .is_finite()
+                    .then_some(time - slot.player.start)?,
+                slot.player.mode == PlayMode::Loop,
+            ),
+        };
         let phase = if looped && animation.duration > 0.0 {
             since.rem_euclid(animation.duration)
         } else {
@@ -834,6 +844,25 @@ pub(crate) fn playing<'a>(
             position: slot.transform.w_axis.truncate(),
         })
     })
+}
+
+/// The newest clip a level script has running on `id`, how long it has run and whether it
+/// repeats; `None` when there is none or it is over.
+fn script_clip<'a>(
+    model: &'a SkinnedModelData,
+    world: &GameplayWorld,
+    id: EntityId,
+) -> Option<(&'a SkeletalAnimation, f32, bool)> {
+    let listed = world.macro_animations(id).last()?;
+    let animation = model
+        .animations
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(&listed.clip))?;
+    let since = world.macro_clock_seconds()
+        - GameplayWorld::macro_tick_seconds(listed.started_tick)
+        + listed.offset.max(0.0);
+    let looped = listed.mode == MacroAnimMode::Loop;
+    (looped || since <= animation.duration).then_some((animation, since, looped))
 }
 
 /// Where the bones of the living puppet `id` are in the world as it is drawn at `time` seconds (T04-054: its flames

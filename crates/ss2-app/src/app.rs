@@ -1696,6 +1696,7 @@ impl App {
                     let now = puppet_render::playing(
                         &playing.puppet_draws,
                         &playing.puppet_cache,
+                        playing.session.gameplay(),
                         playing.animation_time as f32,
                     );
                     self.sound.animations(&mut playing.sounds, vfs, now);

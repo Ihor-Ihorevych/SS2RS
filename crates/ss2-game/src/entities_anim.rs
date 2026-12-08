@@ -753,19 +753,31 @@ impl GameplayWorld {
     }
 
     /// `AttackMelee(attack)`: the character swings its melee attack of that name, and the script
-    /// goes on when the swing is over (the clip less the model's blend time). The swing is only
-    /// shown: its blow lands on nobody (T09-161).
+    /// goes on when the swing is over (the clip less the model's blend time). Its blows land at
+    /// the clip's `Melee blast` events, like those of a swing the brain chose, on whatever is
+    /// within reach; a character without a foe hurts nothing (T09-198).
     fn scripted_swing(&mut self, id: EntityId, attack: &str) -> bool {
         let swing = self.puppets.get_mut(&id).and_then(|p| {
-            let term = &p.brain.as_ref()?.attacks.swing_named(attack)?.animation;
-            p.actions.swing_clip(term)
+            let record = p.brain.as_ref()?.attacks.swing_named(attack)?.clone();
+            let (picked, lerp) = p.actions.swing_clip(&record.animation)?;
+            Some((record, picked, lerp))
         });
-        let Some((picked, lerp)) = swing else {
+        let Some((record, picked, lerp)) = swing else {
             return self.finish_wait_at_once(id, true);
         };
         self.owe_clip_events(id, Vec::new());
         self.anims.playing.remove(&id);
         let remaining = picked.seconds - lerp;
+        for planned in crate::attack_run::planned_blows(&picked, &record, remaining.max(0.0)) {
+            self.owe_blow(
+                planned.at,
+                super::ScriptBlow {
+                    attacker: id,
+                    damage: planned.damage,
+                    blow: planned.blow,
+                },
+            );
+        }
         self.start_clip(
             id,
             (picked.clip, Length::Known(picked.seconds)),

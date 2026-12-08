@@ -145,10 +145,28 @@ pub struct MeleeRun {
 
 /// One blow of a swing: when it lands, for how much, and its geometry.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct PlannedBlow {
-    at: f32,
-    damage: f32,
-    blow: Blow,
+pub(crate) struct PlannedBlow {
+    pub(crate) at: f32,
+    pub(crate) damage: f32,
+    pub(crate) blow: Blow,
+}
+
+/// The blows of the clip `picked` of the swing `sw`: one at each `Melee blast` event of the clip
+/// that names a blast of the attack, none later than the swing's `length`.
+pub(crate) fn planned_blows(picked: &PickedClip, sw: &MeleeSwing, length: f32) -> Vec<PlannedBlow> {
+    picked
+        .blasts
+        .iter()
+        .filter(|e| e.kind == BlastKind::Melee)
+        .filter_map(|e| {
+            let blast = sw.blasts.iter().find(|b| b.id == e.id)?;
+            Some(PlannedBlow {
+                at: e.seconds.min(length),
+                damage: blast.damage,
+                blow: blast.blow(e.place(&blast.attachment)),
+            })
+        })
+        .collect()
 }
 
 impl MeleeRun {
@@ -197,19 +215,7 @@ impl MeleeRun {
             });
         };
         let length = (picked.seconds - table.lerp()).max(MIN_DELAY);
-        let hits = picked
-            .blasts
-            .iter()
-            .filter(|e| e.kind == BlastKind::Melee)
-            .filter_map(|e| {
-                let blast = sw.blasts.iter().find(|b| b.id == e.id)?;
-                Some(PlannedBlow {
-                    at: e.seconds.min(length),
-                    damage: blast.damage,
-                    blow: blast.blow(e.place(&blast.attachment)),
-                })
-            })
-            .collect();
+        let hits = planned_blows(&picked, sw, length);
         Some(Self {
             clip: Some(picked.clip),
             elapsed: 0.0,

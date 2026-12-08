@@ -1,0 +1,99 @@
+//! Where a melee blow lands: on the player, and for a swing a level script ordered (T09-198) on
+//! everything within the blast's reach (`docs/re/puppet-attacks.md` section 7).
+//!
+//! **Stand-ins:** the reach is measured to a character's capsule, to a prop's points and to the
+//! box around a static model, not to their collision shapes; `mb_slEnvironmentDamageOverride`
+//! (one blast of the data) is not read.
+
+use std::collections::BTreeSet;
+
+use ss2_core::math::Vec3;
+
+use super::PlaySession;
+use crate::damage::{Damage, Dealer};
+use crate::enemy_attacks::Blow;
+use crate::enemy_bullets::PlayerBody;
+use crate::entities::ScriptBlow;
+use crate::projectile::{DamageHit, DamageTarget, TargetId};
+
+impl PlaySession {
+    /// The player takes the blow `blow` of `owner`, pushed along `direction`.
+    pub(super) fn blow_hits_player(
+        &mut self,
+        owner: TargetId,
+        damage: f32,
+        blow: &Blow,
+        direction: Vec3,
+    ) {
+        self.walker.velocity +=
+            direction * blow.kick_impulse * crate::damage::KNOCKBACK_METRES_PER_IMPULSE;
+        self.apply_damage_to_player(Damage {
+            amount: damage.trunc(),
+            damage_type: blow.damage_type,
+            dealer: Dealer::Puppet(owner),
+            direction,
+            point: self.camera.position(),
+        });
+    }
+
+    /// A blow of a scripted swing: every character, prop and breakable static model within the
+    /// blast's radius of its attachment takes it, the attacker excepted, and so does the player.
+    pub(super) fn land_script_blow(&mut self, swing: &ScriptBlow) {
+        let Some(puppet) = self.gameplay.puppet(swing.attacker) else {
+            return;
+        };
+        let owner = puppet.target_id();
+        let model = puppet.world_from_model();
+        let centre = swing.blow.origin.map_or_else(
+            || puppet.position + Vec3::Y * ((puppet.hull.bottom + puppet.hull.top) * 0.5),
+            |at| at.transformed(&model).position,
+        );
+        let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+        let direction = (rotation * swing.blow.kick_direction_local())
+            .try_normalize()
+            .unwrap_or(Vec3::ZERO);
+        let radius = swing.blow.radius;
+        let mut characters = BTreeSet::new();
+        let mut reached = BTreeSet::new();
+        for other in self.gameplay.alive_puppets() {
+            let id = other.target_id();
+            characters.insert(id);
+            let body = PlayerBody {
+                feet: other.position + Vec3::Y * other.hull.bottom,
+                radius: other.hull.radius,
+                height: other.hull.top - other.hull.bottom,
+            };
+            if id != owner && body.distance_to(centre) <= radius {
+                reached.insert(id);
+            }
+        }
+        let hit = DamageHit {
+            amount: swing.damage.trunc(),
+            damage_type: swing.blow.damage_type,
+            dealer: owner,
+            direction,
+            point: centre,
+        };
+        let mut targets = self.gameplay.damage_targets_mut();
+        for target in &mut targets {
+            let id = target.target_id();
+            let near = if characters.contains(&id) {
+                reached.contains(&id)
+            } else {
+                target.blast_distance(centre) <= radius
+            };
+            if near {
+                target.receive_damage(hit);
+            }
+        }
+        drop(targets);
+        if self.gameplay.sync_deaths() > 0 {
+            self.physics.set_dynamic(self.gameplay.colliders());
+        }
+        if self.vitals.is_alive()
+            && PlayerBody::of(&self.player_hull()).distance_to(centre) <= radius
+        {
+            self.blow_hits_player(owner, swing.damage, &swing.blow, direction);
+        }
+    }
+}
