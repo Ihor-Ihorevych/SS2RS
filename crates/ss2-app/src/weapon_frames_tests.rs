@@ -109,6 +109,9 @@ impl Stage {
         let report = self.session.gameplay_mut().spawn_records(&[record]);
         let entity = report.entities[0].1.expect("the Kleer spawned");
         self.session.resolve_enemy_attacks(self.game.vfs());
+        // Resolving gives it the parameter file's health (T09-062); this one has to outlast the test.
+        let puppet = self.session.gameplay_mut().puppet_mut(entity).unwrap();
+        (puppet.health, puppet.max_health) = (health as f32, health as f32);
         entity
     }
 
