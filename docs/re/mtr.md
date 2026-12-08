@@ -217,12 +217,14 @@ retail glass, bottle, teleporter, `NewRiver.mdl` and `Water_01/Water.mdl` materi
 name was not found), `.11` `bump map`, `.12` its UV map, `.13`/`.14` `bump stretch U/V`, `.15`/`.16` `bump offset U/V`,
 `.20` `shade mask texture`, `.21` its UV map, `.30` a flag: the surface is bent alike from both sides.
 
-Before drawing, the shader takes the object's box on the screen: with two or more of its corners behind the eye the
-whole screen, else the rectangle its corners span. With `p` that rectangle's pixels, the strength is
-`min(p − 1024, 4096) / 4096`; at 0 or below the object is not drawn. That rectangle of the picture drawn so far is
-copied to a texture, so the ripple below is in units of the rectangle. The bump map is used when there is one and
-a tenth of the ripple strength is at least 0.001; without it the flat program runs. Without a shade mask a mid-grey
-texture is bound.
+Before drawing, the shader projects the eight corners of the object's bounds. It discards a corner
+when its homogeneous coordinates fail `z >= -w`, using the projection supplied to the CPU shader.
+With two or more discarded corners, the source is the entire current viewport. Otherwise, form
+the rectangle from the remaining corners after projecting to viewport pixels, truncating to
+integers and clipping to the viewport. With `p` the area of that source rectangle, the strength is
+`min(p − 1024, 4096) / 4096`. At zero or below, skip the refraction draw. The bump map is used
+when present with a valid UV identifier and the magnitude of the strength-scaled ripple is at least 0.001. The flat
+program is used otherwise. Without a shade mask, bind a mid-grey texture.
 
 Per vertex: the normal and position in view space; `f = max(n · v, m)` with `m` −1 for a two-sided surface, else 0;
 the colour is `0.5 + (refraction color − 0.5) × f²` (grey at a grazing angle), its alpha the colour's alpha times the
@@ -234,6 +236,40 @@ Per pixel: the bump map's texel turned from 0 … 1 into −1 … 1, times the r
 picture's coordinates; the result is the colour × the shade mask × the picture × 4, its alpha the colour's alpha ×
 the mask's. Mid grey colour and mask leave the picture as it is. The program notes that the distortion should fade
 near the clip planes and does not: close to the eye a surface bends the picture a long way.
+
+#### Refraction copy and its edges (T04-081)
+
+- Copy the projected source rectangle from the picture as it stands at the time of this
+  refraction draw. Scale it to fill a scratch texture. Each draw updates the copy, including
+  when two draws reuse the same scratch texture dimensions.
+- Size each scratch axis independently. For a source span `s > 1` pixels, take the largest
+  power of two strictly below `s`, divide by `2^m` with integer truncation, then clamp the
+  result to 32–1024 pixels. A one-pixel span gives 32. The quality variable
+  `sha_iRefractionMip` supplies `m`, limited to 0–3, with a shipped initial value of 0.
+  The copy stretches to the full scratch texture. The Direct3D backend requests a linear
+  stretch if its device reports both linear stretch capabilities, and the default stretch
+  filter otherwise.
+- Convert projected viewport coordinates to rectangle UVs by subtracting the rectangle
+  origin and dividing by its source width and height. The bump offset is in those normalized
+  units. Sample with linear minification and magnification, no mip filtering, and clamp to
+  the scratch texture edge. Once a displaced UV goes outside the copied rectangle, it samples
+  the corresponding edge of that rectangle. This is the edge of the entire picture only when
+  the source rectangle is the full viewport. [Direct3D 9 clamp behavior](https://learn.microsoft.com/en-us/windows/win32/direct3d9/clamp-texture-address-mode)
+
+**Test vectors.** A source starting at (100, 60) with span 300×128 uses a 256×64 scratch texture
+at `m = 0`, or 128×32 at `m = 1`. The viewport pixel (250, 124) maps to (0.5, 0.5).
+After an offset of (0.6, 0), a sample at (1.1, 0.5) reads the copied rectangle's right edge.
+With two corners outside the clip test, a 1920×1080 viewport becomes the source and uses
+1024×1024 scratch storage at `m = 0`.
+
+**Evidence.** Static inspection of the local `decomp.zip` export of `CRefractionShader::Exec`,
+the Engine draw-port copy, and the Direct3D backend, checked against the installed PE instructions
+and sampler tables and the retail GPU program. The background sampler requests engine address
+code 0x51 and filter code 0xcb. On the checked Direct3D build those map to clamp and linear
+minification and magnification, with mip filtering off.
+`Shaders.dll` SHA-256 `de7652d61f5af2ec8b218b902d09820b3ef76c1d796f23d66a31ea35374fd642`.
+`GfxD3D.dll` SHA-256 `88749b79be36f0c0dccb623c4f1712685b5af603b451e25ed3c5029bedcdf3ed`.
+The close-up game comparison in `2_6_BossArena` remains open.
 
 Graph classes seen: `CSineGraph`, `CStepUpGraph`, `CStepDownGraph`, `CStepGraph`, `CLinearGraph`, `CValueGraph`, `CRandomGraph`. Base members: `CGraph.7` stretch Y (the result's factor), `.8` stretch X (the phase is divided by it), `.10` a change counter. A control point is `CControlPoint.3` → a `Vector2f` (x, y). The classes' own members: `CLinearGraph.1` a frequency, `.2` the points; `CSineGraph`, `CStepUpGraph`, `CStepDownGraph` `.1` two points; `CStepGraph` `.1` two points, `.2` the step count; `CRandomGraph` `.3` a seed, `.4` two points; `CValueGraph` `.1` one point.
 
