@@ -12,7 +12,7 @@ use super::*;
 use ss2_core::math::Vec3;
 use ss2_game::mechanisms::DoorState;
 use ss2_game::rides::RideKind;
-use ss2_game::weapon_data::AmmoKind;
+use ss2_game::weapon_data::{self, AmmoKind};
 use ss2_platform_api::{ScriptStep, run_script};
 use ss2_sim::EntityId;
 use std::time::Instant;

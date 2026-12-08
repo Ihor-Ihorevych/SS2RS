@@ -472,6 +472,14 @@ const WEAPON_FIXED: &[WeaponFixed] = &[
     },
 ];
 
+/// The ammunition weapon `index` fires and how much of it one shot takes; `None` for a weapon that
+/// needs none.
+#[must_use]
+pub fn weapon_ammo(index: u16) -> Option<(AmmoKind, u32)> {
+    let fixed = WEAPON_FIXED.iter().find(|w| w.index == index)?;
+    Some((fixed.ammo?, fixed.cost))
+}
+
 /// This kind's own cap (single player, enemy multiplier 1 — `docs/re/players-session-classes.md`
 /// section 7.3's own table, restated so `crate::items` (T09-016) can cap an ammunition or weapon
 /// pickup without needing the receiving weapon to already be equipped, which is when

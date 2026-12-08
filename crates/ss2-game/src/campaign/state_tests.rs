@@ -540,7 +540,7 @@ fn what_the_player_leaves_with_is_what_the_next_level_is_entered_with() {
     );
     let during = c.start_inventory(0, &start(), CarryPolicy::Keep);
     assert_eq!(during.health, 100); // raised to the chapter start
-    assert_eq!(during.preferred_weapon.as_deref(), Some("shotgun"));
+    assert_eq!(during.preferred_weapon.as_deref(), Some("colt")); // the chapter's
     assert_eq!(during.ammo["bullets"], 50);
     assert!(during.weapons.contains_key("shotgun") && during.weapons.contains_key("colt"));
     enter(&mut c);
@@ -594,7 +594,12 @@ fn dead_players_start_over_late_joiners_too_and_disconnected_players_are_dropped
         c.start_inventory(3, &start(), CarryPolicy::Keep)
             .preferred_weapon
             .as_deref(),
-        Some("sniper")
+        Some("colt")
+    );
+    assert!(
+        c.start_inventory(3, &start(), CarryPolicy::Keep)
+            .weapons
+            .contains_key("sniper")
     );
 }
 

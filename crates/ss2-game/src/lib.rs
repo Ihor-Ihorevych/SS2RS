@@ -14,6 +14,7 @@ pub mod behavior;
 pub mod brain;
 pub mod camera_shot;
 pub mod campaign;
+pub mod chapter_start;
 pub mod charge;
 pub mod cheats;
 pub mod circular_saw;
