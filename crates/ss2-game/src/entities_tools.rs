@@ -398,10 +398,16 @@ impl GameplayWorld {
             clips.rest_attachment(&spec.attachment)
         });
         let turned = rotation_of(&m);
-        let (origin, rotation) = match hand {
+        let (mut origin, rotation) = match hand {
             Some(h) => (m.transform_point3(h.position), turned * h.rotation),
             None => (m.transform_point3(Vec3::Y), turned),
         };
+        if matches!(spec.creator, ToolCreator::Item { .. }) {
+            // The item is made so that the slot holding its model is where the tool was: its
+            // origin that far below the hand (the tool is straightened up when thrown, and the
+            // item is made unturned).
+            origin -= spec.holder;
+        }
         if let Some(target) = target {
             if let Some(what) = self.thrown_tool_of(&spec.path) {
                 self.push_tool_throw(ToolThrow {

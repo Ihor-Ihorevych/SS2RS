@@ -130,6 +130,61 @@ fn a_thrown_item_is_made_with_the_tools_model_and_flies() {
     assert_eq!(world.item_count(), before + 1);
 }
 
+/// A static world of quadrilaterals, each given as its corners.
+fn quads(quads: &[[Vec3; 4]]) -> ss2_physics::query::QueryWorld {
+    let corners: Vec<Vec3> = quads.iter().flatten().copied().collect();
+    let indices: Vec<u32> = (0..quads.len() as u32)
+        .flat_map(|q| [0, 1, 2, 0, 2, 3].map(|i| q * 4 + i))
+        .collect();
+    let mesh = ss2_physics::spatial::TriMesh::new(&corners, &indices).unwrap();
+    let mut world = ss2_physics::query::QueryWorld::new();
+    world
+        .set_static(
+            mesh,
+            vec![ss2_physics::query::PhysMaterialId::default(); indices.len() / 3],
+        )
+        .unwrap();
+    world
+}
+
+#[test]
+fn a_thrown_item_flies_out_from_under_a_low_roof_and_lands() {
+    // A floor, and a roof 2 m up over the thrower that ends 1.5 m ahead of it: the whole pickup
+    // ball (2 m across, its bottom at the origin) made at 0.5 m would start inside the roof.
+    let floor = |x: f32, z: f32| Vec3::new(x, 0.0, z);
+    let roof = |x: f32, z: f32| Vec3::new(x, 2.0, z);
+    let physics = quads(&[
+        [
+            floor(-50.0, -50.0),
+            floor(-50.0, 50.0),
+            floor(50.0, 50.0),
+            floor(50.0, -50.0),
+        ],
+        [
+            roof(-3.0, -3.0),
+            roof(-3.0, 3.0),
+            roof(1.5, 3.0),
+            roof(1.5, -3.0),
+        ],
+    ]);
+    let mut world = GameplayWorld::new();
+    let id = world
+        .throw_item(
+            "SShellsItemEntity",
+            None,
+            Vec3::new(0.0, 0.5, 0.0),
+            Vec3::new(10.0, 6.0, 0.0),
+        )
+        .expect("an item");
+    for _ in 0..240 {
+        world.step_items(&physics, 1.0 / 60.0);
+    }
+    let item = world.alive_items().find(|i| i.entity == id).unwrap();
+    assert!(item.position.x > 4.0, "{:?}", item.position);
+    assert!(item.position.y.abs() < 0.05, "{:?}", item.position);
+    assert_eq!(world.moving_item_count(), 0);
+}
+
 #[test]
 fn a_script_throw_of_an_item_tool_is_handed_to_the_session() {
     let mut world = GameplayWorld::new();
