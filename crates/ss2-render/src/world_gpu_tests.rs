@@ -114,6 +114,7 @@ fn an_additive_shade_surface_adds_its_colour_to_what_is_behind() {
             base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
             shades: [None; 3],
             add: None,
+            second_uv: [false; 4],
             animation: None,
         }),
         passes: Vec::new(),
@@ -126,6 +127,117 @@ fn an_additive_shade_surface_adds_its_colour_to_what_is_behind() {
         "{:?}",
         px(&img, 32, 32)
     );
+}
+
+/// A full-bright shade look of the neutral colour over the white texel, its one shade texture (a black texel and a mid
+/// grey one, side by side) read on the mesh's own or its second coordinates (RFC 0013 amendment 29).
+fn shade_on(
+    texture: TextureHandle,
+    second: bool,
+    blend: ss2_render_api::particles::ParticleBlend,
+) -> crate::ShadeLook {
+    crate::ShadeLook {
+        colour: [0.5, 0.5, 0.5, 1.0],
+        full_bright: true,
+        blend,
+        base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+        shades: [
+            Some(crate::LayerTexture {
+                texture,
+                colour: [0.5; 4],
+                uv: [1.0, 1.0, 0.0, 0.0],
+            }),
+            None,
+            None,
+        ],
+        add: None,
+        second_uv: [second, false, false, false],
+        animation: None,
+    }
+}
+
+/// T04-072: a shade texture on the mesh's second coordinates is read there, not at the base texture's: the square's
+/// second coordinates all sit on the shade texture's black texel (left) or its grey one (right), so the whole square is
+/// black or white (twice mid grey); a skinned draw or a mesh without second coordinates cannot be given one.
+#[test]
+fn a_shade_texture_is_read_on_the_mesh_s_second_coordinates() {
+    use ss2_render_api::particles::ParticleBlend;
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let shade = r
+        .create_texture(&TextureData {
+            width: 2,
+            height: 1,
+            format: TexelFormat::Rgba8,
+            mips: vec![vec![0, 0, 0, 255, 128, 128, 128, 255]],
+            repeat_u: true,
+            repeat_v: true,
+            cube: false,
+        })
+        .unwrap();
+    let plain = r.create_mesh(&square()).unwrap();
+    for (u, want) in [(0.25, [0, 0, 0, 255]), (0.75, [255, 255, 255, 255])] {
+        let mesh = r.create_layered_mesh(&square(), &[[u, 0.5]; 4]).unwrap();
+        let surface = WorldBatch {
+            shade: Some(shade_on(shade, true, ParticleBlend::Opaque)),
+            ..batch(mesh, [1.0; 4], -3.0)
+        };
+        r.set_world(vec![surface]).unwrap();
+        let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+        for (x, y) in [(20, 20), (32, 32), (44, 44)] {
+            assert!(
+                close(px(&img, x, y), want, 3),
+                "u {u} at {x},{y}: {:?}",
+                px(&img, x, y)
+            );
+        }
+    }
+    let flat = WorldBatch {
+        shade: Some(shade_on(shade, true, ParticleBlend::Opaque)),
+        ..batch(plain, [1.0; 4], -3.0)
+    };
+    assert!(
+        r.set_world(vec![flat]).is_err(),
+        "a mesh without second coordinates"
+    );
+}
+
+/// T04-072: alpha-blended shade surfaces are drawn back to front whatever order they are given in, so the nearer one
+/// is laid over the farther one: half-see-through red in front of half-see-through green comes out mostly red.
+#[test]
+fn alpha_blended_shade_surfaces_are_drawn_back_to_front() {
+    use ss2_render_api::particles::ParticleBlend;
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    let pane = |colour: [f32; 4], z: f32| WorldBatch {
+        shade: Some(crate::ShadeLook {
+            colour,
+            full_bright: true,
+            blend: ParticleBlend::Alpha,
+            base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+            shades: [None; 3],
+            add: None,
+            second_uv: [false; 4],
+            animation: None,
+        }),
+        ..batch(mesh, [1.0; 4], z)
+    };
+    let near = pane([0.5, 0.0, 0.0, 0.5], -3.0);
+    let far = pane([0.0, 0.5, 0.0, 0.5], -6.0);
+    let mut seen = Vec::new();
+    for order in [vec![near.clone(), far.clone()], vec![far, near]] {
+        r.set_world(order).unwrap();
+        let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+        let p = px(&img, 32, 32);
+        assert!(p[0] > p[1] + 20, "red over green: {p:?}");
+        seen.push(p);
+    }
+    assert!(close(seen[0], seen[1], 1), "{seen:?}");
 }
 
 /// A shade look's modifiers (RFC 0013 amendment 22) run at the clock `set_animation_time` gives: a gradient on the
@@ -160,6 +272,7 @@ fn a_shade_look_s_gradient_runs_at_the_animation_clock() {
             base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
             shades: [None; 3],
             add: None,
+            second_uv: [false; 4],
             animation: Some(std::sync::Arc::new(animation)),
         }),
         passes: Vec::new(),
@@ -196,6 +309,7 @@ fn a_shade_surface_is_lit_by_the_level_s_sun_from_the_front_only() {
             base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
             shades: [None; 3],
             add: None,
+            second_uv: [false; 4],
             animation: None,
         }),
         passes: Vec::new(),
@@ -256,6 +370,7 @@ fn a_later_config_lands_on_its_first_configs_pixels() {
             base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
             shades: [None; 3],
             add: None,
+            second_uv: [false; 4],
             animation: None,
         }),
         replaces_base: false,

@@ -143,7 +143,7 @@ pub(crate) fn build(
                     .bounds()
                     .unwrap_or_else(|| Aabb::new(Default::default(), Default::default())),
                 lightmap: part_lightmap(lightmap, part.mesh.lightmap_uvs.is_some(), material),
-                shade: shade_look(material, |t| textures.get(t as usize).copied()),
+                shade: shade_look(material, false, |t| textures.get(t as usize).copied()),
                 passes: pass_looks(material, |t| textures.get(t as usize).copied()),
             });
         }
@@ -189,7 +189,7 @@ pub(crate) fn build(
                 palette: palette.clone(),
                 bounds,
                 lightmap: part_lightmap(lightmap, part.mesh.lightmap_uvs.is_some(), material),
-                shade: shade_look(material, |t| textures.get(t as usize).copied()),
+                shade: shade_look(material, false, |t| textures.get(t as usize).copied()),
                 passes: pass_looks(material, |t| textures.get(t as usize).copied()),
             });
         }

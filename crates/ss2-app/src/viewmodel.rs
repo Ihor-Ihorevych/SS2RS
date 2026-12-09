@@ -648,7 +648,9 @@ pub(crate) fn pose(upload: &WeaponViewModel, time: f32, view: &PlayerView) -> Vi
                 palette: palette.clone(),
                 bounds,
                 lightmap: None,
-                shade: shade_look(material, |t| upload.textures.get(t as usize).copied()),
+                shade: shade_look(material, false, |t| {
+                    upload.textures.get(t as usize).copied()
+                }),
                 passes: pass_looks(material, |t| upload.textures.get(t as usize).copied()),
             }
         })

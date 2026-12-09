@@ -251,11 +251,11 @@ pub(crate) fn part_lightmap<T>(
     lightmap.filter(|_| lightmap_uvs && !material.drops_lightmap)
 }
 
-/// How a material's alpha is drawn: blending is drawn as a cutout until the renderer sorts transparent surfaces,
-/// but a plain faint pane (the loader's stand-in for glass) as screen-door transparency, which a cutout would drop
-/// altogether.
+/// How a material's alpha is drawn: a blended shade material keeps all of its texels (the renderer blends it); any
+/// other blending is drawn as a cutout, but a plain faint pane (the loader's stand-in for glass) as screen-door
+/// transparency, which a cutout would drop altogether.
 pub(crate) fn alpha_cutoff(material: &MaterialData) -> Option<f32> {
-    // A surface the renderer blends without sorting (RFC 0013 amendment 17) keeps all of its texels.
+    // A surface the renderer blends (RFC 0013 amendments 17 and 29) keeps all of its texels.
     if material
         .shade
         .as_ref()
@@ -276,23 +276,35 @@ pub(crate) fn alpha_cutoff(material: &MaterialData) -> Option<f32> {
     }
 }
 
-/// Whether the renderer draws a shade material with blend mode `blend` blended: the modes whose result does not depend
-/// on the order of the surfaces. Alpha and premultiplied blending stay a cutout until the renderer sorts transparent
-/// surfaces.
+/// Whether the renderer draws a shade material with blend mode `blend` blended: every mode but the unblended one; the
+/// order-free ones in the order given (RFC 0013 amendment 17), alpha and premultiplied blending back to front
+/// (amendment 29, T04-072).
 fn drawn_blended(blend: ParticleBlend) -> bool {
-    blend != ParticleBlend::Opaque && !blend.order_dependent()
+    blend != ParticleBlend::Opaque
+}
+
+/// Whether a part's mesh is to carry its second coordinates for `material`'s shade textures (RFC 0013 amendment 29):
+/// the part has them and the material reads a shade or add texture there.
+pub(crate) fn reads_second_uvs(material: &MaterialData, part_has_them: bool) -> bool {
+    part_has_them
+        && material
+            .shade
+            .as_ref()
+            .is_some_and(|s| s.second_uv.contains(&true))
 }
 
 /// A shade material's look for the renderer (RFC 0013 amendment 17, T04-067), its textures looked up by `texture`
-/// (a layer whose texture is missing is left out); `None` for the other materials. A mode drawn as a cutout
-/// ([`drawn_blended`]) is drawn unblended.
+/// (a layer whose texture is missing is left out); `None` for the other materials. A shade or add texture on the
+/// mesh part's second coordinates (amendment 29) is kept when the mesh is made with them (`second_uvs`: a static
+/// mesh when [`reads_second_uvs`], a level's skinned mesh when its part has them) and left out otherwise.
 pub(crate) fn shade_look(
     material: &MaterialData,
+    second_uvs: bool,
     texture: impl Fn(u32) -> Option<TextureHandle>,
 ) -> Option<ShadeLook> {
     let s = material.shade.as_ref()?;
-    let layer = |l: Option<ss2_render_api::scene_data::MaterialLayer>| {
-        let l = l?;
+    let layer = |l: Option<ss2_render_api::scene_data::MaterialLayer>, second: bool| {
+        let l = l.filter(|_| second_uvs || !second)?;
         Some(LayerTexture {
             texture: texture(l.texture)?,
             colour: l.colour,
@@ -304,11 +316,13 @@ pub(crate) fn shade_look(
     for (slot, l) in shades.iter_mut().zip(
         s.shades
             .iter()
-            .map(|l| layer(*l))
+            .zip(s.second_uv)
+            .map(|(l, second)| layer(*l, second))
             .take_while(Option::is_some),
     ) {
         *slot = l;
     }
+    let add = layer(s.add, s.second_uv[3]);
     Some(ShadeLook {
         colour: s.colour,
         full_bright: s.full_bright,
@@ -319,7 +333,8 @@ pub(crate) fn shade_look(
         },
         base_uv: s.base_uv,
         shades,
-        add: layer(s.add),
+        add,
+        second_uv: if second_uvs { s.second_uv } else { [false; 4] },
         animation: s.animation.clone(),
     })
 }
@@ -350,7 +365,8 @@ pub(crate) fn pass_looks(
                         passes: Vec::new(),
                         ..MaterialData::FALLBACK
                     };
-                    let mut look = shade_look(&shade, &texture)?;
+                    // A pass is drawn on the mesh's own coordinates only.
+                    let mut look = shade_look(&shade, false, &texture)?;
                     // A pass lands on its first config's pixels, so its blending does not depend on the order.
                     look.blend = s.blend;
                     PassLookProgram::Shade(look)
@@ -390,8 +406,8 @@ pub(crate) fn pass_looks(
                 AlphaMode::Mask { cutoff } => Some(cutoff),
                 _ => None,
             };
-            // T04-082: a first config drawn in place of the draw lands on no pixels of its own, so its blending depends
-            // on the order: alpha and premultiplied blending are a cutout until the renderer sorts, as a draw's.
+            // T04-082: a first config drawn in place of the draw is blended as a draw is (sorted back to front when its
+            // blending depends on the order, T04-072).
             let mut program = program;
             if p.replaces_base && !drawn_blended(program.blend()) {
                 if program.blend() != ParticleBlend::Opaque {
@@ -611,15 +627,29 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                     water_groups.entry(material_id).or_default().extend(placed);
                     continue;
                 }
-                let mesh = match plain {
-                    Some(m) => m,
-                    None => {
-                        let m = renderer
-                            .create_mesh(&part.mesh)
-                            .map_err(|e| e.to_string())?;
-                        report.meshes += 1;
-                        *plain.insert(m)
-                    }
+                // T04-072: a shade texture on another UV map is read on the part's second coordinates.
+                let second = reads_second_uvs(material, part.mask_uvs.is_some());
+                let mesh = match (second, &part.mask_uvs) {
+                    (true, Some(uvs)) => match masked {
+                        Some(m) => m,
+                        None => {
+                            let m = renderer
+                                .create_layered_mesh(&part.mesh, uvs)
+                                .map_err(|e| e.to_string())?;
+                            report.meshes += 1;
+                            *masked.insert(m)
+                        }
+                    },
+                    _ => match plain {
+                        Some(m) => m,
+                        None => {
+                            let m = renderer
+                                .create_mesh(&part.mesh)
+                                .map_err(|e| e.to_string())?;
+                            report.meshes += 1;
+                            *plain.insert(m)
+                        }
+                    },
                 };
                 report.instances += count;
                 batches.push(WorldBatch {
@@ -629,7 +659,7 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                     alpha_cutoff: alpha_cutoff(material),
                     instances: placed.iter().map(|s| s.0).collect(),
                     lightmap,
-                    shade: shade_look(material, |t| textures.get(t as usize).copied()),
+                    shade: shade_look(material, second, |t| textures.get(t as usize).copied()),
                     passes: pass_looks(material, |t| textures.get(t as usize).copied()),
                 });
                 batch_tags.push(placed.iter().map(|s| s.1).collect());
@@ -862,7 +892,7 @@ fn prepare_attachments(
                         texture: material.base_texture.map(|t| textures[t as usize]),
                         tint: material.base_color,
                         alpha_cutoff: alpha_cutoff(material),
-                        shade: shade_look(material, |t| textures.get(t as usize).copied()),
+                        shade: shade_look(material, false, |t| textures.get(t as usize).copied()),
                         passes: pass_looks(material, |t| textures.get(t as usize).copied()),
                     });
                 }
@@ -1022,7 +1052,11 @@ fn upload_skinned(
         let handles = model
             .parts
             .iter()
-            .map(|p| renderer.create_skinned_mesh(&p.mesh))
+            .map(|p| match &p.mask_uvs {
+                // T04-072: with the coordinates its shade textures on a second UV map are read at (the palms').
+                Some(uvs) => renderer.create_skinned_mesh_with_second_uvs(&p.mesh, uvs),
+                None => renderer.create_skinned_mesh(&p.mesh),
+            })
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("animated model {}: {e}", model.name))?;
         meshes.push(handles);
@@ -1048,7 +1082,9 @@ fn upload_skinned(
                 palette: palette.clone(),
                 bounds: bounds[m],
                 lightmap,
-                shade: shade_look(material, |t| textures.get(t as usize).copied()),
+                shade: shade_look(material, part.mask_uvs.is_some(), |t| {
+                    textures.get(t as usize).copied()
+                }),
                 passes: pass_looks(material, |t| textures.get(t as usize).copied()),
             });
         }
@@ -1616,6 +1652,51 @@ mod tests {
             ..pane
         };
         assert_eq!(alpha_cutoff(&textured), Some(0.5));
+    }
+
+    /// T04-072: an alpha-blended shade surface is drawn blended (the renderer sorts it), keeping all its texels; a shade
+    /// texture on the part's second coordinates is kept only for a mesh made with them.
+    #[test]
+    fn shade_looks_blend_with_alpha_and_read_second_coordinates() {
+        use ss2_render_api::scene_data::{MaterialLayer, ShadeMaterial};
+        let layer = |texture: u32| MaterialLayer {
+            texture,
+            colour: [0.5; 4],
+            uv: [1.0, 1.0, 0.0, 0.0],
+        };
+        let material = MaterialData {
+            base_color: [1.0; 4],
+            base_texture: Some(0),
+            alpha: AlphaMode::Blend,
+            double_sided: true,
+            layered: None,
+            water: None,
+            shade: Some(ShadeMaterial {
+                colour: [0.5; 4],
+                full_bright: false,
+                blend: ParticleBlend::Alpha,
+                base_uv: ShadeMaterial::IDENTITY_UV,
+                shades: [Some(layer(1)), Some(layer(2)), None],
+                add: None,
+                second_uv: [true, false, false, false],
+                animation: None,
+            }),
+            refraction: None,
+            passes: Vec::new(),
+            drops_lightmap: false,
+        };
+        assert_eq!(alpha_cutoff(&material), None);
+        assert!(reads_second_uvs(&material, true));
+        assert!(!reads_second_uvs(&material, false));
+        // (Texture handles come from a renderer only: the layers' textures are not found here.)
+        let look = shade_look(&material, true, |_| None).unwrap();
+        assert_eq!(look.blend, ParticleBlend::Alpha, "drawn blended, sorted");
+        assert_eq!(look.second_uv, [true, false, false, false]);
+        let look = shade_look(&material, false, |_| None).unwrap();
+        assert_eq!(
+            look.second_uv, [false; 4],
+            "a mesh without second coordinates"
+        );
     }
 
     fn game() -> GameData {
