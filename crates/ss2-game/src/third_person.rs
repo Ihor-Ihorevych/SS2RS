@@ -12,7 +12,7 @@
 //! * **The camera.** The puppet's third-person camera (`pp_id3rdPersonCamera`: the player's is
 //!   `3rdPersonCamera_Close`, 4 m behind and 1.424 m up whatever the pitch) is sampled at the look's
 //!   pitch: the point it looks from is that height (plus `op_fCameraOriginOffsetY`, 0 for the
-//!   player) over his eyes (`GetViewOrigin`; T09-228: it was over his feet), and the camera is
+//!   player) over his eyes (`GetViewOrigin`; T09-229: it was over his feet), and the camera is
 //!   that distance back from it along the whole look,
 //!   so it rises as the player looks down (the same placement as a ride's, [`RideCamera::place`]).
 //! * **Walls.** Once a step a sphere of [`PROBE_RADIUS`] is swept from that point to the camera.

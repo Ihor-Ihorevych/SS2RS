@@ -62,7 +62,7 @@ impl PlaySession {
     /// The point the third-person camera looks from and where it would be with nothing in the way.
     fn third_person_rig(&self) -> (Vec3, Vec3) {
         let eye = self.camera.camera();
-        // Over his eyes (`GetViewOrigin`), not his feet (T09-228).
+        // Over his eyes (`GetViewOrigin`), not his feet (T09-229).
         self.player_cameras
             .place(eye.position, eye.forward(), self.camera.pitch())
     }

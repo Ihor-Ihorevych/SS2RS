@@ -12,7 +12,7 @@
 //! [`RideAnim`]); a turret's gun speeds up and slows down at its record's gun acceleration
 //! ([`crate::turret::spin_step`]).
 //!
-//! T09-228: the ride camera hangs over the ride's eyes, not its feet ([`RideCamera::place`]); a
+//! T09-229: the ride camera hangs over the ride's eyes, not its feet ([`RideCamera::place`]); a
 //! ride's gun fires each blast its shooting clip names, at the clip's time ([`RideGun`],
 //! [`GunClock`]); the ride's HUD picture is read ([`RideProfile::icon`]).
 //!

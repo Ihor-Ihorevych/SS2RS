@@ -270,7 +270,7 @@ fn hud_state_of(
         let selection = weapons.selection(&mut playing.weapon_cache, vfs?)?;
         Some(hud_view::weapon_list(&selection, vertical_weapons_list))
     })();
-    // T09-228: in a ride the vehicle element shows the ride's health with its picture, in place
+    // T09-229: in a ride the vehicle element shows the ride's health with its picture, in place
     // of the player's health and armour (`CVehicleSimpleHudElement`).
     let vehicle = playing.session.riding().and_then(|ride| {
         let gameplay = playing.session.gameplay();

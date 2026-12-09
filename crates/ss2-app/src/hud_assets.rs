@@ -137,7 +137,7 @@ fn load_font(
     Ok((bitmap, handle, size))
 }
 
-/// The vehicle element's pictures (T09-228), [`HudImage::Vehicle`] by position: the element's own (`vehicles_ATV`,
+/// The vehicle element's pictures (T09-229), [`HudImage::Vehicle`] by position: the element's own (`vehicles_ATV`,
 /// shown for a ride without a picture of its own) and the rides' `mpp_ptxRideIcon` pictures.
 pub(crate) const VEHICLE_FILES: [&str; 11] = [
     "vehicles_atv",
@@ -370,7 +370,7 @@ fn crosshair_files(vfs: &dyn Vfs) -> Vec<String> {
 mod vehicle_icon_tests {
     use super::vehicle_icon;
 
-    /// T09-228: a ride's `mpp_ptxRideIcon` picks its picture by the file's name, whatever the case; a ride
+    /// T09-229: a ride's `mpp_ptxRideIcon` picks its picture by the file's name, whatever the case; a ride
     /// without one, or with another file, shows the element's own picture.
     #[test]
     fn a_ride_icon_is_found_by_its_file_name() {
