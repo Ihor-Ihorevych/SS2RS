@@ -1429,6 +1429,7 @@ impl LevelScene {
                 shade: None,
                 refraction: None,
                 passes: Vec::new(),
+                drops_lightmap: false,
             }],
             textures: std::iter::once(checker_texture())
                 .chain(CubeFace::ALL.map(test_sky_face))
