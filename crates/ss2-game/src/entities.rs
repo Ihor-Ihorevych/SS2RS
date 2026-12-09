@@ -2245,6 +2245,9 @@ pub struct GameplayWorld {
     >,
     /// The level's ties that name a prop: test joints and motors (T09-145).
     prop_joints: Vec<props_glue::PropJoint>,
+    /// The entity each joint of the level hangs on, by record id
+    /// ([`ss2_sim::wld_records::joint_hosts`], T09-229), read before the level spawns.
+    joint_hosts: BTreeMap<u32, u32>,
     /// The generic motors and the prop the player carries (T09-158, `plates_glue`).
     motors: BTreeMap<EntityId, plates_glue::MotorState>,
     carried: Option<EntityId>,
@@ -2445,6 +2448,7 @@ impl GameplayWorld {
             prop_models: BTreeMap::new(),
             prop_mechanisms: BTreeMap::new(),
             prop_joints: Vec::new(),
+            joint_hosts: BTreeMap::new(),
             motors: BTreeMap::new(),
             carried: None,
             props_revision: 0,
@@ -3141,6 +3145,8 @@ impl GameplayWorld {
         if let Ok(objects) = ss2_sim::wld_records::mount_objects(wld_bytes) {
             self.set_mount_objects(&objects);
         }
+        // T09-229: what the joints hang on, for the props they tie.
+        self.joint_hosts = ss2_sim::wld_records::joint_hosts(wld_bytes).unwrap_or_default();
         let report = self.spawn_records(&records);
         // T06-005: the level's music records.
         self.collect_music(&records, &report);
