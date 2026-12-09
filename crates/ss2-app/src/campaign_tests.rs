@@ -785,6 +785,40 @@ fn the_village_approach_is_played_from_its_start_into_the_village() {
     d.picture("1_3_a_start", ahead);
 }
 
+/// The big banana of `1_2` (T09-216): the use key takes it although it is heavier than the
+/// carry limit, it follows the view, and carried into `Secret_Detector` it starts the secret.
+#[test]
+fn the_big_banana_is_taken_and_carried_into_its_secret_detector() {
+    let _ = ss2_testkit::require_game_data!();
+    let mut d = Driver::start("1_2_approachingvillage").expect("game data");
+    d.wait(1.0);
+    let banana = d
+        .session()
+        .gameplay()
+        .alive_props()
+        .find(|p| {
+            p.model_path
+                .as_deref()
+                .is_some_and(|m| m.to_ascii_lowercase().contains("banana_big"))
+        })
+        .map(|p| (p.entity, p.position))
+        .expect("the level has its banana");
+    let (id, at) = banana;
+    d.teleport(at + Vec3::new(3.0, 0.5, 0.0));
+    d.wait(1.0);
+    d.playing_mut().session.look_at(at + Vec3::Y * 0.3);
+    d.key(KeyCode::E, true);
+    d.frame();
+    d.key(KeyCode::E, false);
+    assert_eq!(d.session().gameplay().carried_prop(), Some(id), "taken");
+    // Carried to the detector: the player stands there, the banana follows the view.
+    let detector = Vec3::new(88.57, 15.29, -33.56);
+    d.teleport(detector + Vec3::new(0.0, -6.0, 0.0));
+    d.wait(1.0);
+    d.playing_mut().session.look_at(detector);
+    d.expect("CustomDetection@Secret_Detector", 40.0);
+}
+
 /// `1_3_village` from its start into `1_4` (T09-027c), **without a single teleport**: the whole
 /// level is one walled village that the player defends on foot.
 #[test]

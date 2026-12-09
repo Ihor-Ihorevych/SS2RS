@@ -20,8 +20,9 @@ use ss2_core::math::{Quat, Vec3};
 
 /// The mass of the player's mechanism, kilograms (`Player.mch`, template `Default`).
 pub const PLAYER_MASS: f32 = 100.0;
-/// The mass the player can carry (`pp_omObjectManipulation`, the default). A heavier prop is not
-/// taken here; the original drags it.
+/// The mass at which the player's grip is at its slowest (`pp_omObjectManipulation`, the
+/// default): a prop of that mass or more is still taken (the big banana of `1_2` is 187 kg) but
+/// follows the view at the slowest speed, and a throw of it is capped.
 pub const CARRY_MASS_LIMIT: f32 = 100.0;
 /// The part of the distance to a motor's target position it closes in one step
 /// (`phy_fLimitSp`).

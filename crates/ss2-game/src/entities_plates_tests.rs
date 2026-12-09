@@ -198,3 +198,47 @@ fn a_motor_command_this_engine_cannot_carry_out_stays_unsupported() {
     );
     assert_eq!(world.motor_action(&[ids[0]], "SetForceY", &[]), None);
 }
+
+/// The big banana of `1_2` (T09-216): 187 kg, over the carry limit, is still taken; carried
+/// into a custom detector it is seen there.
+#[test]
+fn a_prop_over_the_carry_limit_is_taken_and_a_detector_sees_it_in_the_hands() {
+    const BANANA: &str = "Models/Banana.mdl";
+    let mut world = GameplayWorld::new();
+    world.set_gravity(Vec3::new(0.0, -30.0, 0.0));
+    let report = world.spawn_records(&[prop(1, [0.0, 0.0, 0.0], BANANA)]);
+    let banana = report.entities[0].1.unwrap();
+    world.prop_mechanisms.insert(
+        (BANANA.into(), DEFAULT_MECHANISM.into()),
+        Ok(mechanism(Vec3::new(1.0, 0.3, 0.3), 187.5, None)),
+    );
+    let mut p = world.props.remove(&banana).unwrap();
+    world.fit_prop(&mut p);
+    world.props.insert(banana, p);
+    assert!(world.prop(banana).unwrap().mass > 100.0);
+
+    let eye = Vec3::new(0.0, 2.0, 0.0);
+    let (_, aimed) = world.takeable_prop(eye, Vec3::NEG_Y, 4.0).unwrap();
+    assert_eq!(aimed, banana);
+    assert!(world.take_prop(banana));
+
+    // The detector is 10 m off; the grip carries it there at its slowest, 5 m/s.
+    let detector = EntityId::from_u64(900);
+    let mut area = crate::triggers::TriggerArea::new(Vec3::new(10.0, 1.0, 0.0), 1.0);
+    area.custom = true;
+    world.triggers.add_area(detector, area);
+    world.triggers.register_custom(detector, banana);
+    world.props_touch_detectors();
+    assert!(!world.triggers.area(detector).unwrap().registered.is_empty());
+    let physics = QueryWorld::default();
+    let there = Vec3::new(10.0, 1.0, 0.0);
+    for _ in 0..(60 * 3) {
+        world.carry_prop(&physics, there, Vec3::Y, 0.0, 1.0 / 60.0);
+        world.props_touch_detectors();
+    }
+    assert!(
+        world.triggers.area(detector).unwrap().registered.is_empty(),
+        "seen in the hands, at {}",
+        world.prop(banana).unwrap().position
+    );
+}
