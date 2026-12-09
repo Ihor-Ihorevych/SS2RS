@@ -146,6 +146,66 @@ fn next_and_previous_walk_the_strength_order_over_weapons_that_can_fire() {
 }
 
 #[test]
+fn toggle_last_weapon_goes_back_and_forth_between_the_two_last_chosen() {
+    let d = data(0.0, 0.05, None, 0, 0);
+    let mut cache = cache_with(&[(0, d), (1, d), (12, d)]);
+    let vfs = MemoryVfs::new();
+    let mut pw = PlayerWeapons::new(
+        starting_weapons(false),
+        AutoChangeWeapon::Off,
+        0,
+        &mut cache,
+        &vfs,
+    );
+    let press = |pw: &mut PlayerWeapons, cache: &mut WeaponDataCache, req| {
+        let got = pw.request_switch(req, cache, &vfs);
+        for _ in 0..5 {
+            pw.step(0.01, false, cache, &vfs);
+        }
+        got
+    };
+
+    // Nothing was chosen before the first weapon.
+    assert_eq!(
+        press(&mut pw, &mut cache, SwitchRequest::Last),
+        Err(SwitchDenied::NotOwned)
+    );
+    assert_eq!(press(&mut pw, &mut cache, SwitchRequest::Slot(2)), Ok(1));
+    assert_eq!(press(&mut pw, &mut cache, SwitchRequest::Last), Ok(0));
+    assert_eq!(press(&mut pw, &mut cache, SwitchRequest::Last), Ok(1));
+    assert_eq!(press(&mut pw, &mut cache, SwitchRequest::Last), Ok(0));
+    // Another choice makes the weapon just left the new "last".
+    assert_eq!(press(&mut pw, &mut cache, SwitchRequest::Next), Ok(12));
+    assert_eq!(press(&mut pw, &mut cache, SwitchRequest::Last), Ok(0));
+}
+
+#[test]
+fn the_last_weapon_is_skipped_when_it_cannot_fire() {
+    let d = data(0.0, 0.05, None, 0, 0);
+    let rockets = data(0.0, 0.05, Some(AmmoKind::Rockets), 1, 50);
+    let mut cache = cache_with(&[(0, d), (1, d), (6, rockets), (12, d)]);
+    let vfs = MemoryVfs::new();
+    let mut owned = starting_weapons(false);
+    owned.insert(6);
+    let mut pw = PlayerWeapons::new(owned, AutoChangeWeapon::Off, 6, &mut cache, &vfs);
+    pw.ammo_mut().set_cap(AmmoKind::Rockets, 50);
+    pw.ammo_mut().add(AmmoKind::Rockets, 1);
+    assert_eq!(
+        pw.request_switch(SwitchRequest::Slot(1), &mut cache, &vfs),
+        Ok(0)
+    );
+    for _ in 0..5 {
+        pw.step(0.01, false, &mut cache, &vfs);
+    }
+    // The rockets are gone while the saw is held.
+    pw.ammo_mut().take(AmmoKind::Rockets, 1);
+    assert_eq!(
+        pw.request_switch(SwitchRequest::Last, &mut cache, &vfs),
+        Err(SwitchDenied::NotOwned)
+    );
+}
+
+#[test]
 fn a_number_key_belongs_to_its_own_weapons_and_toggles_a_shared_pair() {
     let d = data(0.0, 0.05, None, 0, 0);
     let shells = data(0.0, 0.05, Some(AmmoKind::Shells), 2, 200);

@@ -20,8 +20,7 @@
 //! **Which weapon is shown** (T09-036 onward): [`ss2_game::weapon_switch::PlayerWeapons`] — the real
 //! owned-weapon set, current weapon and switch machinery, driven from `crate::app`'s own input (number keys and
 //! the mouse wheel, `docs/DEV_TOOLS.md`-style app wiring, not a game rule) and stepped every frame — decides the
-//! index; this module only turns *that* index into a GPU upload. [`weapon_request`] is the original's default
-//! key bindings for weapon selection. The weapon a level starts with is its chapter's
+//! index; this module only turns *that* index into a GPU upload. The keys are [`crate::weapon_keys`]'s. The weapon a level starts with is its chapter's
 //! ([`ss2_game::chapter_start`]); [`DEFAULT_WEAPON`] (the Colt) only for a level without one.
 //!
 //! **The Fire animation** (T09-036, module docs: "if that is simple"): [`load_weapon_viewmodel`] also finds the
@@ -54,8 +53,6 @@ use ss2_game::circular_saw::CIRCULAR_SAW;
 use ss2_game::player_view::{ChargeRecoilParams, PlayerView, charge_recoil_offset};
 use ss2_game::weapon_data::{nth_member, weapon_paths};
 use ss2_game::weapon_state::{ChargeClock, WeaponState};
-use ss2_game::weapon_switch::SwitchRequest;
-use ss2_platform_api::KeyCode;
 use ss2_render::{Renderer, SkinnedDraw, SkinnedMeshHandle, TextureHandle, ViewModel};
 use ss2_render_api::Aabb;
 use ss2_render_api::scene_data::{MaterialData, TextureData};
@@ -74,27 +71,6 @@ pub(crate) const DEFAULT_WEAPON: u16 = 12;
 
 /// The minigun's weapon number.
 const MINIGUN: u16 = 5;
-
-/// The weapon switch `key` asks for with the original's default bindings (T09-185): `1` to `9` are the
-/// weapon slots (`ss2_game::weapon_slots::WEAPON_SLOTS`), `B` the next weapon and `V` the previous one;
-/// `None` for any other key (`0` has no weapon).
-pub(crate) fn weapon_request(key: KeyCode) -> Option<SwitchRequest> {
-    let slot = match key {
-        KeyCode::B => return Some(SwitchRequest::Next),
-        KeyCode::V => return Some(SwitchRequest::Previous),
-        KeyCode::Digit1 => 1,
-        KeyCode::Digit2 => 2,
-        KeyCode::Digit3 => 3,
-        KeyCode::Digit4 => 4,
-        KeyCode::Digit5 => 5,
-        KeyCode::Digit6 => 6,
-        KeyCode::Digit7 => 7,
-        KeyCode::Digit8 => 8,
-        KeyCode::Digit9 => 9,
-        _ => return None,
-    };
-    Some(SwitchRequest::Slot(slot))
-}
 
 /// A `Vector3f` member's three floats, in order (`docs/re/ep-schema.md` `Vector3f`: three `FLOAT` members, so it
 /// decodes as an owned object of three numbers).
@@ -707,17 +683,6 @@ mod tests {
     use super::*;
     use ss2_testkit::fixtures::ctsemeta::{MetaBuilder, ObjectBytes, TypeBlock};
     use ss2_vfs::MemoryVfs;
-
-    #[test]
-    fn the_original_s_keys_ask_for_slots_next_and_previous() {
-        use SwitchRequest::{Next, Previous, Slot};
-        assert_eq!(weapon_request(KeyCode::Digit1), Some(Slot(1)));
-        assert_eq!(weapon_request(KeyCode::Digit9), Some(Slot(9)));
-        assert_eq!(weapon_request(KeyCode::B), Some(Next));
-        assert_eq!(weapon_request(KeyCode::V), Some(Previous));
-        assert_eq!(weapon_request(KeyCode::Digit0), None);
-        assert_eq!(weapon_request(KeyCode::A), None);
-    }
 
     #[test]
     fn the_left_hand_s_weapon_is_the_right_one_s_picture_mirrored() {

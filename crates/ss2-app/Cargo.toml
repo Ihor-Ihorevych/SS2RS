@@ -39,6 +39,7 @@ ss2-platform = { path = "../ss2-platform" }
 ss2-platform-api = { path = "../ss2-platform-api" }
 ss2-vfs = { path = "../ss2-vfs" }
 png.workspace = true
+toml.workspace = true
 tracing.workspace = true
 # Optional frame profiler (T11-011): `cargo run -p ss2-app --features profile`, see docs/PROFILING.md.
 puffin = { version = "0.20", optional = true }

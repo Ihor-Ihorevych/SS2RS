@@ -65,6 +65,7 @@ pub(crate) enum ToggleSetting {
     Vsync,
     Fullscreen,
     ComboWeapons,
+    VerticalWeaponsList,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +197,11 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
             Item::Toggle {
                 label: "Combo weapons",
                 setting: ToggleSetting::ComboWeapons,
+            },
+            // T09-186: the profile option "weapons list".
+            Item::Toggle {
+                label: "Vertical weapons list",
+                setting: ToggleSetting::VerticalWeaponsList,
             },
             Item::Spacer,
             Item::Button {
@@ -376,6 +382,9 @@ impl Menu {
                     ToggleSetting::ComboWeapons => {
                         self.settings.combo_weapons = !self.settings.combo_weapons
                     }
+                    ToggleSetting::VerticalWeaponsList => {
+                        self.settings.vertical_weapons_list = !self.settings.vertical_weapons_list
+                    }
                 }
                 vec![MenuCommand::SettingsChanged(self.settings.clone())]
             }
@@ -460,10 +469,27 @@ mod tests {
     fn spacer_is_skipped_by_focus() {
         let mut m = Menu::new(Settings::default());
         to_options(&mut m);
-        nav_n(&mut m, NavInput::Down, 5); // Vsync -> Fullscreen -> Master -> Music -> SFX -> Combo weapons
-        assert_eq!(m.focused(), Some(5));
-        nav(&mut m, NavInput::Down); // skips the spacer at index 6
-        assert_eq!(m.focused(), Some(7));
+        nav_n(&mut m, NavInput::Down, 6); // Vsync -> Fullscreen -> Master -> Music -> SFX -> Combo -> Weapons list
+        assert_eq!(m.focused(), Some(6));
+        nav(&mut m, NavInput::Down); // skips the spacer at index 7
+        assert_eq!(m.focused(), Some(8));
+    }
+
+    #[test]
+    fn the_weapons_list_row_flips_the_option() {
+        let mut m = Menu::new(Settings::default());
+        to_options(&mut m);
+        nav_n(&mut m, NavInput::Down, 6);
+        assert!(matches!(
+            items(ScreenId::Options)[6],
+            Item::Toggle {
+                label: "Vertical weapons list",
+                ..
+            }
+        ));
+        assert!(!m.settings().vertical_weapons_list);
+        nav(&mut m, NavInput::Activate);
+        assert!(m.settings().vertical_weapons_list);
     }
 
     #[test]

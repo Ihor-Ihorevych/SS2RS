@@ -66,6 +66,7 @@ fn a_roundtrip_keeps_every_value_with_the_version_present() {
         sky_fog: true,
         difficulty: "hard".to_owned(),
         combo_weapons: false,
+        vertical_weapons_list: false,
     };
     saved.save_to(&path).unwrap();
     assert_eq!(Settings::load_from(&path), saved);
