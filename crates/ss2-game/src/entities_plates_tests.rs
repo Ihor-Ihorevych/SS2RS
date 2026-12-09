@@ -223,7 +223,7 @@ fn a_prop_over_the_carry_limit_is_taken_and_a_detector_sees_it_in_the_hands() {
     assert_eq!(aimed, banana);
     assert!(world.take_prop(banana));
 
-    // The detector is 10 m off; the grip carries it there at its slowest, 5 m/s.
+    // The detector is 10 m off; the grip carries it there at its slowest, 10 m/s.
     let detector = EntityId::from_u64(900);
     let mut area = crate::triggers::TriggerArea::new(Vec3::new(10.0, 1.0, 0.0), 1.0);
     area.custom = true;
@@ -326,4 +326,32 @@ fn a_prop_dropped_over_dry_ground_makes_no_splash() {
     assert!(world.take_prop(ids[2]));
     assert!(world.release_prop(Vec3::ZERO));
     assert!(splashes_in(&mut world, &mut physics, 1.0).is_empty());
+}
+
+/// T09-221: what the player's throw does to a light crate, a stone and the banana of `1_2`, with
+/// the player's own limits (201 kg, 50 m/s): all three leave at 50 m/s with the throw wound up
+/// (before: 30, 9 and 1.6 m/s) and no drag takes it off on the way.
+#[test]
+fn a_wound_up_throw_sends_a_crate_a_stone_and_the_banana_off_at_fifty_metres_a_second() {
+    for mass in [4.0_f32, 33.3, 187.5] {
+        let (mut world, ids) = world();
+        let prop = ids[2];
+        world.props.get_mut(&prop).unwrap().mass = mass;
+        assert!(world.take_prop(prop));
+        world
+            .props
+            .get_mut(&prop)
+            .unwrap()
+            .shift(Vec3::new(-20.0, 1.7, 0.0));
+        let speed = crate::weights::throw_speed(mass, 1.0);
+        assert!((speed - 50.0).abs() < 1e-3, "{mass} kg: {speed}");
+        assert!(world.release_prop(Vec3::X * speed));
+        let physics = QueryWorld::default();
+        let start = world.prop(prop).unwrap().position;
+        for _ in 0..30 {
+            world.step_props(&physics, 1.0 / 60.0);
+        }
+        let flown = world.prop(prop).unwrap().position - start;
+        assert!((flown.x - 25.0).abs() < 0.1, "{mass} kg flew {flown}");
+    }
 }
