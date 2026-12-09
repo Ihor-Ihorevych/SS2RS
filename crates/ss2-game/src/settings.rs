@@ -168,13 +168,37 @@ impl AudioSettings {
     }
 }
 
-/// The campaign difficulty (T09-002): the one `sgp_*` field of `CSamProjectParams`
-/// (`docs/re/helper-classes-params.md` §4) exposed on this screen today — the rest of the
-/// session options (`crate::rules::GameRules`) have no settings-screen row yet (follow-up).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The mouse sensitivity the screen offers, as a multiplier of the look speed (`1` is the engine's own).
+pub const SENSITIVITY_RANGE: (f32, f32) = (0.25, 4.0);
+
+/// How the game plays: the campaign difficulty (T09-002, `sgp_gdGameDifficulty`, `docs/re/helper-classes-params.md` §4), the two weapon options the
+/// menu has had since T09-192 and T09-186, and how the mouse turns the view. The rest of the session options (`crate::rules::GameRules`) have no
+/// settings-screen row yet (follow-up).
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GameplaySettings {
     /// `sgp_gdGameDifficulty`: **Spec** default Normal (`docs/re/helper-classes-params.md` §4).
     pub difficulty: Difficulty,
+    /// `sgp_bUseComboWeapons`: a different weapon in each hand (T09-192). Off, as in the original.
+    pub combo_weapons: bool,
+    /// The profile option "weapons list": `false` is the list across the top of the screen (the original's default), `true` the list at the right edge
+    /// (T09-186).
+    pub vertical_weapons_list: bool,
+    /// How much a mouse movement turns the view, within [`SENSITIVITY_RANGE`]; `1` is the engine's own speed.
+    pub mouse_sensitivity: f32,
+    /// Moving the mouse up looks down.
+    pub invert_mouse: bool,
+}
+
+impl Default for GameplaySettings {
+    fn default() -> Self {
+        Self {
+            difficulty: Difficulty::default(),
+            combo_weapons: false,
+            vertical_weapons_list: false,
+            mouse_sensitivity: 1.0,
+            invert_mouse: false,
+        }
+    }
 }
 
 /// Everything the settings screen edits.
@@ -193,8 +217,8 @@ pub struct GameSettings {
 }
 
 impl GameSettings {
-    /// The settings of the existing settings file (`vsync`, `fullscreen` as borderless, the master, music and effects volumes, the difficulty) on top of the
-    /// defaults. An unrecognised `core.difficulty` name (should not happen: `Settings::clamped` already normalizes it) falls back to the default difficulty rather
+    /// The settings of the existing settings file (`vsync`, `fullscreen` as borderless, the master, music and effects volumes, the difficulty and the two
+    /// weapon options) on top of the defaults. An unrecognised `core.difficulty` name (should not happen: `Settings::clamped` already normalizes it) falls back to the default difficulty rather
     /// than refusing the whole file.
     pub fn from_core(core: &Settings) -> Self {
         let mut s = Self::default();
@@ -208,10 +232,12 @@ impl GameSettings {
         s.audio.music = core.music_volume;
         s.audio.sfx = core.sfx_volume;
         s.gameplay.difficulty = Difficulty::from_name(&core.difficulty).unwrap_or_default();
+        s.gameplay.combo_weapons = core.combo_weapons;
+        s.gameplay.vertical_weapons_list = core.vertical_weapons_list;
         s
     }
 
-    /// Write the six values the settings file has into `core` (fullscreen is true for borderless and exclusive); everything else in `core` is left alone.
+    /// Write the eight values the settings file has into `core` (fullscreen is true for borderless and exclusive); everything else in `core` is left alone.
     pub fn write_core(&self, core: &mut Settings) {
         core.vsync = self.video.vsync;
         core.fullscreen = self.video.window_mode != WindowMode::Windowed;
@@ -219,6 +245,8 @@ impl GameSettings {
         core.music_volume = self.audio.music;
         core.sfx_volume = self.audio.sfx;
         core.difficulty = self.gameplay.difficulty.name().to_owned();
+        core.combo_weapons = self.gameplay.combo_weapons;
+        core.vertical_weapons_list = self.gameplay.vertical_weapons_list;
     }
 }
 
@@ -256,8 +284,14 @@ pub const AUDIO_ROWS: [&str; 5] = [
     "ui_volume",
 ];
 
-/// The names of the rows of the Gameplay tab (T09-002).
-pub const GAMEPLAY_ROWS: [&str; 1] = ["difficulty"];
+/// The names of the rows of the Gameplay tab (T09-002, T09-192, T09-186, T04-052), in screen order.
+pub const GAMEPLAY_ROWS: [&str; 5] = [
+    "difficulty",
+    "combo_weapons",
+    "vertical_weapons_list",
+    "mouse_sensitivity",
+    "invert_mouse",
+];
 
 fn on_off(b: bool) -> &'static str {
     if b { "on" } else { "off" }
@@ -446,7 +480,7 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
     vec![
         RowSpec::new(
             "window_mode",
-            "Window mode",
+            "Display mode",
             RowKind::Choice(WINDOW_MODES.iter().map(|(n, _)| (*n).to_owned()).collect()),
             name_of(&WINDOW_MODES, defaults.window_mode),
         )
@@ -524,18 +558,50 @@ fn audio_rows() -> Vec<RowSpec> {
         .collect()
 }
 
-fn difficulty_row() -> RowSpec {
-    RowSpec::new(
-        "difficulty",
-        "Difficulty",
-        RowKind::Choice(
-            Difficulty::ALL
-                .iter()
-                .map(|d| d.name().to_owned())
-                .collect(),
+fn gameplay_rows() -> Vec<RowSpec> {
+    let defaults = GameplaySettings::default();
+    vec![
+        RowSpec::new(
+            "difficulty",
+            "Difficulty",
+            RowKind::Choice(
+                Difficulty::ALL
+                    .iter()
+                    .map(|d| d.name().to_owned())
+                    .collect(),
+            ),
+            defaults.difficulty.name(),
         ),
-        GameplaySettings::default().difficulty.name(),
-    )
+        RowSpec::new(
+            "combo_weapons",
+            "Combo weapons",
+            RowKind::Toggle,
+            on_off(defaults.combo_weapons),
+        ),
+        RowSpec::new(
+            "vertical_weapons_list",
+            "Vertical weapons list",
+            RowKind::Toggle,
+            on_off(defaults.vertical_weapons_list),
+        ),
+        RowSpec::new(
+            "mouse_sensitivity",
+            "Mouse sensitivity",
+            RowKind::Range {
+                min: SENSITIVITY_RANGE.0,
+                max: SENSITIVITY_RANGE.1,
+                step: 0.25,
+            },
+            &defaults.mouse_sensitivity.to_string(),
+        )
+        .format(ValueFormat::Percent),
+        RowSpec::new(
+            "invert_mouse",
+            "Invert look",
+            RowKind::Toggle,
+            on_off(defaults.invert_mouse),
+        ),
+    ]
 }
 
 /// The current values as text, in the spelling the rows use.
@@ -567,10 +633,21 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
             settings.audio.volume(bus).unwrap_or(1.0).to_string(),
         ));
     }
+    let g = &settings.gameplay;
+    out.push(("difficulty".to_owned(), g.difficulty.name().to_owned()));
     out.push((
-        "difficulty".to_owned(),
-        settings.gameplay.difficulty.name().to_owned(),
+        "combo_weapons".to_owned(),
+        on_off(g.combo_weapons).to_owned(),
     ));
+    out.push((
+        "vertical_weapons_list".to_owned(),
+        on_off(g.vertical_weapons_list).to_owned(),
+    ));
+    out.push((
+        "mouse_sensitivity".to_owned(),
+        g.mouse_sensitivity.to_string(),
+    ));
+    out.push(("invert_mouse".to_owned(), on_off(g.invert_mouse).to_owned()));
     for id in OPTION_NAMES {
         out.push((
             id.to_owned(),
@@ -592,28 +669,51 @@ pub fn build_screen(
     resolutions: &[(u32, u32)],
     confirm_secs: f32,
 ) -> Result<SettingsScreen, SettingsError> {
+    build_screen_without(current, resolutions, confirm_secs, &[])
+}
+
+/// [`build_screen`] without the rows named in `hidden`, for a host that cannot apply them yet (the app does not offer the UI aspect and size rows, which nothing
+/// in it reads). A hidden row keeps the value of `current` through [`applied_settings_over`] and [`pending_settings_over`]. A name that is not a row is ignored.
+///
+/// # Errors
+/// As [`build_screen`]; also if hiding leaves a tab with no row.
+pub fn build_screen_without(
+    current: &GameSettings,
+    resolutions: &[(u32, u32)],
+    confirm_secs: f32,
+    hidden: &[&str],
+) -> Result<SettingsScreen, SettingsError> {
+    let visible = |rows: Vec<RowSpec>| -> Vec<RowSpec> {
+        rows.into_iter()
+            .filter(|r| !hidden.contains(&r.id.as_str()))
+            .collect()
+    };
     let tabs = vec![
         TabSpec::new(
             Section::Video.title(),
-            video_rows(resolutions, current.video.resolution),
+            visible(video_rows(resolutions, current.video.resolution)),
         ),
         TabSpec::new(
             Section::Graphics.title(),
-            QualitySettings::options().iter().map(quality_row).collect(),
+            visible(QualitySettings::options().iter().map(quality_row).collect()),
         ),
-        TabSpec::new(Section::Audio.title(), audio_rows()),
-        TabSpec::new(Section::Gameplay.title(), vec![difficulty_row()]),
+        TabSpec::new(Section::Audio.title(), visible(audio_rows())),
+        TabSpec::new(Section::Gameplay.title(), visible(gameplay_rows())),
         TabSpec::new(
             Section::Accessibility.title(),
-            OPTION_NAMES
-                .iter()
-                .filter_map(|id| accessibility_row(id))
-                .collect(),
+            visible(
+                OPTION_NAMES
+                    .iter()
+                    .filter_map(|id| accessibility_row(id))
+                    .collect(),
+            ),
         ),
     ];
     let mut screen = SettingsScreen::new(tabs, confirm_secs)?;
     for (id, text) in values_of(current) {
-        screen.load(&id, &text)?;
+        if screen.row(&id).is_some() {
+            screen.load(&id, &text)?;
+        }
     }
     Ok(screen)
 }
@@ -622,9 +722,21 @@ pub fn build_screen(
 
 fn read_back(
     screen: &SettingsScreen,
+    base: &GameSettings,
     value: impl Fn(&SettingsScreen, &str) -> Option<String>,
 ) -> Result<GameSettings, String> {
-    let get = |id: &str| value(screen, id).ok_or_else(|| format!("the screen has no row {id}"));
+    // A row the screen does not have (see `build_screen_without`) keeps the value of `base`.
+    let fallback = values_of(base);
+    let get = |id: &str| {
+        value(screen, id)
+            .or_else(|| {
+                fallback
+                    .iter()
+                    .find(|(name, _)| name == id)
+                    .map(|(_, text)| text.clone())
+            })
+            .ok_or_else(|| format!("the screen has no row {id}"))
+    };
     let number = |id: &str| -> Result<f32, String> {
         get(id)?
             .parse::<f32>()
@@ -662,6 +774,10 @@ fn read_back(
     let difficulty = get("difficulty")?;
     s.gameplay.difficulty = Difficulty::from_name(&difficulty)
         .ok_or_else(|| format!("difficulty {difficulty:?} is not a difficulty level"))?;
+    s.gameplay.combo_weapons = get("combo_weapons")? == "on";
+    s.gameplay.vertical_weapons_list = get("vertical_weapons_list")? == "on";
+    s.gameplay.mouse_sensitivity = number("mouse_sensitivity")?;
+    s.gameplay.invert_mouse = get("invert_mouse")? == "on";
     for id in OPTION_NAMES {
         s.accessibility
             .set(id, &get(id)?)
@@ -675,7 +791,18 @@ fn read_back(
 /// # Errors
 /// A message if a row's text cannot be read back; cannot happen for a screen from [`build_screen`] (tested over every row).
 pub fn applied_settings(screen: &SettingsScreen) -> Result<GameSettings, String> {
-    read_back(screen, |s, id| s.applied(id).map(str::to_owned))
+    applied_settings_over(screen, &GameSettings::default())
+}
+
+/// [`applied_settings`] for a screen that may lack rows ([`build_screen_without`]): a missing row keeps its value from `base`.
+///
+/// # Errors
+/// As [`applied_settings`].
+pub fn applied_settings_over(
+    screen: &SettingsScreen,
+    base: &GameSettings,
+) -> Result<GameSettings, String> {
+    read_back(screen, base, |s, id| s.applied(id).map(str::to_owned))
 }
 
 /// The settings with the player's **pending** edits: for a live preview (the UI scale, the text size) before Apply.
@@ -683,7 +810,120 @@ pub fn applied_settings(screen: &SettingsScreen) -> Result<GameSettings, String>
 /// # Errors
 /// As [`applied_settings`].
 pub fn pending_settings(screen: &SettingsScreen) -> Result<GameSettings, String> {
-    read_back(screen, |s, id| s.pending(id).map(str::to_owned))
+    pending_settings_over(screen, &GameSettings::default())
+}
+
+/// [`pending_settings`] for a screen that may lack rows: a missing row keeps its value from `base`.
+///
+/// # Errors
+/// As [`applied_settings`].
+pub fn pending_settings_over(
+    screen: &SettingsScreen,
+    base: &GameSettings,
+) -> Result<GameSettings, String> {
+    read_back(screen, base, |s, id| s.pending(id).map(str::to_owned))
+}
+
+// ------------------------------------------------------------------------ the options file
+
+/// The rows whose values live in the settings file of `ss2_core::settings::Settings` ([`GameSettings::from_core`]); every other row goes in the options text.
+const CORE_ROWS: [&str; 7] = [
+    "vsync",
+    "master_volume",
+    "music_volume",
+    "sfx_volume",
+    "difficulty",
+    "combo_weapons",
+    "vertical_weapons_list",
+];
+
+/// The smallest and largest window size an options file may ask for, per side, in pixels (a hand-edited file is limited, never trusted).
+const RESOLUTION_LIMITS: (u32, u32) = (320, 16384);
+
+impl GameSettings {
+    /// The values the settings file of `ss2_core::settings::Settings` has no room for (the resolution and exact window mode, the field of view, the graphics
+    /// quality, the voice and interface volumes, the mouse and the accessibility options) as `name = "value"` lines, in the spelling the screen's rows use. The
+    /// app keeps them in a second file beside the settings file; [`GameSettings::with_options_text`] reads them back.
+    pub fn options_text(&self) -> String {
+        let mut out = String::from(
+            "# SS2RS options that settings.toml has no room for. Values are the ones of the options screen.
+",
+        );
+        for (id, text) in values_of(self) {
+            if !CORE_ROWS.contains(&id.as_str()) {
+                out.push_str(&format!(
+                    "{id} = \"{text}\"
+"
+                ));
+            }
+        }
+        out
+    }
+
+    /// These settings with the values of an options text ([`GameSettings::options_text`]) put over them. **Never fails**: a line that is not `name = "value"`, a
+    /// name this build does not know, one of the rows the settings file keeps, and a value its row refuses are all skipped. The window mode of the text is
+    /// taken only when it agrees with the settings file about being fullscreen (so a `fullscreen` edited in the settings file wins, and `exclusive` is
+    /// kept).
+    #[must_use]
+    pub fn with_options_text(self, text: &str) -> GameSettings {
+        let Ok(mut screen) = build_screen(&self, &[], 15.0) else {
+            return self;
+        };
+        let mut mode = None;
+        let mut size = None;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with('#') {
+                continue;
+            }
+            let Some((id, value)) = line.split_once('=') else {
+                continue;
+            };
+            let (id, value) = (id.trim(), value.trim().trim_matches('"'));
+            match id {
+                _ if CORE_ROWS.contains(&id) => {}
+                "window_mode" => mode = WINDOW_MODES.iter().find(|(n, _)| *n == value),
+                "resolution" => {
+                    size = parse_size(value).filter(|&(w, h)| {
+                        [w, h].iter().all(|&side| {
+                            (RESOLUTION_LIMITS.0..=RESOLUTION_LIMITS.1).contains(&side)
+                        })
+                    });
+                }
+                _ if screen.row(id).is_some() => {
+                    // A refused value leaves the row as it was.
+                    let _ = screen.load(id, value);
+                }
+                _ => {}
+            }
+        }
+        let Ok(mut out) = applied_settings_over(&screen, &self) else {
+            return self;
+        };
+        out.video.resolution = size.unwrap_or(self.video.resolution);
+        if let Some((_, m)) = mode
+            && (*m == WindowMode::Windowed) == (self.video.window_mode == WindowMode::Windowed)
+        {
+            out.video.window_mode = *m;
+        }
+        out
+    }
+}
+
+/// Whether an options text ([`GameSettings::options_text`]) has a line for the row `id`.
+pub fn options_text_has_row(text: &str, id: &str) -> bool {
+    text.lines().any(|line| {
+        line.split_once('=')
+            .is_some_and(|(name, _)| name.trim() == id)
+    })
+}
+
+/// Whether an options text has any graphics quality value, that is, the player has chosen a quality before (otherwise the app starts from the tier its adapter
+/// suggests).
+pub fn options_text_has_quality(text: &str) -> bool {
+    QualitySettings::options()
+        .iter()
+        .any(|o| options_text_has_row(text, o.name))
 }
 
 // ------------------------------------------------------------------------ presets

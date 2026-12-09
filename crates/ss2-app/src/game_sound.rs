@@ -694,6 +694,9 @@ pub(crate) struct AppAudio {
     focused: bool,
     suspended: bool,
     volumes: Option<[f32; 3]>,
+    /// The voice and interface volumes of the options screen (the settings file has no room for them), and whether the mixer has them yet.
+    extra: [f32; 2],
+    extra_sent: bool,
 }
 
 impl AppAudio {
@@ -703,6 +706,16 @@ impl AppAudio {
             focused: true,
             suspended: false,
             volumes: None,
+            extra: [1.0, 1.0],
+            extra_sent: false,
+        }
+    }
+
+    /// The voice and interface volumes (0 to 1) the options screen chose; given to the mixer by the next [`Self::sync`].
+    pub(crate) fn set_extra_volumes(&mut self, voice: f32, ui: f32) {
+        if self.extra != [voice, ui] {
+            self.extra = [voice, ui];
+            self.extra_sent = false;
         }
     }
 
@@ -758,6 +771,11 @@ impl AppAudio {
             audio.set_bus_volume(Bus::Music, volumes[1]);
             audio.set_bus_volume(Bus::Sfx, volumes[2]);
             self.volumes = Some(volumes);
+        }
+        if !self.extra_sent {
+            audio.set_bus_volume(Bus::Voice, self.extra[0]);
+            audio.set_bus_volume(Bus::Ui, self.extra[1]);
+            self.extra_sent = true;
         }
         let suspend = !self.focused || !playing;
         if suspend != self.suspended {
