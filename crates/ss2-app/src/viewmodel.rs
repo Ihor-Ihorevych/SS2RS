@@ -61,7 +61,7 @@ use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
 use ss2_world::scene::{AnimationPlayer, PlayMode, SkinnedModelData};
 
-use crate::level_session::{alpha_cutoff, pass_looks, shade_look};
+use crate::level_session::{alpha_cutoff, create_skinned_part_mesh, pass_looks, shade_look};
 use crate::muzzle::{ShotSlot, ViewModelSlots, WeaponShots};
 
 /// The weapon of a level without a chapter (the test room): the Colt, one of the three default
@@ -558,7 +558,7 @@ pub(crate) fn load_hand_viewmodel(
     }
     let mut meshes = Vec::with_capacity(skinned.parts.len());
     for part in &skinned.parts {
-        match renderer.create_skinned_mesh(&part.mesh) {
+        match create_skinned_part_mesh(renderer, part) {
             Ok(h) => meshes.push(h),
             Err(e) => {
                 tracing::warn!(weapon = index, error = %e, "mesh not uploaded");
@@ -648,10 +648,12 @@ pub(crate) fn pose(upload: &WeaponViewModel, time: f32, view: &PlayerView) -> Vi
                 palette: palette.clone(),
                 bounds,
                 lightmap: None,
-                shade: shade_look(material, false, |t| {
+                shade: shade_look(material, part.mask_uvs.is_some(), |t| {
                     upload.textures.get(t as usize).copied()
                 }),
-                passes: pass_looks(material, |t| upload.textures.get(t as usize).copied()),
+                passes: pass_looks(material, part.mask_uvs.is_some(), |t| {
+                    upload.textures.get(t as usize).copied()
+                }),
             }
         })
         .collect();

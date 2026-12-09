@@ -10,7 +10,7 @@ use ss2_physics::controller::WalkConfig;
 use ss2_render::{
     CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile, LayerTexture,
     LayeredBatch, MeshHandle, PassLook, PassLookProgram, RefractionBatch, Renderer, ShadeLook,
-    SkinnedDraw, SkyBatch, TextureHandle, WaterBatch, WorldBatch,
+    SkinnedDraw, SkinnedMeshHandle, SkyBatch, TextureHandle, WaterBatch, WorldBatch,
 };
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{AlphaMode, MaterialData, TextureData};
@@ -20,7 +20,7 @@ use ss2_ui::Color;
 use ss2_vfs::levels::{LevelInfo, discover_levels};
 use ss2_vfs::{SystemEnvironment, Vfs};
 use ss2_world::load::{LoadOptions, load_level};
-use ss2_world::scene::{LevelScene, LoadProgress, PlacementRef};
+use ss2_world::scene::{LevelScene, LoadProgress, ModelPart, PlacementRef, SkinnedPart};
 
 use crate::scenery_render::{SceneryDraws, Tag};
 
@@ -284,13 +284,17 @@ fn drawn_blended(blend: ParticleBlend) -> bool {
 }
 
 /// Whether a part's mesh is to carry its second coordinates for `material`'s shade textures (RFC 0013 amendment 29):
-/// the part has them and the material reads a shade or add texture there.
+/// the part has them and the material reads a shade or add texture there, in its own look or in a shade pass's
+/// (T04-084).
 pub(crate) fn reads_second_uvs(material: &MaterialData, part_has_them: bool) -> bool {
+    use ss2_render_api::scene_data::PassProgram;
+    let reads = |s: &ss2_render_api::scene_data::ShadeMaterial| s.second_uv.contains(&true);
     part_has_them
-        && material
-            .shade
-            .as_ref()
-            .is_some_and(|s| s.second_uv.contains(&true))
+        && (material.shade.as_ref().is_some_and(reads)
+            || material.passes.iter().any(|p| match &p.program {
+                PassProgram::Shade(s) => reads(s),
+                _ => false,
+            }))
 }
 
 /// A shade material's look for the renderer (RFC 0013 amendment 17, T04-067), its textures looked up by `texture`
@@ -339,11 +343,42 @@ pub(crate) fn shade_look(
     })
 }
 
+/// Upload a static model part's mesh, with its second coordinates when `material`'s shade textures read them
+/// ([`reads_second_uvs`]; T04-084: a door's, mover's, item's, held model's or tool's), and say whether it carries
+/// them: [`shade_look`]'s `second_uvs`.
+pub(crate) fn create_part_mesh(
+    renderer: &mut Renderer,
+    part: &ModelPart,
+    material: &MaterialData,
+) -> Result<(MeshHandle, bool), ss2_render::RenderError> {
+    match &part.mask_uvs {
+        Some(uvs) if reads_second_uvs(material, true) => {
+            Ok((renderer.create_layered_mesh(&part.mesh, uvs)?, true))
+        }
+        _ => Ok((renderer.create_mesh(&part.mesh)?, false)),
+    }
+}
+
+/// Upload an animated model part's mesh, with its second coordinates when it has them (the loader gives them to a
+/// part only when its shade material reads a texture there, T04-072): a level's animated placement, a character, a
+/// door or the view model (T04-084). Its draws pass `part.mask_uvs.is_some()` to [`shade_look`].
+pub(crate) fn create_skinned_part_mesh(
+    renderer: &mut Renderer,
+    part: &SkinnedPart,
+) -> Result<SkinnedMeshHandle, ss2_render::RenderError> {
+    match &part.mask_uvs {
+        Some(uvs) => renderer.create_skinned_mesh_with_second_uvs(&part.mesh, uvs),
+        None => renderer.create_skinned_mesh(&part.mesh),
+    }
+}
+
 /// A material's later configs for the renderer (RFC 0013 amendment 26, T04-071), its textures looked up by `texture`:
 /// each drawn over the one before with its own blend type, as the original draws a preset. A texture that is missing
-/// is drawn as the program's stand-in (a shade pass without its base texture is left out).
+/// is drawn as the program's stand-in (a shade pass without its base texture is left out). A shade pass's textures on
+/// the part's second coordinates are kept when the mesh is made with them (`second_uvs`, as [`shade_look`]'s; T04-084).
 pub(crate) fn pass_looks(
     material: &MaterialData,
+    second_uvs: bool,
     texture: impl Fn(u32) -> Option<TextureHandle>,
 ) -> Vec<PassLook> {
     use ss2_render_api::scene_data::{PassProgram, TiledTexture};
@@ -365,8 +400,7 @@ pub(crate) fn pass_looks(
                         passes: Vec::new(),
                         ..MaterialData::FALLBACK
                     };
-                    // A pass is drawn on the mesh's own coordinates only.
-                    let mut look = shade_look(&shade, false, &texture)?;
+                    let mut look = shade_look(&shade, second_uvs, &texture)?;
                     // A pass lands on its first config's pixels, so its blending does not depend on the order.
                     look.blend = s.blend;
                     PassLookProgram::Shade(look)
@@ -660,7 +694,7 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                     instances: placed.iter().map(|s| s.0).collect(),
                     lightmap,
                     shade: shade_look(material, second, |t| textures.get(t as usize).copied()),
-                    passes: pass_looks(material, |t| textures.get(t as usize).copied()),
+                    passes: pass_looks(material, second, |t| textures.get(t as usize).copied()),
                 });
                 batch_tags.push(placed.iter().map(|s| s.1).collect());
             }
@@ -883,17 +917,16 @@ fn prepare_attachments(
             {
                 for part in &held.parts {
                     let material = &scene.materials[part.material as usize];
-                    let mesh = renderer
-                        .create_mesh(&part.mesh)
-                        .map_err(|e| e.to_string())?;
+                    let (mesh, second) =
+                        create_part_mesh(renderer, part, material).map_err(|e| e.to_string())?;
                     report.meshes += 1;
                     parts.push(AttachmentPart {
                         mesh,
                         texture: material.base_texture.map(|t| textures[t as usize]),
                         tint: material.base_color,
                         alpha_cutoff: alpha_cutoff(material),
-                        shade: shade_look(material, false, |t| textures.get(t as usize).copied()),
-                        passes: pass_looks(material, |t| textures.get(t as usize).copied()),
+                        shade: shade_look(material, second, |t| textures.get(t as usize).copied()),
+                        passes: pass_looks(material, second, |t| textures.get(t as usize).copied()),
                     });
                 }
             }
@@ -1052,11 +1085,8 @@ fn upload_skinned(
         let handles = model
             .parts
             .iter()
-            .map(|p| match &p.mask_uvs {
-                // T04-072: with the coordinates its shade textures on a second UV map are read at (the palms').
-                Some(uvs) => renderer.create_skinned_mesh_with_second_uvs(&p.mesh, uvs),
-                None => renderer.create_skinned_mesh(&p.mesh),
-            })
+            // T04-072: with the coordinates its shade textures on a second UV map are read at (the palms').
+            .map(|p| create_skinned_part_mesh(renderer, p))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("animated model {}: {e}", model.name))?;
         meshes.push(handles);
@@ -1085,7 +1115,9 @@ fn upload_skinned(
                 shade: shade_look(material, part.mask_uvs.is_some(), |t| {
                     textures.get(t as usize).copied()
                 }),
-                passes: pass_looks(material, |t| textures.get(t as usize).copied()),
+                passes: pass_looks(material, part.mask_uvs.is_some(), |t| {
+                    textures.get(t as usize).copied()
+                }),
             });
         }
     }
@@ -1697,6 +1729,24 @@ mod tests {
             look.second_uv, [false; 4],
             "a mesh without second coordinates"
         );
+        // T04-084: a material whose shade pass alone reads the second coordinates still has its mesh made with them.
+        use ss2_render_api::scene_data::{MaterialPass, PassProgram};
+        let mut pass_only = material.clone();
+        let mut shade = pass_only.shade.take().unwrap();
+        pass_only.shade = Some(ShadeMaterial {
+            second_uv: [false; 4],
+            ..shade.clone()
+        });
+        assert!(!reads_second_uvs(&pass_only, true));
+        shade.blend = ParticleBlend::Multiply;
+        pass_only.passes.push(MaterialPass {
+            texture: Some(0),
+            alpha: AlphaMode::Opaque,
+            replaces_base: false,
+            program: PassProgram::Shade(shade),
+        });
+        assert!(reads_second_uvs(&pass_only, true));
+        assert!(!reads_second_uvs(&pass_only, false));
     }
 
     fn game() -> GameData {

@@ -957,6 +957,29 @@ net) were drawn as cutouts.
 The new members are additions; every `ShadeMaterial` and `ShadeLook` literal gains `second_uv: [false; 4]`, every
 `SkinnedPart` literal `mask_uvs: None`, and `skinned_parts`' material closure returns the second UV map too.
 
+### Amendment 30: second-map shade textures on every model, and in shade passes (T04-084)
+
+Amendment 29 drew shade textures on a second UV map for the level's own static and animated placements only. The
+loader already gave every model it builds (`load_standalone_model`, a held model, a carried placement) its second
+coordinates, but the app drew the rest without them: the Primitives' body stripes in `1_1_jungle` and
+`1_2_ApproachingVillage` were left out, and so was every second-map texture of a shade config drawn as a pass.
+
+- Every draw path of the app now makes a part's mesh with its second coordinates when its material reads a texture
+  there, and tells `shade_look` so: characters and their held models and tools, the view model, doors, carried
+  placements (movers), items and the level's animated placements' attachments (`level_session::create_part_mesh`,
+  `level_session::create_skinned_part_mesh`).
+- A later shade config drawn as a pass (amendment 26) reads its shade and add textures on the part's second
+  coordinates as the first config does (`ShadeMaterial::second_uv` of `PassProgram::Shade` is now filled); when the
+  config drawn first needs no second UV map, the first one a shade pass needs is taken. The passes after a config
+  drawn by its own program (amendment 27) still read none. `level_session::pass_looks` takes the same `second_uvs`
+  as `shade_look`; the renderer needs no change (a shade pass is drawn by the world shader with the draw's buffers).
+- A texture on a third UV map is still left out: the static world pipeline already uses all 16 vertex attributes
+  wgpu guarantees, so a third set of coordinates needs the second buffer widened (follow-up). In the two levels that
+  is one stain texture, in three of the materials their models are built with.
+
+No boundary type changes; `ModelPart::mask_uvs` and `SkinnedPart::mask_uvs` are now also given for a material whose
+shade pass alone reads the second map.
+
 ## Compatibility and migration
 
 All additions; no existing signature changes. New dependencies: `ss2-render -> ss2-render-api` (already in
