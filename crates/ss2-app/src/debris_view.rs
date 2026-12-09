@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use ss2_core::math::{Mat4, Vec3};
 use ss2_format_mdl::DestructionDebris;
 use ss2_game::combat_fx::CombatFx;
-use ss2_game::debris::{Debris, destruction_of};
+use ss2_game::debris::{Debris, PieceBody, destruction_of, piece_body};
+use ss2_physics::controller::FluidColumn;
 use ss2_physics::query::SpatialQuery;
 use ss2_render::{Renderer, WorldBatch};
 use ss2_vfs::Vfs;
@@ -20,6 +21,8 @@ pub(crate) struct DebrisView {
     debris: Debris,
     /// The debris effects of the models that broke, by path.
     effects: BTreeMap<String, Vec<DestructionDebris>>,
+    /// What each piece model weighs against water (T07-064), by lower-case path.
+    bodies: BTreeMap<String, PieceBody>,
     models: ItemModelCache,
     /// The renderer world the models were uploaded into.
     uploaded_for: Option<u64>,
@@ -51,22 +54,41 @@ impl DebrisView {
                 .or_insert_with(|| {
                     destruction_of(vfs, &at.model).map_or_else(Vec::new, |c| c.debris)
                 });
+            // What the pieces of this model weigh, read once (a model with no mechanism: unknown).
+            for model in effects
+                .iter()
+                .flat_map(|e| e.alternatives.iter().map(|a| a.model.to_ascii_lowercase()))
+            {
+                self.bodies
+                    .entry(model.clone())
+                    .or_insert_with(|| piece_body(vfs, &model).unwrap_or_default());
+            }
+            let bodies = &self.bodies;
+            let body = |model: &str| {
+                bodies
+                    .get(&model.to_ascii_lowercase())
+                    .copied()
+                    .unwrap_or_default()
+            };
             for effect in effects.iter() {
-                self.debris.spawn(effect, at);
+                self.debris.spawn_weighing(effect, at, &body);
             }
         }
     }
 
-    /// Move the pieces `dt` seconds on `world` and give the batches that draw them.
+    /// Move the pieces `dt` seconds on `world` (`water(feet, height)`: the fluid a body is in, T07-064) and give the
+    /// batches that draw them.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw(
         &mut self,
         renderer: &mut Renderer,
         vfs: &dyn Vfs,
         world: &dyn SpatialQuery,
+        water: &dyn Fn(Vec3, f32) -> Option<FluidColumn>,
         gravity: Vec3,
         dt: f32,
     ) -> Vec<WorldBatch> {
-        self.debris.step(world, gravity, dt);
+        self.debris.step_in_water(world, gravity, dt, water);
         let generation = renderer.world_generation();
         if self.uploaded_for != Some(generation) {
             self.models = ItemModelCache::new();

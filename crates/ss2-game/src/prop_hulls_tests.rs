@@ -160,3 +160,26 @@ fn bytes_that_are_no_model_give_no_hull() {
         Err(NoHull::Unreadable)
     );
 }
+
+#[test]
+fn a_hull_has_the_volume_of_its_shape() {
+    let at = |kind| hull(kind, Vec3::ZERO, Quat::IDENTITY).place(Vec3::ZERO, Quat::IDENTITY, 1.0);
+    let cube = at(HullKind::Box {
+        half: Vec3::splat(0.5),
+    });
+    assert!((cube.volume() - 1.0).abs() < 1e-6);
+    let ball = at(HullKind::Sphere { radius: 1.0 });
+    assert!((ball.volume() - 4.18879).abs() < 1e-4);
+    // A capsule with no straight part is a ball.
+    let capsule = at(HullKind::Capsule {
+        half_length: 1.0,
+        radius: 1.0,
+    });
+    assert!((capsule.volume() - ball.volume()).abs() < 1e-4);
+    let can = at(HullKind::Cylinder {
+        half_length: 1.0,
+        radius: 1.0,
+    });
+    assert!((can.volume() - std::f32::consts::TAU).abs() < 1e-4);
+    assert!((volume_of(&[cube, cube]) - 2.0).abs() < 1e-6);
+}

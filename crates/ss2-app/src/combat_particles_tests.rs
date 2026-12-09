@@ -522,3 +522,25 @@ fn a_wading_step_splashes_the_shallow_water_and_a_diver_s_bubbles_rise_at_the_ey
     let centre = b.centre().expect("the bubbles");
     assert!(centre.distance(eye) < 0.5, "{centre}");
 }
+
+#[test]
+fn a_prop_splash_plays_the_props_splash_file_at_the_surface() {
+    let mut b = bench();
+    b.files.insert(
+        "content/serioussam2/effects/props/propsplash.pfx".into(),
+        Some(Arc::new(effect(0, 0.1, 100.0, 0.2))),
+    );
+    let at = Vec3::new(-4.0, 1.0, 7.0);
+    b.frame(
+        vec![CombatFx::PropSplash {
+            point: at,
+            stretch: 1.1,
+        }],
+        Vec::new(),
+        Vec::new(),
+    );
+    b.run(0.05);
+    assert_eq!(b.combat.one_shot_count(), 1);
+    let centre = b.centre().expect("the splash");
+    assert!(centre.distance(at) < 0.5, "{centre}");
+}

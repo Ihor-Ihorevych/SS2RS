@@ -11,7 +11,8 @@
 //! * a **puppet that explodes** as it dies ([`DeathBurst`], `pdp_bExplodes`);
 //! * a **flame** that takes hold of a puppet ([`CombatFx::Ignite`]) and which puppets burn ([`BurningPuppet`]);
 //! * the player's **water** (T07-063): a wading step ([`CombatFx::Wade`]) and a diver's bubbles
-//!   ([`CombatFx::Bubbles`]). A shot that meets water makes no event: the original's rays and flying things go
+//!   ([`CombatFx::Bubbles`]); and a prop's splash as it goes into water ([`CombatFx::PropSplash`], T07-064).
+//!   A shot that meets water makes no event: the original's rays and flying things go
 //!   straight through a water surface (`crate::fluids`, "What touches water").
 
 use std::collections::VecDeque;
@@ -176,6 +177,13 @@ pub enum CombatFx {
         /// Where the leg meets the surface.
         point: Vec3,
         /// How much the effect is stretched: 1 for the player, the puppet's `pfx_fStepEffectStretch`.
+        stretch: f32,
+    },
+    /// A prop touched water (T07-064): its splash effect (`en_pfxSplash`, `propsplash.pfx`) at the surface.
+    PropSplash {
+        /// Where: over the prop, at the height of the surface.
+        point: Vec3,
+        /// How much bigger than the effect's own size: grown with the prop's size.
         stretch: f32,
     },
     /// The diving player breathes out (T07-063): the `UnderWaterBubbles` effect of the player model's particle

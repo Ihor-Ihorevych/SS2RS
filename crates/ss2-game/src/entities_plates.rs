@@ -9,13 +9,14 @@
 //! it, and walking into one does not push it (T09-124). A heavy prop, one on a joint and one with
 //! no mechanism cannot be taken. Puppets weigh nothing on a plate.
 
-use ss2_core::math::{Quat, Vec3};
+use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{ColliderId, SpatialQuery};
 use ss2_sim::EntityId;
 
 use super::{GameplayWorld, player_entity_id};
-use crate::free_body::{FreeBody, solid_filter};
+use crate::fluids::{self, Fluid, PropSplash};
+use crate::free_body::{FreeBody, Wet, solid_filter};
 use crate::hull::Hull;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::player_hull::PLAYER_HULL_RADIUS;
@@ -372,9 +373,21 @@ impl GameplayWorld {
     }
 
     /// Let the props that have been put down or thrown fall (after the moving colliders of this
-    /// tick are in `physics`).
-    pub fn step_props<S: SpatialQuery + ?Sized>(&mut self, physics: &S, dt: f32) {
+    /// tick are in `physics`). A prop in water is lifted by it (T07-064, [`fluids::lift_in`]), and
+    /// each one that touches water for the first time in a quarter of a second throws up a splash:
+    /// those of this tick are returned.
+    pub fn step_props<S: SpatialQuery + ?Sized>(
+        &mut self,
+        physics: &S,
+        dt: f32,
+    ) -> Vec<PropSplash> {
         let gravity = self.gravity;
+        // The water of the level (a few boxes at most; none in most levels).
+        let water: Vec<(Fluid, Mat4)> = self
+            .fluids()
+            .map(|(_, fluid, placement)| (fluid.clone(), placement))
+            .collect();
+        let mut splashes = Vec::new();
         let mut moved = false;
         for prop in self.props.values_mut() {
             let Some(mut body) = prop.loose.filter(|b| b.is_awake() && !prop.carried) else {
@@ -393,17 +406,73 @@ impl GameplayWorld {
             };
             // The ball sits at the bottom of the hulls.
             let centre = Vec3::new(middle.x, (hull.bottom + hull.top) * 0.5, middle.z);
-            let to = body.step(physics, &hull, centre, prop.position, gravity, false, dt);
+            // What the water is round the prop's box with its origin at `origin`.
+            let size = bounds.half_extents() * 2.0;
+            let column = |origin: Vec3| {
+                let low = origin + Vec3::new(middle.x, middle.y - size.y * 0.5, middle.z);
+                fluids::column_over(water.iter().map(|(f, m)| (f, *m)), low, size.y)
+                    .map(|c| (c, c.height_ratio(low.y, size.y), low.y))
+            };
+            let density = crate::prop_hulls::volume_of(prop.hulls());
+            let density = if prop.mass > 0.0 && density > 0.0 {
+                prop.mass / density
+            } else {
+                0.0
+            };
+            let to = if water.is_empty() {
+                body.step(physics, &hull, centre, prop.position, gravity, false, dt)
+            } else {
+                let wet = |origin: Vec3| match column(origin) {
+                    Some((c, ratio, _)) if ratio > 0.0 => Wet {
+                        lift: fluids::lift_in(c.density, ratio, density),
+                        drag: fluids::WATER_DRAG,
+                        quadratic: fluids::quadratic_drag(
+                            c.density,
+                            ratio,
+                            density,
+                            size.min_element().max(0.1),
+                        ),
+                    },
+                    _ => Wet::DRY,
+                };
+                body.step_wet(
+                    physics,
+                    &hull,
+                    centre,
+                    prop.position,
+                    gravity,
+                    false,
+                    dt,
+                    &wet,
+                )
+            };
             let by = to - prop.position;
             prop.loose = Some(body);
             if by.length() > MOVED {
                 prop.shift(by);
                 moved = true;
             }
+            if !water.is_empty() {
+                let touch = column(prop.position).filter(|&(_, ratio, _)| ratio > 0.0);
+                if fluids::splash_due(&mut prop.water_idle, touch.is_some(), dt)
+                    && let Some((_, ratio, low)) = touch
+                {
+                    splashes.push(PropSplash {
+                        point: Vec3::new(
+                            prop.position.x + middle.x,
+                            low + size.y * ratio,
+                            prop.position.z + middle.z,
+                        ),
+                        stretch: fluids::splash_stretch(size.length()),
+                        ratio,
+                    });
+                }
+            }
         }
         if moved {
             self.items_revision += 1;
         }
+        splashes
     }
 
     /// The player, who is where `slot` was last seen, lets go of what it holds when it dies.

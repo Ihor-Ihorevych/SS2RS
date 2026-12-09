@@ -36,6 +36,18 @@ impl FluidColumn {
         (submerged_ratio(top, radius, height) - submerged_ratio(bottom, radius, height))
             .clamp(0.0, 1.0)
     }
+
+    /// The fraction of a body that fills the height from `low` to `low + height` that is inside
+    /// this column of fluid (T07-064: a prop, whose volume is taken as spread evenly over its
+    /// height): 0 out of it, 1 all under it.
+    #[must_use]
+    pub fn height_ratio(&self, low: f32, height: f32) -> f32 {
+        if !(low.is_finite() && height.is_finite()) || height <= 0.0 {
+            return 0.0;
+        }
+        let wet = self.surface.min(low + height) - self.bottom.max(low);
+        (wet / height).clamp(0.0, 1.0)
+    }
 }
 
 /// The fraction of the volume of an upright capsule (radius `radius`, `height` tall, standing on
@@ -101,6 +113,20 @@ mod tests {
         assert_eq!(pool.ratio(1.5, 0.5, 2.2), 0.0);
         // A body under the bottom of the box is not in it.
         assert_eq!(pool.ratio(-9.0, 0.5, 2.2), 0.0);
+    }
+
+    #[test]
+    fn a_column_counts_the_height_of_a_body_under_its_surface() {
+        let pool = FluidColumn {
+            surface: 1.0,
+            bottom: -5.0,
+            density: 1000.0,
+        };
+        assert!((pool.height_ratio(0.0, 4.0) - 0.25).abs() < 1e-6);
+        assert_eq!(pool.height_ratio(-3.0, 2.0), 1.0);
+        assert_eq!(pool.height_ratio(1.5, 1.0), 0.0);
+        assert_eq!(pool.height_ratio(-9.0, 2.0), 0.0);
+        assert_eq!(pool.height_ratio(0.0, 0.0), 0.0);
     }
 
     #[test]
