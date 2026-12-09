@@ -27,6 +27,12 @@ impl Menu {
     /// Replace the contents of `list` with everything to draw for the current screen, back to front. Once `list` has grown to the size of the
     /// largest screen this **allocates nothing** (`docs/UI_BUDGET.md`, tested with a counting allocator).
     pub fn draw_into(&self, list: &mut DrawList) {
+        if self.shows_options_panel()
+            && let Some(panel) = &self.options
+        {
+            panel.draw_into(list);
+            return;
+        }
         list.clear();
         list.texts.push(TextRun {
             pos: Vec2 { x: 960.0, y: 160.0 },

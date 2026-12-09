@@ -23,6 +23,7 @@ use ss2_game::entities::level_id_from_next_level_path;
 use ss2_game::play::{Mode, PlaySession};
 use ss2_game::projectile::ProjectileWorld;
 use ss2_game::rules::GameMode;
+use ss2_game::settings::{GameSettings, applied_settings_over};
 use ss2_game::sniper_zoom::{self, SniperZoom};
 use ss2_game::weapon_data::{AmmoKind, WeaponDataCache};
 use ss2_game::weapon_state::WeaponEvent;
@@ -35,7 +36,7 @@ use ss2_platform::nav::StickNavigator;
 use ss2_platform::window::{PlatformApp, PlatformWindow, WindowConfig};
 use ss2_platform_api::{
     AppControl, AppHandler, Binding, FrameInfo, GamepadAxis, GamepadButton, InputEvent, KeyCode,
-    LifecycleEvent, MouseButton, PlatformEvent, PlatformPaths,
+    LifecycleEvent, MouseButton, PlatformEvent, PlatformPaths, WindowMode,
 };
 use ss2_render::{Renderer, WorldBatch};
 use ss2_render_api::quality::{DynamicResolution, DynamicResolutionConfig, QualitySettings};
@@ -58,6 +59,7 @@ use crate::level_session::{
 };
 use crate::mover_render;
 use crate::muzzle::{Muzzle, ViewModelSlots};
+use crate::options;
 use crate::particles_view::LevelParticles;
 use crate::play::{Levels, Loading, draw_hud};
 use crate::play_input::PlayControls;
@@ -394,9 +396,17 @@ struct App {
     choose_folder: Option<SceneMaker>,
     /// The wizard showing was opened from the menu: quitting it goes back there instead of leaving.
     wizard_from_menu: bool,
-    /// Graphics quality (roadmap T04-020b, T04-020): nothing persists or edits this yet (no settings screen
-    /// is wired into the app — follow-up), so it starts at a tier picked from the adapter in `window_ready`
-    /// (`ss2_render::gpu::DeviceReport::default_quality_tier`) and never changes afterwards.
+    /// Everything the options screen edits, as in force now (T04-052): the settings file's values and the options file's. `state.settings` has the
+    /// settings file's share; the rest is only here.
+    game: GameSettings,
+    /// Where the options file is, beside the settings file; `None` when there is no settings file to sit beside.
+    options_path: Option<PathBuf>,
+    /// The player has chosen a graphics quality before (it is in the options file): otherwise `window_ready` picks the tier from the adapter.
+    quality_chosen: bool,
+    /// The player has chosen a window size before: otherwise the window keeps the size it opened with.
+    resolution_chosen: bool,
+    /// Graphics quality (roadmap T04-020b, T04-020, T04-052): the options file's, or the tier picked from the adapter in `window_ready`
+    /// (`ss2_render::gpu::DeviceReport::default_quality_tier`) when the player has not chosen; changed by the options screen.
     quality: QualitySettings,
     /// Lowers `quality.render_scale` when frames run long, fed one real frame time per frame
     /// (`FrameInfo::delta`) below; rebuilt in `window_ready` once `quality`'s ceiling is known.
@@ -478,7 +488,7 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
         .map(PlatformPaths::settings_file)
         .or_else(Settings::default_path);
     let settings = effective_settings(settings_path.as_deref(), options.overrides)?;
-    let config = WindowConfig {
+    let mut config = WindowConfig {
         fullscreen: settings.fullscreen,
         ..WindowConfig::default()
     };
@@ -491,7 +501,11 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
         options.smoke_frames,
         options.levels,
     );
+    // T04-052: the window starts in the mode the options file has (borderless or exclusive fullscreen, or a window).
+    config.display = app.game.video.display_request();
     app.sound = AppAudio::new(options.audio);
+    app.sound
+        .set_extra_volumes(app.game.audio.voice, app.game.audio.ui);
     app.start_level = options.start_level;
     app.debug_shots = options.debug_shots;
     app.combo_weapons = options.combo_weapons;
@@ -534,6 +548,8 @@ impl App {
                 .map(|dir| dir.join("bindings.toml"))
                 .as_deref(),
         );
+        let options_path = settings_path.as_deref().map(options::options_file);
+        let loaded = options::load(&settings, options_path.as_deref());
         Self {
             state: AppState::new(settings.clone()),
             menu: Menu::new(settings),
@@ -560,13 +576,29 @@ impl App {
             wizard_keys: WizardKeys::new(Box::new(SystemClipboard)),
             choose_folder: None,
             wizard_from_menu: false,
-            quality: QualitySettings::default(),
+            quality: loaded.game.quality.clone(),
+            game: loaded.game,
+            options_path,
+            quality_chosen: loaded.quality_chosen,
+            resolution_chosen: loaded.resolution_chosen,
             dynres: DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
                 .expect("the default dynamic-resolution config and ceiling are valid"),
             pending_carry: None,
             debug_shots: false,
             combo_weapons: false,
         }
+    }
+
+    /// A new dynamic-resolution controller for the ceiling `self.quality` sets (a fresh one starts at the ceiling).
+    fn rebuild_dynamic_resolution(&mut self) {
+        self.dynres = DynamicResolution::new(
+            DynamicResolutionConfig::default(),
+            self.quality.render_scale,
+        )
+        .unwrap_or_else(|_| {
+            DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
+                .expect("the default config and a ceiling of 1.0 are always valid")
+        });
     }
 
     fn control(&self) -> AppControl {
@@ -629,6 +661,8 @@ impl App {
         let mut debug_draw = DebugDraw::new(4096, 0);
         debug_draw.overlays_mut().set(DebugCategory::Gameplay, true);
         let mut session = PlaySession::new(scene, physics);
+        // T04-052: the difficulty the options screen (or the settings file) has; set before the level's spawners read it.
+        session.set_difficulty(self.game.gameplay.difficulty);
         // T09-001: the level's own gameplay entities (player start markers, static models, the
         // world info entity, puppets and item pickups), spawned on load; the procedural test
         // room has no `.wld` bytes, so there is nothing to spawn for it.
@@ -813,38 +847,123 @@ impl App {
                 _ => {}
             },
             Scene::Menu => {
-                for cmd in self.menu.handle(input) {
-                    let effects = self.state.apply(cmd.clone());
-                    match cmd {
-                        MenuCommand::StartGame => {
-                            self.phase = Some(Phase::Picking(self.new_picker()));
-                        }
-                        MenuCommand::Resume => {
-                            if self.phase.is_none() {
-                                self.phase = Some(Phase::Picking(self.new_picker()));
-                            }
-                            if self.is_playing() {
-                                self.capture_cursor(true);
-                            }
-                        }
-                        MenuCommand::QuitToMenu => self.leave_game(),
-                        MenuCommand::ChooseGameFolder => self.choose_game_folder(),
-                        MenuCommand::ContinuePlaying => self.continue_after_game_over(),
-                        MenuCommand::RestartLevel => self.restart_level(),
-                        // T09-192: the options menu's combo weapons row takes effect at once.
-                        MenuCommand::SettingsChanged(_) => {
-                            let combo = combo_option(self.combo_weapons, &self.state.settings);
-                            if let Some(Phase::Playing(playing)) = &mut self.phase
-                                && let Some(weapons) = playing.weapons.as_mut()
-                            {
-                                weapons.set_combo_weapons(combo);
-                            }
-                        }
-                        _ => {}
-                    }
-                    self.run_effects(effects);
-                }
+                let commands = self.menu.handle(input);
+                self.run_menu_commands(commands);
             }
+        }
+    }
+
+    fn run_menu_commands(&mut self, commands: Vec<MenuCommand>) {
+        for cmd in commands {
+            let effects = self.state.apply(cmd.clone());
+            match cmd {
+                MenuCommand::StartGame => {
+                    self.phase = Some(Phase::Picking(self.new_picker()));
+                }
+                MenuCommand::Resume => {
+                    if self.phase.is_none() {
+                        self.phase = Some(Phase::Picking(self.new_picker()));
+                    }
+                    if self.is_playing() {
+                        self.capture_cursor(true);
+                    }
+                }
+                MenuCommand::QuitToMenu => self.leave_game(),
+                MenuCommand::ChooseGameFolder => self.choose_game_folder(),
+                MenuCommand::ContinuePlaying => self.continue_after_game_over(),
+                MenuCommand::RestartLevel => self.restart_level(),
+                MenuCommand::OpenOptions => self.open_options(),
+                MenuCommand::OptionsApplied => {
+                    self.options_applied();
+                    continue;
+                }
+                // The built-in rows (no panel attached): T09-192's combo weapons row takes effect at once.
+                MenuCommand::SettingsChanged(_) => self.settings_in_force(),
+                _ => {}
+            }
+            self.run_effects(effects);
+        }
+    }
+
+    /// The options screen was opened (T04-052): build it from what is in force now and give it to the menu.
+    fn open_options(&mut self) {
+        // The window may have been resized by hand since: show its real size.
+        if self.game.video.window_mode == WindowMode::Windowed
+            && let Some(window) = &self.window
+        {
+            self.game.video.resolution = window.size();
+        }
+        let monitors = self
+            .window
+            .as_ref()
+            .map(PlatformWindow::monitors)
+            .unwrap_or_default();
+        if let Some(panel) = options::panel(&self.game, &options::resolutions(&monitors)) {
+            self.menu.set_options_panel(panel);
+        }
+    }
+
+    /// The applied values of the options screen changed (an edit, Apply, Defaults, a countdown kept or put back): put every difference to work and save.
+    fn options_applied(&mut self) {
+        let Some(screen) = self.menu.options_screen() else {
+            return;
+        };
+        let new = match applied_settings_over(screen, &self.game) {
+            Ok(new) => new,
+            Err(e) => {
+                tracing::warn!("cannot read the options screen: {e}");
+                return;
+            }
+        };
+        if new == self.game {
+            return;
+        }
+        let old = std::mem::replace(&mut self.game, new);
+        // The settings file's share goes through the same state change the built-in rows use.
+        let mut core = self.state.settings.clone();
+        self.game.write_core(&mut core);
+        let mut effects = self.state.apply(MenuCommand::SettingsChanged(core));
+        let (video, new) = (&old.video, &self.game);
+        if (video.window_mode, video.resolution) != (new.video.window_mode, new.video.resolution)
+            && let Some(window) = &self.window
+        {
+            // The window layer takes the mode and the size together.
+            let plan = window.set_display(&new.video.display_request());
+            tracing::info!(mode = ?plan.mode, "display changed");
+        }
+        effects.set_fullscreen = None;
+        if old.quality != self.game.quality {
+            self.quality = self.game.quality.clone();
+            self.rebuild_dynamic_resolution();
+        }
+        if (old.audio.voice, old.audio.ui) != (self.game.audio.voice, self.game.audio.ui) {
+            self.sound
+                .set_extra_volumes(self.game.audio.voice, self.game.audio.ui);
+        }
+        if old.gameplay.difficulty != self.game.gameplay.difficulty
+            && let Some(Phase::Playing(playing)) = &mut self.phase
+        {
+            playing
+                .session
+                .set_difficulty(self.game.gameplay.difficulty);
+        }
+        self.settings_in_force();
+        effects.save_settings = true;
+        if let Some(path) = &self.options_path
+            && let Err(e) = options::save(path, &self.game)
+        {
+            tracing::warn!("could not save the options: {e}");
+        }
+        self.run_effects(effects);
+    }
+
+    /// Whatever the running level takes from the settings file's values: today the combo weapons option (T09-192).
+    fn settings_in_force(&mut self) {
+        let combo = combo_option(self.combo_weapons, &self.state.settings);
+        if let Some(Phase::Playing(playing)) = &mut self.phase
+            && let Some(weapons) = playing.weapons.as_mut()
+        {
+            weapons.set_combo_weapons(combo);
         }
     }
 
@@ -1182,7 +1301,9 @@ impl App {
                 }
             }
             Some(Phase::Playing(playing)) if self.state.scene == Scene::Playing => {
-                let input = self.controls.frame(dt);
+                let mut input = self.controls.frame(dt);
+                // T04-052: the options screen's mouse sensitivity and invert.
+                input.look = options::scaled_look(input.look, &self.game.gameplay);
                 playing.session.update(&input, dt);
                 // T06-024: the ears at the camera, the sound entities' commands, the weapon's delayed sounds.
                 self.sound.frame(
@@ -1447,7 +1568,11 @@ impl App {
                     let (w, h) = w.size();
                     w as f32 / (h.max(1) as f32)
                 });
-                let camera = playing.session.rendered_camera(aspect);
+                let camera = options::with_fov(
+                    playing.session.rendered_camera(aspect),
+                    aspect,
+                    self.game.video.fov,
+                );
                 let aimed = playing
                     .session
                     .vitals()
@@ -2097,7 +2222,11 @@ impl App {
                         w as f32 / (h.max(1) as f32)
                     })
                     .unwrap_or(4.0 / 3.0);
-                let mut camera = playing.session.rendered_camera(aspect);
+                let mut camera = options::with_fov(
+                    playing.session.rendered_camera(aspect),
+                    aspect,
+                    self.game.video.fov,
+                );
                 // T09-107: while a cutscene camera plays its shot is the view, with the letterbox
                 // and the fade over it; the HUD and the weapon in hand are not drawn.
                 let window = self.window.as_ref().map_or((1280.0, 720.0), |w| {
@@ -2337,6 +2466,11 @@ impl AppHandler for App {
         }
         let dt = frame.delta.as_secs_f32();
         self.clock += frame.delta;
+        // T04-052: a changed window mode or resolution the player has not kept is put back when its time is up.
+        let commands = self.menu.tick(self.clock.as_secs_f32());
+        if !commands.is_empty() {
+            self.run_menu_commands(commands);
+        }
         // T04-020b: feed this frame's real wall-clock time (not a fixed-step or simulation time) into the
         // dynamic-resolution controller and apply whatever render scale it (or the quality setting, when
         // dynamic resolution is off) decides on, before `self.redraw()` below draws this frame.
@@ -2379,18 +2513,13 @@ impl PlatformApp for App {
             .map_err(|e| format!("cannot start the renderer: {e}"))?;
             let mut renderer = renderer;
             renderer.set_sky_fog(self.state.settings.sky_fog);
-            // T04-020b: with no settings screen wired in yet to say otherwise, start from the tier the
-            // adapter suggests (software or a weak device gets Low, an integrated GPU Medium, a discrete
-            // one High) and feed it into the render scale and the dynamic-resolution ceiling right away.
-            self.quality = QualitySettings::preset(renderer.report().default_quality_tier());
-            self.dynres = DynamicResolution::new(
-                DynamicResolutionConfig::default(),
-                self.quality.render_scale,
-            )
-            .unwrap_or_else(|_| {
-                DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
-                    .expect("the default config and a ceiling of 1.0 are always valid")
-            });
+            // T04-020b: a player who has not chosen a quality starts from the tier the adapter suggests (software
+            // or a weak device gets Low, an integrated GPU Medium, a discrete one High); a saved choice (T04-052) is kept.
+            if !self.quality_chosen {
+                self.quality = QualitySettings::preset(renderer.report().default_quality_tier());
+                self.game.quality = self.quality.clone();
+            }
+            self.rebuild_dynamic_resolution();
             renderer.set_render_scale(if self.quality.dynamic_resolution {
                 self.dynres.scale()
             } else {
@@ -2399,6 +2528,16 @@ impl PlatformApp for App {
             self.renderer = Some(renderer);
         }
         self.window = Some(window.clone());
+        // T04-052: a saved window size is asked for once the window exists (the mode was part of creating it); without one the screen shows the size the
+        // window opened with.
+        let video = &mut self.game.video;
+        if video.window_mode == WindowMode::Windowed {
+            if !self.resolution_chosen {
+                video.resolution = window.size();
+            } else if window.size() != video.resolution {
+                window.set_display(&video.display_request());
+            }
+        }
         if self.is_playing() {
             self.capture_cursor(true);
         }
@@ -2417,6 +2556,10 @@ impl PlatformApp for App {
 #[cfg(test)]
 #[path = "app_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "options_app_tests.rs"]
+mod options_tests;
 
 #[cfg(test)]
 #[path = "app_sound_tests.rs"]
