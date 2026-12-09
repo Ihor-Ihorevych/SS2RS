@@ -1037,7 +1037,7 @@ fn the_air_bar_is_drawn_while_there_is_one_and_turns_red_as_it_empties() {
     assert!(red[0] > 0.9 && red[1] < 0.1, "{red:?}");
 }
 
-// ---- the vehicle element (T09-227) -----------------------------------------------------------------------
+// ---- the vehicle element (T09-228) -----------------------------------------------------------------------
 
 /// While the player rides, the vehicle element shows the ride's picture in the right bottom corner and one bar of
 /// its health growing leftwards from it; his health and armour are gone.

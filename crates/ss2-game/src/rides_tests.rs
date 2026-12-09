@@ -90,7 +90,7 @@ fn the_dinosaurs_walk_and_the_turret_shoots_as_their_files_say() {
     assert_eq!((gun.blasts.len(), gun.passes.len()), (2, 1));
     assert_eq!(gun.passes[0].animation, "Fire");
     assert!(gun.blasts.iter().all(|b| b.bullets.is_some()));
-    // T09-227: its 0.37 s `Fire` clip, scaled to the 0.2 s period, fires both barrels each pass
+    // T09-228: its 0.37 s `Fire` clip, scaled to the 0.2 s period, fires both barrels each pass
     // (`Blast01` at the start, `Blast02` at 0.167 s of the clip): ten bullets a second.
     let pass = &gun.passes[0];
     assert!((pass.period - 0.2).abs() < 1e-6);
@@ -124,7 +124,7 @@ fn turret_gun(events: Vec<RideShot>) -> RideGun {
     }
 }
 
-/// T09-227: held down, the fire button starts a shot each period and each shot fires every
+/// T09-228: held down, the fire button starts a shot each period and each shot fires every
 /// blast its clip names, at its time: the turret's two barrels, ten bullets a second.
 #[test]
 fn a_held_fire_button_fires_every_blast_of_each_pass() {

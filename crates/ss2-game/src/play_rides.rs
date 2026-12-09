@@ -594,7 +594,8 @@ impl PlaySession {
         let dealer = match damage.dealer {
             Dealer::Puppet(id) if id == PLAYER_TARGET => return true,
             Dealer::Puppet(id) => id,
-            Dealer::World => PLAYER_TARGET,
+            // Nobody dealt it: no side rule stops it (T09-227).
+            Dealer::World => crate::projectile::NO_DEALER,
         };
         let destroyed = self.gameplay.damage_ride(
             ride,

@@ -41,7 +41,7 @@ fn the_view_key_puts_the_camera_four_metres_behind_and_back() {
     let feet = s.feet();
     let camera = s.rendered_camera(4.0 / 3.0).position;
     assert!((camera.z - (feet.z + 4.0)).abs() < 0.05, "{feet} {camera}");
-    // T09-227: 1.424 m over his eyes (`GetViewOrigin`), not his feet.
+    // T09-228: 1.424 m over his eyes (`GetViewOrigin`), not his feet.
     assert!((camera.y - (eye.y + 1.424)).abs() < 0.05, "{eye} {camera}");
     toggle(&mut s);
     assert!(!s.renders_in_third_person());
