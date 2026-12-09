@@ -227,11 +227,7 @@ type Visit<'a> = dyn FnMut(&Placement, i64, [f32; 3], u64) + 'a;
 /// (`whole` false: the body the puppet collides with), or every part's (`whole` true: what a shot
 /// can meet), each with the [`part_id`] of its part's name. `None` when the file has no
 /// readable template.
-fn walk_default_template(
-    bytes: &[u8],
-    whole: bool,
-    visit: &mut Visit<'_>,
-) -> Option<()> {
+fn walk_default_template(bytes: &[u8], whole: bool, visit: &mut Visit<'_>) -> Option<()> {
     with_default_template(bytes, |decoded, template, named| {
         let root = template.values.get(2)?.as_struct()?;
         let walk = Walk {
