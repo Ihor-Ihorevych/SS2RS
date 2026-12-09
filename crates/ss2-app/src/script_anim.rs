@@ -301,32 +301,56 @@ fn state_pose(
 ) -> Vec<BoneTransform> {
     let mut pose = base_pose(model, base, now);
     for clip in &state.clips {
-        let anim = &model.animations[clip.anim];
         let elapsed = clip.elapsed(now);
         let weight = clip_weight(clip.end, elapsed, clip.last_key, state.fade);
-        if weight <= 0.0 {
-            continue;
-        }
-        let local = match clip.end {
-            ClipEnd::Loop => anim.local_pose(&model.skeleton, elapsed),
-            _ => anim.local_pose_once(&model.skeleton, elapsed),
-        };
-        for track in &anim.tracks {
-            let (Some(under), Some(over)) = (
-                pose.get_mut(track.bone as usize),
-                local.get(track.bone as usize),
-            ) else {
-                continue;
-            };
-            if !track.translations.is_empty() {
-                under.translation = under.translation.lerp(over.translation, weight);
-            }
-            if !track.rotations.is_empty() {
-                under.rotation = under.rotation.slerp(over.rotation, weight).normalize();
-            }
-        }
+        lay_over(
+            &mut pose,
+            model,
+            clip.anim,
+            elapsed,
+            clip.end == ClipEnd::Loop,
+            weight,
+        );
     }
     pose
+}
+
+/// Lay animation `anim` of `model`, `time` seconds in (looped or held at its end), over `pose`
+/// by `weight` (0 to 1), bone by bone, only for the bones it has keys for (module docs). Also the
+/// layers of the player's body in the third person (`crate::puppet_render::PlayerBody`).
+pub(crate) fn lay_over(
+    pose: &mut [BoneTransform],
+    model: &SkinnedModelData,
+    anim: usize,
+    time: f32,
+    looping: bool,
+    weight: f32,
+) {
+    let Some(anim) = model.animations.get(anim) else {
+        return;
+    };
+    if weight <= 0.0 {
+        return;
+    }
+    let local = if looping {
+        anim.local_pose(&model.skeleton, time)
+    } else {
+        anim.local_pose_once(&model.skeleton, time)
+    };
+    for track in &anim.tracks {
+        let (Some(under), Some(over)) = (
+            pose.get_mut(track.bone as usize),
+            local.get(track.bone as usize),
+        ) else {
+            continue;
+        };
+        if !track.translations.is_empty() {
+            under.translation = under.translation.lerp(over.translation, weight);
+        }
+        if !track.rotations.is_empty() {
+            under.rotation = under.rotation.slerp(over.rotation, weight).normalize();
+        }
+    }
 }
 
 /// `pose` moved towards `other` by `factor`, every bone.

@@ -9,11 +9,18 @@
 //! The clock is kept here, in seconds of the clip, so a rebuild of the renderer's draws does not
 //! restart a walk and the frame rate does not change it.
 //!
-//! **Not done:** the upper-body override list, and the tool tags (only two walks of the
-//! neanderthal ask for one, so no tool is named to the chooser by the caller).
+//! The **upper-body override** ([`choose_body`], the scheme's second list) is laid over the arms
+//! and the chest of whatever the legs play when the "all" record allows it and does not already
+//! fit the held tools and the character's state exactly (the player's body in the third person,
+//! T09-223, draws it).
+//!
+//! **Not done:** the puppets' own draw leaves the override out, and their callers name no tool to
+//! the chooser (only two walks of the neanderthal ask for one).
 
 use ss2_core::math::Vec3;
-use ss2_format_mat::{MOVING_ANY, MovingAnimation, MovingAnimationScheme, PoseTransition};
+use ss2_format_mat::{
+    BodyOverride, MOVING_ANY, MovingAnimation, MovingAnimationScheme, PoseTransition,
+};
 
 use crate::facing::{heading_of, wrap};
 use crate::model_clips::{ModelClips, pick};
@@ -147,6 +154,53 @@ pub fn choose<'a>(
         }
     }
     best.map(|(_, r)| r)
+}
+
+/// The most tools the chooser looks at (the selector holds four).
+const MAX_TOOLS: usize = 4;
+
+/// The upper-body override laid over `all`, the "all" record [`choose`] gave for `wanted`, or
+/// `None`.
+///
+/// None is looked for when the record forbids it (`ama_bDisableBodyOverride`) or when it already
+/// fits exactly: every held tool named (a tool score of three a tool) and readiness, shield and
+/// emotion equal to the selector's, not by a wildcard. Otherwise the best record of the second
+/// lists of the chain, by tool score first (a record that asks for a tool not held still competes
+/// with -1), then pose, readiness, shield and emotion; the first one of equals. It is taken only
+/// when it asks for no missing tool and none of its four selectors mismatches.
+#[must_use]
+pub fn choose_body<'a>(
+    chain: &'a [MovingAnimationScheme],
+    wanted: &Selector,
+    all: &MovingAnimation,
+) -> Option<&'a BodyOverride> {
+    if all.no_body {
+        return None;
+    }
+    let held = &wanted.tools[..wanted.tools.len().min(MAX_TOOLS)];
+    let full = 3 * held.len() as u32;
+    if tool_score(&all.tools, held) == Some(full)
+        && all.readiness == wanted.readiness
+        && all.shield == wanted.shield
+        && all.emotion == wanted.emotion
+    {
+        return None;
+    }
+    let mut best: Option<((i64, [u32; 4]), &BodyOverride)> = None;
+    for record in chain.iter().flat_map(|s| &s.bodies) {
+        let tools = tool_score(&record.tools, held).map_or(-1, i64::from);
+        let levels = [
+            level(record.pose, wanted.pose, MOVING_ANY),
+            level(record.readiness, wanted.readiness, MOVING_ANY),
+            level(record.shield, wanted.shield, ANY_SHIELD),
+            level(record.emotion, wanted.emotion, MOVING_ANY),
+        ];
+        if best.is_none_or(|(k, _)| (tools, levels) > k) {
+            best = Some(((tools, levels), record));
+        }
+    }
+    best.filter(|((tools, levels), _)| *tools >= 0 && !levels.contains(&0))
+        .map(|(_, r)| r)
 }
 
 /// The transition from `wanted.pose` into pose `to`: only records whose every selector fits; the

@@ -18,6 +18,7 @@ fn record(id: &str, nominal: f32, direction: i32, speed: i32) -> MovingAnimation
         readiness: ANY,
         shield: -1,
         emotion: ANY,
+        no_body: false,
     }
 }
 
@@ -33,6 +34,7 @@ fn biped() -> Vec<MovingAnimationScheme> {
             record("TurnLeft", -1.0, direction::TURN_LEFT, speed::IDLE),
             record("Walk", 2.017, ANY, speed::SLOW),
         ],
+        bodies: Vec::new(),
         transitions: Vec::new(),
         base: SchemeRef::None,
     }]
@@ -215,4 +217,63 @@ fn a_dead_puppet_takes_the_fall_of_its_direction() {
     );
     let sideways = selector(direction::LEFT, speed::FAST);
     assert_eq!(death_clip(&clips, &sideways, 7), None);
+}
+
+fn arms(id: &str, tools: &[&str], pose: i32, readiness: i32) -> ss2_format_mat::BodyOverride {
+    ss2_format_mat::BodyOverride {
+        animation: id.into(),
+        tools: tools.iter().map(|t| (*t).to_string()).collect(),
+        pose,
+        readiness,
+        shield: -1,
+        emotion: ANY,
+    }
+}
+
+fn holding(tools: &[&str], readiness: i32) -> Selector {
+    Selector {
+        pose: pose::STAND,
+        direction: direction::NOT_MOVING,
+        speed: speed::IDLE,
+        readiness,
+        shield: -1,
+        emotion: 0,
+        tools: tools.iter().map(|t| (*t).to_string()).collect(),
+    }
+}
+
+#[test]
+fn the_body_override_takes_the_best_tool_fit_and_never_a_missing_tool() {
+    let mut chain = biped();
+    chain[0].bodies = vec![
+        arms("Body_Gun", &["Gun"], ANY, ANY),
+        arms("Body_Any", &["<Any>"], ANY, ANY),
+        arms("Body_Swim", &["Gun"], pose::SWIM, ANY),
+    ];
+    let idle = &chain[0].animations[1];
+    let wanted = holding(&["Gun"], 1);
+    let best = choose_body(&chain, &wanted, idle).map(|b| b.animation.as_str());
+    assert_eq!(best, Some("Body_Gun"));
+    // Another tool: only `<Any>` fits.
+    let other = holding(&["Club"], 1);
+    let best = choose_body(&chain, &other, idle).map(|b| b.animation.as_str());
+    assert_eq!(best, Some("Body_Any"));
+    // Nothing held: every record asks for a tool, none is taken.
+    assert_eq!(choose_body(&chain, &holding(&[], 1), idle), None);
+}
+
+#[test]
+fn an_exact_or_forbidding_all_record_takes_no_override() {
+    let mut chain = biped();
+    chain[0].bodies = vec![arms("Body_Gun", &["Gun"], ANY, ANY)];
+    let mut run = chain[0].animations[2].clone();
+    run.tools = vec!["Gun".into()];
+    run.readiness = 1;
+    run.emotion = 0;
+    // Every tool named, readiness, shield and emotion equal: the record fits exactly.
+    assert_eq!(choose_body(&chain, &holding(&["Gun"], 1), &run), None);
+    // Readiness differs: the override is looked for.
+    assert!(choose_body(&chain, &holding(&["Gun"], 0), &run).is_some());
+    run.no_body = true;
+    assert_eq!(choose_body(&chain, &holding(&["Gun"], 0), &run), None);
 }
