@@ -238,6 +238,10 @@ pub struct MaterialData {
     /// [`MaterialPass::replaces_base`], the material's first config is that pass, drawn in place of the fields above
     /// (RFC 0013 amendment 27, T04-082).
     pub passes: Vec<MaterialPass>,
+    /// The material renames away the lightmap its placement hands down (RFC 0013 amendment 28, T04-079): a part drawn
+    /// with it is drawn without the placement's lightmap, lit as a part of an unlit placement (or full bright when
+    /// [`ShadeMaterial::full_bright`]). `false` for every material outside a lit placement's material list.
+    pub drops_lightmap: bool,
 }
 
 /// One config of a material drawn as its own pass over the ones before it (RFC 0013 amendment 26, T04-071), on the
@@ -495,6 +499,7 @@ impl MaterialData {
         shade: None,
         refraction: None,
         passes: Vec::new(),
+        drops_lightmap: false,
     };
 
     /// Check that colours and the cutoff are finite and in range.

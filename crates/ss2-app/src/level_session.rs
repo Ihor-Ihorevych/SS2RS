@@ -240,6 +240,17 @@ pub(crate) struct WorldUpload {
     pub(crate) scenery: crate::scenery_render::SceneryDraws,
 }
 
+/// The lightmap a part of a lit placement is drawn with: the placement's `lightmap`, unless the part has no
+/// `lightmap_uvs` (its model has none: it is lit like a model without one) or its material renames the lightmap away (T04-079,
+/// RFC 0013 amendment 28: the original draws it without, lit as an unlit placement's part or full bright).
+pub(crate) fn part_lightmap<T>(
+    lightmap: Option<T>,
+    lightmap_uvs: bool,
+    material: &MaterialData,
+) -> Option<T> {
+    lightmap.filter(|_| lightmap_uvs && !material.drops_lightmap)
+}
+
 /// How a material's alpha is drawn: blending is drawn as a cutout until the renderer sorts transparent surfaces,
 /// but a plain faint pane (the loader's stand-in for glass) as screen-door transparency, which a cutout would drop
 /// altogether.
@@ -525,8 +536,6 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
             continue;
         }
         for (p, part) in model.parts.iter().enumerate() {
-            // A part without lightmap UVs cannot use a lightmap: it is lit like a model without one.
-            let lightmap_uvs = part.mesh.lightmap_uvs.is_some();
             // What this part is drawn with: one group per material list of the placements without a lightmap, one per
             // lightmapped placement (RFC 0013 amendment 2), each with the part's material for that list (T04-077).
             let mut groups: Vec<(u32, Vec<Placed>, Option<TextureHandle>)> = shared
@@ -540,10 +549,15 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                 })
                 .collect();
             groups.extend(lit.iter().map(|&(matrix, lightmap, tag, set)| {
+                let material = scene.part_material(set, p, part.material);
                 (
-                    scene.part_material(set, p, part.material),
+                    material,
                     vec![(matrix, tag)],
-                    lightmap_uvs.then_some(lightmap),
+                    part_lightmap(
+                        Some(lightmap),
+                        part.mesh.lightmap_uvs.is_some(),
+                        &scene.materials[material as usize],
+                    ),
                 )
             }));
             // The part's meshes, made once for every group that needs one: plain, with the mask coordinates.
@@ -1024,13 +1038,7 @@ fn upload_skinned(
             // T04-077: with the materials this placement's own values make.
             let material =
                 &scene.materials[scene.part_material(inst.materials, p, part.material) as usize];
-            // A part without lightmap UVs cannot use a lightmap: it is lit like a model without one.
-            let lightmap = part
-                .mesh
-                .lightmap_uvs
-                .is_some()
-                .then_some(lightmap)
-                .flatten();
+            let lightmap = part_lightmap(lightmap, part.mesh.lightmap_uvs.is_some(), material);
             draws.push(SkinnedDraw {
                 mesh: *mesh,
                 texture: material.base_texture.map(|t| textures[t as usize]),
@@ -1576,6 +1584,19 @@ mod tests {
 
     /// The glass stand-in is see-through, not a cutout that drops it altogether.
     #[test]
+    fn a_material_that_renames_the_lightmap_away_is_drawn_without_it() {
+        let plain = MaterialData::FALLBACK;
+        let dropping = MaterialData {
+            drops_lightmap: true,
+            ..MaterialData::FALLBACK
+        };
+        assert_eq!(part_lightmap(Some(7), true, &plain), Some(7));
+        assert_eq!(part_lightmap(Some(7), false, &plain), None);
+        assert_eq!(part_lightmap(Some(7), true, &dropping), None);
+        assert_eq!(part_lightmap(None::<u32>, true, &plain), None);
+    }
+
+    #[test]
     fn a_faint_pane_is_dithered_and_other_blending_cut_out() {
         let pane = MaterialData {
             base_color: [0.75, 0.85, 0.9, 0.25],
@@ -1587,6 +1608,7 @@ mod tests {
             shade: None,
             refraction: None,
             passes: Vec::new(),
+            drops_lightmap: false,
         };
         assert_eq!(alpha_cutoff(&pane), Some(-1.0));
         let textured = MaterialData {

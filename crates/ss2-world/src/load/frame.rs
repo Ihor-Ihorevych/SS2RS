@@ -20,7 +20,8 @@
 //! the file leaves out still runs), everything else is dropped. A UV map is never overwritten (the
 //! mesh's coordinates were chosen by the stored one), nor is an argument by a texture stored in the world or a
 //! missing texture where the look needs one. An oven modifier's lightmap is drawn on its own (module docs,
-//! "Lightmaps"): it takes its place in the frame but never overwrites an argument.
+//! "Lightmaps"): it takes its place in the frame but never overwrites an argument. A config whose own modifier renames
+//! it away is drawn without it ([`drops_lightmap`], T04-079).
 
 use ss2_format_mtr::{Modifier, Param, ShaderConfig, TextureRef};
 
@@ -78,9 +79,18 @@ impl Frame {
         frame
     }
 
-    /// Whether it holds a value an argument could read (an oven alone hands down only the lightmap, drawn apart).
-    pub(super) fn hands_down_anything(&self) -> bool {
-        self.entries.iter().any(|(_, _, m)| m.class != OVEN)
+    /// Whether it holds nothing at all: a placement without a modifier list draws its model's own materials.
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The name the lightmap goes by in the frame: the first oven modifier's entry, under its target or the name a
+    /// material renamed it to (T04-079).
+    fn lightmap_name(&self) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|(_, _, m)| m.class == OVEN)
+            .map(|(name, _, _)| name.as_str())
     }
 
     fn push(&mut self, m: &Modifier) {
@@ -303,6 +313,28 @@ pub(super) fn effective(config: &ShaderConfig, outer: &Frame) -> ShaderConfig {
     out
 }
 
+/// Whether `config`, read in `outer`, renames away the lightmap an oven modifier in `outer` hands down (T04-079). The
+/// oven pushes the lightmap under a name (`3 texture`, `LightMap`, ...); a config's own modifier with that name as its
+/// source renames it. Renamed to one of the config's arguments (`LightMap` to `3 texture`) it is still read; renamed
+/// to any other name (`Ignore Texture`, `Null`, `3 texture` to `LightMap`) no argument finds it, and the original draws
+/// that config without the lightmap. A lightmap left under the oven's name is drawn as before. `false` when `outer`
+/// holds no lightmap.
+pub(super) fn drops_lightmap(config: &ShaderConfig, outer: &Frame) -> bool {
+    let Some(before) = outer.lightmap_name() else {
+        return false;
+    };
+    let mut frame = outer.clone();
+    for m in &config.modifiers {
+        frame.push(m);
+    }
+    match frame.lightmap_name() {
+        Some(after) if after != before => !arguments(&config.args_class)
+            .iter()
+            .any(|(_, name)| name == after),
+        _ => false,
+    }
+}
+
 /// `m` as the one modifier on the argument `name`.
 fn renamed(m: &Modifier, name: String) -> Modifier {
     Modifier {
@@ -447,20 +479,29 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_lightmap_renamed_away_hands_nothing_else_down() {
-        let oven = Modifier {
+    fn oven(target: &str) -> Modifier {
+        Modifier {
             class: OVEN.into(),
-            target: "3 texture".into(),
+            target: target.into(),
             source: String::new(),
             period: None,
             gradient: Vec::new(),
             graph: None,
             value: None,
-        };
-        assert!(!Frame::of(std::slice::from_ref(&oven)).hands_down_anything());
+        }
+    }
+
+    #[test]
+    fn a_lightmap_changes_no_argument() {
+        let oven = oven("3 texture");
+        assert!(!Frame::of(std::slice::from_ref(&oven)).is_empty());
+        assert!(Frame::of(&[]).is_empty());
+        let config = leaves(Vec::new());
+        assert_eq!(
+            effective(&config, &Frame::of(std::slice::from_ref(&oven))),
+            config
+        );
         let frame = Frame::of(&[oven, constant("", "col1", Param::Color(0xFF41_4141))]);
-        assert!(frame.hands_down_anything());
         // A terrain layer's colour handed down under `col1`.
         let terrain = ShaderConfig {
             shader: ShaderClass::Terrain,
@@ -477,6 +518,62 @@ mod tests {
         assert_eq!(
             effective(&terrain, &Frame::default()).param(16),
             Some(&Param::Color(0xFF7F_7F7F))
+        );
+    }
+
+    #[test]
+    fn a_material_that_renames_the_lightmap_away_is_drawn_without_it() {
+        // A lamp's glowing part: `3 texture` -> `Ignore Texture`, whatever its constant holds.
+        let ignore = leaves(vec![constant(
+            "3 texture",
+            "Ignore Texture",
+            Param::Texture(TextureRef::None),
+        )]);
+        let lit = Frame::of(&[
+            constant("", "full bright", Param::Bool(true)),
+            oven("3 texture"),
+        ]);
+        assert!(drops_lightmap(&ignore, &lit));
+        // Without a lightmap in the frame there is nothing to drop; a plain material keeps it.
+        assert!(!drops_lightmap(&ignore, &Frame::default()));
+        assert!(!drops_lightmap(&leaves(Vec::new()), &lit));
+        // A rename of another name leaves the lightmap where the oven put it.
+        let other = leaves(vec![constant(
+            "2 texture",
+            "Null",
+            Param::Texture(TextureRef::None),
+        )]);
+        assert!(!drops_lightmap(&other, &lit));
+        assert!(drops_lightmap(&other, &Frame::of(&[oven("2 texture")])));
+        // Names match without regard to case; only a value of the lightmap's kind is renamed.
+        let upper = leaves(vec![constant(
+            "3 Texture",
+            "Null",
+            Param::Texture(TextureRef::None),
+        )]);
+        assert!(drops_lightmap(&upper, &lit));
+        let colour = leaves(vec![constant("3 texture", "Null", Param::Color(0))]);
+        assert!(!drops_lightmap(&colour, &lit));
+        // A lightmap handed down under another name and renamed to the argument that reads it still reaches it; the
+        // same material under an oven that already uses that name keeps it too.
+        let takes = leaves(vec![constant(
+            "LightMap",
+            "3 texture",
+            Param::Texture(TextureRef::None),
+        )]);
+        assert!(!drops_lightmap(&takes, &Frame::of(&[oven("LightMap")])));
+        assert!(!drops_lightmap(&takes, &lit));
+        // The other way round, the shade argument no longer finds it.
+        let swapped = leaves(vec![constant(
+            "3 texture",
+            "LightMap",
+            Param::Texture(TextureRef::None),
+        )]);
+        assert!(drops_lightmap(&swapped, &lit));
+        // The rest of the frame is read as before.
+        assert_eq!(
+            effective(&ignore, &lit).common_param(8),
+            Some(&Param::Bool(true))
         );
     }
 }

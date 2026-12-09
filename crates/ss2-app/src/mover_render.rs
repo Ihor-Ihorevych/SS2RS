@@ -30,7 +30,7 @@ use ss2_render_api::scene_data::MeshData;
 use ss2_render_api::skinning::{SkinnedMeshData, SkinnedVertex};
 use ss2_world::scene::{AnimationPlayer, LevelScene};
 
-use crate::level_session::{alpha_cutoff, pass_looks, shade_look};
+use crate::level_session::{alpha_cutoff, part_lightmap, pass_looks, shade_look};
 
 /// A static mesh as a skinned one with a single bone every vertex follows fully (module docs).
 pub(crate) fn one_bone(mesh: &MeshData) -> SkinnedMeshData {
@@ -142,13 +142,7 @@ pub(crate) fn build(
                     .mesh
                     .bounds()
                     .unwrap_or_else(|| Aabb::new(Default::default(), Default::default())),
-                // A part without lightmap UVs cannot use a lightmap: it is drawn by the flat light.
-                lightmap: part
-                    .mesh
-                    .lightmap_uvs
-                    .is_some()
-                    .then_some(lightmap)
-                    .flatten(),
+                lightmap: part_lightmap(lightmap, part.mesh.lightmap_uvs.is_some(), material),
                 shade: shade_look(material, |t| textures.get(t as usize).copied()),
                 passes: pass_looks(material, |t| textures.get(t as usize).copied()),
             });
@@ -194,12 +188,7 @@ pub(crate) fn build(
                 transform: inst.transform.matrix(),
                 palette: palette.clone(),
                 bounds,
-                lightmap: part
-                    .mesh
-                    .lightmap_uvs
-                    .is_some()
-                    .then_some(lightmap)
-                    .flatten(),
+                lightmap: part_lightmap(lightmap, part.mesh.lightmap_uvs.is_some(), material),
                 shade: shade_look(material, |t| textures.get(t as usize).copied()),
                 passes: pass_looks(material, |t| textures.get(t as usize).copied()),
             });
