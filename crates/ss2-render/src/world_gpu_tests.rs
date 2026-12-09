@@ -1511,8 +1511,8 @@ fn render_scale_golden_images_are_unchanged_at_scale_1_0() {
 
 /// A refracting surface (RFC 0013 amendment 25, T04-078) shows the picture behind it moved by its bump map: with a
 /// mid-grey colour and no mask it passes the picture through unchanged, and a bump map that points along +x moves it
-/// right by a tenth of the ripple, times the square of the angle term (per vertex, as the game's program) and the
-/// share of the screen the surface covers. Behind it the left half is red and the right half green, so a point just
+/// right in crop units by a tenth of the ripple times the square of the angle term (per vertex, as the game's
+/// program). Behind it the left half is red and the right half green, so a point just
 /// left of the middle shows green once moved.
 #[test]
 fn a_refracting_surface_shows_the_picture_behind_moved_by_its_bump_map() {
@@ -1589,5 +1589,94 @@ fn a_refracting_surface_shows_the_picture_behind_moved_by_its_bump_map() {
         close(px(&img, 10, 64), [255, 0, 0, 255], 3),
         "{:?}",
         px(&img, 10, 64)
+    );
+
+    // Move the pane off-center. Its right edge projects to x=123, with a blue stripe from x=125 onward.
+    // The ripple carries x=118 past that edge, where it should still see the last green texel of the crop.
+    r.set_world(vec![
+        half(3.3 - 10.0, GREEN),
+        half(3.3 + 10.0, [0.0, 0.0, 1.0, 1.0]),
+    ])
+    .unwrap();
+    let mut pane = refraction(2.0);
+    pane.instances = vec![Mat4::from_translation(Vec3::new(0.6, 0.0, -3.0))];
+    r.set_refraction(vec![pane.clone()]).unwrap();
+    let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    assert!(close(px(&img, 126, 64), [0, 0, 255, 255], 3));
+    assert!(
+        close(px(&img, 118, 64), [0, 255, 0, 255], 3),
+        "the displaced sample saw past the crop: {:?}",
+        px(&img, 118, 64)
+    );
+
+    // The second pane reuses the exact same crop size. It should see the first pane's tint in the current frame.
+    pane.ripple = 0.0;
+    let mut tinted = pane.clone();
+    tinted.colour[1] = 0.25;
+    r.set_refraction(vec![tinted.clone()]).unwrap();
+    let first = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    r.set_refraction(vec![tinted, pane]).unwrap();
+    let both = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    assert!(px(&first, 86, 64)[1] < 200);
+    assert!(
+        close(px(&both, 86, 64), px(&first, 86, 64), 3),
+        "the second pane lost the first pane's tint: {:?}",
+        px(&both, 86, 64)
+    );
+}
+
+#[test]
+fn refraction_filters_the_stored_picture_colors_on_an_srgb_target() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) =
+        crate::ui_gpu_tests::renderer_with_format(wgpu::TextureFormat::Rgba8UnormSrgb, (128, 128))
+    else {
+        return;
+    };
+    let camera = Camera {
+        projection: Projection::Orthographic {
+            height: 128.0,
+            near: 0.1,
+            far: 10.0,
+        },
+        ..camera()
+    };
+    let quad = square();
+    let mesh = r.create_mesh(&quad).unwrap();
+    let pane = r
+        .create_layered_mesh(&quad, &vec![[0.0; 2]; quad.vertices.len()])
+        .unwrap();
+    let placed = |x, z, half_width, half_height| {
+        Mat4::from_translation(Vec3::new(x, 0.0, z))
+            * Mat4::from_scale(Vec3::new(half_width, half_height, 1.0))
+    };
+    // White begins at x=65. At mip 1 the scratch width is 32, so its middle two texels read solid black and white.
+    r.set_world(vec![WorldBatch {
+        instances: vec![placed(33.0, -6.0, 32.0, 64.0)],
+        ..batch(mesh, [1.0; 4], -6.0)
+    }])
+    .unwrap();
+    r.set_refraction_mip(1);
+    r.set_refraction(vec![crate::RefractionBatch {
+        mesh: pane,
+        bounds: ss2_render_api::Aabb::new(Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0)),
+        bump: None,
+        mask: None,
+        colour: [0.5, 0.5, 0.5, 1.0],
+        distortion: 0.0,
+        ripple: 0.0,
+        two_sided: false,
+        animation: None,
+        instances: vec![placed(0.5, -3.0, 32.5, 48.0)],
+    }])
+    .unwrap();
+    let img = r
+        .render_world_to_image(&camera, None, Color([0.0, 0.0, 0.0, 1.0]))
+        .unwrap();
+    // The crop runs from x=32 to x=97, so pixel x=64 samples exactly halfway between those scratch texels.
+    assert!(
+        close(px(&img, 64, 64), [128, 128, 128, 255], 3),
+        "{:?}",
+        px(&img, 64, 64)
     );
 }

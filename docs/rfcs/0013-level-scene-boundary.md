@@ -839,8 +839,20 @@ The original draws a refracting surface over a copy of the picture drawn so far 
   Window surfaces ask for `COPY_SRC` when the adapter allows it; the bloom and scaled targets have it.
 - The app sends every static placement's refracting parts (lightmapped or not) as refraction batches; breakable
   glass switches with its phase like the rest.
-- Left out: refraction on carried, animated and held placements (they keep the faint pane), and the original's
-  per-object copy of only the object's screen rectangle (the whole picture is copied once a frame).
+- Refraction on carried, animated and held placements is tracked as T04-080.
+
+#### Per-placement refraction copy (T04-081)
+
+When a refracting placement is visible, the renderer projects its bounds to find the crop
+in the current viewport. It copies the target's crop and scales it into a reusable
+power-of-two scratch texture. The draw uses normalized crop coordinates and clamps displaced
+samples to the scratch texture edge. Intersecting the near plane can make the crop use the
+whole viewport. Fully clipped placements skip the copy.
+
+Every placement makes its copy immediately before drawing into the color target. The opaque
+world and earlier refractors are visible to the copy. Water and blended surfaces are drawn
+after the refraction pass. Targets without copy support retain the neutral gray sample.
+The sizing and sampling rules are in [the material specification](../re/mtr.md#refraction-copy-and-its-edges-t04-081).
 
 ### Amendment 26: a material's later configs (T04-071)
 

@@ -1,11 +1,11 @@
-//! Refraction (RFC 0013 amendment 25, T04-078): glass and other refracting surfaces, drawn after the opaque world and
-//! the water, as the game's refraction material does them. The picture drawn so far is copied, and each surface reads
-//! it where its normal (as the eye sees it) and a tiled bump map bend it, times its colour and shade mask
+//! Refraction (RFC 0013 amendment 25, T04-078, T04-081): glass and other refracting surfaces, drawn after the opaque
+//! world and before water. Each surface copies its screen rectangle and reads it where its normal (as the eye sees
+//! it) and a tiled bump map bend it, times its colour and shade mask
 //! (`docs/re/mtr.md`, "Refraction"). Like the original, a placement that covers little of the screen refracts less, and
 //! one covering less than 1024 pixels is not drawn. The material's modifiers (a scrolling bump map, a pulsing colour)
 //! run every frame at the animation clock.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use ss2_core::math::{Mat4, Vec3, Vec4};
 use ss2_render_api::material_animation::{WaterAnimation, WaterFrame};
@@ -67,34 +67,46 @@ struct GpuRefraction {
     instances: wgpu::Buffer,
 }
 
-/// The copy of the picture drawn so far, and what reads it.
-struct Behind {
+/// Staging for the unscaled crop, in the world target's format.
+struct Source {
     texture: wgpu::Texture,
     group: wgpu::BindGroup,
-    size: (u32, u32),
-    format: wgpu::TextureFormat,
+}
+
+struct Scratch {
+    view: wgpu::TextureView,
+    group: wgpu::BindGroup,
+}
+
+struct Draw {
+    batch: usize,
+    instance: u32,
+    source: SourceRect,
 }
 
 /// The refraction pipeline, its batches and the copy of the picture behind them.
 pub(super) struct RefractionGpu {
     pipeline: wgpu::RenderPipeline,
+    stretch: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     behind_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
     view: wgpu::Buffer,
     batches: Vec<GpuRefraction>,
-    behind: Option<Behind>,
+    draws: Vec<Draw>,
+    source: Option<Source>,
+    scratch: BTreeMap<(u32, u32), Scratch>,
     /// Read in place of the picture when the target cannot be copied.
     none: Option<wgpu::BindGroup>,
-    /// The format the world is drawn in: the copy is read as it (a target may be stored in another, sRGB or not).
-    format: wgpu::TextureFormat,
-    /// Whether a placement is big enough on the screen this frame to be drawn; without one the picture is not copied.
-    shown: bool,
+    /// Both stretch and refraction filter the stored colors through a non-sRGB scratch texture.
+    scratch_format: wgpu::TextureFormat,
+    mip: u32,
 }
 
 /// Floats of the material uniform (6 vectors, `refraction.wgsl`'s `Refraction`).
 const UNIFORM_FLOATS: usize = 24;
 /// Floats of one placement: its matrix and its screen numbers.
-const INSTANCE_FLOATS: usize = 20;
+const INSTANCE_FLOATS: usize = 24;
 
 /// The fewest pixels a placement's box must cover to be drawn, and how many more give the full strength (the
 /// original's).
@@ -153,7 +165,7 @@ impl RefractionGpu {
         let vertex_attributes =
             wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
         let instance_attributes = wgpu::vertex_attr_array![
-            3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4
+            3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 9 => Float32x4
         ];
         let mask_attributes = wgpu::vertex_attr_array![8 => Float32x2];
         let buffers = [
@@ -211,27 +223,82 @@ impl RefractionGpu {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("refraction picture"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let stretch_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("stretch refraction crop"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("refraction_copy.wgsl").into()),
+        });
+        let stretch_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("stretch refraction crop"),
+            bind_group_layouts: &[Some(&behind_layout)],
+            immediate_size: 0,
+        });
+        let scratch_format = format.remove_srgb_suffix();
+        let stretch = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("stretch refraction crop"),
+            layout: Some(&stretch_layout),
+            vertex: wgpu::VertexState {
+                module: &stretch_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: (INSTANCE_FLOATS * 4) as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &[wgpu::VertexAttribute {
+                        format: wgpu::VertexFormat::Float32x4,
+                        offset: 20 * 4,
+                        shader_location: 0,
+                    }],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &stretch_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: scratch_format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         Self {
             pipeline,
+            stretch,
             layout,
             behind_layout,
+            sampler,
             view,
             batches: Vec::new(),
-            behind: None,
+            draws: Vec::new(),
+            source: None,
+            scratch: BTreeMap::new(),
             none: None,
-            format,
-            shown: false,
+            scratch_format,
+            mip: 0,
         }
     }
 
     pub(super) fn clear(&mut self) {
         self.batches.clear();
-        self.shown = false;
+        self.draws.clear();
     }
 
     /// Whether anything refracts this frame (as [`RefractionGpu::update`] found): only then is the picture copied.
     pub(super) fn is_empty(&self) -> bool {
-        !self.shown
+        self.draws.is_empty()
     }
 
     /// Rewrite every batch's placements for `camera` on a `size` target (their screen numbers) and the uniforms whose
@@ -244,14 +311,13 @@ impl RefractionGpu {
         time: f64,
         srgb: bool,
     ) {
-        self.shown = false;
+        self.draws.clear();
         if self.batches.is_empty() {
             return;
         }
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         let view_projection = camera.view_projection(aspect);
-        let mut shown = false;
-        for b in &self.batches {
+        for (batch, b) in self.batches.iter().enumerate() {
             if let Some((look, animation)) = &b.animated {
                 let mut frame = look.frame();
                 animation.apply(time, &mut frame);
@@ -264,134 +330,280 @@ impl RefractionGpu {
             let data: Vec<f32> = b
                 .matrices
                 .iter()
-                .flat_map(|m| {
-                    let [s, w, h] = screen_numbers(view_projection * *m, b.bounds, size);
-                    shown |= s > 0.0;
+                .enumerate()
+                .flat_map(|(instance, m)| {
                     let mut out = [0f32; INSTANCE_FLOATS];
                     out[..16].copy_from_slice(&m.to_cols_array());
-                    out[16..19].copy_from_slice(&[s, w, h]);
+                    let Some(source) = source_rect(view_projection * *m, b.bounds, size) else {
+                        return out;
+                    };
+                    let strength = source.strength();
+                    if strength > 0.0 {
+                        self.draws.push(Draw {
+                            batch,
+                            instance: instance as u32,
+                            source,
+                        });
+                        out[16] = strength;
+                        out[20..24].copy_from_slice(&source.normalized(size));
+                    }
                     out
                 })
                 .collect();
             queue.write_buffer(&b.instances, 0, bytemuck::cast_slice(&data));
         }
-        self.shown = shown;
     }
 
-    /// Make sure there is a copy of a `size` picture of `format` to read, and point the pipeline's last bind group at
-    /// it; with `copyable` false (the target cannot be copied), at nothing: mid grey stands in. Returns the texture to
-    /// copy the picture into, if any.
+    /// Prepare the camera axes and staging for the copies, or a mid-grey fallback.
     pub(super) fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         camera: &Camera,
-        sampler: &wgpu::Sampler,
         white: &wgpu::TextureView,
-        target: Option<(&wgpu::Texture, (u32, u32))>,
-    ) -> Option<&wgpu::Texture> {
-        let picture = target.is_some();
+        target: &wgpu::Texture,
+    ) {
+        let picture = target.usage().contains(wgpu::TextureUsages::COPY_SRC);
         let mut uniform = [0f32; 8];
         uniform[..3].copy_from_slice(&camera.right().to_array());
         uniform[3] = if picture { 1.0 } else { 0.0 };
         uniform[4..7].copy_from_slice(&camera.up().to_array());
         queue.write_buffer(&self.view, 0, bytemuck::cast_slice(&uniform));
-        let group = |view: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("refraction picture"),
-                layout: &self.behind_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::Sampler(sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: self.view.as_entire_binding(),
-                    },
-                ],
-            })
-        };
-        let Some((source, size)) = target else {
+        if !picture {
             if self.none.is_none() {
-                self.none = Some(group(white));
+                self.none = Some(picture_group(
+                    device,
+                    &self.behind_layout,
+                    &self.sampler,
+                    &self.view,
+                    white,
+                ));
             }
-            return None;
-        };
-        let format = source.format();
+            return;
+        }
+        let size = target.size();
+        let format = target.format();
         if self
-            .behind
+            .source
             .as_ref()
-            .is_none_or(|b| b.size != size || b.format != format)
+            .is_none_or(|s| s.texture.size() != size || s.texture.format() != format)
         {
+            let stored = format.remove_srgb_suffix();
             let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("refraction picture"),
-                size: wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
-                    depth_or_array_layers: 1,
-                },
+                label: Some("unscaled refraction crop"),
+                size,
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format,
                 usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[self.format],
+                view_formats: &[stored],
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor {
-                format: Some(self.format),
+                format: Some(stored),
                 ..Default::default()
             });
-            self.behind = Some(Behind {
-                group: group(&view),
+            self.source = Some(Source {
+                group: picture_group(
+                    device,
+                    &self.behind_layout,
+                    &self.sampler,
+                    &self.view,
+                    &view,
+                ),
                 texture,
-                size,
-                format,
             });
         }
-        self.behind.as_ref().map(|b| &b.texture)
     }
 
-    /// Draw the batches, reading the copy made since [`RefractionGpu::prepare`] (or mid grey). The camera bind group
-    /// must be set on `pass` already.
-    pub(super) fn encode(&self, pass: &mut wgpu::RenderPass<'_>, meshes: &[GpuMesh], copied: bool) {
-        let picture = if copied {
-            self.behind.as_ref().map(|b| &b.group)
-        } else {
-            self.none.as_ref()
-        };
-        let Some(picture) = picture else {
+    /// Draw in batch and instance order, refreshing the scratch picture immediately before each draw.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn encode(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::Texture,
+        pass_desc: &wgpu::RenderPassDescriptor<'_>,
+        camera: &wgpu::BindGroup,
+        meshes: &[GpuMesh],
+    ) {
+        let Some(source) = self
+            .source
+            .as_ref()
+            .filter(|_| target.usage().contains(wgpu::TextureUsages::COPY_SRC))
+        else {
+            if let Some(picture) = &self.none {
+                let mut pass = encoder.begin_render_pass(pass_desc);
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, camera, &[]);
+                pass.set_bind_group(2, picture, &[]);
+                for draw in &self.draws {
+                    draw.encode(&mut pass, &self.batches, meshes);
+                }
+            }
             return;
         };
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(2, picture, &[]);
-        for b in &self.batches {
-            let mesh = &meshes[b.mesh as usize];
-            let Some(mask_uvs) = &mesh.mask_uvs else {
-                continue;
-            };
-            pass.set_bind_group(1, &b.material, &[]);
-            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-            pass.set_vertex_buffer(1, b.instances.slice(..));
-            pass.set_vertex_buffer(2, mask_uvs.slice(..));
-            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.index_count, 0, 0..b.matrices.len() as u32);
+        for draw in &self.draws {
+            let rect = draw.source;
+            let size = rect.scratch_size(self.mip);
+            let scratch = self.scratch.entry(size).or_insert_with(|| {
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("scaled refraction crop"),
+                    size: extent(size),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.scratch_format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&Default::default());
+                Scratch {
+                    group: picture_group(
+                        device,
+                        &self.behind_layout,
+                        &self.sampler,
+                        &self.view,
+                        &view,
+                    ),
+                    view,
+                }
+            });
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d {
+                        x: rect.x,
+                        y: rect.y,
+                        z: 0,
+                    },
+                    ..target.as_image_copy()
+                },
+                source.texture.as_image_copy(),
+                extent((rect.width, rect.height)),
+            );
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("stretch refraction crop"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &scratch.view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                pass.set_pipeline(&self.stretch);
+                pass.set_bind_group(0, &source.group, &[]);
+                pass.set_vertex_buffer(0, self.batches[draw.batch].instances.slice(..));
+                pass.draw(0..3, draw.instance..draw.instance + 1);
+            }
+            let mut pass = encoder.begin_render_pass(pass_desc);
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, camera, &[]);
+            pass.set_bind_group(2, &scratch.group, &[]);
+            draw.encode(&mut pass, &self.batches, meshes);
         }
     }
 }
 
-/// A placement's strength for its size on the screen and the share of the screen's width and height its box covers,
-/// from the box's corners through `clip` (its model-view-projection) on a `size` target. As the original: the box's
-/// corners in front of the eye span a rectangle on the screen; with two or more behind the eye the whole screen is
-/// taken; the strength is the rectangle's pixels less 1024 over 4096, at most 1 (0: not drawn).
-fn screen_numbers(clip: Mat4, bounds: Aabb, size: (u32, u32)) -> [f32; 3] {
-    let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
-    let mut behind = 0;
-    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+impl Draw {
+    fn encode(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batches: &[GpuRefraction],
+        meshes: &[GpuMesh],
+    ) {
+        let batch = &batches[self.batch];
+        let mesh = &meshes[batch.mesh as usize];
+        let Some(mask_uvs) = &mesh.mask_uvs else {
+            return;
+        };
+        pass.set_bind_group(1, &batch.material, &[]);
+        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+        pass.set_vertex_buffer(1, batch.instances.slice(..));
+        pass.set_vertex_buffer(2, mask_uvs.slice(..));
+        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..mesh.index_count, 0, self.instance..self.instance + 1);
+    }
+}
+
+fn picture_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    camera_axes: &wgpu::Buffer,
+    view: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("refraction picture"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: camera_axes.as_entire_binding(),
+            },
+        ],
+    })
+}
+
+fn extent((width, height): (u32, u32)) -> wgpu::Extent3d {
+    wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SourceRect {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+impl SourceRect {
+    fn strength(self) -> f32 {
+        ((self.width as f32 * self.height as f32 - LEAST_PIXELS) / FULL_PIXELS).clamp(0.0, 1.0)
+    }
+
+    fn normalized(self, (width, height): (u32, u32)) -> [f32; 4] {
+        let (w, h) = (width as f32, height as f32);
+        [
+            self.x as f32 / w,
+            self.y as f32 / h,
+            self.width as f32 / w,
+            self.height as f32 / h,
+        ]
+    }
+
+    fn scratch_size(self, mip: u32) -> (u32, u32) {
+        let axis = |span: u32| {
+            let power = 1 << (span.saturating_sub(1) | 1).ilog2();
+            (power >> mip.min(3)).clamp(32, 1024)
+        };
+        (axis(self.width), axis(self.height))
+    }
+}
+
+/// Truncate each projected corner to viewport pixels. If at least two fail the near clip test,
+/// use the full viewport. A box entirely outside the near plane cannot reach the rasterizer.
+fn source_rect(clip: Mat4, bounds: Aabb, (width, height): (u32, u32)) -> Option<SourceRect> {
+    let (w, h) = (width as f32, height as f32);
+    let mut discarded = 0;
+    let (mut lo, mut hi) = ([width, height], [0, 0]);
     for i in 0..8 {
         let pick = |bit: usize, a: f32, b: f32| if i & bit == 0 { a } else { b };
         let corner = Vec3::new(
@@ -400,25 +612,34 @@ fn screen_numbers(clip: Mat4, bounds: Aabb, size: (u32, u32)) -> [f32; 3] {
             pick(4, bounds.min.z, bounds.max.z),
         );
         let p: Vec4 = clip * corner.extend(1.0);
-        if p.w <= 1e-6 {
-            behind += 1;
+        // The spec tests z >= -w in forward [-1, 1] clip depth. In the renderer's reverse [0, 1]
+        // depth, the equivalent near plane is z <= w.
+        if p.z > p.w || p.w <= 0.0 {
+            discarded += 1;
             continue;
         }
-        let x = ((p.x / p.w) * 0.5 + 0.5).clamp(0.0, 1.0) * w;
-        let y = (0.5 - (p.y / p.w) * 0.5).clamp(0.0, 1.0) * h;
+        let x = (((p.x / p.w) * 0.5 + 0.5).clamp(0.0, 1.0) * w) as u32;
+        let y = ((0.5 - (p.y / p.w) * 0.5).clamp(0.0, 1.0) * h) as u32;
         lo = [lo[0].min(x), lo[1].min(y)];
         hi = [hi[0].max(x), hi[1].max(y)];
     }
-    if behind == 8 {
-        return [0.0, 0.0, 0.0];
+    if discarded == 8 {
+        return None;
     }
-    let (rw, rh) = if behind >= 2 || lo[0] > hi[0] {
-        (w, h)
-    } else {
-        ((hi[0] - lo[0]).floor(), (hi[1] - lo[1]).floor())
-    };
-    let strength = ((rw * rh - LEAST_PIXELS).min(FULL_PIXELS) / FULL_PIXELS).max(0.0);
-    [strength, rw / w, rh / h]
+    if discarded >= 2 {
+        return Some(SourceRect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        });
+    }
+    Some(SourceRect {
+        x: lo[0],
+        y: lo[1],
+        width: hi[0] - lo[0],
+        height: hi[1] - lo[1],
+    })
 }
 
 /// The material uniform of `b` drawn with `frame`'s colour and bump tiling, on a target that is sRGB or not.
@@ -465,6 +686,14 @@ fn batch_problem(i: usize, b: &RefractionBatch) -> Option<String> {
 }
 
 impl WorldGpu {
+    pub(crate) fn refraction_mip(&self) -> u32 {
+        self.refraction.mip
+    }
+
+    pub(crate) fn set_refraction_mip(&mut self, mip: u32) {
+        self.refraction.mip = mip.min(3);
+    }
+
     /// Replace the refraction batches drawn. Nothing changes if it returns an error.
     pub(crate) fn set_refraction(
         &mut self,
@@ -636,27 +865,77 @@ mod tests {
         let size = (1280, 720);
         let vp = camera.view_projection(1280.0 / 720.0);
         let bounds = Aabb::new(Vec3::splat(-0.5), Vec3::splat(0.5));
-        let near = screen_numbers(vp, bounds, size);
-        assert_eq!(near[0], 1.0, "a box filling much of the screen: {near:?}");
-        assert!(near[1] > 0.05 && near[1] < 1.0, "{near:?}");
-        let far = screen_numbers(
+        let near = source_rect(vp, bounds, size).unwrap();
+        assert_eq!(
+            near.strength(),
+            1.0,
+            "a box filling much of the screen: {near:?}"
+        );
+        assert!(near.width > 64 && near.width < size.0, "{near:?}");
+        let far = source_rect(
             vp * Mat4::from_translation(Vec3::new(0.0, 0.0, -400.0)),
             bounds,
             size,
-        );
-        assert_eq!(far[0], 0.0, "a few pixels: {far:?}");
-        let behind = screen_numbers(vp * Mat4::from_scale(Vec3::splat(100.0)), bounds, size);
+        )
+        .unwrap();
+        assert_eq!(far.strength(), 0.0, "a few pixels: {far:?}");
+        let behind_eye = vp * Mat4::from_translation(Vec3::new(0.0, 0.0, 20.0));
+        assert_eq!(source_rect(behind_eye, bounds, size), None);
+    }
+
+    #[test]
+    fn the_refraction_crop_stretches_each_axis_to_a_power_of_two() {
+        let size = (1024, 512);
+        let clip_corner = |x: f32, y: f32| Vec3::new(x / 512.0 - 1.0, 1.0 - y / 256.0, 0.5);
+        let bounds = Aabb::new(clip_corner(100.75, 188.25), clip_corner(400.25, 60.75));
+        let crop = source_rect(Mat4::IDENTITY, bounds, size).unwrap();
         assert_eq!(
-            behind,
-            [1.0, 1.0, 1.0],
-            "the eye inside the box: the whole screen"
+            crop,
+            SourceRect {
+                x: 100,
+                y: 60,
+                width: 300,
+                height: 128
+            }
         );
-        let back = screen_numbers(
-            vp * Mat4::from_translation(Vec3::new(0.0, 0.0, 20.0)),
-            bounds,
-            size,
+        let [x, y, w, h] = crop.normalized(size);
+        assert_eq!(
+            [(250.0 / 1024.0 - x) / w, (124.0 / 512.0 - y) / h],
+            [0.5, 0.5]
         );
-        assert_eq!(back[0], 0.0, "wholly behind the eye: not drawn");
+        assert_eq!(crop.scratch_size(0), (256, 64));
+        assert_eq!(crop.scratch_size(1), (128, 32));
+        assert_eq!(crop.scratch_size(3), (32, 32));
+        assert_eq!(
+            SourceRect {
+                width: 1,
+                height: 1,
+                ..crop
+            }
+            .scratch_size(0),
+            (32, 32)
+        );
+    }
+
+    #[test]
+    fn two_corners_before_the_near_plane_use_the_whole_viewport() {
+        let size = (1920, 1080);
+        let view_projection = Camera::default().view_projection(1920.0 / 1080.0);
+        // Rotate a cube to place the two corners along its nearest vertical edge before the near plane.
+        let model = Mat4::from_translation(Vec3::new(0.0, 0.0, -0.2))
+            * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_4);
+        let bounds = Aabb::new(Vec3::splat(-0.1), Vec3::splat(0.1));
+        let crop = source_rect(view_projection * model, bounds, size).unwrap();
+        assert_eq!(
+            crop,
+            SourceRect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080
+            }
+        );
+        assert_eq!(crop.scratch_size(0), (1024, 1024));
     }
 
     #[test]

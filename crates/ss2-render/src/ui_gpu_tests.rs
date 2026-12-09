@@ -1182,7 +1182,10 @@ fn a_target_drawn_from_an_image_destroyed_since_is_drawn_again_without_it() {
 
 // ---- other target formats -----------------------------------------------------------------------------------
 
-fn renderer_with_format(format: wgpu::TextureFormat, size: (u32, u32)) -> Option<Renderer> {
+pub(super) fn renderer_with_format(
+    format: wgpu::TextureFormat,
+    size: (u32, u32),
+) -> Option<Renderer> {
     let config = GpuConfig::from_env();
     let instance = gpu::make_instance(&config, None);
     let gpu = match pollster::block_on(gpu::request_gpu(&instance, None, Some(format), &config)) {
