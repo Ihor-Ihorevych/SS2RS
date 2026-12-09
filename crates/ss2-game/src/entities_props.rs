@@ -38,6 +38,21 @@ pub(super) struct PropJoint {
     pub anchor: Vec3,
     /// A motor of the level drives [`Self::a`].
     pub motor: bool,
+    /// The joint entity itself (it says `Broken` when the joint goes, T09-229).
+    pub entity: Option<EntityId>,
+    /// `ep_fBreakForce` (`CTestJointProperties.6`, `docs/re/bouncer-motor-joint-rules.md`
+    /// section 5): the force past which the joint breaks; not above 0: never.
+    pub break_force: f32,
+    /// The entity whose model the joint hangs on ([`ss2_sim::wld_records::joint_hosts`]): the
+    /// joint goes when that model breaks (T09-229).
+    pub host: Option<EntityId>,
+}
+
+impl PropJoint {
+    /// Whether the joint ties `id`.
+    pub(super) fn ties(&self, id: EntityId) -> bool {
+        self.a == Some(id) || self.b == Some(id)
+    }
 }
 
 /// A prop's hanging slab (module docs of [`crate::hanging`]).
@@ -378,6 +393,13 @@ impl GameplayWorld {
                     b: end(record, "CTestJointEntity", "5"),
                     anchor: joint_place(record),
                     motor: false,
+                    entity,
+                    break_force: float(record, "CTestJointProperties", "6").unwrap_or(-1.0),
+                    host: self
+                        .joint_hosts
+                        .get(&record.id)
+                        .and_then(|h| ids.get(h))
+                        .copied(),
                 }
             } else if has("CGenericMotorEntity") {
                 PropJoint {
@@ -385,6 +407,9 @@ impl GameplayWorld {
                     b: None,
                     anchor: Vec3::ZERO,
                     motor: true,
+                    entity,
+                    break_force: -1.0,
+                    host: None,
                 }
             } else {
                 continue;
