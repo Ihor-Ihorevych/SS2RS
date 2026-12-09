@@ -397,3 +397,19 @@ fn the_scatter_lcg_gives_a_well_spread_uniform_sequence() {
     let mean: f32 = xs.iter().sum::<f32>() / xs.len() as f32;
     assert!((mean - 0.5).abs() < 0.05, "mean {mean}");
 }
+
+/// T09-212: a muzzle behind a wall: every pellet's hit is the wall point, nothing is damaged.
+#[test]
+fn a_wall_between_eye_and_muzzle_is_every_pellets_hit() {
+    let eye = Vec3::new(1.0, 2.0, 3.0);
+    let along = Vec3::NEG_Z;
+    let hits = wall_hits(&AUTO_SHOTGUN, eye, along, 0.3);
+    assert_eq!(hits.len(), 7);
+    for (i, hit) in hits.iter().enumerate() {
+        assert_eq!(hit.pellet as usize, i);
+        assert_eq!(hit.origin, eye);
+        assert_eq!(hit.point, Vec3::new(1.0, 2.0, 2.7));
+        assert!((hit.distance - 0.3).abs() < 1e-6);
+        assert!(hit.target.is_none() && !hit.killed);
+    }
+}
