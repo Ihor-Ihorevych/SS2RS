@@ -463,3 +463,58 @@ fn a_muzzle_behind_a_wall_starts_in_front_of_it() {
     let at_eye = muzzle_placement(eye(), Vec3::new(0.0, 0.0, -1.0), &close);
     assert_eq!(at_eye.position, eye().position);
 }
+
+/// T09-212: the Colt's ray starts at the barrel and keeps the view's direction (parallel to the line of sight, no
+/// convergence on the crosshair); a barrel behind a wall makes the wall the pellet's hit.
+#[test]
+fn a_hitscan_ray_starts_at_the_barrel_and_keeps_the_views_direction() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let barrel = Vec3::new(0.25, -0.1, -0.5);
+    let shoot = |world: &QueryWorld, muzzle: Option<Vec3>| {
+        let mut projectiles = ProjectileWorld::new();
+        let mut rng = ScatterLcg::new(7);
+        fire_weapon_from(
+            12, // Colt
+            0.0,
+            1,
+            Placement {
+                position: Vec3::ZERO,
+                orientation: Quat::IDENTITY,
+                velocity: Vec3::ZERO,
+            },
+            muzzle,
+            TargetId(0),
+            None,
+            1.0,
+            false,
+            &mut rng,
+            &vfs,
+            world,
+            &mut projectiles,
+            &mut [],
+        )
+        .unwrap()
+    };
+    let open = flat_wall(-20.0);
+    let hit = shoot(&open, Some(barrel)).hitscan[0];
+    assert!((hit.origin - barrel).length() < 1e-5, "{:?}", hit.origin);
+    assert!(
+        (hit.direction - Vec3::NEG_Z).length() < 1e-5,
+        "{:?}",
+        hit.direction
+    );
+    assert!((hit.point.x - 0.25).abs() < 1e-3 && (hit.point.z + 20.0).abs() < 1e-3);
+    // From the eye when no barrel is given.
+    assert_eq!(shoot(&open, None).hitscan[0].origin, Vec3::ZERO);
+    // A wall between the eye and the barrel.
+    let close = flat_wall(-0.2);
+    let wall = shoot(&close, Some(barrel)).hitscan[0];
+    assert_eq!(wall.origin, Vec3::ZERO);
+    assert!(
+        wall.distance < 0.3 && wall.distance > 0.1,
+        "{}",
+        wall.distance
+    );
+    assert!(wall.target.is_none());
+}

@@ -14,9 +14,9 @@
 //! - **The placement is the caller's**, typically the player's own eye
 //!   (`docs/re/weapon-view.md` section 3's full muzzle-attachment chain — the weapon-in-view
 //!   matrix, the bob/lag, the view-damping spring — is a rendering concern this module does not
-//!   model; the task's own brief allows "the player's eye or muzzle placement"). Because of that,
-//!   the muzzle-behind-a-wall test of `docs/re/hitscan-shot.md` section 5.1 point 2 has nothing to
-//!   test against (eye and muzzle coincide here) and is not implemented.
+//!   model; the task's own brief allows "the player's eye or muzzle placement"). The muzzle-behind-a-wall
+//!   test of `docs/re/hitscan-shot.md` section 5.1 point 2 is the caller's ([`wall_hits`], T09-212, used by
+//!   [`crate::weapon_fire::fire_weapon_from`]); [`fire_hitscan`] casts from the origin it is given.
 //! - **The ray is a thin centre line only.** The original casts two categories at once — a thin
 //!   ray that collides with solids and a thick one (radius `en_fRayRadius`) that only collides
 //!   with entities, so a 0.5 m-wide shotgun blast still never clips a wall corner
@@ -33,7 +33,7 @@
 //! - **The sniper's zoom damage switch** (`docs/re/hitscan-shot.md` section 2.5) is the caller's
 //!   business — [`ScatterClass::damage`] is always the one value [`crate::hitscan_data`] loads.
 //! - **The wall test's own ray** (section 5.1 step 2, cast from the owner's eye to the shot's
-//!   origin) is not modelled for the same reason as the muzzle-behind-a-wall test above.
+//!   origin) is [`wall_hits`]'s, against the static world only.
 
 use std::f32::consts::TAU;
 
@@ -175,6 +175,25 @@ pub struct HitscanHit {
     /// `crate::damage::KillCredit` from this plus [`Self::target`] and its own knowledge of the
     /// weapon's damage type and the shooter's own [`TargetId`].
     pub killed: bool,
+}
+
+/// The pellets of one shot whose muzzle is behind a wall (T09-212; `docs/re/hitscan-shot.md` section 5.1 point 2):
+/// the line from the eye to the muzzle met the world `distance` metres from `eye` along the unit vector `along`, and
+/// that hit **is** the pellet's hit; no other ray is cast and nothing is damaged (the static world takes no damage).
+/// The pellets keep the eye as their start and the line's direction, so the surface effect finds the wall again.
+#[must_use]
+pub fn wall_hits(class: &ScatterClass, eye: Vec3, along: Vec3, distance: f32) -> Vec<HitscanHit> {
+    (0..class.pellets)
+        .map(|pellet| HitscanHit {
+            pellet,
+            origin: eye,
+            direction: along,
+            point: eye + along * distance,
+            distance,
+            target: None,
+            killed: false,
+        })
+        .collect()
 }
 
 /// Fire one shot of `class`: every pellet (module docs: a single centre-line ray each), scattered
