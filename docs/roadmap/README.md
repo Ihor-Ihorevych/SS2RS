@@ -25,7 +25,7 @@ water, bloom, foliage light, animated materials, specular, reflection and refrac
 - `T07-060` and `T09-164` (mover clip events; they block `1_6`, `2_4`, `3_3`, `5_4`, `5_6`) are on hold.
 - Helicopters were reported too big; their size matches the data, so a picture of the original is needed.
 
-**Known gaps in these two levels:** the rhino's charge (`T09-207`), the chapter reset's stand-ins (`T09-210`),
+**Known gaps in these two levels:** the chapter reset's stand-ins (`T09-210`),
 enemies and things in water (`T07-064` to `T07-066`, `T09-098`), destruction leftovers (`T09-201`), two-weapon
 leftovers (`T09-192`), the radial weapon menu (`T09-186`), second UV maps and reflection variants (`T04-072`,
 `T04-083`), refraction and lightmap leftovers (`T04-079` to `T04-081`), remaining sounds (`T06-035`, `T06-037`).

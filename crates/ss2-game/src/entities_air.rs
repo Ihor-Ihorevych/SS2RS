@@ -16,6 +16,13 @@
 //!   ([`crate::brain::ExecContext::mover_held`]).
 //! * **Kicking**: what a flying boss touches takes its kick, the player's character or a static
 //!   model, each at most once in its period; the player is thrown off.
+//! * **The contact kick of a walking character** (T09-207; the rhino's charge has no blow of its
+//!   own, it hurts by running into the player): a kicker (`ka_bIsKicker`) that touches a foe
+//!   while moving towards it at no less than its minimum speed ratio (`ka_fMinKickVelocityRatio`,
+//!   the share of its nominal speed that is along the way to him) deals damage between its
+//!   minimum and maximum (the faster, the more: [`Kick::damage_at`]) and throws him off
+//!   ([`Kick::push`]), at most once in its period (`ka_fMinKickPeriod`). Its own side is spared
+//!   unless `ka_bKickAllPuppets`; the player's side is the good one.
 //!
 //! **Stand-ins**: a flying boss meets no scenery but the standing breakable things; its body
 //! rests no lower than on the floor its foe stands on; the throw's speed comes from the impulse
@@ -33,6 +40,10 @@ use crate::triggers::GameEvent;
 /// The radius the player is kicked at, metres.
 const PLAYER_RADIUS: f32 = 0.4;
 
+/// A touch counts when the gap to the player's capsule is no more than this, metres (the puppets
+/// are kept at most 0.2 m inside him, [`crate::hull::Crowd`]).
+const KICK_REACH: f32 = 0.1;
+
 /// What a puppet's healing and flight remember.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Vigour {
@@ -44,12 +55,23 @@ pub struct Vigour {
     /// Seconds until the next kick of a character, and of anything else.
     kick_wait: f32,
     kick_wait_other: f32,
+    /// The horizontal velocity a walking puppet asked for in its last step, before the bodies and
+    /// the level cut it, and its nominal speed then: the speed it runs into things with.
+    charge: Vec3,
+    charge_nominal: f32,
 }
 
 impl Vigour {
     /// Stand still in the air.
     pub(super) fn stop_flying(&mut self) {
         self.velocity = Vec3::ZERO;
+    }
+
+    /// Note what a step of `dt` seconds by `wanted` asked of a walking puppet, whose nominal
+    /// speed is `nominal` ([`Self::charge`]).
+    pub(super) fn note_charge(&mut self, wanted: Vec3, dt: f32, nominal: f32) {
+        self.charge = Vec3::new(wanted.x, 0.0, wanted.z) / dt;
+        self.charge_nominal = nominal;
     }
 
     /// Whether it is healing.
@@ -239,6 +261,64 @@ impl GameplayWorld {
             );
         }
         self.step_kicks();
+        self.step_contact_kicks();
+    }
+
+    /// What a walking kicker runs into takes its kick: the player's character, when the kicker
+    /// is on the other side or kicks everybody (module docs).
+    fn step_contact_kicks(&mut self) {
+        let victims: Vec<(Vec3, f32)> = self
+            .players
+            .iter()
+            .filter(|(_, p)| p.alive)
+            .filter_map(|(&id, _)| self.player_hull(id))
+            .map(|h| (h.feet, h.height))
+            .collect();
+        let mut hits = Vec::new();
+        for puppet in self.puppets.values_mut() {
+            // What it asked of its last step is for one look only.
+            let (velocity, nominal) = (
+                std::mem::take(&mut puppet.vigour.charge),
+                puppet.vigour.charge_nominal,
+            );
+            if victims.is_empty() || !puppet.present() || !puppet.walks_on_ground() {
+                continue;
+            }
+            let Some(kick) = puppet.body.and_then(|b| b.kick) else {
+                continue;
+            };
+            if puppet.vigour.kick_wait > 0.0
+                || nominal <= 0.0
+                || !(kick.kick_all || puppet.alignment == super::Alignment::Evil)
+            {
+                continue;
+            }
+            let Some(solid) = super::solid_glue::solid_of(puppet) else {
+                continue;
+            };
+            for &(feet, height) in &victims {
+                let Some(touch) = solid.contact(feet, height) else {
+                    continue;
+                };
+                if touch.above || touch.gap > KICK_REACH {
+                    continue;
+                }
+                // `out` points from the kicker to him; the contact normal's way.
+                let ratio = touch.out.dot(velocity) / nominal;
+                if !kick.kicks_at(ratio) {
+                    continue;
+                }
+                let amount = kick.damage_at(ratio);
+                if amount > 0.0 {
+                    puppet.vigour.kick_wait = kick.period;
+                    hits.push((amount, kick.push(touch.out, super::puppet_forward(puppet))));
+                    break;
+                }
+            }
+        }
+        for (amount, push) in hits {
+            self.boss_kicks_player(amount, push);
+        }
     }
 
     /// What the flying boss touches takes its kick.

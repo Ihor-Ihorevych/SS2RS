@@ -89,6 +89,8 @@ pub struct Healing {
 pub struct Kick {
     /// `ka_slMaxKickDamage` (the two limits are equal for the kickers this serves).
     pub damage: f32,
+    /// `ka_slMinKickDamage`.
+    pub min_damage: f32,
     /// `ka_fEnvDamageMultiplier`: on what is not a character.
     pub env_multiplier: f32,
     /// `ka_fMinKickPeriod`, seconds.
@@ -99,6 +101,64 @@ pub struct Kick {
     pub impulse: f32,
     /// `ka_fLaunchAngleV`, degrees.
     pub launch_pitch: f32,
+    /// `ka_fLaunchAngleH`, degrees.
+    pub launch_heading: f32,
+    /// `ka_bAllowTrampling`: a thing under the kicker's feet is kicked too.
+    pub trampling: bool,
+    /// `ka_bKickAllPuppets`: puppets of its own side are kicked too.
+    pub kick_all: bool,
+    /// `ka_fKickedDamageMultiplier`: what a kicker that is kicked itself takes of the damage.
+    pub kicked_multiplier: f32,
+    /// `ka_fMinKickVelocityRatio`: the least speed towards the thing, as a part of the nominal
+    /// speed, a touch kicks at.
+    pub min_speed_ratio: f32,
+    /// `ka_fMaxKickVelocityRatio`: the speed ratio from which the damage is the greatest.
+    pub max_speed_ratio: f32,
+}
+
+impl Kick {
+    /// Whether a touch at `ratio` (the kicker's speed towards the thing over its nominal speed)
+    /// kicks at all: it has to be at least [`Self::min_speed_ratio`].
+    #[must_use]
+    pub fn kicks_at(&self, ratio: f32) -> bool {
+        ratio >= self.min_speed_ratio
+    }
+
+    /// The damage of a kick at `ratio`: the minimum damage at the least speed, rising to the
+    /// maximum plus one at [`Self::max_speed_ratio`] and over (the original draws the whole
+    /// number below `max + 1`, so the very top of the range is one over the file's maximum).
+    #[must_use]
+    pub fn damage_at(&self, ratio: f32) -> f32 {
+        let along = if ratio == self.min_speed_ratio {
+            0.0
+        } else if ratio >= self.max_speed_ratio {
+            1.0
+        } else {
+            (ratio - self.min_speed_ratio) / (self.max_speed_ratio - self.min_speed_ratio)
+        };
+        (self.min_damage + along * (self.damage + 1.0 - self.min_damage)).floor()
+    }
+
+    /// The speed a kick throws a player off with. `toward` is the horizontal unit vector from
+    /// the kicker to him and `forward` the way the kicker faces. The direction swings out to the
+    /// side he is on (away from the kicker's axis) by [`Self::launch_heading`] and rises by
+    /// [`Self::launch_pitch`]; the impulse becomes a speed by the factor of the melee blows
+    /// (**stand-in**: not by the player's mass).
+    #[must_use]
+    pub fn push(&self, toward: Vec3, forward: Vec3) -> Vec3 {
+        let right = Vec3::new(-forward.z, 0.0, forward.x);
+        // The original turns by the heading to the right of a thing on its right or ahead (up
+        // to a tenth of the way to its left) and to the left of one on its left.
+        let side = if toward.dot(right) >= -0.1 { -1.0 } else { 1.0 };
+        let (sin, cos) = (self.launch_heading.to_radians() * side).sin_cos();
+        let swung = Vec3::new(
+            toward.x * cos + toward.z * sin,
+            0.0,
+            -toward.x * sin + toward.z * cos,
+        );
+        let (up, along) = self.launch_pitch.to_radians().sin_cos();
+        (swung * along + Vec3::Y * up) * self.impulse * crate::damage::KNOCKBACK_METRES_PER_IMPULSE
+    }
 }
 
 impl PuppetBody {
@@ -136,11 +196,18 @@ impl PuppetBody {
             .and_then(|k| {
                 Some(Kick {
                     damage: number(k, "ka_slMaxKickDamage")?,
+                    min_damage: number(k, "ka_slMinKickDamage")?,
                     env_multiplier: number(k, "ka_fEnvDamageMultiplier")?,
                     period: number(k, "ka_fMinKickPeriod")?,
                     period_non_puppets: number(k, "ka_fMinKickPeriodNonPuppets")?,
                     impulse: number(k, "ka_fKickImpulse")?,
                     launch_pitch: number(k, "ka_fLaunchAngleV")?,
+                    launch_heading: number(k, "ka_fLaunchAngleH")?,
+                    trampling: number(k, "ka_bAllowTrampling")? != 0.0,
+                    kick_all: number(k, "ka_bKickAllPuppets")? != 0.0,
+                    kicked_multiplier: number(k, "ka_fKickedDamageMultiplier")?,
+                    min_speed_ratio: number(k, "ka_fMinKickVelocityRatio")?,
+                    max_speed_ratio: number(k, "ka_fMaxKickVelocityRatio")?,
                 })
             });
         Some(Self {
