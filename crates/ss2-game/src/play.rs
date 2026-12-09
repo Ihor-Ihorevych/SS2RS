@@ -2335,8 +2335,7 @@ impl PlaySession {
 
     /// Fire `weapon_index`'s shot (T09-035: `WeaponEvent::Fired`'s own `count`/`fire_power`,
     /// `crate::weapon_fire` module docs for the fire-power split) from the player's own eye
-    /// ([`PlaySession::camera`]'s placement — [`crate::weapon_fire`] module docs on why this is
-    /// not the muzzle), as [`PLAYER_TARGET`] with the "serious damage" power-up's own multiplier
+    /// ([`PlaySession::camera`]'s placement; [`Self::fire_weapon_shot_from`] is the one from the barrel), as [`PLAYER_TARGET`] with the "serious damage" power-up's own multiplier
     /// (T09-049, `crate::power_ups::damage_multiplier`; `1.0` while it is not active) and no
     /// collider of its own to exclude (the player is not a
     /// [`ss2_physics::query::DynamicCollider`] of this session's own collision world — there is
@@ -2371,10 +2370,11 @@ impl PlaySession {
     }
 
     /// [`Self::fire_weapon_shot`] with the weapon's muzzle given (T09-192): `muzzle` is where the barrel of the
-    /// weapon in that hand is, from the eye in the view's own axes (x right, y up, -z ahead). A projectile
-    /// launched by a weapon leaves from there ([`weapon_fire::muzzle_placement`]), so the two hands' projectiles
-    /// leave from their own side. **A stand-in:** hitscan rays, the saw and the beam still start at the eye
-    /// (module docs of [`crate::weapon_fire`]); the shot's own aim is the view's either way.
+    /// weapon in that hand is, from the eye in the view's own axes (x right, y up, -z ahead). Every shot of the
+    /// weapon starts there: a projectile, the saw's cut and the beam ([`weapon_fire::muzzle_placement`]) and
+    /// each hitscan pellet ([`weapon_fire::fire_weapon_from`], T09-212), so the two hands' shots leave from their own
+    /// side. The aim is the view's either way, as in the original: the shots run parallel to the line of sight
+    /// and do not converge on the crosshair (module docs of [`crate::weapon_fire`]).
     ///
     /// # Errors
     /// As [`Self::fire_weapon_shot`].
@@ -2390,16 +2390,15 @@ impl PlaySession {
         targets: &mut [&mut dyn DamageTarget],
     ) -> Result<FireOutcome, String> {
         let camera = self.camera();
-        let mut placement = Placement {
+        let eye = Placement {
             position: camera.position,
             orientation: camera.rotation,
             velocity: self.player_velocity(),
         };
-        if let Some(offset) = muzzle
-            && weapon_fire::fire_kind(weapon_index) == Some(weapon_fire::FireKind::Projectile)
-        {
-            placement = weapon_fire::muzzle_placement(placement, offset, &self.physics);
-        }
+        // The zoomed sniper shoots from the eye (`docs/re/hitscan-shot.md` section 3, point 5).
+        let zoomed = weapon_index == crate::sniper_zoom::SNIPER
+            && (self.zoom_fov_multiplier != 1.0 || self.zoom_damage_scale != 1.0);
+        let muzzle = muzzle.filter(|_| !zoomed);
         // T09-049: the player's own outgoing-damage multiplier while "serious damage" is active
         // (`crate::power_ups::damage_multiplier`'s own single-player/deathmatch split).
         let damage_multiplier = if self.is_power_up_active(PowerUpIndex::Damage) {
@@ -2420,11 +2419,12 @@ impl PlaySession {
         for t in targets.iter_mut() {
             all_targets.push(&mut **t);
         }
-        let outcome = weapon_fire::fire_weapon(
+        let outcome = weapon_fire::fire_weapon_from(
             weapon_index,
             fire_power,
             count,
-            placement,
+            eye,
+            muzzle,
             PLAYER_TARGET,
             None,
             damage_multiplier,
