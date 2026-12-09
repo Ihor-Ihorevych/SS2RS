@@ -1,6 +1,6 @@
 //! The in-game HUD (roadmap T10-003): health, armour, the air left while diving, the ammunition of the weapon in hand, the hand grenades,
 //! lives and score, the crosshair, the damage edges, the weapon list ([`weapons`]), the lines scripts make people say and the
-//! "picked up" line; while the player rides, the vehicle element (the ride's picture and health, T09-229) in place of
+//! "picked up" line; while the player rides, the vehicle element (the ride's picture and health, T09-230) in place of
 //! his health and armour.
 //!
 //! **Where the layout comes from.** `docs/re/hud-classes.md`, `hud-classes-params.md` and `hud-classes-simple.md`
@@ -128,7 +128,7 @@ const ARMOR: SimpleCfg = SimpleCfg {
     }),
 };
 
-/// `SVehicleSimpleHudElementParams` (T09-229): while the player rides, the ride's health in place of his
+/// `SVehicleSimpleHudElementParams` (T09-230): while the player rides, the ride's health in place of his
 /// health and armour (`CVehicleSimpleHudElement`, `docs/re/hud-classes-simple.md`): the mirror of the health
 /// element in the right bottom corner, the ride's own picture at the right, one bar of the ride's health of its
 /// maximum growing leftwards from it and the number right aligned over the bar's right end.
@@ -241,7 +241,7 @@ pub struct AmmoShown {
     pub count: Option<u32>,
 }
 
-/// The ride the player sits in, as the vehicle element shows it (T09-229).
+/// The ride the player sits in, as the vehicle element shows it (T09-230).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VehicleShown {
     /// The ride's health.
@@ -295,7 +295,7 @@ pub struct HudState {
     pub crosshair: Option<CrosshairShown>,
     /// The weapon list, while it is up.
     pub weapons: Option<WeaponListShown>,
-    /// The ride the player sits in (T09-229): its element replaces the health and armour.
+    /// The ride the player sits in (T09-230): its element replaces the health and armour.
     pub vehicle: Option<VehicleShown>,
 }
 

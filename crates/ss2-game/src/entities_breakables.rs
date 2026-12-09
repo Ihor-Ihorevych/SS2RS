@@ -485,6 +485,8 @@ impl GameplayWorld {
                 self.sounds
                     .push(crate::world_sounds::WorldSound::Broke { model, position });
                 self.note_model_break(id, collider, broke, range);
+                // T09-229: what hangs on its model by a joint falls.
+                self.unlink_joints_on(id);
                 made += 1;
                 if !every_phase {
                     break;

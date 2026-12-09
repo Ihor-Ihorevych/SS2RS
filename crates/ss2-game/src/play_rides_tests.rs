@@ -281,7 +281,7 @@ fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
     );
 }
 
-/// T09-229: the ride camera hangs over the ride's eyes (`GetViewOrigin`), not its feet.
+/// T09-230: the ride camera hangs over the ride's eyes (`GetViewOrigin`), not its feet.
 #[test]
 fn the_ride_camera_hangs_over_the_ride_s_eyes() {
     let (mut s, ride) = session_with(RideProfile {

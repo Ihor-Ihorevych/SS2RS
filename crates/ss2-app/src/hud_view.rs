@@ -489,7 +489,7 @@ mod tests {
                 "weapon {weapon}"
             );
         }
-        // T09-229: the vehicle element's pictures.
+        // T09-230: the vehicle element's pictures.
         for n in 0..crate::hud_assets::VEHICLE_FILES.len() as u8 {
             assert!(assets.image_size(I::Vehicle(n)).is_some(), "vehicle {n}");
         }

@@ -476,6 +476,48 @@ fn entity_anim_sets(
     Ok(out)
 }
 
+/// The entity each external joint of a world hangs on (T09-229), keyed by the joint entity's id
+/// (the [`Record::id`] of its record): a `CTestJointEntity`'s renderable (`CTestJointEntity.8`, a
+/// `CJointRenderable`) is an aspect whose parent aspect (`CAspect.1`) is a model renderable of
+/// another entity (its `CAspect.5`), the palm a ball is tied to in `1_1_jungle`. The original
+/// takes the joint away with that renderable when the entity's model breaks. A joint whose chain
+/// does not resolve, or that hangs on nothing, is absent.
+///
+/// # Errors
+/// When the file cannot be read as a set of objects.
+pub fn joint_hosts(bytes: &[u8]) -> Result<BTreeMap<u32, u32>, WldRecordError> {
+    let container = Container::parse(bytes).map_err(|e| bad(e.to_string()))?;
+    let decoded = container.decode_objects().map_err(|e| bad(e.to_string()))?;
+    let objects: BTreeMap<u32, &Object> = decoded
+        .objects
+        .iter()
+        .chain(&decoded.extra)
+        .map(|o| (o.id, o))
+        .collect();
+    let class_of = |o: &Object| decoded.types.type_name(o.type_id).unwrap_or("");
+    let member_ref = |o: &Object, owner: &str, name: &str| -> Option<u32> {
+        decoded
+            .types
+            .member(o.value.as_struct()?, owner, name)
+            .and_then(Value::as_ref_id)
+    };
+    let mut out = BTreeMap::new();
+    for joint in decoded.objects.iter().chain(&decoded.extra) {
+        if class_of(joint) != "CTestJointEntity" {
+            continue;
+        }
+        let host = member_ref(joint, "CTestJointEntity", "8")
+            .and_then(|r| objects.get(&r))
+            .and_then(|renderable| member_ref(renderable, "CAspect", "1"))
+            .and_then(|r| objects.get(&r))
+            .and_then(|parent| member_ref(parent, "CAspect", "5"));
+        if let Some(host) = host.filter(|&h| h != joint.id) {
+            out.insert(joint.id, host);
+        }
+    }
+    Ok(out)
+}
+
 /// The classes of the objects that name the riders a puppet is placed with
 /// (`docs/re/puppet-carry-rides.md` 4): the list a puppet's `en_hcpInstanceMounts` (and a property
 /// record's `ep_hcpInstanceMounts`) holds, and its entries.

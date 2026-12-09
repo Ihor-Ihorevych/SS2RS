@@ -192,6 +192,9 @@ fn a_prop_on_a_joint_is_not_pushed() {
         b: None,
         anchor: Vec3::ZERO,
         motor: false,
+        entity: None,
+        break_force: -1.0,
+        host: None,
     });
     world
         .props
@@ -201,4 +204,109 @@ fn a_prop_on_a_joint_is_not_pushed() {
     world.push_prop(ids[0], Vec3::X, 7.5, DT);
     run(&mut world, &mut physics, 1.0);
     assert_eq!(at(&world, ids[0]), Vec3::new(0.0, 0.5, 0.0));
+}
+
+/// A joint of the level that ties prop `a` to the world at `anchor`, breaking past `break_force`,
+/// hanging on `host`'s model.
+fn tie(world: &mut GameplayWorld, a: EntityId, break_force: f32, host: Option<EntityId>) {
+    world.prop_joints.push(super::super::props_glue::PropJoint {
+        a: Some(a),
+        b: None,
+        anchor: Vec3::new(0.0, 5.0, 0.0),
+        motor: false,
+        entity: None,
+        break_force,
+        host,
+    });
+}
+
+/// T09-229: the ball on the palm of `1_1_jungle` hangs on a ball joint that breaks at 10,000; a
+/// bullet takes it off and it falls, one that holds 1e7 keeps its prop.
+#[test]
+fn a_shot_breaks_a_weak_joint_and_the_prop_falls() {
+    let (mut world, mut physics, ids) =
+        world(&[prop(1, [0.0, 5.0, 0.0], BOX), prop(2, [5.0, 5.0, 0.0], BOX)]);
+    let (ball, held) = (ids[0], ids[1]);
+    tie(&mut world, ball, 10_000.0, None);
+    tie(&mut world, held, 1.0e7, None);
+    run(&mut world, &mut physics, 0.5);
+    assert_eq!(at(&world, ball), Vec3::new(0.0, 5.0, 0.0), "it hangs");
+    for id in [ball, held] {
+        world
+            .props
+            .get_mut(&id)
+            .unwrap()
+            .receive_damage(shot(Vec3::X));
+    }
+    run(&mut world, &mut physics, 2.0);
+    let now = at(&world, ball);
+    assert!((now.y - 0.5).abs() < 0.05, "fell to the floor: {now}");
+    assert!(now.x > 0.1, "knocked along the shot: {now}");
+    assert_eq!(
+        at(&world, held),
+        Vec3::new(5.0, 5.0, 0.0),
+        "too strong to break"
+    );
+    assert_eq!(world.prop_joints.len(), 1);
+}
+
+/// T09-229: a joint that hangs on a static model goes when the model breaks, and its prop falls.
+#[test]
+fn a_prop_falls_when_the_model_its_joint_hangs_on_breaks() {
+    let palm = Record {
+        placement: Some(Transform::from_translation([0.0; 3])),
+        ..Record::new(9, "CStaticModelEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(9));
+    let (mut world, mut physics, ids) = world(&[prop(1, [0.0, 5.0, 0.0], BOX), palm]);
+    let (ball, palm) = (ids[0], ids[1]);
+    world.register_static_breakables(vec![crate::entities::StaticSetup::vanishing(9)]);
+    tie(&mut world, ball, -1.0, Some(palm));
+    run(&mut world, &mut physics, 0.5);
+    assert_eq!(at(&world, ball), Vec3::new(0.0, 5.0, 0.0));
+    assert!(world.break_static(palm, false));
+    world.settle_scenery();
+    assert!(world.prop_joints.is_empty());
+    run(&mut world, &mut physics, 2.0);
+    let now = at(&world, ball);
+    assert!((now.y - 0.5).abs() < 0.05, "fell to the floor: {now}");
+}
+
+/// T09-229, data-gated: the ball of `1_1_jungle`'s football secret hangs on the palm by the
+/// field (`mdigbo_palm_14`) by a joint that breaks at 10,000, and is a free, takeable prop once
+/// that joint is gone.
+#[test]
+fn the_ball_of_1_1_hangs_on_its_palm_by_a_breakable_joint() {
+    use ss2_vfs::Vfs;
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let bytes = ss2_vfs::levels::discover_levels(&vfs)
+        .unwrap()
+        .iter()
+        .find(|l| l.wld.as_str().to_ascii_lowercase().contains("1_1_jungle"))
+        .and_then(|l| vfs.read(&l.wld).ok())
+        .expect("1_1_jungle");
+    let mut world = GameplayWorld::new();
+    world.spawn_level(&bytes).unwrap();
+    world.resolve_props(&vfs);
+    let ball = world
+        .props
+        .values()
+        .find(|p| (p.position - Vec3::new(-18.45, 3.88, -118.72)).length() < 0.1)
+        .map(|p| p.entity)
+        .expect("the ball on the palm");
+    let joints: Vec<_> = world
+        .prop_joints
+        .iter()
+        .filter(|j| j.ties(ball))
+        .copied()
+        .collect();
+    assert_eq!(joints.len(), 1, "{joints:?}");
+    assert_eq!(joints[0].break_force, 10_000.0);
+    let host = joints[0].host.expect("it hangs on the palm");
+    assert!(world.prop(host).is_none(), "the palm is a static model");
+    let prop = world.prop(ball).unwrap();
+    assert!(prop.take && prop.mass > 0.0, "{}", prop.mass);
+    world.prop_joints.retain(|j| !j.ties(ball));
+    assert!(world.prop_is_free(world.prop(ball).unwrap()));
 }

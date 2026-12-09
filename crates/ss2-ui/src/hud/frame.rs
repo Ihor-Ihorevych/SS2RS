@@ -119,7 +119,7 @@ pub enum HudImage {
     /// The icon of `WeaponIndex` `n` (`Interface/WeaponIcons`).
     WeaponIcon(u8),
     /// The vehicle element's picture number `n` (`Hud/vehicles_ATV`, `Hud/Vehicles_Raptor`, ...: the app's list,
-    /// T09-229).
+    /// T09-230).
     Vehicle(u8),
 }
 

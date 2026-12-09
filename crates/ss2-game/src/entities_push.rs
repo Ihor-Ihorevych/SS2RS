@@ -14,6 +14,14 @@ use crate::free_body::FreeBody;
 use crate::prop_hulls::{bounds_of, volume_of};
 use crate::prop_push::{self, Obstacle};
 
+/// The time over which a hit's impulse loads a joint, seconds (T09-229, **stand-in**): the
+/// original's break test (`docs/re/bouncer-motor-joint-rules.md` 5.3) compares the break force
+/// with a body's mass times a vector of the solver's step that is not established; the hit's
+/// impulse over one step of 60 per second is that force for a body the hit stops in one step.
+/// One bullet (250 kg m/s) loads a joint with 15,000: it takes the ball of `1_1_jungle` (10,000)
+/// off its palm, and gravity alone (its 50 kg weigh 490) does not.
+pub const JOINT_LOAD_STEP: f32 = 1.0 / 60.0;
+
 /// How far under the top of a box a prop's foot may be to lie on it, metres.
 const LIE_UNDER: f32 = 0.15;
 /// How far over it.
@@ -31,10 +39,57 @@ impl GameplayWorld {
             && prop.braces().is_none()
             && !prop.hulls().is_empty()
             && prop.hulls().iter().all(|h| h.body)
-            && !self
-                .prop_joints
-                .iter()
-                .any(|j| j.a == Some(prop.entity) || j.b == Some(prop.entity))
+            && !self.prop_joints.iter().any(|j| j.ties(prop.entity))
+    }
+
+    /// Take the joints `keep` refuses out of the level: each says `Broken` (its macro event,
+    /// `docs/re/bouncer-motor-joint-rules.md` section 5), and a prop one of them tied that is
+    /// free now falls (T09-229). Returns the props let go.
+    fn unlink_joints(
+        &mut self,
+        mut keep: impl FnMut(&super::props_glue::PropJoint) -> bool,
+    ) -> Vec<EntityId> {
+        let mut gone = Vec::new();
+        self.prop_joints.retain(|j| {
+            let stays = keep(j);
+            if !stays {
+                gone.push(*j);
+            }
+            stays
+        });
+        let mut freed = Vec::new();
+        for joint in gone {
+            if let Some(entity) = joint.entity {
+                self.raise_spawner_event("Broken", entity);
+            }
+            for id in [joint.a, joint.b].into_iter().flatten() {
+                if !freed.contains(&id) && self.props.get(&id).is_some_and(|p| self.prop_is_free(p))
+                {
+                    freed.push(id);
+                }
+            }
+        }
+        for &id in &freed {
+            if self.props.get(&id).is_some_and(|p| p.loose.is_none()) {
+                self.drop_prop(id, Vec3::ZERO);
+            }
+        }
+        freed
+    }
+
+    /// A hit gave prop `id` `impulse`: the joints tying it whose break force that load beats
+    /// ([`JOINT_LOAD_STEP`]) break.
+    fn break_joints_by(&mut self, id: EntityId, impulse: Vec3) {
+        let load = impulse.length() / JOINT_LOAD_STEP;
+        self.unlink_joints(|j| !(j.ties(id) && j.break_force > 0.0 && load > j.break_force));
+    }
+
+    /// The model of `host` broke: the joints that hang on it go with it, and what they held falls
+    /// (T09-229: the ball on the palm of `1_1_jungle`).
+    pub(super) fn unlink_joints_on(&mut self, host: EntityId) {
+        if self.prop_joints.iter().any(|j| j.host == Some(host)) {
+            self.unlink_joints(|j| j.host != Some(host));
+        }
     }
 
     /// The body of free prop `id`, woken (a sleeping one is made where it stands).
@@ -100,6 +155,7 @@ impl GameplayWorld {
             let Some(mass) = self.props.get(&id).map(|p| p.mass) else {
                 continue;
             };
+            self.break_joints_by(id, impulse);
             if let Some(body) = self.wake_prop(id) {
                 body.kick(impulse / mass);
                 moved.extend(self.props.get(&id).and_then(|p| bounds_of(p.hulls())));
