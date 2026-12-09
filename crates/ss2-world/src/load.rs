@@ -148,8 +148,9 @@
 //! texture names its own UV map: the shade and add textures on the first other UV map than the base texture's
 //! (the palms' gradients, the branches' and rocks' stains) are flagged in [`ShadeMaterial::second_uv`] and the parts
 //! drawn with the material carry that map's coordinates in [`ModelPart::mask_uvs`] (T04-072, RFC 0013 amendment 29);
-//! one on a third UV map, or on none (id 0), is left out, as is every one of a later config drawn as a pass. How it
-//! is drawn is the renderer's matter (RFC 0013 amendment 17).
+//! a later shade config drawn as a pass reads its own on the same second coordinates, and names that map when the
+//! config drawn first needs none (T04-084). One on a third UV map, or on none (id 0), is left out, as are those of a
+//! pass after a config drawn by its own program. How it is drawn is the renderer's matter (RFC 0013 amendment 17).
 //!
 //! The config's modifiers (`mtr.md`, "Modifiers") become the look's [`ShadeAnimation`] (T04-070, RFC 0013
 //! amendment 22): a gradient or float graph whose target names `constant color`, `illumination`, a group's
@@ -2553,7 +2554,7 @@ impl Loader<'_> {
             .and_then(|c| {
                 let c = frame::effective(c, outer);
                 let uv = program_uv_map(&c).or(uv_map);
-                let pass = self.pass(&c, uv)?;
+                let pass = self.pass(&c, uv, None)?;
                 Some((
                     MaterialPass {
                         replaces_base: true,
@@ -2562,13 +2563,13 @@ impl Loader<'_> {
                     uv,
                 ))
             });
-        let (uv_map, passes) = match first {
+        let (uv_map, passes, second) = match first {
             Some((first, uv)) => {
                 let later: Vec<ShaderConfig> =
                     pc[1..].iter().map(|c| frame::effective(c, outer)).collect();
                 let mut passes = vec![first];
-                passes.extend(later.iter().filter_map(|c| self.pass(c, uv)));
-                (uv, passes)
+                passes.extend(later.iter().filter_map(|c| self.pass(c, uv, None)));
+                (uv, passes, second)
             }
             None => {
                 // T04-071: the configs after the one drawn above, each drawn over it as the original draws a preset (a
@@ -2582,8 +2583,19 @@ impl Loader<'_> {
                         .map(|c| frame::effective(c, outer))
                         .collect()
                 };
-                let passes = later.iter().filter_map(|c| self.pass(c, uv_map)).collect();
-                (uv_map, passes)
+                // T04-084: a shade pass reads its shade textures on the part's second coordinates as the config above
+                // does; when that one needs none, on the first other UV map a shade pass needs.
+                let second = second.or_else(|| {
+                    later
+                        .iter()
+                        .filter(|c| c.uv_map_of(10) == uv_map)
+                        .find_map(|c| second_uv_map(c, uv_map))
+                });
+                let passes = later
+                    .iter()
+                    .filter_map(|c| self.pass(c, uv_map, second))
+                    .collect();
+                (uv_map, passes, second)
             }
         };
         let data = MaterialData {
@@ -2603,18 +2615,20 @@ impl Loader<'_> {
             // T04-079: the config drawn above, read in the placement's frame, may rename its lightmap away.
             drops_lightmap: frame::drops_lightmap(stored, outer),
         };
-        let second = second.filter(|_| {
-            data.shade
-                .as_ref()
-                .is_some_and(|s| s.second_uv.contains(&true))
-        });
+        let second = second.filter(|_| reads_second_uvs(&data));
         (self.intern_salted(data, &salt), uv_map, second)
     }
 
     /// A config drawn after the first of its preset as its own pass (module docs, "Passes"; RFC 0013 amendment 26), on
     /// the mesh's coordinates `uv_map`: `None` for a class without a pass program, or whose own texture is on other
-    /// coordinates. A shade pass without a base texture is not drawn, as the first one is not.
-    fn pass(&mut self, config: &ShaderConfig, uv_map: Option<u32>) -> Option<MaterialPass> {
+    /// coordinates. A shade pass without a base texture is not drawn, as the first one is not; its shade textures on
+    /// the UV map `second` are read on the part's second coordinates (T04-084).
+    fn pass(
+        &mut self,
+        config: &ShaderConfig,
+        uv_map: Option<u32>,
+        second: Option<u32>,
+    ) -> Option<MaterialPass> {
         let float = |member: u32, default: f32| match config.param(member) {
             Some(Param::Float(v)) if v.is_finite() => *v,
             _ => default,
@@ -2659,7 +2673,7 @@ impl Loader<'_> {
                 let texture = self.texture_param(config, 10)?;
                 (
                     Some(texture),
-                    PassProgram::Shade(self.shade(config, uv_map, None)?),
+                    PassProgram::Shade(self.shade(config, uv_map, second)?),
                 )
             }
             "CSpecularShaderArgs" => {
@@ -3342,6 +3356,17 @@ fn material_uv_ids(material: &Material) -> Vec<u32> {
             })
         })
         .collect()
+}
+
+/// Whether `material` reads a shade or add texture on the part's second coordinates: its own shade look or that of a
+/// shade pass (T04-072, T04-084).
+fn reads_second_uvs(material: &MaterialData) -> bool {
+    let shade = |s: &ShadeMaterial| s.second_uv.contains(&true);
+    material.shade.as_ref().is_some_and(shade)
+        || material.passes.iter().any(|p| match &p.program {
+            PassProgram::Shade(s) => shade(s),
+            _ => false,
+        })
 }
 
 /// The UV map a shade config's (`CShadeShaderArgs`) shade or add textures need besides the base texture's `uv_map`: that

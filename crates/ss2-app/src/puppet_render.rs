@@ -112,7 +112,9 @@ use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
 use ss2_world::scene::{AnimationPlayer, PlayMode, SkeletalAnimation, SkinnedModelData};
 
-use crate::level_session::{alpha_cutoff, pass_looks, shade_look};
+use crate::level_session::{
+    alpha_cutoff, create_part_mesh, create_skinned_part_mesh, pass_looks, shade_look,
+};
 use crate::script_anim::{ScriptAnims, base_pose, mix_pose};
 
 /// Position of `SPuppetBodyParams` among `SPuppetParams`'s own 18 declared members (module docs;
@@ -328,7 +330,7 @@ fn load_and_upload(
     }
     let mut meshes = Vec::with_capacity(skinned.parts.len());
     for part in &skinned.parts {
-        match renderer.create_skinned_mesh(&part.mesh) {
+        match create_skinned_part_mesh(renderer, part) {
             Ok(h) => meshes.push(h),
             Err(e) => {
                 tracing::warn!(model = model_path, error = %e, "puppet mesh not uploaded");
@@ -365,16 +367,16 @@ fn upload_held(
             let Some(material) = materials.get(part.material as usize) else {
                 continue;
             };
-            match renderer.create_mesh(&part.mesh) {
-                Ok(mesh) => parts.push(HeldPart {
+            match create_part_mesh(renderer, part, material) {
+                Ok((mesh, second)) => parts.push(HeldPart {
                     mesh,
                     texture: material
                         .base_texture
                         .and_then(|t| textures.get(t as usize).copied()),
                     tint: material.base_color,
                     alpha_cutoff: alpha_cutoff(material),
-                    shade: shade_look(material, false, |t| textures.get(t as usize).copied()),
-                    passes: pass_looks(material, |t| textures.get(t as usize).copied()),
+                    shade: shade_look(material, second, |t| textures.get(t as usize).copied()),
+                    passes: pass_looks(material, second, |t| textures.get(t as usize).copied()),
                 }),
                 Err(e) => tracing::warn!(
                     model = model_path,
@@ -541,17 +543,20 @@ fn upload_static(renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) -> Ve
         .iter()
         .filter_map(|part| {
             let material = built.materials.get(part.material as usize)?;
+            let (mesh, second) = create_part_mesh(renderer, part, material).ok()?;
             Some(HeldPart {
-                mesh: renderer.create_mesh(&part.mesh).ok()?,
+                mesh,
                 texture: material
                     .base_texture
                     .and_then(|t| textures.get(t as usize).copied().flatten()),
                 tint: material.base_color,
                 alpha_cutoff: alpha_cutoff(material),
-                shade: shade_look(material, false, |t| {
+                shade: shade_look(material, second, |t| {
                     textures.get(t as usize).copied().flatten()
                 }),
-                passes: pass_looks(material, |t| textures.get(t as usize).copied().flatten()),
+                passes: pass_looks(material, second, |t| {
+                    textures.get(t as usize).copied().flatten()
+                }),
             })
         })
         .collect()
@@ -640,8 +645,12 @@ fn push_draws(draws: &mut Vec<SkinnedDraw>, model: &PuppetModel, transform: Mat4
             palette: palette.clone(),
             bounds,
             lightmap: None,
-            shade: shade_look(material, false, |t| model.textures.get(t as usize).copied()),
-            passes: pass_looks(material, |t| model.textures.get(t as usize).copied()),
+            shade: shade_look(material, part.mask_uvs.is_some(), |t| {
+                model.textures.get(t as usize).copied()
+            }),
+            passes: pass_looks(material, part.mask_uvs.is_some(), |t| {
+                model.textures.get(t as usize).copied()
+            }),
         });
         pushed += 1;
     }

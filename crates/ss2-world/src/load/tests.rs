@@ -2864,6 +2864,96 @@ fn a_part_carries_its_shade_texture_s_own_coordinates() {
     assert!(look.shades[0].is_some());
 }
 
+/// T04-084: a later shade config drawn as a pass reads its shade texture on another UV map on the part's second
+/// coordinates, naming that map when the config drawn first needs none.
+#[test]
+fn a_shade_pass_reads_its_texture_on_the_second_coordinates() {
+    use ss2_format_bmf::MaterialRef;
+    use ss2_format_mtr::{ShaderClass, ShaderConfig};
+    use ss2_render_api::scene_data::PassProgram;
+    let vfs = MemoryVfs::new();
+    let mut loader = Loader {
+        vfs: &vfs,
+        skipped: Vec::new(),
+        materials: Vec::new(),
+        material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
+        texture_paths: Vec::new(),
+        texture_ids: BTreeMap::new(),
+        mtr_cache: BTreeMap::new(),
+        skeleton_cache: BTreeMap::new(),
+        anim_cache: BTreeMap::new(),
+        report: LightmapReport::default(),
+    };
+    let tex = |path: &str| Param::Texture(TextureRef::External(path.into()));
+    let config = |params: Vec<(u32, Param)>| ShaderConfig {
+        shader: ShaderClass::Shade,
+        platform_mask: 3,
+        args_class: "CShadeShaderArgs".into(),
+        common: vec![(1, Param::BlendType(500))],
+        params,
+        modifiers: Vec::new(),
+    };
+    let material = |stain_map: u32| Material {
+        id: 4,
+        configs: vec![
+            config(vec![(10, tex("Bark.tex")), (11, Param::UvMap(8))]),
+            config(vec![
+                (10, tex("Bark.tex")),
+                (11, Param::UvMap(8)),
+                (20, tex("Stain.tex")),
+                (21, Param::UvMap(stain_map)),
+            ]),
+        ],
+        physical: ss2_format_mtr::PhysicalMaterial::None,
+    };
+    let surface = Surface {
+        indices: vec![0, 1, 2],
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        normals: vec![[0.0, 1.0, 0.0]; 3],
+        tangents: None,
+        uv_sets: vec![
+            vec![[0.1, 0.1], [0.2, 0.2], [0.3, 0.3]],
+            vec![[0.0, 0.0], [0.0, 0.5], [0.0, 1.0]],
+        ],
+        uv_map_ids: vec![8, 6],
+        bone_weights: None,
+        bone_indices: None,
+        bone_palette: Vec::new(),
+        material: MaterialRef::None,
+        name: String::new(),
+        master: None,
+    };
+    let pass_look = |loader: &Loader<'_>, material: u32| {
+        let data = &loader.materials[material as usize];
+        assert_eq!(data.shade.as_ref().unwrap().second_uv, [false; 4]);
+        match &data.passes[..] {
+            [p] => match &p.program {
+                PassProgram::Shade(s) => s.clone(),
+                other => panic!("a shade pass, not {other:?}"),
+            },
+            other => panic!("one pass, not {other:?}"),
+        }
+    };
+    let (parts, left_out) =
+        loader.parts(std::slice::from_ref(&surface), &[Some(material(6))], None);
+    assert!(left_out.is_empty(), "{left_out:?}");
+    assert_eq!(
+        parts[0].mask_uvs.as_deref(),
+        Some(&[[0.0, 0.0], [0.0, 0.5], [0.0, 1.0]][..]),
+        "the stain's"
+    );
+    let look = pass_look(&loader, parts[0].material);
+    assert_eq!(look.second_uv, [true, false, false, false]);
+    assert!(look.shades[0].is_some());
+    // On the base texture's own map: no second coordinates, the stain read on the mesh's own.
+    let (parts, _) = loader.parts(std::slice::from_ref(&surface), &[Some(material(8))], None);
+    assert!(parts[0].mask_uvs.is_none());
+    let look = pass_look(&loader, parts[0].material);
+    assert_eq!(look.second_uv, [false; 4]);
+    assert!(look.shades[0].is_some());
+}
+
 #[test]
 fn a_shade_mapping_turns_about_the_texture_s_centre() {
     use ss2_render_api::scene_data::ShadeMaterial;
