@@ -35,6 +35,9 @@
 //!   [`crate::prop_hulls`]). An item made well inside a moving collider stays there until that
 //!   thing is gone, where the original's item would lie on the model's own hull in it.
 //! - A body that cannot be moved out of what it is in rests where it was before the step.
+//! - In water (T07-064, [`Wet`]) a body is lifted by the fluid and slowed by a drag of its own: the
+//!   solver's fluid force was not read, so the lift is Archimedes' (the fluid's density over the body's, times the
+//!   fraction under) and the drag a stand-in.
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
 
@@ -44,6 +47,29 @@ use ss2_physics::query::{ColliderId, QueryFilter, Shape, SpatialQuery};
 use ss2_physics::spatial::Layers;
 
 use crate::hull::{Hull, PUPPET_LAYER};
+
+/// What water does to a body for one step (T07-064): the fluid's pull on it and its drag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wet {
+    /// The fluid's lift as a multiple of the pull of gravity: the fluid's density over the body's,
+    /// times the fraction of the body under (0 out of water). Over 1 the body rises.
+    pub lift: f32,
+    /// The drag on the body's velocity, per second (0 out of water). **Stand-in**: the original's
+    /// is the solver's.
+    pub drag: f32,
+    /// The drag that grows with the speed, per metre: the body's velocity loses `quadratic` times its speed
+    /// per second (0 out of water). **Stand-in** as well.
+    pub quadratic: f32,
+}
+
+impl Wet {
+    /// Out of water.
+    pub const DRY: Self = Self {
+        lift: 0.0,
+        drag: 0.0,
+        quadratic: 0.0,
+    };
+}
 
 /// The friction coefficient of a contact (module docs).
 pub const FRICTION: f32 = 1.0;
@@ -61,6 +87,8 @@ pub const FALL_GIVE_UP: f32 = 1_000.0;
 pub const AUTO_FALL_LIFT: f32 = 0.1;
 /// The longest step the body is moved by at once, seconds.
 const SUBSTEP: f32 = 1.0 / 60.0;
+/// A body in water takes this many substeps where one on land takes one.
+const WET_SUBSTEPS: f32 = 4.0;
 /// The most substeps one call makes (a longer call moves the body less far).
 const MAX_SUBSTEPS: u32 = 30;
 /// Contacts one substep slides along.
@@ -222,6 +250,32 @@ impl FreeBody {
         no_gravity: bool,
         dt: f32,
     ) -> Vec3 {
+        self.step_wet(
+            physics,
+            hull,
+            middle,
+            origin,
+            gravity,
+            no_gravity,
+            dt,
+            &|_| Wet::DRY,
+        )
+    }
+
+    /// [`Self::step`] with water: `wet` says what the water is at the body's origin at the start of
+    /// each substep (T07-064).
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_wet<S: SpatialQuery + ?Sized>(
+        &mut self,
+        physics: &S,
+        hull: &Hull,
+        middle: Vec3,
+        origin: Vec3,
+        gravity: f32,
+        no_gravity: bool,
+        dt: f32,
+        wet: &dyn Fn(Vec3) -> Wet,
+    ) -> Vec3 {
         if !(origin.is_finite() && middle.is_finite() && dt.is_finite() && dt > 0.0) {
             return origin;
         }
@@ -283,9 +337,31 @@ impl FreeBody {
             if left <= 0.0 || self.motion != Motion::Moving {
                 break;
             }
-            let h = left.min(SUBSTEP);
+            let water = wet(origin);
+            // A body in water moves in finer steps: its lift is a stiff spring at the surface.
+            let finest = if water.lift > 0.0 || water.drag > 0.0 {
+                SUBSTEP / WET_SUBSTEPS
+            } else {
+                SUBSTEP
+            };
+            let h = left.min(finest);
             left -= h;
-            origin = self.substep(physics, &shape, middle, origin, pull, h);
+            // A body lifted by the water falls less, or rises.
+            let lift = if water.lift.is_finite() {
+                water.lift.max(0.0)
+            } else {
+                0.0
+            };
+            origin = self.substep(physics, &shape, middle, origin, pull * (1.0 - lift), h);
+            if lift > 0.0 {
+                // Bobbing on the water is not being wedged.
+                self.wedged = 0.0;
+            }
+            let slow = water.drag.max(0.0) + water.quadratic.max(0.0) * self.velocity.length();
+            if slow > 0.0 && slow.is_finite() {
+                // (Implicit, so that a hard drag stops a body instead of throwing it back.)
+                self.velocity /= 1.0 + slow * h;
+            }
         }
         origin
     }
@@ -299,6 +375,7 @@ impl FreeBody {
         pull: f32,
         h: f32,
     ) -> Vec3 {
+        // A negative pull is a rise (a body lighter than the water it is in).
         let acceleration = Vec3::NEG_Y * pull;
         let mut remaining = self.velocity * h + acceleration * (0.5 * h * h);
         let whole = remaining.length();
@@ -347,7 +424,9 @@ impl FreeBody {
         } else {
             self.wedged += h;
         }
+        // (A body the water lifts does not lie on the floor.)
         if let Some(on_moving) = support
+            && pull >= 0.0
             && self.velocity.length() < REST_SPEED
         {
             self.velocity = Vec3::ZERO;

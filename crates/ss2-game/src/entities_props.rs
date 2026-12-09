@@ -122,6 +122,8 @@ pub struct PropRuntime {
     pub(super) loose: Option<FreeBody>,
     /// The player is carrying it: it collides with nothing and weighs on the player.
     pub(super) carried: bool,
+    /// Seconds since it last touched water (T07-064: its splash waits for a quarter of a second out of it).
+    pub(super) water_idle: f32,
 }
 
 impl PropRuntime {
@@ -289,6 +291,7 @@ impl GameplayWorld {
             ),
             slider: None,
             loose: None,
+            water_idle: crate::fluids::SPLASH_GAP * 4.0,
             carried: false,
         };
         self.fit_prop(&mut prop);

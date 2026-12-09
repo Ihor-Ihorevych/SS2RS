@@ -583,7 +583,13 @@ impl PlaySession {
         // T09-115: the items fall to the floor and a spawner's throw carries them.
         self.gameplay.step_items(&self.physics, dt);
         // T09-158: and so do the props that have been put down or thrown.
-        self.gameplay.step_props(&self.physics, dt);
+        // T07-064: and those that go into water throw up a splash.
+        for splash in self.gameplay.step_props(&self.physics, dt) {
+            self.fx.push(CombatFx::PropSplash {
+                point: splash.point,
+                stretch: splash.stretch,
+            });
+        }
         self.hold_carried(dt);
         // T09-039: age last frame's marks by this frame's own sim `dt` *before* this frame's own
         // explosions (below) add fresh ones at age 0 — otherwise a mark recorded this frame would

@@ -1,7 +1,8 @@
 //! The effects of a fight on screen (roadmap T04-054): projectile trails and explosions, what a pellet's hit throws up
 //! (the surface's material, blood on a puppet), the burst of a puppet that explodes as it dies, the flames on a
 //! burning one, and the player's water (T07-063): the splash of a wading step (the shallow-water material's `Step`)
-//! and a diver's bubbles (`UnderWaterBubbles` of the player model). The gameplay notes what happened
+//! and a diver's bubbles (`UnderWaterBubbles` of the player model), and (T07-064) the splash of a prop that goes into
+//! water (`propsplash.pfx`). The gameplay notes what happened
 //! (`ss2_game::combat_fx`), the data says what it looks like (`ss2_game::combat_fx_data`, which also says where each
 //! rule comes from) and this module turns both into effects of the level's particle system ([`crate::particles_view::LevelParticles`], which owns the system and the effect
 //! files). **Presentation only**: nothing here reaches back into the game.
@@ -49,6 +50,9 @@ pub(crate) const MAX_TRAILS: usize = 128;
 pub(crate) const MAX_FLAME_EFFECTS: usize = 64;
 /// The event of the shallow-water material a wading step plays.
 const WADE_EVENT: &str = "Step";
+/// The splash a prop throws up as it goes into water (T07-064): `en_pfxSplash`, the same file in all 1,726 placed props
+/// of the 59 worlds.
+const PROP_SPLASH: &str = "Content/SeriousSam2/Effects/Props/PropSplash.pfx";
 /// The event of the player model's particle scheme a diver's bubbles play.
 const BUBBLES_EVENT: &str = "UnderWaterBubbles";
 
@@ -198,6 +202,7 @@ impl CombatParticles {
         if let Some(water) = self.surface(vfs, SHALLOW_WATER_MATERIAL) {
             files.extend(water.files().map(str::to_string));
         }
+        files.insert(PROP_SPLASH.to_string());
         match player_bubbles(vfs) {
             Ok(bubbles) => {
                 files.extend(bubbles.iter().map(|w| w.effect.clone()));
@@ -267,6 +272,10 @@ impl CombatParticles {
                     stretch,
                     play,
                 ),
+                // As the original places it: at the point, not turned (the fluid's own rotation).
+                CombatFx::PropSplash { point, stretch } => {
+                    self.one_shot(PROP_SPLASH, owner_at(point, Quat::IDENTITY), stretch, play);
+                }
                 CombatFx::Bubbles { position, rotation } => {
                     let alternatives = self.bubbles.clone();
                     if let Some((path, scale)) = self.choose(&alternatives) {
