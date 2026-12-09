@@ -1,10 +1,15 @@
-//! The weapon list at the top of the screen (T09-185): the original's horizontal list, its default (the profile
-//! option "weapons list" is `HORIZONTAL`; the vertical list of the other choice is not ported).
+//! The weapon list (T09-185, T09-186): the original's horizontal list at the top of the screen, its default, and
+//! the vertical list of the profile option "weapons list" at the right edge.
 //!
-//! The numbers are those of `SHorizontalWeaponsListHudElementParams` (`docs/re/hud-classes-params.md`); how they
-//! are put together follows the original's drawing. Nine columns, one per number key: a half-transparent number
-//! strip, then up to two weapons, each a frame with its icon and an ammunition gauge. A weapon that cannot fire
-//! is drawn grey. The chosen weapon and the number last pressed glow. The list comes and goes without a fade.
+//! The numbers of the horizontal list are those of `SHorizontalWeaponsListHudElementParams`
+//! (`docs/re/hud-classes-params.md`); how they are put together follows the original's drawing. Nine columns, one
+//! per number key: a half-transparent number strip, then up to two weapons, each a frame with its icon and an
+//! ammunition gauge. A weapon that cannot fire is drawn grey. The chosen weapon and the number last pressed glow.
+//! The list comes and goes without a fade.
+//!
+//! The vertical list (`SWeaponsListHudElementParams`) is one frame per owned weapon in a single column, centred on
+//! its position, the strongest weapon at the bottom (the order the original draws them in); the same frame, icon
+//! and ammunition gauge, but no numbers, and the gauge sits at the frame's right.
 //!
 //! **Chosen:** the original stretches its 640 x 480 canvas over the screen; here the whole list keeps its
 //! proportions and stays centred on a wide screen as it is on a 4:3 one.
@@ -41,10 +46,26 @@ pub struct WeaponListShown {
     pub selected: u8,
     /// The number key last pressed, `1` to `9`.
     pub pressed: Option<u8>,
+    /// `Some`: the profile option "weapons list" is `VERTICAL`; this is the list's weapons, the strongest first
+    /// (`None` entries trail), drawn instead of the columns.
+    pub vertical: Option<[Option<ListedWeapon>; VERTICAL_ROWS]>,
 }
+
+/// The most weapons the vertical list can hold: every weapon but the combo entry.
+pub const VERTICAL_ROWS: usize = 16;
 
 /// `hep_vPosition`.
 pub(super) const POSITION: (f32, f32) = (40.0, 5.0);
+/// `hep_vPosition` of the vertical list.
+pub(super) const VERTICAL_POSITION: (f32, f32) = (580.0, 220.0);
+/// `wlhep_fWidth`.
+const VERTICAL_WIDTH: f32 = 80.0;
+/// `wlhep_fStretchY`.
+const VERTICAL_STRETCH: f32 = 0.8;
+/// `wlhep_fWeaponOffsetX`: the icon's centre from the list's centre.
+const VERTICAL_ICON_X: f32 = -7.16;
+/// `wlhep_fQuantityOffsetX`: the gauge's centre from the list's centre.
+const VERTICAL_GAUGE_X: f32 = 27.0;
 /// `hwlhep_fBarOffsetX`: from one column to the next.
 const COLUMN_STEP: f32 = 59.0;
 /// `hwlhep_fWidth`.
@@ -68,19 +89,42 @@ const NUMBER_STRIP: Color = Color([1.0, 1.0, 1.0, 128.0 / 255.0]);
 const USABLE: Color = Color([1.0, 1.0, 1.0, 1.0]);
 const UNUSABLE: Color = Color([127.0 / 255.0, 127.0 / 255.0, 127.0 / 255.0, 1.0]);
 
-/// Where list coordinates land: centred like the 4:3 canvas, one scale for both axes.
+/// Where list coordinates land: the canvas point `anchor` is at the window pixel `origin`, and one scale serves
+/// both axes (so a list keeps its proportions on any screen).
 struct Place<'a> {
     m: &'a HudMetrics,
-    top: f32,
+    origin: Vec2,
+    anchor: (f32, f32),
 }
 
-impl Place<'_> {
+impl<'a> Place<'a> {
+    /// The horizontal list: centred like the 4:3 canvas.
+    fn centred_on_canvas(m: &'a HudMetrics) -> Self {
+        Self {
+            m,
+            origin: Vec2 {
+                x: m.area.x + m.area.w / 2.0,
+                y: m.point(0.0, POSITION.1).y,
+            },
+            anchor: (HUD_W / 2.0, POSITION.1),
+        }
+    }
+
+    /// The vertical list: its position stays where the canvas puts it, at the right edge on any screen.
+    fn at_canvas_point(m: &'a HudMetrics, at: (f32, f32)) -> Self {
+        Self {
+            m,
+            origin: m.point(at.0, at.1),
+            anchor: at,
+        }
+    }
+
     fn x(&self, x: f32) -> f32 {
-        self.m.area.x + self.m.area.w / 2.0 + self.m.len(x - HUD_W / 2.0)
+        self.origin.x + self.m.len(x - self.anchor.0)
     }
 
     fn y(&self, y: f32) -> f32 {
-        self.top + self.m.len(y - POSITION.1)
+        self.origin.y + self.m.len(y - self.anchor.1)
     }
 
     /// A picture of `w` by `h` centred on `(x, y)`; a negative `w` mirrors it.
@@ -114,22 +158,23 @@ impl Place<'_> {
         );
     }
 
-    /// A frame of `WIDTH` from `left`: an end, the stretched middle and the end mirrored.
+    /// A frame of `width` from `left`: an end, the stretched middle and the end mirrored.
     #[allow(clippy::too_many_arguments)]
     fn frame(
         &self,
         out: &mut HudFrame,
         (corner, tile): (HudImage, HudImage),
         left: f32,
+        width: f32,
         y: f32,
         h: f32,
         cap: f32,
         tint: Color,
     ) {
         self.centred(out, corner, (left + cap / 2.0, y), (cap, h), tint);
-        let middle = (WIDTH - 2.0 * cap).max(0.0);
-        self.centred(out, tile, (left + WIDTH / 2.0, y), (middle, h), tint);
-        self.centred(out, corner, (left + WIDTH - cap / 2.0, y), (-cap, h), tint);
+        let middle = (width - 2.0 * cap).max(0.0);
+        self.centred(out, tile, (left + width / 2.0, y), (middle, h), tint);
+        self.centred(out, corner, (left + width - cap / 2.0, y), (-cap, h), tint);
     }
 }
 
@@ -145,10 +190,11 @@ pub(super) fn draw(
     };
     let (cap, h) = (cap_w as f32, cap_h as f32 * STRETCH);
     let strip = h * NUMBER_BAR;
-    let place = Place {
-        m,
-        top: m.point(0.0, POSITION.1).y,
-    };
+    if let Some(rows) = &list.vertical {
+        draw_vertical(m, res, out, rows, list.selected);
+        return;
+    }
+    let place = Place::centred_on_canvas(m);
     let strip_y = POSITION.1 + strip / 2.0;
     let row_y = |row: usize| POSITION.1 + strip + h * (row as f32 + 0.5);
     let left_of = |column: usize| POSITION.0 + column as f32 * COLUMN_STEP;
@@ -160,6 +206,7 @@ pub(super) fn draw(
             out,
             (HudImage::WeaponNumberCorner, HudImage::WeaponNumberTile),
             left,
+            WIDTH,
             strip_y,
             strip,
             cap,
@@ -182,6 +229,7 @@ pub(super) fn draw(
                 out,
                 (HudImage::WeaponBarCorner, HudImage::WeaponBarTile),
                 left,
+                WIDTH,
                 y,
                 h,
                 cap,
@@ -220,6 +268,7 @@ pub(super) fn draw(
                 HudImage::WeaponNumberTileGlow,
             ),
             left_of(column),
+            WIDTH,
             strip_y,
             strip,
             cap,
@@ -227,24 +276,103 @@ pub(super) fn draw(
         );
     }
     if let Some((column, row)) = chosen {
-        // The glow is twice the frame's height, its ends centred on the frame's own edges.
-        let (left, y) = (left_of(column), row_y(row));
-        let corner = HudImage::WeaponBarCornerGlow;
-        place.centred(
+        glow(&place, out, left_of(column), WIDTH, row_y(row), (cap, h));
+    }
+}
+
+/// The chosen weapon's glow: twice the frame's height, its ends centred on the frame's own edges.
+fn glow(
+    place: &Place<'_>,
+    out: &mut HudFrame,
+    left: f32,
+    width: f32,
+    y: f32,
+    (cap, h): (f32, f32),
+) {
+    let corner = HudImage::WeaponBarCornerGlow;
+    place.centred(
+        out,
+        HudImage::WeaponBarTileGlow,
+        (left + width / 2.0, y),
+        (width - 2.0 * cap, 2.0 * h),
+        USABLE,
+    );
+    place.centred(out, corner, (left, y), (2.0 * cap, 2.0 * h), USABLE);
+    place.centred(
+        out,
+        corner,
+        (left + width, y),
+        (-2.0 * cap, 2.0 * h),
+        USABLE,
+    );
+}
+
+/// The vertical list: one frame per weapon, centred on the list's position, the first (strongest) weapon at the
+/// bottom.
+fn draw_vertical(
+    m: &HudMetrics,
+    res: &HudResources<'_>,
+    out: &mut HudFrame,
+    rows: &[Option<ListedWeapon>; VERTICAL_ROWS],
+    selected: u8,
+) {
+    let Some((cap_w, cap_h)) = (res.image_size)(HudImage::WeaponBarCorner) else {
+        return;
+    };
+    let weapons: Vec<&ListedWeapon> = rows.iter().flatten().collect();
+    if weapons.is_empty() {
+        return;
+    }
+    let (cap, h) = (cap_w as f32, cap_h as f32 * VERTICAL_STRETCH);
+    let place = Place::at_canvas_point(m, VERTICAL_POSITION);
+    let (centre_x, centre_y) = VERTICAL_POSITION;
+    let left = centre_x - VERTICAL_WIDTH / 2.0;
+    let half = (weapons.len() as f32 - 1.0) * h / 2.0;
+    let row_y = |row: usize| centre_y + half - row as f32 * h;
+    let mut chosen = None;
+    for (row, entry) in weapons.iter().enumerate() {
+        let tint = if entry.usable { USABLE } else { UNUSABLE };
+        let y = row_y(row);
+        place.frame(
             out,
-            HudImage::WeaponBarTileGlow,
-            (left + WIDTH / 2.0, y),
-            (WIDTH - 2.0 * cap, 2.0 * h),
-            USABLE,
+            (HudImage::WeaponBarCorner, HudImage::WeaponBarTile),
+            left,
+            VERTICAL_WIDTH,
+            y,
+            h,
+            cap,
+            tint,
         );
-        place.centred(out, corner, (left, y), (2.0 * cap, 2.0 * h), USABLE);
-        place.centred(
-            out,
-            corner,
-            (left + WIDTH, y),
-            (-2.0 * cap, 2.0 * h),
-            USABLE,
-        );
+        let icon = HudImage::WeaponIcon(entry.weapon);
+        if let Some((w, tall)) = (res.image_size)(icon) {
+            let share = if w >= 255 { 0.2 } else { 0.4 } * VERTICAL_STRETCH;
+            place.centred(
+                out,
+                icon,
+                (centre_x + VERTICAL_ICON_X, y),
+                (w as f32 * share, tall as f32 * share),
+                tint,
+            );
+        }
+        if let (Some(ammo), Some((_, back_h))) =
+            (entry.ammo, (res.image_size)(HudImage::WeaponQuantityBack))
+        {
+            let gauge_h = back_h as f32 * VERTICAL_STRETCH * 1.25;
+            gauge(
+                &place,
+                res,
+                out,
+                (centre_x + VERTICAL_GAUGE_X, y),
+                gauge_h,
+                ammo,
+            );
+        }
+        if entry.weapon == selected {
+            chosen = Some(row);
+        }
+    }
+    if let Some(row) = chosen {
+        glow(&place, out, left, VERTICAL_WIDTH, row_y(row), (cap, h));
     }
 }
 

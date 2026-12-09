@@ -28,9 +28,11 @@ use ss2_render::{Renderer, SkinnedDraw, SkinnedMeshHandle, TextureHandle};
 use ss2_render_api::Aabb;
 use ss2_render_api::scene_data::MeshData;
 use ss2_render_api::skinning::{SkinnedMeshData, SkinnedVertex};
-use ss2_world::scene::{AnimationPlayer, LevelScene};
+use ss2_world::scene::{AnimationPlayer, LevelScene, ModelPart};
 
-use crate::level_session::{alpha_cutoff, shade_look};
+use crate::level_session::{
+    alpha_cutoff, create_skinned_part_mesh, part_lightmap, pass_looks, reads_second_uvs, shade_look,
+};
 
 /// A static mesh as a skinned one with a single bone every vertex follows fully (module docs).
 pub(crate) fn one_bone(mesh: &MeshData) -> SkinnedMeshData {
@@ -50,6 +52,16 @@ pub(crate) fn one_bone(mesh: &MeshData) -> SkinnedMeshData {
         inverse_bind: vec![Mat4::IDENTITY],
         lightmap_uvs: mesh.lightmap_uvs.clone(),
     }
+}
+
+/// Whether a carried static part's mesh is uploaded with its second coordinates (T04-084): its model's own material
+/// reads shade textures there. A placement's own material comes from the same preset, so it reads them on the same
+/// UV map.
+fn second_uvs_of(scene: &LevelScene, part: &ModelPart) -> bool {
+    scene
+        .materials
+        .get(part.material as usize)
+        .is_some_and(|m| reads_second_uvs(m, part.mask_uvs.is_some()))
 }
 
 /// One detached placement's draws.
@@ -115,7 +127,13 @@ pub(crate) fn build(
             let handles = model
                 .parts
                 .iter()
-                .map(|p| renderer.create_skinned_mesh(&one_bone(&p.mesh)))
+                .map(|p| match &p.mask_uvs {
+                    // T04-084: with its second coordinates when its shade textures read them.
+                    Some(uvs) if second_uvs_of(scene, p) => {
+                        renderer.create_skinned_mesh_with_second_uvs(&one_bone(&p.mesh), uvs)
+                    }
+                    _ => renderer.create_skinned_mesh(&one_bone(&p.mesh)),
+                })
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| format!("carried model {}: {e}", model.name))?;
             e.insert(handles);
@@ -142,14 +160,13 @@ pub(crate) fn build(
                     .mesh
                     .bounds()
                     .unwrap_or_else(|| Aabb::new(Default::default(), Default::default())),
-                // A part without lightmap UVs cannot use a lightmap: it is drawn by the flat light.
-                lightmap: part
-                    .mesh
-                    .lightmap_uvs
-                    .is_some()
-                    .then_some(lightmap)
-                    .flatten(),
-                shade: shade_look(material, |t| textures.get(t as usize).copied()),
+                lightmap: part_lightmap(lightmap, part.mesh.lightmap_uvs.is_some(), material),
+                shade: shade_look(material, second_uvs_of(scene, part), |t| {
+                    textures.get(t as usize).copied()
+                }),
+                passes: pass_looks(material, second_uvs_of(scene, part), |t| {
+                    textures.get(t as usize).copied()
+                }),
             });
         }
         out.parts.push(PartDraws {
@@ -166,7 +183,7 @@ pub(crate) fn build(
             let handles = model
                 .parts
                 .iter()
-                .map(|p| renderer.create_skinned_mesh(&p.mesh))
+                .map(|p| create_skinned_part_mesh(renderer, p))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| format!("carried animated model {}: {e}", model.name))?;
             e.insert(handles);
@@ -193,13 +210,13 @@ pub(crate) fn build(
                 transform: inst.transform.matrix(),
                 palette: palette.clone(),
                 bounds,
-                lightmap: part
-                    .mesh
-                    .lightmap_uvs
-                    .is_some()
-                    .then_some(lightmap)
-                    .flatten(),
-                shade: shade_look(material, |t| textures.get(t as usize).copied()),
+                lightmap: part_lightmap(lightmap, part.mesh.lightmap_uvs.is_some(), material),
+                shade: shade_look(material, part.mask_uvs.is_some(), |t| {
+                    textures.get(t as usize).copied()
+                }),
+                passes: pass_looks(material, part.mask_uvs.is_some(), |t| {
+                    textures.get(t as usize).copied()
+                }),
             });
         }
         out.parts.push(PartDraws {

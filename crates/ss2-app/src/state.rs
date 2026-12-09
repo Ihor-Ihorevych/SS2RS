@@ -54,6 +54,8 @@ impl AppState {
             // The menu stays the scene: the wizard shows over it until it closes (`app`).
             MenuCommand::QuitToMenu | MenuCommand::ChooseGameFolder => self.scene = Scene::Menu,
             MenuCommand::Quit => fx.exit = true,
+            // The options screen's own business (`App::run_menu_commands`): nothing in the scene or the file settings changes here.
+            MenuCommand::OpenOptions | MenuCommand::OptionsApplied => {}
             MenuCommand::SettingsChanged(new) => {
                 if new.vsync != self.settings.vsync {
                     fx.set_vsync = Some(new.vsync);

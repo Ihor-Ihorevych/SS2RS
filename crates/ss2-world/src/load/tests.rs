@@ -2069,7 +2069,7 @@ fn dxt_textures_keep_their_mips_and_drop_the_top_ones_above_the_limit() {
 }
 
 #[test]
-fn a_block_texture_that_is_not_a_multiple_of_four_or_a_cube_map_is_refused() {
+fn a_block_texture_that_is_not_a_multiple_of_four_or_a_flat_cube_map_is_refused() {
     let t = tex(PixelFormat::Dxt1, 2, 2, dxt_bytes(2, 2, 8));
     assert!(
         texture_data(&t, 2048)
@@ -2079,9 +2079,26 @@ fn a_block_texture_that_is_not_a_multiple_of_four_or_a_cube_map_is_refused() {
     // Dropping mips down to 2 x 2 is refused the same way.
     let t = tex(PixelFormat::Dxt1, 8, 8, dxt_bytes(8, 8, 8));
     assert!(texture_data(&t, 2).is_err());
-    let mut cube = tex(PixelFormat::Dxt1, 4, 4, dxt_bytes(4, 4, 8).repeat(6));
+    let mut flat = tex(PixelFormat::Dxt1, 8, 4, dxt_bytes(8, 4, 8).repeat(6));
+    flat.faces = 6;
+    assert!(texture_data(&flat, 2048).unwrap_err().contains("cube"));
+}
+
+/// T04-071: a cube map keeps its six faces in each level, in the file's order (+X, -X, +Y, -Y, +Z, -Z).
+#[test]
+fn a_cube_map_keeps_its_six_faces_in_each_level() {
+    let faces: Vec<u8> = (0..6u8)
+        .flat_map(|f| dxt_bytes(4, 4, 8).into_iter().map(move |b| b + 10 * f))
+        .collect();
+    let mut cube = tex(PixelFormat::Dxt1, 4, 4, faces);
     cube.faces = 6;
-    assert!(texture_data(&cube, 2048).unwrap_err().contains("cube"));
+    let t = texture_data(&cube, 2048).unwrap();
+    assert!(t.cube);
+    assert_eq!(t.mips.len(), 3);
+    let first: Vec<u8> = (0..6u8).flat_map(|f| [10 * f; 8]).collect();
+    assert_eq!(t.mips[0], first);
+    let last: Vec<u8> = (0..6u8).flat_map(|f| [10 * f + 2; 8]).collect();
+    assert_eq!(t.mips[2], last);
 }
 
 #[test]
@@ -2366,7 +2383,7 @@ fn a_terrain_material_becomes_layered() {
         report: LightmapReport::default(),
     };
     let material = terrain_material();
-    let (id, uv_map) = loader.material(Some(&material));
+    let (id, uv_map, _) = loader.material(Some(&material));
     assert_eq!(uv_map, Some(4));
     assert_eq!(mask_uv_map(&material), Some(3));
     let data = &loader.materials[id as usize];
@@ -2417,7 +2434,7 @@ fn a_terrain_material_becomes_layered() {
         line("5 layer offset U"),
         line("1 shade offset U"),
     ];
-    let (id, _) = loader.material(Some(&moving));
+    let (id, _, _) = loader.material(Some(&moving));
     let look = loader.materials[id as usize].layered.as_ref().unwrap();
     let targets: Vec<LayeredTarget> = look
         .animation
@@ -2523,7 +2540,7 @@ fn a_water_material_becomes_water() {
         ramp("bump offset V", 30.0, -1.0),
         ramp("fade start", 1.0, 1.0),
     ];
-    let (id, uv_map) = loader.material(Some(&material));
+    let (id, uv_map, _) = loader.material(Some(&material));
     assert_eq!(uv_map, Some(4));
     assert_eq!(mask_uv_map(&material), Some(3));
     let data = &loader.materials[id as usize];
@@ -2633,7 +2650,7 @@ fn append_uv_stream_takes_the_named_map() {
 }
 
 /// A shade config like the zap gun's nozzle (T04-067): full bright, a gradient on its constant colour, a mapped base
-/// texture, three shade textures (one on another UV map) and an additive blend.
+/// texture, three shade textures (one on a second UV map, one on a third) and an additive blend.
 #[test]
 fn a_shade_material_carries_its_own_look() {
     use ss2_format_mtr::{Modifier, ShaderClass, ShaderConfig};
@@ -2664,7 +2681,7 @@ fn a_shade_material_carries_its_own_look() {
         (15, Param::Float(0.25)),
         (17, Param::Float(0.0)),
     ];
-    for (group, map) in [(20, 3), (30, 5), (40, 3)] {
+    for (group, map) in [(20, 3), (30, 5), (40, 7)] {
         params.extend([
             (group, tex(&format!("Noise{group}.tex"))),
             (group + 1, Param::UvMap(map)),
@@ -2711,8 +2728,10 @@ fn a_shade_material_carries_its_own_look() {
         }],
         physical: ss2_format_mtr::PhysicalMaterial::None,
     };
-    let (id, uv_map) = loader.material(Some(&material));
+    let (id, uv_map, second) = loader.material(Some(&material));
     assert_eq!(uv_map, Some(3));
+    // T04-072: the first shade texture on another UV map names the part's second coordinates.
+    assert_eq!(second, Some(5));
     let data = &loader.materials[id as usize];
     assert_eq!(data.alpha, AlphaMode::Blend);
     let look = data.shade.as_ref().expect("a shade look");
@@ -2729,8 +2748,10 @@ fn a_shade_material_carries_its_own_look() {
         .flatten()
         .map(|l| names[l.texture as usize])
         .collect();
-    // The group on UV map 5 is left out; no add colour, so no add texture.
-    assert_eq!(shades, ["noise20.tex", "noise40.tex"]);
+    // The group on UV map 5 is read on the second coordinates, the one on map 7 is left out; no add colour, so no add
+    // texture.
+    assert_eq!(shades, ["noise20.tex", "noise30.tex"]);
+    assert_eq!(look.second_uv, [false, true, false, false]);
     assert_eq!(look.shades[0].unwrap().uv, [0.5, 0.5, 0.1, 0.0]);
     assert!(look.add.is_none());
     // The gradient pulses the colour, the graphs move the textures their names say (`.20` the first shade texture,
@@ -2755,6 +2776,184 @@ fn a_shade_material_carries_its_own_look() {
     assert_eq!(animation.base, ([2.0, 2.0], [0.5, 0.25], 0.0));
 }
 
+/// T04-072: a part drawn with a shade material whose shade texture is on another UV map than the base texture's (the
+/// palms' gradients) carries that map's coordinates as its second ones.
+#[test]
+fn a_part_carries_its_shade_texture_s_own_coordinates() {
+    use ss2_format_bmf::MaterialRef;
+    use ss2_format_mtr::{ShaderClass, ShaderConfig};
+    let vfs = MemoryVfs::new();
+    let mut loader = Loader {
+        vfs: &vfs,
+        skipped: Vec::new(),
+        materials: Vec::new(),
+        material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
+        texture_paths: Vec::new(),
+        texture_ids: BTreeMap::new(),
+        mtr_cache: BTreeMap::new(),
+        skeleton_cache: BTreeMap::new(),
+        anim_cache: BTreeMap::new(),
+        report: LightmapReport::default(),
+    };
+    let tex = |path: &str| Param::Texture(TextureRef::External(path.into()));
+    let material = |gradient_map: u32| Material {
+        id: 4,
+        configs: vec![ShaderConfig {
+            shader: ShaderClass::Shade,
+            platform_mask: 3,
+            args_class: "CShadeShaderArgs".into(),
+            common: vec![(1, Param::BlendType(500))],
+            params: vec![
+                (10, tex("Palm.tex")),
+                (11, Param::UvMap(8)),
+                (20, tex("Gradient.tex")),
+                (21, Param::UvMap(gradient_map)),
+            ],
+            modifiers: Vec::new(),
+        }],
+        physical: ss2_format_mtr::PhysicalMaterial::None,
+    };
+    let surface = Surface {
+        indices: vec![0, 1, 2],
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        normals: vec![[0.0, 1.0, 0.0]; 3],
+        tangents: None,
+        uv_sets: vec![
+            vec![[0.1, 0.1], [0.2, 0.2], [0.3, 0.3]],
+            vec![[0.0, 0.0], [0.0, 0.5], [0.0, 1.0]],
+            vec![[5.0, 5.0]; 3],
+        ],
+        uv_map_ids: vec![8, 6, 7],
+        bone_weights: None,
+        bone_indices: None,
+        bone_palette: Vec::new(),
+        material: MaterialRef::None,
+        name: String::new(),
+        master: None,
+    };
+    let (parts, left_out) =
+        loader.parts(std::slice::from_ref(&surface), &[Some(material(6))], None);
+    assert!(left_out.is_empty(), "{left_out:?}");
+    let part = &parts[0];
+    let uvs: Vec<[f32; 2]> = part.mesh.vertices.iter().map(|v| v.uv).collect();
+    assert_eq!(
+        uvs,
+        [[0.1, 0.1], [0.2, 0.2], [0.3, 0.3]],
+        "the base texture's"
+    );
+    assert_eq!(
+        part.mask_uvs.as_deref(),
+        Some(&[[0.0, 0.0], [0.0, 0.5], [0.0, 1.0]][..]),
+        "the gradient's"
+    );
+    let look = loader.materials[part.material as usize]
+        .shade
+        .as_ref()
+        .unwrap();
+    assert_eq!(look.second_uv, [true, false, false, false]);
+    assert!(look.shades[0].is_some());
+    // On the base texture's own map there are no second coordinates.
+    let (parts, _) = loader.parts(std::slice::from_ref(&surface), &[Some(material(8))], None);
+    assert!(parts[0].mask_uvs.is_none());
+    let look = loader.materials[parts[0].material as usize]
+        .shade
+        .as_ref()
+        .unwrap();
+    assert_eq!(look.second_uv, [false; 4]);
+    assert!(look.shades[0].is_some());
+}
+
+/// T04-084: a later shade config drawn as a pass reads its shade texture on another UV map on the part's second
+/// coordinates, naming that map when the config drawn first needs none.
+#[test]
+fn a_shade_pass_reads_its_texture_on_the_second_coordinates() {
+    use ss2_format_bmf::MaterialRef;
+    use ss2_format_mtr::{ShaderClass, ShaderConfig};
+    use ss2_render_api::scene_data::PassProgram;
+    let vfs = MemoryVfs::new();
+    let mut loader = Loader {
+        vfs: &vfs,
+        skipped: Vec::new(),
+        materials: Vec::new(),
+        material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
+        texture_paths: Vec::new(),
+        texture_ids: BTreeMap::new(),
+        mtr_cache: BTreeMap::new(),
+        skeleton_cache: BTreeMap::new(),
+        anim_cache: BTreeMap::new(),
+        report: LightmapReport::default(),
+    };
+    let tex = |path: &str| Param::Texture(TextureRef::External(path.into()));
+    let config = |params: Vec<(u32, Param)>| ShaderConfig {
+        shader: ShaderClass::Shade,
+        platform_mask: 3,
+        args_class: "CShadeShaderArgs".into(),
+        common: vec![(1, Param::BlendType(500))],
+        params,
+        modifiers: Vec::new(),
+    };
+    let material = |stain_map: u32| Material {
+        id: 4,
+        configs: vec![
+            config(vec![(10, tex("Bark.tex")), (11, Param::UvMap(8))]),
+            config(vec![
+                (10, tex("Bark.tex")),
+                (11, Param::UvMap(8)),
+                (20, tex("Stain.tex")),
+                (21, Param::UvMap(stain_map)),
+            ]),
+        ],
+        physical: ss2_format_mtr::PhysicalMaterial::None,
+    };
+    let surface = Surface {
+        indices: vec![0, 1, 2],
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        normals: vec![[0.0, 1.0, 0.0]; 3],
+        tangents: None,
+        uv_sets: vec![
+            vec![[0.1, 0.1], [0.2, 0.2], [0.3, 0.3]],
+            vec![[0.0, 0.0], [0.0, 0.5], [0.0, 1.0]],
+        ],
+        uv_map_ids: vec![8, 6],
+        bone_weights: None,
+        bone_indices: None,
+        bone_palette: Vec::new(),
+        material: MaterialRef::None,
+        name: String::new(),
+        master: None,
+    };
+    let pass_look = |loader: &Loader<'_>, material: u32| {
+        let data = &loader.materials[material as usize];
+        assert_eq!(data.shade.as_ref().unwrap().second_uv, [false; 4]);
+        match &data.passes[..] {
+            [p] => match &p.program {
+                PassProgram::Shade(s) => s.clone(),
+                other => panic!("a shade pass, not {other:?}"),
+            },
+            other => panic!("one pass, not {other:?}"),
+        }
+    };
+    let (parts, left_out) =
+        loader.parts(std::slice::from_ref(&surface), &[Some(material(6))], None);
+    assert!(left_out.is_empty(), "{left_out:?}");
+    assert_eq!(
+        parts[0].mask_uvs.as_deref(),
+        Some(&[[0.0, 0.0], [0.0, 0.5], [0.0, 1.0]][..]),
+        "the stain's"
+    );
+    let look = pass_look(&loader, parts[0].material);
+    assert_eq!(look.second_uv, [true, false, false, false]);
+    assert!(look.shades[0].is_some());
+    // On the base texture's own map: no second coordinates, the stain read on the mesh's own.
+    let (parts, _) = loader.parts(std::slice::from_ref(&surface), &[Some(material(8))], None);
+    assert!(parts[0].mask_uvs.is_none());
+    let look = pass_look(&loader, parts[0].material);
+    assert_eq!(look.second_uv, [false; 4]);
+    assert!(look.shades[0].is_some());
+}
+
 #[test]
 fn a_shade_mapping_turns_about_the_texture_s_centre() {
     use ss2_render_api::scene_data::ShadeMaterial;
@@ -2768,4 +2967,124 @@ fn a_shade_mapping_turns_about_the_texture_s_centre() {
     assert!((u - 0.5).abs() < 1e-6 && (v - 0.5).abs() < 1e-6);
     let (u, v) = at(turned, 1.0, 0.5);
     assert!((u - 0.5).abs() < 1e-6 && (v - 1.0).abs() < 1e-6, "{u} {v}");
+}
+
+/// T04-082: a preset whose first config is a specular one (the tank's body, `mtr.md` "Test vector") or a reflection one
+/// is drawn by that config's own program in place of its plain base texture, and every config after it over it, on the
+/// coordinates of its first texture.
+#[test]
+fn a_first_specular_or_reflection_config_is_drawn_by_its_own_program() {
+    use ss2_format_mtr::{ShaderClass, ShaderConfig};
+    use ss2_render_api::scene_data::PassProgram;
+    let vfs = MemoryVfs::new();
+    let mut loader = Loader {
+        vfs: &vfs,
+        skipped: Vec::new(),
+        materials: Vec::new(),
+        material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
+        texture_paths: Vec::new(),
+        texture_ids: BTreeMap::new(),
+        mtr_cache: BTreeMap::new(),
+        skeleton_cache: BTreeMap::new(),
+        anim_cache: BTreeMap::new(),
+        report: LightmapReport::default(),
+    };
+    let tex = |path: &str| Param::Texture(TextureRef::External(path.into()));
+    let config = |shader, class: &str, params| ShaderConfig {
+        shader,
+        platform_mask: 0x3,
+        args_class: class.into(),
+        common: Vec::new(),
+        params,
+        modifiers: Vec::new(),
+    };
+    let preset = |configs| Material {
+        id: 3,
+        configs,
+        physical: ss2_format_mtr::PhysicalMaterial::None,
+    };
+    let tank = preset(vec![config(
+        ShaderClass::Specular,
+        "CSpecularShaderArgs",
+        vec![
+            (1, Param::Float(0.5)),
+            (8, Param::Float(30.0)),
+            (9, Param::Color(0xFF7F_7F7F)),
+            (10, Param::Texture(TextureRef::None)),
+            (11, Param::UvMap(0)),
+            (20, Param::Color(0xFF7B_6840)),
+            (21, tex("Body.tex")),
+            (22, Param::UvMap(1)),
+        ],
+    )]);
+    let (id, uv_map, _) = loader.material(Some(&tank));
+    assert_eq!(uv_map, Some(1), "the diffuse map's coordinates");
+    let data = loader.materials[id as usize].clone();
+    data.validate().unwrap();
+    let names: Vec<String> = loader
+        .texture_paths
+        .iter()
+        .map(|p| p.as_str().to_owned())
+        .collect();
+    // The plain base texture stays as a stand-in.
+    assert_eq!(
+        data.base_texture.map(|t| names[t as usize].as_str()),
+        Some("body.tex")
+    );
+    let [first] = data.passes.as_slice() else {
+        panic!("one pass: {:?}", data.passes);
+    };
+    assert!(first.replaces_base);
+    assert_eq!(first.texture, data.base_texture);
+    let PassProgram::Specular(s) = &first.program else {
+        panic!("a specular pass: {first:?}");
+    };
+    assert_eq!(s.power, 30.0);
+    assert_eq!(s.colour[0], 0x7B as f32 / 255.0);
+    assert!(s.detail.is_none());
+
+    // A reflection first, a shade config after it: the shade config is a pass over the reflection, though the
+    // stand-in draws its texture.
+    let chrome = preset(vec![
+        config(
+            ShaderClass::Reflection,
+            "CReflectionShaderArgs",
+            vec![
+                (2, tex("Cube.tex")),
+                (20, tex("Bump.tex")),
+                (21, Param::UvMap(4)),
+            ],
+        ),
+        config(
+            ShaderClass::Shade,
+            "CShadeShaderArgs",
+            vec![(10, tex("Paint.tex")), (11, Param::UvMap(4))],
+        ),
+    ]);
+    let (id, uv_map, _) = loader.material(Some(&chrome));
+    assert_eq!(uv_map, Some(4));
+    let data = &loader.materials[id as usize];
+    let kinds: Vec<(bool, &str)> = data
+        .passes
+        .iter()
+        .map(|p| {
+            let kind = match p.program {
+                PassProgram::Shade(_) => "shade",
+                PassProgram::Specular(_) => "specular",
+                PassProgram::Reflection(_) => "reflection",
+            };
+            (p.replaces_base, kind)
+        })
+        .collect();
+    assert_eq!(kinds, [(true, "reflection"), (false, "shade")]);
+
+    // A shade config first keeps its plain draw: no pass replaces it.
+    let plain = preset(vec![config(
+        ShaderClass::Shade,
+        "CShadeShaderArgs",
+        vec![(10, tex("Paint.tex")), (11, Param::UvMap(4))],
+    )]);
+    let (id, _, _) = loader.material(Some(&plain));
+    assert!(loader.materials[id as usize].passes.is_empty());
 }

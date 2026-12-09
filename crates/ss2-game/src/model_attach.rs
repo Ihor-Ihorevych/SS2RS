@@ -308,12 +308,18 @@ impl AttachmentRig {
             return self.place_at_rest(name);
         };
         let pose = animation.sample_frame(frame);
+        // T09-228: a translation is scaled to this skeleton's bone, as the drawn pose is.
         let local = skeleton.pose_from_named_tracks(
             animation
                 .translations
                 .iter()
-                .map(|t| t.target.as_str())
-                .zip(pose.translations.iter().copied()),
+                .zip(pose.translations.iter().copied())
+                .map(|(t, value)| {
+                    let scale = skeleton.index_of_name(&t.target).map_or(1.0, |bone| {
+                        ss2_world::load::retarget_scale(t.inverse_bone_length, skeleton, bone)
+                    });
+                    (t.target.as_str(), value.map(|c| c * scale))
+                }),
             animation
                 .rotations
                 .iter()

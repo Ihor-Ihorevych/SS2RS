@@ -56,6 +56,7 @@ fn stand(s: &mut PlaySession, id: u32, at: Vec3, mass: f32) -> EntityId {
         centre: Vec3::Y,
         axes: [Vec3::X, Vec3::Y, Vec3::Z],
         size: [1.0, 2.0, 0.0],
+        part: 0,
     }]);
     puppet.mass = Some(mass);
     entity

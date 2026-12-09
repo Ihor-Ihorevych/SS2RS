@@ -469,19 +469,27 @@ impl GameplayWorld {
         self.flow_mover_set_moving(id);
     }
 
-    /// `(last frame - first frame + 1) / frames per second` of the mover's animation (the
-    /// `PlayAnimWait` length), or the placeholder length of a mover with no resolved envelope.
+    /// `(last frame - first frame + 1) / frames per second` of the clip current on the mover
+    /// (the `PlayAnimWait` length, T07-060): 0 when the id the script passed names none of the
+    /// mover's clips (the original's lookup finds nothing), the placeholder length for a mover
+    /// whose set was never resolved.
     fn mover_wait_len(&self, id: EntityId) -> f32 {
-        self.mover_envelopes
+        if let Some(a) = self.mover_clip(id) {
+            return crate::mechanisms::MoverRuntime::play_anim_wait_len(
+                a.first_frame as f32,
+                a.last_frame as f32,
+                a.fps,
+            );
+        }
+        let resolved = self
+            .mover_envelopes
             .get(&id)
-            .and_then(|e| e.anim.as_ref())
-            .map_or(crate::mechanisms::DEFAULT_MOVER_ANIM_LEN, |a| {
-                crate::mechanisms::MoverRuntime::play_anim_wait_len(
-                    a.first_frame as f32,
-                    a.last_frame as f32,
-                    a.fps,
-                )
-            })
+            .is_some_and(|e| !e.clips.is_empty());
+        if resolved {
+            0.0
+        } else {
+            crate::mechanisms::DEFAULT_MOVER_ANIM_LEN
+        }
     }
 
     // ---- the actions ---------------------------------------------------------------------
@@ -495,7 +503,7 @@ impl GameplayWorld {
         args: &[MacroValue],
     ) -> Option<ActionOutcome> {
         if targets.iter().all(|t| self.movers.contains_key(t)) {
-            return self.flow_mover_action(targets, name);
+            return self.flow_mover_action(targets, name, args);
         }
         if targets.iter().all(|t| self.players.contains_key(t)) {
             return self.flow_player_action(targets, name, args);
@@ -547,30 +555,35 @@ impl GameplayWorld {
     }
 
     /// `PlayAnim`/`PlayAnimLoop`/`Start`/`Stop`/`PlayAnimWait` of `CAnimatedMoverEntity`
-    /// (module docs).
-    fn flow_mover_action(&mut self, targets: &[EntityId], name: &str) -> Option<ActionOutcome> {
+    /// (module docs): the first argument names the clip (T07-060, `mover_play_named`).
+    fn flow_mover_action(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+        args: &[MacroValue],
+    ) -> Option<ActionOutcome> {
         if !matches!(
             name,
             "PlayAnim" | "PlayAnimLoop" | "PlayAnimWait" | "Start" | "Stop"
         ) {
             return None;
         }
+        let clip = args.first().and_then(MacroValue::as_str);
         let mut latent = None;
         for &t in targets {
-            let len = self.mover_anim_len(t);
             match name {
                 "PlayAnim" => {
-                    self.mover_play(t, len);
+                    self.mover_play_named(t, clip, false);
                     self.flow.mover_wait.insert(t, NO_WAIT);
                     self.flow_mover_set_moving(t);
                 }
                 "PlayAnimLoop" | "Start" => {
-                    self.mover_play_loop(t, len);
+                    self.mover_play_named(t, clip, true);
                     self.flow.mover_wait.insert(t, NO_WAIT);
                     self.flow_mover_set_moving(t);
                 }
                 "PlayAnimWait" => {
-                    self.mover_play(t, len);
+                    self.mover_play_named(t, clip, false);
                     let wait = self.mover_wait_len(t);
                     self.flow.mover_wait.insert(t, wait);
                     self.flow_mover_set_moving(t);
@@ -920,6 +933,17 @@ impl GameplayWorld {
     #[must_use]
     pub fn static_sounds(&self) -> &[StaticSoundSetup] {
         &self.flow.sound_setups
+    }
+
+    /// The secrets `other` has found stay found here (T09-209: a death does not unfind them).
+    pub(super) fn keep_secrets_of(&mut self, other: &Self) {
+        self.flow.secrets.clone_from(&other.flow.secrets);
+        self.flow.secrets_found = other.flow.secrets_found;
+    }
+
+    /// Queue a command for the layer that plays the static sounds.
+    pub(super) fn push_static_sound(&mut self, command: StaticSoundCommand) {
+        self.flow.sound_commands.push(command);
     }
 
     /// Take the accepted `PlayOnce`/`PlayLooping`/`Stop`/`StopLooping` commands since the last call, in order (the audio layer plays them).

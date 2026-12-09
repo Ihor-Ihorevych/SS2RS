@@ -645,6 +645,18 @@ impl GameplayWorld {
         }
     }
 
+    /// A character plays `clip` of `seconds` once over what it plays (T09-215: the draw and
+    /// throw animations of its tools, a layer of their own in the original).
+    pub(super) fn play_tool_clip(&mut self, id: EntityId, clip: &str, seconds: f32) {
+        self.start_clip(
+            id,
+            (clip.to_string(), Length::Known(seconds)),
+            MacroAnimMode::Once,
+            None,
+            0.0,
+        );
+    }
+
     fn start_clip(
         &mut self,
         id: EntityId,

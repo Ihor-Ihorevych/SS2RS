@@ -527,6 +527,23 @@ fn armour_is_drawn_only_above_zero_and_ammunition_only_when_there_is_a_weapon_wi
     );
 }
 
+#[test]
+fn the_hand_grenades_are_counted_only_while_there_is_one() {
+    let hud = Hud::new();
+    let with = |grenades| {
+        let state = HudState {
+            grenades,
+            ..full_state()
+        };
+        let frame = draw(&hud, (1280, 720), &state);
+        let digits = count_of(&frame, HudImage::NumberFont);
+        (count_of(&frame, HudImage::Grenade), digits)
+    };
+    let (_, without) = with(None);
+    assert_eq!(with(Some(0)), (0, without));
+    assert_eq!(with(Some(12)), (1, without + 2));
+}
+
 /// The width of the fills of the first bar of `frame` (the health bar: the armour is absent).
 fn fill_widths(frame: &HudFrame) -> Vec<f32> {
     images(frame, HudImage::BarFillTile)
@@ -872,6 +889,7 @@ fn the_weapon_list_has_a_numbered_column_per_key_and_a_frame_per_owned_weapon() 
             columns,
             selected: 12,
             pressed: Some(2),
+            vertical: None,
         }),
         ..HudState::default()
     };
@@ -907,6 +925,7 @@ fn the_weapon_list_stays_centred_and_unstretched_on_a_wide_screen() {
             columns: [[None; 2]; WEAPON_COLUMNS],
             selected: 0,
             pressed: None,
+            vertical: None,
         }),
         ..HudState::default()
     };
@@ -922,4 +941,146 @@ fn the_weapon_list_stays_centred_and_unstretched_on_a_wide_screen() {
         assert!((b.x - a.x - 160.0).abs() < 0.01);
         assert!((b.w - a.w).abs() < 0.01);
     }
+}
+
+#[test]
+fn the_vertical_weapon_list_stacks_one_frame_per_weapon_strongest_at_the_bottom() {
+    let weapon = |weapon, usable, ammo| {
+        Some(ListedWeapon {
+            weapon,
+            usable,
+            ammo,
+        })
+    };
+    let mut rows = [None; VERTICAL_ROWS];
+    rows[0] = weapon(6, true, Some(0.5));
+    rows[1] = weapon(2, false, Some(0.0));
+    rows[2] = weapon(12, true, None);
+    let state = HudState {
+        weapons: Some(WeaponListShown {
+            columns: [[None; 2]; WEAPON_COLUMNS],
+            selected: 12,
+            pressed: Some(3),
+            vertical: Some(rows),
+        }),
+        ..HudState::default()
+    };
+    let frame = draw(&Hud::new(), (640, 480), &state);
+    // No numbers, three frames, one glow, a gauge for the two weapons with ammunition.
+    assert_eq!(count_of(&frame, HudImage::WeaponNumberTile), 0);
+    assert_eq!(count_of(&frame, HudImage::WeaponNumberTileGlow), 0);
+    let frames = images(&frame, HudImage::WeaponBarTile);
+    assert_eq!(frames.len(), 3);
+    assert_eq!(count_of(&frame, HudImage::WeaponBarTileGlow), 1);
+    assert_eq!(count_of(&frame, HudImage::WeaponQuantityBack), 2);
+    assert_eq!(count_of(&frame, HudImage::WeaponNoAmmo), 1);
+    assert_eq!(count_of(&frame, HudImage::WeaponQuantityFill), 1);
+    // The first row is the lowest, each next one a frame's height higher, and the column is centred on y = 220.
+    assert!(frames[0].y > frames[1].y && frames[1].y > frames[2].y);
+    assert!((frames[0].y - frames[1].y - frames[0].h).abs() < 0.01);
+    let middle = frames[1].y + frames[1].h / 2.0;
+    assert!((middle - 220.0).abs() < 0.01, "{middle}");
+    // It is 80 units wide and its centre is at x = 580.
+    let centre = frames[0].x + frames[0].w / 2.0;
+    assert!((centre - 580.0).abs() < 0.01, "{centre}");
+    // The chosen weapon (the third) carries the glow.
+    let glow = images(&frame, HudImage::WeaponBarTileGlow)[0];
+    assert!((glow.y + glow.h / 2.0 - (frames[2].y + frames[2].h / 2.0)).abs() < 0.01);
+}
+
+#[test]
+fn the_vertical_weapon_list_keeps_to_the_right_edge_of_a_wide_screen() {
+    let mut rows = [None; VERTICAL_ROWS];
+    rows[0] = Some(ListedWeapon {
+        weapon: 0,
+        usable: true,
+        ammo: None,
+    });
+    let state = HudState {
+        weapons: Some(WeaponListShown {
+            columns: [[None; 2]; WEAPON_COLUMNS],
+            selected: 0,
+            pressed: None,
+            vertical: Some(rows),
+        }),
+        ..HudState::default()
+    };
+    let at = |size| images(&draw(&Hud::new(), size, &state), HudImage::WeaponBarTile)[0];
+    let narrow = at((640, 480));
+    let wide = at((960, 480));
+    // 580 of 640 of the area's width: the extra width of the screen is spread, not added on the left.
+    assert!((wide.x + wide.w / 2.0 - 580.0 / 640.0 * 960.0).abs() < 0.5);
+    assert!((wide.w - narrow.w).abs() < 0.01);
+}
+
+#[test]
+fn the_air_bar_is_drawn_while_there_is_one_and_turns_red_as_it_empties() {
+    let hud = Hud::new();
+    let with = |air| {
+        let state = HudState {
+            air,
+            ..HudState::default()
+        };
+        draw(&hud, (1280, 720), &state)
+    };
+    assert_eq!(count_of(&with(None), HudImage::Oxygen), 0);
+    let fills = |air: f32| {
+        let frame = with(Some(air));
+        assert_eq!(count_of(&frame, HudImage::Oxygen), 1);
+        let health = count_of(&with(None), HudImage::BarFillTile);
+        count_of(&frame, HudImage::BarFillTile) - health
+    };
+    assert_eq!((fills(1.0), fills(0.5), fills(0.0)), (1, 1, 0));
+    let green = gradient(&AIR_GRADIENT, 1.0);
+    let red = gradient(&AIR_GRADIENT, 0.1);
+    assert!(green[1] > 0.9 && green[0] < 0.2, "{green:?}");
+    assert!(red[0] > 0.9 && red[1] < 0.1, "{red:?}");
+}
+
+// ---- the vehicle element (T09-230) -----------------------------------------------------------------------
+
+/// While the player rides, the vehicle element shows the ride's picture in the right bottom corner and one bar of
+/// its health growing leftwards from it; his health and armour are gone.
+#[test]
+fn a_ride_shows_its_own_element_in_place_of_health_and_armour() {
+    let riding = HudState {
+        vehicle: Some(VehicleShown {
+            health: 25.0,
+            max_health: 100.0,
+            icon: 1,
+        }),
+        ..full_state()
+    };
+    let frame = draw(&Hud::new(), (640, 480), &riding);
+    assert_eq!(count_of(&frame, HudImage::Health), 0);
+    assert_eq!(count_of(&frame, HudImage::Armor), 0);
+    let icon = images(&frame, HudImage::Vehicle(1));
+    assert_eq!(icon.len(), 1);
+    assert!((icon[0].x - 570.5).abs() < 1e-3 && (icon[0].y - 430.0).abs() < 1e-3);
+    // The fill: a quarter of 120 units, at the bar's right end (it ends at 420 + 39.98 + 120), mirrored.
+    let fill: Vec<_> = frame
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            HudCmd::Image {
+                image: HudImage::BarFillTile,
+                rect,
+                uv,
+                ..
+            } => Some((*rect, *uv)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fill.len(), 1);
+    let (rect, uv) = fill[0];
+    assert!((rect.w - 30.0).abs() < 1e-3, "{rect:?}");
+    assert!(
+        (rect.x + rect.w - (420.0 + 39.982 + 120.0)).abs() < 1e-2,
+        "{rect:?}"
+    );
+    assert!(uv[0] > uv[2], "mirrored: {uv:?}");
+    // On foot the health is back and the element is gone.
+    let walking = draw(&Hud::new(), (640, 480), &full_state());
+    assert_eq!(count_of(&walking, HudImage::Health), 1);
+    assert_eq!(count_of(&walking, HudImage::Vehicle(1)), 0);
 }

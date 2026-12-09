@@ -1,6 +1,7 @@
 //! Menu model: screens, items, focus navigation and the commands the app must act on.
 
 use crate::geometry::Vec2;
+use crate::options_panel::OptionsPanel;
 use ss2_core::input::NavInput;
 use ss2_core::settings::Settings;
 
@@ -56,14 +57,22 @@ pub enum MenuCommand {
     ContinuePlaying,
     /// "Restart Level" on the game-over screen: boot type 5, a fresh session of the same level.
     RestartLevel,
-    /// A setting changed; carries the full new settings.
+    /// A setting changed; carries the full new settings. Only the built-in options screen (no panel attached, see [`Menu::set_options_panel`]) sends this.
     SettingsChanged(Settings),
+    /// The player opened the options screen: build the settings screen from the settings in force now and attach it with [`Menu::set_options_panel`]
+    /// (T04-052). Until it is attached the screen shows the built-in rows of [`Settings`].
+    OpenOptions,
+    /// The applied values of the attached options screen ([`Menu::options_screen`]) changed (an edit, Apply, Defaults, a countdown kept or put back): read them
+    /// and put them to work.
+    OptionsApplied,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ToggleSetting {
     Vsync,
     Fullscreen,
+    ComboWeapons,
+    VerticalWeaponsList,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,6 +200,16 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
                 label: "SFX",
                 setting: SliderSetting::Sfx,
             },
+            // T09-192: a different weapon in each hand.
+            Item::Toggle {
+                label: "Combo weapons",
+                setting: ToggleSetting::ComboWeapons,
+            },
+            // T09-186: the profile option "weapons list".
+            Item::Toggle {
+                label: "Vertical weapons list",
+                setting: ToggleSetting::VerticalWeaponsList,
+            },
             Item::Spacer,
             Item::Button {
                 label: "Back",
@@ -251,6 +270,8 @@ pub struct Menu {
     pub(crate) focus: usize,
     pub(crate) settings: Settings,
     pub(crate) pressed: Option<usize>,
+    /// The tabbed options screen the host attached (T04-052); the options screen shows it instead of the built-in rows while there is one.
+    pub(crate) options: Option<OptionsPanel>,
 }
 
 impl Menu {
@@ -261,6 +282,7 @@ impl Menu {
             focus: 0,
             settings: settings.clamped(),
             pressed: None,
+            options: None,
         };
         m.reset_focus();
         m
@@ -304,14 +326,57 @@ impl Menu {
         &self.settings
     }
 
+    /// Attach the tabbed options screen (see [`MenuCommand::OpenOptions`]): the options screen shows and handles it until the menu leaves the options screen
+    /// and opens it again.
+    pub fn set_options_panel(&mut self, panel: OptionsPanel) {
+        self.options = Some(panel);
+    }
+
+    /// The settings screen of the attached options panel, if there is one: its applied values are what the game uses.
+    pub fn options_screen(&self) -> Option<&crate::settings_model::SettingsScreen> {
+        self.options.as_ref().map(OptionsPanel::screen)
+    }
+
+    /// Whether the options screen shows the attached panel (so it is the panel that takes input and draws).
+    pub fn shows_options_panel(&self) -> bool {
+        self.screen() == ScreenId::Options && self.options.is_some()
+    }
+
+    /// Advance the clock to `now` seconds (any steady source): the countdown of a changed window mode or resolution runs out and puts the old values back.
+    pub fn tick(&mut self, now: f32) -> Vec<MenuCommand> {
+        if self.options.as_mut().is_some_and(|panel| panel.tick(now)) {
+            vec![MenuCommand::OptionsApplied]
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Feed one input event; returns what the app must do.
     pub fn handle(&mut self, input: UiInput) -> Vec<MenuCommand> {
+        if self.shows_options_panel() {
+            return self.handle_options_panel(input);
+        }
         match input {
             UiInput::Nav(n) => self.handle_nav(n),
             UiInput::PointerMoved(_) | UiInput::PointerPressed(_) | UiInput::PointerReleased(_) => {
                 self.handle_pointer(input)
             }
         }
+    }
+
+    fn handle_options_panel(&mut self, input: UiInput) -> Vec<MenuCommand> {
+        let Some(panel) = self.options.as_mut() else {
+            return Vec::new();
+        };
+        let outcome = panel.handle(input);
+        let mut commands = Vec::new();
+        if outcome.applied {
+            commands.push(MenuCommand::OptionsApplied);
+        }
+        if outcome.close {
+            commands.extend(self.go_back());
+        }
+        commands
     }
 
     fn reset_focus(&mut self) {
@@ -367,6 +432,12 @@ impl Menu {
                     ToggleSetting::Fullscreen => {
                         self.settings.fullscreen = !self.settings.fullscreen
                     }
+                    ToggleSetting::ComboWeapons => {
+                        self.settings.combo_weapons = !self.settings.combo_weapons
+                    }
+                    ToggleSetting::VerticalWeaponsList => {
+                        self.settings.vertical_weapons_list = !self.settings.vertical_weapons_list
+                    }
                 }
                 vec![MenuCommand::SettingsChanged(self.settings.clone())]
             }
@@ -389,6 +460,11 @@ impl Menu {
             Action::Open(screen) => {
                 self.stack.push(screen);
                 self.reset_focus();
+                if screen == ScreenId::Options {
+                    // A panel from an earlier visit is stale: the host builds a new one from what is in force now.
+                    self.options = None;
+                    return vec![MenuCommand::OpenOptions];
+                }
                 Vec::new()
             }
             Action::Back => self.go_back(),
@@ -451,10 +527,48 @@ mod tests {
     fn spacer_is_skipped_by_focus() {
         let mut m = Menu::new(Settings::default());
         to_options(&mut m);
-        nav_n(&mut m, NavInput::Down, 4); // Vsync -> Fullscreen -> Master -> Music -> SFX
-        assert_eq!(m.focused(), Some(4));
-        nav(&mut m, NavInput::Down); // skips the spacer at index 5
+        nav_n(&mut m, NavInput::Down, 6); // Vsync -> Fullscreen -> Master -> Music -> SFX -> Combo -> Weapons list
         assert_eq!(m.focused(), Some(6));
+        nav(&mut m, NavInput::Down); // skips the spacer at index 7
+        assert_eq!(m.focused(), Some(8));
+    }
+
+    #[test]
+    fn the_weapons_list_row_flips_the_option() {
+        let mut m = Menu::new(Settings::default());
+        to_options(&mut m);
+        nav_n(&mut m, NavInput::Down, 6);
+        assert!(matches!(
+            items(ScreenId::Options)[6],
+            Item::Toggle {
+                label: "Vertical weapons list",
+                ..
+            }
+        ));
+        assert!(!m.settings().vertical_weapons_list);
+        nav(&mut m, NavInput::Activate);
+        assert!(m.settings().vertical_weapons_list);
+    }
+
+    #[test]
+    fn the_combo_weapons_row_flips_the_option() {
+        let mut m = Menu::new(Settings::default());
+        to_options(&mut m);
+        nav_n(&mut m, NavInput::Down, 5);
+        assert!(matches!(
+            items(ScreenId::Options)[5],
+            Item::Toggle {
+                label: "Combo weapons",
+                ..
+            }
+        ));
+        assert!(!m.settings().combo_weapons);
+        let cmds = nav(&mut m, NavInput::Activate);
+        assert!(m.settings().combo_weapons);
+        assert_eq!(
+            cmds,
+            vec![MenuCommand::SettingsChanged(m.settings().clone())]
+        );
     }
 
     #[test]

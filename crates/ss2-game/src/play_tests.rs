@@ -739,6 +739,11 @@ fn death_from_an_enemy_attack_respawns_with_the_chapters_start_values() {
         "a cosmetic 'you died' state starts right away"
     );
     assert_eq!(s.feet(), start, "put back at the level's own start point");
+    assert_eq!(
+        s.take_boot(),
+        Some(crate::chapter_start::PlayerBoot::Respawn)
+    );
+    assert_eq!(s.take_boot(), None, "taken once");
 }
 
 /// T09-002: with only one life, a fatal hit is a game over, not a respawn — the player stays dead
@@ -788,7 +793,12 @@ fn running_out_of_lives_is_a_game_over_not_a_respawn_and_continuing_recovers() {
     assert!(s.game_over());
     assert_eq!(s.feet(), died_at);
 
+    assert_eq!(s.take_boot(), None, "no boot while the game is over");
     s.continue_after_game_over();
+    assert_eq!(
+        s.take_boot(),
+        Some(crate::chapter_start::PlayerBoot::Continue)
+    );
     assert!(!s.game_over());
     assert_eq!(
         s.game_mode().lives_left(),
@@ -2239,6 +2249,55 @@ fn a_flame_that_touches_a_puppet_leaves_it_burning_for_five_a_second() {
     );
 }
 
+/// T07-065: a flame that touches water goes out (no burst, no damage); one fired in the dry flies on.
+#[test]
+fn a_flame_goes_out_on_touching_water() {
+    let flame = ProjectileClass {
+        source: crate::combat_fx::ProjectileSource::NONE,
+        damage_type: DamageType::Heat,
+        ..test_projectile(6.0, 60.0)
+    };
+    // Fired from under the surface (the camera at 1.7 m, the water 4 m deep).
+    let mut s = flooded(4.0);
+    let cam = s.camera();
+    let id = spawn_test_puppet(&mut s, 30, cam.position + cam.forward() * 4.0);
+    let start = s.gameplay.puppet(id).unwrap().health;
+    launch_from_player(&mut s, flame, 0.5);
+    assert_eq!(s.projectiles().len(), 1);
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.projectiles().len(), 0, "put out");
+    assert!(
+        !s.take_combat_fx()
+            .iter()
+            .any(|e| matches!(e, CombatFx::Burst(_))),
+        "no explosion"
+    );
+    for _ in 0..10 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(s.gameplay.puppet(id).unwrap().health, start);
+    // Over the water it flies on until it lands.
+    let mut s = flooded(0.2);
+    launch_from_player(&mut s, flame, 0.5);
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.projectiles().len(), 1, "still burning");
+}
+
+/// T07-065: a puppet standing in water knows how deep it is in it.
+#[test]
+fn a_puppet_in_water_knows_its_depth() {
+    let mut s = flooded(0.8);
+    let id = spawn_test_puppet(&mut s, 31, Vec3::new(3.0, 0.0, 3.0));
+    let wading = s.gameplay.puppet_wading(id).expect("in the water");
+    assert_eq!(wading.surface, 0.8);
+    assert!(wading.ratio > 0.1 && wading.ratio < 0.9, "{}", wading.ratio);
+    let high = spawn_test_puppet(&mut s, 32, Vec3::new(3.0, 5.0, 3.0));
+    assert!(s.gameplay.puppet_wading(high).is_none(), "high and dry");
+    let mut dry = session();
+    let id = spawn_test_puppet(&mut dry, 33, Vec3::new(3.0, 0.0, 3.0));
+    assert!(dry.gameplay.puppet_wading(id).is_none());
+}
+
 /// T09-015: a zoomed sniper bullet does four times the damage of an unzoomed one in single player
 /// (300 against 75), through the same shot path; other weapons ignore the zoom; the zoom narrows
 /// the rendered view by its multiplier.
@@ -2815,6 +2874,7 @@ fn arm_with_a_swing(s: &mut PlaySession, id: ss2_sim::EntityId) {
                 kind: BlastKind::Melee,
                 id: "Blow".into(),
                 seconds: 0.5,
+                period: 0.0,
                 places: Vec::new(),
             }],
         }],
@@ -2877,4 +2937,114 @@ fn a_scripted_swing_with_a_foe_hurts_everything_in_reach_but_the_swinger() {
     assert_eq!(swinger, 0.0);
     assert!(other > 0.0, "the character beside it");
     assert!(player > 0.0, "the player");
+}
+
+// --- T07-018: water ------------------------------------------------------------------------------
+
+/// The test room flooded from its floor (y = 0) up to `surface`.
+fn flooded(surface: f32) -> PlaySession {
+    let mut s = session();
+    s.gameplay.insert_fluid(
+        ss2_sim::EntityId::new(9_000, 0),
+        crate::fluids::Fluid {
+            min: Vec3::new(-100.0, -5.0, -100.0),
+            max: Vec3::new(100.0, surface, 100.0),
+            density: 1000.0,
+        },
+    );
+    s
+}
+
+#[test]
+fn under_water_the_player_dives_and_drowns_once_the_breath_is_used_up() {
+    let mut s = flooded(4.0);
+    run(&mut s, &PlayInput::default(), 0.5);
+    let heard = s.gameplay_mut().take_world_sounds();
+    assert!(heard.contains(&WorldSound::Player { event: "DiveIn" }));
+    assert!(heard.contains(&WorldSound::PlayerDiving { on: true }));
+    // The eye is under the surface, at the diving height.
+    assert!(s.camera().position.y < 4.0, "{}", s.camera().position);
+    run(&mut s, &PlayInput::default(), 59.0);
+    assert_eq!(s.health(), crate::player::NOMINAL_HEALTH);
+    run(&mut s, &PlayInput::default(), 2.0);
+    let health = s.health();
+    assert!(
+        (crate::player::NOMINAL_HEALTH - 20.0..crate::player::NOMINAL_HEALTH).contains(&health),
+        "{health}"
+    );
+    let heard = s.gameplay_mut().take_world_sounds();
+    assert!(heard.contains(&WorldSound::Player { event: "Drown" }));
+    assert!(heard.contains(&WorldSound::Player {
+        event: "UnderWaterBubbles"
+    }));
+    // T07-063: the bubbles are drawn at the eye, once for each time they are heard.
+    let eye = s.camera().position;
+    let bubbles: Vec<Vec3> = s
+        .take_combat_fx()
+        .into_iter()
+        .filter_map(|e| match e {
+            CombatFx::Bubbles { position, .. } => Some(position),
+            _ => None,
+        })
+        .collect();
+    let times = heard
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                WorldSound::Player {
+                    event: "UnderWaterBubbles"
+                }
+            )
+        })
+        .count();
+    assert!(bubbles.len() >= times, "{} {times}", bubbles.len());
+    assert!(
+        bubbles.last().unwrap().distance(eye) < 0.1,
+        "{bubbles:?} {eye}"
+    );
+}
+
+#[test]
+fn wading_steps_splash_at_the_surface_and_swimmers_float() {
+    let mut s = flooded(0.8);
+    run(&mut s, &forward(), 1.0);
+    let heard = s.gameplay_mut().take_world_sounds();
+    assert!(heard.iter().any(
+        |e| matches!(e, WorldSound::WaterStep { position } if (position.y - 0.8).abs() < 1e-3)
+    ));
+    assert!(!heard.iter().any(|e| matches!(e, WorldSound::Step { .. })));
+    assert!(s.grounded());
+    // T07-063: each of those steps splashes where it is heard.
+    let splashes: Vec<Vec3> = s
+        .take_combat_fx()
+        .into_iter()
+        .filter_map(|e| match e {
+            CombatFx::Wade { point, .. } => Some(point),
+            _ => None,
+        })
+        .collect();
+    let steps: Vec<Vec3> = heard
+        .iter()
+        .filter_map(|e| match e {
+            WorldSound::WaterStep { position } => Some(*position),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(splashes, steps);
+
+    // Water up to the chin: the body floats off the floor, its eyes over the surface.
+    let mut deep = flooded(2.0);
+    run(&mut deep, &PlayInput::default(), 3.0);
+    assert!(!deep.grounded());
+    assert!(deep.feet().y > 0.5, "{}", deep.feet());
+    assert!(deep.camera().position.y > 2.0, "{}", deep.camera().position);
+    // Over the head, standing on the floor is diving: the diver stays down.
+    let mut under = flooded(3.0);
+    run(&mut under, &PlayInput::default(), 3.0);
+    assert!(
+        under.camera().position.y < 3.0,
+        "{}",
+        under.camera().position
+    );
 }

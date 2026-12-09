@@ -26,6 +26,17 @@
 //! first; the second would only ever move a projectile's spawn point by the distance between a
 //! muzzle and the eye, which this module's own placement does not have.
 //!
+//! **A shot from the barrel** (T09-192, T09-212): a caller that knows where the weapon's barrel is can give
+//! [`fire_weapon_from`] the muzzle's offset from the eye. Every shot of the weapon then starts there and keeps
+//! the view's direction, as the original's `GetShootingPlacement` does (it takes the barrel attachment's
+//! position and the owner's view orientation, so the rays run parallel to the line of sight and do **not**
+//! converge on the crosshair; only an auto-aimed target bends the direction, which this engine does not have for
+//! the player). A projectile, the saw's cut and the beam start at [`muzzle_placement`]; a hitscan pellet at the
+//! muzzle itself. The wall test (`docs/re/hitscan-shot.md` section 5.1 point 2, `docs/re/projectile-launch.md`
+//! section 2.3) is there, against the static world: when the line from the eye to the muzzle meets a wall,
+//! a projectile, the saw and the beam start half a metre in front of it, and every pellet **hits that wall
+//! point** and casts nothing else ([`crate::hitscan::wall_hits`]).
+//!
 //! ## The fire-power split (`docs/re/projectile-launch.md` section 1's table)
 //!
 //! `WeaponEvent::Fired`'s own `fire_power` is [`crate::weapon_state::WeaponMachine`]'s own charge
@@ -44,13 +55,14 @@
 //!   `Some(min + (max - min) * charge)` for the grenade launcher and the cannon (section 4).
 
 use ss2_core::math::{Quat, Vec3};
-use ss2_physics::query::{ColliderId, SpatialQuery};
+use ss2_physics::ballistics::ray_hit;
+use ss2_physics::query::{ColliderId, QueryFilter, SpatialQuery};
 use ss2_vfs::Vfs;
 
 use crate::beam_gun::{self, BEAM_GUN, BeamTick};
 use crate::circular_saw::{self, CIRCULAR_SAW, SawCut};
 use crate::damage::{Dealer, KillCredit};
-use crate::hitscan::{HitscanHit, ScatterRng, fire_hitscan};
+use crate::hitscan::{HitscanHit, ScatterRng, fire_hitscan, wall_hits};
 use crate::hitscan_data::load_hitscan_for_weapon;
 use crate::projectile::{
     DamageTarget, DamageType, ProjectileId, ProjectileSpawn, ProjectileWorld, TargetId,
@@ -82,6 +94,47 @@ pub struct Placement {
     /// `bp_bAddShooterVelocity` (the Klodovik gun and the flamer, `docs/re/projectile-launch.md`
     /// section 2.1).
     pub velocity: Vec3,
+}
+
+/// How far in front of a wall a projectile starts when its muzzle is behind the wall.
+const WALL_GIVE: f32 = 0.5;
+
+/// Where the line from the eye to the muzzle (`offset` from the eye in the view's own axes) first meets the static
+/// world: the distance along it and the unit direction. `None` when the muzzle is in
+/// the open (or on the eye).
+fn muzzle_wall(eye: Placement, offset: Vec3, world: &dyn SpatialQuery) -> Option<(f32, Vec3)> {
+    let length = offset.length();
+    if !offset.is_finite() || length < 1.0e-4 {
+        return None;
+    }
+    let along = eye.orientation * offset / length;
+    let solid = QueryFilter {
+        dynamics: false,
+        ..QueryFilter::default()
+    };
+    ray_hit(world, eye.position, along, length, &solid).map(|hit| (hit.distance, along))
+}
+
+/// Where a projectile (or the saw's cut, or the beam) leaves from: the muzzle, `offset` from the eye in the view's
+/// own axes (x right, y up, z towards the viewer, as the first-person model is placed), looking where the eye looks
+/// (T09-192; the original's `GetShootingPlacement`, `docs/re/projectile-launch.md` section 2.2 and its wall test,
+/// section 2.3).
+///
+/// When the line from the eye to the muzzle meets the static world, the muzzle is behind a wall (a corner, a
+/// thin barrier): the shot starts half a metre in front of it, towards the eye, and never behind the eye. **A
+/// stand-in:** the original also tells the projectile which entity it "hit immediately"; here the projectile just
+/// flies on from the new start and finds the wall by itself.
+#[must_use]
+pub fn muzzle_placement(eye: Placement, offset: Vec3, world: &dyn SpatialQuery) -> Placement {
+    if !offset.is_finite() || offset.length() < 1.0e-4 {
+        return eye;
+    }
+    let position = match muzzle_wall(eye, offset, world) {
+        Some((distance, _)) if distance <= WALL_GIVE => eye.position,
+        Some((distance, along)) => eye.position + along * (distance - WALL_GIVE),
+        None => eye.position + eye.orientation * offset,
+    };
+    Placement { position, ..eye }
 }
 
 /// Which of the two ways `weapon_index` fires; `None` for a weapon neither loader covers yet
@@ -206,12 +259,73 @@ pub fn fire_weapon(
     projectiles: &mut ProjectileWorld,
     targets: &mut [&mut dyn DamageTarget],
 ) -> Result<FireOutcome, String> {
+    fire_weapon_from(
+        weapon_index,
+        fire_power,
+        count,
+        placement,
+        None,
+        owner,
+        owner_exclude,
+        damage_multiplier,
+        deathmatch,
+        rng,
+        vfs,
+        world,
+        projectiles,
+        targets,
+    )
+}
+
+/// [`fire_weapon`] with the weapon's barrel given (T09-212): `eye` is where the shooter looks from, `muzzle` where
+/// the barrel is, as an offset from the eye in the view's own axes (module docs, "A shot from the barrel").
+/// `None` fires from the eye, as [`fire_weapon`] does.
+///
+/// # Errors
+/// As [`fire_weapon`].
+#[allow(clippy::too_many_arguments)]
+pub fn fire_weapon_from(
+    weapon_index: u16,
+    fire_power: f32,
+    count: u32,
+    eye: Placement,
+    muzzle: Option<Vec3>,
+    owner: TargetId,
+    owner_exclude: Option<ColliderId>,
+    damage_multiplier: f32,
+    deathmatch: bool,
+    rng: &mut dyn ScatterRng,
+    vfs: &dyn Vfs,
+    world: &dyn SpatialQuery,
+    projectiles: &mut ProjectileWorld,
+    targets: &mut [&mut dyn DamageTarget],
+) -> Result<FireOutcome, String> {
     let shots = count.max(1);
-    match fire_kind(weapon_index) {
+    let kind = fire_kind(weapon_index);
+    // The start of the shot. A hitscan pellet starts at the muzzle itself, the rest at the muzzle pushed in front
+    // of a wall it may be behind.
+    let placement = match (muzzle, kind) {
+        (Some(offset), Some(FireKind::Hitscan)) => Placement {
+            position: eye.position + eye.orientation * offset,
+            ..eye
+        },
+        (Some(offset), _) => muzzle_placement(eye, offset, world),
+        (None, _) => eye,
+    };
+    // The wall test of a hitscan shot: the line from the eye to the muzzle meets the static world.
+    let wall = match (muzzle, kind) {
+        (Some(offset), Some(FireKind::Hitscan)) => muzzle_wall(eye, offset, world),
+        _ => None,
+    };
+    match kind {
         Some(FireKind::Hitscan) => {
             let class = load_hitscan_for_weapon(vfs, weapon_index, deathmatch)?;
             let mut hitscan = Vec::new();
             for _ in 0..shots {
+                if let Some((distance, along)) = wall {
+                    hitscan.extend(wall_hits(&class, eye.position, along, distance));
+                    continue;
+                }
                 hitscan.extend(fire_hitscan(
                     &class,
                     placement.position,

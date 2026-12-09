@@ -15,6 +15,9 @@
 //!   the first is already chosen or cannot fire; with neither able to fire it does nothing.
 //! - **Next and previous** walk [`STRENGTH_ORDER`] upwards and downwards from the chosen weapon,
 //!   wrapping, over the weapons that can fire.
+//! - [`SwitchRequest::Last`] ("toggle last weapon") takes the weapon chosen before the present one, if it can fire.
+//!   Every accepted request, a pickup's automatic change and the change out of an empty weapon remember the weapon
+//!   chosen until then, so the key goes back and forth between two weapons.
 //! - A key, next or previous is ignored while the held weapon cannot be changed (a burning fuse).
 //! - [`PlayerWeapons::selection`] is the on-screen list: up for [`LIST_STAY_SECONDS`] from the start
 //!   of a change.
@@ -39,7 +42,8 @@
 //!
 //! ## What this does **not** model yet
 //!
-//! The combo weapons pickup (no world places it), the radial weapon menu and the chapter-restore
+//! The combo weapons pickup (no world places it), the radial weapon menu (the retail game never opens it: holding
+//! next or previous for a quarter of a second calls an empty function, so there is nothing to port) and the chapter-restore
 //! "which weapon does a returning player hold" rule (`docs/re/chapter-restore-players.md`, also
 //! T01-114).
 
@@ -190,6 +194,8 @@ pub enum SwitchRequest {
     Next,
     /// The next weaker weapon that can fire, wrapping (mouse wheel down).
     Previous,
+    /// The weapon chosen before this one, if it can fire ("toggle last weapon", unbound in the original).
+    Last,
     /// The strongest owned weapon that can still afford a shot (module docs).
     Best,
 }
@@ -257,6 +263,9 @@ pub struct PlayerWeapons {
     list_shown_at: Option<f64>,
     /// The number key last pressed, forgotten once the list is gone.
     pressed_slot: Option<u8>,
+    /// The weapon chosen before the present one ("toggle last weapon"): taken whenever a request is accepted and
+    /// the right hand's choice is about to change (or be asked for again).
+    last_chosen: Option<u16>,
     /// The weapon in the left hand.
     left: Option<LeftHand>,
     /// When, on `clock`, the weapon now in each hand (right, left) last fired.
@@ -301,6 +310,7 @@ impl PlayerWeapons {
             ammo: Inventory::new(),
             list_shown_at: None,
             pressed_slot: None,
+            last_chosen: None,
             left: None,
             last_shot: [None; 2],
             combo: false,
@@ -550,6 +560,7 @@ impl PlayerWeapons {
             },
         };
         if switch {
+            self.last_chosen = self.heading();
             self.desired = Some(index);
         }
     }
@@ -582,12 +593,18 @@ impl PlayerWeapons {
         }
         if matches!(
             req,
-            SwitchRequest::Slot(_) | SwitchRequest::Next | SwitchRequest::Previous
+            SwitchRequest::Slot(_)
+                | SwitchRequest::Next
+                | SwitchRequest::Previous
+                | SwitchRequest::Last
         ) && self.machine.as_ref().is_some_and(|m| !m.can_be_changed())
         {
             return Err(SwitchDenied::Busy);
         }
         let to = self.resolve(req, cache, vfs)?;
+        // What was chosen until now is the "last" weapon, even when the request asks for it again (as in the
+        // original, which remembers the chosen weapon at every accepted change).
+        self.last_chosen = self.heading();
         // Compare with where the inventory is already headed, not with the weapon still in hand
         // while a put-down runs: asking for the held weapon again mid-switch must turn back, and
         // asking for the in-flight target again changes nothing.
@@ -666,6 +683,10 @@ impl PlayerWeapons {
             SwitchRequest::Best => {
                 best_usable(self.owned, cache, vfs, &self.ammo).ok_or(SwitchDenied::Empty)
             }
+            SwitchRequest::Last => self
+                .last_chosen
+                .filter(|&w| self.usable(w, cache, vfs))
+                .ok_or(SwitchDenied::NotOwned),
         }
     }
 
@@ -719,7 +740,16 @@ impl PlayerWeapons {
         let selected = self.heading()?;
         let mut slots = [[None; 2]; SLOT_COUNT];
         for (number, slot) in (1u8..).zip(&mut slots) {
-            for (entry, weapon) in slot.iter_mut().zip(slot_weapons(self.owned, number)) {
+            // The left hand never takes the Serious Bomb: while it is chosen, the bomb's key is not listed
+            // (the key's other weapon, if it shares one, moves up).
+            let [first, second] = slot_weapons(self.owned, number)
+                .map(|w| w.filter(|&w| !(self.choosing_left && w == SERIOUS_BOMB_INDEX)));
+            let listed = if first.is_some() {
+                [first, second]
+            } else {
+                [second, None]
+            };
+            for (entry, weapon) in slot.iter_mut().zip(listed) {
                 *entry = weapon.map(|weapon| {
                     let kind = cache.get(vfs, weapon).and_then(|d| d.ammo_kind);
                     SlotWeapon {
@@ -879,6 +909,7 @@ impl PlayerWeapons {
             && let Some(best) = best_usable(self.owned, cache, vfs, &self.ammo)
             && Some(best) != self.current
         {
+            self.last_chosen = self.heading();
             self.desired = Some(best);
         }
 

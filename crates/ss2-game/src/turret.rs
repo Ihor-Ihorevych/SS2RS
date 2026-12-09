@@ -4,8 +4,12 @@
 //! walks: the only movement it has is the gun turning towards the foe, at the parameter file's
 //! rotation speed (`STurretPuppetParams.1`, `tpp_fRotationSpeed`, degrees per second; 180 in
 //! every shipped turret file). The shipped gun also has an acceleration and a deceleration
-//! (`tpp_fGunAcceleration`, `tpp_fGunDecceleration`, 400 in the files read); they are not
-//! modelled, the gun turns at a constant rate.
+//! (`tpp_fGunAcceleration`, `tpp_fGunDecceleration`, 400 in the files read): the original drives
+//! the gun's joint towards the wanted heading with a motor whose top speed is the rotation speed
+//! and whose force is the gun's inertia times the acceleration. [`spin_step`] is that as
+//! arithmetic (T09-169): the gun speeds up at the acceleration, never faster than the rotation
+//! speed, and slows down at the deceleration so that it stops on the heading. The player's
+//! turret turns so; a turret's own brain still turns it at the constant rate ([`aimed`]).
 //!
 //! This module holds the arithmetic only ([`GameplayWorld::think_ai`](crate::entities::GameplayWorld::think_ai)
 //! applies it): the heading convention is the engine's own, 0 faces -Z and a positive turn goes
@@ -59,6 +63,60 @@ pub fn aimed(rotation: Quat, from: Vec3, to: Vec3, turn_rate: f32, dt: f32) -> O
     (step.abs() > 1e-6).then(|| (Quat::from_rotation_y(step) * rotation).normalize())
 }
 
+/// One step of `dt` seconds of a gun at heading `current` turning at `speed` radians per second
+/// (positive towards -X) towards heading `desired`, with a top speed of `max_speed`, speeding up at
+/// `accel` and slowing down at `decel` radians per second squared (module docs). Returns the turn
+/// of this step and the new speed. The gun slows down soon enough to stop on the heading, and does
+/// not pass it.
+#[must_use]
+pub fn spin_step(
+    current: f32,
+    desired: f32,
+    speed: f32,
+    max_speed: f32,
+    (accel, decel): (f32, f32),
+    dt: f32,
+) -> (f32, f32) {
+    let max_speed = max_speed.abs();
+    let (accel, decel) = (accel.abs(), decel.abs());
+    if dt.is_nan() || dt <= 0.0 || !speed.is_finite() {
+        return (0.0, 0.0);
+    }
+    let left = turn_step(current, desired, f32::INFINITY);
+    // The speed it may have here and still stop on the heading at the deceleration.
+    let stopping = (2.0 * decel * left.abs()).sqrt();
+    let wanted = left.signum() * max_speed.min(stopping);
+    let wanted = if left == 0.0 { 0.0 } else { wanted };
+    // Speeding up in the same direction is the acceleration; anything else is braking.
+    let rate = if wanted * speed >= 0.0 && wanted.abs() > speed.abs() {
+        accel
+    } else {
+        decel
+    };
+    let change = (wanted - speed).clamp(-rate * dt, rate * dt);
+    let speed = speed + change;
+    let step = speed * dt;
+    if step * left >= 0.0 && step.abs() >= left.abs() {
+        // There: stop on it.
+        return (left, 0.0);
+    }
+    (step, speed)
+}
+
+/// `tpp_fGunAcceleration` and `tpp_fGunDecceleration` of a parameter file, in radians per second
+/// squared; infinite (the gun turns at its full speed at once) where the file has none.
+#[must_use]
+pub fn gun_acceleration_of(root: &ParamObject) -> (f32, f32) {
+    let read = |name: &str| {
+        root.find(name)
+            .and_then(ParamValue::as_f64)
+            .map(|v| (v as f32).to_radians())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(f32::INFINITY)
+    };
+    (read("tpp_fGunAcceleration"), read("tpp_fGunDecceleration"))
+}
+
 /// `STurretPuppetParams.1` of a parameter file, in radians per second, if the file is a turret's.
 #[must_use]
 pub fn turn_rate_of(root: &ParamObject) -> Option<f32> {
@@ -88,6 +146,32 @@ mod tests {
         assert!((towards_minus_x - FRAC_PI_2).abs() < 1e-6);
         let rotation = Quat::from_rotation_y(0.7);
         assert!((yaw_of(rotation) - 0.7).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_gun_speeds_up_turns_and_stops_on_the_heading() {
+        let (top, accel) = (PI, 400f32.to_radians());
+        let dt = 1.0 / 60.0;
+        // The first step only starts it.
+        let (step, speed) = spin_step(0.0, 2.0, 0.0, top, (accel, accel), dt);
+        assert!((speed - accel * dt).abs() < 1e-5 && step > 0.0 && step < 0.01);
+        let (mut at, mut speed, mut peak) = (0.0f32, 0.0f32, 0.0f32);
+        for _ in 0..600 {
+            let (step, s) = spin_step(at, 2.0, speed, top, (accel, accel), dt);
+            at += step;
+            speed = s;
+            peak = peak.max(speed);
+            assert!(at <= 2.0 + 1e-5, "it does not pass the heading");
+        }
+        assert!((at - 2.0).abs() < 1e-4 && speed == 0.0, "{at} {speed}");
+        assert!(peak <= top + 1e-5 && peak > 0.9 * top, "{peak}");
+        // Turning the other way it first brakes.
+        let (_, s) = spin_step(0.0, -1.0, top, top, (accel, accel), dt);
+        assert!(s < top && s > 0.0);
+        // Without an acceleration it turns at its full speed at once.
+        let inf = f32::INFINITY;
+        let (step, _) = spin_step(0.0, 2.0, 0.0, top, (inf, inf), dt);
+        assert!((step - top * dt).abs() < 1e-5);
     }
 
     #[test]

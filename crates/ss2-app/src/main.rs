@@ -32,6 +32,7 @@ mod minigun_sound;
 mod model_sounds;
 mod mover_render;
 mod muzzle;
+mod options;
 mod particles_view;
 mod play;
 mod play_input;
@@ -48,6 +49,7 @@ mod state;
 #[cfg(test)]
 mod test_frames;
 mod viewmodel;
+mod weapon_keys;
 mod weapon_loops;
 mod wizard_scene;
 mod world_sound;

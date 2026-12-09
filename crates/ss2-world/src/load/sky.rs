@@ -173,6 +173,7 @@ pub(crate) fn orient(t: TextureData, turn: Turn) -> TextureData {
         mips,
         repeat_u,
         repeat_v,
+        cube: false,
     }
 }
 
@@ -265,6 +266,7 @@ mod tests {
             mips: vec![texels],
             repeat_u: true,
             repeat_v: false,
+            cube: false,
         }
     }
 
@@ -359,6 +361,7 @@ mod tests {
             mips: vec![data, mip],
             repeat_u: true,
             repeat_v: true,
+            cube: false,
         };
         let to = CubeFace::NegZ.basis();
         let mirror = turn(Vec3::NEG_X, Vec3::NEG_Y, to).unwrap();

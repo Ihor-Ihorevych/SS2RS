@@ -225,3 +225,14 @@ fn every_combat_effect_of_the_real_install() {
         "the rocket's file is listed"
     );
 }
+
+/// The retail files (data-gated): puppets read their own step splash size; a file that is not there gets 1.
+#[test]
+fn a_puppet_s_step_stretch_is_read_and_defaults_to_one() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let grunt = "Content/SeriousSam2/Databases/Puppets/Enemies/SciFi_Grunt.ep";
+    let stretch = puppet_step_stretch(&vfs, grunt);
+    assert!(stretch.is_finite() && stretch > 0.0, "{stretch}");
+    assert_eq!(puppet_step_stretch(&vfs, "nothing/there.ep"), 1.0);
+}

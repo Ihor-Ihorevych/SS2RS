@@ -32,19 +32,43 @@
 //!   detector areas (dead until a script recharges them). Doors, portals and the other classes
 //!   that carry a link keep their state.
 //!
-//! Not modelled: the world reset itself (shutting down and re-booting every entity), the chapter
-//! save and the profile bookkeeping of `MarkStarted`, the boot type.
+//! * **A death** (T09-209, [`GameplayWorld::restore_from`]): the player goes back to the current
+//!   chapter's placement ([`GameplayWorld::current_chapter_placement`],
+//!   `chapter-restore-players.md` section 2.8) and the level to how it was when that chapter
+//!   began. **Stand-in:** the original shuts every entity down and boots it again from the level
+//!   file, then runs the scripts from the top (section 3); the port keeps a copy of the world made
+//!   at the chapter's start ([`crate::play::PlaySession`]), so what was left over from the chapters
+//!   before is still there.
+//!
+//! Not modelled: the world reset itself, the chapter save and the profile bookkeeping of
+//! `MarkStarted`, the boot type.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use ss2_sim::{EntityId, Record, RecordValue, SpawnReport, World};
 
+use ss2_core::math::{Quat, Vec3};
+use ss2_physics::query::DynamicCollider;
+
+use super::level_flow::{StaticSoundCommand, StaticSoundMode};
 use super::{GameplayWorld, MemberKey, TRIGGER_TICK_HZ};
 use crate::chapter_start::ChapterStart;
+use crate::items::ItemEffect;
 use crate::triggers::GameEvent;
 
 /// Most links followed along a chapter chain (`SetCurrentChapter`'s own guard against a loop).
 const MAX_CHAIN_STEPS: usize = 1_000;
+
+/// Where a player stands at a chapter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChapterPlacement {
+    /// The chapter's own position.
+    pub position: Vec3,
+    /// Its heading, radians about +Y, 0 looking down -Z.
+    pub yaw: f32,
+    /// `en_bAutoFallDown`: the player is put on the ground under the position.
+    pub fall_down: bool,
+}
 
 /// The level's chapter chain and which chapter is current.
 #[derive(Clone, Debug, Default)]
@@ -71,6 +95,8 @@ pub(super) struct Chapters {
     linked: BTreeMap<EntityId, EntityId>,
     /// How many entities the boot rule left shut down.
     shut_down: usize,
+    /// The chapters with `en_bAutoFallDown` off.
+    no_fall_down: BTreeSet<EntityId>,
 }
 
 impl Chapters {
@@ -129,6 +155,10 @@ impl GameplayWorld {
             }
             self.chapters.all.insert(id);
             self.chapters.starts.insert(id, ChapterStart::read(record));
+            let fall = record.find(&MemberKey::named("CChapterInfoEntity", "en_bAutoFallDown"));
+            if matches!(fall, Some(RecordValue::Int(0))) {
+                self.chapters.no_fall_down.insert(id);
+            }
             if let Some(next) = linked(
                 record,
                 &MemberKey::named("CChapterInfoEntity", "2"),
@@ -186,6 +216,31 @@ impl GameplayWorld {
         self.chapters.starts.get(&id)
     }
 
+    /// What the chapter the player is in gives: the current one, and before the scripts boot the
+    /// one the level starts at. `None` for a level without a chapter chain.
+    #[must_use]
+    pub fn current_chapter_start(&self) -> Option<&ChapterStart> {
+        match self.chapters.current {
+            Some(id) => self.chapters.starts.get(&id),
+            None => self.chapter_start(),
+        }
+    }
+
+    /// A bit per weapon that the chapters before the current one add, counted from the last of
+    /// them that takes the weapons away (`AddWeaponsFromPastChapters`).
+    #[must_use]
+    pub fn earlier_chapter_weapons(&self) -> u32 {
+        let current = self.chapters.current;
+        self.chapter_chain()
+            .into_iter()
+            .take_while(|&c| current.is_some_and(|now| c != now))
+            .filter_map(|c| self.chapters.starts.get(&c))
+            .fold(0, |bits, chapter| {
+                let kept = if chapter.lose_weapons { 0 } else { bits };
+                kept | chapter.weapons
+            })
+    }
+
     /// A chapter's world position (where a player starts it), if `id` is one of the level's
     /// chapters.
     #[must_use]
@@ -197,9 +252,93 @@ impl GameplayWorld {
         Some(ss2_core::math::Vec3::from_array(t.translation))
     }
 
+    /// Where a player of the current chapter starts it; `None` before the scripts boot and for
+    /// a level without a chapter chain.
+    #[must_use]
+    pub fn current_chapter_placement(&self) -> Option<ChapterPlacement> {
+        let id = self.chapters.current?;
+        let t = self.model.world_transform(id).ok()?;
+        let [x, y, z, w] = t.rotation;
+        let forward = Quat::from_xyzw(x, y, z, w).normalize() * Vec3::NEG_Z;
+        let position = Vec3::from_array(t.translation);
+        // Looking straight up or down has heading 0, as the level's own start does.
+        let yaw = if forward.x.abs() < 1e-6 && forward.z.abs() < 1e-6 {
+            0.0
+        } else {
+            (-forward.x).atan2(-forward.z)
+        };
+        (position.is_finite() && yaw.is_finite()).then(|| ChapterPlacement {
+            position,
+            yaw,
+            fall_down: !self.chapters.no_fall_down.contains(&id),
+        })
+    }
+
+    /// Go back to `saved`, an earlier copy of this world (module docs: a death). What the
+    /// presentation told this world since is kept, what was waiting to be drawn or heard is
+    /// dropped, and every counter a renderer watches goes on, so that all is drawn anew. The
+    /// sounds scripts command are told what they were doing in `saved`.
+    pub(crate) fn restore_from(&mut self, saved: &Self) {
+        let mut next = saved.clone();
+        next.door_collision = self.door_collision;
+        next.door_collider_half_extents = std::mem::take(&mut self.door_collider_half_extents);
+        next.door_resolved = std::mem::take(&mut self.door_resolved);
+        next.event_log = self.event_log.take();
+        next.roster_serial = self.roster_serial + 1;
+        next.items_revision = self.items_revision + 1;
+        next.props_revision = self.props_revision + 1;
+        next.scenery.set_revision(self.scenery_revision() + 1);
+        next.keep_secrets_of(self);
+        // A treasure or an extra life that lay in the level and was taken since stays taken
+        // (`chapter-restore.md` section 3.3); what a spawner made comes with its spawner.
+        for &id in &self.picked_items {
+            let kept = next.items.get(&id).is_some_and(|i| {
+                matches!(i.effect, ItemEffect::Treasure { .. } | ItemEffect::Life)
+            }) && !next.spawned_by.contains_key(&id);
+            if kept {
+                next.items.remove(&id);
+                next.picked_items.insert(id);
+                let _ = next.model.destroy(id);
+            }
+        }
+        next.model.flush_destroyed();
+        next.sounds = Default::default();
+        next.effect_events.clear();
+        next.death_bursts.clear();
+        next.model_breaks.clear();
+        next.take_script_messages();
+        next.take_static_sound_commands();
+        // Scripts cannot command a sound that starts by itself; every other one is told again
+        // what it was doing, so one started since falls silent.
+        let sounds: Vec<EntityId> = next
+            .static_sounds()
+            .iter()
+            .filter(|s| !s.autoplay)
+            .map(|s| s.entity)
+            .collect();
+        for entity in sounds {
+            let looping = next.static_sound_mode(entity) == Some(StaticSoundMode::Looping);
+            next.push_static_sound(if looping {
+                StaticSoundCommand::PlayLooping(entity)
+            } else {
+                StaticSoundCommand::Stop(entity)
+            });
+        }
+        *self = next;
+    }
+
+    /// What a player put on the ground can stand on besides the static world: every moving
+    /// collider but the characters'.
+    pub(crate) fn standing_colliders(&self) -> Vec<DynamicCollider> {
+        let characters: BTreeSet<_> = self.puppets.values().map(|p| p.collider_id).collect();
+        let mut colliders = self.colliders();
+        colliders.retain(|c| !characters.contains(&c.id));
+        colliders
+    }
+
     /// `CChapterInfoEntity::OnTrigger` / `Chapter.Start` (module docs). Returns whether the
     /// current chapter changed.
-    pub(super) fn activate_chapter(&mut self, target: EntityId) -> bool {
+    pub(crate) fn activate_chapter(&mut self, target: EntityId) -> bool {
         if self.chapters.finished.contains(&target) || self.chapters.current == Some(target) {
             return false;
         }

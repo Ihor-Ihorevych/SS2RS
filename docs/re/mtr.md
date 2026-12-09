@@ -33,7 +33,7 @@ CShaderConfig
   .3   EPlatform                   0x3 (6,750 configs: PC and Xbox), 0xFFFFFFFF (1,257: all platforms), 0x1 (2: PC only)
 ```
 
-A preset with several configs presumably offers alternatives per platform or quality (the masks differ); how the engine chooses is **not determined**. `EPlatform` bit meanings are known: **bit 0 is the PC and bit 1 the Xbox** (`gui.md`); since 8,007 of 8,009 configs include both, the mask rarely selects between configs, and the 2 PC-only configs are the only platform-specific ones.
+A preset with several configs draws **all of them**, each as its own pass (T04-071, "Several configs" below). `EPlatform` bit meanings are known: **bit 0 is the PC and bit 1 the Xbox** (`gui.md`); since 8,007 of 8,009 configs include both, the mask rarely selects between configs, and the 2 PC-only configs are the only platform-specific ones.
 
 ### Shader reference and class codes
 
@@ -292,7 +292,59 @@ A gradient gives the first key's colour before the first key, the last key's aft
 
 **The modifier mechanism (T01-059: `Engine.dll`, read in full).** Every modifier's `ApplyModifications` ends by calling `shaModifyValue(IDENT, IDENT, CShaderArgumentValue*)`, a generic function backed by a per-frame **override stack** (grown and popped around a shader's use, `shaPushModifiers`): it asks the new value's own `mdGetDataType()` and searches the current stack frame for an existing entry whose id matches the *first* `IDENT` and whose stored type matches; whatever code later reads a shader argument presumably checks this same stack for an override before falling back to the stored constant. `CConstantShaderModifier` pushes a fixed value (its own `.3`) every time; `CFloatGraphShaderModifier` first computes `phase = fmod(now, .4) / .4` (confirming **`.4` is the cycle's period in seconds**, matching the sample value 3.0), evaluates the graph at that `phase` (a virtual call), and pushes the result. Both pass their `.1` and `.2` as the two `IDENT` arguments. **Resolved by T04-070:** when `.1` is a name and the frame already holds an entry under it of the same type (one an outer model handed down), that entry is renamed to `.2` and the modifier's own value is dropped; otherwise the value is pushed under `.2`. When a shader runs, its arguments object reads each member through its display name, taking an entry of that name and type from the frame (the rendering pushes a frame per shader, starting from a copy of the outer one).
 
-**Which value wins, and what pushes frames (T04-077).** The frame is searched from its first entry, so the first value of a name and type wins: an outer frame's value beats the material's own modifier on the same name, and within one list an earlier modifier beats a later one. Drawing a model instance pushes its own list (`CModelInstance.4`) first, then each mesh's lists (`CRenderMesh.6`, `CRenderMeshSurface.17`: one entry in all the retail data), then the shader config's own. The common members read through the names `blend type` (`.1`), `depth compare` (`.2`), `alpha test` (`.5`), `alpha threshold` (`.6`), `double sided` (`.7`) and `full bright` (`.8`) (the `sp_eBlendType`, `sp_bAlphaTest`, `sp_fAlphaThreshold`, `sp_bDoubleSided`, `sp_bFullBright` member strings of `Shaders.dll`). In the retail worlds the instance lists hand down mostly `full bright` (17,858 entries), `constant color` (4,287: the palms' and tree tops' darker colours), `diffuse color`, `0 texture` (external textures), gradients under `flare_color`, `glasscolor`/`glasscolormip`, `lampcolor`, and the terrains' `col1` … `col5`, which the terrain materials rename to `N layer color`; the leaves materials rename a placement's `LeavesColor` to `constant color` and carry their own constant for it. An oven modifier in the same list pushes the lightmap under its own name (`3 texture`, `2 shade texture`, `shade texture`, `LightMap`); some model materials rename that name to `Ignore Texture` or `Null`, which drops the lightmap for them.
+**Which value wins, and what pushes frames (T04-077).** The frame is searched from its first entry, so the first value of a name and type wins: an outer frame's value beats the material's own modifier on the same name, and within one list an earlier modifier beats a later one. Drawing a model instance pushes its own list (`CModelInstance.4`) first, then each mesh's lists (`CRenderMesh.6`, `CRenderMeshSurface.17`: one entry in all the retail data), then the shader config's own. The common members read through the names `blend type` (`.1`), `depth compare` (`.2`), `alpha test` (`.5`), `alpha threshold` (`.6`), `double sided` (`.7`) and `full bright` (`.8`) (the `sp_eBlendType`, `sp_bAlphaTest`, `sp_fAlphaThreshold`, `sp_bDoubleSided`, `sp_bFullBright` member strings of `Shaders.dll`). In the retail worlds the instance lists hand down mostly `full bright` (17,858 entries), `constant color` (4,287: the palms' and tree tops' darker colours), `diffuse color`, `0 texture` (external textures), gradients under `flare_color`, `glasscolor`/`glasscolormip`, `lampcolor`, and the terrains' `col1` … `col5`, which the terrain materials rename to `N layer color`; the leaves materials rename a placement's `LeavesColor` to `constant color` and carry their own constant for it. An oven modifier in the same list pushes the lightmap under its own name (`3 texture`, `2 shade texture`, `shade texture`, `LightMap`); some model materials rename that name to `Ignore Texture` or `Null`, which drops the lightmap for them. A material whose argument reads another name takes the lightmap by renaming the oven's name to it (`LightMap` to `3 texture`: scenery and waterfall models of `01_Mdigbo`); renamed to a name no argument has, it is dropped (T04-079: in `1_1_jungle` the boulders falling in the waterfalls of `architecture/scenery_24` rename `3 texture` to `LightMap` under an oven that pushes `3 texture`, so it is drawn full bright without its lightmap).
+
+### Several configs (T04-071, from the engine's preset code and the shader classes' code)
+
+When the engine finishes loading a preset it drops every config whose platform mask lacks the PC bit (bit 0). Drawing
+the preset then runs **every config that is left, in order, each as its own pass** over the same geometry: each config
+sets its own blend type, depth compare, alpha test and two-sidedness, its own textures and its own program. A later
+config is not an alternative to the first but a layer over it: in the retail data almost every later config is
+blended (`0x1F8` and `0x1F5` most of all, then `0x1F7`, `0x1F6` and alpha-tested `0x1F4`), the commonest pairs being two
+shade configs, a reflection or a specular config after a shade or normal-mapped one, and a reflection before a shade
+one. The depth compare (`.2`) of every retail config is `0x2A`; the engine's comparison table maps `0x29`, `0x2A`,
+`0x2B` to Direct3D's `LESS`, `LESSEQUAL` and `EQUAL`, so a later config lands on the pixels the first one drew. A
+config without a texture in a slot binds the engine's default texture of that slot's kind: mid grey (128, opaque) for
+colour maps, the flat normal for normal maps, transparent grey and black for the others. A first config of the
+specular or reflection class is no exception: it is drawn by its own program like a later one, depth written when
+unblended (T04-082).
+
+### Specular (T04-071, from the specular shader's code and the shipped `SpecularShader_*` programs in `Bin/GPU-Programs.asm`)
+
+Members of `CSpecularShaderArgs` as the shader reads them: `.20` the colour (default `0xFF000000`), `.21` the diffuse
+map with UV map `.22`, stretch `.23`, `.24`, offset `.25`, `.26` and turn `.28` (the same mapping as a shade config's
+base texture); `.1` the gloss attenuation (default 0.5, clamped to 0 … 1); `.9` the highlight colour (default
+`0xFF7F7F7F`, its alpha forced to 255); `.8` the exponent (default 10, clamped to 1 … 127); `.10` the detail map (its
+alpha is the gloss map) tiled by `.12` … `.15`; `.30` the shade map tiled by `.32` … `.35`.
+
+Per model the engine folds the lights around it into one **average light**: its direction is the sum of the
+directions towards each light weighted by the light's brightness (red × 72 + green × 152 + blue × 33, out of 256; a dark
+light by one minus that), normalised; its colour is the sum of the additive lights' colours, each times how much it
+faces that direction (at least 0), capped at 255 per channel, then darkened by each dark light alike. Without a light
+the direction is −Z and the colour black. The vertex program evaluates the model's light probe at the normal and
+multiplies it by the colour (a constant half light when full bright), and forms the half vector of the average light's
+direction and the unit vector towards the eye, in the model's space. The pixel program (2.0) multiplies the diffuse
+texel by that colour and by the detail texel, adds the highlight `pow(saturate(n · h), exponent)` times the detail's
+alpha times the highlight colour times the average light's colour times `diffuse × gloss/2 + (0.5 − gloss/2)`, then
+multiplies by the shade texel and by 16 (the neutral greys of the detail and shade maps make that the shade program's
+four). The alpha is the diffuse alpha times the colour's alpha (and the translucent fog factor, squared).
+
+### Reflection (T04-071, from the reflection shader's code and the shipped `ReflectionShader_*` programs in `Bin/GPU-Programs.asm`)
+
+Members of `CReflectionShaderArgs` as the shader reads them: `.1` the colour (default `0xFF7F7F7F`), `.2` the cube map,
+`.5` the fresnel term (clamped to −1 … 1), `.6` the angle (default 90, clamped to 0 … 90), `.27` the bump power
+(default 1, clamped to 0 … 2), `.20` the bump map tiled by `.23` … `.26`, `.30` a height map with its coefficient `.31`
+(for the parallax variant), `.12` the shade strength (default 0.5, clamped to 0 … 1) and `.10` the shade map tiled by
+`.13` … `.16`.
+
+The vertex colour is the light probe at the normal (a constant half light when full bright) times the colour; its alpha
+is the colour's alpha times `max(n · e, 0)² × (angle / 90 × fresnel) + (1 − fresnel when the fresnel is above 0,
+else 1)`, `e` the unit vector towards the eye, times the fog factor. The pixel program reads the bump map, turns it from
+0 … 1 into −1 … 1, scales its two sideways components by the bump power, normalises it and turns it into the world by
+the surface's tangent frame; it mirrors the vector towards the eye in that normal and reads the cube map in that
+direction with its Z negated (the cube's faces are Direct3D's). The result is the cube texel times the vertex colour
+times 4, or, with a shade map, times the mix of mid grey and the shade texel by the shade strength, times 8; the alpha
+is the bump map's alpha (the gloss; 1 without a bump map) times the vertex alpha. Without a cube map the cube is white.
 
 ## Reader invariants
 
@@ -309,6 +361,6 @@ A gradient gives the first key's colour before the first key, the last key's aft
 ## Open questions
 
 - What the shader classes compute and how a class picks a program stays T01-020 (needs `Shaders.dll`, not decompiled here). **Answered by T01-059** for the rest: the blend types now trace to real Direct3D `SetRenderState(D3DRS_SRCBLEND/DESTBLEND, ...)` calls through a confirmed 8-entry table ("The blend mechanism" above) — the table's own `0x1F7` entry (src = dst) independently confirms `pfx.md`'s additive reading; `ColorMap` is confirmed to be an `IDENT`, always the "no identifier" sentinel in retail data, not a plain unused int; the modifier/graph mechanism (`shaModifyValue`, the override stack, the graph's time/period evaluation) is read in full. Still open: the named D3D blend factor behind each engine-internal code (the second lookup table's address was not found), the common bools' exact rule, the per-class unexplained floats (`.50`/`.51`, `.5`, ...), (which argument a modifier names is answered: "Modifiers" above).
-- Whether presets with several configs choose by platform or by quality (the `EPlatform` bits are decoded: `gui.md`; the masks hardly differ, so quality is the likelier switch).
+- ~~Whether presets with several configs choose by platform or by quality~~: neither, every PC config is drawn as a pass (T04-071, "Several configs").
 - Colour byte order (the top byte is alpha); not newly resolved.
 - What the engine draws for surfaces without a preset (88 in `.bmf`, see `bmf.md`).

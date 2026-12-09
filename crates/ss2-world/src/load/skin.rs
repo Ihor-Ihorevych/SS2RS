@@ -55,12 +55,13 @@ pub(super) fn bind_animation(
     let mut tracks: BTreeMap<usize, BoneTrack> = BTreeMap::new();
     for t in &animation.translations {
         if let Some(bone) = skeleton.index_of_name(&t.target) {
+            let scale = retarget_scale(t.inverse_bone_length, skeleton, bone);
             entry(&mut tracks, bone).translations = t
                 .keys
                 .iter()
                 .map(|k| AnimKey {
                     time: time(k.frame),
-                    value: k.value,
+                    value: k.value.map(|c| c * scale),
                 })
                 .collect();
         }
@@ -85,6 +86,27 @@ pub(super) fn bind_animation(
         duration: frames as f32 / fps,
         tracks: tracks.into_values().collect(),
     })
+}
+
+/// How much a translation track's keys are scaled on `skeleton`'s `bone` (T09-228): the track's
+/// `inverse_bone_length` (`docs/re/ans.md`, member `len`: the reciprocal of the bone's length in
+/// the skeleton the animation was made on) times the bone's own length here. The engine poses a
+/// skeleton with these scaled keys, so an animation shared by skeletons of different sizes (the
+/// adult Simbas' biped clips on the Simba child) keeps each one's proportions; on the skeleton it
+/// was made for the scale is 1. The bone's length is its parent offset's (`docs/re/skl.md`,
+/// member 6: the length of its rest translation, 1 when that is zero). A track whose `len` is not
+/// a positive number is left as it is.
+#[must_use]
+pub fn retarget_scale(inverse_bone_length: f32, skeleton: &SkeletonData, bone: usize) -> f32 {
+    if !(inverse_bone_length.is_finite() && inverse_bone_length > 0.0) {
+        return 1.0;
+    }
+    let Some(rest) = skeleton.bones().get(bone).map(|b| b.rest.translation) else {
+        return 1.0;
+    };
+    let length = rest.length();
+    let length = if length > 0.0 { length } else { 1.0 };
+    inverse_bone_length * length
 }
 
 /// The track of `bone` in `tracks`, added empty if it has none yet.
@@ -254,7 +276,8 @@ pub(super) fn append_skinned_surface(
 }
 
 /// The skinned parts of one level of detail's `surfaces`, one per material: `material_of(i)` gives surface `i`'s scene
-/// material and base-colour UV map. With `lightmap_stream`, every part also gets lightmap UVs from that position
+/// material, base-colour UV map and the UV map of the part's second coordinates, if it needs them
+/// ([`SkinnedPart::mask_uvs`]). With `lightmap_stream`, every part also gets lightmap UVs from that position
 /// (the loader's module docs, "Lightmaps"; chosen by `lightmap::choose`, the same rule as a static mesh's). Parts
 /// that are empty or fail validation are left out (their errors returned). `idents` is the identifier table of the
 /// file `surfaces` were read from: palette entries name their bones through it ([`palette_joints`]).
@@ -263,13 +286,13 @@ pub(super) fn skinned_parts(
     skeleton: &SkeletonData,
     idents: &[String],
     lightmap_stream: Option<usize>,
-    mut material_of: impl FnMut(usize) -> (u32, Option<u32>),
+    mut material_of: impl FnMut(usize) -> (u32, Option<u32>, Option<u32>),
 ) -> (Vec<SkinnedPart>, Vec<String>, usize) {
     let mut parts: Vec<SkinnedPart> = Vec::new();
     let mut part_of: BTreeMap<u32, usize> = BTreeMap::new();
     let mut dropped = 0;
     for (i, surface) in surfaces.iter().enumerate() {
-        let (material, uv_map) = material_of(i);
+        let (material, uv_map, second) = material_of(i);
         let p = *part_of.entry(material).or_insert_with(|| {
             parts.push(SkinnedPart {
                 mesh: SkinnedMeshData {
@@ -279,9 +302,16 @@ pub(super) fn skinned_parts(
                     lightmap_uvs: None,
                 },
                 material,
+                mask_uvs: None,
             });
             parts.len() - 1
         });
+        // A shade texture on a second UV map (T04-072): every surface of the part shares its material, so they stay in
+        // step with the vertices.
+        if let Some(map) = second {
+            let uvs = parts[p].mask_uvs.get_or_insert_with(Vec::new);
+            super::append_uv_stream(uvs, surface, Some(map));
+        }
         dropped += append_skinned_surface(
             &mut parts[p].mesh,
             surface,
@@ -368,6 +398,24 @@ mod tests {
     }
 
     #[test]
+    fn translations_are_scaled_to_the_posed_skeletons_bone_length() {
+        // Made on a skeleton whose tip bone was 2 m long (`len` 0.5); here it is 1 m long: the
+        // keys are halved. The root's rest translation is zero, so its length counts as 1.
+        let s = skeleton();
+        let mut anim = animation("Walk", &["Tip", "Root"]);
+        anim.translations[0].inverse_bone_length = 0.5;
+        anim.translations[1].inverse_bone_length = 0.25;
+        let bound = bind_animation(&anim, &s).unwrap();
+        let tip = bound.tracks.iter().find(|t| t.bone == 1).unwrap();
+        assert_eq!(tip.translations[1].value, [0.0, 1.0, 0.0]);
+        let root = bound.tracks.iter().find(|t| t.bone == 0).unwrap();
+        assert_eq!(root.translations[1].value, [0.0, 0.5, 0.0]);
+        // A `len` that is no positive number leaves the keys as they are.
+        assert_eq!(retarget_scale(0.0, &s, 1), 1.0);
+        assert_eq!(retarget_scale(f32::NAN, &s, 1), 1.0);
+    }
+
+    #[test]
     fn tracks_bind_by_name_with_times_from_the_first_frame() {
         let s = skeleton();
         let bound = bind_animation(&animation("Walk", &["Tip", "L_Hand"]), &s).unwrap();
@@ -443,7 +491,7 @@ mod tests {
         let s = skeleton();
         // Palette slot 0 is bone id 2 (index 1), slot 1 is bone id 9: no bone.
         let (parts, left_out, dropped) =
-            skinned_parts(&[surface(vec![2, 9])], &s, &[], None, |_| (3, None));
+            skinned_parts(&[surface(vec![2, 9])], &s, &[], None, |_| (3, None, None));
         assert!(left_out.is_empty());
         assert_eq!(dropped, 1);
         let mesh = &parts[0].mesh;
@@ -459,7 +507,7 @@ mod tests {
         let mut plain = surface(Vec::new());
         plain.bone_weights = None;
         assert!(!is_skinned(&plain));
-        let (parts, _, dropped) = skinned_parts(&[plain], &s, &[], None, |_| (0, None));
+        let (parts, _, dropped) = skinned_parts(&[plain], &s, &[], None, |_| (0, None, None));
         assert_eq!(dropped, 0);
         assert!(parts[0].mesh.vertices.iter().all(|v| v.weights == [0.0; 4]));
     }
@@ -477,7 +525,7 @@ mod tests {
         let mut surf = surface(vec![1, 2, 3]);
         surf.bone_weights = Some(vec![[255, 0, 0, 0]; 3]);
         surf.bone_indices = Some(vec![[0, 0, 0, 0], [1, 0, 0, 0], [2, 0, 0, 0]]);
-        let (parts, _, dropped) = skinned_parts(&[surf], &s, &idents, None, |_| (0, None));
+        let (parts, _, dropped) = skinned_parts(&[surf], &s, &idents, None, |_| (0, None, None));
         let v = &parts[0].mesh.vertices;
         // Slot 0 = identifier 1 = "Tip": bone index 1, not bone id 1 ("Root", index 0).
         assert_eq!((v[0].joints[0], v[0].weights[0]), (1, 1.0));
@@ -490,7 +538,7 @@ mod tests {
         let mut surf = surface(vec![1, 2]);
         surf.bone_weights = Some(vec![[255, 0, 0, 0]; 3]);
         surf.bone_indices = Some(vec![[0, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]]);
-        let (parts, _, _) = skinned_parts(&[surf], &s, &[], None, |_| (0, None));
+        let (parts, _, _) = skinned_parts(&[surf], &s, &[], None, |_| (0, None, None));
         assert_eq!(parts[0].mesh.vertices[0].joints[0], 0);
         assert_eq!(parts[0].mesh.vertices[1].joints[0], 1);
     }
@@ -504,14 +552,36 @@ mod tests {
             .uv_sets
             .push(vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]]);
         // Without a chosen stream, no lightmap UVs at all.
-        let (parts, _, _) = skinned_parts(&[two_streams.clone()], &s, &[], None, |_| (0, Some(0)));
+        let (parts, _, _) = skinned_parts(&[two_streams.clone()], &s, &[], None, |_| {
+            (0, Some(0), None)
+        });
         assert_eq!(parts[0].mesh.lightmap_uvs, None);
         // With one, every vertex gets slot 1's coordinates, independent of the base-colour UV map.
-        let (parts, _, _) = skinned_parts(&[two_streams], &s, &[], Some(1), |_| (0, Some(0)));
+        let (parts, _, _) = skinned_parts(&[two_streams], &s, &[], Some(1), |_| (0, Some(0), None));
         assert_eq!(
             parts[0].mesh.lightmap_uvs,
             Some(vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]])
         );
         assert_eq!(parts[0].mesh.vertices[0].uv, [0.0, 0.0], "slot 0, as named");
+    }
+
+    /// T04-072: a part whose shade texture is on a second UV map carries that map's coordinates, one per vertex.
+    #[test]
+    fn a_second_uv_map_gives_the_part_its_second_coordinates() {
+        let s = skeleton();
+        let mut two_streams = surface(vec![2]);
+        two_streams
+            .uv_sets
+            .push(vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]]);
+        two_streams.uv_map_ids = vec![8, 6];
+        let (parts, _, _) = skinned_parts(&[two_streams.clone()], &s, &[], None, |_| {
+            (0, Some(8), Some(6))
+        });
+        assert_eq!(
+            parts[0].mask_uvs,
+            Some(vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]])
+        );
+        let (parts, _, _) = skinned_parts(&[two_streams], &s, &[], None, |_| (0, Some(8), None));
+        assert_eq!(parts[0].mask_uvs, None);
     }
 }

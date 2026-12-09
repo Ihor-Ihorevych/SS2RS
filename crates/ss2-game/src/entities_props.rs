@@ -21,10 +21,10 @@ use crate::props::{self, Accumulator, Custom, Substitute};
 use crate::spawn_shapes::Placement;
 use crate::weights::Slider;
 
-/// The layers of a hull the original can move: shots and blasts meet it.
+/// The layers of a hull the original can move on a joint or a hinge: shots and blasts meet it.
 const MOVABLE_LAYERS: Layers = Layers::BODY;
-/// The layers of a hull of a fixed part: the walking player is stopped by it too. (A hull with a
-/// body blocks the player in the original as well and is pushed by it: T09-124.)
+/// The layers of a hull of a fixed part, and of a free prop's (T07-068): the walking player is
+/// stopped by it too and stands on it; a free prop he pushes ([`crate::prop_push`]).
 const FIXED_LAYERS: Layers = Layers(Layers::BODY.0 | Layers::PLATFORM.0);
 
 /// A tie of the level between two things, one of them a prop.
@@ -38,6 +38,21 @@ pub(super) struct PropJoint {
     pub anchor: Vec3,
     /// A motor of the level drives [`Self::a`].
     pub motor: bool,
+    /// The joint entity itself (it says `Broken` when the joint goes, T09-229).
+    pub entity: Option<EntityId>,
+    /// `ep_fBreakForce` (`CTestJointProperties.6`, `docs/re/bouncer-motor-joint-rules.md`
+    /// section 5): the force past which the joint breaks; not above 0: never.
+    pub break_force: f32,
+    /// The entity whose model the joint hangs on ([`ss2_sim::wld_records::joint_hosts`]): the
+    /// joint goes when that model breaks (T09-229).
+    pub host: Option<EntityId>,
+}
+
+impl PropJoint {
+    /// Whether the joint ties `id`.
+    pub(super) fn ties(&self, id: EntityId) -> bool {
+        self.a == Some(id) || self.b == Some(id)
+    }
 }
 
 /// A prop's hanging slab (module docs of [`crate::hanging`]).
@@ -122,6 +137,11 @@ pub struct PropRuntime {
     pub(super) loose: Option<FreeBody>,
     /// The player is carrying it: it collides with nothing and weighs on the player.
     pub(super) carried: bool,
+    /// Seconds since it last touched water (T07-064: its splash waits for a quarter of a second out of it).
+    pub(super) water_idle: f32,
+    /// The impulse the hits since the last step have given its body, kilogram metres per second
+    /// (T07-068, [`crate::prop_push::hit_impulse`]).
+    pub(super) push: Vec3,
 }
 
 impl PropRuntime {
@@ -289,7 +309,9 @@ impl GameplayWorld {
             ),
             slider: None,
             loose: None,
+            water_idle: crate::fluids::SPLASH_GAP * 4.0,
             carried: false,
+            push: Vec3::ZERO,
         };
         self.fit_prop(&mut prop);
         Some(prop)
@@ -371,6 +393,13 @@ impl GameplayWorld {
                     b: end(record, "CTestJointEntity", "5"),
                     anchor: joint_place(record),
                     motor: false,
+                    entity,
+                    break_force: float(record, "CTestJointProperties", "6").unwrap_or(-1.0),
+                    host: self
+                        .joint_hosts
+                        .get(&record.id)
+                        .and_then(|h| ids.get(h))
+                        .copied(),
                 }
             } else if has("CGenericMotorEntity") {
                 PropJoint {
@@ -378,6 +407,9 @@ impl GameplayWorld {
                     b: None,
                     anchor: Vec3::ZERO,
                     motor: true,
+                    entity,
+                    break_force: -1.0,
+                    host: None,
                 }
             } else {
                 continue;
@@ -566,6 +598,8 @@ impl GameplayWorld {
             }
         }
         self.hang_props();
+        // T07-068: what the level put in water floats up or sinks.
+        self.wake_props_in_water();
         self.props_revision += 1;
         read
     }
@@ -688,10 +722,12 @@ impl GameplayWorld {
     pub(super) fn prop_colliders(&self) -> impl Iterator<Item = DynamicCollider> + '_ {
         let there = self.props.values().filter(|p| p.present() && !p.carried);
         there.flat_map(|p| {
-            p.hulls.iter().map(|h| DynamicCollider {
+            // T07-068: a free prop stops the player and is stood on (he pushes it).
+            let free = self.prop_is_free(p);
+            p.hulls.iter().map(move |h| DynamicCollider {
                 id: p.collider_id,
                 // A weight plate is stood on (T09-158).
-                layers: if h.body && p.slider.is_none() {
+                layers: if h.body && p.slider.is_none() && !free {
                     MOVABLE_LAYERS
                 } else {
                     FIXED_LAYERS
@@ -714,11 +750,14 @@ impl GameplayWorld {
             .collect();
         let mut made = 0;
         let mut gone = Vec::new();
+        // T07-068: what lay on a prop that breaks falls.
+        let mut under = Vec::new();
         for (id, every_phase) in pending {
             let Some(mut prop) = self.props.remove(&id) else {
                 continue;
             };
             prop.pending_break = None;
+            under.extend(prop_hulls::bounds_of(&prop.hulls));
             let at = Placement {
                 rotation: prop.rotation,
                 position: prop.position,
@@ -777,6 +816,7 @@ impl GameplayWorld {
         }
         if made > 0 {
             self.props_revision += 1;
+            self.wake_props_on(&under);
         }
         self.release_hanging();
         // T09-027b: told once every prop of this round is back in the list.
@@ -810,6 +850,10 @@ impl DamageTarget for PropRuntime {
     fn receive_damage(&mut self, hit: DamageHit) -> bool {
         if self.destroyed {
             return false;
+        }
+        // T07-068: the hit's impulse, for its body when it is free to move.
+        if !self.carried {
+            self.push += crate::prop_push::hit_impulse(&hit);
         }
         // The stand-in's release (`crate::hanging`): the original's impulse wakes the body.
         if hit.amount > 0.0

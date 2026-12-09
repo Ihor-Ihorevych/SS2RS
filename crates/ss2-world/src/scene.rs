@@ -32,8 +32,11 @@ pub struct ModelPart {
     pub mesh: MeshData,
     /// Index into [`LevelScene::materials`].
     pub material: u32,
-    /// The second texture coordinates of each vertex (as many as the mesh's vertices), for a part whose material is
-    /// layered: the blend mask's (RFC 0013 amendment 15); `None` for the others.
+    /// The second texture coordinates of each vertex (as many as the mesh's vertices), for a part whose material
+    /// reads a texture on another UV map: a layered ground's blend mask (RFC 0013 amendment 15), a water surface's or
+    /// refraction's shade mask (amendments 16 and 25), a shade material's shade textures on a second UV map
+    /// ([`ShadeMaterial::second_uv`](ss2_render_api::scene_data::ShadeMaterial::second_uv), amendment 29); `None` for
+    /// the others.
     pub mask_uvs: Option<Vec<[f32; 2]>>,
 }
 
@@ -119,6 +122,10 @@ pub struct SkinnedPart {
     pub mesh: SkinnedMeshData,
     /// Index into [`LevelScene::materials`].
     pub material: u32,
+    /// The second texture coordinates of each vertex (as many as the mesh's vertices) for a part whose shade material
+    /// reads a shade texture on a second UV map ([`ModelPart::mask_uvs`], RFC 0013 amendment 29: the palms'
+    /// gradients, the ivy's stains); `None` for the others.
+    pub mask_uvs: Option<Vec<[f32; 2]>>,
 }
 
 /// One key of a [`BoneTrack`].
@@ -1421,6 +1428,8 @@ impl LevelScene {
                 water: None,
                 shade: None,
                 refraction: None,
+                passes: Vec::new(),
+                drops_lightmap: false,
             }],
             textures: std::iter::once(checker_texture())
                 .chain(CubeFace::ALL.map(test_sky_face))
@@ -1522,6 +1531,7 @@ pub fn test_skinned_bar() -> SkinnedModelData {
                 lightmap_uvs: None,
             },
             material: 0,
+            mask_uvs: None,
         }],
         skeleton,
         animations: vec![SkeletalAnimation {
@@ -1627,6 +1637,7 @@ pub fn test_lightmap() -> TextureData {
         mips: vec![texels],
         repeat_u: false,
         repeat_v: false,
+        cube: false,
     }
 }
 
@@ -1667,6 +1678,7 @@ pub fn test_sky_face(face: CubeFace) -> TextureData {
         mips: vec![texels],
         repeat_u: false,
         repeat_v: false,
+        cube: false,
     }
 }
 
@@ -1743,6 +1755,7 @@ fn checker_texture() -> TextureData {
         mips,
         repeat_u: true,
         repeat_v: true,
+        cube: false,
     }
 }
 

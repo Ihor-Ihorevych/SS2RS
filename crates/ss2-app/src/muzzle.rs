@@ -55,6 +55,8 @@ const ONE_HAND_EVENT: &str = "CPlayerWeaponEffectForOneHandAnimEvent";
 const RIGHT_HAND: i64 = 1;
 /// `PlayerHand` of the left hand.
 const LEFT_HAND: i64 = 0;
+/// The slot of the model a shot leaves from (`docs/re/projectile-launch.md` section 2.2).
+const BARREL: &str = "Barrel01";
 /// The scheme event of thrown casings (T04-051's).
 const CASINGS: &str = "Bullets";
 /// The most particles of the muzzle's effects at once.
@@ -127,9 +129,22 @@ pub(crate) struct WeaponShots {
     pub(crate) effects: EffectFiles,
     /// What was named but not found, for the log and the census.
     pub(crate) missing: Vec<String>,
+    /// The slot a projectile leaves from (`Barrel01`, T09-192); `None` for a model without one.
+    pub(crate) barrel: Option<ShotSlot>,
 }
 
 impl WeaponShots {
+    /// The flashes of a shot: when (seconds after it) and the name of the slot each flashes. The view behind the
+    /// player shows them on the weapon in his hand, at its slot of the same name (T09-223, `crate::puppet_render::
+    /// PlayerBody`).
+    pub(crate) fn flash_slots(&self) -> Vec<(f32, String)> {
+        self.events
+            .iter()
+            .filter(|e| e.action == ShotAction::Flash)
+            .filter_map(|e| Some((e.delay, self.slots.get(e.slot)?.child.name.clone())))
+            .collect()
+    }
+
     /// Whether a shot flashes a flare.
     #[cfg(test)]
     pub(crate) fn flashes(&self) -> bool {
@@ -163,7 +178,7 @@ fn animation(vfs: &dyn Vfs, model: &Model, name: &str) -> Result<Option<Animatio
 }
 
 /// The flare of the model at `path`: its triangles and its first PC material's blend, colour and texture.
-fn flare_of(vfs: &dyn Vfs, path: &str) -> Result<Flare, String> {
+pub(crate) fn flare_of(vfs: &dyn Vfs, path: &str) -> Result<Flare, String> {
     let model = Model::from_bytes(&read(vfs, path)?).map_err(|e| format!("{path}: {e}"))?;
     let config = model
         .materials
@@ -241,7 +256,17 @@ pub(crate) fn weapon_shots(
 ) -> Result<WeaponShots, String> {
     let bytes = read(vfs, model_path)?;
     let model = Model::from_bytes(&bytes).map_err(|e| format!("{model_path}: {e}"))?;
-    let mut shots = WeaponShots::default();
+    let mut shots = WeaponShots {
+        barrel: model
+            .children
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(BARREL))
+            .map(|child| ShotSlot {
+                child: child.clone(),
+                flare: None,
+            }),
+        ..WeaponShots::default()
+    };
     let Some(animation) = animation(vfs, &model, fire)? else {
         return Ok(shots);
     };
@@ -378,7 +403,7 @@ impl Default for Muzzle {
 }
 
 /// An angle in 0 to 2 pi for choice `n` (SplitMix64's mixer).
-fn angle(n: u64) -> f32 {
+pub(crate) fn angle(n: u64) -> f32 {
     let mut z = n.wrapping_add(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);

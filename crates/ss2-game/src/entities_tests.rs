@@ -3238,7 +3238,8 @@ fn a_detector_drives_a_macro_handler_end_to_end() {
         functions: vec![MacroFunction {
             name: "Main".into(),
             class: String::new(),
-            body: block(vec![]),
+            // As the retail scripts do: the handler lasts as long as the function (T09-020b).
+            body: block(vec![MacroStatement::Wait(BoolExpr::False)]),
             handlers: vec![MacroHandler {
                 id: 1,
                 condition: BoolExpr::Every(Box::new(on("Platform", "Moved"))),
@@ -3426,12 +3427,15 @@ fn a_script_starts_a_spawner_with_spawn_group_and_waits_for_the_group_to_die() {
         functions: vec![MacroFunction {
             name: "Main".into(),
             class: String::new(),
-            body: block(vec![MacroStatement::Action {
-                object: ObjExpr::Var("Spawner".into()),
-                name: "SpawnGroup".into(),
-                args: vec![],
-                is_async: false,
-            }]),
+            body: block(vec![
+                MacroStatement::Action {
+                    object: ObjExpr::Var("Spawner".into()),
+                    name: "SpawnGroup".into(),
+                    args: vec![],
+                    is_async: false,
+                },
+                MacroStatement::Wait(BoolExpr::False),
+            ]),
             handlers: vec![
                 MacroHandler {
                     id: 1,
@@ -4650,6 +4654,35 @@ fn a_door_auto_opens_when_a_player_walks_up_to_it() {
     assert_eq!(world.door(door_id).unwrap().state, DoorState::Opening);
 }
 
+/// Owner, live play of `1_8_bossarena`: a door opens on every touch, not only the first. It
+/// closes after its delay once nobody is at it, opens again when somebody comes, and stays open
+/// while somebody stands at it.
+#[test]
+fn a_door_opens_again_each_time_it_is_walked_up_to() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[door_record(1, [0.0, 0.0, 0.0], false, 1.0, false, "Open")]);
+    let door_id = report.entities[0].1.unwrap();
+    let state = |world: &GameplayWorld| world.door(door_id).unwrap().state;
+    let near = Vec3::new(0.5, 0.0, 0.0);
+    let far = Vec3::new(50.0, 0.0, 0.0);
+    let step = |world: &mut GameplayWorld, at: Vec3, seconds: f32| {
+        for _ in 0..(seconds * 60.0) as usize {
+            world.think_triggers(1.0 / 60.0, at);
+            world.think_mechanisms(1.0 / 60.0);
+        }
+    };
+    for round in 0..3 {
+        step(&mut world, near, 0.1);
+        assert_eq!(state(&world), DoorState::Opening, "round {round}");
+        // Somebody stays in the doorway well past the closing delay: it stays open.
+        step(&mut world, near, 4.0);
+        assert_eq!(state(&world), DoorState::Open, "round {round}");
+        // Gone: it closes after its delay and its closing.
+        step(&mut world, far, 3.0);
+        assert_eq!(state(&world), DoorState::Closed, "round {round}");
+    }
+}
+
 /// T09-158: a door with a detector on neither side has no detection hull: only a script opens it.
 #[test]
 fn a_door_with_no_detector_side_does_not_open_when_walked_up_to() {
@@ -5188,6 +5221,29 @@ fn set_flag(var: &str) -> ss2_sim::wld_macro::MacroStatement {
 }
 
 #[test]
+fn the_current_chapter_gives_its_gear_and_counts_the_earlier_weapons() {
+    let mut records = chapter_chain_records(1, [10, 11, 12], 20);
+    for (k, record) in records[1..4].iter_mut().enumerate() {
+        *record = record.clone().member(
+            "CChapterInfoEntity",
+            "en_ulWeaponsAddedToPlayer",
+            RecordValue::Int(1 << (k + 2)),
+        );
+    }
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&records);
+    let last = report.entities[3].1.unwrap();
+    let weapons = |w: &GameplayWorld| w.current_chapter_start().unwrap().weapons;
+    assert_eq!((weapons(&world), world.earlier_chapter_weapons()), (4, 0));
+    assert!(world.set_start_chapter(last));
+    world.start_first_chapter();
+    assert_eq!(
+        (weapons(&world), world.earlier_chapter_weapons()),
+        (16, 4 | 8)
+    );
+}
+
+#[test]
 fn the_first_chapter_is_started_after_the_macro_boot_so_a_script_waiting_on_it_runs() {
     use crate::macros::MacroValue;
 
@@ -5232,6 +5288,50 @@ fn the_first_chapter_is_started_after_the_macro_boot_so_a_script_waiting_on_it_r
         "then its Booted"
     );
     assert_eq!(world.activated_level_exit(), None);
+}
+
+/// T09-209: the copy a death goes back to is a world of its own: its areas still report, its
+/// scripts still hear, and what one of them did since is undone and can be done again.
+#[test]
+fn a_restored_world_runs_its_areas_and_scripts_again() {
+    use crate::macros::MacroValue;
+
+    let mut records = chapter_chain_records(1, [10, 11, 12], 20);
+    records.push(detector_record(
+        30,
+        [0.0, 0.0, 50.0],
+        None,
+        true,
+        false,
+        4.0,
+    ));
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&records);
+    let script = report.entities[4].1.unwrap();
+    let area = report.entities[5].1.unwrap();
+    world.add_macro_instance(
+        script,
+        macro_main(vec![wait_event("Area", "Activated"), set_flag("Seen")]),
+        "Main",
+        [("Area".to_string(), MacroValue::Entity(area))].into(),
+    );
+    let away = Vec3::new(1.0e6, 1.0e6, 1.0e6);
+    let walk_in = |world: &mut GameplayWorld| {
+        for _ in 0..3 {
+            world.think_triggers(0.05, Vec3::new(0.0, 0.0, 50.0));
+        }
+        world.macros().variable(0, "Seen").cloned()
+    };
+    world.think_triggers(0.05, away);
+    let saved = world.clone();
+    let before = world.macros().variable(0, "Seen").cloned();
+    assert_eq!(walk_in(&mut world), Some(MacroValue::Int(1)));
+    for _ in 0..2 {
+        world.restore_from(&saved);
+        world.think_triggers(0.05, away);
+        assert_eq!(world.macros().variable(0, "Seen").cloned(), before);
+        assert_eq!(walk_in(&mut world), Some(MacroValue::Int(1)));
+    }
 }
 
 #[test]
@@ -5586,6 +5686,7 @@ fn a_puppet_made_later_is_equipped_from_the_resolution_cache() {
             body: None,
             solids: Default::default(),
             mass: None,
+            loadout: None,
         },
     );
     let mut copy = world.build_puppet_runtime(id);
@@ -6112,6 +6213,8 @@ fn a_bigger_puppet_plays_its_run_slower() {
         view_origin: Vec3::Y,
         shoot_target: Vec3::Y,
         max_health: None,
+        healing: None,
+        kick: None,
     });
     let run = crate::model_clips::ModelClips::with_clips([("Run".to_string(), 1.0)])
         .with_moving_schemes(vec![ss2_format_mat::MovingAnimationScheme {
@@ -6127,7 +6230,9 @@ fn a_bigger_puppet_plays_its_run_slower() {
                 readiness: ss2_format_mat::MOVING_ANY,
                 shield: -1,
                 emotion: ss2_format_mat::MOVING_ANY,
+                no_body: false,
             }],
+            bodies: Vec::new(),
             transitions: Vec::new(),
             base: ss2_format_mat::SchemeRef::None,
         }]);

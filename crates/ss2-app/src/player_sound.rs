@@ -5,16 +5,18 @@
 //!   says when), not placed: the player is the listener.
 //! * **Pickup**: `Pickup` of the item model's sound scheme, not placed.
 //! * **Footsteps**: `Step` of the sound scheme of the material underfoot, at the feet. How often
-//!   is the walker's own stride, not the original's animation events (**stand-in**).
+//!   is the walker's own stride, not the original's animation events (**stand-in**). A step in
+//!   shallow water is `Step` of the world's shallow-water material at the surface (T07-018).
+//! * **Water** (T07-018): the dive's events of the voice, and `Diving` looped while under.
 //!
 //! Presentation only.
 
 use std::collections::BTreeSet;
 
-use ss2_audio_api::{Audio, Priority};
+use ss2_audio_api::{Audio, Priority, VoiceId};
 use ss2_game::combat_fx::{Surface, SurfaceImpact};
 use ss2_game::weapon_contact::WeaponContact;
-use ss2_game::world_sounds::WorldSound;
+use ss2_game::world_sounds::{SHALLOW_WATER_MATERIAL, WorldSound};
 use ss2_vfs::Vfs;
 
 use crate::game_sound::SoundRng;
@@ -22,16 +24,28 @@ use crate::weapon_loops::ContactAudio;
 use crate::world_sound::{SchemeBook, Voices, choose};
 
 /// The player's model; its sound scheme holds the voice.
-const PLAYER_MODEL: &str = "Content/SeriousSam2/Models/Player/SeriousSam/SeriousSam.mdl";
+pub(crate) const PLAYER_MODEL: &str = "Content/SeriousSam2/Models/Player/SeriousSam/SeriousSam.mdl";
 /// The events asked of the bank when a level starts.
-const VOICE_EVENTS: [&str; 6] = [
+const VOICE_EVENTS: [&str; 14] = [
     "Jump",
     "Land",
     "WoundWeak",
     "WoundMedium",
     "WoundStrong",
     "Death",
+    "DeathWater",
+    "DiveIn",
+    "DiveOut",
+    "InhaleEasy",
+    "InhaleMedium",
+    "InhaleHard",
+    "UnderWaterBubbles",
+    "Drown",
 ];
+/// The event looped while the player is under water.
+const DIVING_EVENT: &str = "Diving";
+/// How fast the diving loop fades out as the player comes up.
+const DIVING_FADE: std::time::Duration = std::time::Duration::from_millis(300);
 /// The event of an item model's scheme played as it is taken.
 const PICKUP_EVENT: &str = "Pickup";
 /// The event of a material's scheme played for a footstep.
@@ -45,6 +59,8 @@ pub(crate) struct PlayerAudio {
     steps: ContactAudio,
     voice: Voices,
     pickups: Voices,
+    /// The diving loop while it plays.
+    diving: Option<VoiceId>,
     rng: SoundRng,
 }
 
@@ -56,6 +72,7 @@ impl PlayerAudio {
             steps: ContactAudio::with_range(materials, STEP_RANGE),
             voice: Voices::new(2),
             pickups: Voices::new(4),
+            diving: None,
             rng: SoundRng::new(0x9A7_0030),
         }
     }
@@ -68,7 +85,7 @@ impl PlayerAudio {
         vfs: &dyn Vfs,
         items: impl IntoIterator<Item = String>,
     ) {
-        for event in VOICE_EVENTS {
+        for event in VOICE_EVENTS.into_iter().chain([DIVING_EVENT]) {
             self.book.choices(audio, vfs, PLAYER_MODEL, event);
         }
         for model in items.into_iter().collect::<BTreeSet<_>>() {
@@ -109,11 +126,45 @@ impl PlayerAudio {
                         },
                     );
                 }
+                WorldSound::WaterStep { position } => {
+                    self.steps.play_material(
+                        audio,
+                        vfs,
+                        SHALLOW_WATER_MATERIAL,
+                        STEP_EVENT,
+                        *position,
+                        STEP_RANGE,
+                    );
+                }
+                WorldSound::PlayerDiving { on } => self.dive(audio, vfs, *on),
                 WorldSound::Broke { .. }
                 | WorldSound::Spawned { .. }
                 | WorldSound::Delivered { .. } => {}
             }
         }
+    }
+
+    /// Start or stop the diving loop.
+    fn dive(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, on: bool) {
+        if let Some(old) = self.diving.take() {
+            audio.stop(old, DIVING_FADE);
+        }
+        if !on {
+            return;
+        }
+        let choices = self.book.choices(audio, vfs, PLAYER_MODEL, DIVING_EVENT);
+        if let Some((sound, params)) = choose(choices, &mut self.rng) {
+            match audio.play(sound, &params.looped()) {
+                Ok(voice) => self.diving = Some(voice),
+                Err(why) => tracing::warn!("diving sound not played: {why}"),
+            }
+        }
+    }
+
+    /// Whether the diving loop plays.
+    #[cfg(test)]
+    pub(crate) fn diving(&self, audio: &dyn Audio) -> bool {
+        self.diving.is_some_and(|v| audio.is_playing(v))
     }
 
     /// Voice, pickup and footstep sounds playing now.

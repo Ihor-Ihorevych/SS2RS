@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use ss2_platform_api::{
     AppControl, AppHandler, DisplayPlan, DisplayRequest, FrameInfo, InputEvent, LifecycleEvent,
-    MonitorInfo, PlatformEvent, SurfaceInfo, WindowMode,
+    MonitorInfo, PlatformEvent, ResolvedMode, SurfaceInfo, WindowMode,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -166,6 +166,15 @@ impl PlatformWindow {
             tracing::warn!("{note}");
         }
         self.window.set_fullscreen(fullscreen);
+        // A windowed window takes the requested resolution as the size of its client area (fullscreen modes get theirs from the video mode).
+        if plan.mode == ResolvedMode::Windowed
+            && let Some((width, height)) = request.resolution.filter(|&(w, h)| w > 0 && h > 0)
+        {
+            // The system may answer later (or with another size); the resize event reports what it really is.
+            let _ = self
+                .window
+                .request_inner_size(winit::dpi::PhysicalSize::new(width, height));
+        }
         plan
     }
 

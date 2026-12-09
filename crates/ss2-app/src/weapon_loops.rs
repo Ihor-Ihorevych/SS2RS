@@ -572,15 +572,36 @@ impl ContactAudio {
         let Some(material) = self.material_of(vfs, &contact.impact.surface) else {
             return;
         };
+        self.play_material(
+            audio,
+            vfs,
+            &material,
+            contact.event,
+            contact.impact.point,
+            range,
+        );
+    }
+
+    /// Play what the material file `material` has for `event` at `point`, heard within `range`
+    /// (T07-018: a wading step plays the world's shallow water).
+    pub(crate) fn play_material(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        material: &str,
+        event: &'static str,
+        point: Vec3,
+        range: (f32, f32),
+    ) {
         let roll = self.rng.next_f32();
         let u = self.rng.next_f32();
-        let choices = self.choices(audio, vfs, &material, contact.event);
+        let choices = self.choices(audio, vfs, material, event);
         let Some((sound, chosen)) = pick(choices, roll) else {
             return;
         };
         let sound = *sound;
         let chosen = chosen.clone();
-        let params = contact_params(&chosen, contact.impact.point, range, u);
+        let params = contact_params(&chosen, point, range, u);
         let slot = self.next;
         self.next = (slot + 1) % CONTACT_VOICES;
         if let Some(old) = self.voices[slot].take() {

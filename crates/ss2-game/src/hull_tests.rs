@@ -491,3 +491,104 @@ fn a_flier_resting_on_a_player_s_head_slides_off_it() {
     let spacing = (me.radius + PLAYER_RADIUS) * CROWD_SPACING;
     assert!(at.x.hypot(at.z) >= spacing - 1e-3, "{at}");
 }
+
+/// One body pressed into the pocket between two others on its way to a point beyond them.
+fn pocket() -> (Crowd, Vec3) {
+    let mut crowd = Crowd::new();
+    crowd.add_puppet(1, body(Vec3::new(-0.027, 0.0, 1.583)));
+    crowd.add_puppet(2, body(Vec3::new(0.798, 0.0, 1.318)));
+    let me = Vec3::new(0.685, 0.0, 2.167);
+    crowd.add_puppet(3, body(me));
+    (crowd, me)
+}
+
+#[test]
+fn a_body_pressed_into_a_pocket_settles_in_it_instead_of_shaking() {
+    let (mut crowd, mut me) = pocket();
+    let mut moves = Vec::new();
+    for _ in 0..60 {
+        let step = Vec3::new(-me.x, 0.0, -me.z).normalize() * 5.0 / 60.0;
+        let next = crowd.constrain(3, &body(me), me, me + step);
+        crowd.moved(3, next);
+        moves.push((next - me).length());
+        for other in [Vec3::new(-0.027, 0.0, 1.583), Vec3::new(0.798, 0.0, 1.318)] {
+            let gap = (next.x - other.x).hypot(next.z - other.z);
+            assert!(gap >= 0.85 - 2e-3, "it went into a body: {gap}");
+        }
+        me = next;
+    }
+    // Before, it bounced from one wall of the pocket to the other, 2 to 4 cm a tick for good.
+    let still = moves[10..].iter().all(|&m| m < 1e-4);
+    assert!(still, "it keeps moving on the spot: {moves:?}");
+}
+
+#[test]
+fn a_crowd_held_on_the_way_to_its_foe_does_not_run_on_the_spot() {
+    // Nine characters run at a player in a file; the first ones stop at reach, the rest are held
+    // behind and round them. A character is shown running while it moves at all
+    // (`crate::facing::MIN_WANTED_SPEED`); count the ticks it is shown running while it got less
+    // than 0.25 m in the last half second.
+    let dt = 1.0 / 60.0;
+    let speed = 5.0;
+    let reach = 1.6;
+    let count = 9;
+    let mut at: Vec<Vec3> = (0..count)
+        .map(|i| {
+            let x = ((i * 37) % 7) as f32 * 0.03 - 0.1;
+            Vec3::new(x, 0.0, 6.0 + 1.2 * i as f32)
+        })
+        .collect();
+    let mut steer: Vec<crate::steer::Steering> = (0..count)
+        .map(|i| crate::steer::Steering::for_key(100 + i as u64))
+        .collect();
+    let mut trail: Vec<Vec<Vec3>> = vec![Vec::new(); count];
+    let mut on_the_spot = vec![0u32; count];
+    for _ in 0..600 {
+        let mut crowd = Crowd::new();
+        for (i, p) in at.iter().enumerate() {
+            crowd.add_puppet(i as u64 + 1, body(*p));
+        }
+        crowd.add_player(Vec3::ZERO);
+        for i in 0..count {
+            let from = at[i];
+            let key = i as u64 + 1;
+            let me = body(from);
+            let to_foe = Vec3::new(-from.x, 0.0, -from.z);
+            let wanted = if to_foe.length() > reach {
+                to_foe.normalize() * speed * dt
+            } else {
+                Vec3::ZERO
+            };
+            let crowd_now = &crowd;
+            let mut clear = |direction: Vec3, length: f32| {
+                let goes = from + direction * length;
+                (crowd_now.constrain(key, &me, from, goes) - goes).length() < 0.05
+            };
+            let steered = steer[i].adjust(
+                crate::steer::Switches::default(),
+                from,
+                wanted,
+                dt,
+                None,
+                &mut clear,
+            );
+            let landed = crowd.constrain(key, &me, from, from + steered);
+            crowd.moved(key, landed);
+            let (want, got) = (wanted.length(), (landed - from).length());
+            steer[i].note_move(want > 1e-4 && got < 0.5 * want);
+            trail[i].push(landed);
+            let runs = want > 0.0 && got / dt > crate::facing::MIN_WANTED_SPEED;
+            let n = trail[i].len();
+            if runs && n > 30 && (landed - trail[i][n - 31]).length() < 0.25 {
+                on_the_spot[i] += 1;
+            }
+            at[i] = landed;
+        }
+    }
+    // Before, two of them ran on the spot for over four of the ten seconds.
+    let worst = on_the_spot.iter().copied().max().unwrap_or(0);
+    assert!(
+        worst < 60,
+        "ticks shown running on the spot: {on_the_spot:?}"
+    );
+}

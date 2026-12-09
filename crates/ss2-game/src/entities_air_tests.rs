@@ -1,0 +1,271 @@
+//! Healing and flight (T09-020b).
+
+use ss2_core::math::Vec3;
+use ss2_sim::{EntityId, Record, RecordValue, Transform};
+
+use super::*;
+use crate::entities::Alignment;
+use crate::macros::MacroValue;
+use crate::puppet_body::{Healing, PuppetBody};
+
+#[test]
+fn a_flight_to_a_marker_arrives_and_a_pass_goes_on() {
+    let mut vigour = Vigour::default();
+    let goal = Vec3::new(0.0, 10.0, 10.0);
+    let mut at = Vec3::ZERO;
+    for _ in 0..400 {
+        at = fly(&mut vigour, at, goal, false, 5.0, (10.0, 10.0), 0.05);
+    }
+    assert!(at.distance(goal) < 0.01, "arrived: {at}");
+    vigour.stop_flying();
+    // From rest the speed builds up at the acceleration, up to the nominal speed.
+    let far = Vec3::new(0.0, 0.0, 1000.0);
+    let mut at = Vec3::ZERO;
+    for _ in 0..10 {
+        at = fly(&mut vigour, at, far, true, 60.0, (300.0, 500.0), 0.01);
+    }
+    assert!((at.z - 1.65).abs() < 0.2, "300 m/s^2 for 0.1 s: {at}");
+    for _ in 0..90 {
+        at = fly(&mut vigour, at, far, true, 60.0, (300.0, 500.0), 0.01);
+    }
+    assert!((vigour.velocity.length() - 60.0).abs() < 0.1);
+}
+
+/// `behavior-mover-steering.md` section 1.3: ZumZum's graph puts it 11 m over a foe 30 m away.
+#[test]
+fn the_goal_of_a_flier_is_over_its_foe() {
+    let graph = ss2_format_cb::Graph::Constant(11.0);
+    assert_eq!(wanted_height(Some(&graph), None, 30.0), Some(11.0));
+    let high = ss2_format_cb::Graph::Constant(15.0);
+    assert_eq!(wanted_height(Some(&graph), Some(&high), 30.0), Some(13.0));
+    assert_eq!(wanted_height(None, Some(&high), 30.0), None);
+    let from = Vec3::new(0.0, 5.0, 0.0);
+    let goal = adjust_altitude(from, Vec3::new(0.0, 5.0, 30.0), 2.0, 11.0, 6.0);
+    assert_eq!(goal, Vec3::new(0.0, 13.0, 6.0));
+    // Straight over the point it is left alone.
+    let under = Vec3::new(0.0, -5.0, 0.0);
+    assert_eq!(adjust_altitude(from, under, 2.0, 11.0, 6.0), under);
+}
+
+#[test]
+fn a_standing_breakable_stops_a_flier_and_a_kick_throws_off() {
+    let hull = Hull {
+        radius: 5.0,
+        bottom: -3.0,
+        top: 4.0,
+        reach: 5.0,
+    };
+    let cage = [(Vec3::new(-2.0, 0.0, -2.0), Vec3::new(2.0, 4.0, 2.0))];
+    let from = Vec3::new(0.0, 3.0, 7.5);
+    let to = Vec3::new(0.0, 3.0, 6.0);
+    assert_eq!(keep_out(from, to, &hull, &cage), from);
+    assert_eq!(keep_out(from, to, &hull, &[]), to);
+    let kick = Kick {
+        damage: 50.0,
+        min_damage: 50.0,
+        env_multiplier: 10.0,
+        period: 1.0,
+        period_non_puppets: 1.0,
+        impulse: 4000.0,
+        launch_pitch: 15.0,
+        launch_heading: 15.0,
+        trampling: true,
+        kick_all: false,
+        kicked_multiplier: 1.0,
+        min_speed_ratio: 0.0,
+        max_speed_ratio: 0.0,
+    };
+    let push = launch(Vec3::new(0.0, 3.0, 0.0), Vec3::new(2.0, 0.0, 0.0), &kick);
+    assert!(push.x > 7.0 && push.y > 1.5 && push.z == 0.0, "{push}");
+}
+
+/// Under its start health a puppet heals to the end health, unless a script forbids it.
+#[test]
+fn a_puppet_heals_to_its_end_health_while_allowed() {
+    let mut world = GameplayWorld::new();
+    let record = Record {
+        placement: Some(Transform::from_translation([0.0; 3])),
+        ..Record::new(1, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(1))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100));
+    let id = world.spawn_records(&[record]).entities[0].1.unwrap();
+    let puppet = world.puppets.get_mut(&id).unwrap();
+    puppet.body = Some(PuppetBody {
+        stretch: 1.0,
+        view_origin: Vec3::ZERO,
+        shoot_target: Vec3::ZERO,
+        max_health: None,
+        healing: Some(Healing {
+            start: 60.0,
+            end: 80.0,
+            per_second: 10.0,
+        }),
+        kick: None,
+    });
+    puppet.health = 40.0;
+    let allow = |world: &mut GameplayWorld, on: bool| {
+        world.action_for_test(
+            MacroValue::Entity(id),
+            "macAllowRecharging",
+            &[MacroValue::Bool(on)],
+        );
+    };
+    let run = |world: &mut GameplayWorld, ticks: u32| {
+        for _ in 0..ticks {
+            world.step_vigour(0.25);
+        }
+        world.puppet(id).unwrap().health
+    };
+    allow(&mut world, false);
+    assert_eq!(run(&mut world, 8), 40.0);
+    allow(&mut world, true);
+    let some = run(&mut world, 9);
+    assert!((some - 60.0).abs() <= 2.0, "10 a second for 2 s: {some}");
+    let full = run(&mut world, 40);
+    assert!((80.0..=81.0).contains(&full), "stops at the end: {full}");
+    assert!(!world.puppet(id).unwrap().vigour.healing());
+}
+
+/// The rhino's record (`rhino.ep`).
+fn rhino_kick() -> Kick {
+    Kick {
+        damage: 20.0,
+        min_damage: 20.0,
+        env_multiplier: 1.0,
+        period: 1.0,
+        period_non_puppets: 1.0,
+        impulse: 2500.0,
+        launch_pitch: 20.0,
+        launch_heading: 30.0,
+        trampling: false,
+        kick_all: false,
+        kicked_multiplier: 1.0,
+        min_speed_ratio: 0.25,
+        max_speed_ratio: 1.0,
+    }
+}
+
+#[test]
+fn a_kick_needs_its_minimum_speed_and_hurts_more_the_faster() {
+    let rhino = rhino_kick();
+    assert!(!rhino.kicks_at(0.2) && rhino.kicks_at(0.25) && rhino.kicks_at(1.0));
+    // 20 to 20: the whole range is one number below 21, the top of it is 21.
+    assert_eq!(rhino.damage_at(0.25), 20.0);
+    assert_eq!(rhino.damage_at(0.6), 20.0);
+    assert_eq!(rhino.damage_at(1.0), 21.0);
+    let bull = Kick {
+        damage: 30.0,
+        min_damage: 5.0,
+        ..rhino
+    };
+    assert_eq!(bull.damage_at(0.25), 5.0);
+    assert_eq!(
+        bull.damage_at(0.625),
+        5.0 + (0.375_f32 / 0.75 * 26.0).floor()
+    );
+    assert_eq!(bull.damage_at(2.0), 31.0);
+}
+
+#[test]
+fn a_kick_swings_out_to_the_side_the_victim_is_on_and_rises() {
+    let rhino = rhino_kick();
+    // It faces -Z. A victim dead ahead goes off to its right, one on its left to its left.
+    let ahead = rhino.push(Vec3::NEG_Z, Vec3::NEG_Z);
+    assert!(ahead.x > 0.0 && ahead.y > 0.0 && ahead.z < 0.0, "{ahead}");
+    let left = rhino.push(Vec3::NEG_X, Vec3::NEG_Z);
+    assert!(left.x < 0.0 && left.z > 0.0, "{left}");
+    // 2500 over the factor of the melee blows, 20 degrees up, 30 degrees out.
+    let speed = 2500.0 * crate::damage::KNOCKBACK_METRES_PER_IMPULSE;
+    assert!((ahead.length() - speed).abs() < 1e-3);
+    assert!((ahead.y - speed * 20f32.to_radians().sin()).abs() < 1e-3);
+    let across = ahead.x.hypot(ahead.z);
+    assert!(
+        (ahead.x / across - 30f32.to_radians().sin()).abs() < 1e-3,
+        "{ahead}"
+    );
+}
+
+/// A rhino and a player 0.85 m apart (touching) on the flat, the rhino facing -Z towards him; returns the
+/// world and the rhino's id.
+fn rhino_at_the_player(alignment: Alignment) -> (GameplayWorld, EntityId) {
+    let mut world = GameplayWorld::new();
+    let record = Record {
+        placement: Some(Transform::from_translation([0.0; 3])),
+        ..Record::new(1, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(1))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100));
+    let id = world.spawn_records(&[record]).entities[0].1.unwrap();
+    let puppet = world.puppets.get_mut(&id).unwrap();
+    puppet.alignment = alignment;
+    puppet.body = Some(PuppetBody {
+        stretch: 1.0,
+        view_origin: Vec3::ZERO,
+        shoot_target: Vec3::ZERO,
+        max_health: None,
+        healing: None,
+        kick: Some(rhino_kick()),
+    });
+    world.sync_player(0, Vec3::new(0.0, 0.0, -0.85), true, 100.0);
+    (world, id)
+}
+
+fn charge(world: &mut GameplayWorld, id: EntityId, speed: f32) {
+    let step = Vec3::new(0.0, 0.0, -speed / 60.0);
+    world
+        .puppets
+        .get_mut(&id)
+        .unwrap()
+        .vigour
+        .note_charge(step, 1.0 / 60.0, 10.0);
+}
+
+#[test]
+fn a_rhino_running_into_the_player_hurts_and_throws_him_once_a_second() {
+    let (mut world, id) = rhino_at_the_player(Alignment::Evil);
+    charge(&mut world, id, 10.0);
+    world.step_vigour(1.0 / 60.0);
+    assert_eq!(world.take_script_player_damage(), vec![21.0]);
+    let push = world.take_player_push();
+    assert!(push.y > 0.5 && push.z < -3.0, "{push}");
+    // The next steps are inside its period.
+    for _ in 0..30 {
+        charge(&mut world, id, 10.0);
+        world.step_vigour(1.0 / 60.0);
+    }
+    assert!(world.take_script_player_damage().is_empty());
+    // A second after the first, it runs at him again.
+    for _ in 0..40 {
+        world.step_vigour(1.0 / 60.0);
+    }
+    charge(&mut world, id, 5.0);
+    world.step_vigour(1.0 / 60.0);
+    assert_eq!(world.take_script_player_damage(), vec![20.0]);
+}
+
+#[test]
+fn a_rhino_that_stands_or_runs_away_or_is_on_his_side_hurts_nobody() {
+    let (mut world, id) = rhino_at_the_player(Alignment::Evil);
+    // Standing, and under a quarter of its speed.
+    world.step_vigour(1.0 / 60.0);
+    charge(&mut world, id, 2.0);
+    world.step_vigour(1.0 / 60.0);
+    // Running the other way.
+    charge(&mut world, id, -10.0);
+    world.step_vigour(1.0 / 60.0);
+    assert!(world.take_script_player_damage().is_empty());
+    // A character of the player's side does not kick him.
+    let (mut friend, id) = rhino_at_the_player(Alignment::Good);
+    charge(&mut friend, id, 10.0);
+    friend.step_vigour(1.0 / 60.0);
+    assert!(friend.take_script_player_damage().is_empty());
+    // Out of reach.
+    let (mut far, id) = rhino_at_the_player(Alignment::Evil);
+    far.sync_player(0, Vec3::new(0.0, 0.0, -4.0), true, 100.0);
+    charge(&mut far, id, 10.0);
+    far.step_vigour(1.0 / 60.0);
+    assert!(far.take_script_player_damage().is_empty());
+}

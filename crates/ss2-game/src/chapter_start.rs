@@ -16,9 +16,12 @@
 //! * **The weapon in hand**: the chapter's preferred one if owned, else the one carried in, else the
 //!   first of [`FAVOURITE_WEAPONS`] that can fire.
 //!
-//! Not here: weapons of earlier chapters of the same level (they add nothing at its first chapter,
-//! and the app starts no level elsewhere), the enemy multiplier (1 in single player) and the
-//! deathmatch start.
+//! **A death and "Continue Playing"** (boot types 2 and 4, [`ChapterStart::reboot`], T09-203) give
+//! the current chapter's health, armour and ammunition anew, whatever was left before.
+//!
+//! Not here: weapons of earlier chapters at a level start (they add nothing at its first chapter,
+//! and the app starts no level elsewhere), weapon items placed in earlier chapters, the enemy
+//! multiplier (1 in single player) and the deathmatch start.
 
 use ss2_sim::{MemberKey, Record, RecordValue};
 use ss2_vfs::Vfs;
@@ -38,6 +41,15 @@ pub const FAVOURITE_WEAPONS: [u16; 10] = [8, 5, 4, 3, 2, 6, 7, 10, 1, 12];
 
 /// The weapon indices are below this.
 const WEAPON_COUNT: u16 = 17;
+
+/// A boot that rebuilds a player who is already in the level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerBoot {
+    /// A death with a life left.
+    Respawn,
+    /// "Continue Playing" after the last life.
+    Continue,
+}
 
 /// What one chapter gives.
 #[derive(Clone, Debug, PartialEq)]
@@ -167,6 +179,37 @@ impl ChapterStart {
                 out.ammo.insert(format!("{kind:?}"), count);
             }
         }
+        out
+    }
+
+    /// What `boot` gives a player who is in this chapter: its health, armour and ammunition.
+    /// `before` is what they held (weapons, and the one in hand as the preferred one), `earlier`
+    /// a bit per weapon the chapters before this one add.
+    ///
+    /// A continue adds the chapter's and the earlier weapons and takes up the chapter's preferred
+    /// one. A death keeps the weapons of `before` and the one in hand, which the session gives as
+    /// what was held when the chapter began (T09-209, [`crate::play::PlaySession::boot_inventory`]).
+    #[must_use]
+    pub fn reboot(&self, boot: PlayerBoot, before: &PlayerCarry, earlier: u32) -> PlayerCarry {
+        let held: Vec<u16> = before
+            .weapons
+            .keys()
+            .filter_map(|k| k.parse().ok())
+            .collect();
+        let weapons = match boot {
+            PlayerBoot::Respawn => 0,
+            PlayerBoot::Continue => self.weapons | earlier,
+        };
+        let chapter = Self {
+            weapons,
+            ..self.clone()
+        };
+        let mut out = chapter.inventory(&held);
+        let in_hand = before.preferred_weapon.clone();
+        out.preferred_weapon = match boot {
+            PlayerBoot::Respawn => in_hand.or(out.preferred_weapon),
+            PlayerBoot::Continue => out.preferred_weapon.or(in_hand),
+        };
         out
     }
 

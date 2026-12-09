@@ -110,6 +110,7 @@ fn draw(mesh: SkinnedMeshHandle, palette: Vec<Mat4>) -> SkinnedDraw {
         bounds: Aabb::new(Vec3::splat(-10.0), Vec3::splat(10.0)),
         lightmap: None,
         shade: None,
+        passes: Vec::new(),
     }
 }
 
@@ -197,6 +198,7 @@ fn the_bind_pose_matches_the_static_path() {
         instances: vec![transform],
         lightmap: None,
         shade: None,
+        passes: Vec::new(),
     }])
     .unwrap();
     let static_img = r
@@ -272,6 +274,7 @@ fn a_lit_skinned_draw_in_the_bind_pose_matches_the_static_path() {
         instances: vec![transform],
         lightmap: Some(lightmap),
         shade: None,
+        passes: Vec::new(),
     }])
     .unwrap();
     let static_img = r
@@ -369,4 +372,76 @@ fn bad_palettes_and_stale_handles_are_refused() {
         r.set_skinned(vec![draw(mesh, rest)]).is_err(),
         "a stale mesh"
     );
+}
+
+/// T04-072: a skinned mesh made with second coordinates reads a shade texture flagged for them there (a black texel
+/// and a mid grey one side by side: all on the black one darkens the bar, all on the grey one leaves it white), and a
+/// draw flagging one on a mesh without them is refused.
+#[test]
+fn a_skinned_shade_texture_is_read_on_the_mesh_s_second_coordinates() {
+    use ss2_render_api::particles::ParticleBlend;
+    use ss2_render_api::scene_data::{ShadeMaterial, TexelFormat};
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen() else {
+        return;
+    };
+    let s = skeleton();
+    let shade = r
+        .create_texture(&TextureData {
+            width: 2,
+            height: 1,
+            format: TexelFormat::Rgba8,
+            mips: vec![vec![0, 0, 0, 255, 128, 128, 128, 255]],
+            repeat_u: true,
+            repeat_v: true,
+            cube: false,
+        })
+        .unwrap();
+    let look = crate::ShadeLook {
+        colour: [0.5, 0.5, 0.5, 1.0],
+        full_bright: true,
+        blend: ParticleBlend::Opaque,
+        base_uv: ShadeMaterial::IDENTITY_UV,
+        shades: [
+            Some(crate::LayerTexture {
+                texture: shade,
+                colour: [0.5; 4],
+                uv: [1.0, 1.0, 0.0, 0.0],
+            }),
+            None,
+            None,
+        ],
+        add: None,
+        second_uv: [true, false, false, false],
+        animation: None,
+    };
+    let rest = s.model_transforms(&s.rest_pose()).unwrap();
+    let bar = skinned_bar(&s);
+    for (u, want) in [(0.25, [0, 0, 0, 255]), (0.75, [255, 255, 255, 255])] {
+        let mesh = r
+            .create_skinned_mesh_with_second_uvs(&bar, &vec![[u, 0.5]; bar.vertices.len()])
+            .unwrap();
+        r.set_skinned(vec![SkinnedDraw {
+            tint: [1.0; 4],
+            shade: Some(look.clone()),
+            ..draw(mesh, rest.clone())
+        }])
+        .unwrap();
+        let img = r
+            .render_world_to_image(&Camera::default(), None, SKY)
+            .unwrap();
+        for p in [point(0.0, -0.5), point(0.0, 0.5)] {
+            let got = at(&img, p);
+            assert!(
+                got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 3),
+                "u {u}: {got:?}"
+            );
+        }
+    }
+    let plain = r.create_skinned_mesh(&bar).unwrap();
+    let flagged = SkinnedDraw {
+        shade: Some(look),
+        ..draw(plain, rest)
+    };
+    assert!(r.set_skinned(vec![flagged]).is_err());
 }

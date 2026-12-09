@@ -57,7 +57,23 @@ pub enum WorldSound {
         /// Where.
         position: Vec3,
     },
+    /// The player waded a step in shallow water (T07-018): `Step` of the world's shallow-water
+    /// material ([`SHALLOW_WATER_MATERIAL`]), at the surface.
+    WaterStep {
+        /// Where the leg meets the surface.
+        position: Vec3,
+    },
+    /// The player went under (T07-018): the `Diving` event of its sound scheme loops until it
+    /// comes up (`on` false).
+    PlayerDiving {
+        /// Start or stop.
+        on: bool,
+    },
 }
+
+/// The material a wading step sounds and splashes like: the world info's `en_pmaShallowWater`
+/// (`docs/re/mechanism-classes-world-info.md`), the same file in every world.
+pub const SHALLOW_WATER_MATERIAL: &str = "Content/SeriousSam2/Databases/Materials/ShallowWater.mat";
 
 /// The least time between two cries of pain, seconds (`OnDamageTaken`).
 const WOUND_GAP: f32 = 1.5;
@@ -70,8 +86,8 @@ const LAND_AIR: f32 = 0.4;
 const LAND_GAP: f32 = 0.5;
 
 /// When the player cries out: which event of its sound scheme a wound, a jump or a landing plays,
-/// if any. The death cry (`Death`) has no condition. The original's water events are not played
-/// (there is no water).
+/// if any. The death cry (`Death`, `DeathWater` under water) has no condition. The water's own
+/// events (diving, surfacing, bubbles, the breath warning) come from `crate::fluids::Breath`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PlayerVoice {
     wound_wait: f32,

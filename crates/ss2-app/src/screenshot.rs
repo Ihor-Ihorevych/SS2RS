@@ -20,6 +20,13 @@ pub fn take(screen: ScreenId, out: &Path, size: (u32, u32)) -> Result<(), String
         ScreenId::Options => {
             menu.handle(UiInput::Nav(NavInput::Down));
             menu.handle(UiInput::Nav(NavInput::Activate));
+            // The screen the player gets (T04-052): the tabbed one, built from the defaults.
+            if let Some(panel) = crate::options::panel(
+                &ss2_game::settings::GameSettings::default(),
+                &crate::options::resolutions(&[]),
+            ) {
+                menu.set_options_panel(panel);
+            }
         }
         ScreenId::Pause => menu.open_pause(),
         ScreenId::About => {

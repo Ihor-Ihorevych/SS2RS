@@ -397,9 +397,10 @@ fn every_sky_loads() {
         };
         skies += 1;
         // The placement (`environment.md`, T01-409): the entity's rotation, normalised, never
-        // its position; the size and the viewer height as stored.
+        // its position. The entity's size is the cube's edge, so the scene's half-extent is half
+        // of it (T04-069); the viewer height is as stored.
         if !got.rotation.abs_diff_eq(want.rotation.normalize(), 1e-6)
-            || (got.size, got.viewer_height) != (want.size, want.viewer_y)
+            || (got.size, got.viewer_height) != (0.5 * want.size, want.viewer_y)
         {
             failures.push(format!(
                 "{}: placement {:?} {} {} of {want:?}",
@@ -552,22 +553,9 @@ fn every_bloom_loads() {
     let mut seen = std::collections::BTreeSet::new();
     let (mut blooms, mut worlds, mut examples) = (0, 0, 0);
     let mut failures = Vec::new();
-    let lin = |b: u32| {
-        let c = b as f32 / 255.0;
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    let linear = |argb: u32| {
-        [
-            lin((argb >> 16) & 0xFF),
-            lin((argb >> 8) & 0xFF),
-            lin(argb & 0xFF),
-            (argb >> 24) as f32 / 255.0,
-        ]
-    };
+    // The stored bytes, not made linear: the bloom chain works in the frame's stored values
+    // (`environment.md`, "What `efxBloom` computes").
+    let stored = |argb: u32| [16, 8, 0, 24].map(|shift| ((argb >> shift) & 0xFF) as f32 / 255.0);
     for info in &levels {
         let bytes = vfs.read(&info.wld).unwrap();
         if !seen.insert(bytes.clone()) {
@@ -601,7 +589,7 @@ fn every_bloom_loads() {
             // The box is the record's size about the renderable's world position, in its turned
             // frame; the numbers are the record's (no retail value is clamped).
             let centre = got.rotation * ((got.min + got.max) / 2.0);
-            let colour = linear(want.color);
+            let colour = stored(want.color);
             if !centre.abs_diff_eq(want.translation, 1e-2)
                 || !(got.max - got.min).abs_diff_eq(want.size, 1e-2)
                 || got.fade(want.translation) != 1.0
@@ -630,7 +618,7 @@ fn every_bloom_loads() {
                 assert!(
                     b.colour
                         .iter()
-                        .zip(linear(colour))
+                        .zip(stored(colour))
                         .all(|(a, w)| (a - w).abs() < 1e-6),
                     "{b:?}"
                 );
@@ -1592,4 +1580,96 @@ fn the_hanging_platform_s_model_parts_by_its_slab_s_bone() {
         part.mesh.validate().unwrap();
     }
     assert!(ss2_world::load::load_model_parted_by_bone(&vfs, &path, "Nothing", &options).is_err());
+}
+
+/// T04-071: the zap gun's later configs are kept as passes (RFC 0013 amendment 26): its plasma panels' shade config is
+/// followed by a full-bright additive specular one, its body's normal-mapped config by a cube-map reflection whose bump
+/// map is on the body's own coordinates.
+#[test]
+fn the_zap_guns_panels_shine_and_its_body_reflects() {
+    use ss2_render_api::particles::ParticleBlend;
+    use ss2_render_api::scene_data::PassProgram;
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let path = VfsPath::new("Content/SeriousSam2/Models/Weapons/ZapGun/ZapGun_FP.mdl").unwrap();
+    let model =
+        ss2_world::load::load_standalone_model(&vfs, &path, &LoadOptions::default()).unwrap();
+    let passes = || model.materials.iter().flat_map(|m| &m.passes);
+    let specular = passes()
+        .find_map(|p| match &p.program {
+            PassProgram::Specular(s) => Some(s),
+            _ => None,
+        })
+        .expect("a panel's specular pass");
+    assert_eq!(specular.blend, ParticleBlend::AdditiveAlpha);
+    assert!(specular.full_bright);
+    assert_eq!(specular.colour, [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(specular.power, 10.0);
+    let reflection = passes()
+        .find_map(|p| match &p.program {
+            PassProgram::Reflection(r) => Some(r),
+            _ => None,
+        })
+        .expect("the body's reflection pass");
+    assert_eq!(reflection.blend, ParticleBlend::AdditiveAlpha);
+    let cube = reflection.cube.expect("a cube map");
+    assert!(model.textures[cube as usize].cube, "read as a cube map");
+    assert!(
+        reflection.bump.is_some(),
+        "the bump map is on the body's coordinates"
+    );
+    assert_eq!(
+        reflection.fresnel,
+        [0.0, 1.0],
+        "no fresnel: the same at every angle"
+    );
+}
+
+/// The Simba child (`MaleChild01.mdl`) plays the adults' biped animations on its own, smaller skeleton. Their
+/// translation keys carry the reciprocal of the bone length they were made for (`docs/re/ans.md`, member `len`), and
+/// the engine scales them to the posed skeleton's own bone length: without that the child takes the adult's legs and
+/// stands as tall as one (T09-228). Posed, every model keeps about its rest height.
+#[test]
+fn shared_biped_animations_keep_a_smaller_skeleton_its_own_height() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let height = |palette: &[ss2_core::math::Mat4]| {
+        let ys = palette.iter().map(|m| m.w_axis.y);
+        ys.clone().fold(f32::MIN, f32::max) - ys.fold(f32::MAX, f32::min)
+    };
+    let mut heights = Vec::new();
+    for path in [
+        "Content/SeriousSam2/Models/Npcs/Simbas/Male01.mdl",
+        "Content/SeriousSam2/Models/Npcs/Simbas/MaleChild01.mdl",
+    ] {
+        let model = ss2_world::load::load_standalone_model(
+            &vfs,
+            &VfsPath::new(path).unwrap(),
+            &LoadOptions::default(),
+        )
+        .unwrap();
+        let skinned = model.skinned.expect("animated");
+        let rest = skinned
+            .skeleton
+            .model_transforms(&skinned.skeleton.rest_pose())
+            .unwrap();
+        for name in ["Idle", "Walk", "Run"] {
+            let Some(i) = skinned
+                .animations
+                .iter()
+                .position(|a| a.name.eq_ignore_ascii_case(name))
+            else {
+                continue;
+            };
+            let posed = skinned.palette(i, 0.0);
+            let (rest, posed) = (height(&rest), height(&posed));
+            eprintln!("{path} {name}: rest {rest:.3} m, posed {posed:.3} m");
+            assert!(
+                (posed - rest).abs() < rest * 0.2,
+                "{path} `{name}`: posed {posed} m against {rest} m at rest"
+            );
+            heights.push(posed);
+        }
+    }
+    assert!(heights.len() >= 4, "{heights:?}");
 }

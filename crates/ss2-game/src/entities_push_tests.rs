@@ -1,0 +1,312 @@
+use ss2_core::math::{Quat, Vec3};
+use ss2_physics::query::QueryWorld;
+use ss2_physics::spatial::{Layers, TriMesh};
+use ss2_sim::{EntityId, Record, RecordValue, Transform};
+
+use super::*;
+use crate::fluids::Fluid;
+use crate::projectile::{DamageHit, DamageTarget, DamageType, TargetId};
+use crate::prop_hulls::{DEFAULT_MECHANISM, HullKind, PropMechanism, TemplateHull};
+
+const BOX: &str = "Models/Box.mdl";
+const HEAVY: &str = "Models/Heavy.mdl";
+const DT: f32 = 1.0 / 60.0;
+
+fn prop(id: u32, at: [f32; 3], model: &str) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(at)),
+        ..Record::new(id, "SPropEntity")
+    }
+    .member("SPropEntity", "200", RecordValue::File(model.into()))
+}
+
+fn cube(mass: f32) -> PropMechanism {
+    PropMechanism {
+        hulls: vec![TemplateHull {
+            kind: HullKind::Box {
+                half: Vec3::splat(0.5),
+            },
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            part: String::new(),
+            body: true,
+            hinged: false,
+        }],
+        hinge: None,
+        slider: None,
+        mass,
+    }
+}
+
+/// Props made from `records` (1 m boxes of 100 kg, `HEAVY` ones of 400 kg) over a floor at y = 0.
+fn world(records: &[Record]) -> (GameplayWorld, QueryWorld, Vec<EntityId>) {
+    let mut world = GameplayWorld::new();
+    world.set_gravity(Vec3::new(0.0, -30.0, 0.0));
+    let report = world.spawn_records(records);
+    let ids: Vec<EntityId> = report.entities.iter().filter_map(|&(_, e)| e).collect();
+    for (path, m) in [(BOX, cube(100.0)), (HEAVY, cube(400.0))] {
+        world
+            .prop_mechanisms
+            .insert((path.into(), DEFAULT_MECHANISM.into()), Ok(m));
+    }
+    for id in world.props.keys().copied().collect::<Vec<_>>() {
+        let mut p = world.props.remove(&id).unwrap();
+        world.fit_prop(&mut p);
+        world.props.insert(id, p);
+    }
+    let floor = TriMesh::new(
+        &[
+            Vec3::new(-100.0, 0.0, -100.0),
+            Vec3::new(100.0, 0.0, -100.0),
+            Vec3::new(100.0, 0.0, 100.0),
+            Vec3::new(-100.0, 0.0, 100.0),
+        ],
+        &[0, 2, 1, 0, 3, 2],
+    )
+    .unwrap();
+    let mut physics = QueryWorld::new();
+    physics
+        .set_static(floor, vec![Default::default(); 2])
+        .unwrap();
+    (world, physics, ids)
+}
+
+fn run(world: &mut GameplayWorld, physics: &mut QueryWorld, seconds: f32) {
+    for _ in 0..(seconds / DT) as u32 {
+        physics.set_dynamic(world.colliders());
+        world.step_props(physics, DT);
+    }
+}
+
+fn at(world: &GameplayWorld, id: EntityId) -> Vec3 {
+    world.prop(id).unwrap().position
+}
+
+fn shot(direction: Vec3) -> DamageHit {
+    DamageHit {
+        amount: 10.0,
+        damage_type: DamageType::Bullet,
+        dealer: TargetId(1),
+        direction,
+        point: Vec3::ZERO,
+    }
+}
+
+#[test]
+fn a_shot_knocks_a_crate_along_the_floor() {
+    let (mut world, mut physics, ids) = world(&[prop(1, [0.0, 0.5, 0.0], BOX)]);
+    let crate_ = ids[0];
+    run(&mut world, &mut physics, 0.5);
+    assert_eq!(
+        at(&world, crate_),
+        Vec3::new(0.0, 0.5, 0.0),
+        "asleep until hit"
+    );
+    for _ in 0..4 {
+        world
+            .props
+            .get_mut(&crate_)
+            .unwrap()
+            .receive_damage(shot(Vec3::X));
+    }
+    run(&mut world, &mut physics, 2.0);
+    let now = at(&world, crate_);
+    assert!(now.x > 0.2, "pushed along the shot: {now}");
+    assert!((now.y - 0.5).abs() < 0.05, "back on the floor: {now}");
+    assert!(now.z.abs() < 1e-3);
+}
+
+#[test]
+fn walking_into_a_crate_pushes_it_and_a_heavy_one_stays() {
+    let (mut world, mut physics, ids) = world(&[
+        prop(1, [0.0, 0.5, 0.0], BOX),
+        prop(2, [0.0, 0.5, 10.0], HEAVY),
+    ]);
+    for _ in 0..60 {
+        for &id in &ids {
+            world.push_prop(id, Vec3::X, 7.5, DT);
+        }
+        physics.set_dynamic(world.colliders());
+        world.step_props(&physics, DT);
+    }
+    let light = at(&world, ids[0]);
+    assert!(light.x > 1.0, "a 100 kg crate goes: {light}");
+    let heavy = at(&world, ids[1]);
+    assert!(
+        heavy.x.abs() < 0.01,
+        "a 400 kg one holds against his drive: {heavy}"
+    );
+    // The walker stands on both and is stopped by them.
+    let layers: Vec<Layers> = world.colliders().iter().map(|c| c.layers).collect();
+    assert!(
+        layers.iter().all(|l| l.0 & Layers::PLATFORM.0 != 0),
+        "{layers:?}"
+    );
+}
+
+#[test]
+fn the_crate_on_a_crate_that_breaks_falls() {
+    let (mut world, mut physics, ids) =
+        world(&[prop(1, [0.0, 0.5, 0.0], BOX), prop(2, [0.0, 1.5, 0.0], BOX)]);
+    run(&mut world, &mut physics, 0.5);
+    assert_eq!(at(&world, ids[1]).y, 1.5);
+    assert!(world.break_prop(ids[0], true));
+    world.process_prop_breaks();
+    run(&mut world, &mut physics, 1.5);
+    let top = at(&world, ids[1]);
+    assert!((top.y - 0.5).abs() < 0.05, "fell to the floor: {top}");
+}
+
+#[test]
+fn a_crate_the_level_put_in_water_floats_up() {
+    // On the bed of a pool 2 m deep.
+    let (mut world, mut physics, ids) = world(&[prop(1, [0.0, 0.5, 0.0], BOX)]);
+    world.insert_fluid(
+        EntityId::new(9_000, 0),
+        Fluid {
+            min: Vec3::new(-100.0, -3.0, -100.0),
+            max: Vec3::new(100.0, 2.0, 100.0),
+            density: 1000.0,
+        },
+    );
+    world.wake_props_in_water();
+    let splashes: Vec<usize> = (0..360)
+        .map(|_| {
+            physics.set_dynamic(world.colliders());
+            world.step_props(&physics, DT).len()
+        })
+        .collect();
+    // 100 kg in a cubic metre: a tenth of it under.
+    let y = at(&world, ids[0]).y;
+    assert!((y - 2.4).abs() < 0.15, "floats at {y}");
+    // It was in the water from the start (it may splash coming back down after it bobbed out).
+    let first: usize = splashes[..30].iter().sum();
+    assert_eq!(first, 0, "{splashes:?}");
+}
+
+#[test]
+fn a_prop_on_a_joint_is_not_pushed() {
+    let (mut world, mut physics, ids) = world(&[prop(1, [0.0, 0.5, 0.0], BOX)]);
+    world.prop_joints.push(super::super::props_glue::PropJoint {
+        a: Some(ids[0]),
+        b: None,
+        anchor: Vec3::ZERO,
+        motor: false,
+        entity: None,
+        break_force: -1.0,
+        host: None,
+    });
+    world
+        .props
+        .get_mut(&ids[0])
+        .unwrap()
+        .receive_damage(shot(Vec3::X));
+    world.push_prop(ids[0], Vec3::X, 7.5, DT);
+    run(&mut world, &mut physics, 1.0);
+    assert_eq!(at(&world, ids[0]), Vec3::new(0.0, 0.5, 0.0));
+}
+
+/// A joint of the level that ties prop `a` to the world at `anchor`, breaking past `break_force`,
+/// hanging on `host`'s model.
+fn tie(world: &mut GameplayWorld, a: EntityId, break_force: f32, host: Option<EntityId>) {
+    world.prop_joints.push(super::super::props_glue::PropJoint {
+        a: Some(a),
+        b: None,
+        anchor: Vec3::new(0.0, 5.0, 0.0),
+        motor: false,
+        entity: None,
+        break_force,
+        host,
+    });
+}
+
+/// T09-229: the ball on the palm of `1_1_jungle` hangs on a ball joint that breaks at 10,000; a
+/// bullet takes it off and it falls, one that holds 1e7 keeps its prop.
+#[test]
+fn a_shot_breaks_a_weak_joint_and_the_prop_falls() {
+    let (mut world, mut physics, ids) =
+        world(&[prop(1, [0.0, 5.0, 0.0], BOX), prop(2, [5.0, 5.0, 0.0], BOX)]);
+    let (ball, held) = (ids[0], ids[1]);
+    tie(&mut world, ball, 10_000.0, None);
+    tie(&mut world, held, 1.0e7, None);
+    run(&mut world, &mut physics, 0.5);
+    assert_eq!(at(&world, ball), Vec3::new(0.0, 5.0, 0.0), "it hangs");
+    for id in [ball, held] {
+        world
+            .props
+            .get_mut(&id)
+            .unwrap()
+            .receive_damage(shot(Vec3::X));
+    }
+    run(&mut world, &mut physics, 2.0);
+    let now = at(&world, ball);
+    assert!((now.y - 0.5).abs() < 0.05, "fell to the floor: {now}");
+    assert!(now.x > 0.1, "knocked along the shot: {now}");
+    assert_eq!(
+        at(&world, held),
+        Vec3::new(5.0, 5.0, 0.0),
+        "too strong to break"
+    );
+    assert_eq!(world.prop_joints.len(), 1);
+}
+
+/// T09-229: a joint that hangs on a static model goes when the model breaks, and its prop falls.
+#[test]
+fn a_prop_falls_when_the_model_its_joint_hangs_on_breaks() {
+    let palm = Record {
+        placement: Some(Transform::from_translation([0.0; 3])),
+        ..Record::new(9, "CStaticModelEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(9));
+    let (mut world, mut physics, ids) = world(&[prop(1, [0.0, 5.0, 0.0], BOX), palm]);
+    let (ball, palm) = (ids[0], ids[1]);
+    world.register_static_breakables(vec![crate::entities::StaticSetup::vanishing(9)]);
+    tie(&mut world, ball, -1.0, Some(palm));
+    run(&mut world, &mut physics, 0.5);
+    assert_eq!(at(&world, ball), Vec3::new(0.0, 5.0, 0.0));
+    assert!(world.break_static(palm, false));
+    world.settle_scenery();
+    assert!(world.prop_joints.is_empty());
+    run(&mut world, &mut physics, 2.0);
+    let now = at(&world, ball);
+    assert!((now.y - 0.5).abs() < 0.05, "fell to the floor: {now}");
+}
+
+/// T09-229, data-gated: the ball of `1_1_jungle`'s football secret hangs on the palm by the
+/// field (`mdigbo_palm_14`) by a joint that breaks at 10,000, and is a free, takeable prop once
+/// that joint is gone.
+#[test]
+fn the_ball_of_1_1_hangs_on_its_palm_by_a_breakable_joint() {
+    use ss2_vfs::Vfs;
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let bytes = ss2_vfs::levels::discover_levels(&vfs)
+        .unwrap()
+        .iter()
+        .find(|l| l.wld.as_str().to_ascii_lowercase().contains("1_1_jungle"))
+        .and_then(|l| vfs.read(&l.wld).ok())
+        .expect("1_1_jungle");
+    let mut world = GameplayWorld::new();
+    world.spawn_level(&bytes).unwrap();
+    world.resolve_props(&vfs);
+    let ball = world
+        .props
+        .values()
+        .find(|p| (p.position - Vec3::new(-18.45, 3.88, -118.72)).length() < 0.1)
+        .map(|p| p.entity)
+        .expect("the ball on the palm");
+    let joints: Vec<_> = world
+        .prop_joints
+        .iter()
+        .filter(|j| j.ties(ball))
+        .copied()
+        .collect();
+    assert_eq!(joints.len(), 1, "{joints:?}");
+    assert_eq!(joints[0].break_force, 10_000.0);
+    let host = joints[0].host.expect("it hangs on the palm");
+    assert!(world.prop(host).is_none(), "the palm is a static model");
+    let prop = world.prop(ball).unwrap();
+    assert!(prop.take && prop.mass > 0.0, "{}", prop.mass);
+    world.prop_joints.retain(|j| !j.ties(ball));
+    assert!(world.prop_is_free(world.prop(ball).unwrap()));
+}

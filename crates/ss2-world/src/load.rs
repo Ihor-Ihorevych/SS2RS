@@ -18,8 +18,9 @@
 //!   nor a collision mesh are refused by `ss2-format-bmf` and get such a line);
 //! - a material that cannot be read: [`MaterialData::FALLBACK`] (a surface without material
 //!   gets it too, without a line);
-//! - a texture that cannot be read or converted (a cube map, a block texture whose largest kept
-//!   level is not a multiple of 4): a white [`TextureData::solid`], the material is kept.
+//! - a texture that cannot be read or converted (a cube map that is not square, a block texture
+//!   whose largest kept level is not a multiple of 4): a white [`TextureData::solid`], the material
+//!   is kept.
 //!
 //! ## What is drawn
 //!
@@ -51,7 +52,8 @@
 //! - **Textures** (`tex.md`): DXT1/3/5 become BC1/2/3 with their mip chain, the 24- and 32-bit
 //!   layouts become RGBA8 (from BGR/BGRA). Top levels are dropped (block formats) or the image
 //!   is halved (RGBA8) until both sides fit [`LoadOptions::max_texture_size`]. Wrap code `0x51`
-//!   clamps, every other code repeats.
+//!   clamps, every other code repeats. A cube map keeps its six faces in every level
+//!   ([`TextureData::cube`], T04-071).
 //!
 //! ## Lightmaps
 //!
@@ -142,8 +144,13 @@
 //! whose alpha is its strength; the base texture is mapped by `.12`, `.13` (stretch), `.14`, `.15` (offset) and
 //! `.17` (a turn in degrees about the texture's centre); the groups `.20`, `.30`, `.40` are shade textures that
 //! multiply it, except that with an add colour the last of them is added instead. The common members say how it
-//! is drawn: `.1` the blend type, `.8` full bright (not lit). Such a material gets a [`ShadeMaterial`]. A shade
-//! texture on another UV map than the base texture's is left out: a part carries one set of coordinates. How it is drawn is the renderer's matter (RFC 0013 amendment 17).
+//! is drawn: `.1` the blend type, `.8` full bright (not lit). Such a material gets a [`ShadeMaterial`]. Each
+//! texture names its own UV map: the shade and add textures on the first other UV map than the base texture's
+//! (the palms' gradients, the branches' and rocks' stains) are flagged in [`ShadeMaterial::second_uv`] and the parts
+//! drawn with the material carry that map's coordinates in [`ModelPart::mask_uvs`] (T04-072, RFC 0013 amendment 29);
+//! a later shade config drawn as a pass reads its own on the same second coordinates, and names that map when the
+//! config drawn first needs none (T04-084). One on a third UV map, or on none (id 0), is left out, as are those of a
+//! pass after a config drawn by its own program. How it is drawn is the renderer's matter (RFC 0013 amendment 17).
 //!
 //! The config's modifiers (`mtr.md`, "Modifiers") become the look's [`ShadeAnimation`] (T04-070, RFC 0013
 //! amendment 22): a gradient or float graph whose target names `constant color`, `illumination`, a group's
@@ -153,9 +160,30 @@
 //! leaves material's `LeavesColor` → `constant color`), and a value a placement hands down (its model instance's
 //! list) wins over the material's own, under the name the material renames it to; the first value pushed for a
 //! name wins. Each placement whose list changes a part's material gets its own [`LevelScene::material_sets`] list.
-//! A lightmap a material renames away (to `Ignore Texture` and the like) is still drawn. A normal-mapped config
+//! A material that renames its placement's lightmap away (`3 texture` to `Ignore Texture` or `Null`; T04-079,
+//! `frame::drops_lightmap`) gets [`MaterialData::drops_lightmap`]: the original's argument then finds no lightmap, so
+//! the part is drawn without it. A normal-mapped config
 //! (`CPixelightShaderArgs`) whose diffuse texture is moved this way (the jungle's waterfalls) is drawn as a shade
 //! material of its diffuse texture, so that it moves.
+//!
+//! ## Passes
+//!
+//! The original draws every PC config of a preset in turn, each as its own pass with its own blend type, depth tested
+//! "less or equal" (`mtr.md`, "Several configs"; T04-071). The config the fields of [`MaterialData`] draw is the
+//! first one; each PC config after it becomes a [`MaterialPass`] in [`MaterialData::passes`], read in the same modifier
+//! frame: a shade config as above, a **specular** config (`CSpecularShaderArgs`: colour `.20`, diffuse map `.21` with
+//! UV map `.22`, stretch `.23`/`.24`, offset `.25`/`.26` and turn `.28`, gloss attenuation `.1`, highlight colour `.9`,
+//! exponent `.8`, detail map `.10` tiled by `.12` to `.15`, shade map `.30` tiled by `.32` to `.35`) or a
+//! **reflection** config (`CReflectionShaderArgs`: colour `.1`, cube map `.2`, fresnel `.5` and angle `.6`, bump map
+//! `.20` tiled by `.23` to `.26` with power `.27`, shade map `.10` tiled by `.13` to `.16` at strength `.12`), clamped
+//! as the original clamps them. A config of another class, a pass whose own texture is on other coordinates than the
+//! first config's and a shade pass without a base texture are left out; so is the water's refraction config (drawn
+//! as the water's, above). Configs before the first one drawn (a preset whose first config has no base texture
+//! while a later one has) are still not drawn, except a first config of the specular or reflection class (T04-082):
+//! that one becomes the first pass, [`MaterialPass::replaces_base`], drawn in place of the fields of
+//! [`MaterialData`] (which stay as above, a stand-in), and every PC config after it a pass over it, all on the
+//! coordinates of its first texture (diffuse, bump, detail or shade map). How a pass is drawn is the renderer's matter
+//! (RFC 0013 amendments 26 and 27).
 //!
 //! ## Sky
 //!
@@ -173,9 +201,10 @@
 //! The cube's placement (T07-039; `environment.md`, "Placement: the cube is rotated, never
 //! translated", T01-409, and reader invariant 7) is the sky entity's `en_qvPlacement` **rotation**,
 //! applied in full and normalised (44 of the 58 retail skies are turned, all about +Y); its
-//! position is never used, the cube stays centred on the viewer. The size is the record's `.2`
-//! (`en_fSize`, 64 in 56 skies) and the viewer height the record's `.3` (`en_fViewerY`, -6.66 to
-//! 4.52), both as stored: the spec reads `en_fViewerY` as the viewer's vertical offset in the cube,
+//! position is never used, the cube stays centred on the viewer. The size is half the record's `.2`
+//! (`en_fSize`, the cube's edge, 64 in 56 skies; T04-069) and the viewer height the record's `.3`
+//! (`en_fViewerY`, -6.66 to 4.52) as stored: the spec reads `en_fViewerY` as the viewer's vertical
+//! offset in the cube,
 //! which is what [`SkyData::viewer_height`] holds (positive: the viewer above the centre; the spec
 //! leaves the exact combination with the camera open). A rotation that cannot be normalised, a
 //! size that is not positive or a height that is not finite is replaced (no turn, 64, 0) with a
@@ -209,8 +238,8 @@
 //! world's entity-list order (T07-049; RFC 0013 amendment 6). The box and its turn are made as for
 //! a haze: the record's size (`.2`, `.3`, `.4`) centred on the bloom renderable's world placement,
 //! in the renderable's normalised world rotation (a rotation that cannot be normalised is replaced
-//! by none with a skipped line). The colour is the stored `0xAARRGGBB` made linear like a haze's
-//! (red, green and blue as sRGB, the alpha byte `/ 255`). The numbers are the record's, through
+//! by none with a skipped line). The colour is the stored `0xAARRGGBB`, each byte `/ 255` and not
+//! made linear (RFC 0013 amendment 18). The numbers are the record's, through
 //! the clamps the engine applies when it copies the record into the renderable (T01-417):
 //! `fade_margin` is `.5` raised to 0 and then to [`HazeVolume::MIN_FADE_MARGIN`] (the render-time
 //! floor), `strength` `.6` in `[0, 2]`, `ramp` the record's **second** `.21` in `[0, 2]`, `blur`
@@ -324,9 +353,10 @@ use ss2_render_api::material_animation::{
 };
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{
-    AlphaMode, CubeFace, LayeredMaterial, MaterialData, MaterialLayer, MeshData, MeshVertex,
-    RefractionMaterial, SceneLight, SceneLightKind, ShadeMaterial, ShadowMap, TexelFormat,
-    TextureData, WaterMaterial,
+    AlphaMode, CubeFace, LayeredMaterial, MaterialData, MaterialLayer, MaterialPass, MeshData,
+    MeshVertex, PassProgram, ReflectionMaterial, RefractionMaterial, SceneLight, SceneLightKind,
+    ShadeMaterial, ShadowMap, SpecularMaterial, TexelFormat, TextureData, TiledTexture,
+    WaterMaterial,
 };
 use ss2_render_api::skinning::{BoneTransform, SkeletonData};
 use ss2_vfs::{Vfs, VfsPath};
@@ -626,6 +656,29 @@ fn with_textures_from(mut material: MaterialData, first: u32) -> MaterialData {
     if let Some(m) = &mut material.refraction {
         layer(&mut m.bump);
         layer(&mut m.mask);
+    }
+    let tiled = |t: &mut Option<TiledTexture>| {
+        if let Some(t) = t {
+            t.texture += first;
+        }
+    };
+    for pass in &mut material.passes {
+        pass.texture = pass.texture.map(|t| t + first);
+        match &mut pass.program {
+            PassProgram::Shade(m) => {
+                m.shades.iter_mut().for_each(layer);
+                layer(&mut m.add);
+            }
+            PassProgram::Specular(m) => {
+                tiled(&mut m.detail);
+                tiled(&mut m.shade);
+            }
+            PassProgram::Reflection(m) => {
+                m.cube = m.cube.map(|t| t + first);
+                tiled(&mut m.bump);
+                tiled(&mut m.shade);
+            }
+        }
     }
     material
 }
@@ -1196,7 +1249,8 @@ fn placement_set(
     modifiers: &[ss2_format_mtr::Modifier],
 ) -> Option<u32> {
     let frame = Frame::of(modifiers);
-    if !frame.hands_down_anything() {
+    // T04-079: an oven alone changes no argument, but a material may rename its lightmap away.
+    if frame.is_empty() {
         return None;
     }
     let (lists, made) = sets;
@@ -1367,7 +1421,8 @@ fn bloom_volume(b: &Bloom, skipped: &mut Vec<String>) -> Option<BloomVolume> {
 const SKY_EXTENT_PER_SIZE: f32 = 0.5;
 
 /// The placement of the sky cube (`environment.md`, T01-409): the entity's rotation normalised
-/// (its position is never used), the size and the viewer height as stored. A value that cannot be
+/// (its position is never used), the entity's size (its edge, not yet halved) and the viewer height
+/// as stored. A value that cannot be
 /// used is replaced by the unplaced one with a line in `skipped`.
 fn sky_placement(s: &Sky, skipped: &mut Vec<String>) -> (Quat, f32, f32) {
     let length = s.rotation.length();
@@ -1449,8 +1504,8 @@ fn material_key(m: &MaterialData) -> MaterialKey {
         m.base_color.map(f32::to_bits),
         m.double_sided,
         format!(
-            "{:?} {:?} {:?} {:?}",
-            m.layered, m.water, m.shade, m.refraction
+            "{:?} {:?} {:?} {:?} {:?} {}",
+            m.layered, m.water, m.shade, m.refraction, m.passes, m.drops_lightmap
         ),
     )
 }
@@ -1709,7 +1764,8 @@ impl Loader<'_> {
                     out.push(ModelPart {
                         mesh,
                         material: part.material,
-                        mask_uvs: None,
+                        // Every vertex is kept, so the second coordinates stay in step.
+                        mask_uvs: part.mask_uvs.clone(),
                     });
                 }
             }
@@ -2189,9 +2245,14 @@ impl Loader<'_> {
                     .is_some()
             {
                 let mask_map = material.as_ref().and_then(mask_uv_map);
-                let (material, uv_map) = self.material(material.as_ref());
+                let (material, uv_map, second) = self.material(material.as_ref());
                 let data = &self.materials[material as usize];
-                let mask_map = mask_map.filter(|_| data.layered.is_some() || data.water.is_some());
+                // A layered ground's or water's mask, else a shade material's second UV map (T04-072).
+                let mask_map = if data.layered.is_some() || data.water.is_some() {
+                    mask_map
+                } else {
+                    second
+                };
                 add(&mut parts, material, surface, uv_map, mask_map);
             }
             if let Some(m) = material.as_ref().filter(|_| glass) {
@@ -2315,16 +2376,17 @@ impl Loader<'_> {
         material
     }
 
-    /// The scene material for a preset (de-duplicated) and the UV map id of its base colour, as the preset draws
-    /// when nothing is handed down to it (its own constant modifiers applied, T04-077).
-    fn material(&mut self, material: Option<&Material>) -> (u32, Option<u32>) {
-        let (id, uv_map) = self.material_in(material, &Frame::default());
+    /// The scene material for a preset (de-duplicated), the UV map id of its base colour and that of the part's second
+    /// coordinates when its shade textures need them (module docs, "Shade materials"), as the preset draws when nothing
+    /// is handed down to it (its own constant modifiers applied, T04-077).
+    fn material(&mut self, material: Option<&Material>) -> (u32, Option<u32>, Option<u32>) {
+        let (id, uv_map, second) = self.material_in(material, &Frame::default());
         if let Some(m) = material {
             self.material_presets
                 .entry(id)
                 .or_insert_with(|| (m.clone(), false));
         }
-        (id, uv_map)
+        (id, uv_map, second)
     }
 
     /// The scene material a glass part is drawn with (T04-078): the preset's refraction config as a
@@ -2405,9 +2467,13 @@ impl Loader<'_> {
 
     /// [`Loader::material`] with the values a placement hands down in `outer` (module docs, "Shade materials";
     /// `frame`).
-    fn material_in(&mut self, material: Option<&Material>, outer: &Frame) -> (u32, Option<u32>) {
+    fn material_in(
+        &mut self,
+        material: Option<&Material>,
+        outer: &Frame,
+    ) -> (u32, Option<u32>, Option<u32>) {
         let Some(m) = material else {
-            return (self.intern(MaterialData::FALLBACK), None);
+            return (self.intern(MaterialData::FALLBACK), None, None);
         };
         let pc: Vec<&ShaderConfig> = m
             .configs
@@ -2424,13 +2490,18 @@ impl Loader<'_> {
             .copied()
             .or(m.configs.first());
         let Some(stored) = config else {
-            return (self.intern(MaterialData::FALLBACK), None);
+            return (self.intern(MaterialData::FALLBACK), None, None);
         };
         // Presets that look alike but take what is handed down differently stay apart, so that a placement can
         // rebuild a part's material from the one preset recorded for it (`Loader::material_presets`).
-        let takes_values: Vec<&ss2_format_mtr::Modifier> = stored
-            .modifiers
+        // A first config drawn by its own program (below) takes values too.
+        let drawn_first = pc
+            .first()
+            .filter(|c| program_first(c) && !std::ptr::eq(**c, stored));
+        let takes_values: Vec<&ss2_format_mtr::Modifier> = drawn_first
             .iter()
+            .flat_map(|c| &c.modifiers)
+            .chain(&stored.modifiers)
             .filter(|m| m.class == "CConstantShaderModifier" || !m.source.is_empty())
             .collect();
         let salt = if takes_values.is_empty() {
@@ -2469,10 +2540,63 @@ impl Loader<'_> {
             Some(r) if water.is_some() => Some(self.refraction(&frame::effective(r, outer))),
             _ => None,
         };
+        let second = second_uv_map(config, uv_map);
         let shade = match config.args_class.as_str() {
-            "CShadeShaderArgs" => self.shade(config, uv_map),
+            "CShadeShaderArgs" => self.shade(config, uv_map, second),
             "CPixelightShaderArgs" => self.scrolling_pixelight(config),
             _ => None,
+        };
+        // T04-082: a first config of the specular or reflection class is drawn by its own program in place of the
+        // fields above (a stand-in), and every config after it over it, on that config's coordinates.
+        let first = pc
+            .first()
+            .filter(|c| water.is_none() && program_first(c))
+            .and_then(|c| {
+                let c = frame::effective(c, outer);
+                let uv = program_uv_map(&c).or(uv_map);
+                let pass = self.pass(&c, uv, None)?;
+                Some((
+                    MaterialPass {
+                        replaces_base: true,
+                        ..pass
+                    },
+                    uv,
+                ))
+            });
+        let (uv_map, passes, second) = match first {
+            Some((first, uv)) => {
+                let later: Vec<ShaderConfig> =
+                    pc[1..].iter().map(|c| frame::effective(c, outer)).collect();
+                let mut passes = vec![first];
+                passes.extend(later.iter().filter_map(|c| self.pass(c, uv, None)));
+                (uv, passes, second)
+            }
+            None => {
+                // T04-071: the configs after the one drawn above, each drawn over it as the original draws a preset (a
+                // water surface's other config is its refraction, above).
+                let later: Vec<ShaderConfig> = if water.is_some() {
+                    Vec::new()
+                } else {
+                    pc.iter()
+                        .skip_while(|c| !std::ptr::eq(**c, stored))
+                        .skip(1)
+                        .map(|c| frame::effective(c, outer))
+                        .collect()
+                };
+                // T04-084: a shade pass reads its shade textures on the part's second coordinates as the config above
+                // does; when that one needs none, on the first other UV map a shade pass needs.
+                let second = second.or_else(|| {
+                    later
+                        .iter()
+                        .filter(|c| c.uv_map_of(10) == uv_map)
+                        .find_map(|c| second_uv_map(c, uv_map))
+                });
+                let passes = later
+                    .iter()
+                    .filter_map(|c| self.pass(c, uv_map, second))
+                    .collect();
+                (uv_map, passes, second)
+            }
         };
         let data = MaterialData {
             base_color: if texture.is_some() {
@@ -2487,13 +2611,161 @@ impl Loader<'_> {
             water,
             shade,
             refraction,
+            passes,
+            // T04-079: the config drawn above, read in the placement's frame, may rename its lightmap away.
+            drops_lightmap: frame::drops_lightmap(stored, outer),
         };
-        (self.intern_salted(data, &salt), uv_map)
+        let second = second.filter(|_| reads_second_uvs(&data));
+        (self.intern_salted(data, &salt), uv_map, second)
+    }
+
+    /// A config drawn after the first of its preset as its own pass (module docs, "Passes"; RFC 0013 amendment 26), on
+    /// the mesh's coordinates `uv_map`: `None` for a class without a pass program, or whose own texture is on other
+    /// coordinates. A shade pass without a base texture is not drawn, as the first one is not; its shade textures on
+    /// the UV map `second` are read on the part's second coordinates (T04-084).
+    fn pass(
+        &mut self,
+        config: &ShaderConfig,
+        uv_map: Option<u32>,
+        second: Option<u32>,
+    ) -> Option<MaterialPass> {
+        let float = |member: u32, default: f32| match config.param(member) {
+            Some(Param::Float(v)) if v.is_finite() => *v,
+            _ => default,
+        };
+        let colour = |member: u32, default: u32| {
+            let c = match config.param(member) {
+                Some(Param::Color(c)) => *c,
+                _ => default,
+            };
+            [16, 8, 0, 24].map(|s| ((c >> s) & 0xFF) as f32 / 255.0)
+        };
+        let blend = match config.common_param(1) {
+            Some(Param::BlendType(b)) => ParticleBlend::from_gfu(*b),
+            _ => ParticleBlend::Opaque,
+        };
+        let full_bright = matches!(config.common_param(8), Some(Param::Bool(true)));
+        let alpha = match alpha_of(config) {
+            AlphaMode::Blend => AlphaMode::Opaque,
+            a => a,
+        };
+        // A texture on the mesh's coordinates, with the tiling of the four members from `tiling`.
+        let mut tiled = |member: u32, tiling: u32| {
+            if config.uv_map_of(member) != uv_map {
+                return None;
+            }
+            let texture = self.texture_param(config, member)?;
+            Some(TiledTexture {
+                texture,
+                uv: [
+                    float(tiling, 1.0),
+                    float(tiling + 1, 1.0),
+                    float(tiling + 2, 0.0),
+                    float(tiling + 3, 0.0),
+                ],
+            })
+        };
+        let (texture, program) = match config.args_class.as_str() {
+            "CShadeShaderArgs" => {
+                if config.uv_map_of(10) != uv_map {
+                    return None;
+                }
+                let texture = self.texture_param(config, 10)?;
+                (
+                    Some(texture),
+                    PassProgram::Shade(self.shade(config, uv_map, second)?),
+                )
+            }
+            "CSpecularShaderArgs" => {
+                let has = |m: u32| {
+                    matches!(
+                        config.param(m),
+                        Some(Param::Texture(TextureRef::External(_)))
+                    )
+                };
+                if has(21) && config.uv_map_of(21) != uv_map {
+                    return None;
+                }
+                let detail = tiled(10, 12);
+                let shade = tiled(30, 32);
+                let texture = self.texture_param(config, 21);
+                let base = (
+                    [float(23, 1.0), float(24, 1.0)],
+                    [float(25, 0.0), float(26, 0.0)],
+                );
+                let specular = colour(9, 0xFF7F_7F7F);
+                (
+                    texture,
+                    PassProgram::Specular(SpecularMaterial {
+                        colour: colour(20, 0xFF00_0000),
+                        specular_colour: [specular[0], specular[1], specular[2]],
+                        power: float(8, 10.0).clamp(1.0, 127.0),
+                        gloss: float(1, 0.5).clamp(0.0, 1.0),
+                        full_bright,
+                        blend,
+                        base_uv: ShadeMaterial::mapping(base.0, base.1, float(28, 0.0)),
+                        detail,
+                        shade,
+                    }),
+                )
+            }
+            "CReflectionShaderArgs" => {
+                let bump = tiled(20, 23);
+                let shade = tiled(10, 13);
+                let cube = self.texture_param(config, 2);
+                let fresnel = float(5, 0.0).clamp(-1.0, 1.0);
+                let angle = float(6, 90.0).clamp(0.0, 90.0);
+                (
+                    None,
+                    PassProgram::Reflection(ReflectionMaterial {
+                        colour: colour(1, 0xFF7F_7F7F),
+                        cube,
+                        fresnel: [
+                            angle / 90.0 * fresnel,
+                            if fresnel > 0.0 { 1.0 - fresnel } else { 1.0 },
+                        ],
+                        bump,
+                        bump_power: float(27, 1.0).clamp(0.0, 2.0),
+                        shade,
+                        shade_strength: float(12, 0.5).clamp(0.0, 1.0),
+                        full_bright,
+                        blend,
+                    }),
+                )
+            }
+            _ => return None,
+        };
+        Some(MaterialPass {
+            texture,
+            alpha,
+            program,
+            replaces_base: false,
+        })
+    }
+
+    /// The texture `config` names in `member`, if any (an unusable path is reported and left out).
+    fn texture_param(&mut self, config: &ShaderConfig, member: u32) -> Option<u32> {
+        match config.param(member) {
+            Some(Param::Texture(TextureRef::External(raw))) => match VfsPath::new(raw) {
+                Ok(p) => Some(self.texture_id(p)),
+                Err(e) => {
+                    self.skip(format!("texture `{raw}`: {e}"));
+                    None
+                }
+            },
+            _ => None,
+        }
     }
 
     /// A shade config's own settings (module docs, "Shade materials"); `None` without a base texture (the grey
-    /// stand-in is drawn then, as before).
-    fn shade(&mut self, config: &ShaderConfig, uv_map: Option<u32>) -> Option<ShadeMaterial> {
+    /// stand-in is drawn then, as before). `uv_map` is the UV map of the mesh's coordinates, `second` that of the
+    /// part's second ones when it has them ([`second_uv_map`]).
+    fn shade(
+        &mut self,
+        config: &ShaderConfig,
+        uv_map: Option<u32>,
+        second: Option<u32>,
+    ) -> Option<ShadeMaterial> {
         let float = |member: u32, default: f32| match config.param(member) {
             Some(Param::Float(v)) if v.is_finite() => *v,
             _ => default,
@@ -2530,9 +2802,10 @@ impl Loader<'_> {
             .filter_map(|g| texture_path(g).map(|p| (g, p)))
             .collect();
         let add_group = ((add_colour >> 24) != 0).then(|| groups.pop()).flatten();
+        // On the base texture's coordinates or on the part's second ones (T04-072); a layer on a third set is left out.
+        let on_second = |group: u32| config.uv_map_of(group) != uv_map;
         let mut layer = |(group, raw): (u32, String), colour: [f32; 4]| {
-            // The mesh carries one set of coordinates, the base texture's: a layer on another set is left out.
-            if config.uv_map_of(group) != uv_map {
+            if on_second(group) && (second.is_none() || config.uv_map_of(group) != second) {
                 return None;
             }
             let texture = match VfsPath::new(&raw) {
@@ -2563,14 +2836,19 @@ impl Loader<'_> {
         );
         slots.extend(add_group.as_ref().map(|(g, _)| (*g, ShadeLayer::Add)));
         let mut shades = [None; 3];
-        for (slot, g) in shades.iter_mut().zip(groups) {
+        let mut second_uv = [false; 4];
+        for ((slot, flag), g) in shades.iter_mut().zip(&mut second_uv).zip(groups) {
+            let group = g.0;
             *slot = layer(g, [0.5; 4]);
+            *flag = slot.is_some() && on_second(group);
         }
         let strength = ((add_colour >> 24) & 0xFF) as f32 / 255.0;
         let add = add_group.and_then(|g| {
             let c = stored(add_colour);
+            second_uv[3] = on_second(g.0);
             layer(g, [c[0] * strength, c[1] * strength, c[2] * strength, 1.0])
         });
+        second_uv[3] &= add.is_some();
         let base = (
             [float(12, 1.0), float(13, 1.0)],
             [float(14, 0.0), float(15, 0.0)],
@@ -2588,6 +2866,7 @@ impl Loader<'_> {
             base_uv: ShadeMaterial::mapping(base.0, base.1, base.2),
             shades,
             add,
+            second_uv,
             animation,
         })
     }
@@ -2626,6 +2905,7 @@ impl Loader<'_> {
             base_uv: ShadeMaterial::mapping(base.0, base.1, base.2),
             shades: [None; 3],
             add: None,
+            second_uv: [false; 4],
             animation: Some(animation),
         })
     }
@@ -2836,6 +3116,8 @@ const GLASS: MaterialData = MaterialData {
     water: None,
     shade: None,
     refraction: None,
+    passes: Vec::new(),
+    drops_lightmap: false,
 };
 
 /// Whether a preset refracts on PC and is not water: rivers and pools refract too, and their
@@ -2848,6 +3130,34 @@ fn is_glass(material: &Material) -> bool {
             .any(|c| c.platform_mask & 0x1 != 0 && c.args_class == class)
     };
     has("CRefractionShaderArgs") && !has("CWaterShaderArgs")
+}
+
+/// Whether a preset's first config is drawn by its own pass program in place of the plain base draw (module docs,
+/// "Passes"; T04-082): a specular or reflection config.
+fn program_first(config: &ShaderConfig) -> bool {
+    matches!(
+        config.args_class.as_str(),
+        "CSpecularShaderArgs" | "CReflectionShaderArgs"
+    )
+}
+
+/// The coordinates a specular or reflection config is drawn on: those of its first texture of the diffuse, bump,
+/// detail and shade maps it has (`None` without one).
+fn program_uv_map(config: &ShaderConfig) -> Option<u32> {
+    let members: &[u32] = match config.args_class.as_str() {
+        "CSpecularShaderArgs" => &[21, 10, 30],
+        "CReflectionShaderArgs" => &[20, 10],
+        _ => &[],
+    };
+    members
+        .iter()
+        .find(|m| {
+            matches!(
+                config.param(**m),
+                Some(Param::Texture(TextureRef::External(_)))
+            )
+        })
+        .and_then(|m| config.uv_map_of(*m))
 }
 
 /// The alpha mode of a config (`mtr.md`, "Common parameters"): a blend type above `0x1F4`
@@ -3048,6 +3358,36 @@ fn material_uv_ids(material: &Material) -> Vec<u32> {
         .collect()
 }
 
+/// Whether `material` reads a shade or add texture on the part's second coordinates: its own shade look or that of a
+/// shade pass (T04-072, T04-084).
+fn reads_second_uvs(material: &MaterialData) -> bool {
+    let shade = |s: &ShadeMaterial| s.second_uv.contains(&true);
+    material.shade.as_ref().is_some_and(shade)
+        || material.passes.iter().any(|p| match &p.program {
+            PassProgram::Shade(s) => shade(s),
+            _ => false,
+        })
+}
+
+/// The UV map a shade config's (`CShadeShaderArgs`) shade or add textures need besides the base texture's `uv_map`: that
+/// of the first of them on another one (T04-072). A UV map id of 0 names no map and is not taken.
+fn second_uv_map(config: &ShaderConfig, uv_map: Option<u32>) -> Option<u32> {
+    if config.args_class != "CShadeShaderArgs" {
+        return None;
+    }
+    [20, 30, 40]
+        .into_iter()
+        .filter(|g| {
+            matches!(
+                config.param(*g),
+                Some(Param::Texture(TextureRef::External(_)))
+            )
+        })
+        .map(|g| config.uv_map_of(g))
+        .find(|m| *m != uv_map && m.is_some_and(|id| id != 0))
+        .flatten()
+}
+
 /// The UV map id of a material's terrain mask (`mtr.md`: `CTerrainShaderArgs.2`) or water shade mask
 /// (`CWaterShaderArgs.11`) on PC, if it has one.
 fn mask_uv_map(material: &Material) -> Option<u32> {
@@ -3232,17 +3572,20 @@ fn read_bmf(bytes: &[u8]) -> Result<(Mesh, Vec<Material>, Vec<String>, Vec<Strin
 }
 
 /// Convert a decoded `.tex` into [`TextureData`], keeping both sides at most `max` (0 counts as
-/// 1). Errors say why it cannot be used.
+/// 1). A cube map keeps its six faces in each level ([`TextureData::cube`], T04-071). Errors say why
+/// it cannot be used.
 fn texture_data(t: &Texture, max: u32) -> std::result::Result<TextureData, String> {
-    if t.is_cube_map() {
-        return Err("a cube map (not supported)".to_string());
+    let cube = t.is_cube_map();
+    if cube && t.width != t.height {
+        return Err(format!("a {} x {} cube map", t.width, t.height));
     }
+    let faces = if cube { 6 } else { 1 };
     let max = max.max(1);
     let size = |l: u32| ((t.width >> l).max(1), (t.height >> l).max(1));
-    let level = |l: u32| {
-        t.level(0, l)
+    let level = |face: u32, l: u32| {
+        t.level(face, l)
             .map(|m| m.data)
-            .ok_or_else(|| format!("mip level {l} is missing"))
+            .ok_or_else(|| format!("mip level {l} of face {face} is missing"))
     };
     let (format, mips, (width, height)) = match t.format {
         PixelFormat::Dxt1 | PixelFormat::Dxt3 | PixelFormat::Dxt5 => {
@@ -3264,31 +3607,41 @@ fn texture_data(t: &Texture, max: u32) -> std::result::Result<TextureData, Strin
                 ));
             }
             let mips = (first..t.mip_levels)
-                .map(|l| level(l).map(<[u8]>::to_vec))
+                .map(|l| {
+                    (0..faces)
+                        .map(|f| level(f, l))
+                        .collect::<std::result::Result<Vec<_>, _>>()
+                        .map(|f| f.concat())
+                })
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             (format, mips, (w, h))
         }
         PixelFormat::Bgr8 | PixelFormat::Bgra8 => {
-            let data = level(0)?;
-            let mut rgba: Vec<u8> = match t.format {
-                PixelFormat::Bgr8 => data
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .flat_map(|[b, g, r]| [*r, *g, *b, 255])
-                    .collect(),
-                _ => data
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .flat_map(|[b, g, r, a]| [*r, *g, *b, *a])
-                    .collect(),
-            };
+            let mut all = Vec::new();
             let (mut w, mut h) = (t.width, t.height);
-            while w > max || h > max {
-                (rgba, w, h) = halve(&rgba, w, h);
+            for f in 0..faces {
+                let data = level(f, 0)?;
+                let mut rgba: Vec<u8> = match t.format {
+                    PixelFormat::Bgr8 => data
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .flat_map(|[b, g, r]| [*r, *g, *b, 255])
+                        .collect(),
+                    _ => data
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .flat_map(|[b, g, r, a]| [*r, *g, *b, *a])
+                        .collect(),
+                };
+                (w, h) = (t.width, t.height);
+                while w > max || h > max {
+                    (rgba, w, h) = halve(&rgba, w, h);
+                }
+                all.extend(rgba);
             }
-            (TexelFormat::Rgba8, vec![rgba], (w, h))
+            (TexelFormat::Rgba8, vec![all], (w, h))
         }
     };
     let out = TextureData {
@@ -3298,6 +3651,7 @@ fn texture_data(t: &Texture, max: u32) -> std::result::Result<TextureData, Strin
         mips,
         repeat_u: t.wrap_u != WRAP_CLAMP,
         repeat_v: t.wrap_v != WRAP_CLAMP,
+        cube,
     };
     out.validate().map_err(|e| e.to_string())?;
     Ok(out)
@@ -3330,6 +3684,7 @@ mod crumbs;
 mod frame;
 mod lightmap;
 mod skin;
+pub use skin::retarget_scale;
 mod sky;
 
 #[cfg(test)]

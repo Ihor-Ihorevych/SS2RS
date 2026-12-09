@@ -70,7 +70,8 @@ pub struct DisplayRequest {
     pub mode: WindowMode,
     /// The monitor by name (the primary one when `None` or unknown).
     pub monitor: Option<String>,
-    /// The resolution for exclusive fullscreen (the largest available when `None`).
+    /// The resolution for exclusive fullscreen (the largest available when `None`), and the size of the client area of a windowed window (left alone when
+    /// `None`).
     pub resolution: Option<(u32, u32)>,
     /// The refresh rate for exclusive fullscreen in hertz (the highest available when `None`).
     pub refresh_hz: Option<u32>,

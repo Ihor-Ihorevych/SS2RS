@@ -132,6 +132,7 @@ fn particles_are_hidden_behind_opaque_world_and_drawn_in_front_of_it() {
         instances: vec![Mat4::from_translation(Vec3::new(0.0, 0.0, -4.0))],
         lightmap: None,
         shade: None,
+        passes: Vec::new(),
     }])
     .unwrap();
     let mut frame = ParticleFrame::default();
@@ -248,6 +249,7 @@ fn particles_sample_their_texture_and_atlas_frame() {
             mips: vec![vec![255, 255, 255, 255, 0, 0, 0, 255]],
             repeat_u: false,
             repeat_v: false,
+            cube: false,
         })
         .unwrap();
     let mut frame = ParticleFrame::default();

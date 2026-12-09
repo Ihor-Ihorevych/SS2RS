@@ -530,3 +530,62 @@ fn the_sound_entities_of_a_real_level_get_their_lengths() {
     let length = session.gameplay().static_sound_length(first).unwrap();
     assert!(length > 0.0 && length < 3600.0, "{length}");
 }
+
+/// T09-192: the saw, the beam and a charge in the left hand sound on sources of their own, beside the right hand's
+/// (data-gated).
+#[test]
+fn the_left_hand_s_loops_are_heard_beside_the_right_hand_s() {
+    use ss2_game::beam_gun::BEAM_GUN;
+    use ss2_game::circular_saw::CIRCULAR_SAW;
+    use ss2_game::weapon_state::{WeaponEvent, WeaponState};
+
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let mut audio = NullAudio::new();
+    let mut right = SawAudio::default();
+    let mut left = LeftHandAudio::default();
+    let weapon = |weapon, event| InventoryEvent::Weapon { weapon, event };
+    let up = weapon(CIRCULAR_SAW, WeaponEvent::BroughtUp);
+    right.observe(&mut audio, &vfs, &up);
+    assert_eq!(audio.playing_count(), 1, "the right saw's engine");
+    left.observe(&mut audio, &vfs, &up);
+    assert_eq!(audio.playing_count(), 2, "the left saw's engine too");
+    // The right saw goes away; the left one's engine stays.
+    right.observe(
+        &mut audio,
+        &vfs,
+        &weapon(CIRCULAR_SAW, WeaponEvent::PutDown),
+    );
+    assert_eq!(audio.playing_count(), 1);
+    left.observe(
+        &mut audio,
+        &vfs,
+        &weapon(CIRCULAR_SAW, WeaponEvent::PutDown),
+    );
+    assert_eq!(audio.playing_count(), 0);
+    // A beam gun and a charge in the left hand.
+    left.observe(
+        &mut audio,
+        &vfs,
+        &weapon(BEAM_GUN, WeaponEvent::BeamStarted),
+    );
+    assert!(left.beam.playing(&audio)[1], "the beam's loop");
+    left.observe(
+        &mut audio,
+        &vfs,
+        &weapon(BEAM_GUN, WeaponEvent::BeamStopped { released: false }),
+    );
+    assert!(!left.beam.playing(&audio)[1]);
+    left.observe(
+        &mut audio,
+        &vfs,
+        &weapon(
+            1,
+            WeaponEvent::StateChanged {
+                from: WeaponState::Idle,
+                to: WeaponState::Charging,
+            },
+        ),
+    );
+    assert!(left.charge.playing(&audio));
+}

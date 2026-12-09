@@ -9,8 +9,8 @@ use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::controller::WalkConfig;
 use ss2_render::{
     CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile, LayerTexture,
-    LayeredBatch, MeshHandle, RefractionBatch, Renderer, ShadeLook, SkinnedDraw, SkyBatch,
-    TextureHandle, WaterBatch, WorldBatch,
+    LayeredBatch, MeshHandle, PassLook, PassLookProgram, RefractionBatch, Renderer, ShadeLook,
+    SkinnedDraw, SkinnedMeshHandle, SkyBatch, TextureHandle, WaterBatch, WorldBatch,
 };
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{AlphaMode, MaterialData, TextureData};
@@ -20,7 +20,7 @@ use ss2_ui::Color;
 use ss2_vfs::levels::{LevelInfo, discover_levels};
 use ss2_vfs::{SystemEnvironment, Vfs};
 use ss2_world::load::{LoadOptions, load_level};
-use ss2_world::scene::{LevelScene, LoadProgress, PlacementRef};
+use ss2_world::scene::{LevelScene, LoadProgress, ModelPart, PlacementRef, SkinnedPart};
 
 use crate::scenery_render::{SceneryDraws, Tag};
 
@@ -205,6 +205,8 @@ struct AttachmentPart {
     tint: [f32; 4],
     alpha_cutoff: Option<f32>,
     shade: Option<ShadeLook>,
+    /// Its material's later configs (RFC 0013 amendment 26).
+    passes: Vec<PassLook>,
 }
 
 /// One visible, filled attachment of one animated placement (T04-046): which bone of the placement's own palette
@@ -238,11 +240,22 @@ pub(crate) struct WorldUpload {
     pub(crate) scenery: crate::scenery_render::SceneryDraws,
 }
 
-/// How a material's alpha is drawn: blending is drawn as a cutout until the renderer sorts transparent surfaces,
-/// but a plain faint pane (the loader's stand-in for glass) as screen-door transparency, which a cutout would drop
-/// altogether.
+/// The lightmap a part of a lit placement is drawn with: the placement's `lightmap`, unless the part has no
+/// `lightmap_uvs` (its model has none: it is lit like a model without one) or its material renames the lightmap away (T04-079,
+/// RFC 0013 amendment 28: the original draws it without, lit as an unlit placement's part or full bright).
+pub(crate) fn part_lightmap<T>(
+    lightmap: Option<T>,
+    lightmap_uvs: bool,
+    material: &MaterialData,
+) -> Option<T> {
+    lightmap.filter(|_| lightmap_uvs && !material.drops_lightmap)
+}
+
+/// How a material's alpha is drawn: a blended shade material keeps all of its texels (the renderer blends it); any
+/// other blending is drawn as a cutout, but a plain faint pane (the loader's stand-in for glass) as screen-door
+/// transparency, which a cutout would drop altogether.
 pub(crate) fn alpha_cutoff(material: &MaterialData) -> Option<f32> {
-    // A surface the renderer blends without sorting (RFC 0013 amendment 17) keeps all of its texels.
+    // A surface the renderer blends (RFC 0013 amendments 17 and 29) keeps all of its texels.
     if material
         .shade
         .as_ref()
@@ -263,23 +276,39 @@ pub(crate) fn alpha_cutoff(material: &MaterialData) -> Option<f32> {
     }
 }
 
-/// Whether the renderer draws a shade material with blend mode `blend` blended: the modes whose result does not depend
-/// on the order of the surfaces. Alpha and premultiplied blending stay a cutout until the renderer sorts transparent
-/// surfaces.
+/// Whether the renderer draws a shade material with blend mode `blend` blended: every mode but the unblended one; the
+/// order-free ones in the order given (RFC 0013 amendment 17), alpha and premultiplied blending back to front
+/// (amendment 29, T04-072).
 fn drawn_blended(blend: ParticleBlend) -> bool {
-    blend != ParticleBlend::Opaque && !blend.order_dependent()
+    blend != ParticleBlend::Opaque
+}
+
+/// Whether a part's mesh is to carry its second coordinates for `material`'s shade textures (RFC 0013 amendment 29):
+/// the part has them and the material reads a shade or add texture there, in its own look or in a shade pass's
+/// (T04-084).
+pub(crate) fn reads_second_uvs(material: &MaterialData, part_has_them: bool) -> bool {
+    use ss2_render_api::scene_data::PassProgram;
+    let reads = |s: &ss2_render_api::scene_data::ShadeMaterial| s.second_uv.contains(&true);
+    part_has_them
+        && (material.shade.as_ref().is_some_and(reads)
+            || material.passes.iter().any(|p| match &p.program {
+                PassProgram::Shade(s) => reads(s),
+                _ => false,
+            }))
 }
 
 /// A shade material's look for the renderer (RFC 0013 amendment 17, T04-067), its textures looked up by `texture`
-/// (a layer whose texture is missing is left out); `None` for the other materials. A mode drawn as a cutout
-/// ([`drawn_blended`]) is drawn unblended.
+/// (a layer whose texture is missing is left out); `None` for the other materials. A shade or add texture on the
+/// mesh part's second coordinates (amendment 29) is kept when the mesh is made with them (`second_uvs`: a static
+/// mesh when [`reads_second_uvs`], a level's skinned mesh when its part has them) and left out otherwise.
 pub(crate) fn shade_look(
     material: &MaterialData,
+    second_uvs: bool,
     texture: impl Fn(u32) -> Option<TextureHandle>,
 ) -> Option<ShadeLook> {
     let s = material.shade.as_ref()?;
-    let layer = |l: Option<ss2_render_api::scene_data::MaterialLayer>| {
-        let l = l?;
+    let layer = |l: Option<ss2_render_api::scene_data::MaterialLayer>, second: bool| {
+        let l = l.filter(|_| second_uvs || !second)?;
         Some(LayerTexture {
             texture: texture(l.texture)?,
             colour: l.colour,
@@ -291,11 +320,13 @@ pub(crate) fn shade_look(
     for (slot, l) in shades.iter_mut().zip(
         s.shades
             .iter()
-            .map(|l| layer(*l))
+            .zip(s.second_uv)
+            .map(|(l, second)| layer(*l, second))
             .take_while(Option::is_some),
     ) {
         *slot = l;
     }
+    let add = layer(s.add, s.second_uv[3]);
     Some(ShadeLook {
         colour: s.colour,
         full_bright: s.full_bright,
@@ -306,9 +337,126 @@ pub(crate) fn shade_look(
         },
         base_uv: s.base_uv,
         shades,
-        add: layer(s.add),
+        add,
+        second_uv: if second_uvs { s.second_uv } else { [false; 4] },
         animation: s.animation.clone(),
     })
+}
+
+/// Upload a static model part's mesh, with its second coordinates when `material`'s shade textures read them
+/// ([`reads_second_uvs`]; T04-084: a door's, mover's, item's, held model's or tool's), and say whether it carries
+/// them: [`shade_look`]'s `second_uvs`.
+pub(crate) fn create_part_mesh(
+    renderer: &mut Renderer,
+    part: &ModelPart,
+    material: &MaterialData,
+) -> Result<(MeshHandle, bool), ss2_render::RenderError> {
+    match &part.mask_uvs {
+        Some(uvs) if reads_second_uvs(material, true) => {
+            Ok((renderer.create_layered_mesh(&part.mesh, uvs)?, true))
+        }
+        _ => Ok((renderer.create_mesh(&part.mesh)?, false)),
+    }
+}
+
+/// Upload an animated model part's mesh, with its second coordinates when it has them (the loader gives them to a
+/// part only when its shade material reads a texture there, T04-072): a level's animated placement, a character, a
+/// door or the view model (T04-084). Its draws pass `part.mask_uvs.is_some()` to [`shade_look`].
+pub(crate) fn create_skinned_part_mesh(
+    renderer: &mut Renderer,
+    part: &SkinnedPart,
+) -> Result<SkinnedMeshHandle, ss2_render::RenderError> {
+    match &part.mask_uvs {
+        Some(uvs) => renderer.create_skinned_mesh_with_second_uvs(&part.mesh, uvs),
+        None => renderer.create_skinned_mesh(&part.mesh),
+    }
+}
+
+/// A material's later configs for the renderer (RFC 0013 amendment 26, T04-071), its textures looked up by `texture`:
+/// each drawn over the one before with its own blend type, as the original draws a preset. A texture that is missing
+/// is drawn as the program's stand-in (a shade pass without its base texture is left out). A shade pass's textures on
+/// the part's second coordinates are kept when the mesh is made with them (`second_uvs`, as [`shade_look`]'s; T04-084).
+pub(crate) fn pass_looks(
+    material: &MaterialData,
+    second_uvs: bool,
+    texture: impl Fn(u32) -> Option<TextureHandle>,
+) -> Vec<PassLook> {
+    use ss2_render_api::scene_data::{PassProgram, TiledTexture};
+    let tiled = |t: Option<TiledTexture>| {
+        let t = t?;
+        Some(TiledTexture {
+            texture: texture(t.texture)?,
+            uv: t.uv,
+        })
+    };
+    material
+        .passes
+        .iter()
+        .filter_map(|p| {
+            let program = match &p.program {
+                PassProgram::Shade(s) => {
+                    let shade = MaterialData {
+                        shade: Some(s.clone()),
+                        passes: Vec::new(),
+                        ..MaterialData::FALLBACK
+                    };
+                    let mut look = shade_look(&shade, second_uvs, &texture)?;
+                    // A pass lands on its first config's pixels, so its blending does not depend on the order.
+                    look.blend = s.blend;
+                    PassLookProgram::Shade(look)
+                }
+                PassProgram::Specular(s) => {
+                    PassLookProgram::Specular(ss2_render_api::scene_data::SpecularMaterial {
+                        colour: s.colour,
+                        specular_colour: s.specular_colour,
+                        power: s.power,
+                        gloss: s.gloss,
+                        full_bright: s.full_bright,
+                        blend: s.blend,
+                        base_uv: s.base_uv,
+                        detail: tiled(s.detail),
+                        shade: tiled(s.shade),
+                    })
+                }
+                PassProgram::Reflection(r) => {
+                    PassLookProgram::Reflection(ss2_render_api::scene_data::ReflectionMaterial {
+                        colour: r.colour,
+                        cube: r.cube.and_then(&texture),
+                        fresnel: r.fresnel,
+                        bump: tiled(r.bump),
+                        bump_power: r.bump_power,
+                        shade: tiled(r.shade),
+                        shade_strength: r.shade_strength,
+                        full_bright: r.full_bright,
+                        blend: r.blend,
+                    })
+                }
+            };
+            let texture = p.texture.and_then(&texture);
+            if matches!(program, PassLookProgram::Shade(_)) && texture.is_none() {
+                return None;
+            }
+            let mut alpha_cutoff = match p.alpha {
+                AlphaMode::Mask { cutoff } => Some(cutoff),
+                _ => None,
+            };
+            // T04-082: a first config drawn in place of the draw is blended as a draw is (sorted back to front when its
+            // blending depends on the order, T04-072).
+            let mut program = program;
+            if p.replaces_base && !drawn_blended(program.blend()) {
+                if program.blend() != ParticleBlend::Opaque {
+                    alpha_cutoff = alpha_cutoff.or(Some(0.5));
+                }
+                program.set_blend(ParticleBlend::Opaque);
+            }
+            Some(PassLook {
+                texture,
+                alpha_cutoff,
+                program,
+                replaces_base: p.replaces_base,
+            })
+        })
+        .collect()
 }
 
 /// Put `scene` on the GPU as the renderer's world, replacing what was there: one mesh and one batch per model part,
@@ -438,8 +586,6 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
             continue;
         }
         for (p, part) in model.parts.iter().enumerate() {
-            // A part without lightmap UVs cannot use a lightmap: it is lit like a model without one.
-            let lightmap_uvs = part.mesh.lightmap_uvs.is_some();
             // What this part is drawn with: one group per material list of the placements without a lightmap, one per
             // lightmapped placement (RFC 0013 amendment 2), each with the part's material for that list (T04-077).
             let mut groups: Vec<(u32, Vec<Placed>, Option<TextureHandle>)> = shared
@@ -453,10 +599,15 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                 })
                 .collect();
             groups.extend(lit.iter().map(|&(matrix, lightmap, tag, set)| {
+                let material = scene.part_material(set, p, part.material);
                 (
-                    scene.part_material(set, p, part.material),
+                    material,
                     vec![(matrix, tag)],
-                    lightmap_uvs.then_some(lightmap),
+                    part_lightmap(
+                        Some(lightmap),
+                        part.mesh.lightmap_uvs.is_some(),
+                        &scene.materials[material as usize],
+                    ),
                 )
             }));
             // The part's meshes, made once for every group that needs one: plain, with the mask coordinates.
@@ -510,15 +661,29 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                     water_groups.entry(material_id).or_default().extend(placed);
                     continue;
                 }
-                let mesh = match plain {
-                    Some(m) => m,
-                    None => {
-                        let m = renderer
-                            .create_mesh(&part.mesh)
-                            .map_err(|e| e.to_string())?;
-                        report.meshes += 1;
-                        *plain.insert(m)
-                    }
+                // T04-072: a shade texture on another UV map is read on the part's second coordinates.
+                let second = reads_second_uvs(material, part.mask_uvs.is_some());
+                let mesh = match (second, &part.mask_uvs) {
+                    (true, Some(uvs)) => match masked {
+                        Some(m) => m,
+                        None => {
+                            let m = renderer
+                                .create_layered_mesh(&part.mesh, uvs)
+                                .map_err(|e| e.to_string())?;
+                            report.meshes += 1;
+                            *masked.insert(m)
+                        }
+                    },
+                    _ => match plain {
+                        Some(m) => m,
+                        None => {
+                            let m = renderer
+                                .create_mesh(&part.mesh)
+                                .map_err(|e| e.to_string())?;
+                            report.meshes += 1;
+                            *plain.insert(m)
+                        }
+                    },
                 };
                 report.instances += count;
                 batches.push(WorldBatch {
@@ -528,7 +693,8 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
                     alpha_cutoff: alpha_cutoff(material),
                     instances: placed.iter().map(|s| s.0).collect(),
                     lightmap,
-                    shade: shade_look(material, |t| textures.get(t as usize).copied()),
+                    shade: shade_look(material, second, |t| textures.get(t as usize).copied()),
+                    passes: pass_looks(material, second, |t| textures.get(t as usize).copied()),
                 });
                 batch_tags.push(placed.iter().map(|s| s.1).collect());
             }
@@ -751,16 +917,16 @@ fn prepare_attachments(
             {
                 for part in &held.parts {
                     let material = &scene.materials[part.material as usize];
-                    let mesh = renderer
-                        .create_mesh(&part.mesh)
-                        .map_err(|e| e.to_string())?;
+                    let (mesh, second) =
+                        create_part_mesh(renderer, part, material).map_err(|e| e.to_string())?;
                     report.meshes += 1;
                     parts.push(AttachmentPart {
                         mesh,
                         texture: material.base_texture.map(|t| textures[t as usize]),
                         tint: material.base_color,
                         alpha_cutoff: alpha_cutoff(material),
-                        shade: shade_look(material, |t| textures.get(t as usize).copied()),
+                        shade: shade_look(material, second, |t| textures.get(t as usize).copied()),
+                        passes: pass_looks(material, second, |t| textures.get(t as usize).copied()),
                     });
                 }
             }
@@ -837,6 +1003,7 @@ fn set_world_with_attachments(
                 instances: vec![world],
                 lightmap: None,
                 shade: part.shade.clone(),
+                passes: part.passes.clone(),
             });
             posed += 1;
         }
@@ -918,7 +1085,8 @@ fn upload_skinned(
         let handles = model
             .parts
             .iter()
-            .map(|p| renderer.create_skinned_mesh(&p.mesh))
+            // T04-072: with the coordinates its shade textures on a second UV map are read at (the palms').
+            .map(|p| create_skinned_part_mesh(renderer, p))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("animated model {}: {e}", model.name))?;
         meshes.push(handles);
@@ -934,13 +1102,7 @@ fn upload_skinned(
             // T04-077: with the materials this placement's own values make.
             let material =
                 &scene.materials[scene.part_material(inst.materials, p, part.material) as usize];
-            // A part without lightmap UVs cannot use a lightmap: it is lit like a model without one.
-            let lightmap = part
-                .mesh
-                .lightmap_uvs
-                .is_some()
-                .then_some(lightmap)
-                .flatten();
+            let lightmap = part_lightmap(lightmap, part.mesh.lightmap_uvs.is_some(), material);
             draws.push(SkinnedDraw {
                 mesh: *mesh,
                 texture: material.base_texture.map(|t| textures[t as usize]),
@@ -950,7 +1112,12 @@ fn upload_skinned(
                 palette: palette.clone(),
                 bounds: bounds[m],
                 lightmap,
-                shade: shade_look(material, |t| textures.get(t as usize).copied()),
+                shade: shade_look(material, part.mask_uvs.is_some(), |t| {
+                    textures.get(t as usize).copied()
+                }),
+                passes: pass_looks(material, part.mask_uvs.is_some(), |t| {
+                    textures.get(t as usize).copied()
+                }),
             });
         }
     }
@@ -1485,6 +1652,19 @@ mod tests {
 
     /// The glass stand-in is see-through, not a cutout that drops it altogether.
     #[test]
+    fn a_material_that_renames_the_lightmap_away_is_drawn_without_it() {
+        let plain = MaterialData::FALLBACK;
+        let dropping = MaterialData {
+            drops_lightmap: true,
+            ..MaterialData::FALLBACK
+        };
+        assert_eq!(part_lightmap(Some(7), true, &plain), Some(7));
+        assert_eq!(part_lightmap(Some(7), false, &plain), None);
+        assert_eq!(part_lightmap(Some(7), true, &dropping), None);
+        assert_eq!(part_lightmap(None::<u32>, true, &plain), None);
+    }
+
+    #[test]
     fn a_faint_pane_is_dithered_and_other_blending_cut_out() {
         let pane = MaterialData {
             base_color: [0.75, 0.85, 0.9, 0.25],
@@ -1495,6 +1675,8 @@ mod tests {
             water: None,
             shade: None,
             refraction: None,
+            passes: Vec::new(),
+            drops_lightmap: false,
         };
         assert_eq!(alpha_cutoff(&pane), Some(-1.0));
         let textured = MaterialData {
@@ -1502,6 +1684,69 @@ mod tests {
             ..pane
         };
         assert_eq!(alpha_cutoff(&textured), Some(0.5));
+    }
+
+    /// T04-072: an alpha-blended shade surface is drawn blended (the renderer sorts it), keeping all its texels; a shade
+    /// texture on the part's second coordinates is kept only for a mesh made with them.
+    #[test]
+    fn shade_looks_blend_with_alpha_and_read_second_coordinates() {
+        use ss2_render_api::scene_data::{MaterialLayer, ShadeMaterial};
+        let layer = |texture: u32| MaterialLayer {
+            texture,
+            colour: [0.5; 4],
+            uv: [1.0, 1.0, 0.0, 0.0],
+        };
+        let material = MaterialData {
+            base_color: [1.0; 4],
+            base_texture: Some(0),
+            alpha: AlphaMode::Blend,
+            double_sided: true,
+            layered: None,
+            water: None,
+            shade: Some(ShadeMaterial {
+                colour: [0.5; 4],
+                full_bright: false,
+                blend: ParticleBlend::Alpha,
+                base_uv: ShadeMaterial::IDENTITY_UV,
+                shades: [Some(layer(1)), Some(layer(2)), None],
+                add: None,
+                second_uv: [true, false, false, false],
+                animation: None,
+            }),
+            refraction: None,
+            passes: Vec::new(),
+            drops_lightmap: false,
+        };
+        assert_eq!(alpha_cutoff(&material), None);
+        assert!(reads_second_uvs(&material, true));
+        assert!(!reads_second_uvs(&material, false));
+        // (Texture handles come from a renderer only: the layers' textures are not found here.)
+        let look = shade_look(&material, true, |_| None).unwrap();
+        assert_eq!(look.blend, ParticleBlend::Alpha, "drawn blended, sorted");
+        assert_eq!(look.second_uv, [true, false, false, false]);
+        let look = shade_look(&material, false, |_| None).unwrap();
+        assert_eq!(
+            look.second_uv, [false; 4],
+            "a mesh without second coordinates"
+        );
+        // T04-084: a material whose shade pass alone reads the second coordinates still has its mesh made with them.
+        use ss2_render_api::scene_data::{MaterialPass, PassProgram};
+        let mut pass_only = material.clone();
+        let mut shade = pass_only.shade.take().unwrap();
+        pass_only.shade = Some(ShadeMaterial {
+            second_uv: [false; 4],
+            ..shade.clone()
+        });
+        assert!(!reads_second_uvs(&pass_only, true));
+        shade.blend = ParticleBlend::Multiply;
+        pass_only.passes.push(MaterialPass {
+            texture: Some(0),
+            alpha: AlphaMode::Opaque,
+            replaces_base: false,
+            program: PassProgram::Shade(shade),
+        });
+        assert!(reads_second_uvs(&pass_only, true));
+        assert!(!reads_second_uvs(&pass_only, false));
     }
 
     fn game() -> GameData {
@@ -1941,3 +2186,7 @@ mod tests {
 #[cfg(test)]
 #[path = "ride_frames_tests.rs"]
 mod ride_frames;
+
+#[cfg(test)]
+#[path = "third_person_frames_tests.rs"]
+mod third_person_frames;

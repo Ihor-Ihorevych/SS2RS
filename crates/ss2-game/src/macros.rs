@@ -24,7 +24,7 @@
 //! * **Conditions** (`On (…)` handlers and condition `Wait`s) are small state machines fed two
 //!   kinds of input: a delivered named event (`GameEvent::Named` from `crate::triggers`, matched
 //!   by event name and by the object the event is on) and a per-tick poll. `every (c)` makes a
-//!   handler repeat; a handler without it fires once (help text, **low** confidence:
+//!   handler repeat until the run of its function ends; a handler without it fires once (help text, **low** confidence:
 //!   `wld-macro.md` lists the handler semantics as open). `n times (c)` fires on the n-th firing
 //!   of `c`, `(a) and then (b)` on `b` after `a`, `event all(…)` once every listed event has been
 //!   seen; comparisons and `True` are level conditions, true on whatever input sees them true.
@@ -37,7 +37,7 @@
 //! Sim-safe: ordered maps only, no clock of its own (the caller passes `dt` and a fixed tick rate),
 //! so the same calls always give the same host calls in the same order.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ss2_sim::wld_macro::{
@@ -284,6 +284,8 @@ struct HandlerSlot {
     instance: usize,
     function: usize,
     handler: usize,
+    /// The thread of the function run that armed it.
+    owner: u32,
     /// The condition with a top-level `every` stripped.
     condition: BoolExpr,
     repeat: bool,
@@ -304,10 +306,13 @@ struct Instance {
     /// to an entity that is not a macro entity ([`MacroRuntime::instance_on`]), not a level's
     /// own macro entity.
     borrowed: bool,
+    /// The variables its own statements have assigned: a borrowed instance takes every other
+    /// one from the instance that calls on it ([`MacroRuntime::instance_on`]).
+    own: BTreeSet<String>,
 }
 
 /// The macro interpreter of one level (module docs).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct MacroRuntime {
     tick_hz: u32,
     tick: u64,
@@ -429,6 +434,7 @@ impl MacroRuntime {
             vars,
             auto_start,
             borrowed: false,
+            own: BTreeSet::new(),
         });
     }
 
@@ -442,8 +448,10 @@ impl MacroRuntime {
     /// An instance that runs `source`'s program with `This` = `entity` (`Run Spawnee.Behaviour`
     /// on a puppet, `StartFunction("Main", Spawnee)`): the functions of a program are written
     /// for an object of their class (`Macro Name Class`), and the object they run on need not be
-    /// a macro entity. Made once per (entity, program) and reused; it starts with a copy of
-    /// `source`'s variables.
+    /// a macro entity. Made once per (entity, program) and reused. At every call it takes
+    /// `source`'s variables as they are then, but for the ones it assigns itself: the flower
+    /// `2_6_bossarena` runs `FlowerHealthControl` on reads which flower the caller chose, and
+    /// each flower counts its own health.
     fn instance_on(&mut self, source: usize, entity: EntityId) -> usize {
         let program = Arc::clone(&self.instances[source].program);
         if let Some(i) = self
@@ -451,14 +459,30 @@ impl MacroRuntime {
             .iter()
             .position(|i| i.borrowed && i.entity == entity && Arc::ptr_eq(&i.program, &program))
         {
+            if i != source {
+                let theirs: Vec<_> = self.instances[source]
+                    .vars
+                    .iter()
+                    .filter(|(name, _)| !self.instances[i].own.contains(*name))
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect();
+                self.instances[i].vars.extend(theirs);
+            }
             return i;
         }
         let mut copy = self.instances[source].clone();
         copy.entity = entity;
         copy.auto_start = false;
         copy.borrowed = true;
+        copy.own = BTreeSet::new();
         self.instances.push(copy);
         self.instances.len() - 1
+    }
+
+    fn assign(&mut self, instance: usize, var: String, value: MacroValue) {
+        let instance = &mut self.instances[instance];
+        instance.own.insert(var.clone());
+        instance.vars.insert(var, value);
     }
 
     /// How many instances were added.
@@ -601,6 +625,7 @@ impl MacroRuntime {
             self.count("Run (thread limit)".to_string());
             return None;
         }
+        let owner = self.next_thread;
         for (h, handler) in program.functions[f].handlers.iter().enumerate() {
             let (condition, repeat) = match &handler.condition {
                 BoolExpr::Every(inner) => ((**inner).clone(), true),
@@ -611,6 +636,7 @@ impl MacroRuntime {
                 instance: index,
                 function: f,
                 handler: h,
+                owner,
                 condition,
                 repeat,
                 arm,
@@ -899,7 +925,7 @@ impl MacroRuntime {
             }
             ObjExpr::Assign { var, value } => {
                 let v = self.eval(value, instance, host);
-                self.instances[instance].vars.insert(var.clone(), v.clone());
+                self.assign(instance, var.clone(), v.clone());
                 v
             }
             ObjExpr::Arith { op, left, right } => {
@@ -972,6 +998,9 @@ impl MacroRuntime {
     fn finish(&mut self, id: u32) {
         self.threads.remove(&id);
         self.queue.clear(key(id));
+        // A repeating handler lives as long as the run of its function: the flower's
+        // `FlowerHealthControl` of `2_6_bossarena` must not go on ending later recharges.
+        self.handlers.retain(|h| !(h.repeat && h.owner == id));
         self.latents.retain(|_, w| *w != Waiter::Thread(id));
         let joiners: Vec<u32> = self
             .threads
@@ -1056,8 +1085,10 @@ impl MacroRuntime {
                     BoolExpr::True => {}
                     BoolExpr::Time(e) => {
                         let secs = self.eval(e, instance, host).number().unwrap_or(0.0) as f32;
+                        // A wait always yields: a loop of `Wait 0` (the length of an animation
+                        // of a dead puppet) must not hang the game.
                         let due = due_tick_after(self.tick, secs, self.tick_hz);
-                        self.queue.set(key(id), due, 0);
+                        self.queue.set(key(id), due.max(self.tick + 1), 0);
                         return;
                     }
                     BoolExpr::False => {
@@ -1077,7 +1108,7 @@ impl MacroRuntime {
                 },
                 MacroStatement::Assign { var, value } => {
                     let v = self.eval(value, instance, host);
-                    self.instances[instance].vars.insert(var.clone(), v);
+                    self.assign(instance, var.clone(), v);
                 }
                 MacroStatement::SendEvent { object, event } => {
                     let target = self.eval(object, instance, host);

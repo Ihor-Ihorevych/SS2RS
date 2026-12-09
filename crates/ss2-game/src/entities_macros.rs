@@ -168,27 +168,24 @@ impl WorldHost<'_> {
     }
 
     /// `PlayAnim`/`PlayAnimLoop`/`PlayAnimWait`/`Start`/`Stop` (T07-012, section 8) on every one
-    /// of `targets` (all already checked to be spawned movers). `PlayAnim`/`PlayAnimLoop`/`Start`
-    /// take `GameplayWorld::mover_anim_len`'s own real length once T07-057 has resolved one
-    /// (`ss2_format_ans::Animation::span_seconds`), else the placeholder
-    /// [`crate::mechanisms::DEFAULT_MOVER_ANIM_LEN`] still (module docs: a mover whose own
-    /// envelope never resolved, or no `spawn_level` call at all); `PlayAnimWait`'s own
-    /// script-suspending wait is not implemented (module docs) — it plays the animation like a
-    /// plain `PlayAnim` and returns at once.
-    fn mover_action(&mut self, targets: &[EntityId], name: &str) -> ActionOutcome {
+    /// of `targets` (all already checked to be spawned movers), the clip named by the first
+    /// argument (T07-060, `GameplayWorld::mover_play_named`). The level-flow route
+    /// (`GameplayWorld::level_flow_action`, tried first) takes these commands with their latent
+    /// wait; this one only plays.
+    fn mover_action(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+        args: &[MacroValue],
+    ) -> ActionOutcome {
         if !MOVER_COMMANDS.contains(&name) {
             return ActionOutcome::Unsupported;
         }
+        let clip = args.first().and_then(MacroValue::as_str);
         for &t in targets {
             match name {
-                "PlayAnim" | "PlayAnimWait" => {
-                    let len = self.world.mover_anim_len(t);
-                    self.world.mover_play(t, len);
-                }
-                "PlayAnimLoop" | "Start" => {
-                    let len = self.world.mover_anim_len(t);
-                    self.world.mover_play_loop(t, len);
-                }
+                "PlayAnim" | "PlayAnimWait" => self.world.mover_play_named(t, clip, false),
+                "PlayAnimLoop" | "Start" => self.world.mover_play_named(t, clip, true),
                 "Stop" => self.world.mover_stop(t),
                 _ => unreachable!("checked by MOVER_COMMANDS above"),
             }
@@ -306,7 +303,7 @@ impl MacroHost for WorldHost<'_> {
             return self.door_action(&targets, name);
         }
         if targets.iter().all(|&t| self.world.movers.contains_key(&t)) {
-            return self.mover_action(&targets, name);
+            return self.mover_action(&targets, name, args);
         }
         if targets
             .iter()

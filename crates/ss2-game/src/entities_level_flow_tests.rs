@@ -604,3 +604,242 @@ fn particle_effect_entities_name_their_file_and_stretch() {
         }
     );
 }
+
+// ---- which clip a mover plays (T07-060) -------------------------------------------------------
+
+/// A mover clip named `name` moving the `AnimatedMover` bone from the origin to `to` over
+/// `frames` frames at `fps`.
+fn mover_clip(name: &str, to: [f32; 3], frames: i32, fps: f32) -> ss2_format_ans::Animation {
+    use ss2_format_ans::{Animation, Key, RotationTrack, TranslationTrack};
+    Animation {
+        name: name.into(),
+        first_frame: 0,
+        last_frame: frames,
+        seconds_per_frame: 1.0 / fps,
+        fps,
+        translations: vec![TranslationTrack {
+            target: "AnimatedMover".into(),
+            target_id: 1,
+            inverse_bone_length: 0.0,
+            keys: vec![
+                ss2_format_ans::Key {
+                    frame: 0,
+                    value: [0.0; 3],
+                },
+                Key {
+                    frame: frames,
+                    value: to,
+                },
+            ],
+        }],
+        rotations: vec![RotationTrack {
+            target: "AnimatedMover".into(),
+            target_id: 1,
+            keys: vec![Key {
+                frame: 0,
+                value: [0.0, 0.0, 0.0, 1.0],
+            }],
+        }],
+        scalars: Vec::new(),
+        events: Vec::new(),
+    }
+}
+
+fn str_arg(s: &str) -> MacroValue {
+    MacroValue::Str(s.into())
+}
+
+fn action_with(var: &str, name: &str, clip: &str) -> MacroStatement {
+    MacroStatement::Action {
+        object: ObjExpr::Var(var.into()),
+        name: name.into(),
+        args: vec![ss2_sim::wld_macro::MacroVariant::Str(clip.into())],
+        is_async: false,
+    }
+}
+
+/// A mover with a `Down` and an `Up` clip, both 1 s at 30 fps.
+fn two_clip_mover() -> (GameplayWorld, EntityId) {
+    let (mut world, ids) = spawn(&[mover(1)]);
+    world.set_mover_clips(
+        ids[0],
+        vec![
+            mover_clip("Down", [0.0, -4.0, 0.0], 30, 30.0),
+            mover_clip("Up", [0.0, 4.0, 0.0], 30, 30.0),
+        ],
+    );
+    (world, ids[0])
+}
+
+#[test]
+fn play_anim_plays_the_clip_the_script_names() {
+    let (mut world, m) = two_clip_mover();
+    act(&mut world, m, "PlayAnim", &[str_arg("Up")]);
+    assert_eq!(world.mover_clip(m).map(|a| a.name.as_str()), Some("Up"));
+    world.think_mechanisms(0.5);
+    let y = world.mover_position(m).unwrap().y;
+    assert!((y - 2.0).abs() < 1e-3, "half way up, got {y}");
+    // The second clip, not the set's first: down from the start of `Down`.
+    act(&mut world, m, "PlayAnim", &[str_arg("down")]);
+    assert_eq!(world.mover_clip(m).map(|a| a.name.as_str()), Some("Down"));
+    world.think_mechanisms(2.0);
+    let y = world.mover_position(m).unwrap().y;
+    assert!((y + 4.0).abs() < 1e-3, "held at the bottom, got {y}");
+}
+
+/// No id: the mover's `ep_idAnimation` (`AnimatedMover`, which names no clip) — nothing plays,
+/// the mover stays at its default placement, and `PlayAnimWait` of a missing clip waits 0 s.
+#[test]
+fn an_id_the_mover_does_not_have_plays_nothing() {
+    let (mut world, m) = two_clip_mover();
+    let start = world.mover_position(m).unwrap();
+    act(&mut world, m, "PlayAnimLoop", &[]);
+    assert!(world.mover_clip(m).is_none());
+    world.think_mechanisms(0.5);
+    assert_eq!(world.mover_position(m).unwrap(), start);
+    run_script(
+        &mut world,
+        m,
+        vec![action_with("m", "PlayAnimWait", "Sideways"), done()],
+    );
+    ticks(&mut world, 3);
+    assert_eq!(done_count(&world), 1, "a missing clip's wait is 0");
+}
+
+/// `PlayAnimWait(id)` waits `(last - first + 1) / fps` of the clip it names: `Up` here is
+/// 0..30 at 30 fps, 31/30 s, while the set's first clip is 0..300.
+#[test]
+fn play_anim_wait_waits_for_the_named_clip() {
+    let (mut world, ids) = spawn(&[mover(1)]);
+    let m = ids[0];
+    world.set_mover_clips(
+        m,
+        vec![
+            mover_clip("Long", [0.0, -4.0, 0.0], 300, 30.0),
+            mover_clip("Up", [0.0, 4.0, 0.0], 30, 30.0),
+        ],
+    );
+    run_script(
+        &mut world,
+        m,
+        vec![action_with("m", "PlayAnimWait", "Up"), done()],
+    );
+    ticks(&mut world, 60);
+    assert_eq!(done_count(&world), 0, "still waiting 1 s in");
+    ticks(&mut world, 6);
+    assert_eq!(done_count(&world), 1, "resumed after 31/30 s");
+}
+
+/// `OnTrigger` resumes the current clip, which after boot is none; the clip's own clock ran on
+/// while the mover was stopped (T09-164), so the mover jumps to where the clip is now.
+#[test]
+fn a_trigger_resumes_the_current_clip_and_none_after_boot() {
+    let (mut world, m) = two_clip_mover();
+    let start = world.mover_position(m).unwrap();
+    world.mover_on_trigger(m);
+    world.think_mechanisms(0.5);
+    assert_eq!(world.mover_position(m).unwrap(), start, "no clip yet");
+    // `Up` looping: 0..30 at 30 fps, a pass of 31/30 s.
+    act(&mut world, m, "PlayAnimLoop", &[str_arg("Up")]);
+    world.think_mechanisms(0.5);
+    act(&mut world, m, "Stop", &[]);
+    world.think_mechanisms(0.25);
+    let y = world.mover_position(m).unwrap().y;
+    assert!((y - 2.0).abs() < 1e-3, "held where it stopped, got {y}");
+    world.mover_on_trigger(m);
+    world.think_mechanisms(0.0);
+    let y = world.mover_position(m).unwrap().y;
+    assert!((y - 3.0).abs() < 1e-3, "0.75 s into `Up`, got {y}");
+}
+
+// ---- events of mover clips (T09-164) ---------------------------------------------------------
+
+/// A `CSamMacroEvent` named `name` at `frame`.
+fn macro_event(name: &str, frame: f32) -> ss2_format_ans::AnimEvent {
+    ss2_format_ans::AnimEvent {
+        class: "CSamMacroEvent".into(),
+        frame,
+        flags: 0,
+        only_in_first_loop: false,
+        params: vec![ss2_format_ans::EventParam {
+            owner: "CSamMacroEvent".into(),
+            name: "sme_idEvent".into(),
+            value: ss2_format_ans::EventValue::Name(name.into()),
+        }],
+    }
+}
+
+fn raised(world: &GameplayWorld, name: &str) -> usize {
+    world.named_event_counts().get(name).copied().unwrap_or(0)
+}
+
+/// Mirrors `1_6`'s fuze: frames 0..4 at 3 fps, `Fuze_End` on frame 3 (1 s in). A script that
+/// plays the clip and waits for the event goes on once the clip reaches it, not before.
+#[test]
+fn a_clip_s_macro_event_is_raised_on_the_mover_and_wakes_the_waiting_script() {
+    let (mut world, ids) = spawn(&[mover(1)]);
+    let m = ids[0];
+    let mut fuze = mover_clip("Fuze", [0.0, 1.0, 0.0], 4, 3.0);
+    fuze.events.push(macro_event("Fuze_End", 3.0));
+    world.set_mover_clips(m, vec![fuze]);
+    run_script(
+        &mut world,
+        m,
+        vec![
+            action_with("m", "PlayAnim", "Fuze"),
+            MacroStatement::Wait(BoolExpr::Event {
+                kind: ss2_sim::wld_macro::EventKind::Single,
+                events: vec![(ObjExpr::Var("m".into()), "Fuze_End".into())],
+            }),
+            done(),
+        ],
+    );
+    let step = |w: &mut GameplayWorld, n: usize| {
+        for _ in 0..n {
+            w.think_triggers(1.0 / 60.0, Vec3::new(1.0e6, 1.0e6, 1.0e6));
+            w.think_mechanisms(1.0 / 60.0);
+        }
+    };
+    step(&mut world, 50);
+    assert_eq!(raised(&world, "Fuze_End"), 0, "not before 1 s");
+    assert_eq!(done_count(&world), 0);
+    step(&mut world, 20);
+    assert_eq!(raised(&world, "Fuze_End"), 1, "raised once, at 1 s");
+    assert_eq!(done_count(&world), 1, "the waiting script went on");
+    step(&mut world, 120);
+    assert_eq!(
+        raised(&world, "Fuze_End"),
+        1,
+        "a one-shot clip raises it once"
+    );
+}
+
+/// Mirrors `2_4`'s `Lift_Lowered` (frames 0..1 at 0.5 fps, the event on the last frame): an
+/// event on the last frame fires as a one-shot clip reaches its end, and a stopped mover raises
+/// nothing until it moves again.
+#[test]
+fn an_event_on_the_last_frame_fires_at_the_end_and_a_stopped_mover_raises_nothing() {
+    let (mut world, ids) = spawn(&[mover(1)]);
+    let m = ids[0];
+    let mut lift = mover_clip("Default", [0.0, -1.0, 0.0], 1, 0.5);
+    lift.events.push(macro_event("Lift_Lowered", 1.0));
+    world.set_mover_clips(m, vec![lift]);
+    let step = |w: &mut GameplayWorld, seconds: f32| {
+        for _ in 0..(seconds * 30.0).round() as usize {
+            w.think_mechanisms(1.0 / 30.0);
+            w.think_triggers(1.0 / 30.0, Vec3::new(1.0e6, 1.0e6, 1.0e6));
+        }
+    };
+    act(&mut world, m, "PlayAnim", &[str_arg("Default")]);
+    step(&mut world, 1.0);
+    act(&mut world, m, "Stop", &[]);
+    step(&mut world, 3.0);
+    assert_eq!(raised(&world, "Lift_Lowered"), 0, "stopped half way");
+    world.mover_on_trigger(m);
+    step(&mut world, 0.1);
+    assert_eq!(
+        raised(&world, "Lift_Lowered"),
+        1,
+        "resumed past its end: the event it passed fires"
+    );
+}

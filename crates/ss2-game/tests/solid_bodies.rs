@@ -109,7 +109,7 @@ fn those_that_fight_hand_to_hand_still_reach_a_solid_player() {
         );
         assert!(!solid.is_empty(), "{name} is not solid");
         // A rhino's charge has neither a kick animation nor a blast: it hurts by running into
-        // its foe, which is not ported for any walking puppet.
+        // its foe (the contact kick of `entities_air`, T09-207), not by an attack.
         if attacks == 0 && name != "Rhino" {
             missed.push(name);
         }

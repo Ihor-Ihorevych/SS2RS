@@ -67,6 +67,6 @@ mod tests {
             let gap = w[1].y - (w[0].y + w[0].h);
             assert!((gap - 16.0).abs() < 1e-3, "gap {gap}");
         }
-        assert_eq!(r[5].h, 36.0, "spacer height");
+        assert_eq!(r[7].h, 36.0, "spacer height");
     }
 }

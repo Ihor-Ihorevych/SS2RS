@@ -1,5 +1,6 @@
 use ss2_core::math::{Quat, Vec3};
 use ss2_physics::query::QueryWorld;
+use ss2_physics::spatial::TriMesh;
 use ss2_sim::{EntityId, Record, RecordValue, Transform};
 
 use super::*;
@@ -197,4 +198,160 @@ fn a_motor_command_this_engine_cannot_carry_out_stays_unsupported() {
         "no angular axes"
     );
     assert_eq!(world.motor_action(&[ids[0]], "SetForceY", &[]), None);
+}
+
+/// The big banana of `1_2` (T09-216): 187 kg, over the carry limit, is still taken; carried
+/// into a custom detector it is seen there.
+#[test]
+fn a_prop_over_the_carry_limit_is_taken_and_a_detector_sees_it_in_the_hands() {
+    const BANANA: &str = "Models/Banana.mdl";
+    let mut world = GameplayWorld::new();
+    world.set_gravity(Vec3::new(0.0, -30.0, 0.0));
+    let report = world.spawn_records(&[prop(1, [0.0, 0.0, 0.0], BANANA)]);
+    let banana = report.entities[0].1.unwrap();
+    world.prop_mechanisms.insert(
+        (BANANA.into(), DEFAULT_MECHANISM.into()),
+        Ok(mechanism(Vec3::new(1.0, 0.3, 0.3), 187.5, None)),
+    );
+    let mut p = world.props.remove(&banana).unwrap();
+    world.fit_prop(&mut p);
+    world.props.insert(banana, p);
+    assert!(world.prop(banana).unwrap().mass > 100.0);
+
+    let eye = Vec3::new(0.0, 2.0, 0.0);
+    let (_, aimed) = world.takeable_prop(eye, Vec3::NEG_Y, 4.0).unwrap();
+    assert_eq!(aimed, banana);
+    assert!(world.take_prop(banana));
+
+    // The detector is 10 m off; the grip carries it there at its slowest, 10 m/s.
+    let detector = EntityId::from_u64(900);
+    let mut area = crate::triggers::TriggerArea::new(Vec3::new(10.0, 1.0, 0.0), 1.0);
+    area.custom = true;
+    world.triggers.add_area(detector, area);
+    world.triggers.register_custom(detector, banana);
+    world.props_touch_detectors();
+    assert!(!world.triggers.area(detector).unwrap().registered.is_empty());
+    let physics = QueryWorld::default();
+    let there = Vec3::new(10.0, 1.0, 0.0);
+    for _ in 0..(60 * 3) {
+        world.carry_prop(&physics, there, Vec3::Y, 0.0, 1.0 / 60.0);
+        world.props_touch_detectors();
+    }
+    assert!(
+        world.triggers.area(detector).unwrap().registered.is_empty(),
+        "seen in the hands, at {}",
+        world.prop(banana).unwrap().position
+    );
+}
+
+// --- T07-064: props in water ------------------------------------------------------------------------
+
+/// The test world with a floor at y = -3 and a lake over it up to y = 1 (density 1000), and the
+/// stone `ids[2]` (a 33 kg box) thrown from 3.5 m up with `mass` kilograms.
+fn lake(mass: f32) -> (GameplayWorld, QueryWorld, EntityId) {
+    let (mut world, ids) = world();
+    let stone = ids[2];
+    let floor = TriMesh::new(
+        &[
+            Vec3::new(-100.0, -3.0, -100.0),
+            Vec3::new(100.0, -3.0, -100.0),
+            Vec3::new(100.0, -3.0, 100.0),
+            Vec3::new(-100.0, -3.0, 100.0),
+        ],
+        &[0, 2, 1, 0, 3, 2],
+    )
+    .unwrap();
+    let mut physics = QueryWorld::new();
+    physics
+        .set_static(floor, vec![Default::default(); 2])
+        .unwrap();
+    world.insert_fluid(
+        EntityId::new(9_000, 0),
+        Fluid {
+            min: Vec3::new(-100.0, -3.0, -100.0),
+            max: Vec3::new(100.0, 1.0, 100.0),
+            density: 1000.0,
+        },
+    );
+    world.props.get_mut(&stone).unwrap().mass = mass;
+    assert!(world.take_prop(stone));
+    world.props.get_mut(&stone).unwrap().shift(Vec3::Y * 3.5);
+    assert!(world.release_prop(Vec3::ZERO));
+    (world, physics, stone)
+}
+
+/// Run `seconds` and collect the splashes.
+fn splashes_in(
+    world: &mut GameplayWorld,
+    physics: &mut QueryWorld,
+    seconds: f32,
+) -> Vec<PropSplash> {
+    let mut all = Vec::new();
+    for _ in 0..(seconds * 60.0) as u32 {
+        physics.set_dynamic(world.colliders());
+        all.extend(world.step_props(physics, 1.0 / 60.0));
+    }
+    all
+}
+
+#[test]
+fn a_light_prop_thrown_into_a_lake_splashes_once_and_floats() {
+    let (mut world, mut physics, stone) = lake(33.3);
+    let splashes = splashes_in(&mut world, &mut physics, 4.0);
+    assert_eq!(splashes.len(), 1, "one entry, one splash: {splashes:?}");
+    let splash = splashes[0];
+    // At the surface, over the prop, a little bigger than the effect's own size.
+    assert!((splash.point.y - 1.0).abs() < 0.3, "{}", splash.point);
+    assert!((splash.point.x - 20.0).abs() < 0.1);
+    assert!(splash.stretch > 1.0 && splash.stretch < 1.2);
+    assert!(splash.ratio > 0.0 && splash.ratio < 1.0);
+    // It floats with a little of it under: a box 0.3 m tall of a fifth of the water's density.
+    let y = world.prop(stone).unwrap().position.y;
+    assert!((y - 1.1).abs() < 0.15, "floats at {y}");
+}
+
+#[test]
+fn a_heavy_prop_thrown_into_a_lake_sinks_to_the_bed() {
+    let (mut world, mut physics, stone) = lake(3_000.0);
+    let splashes = splashes_in(&mut world, &mut physics, 5.0);
+    assert_eq!(splashes.len(), 1);
+    let y = world.prop(stone).unwrap().position.y;
+    assert!(y < -2.5, "on the bed at {y}");
+}
+
+#[test]
+fn a_prop_dropped_over_dry_ground_makes_no_splash() {
+    let (mut world, ids) = world();
+    let mut physics = QueryWorld::new();
+    assert!(world.take_prop(ids[2]));
+    assert!(world.release_prop(Vec3::ZERO));
+    assert!(splashes_in(&mut world, &mut physics, 1.0).is_empty());
+}
+
+/// T09-221: what the player's throw does to a light crate, a stone and the banana of `1_2`, with
+/// the player's own limits (201 kg, 50 m/s): all three leave at 50 m/s with the throw wound up
+/// (before: 30, 9 and 1.6 m/s) and no drag takes it off on the way.
+#[test]
+fn a_wound_up_throw_sends_a_crate_a_stone_and_the_banana_off_at_fifty_metres_a_second() {
+    for mass in [4.0_f32, 33.3, 187.5] {
+        let (mut world, ids) = world();
+        let prop = ids[2];
+        world.props.get_mut(&prop).unwrap().mass = mass;
+        assert!(world.take_prop(prop));
+        world
+            .props
+            .get_mut(&prop)
+            .unwrap()
+            .shift(Vec3::new(-20.0, 1.7, 0.0));
+        let speed = crate::weights::throw_speed(mass, 1.0);
+        assert!((speed - 50.0).abs() < 1e-3, "{mass} kg: {speed}");
+        assert!(world.release_prop(Vec3::X * speed));
+        let physics = QueryWorld::default();
+        let start = world.prop(prop).unwrap().position;
+        for _ in 0..30 {
+            world.step_props(&physics, 1.0 / 60.0);
+        }
+        let flown = world.prop(prop).unwrap().position - start;
+        assert!((flown.x - 25.0).abs() < 0.1, "{mass} kg flew {flown}");
+    }
 }

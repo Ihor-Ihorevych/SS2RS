@@ -1,0 +1,466 @@
+//! Sam's own body, drawn while the view is behind him (T09-222, T09-223, `ss2_game::third_person`).
+//!
+//! A child of [`super`] so it can use its private model cache, draw builder and tool placement. The body's draws
+//! are added (hidden) to the renderer's skinned pool whenever the puppets' part of it is rebuilt ([`PlayerBody::add`]);
+//! every frame [`PlayerBody::update`] either places and poses them, by the clips
+//! [`ss2_game::third_person::BodyAnimation`] chooses, or hides them. The pose is three layers, each laid over the
+//! bones its clip has keys for (`crate::script_anim::lay_over`): the legs' clip, the scheme's upper-body override for
+//! the weapons held (`Body_2Hands_IdleFight` with two Colts), and the actions (a weapon's draw, by its weight). The
+//! weapons in his hands are the weapons' character tools (`PlayerWeapon_Colt_R.ctl` and the like), drawn on the
+//! model's attachment slot or bone the tool names, like a character's tools ([`PlayerBody::tool_batches`]), growing
+//! from nothing while they are drawn.
+//!
+//! **Muzzle flashes** (T09-223). A shot's flash events (the view model's `Fire` clip, `crate::muzzle`) flash, while
+//! the view is behind him, the slot of the same name of the weapon in that hand (the Colt's `Colt_TP.mdl` has a
+//! `Muzzle` slot with the `Flare02.mdl` flare, as its view model has): a copy of the slot's flare, turned by a random
+//! angle about its length, for one frame, as the original's flash event does to both models. They are drawn with
+//! the world's blended particles ([`PlayerBody::flash_glow`]). The particle effects of the shot stay on the view
+//! model, as in the original.
+
+use std::collections::BTreeMap;
+
+use ss2_core::math::Quat;
+use ss2_format_mdl::{AttachedModel, Model, SlotParent};
+use ss2_game::play::PlaySession;
+use ss2_game::third_person::{self, BodyAnimation, DrawnTool, PLAYER_MODEL, PLAYER_PARAMS};
+use ss2_render_api::particles::ParticleVertex;
+
+use super::*;
+use crate::muzzle::{Flare, flare_of};
+use crate::projectile_render::GlowRun;
+use crate::script_anim::lay_over;
+
+/// Where a hidden draw sits: far below any level, outside every view.
+fn hidden() -> Mat4 {
+    Mat4::from_translation(Vec3::new(0.0, -100_000.0, 0.0))
+}
+
+/// A slot of a weapon's third-person model that a shot flashes.
+struct FlashSlot {
+    /// The slot's name.
+    name: String,
+    /// Where it is in the model, the model at rest.
+    place: Mat4,
+    /// The stretch of what fills it.
+    scale: Vec3,
+    flare: Flare,
+}
+
+/// A flash due on the weapon of one hand.
+struct PendingFlash {
+    due: f32,
+    left: bool,
+    slot: String,
+}
+
+/// Sam's draws and his animation.
+#[derive(Default)]
+pub(crate) struct PlayerBody {
+    /// The first of his draws in the skinned pool and how many; `None` before [`Self::add`] or without a model.
+    slot: Option<(usize, usize)>,
+    shown: bool,
+    animation: Option<BodyAnimation>,
+    /// The animation was looked for (it is not looked for again when the model has none).
+    looked: bool,
+    /// The weapons the tools were read for (right hand, left hand) and whether the hands were busy.
+    tools_for: Option<(Option<u16>, Option<u16>, bool)>,
+    /// The `.ctl` paths of the tools in the right and the left hand.
+    hands: [Option<String>; 2],
+    /// Each tool's draw term and blend flag, by path.
+    draws: BTreeMap<String, DrawnTool>,
+    /// Where he stands and his pose this frame, for his tools.
+    transform: Mat4,
+    palette: Vec<Mat4>,
+    /// The animation clock at the last update.
+    clock: Option<f64>,
+    /// The flashing slots of each weapon model, by the tool's path (`None`: the model has none).
+    flash_slots: BTreeMap<String, Option<Vec<FlashSlot>>>,
+    pending: Vec<PendingFlash>,
+    /// The flares' textures by path, for one world generation.
+    textures: BTreeMap<String, Option<TextureHandle>>,
+    textures_for: Option<u64>,
+    rolls: u64,
+}
+
+/// The tool a weapon puts in one hand: its right-hand tool in the right, its left-hand tool in the left.
+fn hand_tool(vfs: &dyn Vfs, weapon: Option<u16>, left: bool) -> Option<String> {
+    let (right, left_tool) = third_person::weapon_tools(vfs, weapon?);
+    if left { left_tool } else { right }
+}
+
+/// The draw term and blend flag of the tool at `path` (none when it cannot be read).
+fn drawn_tool(vfs: &dyn Vfs, path: &str) -> DrawnTool {
+    let tool = VfsPath::new(path)
+        .ok()
+        .and_then(|p| vfs.read(&p).ok())
+        .and_then(|b| ss2_format_rsc::CharacterTool::from_bytes(&b).ok());
+    DrawnTool {
+        path: path.to_string(),
+        draw: tool
+            .as_ref()
+            .map(|t| t.draw.name.clone())
+            .unwrap_or_default(),
+        blend: tool.is_some_and(|t| t.draw.blend),
+    }
+}
+
+/// The slots of the tool's model at `ctl_path` that hold a flare, placed with the model at rest.
+fn read_flash_slots(vfs: &dyn Vfs, ctl_path: &str) -> Option<Vec<FlashSlot>> {
+    let bytes = vfs.read(&VfsPath::new(ctl_path).ok()?).ok()?;
+    let model_path = ss2_format_rsc::CharacterTool::from_bytes(&bytes)
+        .ok()?
+        .model?;
+    let path = VfsPath::new(&model_path).ok()?;
+    let model = Model::from_bytes(&vfs.read(&path).ok()?).ok()?;
+    let built = load_standalone_model(vfs, &path, &LoadOptions::default()).ok();
+    let skinned = built.as_ref().and_then(|b| b.skinned.as_ref());
+    let rest = skinned.map(|s| s.palette(usize::MAX, 0.0));
+    let slots: Vec<FlashSlot> = model
+        .children
+        .iter()
+        .filter_map(|child| {
+            let AttachedModel::External(flare) = &child.model else {
+                return None;
+            };
+            let flare = flare_of(vfs, flare).ok()?;
+            let offset = Mat4::from_rotation_translation(child.rotation, child.translation);
+            let place = match skinned {
+                Some(s) => {
+                    let names = (0..s.skeleton.bones().len())
+                        .map(|i| s.skeleton.bone_name(i).unwrap_or_default());
+                    match child.parent_among(names) {
+                        SlotParent::Origin => offset,
+                        SlotParent::Bone(bone) => {
+                            attachment_transform(Mat4::IDENTITY, rest.as_deref()?, bone, offset)?
+                        }
+                        SlotParent::Missing => return None,
+                    }
+                }
+                None if child.parent_bone == 0 => offset,
+                None => return None,
+            };
+            Some(FlashSlot {
+                name: child.name.clone(),
+                place,
+                scale: child.scale,
+                flare,
+            })
+        })
+        .collect();
+    (!slots.is_empty()).then_some(slots)
+}
+
+impl PlayerBody {
+    /// Add Sam's draws (hidden) to `draws`: call whenever the puppets' part of the skinned pool is rebuilt.
+    pub(crate) fn add(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        cache: &mut PuppetModelCache,
+        draws: &mut Vec<SkinnedDraw>,
+    ) {
+        self.shown = false;
+        self.slot = None;
+        if !cache.models.contains_key(PLAYER_MODEL) {
+            let model = load_and_upload(renderer, vfs, PLAYER_MODEL);
+            cache.models.insert(PLAYER_MODEL.to_string(), model);
+        }
+        let Some(Some(model)) = cache.models.get(PLAYER_MODEL) else {
+            return;
+        };
+        let first = draws.len();
+        let parts = push_draws(draws, model, hidden());
+        self.slot = Some((first, parts));
+    }
+
+    /// Follow the weapons in his hands (right, left) every frame, so that a weapon taken while the view is behind
+    /// him is drawn with its clip and the others are simply there.
+    fn follow_hands(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        cache: &mut PuppetModelCache,
+        (right, left): (Option<u16>, Option<u16>),
+        busy: bool,
+        behind: bool,
+    ) {
+        if self.tools_for == Some((right, left, busy)) {
+            return;
+        }
+        let first = self.tools_for.is_none();
+        self.tools_for = Some((right, left, busy));
+        self.hands = [hand_tool(vfs, right, false), hand_tool(vfs, left, true)];
+        let paths: Vec<String> = self.hands.iter().flatten().cloned().collect();
+        cache.load_tools(renderer, vfs, &paths);
+        // The weapons are put away while the hands carry a prop.
+        let held: Vec<DrawnTool> = if busy {
+            Vec::new()
+        } else {
+            paths
+                .iter()
+                .map(|p| {
+                    self.draws
+                        .entry(p.to_ascii_lowercase())
+                        .or_insert_with(|| drawn_tool(vfs, p))
+                        .clone()
+                })
+                .collect()
+        };
+        if let Some(a) = self.animation.as_mut() {
+            a.hold(&held, first || !behind);
+        }
+    }
+
+    /// Place and pose Sam for this frame, or hide him when the view is not behind him. `hands` are the weapons in
+    /// his right and left hands; `time` is the animation clock.
+    ///
+    /// # Errors
+    /// When the renderer refuses a matrix or a palette.
+    pub(crate) fn update(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        cache: &mut PuppetModelCache,
+        session: &PlaySession,
+        hands: (Option<u16>, Option<u16>),
+        time: f64,
+    ) -> Result<(), String> {
+        let dt = self.clock.map_or(0.0, |c| (time - c).max(0.0) as f32);
+        self.clock = Some(time);
+        let Some((first, parts)) = self.slot else {
+            return Ok(());
+        };
+        if !self.looked {
+            self.looked = true;
+            self.animation = BodyAnimation::load(vfs, PLAYER_MODEL, PLAYER_PARAMS);
+        }
+        let behind = session.renders_in_third_person();
+        self.follow_hands(renderer, vfs, cache, hands, session.hands_busy(), behind);
+        if !behind {
+            self.pending.clear();
+            if self.shown {
+                for i in 0..parts {
+                    renderer
+                        .set_skinned_transform(first + i, hidden())
+                        .map_err(|e| e.to_string())?;
+                }
+                self.shown = false;
+            }
+            return Ok(());
+        }
+        let Some(Some(model)) = cache.models.get(PLAYER_MODEL) else {
+            return Ok(());
+        };
+        let held: Vec<String> = if session.hands_busy() {
+            Vec::new()
+        } else {
+            self.hands
+                .iter()
+                .flatten()
+                .map(|t| third_person::tool_id(t))
+                .collect()
+        };
+        let skinned = &model.skinned;
+        let index = |name: &str| {
+            skinned
+                .animations
+                .iter()
+                .position(|a| a.name.eq_ignore_ascii_case(name))
+        };
+        let pose = self.animation.as_mut().and_then(|a| {
+            a.update(&session.body_motion(held), dt);
+            let (name, at) = a.clip()?;
+            let player = AnimationPlayer::once(index(name)? as u32, 0.0);
+            let mut pose = base_pose(skinned, &player, at);
+            if let Some((name, at)) = a.body_clip()
+                && let Some(i) = index(name)
+            {
+                lay_over(&mut pose, skinned, i, at, true, 1.0);
+            }
+            for (name, at, weight) in a.actions() {
+                if let Some(i) = index(name) {
+                    lay_over(&mut pose, skinned, i, at, false, weight);
+                }
+            }
+            Some(pose)
+        });
+        self.palette = match pose {
+            Some(pose) => skinned.skeleton.model_transforms(&pose).unwrap_or_default(),
+            None => skinned.palette_of(&skinned.default_player(), time as f32),
+        };
+        let (feet, yaw) = session.body_placement();
+        self.transform = Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), feet);
+        for i in 0..parts {
+            renderer
+                .set_skinned_transform(first + i, self.transform)
+                .map_err(|e| e.to_string())?;
+            renderer
+                .set_bone_palette(first + i, &self.palette)
+                .map_err(|e| e.to_string())?;
+        }
+        self.shown = true;
+        Ok(())
+    }
+
+    /// The clips the body plays (tests).
+    #[cfg(test)]
+    pub(crate) fn animation(&self) -> Option<&BodyAnimation> {
+        self.animation.as_ref()
+    }
+
+    /// Where the tool at `path` is in the world this frame, at the size it has grown to, and how it looks; `None`
+    /// while it shows nothing.
+    fn tool_world<'a>(
+        &self,
+        cache: &'a PuppetModelCache,
+        path: &str,
+    ) -> Option<(Mat4, &'a ToolLook)> {
+        let Some(Some(model)) = cache.models.get(PLAYER_MODEL) else {
+            return None;
+        };
+        let look = cache.tools.get(&path.to_ascii_lowercase())?.as_ref()?;
+        let size = self.animation.as_ref().map_or(1.0, |a| a.tool_size(path));
+        if size <= 0.0 {
+            return None;
+        }
+        let (bone, offset) = tool_place(&model.skinned, look)?;
+        let offset = offset * Mat4::from_scale(Vec3::splat(look.stretch * size)) * look.local;
+        let world = attachment_transform(self.transform, &self.palette, bone, offset)?;
+        Some((world, look))
+    }
+
+    /// The weapons in Sam's hands as world batches, posed as he was at the last [`Self::update`]; none while he is
+    /// not drawn or his hands carry something else.
+    pub(crate) fn tool_batches(
+        &self,
+        cache: &PuppetModelCache,
+        hands_busy: bool,
+    ) -> Vec<WorldBatch> {
+        let mut batches = Vec::new();
+        if !self.shown || hands_busy {
+            return batches;
+        }
+        for path in self.hands.iter().flatten() {
+            let Some((world, look)) = self.tool_world(cache, path) else {
+                continue;
+            };
+            for part in &look.parts {
+                batches.push(WorldBatch {
+                    mesh: part.mesh,
+                    texture: part.texture,
+                    tint: part.tint,
+                    alpha_cutoff: part.alpha_cutoff,
+                    instances: vec![world],
+                    lightmap: None,
+                    shade: part.shade.clone(),
+                    passes: part.passes.clone(),
+                });
+            }
+        }
+        batches
+    }
+
+    /// The weapon in the left hand (`left`) or the right fired at `time`: `flashes` are its view model's flash
+    /// events (seconds after the shot, slot name; `crate::muzzle::WeaponShots::flash_slots`). Ignored while he is
+    /// not drawn.
+    pub(crate) fn fired(&mut self, left: bool, flashes: Vec<(f32, String)>, time: f32) {
+        if !self.shown {
+            return;
+        }
+        self.pending
+            .extend(flashes.into_iter().map(|(delay, slot)| PendingFlash {
+                due: time + delay,
+                left,
+                slot,
+            }));
+    }
+
+    /// The flare's texture at `path` on the GPU, loaded the first time (drawn white when it cannot be).
+    fn texture(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        path: &str,
+    ) -> Option<TextureHandle> {
+        let generation = renderer.world_generation();
+        if self.textures_for != Some(generation) {
+            self.textures.clear();
+            self.textures_for = Some(generation);
+        }
+        *self
+            .textures
+            .entry(path.to_ascii_lowercase())
+            .or_insert_with(|| {
+                crate::particles_view::read_texture(vfs, path)
+                    .and_then(|data| renderer.create_texture(&data).map_err(|e| e.to_string()))
+                    .map_err(|e| {
+                        tracing::warn!(texture = %path, error = %e, "flare texture not loaded");
+                    })
+                    .ok()
+            })
+    }
+
+    /// The flashes due by `time` on the weapons in his hands (module docs, "Muzzle flashes"), as world-space blended
+    /// triangles for this frame only.
+    pub(crate) fn flash_glow(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        cache: &PuppetModelCache,
+        time: f32,
+    ) -> Vec<GlowRun> {
+        let (due, waiting): (Vec<PendingFlash>, Vec<PendingFlash>) =
+            std::mem::take(&mut self.pending)
+                .into_iter()
+                .partition(|p| p.due <= time);
+        self.pending = waiting;
+        let mut runs = Vec::new();
+        if !self.shown {
+            return runs;
+        }
+        for flash in due {
+            let Some(path) = self.hands[usize::from(flash.left)].clone() else {
+                continue;
+            };
+            let Some((world, _)) = self.tool_world(cache, &path) else {
+                continue;
+            };
+            let slots = self
+                .flash_slots
+                .entry(path.to_ascii_lowercase())
+                .or_insert_with(|| read_flash_slots(vfs, &path));
+            let Some(slot) = slots
+                .iter()
+                .flatten()
+                .find(|s| s.name.eq_ignore_ascii_case(&flash.slot))
+            else {
+                continue;
+            };
+            self.rolls += 1;
+            let roll = crate::muzzle::angle(self.rolls);
+            let place =
+                world * slot.place * Mat4::from_rotation_z(roll) * Mat4::from_scale(slot.scale);
+            let flare = &slot.flare;
+            let vertices = flare
+                .corners
+                .iter()
+                .map(|c| ParticleVertex {
+                    position: place.transform_point3(c.position).to_array(),
+                    uv: c.uv,
+                    color: flare.color,
+                })
+                .collect();
+            let (blend, texture) = (flare.blend, flare.texture.clone());
+            let texture = texture.and_then(|t| self.texture(renderer, vfs, &t));
+            runs.push(GlowRun {
+                texture,
+                blend,
+                vertices,
+            });
+        }
+        runs
+    }
+}
+
+#[path = "puppet_player_ride.rs"]
+mod ride;

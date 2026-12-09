@@ -40,10 +40,39 @@ the trigger and take turns, the right one first: the second starts 0.25 s (Colt)
 trigger keeps that phase (so the Uzis, 0.12 s each, fire in uneven pairs).
 
 **Combo weapons** (any weapon in each hand) are a session option of the original, off by default; here
-`ss2-app --combo-weapons`. With it, **Z** switches combo wielding on and off, holding **Left Alt** makes the number
+`ss2-app --combo-weapons` or the "Combo weapons" row of the Options menu (also `combo_weapons = true` in
+`settings.toml`; the row works at once, mid-level). With it, **Z** switches combo wielding on and off, holding **Left Alt** makes the number
 keys and the wheel choose the left hand's weapon (never the Serious Bomb), and while combo wielding is on the left
 mouse button fires the right hand and the right button the left. A second row of ammunition shows left of the first
-when the two weapons use different kinds.
+when the two weapons use different kinds. The weapon list leaves out the Serious Bomb's key while the left hand
+is being chosen. The saw's, the minigun's and the beam's sounds and the charge sound have sources for each hand. The
+combo weapons pickup is not made: no level places one (`docs/re/weapon-pickups.md` section 5).
+
+A projectile (rocket, grenade, plasma, zap, Klodovik, cannon, flame) leaves from the barrel of the weapon that fires
+it, so a left weapon's leaves from the left; if the barrel is behind a wall the projectile starts half a metre in
+front of the wall. Hitscan shots, the saw and the beam still start at the eye (a stand-in: the original starts them at
+the barrel too).
+
+## Choosing a weapon (T09-185, T09-186)
+
+- A number key `1` to `9` belongs to fixed weapons (two to a key: a second press toggles); next and previous walk the
+  strength order over the weapons that can fire (mouse wheel, `B` and `V`, or the shoulder buttons of a gamepad).
+  The keys `B`, `V` and the shoulder buttons act when they are **released**, as the original's do; the wheel at
+  once. "Toggle last weapon" goes back to the weapon chosen before the present one (if it can fire); it has no key
+  in the original and none here until you bind one.
+- **Rebinding.** `bindings.toml` next to `settings.toml` holds a table `[actions]`; an action it names replaces that
+  action's default bindings, an empty list unbinds it. The actions are `weapon_slot_1` to `weapon_slot_9`,
+  `next_weapon`, `previous_weapon` and `toggle_last_weapon`; a binding is `{ Key = "Q" }`, `{ Mouse = "Forward" }` or
+  `{ GamepadButton = "RightBumper" }` (the names of `ss2_platform_api::KeyCode`, `MouseButton`, `GamepadButton`).
+  There is no screen for it yet.
+- **The weapon list** comes up for two seconds at a change. The profile option "weapons list" picks its form:
+  **horizontal** (default; nine columns across the top) or **vertical** (one frame per owned weapon at the right
+  edge, the strongest at the bottom, the ammunition gauge at the frame's right). Here the option is
+  `vertical_weapons_list` of `settings.toml` (`--set vertical_weapons_list=on`) and a row of the Options menu.
+- **The radial weapon menu** (`WeaponRing`, `WeaponArrow`) is **not ported because the retail game never shows it**:
+  the original asks for it after next or previous is held for a quarter of a second, but the call that opens it is an
+  empty function, so a held key only waits for its release. The code that draws it and chooses with the movement keys
+  is in the game, unreachable.
 
 ## Own explosions hurt the player
 

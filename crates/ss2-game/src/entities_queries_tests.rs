@@ -7,6 +7,10 @@ use crate::macros::{ActionOutcome, MacroValue};
 use crate::projectile::{DamageHit, DamageType, TargetId};
 
 fn puppet_at(id: u32, position: [f32; 3], health: i64) -> Record {
+    aligned_puppet_at(id, position, health, 1)
+}
+
+fn aligned_puppet_at(id: u32, position: [f32; 3], health: i64, alignment: i64) -> Record {
     Record {
         placement: Some(Transform::from_translation(position)),
         ..Record::new(id, "SLeggedCharacterEntity")
@@ -17,7 +21,11 @@ fn puppet_at(id: u32, position: [f32; 3], health: i64) -> Record {
     .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(health))
     .member("SPuppetEntity", "en_slArmor", RecordValue::Int(0))
     .member("SPuppetEntity", "en_slArmorMax", RecordValue::Int(0))
-    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
+    .member(
+        "SPuppetEntity",
+        "en_baAlignment",
+        RecordValue::Int(alignment),
+    )
 }
 
 /// A puppet a spawner owns as its template (`SPuppetEntity.30` set): dormant, no runtime.
@@ -595,6 +603,65 @@ fn an_invulnerable_puppet_ignores_hits_except_an_instant_kill() {
     assert_eq!(world.script_health(p), Some(40));
     damage(&mut world, INSTAKILL_DAMAGE);
     assert!(world.script_health(p).unwrap() <= 0);
+}
+
+// ---- The side rule (T09-227) --------------------------------------------------------------------
+
+fn hit_by(world: &mut GameplayWorld, victim: EntityId, dealer: TargetId, amount: f32) {
+    let target = world.puppets[&victim].target_id;
+    for t in world.damage_targets_mut() {
+        if t.target_id() == target {
+            t.receive_damage(DamageHit {
+                dealer,
+                ..hit(amount)
+            });
+        }
+    }
+}
+
+#[test]
+fn a_character_that_is_not_evil_takes_hits_only_from_an_evil_dealer() {
+    let mut world = GameplayWorld::new();
+    let with =
+        |id: u32, alignment| aligned_puppet_at(id, [id as f32 * 10.0, 0.0, 0.0], 100, alignment);
+    // A good and a semi-neutral Simba, a neutral animal, an evil enemy.
+    let ids = spawn(
+        &mut world,
+        &[with(1, 0), with(2, 3), with(3, 2), with(4, 1)],
+    );
+    let [good, semi, neutral, evil] = [ids[0], ids[1], ids[2], ids[3]];
+    let player = crate::play::PLAYER_TARGET;
+    let evil_dealer = world.puppets[&evil].target_id;
+    // A character that is not evil is not an enemy's dealer either.
+    let neutral_dealer = world.puppets[&neutral].target_id;
+    for victim in [good, semi] {
+        hit_by(&mut world, victim, player, 30.0);
+        hit_by(&mut world, victim, neutral_dealer, 30.0);
+        assert_eq!(world.script_health(victim), Some(100), "the player's side");
+        hit_by(&mut world, victim, evil_dealer, 30.0);
+        assert_eq!(world.script_health(victim), Some(70), "an enemy's hit");
+        hit_by(&mut world, victim, crate::projectile::NO_DEALER, 10.0);
+        assert_eq!(world.script_health(victim), Some(60), "a script's damage");
+    }
+    hit_by(&mut world, neutral, player, 30.0);
+    assert_eq!(
+        world.script_health(neutral),
+        Some(70),
+        "a neutral takes anyone's"
+    );
+    hit_by(&mut world, evil, player, 30.0);
+    assert_eq!(world.script_health(evil), Some(70));
+    // The kill sentinel is not stopped by the rule.
+    hit_by(&mut world, semi, player, INSTAKILL_DAMAGE);
+    assert!(world.script_health(semi).unwrap() <= 0);
+}
+
+#[test]
+fn a_scripts_damage_hurts_a_simba() {
+    let mut world = GameplayWorld::new();
+    let simba = spawn(&mut world, &[aligned_puppet_at(1, [0.0; 3], 100, 3)])[0];
+    world.action_for_test(e(simba), "macInflictDamage", &[MacroValue::Int(25)]);
+    assert_eq!(world.script_health(simba), Some(75));
 }
 
 #[test]

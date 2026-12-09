@@ -6,7 +6,8 @@
 //! A player is a rider like any puppet, under [`super::player_entity_id`]; driving it is
 //! [`crate::play::PlaySession`]'s business. While a player sits in a ride the ride is neither a
 //! collider nor a damage target: what reaches the player reaches it
-//! ([`GameplayWorld::damage_ride`]).
+//! ([`GameplayWorld::damage_ride`]); and its own brain neither moves, turns nor shoots it
+//! (T09-220: [`GameplayWorld::think_ai`] leaves it to the player).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -57,6 +58,8 @@ pub(super) struct RideState {
     mounts: BTreeMap<u32, Vec<Mount>>,
     /// Puppets made since the last think that are placed with riders.
     waiting: Vec<(EntityId, u32, Box<Record>)>,
+    /// How fast the player drives each ride he sits in (T09-220).
+    motion: BTreeMap<EntityId, Vec3>,
 }
 
 impl RideState {
@@ -355,6 +358,7 @@ impl GameplayWorld {
 
     fn unseat(&mut self, rider: EntityId) -> Option<Seated> {
         let seated = self.rides.riders.remove(&rider)?;
+        self.rides.motion.remove(&seated.ride);
         self.rides.announced.remove(&seated.ride);
         if let Some(fixed) = self.rides.walked.remove(&rider)
             && let Some(puppet) = self.puppets.get_mut(&rider)
@@ -395,6 +399,46 @@ impl GameplayWorld {
         if position.is_finite() && self.model.set_world_transform(id, transform).is_ok() {
             puppet.position = position;
             puppet.model_transform = Mat4::from_rotation_translation(rotation, position);
+        }
+    }
+
+    /// The player drives `ride` at `velocity` this tick (its walk animation follows it).
+    pub fn set_ride_motion(&mut self, ride: EntityId, velocity: Vec3) {
+        if velocity.is_finite() {
+            self.rides.motion.insert(ride, velocity);
+        }
+    }
+
+    /// Whether `ride` moves now: driven by a player, at a walking pace or more; on its own, its
+    /// movement animation is not the standing one (T09-169: its riders' moving clip).
+    #[must_use]
+    pub fn ride_moving(&self, ride: EntityId) -> bool {
+        if self.ridden_by_player(ride) {
+            return self.rides.motion.get(&ride).is_some_and(|v| {
+                Vec3::new(v.x, 0.0, v.z).length() > crate::facing::MIN_WANTED_SPEED
+            });
+        }
+        self.puppets
+            .get(&ride)
+            .is_some_and(|p| p.locomotion.class() != crate::moving_anim::speed::IDLE)
+    }
+
+    /// How fast each ride with a player in it is driven.
+    pub(super) fn ride_motions(&self) -> BTreeMap<EntityId, Vec3> {
+        let ridden = self.player_ridden();
+        self.rides
+            .motion
+            .iter()
+            .filter(|(ride, _)| ridden.contains(ride))
+            .map(|(&ride, &v)| (ride, v))
+            .collect()
+    }
+
+    /// `ride` plays its shooting clip `clip` for `seconds` as the player fires its guns: its
+    /// barrels, flash and sound are those of the clip.
+    pub fn play_ride_clip(&mut self, ride: EntityId, clip: &str, seconds: f32) {
+        if self.puppets.contains_key(&ride) {
+            self.play_tool_clip(ride, clip, seconds);
         }
     }
 

@@ -16,11 +16,13 @@ fn profile(flags: u32) -> RideProfile {
             flags,
             at: Vec3::Y,
             enter: Some(Vec3::new(-2.0, 0.0, 0.0)),
+            ..Seat::default()
         }],
         kind: RideKind::Other,
         camera: RideCamera::named(""),
         camera_origin: 0.0,
         gun: None,
+        icon: None,
     }
 }
 

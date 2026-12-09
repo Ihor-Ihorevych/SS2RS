@@ -1,0 +1,258 @@
+//! Props that hits and the walking player move (roadmap T07-068, [`crate::prop_push`] has the
+//! rules): a free prop wakes as the [`FreeBody`] a thrown one is, so it slides, falls off what it
+//! stood on, and floats or sinks in water (T07-064).
+
+use ss2_core::math::Vec3;
+use ss2_physics::geometry::Aabb;
+use ss2_physics::query::ColliderId;
+use ss2_sim::EntityId;
+
+use super::GameplayWorld;
+use super::props_glue::PropRuntime;
+use crate::fluids;
+use crate::free_body::FreeBody;
+use crate::prop_hulls::{bounds_of, volume_of};
+use crate::prop_push::{self, Obstacle};
+
+/// The time over which a hit's impulse loads a joint, seconds (T09-229, **stand-in**): the
+/// original's break test (`docs/re/bouncer-motor-joint-rules.md` 5.3) compares the break force
+/// with a body's mass times a vector of the solver's step that is not established; the hit's
+/// impulse over one step of 60 per second is that force for a body the hit stops in one step.
+/// One bullet (250 kg m/s) loads a joint with 15,000: it takes the ball of `1_1_jungle` (10,000)
+/// off its palm, and gravity alone (its 50 kg weigh 490) does not.
+pub const JOINT_LOAD_STEP: f32 = 1.0 / 60.0;
+
+/// How far under the top of a box a prop's foot may be to lie on it, metres.
+const LIE_UNDER: f32 = 0.15;
+/// How far over it.
+const LIE_OVER: f32 = 0.3;
+
+impl GameplayWorld {
+    /// Whether `prop` is free to move as a body: it is there and not in the player's hands, has a
+    /// mass, and every hull of it is on its body, which no joint, hinge, brace or slider holds.
+    pub(super) fn prop_is_free(&self, prop: &PropRuntime) -> bool {
+        prop.present()
+            && !prop.carried
+            && prop.mass > 0.0
+            && prop.slider.is_none()
+            && prop.swing().is_none()
+            && prop.braces().is_none()
+            && !prop.hulls().is_empty()
+            && prop.hulls().iter().all(|h| h.body)
+            && !self.prop_joints.iter().any(|j| j.ties(prop.entity))
+    }
+
+    /// Take the joints `keep` refuses out of the level: each says `Broken` (its macro event,
+    /// `docs/re/bouncer-motor-joint-rules.md` section 5), and a prop one of them tied that is
+    /// free now falls (T09-229). Returns the props let go.
+    fn unlink_joints(
+        &mut self,
+        mut keep: impl FnMut(&super::props_glue::PropJoint) -> bool,
+    ) -> Vec<EntityId> {
+        let mut gone = Vec::new();
+        self.prop_joints.retain(|j| {
+            let stays = keep(j);
+            if !stays {
+                gone.push(*j);
+            }
+            stays
+        });
+        let mut freed = Vec::new();
+        for joint in gone {
+            if let Some(entity) = joint.entity {
+                self.raise_spawner_event("Broken", entity);
+            }
+            for id in [joint.a, joint.b].into_iter().flatten() {
+                if !freed.contains(&id) && self.props.get(&id).is_some_and(|p| self.prop_is_free(p))
+                {
+                    freed.push(id);
+                }
+            }
+        }
+        for &id in &freed {
+            if self.props.get(&id).is_some_and(|p| p.loose.is_none()) {
+                self.drop_prop(id, Vec3::ZERO);
+            }
+        }
+        freed
+    }
+
+    /// A hit gave prop `id` `impulse`: the joints tying it whose break force that load beats
+    /// ([`JOINT_LOAD_STEP`]) break.
+    fn break_joints_by(&mut self, id: EntityId, impulse: Vec3) {
+        let load = impulse.length() / JOINT_LOAD_STEP;
+        self.unlink_joints(|j| !(j.ties(id) && j.break_force > 0.0 && load > j.break_force));
+    }
+
+    /// The model of `host` broke: the joints that hang on it go with it, and what they held falls
+    /// (T09-229: the ball on the palm of `1_1_jungle`).
+    pub(super) fn unlink_joints_on(&mut self, host: EntityId) {
+        if self.prop_joints.iter().any(|j| j.host == Some(host)) {
+            self.unlink_joints(|j| j.host != Some(host));
+        }
+    }
+
+    /// The body of free prop `id`, woken (a sleeping one is made where it stands).
+    fn wake_prop(&mut self, id: EntityId) -> Option<&mut FreeBody> {
+        if !self.props.get(&id).is_some_and(|p| self.prop_is_free(p)) {
+            return None;
+        }
+        let prop = self.props.get_mut(&id)?;
+        let body = prop.loose.get_or_insert_with(|| {
+            FreeBody::new(prop.position, false).with_own_collider(ColliderId(id.to_u64()))
+        });
+        Some(body)
+    }
+
+    /// Wake the free props that lie on one of `boxes` (something under them moved or broke), so that
+    /// they fall if nothing holds them now.
+    pub(super) fn wake_props_on(&mut self, boxes: &[Aabb]) {
+        if boxes.is_empty() {
+            return;
+        }
+        let lying: Vec<EntityId> = self
+            .props
+            .values()
+            .filter(|p| p.loose.is_none_or(|b| !b.is_awake()))
+            .filter(|p| {
+                bounds_of(p.hulls()).is_some_and(|own| {
+                    let c = own.center();
+                    boxes.iter().any(|b| {
+                        c.x >= b.min.x
+                            && c.x <= b.max.x
+                            && c.z >= b.min.z
+                            && c.z <= b.max.z
+                            && own.min.y >= b.max.y - LIE_UNDER
+                            && own.min.y <= b.max.y + LIE_OVER
+                    })
+                })
+            })
+            .map(|p| p.entity)
+            .collect();
+        for id in lying {
+            if self.wake_prop(id).is_some()
+                && let Some(prop) = self.props.get_mut(&id)
+            {
+                // Loose again: it looks for what is under it before it falls.
+                prop.loose = Some(
+                    FreeBody::new(prop.position, false).with_own_collider(ColliderId(id.to_u64())),
+                );
+            }
+        }
+    }
+
+    /// Give the bodies of the props hit since the last step their impulses (over their masses);
+    /// a prop that is not free forgets them. What lay on a prop that starts to move is woken too.
+    pub(super) fn apply_prop_pushes(&mut self) {
+        let pushed: Vec<(EntityId, Vec3)> = self
+            .props
+            .values_mut()
+            .filter(|p| p.push != Vec3::ZERO)
+            .map(|p| (p.entity, std::mem::take(&mut p.push)))
+            .collect();
+        let mut moved = Vec::new();
+        for (id, impulse) in pushed {
+            let Some(mass) = self.props.get(&id).map(|p| p.mass) else {
+                continue;
+            };
+            self.break_joints_by(id, impulse);
+            if let Some(body) = self.wake_prop(id) {
+                body.kick(impulse / mass);
+                moved.extend(self.props.get(&id).and_then(|p| bounds_of(p.hulls())));
+            }
+        }
+        self.wake_props_on(&moved);
+    }
+
+    /// The free props near a player on `feet` ([`prop_push::Obstacle`]).
+    #[must_use]
+    pub fn prop_obstacles(&self, feet: Vec3) -> Vec<Obstacle> {
+        self.props
+            .values()
+            .filter(|p| self.prop_is_free(p))
+            .filter_map(|p| {
+                let b = bounds_of(p.hulls())?;
+                let reach = prop_push::NEAR + b.half_extents().length();
+                ((b.center() - feet).length_squared() < reach * reach).then_some(Obstacle {
+                    id: p.entity,
+                    min: b.min,
+                    max: b.max,
+                })
+            })
+            .collect()
+    }
+
+    /// The walking player pushes prop `id` the way `way` (horizontal, unit) going into it at
+    /// `speed` metres per second, for `dt` seconds ([`prop_push::push_kick`]).
+    pub fn push_prop(&mut self, id: EntityId, way: Vec3, speed: f32, dt: f32) {
+        let Some((mass, lift)) = self.props.get(&id).map(|p| (p.mass, self.prop_lift(p))) else {
+            return;
+        };
+        let weight = mass * self.gravity * (1.0 - lift).max(0.0);
+        if prop_push::push_kick(mass, weight, 0.0, speed, dt) <= 0.0 {
+            // Too heavy for him: it stays asleep.
+            return;
+        }
+        let Some(body) = self.wake_prop(id) else {
+            return;
+        };
+        let along = body.velocity().dot(way);
+        let by = prop_push::push_kick(mass, weight, along, speed, dt);
+        if by > 0.0 {
+            body.kick(way * by);
+            let moved: Vec<Aabb> = self
+                .props
+                .get(&id)
+                .and_then(|p| bounds_of(p.hulls()))
+                .into_iter()
+                .collect();
+            self.wake_props_on(&moved);
+        }
+    }
+
+    /// How much of `prop`'s weight the water it is in carries, 0 to 1 ([`fluids::lift_in`]).
+    fn prop_lift(&self, prop: &PropRuntime) -> f32 {
+        let Some(b) = bounds_of(prop.hulls()) else {
+            return 0.0;
+        };
+        let volume = volume_of(prop.hulls());
+        if self.fluids.is_empty() || volume.is_nan() || volume <= 0.0 {
+            return 0.0;
+        }
+        let size = b.max.y - b.min.y;
+        self.fluid_at(b.min, size).map_or(0.0, |c| {
+            fluids::lift_in(c.density, c.height_ratio(b.min.y, size), prop.mass / volume).min(1.0)
+        })
+    }
+
+    /// Wake the free props the level put in water, so that they float up or sink as they would
+    /// (the original's bodies are not asleep in a fluid). They do not splash for it.
+    pub(super) fn wake_props_in_water(&mut self) {
+        if self.fluids.is_empty() {
+            return;
+        }
+        let wet: Vec<EntityId> = self
+            .props
+            .values()
+            .filter(|p| p.loose.is_none() && self.prop_is_free(p))
+            .filter(|p| {
+                bounds_of(p.hulls()).is_some_and(|b| {
+                    let size = b.max.y - b.min.y;
+                    self.fluid_at(b.min, size)
+                        .is_some_and(|c| c.height_ratio(b.min.y, size) > 0.0)
+                })
+            })
+            .map(|p| p.entity)
+            .collect();
+        for id in wet {
+            self.wake_prop(id);
+            if let Some(prop) = self.props.get_mut(&id) {
+                prop.water_idle = 0.0;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "entities_push_tests.rs"]
+mod tests;

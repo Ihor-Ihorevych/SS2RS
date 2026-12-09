@@ -11,12 +11,13 @@ use ss2_game::entities::AimedPuppet;
 use ss2_game::items::ItemEffect;
 use ss2_game::weapon_data::AmmoKind;
 use ss2_game::weapon_slots::WeaponSelection;
+use ss2_game::weapon_switch::strength_rank;
 use ss2_render::{Renderer, UiFrame};
 use ss2_render_api::{Camera, Projection};
 use ss2_sim::EntityId;
 use ss2_ui::hud::{
     AmmoIcon, Edge, HAlign, Hud, HudCmd, HudFrame, HudImage, HudMetrics, HudState, ListedWeapon,
-    Talker, WeaponListShown, edge_for,
+    Talker, VERTICAL_ROWS, WeaponListShown, edge_for,
 };
 use ss2_ui::{Canvas, Color, Rect, Vec2};
 use ss2_vfs::Vfs;
@@ -31,6 +32,8 @@ pub(crate) struct HudView {
     ui: UiFrame,
     /// The registered boss's name and its health from 0 to 1 (T09-020a).
     boss: Option<(String, f32)>,
+    /// The use key's prompt for what the player looks at (T09-169: a ride to get into).
+    prompt: Option<String>,
     /// The enemy marker of this frame, and the seconds since another one was aimed at (T09-191).
     target: Option<TargetMarker>,
     target_age: f32,
@@ -94,6 +97,7 @@ impl HudView {
             frame: HudFrame::default(),
             ui: UiFrame::new(),
             boss: None,
+            prompt: None,
             target: None,
             target_age: 0.0,
         }
@@ -103,12 +107,18 @@ impl HudView {
     pub(crate) fn reset(&mut self) {
         self.hud.reset();
         self.boss = None;
+        self.prompt = None;
         self.target = None;
     }
 
     /// The boss fight's health bar for this frame, if one is on.
     pub(crate) fn set_boss(&mut self, boss: Option<(String, f32)>) {
         self.boss = boss;
+    }
+
+    /// The use key's prompt for this frame, if there is one.
+    pub(crate) fn set_prompt(&mut self, prompt: Option<String>) {
+        self.prompt = prompt;
     }
 
     /// The aimed enemy's marker for this frame, if there is one.
@@ -177,6 +187,11 @@ impl HudView {
             boss_bar(&mut self.frame, name, *ratio);
         }
         if state.visible
+            && let Some(prompt) = &self.prompt
+        {
+            use_prompt(&mut self.frame, prompt);
+        }
+        if state.visible
             && let Some(t) = self.target
             && assets.image_size(HudImage::AutoAimTarget).is_some()
             && let Some(m) = HudMetrics::new(window.0, window.1)
@@ -200,6 +215,23 @@ impl HudView {
     pub(crate) fn frame(&self) -> &UiFrame {
         &self.ui
     }
+}
+
+/// The prompt over a ride the player can get into (`docs/re/puppet-carry-rides.md` 1.2: a ridable
+/// puppet's `Press {plcmdUse} to enter`, the use command being bound to E here). **Stand-in**:
+/// English only, and not the ride that needs fixing first.
+pub(crate) const RIDE_PROMPT: &str = "Press E to enter";
+
+/// The use key's prompt under the middle of the 640 x 480 HUD canvas. **Placeholder look and
+/// place**: the original's object action element has its own font and position.
+fn use_prompt(frame: &mut HudFrame, text: &str) {
+    frame.cmds.push(HudCmd::Text {
+        pos: Vec2 { x: 320.0, y: 300.0 },
+        text: text.to_string().into(),
+        px: 14.0,
+        color: Color([1.0; 4]),
+        align: HAlign::Center,
+    });
 }
 
 /// The boss's health at the top of the 640 x 480 HUD canvas. **Placeholder look**: the
@@ -233,20 +265,30 @@ fn boss_bar(frame: &mut HudFrame, name: &str, ratio: f32) {
     });
 }
 
-/// The game's weapon list as the HUD draws it.
-pub(crate) fn weapon_list(selection: &WeaponSelection) -> WeaponListShown {
+/// The game's weapon list as the HUD draws it; `vertical` is the profile option "weapons list" set to `VERTICAL`
+/// (T09-186), which lists the owned weapons in one column, strongest first.
+pub(crate) fn weapon_list(selection: &WeaponSelection, vertical: bool) -> WeaponListShown {
+    let listed = |w: &ss2_game::weapon_slots::SlotWeapon| ListedWeapon {
+        weapon: w.weapon as u8,
+        usable: w.usable,
+        ammo: w.ammo,
+    };
+    let vertical = vertical.then(|| {
+        let mut owned: Vec<_> = selection.slots.iter().flatten().flatten().collect();
+        owned.sort_by_key(|w| std::cmp::Reverse(strength_rank(w.weapon)));
+        let mut rows = [None; VERTICAL_ROWS];
+        for (row, w) in rows.iter_mut().zip(owned) {
+            *row = Some(listed(w));
+        }
+        rows
+    });
     WeaponListShown {
-        columns: selection.slots.map(|slot| {
-            slot.map(|entry| {
-                entry.map(|w| ListedWeapon {
-                    weapon: w.weapon as u8,
-                    usable: w.usable,
-                    ammo: w.ammo,
-                })
-            })
-        }),
+        columns: selection
+            .slots
+            .map(|slot| slot.map(|entry| entry.as_ref().map(listed))),
         selected: selection.selected as u8,
         pressed: selection.pressed,
+        vertical,
     }
 }
 
@@ -446,6 +488,10 @@ mod tests {
                 assets.image_size(I::WeaponIcon(weapon)).is_some(),
                 "weapon {weapon}"
             );
+        }
+        // T09-230: the vehicle element's pictures.
+        for n in 0..crate::hud_assets::VEHICLE_FILES.len() as u8 {
+            assert!(assets.image_size(I::Vehicle(n)).is_some(), "vehicle {n}");
         }
         // The damage band is 16 by 64 and its turned copy 64 by 16.
         assert_eq!(assets.image_size(I::DamageSide), Some((16, 64)));

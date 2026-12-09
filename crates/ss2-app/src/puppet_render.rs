@@ -73,6 +73,17 @@
 //! caller sends them with the world. A hidden slot (most of them: muzzle flashes and the like,
 //! shown later by game code) or an empty one is not drawn.
 //!
+//! **Character tools in hand** (T09-214, T09-215, `docs/re/puppet-tools.md` section 4 and
+//! `mounted-tools.md`): what each character holds is the game's
+//! ([`ss2_game::entities::GameplayWorld::held_tools`]: the neanderthals' club and shield their
+//! parameter file mounts, the Simbas' shells, health and double shotgun a level script draws,
+//! growing while they are drawn, and what a body still holds). Each `.ctl` is read once
+//! ([`PuppetModelCache`]): its model takes the place and offset of the puppet model's attachment
+//! slot it names (`ct_idAttachment`, the `Bat` and `Shield` slots that are hidden and empty in the
+//! model itself), else hangs on its target bone at its own offset, at the tool's stretch times
+//! how far it has grown. [`tool_batches`] poses them like the held models. A tool that flies off
+//! (the shield, a body's tools) is a piece of debris (`crate::debris_view`).
+//!
 //! **Size** (roadmap T09-147): every draw here is placed by `PuppetRuntime::world_from_model`
 //! (`Corpse::world_from_model`): the placement and the puppet's stretch, the same the hull, the
 //! eyes and the attack origins are made at. Held models hang on the same matrix, so they scale
@@ -90,7 +101,8 @@ use ss2_game::entities::{Alignment, GameplayWorld, MacroAnimMode, PuppetRuntime}
 use ss2_game::puppet_anim::AnimIntent;
 use ss2_game::weapon_data::nth_member;
 use ss2_render::{
-    MeshHandle, Renderer, ShadeLook, SkinnedDraw, SkinnedMeshHandle, TextureHandle, WorldBatch,
+    MeshHandle, PassLook, Renderer, ShadeLook, SkinnedDraw, SkinnedMeshHandle, TextureHandle,
+    WorldBatch,
 };
 use ss2_render_api::Aabb;
 use ss2_render_api::scene_data::{MaterialData, TextureData};
@@ -100,7 +112,9 @@ use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
 use ss2_world::scene::{AnimationPlayer, PlayMode, SkeletalAnimation, SkinnedModelData};
 
-use crate::level_session::{alpha_cutoff, shade_look};
+use crate::level_session::{
+    alpha_cutoff, create_part_mesh, create_skinned_part_mesh, pass_looks, shade_look,
+};
 use crate::script_anim::{ScriptAnims, base_pose, mix_pose};
 
 /// Position of `SPuppetBodyParams` among `SPuppetParams`'s own 18 declared members (module docs;
@@ -250,6 +264,8 @@ struct HeldPart {
     tint: [f32; 4],
     alpha_cutoff: Option<f32>,
     shade: Option<ShadeLook>,
+    /// Its material's later configs (RFC 0013 amendment 26).
+    passes: Vec<PassLook>,
 }
 
 /// A visible, filled attachment slot of a puppet's model: the bone it follows (an index into the
@@ -314,7 +330,7 @@ fn load_and_upload(
     }
     let mut meshes = Vec::with_capacity(skinned.parts.len());
     for part in &skinned.parts {
-        match renderer.create_skinned_mesh(&part.mesh) {
+        match create_skinned_part_mesh(renderer, part) {
             Ok(h) => meshes.push(h),
             Err(e) => {
                 tracing::warn!(model = model_path, error = %e, "puppet mesh not uploaded");
@@ -351,15 +367,16 @@ fn upload_held(
             let Some(material) = materials.get(part.material as usize) else {
                 continue;
             };
-            match renderer.create_mesh(&part.mesh) {
-                Ok(mesh) => parts.push(HeldPart {
+            match create_part_mesh(renderer, part, material) {
+                Ok((mesh, second)) => parts.push(HeldPart {
                     mesh,
                     texture: material
                         .base_texture
                         .and_then(|t| textures.get(t as usize).copied()),
                     tint: material.base_color,
                     alpha_cutoff: alpha_cutoff(material),
-                    shade: shade_look(material, |t| textures.get(t as usize).copied()),
+                    shade: shade_look(material, second, |t| textures.get(t as usize).copied()),
+                    passes: pass_looks(material, second, |t| textures.get(t as usize).copied()),
                 }),
                 Err(e) => tracing::warn!(
                     model = model_path,
@@ -380,12 +397,69 @@ fn upload_held(
     held
 }
 
+/// A character tool as it is drawn in a hand (module docs, "Character tools in hand").
+struct ToolLook {
+    /// The model's attachment slot whose place and offset it takes (`ct_idAttachment`).
+    slot: String,
+    /// Without that slot: the bone it hangs on (`ct_idTargetBone`) ...
+    bone: String,
+    /// ... at this placement (`ct_qvTargetOffset`).
+    offset: Mat4,
+    /// `ct_fStretch`.
+    stretch: f32,
+    /// Where the drawn prop sits in the tool's model: identity, or the offset of the prop an
+    /// item holder model shows (`crate::item_render::resolve_prop_model`: the thrown items'
+    /// models are such holders).
+    local: Mat4,
+    parts: Vec<HeldPart>,
+}
+
+/// Read the tool at `ctl_path` and upload its model (module docs, "Character tools in hand").
+fn load_tool(renderer: &mut Renderer, vfs: &dyn Vfs, ctl_path: &str) -> Option<ToolLook> {
+    let bytes = vfs.read(&VfsPath::new(ctl_path).ok()?).ok()?;
+    let tool = match ss2_format_rsc::CharacterTool::from_bytes(&bytes) {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::warn!(tool = ctl_path, error = %e, "character tool not read");
+            return None;
+        }
+    };
+    let model = tool.model.as_deref()?;
+    let mut local = Mat4::IDENTITY;
+    let mut parts = upload_static(renderer, vfs, model);
+    if parts.is_empty()
+        && let Some(prop) = crate::item_render::resolve_prop_model(vfs, model)
+    {
+        parts = upload_static(renderer, vfs, &prop.path);
+        local = prop.local_offset;
+    }
+    if parts.is_empty() {
+        tracing::warn!(tool = ctl_path, "character tool model not loaded");
+        return None;
+    }
+    let [x, y, z, w] = tool.target_offset.rotation;
+    let rotation = ss2_core::math::Quat::from_xyzw(x, y, z, w).normalize();
+    Some(ToolLook {
+        slot: tool.attachment,
+        bone: tool.target_bone,
+        offset: Mat4::from_rotation_translation(
+            rotation,
+            Vec3::from_array(tool.target_offset.position),
+        ),
+        stretch: tool.stretch,
+        local,
+        parts,
+    })
+}
+
 /// Resolved/uploaded puppet models, keyed by the puppet's own `.ep` path (module docs): shared by
 /// every puppet that names the same file; `None` is cached too for a file this module could not
 /// resolve or load, so it is not retried every [`rebuild`].
 #[derive(Default)]
 pub(crate) struct PuppetModelCache {
     models: BTreeMap<String, Option<PuppetModel>>,
+    /// T09-214: each character tool read, by its `.ctl` path in lower case.
+    tools: BTreeMap<String, Option<ToolLook>>,
     /// T09-162: rides whose model has no skeleton (the rolling ball), by `.ep` path.
     statics: BTreeMap<String, Vec<HeldPart>>,
 }
@@ -417,6 +491,17 @@ impl PuppetModelCache {
             self.models.insert(ep_path.to_string(), model);
         }
         self.models.get(ep_path).and_then(Option::as_ref)
+    }
+
+    /// Read and upload every tool of `paths` not read yet (module docs, "Character tools in
+    /// hand"): the tools the level's characters may hold are loaded with its puppets.
+    pub(crate) fn load_tools(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs, paths: &[String]) {
+        for path in paths {
+            let key = path.to_ascii_lowercase();
+            self.tools
+                .entry(key)
+                .or_insert_with(|| load_tool(renderer, vfs, path));
+        }
     }
 
     /// The unanimated parts of the model `ep_path` names, loaded the first time.
@@ -458,14 +543,20 @@ fn upload_static(renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) -> Ve
         .iter()
         .filter_map(|part| {
             let material = built.materials.get(part.material as usize)?;
+            let (mesh, second) = create_part_mesh(renderer, part, material).ok()?;
             Some(HeldPart {
-                mesh: renderer.create_mesh(&part.mesh).ok()?,
+                mesh,
                 texture: material
                     .base_texture
                     .and_then(|t| textures.get(t as usize).copied().flatten()),
                 tint: material.base_color,
                 alpha_cutoff: alpha_cutoff(material),
-                shade: shade_look(material, |t| textures.get(t as usize).copied().flatten()),
+                shade: shade_look(material, second, |t| {
+                    textures.get(t as usize).copied().flatten()
+                }),
+                passes: pass_looks(material, second, |t| {
+                    textures.get(t as usize).copied().flatten()
+                }),
             })
         })
         .collect()
@@ -497,6 +588,8 @@ struct Slot {
     /// (T09-106, `crate::script_anim`) or a cross-fade of two movement clips. Its held models
     /// follow it too.
     blended: Option<Vec<Mat4>>,
+    /// `player` is its seat's sitting or moving clip: it rides (T09-169, [`rider::seat_clip`]).
+    seated: bool,
 }
 
 /// What is drawn for every spawned puppet with a resolved model, this build (module docs):
@@ -554,7 +647,12 @@ fn push_draws(draws: &mut Vec<SkinnedDraw>, model: &PuppetModel, transform: Mat4
             palette: palette.clone(),
             bounds,
             lightmap: None,
-            shade: shade_look(material, |t| model.textures.get(t as usize).copied()),
+            shade: shade_look(material, part.mask_uvs.is_some(), |t| {
+                model.textures.get(t as usize).copied()
+            }),
+            passes: pass_looks(material, part.mask_uvs.is_some(), |t| {
+                model.textures.get(t as usize).copied()
+            }),
         });
         pushed += 1;
     }
@@ -590,6 +688,8 @@ pub(crate) fn rebuild(
     let mut slots = BTreeMap::new();
     let mut statics = BTreeMap::new();
     let mut report = PuppetModelReport::default();
+    // T09-214, T09-215: the tools the level's characters may hold.
+    cache.load_tools(renderer, vfs, &world.tool_paths());
     for puppet in world.alive_puppets() {
         report.total += 1;
         let Some(ep_path) = &puppet.params_path else {
@@ -627,6 +727,7 @@ pub(crate) fn rebuild(
                 moving: false,
                 fade: None,
                 blended: None,
+                seated: false,
             },
         );
         report.resolved += 1;
@@ -659,6 +760,7 @@ pub(crate) fn rebuild(
                 moving: false,
                 fade: None,
                 blended: None,
+                seated: false,
             },
         );
     }
@@ -709,10 +811,17 @@ pub(crate) fn pose(
                 slot.transform = sunk;
             }
         }
+        // T09-169: a rider sits on its seat ([`rider::place_riders`] puts it there below).
+        let seat_clip = slot
+            .living_intent
+            .and_then(|_| world.ride_of(id))
+            .and_then(|(ride, seat)| rider::seat_clip(&model.skinned, world, ride, seat));
         // A walking puppet's model follows it: the AI moves `PuppetRuntime::model_transform`
         // every tick, and without this the draw stayed where the last `rebuild` put it while the
         // real puppet attacked from somewhere else (or from behind a wall).
-        if let Some(moved) = moved_transform(slot, world.puppet(id)) {
+        if seat_clip.is_none()
+            && let Some(moved) = moved_transform(slot, world.puppet(id))
+        {
             for i in 0..slot.parts {
                 renderer
                     .set_skinned_transform(slot.first + i, moved)
@@ -721,7 +830,18 @@ pub(crate) fn pose(
             slot.transform = moved;
         }
         let fade_seconds = world.macro_blend_seconds(id);
-        if let Some(last_intent) = slot.living_intent {
+        if let Some(clip) = seat_clip {
+            if !slot.seated || slot.player.animation != clip {
+                slot.player = AnimationPlayer::looping(clip, time);
+                slot.fade = None;
+            }
+            slot.seated = true;
+            slot.moving = false;
+            slot.scripted = None;
+            if let Some(puppet) = world.puppet(id) {
+                slot.living_intent = Some(puppet.anim);
+            }
+        } else if let Some(last_intent) = slot.living_intent {
             let puppet = world.puppet(id);
             let mut intent = puppet.map_or(AnimIntent::Idle, |p| p.anim);
             // T09-193: the clip of a blow or shot outlasts the one tick that fired it.
@@ -739,7 +859,11 @@ pub(crate) fn pose(
                     slot.fade = Some((slot.player, time));
                 }
                 slot.player = AnimationPlayer::looping(animation, time - at);
-            } else if intent != last_intent || scripted != slot.scripted || slot.moving {
+            } else if intent != last_intent
+                || scripted != slot.scripted
+                || slot.moving
+                || slot.seated
+            {
                 slot.player = match &scripted {
                     Some(clip) => start_scripted_player(&model.skinned, clip, time),
                     None => start_player(&model.skinned, intent, time),
@@ -749,6 +873,7 @@ pub(crate) fn pose(
             slot.moving = movement.is_some();
             slot.living_intent = Some(intent);
             slot.scripted = scripted;
+            slot.seated = false;
         }
         // T09-106: a clip a level script started shows over the puppet's own animation.
         slot.blended = if slot.living_intent.is_some() {
@@ -784,7 +909,7 @@ pub(crate) fn pose(
                 .map_err(|e| e.to_string())?;
         }
     }
-    Ok(())
+    rider::place_riders(renderer, draws, cache, world, time)
 }
 
 /// What a puppet or a corpse drawn with a model plays at one time (T06-030: its animation's
@@ -801,6 +926,8 @@ pub(crate) struct Playing<'a> {
     pub position: Vec3,
     /// Whether it is an enemy: how far it is heard.
     pub evil: bool,
+    /// The water it stands in, if any (T07-065: its steps splash).
+    pub wading: Option<ss2_game::fluids::Wading>,
 }
 
 /// What everything drawn with a model plays at `time` seconds. A clip a level script started
@@ -848,6 +975,7 @@ pub(crate) fn playing<'a>(
             evil: world
                 .puppet(id)
                 .is_none_or(|p| p.alignment == Alignment::Evil),
+            wading: world.puppet_wading(id),
         })
     })
 }
@@ -987,6 +1115,7 @@ pub(crate) fn attachment_batches(
                 instances: vec![*transform],
                 lightmap: None,
                 shade: part.shade.clone(),
+                passes: part.passes.clone(),
             });
         }
     }
@@ -1019,6 +1148,7 @@ pub(crate) fn attachment_batches(
                     instances: vec![world],
                     lightmap: None,
                     shade: part.shade.clone(),
+                    passes: part.passes.clone(),
                 });
             }
         }
@@ -1026,9 +1156,97 @@ pub(crate) fn attachment_batches(
     batches
 }
 
+/// The character tools in the hands of every drawn puppet and body (module docs, "Character
+/// tools in hand"), posed at `time`: those `held` says it holds, each with how far it has grown
+/// (0 to 1). Plain world batches, like [`attachment_batches`]'.
+pub(crate) fn tool_batches(
+    draws: &PuppetDraws,
+    cache: &PuppetModelCache,
+    time: f32,
+    held: impl Fn(EntityId) -> Vec<(String, f32)>,
+) -> Vec<WorldBatch> {
+    let mut batches = Vec::new();
+    for (&id, slot) in &draws.slots {
+        let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
+            continue;
+        };
+        let tools = held(id);
+        if tools.is_empty() {
+            continue;
+        }
+        let own;
+        let palette: &[Mat4] = match &slot.blended {
+            Some(p) => p,
+            None => {
+                own = model.skinned.palette_of(&slot.player, time);
+                &own
+            }
+        };
+        for (path, size) in &tools {
+            let Some(Some(look)) = cache.tools.get(&path.to_ascii_lowercase()) else {
+                continue;
+            };
+            let Some((bone, offset)) = tool_place(&model.skinned, look) else {
+                continue;
+            };
+            let offset = offset * Mat4::from_scale(Vec3::splat(look.stretch * size)) * look.local;
+            let Some(world) = attachment_transform(slot.transform, palette, bone, offset) else {
+                continue;
+            };
+            for part in &look.parts {
+                batches.push(WorldBatch {
+                    mesh: part.mesh,
+                    texture: part.texture,
+                    tint: part.tint,
+                    alpha_cutoff: part.alpha_cutoff,
+                    instances: vec![world],
+                    lightmap: None,
+                    shade: part.shade.clone(),
+                    passes: part.passes.clone(),
+                });
+            }
+        }
+    }
+    batches
+}
+
+/// Where a tool hangs on `skinned` (`AttachTool`, `docs/re/puppet-tools.md` section 4): the bone
+/// and offset of the model's attachment slot the tool names, else its target bone and its own
+/// offset. `None` when the model has neither.
+fn tool_place(skinned: &SkinnedModelData, look: &ToolLook) -> Option<(usize, Mat4)> {
+    if !look.slot.is_empty()
+        && let Some(slot) = skinned
+            .attachments
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(&look.slot))
+    {
+        return Some((
+            slot.bone,
+            Mat4::from_rotation_translation(slot.offset.rotation, slot.offset.translation),
+        ));
+    }
+    if look.bone.is_empty() {
+        return None;
+    }
+    let bone = skinned.skeleton.index_of_name(&look.bone).or_else(|| {
+        (0..skinned.skeleton.bones().len()).find(|&i| {
+            skinned
+                .skeleton
+                .bone_name(i)
+                .is_some_and(|n| n.eq_ignore_ascii_case(&look.bone))
+        })
+    })?;
+    Some((bone, look.offset))
+}
+
 #[path = "puppet_ghost.rs"]
 mod ghost;
 pub(crate) use ghost::{GhostSlot, add_ghost, hide_ghost, place_ghost};
+#[path = "puppet_player.rs"]
+mod player;
+pub(crate) use player::PlayerBody;
+#[path = "puppet_rider.rs"]
+mod rider;
 
 #[cfg(test)]
 mod tests {
@@ -1246,6 +1464,7 @@ mod tests {
             moving: false,
             fade: None,
             blended: None,
+            seated: false,
         };
 
         assert_eq!(moved_transform(&slot(true), world.puppet(id)), None);
@@ -1444,6 +1663,7 @@ mod tests {
                 moving: false,
                 fade: None,
                 blended: None,
+                seated: false,
             },
         );
         let batches = attachment_batches(&draws, &cache, 0.5);
@@ -1457,5 +1677,107 @@ mod tests {
         }
         // No drawn puppet, no batches.
         assert!(attachment_batches(&PuppetDraws::default(), &cache, 0.5).is_empty());
+    }
+
+    /// Data-gated, headless (T09-214, T09-215): the Neanderthal's shield and club fill the
+    /// hidden `Shield` and `Bat` slots of its model; a puppet is drawn holding what the game says
+    /// it holds, at the size it has grown to, a body too.
+    #[test]
+    fn a_neanderthal_holds_its_shield_and_club() {
+        let _gpu = crate::test_frames::gpu_guard();
+        let dir = ss2_testkit::require_game_data!();
+        let vfs = ss2_vfs::mount_install(&dir).unwrap();
+        let ep = "Content/SeriousSam2/Databases/Puppets/Enemies/Neanderthal.ep";
+        let paths = [
+            "Content/SeriousSam2/Databases/Tools/NeanderthalShield.ctl".to_string(),
+            "Content/SeriousSam2/Databases/Tools/NeanderthalClub.ctl".to_string(),
+        ];
+        let mut renderer = match Renderer::new_offscreen((64, 64)) {
+            Ok(r) => r,
+            Err(ss2_render::RenderError::NoAdapter(reason)) => {
+                eprintln!("SKIPPED (no GPU adapter): {reason}");
+                return;
+            }
+            Err(e) => panic!("renderer creation failed: {e}"),
+        };
+        let mut cache = PuppetModelCache::new();
+        cache.load_tools(&mut renderer, &vfs, &paths);
+        let model = cache
+            .get_or_load(&mut renderer, &vfs, ep)
+            .expect("the Neanderthal loads");
+        let player = model.skinned.default_player();
+        for path in &paths {
+            let look = cache.tools[&path.to_ascii_lowercase()]
+                .as_ref()
+                .expect("the tool loads");
+            let model = cache.models[ep].as_ref().unwrap();
+            assert!(tool_place(&model.skinned, look).is_some(), "{}", look.slot);
+        }
+        let at = Vec3::new(10.0, 0.0, -5.0);
+        let slot = |living| Slot {
+            first: 0,
+            parts: 0,
+            transform: Mat4::from_translation(at),
+            ep_path: ep.to_string(),
+            player,
+            living_intent: living,
+            scripted: None,
+            moving: false,
+            fade: None,
+            blended: None,
+            seated: false,
+        };
+        let mut draws = PuppetDraws::default();
+        draws
+            .slots
+            .insert(EntityId::new(1, 0), slot(Some(AnimIntent::Idle)));
+        let both: Vec<(String, f32)> = paths.iter().map(|p| (p.clone(), 1.0)).collect();
+        assert!(tool_batches(&draws, &cache, 0.5, |_| Vec::new()).is_empty());
+        let held = tool_batches(&draws, &cache, 0.5, |_| both.clone());
+        let parts: usize = paths
+            .iter()
+            .map(|p| {
+                cache.tools[&p.to_ascii_lowercase()]
+                    .as_ref()
+                    .unwrap()
+                    .parts
+                    .len()
+            })
+            .sum();
+        assert_eq!(held.len(), parts);
+        for batch in &held {
+            let place = batch.instances[0].w_axis.truncate();
+            assert!((place - at).length() < 5.0, "{place:?}");
+        }
+        // A tool half grown is half its size.
+        let half = tool_batches(&draws, &cache, 0.5, |_| vec![(paths[0].clone(), 0.5)]);
+        let full = tool_batches(&draws, &cache, 0.5, |_| vec![(paths[0].clone(), 1.0)]);
+        let scale = |b: &WorldBatch| b.instances[0].x_axis.truncate().length();
+        assert!((scale(&half[0]) * 2.0 - scale(&full[0])).abs() < 1e-3);
+        // A script's tool in a Simba's hand; a body holds what it is said to.
+        let shotgun = "Content/SeriousSam2/Databases/Tools/NPC_DoubleShotgun_Item.ctl".to_string();
+        cache.load_tools(&mut renderer, &vfs, std::slice::from_ref(&shotgun));
+        assert!(cache.tools[&shotgun.to_ascii_lowercase()].is_some());
+        let simba = "Content/SeriousSam2/Databases/Puppets/NPCs/Simba_Male.ep";
+        cache
+            .get_or_load(&mut renderer, &vfs, simba)
+            .expect("the Simba loads");
+        let mut simba_slot = slot(Some(AnimIntent::Idle));
+        simba_slot.ep_path = simba.to_string();
+        simba_slot.player = cache.models[simba]
+            .as_ref()
+            .unwrap()
+            .skinned
+            .default_player();
+        let mut draws = PuppetDraws::default();
+        draws.slots.insert(EntityId::new(2, 0), simba_slot);
+        assert!(tool_batches(&draws, &cache, 0.5, |_| Vec::new()).is_empty());
+        assert!(!tool_batches(&draws, &cache, 0.5, |_| vec![(shotgun.clone(), 1.0)]).is_empty());
+        let mut draws = PuppetDraws::default();
+        draws.slots.insert(EntityId::new(1, 0), slot(None));
+        assert_eq!(
+            tool_batches(&draws, &cache, 0.5, |_| both.clone()).len(),
+            held.len()
+        );
     }
 }

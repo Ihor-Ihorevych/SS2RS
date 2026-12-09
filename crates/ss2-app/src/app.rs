@@ -23,8 +23,9 @@ use ss2_game::entities::level_id_from_next_level_path;
 use ss2_game::play::{Mode, PlaySession};
 use ss2_game::projectile::ProjectileWorld;
 use ss2_game::rules::GameMode;
+use ss2_game::settings::{GameSettings, applied_settings_over};
 use ss2_game::sniper_zoom::{self, SniperZoom};
-use ss2_game::weapon_data::WeaponDataCache;
+use ss2_game::weapon_data::{AmmoKind, WeaponDataCache};
 use ss2_game::weapon_state::WeaponEvent;
 use ss2_game::weapon_switch::{
     AutoChangeWeapon, Hand, InventoryEvent, PlayerWeapons, SwitchRequest,
@@ -34,14 +35,14 @@ use ss2_platform::clipboard::SystemClipboard;
 use ss2_platform::nav::StickNavigator;
 use ss2_platform::window::{PlatformApp, PlatformWindow, WindowConfig};
 use ss2_platform_api::{
-    AppControl, AppHandler, FrameInfo, GamepadAxis, GamepadButton, InputEvent, KeyCode,
-    LifecycleEvent, MouseButton, PlatformEvent, PlatformPaths,
+    AppControl, AppHandler, Binding, FrameInfo, GamepadAxis, GamepadButton, InputEvent, KeyCode,
+    LifecycleEvent, MouseButton, PlatformEvent, PlatformPaths, WindowMode,
 };
 use ss2_render::{Renderer, WorldBatch};
 use ss2_render_api::quality::{DynamicResolution, DynamicResolutionConfig, QualitySettings};
 use ss2_render_api::{DebugCategory, DebugColor, DebugDraw, Projection};
 use ss2_ui::data_wizard::WizardInput;
-use ss2_ui::hud::{AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState};
+use ss2_ui::hud::{AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState, VehicleShown};
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
 use ss2_ui::{Canvas, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
 use ss2_world::collision::build_static;
@@ -58,6 +59,7 @@ use crate::level_session::{
 };
 use crate::mover_render;
 use crate::muzzle::{Muzzle, ViewModelSlots};
+use crate::options;
 use crate::particles_view::LevelParticles;
 use crate::play::{Levels, Loading, draw_hud};
 use crate::play_input::PlayControls;
@@ -67,6 +69,7 @@ use crate::scenery_render;
 use crate::script_anim::ScriptDraw;
 use crate::state::{AppState, Effects, Scene};
 use crate::viewmodel::{self, Posed, WeaponViewModel};
+use crate::weapon_keys::WeaponKeys;
 use crate::wizard_scene::{Outcome, SceneMaker, WizardScene};
 use crate::{profiling, screenshot};
 
@@ -204,6 +207,8 @@ struct Playing {
     /// The pieces of the models that broke (T09-160), and when they were last moved.
     debris: crate::debris_view::DebrisView,
     debris_clock: f64,
+    /// Sam's own body, drawn while the view is behind him (T09-222).
+    player_body: puppet_render::PlayerBody,
 }
 
 /// **T09-025b, Chosen**: how long the "LEVEL COMPLETE" HUD message (and the log line) show
@@ -222,6 +227,7 @@ fn hud_state_of(
     playing: &mut Playing,
     vfs: Option<&dyn ss2_vfs::Vfs>,
     aimed: Option<&ss2_game::entities::AimedPuppet>,
+    vertical_weapons_list: bool,
 ) -> HudState {
     let cutscene = playing.session.gameplay().current_camera().is_some();
     let zoomed = playing
@@ -264,16 +270,37 @@ fn hud_state_of(
         }
         let weapons = playing.weapons.as_ref()?;
         let selection = weapons.selection(&mut playing.weapon_cache, vfs?)?;
-        Some(hud_view::weapon_list(&selection))
+        Some(hud_view::weapon_list(&selection, vertical_weapons_list))
     })();
+    // T09-230: in a ride the vehicle element shows the ride's health with its picture, in place
+    // of the player's health and armour (`CVehicleSimpleHudElement`).
+    let vehicle = playing.session.riding().and_then(|ride| {
+        let gameplay = playing.session.gameplay();
+        let puppet = gameplay.puppet(ride)?;
+        let icon = gameplay
+            .ride_profile(ride)
+            .and_then(|profile| profile.icon.clone());
+        Some(VehicleShown {
+            health: puppet.health,
+            max_health: puppet.max_health,
+            icon: crate::hud_assets::vehicle_icon(icon.as_deref()),
+        })
+    });
     HudState {
         visible: !cutscene,
         health: playing.session.health(),
         max_health: ss2_game::player::MAX_HEALTH,
         armor: playing.session.armor(),
         max_armor: ss2_game::player::MAX_ARMOR,
+        // T10-043: while diving, once half the breath is used.
+        air: playing.session.air_bar(),
         ammo,
         left_ammo,
+        grenades: playing
+            .weapons
+            .as_ref()
+            .filter(|_| playing.session.riding().is_none())
+            .map(|w| w.ammo().count(AmmoKind::HandGrenades)),
         lives: playing.session.game_mode().lives_left(),
         score: Some(playing.session.game_mode().score()),
         crosshair: (alive && !zoomed).then_some(CrosshairShown {
@@ -285,6 +312,7 @@ fn hud_state_of(
             }),
         }),
         weapons: weapon_list,
+        vehicle,
     }
 }
 
@@ -292,6 +320,45 @@ fn hud_state_of(
 fn carry_from_playing(playing: &Playing) -> PlayerCarry {
     let vitals = playing.session.vitals();
     chapter_start::carry_of(playing.weapons.as_ref(), vitals.health(), vitals.armor())
+}
+
+/// T09-209: after the level went back to the chapter's start, what the app keeps of the old one is
+/// dropped; what is keyed on the world's own counters follows by itself.
+fn drop_what_was_restored(playing: &mut Playing) {
+    if playing.session.take_restored() {
+        playing.script_draw = Default::default();
+        playing.sniper_zoom = None;
+        playing.debris = Default::default();
+    }
+}
+
+/// The session's combo weapons option: the command line's `--combo-weapons`, or the options menu's row (T09-192).
+fn combo_option(flag: bool, settings: &ss2_core::settings::Settings) -> bool {
+    flag || settings.combo_weapons
+}
+
+/// T09-203: after a death or a continue the current chapter gives the weapons and ammunition anew.
+fn reboot_player(playing: &mut Playing, vfs: Option<&dyn ss2_vfs::Vfs>, combo_weapons: bool) {
+    let Some(boot) = playing.session.take_boot() else {
+        return;
+    };
+    let before = carry_from_playing(playing);
+    let (Some(vfs), Some(start)) = (vfs, playing.session.boot_inventory(boot, &before)) else {
+        return;
+    };
+    if playing.weapons.is_none() {
+        return;
+    }
+    let mut weapons = chapter_start::armed(
+        &start,
+        viewmodel::DEFAULT_WEAPON,
+        AutoChangeWeapon::OnlyIfStronger,
+        &mut playing.weapon_cache,
+        vfs,
+    );
+    weapons.set_combo_weapons(combo_weapons);
+    tracing::info!(?boot, ammo = ?start.ammo, "the chapter's inventory after a death");
+    playing.weapons = Some(weapons);
 }
 
 struct App {
@@ -329,9 +396,17 @@ struct App {
     choose_folder: Option<SceneMaker>,
     /// The wizard showing was opened from the menu: quitting it goes back there instead of leaving.
     wizard_from_menu: bool,
-    /// Graphics quality (roadmap T04-020b, T04-020): nothing persists or edits this yet (no settings screen
-    /// is wired into the app — follow-up), so it starts at a tier picked from the adapter in `window_ready`
-    /// (`ss2_render::gpu::DeviceReport::default_quality_tier`) and never changes afterwards.
+    /// Everything the options screen edits, as in force now (T04-052): the settings file's values and the options file's. `state.settings` has the
+    /// settings file's share; the rest is only here.
+    game: GameSettings,
+    /// Where the options file is, beside the settings file; `None` when there is no settings file to sit beside.
+    options_path: Option<PathBuf>,
+    /// The player has chosen a graphics quality before (it is in the options file): otherwise `window_ready` picks the tier from the adapter.
+    quality_chosen: bool,
+    /// The player has chosen a window size before: otherwise the window keeps the size it opened with.
+    resolution_chosen: bool,
+    /// Graphics quality (roadmap T04-020b, T04-020, T04-052): the options file's, or the tier picked from the adapter in `window_ready`
+    /// (`ss2_render::gpu::DeviceReport::default_quality_tier`) when the player has not chosen; changed by the options screen.
     quality: QualitySettings,
     /// Lowers `quality.render_scale` when frames run long, fed one real frame time per frame
     /// (`FrameInfo::delta`) below; rebuilt in `window_ready` once `quality`'s ceiling is known.
@@ -344,7 +419,8 @@ struct App {
     pending_carry: Option<PlayerCarry>,
     /// `--debug-shots`: draw the debug marks of shots over the game ([`draw_shot_marks`]). Off by default.
     debug_shots: bool,
-    /// `--combo-weapons`: the session's combo weapons option (T09-037). Off by default.
+    /// `--combo-weapons`: the session's combo weapons option (T09-037), as well as the settings' own
+    /// `combo_weapons` ([`combo_option`]). Off by default.
     combo_weapons: bool,
 }
 
@@ -412,7 +488,7 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
         .map(PlatformPaths::settings_file)
         .or_else(Settings::default_path);
     let settings = effective_settings(settings_path.as_deref(), options.overrides)?;
-    let config = WindowConfig {
+    let mut config = WindowConfig {
         fullscreen: settings.fullscreen,
         ..WindowConfig::default()
     };
@@ -425,7 +501,11 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
         options.smoke_frames,
         options.levels,
     );
+    // T04-052: the window starts in the mode the options file has (borderless or exclusive fullscreen, or a window).
+    config.display = app.game.video.display_request();
     app.sound = AppAudio::new(options.audio);
+    app.sound
+        .set_extra_volumes(app.game.audio.voice, app.game.audio.ui);
     app.start_level = options.start_level;
     app.debug_shots = options.debug_shots;
     app.combo_weapons = options.combo_weapons;
@@ -442,7 +522,7 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
 
 /// The mouse wheel while playing (T09-185), as the original binds it: up is the next weapon
 /// ([`SwitchRequest::Next`]), down the previous one ([`SwitchRequest::Previous`]); `None` for a literal `0.0`.
-/// `B` and `V` are the original's keys for the same two ([`viewmodel::weapon_request`]).
+/// `B` and `V` are the original's keys for the same two ([`crate::weapon_keys`]).
 fn scroll_switch_request(dy: f32) -> Option<SwitchRequest> {
     if dy > 0.0 {
         Some(SwitchRequest::Next)
@@ -461,6 +541,15 @@ impl App {
         frames_left: Option<u32>,
         levels: Levels,
     ) -> Self {
+        let weapon_keys = WeaponKeys::load(
+            settings_path
+                .as_deref()
+                .and_then(Path::parent)
+                .map(|dir| dir.join("bindings.toml"))
+                .as_deref(),
+        );
+        let options_path = settings_path.as_deref().map(options::options_file);
+        let loaded = options::load(&settings, options_path.as_deref());
         Self {
             state: AppState::new(settings.clone()),
             menu: Menu::new(settings),
@@ -481,19 +570,35 @@ impl App {
             levels: Arc::new(levels),
             sound: AppAudio::none(),
             phase: None,
-            controls: PlayControls::default(),
+            controls: PlayControls::with_weapon_keys(weapon_keys),
             start_level: None,
             wizard: None,
             wizard_keys: WizardKeys::new(Box::new(SystemClipboard)),
             choose_folder: None,
             wizard_from_menu: false,
-            quality: QualitySettings::default(),
+            quality: loaded.game.quality.clone(),
+            game: loaded.game,
+            options_path,
+            quality_chosen: loaded.quality_chosen,
+            resolution_chosen: loaded.resolution_chosen,
             dynres: DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
                 .expect("the default dynamic-resolution config and ceiling are valid"),
             pending_carry: None,
             debug_shots: false,
             combo_weapons: false,
         }
+    }
+
+    /// A new dynamic-resolution controller for the ceiling `self.quality` sets (a fresh one starts at the ceiling).
+    fn rebuild_dynamic_resolution(&mut self) {
+        self.dynres = DynamicResolution::new(
+            DynamicResolutionConfig::default(),
+            self.quality.render_scale,
+        )
+        .unwrap_or_else(|_| {
+            DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
+                .expect("the default config and a ceiling of 1.0 are always valid")
+        });
     }
 
     fn control(&self) -> AppControl {
@@ -556,6 +661,8 @@ impl App {
         let mut debug_draw = DebugDraw::new(4096, 0);
         debug_draw.overlays_mut().set(DebugCategory::Gameplay, true);
         let mut session = PlaySession::new(scene, physics);
+        // T04-052: the difficulty the options screen (or the settings file) has; set before the level's spawners read it.
+        session.set_difficulty(self.game.gameplay.difficulty);
         // T09-001: the level's own gameplay entities (player start markers, static models, the
         // world info entity, puppets and item pickups), spawned on load; the procedural test
         // room has no `.wld` bytes, so there is nothing to spawn for it.
@@ -585,6 +692,8 @@ impl App {
                 // instead of 0 (`PlaySession::resolve_kill_scores` module docs).
                 let scored = session.resolve_kill_scores(vfs);
                 tracing::info!(scored, "kill scores resolved");
+                // T09-222: the player's third-person camera.
+                session.resolve_player_cameras(vfs);
                 // T09-070: the external `.mac` programs some macro entities run; the scripts boot
                 // on the session's first update.
                 let macros = session.resolve_macro_files(vfs);
@@ -617,7 +726,7 @@ impl App {
             start.preferred_weapon = Some(viewmodel::DEFAULT_WEAPON.to_string());
         }
         session.raise_vitals_floor(start.health as f32, start.armor as f32);
-        let combo_weapons = self.combo_weapons;
+        let combo_weapons = combo_option(self.combo_weapons, &self.state.settings);
         let weapons = self.levels.vfs().map(|vfs| {
             let mut weapons = chapter_start::armed(
                 &start,
@@ -692,6 +801,7 @@ impl App {
             particles_clock: 0.0,
             debris: Default::default(),
             debris_clock: 0.0,
+            player_body: puppet_render::PlayerBody::default(),
         })));
         self.capture_cursor(true);
     }
@@ -737,29 +847,123 @@ impl App {
                 _ => {}
             },
             Scene::Menu => {
-                for cmd in self.menu.handle(input) {
-                    let effects = self.state.apply(cmd.clone());
-                    match cmd {
-                        MenuCommand::StartGame => {
-                            self.phase = Some(Phase::Picking(self.new_picker()));
-                        }
-                        MenuCommand::Resume => {
-                            if self.phase.is_none() {
-                                self.phase = Some(Phase::Picking(self.new_picker()));
-                            }
-                            if self.is_playing() {
-                                self.capture_cursor(true);
-                            }
-                        }
-                        MenuCommand::QuitToMenu => self.leave_game(),
-                        MenuCommand::ChooseGameFolder => self.choose_game_folder(),
-                        MenuCommand::ContinuePlaying => self.continue_after_game_over(),
-                        MenuCommand::RestartLevel => self.restart_level(),
-                        _ => {}
-                    }
-                    self.run_effects(effects);
-                }
+                let commands = self.menu.handle(input);
+                self.run_menu_commands(commands);
             }
+        }
+    }
+
+    fn run_menu_commands(&mut self, commands: Vec<MenuCommand>) {
+        for cmd in commands {
+            let effects = self.state.apply(cmd.clone());
+            match cmd {
+                MenuCommand::StartGame => {
+                    self.phase = Some(Phase::Picking(self.new_picker()));
+                }
+                MenuCommand::Resume => {
+                    if self.phase.is_none() {
+                        self.phase = Some(Phase::Picking(self.new_picker()));
+                    }
+                    if self.is_playing() {
+                        self.capture_cursor(true);
+                    }
+                }
+                MenuCommand::QuitToMenu => self.leave_game(),
+                MenuCommand::ChooseGameFolder => self.choose_game_folder(),
+                MenuCommand::ContinuePlaying => self.continue_after_game_over(),
+                MenuCommand::RestartLevel => self.restart_level(),
+                MenuCommand::OpenOptions => self.open_options(),
+                MenuCommand::OptionsApplied => {
+                    self.options_applied();
+                    continue;
+                }
+                // The built-in rows (no panel attached): T09-192's combo weapons row takes effect at once.
+                MenuCommand::SettingsChanged(_) => self.settings_in_force(),
+                _ => {}
+            }
+            self.run_effects(effects);
+        }
+    }
+
+    /// The options screen was opened (T04-052): build it from what is in force now and give it to the menu.
+    fn open_options(&mut self) {
+        // The window may have been resized by hand since: show its real size.
+        if self.game.video.window_mode == WindowMode::Windowed
+            && let Some(window) = &self.window
+        {
+            self.game.video.resolution = window.size();
+        }
+        let monitors = self
+            .window
+            .as_ref()
+            .map(PlatformWindow::monitors)
+            .unwrap_or_default();
+        if let Some(panel) = options::panel(&self.game, &options::resolutions(&monitors)) {
+            self.menu.set_options_panel(panel);
+        }
+    }
+
+    /// The applied values of the options screen changed (an edit, Apply, Defaults, a countdown kept or put back): put every difference to work and save.
+    fn options_applied(&mut self) {
+        let Some(screen) = self.menu.options_screen() else {
+            return;
+        };
+        let new = match applied_settings_over(screen, &self.game) {
+            Ok(new) => new,
+            Err(e) => {
+                tracing::warn!("cannot read the options screen: {e}");
+                return;
+            }
+        };
+        if new == self.game {
+            return;
+        }
+        let old = std::mem::replace(&mut self.game, new);
+        // The settings file's share goes through the same state change the built-in rows use.
+        let mut core = self.state.settings.clone();
+        self.game.write_core(&mut core);
+        let mut effects = self.state.apply(MenuCommand::SettingsChanged(core));
+        let (video, new) = (&old.video, &self.game);
+        if (video.window_mode, video.resolution) != (new.video.window_mode, new.video.resolution)
+            && let Some(window) = &self.window
+        {
+            // The window layer takes the mode and the size together.
+            let plan = window.set_display(&new.video.display_request());
+            tracing::info!(mode = ?plan.mode, "display changed");
+        }
+        effects.set_fullscreen = None;
+        if old.quality != self.game.quality {
+            self.quality = self.game.quality.clone();
+            self.rebuild_dynamic_resolution();
+        }
+        if (old.audio.voice, old.audio.ui) != (self.game.audio.voice, self.game.audio.ui) {
+            self.sound
+                .set_extra_volumes(self.game.audio.voice, self.game.audio.ui);
+        }
+        if old.gameplay.difficulty != self.game.gameplay.difficulty
+            && let Some(Phase::Playing(playing)) = &mut self.phase
+        {
+            playing
+                .session
+                .set_difficulty(self.game.gameplay.difficulty);
+        }
+        self.settings_in_force();
+        effects.save_settings = true;
+        if let Some(path) = &self.options_path
+            && let Err(e) = options::save(path, &self.game)
+        {
+            tracing::warn!("could not save the options: {e}");
+        }
+        self.run_effects(effects);
+    }
+
+    /// Whatever the running level takes from the settings file's values: today the combo weapons option (T09-192).
+    fn settings_in_force(&mut self) {
+        let combo = combo_option(self.combo_weapons, &self.state.settings);
+        if let Some(Phase::Playing(playing)) = &mut self.phase
+            && let Some(weapons) = playing.weapons.as_mut()
+        {
+            weapons.set_combo_weapons(combo);
         }
     }
 
@@ -786,6 +990,9 @@ impl App {
             return;
         };
         playing.session.continue_after_game_over();
+        drop_what_was_restored(playing);
+        let combo = combo_option(self.combo_weapons, &self.state.settings);
+        reboot_player(playing, self.levels.vfs(), combo);
         if self.is_playing() {
             self.capture_cursor(true);
         }
@@ -902,13 +1109,37 @@ impl App {
                 // player regaining focus with a held trigger does fire on the same click.
                 self.controls.on_event(&input);
             }
-            // T09-185: a held key asks once.
+            // T09-185, T09-186: the weapon keys (`crate::weapon_keys`): a slot or the last weapon on the press,
+            // next and previous on the release; a held key asks once.
             InputEvent::Key {
                 key,
-                pressed: true,
+                pressed,
                 repeat,
-            } if viewmodel::weapon_request(key).is_some() => {
-                if !repeat && let Some(req) = viewmodel::weapon_request(key) {
+            } if self.controls.is_weapon_key(Binding::Key(key)) => {
+                if let Some(req) = self
+                    .controls
+                    .weapon_event(Binding::Key(key), pressed, repeat)
+                {
+                    self.request_weapon_switch(req);
+                }
+            }
+            InputEvent::GamepadButton {
+                button, pressed, ..
+            } if self.controls.is_weapon_key(Binding::GamepadButton(button)) => {
+                if let Some(req) =
+                    self.controls
+                        .weapon_event(Binding::GamepadButton(button), pressed, false)
+                {
+                    self.request_weapon_switch(req);
+                }
+            }
+            InputEvent::MouseButton { button, pressed }
+                if self.controls.is_weapon_key(Binding::Mouse(button)) =>
+            {
+                if let Some(req) =
+                    self.controls
+                        .weapon_event(Binding::Mouse(button), pressed, false)
+                {
                     self.request_weapon_switch(req);
                 }
             }
@@ -1070,7 +1301,9 @@ impl App {
                 }
             }
             Some(Phase::Playing(playing)) if self.state.scene == Scene::Playing => {
-                let input = self.controls.frame(dt);
+                let mut input = self.controls.frame(dt);
+                // T04-052: the options screen's mouse sensitivity and invert.
+                input.look = options::scaled_look(input.look, &self.game.gameplay);
                 playing.session.update(&input, dt);
                 // T06-024: the ears at the camera, the sound entities' commands, the weapon's delayed sounds.
                 self.sound.frame(
@@ -1097,6 +1330,14 @@ impl App {
                     }
                 }
                 // T10-003: the hits the player took, as the edge of the screen they came from.
+                drop_what_was_restored(playing);
+                let combo = combo_option(self.combo_weapons, &self.state.settings);
+                reboot_player(playing, self.levels.vfs(), combo);
+                // T09-209: a chapter has begun; a death gives back what is held now.
+                if playing.session.checkpoint_wants_carry() && playing.weapons.is_some() {
+                    let carry = carry_from_playing(playing);
+                    playing.session.set_checkpoint_carry(carry);
+                }
                 let hits = playing.session.take_player_hits();
                 if !hits.is_empty() {
                     let camera = playing.session.camera();
@@ -1249,16 +1490,30 @@ impl App {
                                     (playing.left_viewmodel.as_mut(), &mut playing.left_muzzle)
                                 }
                             };
+                            // T09-192: a projectile leaves from this hand's barrel.
+                            let mut barrel = None;
                             if let Some(vm) = vm {
                                 vm.note_fired(time);
                                 // T04-050: what the shot shows at the muzzle.
                                 let view = playing.session.view();
-                                muzzle.fired(&Posed { model: vm, view }, time);
+                                let posed = Posed { model: vm, view };
+                                muzzle.fired(&posed, time);
+                                // T09-223: behind him, the weapon in his hand flashes too (none
+                                // in a ride: his hands are empty there, T09-169).
+                                if playing.session.riding().is_none() {
+                                    playing.player_body.fired(
+                                        hand == Hand::Left,
+                                        posed.shots().flash_slots(),
+                                        time,
+                                    );
+                                }
+                                barrel = posed.barrel_offset(time);
                             }
-                            match playing.session.fire_weapon_shot(
+                            match playing.session.fire_weapon_shot_from(
                                 weapon,
                                 fire_power,
                                 count,
+                                barrel,
                                 false,
                                 vfs,
                                 &mut [],
@@ -1289,6 +1544,16 @@ impl App {
                     }
                 }
 
+                // T09-206: the hand grenade button throws one, beside the weapon in hand. Taken even
+                // when nothing can be thrown, so that a press is not kept for later.
+                if self.controls.take_throw_grenade()
+                    && let Some(vfs) = self.levels.vfs()
+                    && let Some(weapons) = playing.weapons.as_mut()
+                    && let Err(e) = playing.session.throw_hand_grenade(weapons.ammo_mut(), vfs)
+                {
+                    tracing::warn!(error = %e, "no hand grenade to throw");
+                }
+
                 // T09-016: items touched this frame — health/armour/treasure/life/power-up/key
                 // grant on the spot; an ammunition or weapon pickup only once `playing.weapons`
                 // is `Some` (`ss2_game::items` module docs: a session has no `PlayerWeapons` of
@@ -1303,7 +1568,11 @@ impl App {
                     let (w, h) = w.size();
                     w as f32 / (h.max(1) as f32)
                 });
-                let camera = playing.session.rendered_camera(aspect);
+                let camera = options::with_fov(
+                    playing.session.rendered_camera(aspect),
+                    aspect,
+                    self.game.video.fov,
+                );
                 let aimed = playing
                     .session
                     .vitals()
@@ -1326,9 +1595,17 @@ impl App {
                     })
                     .and_then(|a| hud_view::target_marker(&camera, aspect, &a));
                 self.hud.set_target(marker);
-                let state = hud_state_of(playing, self.levels.vfs(), aimed.as_ref());
+                let vertical = self.state.settings.vertical_weapons_list;
+                let state = hud_state_of(playing, self.levels.vfs(), aimed.as_ref(), vertical);
                 self.hud.update(dt, &state);
                 self.hud.set_boss(playing.session.gameplay().boss_bar());
+                // T09-169: "press to use" over a ride the player can get into.
+                self.hud.set_prompt(
+                    playing
+                        .session
+                        .ride_to_enter()
+                        .map(|_| hud_view::RIDE_PROMPT.to_string()),
+                );
                 playing.hud_state = state;
             }
             _ => {}
@@ -1437,7 +1714,7 @@ impl App {
                         || !playing.door_built
                     {
                         if let Some(vfs) = self.levels.vfs() {
-                            let (after_puppets, puppet_draws, puppet_report) =
+                            let (mut after_puppets, puppet_draws, puppet_report) =
                                 puppet_render::rebuild(
                                     renderer,
                                     vfs,
@@ -1446,6 +1723,13 @@ impl App {
                                     &world.base_skinned,
                                     playing.animation_time as f32,
                                 );
+                            // T09-222: Sam's body, shown while the view is behind him.
+                            playing.player_body.add(
+                                renderer,
+                                vfs,
+                                &mut playing.puppet_cache,
+                                &mut after_puppets,
+                            );
                             let (draws, door_batches, door_draws, door_report) =
                                 door_render::rebuild(
                                     renderer,
@@ -1567,12 +1851,59 @@ impl App {
                 {
                     tracing::warn!(error = %e, "script clips not posed");
                 }
+                // T09-222: Sam's body behind the view, and the weapons in his hands.
+                if let Some(renderer) = self.renderer.as_mut()
+                    && let Some(vfs) = self.levels.vfs()
+                {
+                    let hands = playing
+                        .weapons
+                        .as_ref()
+                        .map_or((None, None), |w| (w.current(), w.left_weapon()));
+                    // T09-169: in a ride he sits on its seat, whatever the view.
+                    let posed = match playing.session.rider_pose() {
+                        Some(pose) => playing.player_body.update_riding(
+                            renderer,
+                            &playing.puppet_cache,
+                            &playing.puppet_draws,
+                            &playing.session,
+                            &pose,
+                            playing.animation_time,
+                        ),
+                        None => playing.player_body.update(
+                            renderer,
+                            vfs,
+                            &mut playing.puppet_cache,
+                            &playing.session,
+                            hands,
+                            playing.animation_time,
+                        ),
+                    };
+                    if let Err(e) = posed {
+                        tracing::warn!(error = %e, "the player's body not posed");
+                    }
+                }
                 // The puppets' held models (their weapons) go with the items as `extra` world
                 // batches, posed on their bones every frame (`puppet_render::attachment_batches`).
-                let held = puppet_render::attachment_batches(
+                let mut held = puppet_render::attachment_batches(
                     &playing.puppet_draws,
                     &playing.puppet_cache,
                     playing.animation_time as f32,
+                );
+                // T09-214, T09-215: the tools in their hands (the neanderthals' clubs and shields,
+                // what a script gave a Simba to throw, growing as it is drawn; a body's too).
+                let gameplay = playing.session.gameplay();
+                held.extend(puppet_render::tool_batches(
+                    &playing.puppet_draws,
+                    &playing.puppet_cache,
+                    playing.animation_time as f32,
+                    |id| gameplay.held_tools(id),
+                ));
+                // Nothing in his hands in a ride (T09-169).
+                let hands_busy = playing.session.hands_busy() || playing.session.riding().is_some();
+                held.extend(
+                    playing
+                        .player_body
+                        .tool_batches(&playing.puppet_cache, hands_busy),
                 );
                 // T04-056: the projectiles' bodies, their solid parts with the world too.
                 let mut bodies = match (self.renderer.as_mut(), self.levels.vfs()) {
@@ -1589,9 +1920,13 @@ impl App {
                     playing.debris_clock = playing.animation_time;
                     let gravity = playing.session.scene().gravity;
                     let world = playing.session.collision_world();
-                    let pieces = playing
-                        .debris
-                        .draw(renderer, vfs, world, gravity, dt.min(0.1));
+                    // T07-064: the pieces float or sink in the level's water.
+                    let gameplay = playing.session.gameplay();
+                    let water = |feet, height| gameplay.fluid_at(feet, height);
+                    let pieces =
+                        playing
+                            .debris
+                            .draw(renderer, vfs, world, &water, gravity, dt.min(0.1));
                     bodies.batches.extend(pieces);
                 }
                 let bodies_gone = playing.bodies_sent && bodies.batches.is_empty();
@@ -1651,8 +1986,13 @@ impl App {
                         playing.session.gameplay(),
                         playing.animation_time as f32,
                     );
-                    self.sound
-                        .animations(&mut playing.sounds, vfs, &playing.session, now);
+                    let splashes =
+                        self.sound
+                            .animations(&mut playing.sounds, vfs, &playing.session, now);
+                    // T07-065: a puppet's wading steps splash like the player's.
+                    for splash in splashes {
+                        playing.session.add_combat_fx(splash);
+                    }
                 }
                 // T07-055: every drawn, animated door's own pose follows its live
                 // `DoorRuntime::openness` every frame, independent of the rebuild above.
@@ -1747,7 +2087,9 @@ impl App {
                         .as_ref()
                         .is_some_and(SniperZoom::is_zoomed)
                         || playing.session.riding().is_some()
-                        || playing.session.hands_busy();
+                        || playing.session.hands_busy()
+                        // T09-222: behind the player his body holds the weapons.
+                        || playing.session.renders_in_third_person();
                     let vm = viewmodel::pose_hands(
                         playing.viewmodel.as_ref().filter(|_| !zoomed),
                         playing.left_viewmodel.as_ref().filter(|_| !zoomed),
@@ -1880,7 +2222,11 @@ impl App {
                         w as f32 / (h.max(1) as f32)
                     })
                     .unwrap_or(4.0 / 3.0);
-                let mut camera = playing.session.rendered_camera(aspect);
+                let mut camera = options::with_fov(
+                    playing.session.rendered_camera(aspect),
+                    aspect,
+                    self.game.video.fov,
+                );
                 // T09-107: while a cutscene camera plays its shot is the view, with the letterbox
                 // and the fade over it; the HUD and the weapon in hand are not drawn.
                 let window = self.window.as_ref().map_or((1280.0, 720.0), |w| {
@@ -1935,7 +2281,18 @@ impl App {
                         particles.fight(fight, vfs);
                     }
                     particles.update(playing.session.gameplay_mut(), dt, camera.position);
-                    particles.set_bodies(bodies.glow);
+                    // T09-223: the flashes of the weapons in Sam's hands while the view is behind him.
+                    let mut glow = bodies.glow;
+                    if let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.levels.vfs())
+                    {
+                        glow.extend(playing.player_body.flash_glow(
+                            renderer,
+                            vfs,
+                            &playing.puppet_cache,
+                            playing.animation_time as f32,
+                        ));
+                    }
+                    particles.set_bodies(glow);
                     if let Some(renderer) = self.renderer.as_mut() {
                         particles.draw(renderer, self.levels.vfs(), &camera);
                     }
@@ -2109,6 +2466,11 @@ impl AppHandler for App {
         }
         let dt = frame.delta.as_secs_f32();
         self.clock += frame.delta;
+        // T04-052: a changed window mode or resolution the player has not kept is put back when its time is up.
+        let commands = self.menu.tick(self.clock.as_secs_f32());
+        if !commands.is_empty() {
+            self.run_menu_commands(commands);
+        }
         // T04-020b: feed this frame's real wall-clock time (not a fixed-step or simulation time) into the
         // dynamic-resolution controller and apply whatever render scale it (or the quality setting, when
         // dynamic resolution is off) decides on, before `self.redraw()` below draws this frame.
@@ -2151,18 +2513,13 @@ impl PlatformApp for App {
             .map_err(|e| format!("cannot start the renderer: {e}"))?;
             let mut renderer = renderer;
             renderer.set_sky_fog(self.state.settings.sky_fog);
-            // T04-020b: with no settings screen wired in yet to say otherwise, start from the tier the
-            // adapter suggests (software or a weak device gets Low, an integrated GPU Medium, a discrete
-            // one High) and feed it into the render scale and the dynamic-resolution ceiling right away.
-            self.quality = QualitySettings::preset(renderer.report().default_quality_tier());
-            self.dynres = DynamicResolution::new(
-                DynamicResolutionConfig::default(),
-                self.quality.render_scale,
-            )
-            .unwrap_or_else(|_| {
-                DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
-                    .expect("the default config and a ceiling of 1.0 are always valid")
-            });
+            // T04-020b: a player who has not chosen a quality starts from the tier the adapter suggests (software
+            // or a weak device gets Low, an integrated GPU Medium, a discrete one High); a saved choice (T04-052) is kept.
+            if !self.quality_chosen {
+                self.quality = QualitySettings::preset(renderer.report().default_quality_tier());
+                self.game.quality = self.quality.clone();
+            }
+            self.rebuild_dynamic_resolution();
             renderer.set_render_scale(if self.quality.dynamic_resolution {
                 self.dynres.scale()
             } else {
@@ -2171,6 +2528,16 @@ impl PlatformApp for App {
             self.renderer = Some(renderer);
         }
         self.window = Some(window.clone());
+        // T04-052: a saved window size is asked for once the window exists (the mode was part of creating it); without one the screen shows the size the
+        // window opened with.
+        let video = &mut self.game.video;
+        if video.window_mode == WindowMode::Windowed {
+            if !self.resolution_chosen {
+                video.resolution = window.size();
+            } else if window.size() != video.resolution {
+                window.set_display(&video.display_request());
+            }
+        }
         if self.is_playing() {
             self.capture_cursor(true);
         }
@@ -2189,6 +2556,10 @@ impl PlatformApp for App {
 #[cfg(test)]
 #[path = "app_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "options_app_tests.rs"]
+mod options_tests;
 
 #[cfg(test)]
 #[path = "app_sound_tests.rs"]

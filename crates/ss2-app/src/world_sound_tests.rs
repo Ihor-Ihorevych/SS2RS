@@ -114,4 +114,26 @@ fn the_retail_fight_is_heard() {
     });
     fight.fight(&mut audio, &vfs, &[death], &[]);
     assert!(fight.playing(&audio)[0] > 1, "the soldier's burst");
+
+    // T09-206: the hand grenade's launch sound and bang.
+    let grenade = ss2_game::hand_grenade::HandGrenade::load(&vfs).unwrap();
+    let grenade = grenade.class.source;
+    let mut fight = FightAudio::new(Vec::new());
+    let thrown = ProjectileView {
+        id: ProjectileId(2),
+        source: grenade,
+        ..view
+    };
+    fight.fight(&mut audio, &vfs, &[], &[thrown]);
+    assert_eq!(fight.playing(&audio)[2], 1, "the launch");
+    let bang = CombatFx::Burst(ProjectileBurst {
+        id: ProjectileId(2),
+        source: grenade,
+        fire_power: 0.0,
+        position: view.position,
+        direction: Vec3::X,
+        contact: None,
+    });
+    fight.fight(&mut audio, &vfs, &[bang], &[]);
+    assert_eq!(fight.playing(&audio), [1, 0, 0, 0], "the bang");
 }

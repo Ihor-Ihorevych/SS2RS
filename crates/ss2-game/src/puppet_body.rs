@@ -66,6 +66,99 @@ pub struct PuppetBody {
     /// The health record's `php_slMaxHealth`: the puppet's nominal health, what it boots with
     /// (`puppet-record-members.md` section 3.1).
     pub max_health: Option<f32>,
+    /// The health record's healing members, when they heal (T09-020b).
+    pub healing: Option<Healing>,
+    /// The kicking record of a kicker (T09-020b).
+    pub kick: Option<Kick>,
+}
+
+/// `php_slHealingStart`/`End`/`PerSec`: healing starts while the health is under `start` and
+/// goes on until it reaches `end`, `per_second` points a second.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Healing {
+    /// Healing starts under this health.
+    pub start: f32,
+    /// It stops at this health.
+    pub end: f32,
+    /// Points a second.
+    pub per_second: f32,
+}
+
+/// What `SKickingAbilities` says a kicker's touch does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Kick {
+    /// `ka_slMaxKickDamage` (the two limits are equal for the kickers this serves).
+    pub damage: f32,
+    /// `ka_slMinKickDamage`.
+    pub min_damage: f32,
+    /// `ka_fEnvDamageMultiplier`: on what is not a character.
+    pub env_multiplier: f32,
+    /// `ka_fMinKickPeriod`, seconds.
+    pub period: f32,
+    /// `ka_fMinKickPeriodNonPuppets`.
+    pub period_non_puppets: f32,
+    /// `ka_fKickImpulse`.
+    pub impulse: f32,
+    /// `ka_fLaunchAngleV`, degrees.
+    pub launch_pitch: f32,
+    /// `ka_fLaunchAngleH`, degrees.
+    pub launch_heading: f32,
+    /// `ka_bAllowTrampling`: a thing under the kicker's feet is kicked too.
+    pub trampling: bool,
+    /// `ka_bKickAllPuppets`: puppets of its own side are kicked too.
+    pub kick_all: bool,
+    /// `ka_fKickedDamageMultiplier`: what a kicker that is kicked itself takes of the damage.
+    pub kicked_multiplier: f32,
+    /// `ka_fMinKickVelocityRatio`: the least speed towards the thing, as a part of the nominal
+    /// speed, a touch kicks at.
+    pub min_speed_ratio: f32,
+    /// `ka_fMaxKickVelocityRatio`: the speed ratio from which the damage is the greatest.
+    pub max_speed_ratio: f32,
+}
+
+impl Kick {
+    /// Whether a touch at `ratio` (the kicker's speed towards the thing over its nominal speed)
+    /// kicks at all: it has to be at least [`Self::min_speed_ratio`].
+    #[must_use]
+    pub fn kicks_at(&self, ratio: f32) -> bool {
+        ratio >= self.min_speed_ratio
+    }
+
+    /// The damage of a kick at `ratio`: the minimum damage at the least speed, rising to the
+    /// maximum plus one at [`Self::max_speed_ratio`] and over (the original draws the whole
+    /// number below `max + 1`, so the very top of the range is one over the file's maximum).
+    #[must_use]
+    pub fn damage_at(&self, ratio: f32) -> f32 {
+        let along = if ratio == self.min_speed_ratio {
+            0.0
+        } else if ratio >= self.max_speed_ratio {
+            1.0
+        } else {
+            (ratio - self.min_speed_ratio) / (self.max_speed_ratio - self.min_speed_ratio)
+        };
+        (self.min_damage + along * (self.damage + 1.0 - self.min_damage)).floor()
+    }
+
+    /// The speed a kick throws a player off with. `toward` is the horizontal unit vector from
+    /// the kicker to him and `forward` the way the kicker faces. The direction swings out to the
+    /// side he is on (away from the kicker's axis) by [`Self::launch_heading`] and rises by
+    /// [`Self::launch_pitch`]; the impulse becomes a speed by the factor of the melee blows
+    /// (**stand-in**: not by the player's mass).
+    #[must_use]
+    pub fn push(&self, toward: Vec3, forward: Vec3) -> Vec3 {
+        let right = Vec3::new(-forward.z, 0.0, forward.x);
+        // The original turns by the heading to the right of a thing on its right or ahead (up
+        // to a tenth of the way to its left) and to the left of one on its left.
+        let side = if toward.dot(right) >= -0.1 { -1.0 } else { 1.0 };
+        let (sin, cos) = (self.launch_heading.to_radians() * side).sin_cos();
+        let swung = Vec3::new(
+            toward.x * cos + toward.z * sin,
+            0.0,
+            -toward.x * sin + toward.z * cos,
+        );
+        let (up, along) = self.launch_pitch.to_radians().sin_cos();
+        (swung * along + Vec3::Y * up) * self.impulse * crate::damage::KNOCKBACK_METRES_PER_IMPULSE
+    }
 }
 
 impl PuppetBody {
@@ -78,12 +171,52 @@ impl PuppetBody {
             .and_then(ParamValue::as_f64)
             .map(|v| v as f32)
             .filter(|s| s.is_finite() && *s > 0.0)?;
+        let health = nth_member(&params.root, "SPuppetParams", HEALTH_PARAMS_POS)
+            .and_then(ParamValue::as_object);
+        let number = |object: &ParamObject, name: &str| {
+            object
+                .find(name)
+                .and_then(ParamValue::as_f64)
+                .map(|v| v as f32)
+                .filter(|v| v.is_finite())
+        };
+        let healing = health.and_then(|h| {
+            Some(Healing {
+                start: number(h, "php_slHealingStart")?,
+                end: number(h, "php_slHealingEnd")?,
+                per_second: number(h, "php_slHealingPerSec").filter(|v| *v > 0.0)?,
+            })
+        });
+        let kick = params
+            .root
+            .members
+            .iter()
+            .filter_map(|m| m.value.as_object())
+            .find(|o| number(o, "ka_bIsKicker").is_some_and(|v| v != 0.0))
+            .and_then(|k| {
+                Some(Kick {
+                    damage: number(k, "ka_slMaxKickDamage")?,
+                    min_damage: number(k, "ka_slMinKickDamage")?,
+                    env_multiplier: number(k, "ka_fEnvDamageMultiplier")?,
+                    period: number(k, "ka_fMinKickPeriod")?,
+                    period_non_puppets: number(k, "ka_fMinKickPeriodNonPuppets")?,
+                    impulse: number(k, "ka_fKickImpulse")?,
+                    launch_pitch: number(k, "ka_fLaunchAngleV")?,
+                    launch_heading: number(k, "ka_fLaunchAngleH")?,
+                    trampling: number(k, "ka_bAllowTrampling")? != 0.0,
+                    kick_all: number(k, "ka_bKickAllPuppets")? != 0.0,
+                    kicked_multiplier: number(k, "ka_fKickedDamageMultiplier")?,
+                    min_speed_ratio: number(k, "ka_fMinKickVelocityRatio")?,
+                    max_speed_ratio: number(k, "ka_fMaxKickVelocityRatio")?,
+                })
+            });
         Some(Self {
+            healing,
+            kick,
             stretch,
             view_origin: vector(body, "3")?,
             shoot_target: vector(body, "6")?,
-            max_health: nth_member(&params.root, "SPuppetParams", HEALTH_PARAMS_POS)
-                .and_then(ParamValue::as_object)
+            max_health: health
                 .and_then(|h| h.get("SPuppetHealthParams", "1"))
                 .and_then(ParamValue::as_f64)
                 .map(|v| v as f32)
@@ -177,6 +310,30 @@ impl PuppetRuntime {
             out.push(self.hull_volume());
         }
         out
+    }
+
+    /// The mechanism part ([`crate::hull::part_id`]) whose hulls a hit at `point` met (T09-215:
+    /// a shield covers a part, `docs/re/puppet-tools.md` section 6): the part with a volume of
+    /// [`Self::hit_volumes`] nearest the point, when the point is on or inside it (within
+    /// [`PART_REACH`]); `None` for a point off the body (an explosion's centre, a blow) or a
+    /// puppet whose model gave no hulls.
+    #[must_use]
+    pub fn part_at(&self, point: Vec3) -> Option<u64> {
+        let (_, rotation, _) = self.model_transform.to_scale_rotation_translation();
+        let stretch = self.puppet_stretch();
+        let mut best: Option<(f32, u64)> = None;
+        let mut shapes = Vec::new();
+        for solid in self.solids.iter() {
+            shapes.clear();
+            shapes_of(solid, self.position, rotation, stretch, &mut shapes);
+            for (centre, shape) in &shapes {
+                let d = distance_outside(*centre, shape, point);
+                if best.is_none_or(|(b, _)| d < b) {
+                    best = Some((d, solid.part));
+                }
+            }
+        }
+        best.filter(|(d, _)| *d <= PART_REACH).map(|(_, part)| part)
     }
 
     /// The upright volume of the [`hull`](Self::hull) (already at its stretch): a capsule; a
@@ -304,6 +461,27 @@ fn shapes_of(
                 }
             }
         }
+    }
+}
+
+/// How far off a volume a hit may be and still count as on its part, metres ([`PuppetRuntime::part_at`]).
+pub const PART_REACH: f32 = 0.1;
+
+/// How far `point` is outside `shape` at `centre` (0 inside); infinite for the turned shapes
+/// [`shapes_of`] never makes.
+fn distance_outside(centre: Vec3, shape: &Shape, point: Vec3) -> f32 {
+    let d = point - centre;
+    match *shape {
+        Shape::Sphere { radius } => (d.length() - radius).max(0.0),
+        Shape::Capsule {
+            half_height,
+            radius,
+        } => {
+            let along = Vec3::new(d.x, d.y.clamp(-half_height, half_height), d.z);
+            ((d - Vec3::Y * along.y).length() - radius).max(0.0)
+        }
+        Shape::Box { half_extents } => (d.abs() - half_extents).max(Vec3::ZERO).length(),
+        _ => f32::INFINITY,
     }
 }
 

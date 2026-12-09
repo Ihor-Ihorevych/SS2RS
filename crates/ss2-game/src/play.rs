@@ -23,7 +23,7 @@
 use std::sync::Arc;
 
 use ss2_core::math::{Quat, Vec2, Vec3};
-use ss2_physics::controller::{WalkConfig, WalkInput, Walker};
+use ss2_physics::controller::{WalkConfig, WalkInput, Walker, WaterPose};
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{PhysMaterialId, QueryFilter, QueryWorld, SpatialQuery};
 use ss2_render_api::{Aabb, Camera, Projection};
@@ -62,6 +62,7 @@ use crate::weapon_fire::{self, FireOutcome, Placement};
 use crate::weapon_switch::PlayerWeapons;
 use crate::weights;
 use crate::world_sounds::WorldSound;
+use crate::{campaign::PlayerCarry, chapter_start::PlayerBoot};
 
 /// The player's own [`TargetId`] (T09-035; T09-001 gives the spawned puppets their own distinct
 /// ids, derived from their [`ss2_sim::EntityId`], so `0` stays free for the player — nothing a
@@ -80,6 +81,9 @@ pub const ENEMY_SHOT_HIT_RADIUS: f32 = 0.6;
 /// The launch pitch in degrees of the throw a script orders (`macThrowToolAtTargetEntity`):
 /// the value of the catapults' throw description. **Stand-in**: not read from the thrower.
 const THROWN_TOOL_PITCH: f32 = 20.0;
+
+/// How far below its eyes a character's throwing hand is, metres (T09-213). **Stand-in**.
+const THROWING_HAND_DROP: f32 = 0.5;
 
 /// Reused from `crate::weapon_fire`'s own provisional bounce numbers (module docs there: neither
 /// is in the data) — an AI shot that does not explode on first touch still needs *some* bounce
@@ -132,6 +136,9 @@ pub struct PlayInput {
     /// The fire key is held: a ride reads it here (T09-162) and a carried prop's throw
     /// (T09-158); the player's own weapons are stepped by the caller.
     pub fire: bool,
+    /// The "3rd person view" key was pressed this frame (T09-222,
+    /// [`PlaySession::toggle_third_person`]).
+    pub toggle_view: bool,
 }
 
 /// Walking or flying.
@@ -212,6 +219,15 @@ pub struct PlaySession {
     fire_before: bool,
     throw_wound: Option<f32>,
     fire_taken: bool,
+    /// A death or a continue whose weapons and ammunition are still to be given (T09-203).
+    boot: Option<PlayerBoot>,
+    /// The world as it was when the current chapter began (T09-209, module `checkpoint`), the
+    /// death or fall that goes back to it at the end of this update, and whether one did.
+    checkpoint: Option<checkpoint::Checkpoint>,
+    return_pending: bool,
+    restored: bool,
+    /// The hand grenade's throw data and interval (module `grenade`).
+    grenade: grenade::Throwing,
     /// The circular saw's view shake (T09-015g, `crate::circular_saw`).
     saw_shake: SawShake,
     /// What the saw's middle ray met and nobody has taken yet ([`Self::take_weapon_contacts`]).
@@ -222,6 +238,13 @@ pub struct PlaySession {
     /// The ride the player is driving (module `rides`) and the scatter of its bullets.
     drive: Option<rides::RideDrive>,
     ride_rng: ActionRng,
+    /// The clips of the player's model, for the lengths of a seat's entering and exiting
+    /// sequences (T09-169); `None` until [`PlaySession::resolve_player_cameras`] reads them
+    /// (boarding and leaving are then immediate).
+    rider_clips: Option<Arc<crate::model_clips::ModelClips>>,
+    /// The view behind the player (T09-222, module `third_person`) and his camera parameters.
+    third_person: crate::third_person::ThirdPerson,
+    player_cameras: crate::third_person::PlayerCameras,
     /// What [`PlaySession::update`]'s own [`ProjectileWorld::step`] call produced this frame
     /// (empty most frames); see [`PlaySession::last_explosions`].
     last_explosions: Vec<Explosion>,
@@ -263,13 +286,15 @@ pub struct PlaySession {
     player_hits: Vec<PlayerHit>,
     /// When the player cries out (T06-030).
     voice: crate::world_sounds::PlayerVoice,
-    /// The player's own keys/power-ups/lives/score (T09-016, `crate::items` module docs): unlike
-    /// [`PlaySession::vitals`], this does **not** reset on [`PlaySession::respawn`] — a death does
-    /// not take back a key or a power-up already taken.
+    /// The player's dive clock (T07-018, `crate::fluids`).
+    breath: crate::fluids::Breath,
+    /// The player's own keys/power-ups/lives/score (T09-016, `crate::items` module docs). A death
+    /// takes it back to how it was when the chapter began (module `checkpoint`).
     pickups: PlayerPickups,
     /// Puppets killed this session so far (T09-050, [`Self::stats`]): counted as each kill is
     /// credited (`Self::update`'s own explosion kills, `Self::fire_weapon_shot`'s hitscan/
-    /// projectile-launch kills) — unlike [`Self::vitals`], never reset by [`Self::respawn`].
+    /// projectile-launch kills); a death takes it back to the chapter's start (module
+    /// `checkpoint`).
     kills: u32,
     /// Sim seconds played so far (T09-050, [`Self::stats`]), summed from every
     /// [`Self::update`]'s own `dt` — not wall-clock time, so it only grows while something
@@ -277,11 +302,9 @@ pub struct PlaySession {
     play_time: f32,
     /// The seven power-up timers (T09-049, `crate::power_ups` module docs): each pickup
     /// ([`Self::collect_pickups`]) calls [`PowerUpTimers::receive`] at [`Self::play_time`]; every
-    /// effect below reads [`PowerUpTimers::is_active`] at the same clock. Like
-    /// [`Self::pickups`], this does **not** reset on [`Self::respawn`] — a death does not cancel
-    /// a running power-up (no spec rule says otherwise; `DropActivePowerUps` is the original's
-    /// own on-death rule, not modelled, module docs of `crate::power_ups`: no drop mechanic
-    /// exists here at all).
+    /// effect below reads [`PowerUpTimers::is_active`] at the same clock. A death ends them all
+    /// (module `checkpoint`; the original also drops them, which is not modelled: module docs of
+    /// `crate::power_ups`).
     power_ups: PowerUpTimers,
     /// How many players this session's spawners scale their count for (T09-018,
     /// [`crate::difficulty::Effective::spawn_count`]); **Chosen** default `1` (single player) —
@@ -324,9 +347,17 @@ impl PlaySession {
             fire_before: false,
             throw_wound: None,
             fire_taken: false,
+            boot: None,
+            checkpoint: None,
+            return_pending: false,
+            restored: false,
+            grenade: grenade::Throwing::default(),
             scatter_rng: ScatterLcg::new(SCATTER_SEED),
             drive: None,
             ride_rng: ActionRng::for_key(SCATTER_SEED),
+            rider_clips: None,
+            third_person: crate::third_person::ThirdPerson::default(),
+            player_cameras: crate::third_person::PlayerCameras::default(),
             last_explosions: Vec::new(),
             last_kills: Vec::new(),
             impact_marks: ImpactMarks::new(),
@@ -339,6 +370,7 @@ impl PlaySession {
             death_message: 0.0,
             player_hits: Vec::new(),
             voice: Default::default(),
+            breath: crate::fluids::Breath::default(),
             pickups: PlayerPickups::new(),
             kills: 0,
             play_time: 0.0,
@@ -512,6 +544,7 @@ impl PlaySession {
         // T09-050: sim seconds played so far (`Self::stats`) — not wall-clock time.
         self.play_time += dt;
         self.saw_shake.advance(dt);
+        self.grenade.step(dt);
         // T09-072: keep the level's own spawn-count scaling fresh for whatever a script's
         // `SpawnSimple`/`SpawnGroup`/`SpawnMaintainGroup`/`RespawnByGroup` triggers this call
         // (`Self::effective_difficulty`'s own doc: a later difficulty/player-count/co-op change
@@ -563,7 +596,13 @@ impl PlaySession {
         // T09-115: the items fall to the floor and a spawner's throw carries them.
         self.gameplay.step_items(&self.physics, dt);
         // T09-158: and so do the props that have been put down or thrown.
-        self.gameplay.step_props(&self.physics, dt);
+        // T07-064: and those that go into water throw up a splash.
+        for splash in self.gameplay.step_props(&self.physics, dt) {
+            self.fx.push(CombatFx::PropSplash {
+                point: splash.point,
+                stretch: splash.stretch,
+            });
+        }
         self.hold_carried(dt);
         // T09-039: age last frame's marks by this frame's own sim `dt` *before* this frame's own
         // explosions (below) add fresh ones at age 0 — otherwise a mark recorded this frame would
@@ -587,8 +626,17 @@ impl PlaySession {
                 position: self.camera.position(),
                 velocity: self.player_velocity(),
             }));
-            self.projectiles
-                .step(dt, &self.physics, self.scene.gravity, &targets)
+            let exploded = self
+                .projectiles
+                .step(dt, &self.physics, self.scene.gravity, &targets);
+            // T07-065: the flamer's flame goes out on touching water, without a burst or damage
+            // (only the flamer's file deals `DMT_HEAT`, as below).
+            let water = &self.gameplay;
+            self.projectiles.remove_where(|class, at| {
+                class.damage_type == projectile::DamageType::Heat
+                    && water.fluid_at(at, 0.0).is_some()
+            });
+            exploded
         } else {
             Vec::new()
         };
@@ -795,6 +843,10 @@ impl PlaySession {
         // T09-087: what the puppets that died by now blow up in (a Kamikaze that reached the
         // player, or any enemy a weapon just killed).
         self.apply_death_explosions();
+        // T09-222: the view key.
+        if input.toggle_view {
+            self.toggle_third_person();
+        }
         if input.toggle_fly && self.drive.is_none() {
             self.mode = match self.mode {
                 Mode::Walk => Mode::Fly,
@@ -807,7 +859,10 @@ impl PlaySession {
             };
         }
         match self.mode {
-            Mode::Walk if self.drive.is_some() => self.step_ride(input, dt),
+            Mode::Walk if self.drive.is_some() => {
+                self.step_ride(input, dt);
+                self.leave_water();
+            }
             Mode::Fly => {
                 let fly = FreeFlyInput {
                     movement: input.movement,
@@ -824,9 +879,11 @@ impl PlaySession {
                         wish: Vec2::ZERO,
                         sprinting: false,
                         vertical_velocity: 0.0,
+                        swimming: false,
                     },
                     dt,
                 );
+                self.leave_water();
             }
             Mode::Walk => {
                 // The look only (a step of 0 moves nothing), then walk along the new heading.
@@ -835,7 +892,14 @@ impl PlaySession {
                     ..FreeFlyInput::default()
                 };
                 self.camera.update(0.0, &look);
+                // T07-018: the water over the feet, and the keys that swim up and down in it.
+                let fluid = self
+                    .gameplay
+                    .fluid_at(self.walker.position, crate::player_hull::PLAYER_HULL_HEIGHT);
                 let walk = WalkInput {
+                    pitch: self.camera.pitch(),
+                    rise: f32::from(u8::from(input.jump)) - f32::from(u8::from(input.crouch)),
+                    fluid,
                     wish: Vec2::new(input.movement.x, input.movement.z),
                     yaw: self.camera.yaw(),
                     jump: input.jump,
@@ -876,7 +940,8 @@ impl PlaySession {
                     &walk,
                     dt,
                 );
-                self.hear_walk(stood && walk.jump, dt);
+                self.hear_walk(stood && walk.jump, walk.rise, dt);
+                self.step_water(dt);
                 // The fall-damage hook (T09-007): `ss2_game::fall_damage` always returns `None`
                 // today (no formula was found, `docs/re/puppet-damage.md`, T01-436 open), but the
                 // measurement-to-hook wiring is real.
@@ -886,7 +951,7 @@ impl PlaySession {
                     .and_then(crate::fall_damage::fall_damage);
                 if self.walker.position.y < self.floor_limit || !self.walker.position.is_finite() {
                     self.respawns += 1;
-                    self.respawn();
+                    self.return_pending = true;
                 }
                 self.camera.set_position(self.walker.eye(&self.walk));
                 // The weapon's walk bob/lean and the view's landing-dip damping (T09-008), driven
@@ -898,12 +963,20 @@ impl PlaySession {
                         wish: walk.wish,
                         sprinting: walk.sprint && !self.walker.crouched(),
                         vertical_velocity: self.walker.velocity.y,
+                        swimming: self.walker.pose() != WaterPose::Land,
                     },
                     dt,
                 );
             }
         }
+        self.step_third_person(dt);
         self.step_hazards(dt);
+        // T09-209: only here, with nothing of the old world still being worked on.
+        if self.return_pending {
+            self.return_to_chapter();
+        } else {
+            self.mark_checkpoint();
+        }
     }
 
     /// Run one already-addressed [`Damage`] through T09-003's unified pipeline
@@ -1307,6 +1380,7 @@ impl PlaySession {
         let mut hits = self.gameplay.step_killers(player, dt);
         // T09-020a: what the boss scripts did to the fight.
         hits.puppets_killed += self.gameplay.take_script_kills();
+        self.walker.velocity += self.gameplay.take_player_push();
         for amount in self.gameplay.take_script_player_damage() {
             hits.player.push((amount, DamageType::Unset));
         }
@@ -1353,6 +1427,13 @@ impl PlaySession {
     /// balistas): an arc when the projectile falls, else a straight shot, from the thrower's
     /// eyes to the target's aim point.
     fn launch_tool_throw(&mut self, throw: crate::entities::ToolThrow) {
+        let mut class = match &throw.what {
+            crate::entities::ThrownTool::Projectile(class) => *class,
+            crate::entities::ThrownTool::Item { class, model } => {
+                self.throw_item_tool(&throw, class, model.clone());
+                return;
+            }
+        };
         let Some(target) = self.gameplay.puppet(throw.target) else {
             return;
         };
@@ -1360,9 +1441,11 @@ impl PlaySession {
         let Some(from) = self.gameplay.puppet(throw.from) else {
             return;
         };
-        let origin = from.eye_point(self.ai_profile.eye_height);
+        // T09-215: from the hand, where the throw clip had it.
+        let origin = throw
+            .origin
+            .unwrap_or_else(|| from.eye_point(self.ai_profile.eye_height));
         let owner = from.target_id();
-        let mut class = throw.class;
         let gravity = self.scene.gravity.length();
         let offset = to - origin;
         let flat = Vec3::new(offset.x, 0.0, offset.z);
@@ -1400,10 +1483,59 @@ impl PlaySession {
         });
     }
 
+    /// A character throws a tool that becomes an item (T09-213: the Simbas of `1_2` throw shells,
+    /// health and the double shotgun to the player): the item is made at the thrower's hand and
+    /// flies to the target on the arc of the thrower's own throw description (T09-215,
+    /// `crate::entities::GameplayWorld::throw_item`). It leaves from the tool's attachment as
+    /// the throw clip has it at its detach event (T09-215); **stand-in** without one: the hand
+    /// is [`THROWING_HAND_DROP`] below the thrower's eyes.
+    fn throw_item_tool(
+        &mut self,
+        throw: &crate::entities::ToolThrow,
+        class: &str,
+        model: Option<String>,
+    ) {
+        let (from, target) = (throw.from, throw.target);
+        let Some(thrower) = self.gameplay.puppet(from) else {
+            return;
+        };
+        let origin = throw.origin.unwrap_or_else(|| {
+            thrower.eye_point(self.ai_profile.eye_height) - Vec3::Y * THROWING_HAND_DROP
+        });
+        // The target's motion is not led: every item throw of the data leads nothing.
+        let aim = match self.gameplay.puppet(target) {
+            Some(p) => p.shoot_target(),
+            None => match self.gameplay.entity_position(target) {
+                Some(at) => at,
+                None => return,
+            },
+        };
+        let velocity = self
+            .gameplay
+            .throw_description(from, throw.description.as_deref())
+            .launch_velocity(origin, aim, Vec3::ZERO, self.scene.gravity.length());
+        if self
+            .gameplay
+            .throw_item(class, model.as_deref(), origin, velocity)
+            .is_none()
+        {
+            tracing::warn!(class, "a thrown tool's item class is unknown");
+        }
+    }
+
     /// How frozen the player is, from 0 to 1 (`crate::hazards`).
     #[must_use]
     pub fn freezing_ratio(&self) -> f32 {
         self.freezing.ratio()
+    }
+
+    /// How full the air bar of a diving player is ([`crate::fluids::Breath::air_bar`]); `None`
+    /// when there is none to show.
+    #[must_use]
+    pub fn air_bar(&self) -> Option<f32> {
+        self.breath
+            .air_bar(crate::fluids::PLAYER_BREATH_SECONDS)
+            .filter(|_| self.vitals.is_alive())
     }
 
     /// The Serious Bomb goes off (T09-015, `CSeriousBombWeaponEntity::Explode`, run when the weapon
@@ -1447,18 +1579,98 @@ impl PlaySession {
 
     /// What the walk just done sounds like (T06-030): a jump, a landing, the footsteps.
     /// `pressed_jump`: the walker stood and was asked to jump.
-    fn hear_walk(&mut self, pressed_jump: bool, dt: f32) {
-        let jumped = pressed_jump && self.walker.velocity.y > 0.0;
-        if let Some(event) = self.voice.moved(self.walker.grounded, jumped, dt) {
+    fn hear_walk(&mut self, pressed_jump: bool, rise: f32, dt: f32) {
+        // T07-018: a jump out of the water cries out too when the wish is mostly up.
+        let jumped = (pressed_jump && self.walker.velocity.y > 0.0)
+            || (self.walker.jumped_from_water() && rise >= crate::fluids::LOUD_SWIM_JUMP);
+        // In the water the player is held, not falling.
+        let held = self.walker.grounded || self.walker.pose() != WaterPose::Land;
+        if let Some(event) = self.voice.moved(held, jumped, dt) {
             self.gameplay
                 .queue_world_sound(WorldSound::Player { event });
         }
         for step in self.walker.footsteps() {
-            self.gameplay.queue_world_sound(WorldSound::Step {
-                material: step.material,
-                position: step.position,
+            // T07-018: a step in shallow water splashes at the surface; deeper, a step is silent.
+            let sound = match step.fluid_surface {
+                Some(surface) if step.fluid_ratio > crate::fluids::WADE_FROM => {
+                    if step.fluid_ratio > crate::fluids::WADE_UP_TO {
+                        continue;
+                    }
+                    let position = Vec3::new(step.position.x, surface, step.position.z);
+                    // T07-063: and throws up the shallow water.
+                    self.fx.push(CombatFx::Wade {
+                        point: position,
+                        stretch: 1.0,
+                    });
+                    WorldSound::WaterStep { position }
+                }
+                _ => WorldSound::Step {
+                    material: step.material,
+                    position: step.position,
+                },
+            };
+            self.gameplay.queue_world_sound(sound);
+        }
+    }
+
+    /// The player's breath under water (T07-018, `crate::fluids::Breath`): the dive's sounds, and
+    /// drowning once the breath is used up.
+    fn step_water(&mut self, dt: f32) {
+        if !self.vitals.is_alive() {
+            return;
+        }
+        let events = self.breath.step(
+            self.walker.fluid_ratio(),
+            dt,
+            crate::fluids::PLAYER_BREATH_SECONDS,
+            player::NOMINAL_HEALTH,
+        );
+        let voice = |gameplay: &mut GameplayWorld, event: &'static str| {
+            gameplay.queue_world_sound(WorldSound::Player { event });
+        };
+        if events.dived {
+            self.gameplay
+                .queue_world_sound(WorldSound::PlayerDiving { on: true });
+            voice(&mut self.gameplay, "DiveIn");
+        }
+        if let Some(inhale) = events.surfaced {
+            self.gameplay
+                .queue_world_sound(WorldSound::PlayerDiving { on: false });
+            voice(&mut self.gameplay, "DiveOut");
+            voice(&mut self.gameplay, inhale.event());
+        }
+        if events.bubbles {
+            voice(&mut self.gameplay, "UnderWaterBubbles");
+            // T07-063: seen as well as heard, at the eye.
+            let eye = self.camera.camera();
+            self.fx.push(CombatFx::Bubbles {
+                position: eye.position,
+                rotation: eye.rotation,
             });
         }
+        if events.warning {
+            voice(&mut self.gameplay, "Drown");
+        }
+        if let Some(amount) = events.drowning {
+            let at = self.walker.position;
+            self.apply_damage_to_player(Damage {
+                amount,
+                damage_type: DamageType::Drowning,
+                dealer: Dealer::World,
+                direction: Vec3::ZERO,
+                point: at,
+            });
+        }
+    }
+
+    /// Out of the water at once (flying, a ride, a respawn): the dive ends without a sound but
+    /// its loop (T07-018).
+    fn leave_water(&mut self) {
+        if self.breath.is_under() {
+            self.gameplay
+                .queue_world_sound(WorldSound::PlayerDiving { on: false });
+        }
+        self.breath.reset();
     }
 
     fn apply_damage_to_player(&mut self, damage: Damage) {
@@ -1492,7 +1704,12 @@ impl PlaySession {
         }
         // T06-030: the death cry, or a cry of pain.
         let cry = if outcome.died {
-            Some("Death")
+            // T07-018: under water, the drowned cry.
+            Some(if self.breath.is_under() {
+                "DeathWater"
+            } else {
+                "Death"
+            })
         } else if outcome.scaled_amount > 0.0 {
             self.voice.wounded(outcome.scaled_amount)
         } else {
@@ -1509,7 +1726,8 @@ impl PlaySession {
             match self.game_mode.on_player_death() {
                 DeathOutcome::Respawn => {
                     tracing::info!(dealer = ?damage.dealer, "T09-006/T09-002: the player died; respawning");
-                    self.respawn();
+                    self.return_pending = true;
+                    self.boot = Some(PlayerBoot::Respawn);
                 }
                 DeathOutcome::GameOver => {
                     tracing::info!(dealer = ?damage.dealer, "T09-002: the player died with no lives left; game over");
@@ -1518,9 +1736,10 @@ impl PlaySession {
         }
     }
 
-    /// Put the walker back at the level's start, walking, facing the start's heading, and give
+    /// Put the walker at the current chapter's placement (T09-209, module `checkpoint`; the
+    /// level's start before there is a chapter), walking, facing its heading, and give
     /// the player a fresh [`PlayerVitals::spawn`] (T09-006): the start health/armour of the
-    /// `CChapterInfoEntity` nearest the level's own start point
+    /// current chapter, or of the `CChapterInfoEntity` nearest the level's own start point
     /// ([`crate::entities::GameplayWorld::nearest_player_start`]), or
     /// [`player::NOMINAL_HEALTH`]/[`player::DEFAULT_START_ARMOR`] without one (the procedural
     /// test room, or a level this slice could not find a chapter info in).
@@ -1528,23 +1747,29 @@ impl PlaySession {
         if self.drive.is_some() {
             self.dismount();
         }
+        let (feet, yaw) = self.start_place();
         let start = self.scene.start();
         self.mode = Mode::Walk;
-        self.walker = Walker::new(start.position);
+        self.walker = Walker::new(feet);
         let eye = self.walker.eye(&self.walk);
         self.camera.set_position(eye);
-        let (sin, cos) = start.yaw.sin_cos();
+        let (sin, cos) = yaw.sin_cos();
         self.camera.look_at(eye + Vec3::new(-sin, 0.0, -cos));
         self.view = PlayerView::new();
         self.last_fall_damage = None;
-        let (start_health, start_armor) = self
-            .gameplay
-            .nearest_player_start(start.position)
-            .map_or((player::NOMINAL_HEALTH, player::DEFAULT_START_ARMOR), |p| {
-                (p.start_health, p.start_armor)
-            });
+        // The chapter the player is in; a level without a chain has the marker at its start.
+        let (start_health, start_armor) = match self.gameplay.current_chapter_start() {
+            Some(chapter) => (chapter.health as f32, chapter.armor as f32),
+            None => self
+                .gameplay
+                .nearest_player_start(start.position)
+                .map_or((player::NOMINAL_HEALTH, player::DEFAULT_START_ARMOR), |p| {
+                    (p.start_health, p.start_armor)
+                }),
+        };
         self.vitals = PlayerVitals::spawn(start_health, start_armor);
         self.freezing = crate::hazards::Freezing::default();
+        self.leave_water();
     }
 
     /// **T09-025b**: the next level's own path once a script or a detector area has activated a
@@ -1758,6 +1983,17 @@ impl PlaySession {
     /// [`main_view_fov_y`]) and this frame's view-damping offset and strafe-lean roll
     /// ([`PlayerView::camera_damping_offset`], [`PlayerView::camera_roll`]).
     pub fn rendered_camera(&self, aspect: f32) -> Camera {
+        // T09-222: behind the player, nothing of the first person's view animation applies.
+        if self.renders_in_third_person() {
+            let mut camera = self.third_person_camera();
+            if let Projection::Perspective { near, .. } = camera.projection {
+                camera.projection = Projection::Perspective {
+                    fov_y: main_view_fov_y(aspect),
+                    near,
+                };
+            }
+            return camera;
+        }
         // T09-162: in a ride the view is the camera behind it.
         let mut camera = self.ride_view();
         if let Projection::Perspective { near, .. } = camera.projection {
@@ -1771,6 +2007,13 @@ impl PlaySession {
         let shake = self.saw_shake.offset(f64::from(self.play_time));
         camera.position += camera.right() * shake.x + camera.up() * shake.y;
         camera.rotation *= Quat::from_rotation_z(-self.view.camera_roll());
+        // T07-018: the swim wobble.
+        let [heading, pitch, bank] = self.view.swim_wobble(f64::from(self.play_time));
+        if heading != 0.0 || pitch != 0.0 || bank != 0.0 {
+            camera.rotation *= Quat::from_rotation_y(heading)
+                * Quat::from_rotation_x(pitch)
+                * Quat::from_rotation_z(bank);
+        }
         camera
     }
 
@@ -2026,14 +2269,38 @@ impl PlaySession {
 
     /// "Continue Playing" from the game-over screen (boot type 4,
     /// `docs/re/chapter-restore-players.md` §2.2): lives reset to
-    /// [`crate::rules::GameRules::max_lives`] and the player respawns at the level's start values,
-    /// exactly as [`Self::respawn`] does after an ordinary death. Calling it without a game over in
+    /// [`crate::rules::GameRules::max_lives`] and the level goes back to the current chapter's
+    /// start, exactly as after an ordinary death (T09-209, module `checkpoint`). Calling it without a game over in
     /// progress is harmless (an extra respawn). A caller that wants a full "new game" instead
     /// (lives, score, weapons and kills all from the chapter, boot type 0) builds a fresh
     /// [`PlaySession`].
     pub fn continue_after_game_over(&mut self) {
         self.game_mode.continue_after_game_over();
-        self.respawn();
+        self.return_to_chapter();
+        self.boot = Some(PlayerBoot::Continue);
+    }
+
+    /// The death or continue since the last call, whose weapons and ammunition the owner of the
+    /// player's inventory has to take from [`Self::boot_inventory`] (health and armour are set
+    /// already).
+    pub fn take_boot(&mut self) -> Option<PlayerBoot> {
+        self.boot.take()
+    }
+
+    /// What `boot` gives a player who held `before`, from the current chapter
+    /// ([`ChapterStart::reboot`](crate::chapter_start::ChapterStart::reboot)); `None` for a level
+    /// without chapters, which leaves the inventory as it is.
+    #[must_use]
+    pub fn boot_inventory(&self, boot: PlayerBoot, before: &PlayerCarry) -> Option<PlayerCarry> {
+        let chapter = self.gameplay.current_chapter_start()?;
+        // A death goes back to the weapons the chapter began with; a continue adds to what the
+        // player held (`chapter-restore-players.md` section 1, column C).
+        let saved = self.checkpoint.as_ref().and_then(|c| c.carry.as_ref());
+        let before = match boot {
+            PlayerBoot::Respawn => saved.unwrap_or(before),
+            PlayerBoot::Continue => before,
+        };
+        Some(chapter.reboot(boot, before, self.gameplay.earlier_chapter_weapons()))
     }
 
     /// The level being played.
@@ -2081,6 +2348,12 @@ impl PlaySession {
         &self.impact_marks
     }
 
+    /// Add an event the presentation worked out itself (T07-065: a puppet's wading step, which comes
+    /// from the animation it draws) to those [`Self::take_combat_fx`] hands out.
+    pub fn add_combat_fx(&mut self, event: CombatFx) {
+        self.fx.push(event);
+    }
+
     /// What happened in the fight since the last call, for the presentation to draw ([`crate::combat_fx`]):
     /// pellets that met a surface, flames that took hold, projectiles that burst and puppets that exploded as they
     /// died. Presentation only: taking them changes nothing in the game.
@@ -2093,6 +2366,10 @@ impl PlaySession {
         }
         for broke in self.gameplay.take_model_breaks() {
             self.fx.push(CombatFx::Broke(broke));
+        }
+        // T09-215: the tools that flew off the characters.
+        for flung in self.gameplay.take_flung_tools() {
+            self.fx.push(CombatFx::ToolFlew(flung));
         }
         self.fx.take()
     }
@@ -2111,8 +2388,7 @@ impl PlaySession {
 
     /// Fire `weapon_index`'s shot (T09-035: `WeaponEvent::Fired`'s own `count`/`fire_power`,
     /// `crate::weapon_fire` module docs for the fire-power split) from the player's own eye
-    /// ([`PlaySession::camera`]'s placement — [`crate::weapon_fire`] module docs on why this is
-    /// not the muzzle), as [`PLAYER_TARGET`] with the "serious damage" power-up's own multiplier
+    /// ([`PlaySession::camera`]'s placement; [`Self::fire_weapon_shot_from`] is the one from the barrel), as [`PLAYER_TARGET`] with the "serious damage" power-up's own multiplier
     /// (T09-049, `crate::power_ups::damage_multiplier`; `1.0` while it is not active) and no
     /// collider of its own to exclude (the player is not a
     /// [`ss2_physics::query::DynamicCollider`] of this session's own collision world — there is
@@ -2135,12 +2411,48 @@ impl PlaySession {
         vfs: &dyn Vfs,
         targets: &mut [&mut dyn DamageTarget],
     ) -> Result<FireOutcome, String> {
-        let camera = self.camera();
-        let placement = Placement {
+        self.fire_weapon_shot_from(
+            weapon_index,
+            fire_power,
+            count,
+            None,
+            deathmatch,
+            vfs,
+            targets,
+        )
+    }
+
+    /// [`Self::fire_weapon_shot`] with the weapon's muzzle given (T09-192): `muzzle` is where the barrel of the
+    /// weapon in that hand is, from the eye in the view's own axes (x right, y up, -z ahead). Every shot of the
+    /// weapon starts there: a projectile, the saw's cut and the beam ([`weapon_fire::muzzle_placement`]) and
+    /// each hitscan pellet ([`weapon_fire::fire_weapon_from`], T09-212), so the two hands' shots leave from their own
+    /// side. The aim is the view's either way, as in the original: the shots run parallel to the line of sight
+    /// and do not converge on the crosshair (module docs of [`crate::weapon_fire`]).
+    ///
+    /// # Errors
+    /// As [`Self::fire_weapon_shot`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn fire_weapon_shot_from(
+        &mut self,
+        weapon_index: u16,
+        fire_power: f32,
+        count: u32,
+        muzzle: Option<Vec3>,
+        deathmatch: bool,
+        vfs: &dyn Vfs,
+        targets: &mut [&mut dyn DamageTarget],
+    ) -> Result<FireOutcome, String> {
+        // T09-222: behind the player, the eye turns to what the crosshair is on.
+        let camera = self.aim_camera();
+        let eye = Placement {
             position: camera.position,
             orientation: camera.rotation,
             velocity: self.player_velocity(),
         };
+        // The zoomed sniper shoots from the eye (`docs/re/hitscan-shot.md` section 3, point 5).
+        let zoomed = weapon_index == crate::sniper_zoom::SNIPER
+            && (self.zoom_fov_multiplier != 1.0 || self.zoom_damage_scale != 1.0);
+        let muzzle = muzzle.filter(|_| !zoomed);
         // T09-049: the player's own outgoing-damage multiplier while "serious damage" is active
         // (`crate::power_ups::damage_multiplier`'s own single-player/deathmatch split).
         let damage_multiplier = if self.is_power_up_active(PowerUpIndex::Damage) {
@@ -2161,11 +2473,12 @@ impl PlaySession {
         for t in targets.iter_mut() {
             all_targets.push(&mut **t);
         }
-        let outcome = weapon_fire::fire_weapon(
+        let outcome = weapon_fire::fire_weapon_from(
             weapon_index,
             fire_power,
             count,
-            placement,
+            eye,
+            muzzle,
             PLAYER_TARGET,
             None,
             damage_multiplier,
@@ -2255,11 +2568,19 @@ fn ray_into_box(from: Vec3, along: Vec3, target: Aabb) -> Option<f32> {
     (near <= far).then_some(near)
 }
 
+#[path = "play_checkpoint.rs"]
+mod checkpoint;
+
+#[path = "play_grenade.rs"]
+mod grenade;
+
 #[path = "play_rides.rs"]
 mod rides;
 
 #[path = "play_scenery.rs"]
 mod scenery;
+#[path = "play_third_person.rs"]
+mod third_person_view;
 
 #[path = "play_blows.rs"]
 mod blows;

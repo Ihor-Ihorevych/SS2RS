@@ -141,6 +141,7 @@ mod rides_glue;
 mod solid_glue;
 pub use aimed::AimedPuppet;
 pub use breakables::{StaticBreakable, StaticSetup};
+pub use chapters::ChapterPlacement;
 #[path = "entities_use.rs"]
 mod usage;
 pub use usage::{USAGE_DISTANCE, UsageTarget};
@@ -157,7 +158,13 @@ mod doors_glue;
 #[path = "entities_boss.rs"]
 mod boss;
 pub(crate) use boss::ScriptBlow;
-pub use boss::{ScriptState, TOOL_SECONDS, ToolThrow};
+pub(crate) use boss::ThrowDescription;
+pub(crate) use boss::item_class;
+pub use boss::{ScriptState, TOOL_SECONDS, ThrownTool, ToolThrow};
+
+// T09-215: character tools in the hands.
+#[path = "entities_tools.rs"]
+mod tools_glue;
 
 #[path = "entities_foes.rs"]
 mod foes_glue;
@@ -165,11 +172,17 @@ mod foes_glue;
 mod senses_glue;
 pub use foes_glue::AttackTarget;
 
+#[path = "entities_air.rs"]
+mod air;
 #[path = "entities_props.rs"]
 mod props_glue;
+pub use air::Vigour;
 // T09-158: weight plates, motors and carried props.
 #[path = "entities_plates.rs"]
 mod plates_glue;
+// T07-068: props pushed by hits and by the walking player.
+#[path = "entities_push.rs"]
+mod push_glue;
 
 // The items' pickup hulls and bodies.
 #[path = "entities_items.rs"]
@@ -203,7 +216,8 @@ pub use macro_anim::{
     MacroAnimation, UNRESOLVED_ANIM_SECONDS,
 };
 pub use macro_glue::MAX_EVENT_ROUNDS;
-pub use mover_parts::mover_child_serials;
+pub(crate) use mover_parts::mover_part_of_collider;
+pub use mover_parts::{Riding, mover_child_serials};
 pub use patrol_glue::PatrolCensus;
 pub use spawners::{
     EffectEvent, HOP_SECONDS, SLOT_RETRY_SECONDS, SpawnEffect, SpawnFeatureCounts, SpawnerInfo,
@@ -505,6 +519,8 @@ pub struct PuppetRuntime {
     pub invulnerable: bool,
     /// What the scripts have made of it (T09-020a, `boss` module).
     pub script: ScriptState,
+    /// T09-020b: healing, and the flight and kicks of a flying boss.
+    pub vigour: Vigour,
     /// `ReportDamage` (T09-076): armed, the next hit that takes health sends a `Damaged` event
     /// (`Self::damaged_pending`) and disarms.
     pub report_damage: bool,
@@ -638,6 +654,9 @@ pub struct PuppetRuntime {
     pub patrol: crate::patrol::PatrolState,
     /// How it stands on the level's floor (T09-125, [`crate::ground`]).
     pub ground: crate::ground::Ground,
+    /// The mover's part it stands on and where that part was a tick ago (T07-061): the part's
+    /// motion since then carries it.
+    riding: Option<Riding>,
     /// Its hull, the capsule that keeps it out of walls, props, doors and other puppets (T09-130,
     /// [`crate::hull`]): read from its model's default mechanism by
     /// [`GameplayWorld::resolve_enemy_attacks`], [`crate::hull::Hull::STAND_IN`] until then.
@@ -660,6 +679,8 @@ pub struct PuppetRuntime {
     /// The mass of that mechanism, kilograms ([`crate::hull::mass_from_model`], T09-205): who
     /// gives way when the player walks into it. `None` until the model is read.
     pub mass: Option<f32>,
+    /// The character tools in its hands (T09-215, [`crate::puppet_tools`]).
+    pub tools: crate::puppet_tools::HeldTools,
 }
 
 /// The explosion of a puppet that died with `pdp_bExplodes` (T09-087), for the session to apply:
@@ -855,6 +876,8 @@ struct ResolvedPuppet {
     solids: std::sync::Arc<[crate::hull::Primitive]>,
     /// The mass of that mechanism (T09-205).
     mass: Option<f32>,
+    /// What its parameter file says about tools (T09-215).
+    loadout: Option<Arc<crate::puppet_tools::Loadout>>,
 }
 
 impl ResolvedPuppet {
@@ -880,6 +903,11 @@ impl ResolvedPuppet {
         puppet.body = self.body;
         puppet.solids = self.solids.clone();
         puppet.mass = self.mass;
+        // T09-215: the tools its parameter file puts in its hands.
+        if puppet.tools.loadout.is_none() {
+            puppet.tools.loadout = self.loadout.clone();
+        }
+        puppet.tools.mount();
         // The model and its mechanism are made at the puppet's stretch (T09-134, T09-147).
         puppet.hull = self
             .hull
@@ -936,6 +964,10 @@ struct ResolveFiles {
     hulls: BTreeMap<String, ModelHulls>,
     /// The body record of each parameter file (T09-147).
     bodies: BTreeMap<String, Option<crate::puppet_body::PuppetBody>>,
+    /// What each parameter file says about tools (T09-215).
+    loadouts: BTreeMap<String, Option<Arc<crate::puppet_tools::Loadout>>>,
+    /// Each tool file those name, by its path in lower case.
+    tool_specs: BTreeMap<String, Option<Arc<crate::puppet_tools::ToolSpec>>>,
 }
 
 impl ResolveFiles {
@@ -1014,6 +1046,22 @@ impl ResolveFiles {
                 .entry(path.to_string())
                 .or_insert_with(|| crate::puppet_body::PuppetBody::read(vfs, path))
         });
+        let loadout = params.and_then(|path| {
+            if !self.loadouts.contains_key(path) {
+                let specs = &mut self.tool_specs;
+                let loadout = crate::puppet_tools::Loadout::read(vfs, path, &mut |tool| {
+                    specs
+                        .entry(tool.to_ascii_lowercase())
+                        .or_insert_with(|| {
+                            crate::puppet_tools::ToolSpec::read(vfs, tool).map(Arc::new)
+                        })
+                        .clone()
+                });
+                self.loadouts
+                    .insert(path.to_string(), loadout.map(Arc::new));
+            }
+            self.loadouts.get(path).cloned().flatten()
+        });
         ResolvedPuppet {
             attack,
             speed_range,
@@ -1026,6 +1074,7 @@ impl ResolveFiles {
             body,
             solids,
             mass,
+            loadout,
         }
     }
 }
@@ -1145,6 +1194,28 @@ enum PendingAttack {
     Brain,
 }
 
+impl PuppetRuntime {
+    /// Whether this puppet takes `hit` at all (T09-227; `docs/re/puppet-entity-classes.md`
+    /// section 7, `ReceivesDamageFrom`, and `docs/re/puppet-damage.md` section 1 step 1). A hit
+    /// with no dealer ([`crate::projectile::NO_DEALER`]: a script's damage), one the puppet
+    /// dealt itself, and the kill sentinel always count. Otherwise an evil or neutral puppet
+    /// takes it from anyone, and every other one (good, semi-neutral: the Simbas, the
+    /// civilians) only from an evil dealer. The player counts as good; a dealer is evil unless
+    /// it is the player or one of the characters that are not evil ([`Self::friends`]).
+    fn receives_damage_from(&self, hit: &DamageHit) -> bool {
+        if hit.dealer == crate::projectile::NO_DEALER
+            || hit.dealer == self.target_id
+            || hit.amount >= KILL_SENTINEL
+        {
+            return true;
+        }
+        if matches!(self.alignment, Alignment::Evil | Alignment::Neutral) {
+            return true;
+        }
+        hit.dealer != crate::play::PLAYER_TARGET && !self.friends.contains(&hit.dealer)
+    }
+}
+
 impl DamageTarget for PuppetRuntime {
     fn target_id(&self) -> TargetId {
         self.target_id
@@ -1187,6 +1258,18 @@ impl DamageTarget for PuppetRuntime {
         }
         // T09-020a: the registered boss ignores an instant kill.
         if self.script.boss && hit.amount >= queries::INSTAKILL_DAMAGE {
+            return false;
+        }
+        // T09-215: a shield soaks a hit on the part it covers (the neanderthal's left hand).
+        if !self.tools.tools.is_empty()
+            && let Some(part) = self.part_at(hit.point)
+            && self.tools.shield_soaks(part, hit.amount)
+        {
+            return false;
+        }
+        // T09-227: the side rule (`ReceivesDamageFrom`): a character that is not evil takes
+        // hits only from an evil dealer, so the player cannot hurt the Simbas.
+        if !self.receives_damage_from(&hit) {
             return false;
         }
         // T09-076: `ReportDamage` is a one-shot armed for the next hit that lands.
@@ -1409,6 +1492,8 @@ pub struct ItemRuntime {
     /// [`GameplayWorld::resolve_item_hulls`] has read it).
     pub hull: Hull,
     effect: ItemEffect,
+    /// The mover's part it rests on and where that part was when it was last put there (T07-061).
+    riding: Option<Riding>,
 }
 
 /// The classes this module registers, by family (`docs/re/wld-entities.md`'s own families).
@@ -1876,18 +1961,19 @@ pub struct DoorPlacement {
 
 /// One spawned mover's own envelope (T07-057, `crate::mechanisms` module docs): the local
 /// placement it is spawned with (`en_qvDefault`, captured once, before [`GameplayWorld::
-/// think_mechanisms`] ever overwrites it) and, once resolved, its own default animation's
-/// translation/rotation tracks (`ep_idAnimation`, else the set's first — `docs/re/
-/// door-mover-rules.md` section 3's own "by the model's `Open` animation, else its first", the
-/// same rule a door's own open animation follows). `anim` is `None` for a mover
-/// [`GameplayWorld::spawn_level`] could not resolve a real envelope for (module docs:
-/// `ep_peacAnimConfig` null, an unexpected link, or no `spawn_level`/[`GameplayWorld::
-/// set_mover_envelope`] call at all, every test that predates this task) — such a mover still
-/// gets `default_local` re-applied every tick (a no-op), never left blank.
+/// think_mechanisms`] ever overwrites it) and, once resolved, every clip of its own animation set
+/// (T07-060: a script's `PlayAnim(id)` picks one by name, [`crate::mechanisms::MoverRuntime::
+/// clip`]). `clips` is empty for a mover [`GameplayWorld::spawn_level`] could not resolve a set
+/// for (`ep_peacAnimConfig` null, an unexpected link, or no `spawn_level`/[`GameplayWorld::
+/// set_mover_envelope`] call at all) — such a mover still gets `default_local` re-applied every
+/// tick (a no-op), never left blank. `default_clip` is what an id-less [`GameplayWorld::
+/// mover_play`] (a diagnostic or a test, never a script) plays: the clip `ep_idAnimation` names,
+/// else the set's first (`AnimatedMover`, the retail `ep_idAnimation`, names no clip).
 #[derive(Clone, Debug, PartialEq)]
 struct MoverEnvelope {
     default_local: Transform,
-    anim: Option<ss2_format_ans::Animation>,
+    clips: Vec<ss2_format_ans::Animation>,
+    default_clip: Option<usize>,
 }
 
 /// `SLocatorEntity` (T09-071, `docs/re/mechanism-classes-triggers.md`): a named volume `IsInside`
@@ -1983,11 +2069,40 @@ impl std::fmt::Display for GameplayError {
 
 impl std::error::Error for GameplayError {}
 
+/// The entity model, with a `Clone` of its own for the checkpoint a death goes back to (T09-209).
+struct Model(EntityModel<SimpleWorld>);
+
+impl Clone for Model {
+    fn clone(&self) -> Self {
+        // No gameplay class registers a behaviour (`register`), which is what cannot be copied.
+        Self(
+            self.0
+                .copy_without_behaviors()
+                .expect("no gameplay class has a behaviour"),
+        )
+    }
+}
+
+impl std::ops::Deref for Model {
+    type Target = EntityModel<SimpleWorld>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Model {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
 /// The game's own class registry plus the spawned entities of one level: the class registration
 /// (module docs' scope), the puppet damage roster ([`PuppetRuntime`]) and the physics colliders
 /// that stand in for them.
+#[derive(Clone)]
 pub struct GameplayWorld {
-    model: EntityModel<SimpleWorld>,
+    model: Model,
     classes: GameClasses,
     puppets: BTreeMap<EntityId, PuppetRuntime>,
     /// The damage targets of the puppets that are not evil ([`PuppetRuntime::friends`]).
@@ -2083,6 +2198,8 @@ pub struct GameplayWorld {
     spawner_objects: BTreeMap<u32, Record>,
     /// The boss scripts' state (T09-020a).
     boss: boss::BossWorld,
+    /// The character tools' side of the world (T09-215).
+    tools: tools_glue::ToolsWorld,
     /// The spawn placement random table and its "fresh random" stream (`spawn_shapes` module
     /// docs): a stream of their own, so the level places its spawnees the same way every run.
     spawn_table: crate::spawn_shapes::SpawnTable,
@@ -2095,6 +2212,8 @@ pub struct GameplayWorld {
     killers: BTreeMap<EntityId, crate::hazards::Killer>,
     /// The level's freezing and healing boxes.
     zones: Vec<crate::hazards::Zone>,
+    /// The level's water (T07-018, module `hazard_glue`).
+    fluids: BTreeMap<EntityId, crate::fluids::Fluid>,
     /// The simulation seconds the killers have run.
     hazard_clock: f64,
     /// When each item a player touches without needing it last said so (module `item_hulls`).
@@ -2133,6 +2252,9 @@ pub struct GameplayWorld {
     >,
     /// The level's ties that name a prop: test joints and motors (T09-145).
     prop_joints: Vec<props_glue::PropJoint>,
+    /// The entity each joint of the level hangs on, by record id
+    /// ([`ss2_sim::wld_records::joint_hosts`], T09-229), read before the level spawns.
+    joint_hosts: BTreeMap<u32, u32>,
     /// The generic motors and the prop the player carries (T09-158, `plates_glue`).
     motors: BTreeMap<EntityId, plates_glue::MotorState>,
     carried: Option<EntityId>,
@@ -2269,7 +2391,7 @@ impl GameplayWorld {
         let mut classes = Classes::new();
         let game_classes = register(&mut classes).expect("the gameplay classes are valid");
         Self {
-            model: EntityModel::simple(classes, 60),
+            model: Model(EntityModel::simple(classes, 60)),
             classes: game_classes,
             puppets: BTreeMap::new(),
             friends: Arc::default(),
@@ -2306,6 +2428,7 @@ impl GameplayWorld {
             spawner_clock: 0.0,
             spawner_objects: BTreeMap::new(),
             boss: boss::BossWorld::default(),
+            tools: tools_glue::ToolsWorld::default(),
             spawn_table: crate::spawn_shapes::SpawnTable::new(
                 crate::spawn_shapes::SPAWN_TABLE_SEED,
             ),
@@ -2314,6 +2437,7 @@ impl GameplayWorld {
             spawn_gravity: 30.0,
             killers: BTreeMap::new(),
             zones: Vec::new(),
+            fluids: BTreeMap::new(),
             hazard_clock: 0.0,
             refused_items: BTreeMap::new(),
             flights: BTreeMap::new(),
@@ -2331,6 +2455,7 @@ impl GameplayWorld {
             prop_models: BTreeMap::new(),
             prop_mechanisms: BTreeMap::new(),
             prop_joints: Vec::new(),
+            joint_hosts: BTreeMap::new(),
             motors: BTreeMap::new(),
             carried: None,
             props_revision: 0,
@@ -2406,7 +2531,7 @@ impl GameplayWorld {
 
     /// The underlying entity model (read-only: inspect properties, transforms and counts).
     #[must_use]
-    pub const fn model(&self) -> &EntityModel<SimpleWorld> {
+    pub fn model(&self) -> &EntityModel<SimpleWorld> {
         &self.model
     }
 
@@ -2468,6 +2593,7 @@ impl GameplayWorld {
             max_health: health,
             invulnerable: false,
             script: ScriptState::default(),
+            vigour: Vigour::default(),
             report_damage: false,
             damaged_pending: false,
             armor,
@@ -2508,6 +2634,7 @@ impl GameplayWorld {
             nav: Navigator::default(),
             patrol: crate::patrol::PatrolState::new(id.to_u64()),
             ground: crate::ground::Ground::default(),
+            riding: None,
             hull: crate::hull::Hull::STAND_IN,
             steer: crate::steer::Steering::for_key(id.to_u64()),
             steer_switches: crate::steer::Switches::default(),
@@ -2515,6 +2642,7 @@ impl GameplayWorld {
             body: None,
             solids: Default::default(),
             mass: None,
+            tools: crate::puppet_tools::HeldTools::default(),
         }
     }
 
@@ -2616,6 +2744,7 @@ impl GameplayWorld {
             no_gravity,
             hull,
             effect,
+            riding: None,
         })
     }
 
@@ -2830,7 +2959,8 @@ impl GameplayWorld {
         // `self.triggers`'s own router exactly like a `CDetectorAreaEntity` (T09-021 module docs),
         // targeted at the door itself so `Self::classify_delivered` can route a delivered
         // `GameEvent::Trigger` straight into [`Self::door_touch`], the same path a script-bound
-        // detector's own "notify this entity" already takes.
+        // detector's own "notify this entity" already takes. Unlike a detector's, the area has no
+        // latch (`TriggerArea::door`): every touch touches the door again.
         let door_class = self.classes.door;
         for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
             let Some(id) = id else { continue };
@@ -2889,6 +3019,7 @@ impl GameplayWorld {
             let mut area = TriggerArea::new(position, DOOR_DETECTION_RADIUS);
             area.target = Some(id);
             area.players_only = players_only;
+            area.door = true;
             self.triggers.add_area(id, area);
         }
         // T07-012: collect every spawned `SAnimatedMoverEntity` into its own
@@ -2922,7 +3053,8 @@ impl GameplayWorld {
                 id,
                 MoverEnvelope {
                     default_local,
-                    anim: None,
+                    clips: Vec::new(),
+                    default_clip: None,
                 },
             );
         }
@@ -3025,6 +3157,8 @@ impl GameplayWorld {
         if let Ok(objects) = ss2_sim::wld_records::mount_objects(wld_bytes) {
             self.set_mount_objects(&objects);
         }
+        // T09-229: what the joints hang on, for the props they tie.
+        self.joint_hosts = ss2_sim::wld_records::joint_hosts(wld_bytes).unwrap_or_default();
         let report = self.spawn_records(&records);
         // T06-005: the level's music records.
         self.collect_music(&records, &report);
@@ -3049,15 +3183,7 @@ impl GameplayWorld {
                 let (Some(id), Some(set)) = (id, anim_sets.get(&record.id)) else {
                     continue;
                 };
-                let picked = self
-                    .property_text(id, "animation")
-                    .as_deref()
-                    .and_then(|name| set.animation(name))
-                    .or_else(|| set.animations.first())
-                    .cloned();
-                if let Some(anim) = picked {
-                    self.set_mover_envelope(id, anim);
-                }
+                self.set_mover_clips(id, set.animations.clone());
             }
         }
         Ok(report)
@@ -3115,7 +3241,7 @@ impl GameplayWorld {
                 self.scenery
                     .roster
                     .values_mut()
-                    .filter(|s| s.damageable() && !self.flow.hidden.contains(&s.entity))
+                    .filter(|s| !s.gone() && !self.flow.hidden.contains(&s.entity))
                     .map(|s| s as &mut dyn DamageTarget),
             )
             .collect()
@@ -3141,7 +3267,7 @@ impl GameplayWorld {
                 self.scenery
                     .roster
                     .values()
-                    .filter(|s| s.damageable() && !self.flow.hidden.contains(&s.entity))
+                    .filter(|s| !s.gone() && !self.flow.hidden.contains(&s.entity))
                     .map(|s| s as &dyn DamageTarget),
             )
             .collect()
@@ -3186,10 +3312,12 @@ impl GameplayWorld {
             self.note_death_sound(*id);
             // T09-190: a puppet that explodes leaves no body (`DoExplode` destroys it); any
             // other falls, lies and sinks.
+            let mut body_clip = None;
             if let Some(p) = self.puppets.get(id)
                 && !p.explodes()
             {
                 let clip = death_clip_of(p, &self.anims.puppet_clips);
+                body_clip = Some(clip.as_ref().map(|(name, _)| name.clone()));
                 let lifetime =
                     clip.as_ref().map_or(0.0, |(_, seconds)| *seconds) + CORPSE_CLEANUP_SECONDS;
                 self.corpses.push(Corpse {
@@ -3203,6 +3331,10 @@ impl GameplayWorld {
                     lifetime,
                     remaining: lifetime,
                 });
+            }
+            // T09-215: what it held stays on the body until its death clip throws it off.
+            if let Some(clip) = body_clip {
+                self.tools_on_death(*id, clip.as_deref());
             }
             let _ = self.model.destroy(*id);
         }
@@ -3802,21 +3934,70 @@ impl GameplayWorld {
         self.movers.get(&id)
     }
 
-    /// `PlayAnim(id)`/`PlayAnimWait(id)` (section 8; module docs: the wait itself is not
-    /// suspended here) on the mover spawned as `target`, with `anim_len` seconds — a caller that
-    /// cannot resolve the real animation's length passes
+    /// Play the mover spawned as `target`'s default clip once for `anim_len` seconds (the clip
+    /// `ep_idAnimation` names, else its set's first: `MoverEnvelope`'s own docs) — a diagnostic's
+    /// or a test's way in; a script's `PlayAnim(id)` goes through [`Self::mover_play_named`],
+    /// which picks the clip the script names. A caller that cannot resolve the real length passes
     /// [`crate::mechanisms::DEFAULT_MOVER_ANIM_LEN`].
     pub fn mover_play(&mut self, target: EntityId, anim_len: f32) {
+        self.mover_play_default(target, anim_len, false);
+    }
+
+    /// As [`Self::mover_play`], looping.
+    pub fn mover_play_loop(&mut self, target: EntityId, anim_len: f32) {
+        self.mover_play_default(target, anim_len, true);
+    }
+
+    fn mover_play_default(&mut self, target: EntityId, anim_len: f32, looping: bool) {
+        let clip = self
+            .mover_envelopes
+            .get(&target)
+            .and_then(|e| e.default_clip);
         if let Some(mover) = self.movers.get_mut(&target) {
-            mover.play(anim_len);
+            mover.start(clip, anim_len, looping);
         }
     }
 
-    /// `PlayAnimLoop(id)`/`Start(id)` (section 8).
-    pub fn mover_play_loop(&mut self, target: EntityId, anim_len: f32) {
+    /// `PlayAnim(id)`/`PlayAnimWait(id)` (`looping` false) and `PlayAnimLoop(id)`/`Start(id)`
+    /// (`looping` true) on the mover spawned as `target` (T07-060, `door-mover-rules.md` section
+    /// 8; `crate::mechanisms` module docs): `clip` is the id the script passed, `None` when it
+    /// passed none (the mover's own `ep_idAnimation`). The clip of that name becomes current and
+    /// plays from its start with its own length ([`crate::mechanisms::mover_clip_seconds`]); a
+    /// name the mover's set does not have plays nothing (the mover stays at its default
+    /// placement), as in the original. A mover whose set was never resolved (no clips at all)
+    /// plays nothing either, for [`crate::mechanisms::DEFAULT_MOVER_ANIM_LEN`] seconds.
+    pub fn mover_play_named(&mut self, target: EntityId, clip: Option<&str>, looping: bool) {
+        let name = match clip {
+            Some(name) => Some(name.to_string()),
+            None => self.property_text(target, "animation"),
+        };
+        let (index, len) = self
+            .mover_envelopes
+            .get(&target)
+            .and_then(|e| {
+                let name = name.as_deref()?;
+                let i = e
+                    .clips
+                    .iter()
+                    .position(|a| a.name.eq_ignore_ascii_case(name))?;
+                Some((
+                    Some(i),
+                    crate::mechanisms::mover_clip_seconds(&e.clips[i], looping),
+                ))
+            })
+            .unwrap_or((None, crate::mechanisms::DEFAULT_MOVER_ANIM_LEN));
         if let Some(mover) = self.movers.get_mut(&target) {
-            mover.play_loop(anim_len);
+            mover.start(index, len, looping);
         }
+    }
+
+    /// The clip current on the mover spawned as `id` (T07-060, `en_idCurrentAnimation`): `None`
+    /// for any other entity, for a mover nothing has played yet, and for one whose last
+    /// `PlayAnim(id)` named a clip its set does not have.
+    #[must_use]
+    pub fn mover_clip(&self, id: EntityId) -> Option<&ss2_format_ans::Animation> {
+        let index = self.movers.get(&id)?.clip?;
+        self.mover_envelopes.get(&id)?.clips.get(index)
     }
 
     /// `Stop` (section 8).
@@ -3850,6 +4031,10 @@ impl GameplayWorld {
     /// no resolved envelope (module docs on `MoverEnvelope::anim`) keeps re-applying its own
     /// unchanged default placement — a no-op, not a skip, so a later [`Self::set_mover_envelope`]
     /// call takes effect on the very next tick without anything else to wire up.
+    ///
+    /// T09-164: in between, the `CSamMacroEvent`s each moving mover's current clip passed this tick
+    /// (`crate::mechanisms::mover_clip_events`) are sent as named events of the mover, delivered by
+    /// the next [`Self::think_triggers`] to the scripts that wait for them.
     pub fn think_mechanisms(&mut self, dt: f32) {
         if !dt.is_finite() || dt < 0.0 {
             return;
@@ -3862,12 +4047,41 @@ impl GameplayWorld {
         for mover in self.movers.values_mut() {
             mover.tick(dt);
         }
+        // T09-164: the `CSamMacroEvent`s the current clip passed this tick, raised on the mover
+        // for the scripts that wait for them (`crate::mechanisms::mover_clip_events`).
+        let mut raised: Vec<(EntityId, String)> = Vec::new();
+        for (&id, mover) in &self.movers {
+            let (Some((from, to)), Some(env)) =
+                (mover.event_window(), self.mover_envelopes.get(&id))
+            else {
+                continue;
+            };
+            let Some(anim) = mover.clip.and_then(|i| env.clips.get(i)) else {
+                continue;
+            };
+            for event in crate::mechanisms::mover_clip_events(anim, from, to, mover.looping) {
+                if let Some(name) = crate::mechanisms::macro_event_name(event) {
+                    raised.push((id, name.to_string()));
+                }
+            }
+        }
+        for (id, name) in raised {
+            self.triggers.send_after(
+                GameEvent::Named {
+                    name,
+                    object: Some(id),
+                },
+                0.0,
+                TRIGGER_TICK_HZ,
+            );
+        }
         let updates: Vec<(EntityId, Transform)> = self
             .movers
             .iter()
             .filter_map(|(&id, mover)| {
                 let env = self.mover_envelopes.get(&id)?;
-                let local = match &env.anim {
+                let anim = mover.clip.and_then(|i| env.clips.get(i));
+                let local = match anim {
                     Some(anim) => crate::mechanisms::sample_mover_placement(
                         mover.elapsed(),
                         mover.looping,
@@ -3884,25 +4098,36 @@ impl GameplayWorld {
         }
     }
 
-    /// Give the mover spawned as `id` a real envelope to sample (T07-057, module docs on
-    /// [`crate::mechanisms::sample_mover_placement`]): [`Self::spawn_level`] calls this once per
-    /// mover whose `ep_peacAnimConfig` resolves a named animation
-    /// (`ss2_sim::wld_records::mover_anim_sets`, picking `ep_idAnimation` else the set's first);
-    /// a test, or any other loader with its own way to reach the same data, can call it directly.
-    /// Does nothing for any other entity (not a spawned mover).
+    /// Give the mover spawned as `id` a set of one clip to sample (T07-057, module docs on
+    /// [`crate::mechanisms::sample_mover_placement`]): a test's shortcut for
+    /// [`Self::set_mover_clips`]. Does nothing for any other entity (not a spawned mover).
     pub fn set_mover_envelope(&mut self, id: EntityId, anim: ss2_format_ans::Animation) {
+        self.set_mover_clips(id, vec![anim]);
+    }
+
+    /// Give the mover spawned as `id` every clip of its animation set (T07-060):
+    /// [`Self::spawn_level`] calls this once per mover whose `ep_peacAnimConfig` resolves
+    /// (`ss2_sim::wld_records::mover_anim_sets`); a test, or any other loader with its own way to
+    /// reach the same data, can call it directly. Does nothing for any other entity.
+    pub fn set_mover_clips(&mut self, id: EntityId, clips: Vec<ss2_format_ans::Animation>) {
+        let named = self.property_text(id, "animation").and_then(|name| {
+            clips
+                .iter()
+                .position(|a| a.name.eq_ignore_ascii_case(&name))
+        });
         if let Some(env) = self.mover_envelopes.get_mut(&id) {
-            env.anim = Some(anim);
+            env.default_clip = named.or((!clips.is_empty()).then_some(0));
+            env.clips = clips;
         }
     }
 
     /// How many spawned movers have a real envelope to sample right now (T07-057's own
-    /// data-gated count; module docs on `MoverEnvelope::anim`).
+    /// data-gated count; at least one clip, `MoverEnvelope`'s own docs).
     #[must_use]
     pub fn movers_with_envelope(&self) -> usize {
         self.mover_envelopes
             .values()
-            .filter(|e| e.anim.is_some())
+            .filter(|e| !e.clips.is_empty())
             .count()
     }
 
@@ -3918,15 +4143,14 @@ impl GameplayWorld {
             .sum()
     }
 
-    /// The real length of a mover's own resolved envelope, in seconds (T07-057,
-    /// `ss2_format_ans::Animation::span_seconds`), or [`crate::mechanisms::DEFAULT_MOVER_ANIM_LEN`]
-    /// for a mover with none (module docs on `MoverEnvelope::anim`) — `crate::entities_macros`'s
-    /// own `PlayAnim`/`PlayAnimLoop`/`Start` dispatch reads this instead of always reaching for
-    /// the placeholder, same as a door's own `set_door_anim_len` (T07-055).
+    /// The one-shot length of a mover's own default clip, in seconds (T07-057,
+    /// `ss2_format_ans::Animation::span_seconds`; `MoverEnvelope`'s own docs), or
+    /// [`crate::mechanisms::DEFAULT_MOVER_ANIM_LEN`] for a mover with no clip — what
+    /// [`Self::mover_play`]'s callers pass (scripts go through [`Self::mover_play_named`]).
     pub(crate) fn mover_anim_len(&self, id: EntityId) -> f32 {
         self.mover_envelopes
             .get(&id)
-            .and_then(|e| e.anim.as_ref())
+            .and_then(|e| e.clips.get(e.default_clip?))
             .map(|a| a.span_seconds() as f32)
             .unwrap_or(crate::mechanisms::DEFAULT_MOVER_ANIM_LEN)
     }
@@ -4254,6 +4478,8 @@ impl GameplayWorld {
             }
         }
         self.no_auto_aim.append(&mut files.no_auto_aim);
+        // T09-215: the tools the parameter files mount, for the presentation to load.
+        self.add_tool_specs(files.tool_specs.into_values().flatten());
         // T09-080: what a script's `PlayAnim*` on a character needs.
         for (params, model) in files.puppet_models {
             if let Some((clips, lerp)) = model {
@@ -4371,6 +4597,9 @@ impl GameplayWorld {
         }
         self.ai_time += dt;
         let now = self.ai_time;
+        // T07-061: a mover's part carries whoever stands on it, before they move on their own.
+        self.carry_puppet_riders();
+        self.step_vigour(dt);
         // T09-079: the world-info entity counts the puppets that have a foe once per second
         // (`UpdateHostilityGraph`; players never count, a puppet without a behaviour has no foe
         // manager).
@@ -4412,6 +4641,7 @@ impl GameplayWorld {
             physics,
             nav,
             gravity: self.gravity,
+            platforms: self.has_mover_parts(),
         };
         // T09-130: the puppets that keep each other out, and the players ([`crate::hull::Crowd`]).
         let mut crowd = crate::hull::Crowd::new();
@@ -4454,6 +4684,11 @@ impl GameplayWorld {
         for &feet in &player_feet {
             crowd.add_player(feet);
         }
+        // What a flier keeps out of (`air` module docs).
+        let breakables = self.flier_obstacles();
+        // T09-220: the rides a player sits in, and how fast he drives them.
+        let ridden = self.player_ridden();
+        let ride_motion = self.ride_motions();
         let path_budget = &mut self.path_budget;
         let (path_markers, tactics) = (&self.markers, &self.tactics);
         let mut macro_events: Vec<(EntityId, String)> = Vec::new();
@@ -4478,6 +4713,32 @@ impl GameplayWorld {
                     continue;
                 }
                 puppet.ko = KnockOutState::None;
+            }
+            if ridden.contains(&puppet.entity) {
+                // T09-220: a ride a player sits in is his to drive (`brain-rides.md`: the ride's
+                // brain is put out of play while he rides): its own brain neither moves nor turns
+                // nor shoots it, and the player standing in its middle pushes it nowhere (the
+                // crowd's push out of him flung a ridden dinosaur aside). It steps as fast as it
+                // is driven.
+                let velocity = ride_motion
+                    .get(&puppet.entity)
+                    .map_or(Vec3::ZERO, |v| Vec3::new(v.x, 0.0, v.z));
+                let speed = velocity.length();
+                let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
+                puppet.anim = puppet_anim::resolve_intent(false, None, speed, run_threshold);
+                let step = Movement {
+                    speed: if speed > facing::MIN_WANTED_SPEED {
+                        speed
+                    } else {
+                        0.0
+                    },
+                    relative: facing::wrap(
+                        facing::heading_of(velocity) - facing::heading_of(puppet_forward(puppet)),
+                    ),
+                    turn_rate: 0.0,
+                };
+                animate_movement(puppet, &self.anims.puppet_clips, step, dt);
+                continue;
             }
             if puppet.passive {
                 // No behaviour file, no think loop (`PuppetRuntime::passive`): nothing looks,
@@ -4574,6 +4835,7 @@ impl GameplayWorld {
                 now,
                 closest_player: crate::ai::closest_index(puppet.position, player_positions),
                 mover_is_area: puppet.blackboard.mover_reason == crate::ai::MoverReason::Area,
+                mover_held: false,
                 legged: !puppet.fixed_mount,
                 forward: puppet_forward(puppet),
                 foe_direction: target
@@ -4719,6 +4981,10 @@ impl GameplayWorld {
             // T09-086: the generic behaviour a list/animation/wait/local-move action started
             // keeps running here, and holds the think point back until it ends.
             exec_ctx.mover_is_area = puppet.blackboard.mover_reason == crate::ai::MoverReason::Area;
+            exec_ctx.mover_held = !matches!(
+                puppet.blackboard.mover_reason,
+                crate::ai::MoverReason::None | crate::ai::MoverReason::Area
+            );
             // `GetCurrentNominalVelocity` includes the band's multipliers (a local move walks by it).
             exec_ctx.nominal_speed = engagement.chase_speed;
             // T09-087: `GetMatchDesiredLookTime`, the turn to the foe at the standing turn rate.
@@ -5199,8 +5465,74 @@ impl GameplayWorld {
             );
             // A fixed mount never changes place: whatever the chase mover asked for is dropped and
             // the gun turns towards the foe instead (`crate::turret`).
+            let free_flight = puppet.flies_free()
+                && matches!(
+                    action_tick.movement,
+                    action_run::Movement::Free | action_run::Movement::Forced(_)
+                );
             let new_position = if puppet.fixed_mount {
                 puppet.position
+            } else if free_flight {
+                // T09-020b: a flying boss goes up and down too (`air` module docs).
+                use crate::movers::MoverKind;
+                let speed = engagement.chase_speed;
+                // The behaviour's altitude over the foe's feet; the body rests on the floor the
+                // foe stands on at the lowest.
+                let aloft = target.zip(puppet.brain.as_ref()).and_then(|(foe, brain)| {
+                    let feet = player_feet.iter().copied().min_by(|a, b| {
+                        a.distance_squared(foe).total_cmp(&b.distance_squared(foe))
+                    })?;
+                    let height = air::wanted_height(
+                        brain.def.altitude_min.as_ref(),
+                        brain.def.altitude_max.as_ref(),
+                        puppet.position.distance(feet),
+                    )?;
+                    Some((feet, height.max(-puppet.hull.bottom)))
+                });
+                let adjust = |point: Vec3, feet: Vec3, height: f32| {
+                    let step = speed * air::MOVE_PERIOD;
+                    air::adjust_altitude(puppet.position, point, feet.y, height, step)
+                };
+                let goal = match (steering.mover, steering.movement_goal_override) {
+                    (MoverKind::DontMove, _) => None,
+                    (_, Some(marker)) => Some((marker, false)),
+                    // `CMCTowardsFoe`: at the foe, at the altitude over him, on through him.
+                    (MoverKind::TowardsFoe, None) => {
+                        target.map(|t| (aloft.map_or(t, |(feet, h)| adjust(feet, feet, h)), true))
+                    }
+                    _ => Some((
+                        aloft.map_or(new_position, |(feet, h)| adjust(new_position, feet, h)),
+                        false,
+                    )),
+                };
+                let thrust = puppet
+                    .motion
+                    .as_ref()
+                    .and_then(|m| m.environment(puppet.medium()))
+                    .map_or((0.0, 0.0), |env| (env.acceleration, env.deceleration));
+                let to = match goal {
+                    Some((goal, pass)) => air::fly(
+                        &mut puppet.vigour,
+                        puppet.position,
+                        goal,
+                        pass,
+                        speed,
+                        thrust,
+                        dt,
+                    ),
+                    None => {
+                        puppet.vigour.stop_flying();
+                        puppet.position
+                    }
+                };
+                // A scripted flight to a marker goes where it is sent.
+                if steering.movement_goal_override.is_some() {
+                    to
+                } else {
+                    let floor = aloft.map_or(to.y, |(feet, _)| feet.y - puppet.hull.bottom);
+                    let to = Vec3::new(to.x, to.y.max(floor.min(puppet.position.y)), to.z);
+                    air::keep_out(puppet.position, to, &puppet.hull, &breakables)
+                }
             } else if puppet.walks_on_ground() {
                 // T09-130: the feelers and the de-blocking turn the step, then the hull keeps the
                 // puppet out of the barrier fields, the other puppets and the level's solid
@@ -5224,6 +5556,7 @@ impl GameplayWorld {
                 };
                 let key = puppet.entity.to_u64();
                 let wanted = new_position - from;
+                puppet.vigour.note_charge(wanted, dt, nominal);
                 let leaping = matches!(action_tick.movement, action_run::Movement::Leap { .. });
                 if let action_run::Movement::Leap { up: Some(up), .. } = action_tick.movement {
                     puppet.ground.leap(from, up);
@@ -5423,6 +5756,8 @@ impl GameplayWorld {
                 0.0,
             );
         }
+        // T07-061: what each puppet stands on now, for the next tick's carry.
+        self.note_puppet_riders();
         events
     }
 }

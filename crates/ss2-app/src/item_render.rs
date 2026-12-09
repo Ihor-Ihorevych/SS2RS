@@ -69,7 +69,9 @@ use ss2_world::load::{
 };
 use ss2_world::scene::ModelData;
 
-use crate::level_session::{alpha_cutoff, shade_look};
+use crate::level_session::{
+    alpha_cutoff, create_part_mesh, pass_looks, reads_second_uvs, shade_look,
+};
 
 /// One item model, uploaded once and shared by every item whose record names it (module docs):
 /// its static mesh parts, the textures/materials they draw with, and the wrapper-to-prop offset
@@ -85,9 +87,9 @@ struct ItemModel {
 
 /// What [`resolve_prop_model`] found to load (module docs): the real prop model's own path, and
 /// the wrapper-to-prop offset to apply on top of an item's own world placement.
-struct PropModel {
-    path: String,
-    local_offset: Mat4,
+pub(crate) struct PropModel {
+    pub(crate) path: String,
+    pub(crate) local_offset: Mat4,
 }
 
 /// Read the wrapper `.mdl` at `model_path` and find its real visible prop model (module docs):
@@ -96,7 +98,7 @@ struct PropModel {
 /// wrapper ([`ss2_game::model_attach::slot_at_rest`]). `None` (with a logged reason) when
 /// the wrapper cannot be read or parsed, has a mesh of its own (so no indirection applies) but no
 /// resolvable attachment either, or every attachment is hidden or unresolved.
-fn resolve_prop_model(vfs: &dyn Vfs, model_path: &str) -> Option<PropModel> {
+pub(crate) fn resolve_prop_model(vfs: &dyn Vfs, model_path: &str) -> Option<PropModel> {
     let path = match VfsPath::new(model_path) {
         Ok(p) => p,
         Err(e) => {
@@ -208,8 +210,12 @@ fn upload(
     }
     let mut meshes = Vec::with_capacity(built.model.parts.len());
     for part in &built.model.parts {
-        match renderer.create_mesh(&part.mesh) {
-            Ok(h) => meshes.push(h),
+        let Some(material) = built.materials.get(part.material as usize) else {
+            tracing::warn!(model = model_path, "item part without a material");
+            return None;
+        };
+        match create_part_mesh(renderer, part, material) {
+            Ok((h, _)) => meshes.push(h),
             Err(e) => {
                 tracing::warn!(model = model_path, error = %e, "item mesh not uploaded");
                 return None;
@@ -261,7 +267,17 @@ fn push_batches(batches: &mut Vec<WorldBatch>, model: &ItemModel, instances: &[M
             alpha_cutoff: alpha_cutoff(material),
             instances: placed.clone(),
             lightmap: None,
-            shade: shade_look(material, |t| model.textures.get(t as usize).copied()),
+            // T04-084: the mesh carries its second coordinates exactly when the material reads them.
+            shade: shade_look(
+                material,
+                reads_second_uvs(material, part.mask_uvs.is_some()),
+                |t| model.textures.get(t as usize).copied(),
+            ),
+            passes: pass_looks(
+                material,
+                reads_second_uvs(material, part.mask_uvs.is_some()),
+                |t| model.textures.get(t as usize).copied(),
+            ),
         });
     }
 }

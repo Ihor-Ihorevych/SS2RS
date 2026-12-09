@@ -38,9 +38,13 @@
 //! (`docs/re/weapon-view.md` section 2, tested against the spec's own vectors), driven by
 //! [`crate::weapon_state::WeaponMachine::charge_clock`].
 //!
-//! **Split off:** the sniper zoom's field-of-view multiplier (needs the sniper's own zoom state) and the swim
-//! wobble (needs a "swimming" pose, section 3b point 1) — both left at their rest values (1.0,
-//! none) until those systems exist.
+//! **The swim wobble** (T07-018, `docs/re/weapon-view.md` section 3b point 1; the constants read in
+//! the decompiled game code): in the swim and dive poses a weight rises from 0 to 1 at 2 per second
+//! (and falls back out of the water), and [`PlayerView::swim_wobble`] turns the view by three slow
+//! sines of periods [`SWIM_WOBBLE_PERIODS`] (heading, pitch, bank) of [`SWIM_WOBBLE_RADIANS`] at
+//! full weight. While swimming the view-damping spring is held to [`SWIM_DAMPING_RANGE`].
+//!
+//! **Split off:** the sniper zoom's field-of-view multiplier (needs the sniper's own zoom state).
 
 use ss2_core::math::{Vec2, Vec3};
 
@@ -59,9 +63,16 @@ pub const SPRINT_MULTIPLIER: f32 = 1.5;
 pub const VIEW_DAMPING_K: f32 = 160.0;
 /// The view-damping spring's damping (`ppp_fViewDampingD`).
 pub const VIEW_DAMPING_D: f32 = 10.0;
-/// The view-damping spring's clamp range, metres (walking; swimming uses a narrower range this
-/// module does not model, no swim state existing yet).
+/// The view-damping spring's clamp range, metres, walking.
 pub const VIEW_DAMPING_RANGE: (f32, f32) = (-0.4, 0.1);
+/// Its range while swimming or diving (T07-018).
+pub const SWIM_DAMPING_RANGE: (f32, f32) = (-0.1, 0.1);
+/// The swim wobble's three periods (heading, pitch, bank), seconds.
+pub const SWIM_WOBBLE_PERIODS: [f32; 3] = [6.9813, 3.6959, 2.5132];
+/// The swim wobble's largest turn, radians.
+pub const SWIM_WOBBLE_RADIANS: f32 = 0.025;
+/// How fast the swim wobble's weight rises in the water and falls out of it, per second.
+const SWIM_WOBBLE_RATE: f32 = 2.0;
 /// How much of the view-damping spring reaches the weapon's height (`docs/re/weapon-view.md`
 /// section 3 point 3: "times 0.15").
 pub const WEAPON_DAMPING_SCALE: f32 = 0.15;
@@ -92,6 +103,8 @@ pub struct PlayerViewInput {
     /// The player's current vertical velocity, metres per second (the walker's `velocity.y`); the
     /// view-damping spring is driven by this value's **change** from tick to tick, not its level.
     pub vertical_velocity: f32,
+    /// Swimming or diving this tick (T07-018).
+    pub swimming: bool,
 }
 
 /// The player's view state: the walk-bob phase, the strafe lean, the sprint factor and the
@@ -113,6 +126,8 @@ pub struct PlayerView {
     damping_vel: f32,
     /// The player's vertical velocity on the previous tick, to find this tick's change.
     prev_vertical_velocity: f32,
+    /// The swim wobble's weight, 0 to 1 (T07-018).
+    wobble: f32,
     /// Time not yet simulated (less than one substep; `ss2_physics::controller::Walker`'s own
     /// pattern, so this state is frame-rate independent exactly as the walker it reads from is).
     carry: f32,
@@ -135,6 +150,7 @@ impl PlayerView {
             damping: 0.0,
             damping_vel: 0.0,
             prev_vertical_velocity: 0.0,
+            wobble: 0.0,
             carry: 0.0,
         }
     }
@@ -204,9 +220,27 @@ impl PlayerView {
         let accel = -VIEW_DAMPING_K * self.damping - VIEW_DAMPING_D * self.damping_vel;
         self.damping_vel += accel * h;
         self.damping += self.damping_vel * h;
-        self.damping = self
-            .damping
-            .clamp(VIEW_DAMPING_RANGE.0, VIEW_DAMPING_RANGE.1);
+        let range = if input.swimming {
+            SWIM_DAMPING_RANGE
+        } else {
+            VIEW_DAMPING_RANGE
+        };
+        self.damping = self.damping.clamp(range.0, range.1);
+        // The swim wobble's weight (T07-018).
+        let wobble = if input.swimming { 1.0 } else { 0.0 };
+        self.wobble = move_towards(self.wobble, wobble, SWIM_WOBBLE_RATE * h);
+    }
+
+    /// The swim wobble at `time` seconds of play (T07-018, module docs): the heading, pitch and
+    /// bank it turns the view by, radians; all 0 out of the water.
+    pub fn swim_wobble(&self, time: f64) -> [f32; 3] {
+        if self.wobble <= 0.0 {
+            return [0.0; 3];
+        }
+        SWIM_WOBBLE_PERIODS.map(|period| {
+            let phase = (time / f64::from(period)).fract() as f32;
+            (phase * std::f32::consts::TAU).sin() * self.wobble * SWIM_WOBBLE_RADIANS
+        })
     }
 
     /// The weapon's walk-bob-and-damping offset in its own local frame (`x` right, `y` up, `z`
@@ -287,12 +321,23 @@ pub fn charge_recoil_offset(t: f32, charging: bool, params: &ChargeRecoilParams)
 /// summary point 5: "widened ..., limited to 45 to 135 degrees"). A non-finite or non-positive
 /// `aspect` is treated as 4:3.
 pub fn main_view_fov_y(aspect: f32) -> f32 {
+    main_view_fov_y_for(MAIN_FOV_X_AT_4_3_DEG, aspect)
+}
+
+/// [`main_view_fov_y`] for a field of view the player chose: `fov_x_at_4_3_deg` is the horizontal field of view at 4:3 in degrees (the settings screen's
+/// "Field of view", default [`MAIN_FOV_X_AT_4_3_DEG`]); a value that is not finite or outside 1 to 179 degrees is replaced by the default.
+pub fn main_view_fov_y_for(fov_x_at_4_3_deg: f32, aspect: f32) -> f32 {
     let aspect = if aspect.is_finite() && aspect > 0.0 {
         aspect
     } else {
         4.0 / 3.0
     };
-    let fov_x_4_3 = MAIN_FOV_X_AT_4_3_DEG.to_radians();
+    let chosen = if fov_x_at_4_3_deg.is_finite() && (1.0..180.0).contains(&fov_x_at_4_3_deg) {
+        fov_x_at_4_3_deg
+    } else {
+        MAIN_FOV_X_AT_4_3_DEG
+    };
+    let fov_x_4_3 = chosen.to_radians();
     // The vertical FOV this horizontal-at-4:3 value implies, held constant across aspect ratios
     // (`docs/re/weapon-view.md`'s own widening formula, `2 atan(aspect × 0.75 × tan(fov / 2))`,
     // read backwards from aspect = 4:3 to find the vertical FOV it is built to preserve).
@@ -343,12 +388,33 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_field_of_view_scales_the_main_one_and_the_default_changes_nothing() {
+        for aspect in [4.0 / 3.0, 16.0 / 9.0, 21.0 / 9.0] {
+            assert_eq!(
+                main_view_fov_y_for(MAIN_FOV_X_AT_4_3_DEG, aspect),
+                main_view_fov_y(aspect)
+            );
+            assert!(main_view_fov_y_for(100.0, aspect) > main_view_fov_y(aspect));
+            assert!(main_view_fov_y_for(60.0, aspect) < main_view_fov_y(aspect));
+        }
+        // at 4:3 the horizontal field is the chosen one
+        let fov_y = main_view_fov_y_for(100.0, 4.0 / 3.0);
+        let fov_x = 2.0 * ((fov_y * 0.5).tan() * (4.0 / 3.0)).atan();
+        assert!((fov_x.to_degrees() - 100.0).abs() < 1e-2);
+        // nonsense falls back to the default
+        for bad in [f32::NAN, 0.0, -5.0, 180.0, f32::INFINITY] {
+            assert_eq!(main_view_fov_y_for(bad, 1.5), main_view_fov_y(1.5));
+        }
+    }
+
+    #[test]
     fn standing_still_gives_no_bob_or_lean() {
         let mut view = PlayerView::new();
         let input = PlayerViewInput {
             wish: Vec2::ZERO,
             sprinting: false,
             vertical_velocity: 0.0,
+            swimming: false,
         };
         step(&mut view, &input, 2.0);
         assert_eq!(view.weapon_offset(0.9), Vec3::ZERO);
@@ -366,6 +432,7 @@ mod tests {
             wish: Vec2::new(0.0, 1.0),
             sprinting: false,
             vertical_velocity: 0.0,
+            swimming: false,
         };
         run_until(&mut view, &input, 60, |v| v.phase >= 1.0);
         assert_eq!(view.phase, 1.0);
@@ -393,6 +460,7 @@ mod tests {
             damping: 0.0,
             damping_vel: 0.0,
             prev_vertical_velocity: 0.0,
+            wobble: 0.0,
             carry: 0.0,
         };
         let offset = p.weapon_offset(0.9);
@@ -405,6 +473,7 @@ mod tests {
             wish: Vec2::new(0.0, 1.0),
             sprinting: true,
             vertical_velocity: 0.0,
+            swimming: false,
         };
         step(&mut view, &input, SPRINT_RAMP_TIME);
         assert!(
@@ -420,6 +489,7 @@ mod tests {
             wish: Vec2::new(0.3, 1.0),
             sprinting: false,
             vertical_velocity: -5.0,
+            swimming: false,
         };
         let mut a = PlayerView::new();
         let mut b = PlayerView::new();
@@ -466,6 +536,7 @@ mod tests {
             wish: Vec2::ZERO,
             sprinting: false,
             vertical_velocity: -8.0,
+            swimming: false,
         };
         step(&mut view, &falling, 0.5);
         // Landing: the vertical velocity snaps to 0 in one tick, kicking the spring.
@@ -508,6 +579,7 @@ mod tests {
                     wish: Vec2::ZERO,
                     sprinting: false,
                     vertical_velocity: v,
+                    swimming: false,
                 },
                 1.0 / 60.0,
             );
@@ -525,6 +597,7 @@ mod tests {
             wish: Vec2::new(1.0, 0.0),
             sprinting: false,
             vertical_velocity: 0.0,
+            swimming: false,
         };
         step(&mut view, &right, 1.0);
         assert!(view.camera_roll() < 0.0 || view.camera_roll() > 0.0);
@@ -606,5 +679,25 @@ mod tests {
         assert_eq!(main_view_fov_y(f32::NAN), main_view_fov_y(4.0 / 3.0));
         assert_eq!(main_view_fov_y(0.0), main_view_fov_y(4.0 / 3.0));
         assert_eq!(main_view_fov_y(-1.0), main_view_fov_y(4.0 / 3.0));
+    }
+
+    #[test]
+    fn the_swim_wobble_rises_in_the_water_and_fades_out_of_it() {
+        let mut view = PlayerView::new();
+        assert_eq!(view.swim_wobble(1.3), [0.0; 3]);
+        let swimming = PlayerViewInput {
+            swimming: true,
+            ..PlayerViewInput::default()
+        };
+        step(&mut view, &swimming, 0.25);
+        let half = view.swim_wobble(1.3);
+        step(&mut view, &swimming, 1.0);
+        let full = view.swim_wobble(1.3);
+        for (h, f) in half.iter().zip(&full) {
+            assert!(f.abs() <= SWIM_WOBBLE_RADIANS && (h.abs() - f.abs() * 0.5).abs() < 1e-3);
+        }
+        assert!(full.iter().any(|a| a.abs() > 0.005));
+        step(&mut view, &PlayerViewInput::default(), 1.0);
+        assert_eq!(view.swim_wobble(1.3), [0.0; 3]);
     }
 }

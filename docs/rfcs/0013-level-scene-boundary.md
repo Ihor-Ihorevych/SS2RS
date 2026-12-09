@@ -625,8 +625,8 @@ full-bright orange nozzle as a grey logo, its plasma panels dull and its lightni
   premultiplied blending depend on the order of the surfaces, so they stay a cutout (blend opaque) until the
   renderer sorts transparent surfaces.
 - Not drawn: the modifiers' animation (colours stay at the start of their gradient, scrolling and random offsets
-  stay at rest), a material's other configs (the specular and reflection passes), and shade textures on another UV
-  map.
+  stay at rest), a material's other configs (the specular and reflection passes; drawn since amendment 26), and shade
+  textures on another UV map.
 
 The new members are additions; every `MaterialData` literal gains `shade: None`, every `WorldBatch` and
 `SkinnedDraw` literal `shade: None`.
@@ -853,6 +853,144 @@ Every placement makes its copy immediately before drawing into the color target.
 world and earlier refractors are visible to the copy. Water and blended surfaces are drawn
 after the refraction pass. Targets without copy support retain the neutral gray sample.
 The sizing and sampling rules are in [the material specification](../re/mtr.md#refraction-copy-and-its-edges-t04-081).
+
+### Amendment 26: a material's later configs (T04-071)
+
+Only one config of a preset was drawn, so the specular and reflection layers of the zap gun (its plasma panels' shine,
+its body's reflection) and of many other models were missing. The original draws every PC config of a preset in turn,
+each as its own pass with its own blend type, depth tested "less or equal" (`docs/re/mtr.md`, "Several configs",
+"Specular", "Reflection").
+
+- `ss2_render_api::scene_data::MaterialData` gains `passes: Vec<MaterialPass>`: the configs after the one its other
+  fields draw, in order. A `MaterialPass` is its own base texture, its alpha test and a `PassProgram`: `Shade`
+  (`ShadeMaterial`), `Specular` (`SpecularMaterial`: colour, highlight colour, exponent, gloss attenuation, full
+  bright, blend, the diffuse mapping, detail and shade maps) or `Reflection` (`ReflectionMaterial`: colour, cube map,
+  the opacity's two angle terms, bump map and power, shade map and strength, full bright, blend). The two new
+  structs and `TiledTexture` (a texture and its tiling) take the texture's type as a parameter, `u32` by default, so
+  the renderer uses them with its handles. `validate` and `textures` cover the passes.
+- `TextureData` gains `cube: bool`: six square faces per level, in the order +X, −X, +Y, −Y, +Z, −Z; the loader reads
+  cube maps (they were refused before) and the renderer uploads them as cube textures.
+- `ss2_render::WorldBatch` and `SkinnedDraw` gain `passes: Vec<PassLook>` (`ss2_render::PassLook`: texture, alpha
+  cutoff, `PassLookProgram::{Shade, Specular, Reflection}`). Each pass is drawn right after its draw, with the same
+  vertices and placements, depth tested greater-or-equal (reverse-Z) so it lands on what the draw left in front; an
+  unblended pass writes depth, a blended one does not. A shade pass uses the world shader; specular and reflection
+  passes their own (`passes.wgsl`), with the same vertex stages. Pipelines are built the first time a level or weapon
+  needs one.
+- The specular program's light is the **average light** of the lights around the model (its direction and colour,
+  computed with the light probe's coefficients and given per static instance and per skinned draw); the reflection
+  needs the turn from a draw's space to the world (the view model's is the camera's), given with a skinned draw's
+  lighting. A reflection's bump map is turned into the world by a tangent frame taken from the screen-space
+  derivatives of the position and the texture coordinates, since meshes carry no tangents.
+- The app builds the passes of every model it draws (`level_session::pass_looks`); a pass's blend type is drawn as
+  it is, alpha blending included (it lands on its own first config's pixels, so the order of surfaces does not
+  matter as it does for a first config).
+- Left out: configs before the one drawn first (a preset whose first config has no base texture), configs of the
+  other classes after the first (normal-mapped, terrain, blend), a pass whose own texture is on another UV map, the
+  reflection's height-map (parallax) variant, and a first config that is itself specular or reflection (still drawn
+  as its plain texture; drawn by its own program since amendment 27).
+
+The new members are additions; every `MaterialData` literal gains `passes: Vec::new()`, every `TextureData` literal
+`cube: false`, every `WorldBatch` and `SkinnedDraw` literal `passes: Vec::new()`.
+
+### Amendment 27: a first config drawn by its own program (T04-082)
+
+A preset whose first config is a specular one (746 presets: the tank's and many enemies' bodies, rocks, the basketball
+hoop of the jungle) or a reflection one (148) was still drawn as a plain texture, and its later configs were not
+drawn at all. The original draws the first config like any other, with its own program (`docs/re/mtr.md`, "Several
+configs").
+
+- `ss2_render_api::scene_data::MaterialPass` gains `replaces_base: bool`. The loader turns such a first config into
+  the first pass with `replaces_base` set, followed by every PC config after it as amendment 26 has them. The mesh
+  part is built on the coordinates of the first config's first texture (its diffuse, bump, detail or shade map), and
+  a later pass whose texture is on other coordinates is left out. The other fields of the `MaterialData` stay a
+  stand-in for a renderer without passes. `validate` refuses `replaces_base` on any pass but the first. The values a
+  placement hands down reach the first config's modifiers too.
+- `ss2_render::PassLook` gains `replaces_base: bool`. A draw whose first pass replaces it skips its own draw call
+  (its vertices, placements and lighting stay bound for the passes) and the first pass is drawn in its place:
+  unblended, with the opaque pass pipeline (depth tested greater-or-equal, reverse-Z, and depth written) among the
+  opaque draws; blended, among the blended ones with its blend type. A later pass that replaces the draw is an error.
+- The app hands the flag on (`level_session::pass_looks`). As for a draw, an order-dependent blend (alpha,
+  premultiplied) on a replacing pass becomes an alpha-tested opaque one (cutoff 0.5) until the renderer sorts
+  transparent surfaces.
+
+The new members are additions; every `MaterialPass` and `PassLook` literal gains `replaces_base: false`.
+
+### Amendment 28: a material that renames its placement's lightmap away (T04-079)
+
+Amendment 24 left out one case of the modifier frame: an oven modifier hands a placement's lightmap down under a name
+(`3 texture`, `LightMap`, `2 shade texture`), and a material's own constant modifier with that name as its source
+renames it (`docs/re/mtr.md`, "Modifiers"). Renamed to an argument of the material (`LightMap` to `3 texture`) the
+lightmap is still read; renamed to any other name (`Ignore Texture`, `Null`, or `3 texture` to `LightMap`) no
+argument finds it, and the original draws that material without the lightmap: lit by the light around the model, or
+full bright when the placement hands `full bright` down.
+
+- `ss2_render_api::scene_data::MaterialData` gains `drops_lightmap: bool`: a part drawn with that material is drawn
+  without its placement's lightmap. Only a lit placement's material list (`LevelScene::material_sets`, amendment 24)
+  holds such a material; every other material has `false`.
+- The loader reads it from the config the material's fields draw, in the placement's frame. A placement whose list
+  holds nothing but an oven modifier now gets a material list too when one of its materials drops the lightmap (it
+  shares the model's own materials otherwise, as before). A lightmap left under the oven's name is drawn as before,
+  whether or not the material has an argument of that name.
+- The app gives such a part no lightmap (`level_session::part_lightmap`), for static, animated and carried
+  placements alike.
+
+The new member is an addition; every `MaterialData` literal gains `drops_lightmap: false`.
+
+### Amendment 29: shade textures on a second UV map, and alpha blending sorted (T04-072)
+
+Each texture of a shade config names its own UV map, and the original binds each one's coordinates. In
+`1_1_jungle` and `1_2_ApproachingVillage` the palms' darkening gradients, the branches', forest edges' and lianas'
+stains and the rocks' detail maps are on another UV map than the base texture's, and were left out. Alpha and
+premultiplied blending depend on the order of the surfaces, so such shade surfaces (the waterfalls' water, the goal's
+net) were drawn as cutouts.
+
+- `ss2_render_api::scene_data::ShadeMaterial` gains `second_uv: [bool; 4]`: which of the three shade textures and the
+  add texture are laid on the mesh part's second coordinates. The loader takes as the second UV map that of the first
+  shade or add texture on another map than the base texture's (an id of 0 names none); the parts drawn with such a
+  material carry that map's coordinates in `ModelPart::mask_uvs`, as a layered ground's mask does, and an animated
+  model's parts in the new `SkinnedPart::mask_uvs` (most of these plants sway). A texture on a third map is still
+  left out, and so is every one of a later config drawn as a pass (amendment 26).
+- `ss2_render::ShadeLook` gains `second_uv: [bool; 4]`. The world shader reads the flagged textures with the mesh's
+  second coordinates: a static mesh made with `Renderer::create_layered_mesh` or a skinned one made with the new
+  `Renderer::create_skinned_mesh_with_second_uvs` has them, bound as a fourth vertex buffer (location 15 static, 11
+  skinned); a mesh without them binds its lightmap UVs there, never read. A batch or skinned draw whose look flags a
+  texture on a mesh without second coordinates is an error.
+- Blended surfaces: after the opaque world and models, the order-free modes are drawn as amendment 17 has them, then
+  the alpha and premultiplied ones back to front: each instance of a static batch and each skinned draw by the
+  distance from the eye to the centre of its placement's box (the boxes of every mesh drawn with the same matrix; the
+  original sorts its objects by such a distance), the ones at the same distance in the order given. The view model
+  does the same after its own order-free blended parts. Depth tested, not depth written, as before.
+- The app draws every blended shade surface blended (`drawn_blended`) and keeps all its texels, and a first config
+  drawn in place of a draw (amendment 27) the same way; a static level part whose material flags a second-map
+  texture, and a level's animated part that has second coordinates, is made with them
+  (`level_session::reads_second_uvs`). Doors, movers, items, attachments, characters and the view model still leave
+  such textures out (`shade_look`'s `second_uvs` is false for them).
+
+The new members are additions; every `ShadeMaterial` and `ShadeLook` literal gains `second_uv: [false; 4]`, every
+`SkinnedPart` literal `mask_uvs: None`, and `skinned_parts`' material closure returns the second UV map too.
+
+### Amendment 30: second-map shade textures on every model, and in shade passes (T04-084)
+
+Amendment 29 drew shade textures on a second UV map for the level's own static and animated placements only. The
+loader already gave every model it builds (`load_standalone_model`, a held model, a carried placement) its second
+coordinates, but the app drew the rest without them: the Primitives' body stripes in `1_1_jungle` and
+`1_2_ApproachingVillage` were left out, and so was every second-map texture of a shade config drawn as a pass.
+
+- Every draw path of the app now makes a part's mesh with its second coordinates when its material reads a texture
+  there, and tells `shade_look` so: characters and their held models and tools, the view model, doors, carried
+  placements (movers), items and the level's animated placements' attachments (`level_session::create_part_mesh`,
+  `level_session::create_skinned_part_mesh`).
+- A later shade config drawn as a pass (amendment 26) reads its shade and add textures on the part's second
+  coordinates as the first config does (`ShadeMaterial::second_uv` of `PassProgram::Shade` is now filled); when the
+  config drawn first needs no second UV map, the first one a shade pass needs is taken. The passes after a config
+  drawn by its own program (amendment 27) still read none. `level_session::pass_looks` takes the same `second_uvs`
+  as `shade_look`; the renderer needs no change (a shade pass is drawn by the world shader with the draw's buffers).
+- A texture on a third UV map is still left out: the static world pipeline already uses all 16 vertex attributes
+  wgpu guarantees, so a third set of coordinates needs the second buffer widened (follow-up). In the two levels that
+  is one stain texture, in three of the materials their models are built with.
+
+No boundary type changes; `ModelPart::mask_uvs` and `SkinnedPart::mask_uvs` are now also given for a material whose
+shade pass alone reads the second map.
 
 ## Compatibility and migration
 

@@ -5,12 +5,22 @@
 //! Presentation only: nothing in the game depends on where a piece is. **Stand-ins:** a piece is a
 //! point that falls, bounces off the static level losing most of its speed and then lies; it does
 //! not hurt, has no trail and no sound of its own, and just goes when its time is up.
+//!
+//! **In water** (T07-064): a piece falls into a fluid box and is lifted by it by the density of its model's
+//! mechanism (its mass over the volume of its hulls, [`piece_body`]), so a light plank floats and a
+//! heavy lump sinks, as the original's rigid pieces do under the solver's fluid force. A debris
+//! entity has no splash of its own (only props do). The lift and the drag are the stand-ins of
+//! [`crate::fluids`].
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_format_mdl::{DestructionConfig, DestructionDebris, Spread, WeightedDebris};
+use ss2_physics::controller::FluidColumn;
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{QueryFilter, SpatialQuery};
 use ss2_vfs::{Vfs, VfsPath};
+
+use crate::fluids;
+use crate::prop_hulls::{DEFAULT_MECHANISM, PropMechanism, bounds_of, volume_of};
 
 /// A model that broke: where it stood, for the presentation to play its destruction effects.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,12 +53,46 @@ pub fn destruction_of(vfs: &dyn Vfs, path: &str) -> Option<DestructionConfig> {
         .find(DestructionConfig::is_for_pc)
 }
 
+/// What a piece weighs against water (T07-064): its model's mechanism at stretch 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PieceBody {
+    /// Mass over the volume of its hulls, kilograms per cubic metre; 0 when unknown (the piece is
+    /// then not lifted).
+    pub density: f32,
+    /// The height of the box round its hulls, metres; 0 when unknown.
+    pub size: f32,
+}
+
+/// What the model at `path` weighs, from its mechanism template (`None` for a model with none).
+#[must_use]
+pub fn piece_body(vfs: &dyn Vfs, path: &str) -> Option<PieceBody> {
+    let file = |p: &str| vfs.read(&VfsPath::new(p).ok()?).ok();
+    let mechanism = PropMechanism::read(&file(path)?, DEFAULT_MECHANISM, &file).ok()?;
+    let hulls: Vec<_> = mechanism
+        .hulls
+        .iter()
+        .map(|h| h.place(Vec3::ZERO, Quat::IDENTITY, 1.0))
+        .collect();
+    let volume = volume_of(&hulls);
+    let bounds = bounds_of(&hulls)?;
+    Some(PieceBody {
+        density: if mechanism.mass > 0.0 && volume > 0.0 {
+            mechanism.mass / volume
+        } else {
+            0.0
+        },
+        size: bounds.half_extents().y * 2.0,
+    })
+}
+
 /// The most pieces at once; the oldest goes first.
 pub const MAX_PIECES: usize = 256;
 /// The share of its speed a piece keeps when it meets something.
 const BOUNCE: f32 = 0.35;
 /// A piece slower than this on a floor lies still, metres a second.
 const REST_SPEED: f32 = 1.5;
+/// A piece in water takes this many steps of a tick.
+const WET_STEPS: u32 = 4;
 /// How far off a surface a piece stays, metres.
 const SKIN: f32 = 0.05;
 
@@ -57,6 +101,17 @@ const SKIN: f32 = 0.05;
 pub struct Rolls(u64);
 
 impl Rolls {
+    /// A stream that starts from `seed` (T09-215: the throw of a tool, seeded by who and when).
+    #[must_use]
+    pub fn seeded(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    /// The next number between `low` and `high`.
+    pub fn between(&mut self, low: f32, high: f32) -> f32 {
+        self.within([low, high])
+    }
+
     /// The next number.
     pub fn roll(&mut self) -> f32 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -127,6 +182,8 @@ pub struct Piece {
     /// Seconds it has left.
     left: f32,
     resting: bool,
+    /// What it weighs against water, at its own size.
+    body: PieceBody,
 }
 
 /// Every piece there is.
@@ -168,6 +225,16 @@ impl Debris {
 
     /// Throw the pieces of `effect` of the model that broke `at`.
     pub fn spawn(&mut self, effect: &DestructionDebris, at: &ModelBreak) {
+        self.spawn_weighing(effect, at, &|_| PieceBody::default());
+    }
+
+    /// [`Self::spawn`], with `body` saying what each piece model weighs against water (T07-064).
+    pub fn spawn_weighing(
+        &mut self,
+        effect: &DestructionDebris,
+        at: &ModelBreak,
+        body: &dyn Fn(&str) -> PieceBody,
+    ) {
         for off in spread_places(effect.spread, &mut self.rolls) {
             let Some(what) = choose(&effect.alternatives, self.rolls.roll()) else {
                 return;
@@ -194,6 +261,7 @@ impl Debris {
             if self.pieces.len() >= MAX_PIECES {
                 self.pieces.remove(0);
             }
+            let own = body(&what.model);
             self.pieces.push(Piece {
                 model: what.model.clone(),
                 position,
@@ -203,12 +271,64 @@ impl Debris {
                 spin,
                 left,
                 resting: false,
+                // Mass grows with the size, the volume with its cube.
+                body: PieceBody {
+                    density: own.density / (stretch * stretch),
+                    size: own.size * stretch,
+                },
             });
         }
     }
 
+    /// Throw one piece of `model` (T09-215: a tool that flew off a character): from `position`
+    /// turned as `rotation`, at `velocity` turning `spin` radians a second about each axis, for
+    /// `life` seconds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fling(
+        &mut self,
+        model: &str,
+        position: Vec3,
+        rotation: Quat,
+        stretch: f32,
+        velocity: Vec3,
+        spin: Vec3,
+        life: f32,
+    ) {
+        if !(position.is_finite() && velocity.is_finite() && spin.is_finite())
+            || !(life > 0.0 && stretch > 0.0)
+        {
+            return;
+        }
+        if self.pieces.len() >= MAX_PIECES {
+            self.pieces.remove(0);
+        }
+        self.pieces.push(Piece {
+            model: model.to_string(),
+            position,
+            rotation: rotation.normalize(),
+            stretch,
+            velocity,
+            spin,
+            left: life,
+            resting: false,
+            body: PieceBody::default(),
+        });
+    }
+
     /// Move every piece `dt` seconds under `gravity` against the static level of `world`.
     pub fn step(&mut self, world: &dyn SpatialQuery, gravity: Vec3, dt: f32) {
+        self.step_in_water(world, gravity, dt, &|_, _| None);
+    }
+
+    /// [`Self::step`] with water (T07-064): `water(feet, height)` is the fluid a body of that height standing at
+    /// `feet` is in, if any.
+    pub fn step_in_water(
+        &mut self,
+        world: &dyn SpatialQuery,
+        gravity: Vec3,
+        dt: f32,
+        water: &dyn Fn(Vec3, f32) -> Option<FluidColumn>,
+    ) {
         if !(dt > 0.0 && dt.is_finite()) {
             return;
         }
@@ -221,23 +341,57 @@ impl Debris {
             if p.resting {
                 continue;
             }
-            p.velocity += gravity * dt;
-            let delta = p.velocity * dt;
-            let hit = Ray::new(p.position, delta)
-                .and_then(|ray| world.raycast(&ray, delta.length() + SKIN, &statics));
-            match hit {
-                Some(hit) => {
-                    p.position = hit.point + hit.normal * SKIN;
-                    let into = p.velocity.dot(hit.normal);
-                    p.velocity = (p.velocity - hit.normal * (2.0 * into)) * BOUNCE;
-                    p.spin *= BOUNCE;
-                    p.resting = hit.normal.y > 0.5 && p.velocity.length() < REST_SPEED;
+            // A piece in water moves in finer steps: its lift is a stiff spring at the surface.
+            let wet = p.wet(water).is_some();
+            let steps = if wet { WET_STEPS } else { 1 };
+            let h = dt / steps as f32;
+            for _ in 0..steps {
+                let (lift, drag) = p.wet(water).map_or((0.0, 0.0), |(c, ratio)| {
+                    let length = p.body.size.max(0.1);
+                    (
+                        fluids::lift_in(c.density, ratio, p.body.density),
+                        fluids::WATER_DRAG
+                            + fluids::quadratic_drag(c.density, ratio, p.body.density, length)
+                                * p.velocity.length(),
+                    )
+                });
+                p.velocity += gravity * (h * (1.0 - lift));
+                p.velocity /= 1.0 + drag * h;
+                let delta = p.velocity * h;
+                let hit = Ray::new(p.position, delta)
+                    .and_then(|ray| world.raycast(&ray, delta.length() + SKIN, &statics));
+                match hit {
+                    Some(hit) => {
+                        p.position = hit.point + hit.normal * SKIN;
+                        let into = p.velocity.dot(hit.normal);
+                        p.velocity = (p.velocity - hit.normal * (2.0 * into)) * BOUNCE;
+                        p.spin *= BOUNCE;
+                        p.resting = hit.normal.y > 0.5 && p.velocity.length() < REST_SPEED;
+                    }
+                    None => p.position += delta,
                 }
-                None => p.position += delta,
+                p.rotation = (Quat::from_scaled_axis(p.spin * h) * p.rotation).normalize();
+                if p.resting {
+                    break;
+                }
             }
-            p.rotation = (Quat::from_scaled_axis(p.spin * dt) * p.rotation).normalize();
         }
         self.pieces.retain(|p| p.left > 0.0);
+    }
+}
+
+impl Piece {
+    /// The fluid the piece's box is in and the fraction of it under (`None` out of water or with
+    /// no known size).
+    fn wet(&self, water: &dyn Fn(Vec3, f32) -> Option<FluidColumn>) -> Option<(FluidColumn, f32)> {
+        let size = self.body.size;
+        if !size.is_finite() || size <= 0.0 {
+            return None;
+        }
+        let feet = self.position - Vec3::Y * (size * 0.5);
+        let column = water(feet, size)?;
+        let ratio = column.height_ratio(feet.y, size);
+        (ratio > 0.0).then_some((column, ratio))
     }
 }
 

@@ -61,8 +61,12 @@ pub enum HudImage {
     Health,
     /// The armour icon (`Hud/Armor`).
     Armor,
+    /// The air bar's icon (`Hud/Oxygen`).
+    Oxygen,
     /// The lives icon (`Hud/Sam_life`).
     Lives,
+    /// The hand grenade counter's icon (`Hud/grenade`).
+    Grenade,
     /// The fill of a bar, a 4 by 32 strip stretched along it.
     BarFillTile,
     /// The rounded end of a bar's fill.
@@ -114,6 +118,9 @@ pub enum HudImage {
     WeaponNoAmmo,
     /// The icon of `WeaponIndex` `n` (`Interface/WeaponIcons`).
     WeaponIcon(u8),
+    /// The vehicle element's picture number `n` (`Hud/vehicles_ATV`, `Hud/Vehicles_Raptor`, ...: the app's list,
+    /// T09-230).
+    Vehicle(u8),
 }
 
 /// One drawing command, in window pixels.

@@ -79,6 +79,11 @@ pub const PROBE_RADIUS: f32 = 0.1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TargetId(pub u64);
 
+/// The dealer of a hit nobody dealt: a level script's `macInflictDamage` (the original hands
+/// such damage an empty dealer, so no side rule refuses it, T09-227). Never a real target: puppet
+/// ids are an entity id plus one and the player is `0`.
+pub const NO_DEALER: TargetId = TargetId(u64::MAX);
+
 /// Identity of one live projectile, handed back by [`ProjectileWorld::spawn`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ProjectileId(pub u64);
@@ -1025,6 +1030,15 @@ impl ProjectileWorld {
             }
         }
         explosions
+    }
+
+    /// Take away every live projectile for which `doomed(class, position)` holds, without an
+    /// explosion, a burst or damage (T07-065: a flamer's flame that touches water goes out); how
+    /// many went.
+    pub fn remove_where(&mut self, doomed: impl Fn(&ProjectileClass, Vec3) -> bool) -> usize {
+        let before = self.live.len();
+        self.live.retain(|p| !doomed(&p.class, p.position));
+        before - self.live.len()
     }
 
     /// Forcibly ends the first live projectile found within `radius` of `point` that is not

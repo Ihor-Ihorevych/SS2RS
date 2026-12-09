@@ -27,6 +27,13 @@
 //!   once per model and moved by the part's live matrix (each box boxed again in world space, so a
 //!   turned platform gets boxes a little larger than itself). A hollow carried model stays hollow; a
 //!   curved surface is a staircase whose steps are at most a 24th of the model's longest side.
+//! - **What stands on them** (T07-061). A puppet's floor probe ([`crate::ground`]) takes a part's
+//!   box for a floor and remembers which part ([`Riding`]); an item's body that comes to rest on
+//!   one does too. Every tick the part's motion since ([`GameplayWorld::mover_part_matrix`] now
+//!   against then) carries them: the place a puppet is drawn and hit at, and the place an item is
+//!   drawn and picked up at. The level data parents no door, puppet, item or spawner to a mover
+//!   (none in any campaign or multiplayer level), so standing on a part is the only way anything
+//!   rides one.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -105,6 +112,31 @@ pub fn mover_child_serials(records: &[Record]) -> BTreeSet<u32> {
         .into_iter()
         .map(|(_, serial)| serial)
         .collect()
+}
+
+/// The detached placement a moving collider is a box of (T07-061), `None` for any other collider. A
+/// part of scenery that breaks is hit as its entity (T09-163) and is not found here.
+#[must_use]
+pub(crate) fn mover_part_of_collider(id: ColliderId) -> Option<usize> {
+    let offset = id.0.checked_sub(PART_COLLIDER_BASE)?;
+    usize::try_from(offset / BOXES_PER_PART).ok()
+}
+
+/// A body standing on a mover's part (T07-061): which part, and where that part was when the body
+/// last stood on it. The part's motion since then is what carries the body.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Riding {
+    /// The detached placement ([`GameplayWorld::mover_part_matrix`]'s index).
+    pub part: usize,
+    /// The part's model-to-world matrix then.
+    at: Mat4,
+}
+
+impl Riding {
+    /// Where the point `p` that stood on the part has been carried to by a part now at `now`.
+    fn carry(&self, now: Mat4, p: Vec3) -> Vec3 {
+        (now * self.at.inverse()).transform_point3(p)
+    }
 }
 
 /// A carried entity and where it stood when the level was spawned.
@@ -313,6 +345,97 @@ impl GameplayWorld {
             Ok(live) => matrix_of(&live) * carried.rest_inverse * part.baked,
             Err(_) => part.baked,
         }
+    }
+
+    /// Where a body that stood at `p` on a part ([`Riding`]) is now that the part has moved, and the
+    /// riding to keep for the next tick (T07-061). `None` when the part is gone (it no longer carries
+    /// anything).
+    pub(super) fn carry_rider(&self, riding: Riding, p: Vec3) -> Option<(Vec3, Riding)> {
+        let part = self.mover_parts.parts.get(riding.part)?;
+        if self.mover_part_gone(part) {
+            return None;
+        }
+        let now = self.mover_part_matrix(riding.part);
+        let to = riding.carry(now, p);
+        to.is_finite().then_some((
+            to,
+            Riding {
+                part: riding.part,
+                at: now,
+            },
+        ))
+    }
+
+    /// A body now stands on part `part` (T07-061): remember where the part is.
+    pub(super) fn ride(&self, part: usize) -> Option<Riding> {
+        (part < self.mover_parts.parts.len()).then(|| Riding {
+            part,
+            at: self.mover_part_matrix(part),
+        })
+    }
+
+    /// T07-061: every puppet that stood on a mover's part at the end of the last AI tick is carried
+    /// by that part's motion since, until it walks or falls off on its own (a stand-in for the
+    /// original's solver carrying a body on a moving support). Its heading is kept (a turning
+    /// platform moves it round, it does not turn it: labelled simplification).
+    pub(super) fn carry_puppet_riders(&mut self) {
+        if !self.has_mover_parts() {
+            return;
+        }
+        let riders: Vec<(EntityId, Option<(Vec3, Riding)>)> = self
+            .puppets
+            .values()
+            .filter_map(|p| {
+                let riding = p.riding?;
+                let stands =
+                    p.present() && p.walks_on_ground() && p.ground.platform() == Some(riding.part);
+                Some((
+                    p.entity,
+                    stands.then(|| self.carry_rider(riding, p.position))?,
+                ))
+            })
+            .collect();
+        for (id, carried) in riders {
+            let Some(puppet) = self.puppets.get_mut(&id) else {
+                continue;
+            };
+            let Some((to, riding)) = carried else {
+                puppet.riding = None;
+                continue;
+            };
+            puppet.riding = Some(riding);
+            super::place_puppet(&mut self.model, puppet, to, 0.0);
+            puppet.ground.carried_to(puppet.position);
+        }
+    }
+
+    /// T07-061: which mover's part each puppet stands on now, for the next tick's
+    /// [`Self::carry_puppet_riders`].
+    pub(super) fn note_puppet_riders(&mut self) {
+        if !self.has_mover_parts() {
+            return;
+        }
+        let standing: Vec<(EntityId, Option<Riding>)> = self
+            .puppets
+            .values()
+            .map(|p| {
+                let part = p
+                    .ground
+                    .platform()
+                    .filter(|_| p.present() && p.walks_on_ground());
+                (p.entity, part.and_then(|part| self.ride(part)))
+            })
+            .collect();
+        for (id, riding) in standing {
+            if let Some(puppet) = self.puppets.get_mut(&id) {
+                puppet.riding = riding;
+            }
+        }
+    }
+
+    /// Whether any placement is carried by a mover: nothing can ride without one.
+    pub(super) fn has_mover_parts(&self) -> bool {
+        !self.mover_parts.parts.is_empty()
     }
 
     /// Whether a part is not there now: its entity has disappeared, or it is another phase of

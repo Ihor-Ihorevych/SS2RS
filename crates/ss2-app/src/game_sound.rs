@@ -602,6 +602,26 @@ const LEVEL_END_FADE: Duration = Duration::from_millis(100);
 /// How long a level waits at its start for its sounds to load, at most (they are small: normally a few milliseconds).
 const LEVEL_LOAD_WAIT: Duration = Duration::from_secs(5);
 
+/// The loops of the weapon in the left hand: the saw's, the minigun's, the beam's and the charge's sources, one set
+/// for that hand ([`LevelAudio`] has the right hand's).
+#[derive(Default)]
+struct LeftHandAudio {
+    saw: SawAudio,
+    minigun: MinigunAudio,
+    beam: BeamAudio,
+    charge: ChargeAudio,
+}
+
+impl LeftHandAudio {
+    /// An event of the left hand's machine, as an event of any hand's (`InventoryEvent::Weapon`).
+    fn observe(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, event: &InventoryEvent) {
+        self.saw.observe(audio, vfs, event);
+        self.minigun.observe(audio, vfs, event);
+        self.beam.observe(audio, vfs, event);
+        self.charge.observe(audio, vfs, event);
+    }
+}
+
 /// A level's sound state, kept with the level being played ([`AppAudio::begin_level`]).
 pub(crate) struct LevelAudio {
     level: LevelSounds,
@@ -612,6 +632,9 @@ pub(crate) struct LevelAudio {
     beam: BeamAudio,
     /// A weapon being charged (T09-187).
     charge: ChargeAudio,
+    /// The same four for the weapon in the left hand, each with sources of its own (T09-192): the saw, the beam
+    /// and a charge held in each hand are heard at once. Only a combo weapon is ever one of them.
+    left: LeftHandAudio,
     /// What the touched surfaces sound like.
     contacts: ContactAudio,
     /// The sounds the enemies' behaviours make (T09-079, `crate::enemy_sound`).
@@ -671,6 +694,9 @@ pub(crate) struct AppAudio {
     focused: bool,
     suspended: bool,
     volumes: Option<[f32; 3]>,
+    /// The voice and interface volumes of the options screen (the settings file has no room for them), and whether the mixer has them yet.
+    extra: [f32; 2],
+    extra_sent: bool,
 }
 
 impl AppAudio {
@@ -680,6 +706,16 @@ impl AppAudio {
             focused: true,
             suspended: false,
             volumes: None,
+            extra: [1.0, 1.0],
+            extra_sent: false,
+        }
+    }
+
+    /// The voice and interface volumes (0 to 1) the options screen chose; given to the mixer by the next [`Self::sync`].
+    pub(crate) fn set_extra_volumes(&mut self, voice: f32, ui: f32) {
+        if self.extra != [voice, ui] {
+            self.extra = [voice, ui];
+            self.extra_sent = false;
         }
     }
 
@@ -735,6 +771,11 @@ impl AppAudio {
             audio.set_bus_volume(Bus::Music, volumes[1]);
             audio.set_bus_volume(Bus::Sfx, volumes[2]);
             self.volumes = Some(volumes);
+        }
+        if !self.extra_sent {
+            audio.set_bus_volume(Bus::Voice, self.extra[0]);
+            audio.set_bus_volume(Bus::Ui, self.extra[1]);
+            self.extra_sent = true;
         }
         let suspend = !self.focused || !playing;
         if suspend != self.suspended {
@@ -832,6 +873,7 @@ impl AppAudio {
             minigun,
             beam,
             charge,
+            left: LeftHandAudio::default(),
             contacts,
             enemies,
             fight,
@@ -934,19 +976,21 @@ impl AppAudio {
         }
     }
 
-    /// Once a frame, with what the puppets drawn are playing.
+    /// Once a frame, with what the puppets drawn are playing. Gives back the splashes of their steps
+    /// in water, for the particles (T07-065; none without a sound device).
     pub(crate) fn animations<'a>(
         &mut self,
         sounds: &mut LevelAudio,
         vfs: &dyn Vfs,
         session: &PlaySession,
         playing: impl Iterator<Item = Playing<'a>>,
-    ) {
-        if let Some(audio) = &mut self.audio {
-            let ears = session.camera().position;
-            let ground = |at| session.ground_material(at);
-            sounds.anims.hear(audio, vfs, ears, &ground, playing);
-        }
+    ) -> Vec<CombatFx> {
+        let Some(audio) = &mut self.audio else {
+            return Vec::new();
+        };
+        let ears = session.camera().position;
+        let ground = |at| session.ground_material(at);
+        sounds.anims.hear(audio, vfs, ears, &ground, playing)
     }
 
     /// A level script says `sound` as `speaker`.
@@ -984,6 +1028,12 @@ impl AppAudio {
             sounds.minigun.observe(audio, vfs, event);
             sounds.beam.observe(audio, vfs, event);
             sounds.charge.observe(audio, vfs, event);
+            // The left hand's machine speaks of its weapon as the right's does; its sources are its own.
+            if let InventoryEvent::Left { weapon, event } = *event {
+                sounds
+                    .left
+                    .observe(audio, vfs, &InventoryEvent::Weapon { weapon, event });
+            }
         }
     }
 

@@ -486,3 +486,61 @@ fn a_storm_of_explosions_stays_within_the_limits() {
     }
     assert!(b.system.live_particles() > 1_000);
 }
+
+#[test]
+fn a_wading_step_splashes_the_shallow_water_and_a_diver_s_bubbles_rise_at_the_eye() {
+    let mut b = bench();
+    let water = SurfaceEffects::from_events([("Step", one("puff.pfx"))]);
+    b.combat
+        .surfaces
+        .insert(SHALLOW_WATER_MATERIAL.to_ascii_lowercase(), Some(water));
+    b.combat.bubbles = one("trail.pfx");
+    let at = Vec3::new(3.0, 0.5, -2.0);
+    b.frame(
+        vec![CombatFx::Wade {
+            point: at,
+            stretch: 1.0,
+        }],
+        Vec::new(),
+        Vec::new(),
+    );
+    b.run(0.05);
+    assert_eq!(b.combat.one_shot_count(), 1);
+    let centre = b.centre().expect("the splash");
+    assert!(centre.distance(at) < 0.5, "{centre}");
+
+    let mut b = bench();
+    b.combat.bubbles = one("puff.pfx");
+    let eye = Vec3::new(-1.0, 4.0, 2.0);
+    let bubbles = CombatFx::Bubbles {
+        position: eye,
+        rotation: ss2_core::math::Quat::IDENTITY,
+    };
+    b.frame(vec![bubbles], Vec::new(), Vec::new());
+    b.run(0.05);
+    assert_eq!(b.combat.one_shot_count(), 1);
+    let centre = b.centre().expect("the bubbles");
+    assert!(centre.distance(eye) < 0.5, "{centre}");
+}
+
+#[test]
+fn a_prop_splash_plays_the_props_splash_file_at_the_surface() {
+    let mut b = bench();
+    b.files.insert(
+        "content/serioussam2/effects/props/propsplash.pfx".into(),
+        Some(Arc::new(effect(0, 0.1, 100.0, 0.2))),
+    );
+    let at = Vec3::new(-4.0, 1.0, 7.0);
+    b.frame(
+        vec![CombatFx::PropSplash {
+            point: at,
+            stretch: 1.1,
+        }],
+        Vec::new(),
+        Vec::new(),
+    );
+    b.run(0.05);
+    assert_eq!(b.combat.one_shot_count(), 1);
+    let centre = b.centre().expect("the splash");
+    assert!(centre.distance(at) < 0.5, "{centre}");
+}

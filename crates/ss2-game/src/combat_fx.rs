@@ -9,11 +9,15 @@
 //! * a **hitscan pellet** that meets a surface ([`SurfaceImpact`]), and a weapon that touches one
 //!   ([`CombatFx::Touch`]);
 //! * a **puppet that explodes** as it dies ([`DeathBurst`], `pdp_bExplodes`);
-//! * a **flame** that takes hold of a puppet ([`CombatFx::Ignite`]) and which puppets burn ([`BurningPuppet`]).
+//! * a **flame** that takes hold of a puppet ([`CombatFx::Ignite`]) and which puppets burn ([`BurningPuppet`]);
+//! * the player's **water** (T07-063): a wading step ([`CombatFx::Wade`]) and a diver's bubbles
+//!   ([`CombatFx::Bubbles`]); and a prop's splash as it goes into water ([`CombatFx::PropSplash`], T07-064).
+//!   A shot that meets water makes no event: the original's rays and flying things go
+//!   straight through a water surface (`crate::fluids`, "What touches water").
 
 use std::collections::VecDeque;
 
-use ss2_core::math::{Mat4, Vec3};
+use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::ballistics::{ignore_collider, ray_hit};
 use ss2_physics::query::{ColliderId, PhysMaterialId, SpatialQuery};
 use ss2_sim::EntityId;
@@ -167,6 +171,32 @@ pub enum CombatFx {
         /// The surface, where and from which way.
         impact: SurfaceImpact,
     },
+    /// The player or a puppet put a foot down in shallow water (T07-063, T07-065): the `Step` effect of the
+    /// world's shallow-water material ([`crate::world_sounds::SHALLOW_WATER_MATERIAL`]) at the surface.
+    Wade {
+        /// Where the leg meets the surface.
+        point: Vec3,
+        /// How much the effect is stretched: 1 for the player, the puppet's `pfx_fStepEffectStretch`.
+        stretch: f32,
+    },
+    /// A prop touched water (T07-064): its splash effect (`en_pfxSplash`, `propsplash.pfx`) at the surface.
+    PropSplash {
+        /// Where: over the prop, at the height of the surface.
+        point: Vec3,
+        /// How much bigger than the effect's own size: grown with the prop's size.
+        stretch: f32,
+    },
+    /// The diving player breathes out (T07-063): the `UnderWaterBubbles` effect of the player model's particle
+    /// scheme at the eye.
+    Bubbles {
+        /// The eye.
+        position: Vec3,
+        /// Which way it looks.
+        rotation: Quat,
+    },
+    /// A character's tool flew off as a piece of debris (T09-215: the neanderthal's shield when
+    /// it broke, what a dead character held).
+    ToolFlew(crate::puppet_tools::FlungTool),
     /// A flame took hold of a puppet at `point`.
     Ignite {
         /// The puppet.

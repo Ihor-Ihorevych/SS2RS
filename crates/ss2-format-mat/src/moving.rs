@@ -1,8 +1,8 @@
 //! The moving-animation scheme (`.mas`, or the one in a model's custom data): which animation a
 //! character shows for its pose, moving direction and speed (`docs/re/puppet-moving-anim.md`).
 //!
-//! The "all" animations and the pose transitions are read. The upper-body overrides (the second
-//! list) are not: nothing here layers two clips yet.
+//! The "all" animations, the upper-body overrides (the second list: the arms and the chest for a
+//! held weapon, over whatever the legs play) and the pose transitions are read.
 
 use ss2_core::Result;
 use ss2_meta::{Container, Decoded, ObjectRef, Struct, Value};
@@ -31,6 +31,26 @@ pub struct MovingAnimation {
     pub speed: i32,
     /// The tools the character has to hold (`<Any>` for any one).
     pub tools: Vec<String>,
+    /// `MovingAnimationReadiness`.
+    pub readiness: i32,
+    /// `CharacterShieldStatus`.
+    pub shield: i32,
+    /// `CharacterEmotion`.
+    pub emotion: i32,
+    /// `ama_bDisableBodyOverride`: no upper-body override is laid over this animation.
+    pub no_body: bool,
+}
+
+/// One upper-body override of a scheme (`CBodyMovingAnimation`): what the arms and the chest play
+/// over the "all" animation for the tools held.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BodyOverride {
+    /// The animation identifier (a clip of the model).
+    pub animation: String,
+    /// The tools the character has to hold (`<Any>` for any one).
+    pub tools: Vec<String>,
+    /// `MovingAnimationPose`.
+    pub pose: i32,
     /// `MovingAnimationReadiness`.
     pub readiness: i32,
     /// `CharacterShieldStatus`.
@@ -69,6 +89,8 @@ pub struct PoseTransition {
 pub struct MovingAnimationScheme {
     /// The "all" animations in file order.
     pub animations: Vec<MovingAnimation>,
+    /// The upper-body overrides in file order.
+    pub bodies: Vec<BodyOverride>,
     /// The pose transitions in file order.
     pub transitions: Vec<PoseTransition>,
     /// The scheme searched after this one.
@@ -135,9 +157,27 @@ impl MovingAnimationScheme {
                     readiness: number(&v[8])?,
                     shield: number(&v[9])?,
                     emotion: number(&v[10])?,
+                    no_body: v.get(11).map(number).transpose()?.is_some_and(|x| x != 0),
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        // A scheme written without the second list (a test's) has no overrides.
+        let bodies = match member("2")? {
+            list @ Value::List(_) => records(list, 6)?
+                .into_iter()
+                .map(|v| {
+                    Ok(BodyOverride {
+                        animation: name(c, &v[0])?,
+                        tools: names(c, &v[1])?,
+                        pose: number(&v[2])?,
+                        readiness: number(&v[3])?,
+                        shield: number(&v[4])?,
+                        emotion: number(&v[5])?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?,
+            _ => Vec::new(),
+        };
         let transitions = records(member("3")?, 10)?
             .into_iter()
             .map(|v| {
@@ -163,6 +203,7 @@ impl MovingAnimationScheme {
         };
         Ok(Self {
             animations,
+            bodies,
             transitions,
             base,
         })
@@ -235,6 +276,12 @@ mod tests {
 
     /// A scheme with one "all" animation (needing a tool) and one transition, base external.
     fn scheme_file() -> Vec<u8> {
+        scheme_file_with(false)
+    }
+
+    /// [`scheme_file`], with `bodies`: the retail layout, whose "all" records end with the
+    /// "no body override" flag (set) and whose second list holds one upper-body override.
+    fn scheme_file_with(bodies: bool) -> Vec<u8> {
         let mut b = MetaBuilder::new();
         let base = b.file_ref("Content/Test/Models/Base.mas", 0);
         b.external_type(102, "CMovingAnimationScheme");
@@ -243,7 +290,7 @@ mod tests {
         b.type_block(TypeBlock::primitive(2, "IDENT", 4, 4));
         b.type_block(TypeBlock::enumeration(3, "Selector", 4));
         b.type_block(TypeBlock::short(4, "CStaticArray<IDENT>", 0, 6, 2));
-        let all: Vec<(&str, u32)> = vec![
+        let mut all: Vec<(&str, u32)> = vec![
             ("1", 2),
             ("9", 0),
             ("7", 1),
@@ -256,6 +303,26 @@ mod tests {
             ("7", 3),
             ("8", 3),
         ];
+        if bodies {
+            all.push(("ama_bDisableBodyOverride", 0));
+            let body: Vec<(&str, u32)> =
+                vec![("1", 2), ("7", 4), ("3", 3), ("4", 3), ("5", 3), ("6", 3)];
+            b.type_block(TypeBlock::class(
+                14,
+                "CBodyMovingAnimation",
+                1,
+                5,
+                None,
+                &body,
+            ));
+            b.type_block(TypeBlock::short(
+                15,
+                "CStaticArray<CBodyMovingAnimation>",
+                0,
+                6,
+                14,
+            ));
+        }
         b.type_block(TypeBlock::class(5, "CAllMovingAnimation", 1, 5, None, &all));
         b.type_block(TypeBlock::short(
             6,
@@ -298,31 +365,51 @@ mod tests {
             1,
             5,
             None,
-            &[("1", 6), ("2", 0), ("3", 8), ("4", 9)],
+            &[
+                ("1", 6),
+                ("2", if bodies { 15 } else { 0 }),
+                ("3", 8),
+                ("4", 9),
+            ],
         ));
         let strafe = b.identifier("StrafeLeft");
         let down = b.identifier("Knockdown");
         let club = b.identifier("Club");
+        let arms = b.identifier("Body_Club");
         b.external_object(12, base, 1, 102);
         let any = MOVING_ANY as u32;
+        let mut bytes = ObjectBytes::new()
+            .array_header(b"STAR", 1)
+            .u32(strafe)
+            .i32(0)
+            .f32(4.5)
+            .i32(1)
+            .u32(0)
+            .u32(2)
+            .u32(0)
+            .array_header(b"STAR", 1)
+            .u32(club)
+            .u32(any)
+            .u32(u32::MAX)
+            .u32(1);
+        bytes = if bodies {
+            bytes
+                .i32(1)
+                .array_header(b"STAR", 1)
+                .u32(arms)
+                .array_header(b"STAR", 1)
+                .u32(club)
+                .u32(3)
+                .u32(any)
+                .u32(u32::MAX)
+                .u32(any)
+        } else {
+            bytes.i32(0)
+        };
         b.object(
             0,
             10,
-            ObjectBytes::new()
-                .array_header(b"STAR", 1)
-                .u32(strafe)
-                .i32(0)
-                .f32(4.5)
-                .i32(1)
-                .u32(0)
-                .u32(2)
-                .u32(0)
-                .array_header(b"STAR", 1)
-                .u32(club)
-                .u32(any)
-                .u32(u32::MAX)
-                .u32(1)
-                .i32(0)
+            bytes
                 .array_header(b"STAR", 1)
                 .u32(down)
                 .i32(0)
@@ -357,5 +444,22 @@ mod tests {
             s.base,
             SchemeRef::External("Content/Test/Models/Base.mas".into())
         );
+        assert!(!a.no_body);
+        assert!(s.bodies.is_empty());
+    }
+
+    #[test]
+    fn reads_the_upper_body_overrides_and_their_switch() {
+        let s = MovingAnimationScheme::from_bytes(&scheme_file_with(true)).unwrap();
+        assert!(s.animations[0].no_body);
+        assert_eq!(s.animations[0].tools, ["Club"]);
+        let body = &s.bodies[0];
+        assert_eq!(body.animation, "Body_Club");
+        assert_eq!(body.tools, ["Club"]);
+        assert_eq!(
+            (body.pose, body.readiness, body.shield, body.emotion),
+            (3, MOVING_ANY, -1, MOVING_ANY)
+        );
+        assert_eq!(s.transitions[0].animation, "Knockdown");
     }
 }

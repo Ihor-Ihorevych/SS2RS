@@ -71,7 +71,10 @@ use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
 use ss2_world::scene::{AnimationPlayer, ModelData, SkinnedModelData};
 
-use crate::level_session::{alpha_cutoff, shade_look};
+use crate::level_session::{
+    alpha_cutoff, create_part_mesh, create_skinned_part_mesh, pass_looks, reads_second_uvs,
+    shade_look,
+};
 
 /// How far into the open animation a door at `openness` (`[0, 1]`) shows, given the clip's own
 /// `duration` (module docs): the one formula that makes opening play the clip forwards and
@@ -188,7 +191,7 @@ fn load_and_upload(
             let open_clip = resolve_open_clip(&skinned, open_anim);
             let mut meshes = Vec::with_capacity(skinned.parts.len());
             for part in &skinned.parts {
-                match renderer.create_skinned_mesh(&part.mesh) {
+                match create_skinned_part_mesh(renderer, part) {
                     Ok(h) => meshes.push(h),
                     Err(e) => {
                         tracing::warn!(model = model_path, error = %e, "door mesh not uploaded");
@@ -216,8 +219,12 @@ fn load_and_upload(
             }
             let mut meshes = Vec::with_capacity(built.model.parts.len());
             for part in &built.model.parts {
-                match renderer.create_mesh(&part.mesh) {
-                    Ok(h) => meshes.push(h),
+                let Some(material) = built.materials.get(part.material as usize) else {
+                    tracing::warn!(model = model_path, "door part without a material");
+                    return None;
+                };
+                match create_part_mesh(renderer, part, material) {
+                    Ok((h, _)) => meshes.push(h),
                     Err(e) => {
                         tracing::warn!(model = model_path, error = %e, "door mesh not uploaded");
                         return None;
@@ -402,7 +409,12 @@ pub(crate) fn rebuild(
                         palette: palette.clone(),
                         bounds,
                         lightmap: None,
-                        shade: shade_look(material, |t| model.textures.get(t as usize).copied()),
+                        shade: shade_look(material, part.mask_uvs.is_some(), |t| {
+                            model.textures.get(t as usize).copied()
+                        }),
+                        passes: pass_looks(material, part.mask_uvs.is_some(), |t| {
+                            model.textures.get(t as usize).copied()
+                        }),
                     });
                 }
                 skinned_slots.insert(
@@ -431,7 +443,16 @@ pub(crate) fn rebuild(
                         alpha_cutoff: alpha_cutoff(material),
                         instances: vec![snap.model_transform],
                         lightmap: None,
-                        shade: shade_look(material, |t| model.textures.get(t as usize).copied()),
+                        shade: shade_look(
+                            material,
+                            reads_second_uvs(material, part.mask_uvs.is_some()),
+                            |t| model.textures.get(t as usize).copied(),
+                        ),
+                        passes: pass_looks(
+                            material,
+                            reads_second_uvs(material, part.mask_uvs.is_some()),
+                            |t| model.textures.get(t as usize).copied(),
+                        ),
                     });
                 }
             }

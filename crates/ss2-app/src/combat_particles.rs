@@ -1,8 +1,10 @@
 //! The effects of a fight on screen (roadmap T04-054): projectile trails and explosions, what a pellet's hit throws up
-//! (the surface's material, blood on a puppet), the burst of a puppet that explodes as it dies and the flames on a
-//! burning one. The gameplay notes what happened (`ss2_game::combat_fx`), the data says what it looks like
-//! (`ss2_game::combat_fx_data`, which also says where each rule comes from) and this module turns both into effects of
-//! the level's particle system ([`crate::particles_view::LevelParticles`], which owns the system and the effect
+//! (the surface's material, blood on a puppet), the burst of a puppet that explodes as it dies, the flames on a
+//! burning one, and the player's water (T07-063): the splash of a wading step (the shallow-water material's `Step`)
+//! and a diver's bubbles (`UnderWaterBubbles` of the player model), and (T07-064) the splash of a prop that goes into
+//! water (`propsplash.pfx`). The gameplay notes what happened
+//! (`ss2_game::combat_fx`), the data says what it looks like (`ss2_game::combat_fx_data`, which also says where each
+//! rule comes from) and this module turns both into effects of the level's particle system ([`crate::particles_view::LevelParticles`], which owns the system and the effect
 //! files). **Presentation only**: nothing here reaches back into the game.
 //!
 //! Everything is read when the level loads: the projectile files, the level's surface materials, the flames, every
@@ -29,14 +31,16 @@ use ss2_game::combat_fx_data::{
 };
 use ss2_game::debris::{ModelBreak, Rolls, destruction_of, spread_places};
 use ss2_game::projectile::ProjectileId;
+use ss2_game::world_sounds::SHALLOW_WATER_MATERIAL;
 use ss2_particles::sim::look_along;
 use ss2_particles::{EffectHandle, Owner, ParticleSystem, Placement};
 use ss2_physics::query::PhysMaterialId;
 use ss2_sim::EntityId;
-use ss2_vfs::Vfs;
+use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::scene::LevelScene;
 
 use crate::particles_view::{EffectFiles, load_file};
+use crate::player_sound::PLAYER_MODEL;
 
 /// The most one-shot effects of a fight at once.
 pub(crate) const MAX_ONE_SHOTS: usize = 192;
@@ -44,6 +48,13 @@ pub(crate) const MAX_ONE_SHOTS: usize = 192;
 pub(crate) const MAX_TRAILS: usize = 128;
 /// The most flames drawn at once, over every burning puppet.
 pub(crate) const MAX_FLAME_EFFECTS: usize = 64;
+/// The event of the shallow-water material a wading step plays.
+const WADE_EVENT: &str = "Step";
+/// The splash a prop throws up as it goes into water (T07-064): `en_pfxSplash`, the same file in all 1,726 placed props
+/// of the 59 worlds.
+const PROP_SPLASH: &str = "Content/SeriousSam2/Effects/Props/PropSplash.pfx";
+/// The event of the player model's particle scheme a diver's bubbles play.
+const BUBBLES_EVENT: &str = "UnderWaterBubbles";
 
 /// What the gameplay says of the fight this frame.
 pub(crate) struct Fight<'a> {
@@ -79,6 +90,8 @@ pub(crate) struct CombatParticles {
     /// Where the effects of a spread break are placed.
     places: Rolls,
     flame: Option<FlameLook>,
+    /// The player's bubbles under water (empty: none read).
+    bubbles: Vec<Weighted>,
     trails: BTreeMap<ProjectileId, EffectHandle>,
     flames: BTreeMap<EntityId, Vec<Flame>>,
     /// Where the latest flame took hold of each puppet.
@@ -186,6 +199,17 @@ impl CombatParticles {
             }
             Err(e) => tracing::warn!(error = %e, "flames not drawn"),
         }
+        if let Some(water) = self.surface(vfs, SHALLOW_WATER_MATERIAL) {
+            files.extend(water.files().map(str::to_string));
+        }
+        files.insert(PROP_SPLASH.to_string());
+        match player_bubbles(vfs) {
+            Ok(bubbles) => {
+                files.extend(bubbles.iter().map(|w| w.effect.clone()));
+                self.bubbles = bubbles;
+            }
+            Err(e) => tracing::warn!(error = %e, "bubbles not drawn"),
+        }
         for path in &files {
             load_file(play.files, vfs, path);
         }
@@ -239,9 +263,30 @@ impl CombatParticles {
                 ),
                 CombatFx::Death(death) => self.death(&death, play),
                 CombatFx::Broke(broke) => self.broke(&broke, play),
+                CombatFx::Wade { point, stretch } => self.material_effect(
+                    SHALLOW_WATER_MATERIAL,
+                    WADE_EVENT,
+                    point,
+                    Vec3::Y,
+                    Vec3::NEG_Y,
+                    stretch,
+                    play,
+                ),
+                // As the original places it: at the point, not turned (the fluid's own rotation).
+                CombatFx::PropSplash { point, stretch } => {
+                    self.one_shot(PROP_SPLASH, owner_at(point, Quat::IDENTITY), stretch, play);
+                }
+                CombatFx::Bubbles { position, rotation } => {
+                    let alternatives = self.bubbles.clone();
+                    if let Some((path, scale)) = self.choose(&alternatives) {
+                        self.one_shot(&path, owner_at(position, rotation), scale, play);
+                    }
+                }
                 CombatFx::Ignite { entity, point } => {
                     self.ignitions.insert(entity, point);
                 }
+                // A flung tool is a piece of debris (`crate::debris_view`).
+                CombatFx::ToolFlew(_) => {}
             }
         }
         self.burn(&fight.burning, fight.bones, play);
@@ -456,8 +501,24 @@ impl CombatParticles {
                 .puppet(params, play.vfs)
                 .and_then(|p| p.surface.clone()),
         };
-        let Some(material) = material else { return };
-        let Some(effects) = self.surface(play.vfs, &material) else {
+        if let Some(material) = material {
+            self.material_effect(&material, event, point, normal, direction, 1.0, play);
+        }
+    }
+
+    /// Play what the material file `material` has for `event`, `stretch` times as big as its entry says.
+    #[allow(clippy::too_many_arguments)]
+    fn material_effect(
+        &mut self,
+        material: &str,
+        event: &str,
+        point: Vec3,
+        normal: Vec3,
+        direction: Vec3,
+        stretch: f32,
+        play: &mut Play<'_>,
+    ) {
+        let Some(effects) = self.surface(play.vfs, material) else {
             return;
         };
         let alternatives = effects.event(event).to_vec();
@@ -469,7 +530,7 @@ impl CombatParticles {
             };
             let rotation = facing.try_normalize().map_or(Quat::IDENTITY, look_along);
             let owner = surface_owner(point, rotation, normal, direction);
-            self.one_shot(&path, owner, scale, play);
+            self.one_shot(&path, owner, scale * stretch, play);
         }
     }
 
@@ -623,6 +684,15 @@ impl CombatParticles {
             self.flames.insert(puppet.entity, flames);
         }
     }
+}
+
+/// What the player's bubbles under water look like.
+fn player_bubbles(vfs: &dyn Vfs) -> Result<Vec<Weighted>, String> {
+    let path = VfsPath::new(PLAYER_MODEL).map_err(|e| e.to_string())?;
+    let bytes = vfs
+        .read(&path)
+        .map_err(|e| format!("{PLAYER_MODEL}: {e}"))?;
+    combat_fx_data::model_effects(vfs, &bytes, BUBBLES_EVENT)
 }
 
 /// The world positions of a model's bones: its model-to-world matrix applied to each bone's place in the palette of
