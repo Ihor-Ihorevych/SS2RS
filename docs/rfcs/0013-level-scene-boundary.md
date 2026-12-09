@@ -903,6 +903,27 @@ configs").
 
 The new members are additions; every `MaterialPass` and `PassLook` literal gains `replaces_base: false`.
 
+### Amendment 28: a material that renames its placement's lightmap away (T04-079)
+
+Amendment 24 left out one case of the modifier frame: an oven modifier hands a placement's lightmap down under a name
+(`3 texture`, `LightMap`, `2 shade texture`), and a material's own constant modifier with that name as its source
+renames it (`docs/re/mtr.md`, "Modifiers"). Renamed to an argument of the material (`LightMap` to `3 texture`) the
+lightmap is still read; renamed to any other name (`Ignore Texture`, `Null`, or `3 texture` to `LightMap`) no
+argument finds it, and the original draws that material without the lightmap: lit by the light around the model, or
+full bright when the placement hands `full bright` down.
+
+- `ss2_render_api::scene_data::MaterialData` gains `drops_lightmap: bool`: a part drawn with that material is drawn
+  without its placement's lightmap. Only a lit placement's material list (`LevelScene::material_sets`, amendment 24)
+  holds such a material; every other material has `false`.
+- The loader reads it from the config the material's fields draw, in the placement's frame. A placement whose list
+  holds nothing but an oven modifier now gets a material list too when one of its materials drops the lightmap (it
+  shares the model's own materials otherwise, as before). A lightmap left under the oven's name is drawn as before,
+  whether or not the material has an argument of that name.
+- The app gives such a part no lightmap (`level_session::part_lightmap`), for static, animated and carried
+  placements alike.
+
+The new member is an addition; every `MaterialData` literal gains `drops_lightmap: false`.
+
 ## Compatibility and migration
 
 All additions; no existing signature changes. New dependencies: `ss2-render -> ss2-render-api` (already in

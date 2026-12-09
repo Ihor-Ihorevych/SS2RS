@@ -155,7 +155,9 @@
 //! leaves material's `LeavesColor` → `constant color`), and a value a placement hands down (its model instance's
 //! list) wins over the material's own, under the name the material renames it to; the first value pushed for a
 //! name wins. Each placement whose list changes a part's material gets its own [`LevelScene::material_sets`] list.
-//! A lightmap a material renames away (to `Ignore Texture` and the like) is still drawn. A normal-mapped config
+//! A material that renames its placement's lightmap away (`3 texture` to `Ignore Texture` or `Null`; T04-079,
+//! `frame::drops_lightmap`) gets [`MaterialData::drops_lightmap`]: the original's argument then finds no lightmap, so
+//! the part is drawn without it. A normal-mapped config
 //! (`CPixelightShaderArgs`) whose diffuse texture is moved this way (the jungle's waterfalls) is drawn as a shade
 //! material of its diffuse texture, so that it moves.
 //!
@@ -1242,7 +1244,8 @@ fn placement_set(
     modifiers: &[ss2_format_mtr::Modifier],
 ) -> Option<u32> {
     let frame = Frame::of(modifiers);
-    if !frame.hands_down_anything() {
+    // T04-079: an oven alone changes no argument, but a material may rename its lightmap away.
+    if frame.is_empty() {
         return None;
     }
     let (lists, made) = sets;
@@ -1496,8 +1499,8 @@ fn material_key(m: &MaterialData) -> MaterialKey {
         m.base_color.map(f32::to_bits),
         m.double_sided,
         format!(
-            "{:?} {:?} {:?} {:?} {:?}",
-            m.layered, m.water, m.shade, m.refraction, m.passes
+            "{:?} {:?} {:?} {:?} {:?} {}",
+            m.layered, m.water, m.shade, m.refraction, m.passes, m.drops_lightmap
         ),
     )
 }
@@ -2581,6 +2584,8 @@ impl Loader<'_> {
             shade,
             refraction,
             passes,
+            // T04-079: the config drawn above, read in the placement's frame, may rename its lightmap away.
+            drops_lightmap: frame::drops_lightmap(stored, outer),
         };
         (self.intern_salted(data, &salt), uv_map)
     }
@@ -3063,6 +3068,7 @@ const GLASS: MaterialData = MaterialData {
     shade: None,
     refraction: None,
     passes: Vec::new(),
+    drops_lightmap: false,
 };
 
 /// Whether a preset refracts on PC and is not water: rivers and pools refract too, and their
