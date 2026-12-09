@@ -82,6 +82,9 @@ pub const ENEMY_SHOT_HIT_RADIUS: f32 = 0.6;
 /// the value of the catapults' throw description. **Stand-in**: not read from the thrower.
 const THROWN_TOOL_PITCH: f32 = 20.0;
 
+/// How far below its eyes a character's throwing hand is, metres (T09-213). **Stand-in**.
+const THROWING_HAND_DROP: f32 = 0.5;
+
 /// Reused from `crate::weapon_fire`'s own provisional bounce numbers (module docs there: neither
 /// is in the data) — an AI shot that does not explode on first touch still needs *some* bounce
 /// behaviour, and there is no reason to invent a second pair of guesses.
@@ -1391,6 +1394,13 @@ impl PlaySession {
     /// balistas): an arc when the projectile falls, else a straight shot, from the thrower's
     /// eyes to the target's aim point.
     fn launch_tool_throw(&mut self, throw: crate::entities::ToolThrow) {
+        let mut class = match throw.what {
+            crate::entities::ThrownTool::Projectile(class) => class,
+            crate::entities::ThrownTool::Item { class, model } => {
+                self.throw_item_tool(throw.from, throw.target, throw.description, &class, model);
+                return;
+            }
+        };
         let Some(target) = self.gameplay.puppet(throw.target) else {
             return;
         };
@@ -1400,7 +1410,6 @@ impl PlaySession {
         };
         let origin = from.eye_point(self.ai_profile.eye_height);
         let owner = from.target_id();
-        let mut class = throw.class;
         let gravity = self.scene.gravity.length();
         let offset = to - origin;
         let flat = Vec3::new(offset.x, 0.0, offset.z);
@@ -1436,6 +1445,42 @@ impl PlaySession {
             bounce_factor: ENEMY_SHOT_BOUNCE_FACTOR,
             max_bounces: ENEMY_SHOT_MAX_BOUNCES,
         });
+    }
+
+    /// A character throws a tool that becomes an item (T09-213: the Simbas of `1_2` throw shells,
+    /// health and the double shotgun to the player): the item is made at the thrower's hand and
+    /// flies to the target on the arc the throw description gives (`crate::entities::GameplayWorld::throw_item`).
+    /// **Stand-in**: the hand is [`THROWING_HAND_DROP`] below the thrower's eyes, not the
+    /// tool's attachment.
+    fn throw_item_tool(
+        &mut self,
+        from: ss2_sim::EntityId,
+        target: ss2_sim::EntityId,
+        description: Option<String>,
+        class: &str,
+        model: Option<String>,
+    ) {
+        let Some(thrower) = self.gameplay.puppet(from) else {
+            return;
+        };
+        let origin = thrower.eye_point(self.ai_profile.eye_height) - Vec3::Y * THROWING_HAND_DROP;
+        // The target's motion is not led: every item throw of the data leads nothing.
+        let aim = match self.gameplay.puppet(target) {
+            Some(p) => p.shoot_target(),
+            None => match self.gameplay.entity_position(target) {
+                Some(at) => at,
+                None => return,
+            },
+        };
+        let velocity = crate::entities::ThrowDescription::named(description.as_deref())
+            .launch_velocity(origin, aim, Vec3::ZERO, self.scene.gravity.length());
+        if self
+            .gameplay
+            .throw_item(class, model.as_deref(), origin, velocity)
+            .is_none()
+        {
+            tracing::warn!(class, "a thrown tool's item class is unknown");
+        }
     }
 
     /// How frozen the player is, from 0 to 1 (`crate::hazards`).

@@ -1,0 +1,205 @@
+use ss2_core::math::Vec3;
+use ss2_format_ep::{ParamMember, ParamObject, ParamValue};
+use ss2_format_rsc::{ToolEntityCreator, ToolEntityCreatorKind};
+use ss2_sim::{Record, RecordValue, Transform};
+
+use super::{ThrowDescription, ThrownTool, item_class};
+use crate::entities::GameplayWorld;
+use crate::macros::{ActionOutcome, MacroValue};
+
+const G: f32 = 30.0;
+
+fn puppet_at(id: u32, position: [f32; 3]) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(position)),
+        ..Record::new(id, "SLeggedCharacterEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text("Simba".into()))
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slArmor", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_slArmorMax", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(0))
+}
+
+/// Where a body launched from `origin` at `velocity` is when it has come `distance` metres
+/// across the ground.
+fn height_at(origin: Vec3, velocity: Vec3, distance: f32) -> f32 {
+    let flat = Vec3::new(velocity.x, 0.0, velocity.z).length();
+    let t = distance / flat;
+    origin.y + velocity.y * t - 0.5 * G * t * t
+}
+
+#[test]
+fn an_item_throw_lands_short_of_the_target_by_the_under_hit() {
+    let origin = Vec3::new(0.0, 6.0, 0.0);
+    let target = Vec3::new(12.0, 0.0, 0.0);
+    let v =
+        ThrowDescription::named(Some("ThrowItem")).launch_velocity(origin, target, Vec3::ZERO, G);
+    let speed = v.length();
+    assert!((10.0..=30.0).contains(&speed), "speed {speed}");
+    // From 10 m on the aim is 3 m short along the line to the target.
+    let d = target - origin;
+    let aim = target - d.normalize() * 3.0;
+    let across = Vec3::new(aim.x - origin.x, 0.0, aim.z - origin.z).length();
+    assert!((height_at(origin, v, across) - aim.y).abs() < 0.05);
+    // At 45 degrees above the line to the target.
+    let elevation = (d.y / d.length()).asin();
+    let pitch = (v.y / speed).asin();
+    assert!((pitch - (elevation + 45f32.to_radians())).abs() < 1e-3);
+}
+
+#[test]
+fn a_short_item_throw_keeps_the_least_speed() {
+    let v = ThrowDescription::named(Some("ThrowItem")).launch_velocity(
+        Vec3::ZERO,
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::ZERO,
+        G,
+    );
+    assert!((v.length() - 10.0).abs() < 1e-3);
+}
+
+#[test]
+fn an_unknown_description_throws_exactly() {
+    let origin = Vec3::ZERO;
+    let target = Vec3::new(5.0, 0.0, 5.0);
+    let v = ThrowDescription::named(Some("Nope")).launch_velocity(origin, target, Vec3::ZERO, G);
+    let across = Vec3::new(target.x, 0.0, target.z).length();
+    assert!(height_at(origin, v, across).abs() < 0.05);
+}
+
+fn creator(properties: &str) -> ToolEntityCreator {
+    ToolEntityCreator {
+        kind: ToolEntityCreatorKind::BaseItem,
+        object: ParamObject {
+            class: "CBaseItemToolEntityCreator".into(),
+            members: vec![ParamMember {
+                owner: "CBaseItemToolEntityCreator".into(),
+                name: "bitec_pepBaseItemProperties".into(),
+                value: ParamValue::Object(Box::new(ParamObject {
+                    class: properties.into(),
+                    members: Vec::new(),
+                })),
+            }],
+        },
+    }
+}
+
+#[test]
+fn an_item_creator_names_the_item_class_of_its_properties() {
+    assert_eq!(
+        item_class(&creator("SShellsItemProperties")).as_deref(),
+        Some("SShellsItemEntity")
+    );
+    assert_eq!(
+        item_class(&creator("SDoubleShotgunItemProperties")).as_deref(),
+        Some("SDoubleShotgunItemEntity")
+    );
+    let mut debris = creator("SShellsItemProperties");
+    debris.kind = ToolEntityCreatorKind::Debris;
+    assert_eq!(item_class(&debris), None);
+}
+
+#[test]
+fn a_thrown_item_is_made_with_the_tools_model_and_flies() {
+    let mut world = GameplayWorld::new();
+    let before = world.item_count();
+    let id = world
+        .throw_item(
+            "SHealthItemMEntity",
+            Some("Content/SeriousSam2/Models/Items/Health/Medium_Item.mdl"),
+            Vec3::new(1.0, 2.0, 3.0),
+            Vec3::new(0.0, 5.0, 10.0),
+        )
+        .expect("an item");
+    assert_eq!(world.item_count(), before + 1);
+    let item = world.alive_items().find(|i| i.entity == id).unwrap();
+    assert_eq!(
+        item.model_path.as_deref(),
+        Some("Content/SeriousSam2/Models/Items/Health/Medium_Item.mdl")
+    );
+    assert_eq!(item.position, Vec3::new(1.0, 2.0, 3.0));
+    assert_eq!(item.body.velocity(), Vec3::new(0.0, 5.0, 10.0));
+    assert!(
+        world
+            .throw_item("SNotAnItem", None, Vec3::ZERO, Vec3::ZERO)
+            .is_none()
+    );
+    assert_eq!(world.item_count(), before + 1);
+}
+
+#[test]
+fn a_script_throw_of_an_item_tool_is_handed_to_the_session() {
+    let mut world = GameplayWorld::new();
+    let report =
+        world.spawn_records(&[puppet_at(1, [0.0, 0.0, 0.0]), puppet_at(2, [8.0, 0.0, 0.0])]);
+    let simba = report.entities[0].1.unwrap();
+    let marker = report.entities[1].1.unwrap();
+    let path = "Content/SeriousSam2/Databases/Tools/Shells_L.ctl";
+    let tool = ThrownTool::Item {
+        class: "SShellsItemEntity".into(),
+        model: Some("Content/SeriousSam2/Models/Items/Ammo/Shells_Item.mdl".into()),
+    };
+    world.set_script_tool(path, tool.clone());
+    let args = [
+        MacroValue::Str(path.into()),
+        MacroValue::Str("ThrowItem".into()),
+        MacroValue::Entity(marker),
+    ];
+    assert_eq!(
+        world.boss_action(&[simba], "macThrowToolAtTargetEntity", &args),
+        Some(ActionOutcome::Done)
+    );
+    world.boss_advance(u64::MAX);
+    let throws = world.take_tool_throws();
+    assert_eq!(throws.len(), 1);
+    assert_eq!(throws[0].from, simba);
+    assert_eq!(throws[0].target, marker);
+    assert_eq!(throws[0].what, tool);
+    assert_eq!(throws[0].description.as_deref(), Some("ThrowItem"));
+    // A tool nobody resolved is refused, as before.
+    let unknown = [
+        MacroValue::Str("Content/SeriousSam2/Databases/Tools/Nope.ctl".into()),
+        MacroValue::Str("ThrowItem".into()),
+        MacroValue::Entity(marker),
+    ];
+    assert_eq!(
+        world.boss_action(&[simba], "macThrowToolAtTargetEntity", &unknown),
+        Some(ActionOutcome::Unsupported)
+    );
+}
+
+#[test]
+fn the_tools_the_simbas_of_1_2_throw_become_their_items() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    for (tool, class, model) in [
+        (
+            "Shells_L",
+            "SShellsItemEntity",
+            "Content/SeriousSam2/Models/Items/Ammo/Shells_Item.mdl",
+        ),
+        (
+            "Health_Medium_L",
+            "SHealthItemMEntity",
+            "Content/SeriousSam2/Models/Items/Health/Medium_Item.mdl",
+        ),
+        (
+            "NPC_DoubleShotgun_Item",
+            "SDoubleShotgunItemEntity",
+            "Content/SeriousSam2/Models/Weapons/DoubleShotgun/DoubleShotgun_NPCItem.mdl",
+        ),
+    ] {
+        let path = format!("Content/SeriousSam2/Databases/Tools/{tool}.ctl");
+        assert_eq!(
+            super::thrown_tool(&vfs, &path),
+            Some(ThrownTool::Item {
+                class: class.into(),
+                model: Some(model.into()),
+            }),
+            "{tool}"
+        );
+    }
+}

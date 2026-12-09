@@ -17,6 +17,11 @@
 //! * The `CSamMacroEvent`s of a clip a script plays (`LeftFistDown`, `RightFistDown`).
 //! * The balistas: `macDrawTool` and `macThrowToolAtTargetEntity` with their `ToolDrawn` and
 //!   `ToolThrown`; the shot itself is a [`ToolThrow`] the play session launches.
+//! * The Simbas of `1_2` (T09-213): the same two calls with a tool whose entity creator makes an
+//!   item (`CBaseItemToolEntityCreator`: shells, a medium health, the double shotgun). The
+//!   thrown tool becomes that item ([`ThrownTool::Item`]), launched at the target with the throw
+//!   description the script names (`docs/re/puppet-attacks.md` section 8), so the player can
+//!   pick it up.
 //!
 //! **Stand-ins**: the draw and the throw take [`TOOL_SECONDS`] each; `PauseSpawning` stops the
 //! spawner (a later spawn command starts it again); `macSetLookTarget` is accepted and not
@@ -63,15 +68,33 @@ pub struct ScriptState {
     pub no_recharge: bool,
 }
 
-/// A projectile a character was told to throw at a target, for the play session to launch.
-#[derive(Clone, Copy, Debug)]
+/// What a tool (`.ctl`) a script throws becomes: its entity creator.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ThrownTool {
+    /// A projectile (the balistas' bolts).
+    Projectile(ProjectileClass),
+    /// An item pickup (`CBaseItemToolEntityCreator`): the item's entity class (the creator's
+    /// properties class with `Properties` turned into `Entity`, `SShellsItemEntity`) and the
+    /// tool's model, which the item shows.
+    Item {
+        /// The item's entity class.
+        class: String,
+        /// The model the item shows (`ct_pmcModel`).
+        model: Option<String>,
+    },
+}
+
+/// A tool a character was told to throw at a target, for the play session to launch.
+#[derive(Clone, Debug)]
 pub struct ToolThrow {
     /// The thrower.
     pub from: EntityId,
     /// What it throws at.
     pub target: EntityId,
-    /// The tool's projectile.
-    pub class: ProjectileClass,
+    /// What the tool becomes.
+    pub what: ThrownTool,
+    /// The throw description the script named (`ThrowItem`), if any.
+    pub description: Option<String>,
 }
 
 /// A macro event of a clip: its time in seconds, its name and the places of the model's
@@ -103,8 +126,8 @@ pub(super) struct BossWorld {
     /// Blows of scripted swings for the session to land.
     blows: Vec<ScriptBlow>,
     registered: Option<(EntityId, String)>,
-    /// Projectile classes of the tools the scripts name, by path.
-    tools: BTreeMap<String, ProjectileClass>,
+    /// What the tools the scripts name become when thrown, by path.
+    tools: BTreeMap<String, ThrownTool>,
     due: Vec<(u64, Due)>,
     attachments: BTreeMap<EntityId, Vec<(String, Vec3)>>,
     throws: Vec<ToolThrow>,
@@ -164,13 +187,59 @@ impl GameplayWorld {
         }
     }
 
-    /// Load the projectile of every tool (`.ctl`) the level's scripts name, before they boot.
+    /// Read what every tool (`.ctl`) the level's scripts name becomes when it is thrown, before
+    /// they boot.
     pub(super) fn resolve_script_tools(&mut self, vfs: &dyn Vfs) {
         for path in self.script_resources(".ctl") {
-            if let Some(class) = tool_projectile(vfs, &path) {
-                self.boss.tools.insert(path, class);
+            if let Some(what) = thrown_tool(vfs, &path) {
+                self.boss.tools.insert(path, what);
             }
         }
+    }
+
+    /// Tell the world what the tool at `path` becomes when thrown (tests and callers that read
+    /// the file themselves).
+    pub fn set_script_tool(&mut self, path: &str, what: ThrownTool) {
+        self.boss.tools.insert(path.to_string(), what);
+    }
+
+    /// Make the item a thrown tool becomes (`CBaseItemToolEntityCreator`, T09-213): an entity of
+    /// `class` showing `model` at `at`, flying at `velocity` under the level's gravity until it
+    /// lands, then lying there for the player to pick up. `None` when `class` is not an item
+    /// class this world knows.
+    pub fn throw_item(
+        &mut self,
+        class: &str,
+        model: Option<&str>,
+        at: Vec3,
+        velocity: Vec3,
+    ) -> Option<EntityId> {
+        let mut template = Record::new(0, class)
+            .member(
+                "CEntityProperties",
+                "4",
+                RecordValue::Text(class.to_string()),
+            )
+            .member(
+                "SBaseItemEntity",
+                "en_bDynamicallyCreated",
+                RecordValue::Int(1),
+            );
+        if let Some(model) = model {
+            template = template.member(
+                "SBaseItemEntity",
+                "en_strBodyPath",
+                RecordValue::Text(model.to_string()),
+            );
+        }
+        let id = self.spawn_copy(&template, at, [0.0, 0.0, 0.0, 1.0])?;
+        let Some(item) = self.items.get_mut(&id) else {
+            let _ = self.model.destroy(id);
+            return None;
+        };
+        item.body.launch(velocity, false);
+        self.items_revision += 1;
+        Some(id)
     }
 
     /// The registered boss and the name the script gave it.
@@ -329,8 +398,9 @@ impl GameplayWorld {
                 }
                 Due::Throw(throw) => {
                     if self.puppets.get(&throw.from).is_some_and(|p| p.alive) {
+                        let from = throw.from;
                         self.boss.throws.push(throw);
-                        self.boss_send(throw.from, "ToolThrown");
+                        self.boss_send(from, "ToolThrown");
                     }
                 }
             }
@@ -501,14 +571,19 @@ impl GameplayWorld {
                 "macDrawTool" => self.owe(TOOL_SECONDS, Due::Event(id, "ToolDrawn".into())),
                 "macThrowToolAtTargetEntity" => {
                     let target = args.get(2).and_then(MacroValue::entity);
-                    let class = self.boss.tools.get(text).copied();
-                    let (Some(target), Some(class)) = (target, class) else {
+                    let what = self.boss.tools.get(text).cloned();
+                    let (Some(target), Some(what)) = (target, what) else {
                         return Some(ActionOutcome::Unsupported);
                     };
                     let throw = ToolThrow {
                         from: id,
                         target,
-                        class,
+                        what,
+                        description: args
+                            .get(1)
+                            .and_then(MacroValue::as_str)
+                            .filter(|d| !d.is_empty())
+                            .map(str::to_string),
                     };
                     self.owe(TOOL_SECONDS, Due::Throw(throw));
                 }
@@ -562,6 +637,35 @@ impl GameplayWorld {
     }
 }
 
+/// What a character tool (`.ctl`) becomes when thrown: the item of its item creator, else the
+/// projectile it names.
+fn thrown_tool(vfs: &dyn Vfs, path: &str) -> Option<ThrownTool> {
+    let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
+    if let Ok(tool) = ss2_format_rsc::CharacterTool::from_bytes(&bytes)
+        && let Some(class) = tool.entity_creator.as_ref().and_then(item_class)
+    {
+        return Some(ThrownTool::Item {
+            class,
+            model: tool.model,
+        });
+    }
+    tool_projectile(vfs, path).map(ThrownTool::Projectile)
+}
+
+/// The entity class of the item an item creator makes: its properties record's class with
+/// `Properties` turned into `Entity` (`SShellsItemProperties` makes an `SShellsItemEntity`).
+pub(crate) fn item_class(creator: &ss2_format_rsc::ToolEntityCreator) -> Option<String> {
+    if creator.kind != ss2_format_rsc::ToolEntityCreatorKind::BaseItem {
+        return None;
+    }
+    let properties = creator
+        .object
+        .find("bitec_pepBaseItemProperties")?
+        .as_object()?;
+    let stem = properties.class.strip_suffix("Properties")?;
+    Some(format!("{stem}Entity"))
+}
+
 /// The projectile a character tool (`.ctl`) throws.
 fn tool_projectile(vfs: &dyn Vfs, path: &str) -> Option<ProjectileClass> {
     let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
@@ -573,3 +677,99 @@ fn tool_projectile(vfs: &dyn Vfs, path: &str) -> Option<ProjectileClass> {
         .to_string();
     crate::projectile_data::load_projectile_class(vfs, &VfsPath::new(&projectile).ok()?).ok()
 }
+
+/// A throw description (`CThrowDescription`, `docs/re/puppet-attacks.md` section 8): the pitch
+/// above the line to the target, how far short of it to aim, how much of its motion to lead and
+/// the speed window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ThrowDescription {
+    /// Degrees added to the elevation of the target.
+    pitch: f32,
+    /// Metres short of the target at 0 m and at 10 m (linear between, held outside).
+    underhit: (f32, f32),
+    /// The share of the target's horizontal velocity that is led.
+    prediction: f32,
+    min_speed: f32,
+    max_speed: f32,
+}
+
+impl ThrowDescription {
+    /// What the thrower does without a description of that name.
+    const DEFAULT: Self = Self {
+        pitch: 45.0,
+        underhit: (0.0, 0.0),
+        prediction: 1.0,
+        min_speed: 0.0,
+        max_speed: 3e38,
+    };
+
+    /// The description `name`. **Stand-in**: the values of the table of
+    /// `docs/re/puppet-attacks.md` section 8 for the names all NPCs share (`ThrowItem`,
+    /// `ThrowFar`, in the form most of their files have), not read from the thrower's own file;
+    /// any other name gets the default.
+    pub(crate) fn named(name: Option<&str>) -> Self {
+        match name.map(str::to_ascii_lowercase).as_deref() {
+            Some("throwitem") => Self {
+                pitch: 45.0,
+                underhit: (-1.0, 3.0),
+                prediction: 0.0,
+                min_speed: 10.0,
+                max_speed: 30.0,
+            },
+            Some("throwfar") => Self {
+                pitch: 45.0,
+                underhit: (3.0, 3.0),
+                prediction: 0.0,
+                min_speed: 10.0,
+                max_speed: 80.0,
+            },
+            _ => Self::DEFAULT,
+        }
+    }
+
+    /// The launch velocity of a throw from `origin` to `target` moving at `target_velocity`
+    /// under gravity `g` (`LaunchTool` with a target, `puppet-attacks.md` section 8 steps 3 to
+    /// 7): the aim point pulled back by the under-hit, the pitch added to the elevation (at most
+    /// 81 degrees), the free fall solved at that pitch and its speed held in the window.
+    pub(crate) fn launch_velocity(
+        &self,
+        origin: Vec3,
+        target: Vec3,
+        target_velocity: Vec3,
+        g: f32,
+    ) -> Vec3 {
+        let d = target - origin;
+        let distance = d.length();
+        let t = (distance / 10.0).clamp(0.0, 1.0);
+        let underhit = self.underhit.0 + (self.underhit.1 - self.underhit.0) * t;
+        let aim = if distance > 1.2e-7 {
+            target - d / distance * underhit
+        } else {
+            target
+        };
+        let elevation = if distance > 1.2e-7 {
+            (d.y / distance).clamp(-1.0, 1.0).asin()
+        } else {
+            0.0
+        };
+        let pitch = (elevation + self.pitch.to_radians()).min(81f32.to_radians());
+        let lead = Vec3::new(target_velocity.x, 0.0, target_velocity.z) * self.prediction;
+        let velocity =
+            crate::aim::solve_free_fall(origin, pitch, aim, lead, g).unwrap_or_else(|| {
+                // Out of reach at that pitch: throw at the pitch along the line to the target.
+                let flat = Vec3::new(d.x, 0.0, d.z)
+                    .try_normalize()
+                    .unwrap_or(Vec3::NEG_Z);
+                (flat * pitch.cos() + Vec3::Y * pitch.sin()) * self.max_speed.min(30.0)
+            });
+        let speed = velocity.length();
+        if speed <= 0.0 {
+            return velocity;
+        }
+        velocity * (speed.clamp(self.min_speed, self.max_speed) / speed)
+    }
+}
+
+#[cfg(test)]
+#[path = "entities_boss_tests.rs"]
+mod tests;
