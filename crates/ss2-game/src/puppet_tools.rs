@@ -100,6 +100,11 @@ pub struct ToolSpec {
     pub stretch: f32,
     /// `ct_bStretchWithOwner`: its size follows the character's.
     pub stretch_with_owner: bool,
+    /// Where the slot that holds the item's own model is from the item's origin, at rest
+    /// (the first child of an item creator's model: an item holder's `ItemHolder` bone, 0.74 m up;
+    /// zero for any other tool). The original makes the item so that this slot is where the tool
+    /// was in the hand.
+    pub holder: Vec3,
 }
 
 impl ToolSpec {
@@ -108,7 +113,16 @@ impl ToolSpec {
     pub fn read(vfs: &dyn Vfs, path: &str) -> Option<Self> {
         let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
         match CharacterTool::from_bytes(&bytes) {
-            Ok(tool) => Some(Self::from_tool(path, &tool)),
+            Ok(tool) => {
+                let mut spec = Self::from_tool(path, &tool);
+                if let ToolCreator::Item {
+                    model: Some(model), ..
+                } = &spec.creator
+                {
+                    spec.holder = item_holder(vfs, model).unwrap_or(Vec3::ZERO);
+                }
+                Some(spec)
+            }
             Err(e) => {
                 tracing::warn!(tool = path, error = %e, "character tool not read");
                 None
@@ -155,8 +169,20 @@ impl ToolSpec {
             model: tool.model.clone(),
             stretch: tool.stretch,
             stretch_with_owner: tool.stretch_with_owner,
+            holder: Vec3::ZERO,
         }
     }
+}
+
+/// [`ToolSpec::holder`] of the item model at `model`: its first child's slot at rest (the
+/// original's tool child is the model's first child). `None` when the model cannot be read or has
+/// no child.
+fn item_holder(vfs: &dyn Vfs, model: &str) -> Option<Vec3> {
+    let bytes = vfs.read(&VfsPath::new(model).ok()?).ok()?;
+    let model = ss2_format_mdl::Model::from_bytes(&bytes).ok()?;
+    let child = model.children.first()?;
+    let slot = crate::model_attach::slot_at_rest(vfs, &model, child)?;
+    Some(slot.w_axis.truncate()).filter(|v| v.is_finite())
 }
 
 /// The name of the tool file at `path` without its folder and extension (`NeanderthalShield`).
@@ -563,6 +589,7 @@ pub(crate) fn test_spec(path: &str, limb: &str) -> ToolSpec {
         model: None,
         stretch: 1.0,
         stretch_with_owner: true,
+        holder: Vec3::ZERO,
     }
 }
 

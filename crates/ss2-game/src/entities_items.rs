@@ -21,6 +21,18 @@ fn template_model(record: &Record) -> Option<String> {
     })
 }
 
+/// The ball a thrown item flies as until it first lands ([`crate::items::THROWN_FLIGHT_RADIUS`]):
+/// no larger than its pickup hull, its bottom where the pickup hull's is.
+fn flight_hull(hull: &Hull) -> Hull {
+    let radius = crate::items::THROWN_FLIGHT_RADIUS.min(hull.radius);
+    Hull {
+        radius,
+        bottom: hull.bottom,
+        top: hull.bottom + 2.0 * radius,
+        reach: radius,
+    }
+}
+
 /// An item moved by less than this has not moved, metres.
 const MOVED: f32 = 1e-4;
 /// How far above the bottom of an item's pickup hull the look for the mover's part
@@ -40,12 +52,17 @@ impl GameplayWorld {
             if !item.body.is_awake() {
                 continue;
             }
+            let hull = if item.thrown && !item.body.has_touched_floor() {
+                flight_hull(&item.hull)
+            } else {
+                item.hull
+            };
             let middle = item
                 .model_transform
-                .transform_vector3(Vec3::Y * ((item.hull.bottom + item.hull.top) * 0.5));
+                .transform_vector3(Vec3::Y * ((hull.bottom + hull.top) * 0.5));
             let to = item.body.step(
                 physics,
-                &item.hull,
+                &hull,
                 middle,
                 item.position,
                 gravity,
