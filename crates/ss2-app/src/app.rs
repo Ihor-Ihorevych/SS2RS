@@ -30,7 +30,6 @@ use ss2_game::weapon_state::WeaponEvent;
 use ss2_game::weapon_switch::{
     AutoChangeWeapon, Hand, InventoryEvent, PlayerWeapons, SwitchRequest,
 };
-use ss2_physics::query::QueryWorld;
 use ss2_platform::clipboard::SystemClipboard;
 use ss2_platform::nav::StickNavigator;
 use ss2_platform::window::{PlatformApp, PlatformWindow, WindowConfig};
@@ -40,12 +39,13 @@ use ss2_platform_api::{
 };
 use ss2_render::{Renderer, WorldBatch};
 use ss2_render_api::quality::{DynamicResolution, DynamicResolutionConfig, QualitySettings};
+use ss2_render_api::scene_data::TextureData;
 use ss2_render_api::{DebugCategory, DebugColor, DebugDraw, Projection};
 use ss2_ui::data_wizard::WizardInput;
 use ss2_ui::hud::{AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState, VehicleShown};
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
 use ss2_ui::{Canvas, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
-use ss2_world::collision::build_static;
+#[cfg(doc)]
 use ss2_world::scene::LevelScene;
 
 use crate::cutscene_view::CutsceneView;
@@ -55,13 +55,13 @@ use crate::hud_view::{self, HudView};
 use crate::input::{WizardKeys, nav_for_button, nav_for_key};
 use crate::item_render::{self, ItemDraws, ItemModelCache};
 use crate::level_session::{
-    SKY, WorldUpload, pose_attachments, pose_skinned, send_static_world, upload,
+    SKY, WorldUpload, pose_attachments, pose_skinned, send_static_world, upload_with,
 };
 use crate::mover_render;
 use crate::muzzle::{Muzzle, ViewModelSlots};
 use crate::options;
 use crate::particles_view::LevelParticles;
-use crate::play::{Levels, Loading, draw_hud};
+use crate::play::{Levels, LoadedLevel, Loading, draw_hud};
 use crate::play_input::PlayControls;
 use crate::projectile_render::{Bodies, ProjectileModels};
 use crate::puppet_render::{self, PuppetDraws, PuppetModelCache};
@@ -88,15 +88,17 @@ struct Playing {
     /// This level's sounds (T06-024): its sound entities and the player's weapon.
     sounds: LevelAudio,
     name: String,
-    /// The level's own raw `.wld` bytes (T09-001), kept so "Restart Level" (T09-054, boot type
-    /// 5, `docs/re/chapter-restore-players.md` §1) can spawn a fresh session's gameplay entities
-    /// again without reloading the level from disk. Empty for the procedural test room, which has
-    /// none (`crate::play::Levels::load`).
-    wld_bytes: Vec<u8>,
+    /// The level's id: "Restart Level" (T09-054) loads it again, and so does a GPU device rebuild for its textures.
+    level_id: String,
+    /// The level's textures until they are on the GPU (T02-021): the first upload takes them and they are dropped
+    /// there, so the level keeps no CPU copy of its texels; the scene holds white stand-ins in their place
+    /// ([`LevelScene::take_textures`]). An upload after a device rebuild reads them again
+    /// ([`crate::play::Levels::reload_textures`]).
+    textures: Vec<TextureData>,
     /// The renderer's world generation right after this level was uploaded; another value means it must be
     /// uploaded again (a GPU device rebuild dropped it).
     uploaded: Option<u64>,
-    /// What [`upload`] put on the GPU, kept to re-pose attachments every frame ([`pose_attachments`]) without
+    /// What [`upload_with`] put on the GPU, kept to re-pose attachments every frame ([`pose_attachments`]) without
     /// recreating any mesh; `None` before the first upload.
     world: Option<WorldUpload>,
     /// Seconds of play so far, summed from frame deltas while playing (not paused): the time of every animated
@@ -643,13 +645,13 @@ impl App {
         self.phase = Some(Phase::Loading(Loading::start(self.levels.clone(), id)));
     }
 
-    fn enter_play(
-        &mut self,
-        scene: Arc<LevelScene>,
-        physics: QueryWorld,
-        wld_bytes: Vec<u8>,
-        name: String,
-    ) {
+    fn enter_play(&mut self, level: LoadedLevel, level_id: String, name: String) {
+        let LoadedLevel {
+            scene,
+            textures,
+            physics,
+            wld_bytes,
+        } = level;
         self.controls.release_all();
         self.hud.reset();
         // Deathmatch sessions are not modeled yet, so this is always the single-player table
@@ -766,7 +768,8 @@ impl App {
             session,
             sounds,
             name,
-            wld_bytes,
+            level_id,
+            textures,
             uploaded: None,
             world: None,
             animation_time: 0.0,
@@ -999,23 +1002,17 @@ impl App {
     }
 
     /// "Restart Level" from the game-over screen (T09-054, boot type 5,
-    /// `docs/re/chapter-restore-players.md` §2.2): a fresh [`PlaySession`] of the same level —
-    /// the level's own scene and `.wld` bytes, kept by the outgoing [`Playing`], and a freshly
-    /// built collision world (`ss2_world::collision::build_static`, the same call
-    /// [`crate::play::Levels::load`] makes for a level picked for the first time). Goes through
-    /// [`App::enter_play`] exactly as a fresh pick would, so every reset (health, armour,
-    /// ammunition, weapons, lives, kills) is the same one a new session already gets.
+    /// `docs/re/chapter-restore-players.md` §2.2): the level is loaded again, behind the loading screen, as a fresh
+    /// pick of it is, and so goes through [`App::enter_play`] exactly as a fresh pick would: every reset (health,
+    /// armour, ammunition, weapons, lives, kills) is the same one a new session already gets. It used to keep the
+    /// outgoing session's scene and `.wld` bytes; since T02-021 a level keeps no CPU copy of its textures once they
+    /// are on the GPU, and loading it again on the worker thread also takes the collision build off the frame.
     fn restart_level(&mut self) {
         let Some(Phase::Playing(playing)) = &self.phase else {
             return;
         };
-        let scene = playing.session.scene().clone();
-        let wld_bytes = playing.wld_bytes.clone();
-        let name = playing.name.clone();
-        match build_static(&scene) {
-            Ok(physics) => self.enter_play(scene, physics, wld_bytes, name),
-            Err(e) => tracing::warn!(error = %e, "cannot restart level: collision rebuild failed"),
-        }
+        let id = playing.level_id.clone();
+        self.start_loading(&id);
     }
 
     fn run_effects(&mut self, fx: Effects) {
@@ -1289,10 +1286,9 @@ impl App {
             Some(Phase::Loading(loading)) => {
                 if let Some(result) = loading.poll(dt) {
                     let name = loading.name.clone();
+                    let id = loading.id.clone();
                     match result {
-                        Ok((scene, physics, wld_bytes)) => {
-                            self.enter_play(scene, physics, wld_bytes, name);
-                        }
+                        Ok(level) => self.enter_play(level, id, name),
                         Err(e) => {
                             tracing::warn!("cannot load {name}: {e}");
                             self.phase = Some(Phase::Picking(self.new_picker()));
@@ -1647,7 +1643,16 @@ impl App {
                 if let Some(renderer) = self.renderer.as_mut()
                     && playing.uploaded != Some(renderer.world_generation())
                 {
-                    match upload(renderer, playing.session.scene()) {
+                    // T02-021: the first upload takes the level's textures, which are dropped once on the GPU; a later
+                    // one (the device was rebuilt) reads them again.
+                    let textures = if playing.textures.is_empty() && playing.uploaded.is_some() {
+                        self.levels.reload_textures(&playing.level_id)
+                    } else {
+                        std::mem::take(&mut playing.textures)
+                    };
+                    let result = upload_with(renderer, playing.session.scene(), &textures);
+                    drop(textures);
+                    match result {
                         Ok(uploaded) => {
                             tracing::info!(level = %playing.name, report = ?uploaded.report, "level on the GPU");
                             // RFC 0013 amendment 18: the bloom bias the original's options hold.
