@@ -1487,7 +1487,8 @@ impl PlaySession {
     /// health and the double shotgun to the player): the item is made at the thrower's hand and
     /// flies to the target on the arc of the thrower's own throw description (T09-215,
     /// `crate::entities::GameplayWorld::throw_item`). It leaves from the tool's attachment as
-    /// the throw clip has it at its detach event (T09-215); **stand-in** without one: the hand
+    /// the throw clip has it at its detach event (T09-215), with the slot that holds the item's
+    /// model there (`crate::puppet_tools::ToolSpec::holder`); **stand-in** without one: the hand
     /// is [`THROWING_HAND_DROP`] below the thrower's eyes.
     fn throw_item_tool(
         &mut self,

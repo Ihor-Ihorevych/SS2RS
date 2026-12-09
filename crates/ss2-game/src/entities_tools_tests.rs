@@ -187,6 +187,45 @@ fn a_thrown_tool_leaves_the_hand_at_the_detach_event_from_where_the_clip_has_the
     assert!((throws[0].origin.unwrap() - expected).length() < 1e-4);
 }
 
+#[test]
+fn an_item_tool_is_made_with_its_holder_slot_at_the_hand() {
+    let (mut world, simba, marker) = world();
+    let holder = Vec3::new(0.0, 0.74, 0.0);
+    world.set_tool_spec(ToolSpec {
+        creator: ToolCreator::Item {
+            class: "SShellsItemEntity".into(),
+            model: None,
+        },
+        holder,
+        ..shells()
+    });
+    world.set_script_tool(
+        SHELLS,
+        crate::entities::ThrownTool::Item {
+            class: "SShellsItemEntity".into(),
+            model: None,
+        },
+    );
+    advance(&mut world, 0.0);
+    world.boss_action(&[simba], "macDrawTool", &[MacroValue::Str(SHELLS.into())]);
+    advance(&mut world, 1.0);
+    let throw = [
+        MacroValue::Str(SHELLS.into()),
+        MacroValue::Str("ThrowItem".into()),
+        MacroValue::Entity(marker),
+    ];
+    world.boss_action(&[simba], "macThrowToolAtTargetEntity", &throw);
+    advance(&mut world, 1.1);
+    let throws = world.take_tool_throws();
+    assert_eq!(throws.len(), 1);
+    let hand = world
+        .puppet(simba)
+        .unwrap()
+        .world_from_model()
+        .transform_point3(hand().position);
+    assert!((throws[0].origin.unwrap() - (hand - holder)).length() < 1e-4);
+}
+
 /// A neanderthal: a body capsule and the box of its left hand, the shield on that hand with 40
 /// health that becomes 5 s debris, and a club.
 fn neanderthal(world: &mut GameplayWorld, id: EntityId) {

@@ -223,7 +223,8 @@ impl GameplayWorld {
     /// Make the item a thrown tool becomes (`CBaseItemToolEntityCreator`, T09-213): an entity of
     /// `class` showing `model` at `at`, flying at `velocity` under the level's gravity until it
     /// lands, then lying there for the player to pick up. `None` when `class` is not an item
-    /// class this world knows.
+    /// class this world knows. Until it first lands it flies as a smaller ball than its pickup
+    /// hull (**stand-in**, [`crate::items::THROWN_FLIGHT_RADIUS`]).
     pub fn throw_item(
         &mut self,
         class: &str,
@@ -255,6 +256,7 @@ impl GameplayWorld {
             return None;
         };
         item.body.launch(velocity, false);
+        item.thrown = true;
         self.items_revision += 1;
         Some(id)
     }

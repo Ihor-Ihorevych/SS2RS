@@ -1494,6 +1494,9 @@ pub struct ItemRuntime {
     effect: ItemEffect,
     /// The mover's part it rests on and where that part was when it was last put there (T07-061).
     riding: Option<Riding>,
+    /// A character threw it ([`GameplayWorld::throw_item`]): until it first lands its body flies
+    /// as [`items::THROWN_FLIGHT_RADIUS`]'s ball (`entities_items.rs`).
+    thrown: bool,
 }
 
 /// The classes this module registers, by family (`docs/re/wld-entities.md`'s own families).
@@ -2745,6 +2748,7 @@ impl GameplayWorld {
             hull,
             effect,
             riding: None,
+            thrown: false,
         })
     }
 
