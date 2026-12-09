@@ -588,6 +588,8 @@ struct Slot {
     /// (T09-106, `crate::script_anim`) or a cross-fade of two movement clips. Its held models
     /// follow it too.
     blended: Option<Vec<Mat4>>,
+    /// `player` is its seat's sitting or moving clip: it rides (T09-169, [`rider::seat_clip`]).
+    seated: bool,
 }
 
 /// What is drawn for every spawned puppet with a resolved model, this build (module docs):
@@ -725,6 +727,7 @@ pub(crate) fn rebuild(
                 moving: false,
                 fade: None,
                 blended: None,
+                seated: false,
             },
         );
         report.resolved += 1;
@@ -757,6 +760,7 @@ pub(crate) fn rebuild(
                 moving: false,
                 fade: None,
                 blended: None,
+                seated: false,
             },
         );
     }
@@ -807,10 +811,17 @@ pub(crate) fn pose(
                 slot.transform = sunk;
             }
         }
+        // T09-169: a rider sits on its seat ([`rider::place_riders`] puts it there below).
+        let seat_clip = slot
+            .living_intent
+            .and_then(|_| world.ride_of(id))
+            .and_then(|(ride, seat)| rider::seat_clip(&model.skinned, world, ride, seat));
         // A walking puppet's model follows it: the AI moves `PuppetRuntime::model_transform`
         // every tick, and without this the draw stayed where the last `rebuild` put it while the
         // real puppet attacked from somewhere else (or from behind a wall).
-        if let Some(moved) = moved_transform(slot, world.puppet(id)) {
+        if seat_clip.is_none()
+            && let Some(moved) = moved_transform(slot, world.puppet(id))
+        {
             for i in 0..slot.parts {
                 renderer
                     .set_skinned_transform(slot.first + i, moved)
@@ -819,7 +830,18 @@ pub(crate) fn pose(
             slot.transform = moved;
         }
         let fade_seconds = world.macro_blend_seconds(id);
-        if let Some(last_intent) = slot.living_intent {
+        if let Some(clip) = seat_clip {
+            if !slot.seated || slot.player.animation != clip {
+                slot.player = AnimationPlayer::looping(clip, time);
+                slot.fade = None;
+            }
+            slot.seated = true;
+            slot.moving = false;
+            slot.scripted = None;
+            if let Some(puppet) = world.puppet(id) {
+                slot.living_intent = Some(puppet.anim);
+            }
+        } else if let Some(last_intent) = slot.living_intent {
             let puppet = world.puppet(id);
             let mut intent = puppet.map_or(AnimIntent::Idle, |p| p.anim);
             // T09-193: the clip of a blow or shot outlasts the one tick that fired it.
@@ -837,7 +859,11 @@ pub(crate) fn pose(
                     slot.fade = Some((slot.player, time));
                 }
                 slot.player = AnimationPlayer::looping(animation, time - at);
-            } else if intent != last_intent || scripted != slot.scripted || slot.moving {
+            } else if intent != last_intent
+                || scripted != slot.scripted
+                || slot.moving
+                || slot.seated
+            {
                 slot.player = match &scripted {
                     Some(clip) => start_scripted_player(&model.skinned, clip, time),
                     None => start_player(&model.skinned, intent, time),
@@ -847,6 +873,7 @@ pub(crate) fn pose(
             slot.moving = movement.is_some();
             slot.living_intent = Some(intent);
             slot.scripted = scripted;
+            slot.seated = false;
         }
         // T09-106: a clip a level script started shows over the puppet's own animation.
         slot.blended = if slot.living_intent.is_some() {
@@ -882,7 +909,7 @@ pub(crate) fn pose(
                 .map_err(|e| e.to_string())?;
         }
     }
-    Ok(())
+    rider::place_riders(renderer, draws, cache, world, time)
 }
 
 /// What a puppet or a corpse drawn with a model plays at one time (T06-030: its animation's
@@ -1218,6 +1245,8 @@ pub(crate) use ghost::{GhostSlot, add_ghost, hide_ghost, place_ghost};
 #[path = "puppet_player.rs"]
 mod player;
 pub(crate) use player::PlayerBody;
+#[path = "puppet_rider.rs"]
+mod rider;
 
 #[cfg(test)]
 mod tests {
@@ -1435,6 +1464,7 @@ mod tests {
             moving: false,
             fade: None,
             blended: None,
+            seated: false,
         };
 
         assert_eq!(moved_transform(&slot(true), world.puppet(id)), None);
@@ -1633,6 +1663,7 @@ mod tests {
                 moving: false,
                 fade: None,
                 blended: None,
+                seated: false,
             },
         );
         let batches = attachment_batches(&draws, &cache, 0.5);
@@ -1694,6 +1725,7 @@ mod tests {
             moving: false,
             fade: None,
             blended: None,
+            seated: false,
         };
         let mut draws = PuppetDraws::default();
         draws

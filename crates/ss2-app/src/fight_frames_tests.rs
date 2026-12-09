@@ -163,6 +163,19 @@ impl Stage {
             self.time,
         )
         .unwrap();
+        // T09-169: in a ride he sits on its seat, as the ride is posed.
+        if let Some(pose) = self.session.rider_pose() {
+            self.body
+                .update_riding(
+                    &mut self.renderer,
+                    &self.cache,
+                    &self.draws,
+                    &self.session,
+                    &pose,
+                    f64::from(self.time),
+                )
+                .unwrap();
+        }
     }
 
     /// One frame of play and of the effects, seen from `eye`.

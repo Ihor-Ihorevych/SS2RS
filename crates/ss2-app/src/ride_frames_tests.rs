@@ -174,3 +174,44 @@ fn rides_are_boarded_driven_and_fired_on_a_real_level() {
         stage.run(0.3, start);
     }
 }
+
+/// T09-169, one frame: Sam gets onto a dinosaur on `1_1_jungle` and sits on it, seen from the
+/// ride camera. `SS2_FRAMES_OUT` keeps the picture.
+#[test]
+fn sam_sits_on_a_dinosaur_of_the_jungle() {
+    let _gpu = crate::test_frames::gpu_guard();
+    let _dir = ss2_testkit::require_game_data!();
+    let Some(mut stage) = Stage::new("1_1_jungle") else {
+        return;
+    };
+    stage.session.resolve_player_cameras(stage.game.vfs());
+    stage.run(0.5, Vec3::ZERO);
+    // The jungle's dinosaurs come later in the level: one is set down at the start.
+    let start = stage.session.feet();
+    let (way, _) = stage
+        .open_heading(0.0, 20.0, 80.0)
+        .expect("an open way from the start");
+    let dino = stage.puppet(
+        900_010,
+        "Content/SeriousSam2/Databases/Puppets/Vehicles/Dino_S.ep",
+        start + way * 6.0,
+        500,
+    );
+    stage.run(0.5, start);
+    get_in(&mut stage, dino);
+    let getting_on = stage.session.rider_pose().expect("on the way up");
+    assert!(!getting_on.looping && getting_on.on < 1.0);
+    hold(&mut stage, &PlayInput::default(), 2.0);
+    let pose = stage.session.rider_pose().expect("sitting");
+    println!("{pose:?}");
+    assert!(pose.looping && pose.on == 1.0);
+    assert!(pose.clip.is_some_and(|c| c.starts_with("Dino_Ride")));
+    shot(&mut stage, "sam_on_dino_1_1");
+    // And from its side, close.
+    let mut side = stage.session.rendered_camera(16.0 / 9.0);
+    let seat = position(&stage, dino) + Vec3::Y * 1.5;
+    let right = side.right();
+    side.position = seat + right * 4.0;
+    side.rotation *= ss2_core::math::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    stage.picture(&side, "sam_on_dino_1_1_side", false);
+}

@@ -270,11 +270,25 @@ fn hud_state_of(
         let selection = weapons.selection(&mut playing.weapon_cache, vfs?)?;
         Some(hud_view::weapon_list(&selection, vertical_weapons_list))
     })();
+    // T09-169: in a ride the health shown is the ride's, and no armour (the original's vehicle
+    // element takes the health element's place).
+    let ride_health = playing
+        .session
+        .riding()
+        .and_then(|ride| playing.session.gameplay().puppet(ride))
+        .filter(|p| p.max_health > 0.0)
+        .map(|p| (p.health, p.max_health));
+    let (health, max_health) =
+        ride_health.unwrap_or((playing.session.health(), ss2_game::player::MAX_HEALTH));
     HudState {
         visible: !cutscene,
-        health: playing.session.health(),
-        max_health: ss2_game::player::MAX_HEALTH,
-        armor: playing.session.armor(),
+        health,
+        max_health,
+        armor: if ride_health.is_some() {
+            0.0
+        } else {
+            playing.session.armor()
+        },
         max_armor: ss2_game::player::MAX_ARMOR,
         // T10-043: while diving, once half the breath is used.
         air: playing.session.air_bar(),
@@ -1450,6 +1464,13 @@ impl App {
                 let state = hud_state_of(playing, self.levels.vfs(), aimed.as_ref(), vertical);
                 self.hud.update(dt, &state);
                 self.hud.set_boss(playing.session.gameplay().boss_bar());
+                // T09-169: "press to use" over a ride the player can get into.
+                self.hud.set_prompt(
+                    playing
+                        .session
+                        .ride_to_enter()
+                        .map(|_| hud_view::RIDE_PROMPT.to_string()),
+                );
                 playing.hud_state = state;
             }
             _ => {}
@@ -1703,14 +1724,26 @@ impl App {
                         .weapons
                         .as_ref()
                         .map_or((None, None), |w| (w.current(), w.left_weapon()));
-                    if let Err(e) = playing.player_body.update(
-                        renderer,
-                        vfs,
-                        &mut playing.puppet_cache,
-                        &playing.session,
-                        hands,
-                        playing.animation_time,
-                    ) {
+                    // T09-169: in a ride he sits on its seat, whatever the view.
+                    let posed = match playing.session.rider_pose() {
+                        Some(pose) => playing.player_body.update_riding(
+                            renderer,
+                            &playing.puppet_cache,
+                            &playing.puppet_draws,
+                            &playing.session,
+                            &pose,
+                            playing.animation_time,
+                        ),
+                        None => playing.player_body.update(
+                            renderer,
+                            vfs,
+                            &mut playing.puppet_cache,
+                            &playing.session,
+                            hands,
+                            playing.animation_time,
+                        ),
+                    };
+                    if let Err(e) = posed {
                         tracing::warn!(error = %e, "the player's body not posed");
                     }
                 }
@@ -1730,10 +1763,12 @@ impl App {
                     playing.animation_time as f32,
                     |id| gameplay.held_tools(id),
                 ));
+                // Nothing in his hands in a ride (T09-169).
+                let hands_busy = playing.session.hands_busy() || playing.session.riding().is_some();
                 held.extend(
                     playing
                         .player_body
-                        .tool_batches(&playing.puppet_cache, playing.session.hands_busy()),
+                        .tool_batches(&playing.puppet_cache, hands_busy),
                 );
                 // T04-056: the projectiles' bodies, their solid parts with the world too.
                 let mut bodies = match (self.renderer.as_mut(), self.levels.vfs()) {

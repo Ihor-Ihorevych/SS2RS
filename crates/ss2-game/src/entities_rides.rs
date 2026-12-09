@@ -409,6 +409,20 @@ impl GameplayWorld {
         }
     }
 
+    /// Whether `ride` moves now: driven by a player, at a walking pace or more; on its own, its
+    /// movement animation is not the standing one (T09-169: its riders' moving clip).
+    #[must_use]
+    pub fn ride_moving(&self, ride: EntityId) -> bool {
+        if self.ridden_by_player(ride) {
+            return self.rides.motion.get(&ride).is_some_and(|v| {
+                Vec3::new(v.x, 0.0, v.z).length() > crate::facing::MIN_WANTED_SPEED
+            });
+        }
+        self.puppets
+            .get(&ride)
+            .is_some_and(|p| p.locomotion.class() != crate::moving_anim::speed::IDLE)
+    }
+
     /// How fast each ride with a player in it is driven.
     pub(super) fn ride_motions(&self) -> BTreeMap<EntityId, Vec3> {
         let ridden = self.player_ridden();

@@ -7,11 +7,15 @@
 //! `docs/re/brain-rides.md` (registration), `docs/re/vehicles.md` (the movement records) and
 //! `docs/re/camera-tables.md` (the ride cameras).
 //!
+//! T09-169: a seat also says how its rider sits (the seat's sitting and moving clips, played by
+//! the rider's model) and how he gets on and off (the first way's entering and exiting sequences,
+//! [`RideAnim`]); a turret's gun speeds up and slows down at its record's gun acceleration
+//! ([`crate::turret::spin_step`]).
+//!
 //! **Stand-ins.** A hovercraft, a rolling ball and a ridden walker (the dinosaurs) move as a
 //! walker with the record's speeds, accelerations and jump speed: no spring suspension, lean or
-//! rolling mass. A turret's gun turns at the record's speed without its acceleration. The entering
-//! and exiting animation sequences are not played: boarding and leaving are immediate. Aircraft
-//! cannot be flown (roadmap).
+//! rolling mass. Only the first way to a seat is used, and a sequence's ride clips are not played
+//! (no shipped sequence has one). Aircraft cannot be flown (roadmap).
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
@@ -36,8 +40,22 @@ pub const SEAT_NO_EXIT: u32 = 128;
 /// `ggp_fAllowedPlayerDistanceFromSeat`.
 pub const SEAT_REACH: f32 = 8.0;
 
+/// One step of a seat's entering or exiting sequence (`SRideAndRiderAnim`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RideAnim {
+    /// `rra_idRiderAnim`: the clip the rider plays (empty: none).
+    pub rider: String,
+    /// `rra_idRideAnim`: the clip the ride plays (empty: none).
+    pub ride: String,
+    /// `rra_bLerpRiderPlacement`: the rider is moved between the enter point and the seat as the
+    /// clip plays.
+    pub lerp: bool,
+    /// `rra_bPlayReversed`: the rider's clip plays from its end to its start.
+    pub reversed: bool,
+}
+
 /// One seat of a ride (`SPuppetSeatData`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seat {
     /// `psd_idSeatName`.
     pub name: String,
@@ -47,6 +65,29 @@ pub struct Seat {
     pub at: Vec3,
     /// The enter point of the first way to the seat, in model space.
     pub enter: Option<Vec3>,
+    /// `psd_idSeatAttachment`: the ride model's attachment the rider sits on.
+    pub attachment: String,
+    /// `psd_idSittingAnim`: the clip the rider loops while the ride stands (empty: none).
+    pub sitting: String,
+    /// `psd_idRiderAnimRideMoving`: the clip the rider loops while the ride moves (empty: the
+    /// sitting clip goes on).
+    pub moving: String,
+    /// The first way's entering sequence (`wts_csoEnteringAnimSequence`).
+    pub entering: Vec<RideAnim>,
+    /// The first way's exiting sequence (`wts_csoExitingAnimSequence`).
+    pub exiting: Vec<RideAnim>,
+}
+
+impl Seat {
+    /// The clip its rider loops: the moving clip while the ride moves (when the seat has one),
+    /// else the sitting clip; `None` when the seat names neither.
+    #[must_use]
+    pub fn rider_clip(&self, ride_moving: bool) -> Option<&str> {
+        if ride_moving && !self.moving.is_empty() {
+            return Some(&self.moving);
+        }
+        (!self.sitting.is_empty()).then_some(self.sitting.as_str())
+    }
 }
 
 /// How a vehicle moves.
@@ -77,8 +118,13 @@ pub const VEHICLE_TURN: f32 = 150.0 * std::f32::consts::PI / 180.0;
 pub enum RideKind {
     /// A fixed gun: it turns towards where the player looks.
     Turret {
-        /// Radians per second.
+        /// The gun's top turning speed, radians per second.
         turn_rate: f32,
+        /// How fast the gun's turning speeds up and slows down, radians per second squared
+        /// (`tpp_fGunAcceleration`, `tpp_fGunDecceleration`); infinite: at once.
+        accel: f32,
+        /// See `accel`.
+        decel: f32,
     },
     /// A hovercraft, a rolling ball or a ridden walker (the dinosaurs): driven over the ground.
     Ground(Mobility),
@@ -392,19 +438,41 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
             |m| AttachmentRig::from_model(vfs, &m),
         );
     let place = |name: &str| rig.place_at_rest(name).map(|p| p.position);
+    let sequence = |way: Option<&ParamObject>, name: &str| -> Vec<RideAnim> {
+        contained(way.and_then(|w| object(w, name)))
+            .map(|step| RideAnim {
+                rider: text(step, "rra_idRiderAnim"),
+                ride: text(step, "rra_idRideAnim"),
+                lerp: number(step, "rra_bLerpRiderPlacement").is_some_and(|v| v != 0.0),
+                reversed: number(step, "rra_bPlayReversed").is_some_and(|v| v != 0.0),
+            })
+            .collect()
+    };
     let seats = seat_data
         .iter()
-        .map(|seat| Seat {
-            name: text(seat, "psd_idSeatName"),
-            flags: flags_of(seat, "psd_sfSeatFlags"),
-            at: place(&text(seat, "psd_idSeatAttachment")).unwrap_or(Vec3::Y),
-            enter: contained(object(seat, "psd_csoWaysToSeat"))
-                .next()
-                .and_then(|way| place(&text(way, "wts_idEnterPointAttachment"))),
+        .map(|seat| {
+            let way = contained(object(seat, "psd_csoWaysToSeat")).next();
+            let attachment = text(seat, "psd_idSeatAttachment");
+            Seat {
+                name: text(seat, "psd_idSeatName"),
+                flags: flags_of(seat, "psd_sfSeatFlags"),
+                at: place(&attachment).unwrap_or(Vec3::Y),
+                enter: way.and_then(|way| place(&text(way, "wts_idEnterPointAttachment"))),
+                attachment,
+                sitting: text(seat, "psd_idSittingAnim"),
+                moving: text(seat, "psd_idRiderAnimRideMoving"),
+                entering: sequence(way, "wts_csoEnteringAnimSequence"),
+                exiting: sequence(way, "wts_csoExitingAnimSequence"),
+            }
         })
         .collect();
     let kind = if let Some(turn_rate) = crate::turret::turn_rate_of(root) {
-        RideKind::Turret { turn_rate }
+        let (accel, decel) = crate::turret::gun_acceleration_of(root);
+        RideKind::Turret {
+            turn_rate,
+            accel,
+            decel,
+        }
     } else {
         mobility(&params).map_or(RideKind::Other, RideKind::Ground)
     };
@@ -460,6 +528,26 @@ pub fn seat_score(eye: Vec3, forward: Vec3, seat: Vec3) -> Option<f32> {
         1.0
     };
     Some(1.0 - t + aim)
+}
+
+/// How the player sits in his ride, or gets on or off it, this frame (T09-169): what his body
+/// plays and where it is, for the app to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RiderPose {
+    /// The ride.
+    pub ride: ss2_sim::EntityId,
+    /// The seat's index in the ride's profile.
+    pub seat: usize,
+    /// The clip his model plays (`None`: the seat names none).
+    pub clip: Option<String>,
+    /// Seconds into it.
+    pub at: f32,
+    /// The clip loops (sitting) rather than plays once (getting on or off).
+    pub looping: bool,
+    /// How far he is from the enter point onto the seat, 0 to 1 (1: sitting).
+    pub on: f32,
+    /// The enter point: where his feet are off the ride, and his heading there.
+    pub off: (Vec3, f32),
 }
 
 /// `local` of a ride's model in the world.

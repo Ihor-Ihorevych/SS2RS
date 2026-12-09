@@ -32,6 +32,8 @@ pub(crate) struct HudView {
     ui: UiFrame,
     /// The registered boss's name and its health from 0 to 1 (T09-020a).
     boss: Option<(String, f32)>,
+    /// The use key's prompt for what the player looks at (T09-169: a ride to get into).
+    prompt: Option<String>,
     /// The enemy marker of this frame, and the seconds since another one was aimed at (T09-191).
     target: Option<TargetMarker>,
     target_age: f32,
@@ -95,6 +97,7 @@ impl HudView {
             frame: HudFrame::default(),
             ui: UiFrame::new(),
             boss: None,
+            prompt: None,
             target: None,
             target_age: 0.0,
         }
@@ -104,12 +107,18 @@ impl HudView {
     pub(crate) fn reset(&mut self) {
         self.hud.reset();
         self.boss = None;
+        self.prompt = None;
         self.target = None;
     }
 
     /// The boss fight's health bar for this frame, if one is on.
     pub(crate) fn set_boss(&mut self, boss: Option<(String, f32)>) {
         self.boss = boss;
+    }
+
+    /// The use key's prompt for this frame, if there is one.
+    pub(crate) fn set_prompt(&mut self, prompt: Option<String>) {
+        self.prompt = prompt;
     }
 
     /// The aimed enemy's marker for this frame, if there is one.
@@ -178,6 +187,11 @@ impl HudView {
             boss_bar(&mut self.frame, name, *ratio);
         }
         if state.visible
+            && let Some(prompt) = &self.prompt
+        {
+            use_prompt(&mut self.frame, prompt);
+        }
+        if state.visible
             && let Some(t) = self.target
             && assets.image_size(HudImage::AutoAimTarget).is_some()
             && let Some(m) = HudMetrics::new(window.0, window.1)
@@ -201,6 +215,23 @@ impl HudView {
     pub(crate) fn frame(&self) -> &UiFrame {
         &self.ui
     }
+}
+
+/// The prompt over a ride the player can get into (`docs/re/puppet-carry-rides.md` 1.2: a ridable
+/// puppet's `Press {plcmdUse} to enter`, the use command being bound to E here). **Stand-in**:
+/// English only, and not the ride that needs fixing first.
+pub(crate) const RIDE_PROMPT: &str = "Press E to enter";
+
+/// The use key's prompt under the middle of the 640 x 480 HUD canvas. **Placeholder look and
+/// place**: the original's object action element has its own font and position.
+fn use_prompt(frame: &mut HudFrame, text: &str) {
+    frame.cmds.push(HudCmd::Text {
+        pos: Vec2 { x: 320.0, y: 300.0 },
+        text: text.to_string().into(),
+        px: 14.0,
+        color: Color([1.0; 4]),
+        align: HAlign::Center,
+    });
 }
 
 /// The boss's health at the top of the 640 x 480 HUD canvas. **Placeholder look**: the
