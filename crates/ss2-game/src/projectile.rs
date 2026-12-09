@@ -79,6 +79,11 @@ pub const PROBE_RADIUS: f32 = 0.1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TargetId(pub u64);
 
+/// The dealer of a hit nobody dealt: a level script's `macInflictDamage` (the original hands
+/// such damage an empty dealer, so no side rule refuses it, T09-227). Never a real target: puppet
+/// ids are an entity id plus one and the player is `0`.
+pub const NO_DEALER: TargetId = TargetId(u64::MAX);
+
 /// Identity of one live projectile, handed back by [`ProjectileWorld::spawn`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ProjectileId(pub u64);
