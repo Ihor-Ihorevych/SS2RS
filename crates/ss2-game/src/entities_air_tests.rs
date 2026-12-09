@@ -1,9 +1,10 @@
 //! Healing and flight (T09-020b).
 
 use ss2_core::math::Vec3;
-use ss2_sim::{Record, RecordValue, Transform};
+use ss2_sim::{EntityId, Record, RecordValue, Transform};
 
 use super::*;
+use crate::entities::Alignment;
 use crate::macros::MacroValue;
 use crate::puppet_body::{Healing, PuppetBody};
 
@@ -61,11 +62,18 @@ fn a_standing_breakable_stops_a_flier_and_a_kick_throws_off() {
     assert_eq!(keep_out(from, to, &hull, &[]), to);
     let kick = Kick {
         damage: 50.0,
+        min_damage: 50.0,
         env_multiplier: 10.0,
         period: 1.0,
         period_non_puppets: 1.0,
         impulse: 4000.0,
         launch_pitch: 15.0,
+        launch_heading: 15.0,
+        trampling: true,
+        kick_all: false,
+        kicked_multiplier: 1.0,
+        min_speed_ratio: 0.0,
+        max_speed_ratio: 0.0,
     };
     let push = launch(Vec3::new(0.0, 3.0, 0.0), Vec3::new(2.0, 0.0, 0.0), &kick);
     assert!(push.x > 7.0 && push.y > 1.5 && push.z == 0.0, "{push}");
@@ -118,4 +126,146 @@ fn a_puppet_heals_to_its_end_health_while_allowed() {
     let full = run(&mut world, 40);
     assert!((80.0..=81.0).contains(&full), "stops at the end: {full}");
     assert!(!world.puppet(id).unwrap().vigour.healing());
+}
+
+/// The rhino's record (`rhino.ep`).
+fn rhino_kick() -> Kick {
+    Kick {
+        damage: 20.0,
+        min_damage: 20.0,
+        env_multiplier: 1.0,
+        period: 1.0,
+        period_non_puppets: 1.0,
+        impulse: 2500.0,
+        launch_pitch: 20.0,
+        launch_heading: 30.0,
+        trampling: false,
+        kick_all: false,
+        kicked_multiplier: 1.0,
+        min_speed_ratio: 0.25,
+        max_speed_ratio: 1.0,
+    }
+}
+
+#[test]
+fn a_kick_needs_its_minimum_speed_and_hurts_more_the_faster() {
+    let rhino = rhino_kick();
+    assert!(!rhino.kicks_at(0.2) && rhino.kicks_at(0.25) && rhino.kicks_at(1.0));
+    // 20 to 20: the whole range is one number below 21, the top of it is 21.
+    assert_eq!(rhino.damage_at(0.25), 20.0);
+    assert_eq!(rhino.damage_at(0.6), 20.0);
+    assert_eq!(rhino.damage_at(1.0), 21.0);
+    let bull = Kick {
+        damage: 30.0,
+        min_damage: 5.0,
+        ..rhino
+    };
+    assert_eq!(bull.damage_at(0.25), 5.0);
+    assert_eq!(
+        bull.damage_at(0.625),
+        5.0 + (0.375_f32 / 0.75 * 26.0).floor()
+    );
+    assert_eq!(bull.damage_at(2.0), 31.0);
+}
+
+#[test]
+fn a_kick_swings_out_to_the_side_the_victim_is_on_and_rises() {
+    let rhino = rhino_kick();
+    // It faces -Z. A victim dead ahead goes off to its right, one on its left to its left.
+    let ahead = rhino.push(Vec3::NEG_Z, Vec3::NEG_Z);
+    assert!(ahead.x > 0.0 && ahead.y > 0.0 && ahead.z < 0.0, "{ahead}");
+    let left = rhino.push(Vec3::NEG_X, Vec3::NEG_Z);
+    assert!(left.x < 0.0 && left.z > 0.0, "{left}");
+    // 2500 over the factor of the melee blows, 20 degrees up, 30 degrees out.
+    let speed = 2500.0 * crate::damage::KNOCKBACK_METRES_PER_IMPULSE;
+    assert!((ahead.length() - speed).abs() < 1e-3);
+    assert!((ahead.y - speed * 20f32.to_radians().sin()).abs() < 1e-3);
+    let across = ahead.x.hypot(ahead.z);
+    assert!(
+        (ahead.x / across - 30f32.to_radians().sin()).abs() < 1e-3,
+        "{ahead}"
+    );
+}
+
+/// A rhino and a player 0.85 m apart (touching) on the flat, the rhino facing -Z towards him; returns the
+/// world and the rhino's id.
+fn rhino_at_the_player(alignment: Alignment) -> (GameplayWorld, EntityId) {
+    let mut world = GameplayWorld::new();
+    let record = Record {
+        placement: Some(Transform::from_translation([0.0; 3])),
+        ..Record::new(1, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(1))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100));
+    let id = world.spawn_records(&[record]).entities[0].1.unwrap();
+    let puppet = world.puppets.get_mut(&id).unwrap();
+    puppet.alignment = alignment;
+    puppet.body = Some(PuppetBody {
+        stretch: 1.0,
+        view_origin: Vec3::ZERO,
+        shoot_target: Vec3::ZERO,
+        max_health: None,
+        healing: None,
+        kick: Some(rhino_kick()),
+    });
+    world.sync_player(0, Vec3::new(0.0, 0.0, -0.85), true, 100.0);
+    (world, id)
+}
+
+fn charge(world: &mut GameplayWorld, id: EntityId, speed: f32) {
+    let step = Vec3::new(0.0, 0.0, -speed / 60.0);
+    world
+        .puppets
+        .get_mut(&id)
+        .unwrap()
+        .vigour
+        .note_charge(step, 1.0 / 60.0, 10.0);
+}
+
+#[test]
+fn a_rhino_running_into_the_player_hurts_and_throws_him_once_a_second() {
+    let (mut world, id) = rhino_at_the_player(Alignment::Evil);
+    charge(&mut world, id, 10.0);
+    world.step_vigour(1.0 / 60.0);
+    assert_eq!(world.take_script_player_damage(), vec![21.0]);
+    let push = world.take_player_push();
+    assert!(push.y > 0.5 && push.z < -3.0, "{push}");
+    // The next steps are inside its period.
+    for _ in 0..30 {
+        charge(&mut world, id, 10.0);
+        world.step_vigour(1.0 / 60.0);
+    }
+    assert!(world.take_script_player_damage().is_empty());
+    // A second after the first, it runs at him again.
+    for _ in 0..40 {
+        world.step_vigour(1.0 / 60.0);
+    }
+    charge(&mut world, id, 5.0);
+    world.step_vigour(1.0 / 60.0);
+    assert_eq!(world.take_script_player_damage(), vec![20.0]);
+}
+
+#[test]
+fn a_rhino_that_stands_or_runs_away_or_is_on_his_side_hurts_nobody() {
+    let (mut world, id) = rhino_at_the_player(Alignment::Evil);
+    // Standing, and under a quarter of its speed.
+    world.step_vigour(1.0 / 60.0);
+    charge(&mut world, id, 2.0);
+    world.step_vigour(1.0 / 60.0);
+    // Running the other way.
+    charge(&mut world, id, -10.0);
+    world.step_vigour(1.0 / 60.0);
+    assert!(world.take_script_player_damage().is_empty());
+    // A character of the player's side does not kick him.
+    let (mut friend, id) = rhino_at_the_player(Alignment::Good);
+    charge(&mut friend, id, 10.0);
+    friend.step_vigour(1.0 / 60.0);
+    assert!(friend.take_script_player_damage().is_empty());
+    // Out of reach.
+    let (mut far, id) = rhino_at_the_player(Alignment::Evil);
+    far.sync_player(0, Vec3::new(0.0, 0.0, -4.0), true, 100.0);
+    charge(&mut far, id, 10.0);
+    far.step_vigour(1.0 / 60.0);
+    assert!(far.take_script_player_damage().is_empty());
 }

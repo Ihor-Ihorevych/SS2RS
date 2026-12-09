@@ -132,6 +132,17 @@ impl Part {
     }
 }
 
+/// Where a player is against the nearest hull of a body ([`Solid::contact`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Contact {
+    /// How far he may still come, metres; below zero he is in it.
+    pub gap: f32,
+    /// The horizontal unit vector from the body to him.
+    pub out: Vec3,
+    /// Whether he is over it.
+    pub above: bool,
+}
+
 /// A character in the player's way.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Solid {
@@ -165,6 +176,17 @@ impl Solid {
     fn nearest(&self, feet: Vec3, height: f32) -> Option<Meet> {
         self.meets(feet, height)
             .min_by(|a, b| a.gap.total_cmp(&b.gap))
+    }
+
+    /// How far a player on `feet`, `height` tall, is from this body, and which way from it: its
+    /// nearest hull. `None` when he passes over or under all of them.
+    #[must_use]
+    pub fn contact(&self, feet: Vec3, height: f32) -> Option<Contact> {
+        self.nearest(feet, height).map(|m| Contact {
+            gap: m.gap,
+            out: m.out,
+            above: m.above,
+        })
     }
 
     /// Move it by `by`.

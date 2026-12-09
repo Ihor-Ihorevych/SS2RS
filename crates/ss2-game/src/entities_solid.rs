@@ -77,7 +77,7 @@ impl GameplayWorld {
 }
 
 /// `puppet` as an obstacle; `None` when none of its parts is one.
-fn solid_of(puppet: &PuppetRuntime) -> Option<Solid> {
+pub(crate) fn solid_of(puppet: &PuppetRuntime) -> Option<Solid> {
     let parts: Vec<Part> = puppet
         .hit_volumes()
         .into_iter()

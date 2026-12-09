@@ -5337,6 +5337,7 @@ impl GameplayWorld {
                 };
                 let key = puppet.entity.to_u64();
                 let wanted = new_position - from;
+                puppet.vigour.note_charge(wanted, dt, nominal);
                 let leaping = matches!(action_tick.movement, action_run::Movement::Leap { .. });
                 if let action_run::Movement::Leap { up: Some(up), .. } = action_tick.movement {
                     puppet.ground.leap(from, up);
