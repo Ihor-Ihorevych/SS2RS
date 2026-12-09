@@ -2825,6 +2825,7 @@ fn arm_with_a_swing(s: &mut PlaySession, id: ss2_sim::EntityId) {
                 kind: BlastKind::Melee,
                 id: "Blow".into(),
                 seconds: 0.5,
+                period: 0.0,
                 places: Vec::new(),
             }],
         }],

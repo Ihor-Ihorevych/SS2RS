@@ -159,7 +159,12 @@ mod doors_glue;
 mod boss;
 pub(crate) use boss::ScriptBlow;
 pub(crate) use boss::ThrowDescription;
+pub(crate) use boss::item_class;
 pub use boss::{ScriptState, TOOL_SECONDS, ThrownTool, ToolThrow};
+
+// T09-215: character tools in the hands.
+#[path = "entities_tools.rs"]
+mod tools_glue;
 
 #[path = "entities_foes.rs"]
 mod foes_glue;
@@ -667,6 +672,8 @@ pub struct PuppetRuntime {
     /// The mass of that mechanism, kilograms ([`crate::hull::mass_from_model`], T09-205): who
     /// gives way when the player walks into it. `None` until the model is read.
     pub mass: Option<f32>,
+    /// The character tools in its hands (T09-215, [`crate::puppet_tools`]).
+    pub tools: crate::puppet_tools::HeldTools,
 }
 
 /// The explosion of a puppet that died with `pdp_bExplodes` (T09-087), for the session to apply:
@@ -862,6 +869,8 @@ struct ResolvedPuppet {
     solids: std::sync::Arc<[crate::hull::Primitive]>,
     /// The mass of that mechanism (T09-205).
     mass: Option<f32>,
+    /// What its parameter file says about tools (T09-215).
+    loadout: Option<Arc<crate::puppet_tools::Loadout>>,
 }
 
 impl ResolvedPuppet {
@@ -887,6 +896,11 @@ impl ResolvedPuppet {
         puppet.body = self.body;
         puppet.solids = self.solids.clone();
         puppet.mass = self.mass;
+        // T09-215: the tools its parameter file puts in its hands.
+        if puppet.tools.loadout.is_none() {
+            puppet.tools.loadout = self.loadout.clone();
+        }
+        puppet.tools.mount();
         // The model and its mechanism are made at the puppet's stretch (T09-134, T09-147).
         puppet.hull = self
             .hull
@@ -943,6 +957,10 @@ struct ResolveFiles {
     hulls: BTreeMap<String, ModelHulls>,
     /// The body record of each parameter file (T09-147).
     bodies: BTreeMap<String, Option<crate::puppet_body::PuppetBody>>,
+    /// What each parameter file says about tools (T09-215).
+    loadouts: BTreeMap<String, Option<Arc<crate::puppet_tools::Loadout>>>,
+    /// Each tool file those name, by its path in lower case.
+    tool_specs: BTreeMap<String, Option<Arc<crate::puppet_tools::ToolSpec>>>,
 }
 
 impl ResolveFiles {
@@ -1021,6 +1039,22 @@ impl ResolveFiles {
                 .entry(path.to_string())
                 .or_insert_with(|| crate::puppet_body::PuppetBody::read(vfs, path))
         });
+        let loadout = params.and_then(|path| {
+            if !self.loadouts.contains_key(path) {
+                let specs = &mut self.tool_specs;
+                let loadout = crate::puppet_tools::Loadout::read(vfs, path, &mut |tool| {
+                    specs
+                        .entry(tool.to_ascii_lowercase())
+                        .or_insert_with(|| {
+                            crate::puppet_tools::ToolSpec::read(vfs, tool).map(Arc::new)
+                        })
+                        .clone()
+                });
+                self.loadouts
+                    .insert(path.to_string(), loadout.map(Arc::new));
+            }
+            self.loadouts.get(path).cloned().flatten()
+        });
         ResolvedPuppet {
             attack,
             speed_range,
@@ -1033,6 +1067,7 @@ impl ResolveFiles {
             body,
             solids,
             mass,
+            loadout,
         }
     }
 }
@@ -1194,6 +1229,13 @@ impl DamageTarget for PuppetRuntime {
         }
         // T09-020a: the registered boss ignores an instant kill.
         if self.script.boss && hit.amount >= queries::INSTAKILL_DAMAGE {
+            return false;
+        }
+        // T09-215: a shield soaks a hit on the part it covers (the neanderthal's left hand).
+        if !self.tools.tools.is_empty()
+            && let Some(part) = self.part_at(hit.point)
+            && self.tools.shield_soaks(part, hit.amount)
+        {
             return false;
         }
         // T09-076: `ReportDamage` is a one-shot armed for the next hit that lands.
@@ -2119,6 +2161,8 @@ pub struct GameplayWorld {
     spawner_objects: BTreeMap<u32, Record>,
     /// The boss scripts' state (T09-020a).
     boss: boss::BossWorld,
+    /// The character tools' side of the world (T09-215).
+    tools: tools_glue::ToolsWorld,
     /// The spawn placement random table and its "fresh random" stream (`spawn_shapes` module
     /// docs): a stream of their own, so the level places its spawnees the same way every run.
     spawn_table: crate::spawn_shapes::SpawnTable,
@@ -2344,6 +2388,7 @@ impl GameplayWorld {
             spawner_clock: 0.0,
             spawner_objects: BTreeMap::new(),
             boss: boss::BossWorld::default(),
+            tools: tools_glue::ToolsWorld::default(),
             spawn_table: crate::spawn_shapes::SpawnTable::new(
                 crate::spawn_shapes::SPAWN_TABLE_SEED,
             ),
@@ -2555,6 +2600,7 @@ impl GameplayWorld {
             body: None,
             solids: Default::default(),
             mass: None,
+            tools: crate::puppet_tools::HeldTools::default(),
         }
     }
 
@@ -3226,10 +3272,12 @@ impl GameplayWorld {
             self.note_death_sound(*id);
             // T09-190: a puppet that explodes leaves no body (`DoExplode` destroys it); any
             // other falls, lies and sinks.
+            let mut body_clip = None;
             if let Some(p) = self.puppets.get(id)
                 && !p.explodes()
             {
                 let clip = death_clip_of(p, &self.anims.puppet_clips);
+                body_clip = Some(clip.as_ref().map(|(name, _)| name.clone()));
                 let lifetime =
                     clip.as_ref().map_or(0.0, |(_, seconds)| *seconds) + CORPSE_CLEANUP_SECONDS;
                 self.corpses.push(Corpse {
@@ -3243,6 +3291,10 @@ impl GameplayWorld {
                     lifetime,
                     remaining: lifetime,
                 });
+            }
+            // T09-215: what it held stays on the body until its death clip throws it off.
+            if let Some(clip) = body_clip {
+                self.tools_on_death(*id, clip.as_deref());
             }
             let _ = self.model.destroy(*id);
         }
@@ -4294,6 +4346,8 @@ impl GameplayWorld {
             }
         }
         self.no_auto_aim.append(&mut files.no_auto_aim);
+        // T09-215: the tools the parameter files mount, for the presentation to load.
+        self.add_tool_specs(files.tool_specs.into_values().flatten());
         // T09-080: what a script's `PlayAnim*` on a character needs.
         for (params, model) in files.puppet_models {
             if let Some((clips, lerp)) = model {

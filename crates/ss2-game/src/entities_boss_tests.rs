@@ -219,6 +219,7 @@ fn a_drawn_tool_is_in_the_hand_until_it_is_thrown() {
             model: None,
         },
     );
+    world.set_tool_spec(crate::puppet_tools::test_spec(path, "RightHand"));
     let tool = [MacroValue::Str(path.into())];
     assert_eq!(
         world.boss_action(&[simba], "macDrawTool", &tool),
@@ -226,16 +227,17 @@ fn a_drawn_tool_is_in_the_hand_until_it_is_thrown() {
     );
     // Drawing it again does not give it a second hand.
     world.boss_action(&[simba], "macDrawTool", &tool);
-    assert_eq!(world.drawn_tools(simba), [path.to_string()]);
-    assert!(world.drawn_tools(marker).is_empty());
+    assert_eq!(world.held_tools(simba), [(path.to_string(), 1.0)]);
+    assert!(world.held_tools(marker).is_empty());
     let throw = [
         MacroValue::Str(path.into()),
         MacroValue::Str("ThrowItem".into()),
         MacroValue::Entity(marker),
     ];
     world.boss_action(&[simba], "macThrowToolAtTargetEntity", &throw);
-    assert_eq!(world.drawn_tools(simba), [path.to_string()]);
-    world.boss_advance(u64::MAX);
-    assert!(world.drawn_tools(simba).is_empty());
-    assert_eq!(world.take_tool_throws()[0].tool, path);
+    // Without a throw animation it leaves the hand at once, from where the hand is.
+    assert!(world.held_tools(simba).is_empty());
+    let throws = world.take_tool_throws();
+    assert_eq!(throws[0].tool, path);
+    assert!(throws[0].origin.is_some());
 }

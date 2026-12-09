@@ -57,6 +57,17 @@ const SKIN: f32 = 0.05;
 pub struct Rolls(u64);
 
 impl Rolls {
+    /// A stream that starts from `seed` (T09-215: the throw of a tool, seeded by who and when).
+    #[must_use]
+    pub fn seeded(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    /// The next number between `low` and `high`.
+    pub fn between(&mut self, low: f32, high: f32) -> f32 {
+        self.within([low, high])
+    }
+
     /// The next number.
     pub fn roll(&mut self) -> f32 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -205,6 +216,40 @@ impl Debris {
                 resting: false,
             });
         }
+    }
+
+    /// Throw one piece of `model` (T09-215: a tool that flew off a character): from `position`
+    /// turned as `rotation`, at `velocity` turning `spin` radians a second about each axis, for
+    /// `life` seconds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fling(
+        &mut self,
+        model: &str,
+        position: Vec3,
+        rotation: Quat,
+        stretch: f32,
+        velocity: Vec3,
+        spin: Vec3,
+        life: f32,
+    ) {
+        if !(position.is_finite() && velocity.is_finite() && spin.is_finite())
+            || !(life > 0.0 && stretch > 0.0)
+        {
+            return;
+        }
+        if self.pieces.len() >= MAX_PIECES {
+            self.pieces.remove(0);
+        }
+        self.pieces.push(Piece {
+            model: model.to_string(),
+            position,
+            rotation: rotation.normalize(),
+            stretch,
+            velocity,
+            spin,
+            left: life,
+            resting: false,
+        });
     }
 
     /// Move every piece `dt` seconds under `gravity` against the static level of `world`.

@@ -1,0 +1,343 @@
+use std::sync::Arc;
+
+use ss2_core::math::{Quat, Vec3};
+use ss2_sim::{EntityId, Record, RecordValue, Transform};
+
+use super::ticks;
+use crate::entities::GameplayWorld;
+use crate::hull::{Primitive, part_id};
+use crate::macros::{ActionOutcome, MacroValue};
+use crate::model_attach::Placement;
+use crate::model_clips::{BlastEvent, BlastKind, Clip, ModelClips};
+use crate::projectile::{DamageHit, DamageTarget, DamageType};
+use crate::puppet_tools::{Loadout, Shield, ToolCreator, ToolSpec, ToolState, test_spec};
+use crate::triggers::GameEvent;
+
+const PARAMS: &str = "content/test/simba.ep";
+const SHELLS: &str = "Content/SeriousSam2/Databases/Tools/Shells_L.ctl";
+
+fn puppet_at(id: u32, position: [f32; 3]) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(position)),
+        ..Record::new(id, "SLeggedCharacterEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text("Simba".into()))
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slArmor", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_slArmorMax", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(0))
+}
+
+fn event(
+    kind: BlastKind,
+    seconds: f32,
+    period: f32,
+    places: Vec<(String, Placement)>,
+) -> BlastEvent {
+    BlastEvent {
+        kind,
+        id: String::new(),
+        seconds,
+        period,
+        places,
+    }
+}
+
+/// The hand of the throw clip at its detach event, in model space.
+fn hand() -> Placement {
+    Placement::new(Vec3::new(0.3, 1.2, -0.5), Quat::IDENTITY)
+}
+
+/// A world with a Simba (its model has a draw clip that grows the tool from 0.1 s for 0.2 s, a
+/// throw clip that lets go at 0.1 s and a death clip that throws the tools off at 0.5 s) and a
+/// marker to throw at.
+fn world() -> (GameplayWorld, EntityId, EntityId) {
+    let mut world = GameplayWorld::new();
+    let report =
+        world.spawn_records(&[puppet_at(1, [0.0, 0.0, 0.0]), puppet_at(2, [8.0, 0.0, 0.0])]);
+    let simba = report.entities[0].1.unwrap();
+    let marker = report.entities[1].1.unwrap();
+    world.puppet_mut(simba).unwrap().params_path = Some(PARAMS.into());
+    let clips = ModelClips::with_full_clips([
+        Clip {
+            name: "Draw".into(),
+            seconds: 0.33,
+            blasts: vec![event(BlastKind::DrawTool, 0.1, 0.2, Vec::new())],
+        },
+        Clip {
+            name: "Throw".into(),
+            seconds: 0.36,
+            blasts: vec![event(
+                BlastKind::DetachTool,
+                0.1,
+                0.0,
+                vec![("Hands".into(), hand())],
+            )],
+        },
+        Clip {
+            name: "Knockdown".into(),
+            seconds: 1.5,
+            blasts: vec![event(
+                BlastKind::DeathTools,
+                0.5,
+                0.0,
+                vec![("Shield".into(), hand()), ("Bat".into(), hand())],
+            )],
+        },
+    ]);
+    world.set_puppet_model_clips(PARAMS, Arc::new(clips), 0.2);
+    (world, simba, marker)
+}
+
+fn shells() -> ToolSpec {
+    ToolSpec {
+        draw: "Draw".into(),
+        throw: "Throw".into(),
+        attachment: "Hands".into(),
+        ..test_spec(SHELLS, "RightHand")
+    }
+}
+
+/// Move the macro clock to `seconds` and the tools with it; the named events sent meanwhile.
+fn advance(world: &mut GameplayWorld, seconds: f32) -> Vec<String> {
+    let tick = ticks(seconds);
+    world.anim_advance(tick);
+    world.boss_advance(tick);
+    world
+        .triggers
+        .drain()
+        .delivered
+        .into_iter()
+        .filter_map(|e| match e {
+            GameEvent::Named { name, .. } => Some(name),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_drawn_tool_grows_from_the_clip_s_draw_event_and_then_says_tool_drawn() {
+    let (mut world, simba, _) = world();
+    world.set_tool_spec(shells());
+    assert!(advance(&mut world, 0.0).is_empty());
+    let draw = [MacroValue::Str(SHELLS.into())];
+    assert_eq!(
+        world.boss_action(&[simba], "macDrawTool", &draw),
+        Some(ActionOutcome::Done)
+    );
+    // The draw clip plays over what the Simba plays.
+    assert_eq!(world.macro_animations(simba)[0].clip, "Draw");
+    // Nothing in the hand before the event, half grown half-way through its period.
+    assert!(world.held_tools(simba).is_empty());
+    assert!(advance(&mut world, 0.05).is_empty());
+    assert!(world.held_tools(simba).is_empty());
+    advance(&mut world, 0.2);
+    let held = world.held_tools(simba);
+    assert_eq!(held.len(), 1);
+    assert!((held[0].1 - 0.5).abs() < 0.05, "{held:?}");
+    // Grown at 0.3 s: drawn, and the script hears it.
+    assert_eq!(advance(&mut world, 0.32), ["ToolDrawn"]);
+    assert_eq!(world.held_tools(simba), [(SHELLS.to_string(), 1.0)]);
+    // Drawing it again changes nothing and says nothing.
+    world.boss_action(&[simba], "macDrawTool", &draw);
+    assert!(advance(&mut world, 0.4).is_empty());
+}
+
+#[test]
+fn a_thrown_tool_leaves_the_hand_at_the_detach_event_from_where_the_clip_has_the_hand() {
+    let (mut world, simba, marker) = world();
+    world.set_tool_spec(shells());
+    world.set_script_tool(
+        SHELLS,
+        crate::entities::ThrownTool::Item {
+            class: "SShellsItemEntity".into(),
+            model: None,
+        },
+    );
+    advance(&mut world, 0.0);
+    world.boss_action(&[simba], "macDrawTool", &[MacroValue::Str(SHELLS.into())]);
+    advance(&mut world, 1.0);
+    let throw = [
+        MacroValue::Str(SHELLS.into()),
+        MacroValue::Str("ThrowItem".into()),
+        MacroValue::Entity(marker),
+    ];
+    assert_eq!(
+        world.boss_action(&[simba], "macThrowToolAtTargetEntity", &throw),
+        Some(ActionOutcome::Done)
+    );
+    assert_eq!(world.macro_animations(simba).last().unwrap().clip, "Throw");
+    // Still in the hand until the event.
+    assert!(advance(&mut world, 1.05).is_empty());
+    assert_eq!(world.held_tools(simba).len(), 1);
+    assert!(world.take_tool_throws().is_empty());
+    assert_eq!(advance(&mut world, 1.1), ["ToolThrown"]);
+    assert!(world.held_tools(simba).is_empty());
+    let throws = world.take_tool_throws();
+    assert_eq!(throws.len(), 1);
+    assert_eq!(throws[0].target, marker);
+    assert_eq!(throws[0].description.as_deref(), Some("ThrowItem"));
+    let expected = world
+        .puppet(simba)
+        .unwrap()
+        .world_from_model()
+        .transform_point3(hand().position);
+    assert!((throws[0].origin.unwrap() - expected).length() < 1e-4);
+}
+
+/// A neanderthal: a body capsule and the box of its left hand, the shield on that hand with 40
+/// health that becomes 5 s debris, and a club.
+fn neanderthal(world: &mut GameplayWorld, id: EntityId) {
+    let shield = Arc::new(ToolSpec {
+        health: 40,
+        thrown_when_owner_dies: true,
+        attachment: "Shield".into(),
+        creator: ToolCreator::Debris { life: 5.0 },
+        model: Some("Shield.mdl".into()),
+        launch: ss2_format_rsc::LaunchVelocities {
+            min_velocity: 30.0,
+            max_velocity: 40.0,
+            min_pitch: 75.0,
+            max_pitch: 120.0,
+            ..test_spec("", "").launch
+        },
+        ..test_spec(
+            "Content/SeriousSam2/Databases/Tools/NeanderthalShield.ctl",
+            "LeftHand",
+        )
+    });
+    let club = Arc::new(ToolSpec {
+        health: 40,
+        thrown_when_owner_dies: true,
+        attachment: "Bat".into(),
+        creator: ToolCreator::Debris { life: 5.0 },
+        model: Some("Bat.mdl".into()),
+        ..test_spec(
+            "Content/SeriousSam2/Databases/Tools/NeanderthalClub.ctl",
+            "RightHand",
+        )
+    });
+    let p = world.puppet_mut(id).unwrap();
+    p.solids = vec![
+        Primitive {
+            kind: 2,
+            centre: Vec3::new(0.0, 1.04, 0.0),
+            axes: [Vec3::X, Vec3::Y, Vec3::Z],
+            size: [0.75, 2.15, 0.75],
+            part: part_id("Body"),
+        },
+        Primitive {
+            kind: 1,
+            centre: Vec3::new(-0.94, 1.43, -0.13),
+            axes: [Vec3::X, Vec3::Y, Vec3::Z],
+            size: [0.25, 1.0, 0.5],
+            part: part_id("L_Hand"),
+        },
+    ]
+    .into();
+    p.tools.loadout = Some(Arc::new(Loadout {
+        mounted: vec![shield, club],
+        shields: vec![Shield {
+            tool: "NeanderthalShield".into(),
+            part: part_id("L_Hand"),
+        }],
+        throws: Vec::new(),
+    }));
+    p.tools.mount();
+}
+
+/// A bullet of `amount` at `at` from the puppet's placement; its health after.
+fn hit(world: &mut GameplayWorld, id: EntityId, at: Vec3, amount: f32) -> f32 {
+    let p = world.puppet_mut(id).unwrap();
+    let point = p.position + at;
+    p.receive_damage(DamageHit {
+        amount,
+        damage_type: DamageType::Bullet,
+        dealer: crate::play::PLAYER_TARGET,
+        direction: Vec3::ZERO,
+        point,
+    });
+    p.health
+}
+
+#[test]
+fn the_shield_soaks_forty_damage_on_the_left_hand_then_flies_off() {
+    let (mut world, id, _) = world();
+    neanderthal(&mut world, id);
+    advance(&mut world, 0.0);
+    // Mounted tools are held at once.
+    assert_eq!(world.held_tools(id).len(), 2);
+    let on_shield = Vec3::new(-1.06, 1.5, -0.13);
+    // A hit on the body is not the shield's.
+    assert!(hit(&mut world, id, Vec3::new(0.0, 1.5, 0.37), 10.0) < 100.0);
+    let health = world.puppet(id).unwrap().health;
+    assert_eq!(hit(&mut world, id, on_shield, 25.0), health);
+    assert_eq!(hit(&mut world, id, on_shield, 25.0), health);
+    let shield = &world.puppet(id).unwrap().tools.tools[0];
+    assert!(matches!(
+        shield.state,
+        ToolState::ReadyToThrow { target: None, .. }
+    ));
+    // Without a throw clip it flies off at once, at its random launch, for 5 s.
+    advance(&mut world, 0.1);
+    let flung = world.take_flung_tools();
+    assert_eq!(flung.len(), 1);
+    assert_eq!(flung[0].model, "Shield.mdl");
+    assert_eq!(flung[0].life, 5.0);
+    let speed = flung[0].velocity.length();
+    assert!((30.0..=40.0).contains(&speed), "{speed}");
+    assert_eq!(world.held_tools(id).len(), 1);
+    // The next hit on the hand is the neanderthal's.
+    assert!(hit(&mut world, id, on_shield, 25.0) < health);
+}
+
+#[test]
+fn a_dead_character_s_death_clip_throws_its_tools_off_skipping_the_one_moved_up() {
+    let (mut world, id, _) = world();
+    neanderthal(&mut world, id);
+    advance(&mut world, 0.0);
+    world.puppet_mut(id).unwrap().alive = false;
+    world.tools_on_death(id, Some("Knockdown"));
+    world.sync_deaths();
+    // On the body until the event.
+    advance(&mut world, 0.4);
+    assert_eq!(world.held_tools(id).len(), 2);
+    assert!(world.take_flung_tools().is_empty());
+    advance(&mut world, 0.6);
+    let flung = world.take_flung_tools();
+    assert_eq!(flung.len(), 1);
+    assert_eq!(flung[0].model, "Shield.mdl");
+    // The club took the shield's place and the walk had moved on: it stays on the body.
+    let held = world.held_tools(id);
+    assert_eq!(held.len(), 1);
+    assert!(held[0].0.ends_with("NeanderthalClub.ctl"));
+}
+
+#[test]
+fn a_body_whose_death_clip_has_no_event_keeps_its_tools() {
+    let (mut world, id, _) = world();
+    neanderthal(&mut world, id);
+    advance(&mut world, 0.0);
+    world.puppet_mut(id).unwrap().alive = false;
+    world.sync_deaths();
+    advance(&mut world, 5.0);
+    assert_eq!(world.held_tools(id).len(), 2);
+    assert!(world.take_flung_tools().is_empty());
+}
+
+#[test]
+fn a_thrower_s_own_throw_descriptions_are_used() {
+    let (mut world, simba, _) = world();
+    let far = crate::entities::ThrowDescription::named(Some("ThrowFar"));
+    world.puppet_mut(simba).unwrap().tools.loadout = Some(Arc::new(Loadout {
+        throws: vec![("ThrowItem".into(), far)],
+        ..Loadout::default()
+    }));
+    assert_eq!(world.throw_description(simba, Some("throwitem")), far);
+    assert_eq!(
+        world.throw_description(simba, Some("Nope")),
+        crate::entities::ThrowDescription::DEFAULT
+    );
+}

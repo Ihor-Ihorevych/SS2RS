@@ -295,7 +295,9 @@ impl FightAudio {
                 // The water's sounds are the player's own (`player_sound`).
                 | CombatFx::Wade { .. }
                 | CombatFx::Bubbles { .. }
-                | CombatFx::Broke(_) => {}
+                | CombatFx::Broke(_)
+                // T09-215: a flung tool makes no sound of its own (stand-in, as the debris).
+                | CombatFx::ToolFlew(_) => {}
             }
         }
     }

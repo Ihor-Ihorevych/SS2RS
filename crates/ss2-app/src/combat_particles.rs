@@ -275,6 +275,8 @@ impl CombatParticles {
                 CombatFx::Ignite { entity, point } => {
                     self.ignitions.insert(entity, point);
                 }
+                // A flung tool is a piece of debris (`crate::debris_view`).
+                CombatFx::ToolFlew(_) => {}
             }
         }
         self.burn(&fight.burning, fight.bones, play);
