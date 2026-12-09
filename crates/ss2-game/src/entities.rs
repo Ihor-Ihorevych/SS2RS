@@ -1955,18 +1955,19 @@ pub struct DoorPlacement {
 
 /// One spawned mover's own envelope (T07-057, `crate::mechanisms` module docs): the local
 /// placement it is spawned with (`en_qvDefault`, captured once, before [`GameplayWorld::
-/// think_mechanisms`] ever overwrites it) and, once resolved, its own default animation's
-/// translation/rotation tracks (`ep_idAnimation`, else the set's first — `docs/re/
-/// door-mover-rules.md` section 3's own "by the model's `Open` animation, else its first", the
-/// same rule a door's own open animation follows). `anim` is `None` for a mover
-/// [`GameplayWorld::spawn_level`] could not resolve a real envelope for (module docs:
-/// `ep_peacAnimConfig` null, an unexpected link, or no `spawn_level`/[`GameplayWorld::
-/// set_mover_envelope`] call at all, every test that predates this task) — such a mover still
-/// gets `default_local` re-applied every tick (a no-op), never left blank.
+/// think_mechanisms`] ever overwrites it) and, once resolved, every clip of its own animation set
+/// (T07-060: a script's `PlayAnim(id)` picks one by name, [`crate::mechanisms::MoverRuntime::
+/// clip`]). `clips` is empty for a mover [`GameplayWorld::spawn_level`] could not resolve a set
+/// for (`ep_peacAnimConfig` null, an unexpected link, or no `spawn_level`/[`GameplayWorld::
+/// set_mover_envelope`] call at all) — such a mover still gets `default_local` re-applied every
+/// tick (a no-op), never left blank. `default_clip` is what an id-less [`GameplayWorld::
+/// mover_play`] (a diagnostic or a test, never a script) plays: the clip `ep_idAnimation` names,
+/// else the set's first (`AnimatedMover`, the retail `ep_idAnimation`, names no clip).
 #[derive(Clone, Debug, PartialEq)]
 struct MoverEnvelope {
     default_local: Transform,
-    anim: Option<ss2_format_ans::Animation>,
+    clips: Vec<ss2_format_ans::Animation>,
+    default_clip: Option<usize>,
 }
 
 /// `SLocatorEntity` (T09-071, `docs/re/mechanism-classes-triggers.md`): a named volume `IsInside`
@@ -3042,7 +3043,8 @@ impl GameplayWorld {
                 id,
                 MoverEnvelope {
                     default_local,
-                    anim: None,
+                    clips: Vec::new(),
+                    default_clip: None,
                 },
             );
         }
@@ -3171,15 +3173,7 @@ impl GameplayWorld {
                 let (Some(id), Some(set)) = (id, anim_sets.get(&record.id)) else {
                     continue;
                 };
-                let picked = self
-                    .property_text(id, "animation")
-                    .as_deref()
-                    .and_then(|name| set.animation(name))
-                    .or_else(|| set.animations.first())
-                    .cloned();
-                if let Some(anim) = picked {
-                    self.set_mover_envelope(id, anim);
-                }
+                self.set_mover_clips(id, set.animations.clone());
             }
         }
         Ok(report)
@@ -3930,21 +3924,70 @@ impl GameplayWorld {
         self.movers.get(&id)
     }
 
-    /// `PlayAnim(id)`/`PlayAnimWait(id)` (section 8; module docs: the wait itself is not
-    /// suspended here) on the mover spawned as `target`, with `anim_len` seconds — a caller that
-    /// cannot resolve the real animation's length passes
+    /// Play the mover spawned as `target`'s default clip once for `anim_len` seconds (the clip
+    /// `ep_idAnimation` names, else its set's first: `MoverEnvelope`'s own docs) — a diagnostic's
+    /// or a test's way in; a script's `PlayAnim(id)` goes through [`Self::mover_play_named`],
+    /// which picks the clip the script names. A caller that cannot resolve the real length passes
     /// [`crate::mechanisms::DEFAULT_MOVER_ANIM_LEN`].
     pub fn mover_play(&mut self, target: EntityId, anim_len: f32) {
+        self.mover_play_default(target, anim_len, false);
+    }
+
+    /// As [`Self::mover_play`], looping.
+    pub fn mover_play_loop(&mut self, target: EntityId, anim_len: f32) {
+        self.mover_play_default(target, anim_len, true);
+    }
+
+    fn mover_play_default(&mut self, target: EntityId, anim_len: f32, looping: bool) {
+        let clip = self
+            .mover_envelopes
+            .get(&target)
+            .and_then(|e| e.default_clip);
         if let Some(mover) = self.movers.get_mut(&target) {
-            mover.play(anim_len);
+            mover.start(clip, anim_len, looping);
         }
     }
 
-    /// `PlayAnimLoop(id)`/`Start(id)` (section 8).
-    pub fn mover_play_loop(&mut self, target: EntityId, anim_len: f32) {
+    /// `PlayAnim(id)`/`PlayAnimWait(id)` (`looping` false) and `PlayAnimLoop(id)`/`Start(id)`
+    /// (`looping` true) on the mover spawned as `target` (T07-060, `door-mover-rules.md` section
+    /// 8; `crate::mechanisms` module docs): `clip` is the id the script passed, `None` when it
+    /// passed none (the mover's own `ep_idAnimation`). The clip of that name becomes current and
+    /// plays from its start with its own length ([`crate::mechanisms::mover_clip_seconds`]); a
+    /// name the mover's set does not have plays nothing (the mover stays at its default
+    /// placement), as in the original. A mover whose set was never resolved (no clips at all)
+    /// plays nothing either, for [`crate::mechanisms::DEFAULT_MOVER_ANIM_LEN`] seconds.
+    pub fn mover_play_named(&mut self, target: EntityId, clip: Option<&str>, looping: bool) {
+        let name = match clip {
+            Some(name) => Some(name.to_string()),
+            None => self.property_text(target, "animation"),
+        };
+        let (index, len) = self
+            .mover_envelopes
+            .get(&target)
+            .and_then(|e| {
+                let name = name.as_deref()?;
+                let i = e
+                    .clips
+                    .iter()
+                    .position(|a| a.name.eq_ignore_ascii_case(name))?;
+                Some((
+                    Some(i),
+                    crate::mechanisms::mover_clip_seconds(&e.clips[i], looping),
+                ))
+            })
+            .unwrap_or((None, crate::mechanisms::DEFAULT_MOVER_ANIM_LEN));
         if let Some(mover) = self.movers.get_mut(&target) {
-            mover.play_loop(anim_len);
+            mover.start(index, len, looping);
         }
+    }
+
+    /// The clip current on the mover spawned as `id` (T07-060, `en_idCurrentAnimation`): `None`
+    /// for any other entity, for a mover nothing has played yet, and for one whose last
+    /// `PlayAnim(id)` named a clip its set does not have.
+    #[must_use]
+    pub fn mover_clip(&self, id: EntityId) -> Option<&ss2_format_ans::Animation> {
+        let index = self.movers.get(&id)?.clip?;
+        self.mover_envelopes.get(&id)?.clips.get(index)
     }
 
     /// `Stop` (section 8).
@@ -3995,7 +4038,8 @@ impl GameplayWorld {
             .iter()
             .filter_map(|(&id, mover)| {
                 let env = self.mover_envelopes.get(&id)?;
-                let local = match &env.anim {
+                let anim = mover.clip.and_then(|i| env.clips.get(i));
+                let local = match anim {
                     Some(anim) => crate::mechanisms::sample_mover_placement(
                         mover.elapsed(),
                         mover.looping,
@@ -4012,25 +4056,36 @@ impl GameplayWorld {
         }
     }
 
-    /// Give the mover spawned as `id` a real envelope to sample (T07-057, module docs on
-    /// [`crate::mechanisms::sample_mover_placement`]): [`Self::spawn_level`] calls this once per
-    /// mover whose `ep_peacAnimConfig` resolves a named animation
-    /// (`ss2_sim::wld_records::mover_anim_sets`, picking `ep_idAnimation` else the set's first);
-    /// a test, or any other loader with its own way to reach the same data, can call it directly.
-    /// Does nothing for any other entity (not a spawned mover).
+    /// Give the mover spawned as `id` a set of one clip to sample (T07-057, module docs on
+    /// [`crate::mechanisms::sample_mover_placement`]): a test's shortcut for
+    /// [`Self::set_mover_clips`]. Does nothing for any other entity (not a spawned mover).
     pub fn set_mover_envelope(&mut self, id: EntityId, anim: ss2_format_ans::Animation) {
+        self.set_mover_clips(id, vec![anim]);
+    }
+
+    /// Give the mover spawned as `id` every clip of its animation set (T07-060):
+    /// [`Self::spawn_level`] calls this once per mover whose `ep_peacAnimConfig` resolves
+    /// (`ss2_sim::wld_records::mover_anim_sets`); a test, or any other loader with its own way to
+    /// reach the same data, can call it directly. Does nothing for any other entity.
+    pub fn set_mover_clips(&mut self, id: EntityId, clips: Vec<ss2_format_ans::Animation>) {
+        let named = self.property_text(id, "animation").and_then(|name| {
+            clips
+                .iter()
+                .position(|a| a.name.eq_ignore_ascii_case(&name))
+        });
         if let Some(env) = self.mover_envelopes.get_mut(&id) {
-            env.anim = Some(anim);
+            env.default_clip = named.or((!clips.is_empty()).then_some(0));
+            env.clips = clips;
         }
     }
 
     /// How many spawned movers have a real envelope to sample right now (T07-057's own
-    /// data-gated count; module docs on `MoverEnvelope::anim`).
+    /// data-gated count; at least one clip, `MoverEnvelope`'s own docs).
     #[must_use]
     pub fn movers_with_envelope(&self) -> usize {
         self.mover_envelopes
             .values()
-            .filter(|e| e.anim.is_some())
+            .filter(|e| !e.clips.is_empty())
             .count()
     }
 
@@ -4046,15 +4101,14 @@ impl GameplayWorld {
             .sum()
     }
 
-    /// The real length of a mover's own resolved envelope, in seconds (T07-057,
-    /// `ss2_format_ans::Animation::span_seconds`), or [`crate::mechanisms::DEFAULT_MOVER_ANIM_LEN`]
-    /// for a mover with none (module docs on `MoverEnvelope::anim`) — `crate::entities_macros`'s
-    /// own `PlayAnim`/`PlayAnimLoop`/`Start` dispatch reads this instead of always reaching for
-    /// the placeholder, same as a door's own `set_door_anim_len` (T07-055).
+    /// The one-shot length of a mover's own default clip, in seconds (T07-057,
+    /// `ss2_format_ans::Animation::span_seconds`; `MoverEnvelope`'s own docs), or
+    /// [`crate::mechanisms::DEFAULT_MOVER_ANIM_LEN`] for a mover with no clip — what
+    /// [`Self::mover_play`]'s callers pass (scripts go through [`Self::mover_play_named`]).
     pub(crate) fn mover_anim_len(&self, id: EntityId) -> f32 {
         self.mover_envelopes
             .get(&id)
-            .and_then(|e| e.anim.as_ref())
+            .and_then(|e| e.clips.get(e.default_clip?))
             .map(|a| a.span_seconds() as f32)
             .unwrap_or(crate::mechanisms::DEFAULT_MOVER_ANIM_LEN)
     }

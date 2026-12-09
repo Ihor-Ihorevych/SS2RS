@@ -44,18 +44,26 @@
 //! every tick (`GameplayWorld::think_mechanisms`) — which also moves, automatically, every
 //! placement the data already parents to the mover (`EntityModel`'s generic parent tree,
 //! unrelated to this task: `mechanism-classes-movers.md` section 3's own "parent for other
-//! entities"), the model-less mover's own visible stand-in. Picking the **non-default** named
-//! animation a `PlayAnim(id)` with an explicit id would ask for is not threaded through
-//! (`GameplayWorld` always samples the mover's own `ep_idAnimation`, else the set's first,
-//! regardless of which script command last ran) — flagged alongside `door-mover-rules.md`'s own
-//! open question 2 ("which scripts call `Start`/`Stop`... by run time", T01-307), split off as a
-//! follow-up.
+//! entities"), the model-less mover's own visible stand-in.
+//!
+//! **Which clip plays** (T07-060): a mover carries 1 to 10 clips. `PlayAnim(id)`,
+//! `PlayAnimLoop(id)`/`Start(id)` and `PlayAnimWait(id)` make the clip named *id* current
+//! (`en_idCurrentAnimation`, [`MoverRuntime::clip`]); an omitted id means the mover's
+//! `ep_idAnimation`, which is `AnimatedMover` in all 277 retail movers and names none of their
+//! clips. A name the mover's set does not have plays nothing: the original queues the id, finds no
+//! animation for it when it evaluates the pose, and the pose stays at `en_qvDefault`; its
+//! `PlayAnimWait` length is then 0. `OnTrigger` restarts whatever clip is current, which after
+//! boot is none. The clip's own frames give the lengths ([`mover_clip_seconds`]): a one-shot clip
+//! runs `(last - first) / fps` and holds its last frame; a looping clip's pass is one frame longer,
+//! `(last - first + 1) / fps`, the frame position wrapping modulo that count the way the
+//! original's queue does (between the last frame and the wrap the pose holds the last key: how the
+//! original interpolates there is not read, `ans.md`).
 //!
 //! `PlayAnimWait`'s own script-suspending wait (`BeginLatent`) is still not wired into the macro
 //! interpreter's latent-call machinery — `MoverRuntime::play_anim_wait_len` only returns what a
 //! caller would compute the wait for, split off (T07-058, already on the roadmap).
 
-use ss2_format_ans::{Animation, LoopMode};
+use ss2_format_ans::Animation;
 use ss2_sim::Transform;
 
 /// `EDoorState` (`door-mover-rules.md` section 1, the binary's own enumeration table): the four
@@ -264,6 +272,10 @@ pub struct MoverRuntime {
     /// it; frozen once a one-shot clip reaches [`Self::anim_len`] (section 8's own "nothing
     /// returns the state to 0... stays in state 1... until `Stop`").
     elapsed: f32,
+    /// `en_idCurrentAnimation`, resolved to the index of the clip in the mover's own set (T07-060,
+    /// module docs): `None` after boot and when the id the script passed names none of the
+    /// mover's clips, both of which leave the mover at its default placement.
+    pub clip: Option<usize>,
 }
 
 impl Default for MoverRuntime {
@@ -281,7 +293,19 @@ impl MoverRuntime {
             looping: false,
             anim_len: DEFAULT_MOVER_ANIM_LEN,
             elapsed: 0.0,
+            clip: None,
         }
+    }
+
+    /// `PlayAnim(id)`/`PlayAnimLoop(id)` with the id already resolved (T07-060, module docs):
+    /// make `clip` current and play it from its start for `anim_len` seconds, once or looping.
+    pub fn start(&mut self, clip: Option<usize>, anim_len: f32, looping: bool) {
+        if looping {
+            self.play_loop(anim_len);
+        } else {
+            self.play(anim_len);
+        }
+        self.clip = clip;
     }
 
     /// `PlayAnim(id)` (section 8): play `anim_len` once, from the start, moving.
@@ -368,9 +392,8 @@ impl MoverRuntime {
 /// [`Transform::mul`]'s own `self × local`. The non-relative-path case (`en_bRelativePath` 0) is
 /// never in the data and not modelled.
 ///
-/// `looping` picks [`LoopMode::Loop`] or [`LoopMode::Once`] (section 8's own "a non-looping
-/// animation leaves the mover... at its end until `Stop`", matching [`LoopMode::Once`]'s own
-/// "hold the last frame"). Falls back to `default` untouched when `anim` has no track named
+/// `looping` picks the looping or the one-shot frame rule of [`mover_clip_frame`] (section 8's
+/// own "a non-looping animation leaves the mover... at its end until `Stop`"). Falls back to `default` untouched when `anim` has no track named
 /// `"AnimatedMover"` on both channels (the data invariant "every one of the 648 animations has
 /// exactly two envelopes" never observed to fail, but a caller that built or found a stranger
 /// `AnimSet` should not panic over it).
@@ -385,17 +408,56 @@ pub fn sample_mover_placement(
     let (Some(ti), Some(ri)) = (anim.translation_index(BONE), anim.rotation_index(BONE)) else {
         return default;
     };
-    let mode = if looping {
-        LoopMode::Loop
-    } else {
-        LoopMode::Once
-    };
-    let pose = anim.sample(f64::from(elapsed), mode);
+    let pose = anim.sample_frame(mover_clip_frame(anim, elapsed, looping));
     let (Some(&translation), Some(&rotation)) = (pose.translations.get(ti), pose.rotations.get(ri))
     else {
         return default;
     };
     default.mul(&Transform::new(rotation, translation))
+}
+
+/// How many frames one pass of `anim` takes on a mover (T07-060, module docs): `last - first` for
+/// a one-shot play, one more for a looping one (the original wraps the frame position modulo
+/// `last - first + 1`). Never below a frame's worth of a hair, so a division by it is safe.
+fn mover_clip_frames(anim: &Animation, looping: bool) -> f64 {
+    let span = (i64::from(anim.last_frame) - i64::from(anim.first_frame)) as f64;
+    if looping { span + 1.0 } else { span }.max(0.0)
+}
+
+/// The length in seconds of `anim` played on a mover (T07-060, module docs): what
+/// [`MoverRuntime::start`] is given, so a one-shot clip holds at its end and a looping one wraps
+/// with the original's own period. 0 for a clip whose frame rate is not positive.
+#[must_use]
+pub fn mover_clip_seconds(anim: &Animation, looping: bool) -> f32 {
+    if anim.fps.is_nan() || anim.fps <= 0.0 {
+        return 0.0;
+    }
+    (mover_clip_frames(anim, looping) / f64::from(anim.fps)) as f32
+}
+
+/// The (fractional) frame of `anim` a mover shows `elapsed` seconds into it (T07-060, module
+/// docs): `first + elapsed * fps`, held at the last frame by a one-shot play and wrapped modulo
+/// `last - first + 1` frames by a looping one. Negative and non-finite times count as 0.
+#[must_use]
+pub fn mover_clip_frame(anim: &Animation, elapsed: f32, looping: bool) -> f32 {
+    let t = if elapsed.is_finite() {
+        f64::from(elapsed.max(0.0))
+    } else {
+        0.0
+    };
+    let frames = t * f64::from(anim.fps.max(0.0));
+    let first = f64::from(anim.first_frame);
+    let period = mover_clip_frames(anim, looping);
+    let offset = if looping {
+        if period > 0.0 {
+            frames.rem_euclid(period)
+        } else {
+            0.0
+        }
+    } else {
+        frames.min(period)
+    };
+    (first + offset) as f32
 }
 
 #[cfg(test)]
@@ -705,6 +767,51 @@ mod tests {
             "Loop wraps instead of holding, got {:?}",
             wrapped.translation
         );
+    }
+
+    /// T07-060: a looping clip's pass is one frame longer than a one-shot play of it, and the
+    /// frame position wraps modulo `last - first + 1`.
+    #[test]
+    fn a_looping_clip_runs_one_frame_longer_than_a_one_shot_play() {
+        let anim = mover_anim(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 2.0],
+            [0.0, 0.0, 0.0, 1.0],
+            2,
+            0.5,
+        );
+        assert_eq!(mover_clip_seconds(&anim, false), 4.0);
+        assert_eq!(mover_clip_seconds(&anim, true), 6.0);
+        assert_eq!(
+            mover_clip_frame(&anim, 5.0, false),
+            2.0,
+            "held at the last frame"
+        );
+        assert_eq!(
+            mover_clip_frame(&anim, 5.0, true),
+            2.5,
+            "between last and wrap"
+        );
+        assert_eq!(mover_clip_frame(&anim, 7.0, true), 0.5, "wrapped");
+        let held = sample_mover_placement(5.0, true, &anim, Transform::IDENTITY);
+        assert_eq!(
+            held.translation,
+            [0.0, 0.0, 2.0],
+            "the last key holds until the wrap"
+        );
+    }
+
+    #[test]
+    fn start_makes_the_clip_current() {
+        let mut m = MoverRuntime::new();
+        assert_eq!(m.clip, None, "none after boot");
+        m.start(Some(2), 4.0, true);
+        assert_eq!(m.clip, Some(2));
+        assert!(m.looping);
+        assert_eq!(m.state, MoverState::Moving);
+        m.start(None, 1.0, false);
+        assert_eq!(m.clip, None);
+        assert!(!m.looping);
     }
 
     #[test]

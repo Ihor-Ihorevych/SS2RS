@@ -604,3 +604,145 @@ fn particle_effect_entities_name_their_file_and_stretch() {
         }
     );
 }
+
+// ---- which clip a mover plays (T07-060) -------------------------------------------------------
+
+/// A mover clip named `name` moving the `AnimatedMover` bone from the origin to `to` over
+/// `frames` frames at `fps`.
+fn mover_clip(name: &str, to: [f32; 3], frames: i32, fps: f32) -> ss2_format_ans::Animation {
+    use ss2_format_ans::{Animation, Key, RotationTrack, TranslationTrack};
+    Animation {
+        name: name.into(),
+        first_frame: 0,
+        last_frame: frames,
+        seconds_per_frame: 1.0 / fps,
+        fps,
+        translations: vec![TranslationTrack {
+            target: "AnimatedMover".into(),
+            target_id: 1,
+            inverse_bone_length: 0.0,
+            keys: vec![
+                ss2_format_ans::Key {
+                    frame: 0,
+                    value: [0.0; 3],
+                },
+                Key {
+                    frame: frames,
+                    value: to,
+                },
+            ],
+        }],
+        rotations: vec![RotationTrack {
+            target: "AnimatedMover".into(),
+            target_id: 1,
+            keys: vec![Key {
+                frame: 0,
+                value: [0.0, 0.0, 0.0, 1.0],
+            }],
+        }],
+        scalars: Vec::new(),
+        events: Vec::new(),
+    }
+}
+
+fn str_arg(s: &str) -> MacroValue {
+    MacroValue::Str(s.into())
+}
+
+fn action_with(var: &str, name: &str, clip: &str) -> MacroStatement {
+    MacroStatement::Action {
+        object: ObjExpr::Var(var.into()),
+        name: name.into(),
+        args: vec![ss2_sim::wld_macro::MacroVariant::Str(clip.into())],
+        is_async: false,
+    }
+}
+
+/// A mover with a `Down` and an `Up` clip, both 1 s at 30 fps.
+fn two_clip_mover() -> (GameplayWorld, EntityId) {
+    let (mut world, ids) = spawn(&[mover(1)]);
+    world.set_mover_clips(
+        ids[0],
+        vec![
+            mover_clip("Down", [0.0, -4.0, 0.0], 30, 30.0),
+            mover_clip("Up", [0.0, 4.0, 0.0], 30, 30.0),
+        ],
+    );
+    (world, ids[0])
+}
+
+#[test]
+fn play_anim_plays_the_clip_the_script_names() {
+    let (mut world, m) = two_clip_mover();
+    act(&mut world, m, "PlayAnim", &[str_arg("Up")]);
+    assert_eq!(world.mover_clip(m).map(|a| a.name.as_str()), Some("Up"));
+    world.think_mechanisms(0.5);
+    let y = world.mover_position(m).unwrap().y;
+    assert!((y - 2.0).abs() < 1e-3, "half way up, got {y}");
+    // The second clip, not the set's first: down from the start of `Down`.
+    act(&mut world, m, "PlayAnim", &[str_arg("down")]);
+    assert_eq!(world.mover_clip(m).map(|a| a.name.as_str()), Some("Down"));
+    world.think_mechanisms(2.0);
+    let y = world.mover_position(m).unwrap().y;
+    assert!((y + 4.0).abs() < 1e-3, "held at the bottom, got {y}");
+}
+
+/// No id: the mover's `ep_idAnimation` (`AnimatedMover`, which names no clip) — nothing plays,
+/// the mover stays at its default placement, and `PlayAnimWait` of a missing clip waits 0 s.
+#[test]
+fn an_id_the_mover_does_not_have_plays_nothing() {
+    let (mut world, m) = two_clip_mover();
+    let start = world.mover_position(m).unwrap();
+    act(&mut world, m, "PlayAnimLoop", &[]);
+    assert!(world.mover_clip(m).is_none());
+    world.think_mechanisms(0.5);
+    assert_eq!(world.mover_position(m).unwrap(), start);
+    run_script(
+        &mut world,
+        m,
+        vec![action_with("m", "PlayAnimWait", "Sideways"), done()],
+    );
+    ticks(&mut world, 3);
+    assert_eq!(done_count(&world), 1, "a missing clip's wait is 0");
+}
+
+/// `PlayAnimWait(id)` waits `(last - first + 1) / fps` of the clip it names: `Up` here is
+/// 0..30 at 30 fps, 31/30 s, while the set's first clip is 0..300.
+#[test]
+fn play_anim_wait_waits_for_the_named_clip() {
+    let (mut world, ids) = spawn(&[mover(1)]);
+    let m = ids[0];
+    world.set_mover_clips(
+        m,
+        vec![
+            mover_clip("Long", [0.0, -4.0, 0.0], 300, 30.0),
+            mover_clip("Up", [0.0, 4.0, 0.0], 30, 30.0),
+        ],
+    );
+    run_script(
+        &mut world,
+        m,
+        vec![action_with("m", "PlayAnimWait", "Up"), done()],
+    );
+    ticks(&mut world, 60);
+    assert_eq!(done_count(&world), 0, "still waiting 1 s in");
+    ticks(&mut world, 6);
+    assert_eq!(done_count(&world), 1, "resumed after 31/30 s");
+}
+
+/// `OnTrigger` restarts the current clip, which after boot is none.
+#[test]
+fn a_trigger_restarts_the_current_clip_and_none_after_boot() {
+    let (mut world, m) = two_clip_mover();
+    let start = world.mover_position(m).unwrap();
+    world.mover_on_trigger(m);
+    world.think_mechanisms(0.5);
+    assert_eq!(world.mover_position(m).unwrap(), start, "no clip yet");
+    act(&mut world, m, "PlayAnim", &[str_arg("Up")]);
+    world.think_mechanisms(2.0);
+    act(&mut world, m, "Stop", &[]);
+    world.mover_on_trigger(m);
+    world.think_mechanisms(0.25);
+    let y = world.mover_position(m).unwrap().y;
+    assert!((y - 1.0).abs() < 1e-3, "`Up` again from its start, got {y}");
+}
