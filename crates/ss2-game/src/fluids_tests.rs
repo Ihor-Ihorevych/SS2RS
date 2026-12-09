@@ -156,3 +156,44 @@ fn a_step_in_water_splashes_up_to_sixty_percent_in_and_is_silent_deeper() {
     assert_eq!(step_in(at(WADE_UP_TO)), StepIn::Splash(3.0));
     assert_eq!(step_in(at(0.9)), StepIn::Silent);
 }
+
+#[test]
+fn a_prop_splashes_when_it_goes_in_and_again_only_after_a_quarter_second_out() {
+    // Never in water: a long time since.
+    let mut idle = 10.0;
+    assert!(!splash_due(&mut idle, false, 0.1));
+    // The first touch splashes, the ones that follow every tick do not.
+    assert!(splash_due(&mut idle, true, 0.1));
+    for _ in 0..30 {
+        assert!(!splash_due(&mut idle, true, 0.1));
+    }
+    // Out for 0.2 s and back: the same entry.
+    for _ in 0..4 {
+        assert!(!splash_due(&mut idle, false, 0.05));
+    }
+    assert!(!splash_due(&mut idle, true, 0.05));
+    // Out for half a second: a new one.
+    for _ in 0..10 {
+        assert!(!splash_due(&mut idle, false, 0.05));
+    }
+    assert!(splash_due(&mut idle, true, 0.05));
+}
+
+#[test]
+fn a_splash_grows_with_the_prop() {
+    assert_eq!(splash_stretch(0.0), 1.0);
+    assert!((splash_stretch(2.0) - 1.1).abs() < 1e-6);
+    assert!(splash_stretch(4.0) > splash_stretch(2.0));
+}
+
+#[test]
+fn water_lifts_what_is_lighter_than_it() {
+    // A body of the density of water, half under, is held up by half its weight.
+    assert!((lift_in(1000.0, 0.5, 1000.0) - 0.5).abs() < 1e-6);
+    // Wood (500) all under is lifted twice its weight; stone (2500) two fifths.
+    assert!((lift_in(1000.0, 1.0, 500.0) - 2.0).abs() < 1e-6);
+    assert!((lift_in(1000.0, 1.0, 2500.0) - 0.4).abs() < 1e-6);
+    // Dry, or of no known density: nothing.
+    assert_eq!(lift_in(1000.0, 0.0, 500.0), 0.0);
+    assert_eq!(lift_in(1000.0, 1.0, 0.0), 0.0);
+}

@@ -1714,9 +1714,13 @@ impl App {
                     playing.debris_clock = playing.animation_time;
                     let gravity = playing.session.scene().gravity;
                     let world = playing.session.collision_world();
-                    let pieces = playing
-                        .debris
-                        .draw(renderer, vfs, world, gravity, dt.min(0.1));
+                    // T07-064: the pieces float or sink in the level's water.
+                    let gameplay = playing.session.gameplay();
+                    let water = |feet, height| gameplay.fluid_at(feet, height);
+                    let pieces =
+                        playing
+                            .debris
+                            .draw(renderer, vfs, world, &water, gravity, dt.min(0.1));
                     bodies.batches.extend(pieces);
                 }
                 let bodies_gone = playing.bodies_sent && bodies.batches.is_empty();

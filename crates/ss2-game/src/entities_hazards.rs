@@ -242,10 +242,10 @@ impl GameplayWorld {
         if self.fluids.is_empty() {
             return None;
         }
-        fluids::deepest(
+        fluids::column_over(
             self.fluids()
-                .filter_map(|(_, fluid, placement)| fluid.column_at(placement, feet)),
-            feet.y,
+                .map(|(_, fluid, placement)| (fluid, placement)),
+            feet,
             height,
         )
     }

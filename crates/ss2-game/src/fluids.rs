@@ -26,6 +26,14 @@
 //! bubbles are the water's particles (`crate::combat_fx::CombatFx`); a puppet's steps splash the same way
 //! ([`step_in`], T07-065), and a flamer's flame goes out on touching a fluid (`crate::play`).
 //!
+//! **Props in water** (T07-064, from the decompiled original, medium). A prop that touches a fluid
+//! throws up its splash effect (`en_pfxSplash`, `propsplash.pfx` for all 1,726 placed props):
+//! once, then again only after a quarter of a second without touching ([`splash_due`]), at the
+//! height of the surface over the prop's box ([`PropSplash`]), as big as the prop ([`splash_stretch`]).
+//! A prop that is free to move floats or sinks with the physics: this engine lifts it by
+//! Archimedes' rule ([`lift_in`]) and slows it by a drag of its own ([`WATER_DRAG`], a stand-in:
+//! the solver's fluid force was not read).
+//!
 //! Sim-safe: deterministic, no clock, no hash maps.
 
 use ss2_core::math::{Mat4, Vec3};
@@ -52,6 +60,73 @@ pub const WADE_UP_TO: f32 = 0.6;
 pub const WADE_FROM: f32 = 0.01;
 /// A jump out of the water cries out when the wish was at least this much up.
 pub const LOUD_SWIM_JUMP: f32 = 0.75;
+
+/// A prop that touched water splashes again only after this long without touching it, seconds.
+pub const SPLASH_GAP: f32 = 0.25;
+/// A prop's splash is this much bigger than its effect's own per metre of the diagonal of its
+/// hulls' box (the original's effect size is `1 + 0.1 * (diagonal / 2)`).
+const SPLASH_PER_METRE: f32 = 0.05;
+/// The drag of water on a free body, per second (**stand-in**: the solver's was not read).
+pub const WATER_DRAG: f32 = 4.0;
+/// The drag coefficient of a free body that goes through water fast ([`quadratic_drag`], **stand-in**).
+const WATER_DRAG_COEFFICIENT: f32 = 1.0;
+
+/// What one prop's splash looks like (T07-064).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PropSplash {
+    /// Over the middle of the prop's box, at the height of the surface: the bottom of the box plus its height times
+    /// the fraction under.
+    pub point: Vec3,
+    /// How much bigger than the effect's own size ([`splash_stretch`]).
+    pub stretch: f32,
+    /// How much of the prop is under, 0 to 1 (the original adds it to the effect's power, which the
+    /// particle system here does not read: **stand-in**).
+    pub ratio: f32,
+}
+
+/// The effect size of a prop whose hulls' box has the diagonal `diagonal` metres.
+#[must_use]
+pub fn splash_stretch(diagonal: f32) -> f32 {
+    1.0 + diagonal.max(0.0) * SPLASH_PER_METRE
+}
+
+/// One tick of a prop's contact with water: `idle` is the seconds since it last touched any
+/// (it is kept up to date here); whether a splash is due now. A prop splashes the first time it
+/// touches and again after [`SPLASH_GAP`] seconds out of the water.
+pub fn splash_due(idle: &mut f32, touching: bool, dt: f32) -> bool {
+    if touching {
+        let due = *idle > SPLASH_GAP;
+        *idle = 0.0;
+        due
+    } else {
+        *idle = (*idle + dt.max(0.0)).min(1.0e6);
+        false
+    }
+}
+
+/// How hard water lifts a body, as a multiple of its weight: the fluid's density over the body's,
+/// times the fraction `ratio` of the body under (a body of no known density is not lifted).
+#[must_use]
+pub fn lift_in(fluid_density: f32, ratio: f32, body_density: f32) -> f32 {
+    if body_density > 0.0 && body_density.is_finite() && fluid_density > 0.0 && ratio > 0.0 {
+        fluid_density * ratio.min(1.0) / body_density
+    } else {
+        0.0
+    }
+}
+
+/// How hard a body of `body_density` and `length` metres across, `ratio` of it under water of `fluid_density`, is
+/// slowed per metre of its speed: half the fluid's weight over the body's, per metre of the body
+/// (**stand-in**: a stone thrown into a pond stops in the first handful of centimetres, a light box much
+/// sooner than a heavy one).
+#[must_use]
+pub fn quadratic_drag(fluid_density: f32, ratio: f32, body_density: f32, length: f32) -> f32 {
+    if body_density > 0.0 && body_density.is_finite() && length > 0.0 && ratio > 0.0 {
+        0.5 * WATER_DRAG_COEFFICIENT * fluid_density * ratio.min(1.0) / (body_density * length)
+    } else {
+        0.0
+    }
+}
 
 /// How a body stands in water (T07-065): the height of the surface and the fraction of the body under it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -128,6 +203,23 @@ pub fn deepest(
         .into_iter()
         .filter(|c| c.surface > feet && c.bottom < feet + height)
         .max_by(|a, b| a.surface.total_cmp(&b.surface))
+}
+
+/// The fluid over `feet` among `boxes` (each with its entity's placement) that a body `height` tall standing there is in
+/// ([`deepest`]).
+#[must_use]
+pub fn column_over<'a>(
+    boxes: impl IntoIterator<Item = (&'a Fluid, Mat4)>,
+    feet: Vec3,
+    height: f32,
+) -> Option<FluidColumn> {
+    deepest(
+        boxes
+            .into_iter()
+            .filter_map(|(fluid, placement)| fluid.column_at(placement, feet)),
+        feet.y,
+        height,
+    )
 }
 
 /// Which inhale sound a surfacing plays.

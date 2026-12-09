@@ -578,6 +578,27 @@ impl PlacedHull {
         }
     }
 
+    /// The volume of the hull, cubic metres.
+    #[must_use]
+    pub fn volume(&self) -> f32 {
+        use std::f32::consts::PI;
+        match self.kind {
+            HullKind::Sphere { radius } => 4.0 / 3.0 * PI * radius.powi(3),
+            HullKind::Box { half } => 8.0 * half.x * half.y * half.z,
+            HullKind::Capsule {
+                half_length,
+                radius,
+            } => {
+                let straight = 2.0 * (half_length - radius).max(0.0);
+                PI * radius * radius * straight + 4.0 / 3.0 * PI * radius.powi(3)
+            }
+            HullKind::Cylinder {
+                half_length,
+                radius,
+            } => PI * radius * radius * 2.0 * half_length,
+        }
+    }
+
     /// The axis-aligned box around the hull.
     #[must_use]
     pub fn bounds(&self) -> Aabb {
@@ -609,6 +630,12 @@ pub fn bounds_of(hulls: &[PlacedHull]) -> Option<Aabb> {
         .iter()
         .map(PlacedHull::bounds)
         .reduce(|a, b| a.union(&b))
+}
+
+/// The volume of all of `hulls` together (overlaps counted twice), cubic metres.
+#[must_use]
+pub fn volume_of(hulls: &[PlacedHull]) -> f32 {
+    hulls.iter().map(PlacedHull::volume).sum()
 }
 
 #[cfg(test)]
