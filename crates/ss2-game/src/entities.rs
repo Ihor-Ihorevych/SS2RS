@@ -158,7 +158,8 @@ mod doors_glue;
 #[path = "entities_boss.rs"]
 mod boss;
 pub(crate) use boss::ScriptBlow;
-pub use boss::{ScriptState, TOOL_SECONDS, ToolThrow};
+pub(crate) use boss::ThrowDescription;
+pub use boss::{ScriptState, TOOL_SECONDS, ThrownTool, ToolThrow};
 
 #[path = "entities_foes.rs"]
 mod foes_glue;
