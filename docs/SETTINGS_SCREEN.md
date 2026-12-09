@@ -1,6 +1,6 @@
 # The settings screen model
 
-T10-012 asks for the settings screens. What exists is the **model** of one: the tabs, the rows, the pending edits, Apply, Revert, Reset, the "keep these settings?" countdown, and the adapters that fill the rows from the settings the game really has. **Nothing draws it yet** (see "Not covered").
+T10-012 asks for the settings screens. What exists is the **model** of one: the tabs, the rows, the pending edits, Apply, Revert, Reset, the "keep these settings?" countdown, and the adapters that fill the rows from the settings the game really has. Since T04-052 the app **draws it and applies it** ("The screen in the app" below); what is still missing is under "Not covered".
 
 It is two modules, split by the dependency direction of the crates:
 
@@ -31,13 +31,25 @@ All values are **text**, in the spelling the existing option sets already use (`
 | **Video** | `window_mode` (windowed, borderless, exclusive: risky), `resolution` (risky), `vsync`, `fov` (30 to 120 degrees in steps of 5, default 80: the range and default of the `r_fov` console variable), `aspect` (letterbox or expand: `ss2_ui::scale`), `ui_scale` (50 % to 100 %) |
 | **Graphics** | every option of `QualitySettings::options()` (11), with steps 0.25 for `lod_bias`, 0.1 for `view_distance`, 0.05 for `particle_density` and `render_scale`, 50 for `max_decals`; `set_quality_preset(screen, tier)` sets the pending values of all of them and `quality_label_of(screen)` names the preset they equal or `Custom` |
 | **Audio** | `master_volume`, `music_volume`, `sfx_volume`, `voice_volume`, `ui_volume`: one per `ss2_audio_api::Bus` in the order of `Bus::ALL`, 0 to 100 % in steps of 10 %; `AudioSettings::apply(&mut dyn Audio)` and `read(&dyn Audio)` talk to the mixer |
+| **Gameplay** | `difficulty`, `combo_weapons` (the Options row of T09-192), `vertical_weapons_list` (T09-186), `mouse_sensitivity` (25 % to 400 %, default 100 %) and `invert_mouse` (shown as "Invert look", the original's name) |
 | **Accessibility** | every option of `AccessibilitySettings` (10): text size, colour-blind mode, subtitle size and background, the three reductions, hold or toggle for crouch, sprint and aim |
 
 The resolution row lists what the caller gives `build_screen` (use `ss2_platform_api::resolution_list` of the monitor), plus the current resolution if it is missing, smallest first (so "increase" goes to a larger resolution). Its default is 1920x1080 if the list has it, else the largest.
 
 `GameSettings::from_core` and `write_core` map the five values the existing settings file has (`vsync`, `fullscreen` as borderless, master, music and effects volume) to and from the screen's settings; the rest of the screen's settings have no file.
 
-`section_of(row)` and `affected_sections(&changes)` say which part of the game a change touches (video, graphics, audio, accessibility), so the code that applies a change knows what to redo.
+`section_of(row)` and `affected_sections(&changes)` say which part of the game a change touches (video, graphics, audio, gameplay, accessibility), so the code that applies a change knows what to redo. `build_screen_without` builds the screen without some rows (the app leaves out the two it cannot use) and `applied_settings_over(screen, base)` reads it back keeping the left-out rows' values from `base`.
+
+## The screen in the app (T04-052)
+
+`ss2_ui::options_panel::OptionsPanel` draws a `SettingsScreen` with the placeholder theme (title, a tab strip, the rows of the tab with a track for ranges and `<` `>` for what can still move, the buttons Apply, Defaults and Back) and takes the menu's six inputs and the pointer. **Options** on the main and the pause menu open it: the menu asks the app (`MenuCommand::OpenOptions`), the app builds the screen from the settings in force (`ss2-app`'s `options` module, the monitor's resolutions from the window layer) and attaches it (`Menu::set_options_panel`); every applied change comes back as `MenuCommand::OptionsApplied` and the app reads the screen's applied values.
+
+- **What applies when.** Like the original's audio screen ("the audio options apply at once, there is no Apply step") an ordinary row applies as it is edited; like its video screen the display mode and the resolution (the risky rows) wait for **Apply**, then the 15-second "Keep these settings?" question runs: Enter keeps, Esc or the end of the time puts the old values back (`Menu::tick` is called every frame). **Defaults** resets every row and applies it the same way. **Back** leaves; edits still waiting are dropped.
+- **Focus.** Up and down walk the tab strip, the rows and the buttons (wrapping); left and right change the tab, the value or the button. Mouse: hover focuses, a click on the left of a row's value lowers it, on the right raises it, on the label flips or steps it, on a tab or button does that.
+- **What each tab does in the running game.** Video: vsync (renderer), display mode and resolution (window layer, `PlatformWindow::set_display`, which now also sizes a windowed window), field of view (the main camera: `ss2_game::player_view::main_view_fov_y_for`). Graphics: the whole `QualitySettings` goes to the app; the renderer reads only `render_scale` and `dynamic_resolution` from it today (T04-053), so only those two show on screen. Audio: all five buses (voice and interface through `AppAudio::set_extra_volumes`). Gameplay: the difficulty reaches the `PlaySession` when a level starts and at once while one runs (the session recomputes its spawn counts and the damage it takes; enemies already placed keep their health), combo weapons and the weapons list as before, the mouse sensitivity and invert scale the look before the session reads it. Accessibility: saved and read back, **nothing in the app reads it yet** (T10-010b).
+- **Not shown:** the two Video rows the app cannot use ("UI on wide screens" and "UI size": every screen is laid out on the fixed 16:9 canvas until T10-017b adopts `ScreenMetrics`); their values stay as the options file has them.
+- **Drawing allocates:** this one screen builds some owned text per frame (values, tab marks); the other menu screens still allocate nothing (`docs/UI_BUDGET.md`).
+- **Where the files are:** `settings.toml` and `options.toml` in the same folder (`PlatformPaths::settings_file`'s folder). A player who has never chosen a quality gets the tier the adapter suggests (T04-020b); a saved choice is kept.
 
 ## How it was tested
 
@@ -53,11 +65,10 @@ The resolution row lists what the caller gives `build_screen` (use `ss2_platform
 
 ## Not covered (follow-up T10-012b)
 
-- **Nothing draws the screen** and nothing in `ss2-app` creates one: no layout, no mouse, touch or gamepad hookup (it should use `ss2_ui::focus`, T10-005b, for pointer and a slider that takes left and right), no sliders, no scrolling for a long tab (Graphics has 11 rows), no "Preset" selector. Labels are English literals; localization is T10-011.
-- **Nothing applies the result.** No code re-creates the window for a new mode or resolution, sets vsync, gives the camera the field of view, hands `QualitySettings` to the renderer, or sets the `r_fov` console variable; the screen returns the list of what changed and the settings to apply, and that is all.
-- **No persistence except what already exists.** Only `vsync`, fullscreen and three volumes are in the settings file (`ss2_core::settings`); quality, field of view, aspect, UI scale, the voice and interface volumes and the accessibility options are lost at exit. `from_core` and `write_core` exist but nothing calls them.
-- **No monitor list from the window system**: the resolution list is whatever the caller passes. `ss2_platform_api::resolution_list` can compute it from a `MonitorInfo`, but nothing in the app gathers monitors for the screen, and the refresh rate and the monitor itself are not rows.
-- **No controls tab (T03-005 rebinding), no gameplay tab and no network tab**: the task title names them; they are not done. Controls need the binding model of T03-005 and a "press a key" capture state; gameplay and network have no settings yet to list.
+- **The screen is a placeholder skin.** No scrolling (the 11 rows of Graphics fit the 1080-unit canvas, a longer tab would not), no "Preset" selector (`set_quality_preset` and `quality_label_of` exist, nothing shows them), no slider drag, no `ss2_ui::focus` hookup (T10-005b), labels are English literals (T10-011), not the original's layout (hub with Video, Audio, Game and Network screens). The golden images of the screens are of the **built-in** options rows (no panel attached); the tabbed screen has none yet (T10-015b).
+- **Not put to work:** the accessibility options, the UI aspect and size (rows hidden), the refresh rate and the monitor (not rows). Exclusive fullscreen asks the window layer for the closest video mode of the chosen resolution, falling back to borderless when the monitor lists none; it was not tried on a real display here.
+- **No controls tab (T03-005 rebinding), no network tab**: the title names them; they are not done. The rest of the session options (`crate::rules::GameRules`: lives, sprinting, ...) have no row.
 - **Choice words are shown capitalised, not translated or prettified**: `anti_aliasing` reads `Msaa2`, not `MSAA 2x`.
-- **The 15-second countdown is a guess**, and is not tested against a real display change (no device was involved).
-- **No "apply on close" or "unsaved changes?" flow**: `Nav::Back` is reported and the screen decides.
+- **The 15-second countdown is a guess.**
+- **No "unsaved changes?" flow**: Back drops what is waiting.
+- **The settings module still lives in `ss2-game`** (the model and the panel are in `ss2-ui`).

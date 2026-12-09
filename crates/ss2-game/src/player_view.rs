@@ -321,12 +321,23 @@ pub fn charge_recoil_offset(t: f32, charging: bool, params: &ChargeRecoilParams)
 /// summary point 5: "widened ..., limited to 45 to 135 degrees"). A non-finite or non-positive
 /// `aspect` is treated as 4:3.
 pub fn main_view_fov_y(aspect: f32) -> f32 {
+    main_view_fov_y_for(MAIN_FOV_X_AT_4_3_DEG, aspect)
+}
+
+/// [`main_view_fov_y`] for a field of view the player chose: `fov_x_at_4_3_deg` is the horizontal field of view at 4:3 in degrees (the settings screen's
+/// "Field of view", default [`MAIN_FOV_X_AT_4_3_DEG`]); a value that is not finite or outside 1 to 179 degrees is replaced by the default.
+pub fn main_view_fov_y_for(fov_x_at_4_3_deg: f32, aspect: f32) -> f32 {
     let aspect = if aspect.is_finite() && aspect > 0.0 {
         aspect
     } else {
         4.0 / 3.0
     };
-    let fov_x_4_3 = MAIN_FOV_X_AT_4_3_DEG.to_radians();
+    let chosen = if fov_x_at_4_3_deg.is_finite() && (1.0..180.0).contains(&fov_x_at_4_3_deg) {
+        fov_x_at_4_3_deg
+    } else {
+        MAIN_FOV_X_AT_4_3_DEG
+    };
+    let fov_x_4_3 = chosen.to_radians();
     // The vertical FOV this horizontal-at-4:3 value implies, held constant across aspect ratios
     // (`docs/re/weapon-view.md`'s own widening formula, `2 atan(aspect × 0.75 × tan(fov / 2))`,
     // read backwards from aspect = 4:3 to find the vertical FOV it is built to preserve).
@@ -374,6 +385,26 @@ mod tests {
             view.update(input, substep);
         }
         panic!("condition not reached within {max_steps} substeps");
+    }
+
+    #[test]
+    fn a_chosen_field_of_view_scales_the_main_one_and_the_default_changes_nothing() {
+        for aspect in [4.0 / 3.0, 16.0 / 9.0, 21.0 / 9.0] {
+            assert_eq!(
+                main_view_fov_y_for(MAIN_FOV_X_AT_4_3_DEG, aspect),
+                main_view_fov_y(aspect)
+            );
+            assert!(main_view_fov_y_for(100.0, aspect) > main_view_fov_y(aspect));
+            assert!(main_view_fov_y_for(60.0, aspect) < main_view_fov_y(aspect));
+        }
+        // at 4:3 the horizontal field is the chosen one
+        let fov_y = main_view_fov_y_for(100.0, 4.0 / 3.0);
+        let fov_x = 2.0 * ((fov_y * 0.5).tan() * (4.0 / 3.0)).atan();
+        assert!((fov_x.to_degrees() - 100.0).abs() < 1e-2);
+        // nonsense falls back to the default
+        for bad in [f32::NAN, 0.0, -5.0, 180.0, f32::INFINITY] {
+            assert_eq!(main_view_fov_y_for(bad, 1.5), main_view_fov_y(1.5));
+        }
     }
 
     #[test]

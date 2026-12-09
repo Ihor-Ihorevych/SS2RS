@@ -14,3 +14,9 @@ pub const TEXT: Color = Color([1.0, 1.0, 1.0, 1.0]);
 pub const TRACK: Color = Color([0.05, 0.05, 0.06, 1.0]);
 /// Slider filled part.
 pub const TRACK_FILL: Color = Color([0.95, 0.95, 0.95, 1.0]);
+/// The tab that is showing while the focus is elsewhere.
+pub const SELECTED: Color = Color([0.32, 0.33, 0.40, 1.0]);
+/// A value that waits for Apply.
+pub const PENDING: Color = Color([1.0, 0.85, 0.35, 1.0]);
+/// A dimming layer over a screen with a question on it.
+pub const SHADE: Color = Color([0.0, 0.0, 0.0, 0.7]);

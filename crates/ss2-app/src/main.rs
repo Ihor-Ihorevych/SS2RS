@@ -32,6 +32,7 @@ mod minigun_sound;
 mod model_sounds;
 mod mover_render;
 mod muzzle;
+mod options;
 mod particles_view;
 mod play;
 mod play_input;
