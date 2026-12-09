@@ -237,6 +237,8 @@ fn neanderthal(world: &mut GameplayWorld, id: EntityId) {
         },
     ]
     .into();
+    // An enemy: the player's hits reach it (T09-227).
+    p.alignment = crate::entities::Alignment::Evil;
     p.tools.loadout = Some(Arc::new(Loadout {
         mounted: vec![shield, club],
         shields: vec![Shield {
