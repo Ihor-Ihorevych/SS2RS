@@ -60,6 +60,7 @@ fn blast(kind: BlastKind, id: &str, seconds: f32) -> BlastEvent {
         kind,
         id: id.into(),
         seconds,
+        period: 0.0,
         places: Vec::new(),
     }
 }

@@ -184,6 +184,9 @@ pub enum CombatFx {
         /// Which way it looks.
         rotation: Quat,
     },
+    /// A character's tool flew off as a piece of debris (T09-215: the neanderthal's shield when
+    /// it broke, what a dead character held).
+    ToolFlew(crate::puppet_tools::FlungTool),
     /// A flame took hold of a puppet at `point`.
     Ignite {
         /// The puppet.

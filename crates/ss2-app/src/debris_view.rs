@@ -1,5 +1,6 @@
 //! Drawing the pieces of broken models (T09-160): [`ss2_game::debris`] fed with the breaks of the
-//! frame and drawn as extra static batches with the projectiles' bodies.
+//! frame and drawn as extra static batches with the projectiles' bodies. The tools that fly off
+//! the characters (T09-215: the neanderthal's shield, a body's club) are such pieces too.
 
 use std::collections::BTreeMap;
 
@@ -25,9 +26,22 @@ pub(crate) struct DebrisView {
 }
 
 impl DebrisView {
-    /// Throw the pieces of every model that broke among `events`.
+    /// Throw the pieces of every model that broke among `events`, and the tools that flew off
+    /// the characters (T09-215).
     pub(crate) fn take(&mut self, events: &[CombatFx], vfs: &dyn Vfs) {
         for event in events {
+            if let CombatFx::ToolFlew(tool) = event {
+                self.debris.fling(
+                    &tool.model,
+                    tool.position,
+                    tool.rotation,
+                    tool.stretch,
+                    tool.velocity,
+                    tool.spin,
+                    tool.life,
+                );
+                continue;
+            }
             let CombatFx::Broke(at) = event else {
                 continue;
             };

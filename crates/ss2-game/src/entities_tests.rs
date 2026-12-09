@@ -5657,6 +5657,7 @@ fn a_puppet_made_later_is_equipped_from_the_resolution_cache() {
             body: None,
             solids: Default::default(),
             mass: None,
+            loadout: None,
         },
     );
     let mut copy = world.build_puppet_runtime(id);

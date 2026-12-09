@@ -97,6 +97,17 @@ pub enum BlastKind {
     Shoot,
     /// Not a blast: a `CSamMacroEvent`, an event the scripts are given (its name is the `id`).
     Macro,
+    /// Not a blast (T09-215, `docs/re/puppet-tools.md` section 4): a drawn tool starts to grow
+    /// (`CDrawToolAnimEvent`, over its [`BlastEvent::period`]).
+    DrawTool,
+    /// A tool put away starts to shrink (`CStoreToolAnimEvent`, over its period).
+    StoreTool,
+    /// A picked object starts to fly into the hand (`CAttachToolAnimEvent`, over its period).
+    AttachTool,
+    /// A thrown tool leaves the hand (`CDetachToolAnimEvent`).
+    DetachTool,
+    /// A dying character's tools fly off (`CThrowDeathToolsAnimEvent`).
+    DeathTools,
 }
 
 /// One attack event of a clip.
@@ -109,6 +120,8 @@ pub struct BlastEvent {
     pub id: String,
     /// Seconds from the start of the clip at playing speed 1 (`(frame - first frame) / fps`).
     pub seconds: f32,
+    /// The seconds a tool event lasts (the drawing, storing or picking period); 0 for the others.
+    pub period: f32,
     /// Where every attachment of the model is, in the model's space, with the clip posed at this
     /// event's frame (T09-113, [`crate::model_attach`]): by attachment name. Empty for a model
     /// with no attachments or one whose clips were not posed.
@@ -214,9 +227,12 @@ fn set_lengths(set: &AnimSet, rig: &AttachmentRig, names: &[String]) -> Vec<Clip
         .collect()
 }
 
-/// The `Melee blast` and `Shoot blast` events of an animation, by time. An event flagged "only
-/// when the animation wraps" (`AnimEventFlags` bit 1, `docs/re/helper-classes-events.md` section
-/// 1) never fires in a clip that plays once, which is how both attacks play it, so it is left out.
+/// The `Melee blast` and `Shoot blast` events of an animation, by time, with its macro events
+/// and its tool events (T09-215). An event flagged "only when the animation wraps"
+/// (`AnimEventFlags` bit 1, `docs/re/helper-classes-events.md` section 1) never fires in a clip
+/// that plays once, which is how both attacks play it, so it is left out; so is a tool event
+/// flagged for the other way of playing (bit 4: the store events of a draw clip, which fire only
+/// when it plays backwards), every clip here playing forwards.
 fn blast_events(
     a: &ss2_format_ans::Animation,
     rig: &AttachmentRig,
@@ -235,12 +251,33 @@ fn blast_events(
                     (BlastKind::Shoot, "pfae_idBlast")
                 }
                 "CSamMacroEvent" => (BlastKind::Macro, "sme_idEvent"),
+                "CDrawToolAnimEvent" => (BlastKind::DrawTool, "dtae_fDrawingPeriod"),
+                "CStoreToolAnimEvent" => (BlastKind::StoreTool, "stae_fStoringPeriod"),
+                "CAttachToolAnimEvent" => (BlastKind::AttachTool, "atae_fLerpPeriod"),
+                "CDetachToolAnimEvent" => (BlastKind::DetachTool, ""),
+                "CThrowDeathToolsAnimEvent" => (BlastKind::DeathTools, ""),
                 _ => return None,
+            };
+            let tool = !matches!(kind, BlastKind::Melee | BlastKind::Shoot | BlastKind::Macro);
+            if tool && e.flags & 4 != 0 {
+                return None;
+            }
+            let (id, period) = if tool {
+                // The class's default period when the file stores none (0.5 s).
+                let period = match e.param(member) {
+                    Some(ss2_format_ans::EventValue::Float(f)) if f.is_finite() => *f,
+                    _ if member.is_empty() => 0.0,
+                    _ => 0.5,
+                };
+                (String::new(), period)
+            } else {
+                (e.name_param(member)?.to_string(), 0.0)
             };
             Some(BlastEvent {
                 kind,
-                id: e.name_param(member)?.to_string(),
+                id,
                 seconds: ((e.frame - a.first_frame as f32) * a.seconds_per_frame).max(0.0),
+                period,
                 places: names
                     .iter()
                     .filter_map(|n| Some((n.clone(), rig.place_at(n, a, e.frame)?)))

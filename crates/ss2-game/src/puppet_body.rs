@@ -312,6 +312,30 @@ impl PuppetRuntime {
         out
     }
 
+    /// The mechanism part ([`crate::hull::part_id`]) whose hulls a hit at `point` met (T09-215:
+    /// a shield covers a part, `docs/re/puppet-tools.md` section 6): the part with a volume of
+    /// [`Self::hit_volumes`] nearest the point, when the point is on or inside it (within
+    /// [`PART_REACH`]); `None` for a point off the body (an explosion's centre, a blow) or a
+    /// puppet whose model gave no hulls.
+    #[must_use]
+    pub fn part_at(&self, point: Vec3) -> Option<u64> {
+        let (_, rotation, _) = self.model_transform.to_scale_rotation_translation();
+        let stretch = self.puppet_stretch();
+        let mut best: Option<(f32, u64)> = None;
+        let mut shapes = Vec::new();
+        for solid in self.solids.iter() {
+            shapes.clear();
+            shapes_of(solid, self.position, rotation, stretch, &mut shapes);
+            for (centre, shape) in &shapes {
+                let d = distance_outside(*centre, shape, point);
+                if best.is_none_or(|(b, _)| d < b) {
+                    best = Some((d, solid.part));
+                }
+            }
+        }
+        best.filter(|(d, _)| *d <= PART_REACH).map(|(_, part)| part)
+    }
+
     /// The upright volume of the [`hull`](Self::hull) (already at its stretch): a capsule; a
     /// body wider than it is tall (a lizard) is a box of its own height, so that nothing above or
     /// below it is hit.
@@ -437,6 +461,27 @@ fn shapes_of(
                 }
             }
         }
+    }
+}
+
+/// How far off a volume a hit may be and still count as on its part, metres ([`PuppetRuntime::part_at`]).
+pub const PART_REACH: f32 = 0.1;
+
+/// How far `point` is outside `shape` at `centre` (0 inside); infinite for the turned shapes
+/// [`shapes_of`] never makes.
+fn distance_outside(centre: Vec3, shape: &Shape, point: Vec3) -> f32 {
+    let d = point - centre;
+    match *shape {
+        Shape::Sphere { radius } => (d.length() - radius).max(0.0),
+        Shape::Capsule {
+            half_height,
+            radius,
+        } => {
+            let along = Vec3::new(d.x, d.y.clamp(-half_height, half_height), d.z);
+            ((d - Vec3::Y * along.y).length() - radius).max(0.0)
+        }
+        Shape::Box { half_extents } => (d.abs() - half_extents).max(Vec3::ZERO).length(),
+        _ => f32::INFINITY,
     }
 }
 

@@ -1394,10 +1394,10 @@ impl PlaySession {
     /// balistas): an arc when the projectile falls, else a straight shot, from the thrower's
     /// eyes to the target's aim point.
     fn launch_tool_throw(&mut self, throw: crate::entities::ToolThrow) {
-        let mut class = match throw.what {
-            crate::entities::ThrownTool::Projectile(class) => class,
+        let mut class = match &throw.what {
+            crate::entities::ThrownTool::Projectile(class) => *class,
             crate::entities::ThrownTool::Item { class, model } => {
-                self.throw_item_tool(throw.from, throw.target, throw.description, &class, model);
+                self.throw_item_tool(&throw, class, model.clone());
                 return;
             }
         };
@@ -1408,7 +1408,10 @@ impl PlaySession {
         let Some(from) = self.gameplay.puppet(throw.from) else {
             return;
         };
-        let origin = from.eye_point(self.ai_profile.eye_height);
+        // T09-215: from the hand, where the throw clip had it.
+        let origin = throw
+            .origin
+            .unwrap_or_else(|| from.eye_point(self.ai_profile.eye_height));
         let owner = from.target_id();
         let gravity = self.scene.gravity.length();
         let offset = to - origin;
@@ -1449,21 +1452,23 @@ impl PlaySession {
 
     /// A character throws a tool that becomes an item (T09-213: the Simbas of `1_2` throw shells,
     /// health and the double shotgun to the player): the item is made at the thrower's hand and
-    /// flies to the target on the arc the throw description gives (`crate::entities::GameplayWorld::throw_item`).
-    /// **Stand-in**: the hand is [`THROWING_HAND_DROP`] below the thrower's eyes, not the
-    /// tool's attachment.
+    /// flies to the target on the arc of the thrower's own throw description (T09-215,
+    /// `crate::entities::GameplayWorld::throw_item`). It leaves from the tool's attachment as
+    /// the throw clip has it at its detach event (T09-215); **stand-in** without one: the hand
+    /// is [`THROWING_HAND_DROP`] below the thrower's eyes.
     fn throw_item_tool(
         &mut self,
-        from: ss2_sim::EntityId,
-        target: ss2_sim::EntityId,
-        description: Option<String>,
+        throw: &crate::entities::ToolThrow,
         class: &str,
         model: Option<String>,
     ) {
+        let (from, target) = (throw.from, throw.target);
         let Some(thrower) = self.gameplay.puppet(from) else {
             return;
         };
-        let origin = thrower.eye_point(self.ai_profile.eye_height) - Vec3::Y * THROWING_HAND_DROP;
+        let origin = throw.origin.unwrap_or_else(|| {
+            thrower.eye_point(self.ai_profile.eye_height) - Vec3::Y * THROWING_HAND_DROP
+        });
         // The target's motion is not led: every item throw of the data leads nothing.
         let aim = match self.gameplay.puppet(target) {
             Some(p) => p.shoot_target(),
@@ -1472,7 +1477,9 @@ impl PlaySession {
                 None => return,
             },
         };
-        let velocity = crate::entities::ThrowDescription::named(description.as_deref())
+        let velocity = self
+            .gameplay
+            .throw_description(from, throw.description.as_deref())
             .launch_velocity(origin, aim, Vec3::ZERO, self.scene.gravity.length());
         if self
             .gameplay
@@ -2306,6 +2313,10 @@ impl PlaySession {
         }
         for broke in self.gameplay.take_model_breaks() {
             self.fx.push(CombatFx::Broke(broke));
+        }
+        // T09-215: the tools that flew off the characters.
+        for flung in self.gameplay.take_flung_tools() {
+            self.fx.push(CombatFx::ToolFlew(flung));
         }
         self.fx.take()
     }

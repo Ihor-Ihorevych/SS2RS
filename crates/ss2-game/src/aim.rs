@@ -64,7 +64,7 @@ pub struct AimGraph {
 impl AimGraph {
     /// A graph that is `value` everywhere.
     #[must_use]
-    pub fn constant(value: f32) -> Self {
+    pub const fn constant(value: f32) -> Self {
         Self {
             points: [(0.0, value); 3],
             count: 1,

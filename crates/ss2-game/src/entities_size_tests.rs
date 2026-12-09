@@ -63,6 +63,7 @@ fn world(placed: f32, file: PuppetBody) -> (GameplayWorld, EntityId) {
         body: Some(file),
         solids: Default::default(),
         mass: None,
+        loadout: None,
     };
     resolved.apply(world.puppet_mut(id).unwrap(), 0.0);
     (world, id)
@@ -156,6 +157,7 @@ fn the_parts_of_a_mechanism_scale_and_turn_with_the_puppet() {
         centre,
         axes: [Vec3::X, axis_y, Vec3::X.cross(axis_y)],
         size,
+        part: 0,
     };
     let p = world.puppet_mut(id).unwrap();
     p.solids = vec![

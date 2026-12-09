@@ -23,7 +23,12 @@
 //!   description the script names (`docs/re/puppet-attacks.md` section 8), so the player can
 //!   pick it up.
 //!
-//! **Stand-ins**: the draw and the throw take [`TOOL_SECONDS`] each; `PauseSpawning` stops the
+//! The draw and the throw of a tool whose file was read are the tool state machine's
+//! (T09-215, `crate::puppet_tools`): its animations, `ToolDrawn` and `ToolThrown` at their
+//! events, the throw from the hand.
+//!
+//! **Stand-ins**: the draw and the throw of a tool whose file could not be read take
+//! [`TOOL_SECONDS`] each; `PauseSpawning` stops the
 //! spawner (a later spawn command starts it again); `macSetLookTarget` is accepted and not
 //! drawn. In
 //! `GameplayWorld` a registered boss is also neither knocked back nor stopped on its path.
@@ -33,11 +38,13 @@ use std::sync::Arc;
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_format_cb::MomentHandler;
+use ss2_format_ep::{ParamObject, ParamValue};
 use ss2_sim::record::{Record, RecordValue};
 use ss2_sim::{EntityId, Transform};
 use ss2_vfs::{Vfs, VfsPath};
 
 use super::{GameplayWorld, TRIGGER_TICK_HZ, place_puppet, player_entity_id};
+use crate::aim::AimGraph;
 use crate::foe::Foe;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::projectile::{DamageHit, DamageTarget, DamageType, ProjectileClass};
@@ -97,6 +104,9 @@ pub struct ToolThrow {
     pub what: ThrownTool,
     /// The throw description the script named (`ThrowItem`), if any.
     pub description: Option<String>,
+    /// Where it leaves the hand (T09-215: the tool's attachment at the throw clip's detach
+    /// event); `None`: the session's stand-in, below the eyes.
+    pub origin: Option<Vec3>,
 }
 
 /// A macro event of a clip: its time in seconds, its name and the places of the model's
@@ -130,9 +140,6 @@ pub(super) struct BossWorld {
     registered: Option<(EntityId, String)>,
     /// What the tools the scripts name become when thrown, by path.
     tools: BTreeMap<String, ThrownTool>,
-    /// The tools (`.ctl` paths) a script put in each character's hand (`macDrawTool`) and it has
-    /// not thrown yet (T09-214).
-    drawn: BTreeMap<EntityId, Vec<String>>,
     /// Every tool the level's scripts name.
     tool_paths: Vec<String>,
     due: Vec<(u64, Due)>,
@@ -200,8 +207,10 @@ impl GameplayWorld {
         self.boss.tool_paths = self.script_resources(".ctl");
         for path in self.boss.tool_paths.clone() {
             if let Some(what) = thrown_tool(vfs, &path) {
-                self.boss.tools.insert(path, what);
+                self.boss.tools.insert(path.clone(), what);
             }
+            // T09-215: how the hands use it.
+            self.load_tool_spec(vfs, &path);
         }
     }
 
@@ -286,11 +295,19 @@ impl GameplayWorld {
         std::mem::take(&mut self.boss.throws)
     }
 
-    /// The tools (`.ctl` paths) a level script put in the hand of character `id` with
-    /// `macDrawTool` and it has not thrown yet (T09-214: drawn by the app in the hand).
-    #[must_use]
-    pub fn drawn_tools(&self, id: EntityId) -> Vec<String> {
-        self.boss.drawn.get(&id).cloned().unwrap_or_default()
+    /// What the tool at `path` becomes when thrown at a target, as the level's scripts' tools
+    /// were read.
+    pub(super) fn thrown_tool_of(&self, path: &str) -> Option<ThrownTool> {
+        self.boss
+            .tools
+            .iter()
+            .find(|(p, _)| p.eq_ignore_ascii_case(path))
+            .map(|(_, what)| what.clone())
+    }
+
+    /// Hand the play session a tool thrown at a target.
+    pub(super) fn push_tool_throw(&mut self, throw: ToolThrow) {
+        self.boss.throws.push(throw);
     }
 
     /// Every tool (`.ctl` path) the level's scripts name, so the app can load their models with
@@ -389,6 +406,8 @@ impl GameplayWorld {
 
     /// The runtime reached `tick`: send what is owed and answer `macNotifyIdle`.
     pub(super) fn boss_advance(&mut self, tick: u64) {
+        // T09-215: the tools in the hands.
+        self.tools_advance();
         let mut ready = Vec::new();
         self.boss.due.retain(|(at, due)| {
             let wait = *at > tick;
@@ -421,10 +440,6 @@ impl GameplayWorld {
                 Due::Throw(throw) => {
                     if self.puppets.get(&throw.from).is_some_and(|p| p.alive) {
                         let from = throw.from;
-                        // It leaves the hand.
-                        if let Some(held) = self.boss.drawn.get_mut(&from) {
-                            held.retain(|t| !t.eq_ignore_ascii_case(&throw.tool));
-                        }
                         self.boss.throws.push(throw);
                         self.boss_send(from, "ToolThrown");
                     }
@@ -595,16 +610,25 @@ impl GameplayWorld {
                     puppet.damaged_by = None;
                 }
                 "macDrawTool" => {
-                    if !text.is_empty() {
-                        let held = self.boss.drawn.entry(id).or_default();
-                        if !held.iter().any(|t| t.eq_ignore_ascii_case(text)) {
-                            held.push(text.to_string());
-                        }
+                    // T09-215: a tool whose file was read is drawn with its animation, and the
+                    // tool state machine sends `ToolDrawn`; else the old stand-in timing.
+                    if self.draw_tool(id, text) == super::tools_glue::Drawn::Unknown {
+                        self.owe(TOOL_SECONDS, Due::Event(id, "ToolDrawn".into()));
                     }
-                    self.owe(TOOL_SECONDS, Due::Event(id, "ToolDrawn".into()));
                 }
                 "macThrowToolAtTargetEntity" => {
                     let target = args.get(2).and_then(MacroValue::entity);
+                    let description = args
+                        .get(1)
+                        .and_then(MacroValue::as_str)
+                        .filter(|d| !d.is_empty())
+                        .map(str::to_string);
+                    // T09-215: a tool in the hand leaves it with its throw animation.
+                    if let Some(target) = target
+                        && self.throw_held_tool(id, text, Some(target), description.clone())
+                    {
+                        continue;
+                    }
                     let what = self.boss.tools.get(text).cloned();
                     let (Some(target), Some(what)) = (target, what) else {
                         return Some(ActionOutcome::Unsupported);
@@ -614,11 +638,8 @@ impl GameplayWorld {
                         target,
                         tool: text.to_string(),
                         what,
-                        description: args
-                            .get(1)
-                            .and_then(MacroValue::as_str)
-                            .filter(|d| !d.is_empty())
-                            .map(str::to_string),
+                        description,
+                        origin: None,
                     };
                     self.owe(TOOL_SECONDS, Due::Throw(throw));
                 }
@@ -714,52 +735,77 @@ fn tool_projectile(vfs: &dyn Vfs, path: &str) -> Option<ProjectileClass> {
 }
 
 /// A throw description (`CThrowDescription`, `docs/re/puppet-attacks.md` section 8): the pitch
-/// above the line to the target, how far short of it to aim, how much of its motion to lead and
-/// the speed window.
+/// above the line to the target, how far short of it to aim and how much of its motion to lead,
+/// each a graph over the distance, and the speed window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ThrowDescription {
-    /// Degrees added to the elevation of the target.
-    pitch: f32,
-    /// Metres short of the target at 0 m and at 10 m (linear between, held outside).
-    underhit: (f32, f32),
-    /// The share of the target's horizontal velocity that is led.
-    prediction: f32,
+    /// Degrees added to the elevation of the target (`td_pgrPitchOverDist`).
+    pitch: AimGraph,
+    /// Metres short of the target (`td_pgrUnderhitOverDist`).
+    underhit: AimGraph,
+    /// The share of the target's horizontal velocity that is led (`td_pgrPredictionOverDist`).
+    prediction: AimGraph,
     min_speed: f32,
     max_speed: f32,
 }
 
 impl ThrowDescription {
-    /// What the thrower does without a description of that name.
-    const DEFAULT: Self = Self {
-        pitch: 45.0,
-        underhit: (0.0, 0.0),
-        prediction: 1.0,
+    /// What the thrower does without a description of that name ("Using default throwing
+    /// parameters").
+    pub(crate) const DEFAULT: Self = Self {
+        pitch: AimGraph::constant(45.0),
+        underhit: AimGraph::constant(0.0),
+        prediction: AimGraph::constant(1.0),
         min_speed: 0.0,
         max_speed: 3e38,
     };
 
-    /// The description `name`. **Stand-in**: the values of the table of
-    /// `docs/re/puppet-attacks.md` section 8 for the names all NPCs share (`ThrowItem`,
-    /// `ThrowFar`, in the form most of their files have), not read from the thrower's own file;
-    /// any other name gets the default.
+    /// The description `name` of a thrower whose parameter file was not read. **Stand-in**: the
+    /// values of the table of `docs/re/puppet-attacks.md` section 8 for the names all NPCs share
+    /// (`ThrowItem`, `ThrowFar`, in the form most of their files have); any other name gets the
+    /// default. A thrower whose file was read uses its own ([`Self::from_object`], T09-215).
     pub(crate) fn named(name: Option<&str>) -> Self {
         match name.map(str::to_ascii_lowercase).as_deref() {
             Some("throwitem") => Self {
-                pitch: 45.0,
-                underhit: (-1.0, 3.0),
-                prediction: 0.0,
+                pitch: AimGraph::constant(45.0),
+                underhit: AimGraph::linear(&[(0.0, -1.0), (10.0, 3.0)]),
+                prediction: AimGraph::constant(0.0),
                 min_speed: 10.0,
                 max_speed: 30.0,
             },
             Some("throwfar") => Self {
-                pitch: 45.0,
-                underhit: (3.0, 3.0),
-                prediction: 0.0,
+                pitch: AimGraph::constant(45.0),
+                underhit: AimGraph::constant(3.0),
+                prediction: AimGraph::constant(0.0),
                 min_speed: 10.0,
                 max_speed: 80.0,
             },
             _ => Self::DEFAULT,
         }
+    }
+
+    /// A `CThrowDescription` object of a puppet parameter file (`pp_atdThrowDescs`) and its name;
+    /// `None` when a member is missing or of a graph class not known.
+    pub(crate) fn from_object(o: &ParamObject) -> Option<(String, Self)> {
+        let ParamValue::Ident(name) = o.find("td_idName")? else {
+            return None;
+        };
+        let graph = |member: &str| AimGraph::from_object(o.find(member)?.as_object()?);
+        let speed = |member: &str| {
+            o.find(member)
+                .and_then(ParamValue::as_f64)
+                .map(|v| v as f32)
+        };
+        Some((
+            name.clone(),
+            Self {
+                pitch: graph("td_pgrPitchOverDist")?,
+                underhit: graph("td_pgrUnderhitOverDist")?,
+                prediction: graph("td_pgrPredictionOverDist")?,
+                min_speed: speed("td_fMinThrowingVelocity")?,
+                max_speed: speed("td_fMaxThrowingVelocity")?,
+            },
+        ))
     }
 
     /// The launch velocity of a throw from `origin` to `target` moving at `target_velocity`
@@ -775,8 +821,7 @@ impl ThrowDescription {
     ) -> Vec3 {
         let d = target - origin;
         let distance = d.length();
-        let t = (distance / 10.0).clamp(0.0, 1.0);
-        let underhit = self.underhit.0 + (self.underhit.1 - self.underhit.0) * t;
+        let underhit = self.underhit.value(distance);
         let aim = if distance > 1.2e-7 {
             target - d / distance * underhit
         } else {
@@ -787,8 +832,9 @@ impl ThrowDescription {
         } else {
             0.0
         };
-        let pitch = (elevation + self.pitch.to_radians()).min(81f32.to_radians());
-        let lead = Vec3::new(target_velocity.x, 0.0, target_velocity.z) * self.prediction;
+        let pitch = (elevation + self.pitch.value(distance).to_radians()).min(81f32.to_radians());
+        let prediction = self.prediction.value(distance);
+        let lead = Vec3::new(target_velocity.x, 0.0, target_velocity.z) * prediction;
         let velocity =
             crate::aim::solve_free_fall(origin, pitch, aim, lead, g).unwrap_or_else(|| {
                 // Out of reach at that pitch: throw at the pitch along the line to the target.
