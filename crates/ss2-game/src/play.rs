@@ -238,6 +238,10 @@ pub struct PlaySession {
     /// The ride the player is driving (module `rides`) and the scatter of its bullets.
     drive: Option<rides::RideDrive>,
     ride_rng: ActionRng,
+    /// The clips of the player's model, for the lengths of a seat's entering and exiting
+    /// sequences (T09-169); `None` until [`PlaySession::resolve_player_cameras`] reads them
+    /// (boarding and leaving are then immediate).
+    rider_clips: Option<Arc<crate::model_clips::ModelClips>>,
     /// The view behind the player (T09-222, module `third_person`) and his camera parameters.
     third_person: crate::third_person::ThirdPerson,
     player_cameras: crate::third_person::PlayerCameras,
@@ -351,6 +355,7 @@ impl PlaySession {
             scatter_rng: ScatterLcg::new(SCATTER_SEED),
             drive: None,
             ride_rng: ActionRng::for_key(SCATTER_SEED),
+            rider_clips: None,
             third_person: crate::third_person::ThirdPerson::default(),
             player_cameras: crate::third_person::PlayerCameras::default(),
             last_explosions: Vec::new(),

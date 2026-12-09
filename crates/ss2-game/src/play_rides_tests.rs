@@ -38,6 +38,7 @@ fn seat() -> Seat {
         flags: 0,
         at: Vec3::Y,
         enter: None,
+        ..Seat::default()
     }
 }
 
@@ -236,6 +237,8 @@ fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
         seats: vec![seat()],
         kind: RideKind::Turret {
             turn_rate: 300f32.to_radians(),
+            accel: f32::INFINITY,
+            decel: f32::INFINITY,
         },
         camera: RideCamera::named("TurretsCamera"),
         camera_origin: 0.0,
@@ -290,4 +293,137 @@ fn the_ride_camera_rises_as_the_player_looks_down() {
     // Looking up raises the point it hangs from (2.3 m at 30 degrees).
     assert!((camera.above_at(30f32.to_radians()) - 2.3).abs() < 1e-4);
     assert!((camera.above_at(15f32.to_radians()) - 2.183).abs() < 1e-3);
+}
+
+/// T09-169: the use key plays the seat's entering sequence (the rider moved from the enter point
+/// onto the seat over the clip), the ride is not driven meanwhile, he then loops the sitting clip
+/// (the moving one while it goes), and getting off plays the exiting sequence before he stands.
+#[test]
+fn getting_on_and_off_plays_the_seat_s_sequences() {
+    use crate::rides::RideAnim;
+    let step = |reversed| RideAnim {
+        rider: "Ride".into(),
+        ride: String::new(),
+        lerp: true,
+        reversed,
+    };
+    let (mut s, ride) = session_with(RideProfile {
+        seats: vec![Seat {
+            sitting: "Dino_Ride".into(),
+            moving: "Dino_Run".into(),
+            entering: vec![step(false)],
+            exiting: vec![step(true)],
+            ..seat()
+        }],
+        kind: RideKind::Ground(Mobility {
+            forward: 10.0,
+            backward: 6.0,
+            side: 6.0,
+            accel: 30.0,
+            decel: 15.0,
+            jump: 5.0,
+            turn: crate::rides::VEHICLE_TURN,
+        }),
+        camera: RideCamera::named("Dino_S_Camera"),
+        camera_origin: 0.0,
+        gun: None,
+    });
+    s.rider_clips = Some(Arc::new(crate::model_clips::ModelClips::with_clips([(
+        "Ride".to_string(),
+        0.5,
+    )])));
+    press_use(&mut s);
+    assert_eq!(s.riding(), Some(ride));
+    let pose = s.rider_pose().unwrap();
+    assert_eq!((pose.clip.as_deref(), pose.looping), (Some("Ride"), false));
+    assert!(pose.on < 0.1, "{}", pose.on);
+    let from = s.gameplay.puppet(ride).unwrap().position;
+    let forward = PlayInput {
+        movement: Vec3::Z,
+        ..PlayInput::default()
+    };
+    for _ in 0..12 {
+        s.update(&forward, DT);
+    }
+    let pose = s.rider_pose().unwrap();
+    assert!((pose.on - 0.43).abs() < 0.05, "{}", pose.on);
+    assert!((pose.at - 0.217).abs() < 0.02, "{}", pose.at);
+    let to = s.gameplay.puppet(ride).unwrap().position;
+    assert!((to - from).length() < 0.05, "not driven while getting on");
+    // The use key does nothing meanwhile.
+    press_use(&mut s);
+    assert_eq!(s.riding(), Some(ride));
+    for _ in 0..20 {
+        s.update(&PlayInput::default(), DT);
+    }
+    let pose = s.rider_pose().unwrap();
+    assert_eq!(
+        (pose.clip.as_deref(), pose.looping, pose.on),
+        (Some("Dino_Ride"), true, 1.0)
+    );
+    for _ in 0..20 {
+        s.update(&forward, DT);
+    }
+    assert_eq!(s.rider_pose().unwrap().clip.as_deref(), Some("Dino_Run"));
+    for _ in 0..60 {
+        s.update(&PlayInput::default(), DT);
+    }
+    press_use(&mut s);
+    assert_eq!(s.riding(), Some(ride), "still on while getting off");
+    let pose = s.rider_pose().unwrap();
+    assert!(pose.on > 0.9 && !pose.looping);
+    assert!(pose.at > 0.45, "the clip plays backwards: {}", pose.at);
+    for _ in 0..40 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(s.riding(), None);
+    assert!(s.rider_pose().is_none());
+}
+
+/// T09-169: the player's turret gun speeds up and slows down at its acceleration.
+#[test]
+fn the_player_s_turret_speeds_up_as_it_turns() {
+    let accel = 400f32.to_radians();
+    let (mut s, ride) = session_with(RideProfile {
+        seats: vec![seat()],
+        kind: RideKind::Turret {
+            turn_rate: 300f32.to_radians(),
+            accel,
+            decel: accel,
+        },
+        camera: RideCamera::named("TurretsCamera"),
+        camera_origin: 0.0,
+        gun: None,
+    });
+    press_use(&mut s);
+    assert_eq!(s.riding(), Some(ride));
+    let yaw = |s: &PlaySession| {
+        let (_, r, _) = s
+            .gameplay
+            .puppet(ride)
+            .unwrap()
+            .model_transform
+            .to_scale_rotation_translation();
+        crate::turret::yaw_of(r)
+    };
+    let before = yaw(&s);
+    // Look a quarter turn aside at once.
+    let look = PlayInput {
+        look: ss2_core::math::Vec2::new(-600.0, 0.0),
+        ..PlayInput::default()
+    };
+    s.update(&look, DT);
+    let first = crate::turret::turn_step(before, yaw(&s), f32::INFINITY).abs();
+    assert!(
+        first < 300f32.to_radians() * DT * 0.5,
+        "it starts slowly: {first}"
+    );
+    let mut last = first;
+    for _ in 0..10 {
+        s.update(&PlayInput::default(), DT);
+        let now = crate::turret::turn_step(before, yaw(&s), f32::INFINITY).abs();
+        assert!(now >= last);
+        last = now;
+    }
+    assert!(last > 3.0 * first);
 }

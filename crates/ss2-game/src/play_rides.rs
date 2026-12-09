@@ -8,6 +8,16 @@
 //! the view's eye is at the seat (what enemies look and shoot at), and what is drawn is the ride
 //! camera behind both. The player's own weapons are not stepped
 //! ([`PlaySession::riding`]).
+//!
+//! T09-169, read in the original's decompiled game code (the legged puppet's ride-and-rider
+//! sequence and its rider placement lerp): the use key puts the player at the seat's enter point
+//! and plays the seat's entering sequence, each step the rider's clip of his model, while he is
+//! moved from the enter point onto the seat in a straight line over the clips' length; the ride
+//! can neither be driven nor fired meanwhile, and the use key does nothing. Getting off plays the
+//! exiting sequence the same way back, and he stands at the enter point at its end. Seated, he
+//! loops the seat's sitting clip, or its moving clip while the ride moves
+//! ([`PlaySession::rider_pose`]). A turret's gun speeds up and slows down
+//! ([`crate::turret::spin_step`]).
 
 use ss2_core::math::{Vec2, Vec3};
 use ss2_physics::controller::{WalkConfig, WalkInput, Walker};
@@ -23,7 +33,7 @@ use crate::enemy_bullets::{self, DrawnPairs, RayContext, RayEnd};
 use crate::entities::{BarrierMover, USAGE_DISTANCE, player_entity_id};
 use crate::hitscan::ScatterRng;
 use crate::projectile::{DamageHit, ProjectileSpawn, TargetId};
-use crate::rides::{Mobility, RideKind, SEAT_NO_EXIT, SEAT_PLAYER_DAMAGED};
+use crate::rides::{Mobility, RideAnim, RideKind, RiderPose, SEAT_NO_EXIT, SEAT_PLAYER_DAMAGED};
 
 /// How high above its seat a sitting player looks from.
 const SITTING_EYE: f32 = 0.7;
@@ -38,8 +48,60 @@ pub(super) struct RideDrive {
     ride: EntityId,
     body: Walker,
     yaw: f32,
+    /// How fast a turret's gun turns, radians per second.
+    spin: f32,
     cooldown: f32,
     shots: usize,
+    /// The entering or exiting sequence being played.
+    sequence: Option<Sequence>,
+    /// Seconds since he sat down.
+    seated_for: f32,
+}
+
+/// A seat's entering or exiting sequence being played (module docs).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Sequence {
+    exiting: bool,
+    /// Each step and its length, seconds.
+    steps: Vec<(RideAnim, f32)>,
+    elapsed: f32,
+}
+
+impl Sequence {
+    fn seconds(&self) -> f32 {
+        self.steps.iter().map(|(_, s)| s).sum()
+    }
+
+    /// How far onto the seat the rider is: from the enter point to the seat as the sequence
+    /// plays (entering), or back (exiting).
+    fn on(&self) -> f32 {
+        let total = self.seconds();
+        let t = if total > 0.0 {
+            (self.elapsed / total).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if self.exiting { 1.0 - t } else { t }
+    }
+
+    /// The rider's clip now and the time into it.
+    fn clip(&self) -> Option<(&str, f32)> {
+        let mut start = 0.0;
+        let last = self.steps.len().checked_sub(1)?;
+        for (i, (step, seconds)) in self.steps.iter().enumerate() {
+            if self.elapsed < start + seconds || i == last {
+                let local = (self.elapsed - start).clamp(0.0, *seconds);
+                let at = if step.reversed {
+                    seconds - local
+                } else {
+                    local
+                };
+                return (!step.rider.is_empty()).then_some((step.rider.as_str(), at));
+            }
+            start += seconds;
+        }
+        None
+    }
 }
 
 impl PlaySession {
@@ -56,13 +118,17 @@ impl PlaySession {
     pub(super) fn use_ride(&mut self) -> Option<EntityId> {
         let player = player_entity_id(0);
         if let Some((ride, seat)) = self.gameplay.ride_of(player) {
+            // Getting on or off already.
+            if self.drive.as_ref().is_some_and(|d| d.sequence.is_some()) {
+                return Some(ride);
+            }
             let stuck = self
                 .gameplay
                 .ride_profile(ride)
                 .and_then(|p| p.seats.get(seat).map(|s| s.flags & SEAT_NO_EXIT != 0))
                 .unwrap_or(false);
             if !stuck {
-                self.dismount();
+                self.start_sequence(true);
             }
             return Some(ride);
         }
@@ -70,7 +136,70 @@ impl PlaySession {
         let (ride, seat) =
             self.gameplay
                 .ride_to_board(camera.position, camera.forward(), USAGE_DISTANCE)?;
-        self.enter_ride(ride, seat).then_some(ride)
+        if !self.enter_ride(ride, seat) {
+            return None;
+        }
+        self.start_sequence(false);
+        Some(ride)
+    }
+
+    /// Start the entering (or exiting) sequence of the player's seat; one that takes no time
+    /// (the seat has none, or the player's model none of its clips) ends at once.
+    fn start_sequence(&mut self, exiting: bool) {
+        let Some((ride, seat)) = self.gameplay.ride_of(player_entity_id(0)) else {
+            return;
+        };
+        let Some(seat) = self
+            .gameplay
+            .ride_profile(ride)
+            .and_then(|p| p.seats.get(seat).cloned())
+        else {
+            return;
+        };
+        let clips = self.rider_clips.clone();
+        let length = |name: &str| {
+            clips
+                .as_ref()
+                .and_then(|c| c.clip(name).map(|(_, seconds, _)| seconds))
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .unwrap_or(0.0)
+        };
+        let steps: Vec<(RideAnim, f32)> = if exiting {
+            &seat.exiting
+        } else {
+            &seat.entering
+        }
+        .iter()
+        .map(|step| (step.clone(), length(&step.rider)))
+        .collect();
+        let sequence = Sequence {
+            exiting,
+            steps,
+            elapsed: 0.0,
+        };
+        if sequence.seconds() <= 0.0 {
+            if exiting {
+                self.dismount();
+            }
+            return;
+        }
+        if let Some(drive) = self.drive.as_mut() {
+            drive.sequence = Some(sequence);
+            drive.spin = 0.0;
+        }
+    }
+
+    /// The ride the use key would get the player into now (T09-169: the HUD's prompt): one whose
+    /// body he looks at within reach with a free seat; `None` while he rides or is dead.
+    #[must_use]
+    pub fn ride_to_enter(&self) -> Option<EntityId> {
+        if self.riding().is_some() || !self.vitals.is_alive() {
+            return None;
+        }
+        let camera = self.camera();
+        self.gameplay
+            .ride_to_board(camera.position, camera.forward(), USAGE_DISTANCE)
+            .map(|(ride, _)| ride)
     }
 
     /// Sit the player in seat `seat` of `ride` at once (the use key picks both; a tool or a test
@@ -107,8 +236,11 @@ impl PlaySession {
             ride,
             body: Walker::new(position),
             yaw,
+            spin: 0.0,
             cooldown: 0.0,
             shots: 0,
+            sequence: None,
+            seated_for: 0.0,
         });
         // Look the way the ride faces.
         let (sin, cos) = yaw.sin_cos();
@@ -160,6 +292,23 @@ impl PlaySession {
             self.dismount();
             return;
         };
+        // Getting on or off.
+        if let Some(sequence) = drive.sequence.as_mut() {
+            sequence.elapsed += dt.max(0.0);
+            if sequence.elapsed >= sequence.seconds() {
+                let exiting = sequence.exiting;
+                drive.sequence = None;
+                if exiting {
+                    self.drive = Some(drive);
+                    self.dismount();
+                    return;
+                }
+            }
+        }
+        let busy = drive.sequence.is_some();
+        if !busy {
+            drive.seated_for += dt.max(0.0);
+        }
         self.camera.update(
             0.0,
             &crate::freefly::FreeFlyInput {
@@ -170,15 +319,33 @@ impl PlaySession {
         self.camera
             .clamp_pitch(profile.camera.min_pitch, profile.camera.max_pitch);
         let wanted = self.camera.yaw();
-        let turn = match profile.kind {
-            RideKind::Turret { turn_rate } => turn_rate,
-            RideKind::Ground(mobility) => mobility.turn,
-            RideKind::Other => 0.0,
-        };
-        let max = turn * dt;
-        drive.yaw += crate::turret::turn_step(drive.yaw, wanted, max);
+        match profile.kind {
+            _ if busy => drive.spin = 0.0,
+            RideKind::Turret {
+                turn_rate,
+                accel,
+                decel,
+            } => {
+                let (step, spin) = crate::turret::spin_step(
+                    drive.yaw,
+                    wanted,
+                    drive.spin,
+                    turn_rate,
+                    (accel, decel),
+                    dt,
+                );
+                drive.yaw = (drive.yaw + step).rem_euclid(std::f32::consts::TAU);
+                drive.spin = spin;
+            }
+            RideKind::Ground(mobility) => {
+                drive.yaw += crate::turret::turn_step(drive.yaw, wanted, mobility.turn * dt);
+            }
+            RideKind::Other => {}
+        }
         if let RideKind::Ground(mobility) = profile.kind {
-            self.drive_ground(&mut drive, mobility, input, dt);
+            // Still while getting on or off: no keys reach it.
+            let keys = if busy { &PlayInput::default() } else { input };
+            self.drive_ground(&mut drive, mobility, keys, dt);
         }
         let lift = self.gameplay.ride_lift(drive.ride);
         if profile.kind != RideKind::Other {
@@ -206,6 +373,7 @@ impl PlaySession {
         );
         drive.cooldown = (drive.cooldown - dt).max(-dt);
         if input.fire
+            && !busy
             && drive.cooldown <= 0.0
             && let Some(gun) = &profile.gun
         {
@@ -442,6 +610,49 @@ impl PlaySession {
             self.physics.set_dynamic(self.gameplay.colliders());
         }
         true
+    }
+
+    /// How the player sits in his ride or gets on or off it now (module docs), for his body;
+    /// `None` when he is not in one.
+    #[must_use]
+    pub fn rider_pose(&self) -> Option<RiderPose> {
+        let drive = self.drive.as_ref()?;
+        let (ride, seat) = self.gameplay.ride_of(player_entity_id(0))?;
+        if ride != drive.ride {
+            return None;
+        }
+        let profile = self.gameplay.ride_profile(ride)?;
+        let data = profile.seats.get(seat)?;
+        let off = (
+            self.gameplay
+                .exit_point(ride, seat)
+                .unwrap_or(drive.body.position),
+            drive.yaw,
+        );
+        if let Some(sequence) = &drive.sequence {
+            let clip = sequence.clip();
+            return Some(RiderPose {
+                ride,
+                seat,
+                clip: clip.map(|(c, _)| c.to_string()),
+                at: clip.map_or(0.0, |(_, at)| at),
+                looping: false,
+                on: sequence.on(),
+                off,
+            });
+        }
+        let velocity = drive.body.velocity;
+        let moving = matches!(profile.kind, RideKind::Ground(_))
+            && Vec2::new(velocity.x, velocity.z).length() > crate::facing::MIN_WANTED_SPEED;
+        Some(RiderPose {
+            ride,
+            seat,
+            clip: data.rider_clip(moving).map(str::to_string),
+            at: drive.seated_for,
+            looping: true,
+            on: 1.0,
+            off,
+        })
     }
 
     /// The camera behind and above the ride the player sits in, short of any wall between: the

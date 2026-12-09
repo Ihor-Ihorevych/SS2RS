@@ -461,3 +461,6 @@ impl PlayerBody {
         runs
     }
 }
+
+#[path = "puppet_player_ride.rs"]
+mod ride;
