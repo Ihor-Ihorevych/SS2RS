@@ -4029,6 +4029,10 @@ impl GameplayWorld {
     /// no resolved envelope (module docs on `MoverEnvelope::anim`) keeps re-applying its own
     /// unchanged default placement — a no-op, not a skip, so a later [`Self::set_mover_envelope`]
     /// call takes effect on the very next tick without anything else to wire up.
+    ///
+    /// T09-164: in between, the `CSamMacroEvent`s each moving mover's current clip passed this tick
+    /// (`crate::mechanisms::mover_clip_events`) are sent as named events of the mover, delivered by
+    /// the next [`Self::think_triggers`] to the scripts that wait for them.
     pub fn think_mechanisms(&mut self, dt: f32) {
         if !dt.is_finite() || dt < 0.0 {
             return;
@@ -4040,6 +4044,34 @@ impl GameplayWorld {
         }
         for mover in self.movers.values_mut() {
             mover.tick(dt);
+        }
+        // T09-164: the `CSamMacroEvent`s the current clip passed this tick, raised on the mover
+        // for the scripts that wait for them (`crate::mechanisms::mover_clip_events`).
+        let mut raised: Vec<(EntityId, String)> = Vec::new();
+        for (&id, mover) in &self.movers {
+            let (Some((from, to)), Some(env)) =
+                (mover.event_window(), self.mover_envelopes.get(&id))
+            else {
+                continue;
+            };
+            let Some(anim) = mover.clip.and_then(|i| env.clips.get(i)) else {
+                continue;
+            };
+            for event in crate::mechanisms::mover_clip_events(anim, from, to, mover.looping) {
+                if let Some(name) = crate::mechanisms::macro_event_name(event) {
+                    raised.push((id, name.to_string()));
+                }
+            }
+        }
+        for (id, name) in raised {
+            self.triggers.send_after(
+                GameEvent::Named {
+                    name,
+                    object: Some(id),
+                },
+                0.0,
+                TRIGGER_TICK_HZ,
+            );
         }
         let updates: Vec<(EntityId, Transform)> = self
             .movers
