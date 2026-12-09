@@ -889,6 +889,7 @@ fn the_weapon_list_has_a_numbered_column_per_key_and_a_frame_per_owned_weapon() 
             columns,
             selected: 12,
             pressed: Some(2),
+            vertical: None,
         }),
         ..HudState::default()
     };
@@ -924,6 +925,7 @@ fn the_weapon_list_stays_centred_and_unstretched_on_a_wide_screen() {
             columns: [[None; 2]; WEAPON_COLUMNS],
             selected: 0,
             pressed: None,
+            vertical: None,
         }),
         ..HudState::default()
     };
@@ -939,6 +941,76 @@ fn the_weapon_list_stays_centred_and_unstretched_on_a_wide_screen() {
         assert!((b.x - a.x - 160.0).abs() < 0.01);
         assert!((b.w - a.w).abs() < 0.01);
     }
+}
+
+#[test]
+fn the_vertical_weapon_list_stacks_one_frame_per_weapon_strongest_at_the_bottom() {
+    let weapon = |weapon, usable, ammo| {
+        Some(ListedWeapon {
+            weapon,
+            usable,
+            ammo,
+        })
+    };
+    let mut rows = [None; VERTICAL_ROWS];
+    rows[0] = weapon(6, true, Some(0.5));
+    rows[1] = weapon(2, false, Some(0.0));
+    rows[2] = weapon(12, true, None);
+    let state = HudState {
+        weapons: Some(WeaponListShown {
+            columns: [[None; 2]; WEAPON_COLUMNS],
+            selected: 12,
+            pressed: Some(3),
+            vertical: Some(rows),
+        }),
+        ..HudState::default()
+    };
+    let frame = draw(&Hud::new(), (640, 480), &state);
+    // No numbers, three frames, one glow, a gauge for the two weapons with ammunition.
+    assert_eq!(count_of(&frame, HudImage::WeaponNumberTile), 0);
+    assert_eq!(count_of(&frame, HudImage::WeaponNumberTileGlow), 0);
+    let frames = images(&frame, HudImage::WeaponBarTile);
+    assert_eq!(frames.len(), 3);
+    assert_eq!(count_of(&frame, HudImage::WeaponBarTileGlow), 1);
+    assert_eq!(count_of(&frame, HudImage::WeaponQuantityBack), 2);
+    assert_eq!(count_of(&frame, HudImage::WeaponNoAmmo), 1);
+    assert_eq!(count_of(&frame, HudImage::WeaponQuantityFill), 1);
+    // The first row is the lowest, each next one a frame's height higher, and the column is centred on y = 220.
+    assert!(frames[0].y > frames[1].y && frames[1].y > frames[2].y);
+    assert!((frames[0].y - frames[1].y - frames[0].h).abs() < 0.01);
+    let middle = frames[1].y + frames[1].h / 2.0;
+    assert!((middle - 220.0).abs() < 0.01, "{middle}");
+    // It is 80 units wide and its centre is at x = 580.
+    let centre = frames[0].x + frames[0].w / 2.0;
+    assert!((centre - 580.0).abs() < 0.01, "{centre}");
+    // The chosen weapon (the third) carries the glow.
+    let glow = images(&frame, HudImage::WeaponBarTileGlow)[0];
+    assert!((glow.y + glow.h / 2.0 - (frames[2].y + frames[2].h / 2.0)).abs() < 0.01);
+}
+
+#[test]
+fn the_vertical_weapon_list_keeps_to_the_right_edge_of_a_wide_screen() {
+    let mut rows = [None; VERTICAL_ROWS];
+    rows[0] = Some(ListedWeapon {
+        weapon: 0,
+        usable: true,
+        ammo: None,
+    });
+    let state = HudState {
+        weapons: Some(WeaponListShown {
+            columns: [[None; 2]; WEAPON_COLUMNS],
+            selected: 0,
+            pressed: None,
+            vertical: Some(rows),
+        }),
+        ..HudState::default()
+    };
+    let at = |size| images(&draw(&Hud::new(), size, &state), HudImage::WeaponBarTile)[0];
+    let narrow = at((640, 480));
+    let wide = at((960, 480));
+    // 580 of 640 of the area's width: the extra width of the screen is spread, not added on the left.
+    assert!((wide.x + wide.w / 2.0 - 580.0 / 640.0 * 960.0).abs() < 0.5);
+    assert!((wide.w - narrow.w).abs() < 0.01);
 }
 
 #[test]

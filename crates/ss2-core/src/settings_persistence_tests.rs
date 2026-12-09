@@ -19,6 +19,7 @@ fn roundtrip_preserves_values() {
         sky_fog: true,
         difficulty: "easy".to_owned(),
         combo_weapons: true,
+        vertical_weapons_list: true,
     };
     s.save_to(&path).unwrap();
     assert_eq!(Settings::load_from(&path), s);

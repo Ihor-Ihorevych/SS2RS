@@ -83,6 +83,9 @@ impl Menu {
                         crate::menu::ToggleSetting::Vsync => self.settings.vsync,
                         crate::menu::ToggleSetting::Fullscreen => self.settings.fullscreen,
                         crate::menu::ToggleSetting::ComboWeapons => self.settings.combo_weapons,
+                        crate::menu::ToggleSetting::VerticalWeaponsList => {
+                            self.settings.vertical_weapons_list
+                        }
                     };
                     list.texts.push(text(r.x + 24.0, label, TextAlign::Left));
                     let value = if on { "On" } else { "Off" };

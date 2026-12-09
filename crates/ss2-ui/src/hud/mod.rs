@@ -28,7 +28,7 @@ pub use metrics::{HUD_H, HUD_W, HudMetrics};
 pub use text::{
     BitmapFont, COUNT_BUF, GlyphRect, HAlign, format_count, strip_key, vital_text_value,
 };
-pub use weapons::{ListedWeapon, WEAPON_COLUMNS, WeaponListShown};
+pub use weapons::{ListedWeapon, VERTICAL_ROWS, WEAPON_COLUMNS, WeaponListShown};
 
 use std::borrow::Cow;
 
@@ -190,9 +190,10 @@ const POINTS_POS: (f32, f32) = (320.0, 32.0);
 
 /// The positions this module draws its elements at, by the data class of the entry in `Databases/HudParams.rsc`
 /// (so a test with the install can compare them with the file).
-pub fn element_positions() -> [(&'static str, (f32, f32)); 9] {
+pub fn element_positions() -> [(&'static str, (f32, f32)); 10] {
     [
         ("SHorizontalWeaponsListHudElementParams", weapons::POSITION),
+        ("SWeaponsListHudElementParams", weapons::VERTICAL_POSITION),
         ("SHealthSimpleHudElementParams", HEALTH.pos),
         ("SArmorSimpleHudElementParams", ARMOR.pos),
         ("SAirSimpleHudElementParams", AIR.pos),

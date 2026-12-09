@@ -53,6 +53,27 @@ it, so a left weapon's leaves from the left; if the barrel is behind a wall the 
 front of the wall. Hitscan shots, the saw and the beam still start at the eye (a stand-in: the original starts them at
 the barrel too).
 
+## Choosing a weapon (T09-185, T09-186)
+
+- A number key `1` to `9` belongs to fixed weapons (two to a key: a second press toggles); next and previous walk the
+  strength order over the weapons that can fire (mouse wheel, `B` and `V`, or the shoulder buttons of a gamepad).
+  The keys `B`, `V` and the shoulder buttons act when they are **released**, as the original's do; the wheel at
+  once. "Toggle last weapon" goes back to the weapon chosen before the present one (if it can fire); it has no key
+  in the original and none here until you bind one.
+- **Rebinding.** `bindings.toml` next to `settings.toml` holds a table `[actions]`; an action it names replaces that
+  action's default bindings, an empty list unbinds it. The actions are `weapon_slot_1` to `weapon_slot_9`,
+  `next_weapon`, `previous_weapon` and `toggle_last_weapon`; a binding is `{ Key = "Q" }`, `{ Mouse = "Forward" }` or
+  `{ GamepadButton = "RightBumper" }` (the names of `ss2_platform_api::KeyCode`, `MouseButton`, `GamepadButton`).
+  There is no screen for it yet.
+- **The weapon list** comes up for two seconds at a change. The profile option "weapons list" picks its form:
+  **horizontal** (default; nine columns across the top) or **vertical** (one frame per owned weapon at the right
+  edge, the strongest at the bottom, the ammunition gauge at the frame's right). Here the option is
+  `vertical_weapons_list` of `settings.toml` (`--set vertical_weapons_list=on`) and a row of the Options menu.
+- **The radial weapon menu** (`WeaponRing`, `WeaponArrow`) is **not ported because the retail game never shows it**:
+  the original asks for it after next or previous is held for a quarter of a second, but the call that opens it is an
+  empty function, so a held key only waits for its release. The code that draws it and chooses with the movement keys
+  is in the game, unreachable.
+
 ## Own explosions hurt the player
 
 A projectile's splash reaches its own owner scaled by the file's `bp_fRangeDamageOwnerMultiplier`: rocket 0.5 (1.0 in deathmatch), grenade 0.25, cannon ball 0.2, Klodovik 0.1, plasma ray and zap bolt 1.0. The distance is measured from the eye; the direct-hit term never applies, the player is not something a projectile touches. The push of the explosion (`T09-122`) is not in yet.

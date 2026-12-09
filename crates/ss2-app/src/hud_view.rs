@@ -11,12 +11,13 @@ use ss2_game::entities::AimedPuppet;
 use ss2_game::items::ItemEffect;
 use ss2_game::weapon_data::AmmoKind;
 use ss2_game::weapon_slots::WeaponSelection;
+use ss2_game::weapon_switch::strength_rank;
 use ss2_render::{Renderer, UiFrame};
 use ss2_render_api::{Camera, Projection};
 use ss2_sim::EntityId;
 use ss2_ui::hud::{
     AmmoIcon, Edge, HAlign, Hud, HudCmd, HudFrame, HudImage, HudMetrics, HudState, ListedWeapon,
-    Talker, WeaponListShown, edge_for,
+    Talker, VERTICAL_ROWS, WeaponListShown, edge_for,
 };
 use ss2_ui::{Canvas, Color, Rect, Vec2};
 use ss2_vfs::Vfs;
@@ -233,20 +234,30 @@ fn boss_bar(frame: &mut HudFrame, name: &str, ratio: f32) {
     });
 }
 
-/// The game's weapon list as the HUD draws it.
-pub(crate) fn weapon_list(selection: &WeaponSelection) -> WeaponListShown {
+/// The game's weapon list as the HUD draws it; `vertical` is the profile option "weapons list" set to `VERTICAL`
+/// (T09-186), which lists the owned weapons in one column, strongest first.
+pub(crate) fn weapon_list(selection: &WeaponSelection, vertical: bool) -> WeaponListShown {
+    let listed = |w: &ss2_game::weapon_slots::SlotWeapon| ListedWeapon {
+        weapon: w.weapon as u8,
+        usable: w.usable,
+        ammo: w.ammo,
+    };
+    let vertical = vertical.then(|| {
+        let mut owned: Vec<_> = selection.slots.iter().flatten().flatten().collect();
+        owned.sort_by_key(|w| std::cmp::Reverse(strength_rank(w.weapon)));
+        let mut rows = [None; VERTICAL_ROWS];
+        for (row, w) in rows.iter_mut().zip(owned) {
+            *row = Some(listed(w));
+        }
+        rows
+    });
     WeaponListShown {
-        columns: selection.slots.map(|slot| {
-            slot.map(|entry| {
-                entry.map(|w| ListedWeapon {
-                    weapon: w.weapon as u8,
-                    usable: w.usable,
-                    ammo: w.ammo,
-                })
-            })
-        }),
+        columns: selection
+            .slots
+            .map(|slot| slot.map(|entry| entry.as_ref().map(listed))),
         selected: selection.selected as u8,
         pressed: selection.pressed,
+        vertical,
     }
 }
 

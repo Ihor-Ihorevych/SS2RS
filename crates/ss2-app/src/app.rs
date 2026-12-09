@@ -34,7 +34,7 @@ use ss2_platform::clipboard::SystemClipboard;
 use ss2_platform::nav::StickNavigator;
 use ss2_platform::window::{PlatformApp, PlatformWindow, WindowConfig};
 use ss2_platform_api::{
-    AppControl, AppHandler, FrameInfo, GamepadAxis, GamepadButton, InputEvent, KeyCode,
+    AppControl, AppHandler, Binding, FrameInfo, GamepadAxis, GamepadButton, InputEvent, KeyCode,
     LifecycleEvent, MouseButton, PlatformEvent, PlatformPaths,
 };
 use ss2_render::{Renderer, WorldBatch};
@@ -67,6 +67,7 @@ use crate::scenery_render;
 use crate::script_anim::ScriptDraw;
 use crate::state::{AppState, Effects, Scene};
 use crate::viewmodel::{self, Posed, WeaponViewModel};
+use crate::weapon_keys::WeaponKeys;
 use crate::wizard_scene::{Outcome, SceneMaker, WizardScene};
 use crate::{profiling, screenshot};
 
@@ -222,6 +223,7 @@ fn hud_state_of(
     playing: &mut Playing,
     vfs: Option<&dyn ss2_vfs::Vfs>,
     aimed: Option<&ss2_game::entities::AimedPuppet>,
+    vertical_weapons_list: bool,
 ) -> HudState {
     let cutscene = playing.session.gameplay().current_camera().is_some();
     let zoomed = playing
@@ -264,7 +266,7 @@ fn hud_state_of(
         }
         let weapons = playing.weapons.as_ref()?;
         let selection = weapons.selection(&mut playing.weapon_cache, vfs?)?;
-        Some(hud_view::weapon_list(&selection))
+        Some(hud_view::weapon_list(&selection, vertical_weapons_list))
     })();
     HudState {
         visible: !cutscene,
@@ -489,7 +491,7 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
 
 /// The mouse wheel while playing (T09-185), as the original binds it: up is the next weapon
 /// ([`SwitchRequest::Next`]), down the previous one ([`SwitchRequest::Previous`]); `None` for a literal `0.0`.
-/// `B` and `V` are the original's keys for the same two ([`viewmodel::weapon_request`]).
+/// `B` and `V` are the original's keys for the same two ([`crate::weapon_keys`]).
 fn scroll_switch_request(dy: f32) -> Option<SwitchRequest> {
     if dy > 0.0 {
         Some(SwitchRequest::Next)
@@ -508,6 +510,13 @@ impl App {
         frames_left: Option<u32>,
         levels: Levels,
     ) -> Self {
+        let weapon_keys = WeaponKeys::load(
+            settings_path
+                .as_deref()
+                .and_then(Path::parent)
+                .map(|dir| dir.join("bindings.toml"))
+                .as_deref(),
+        );
         Self {
             state: AppState::new(settings.clone()),
             menu: Menu::new(settings),
@@ -528,7 +537,7 @@ impl App {
             levels: Arc::new(levels),
             sound: AppAudio::none(),
             phase: None,
-            controls: PlayControls::default(),
+            controls: PlayControls::with_weapon_keys(weapon_keys),
             start_level: None,
             wizard: None,
             wizard_keys: WizardKeys::new(Box::new(SystemClipboard)),
@@ -961,13 +970,37 @@ impl App {
                 // player regaining focus with a held trigger does fire on the same click.
                 self.controls.on_event(&input);
             }
-            // T09-185: a held key asks once.
+            // T09-185, T09-186: the weapon keys (`crate::weapon_keys`): a slot or the last weapon on the press,
+            // next and previous on the release; a held key asks once.
             InputEvent::Key {
                 key,
-                pressed: true,
+                pressed,
                 repeat,
-            } if viewmodel::weapon_request(key).is_some() => {
-                if !repeat && let Some(req) = viewmodel::weapon_request(key) {
+            } if self.controls.is_weapon_key(Binding::Key(key)) => {
+                if let Some(req) = self
+                    .controls
+                    .weapon_event(Binding::Key(key), pressed, repeat)
+                {
+                    self.request_weapon_switch(req);
+                }
+            }
+            InputEvent::GamepadButton {
+                button, pressed, ..
+            } if self.controls.is_weapon_key(Binding::GamepadButton(button)) => {
+                if let Some(req) =
+                    self.controls
+                        .weapon_event(Binding::GamepadButton(button), pressed, false)
+                {
+                    self.request_weapon_switch(req);
+                }
+            }
+            InputEvent::MouseButton { button, pressed }
+                if self.controls.is_weapon_key(Binding::Mouse(button)) =>
+            {
+                if let Some(req) =
+                    self.controls
+                        .weapon_event(Binding::Mouse(button), pressed, false)
+                {
                     self.request_weapon_switch(req);
                 }
             }
@@ -1408,7 +1441,8 @@ impl App {
                     })
                     .and_then(|a| hud_view::target_marker(&camera, aspect, &a));
                 self.hud.set_target(marker);
-                let state = hud_state_of(playing, self.levels.vfs(), aimed.as_ref());
+                let vertical = self.state.settings.vertical_weapons_list;
+                let state = hud_state_of(playing, self.levels.vfs(), aimed.as_ref(), vertical);
                 self.hud.update(dt, &state);
                 self.hud.set_boss(playing.session.gameplay().boss_bar());
                 playing.hud_state = state;
