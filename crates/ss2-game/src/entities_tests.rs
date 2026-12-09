@@ -4654,6 +4654,35 @@ fn a_door_auto_opens_when_a_player_walks_up_to_it() {
     assert_eq!(world.door(door_id).unwrap().state, DoorState::Opening);
 }
 
+/// Owner, live play of `1_8_bossarena`: a door opens on every touch, not only the first. It
+/// closes after its delay once nobody is at it, opens again when somebody comes, and stays open
+/// while somebody stands at it.
+#[test]
+fn a_door_opens_again_each_time_it_is_walked_up_to() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[door_record(1, [0.0, 0.0, 0.0], false, 1.0, false, "Open")]);
+    let door_id = report.entities[0].1.unwrap();
+    let state = |world: &GameplayWorld| world.door(door_id).unwrap().state;
+    let near = Vec3::new(0.5, 0.0, 0.0);
+    let far = Vec3::new(50.0, 0.0, 0.0);
+    let step = |world: &mut GameplayWorld, at: Vec3, seconds: f32| {
+        for _ in 0..(seconds * 60.0) as usize {
+            world.think_triggers(1.0 / 60.0, at);
+            world.think_mechanisms(1.0 / 60.0);
+        }
+    };
+    for round in 0..3 {
+        step(&mut world, near, 0.1);
+        assert_eq!(state(&world), DoorState::Opening, "round {round}");
+        // Somebody stays in the doorway well past the closing delay: it stays open.
+        step(&mut world, near, 4.0);
+        assert_eq!(state(&world), DoorState::Open, "round {round}");
+        // Gone: it closes after its delay and its closing.
+        step(&mut world, far, 3.0);
+        assert_eq!(state(&world), DoorState::Closed, "round {round}");
+    }
+}
+
 /// T09-158: a door with a detector on neither side has no detection hull: only a script opens it.
 #[test]
 fn a_door_with_no_detector_side_does_not_open_when_walked_up_to() {

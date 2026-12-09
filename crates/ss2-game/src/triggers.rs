@@ -29,6 +29,12 @@
 //! once **per registered entity**, removing it, so several different entities can each still fire
 //! their own "once" while the detector as a whole keeps working ("multi").
 //!
+//! **A door's detection hull is not a detector**: [`TriggerArea::door`] areas have no latch. The
+//! original calls the door's `OnHullTouched` for every touch, which opens a closed or closing door
+//! and restarts an open one's auto-close; a latched area opened each door once per level, so the
+//! Simbas sent out of the huts of `1_8_bossarena` after the first ones stayed behind shut doors
+//! (owner, live play). Such an area raises no `"Activated"`.
+//!
 //! **Activator filter** (T09-071): [`TriggerArea::players_only`] is read from the record
 //! (`ep_bPlayersOnly`) and now actually gates entry — [`TriggerRouter::think`] takes every live
 //! toucher (the player, now a real [`EntityId`] via `crate::entities::GameplayWorld`'s player
@@ -175,6 +181,10 @@ pub struct TriggerArea {
     /// `ep_bCustomEventDetectorArea`: normal (one-shot until [`recharge`]) vs custom (per-entity
     /// registration, module docs).
     pub custom: bool,
+    /// A door's own detection hull (`CDoorEntity::OnHullTouched`, `door-mover-rules.md` section
+    /// 4), not a detector: no latch and no `"Activated"`; every tick something touches it, its
+    /// [`Self::target`] (the door) is touched again (module docs).
+    pub door: bool,
     /// The volume's centre (this entity's own world placement).
     pub position: Vec3,
     /// The volume's bounding radius: a sphere's own radius, the distance from the centre to a
@@ -415,6 +425,7 @@ impl TriggerArea {
             target: None,
             players_only: false,
             custom: false,
+            door: false,
             position,
             radius: if radius.is_finite() && radius > 0.0 {
                 radius
@@ -731,6 +742,25 @@ impl TriggerRouter {
                 if area.players_only && !toucher.is_player {
                     continue;
                 }
+                // A door's hull is touched as long as something is in it: the door opens again
+                // after it closed, and stays open while someone stands there (its auto-close
+                // restarts). One touch per door and tick is enough.
+                if area.door {
+                    if area.touches(&toucher) {
+                        area.last_activator = Some(toucher.entity);
+                        if let Some(target) = area.target {
+                            self.bus.emit(
+                                GameEvent::Trigger {
+                                    target,
+                                    source: Some(toucher.entity),
+                                },
+                                Audience::Local,
+                            );
+                        }
+                        break;
+                    }
+                    continue;
+                }
                 let inside = area.touches(&toucher);
                 let toucher = toucher.entity;
                 if enter(area, inside, Some(toucher)) {
@@ -1005,6 +1035,45 @@ mod tests {
         let report = router.think(0.016, 60, &touchers);
         assert_eq!(report.newly_activated, 1);
         assert_eq!(router.area(eid(1)).unwrap().last_activator, Some(eid(7)));
+    }
+
+    /// A door's hull (`TriggerArea::door`) touches its door on every tick something is in it,
+    /// never latches and raises no `Activated`; two touchers in one tick touch it once.
+    #[test]
+    fn a_door_area_touches_its_door_every_tick_without_a_latch() {
+        let mut router = TriggerRouter::new();
+        let mut area = TriggerArea::new(Vec3::ZERO, 2.0);
+        area.door = true;
+        area.target = Some(eid(5));
+        router.add_area(eid(1), area);
+        let touches = |report: &TriggerTickReport| {
+            report
+                .delivered
+                .iter()
+                .filter(|e| matches!(e, GameEvent::Trigger { target, .. } if *target == eid(5)))
+                .count()
+        };
+        let inside = [(eid(7), Vec3::ZERO, false), (eid(8), Vec3::ZERO, false)];
+        for _ in 0..3 {
+            let report = router.think(0.016, 60, &inside);
+            assert_eq!(touches(&report), 1);
+            assert_eq!(report.newly_activated, 0);
+            assert!(
+                !report
+                    .delivered
+                    .iter()
+                    .any(|e| matches!(e, GameEvent::Named { .. })),
+                "a door's hull raises no Activated"
+            );
+        }
+        let away = [(eid(7), Vec3::new(10.0, 0.0, 0.0), false)];
+        assert_eq!(touches(&router.think(0.016, 60, &away)), 0);
+        assert_eq!(
+            touches(&router.think(0.016, 60, &inside)),
+            1,
+            "touched again"
+        );
+        assert!(!router.area(eid(1)).unwrap().activated);
     }
 
     #[test]

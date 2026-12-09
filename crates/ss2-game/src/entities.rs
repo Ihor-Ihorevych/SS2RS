@@ -2963,7 +2963,8 @@ impl GameplayWorld {
         // `self.triggers`'s own router exactly like a `CDetectorAreaEntity` (T09-021 module docs),
         // targeted at the door itself so `Self::classify_delivered` can route a delivered
         // `GameEvent::Trigger` straight into [`Self::door_touch`], the same path a script-bound
-        // detector's own "notify this entity" already takes.
+        // detector's own "notify this entity" already takes. Unlike a detector's, the area has no
+        // latch (`TriggerArea::door`): every touch touches the door again.
         let door_class = self.classes.door;
         for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
             let Some(id) = id else { continue };
@@ -3022,6 +3023,7 @@ impl GameplayWorld {
             let mut area = TriggerArea::new(position, DOOR_DETECTION_RADIUS);
             area.target = Some(id);
             area.players_only = players_only;
+            area.door = true;
             self.triggers.add_area(id, area);
         }
         // T07-012: collect every spawned `SAnimatedMoverEntity` into its own
