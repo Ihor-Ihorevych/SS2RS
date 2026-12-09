@@ -40,6 +40,9 @@ pub(super) struct Stage {
     /// Seconds spent in the effects' own steps, and how many frames.
     pub(super) effect_seconds: f64,
     pub(super) frames: u32,
+    /// Sam's body, drawn while the view is behind him (T09-222), and the weapons in his hands.
+    body: puppet_render::PlayerBody,
+    pub(super) hands: (Option<u16>, Option<u16>),
 }
 
 impl Stage {
@@ -86,6 +89,8 @@ impl Stage {
             time: 0.0,
             effect_seconds: 0.0,
             frames: 0,
+            body: puppet_render::PlayerBody::default(),
+            hands: (None, None),
         };
         stage.puppets();
         Some(stage)
@@ -93,7 +98,7 @@ impl Stage {
 
     /// Rebuild and pose the puppets' draws.
     fn puppets(&mut self) {
-        let (draws, puppet_draws, _) = puppet_render::rebuild(
+        let (mut draws, puppet_draws, _) = puppet_render::rebuild(
             &mut self.renderer,
             self.game.vfs(),
             self.session.gameplay(),
@@ -101,11 +106,31 @@ impl Stage {
             &self.uploaded.base_skinned,
             self.time,
         );
+        self.body.add(
+            &mut self.renderer,
+            self.game.vfs(),
+            &mut self.cache,
+            &mut draws,
+        );
         self.draws = puppet_draws;
         self.renderer.set_skinned(draws).unwrap();
         pose_skinned(&mut self.renderer, self.session.scene(), self.time).unwrap();
+        self.body
+            .update(
+                &mut self.renderer,
+                self.game.vfs(),
+                &mut self.cache,
+                &self.session,
+                self.hands,
+                f64::from(self.time),
+            )
+            .unwrap();
         // The puppets' held models and the projectiles' bodies, with the world, as the app sends them.
         let mut held = puppet_render::attachment_batches(&self.draws, &self.cache, self.time);
+        held.extend(
+            self.body
+                .tool_batches(&self.cache, self.session.hands_busy()),
+        );
         let bodies = self.projectiles.draw(
             &mut self.renderer,
             self.game.vfs(),

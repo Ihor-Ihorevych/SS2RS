@@ -79,6 +79,7 @@ pub mod spawn_shapes;
 pub mod spectate;
 pub mod steer;
 pub mod tactics;
+pub mod third_person;
 pub mod triggers;
 pub mod turret;
 pub mod weapon_contact;

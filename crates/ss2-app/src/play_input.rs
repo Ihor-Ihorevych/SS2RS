@@ -3,7 +3,8 @@
 //! Keyboard and mouse: W/A/S/D move, the mouse looks, Space jumps (rises while flying), Ctrl or C crouches while
 //! walking and sinks while flying, Shift sprints while walking and flies faster while flying (T09-007: both are
 //! context-sensitive on the same keys, since the walker only does one or the other depending on mode), F switches
-//! between walking and flying, E uses what is looked at, the middle mouse button (D-pad up on a gamepad) throws a
+//! between walking and flying, E uses what is looked at, H turns the view behind the player on and off (T09-222:
+//! the original's default key of "3rd person view"), the middle mouse button (D-pad up on a gamepad) throws a
 //! hand grenade, as the original binds it. Gamepad: the left stick moves, the right stick looks, South (A/Cross) jumps or
 //! rises, East (B/Circle) crouches or sinks, a click of the left stick sprints or flies faster, North (Y/Triangle)
 //! switches flying, West (X/Square) uses, the shoulder buttons choose the next and previous weapon. The weapon
@@ -43,6 +44,9 @@ pub(crate) struct PlayControls {
     alt_fire_held: bool,
     /// The hand grenade button was pressed since it was last taken (T09-206).
     throw_grenade: bool,
+    /// The "3rd person view" key (`H`, the original's default) was pressed since the last frame
+    /// (T09-222).
+    toggle_view: bool,
     /// The weapon keys (T09-186), which survive [`Self::release_all`].
     weapons: WeaponInput,
 }
@@ -62,6 +66,9 @@ impl PlayControls {
                     }
                     if !repeat && key == KeyCode::E {
                         self.use_object = true;
+                    }
+                    if !repeat && key == KeyCode::H {
+                        self.toggle_view = true;
                     }
                     self.keys.insert(key);
                 } else {
@@ -222,6 +229,7 @@ impl PlayControls {
             toggle_fly: std::mem::take(&mut self.toggle_fly),
             use_object: std::mem::take(&mut self.use_object),
             fire: self.fire_held,
+            toggle_view: std::mem::take(&mut self.toggle_view),
         }
     }
 }
@@ -269,6 +277,19 @@ mod tests {
         });
         assert_eq!(c.frame(0.016).look, Vec2::new(5.0, 3.0));
         assert_eq!(c.frame(0.016).look, Vec2::ZERO);
+    }
+
+    #[test]
+    fn h_turns_the_view_over_once_per_press() {
+        let mut c = PlayControls::default();
+        c.on_event(&key(KeyCode::H, true));
+        c.on_event(&InputEvent::Key {
+            key: KeyCode::H,
+            pressed: true,
+            repeat: true,
+        });
+        assert!(c.frame(0.016).toggle_view);
+        assert!(!c.frame(0.016).toggle_view, "used up; repeats do not count");
     }
 
     #[test]

@@ -1,0 +1,161 @@
+//! The player seen from behind (roadmap T09-222, [`crate::third_person`]): the view key, the
+//! camera with its wall probe, and the aim of the shots while the view is on.
+
+use ss2_core::math::{Quat, Vec3};
+use ss2_physics::ballistics;
+use ss2_physics::controller::WaterPose;
+use ss2_physics::geometry::Ray;
+use ss2_physics::query::{QueryFilter, SpatialQuery};
+use ss2_render_api::Camera;
+use ss2_vfs::Vfs;
+
+use super::{Mode, PlaySession, VIEW_RAY_DISTANCE};
+use crate::third_person::{
+    self, AIM_START, BodyMotion, PLAYER_PARAMS, PROBE_RADIUS, PlayerCameras, WALL_GAP,
+};
+
+/// The level's own geometry only: the probe and the aim ray do not stop on characters or props.
+fn level_only() -> QueryFilter {
+    QueryFilter {
+        dynamics: false,
+        ..QueryFilter::default()
+    }
+}
+
+impl PlaySession {
+    /// Read the player's camera parameters from his parameter file (`playerpuppet.ep`); without
+    /// this call the retail values are used.
+    pub fn resolve_player_cameras(&mut self, vfs: &dyn Vfs) {
+        self.player_cameras = PlayerCameras::read(vfs, PLAYER_PARAMS);
+    }
+
+    /// The view key ("3rd person view"): the view behind the player on or off.
+    pub fn toggle_third_person(&mut self) {
+        self.third_person.on = !self.third_person.on;
+        self.third_person.ratio = 1.0;
+    }
+
+    /// Whether the view key's flag is on (whatever is drawn now).
+    #[must_use]
+    pub fn third_person(&self) -> bool {
+        self.third_person.on
+    }
+
+    /// Whether the view is drawn from behind the player on foot now: the flag is on, he lives,
+    /// walks (not riding, not flying) and the sniper rifle is not zoomed (it forces the first
+    /// person while it is).
+    #[must_use]
+    pub fn renders_in_third_person(&self) -> bool {
+        self.third_person.on
+            && self.vitals.is_alive()
+            && self.mode == Mode::Walk
+            && self.drive.is_none()
+            && self.riding().is_none()
+            && self.zoom_fov_multiplier == 1.0
+    }
+
+    /// The point the third-person camera looks from and where it would be with nothing in the way.
+    fn third_person_rig(&self) -> (Vec3, Vec3) {
+        let eye = self.camera.camera();
+        self.player_cameras
+            .place(self.walker.position, eye.forward(), self.camera.pitch())
+    }
+
+    /// One step of the view behind the player (`dt` seconds): the wall probe moves the camera in
+    /// or out, and the aim ray finds the point aimed at.
+    pub(super) fn step_third_person(&mut self, dt: f32) {
+        self.third_person.air_time = if self.walker.grounded {
+            0.0
+        } else {
+            self.third_person.air_time + dt.max(0.0)
+        };
+        if !self.renders_in_third_person() {
+            self.third_person.ratio = 1.0;
+            return;
+        }
+        let (target, wanted) = self.third_person_rig();
+        let to = wanted - target;
+        let length = to.length();
+        let hit = if length > f32::EPSILON {
+            ballistics::sweep_hit(&self.physics, PROBE_RADIUS, target, wanted, &level_only())
+                .ok()
+                .flatten()
+                .map(|h| ((h.distance - WALL_GAP).max(0.0) / length).min(1.0))
+        } else {
+            None
+        };
+        self.third_person.ratio = third_person::pulled_in(self.third_person.ratio, hit, dt);
+        // The aim ray, from the camera this step draws.
+        let camera = self.third_person_camera();
+        let eye = self.camera.position();
+        let forward = camera.forward();
+        let start = camera.position + forward * ((camera.position - eye).length() * AIM_START);
+        if let Some(hit) = Ray::new(start, forward)
+            .and_then(|ray| self.physics.raycast(&ray, VIEW_RAY_DISTANCE, &level_only()))
+        {
+            self.third_person.aim_distance = hit.distance;
+        }
+    }
+
+    /// The camera behind the player (no field of view applied): at the probe's fraction of the
+    /// way from the point it looks from, looking the way the player looks.
+    pub(super) fn third_person_camera(&self) -> Camera {
+        let mut camera = self.camera.camera();
+        let (target, wanted) = self.third_person_rig();
+        camera.position = target + (wanted - target) * self.third_person.ratio;
+        camera
+    }
+
+    /// Where the shots go from (the eye) and which way, while the view is behind the player: the
+    /// look's heading at the pitch that meets the point the camera's ray stopped at
+    /// ([`third_person::aim_pitch`]); in the first person, [`Self::camera`].
+    #[must_use]
+    pub fn aim_camera(&self) -> Camera {
+        let mut eye = self.camera.camera();
+        if !self.renders_in_third_person() {
+            return eye;
+        }
+        let camera = self.third_person_camera();
+        let forward = camera.forward();
+        let start =
+            camera.position + forward * ((camera.position - eye.position).length() * AIM_START);
+        let distance = self
+            .third_person
+            .aim_distance
+            .max(self.player_cameras.min_miss_aim);
+        let point = start + forward * distance;
+        if let Some(pitch) = third_person::aim_pitch(eye.position, point) {
+            eye.rotation = Quat::from_rotation_y(self.camera.yaw()) * Quat::from_rotation_x(pitch);
+        }
+        eye
+    }
+
+    /// How the player's body stands or moves this step, for its animation
+    /// ([`third_person::BodyAnimation`]): `tools` are the character tools in his hands.
+    #[must_use]
+    pub fn body_motion(&self, tools: Vec<String>) -> BodyMotion {
+        let water = self.walker.pose();
+        let in_air = third_person::in_air(self.third_person.air_time, self.walker.velocity.y);
+        BodyMotion {
+            velocity: self.walker.velocity,
+            yaw: self.camera.yaw(),
+            pose: third_person::body_pose(
+                self.walker.crouched(),
+                water == WaterPose::Swim,
+                water == WaterPose::Dive,
+                in_air,
+            ),
+            tools,
+        }
+    }
+
+    /// Where the player's body model stands: his feet, turned to the look's heading.
+    #[must_use]
+    pub fn body_placement(&self) -> (Vec3, f32) {
+        (self.walker.position, self.camera.yaw())
+    }
+}
+
+#[cfg(test)]
+#[path = "play_third_person_tests.rs"]
+mod tests;

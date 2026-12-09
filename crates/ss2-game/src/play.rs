@@ -136,6 +136,9 @@ pub struct PlayInput {
     /// The fire key is held: a ride reads it here (T09-162) and a carried prop's throw
     /// (T09-158); the player's own weapons are stepped by the caller.
     pub fire: bool,
+    /// The "3rd person view" key was pressed this frame (T09-222,
+    /// [`PlaySession::toggle_third_person`]).
+    pub toggle_view: bool,
 }
 
 /// Walking or flying.
@@ -235,6 +238,9 @@ pub struct PlaySession {
     /// The ride the player is driving (module `rides`) and the scatter of its bullets.
     drive: Option<rides::RideDrive>,
     ride_rng: ActionRng,
+    /// The view behind the player (T09-222, module `third_person`) and his camera parameters.
+    third_person: crate::third_person::ThirdPerson,
+    player_cameras: crate::third_person::PlayerCameras,
     /// What [`PlaySession::update`]'s own [`ProjectileWorld::step`] call produced this frame
     /// (empty most frames); see [`PlaySession::last_explosions`].
     last_explosions: Vec<Explosion>,
@@ -345,6 +351,8 @@ impl PlaySession {
             scatter_rng: ScatterLcg::new(SCATTER_SEED),
             drive: None,
             ride_rng: ActionRng::for_key(SCATTER_SEED),
+            third_person: crate::third_person::ThirdPerson::default(),
+            player_cameras: crate::third_person::PlayerCameras::default(),
             last_explosions: Vec::new(),
             last_kills: Vec::new(),
             impact_marks: ImpactMarks::new(),
@@ -830,6 +838,10 @@ impl PlaySession {
         // T09-087: what the puppets that died by now blow up in (a Kamikaze that reached the
         // player, or any enemy a weapon just killed).
         self.apply_death_explosions();
+        // T09-222: the view key.
+        if input.toggle_view {
+            self.toggle_third_person();
+        }
         if input.toggle_fly && self.drive.is_none() {
             self.mode = match self.mode {
                 Mode::Walk => Mode::Fly,
@@ -952,6 +964,7 @@ impl PlaySession {
                 );
             }
         }
+        self.step_third_person(dt);
         self.step_hazards(dt);
         // T09-209: only here, with nothing of the old world still being worked on.
         if self.return_pending {
@@ -1965,6 +1978,17 @@ impl PlaySession {
     /// [`main_view_fov_y`]) and this frame's view-damping offset and strafe-lean roll
     /// ([`PlayerView::camera_damping_offset`], [`PlayerView::camera_roll`]).
     pub fn rendered_camera(&self, aspect: f32) -> Camera {
+        // T09-222: behind the player, nothing of the first person's view animation applies.
+        if self.renders_in_third_person() {
+            let mut camera = self.third_person_camera();
+            if let Projection::Perspective { near, .. } = camera.projection {
+                camera.projection = Projection::Perspective {
+                    fov_y: main_view_fov_y(aspect),
+                    near,
+                };
+            }
+            return camera;
+        }
         // T09-162: in a ride the view is the camera behind it.
         let mut camera = self.ride_view();
         if let Projection::Perspective { near, .. } = camera.projection {
@@ -2413,7 +2437,8 @@ impl PlaySession {
         vfs: &dyn Vfs,
         targets: &mut [&mut dyn DamageTarget],
     ) -> Result<FireOutcome, String> {
-        let camera = self.camera();
+        // T09-222: behind the player, the eye turns to what the crosshair is on.
+        let camera = self.aim_camera();
         let eye = Placement {
             position: camera.position,
             orientation: camera.rotation,
@@ -2549,6 +2574,8 @@ mod rides;
 
 #[path = "play_scenery.rs"]
 mod scenery;
+#[path = "play_third_person.rs"]
+mod third_person_view;
 
 #[path = "play_blows.rs"]
 mod blows;
