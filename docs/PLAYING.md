@@ -41,8 +41,8 @@ folder (`1_1_jungle`, `dm_dockingbay`) or its world file name, in any case.
 | Sink (flying) | Ctrl or C | |
 | Fly faster | Shift | |
 | Switch walking / flying | F | North (Y / Triangle) |
-| Combo wielding on / off (with `--combo-weapons`) | Z | |
-| Choose the left hand's weapon (with `--combo-weapons`) | hold Left Alt, then a number or the wheel | |
+| Combo wielding on / off (with `--combo-weapons` or the Options row) | Z | |
+| Choose the left hand's weapon (with combo weapons) | hold Left Alt, then a number or the wheel | |
 | Pause menu (Resume, Options, Quit to Menu) | Esc | Start |
 | Screenshot | F12 | |
 

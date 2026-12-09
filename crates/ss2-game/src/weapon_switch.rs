@@ -719,7 +719,16 @@ impl PlayerWeapons {
         let selected = self.heading()?;
         let mut slots = [[None; 2]; SLOT_COUNT];
         for (number, slot) in (1u8..).zip(&mut slots) {
-            for (entry, weapon) in slot.iter_mut().zip(slot_weapons(self.owned, number)) {
+            // The left hand never takes the Serious Bomb: while it is chosen, the bomb's key is not listed
+            // (the key's other weapon, if it shares one, moves up).
+            let [first, second] = slot_weapons(self.owned, number)
+                .map(|w| w.filter(|&w| !(self.choosing_left && w == SERIOUS_BOMB_INDEX)));
+            let listed = if first.is_some() {
+                [first, second]
+            } else {
+                [second, None]
+            };
+            for (entry, weapon) in slot.iter_mut().zip(listed) {
                 *entry = weapon.map(|weapon| {
                     let kind = cache.get(vfs, weapon).and_then(|d| d.ammo_kind);
                     SlotWeapon {

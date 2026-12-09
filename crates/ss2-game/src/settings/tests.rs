@@ -711,6 +711,7 @@ fn the_settings_file_values_go_in_and_out() {
         sfx_volume: 0.75,
         sky_fog: false,
         difficulty: "hard".to_owned(),
+        combo_weapons: false,
     };
     let s = GameSettings::from_core(&core);
     // Values the settings screen does not edit survive writing it back.
