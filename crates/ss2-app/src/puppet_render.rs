@@ -540,10 +540,9 @@ impl PuppetModelCache {
     pub(crate) fn load_tools(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs, paths: &[String]) {
         for path in paths {
             let key = path.to_ascii_lowercase();
-            if !self.tools.contains_key(&key) {
-                let look = load_tool(renderer, vfs, path);
-                self.tools.insert(key, look);
-            }
+            self.tools
+                .entry(key)
+                .or_insert_with(|| load_tool(renderer, vfs, path));
         }
     }
 
