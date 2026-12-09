@@ -1190,6 +1190,28 @@ enum PendingAttack {
     Brain,
 }
 
+impl PuppetRuntime {
+    /// Whether this puppet takes `hit` at all (T09-227; `docs/re/puppet-entity-classes.md`
+    /// section 7, `ReceivesDamageFrom`, and `docs/re/puppet-damage.md` section 1 step 1). A hit
+    /// with no dealer ([`crate::projectile::NO_DEALER`]: a script's damage), one the puppet
+    /// dealt itself, and the kill sentinel always count. Otherwise an evil or neutral puppet
+    /// takes it from anyone, and every other one (good, semi-neutral: the Simbas, the
+    /// civilians) only from an evil dealer. The player counts as good; a dealer is evil unless
+    /// it is the player or one of the characters that are not evil ([`Self::friends`]).
+    fn receives_damage_from(&self, hit: &DamageHit) -> bool {
+        if hit.dealer == crate::projectile::NO_DEALER
+            || hit.dealer == self.target_id
+            || hit.amount >= KILL_SENTINEL
+        {
+            return true;
+        }
+        if matches!(self.alignment, Alignment::Evil | Alignment::Neutral) {
+            return true;
+        }
+        hit.dealer != crate::play::PLAYER_TARGET && !self.friends.contains(&hit.dealer)
+    }
+}
+
 impl DamageTarget for PuppetRuntime {
     fn target_id(&self) -> TargetId {
         self.target_id
@@ -1239,6 +1261,11 @@ impl DamageTarget for PuppetRuntime {
             && let Some(part) = self.part_at(hit.point)
             && self.tools.shield_soaks(part, hit.amount)
         {
+            return false;
+        }
+        // T09-227: the side rule (`ReceivesDamageFrom`): a character that is not evil takes
+        // hits only from an evil dealer, so the player cannot hurt the Simbas.
+        if !self.receives_damage_from(&hit) {
             return false;
         }
         // T09-076: `ReportDamage` is a one-shot armed for the next hit that lands.

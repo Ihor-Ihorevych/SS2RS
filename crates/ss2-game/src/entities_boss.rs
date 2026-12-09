@@ -601,7 +601,7 @@ impl GameplayWorld {
                     let hit = DamageHit {
                         amount,
                         damage_type: DamageType::Unset,
-                        dealer: crate::play::PLAYER_TARGET,
+                        dealer: crate::projectile::NO_DEALER,
                         direction: Vec3::ZERO,
                         point: puppet.position,
                     };
