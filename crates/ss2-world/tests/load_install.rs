@@ -1624,3 +1624,52 @@ fn the_zap_guns_panels_shine_and_its_body_reflects() {
         "no fresnel: the same at every angle"
     );
 }
+
+/// The Simba child (`MaleChild01.mdl`) plays the adults' biped animations on its own, smaller skeleton. Their
+/// translation keys carry the reciprocal of the bone length they were made for (`docs/re/ans.md`, member `len`), and
+/// the engine scales them to the posed skeleton's own bone length: without that the child takes the adult's legs and
+/// stands as tall as one (T09-228). Posed, every model keeps about its rest height.
+#[test]
+fn shared_biped_animations_keep_a_smaller_skeleton_its_own_height() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let height = |palette: &[ss2_core::math::Mat4]| {
+        let ys = palette.iter().map(|m| m.w_axis.y);
+        ys.clone().fold(f32::MIN, f32::max) - ys.fold(f32::MAX, f32::min)
+    };
+    let mut heights = Vec::new();
+    for path in [
+        "Content/SeriousSam2/Models/Npcs/Simbas/Male01.mdl",
+        "Content/SeriousSam2/Models/Npcs/Simbas/MaleChild01.mdl",
+    ] {
+        let model = ss2_world::load::load_standalone_model(
+            &vfs,
+            &VfsPath::new(path).unwrap(),
+            &LoadOptions::default(),
+        )
+        .unwrap();
+        let skinned = model.skinned.expect("animated");
+        let rest = skinned
+            .skeleton
+            .model_transforms(&skinned.skeleton.rest_pose())
+            .unwrap();
+        for name in ["Idle", "Walk", "Run"] {
+            let Some(i) = skinned
+                .animations
+                .iter()
+                .position(|a| a.name.eq_ignore_ascii_case(name))
+            else {
+                continue;
+            };
+            let posed = skinned.palette(i, 0.0);
+            let (rest, posed) = (height(&rest), height(&posed));
+            eprintln!("{path} {name}: rest {rest:.3} m, posed {posed:.3} m");
+            assert!(
+                (posed - rest).abs() < rest * 0.2,
+                "{path} `{name}`: posed {posed} m against {rest} m at rest"
+            );
+            heights.push(posed);
+        }
+    }
+    assert!(heights.len() >= 4, "{heights:?}");
+}

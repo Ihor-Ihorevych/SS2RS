@@ -55,12 +55,13 @@ pub(super) fn bind_animation(
     let mut tracks: BTreeMap<usize, BoneTrack> = BTreeMap::new();
     for t in &animation.translations {
         if let Some(bone) = skeleton.index_of_name(&t.target) {
+            let scale = retarget_scale(t.inverse_bone_length, skeleton, bone);
             entry(&mut tracks, bone).translations = t
                 .keys
                 .iter()
                 .map(|k| AnimKey {
                     time: time(k.frame),
-                    value: k.value,
+                    value: k.value.map(|c| c * scale),
                 })
                 .collect();
         }
@@ -85,6 +86,27 @@ pub(super) fn bind_animation(
         duration: frames as f32 / fps,
         tracks: tracks.into_values().collect(),
     })
+}
+
+/// How much a translation track's keys are scaled on `skeleton`'s `bone` (T09-228): the track's
+/// `inverse_bone_length` (`docs/re/ans.md`, member `len`: the reciprocal of the bone's length in
+/// the skeleton the animation was made on) times the bone's own length here. The engine poses a
+/// skeleton with these scaled keys, so an animation shared by skeletons of different sizes (the
+/// adult Simbas' biped clips on the Simba child) keeps each one's proportions; on the skeleton it
+/// was made for the scale is 1. The bone's length is its parent offset's (`docs/re/skl.md`,
+/// member 6: the length of its rest translation, 1 when that is zero). A track whose `len` is not
+/// a positive number is left as it is.
+#[must_use]
+pub fn retarget_scale(inverse_bone_length: f32, skeleton: &SkeletonData, bone: usize) -> f32 {
+    if !(inverse_bone_length.is_finite() && inverse_bone_length > 0.0) {
+        return 1.0;
+    }
+    let Some(rest) = skeleton.bones().get(bone).map(|b| b.rest.translation) else {
+        return 1.0;
+    };
+    let length = rest.length();
+    let length = if length > 0.0 { length } else { 1.0 };
+    inverse_bone_length * length
 }
 
 /// The track of `bone` in `tracks`, added empty if it has none yet.
@@ -373,6 +395,24 @@ mod tests {
             scalars: Vec::new(),
             events: Vec::new(),
         }
+    }
+
+    #[test]
+    fn translations_are_scaled_to_the_posed_skeletons_bone_length() {
+        // Made on a skeleton whose tip bone was 2 m long (`len` 0.5); here it is 1 m long: the
+        // keys are halved. The root's rest translation is zero, so its length counts as 1.
+        let s = skeleton();
+        let mut anim = animation("Walk", &["Tip", "Root"]);
+        anim.translations[0].inverse_bone_length = 0.5;
+        anim.translations[1].inverse_bone_length = 0.25;
+        let bound = bind_animation(&anim, &s).unwrap();
+        let tip = bound.tracks.iter().find(|t| t.bone == 1).unwrap();
+        assert_eq!(tip.translations[1].value, [0.0, 1.0, 0.0]);
+        let root = bound.tracks.iter().find(|t| t.bone == 0).unwrap();
+        assert_eq!(root.translations[1].value, [0.0, 0.5, 0.0]);
+        // A `len` that is no positive number leaves the keys as they are.
+        assert_eq!(retarget_scale(0.0, &s, 1), 1.0);
+        assert_eq!(retarget_scale(f32::NAN, &s, 1), 1.0);
     }
 
     #[test]
