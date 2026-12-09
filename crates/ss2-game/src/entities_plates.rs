@@ -20,7 +20,7 @@ use crate::hull::Hull;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::player_hull::PLAYER_HULL_RADIUS;
 use crate::prop_hulls::bounds_of;
-use crate::weights::{CARRY_MASS_LIMIT, MotorAxis, PLAYER_MASS, SLIDER_STEP, carry_speed};
+use crate::weights::{MotorAxis, PLAYER_MASS, SLIDER_STEP, carry_speed};
 
 /// How far under the top of a hull a thing's foot may be to stand on it, metres.
 const STAND_UNDER: f32 = 0.15;
@@ -233,8 +233,9 @@ impl GameplayWorld {
                     .iter()
                     .filter(|e| {
                         self.props.get(e).is_some_and(|p| {
+                            // A prop in the player's hands is seen like any other: the big
+                            // banana of `1_2` is carried into its secret's detector.
                             p.present()
-                                && !p.carried
                                 && p.hulls().iter().any(|h| {
                                     let b = h.bounds();
                                     area.touches_box(b.min, b.max)
@@ -270,7 +271,6 @@ impl GameplayWorld {
                     && p.swing().is_none()
                     && p.braces().is_none()
                     && p.mass > 0.0
-                    && p.mass < CARRY_MASS_LIMIT
                     && !self
                         .prop_joints
                         .iter()
