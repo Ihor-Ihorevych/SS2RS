@@ -2186,3 +2186,7 @@ mod tests {
 #[cfg(test)]
 #[path = "ride_frames_tests.rs"]
 mod ride_frames;
+
+#[cfg(test)]
+#[path = "third_person_frames_tests.rs"]
+mod third_person_frames;

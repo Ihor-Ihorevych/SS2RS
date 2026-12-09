@@ -125,7 +125,8 @@ fn sample(points: &[(f32, f32)], x: f32) -> f32 {
 
 impl RideCamera {
     /// The camera `Databases/Cameras.rsc` names `name` (`camera-tables.md`), `3rdPersonRideCamera`
-    /// for any other.
+    /// for any other ride camera. The player's own third-person cameras (`3rdPersonCamera`,
+    /// `3rdPersonCamera_Close`) are here too ([`crate::third_person`]).
     #[must_use]
     pub fn named(name: &str) -> Self {
         type Graph = &'static [(f32, f32)];
@@ -148,6 +149,24 @@ impl RideCamera {
             ),
             "Dino_M_Camera" => (-30.0, 30.0, &[(0.0, 7.0)], &[(0.0, 3.0)]),
             "Dino_S_Camera" => (-30.0, 30.0, &[(0.0, 6.21001)], &[(0.0, 3.096)]),
+            // T09-222: the two cameras of a puppet seen in the third person.
+            "3rdPersonCamera" => (
+                -90.0,
+                70.0,
+                &[
+                    (-90.0, 0.0),
+                    (-45.0, 0.05),
+                    (-30.0, 0.4),
+                    (-15.0, 0.8),
+                    (0.118_676, 1.026_98),
+                    (15.0, 0.8),
+                    (30.0, 0.4),
+                    (45.0, 0.05),
+                    (90.0, 0.0),
+                ],
+                &[(-90.0, 1.5), (-0.016_205, 1.870_33), (90.0, 1.5)],
+            ),
+            "3rdPersonCamera_Close" => (-90.0, 70.0, &[(0.0, 4.0)], &[(0.0, 1.424)]),
             _ => (-30.0, 35.0, &[(0.0, 5.85)], &[(0.0, 1.646)]),
         };
         Self {

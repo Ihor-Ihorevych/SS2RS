@@ -1215,6 +1215,9 @@ fn tool_place(skinned: &SkinnedModelData, look: &ToolLook) -> Option<(usize, Mat
 #[path = "puppet_ghost.rs"]
 mod ghost;
 pub(crate) use ghost::{GhostSlot, add_ghost, hide_ghost, place_ghost};
+#[path = "puppet_player.rs"]
+mod player;
+pub(crate) use player::PlayerBody;
 
 #[cfg(test)]
 mod tests {

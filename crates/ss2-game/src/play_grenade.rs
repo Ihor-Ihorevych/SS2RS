@@ -58,7 +58,8 @@ impl PlaySession {
         if !ammo.take(AmmoKind::HandGrenades, 1) {
             return Ok(None);
         }
-        let camera = self.camera();
+        // T09-222: behind the player, thrown at what the crosshair is on.
+        let camera = self.aim_camera();
         let rotation: Quat = camera.rotation;
         let (direction, speed) = data.launch(rotation * Vec3::NEG_Z, rotation * Vec3::X);
         let damage_multiplier = if self.is_power_up_active(PowerUpIndex::Damage) {

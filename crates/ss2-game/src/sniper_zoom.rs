@@ -14,8 +14,9 @@
 //! ([`load_zoom_params`]).
 //!
 //! **Not modelled here**: the scope overlay (mask, wheel, readouts, `weapon-view.md` section 6),
-//! the zoom sound, and forcing the first-person view (this engine has no third person). The
-//! caller hides the weapon model and the crosshair while [`SniperZoom::is_zoomed`].
+//! and the zoom sound. The first-person view is forced while zoomed by
+//! [`crate::play::PlaySession::renders_in_third_person`] (T09-222). The caller hides the weapon
+//! model and the crosshair while [`SniperZoom::is_zoomed`].
 //!
 //! Sim-safe: a plain value type that advances by the `dt` it is given.
 

@@ -205,6 +205,8 @@ struct Playing {
     /// The pieces of the models that broke (T09-160), and when they were last moved.
     debris: crate::debris_view::DebrisView,
     debris_clock: f64,
+    /// Sam's own body, drawn while the view is behind him (T09-222).
+    player_body: puppet_render::PlayerBody,
 }
 
 /// **T09-025b, Chosen**: how long the "LEVEL COMPLETE" HUD message (and the log line) show
@@ -641,6 +643,8 @@ impl App {
                 // instead of 0 (`PlaySession::resolve_kill_scores` module docs).
                 let scored = session.resolve_kill_scores(vfs);
                 tracing::info!(scored, "kill scores resolved");
+                // T09-222: the player's third-person camera.
+                session.resolve_player_cameras(vfs);
                 // T09-070: the external `.mac` programs some macro entities run; the scripts boot
                 // on the session's first update.
                 let macros = session.resolve_macro_files(vfs);
@@ -748,6 +752,7 @@ impl App {
             particles_clock: 0.0,
             debris: Default::default(),
             debris_clock: 0.0,
+            player_body: puppet_render::PlayerBody::default(),
         })));
         self.capture_cursor(true);
     }
@@ -1553,7 +1558,7 @@ impl App {
                         || !playing.door_built
                     {
                         if let Some(vfs) = self.levels.vfs() {
-                            let (after_puppets, puppet_draws, puppet_report) =
+                            let (mut after_puppets, puppet_draws, puppet_report) =
                                 puppet_render::rebuild(
                                     renderer,
                                     vfs,
@@ -1562,6 +1567,13 @@ impl App {
                                     &world.base_skinned,
                                     playing.animation_time as f32,
                                 );
+                            // T09-222: Sam's body, shown while the view is behind him.
+                            playing.player_body.add(
+                                renderer,
+                                vfs,
+                                &mut playing.puppet_cache,
+                                &mut after_puppets,
+                            );
                             let (draws, door_batches, door_draws, door_report) =
                                 door_render::rebuild(
                                     renderer,
@@ -1683,6 +1695,25 @@ impl App {
                 {
                     tracing::warn!(error = %e, "script clips not posed");
                 }
+                // T09-222: Sam's body behind the view, and the weapons in his hands.
+                if let Some(renderer) = self.renderer.as_mut()
+                    && let Some(vfs) = self.levels.vfs()
+                {
+                    let hands = playing
+                        .weapons
+                        .as_ref()
+                        .map_or((None, None), |w| (w.current(), w.left_weapon()));
+                    if let Err(e) = playing.player_body.update(
+                        renderer,
+                        vfs,
+                        &mut playing.puppet_cache,
+                        &playing.session,
+                        hands,
+                        playing.animation_time,
+                    ) {
+                        tracing::warn!(error = %e, "the player's body not posed");
+                    }
+                }
                 // The puppets' held models (their weapons) go with the items as `extra` world
                 // batches, posed on their bones every frame (`puppet_render::attachment_batches`).
                 let mut held = puppet_render::attachment_batches(
@@ -1699,6 +1730,11 @@ impl App {
                     playing.animation_time as f32,
                     |id| gameplay.held_tools(id),
                 ));
+                held.extend(
+                    playing
+                        .player_body
+                        .tool_batches(&playing.puppet_cache, playing.session.hands_busy()),
+                );
                 // T04-056: the projectiles' bodies, their solid parts with the world too.
                 let mut bodies = match (self.renderer.as_mut(), self.levels.vfs()) {
                     (Some(renderer), Some(vfs)) => playing.projectile_models.draw(
@@ -1881,7 +1917,9 @@ impl App {
                         .as_ref()
                         .is_some_and(SniperZoom::is_zoomed)
                         || playing.session.riding().is_some()
-                        || playing.session.hands_busy();
+                        || playing.session.hands_busy()
+                        // T09-222: behind the player his body holds the weapons.
+                        || playing.session.renders_in_third_person();
                     let vm = viewmodel::pose_hands(
                         playing.viewmodel.as_ref().filter(|_| !zoomed),
                         playing.left_viewmodel.as_ref().filter(|_| !zoomed),
