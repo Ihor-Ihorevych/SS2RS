@@ -62,6 +62,13 @@
 //!   fall height (the navigation sends it down a link of the mesh of up to the first); a deeper
 //!   one is an edge it stops at, as at a wall. A puppet that appears in the air (a spawner's
 //!   copy, a level that places one there) falls from any height.
+//! - **A mover's part** (T07-061). A lift's platform, a gondola: what the data parents to a mover
+//!   left the static collision (T07-059) and is a moving collider of its own. It is a floor like
+//!   the static world's ([`Source::Platform`], the higher of the two under the puppet), and the
+//!   puppet standing on it is carried by its motion (`crate::entities::GameplayWorld::think_ai`),
+//!   walking or not, until it walks or falls off: a **stand-in** for what the original's solver
+//!   does with a rigid body on a moving support (not read). The original's auto-jump climbs only
+//!   the static level, so a puppet does not hop onto a part (its sides are walls).
 //! - **Not touched**: fliers and aircraft (the air medium), fixed mounts, and a puppet that
 //!   nothing knows a floor for (it keeps the height it has, as before this module).
 //!
@@ -71,7 +78,7 @@
 //! end at its height: whether the floor right there is met decides between holding a puppet at a
 //! thin fence and a full jump over it; taken as met), the retry delay of a failed jump test
 //! ([`CLIMB_RETRY`]), the solver's push out of a wall; a floor is
-//! the static world only (a platform or a door under a puppet is not one, T07-056 carries riders);
+//! the static world or a part a mover carries (a door or a prop under a puppet is not one);
 //! the air control of a fall (the horizontal move goes on while it falls); no pose or animation for
 //! a fall (the animation intent is the run or the idle of the horizontal speed). The walls are
 //! [`crate::hull`]'s, with its own stand-ins.
@@ -81,6 +88,7 @@
 use ss2_core::math::Vec3;
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{QueryFilter, SpatialQuery};
+use ss2_physics::spatial::Layers;
 use ss2_world::nav::NavGraph;
 
 use crate::hull::{self, Hull};
@@ -211,6 +219,12 @@ pub enum Source {
     Collision,
     /// The navigation mesh's plane.
     Mesh,
+    /// A part a mover carries (a lift's platform, T07-061): detached placement `part` of
+    /// `GameplayWorld::mover_part_matrix`. A puppet standing on it rides with it.
+    Platform {
+        /// The index of the detached placement.
+        part: usize,
+    },
 }
 
 /// How a puppet stands in the world.
@@ -259,12 +273,16 @@ pub enum NoClimb {
 
 /// What the world offers one resolve: the level's collision, the mesh and the gravity.
 pub struct GroundEnv<'a, S: SpatialQuery + ?Sized> {
-    /// The collision of the level (only its static part is read).
+    /// The collision of the level: its static part, and of the moving colliders the parts movers
+    /// carry ([`Self::platforms`]).
     pub physics: &'a S,
     /// The navigation mesh, the fallback floor.
     pub nav: Option<&'a NavGraph>,
     /// The magnitude of the level's gravity, metres per second squared.
     pub gravity: f32,
+    /// Whether the level has parts a mover carries (T07-061, a lift's platform): they are floors too,
+    /// looked for with one more ray. `false` costs nothing where there are none.
+    pub platforms: bool,
 }
 
 /// A floor under a point.
@@ -282,6 +300,16 @@ fn statics_only() -> QueryFilter {
     QueryFilter {
         dynamics: false,
         ..QueryFilter::default()
+    }
+}
+
+/// The moving colliders a walking body stands on (a mover's parts, closed doors, fixed props).
+fn platforms_only() -> QueryFilter {
+    QueryFilter {
+        mask: Layers::PLATFORM,
+        statics: false,
+        dynamics: true,
+        exclude: None,
     }
 }
 
@@ -307,6 +335,58 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
     /// mesh's highest plane in the range, if the window trusts it (a collision surface deeper than
     /// the range, the bottom of a level, is not the floor of the place).
     fn floor(&self, x: f32, z: f32, window: &Window) -> Option<FloorProbe> {
+        let fixed = self.fixed_floor(x, z, window);
+        if !self.platforms {
+            return fixed;
+        }
+        // T07-061: a mover's part is a floor too (it left the static collision, T07-059): the higher
+        // of the two is the one a ray down meets first, and it is preferred to the mesh's plane.
+        match (fixed, self.platform_floor(x, z, window)) {
+            (Some(f), Some(p)) if f.source != Source::Mesh && f.y >= p.y => Some(f),
+            (_, Some(p)) => Some(p),
+            (f, None) => f,
+        }
+    }
+
+    /// The top of a mover's part under `(x, z)` in `window` (T07-061). The ray sees through the other
+    /// moving colliders of the layer (a door, a fixed prop): they are not floors here, as before.
+    fn platform_floor(&self, x: f32, z: f32, window: &Window) -> Option<FloorProbe> {
+        let bottom = window.top - window.depth;
+        let mut filter = platforms_only();
+        let mut start = window.top;
+        for _ in 0..MAX_SEE_THROUGH {
+            let ray = Ray::new(Vec3::new(x, start, z), Vec3::NEG_Y)?;
+            let hit = self.physics.raycast(&ray, start - bottom, &filter)?;
+            let part = hit
+                .collider
+                .and_then(crate::entities::mover_part_of_collider);
+            match part {
+                Some(part)
+                    if !hit.started_overlapping
+                        && hit.point.y >= bottom
+                        && hit.normal.y >= CLIMBABLE_COS =>
+                {
+                    return Some(FloorProbe {
+                        y: hit.point.y,
+                        normal_y: hit.normal.y,
+                        source: Source::Platform { part },
+                    });
+                }
+                _ => {
+                    // Something else, or the side or inside of a part: look under it.
+                    filter.exclude = hit.collider;
+                    start = hit.point.y.min(start) - 0.02;
+                    if start <= bottom {
+                        return None;
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// The floor of the level's static collision (or the mesh's plane) under `(x, z)` in `window`.
+    fn fixed_floor(&self, x: f32, z: f32, window: &Window) -> Option<FloorProbe> {
         let bottom = window.top - window.depth;
         let mut start = window.top;
         let mut collision_below = false;
@@ -441,6 +521,23 @@ impl Ground {
     #[must_use]
     pub fn refused(&self) -> u32 {
         self.refused
+    }
+
+    /// The mover's part the puppet stands on, if it stands on one (T07-061).
+    #[must_use]
+    pub fn platform(&self) -> Option<usize> {
+        match self.footing {
+            Footing::Standing(Source::Platform { part }) => Some(part),
+            _ => None,
+        }
+    }
+
+    /// The platform under the puppet carried it to `to` (T07-061): it keeps its footing there, as
+    /// if it had walked it (a move by anybody else makes it look for its floor again).
+    pub fn carried_to(&mut self, to: Vec3) {
+        if self.at.is_some() {
+            self.at = Some(to);
+        }
     }
 
     /// Whether [`Self::resolve`] has anything to do for a puppet at `at` that wants to stay
@@ -716,7 +813,11 @@ impl Ground {
         let Some(floor) = env.floor(target.x, target.z, &window) else {
             // No floor in reach. A puppet that stood on collision has come to an edge deeper than
             // it walks off (or to a hole): it stays. One with no known floor goes on at its height.
-            if matches!(self.footing, Footing::Standing(Source::Collision)) && step > MOVE_EPSILON {
+            if matches!(
+                self.footing,
+                Footing::Standing(Source::Collision | Source::Platform { .. })
+            ) && step > MOVE_EPSILON
+            {
                 self.refused += 1;
                 self.cause = Some(Refusal::Hole);
                 return from;

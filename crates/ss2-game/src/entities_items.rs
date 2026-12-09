@@ -2,11 +2,13 @@
 //! child of `entities`.
 
 use ss2_core::math::{Mat4, Vec3};
-use ss2_physics::query::SpatialQuery;
+use ss2_physics::geometry::Ray;
+use ss2_physics::query::{QueryFilter, SpatialQuery};
+use ss2_physics::spatial::Layers;
 use ss2_sim::{EntityId, MemberKey, Record, RecordValue};
 use ss2_vfs::{Vfs, VfsPath};
 
-use super::GameplayWorld;
+use super::{GameplayWorld, Riding};
 use crate::hull::Hull;
 
 /// The model path a spawner's item template names.
@@ -21,6 +23,9 @@ fn template_model(record: &Record) -> Option<String> {
 
 /// An item moved by less than this has not moved, metres.
 const MOVED: f32 = 1e-4;
+/// How far above the bottom of an item's pickup hull the look for the mover's part
+/// under it starts, and half how far it goes, metres (T07-061).
+const RIDE_PROBE_LIFT: f32 = 0.1;
 
 impl GameplayWorld {
     /// Move every item whose body has something to do by `dt` seconds under the level's gravity
@@ -30,7 +35,7 @@ impl GameplayWorld {
     /// [`crate::play::PlaySession::update`], after the tick's moving colliders are in place.
     pub fn step_items<S: SpatialQuery + ?Sized>(&mut self, physics: &S, dt: f32) {
         let gravity = self.gravity;
-        let mut moved = Vec::new();
+        let mut moved = self.carry_item_riders();
         for (&id, item) in &mut self.items {
             if !item.body.is_awake() {
                 continue;
@@ -54,6 +59,7 @@ impl GameplayWorld {
                 moved.push((id, to));
             }
         }
+        self.note_item_riders(physics);
         if moved.is_empty() {
             return;
         }
@@ -62,6 +68,84 @@ impl GameplayWorld {
             if let Ok(mut transform) = self.model.world_transform(id) {
                 transform.translation = to.to_array();
                 let _ = self.model.set_world_transform(id, transform);
+            }
+        }
+    }
+
+    /// T07-061: a mover's part carries the items resting on it (their bodies do not slide with a
+    /// support that moves under them). Returns the items it moved and where to.
+    fn carry_item_riders(&mut self) -> Vec<(EntityId, Vec3)> {
+        if !self.has_mover_parts() {
+            return Vec::new();
+        }
+        let riders: Vec<(EntityId, Option<(Vec3, Riding)>)> = self
+            .items
+            .iter()
+            .filter_map(|(&id, item)| {
+                let riding = item.riding?;
+                Some((id, self.carry_rider(riding, item.position)))
+            })
+            .collect();
+        let mut moved = Vec::new();
+        for (id, carried) in riders {
+            let Some(item) = self.items.get_mut(&id) else {
+                continue;
+            };
+            let Some((to, riding)) = carried else {
+                item.riding = None;
+                continue;
+            };
+            item.riding = Some(riding);
+            let shift = to - item.position;
+            if shift.length() > MOVED {
+                item.position = to;
+                item.model_transform = Mat4::from_translation(shift) * item.model_transform;
+                moved.push((id, to));
+            }
+        }
+        moved
+    }
+
+    /// T07-061: which items rest on a mover's part now. Only a body resting on something that moves
+    /// is looked at; anything else rides nothing.
+    fn note_item_riders<S: SpatialQuery + ?Sized>(&mut self, physics: &S) {
+        if !self.has_mover_parts() {
+            return;
+        }
+        let filter = QueryFilter {
+            mask: Layers::PLATFORM,
+            statics: false,
+            dynamics: true,
+            exclude: None,
+        };
+        let found: Vec<(EntityId, Option<Riding>)> = self
+            .items
+            .iter()
+            .map(|(&id, item)| {
+                let resting = matches!(
+                    item.body.motion(),
+                    crate::free_body::Motion::Resting { on_moving: true }
+                );
+                let part = resting
+                    .then(|| {
+                        let from = item.position + Vec3::Y * (item.hull.bottom + RIDE_PROBE_LIFT);
+                        let ray = Ray::new(from, Vec3::NEG_Y)?;
+                        let hit = physics.raycast(&ray, RIDE_PROBE_LIFT * 2.0, &filter)?;
+                        hit.collider.and_then(super::mover_part_of_collider)
+                    })
+                    .flatten();
+                let riding = match (part, item.riding) {
+                    // Still on the same part: keep where it was put (the carry updates it).
+                    (Some(part), Some(r)) if r.part == part => Some(r),
+                    (Some(part), _) => self.ride(part),
+                    (None, _) => None,
+                };
+                (id, riding)
+            })
+            .collect();
+        for (id, riding) in found {
+            if let Some(item) = self.items.get_mut(&id) {
+                item.riding = riding;
             }
         }
     }

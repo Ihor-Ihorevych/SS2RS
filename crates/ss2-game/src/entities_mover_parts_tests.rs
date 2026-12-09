@@ -337,3 +337,239 @@ fn a_substitute_takes_the_broken_models_place() {
     assert_eq!(world.mover_part_matrix(1), baked);
     assert_eq!(world.colliders().len(), boxes, "one collides at a time");
 }
+
+// ---- T07-061: what stands on a part rides with it ------------------------------------------------
+
+const DT: f32 = 1.0 / 60.0;
+
+/// A puppet that only stands (nobody to chase).
+fn puppet_at(id: u32, at: Vec3) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(id, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
+}
+
+fn item_at(id: u32, at: Vec3) -> Record {
+    let class = "SHealthItemMEntity";
+    Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(id, class)
+    }
+    .member("CEntityProperties", "4", RecordValue::Text(class.into()))
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+}
+
+/// [`rig`] (detached) with `extra` spawned together with the mover and its parts.
+fn rig_with(extra: Vec<Record>) -> (Rig, Vec<EntityId>) {
+    let mut scene = scene();
+    scene.detach_entities(&mover_child_serials(&records()));
+    let mut physics = build_static(&scene).unwrap();
+    let mut world = GameplayWorld::new();
+    let mut all = records();
+    let first = all.len();
+    all.extend(extra);
+    let report = world.spawn_records(&all);
+    let mover = report.entities[0].1.unwrap();
+    let spawned = report.entities[first..]
+        .iter()
+        .map(|(_, id)| id.unwrap())
+        .collect();
+    world.set_mover_envelope(mover, lift_animation());
+    world.register_mover_parts(&scene);
+    physics.set_dynamic(world.colliders());
+    let rig = Rig {
+        scene,
+        world,
+        physics,
+        mover,
+    };
+    (rig, spawned)
+}
+
+/// One game tick in `PlaySession::update`'s order: the mechanisms, the moving colliders, the items,
+/// the puppets.
+fn tick(rig: &mut Rig) {
+    rig.world.think_mechanisms(DT);
+    rig.physics.set_dynamic(rig.world.colliders());
+    rig.world.step_items(&rig.physics, DT);
+    let far = [Vec3::new(500.0, 0.0, 500.0)];
+    rig.world
+        .think_ai(&rig.physics, &far, &crate::ai::AiProfile::default(), DT);
+}
+
+fn item_position(world: &GameplayWorld, id: EntityId) -> Vec3 {
+    world
+        .alive_items()
+        .find(|i| i.entity == id)
+        .map(|i| i.position)
+        .unwrap()
+}
+
+#[test]
+fn a_parts_collider_is_known_as_that_part_and_nothing_else_is() {
+    let rig = rig(true);
+    let colliders = rig.world.colliders();
+    assert!(
+        colliders
+            .iter()
+            .all(|c| mover_part_of_collider(c.id) == Some(0))
+    );
+    assert_eq!(mover_part_of_collider(ColliderId(rig.mover.to_u64())), None);
+    assert_eq!(mover_part_of_collider(ColliderId(0)), None);
+}
+
+#[test]
+fn a_puppet_on_the_platform_stands_on_it_and_rides_up_with_it() {
+    let (mut rig, spawned) = rig_with(vec![puppet_at(10, Vec3::new(1.0, 1.5, -1.0))]);
+    let id = spawned[0];
+    for _ in 0..60 {
+        tick(&mut rig);
+    }
+    // It landed on the platform's top, not on the floor under it.
+    let landed = rig.world.puppet(id).unwrap();
+    assert!(
+        (landed.position - Vec3::new(1.0, 0.4, -1.0)).length() < 1e-3,
+        "{:?}",
+        landed.position
+    );
+    assert_eq!(landed.ground.platform(), Some(0));
+    // Half a second into the one-second, 4 m lift: 2 m up with it, where it stood on it, and its model
+    // with it.
+    rig.world.mover_play(rig.mover, 1.0);
+    for _ in 0..30 {
+        tick(&mut rig);
+    }
+    let top = rig.world.mover_part_matrix(0).w_axis.y + 0.2;
+    let riding = rig.world.puppet(id).unwrap();
+    assert!((top - 2.4).abs() < 0.1, "{top}");
+    assert!(
+        (riding.position - Vec3::new(1.0, top, -1.0)).length() < 1e-3,
+        "{:?} on {top}",
+        riding.position
+    );
+    assert_eq!(riding.model_transform.w_axis.truncate(), riding.position);
+    // To the top and staying there.
+    for _ in 0..60 {
+        tick(&mut rig);
+    }
+    let up = rig.world.puppet(id).unwrap().position;
+    assert!((up - Vec3::new(1.0, 4.4, -1.0)).length() < 1e-3, "{up:?}");
+}
+
+#[test]
+fn a_puppet_beside_the_platform_does_not_ride() {
+    let (mut rig, spawned) = rig_with(vec![puppet_at(10, Vec3::new(6.0, 1.0, -7.0))]);
+    let id = spawned[0];
+    for _ in 0..60 {
+        tick(&mut rig);
+    }
+    rig.world.mover_play(rig.mover, 1.0);
+    for _ in 0..90 {
+        tick(&mut rig);
+    }
+    let p = rig.world.puppet(id).unwrap();
+    assert_eq!(p.ground.platform(), None);
+    assert!(
+        (p.position - Vec3::new(6.0, 0.0, -7.0)).length() < 1e-3,
+        "{:?}",
+        p.position
+    );
+}
+
+#[test]
+fn an_item_on_the_platform_rides_up_with_it_and_is_picked_where_it_is() {
+    let (mut rig, spawned) = rig_with(vec![item_at(10, Vec3::new(-1.0, 1.5, 1.0))]);
+    let id = spawned[0];
+    for _ in 0..90 {
+        tick(&mut rig);
+    }
+    let rest = item_position(&rig.world, id);
+    assert!(
+        (rest.y - 0.4).abs() < 0.05 && rest.x == -1.0 && rest.z == 1.0,
+        "{rest:?}"
+    );
+    let revision = rig.world.items_revision();
+    rig.world.mover_play(rig.mover, 1.0);
+    for _ in 0..120 {
+        tick(&mut rig);
+    }
+    let up = item_position(&rig.world, id);
+    assert!(
+        (up - (rest + Vec3::Y * 4.0)).length() < 0.05,
+        "{up:?} from {rest:?}"
+    );
+    assert!(rig.world.items_revision() > revision);
+    // What a pickup and the draw read is where it is.
+    assert!(rig.world.item_positions().any(|p| p == up));
+    let drawn = rig
+        .world
+        .alive_items()
+        .find(|i| i.entity == id)
+        .unwrap()
+        .model_transform
+        .w_axis
+        .truncate();
+    assert!((drawn - up).length() < 1e-4, "{drawn:?} {up:?}");
+}
+
+#[test]
+fn riding_is_deterministic() {
+    let run = || {
+        let (mut rig, spawned) = rig_with(vec![
+            puppet_at(10, Vec3::new(1.0, 1.5, -1.0)),
+            item_at(11, Vec3::new(-1.0, 1.5, 1.0)),
+        ]);
+        rig.world.mover_play_loop(rig.mover, 1.0);
+        let mut seen = Vec::new();
+        for _ in 0..150 {
+            tick(&mut rig);
+            seen.push((
+                rig.world.puppet(spawned[0]).unwrap().position,
+                item_position(&rig.world, spawned[1]),
+            ));
+        }
+        seen
+    };
+    assert_eq!(run(), run());
+}
+
+/// [`lift_animation`] turned into a one-second slide 3 m along +x.
+fn slide_animation() -> Animation {
+    let mut anim = lift_animation();
+    anim.translations[0].keys[1].value = [3.0, 0.0, 0.0];
+    anim
+}
+
+#[test]
+fn a_platform_that_slides_carries_a_puppet_and_an_item_sideways() {
+    let (mut rig, spawned) = rig_with(vec![
+        puppet_at(10, Vec3::new(1.0, 1.5, -1.0)),
+        item_at(11, Vec3::new(-1.0, 1.5, 1.0)),
+    ]);
+    rig.world.set_mover_envelope(rig.mover, slide_animation());
+    for _ in 0..90 {
+        tick(&mut rig);
+    }
+    let item_rest = item_position(&rig.world, spawned[1]);
+    rig.world.mover_play(rig.mover, 1.0);
+    for _ in 0..90 {
+        tick(&mut rig);
+    }
+    // Both went 3 m with it (the item, at x = -1, would be off the moved platform and on the floor
+    // if it were left where it lay).
+    let puppet = rig.world.puppet(spawned[0]).unwrap().position;
+    assert!(
+        (puppet - Vec3::new(4.0, 0.4, -1.0)).length() < 1e-3,
+        "{puppet:?}"
+    );
+    let item = item_position(&rig.world, spawned[1]);
+    assert!(
+        (item - (item_rest + Vec3::X * 3.0)).length() < 0.05,
+        "{item:?} from {item_rest:?}"
+    );
+}
