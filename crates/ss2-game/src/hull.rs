@@ -801,6 +801,9 @@ pub fn player_spacing(sum: f32) -> f32 {
 
 /// How much of an overlap a body that stands inside another is pushed out in one tick.
 const SEPARATE_SHARE: f32 = 0.25;
+/// How far inside another's spacing a body still counts as clear of it, metres: the slide keeps
+/// the spacing only to rounding.
+const SETTLED: f32 = 1e-3;
 /// The least a flier on a player's head slides off it in one tick, metres (T09-199).
 const SLIDE_OFF: f32 = 0.05;
 /// How far over a player's head a flier is still on it and slides off, metres (T09-199): a
@@ -884,7 +887,9 @@ impl Crowd {
     /// than [`CROWD_SPACING`] times the sum of the radii ([`player_spacing`] to a player) to any
     /// body whose height overlaps its own
     /// (it slides along the one it meets), and a body that already stands inside another is pushed
-    /// out a share of the overlap a tick. Returns `to` when nobody is near.
+    /// out a share of the overlap a tick. One pressed into a pocket between bodies settles in it
+    /// (it takes the one slide that keeps clear of everyone, or stays) instead of bouncing from
+    /// wall to wall of the pocket. Returns `to` when nobody is near.
     #[must_use]
     pub fn constrain(&self, id: u64, me: &Body, from: Vec3, to: Vec3) -> Vec3 {
         // Bodies as far as both radii (spacing included) and a moved puppet's drift away.
@@ -923,7 +928,109 @@ impl Crowd {
                 break;
             }
         }
+        // A pocket between bodies (the slide along one leads into the next): the passes can end
+        // inside a body the puppet was clear of, or bounce it back against the way it wants to
+        // go, one wall of the pocket a tick, so that it shakes on the spot. A body pressed into a
+        // pocket settles in it instead: the best single slide that stays clear of everyone and
+        // does not go back, else it stays (only what it already stands in pushes it out).
+        let step = Vec3::new(to.x - from.x, 0.0, to.z - from.z);
+        let went = Vec3::new(target.x - from.x, 0.0, target.z - from.z);
+        let clear = !self.inside_any(&near, me, from);
+        if self.enters_any(&near, me, from, target) || (clear && went.dot(step) < 0.0) {
+            target = self.settle(&near, id, me, from, to);
+        }
         target
+    }
+
+    /// [`Self::constrain`] for a body whose slides do not agree (a pocket between bodies).
+    fn settle(&self, near: &[u32], id: u64, me: &Body, from: Vec3, to: Vec3) -> Vec3 {
+        let step = Vec3::new(to.x - from.x, 0.0, to.z - from.z);
+        let mut best: Option<(f32, Vec3)> = None;
+        // A body it stands in pushes it out: no single slide is tried then.
+        let slides = if self.inside_any(near, me, from) {
+            &[][..]
+        } else {
+            near
+        };
+        for &slot in slides {
+            let slid = self.keep_out(
+                &self.bodies[slot as usize],
+                self.ids[slot as usize],
+                me,
+                id,
+                from,
+                to,
+            );
+            let gain = Vec3::new(slid.x - from.x, 0.0, slid.z - from.z).dot(step);
+            if gain > 0.0
+                && best.is_none_or(|(most, _)| gain > most)
+                && !self.enters_any(near, me, from, slid)
+            {
+                best = Some((gain, slid));
+            }
+        }
+        if let Some((_, slid)) = best {
+            return slid;
+        }
+        let mut stay = from;
+        for &slot in near {
+            stay = self.keep_out(
+                &self.bodies[slot as usize],
+                self.ids[slot as usize],
+                me,
+                id,
+                from,
+                stay,
+            );
+        }
+        let mut stay = if self.enters_any(near, me, from, stay) {
+            from
+        } else {
+            stay
+        };
+        stay.y = to.y;
+        stay
+    }
+
+    /// Whether body `me` at `from` stands inside the spacing of a body of `near`.
+    fn inside_any(&self, near: &[u32], me: &Body, from: Vec3) -> bool {
+        near.iter().any(|&slot| {
+            let other = &self.bodies[slot as usize];
+            Self::spacing_between(me, other, self.ids[slot as usize]).is_some_and(|spacing| {
+                (from.x - other.feet.x).hypot(from.z - other.feet.z) < spacing - SETTLED
+            })
+        })
+    }
+
+    /// Whether `target` lies inside the spacing of a body of `near` that body `me` at `from` was
+    /// clear of.
+    fn enters_any(&self, near: &[u32], me: &Body, from: Vec3, target: Vec3) -> bool {
+        near.iter().any(|&slot| {
+            let other = &self.bodies[slot as usize];
+            let other_id = self.ids[slot as usize];
+            let Some(spacing) = Self::spacing_between(me, other, other_id) else {
+                return false;
+            };
+            let was = (from.x - other.feet.x).hypot(from.z - other.feet.z);
+            let ends = (target.x - other.feet.x).hypot(target.z - other.feet.z);
+            was >= spacing - SETTLED && ends < spacing - SETTLED
+        })
+    }
+
+    /// How near the axes of `me` and `other` (whose id is `other_id`) may come, or `None` when
+    /// their heights do not overlap.
+    fn spacing_between(me: &Body, other: &Body, other_id: u64) -> Option<f32> {
+        let low = me.feet.y + me.bottom;
+        let high = me.feet.y + me.top;
+        if other.feet.y + other.top <= low || other.feet.y + other.bottom >= high {
+            return None;
+        }
+        let sum = me.radius + other.radius;
+        Some(if other_id == u64::MAX {
+            player_spacing(sum)
+        } else {
+            sum * CROWD_SPACING
+        })
     }
 
     /// Where flier `me` (puppet `id`, T09-199) ends when it flies from `from` to `to`: it does
@@ -981,16 +1088,8 @@ impl Crowd {
         from: Vec3,
         target: Vec3,
     ) -> Vec3 {
-        let low = me.feet.y + me.bottom;
-        let high = me.feet.y + me.top;
-        if other.feet.y + other.top <= low || other.feet.y + other.bottom >= high {
+        let Some(spacing) = Self::spacing_between(me, other, other_id) else {
             return target;
-        }
-        let sum = me.radius + other.radius;
-        let spacing = if other_id == u64::MAX {
-            player_spacing(sum)
-        } else {
-            sum * CROWD_SPACING
         };
         let (tx, tz) = (target.x - other.feet.x, target.z - other.feet.z);
         let (ox, oz) = (from.x - other.feet.x, from.z - other.feet.z);
