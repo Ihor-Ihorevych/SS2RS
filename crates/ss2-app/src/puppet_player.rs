@@ -188,3 +188,6 @@ impl PlayerBody {
         batches
     }
 }
+
+#[path = "puppet_player_ride.rs"]
+mod ride;

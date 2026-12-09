@@ -24,9 +24,14 @@ fn level_only() -> QueryFilter {
 
 impl PlaySession {
     /// Read the player's camera parameters from his parameter file (`playerpuppet.ep`); without
-    /// this call the retail values are used.
+    /// this call the retail values are used. T09-169: also the clips of his model, which time
+    /// his getting on and off a ride.
     pub fn resolve_player_cameras(&mut self, vfs: &dyn Vfs) {
         self.player_cameras = PlayerCameras::read(vfs, PLAYER_PARAMS);
+        self.rider_clips = crate::model_clips::ModelClips::load(vfs, third_person::PLAYER_MODEL)
+            .map_err(|e| tracing::warn!(error = %e, "the player's clips not read"))
+            .ok()
+            .map(std::sync::Arc::new);
     }
 
     /// The view key ("3rd person view"): the view behind the player on or off.

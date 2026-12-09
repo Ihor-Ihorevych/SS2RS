@@ -52,6 +52,16 @@ fn the_dinosaurs_walk_and_the_turret_shoots_as_their_files_say() {
     assert_eq!((walk.accel, walk.jump), (200.0, 10.0));
     assert!((walk.turn - 360f32.to_radians()).abs() < 1e-4);
     assert_eq!(dino.camera, RideCamera::named("Dino_S_Camera"));
+    // T09-169: how the rider sits, gets on and gets off.
+    let seat = &dino.seats[0];
+    assert_eq!(
+        (seat.attachment.as_str(), seat.sitting.as_str()),
+        ("Seat", "Dino_Ride")
+    );
+    assert_eq!(seat.entering.len(), 1);
+    assert_eq!(seat.entering[0].rider, "Ride");
+    assert!(seat.entering[0].lerp && !seat.entering[0].reversed);
+    assert!(seat.exiting[0].reversed);
     assert!(
         dino.gun
             .as_ref()
@@ -69,7 +79,11 @@ fn the_dinosaurs_walk_and_the_turret_shoots_as_their_files_say() {
         "Content/SeriousSam2/Databases/Puppets/Turrets/Turret_MachineGun.ep",
     )
     .unwrap();
-    assert!(matches!(turret.kind, RideKind::Turret { .. }));
+    let RideKind::Turret { accel, decel, .. } = turret.kind else {
+        panic!("{:?}", turret.kind);
+    };
+    assert!((accel - 400f32.to_radians()).abs() < 1e-4 && accel == decel);
+    assert_eq!(turret.seats[0].sitting, "Turret_Seat");
     assert_eq!(turret.camera, RideCamera::named("TurretsCamera"));
     let gun = turret.gun.unwrap();
     assert_eq!((gun.blasts.len(), gun.animation.as_str()), (2, "Fire"));
