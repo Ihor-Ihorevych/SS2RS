@@ -149,7 +149,7 @@ pub(crate) fn build(
                     .is_some()
                     .then_some(lightmap)
                     .flatten(),
-                shade: shade_look(material, |t| textures.get(t as usize).copied()),
+                shade: shade_look(material, false, |t| textures.get(t as usize).copied()),
                 passes: pass_looks(material, |t| textures.get(t as usize).copied()),
             });
         }
@@ -200,7 +200,7 @@ pub(crate) fn build(
                     .is_some()
                     .then_some(lightmap)
                     .flatten(),
-                shade: shade_look(material, |t| textures.get(t as usize).copied()),
+                shade: shade_look(material, false, |t| textures.get(t as usize).copied()),
                 passes: pass_looks(material, |t| textures.get(t as usize).copied()),
             });
         }

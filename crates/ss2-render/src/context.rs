@@ -1339,6 +1339,17 @@ impl Renderer {
         self.world.create_skinned_mesh(&self.device, mesh)
     }
 
+    /// [`Renderer::create_skinned_mesh`] with a second set of texture coordinates, one per vertex, for the shade
+    /// textures a [`crate::ShadeLook`] lays there (RFC 0013 amendment 29, T04-072: the palms' gradients).
+    pub fn create_skinned_mesh_with_second_uvs(
+        &mut self,
+        mesh: &SkinnedMeshData,
+        second_uvs: &[[f32; 2]],
+    ) -> Result<SkinnedMeshHandle, RenderError> {
+        self.world
+            .create_skinned_mesh_with_second_uvs(&self.device, mesh, second_uvs)
+    }
+
     /// Replace the skinned meshes the world draws: `draws[i]` becomes skinned instance `i`, posed by its own palette
     /// and drawn after the static batches with the same lighting and fog. They are dropped with the world. Nothing
     /// changes if it returns an error (a stale or unknown handle, a palette whose length is not the mesh's bone

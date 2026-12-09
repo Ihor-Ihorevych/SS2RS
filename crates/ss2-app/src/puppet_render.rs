@@ -373,7 +373,7 @@ fn upload_held(
                         .and_then(|t| textures.get(t as usize).copied()),
                     tint: material.base_color,
                     alpha_cutoff: alpha_cutoff(material),
-                    shade: shade_look(material, |t| textures.get(t as usize).copied()),
+                    shade: shade_look(material, false, |t| textures.get(t as usize).copied()),
                     passes: pass_looks(material, |t| textures.get(t as usize).copied()),
                 }),
                 Err(e) => tracing::warn!(
@@ -548,7 +548,9 @@ fn upload_static(renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) -> Ve
                     .and_then(|t| textures.get(t as usize).copied().flatten()),
                 tint: material.base_color,
                 alpha_cutoff: alpha_cutoff(material),
-                shade: shade_look(material, |t| textures.get(t as usize).copied().flatten()),
+                shade: shade_look(material, false, |t| {
+                    textures.get(t as usize).copied().flatten()
+                }),
                 passes: pass_looks(material, |t| textures.get(t as usize).copied().flatten()),
             })
         })
@@ -638,7 +640,7 @@ fn push_draws(draws: &mut Vec<SkinnedDraw>, model: &PuppetModel, transform: Mat4
             palette: palette.clone(),
             bounds,
             lightmap: None,
-            shade: shade_look(material, |t| model.textures.get(t as usize).copied()),
+            shade: shade_look(material, false, |t| model.textures.get(t as usize).copied()),
             passes: pass_looks(material, |t| model.textures.get(t as usize).copied()),
         });
         pushed += 1;

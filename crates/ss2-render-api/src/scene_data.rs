@@ -363,6 +363,11 @@ pub struct ShadeMaterial {
     /// An illumination texture added on top, its colour already multiplied by the strength (the colour's alpha
     /// is not used).
     pub add: Option<MaterialLayer>,
+    /// Which of the three shade textures and the add texture (in that order) are laid on the mesh part's second
+    /// coordinates (the part's `mask_uvs` in `ss2-world`) instead of the base texture's (RFC 0013 amendment 29,
+    /// T04-072): the game names a UV map per texture, and many shade textures (the palms' gradients, the branches'
+    /// stains) are on another one than the base texture's.
+    pub second_uv: [bool; 4],
     /// What the material's modifiers change over time (RFC 0013 amendment 22); `None` for a still material. The
     /// numbers above are its look before any modifier runs.
     pub animation: Option<Arc<ShadeAnimation>>,

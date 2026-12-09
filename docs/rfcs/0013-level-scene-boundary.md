@@ -903,6 +903,39 @@ configs").
 
 The new members are additions; every `MaterialPass` and `PassLook` literal gains `replaces_base: false`.
 
+### Amendment 29: shade textures on a second UV map, and alpha blending sorted (T04-072)
+
+Each texture of a shade config names its own UV map, and the original binds each one's coordinates. In
+`1_1_jungle` and `1_2_ApproachingVillage` the palms' darkening gradients, the branches', forest edges' and lianas'
+stains and the rocks' detail maps are on another UV map than the base texture's, and were left out. Alpha and
+premultiplied blending depend on the order of the surfaces, so such shade surfaces (the waterfalls' water, the goal's
+net) were drawn as cutouts.
+
+- `ss2_render_api::scene_data::ShadeMaterial` gains `second_uv: [bool; 4]`: which of the three shade textures and the
+  add texture are laid on the mesh part's second coordinates. The loader takes as the second UV map that of the first
+  shade or add texture on another map than the base texture's (an id of 0 names none); the parts drawn with such a
+  material carry that map's coordinates in `ModelPart::mask_uvs`, as a layered ground's mask does, and an animated
+  model's parts in the new `SkinnedPart::mask_uvs` (most of these plants sway). A texture on a third map is still
+  left out, and so is every one of a later config drawn as a pass (amendment 26).
+- `ss2_render::ShadeLook` gains `second_uv: [bool; 4]`. The world shader reads the flagged textures with the mesh's
+  second coordinates: a static mesh made with `Renderer::create_layered_mesh` or a skinned one made with the new
+  `Renderer::create_skinned_mesh_with_second_uvs` has them, bound as a fourth vertex buffer (location 15 static, 11
+  skinned); a mesh without them binds its lightmap UVs there, never read. A batch or skinned draw whose look flags a
+  texture on a mesh without second coordinates is an error.
+- Blended surfaces: after the opaque world and models, the order-free modes are drawn as amendment 17 has them, then
+  the alpha and premultiplied ones back to front: each instance of a static batch and each skinned draw by the
+  distance from the eye to the centre of its placement's box (the boxes of every mesh drawn with the same matrix; the
+  original sorts its objects by such a distance), the ones at the same distance in the order given. The view model
+  does the same after its own order-free blended parts. Depth tested, not depth written, as before.
+- The app draws every blended shade surface blended (`drawn_blended`) and keeps all its texels, and a first config
+  drawn in place of a draw (amendment 27) the same way; a static level part whose material flags a second-map
+  texture, and a level's animated part that has second coordinates, is made with them
+  (`level_session::reads_second_uvs`). Doors, movers, items, attachments, characters and the view model still leave
+  such textures out (`shade_look`'s `second_uvs` is false for them).
+
+The new members are additions; every `ShadeMaterial` and `ShadeLook` literal gains `second_uv: [false; 4]`, every
+`SkinnedPart` literal `mask_uvs: None`, and `skinned_parts`' material closure returns the second UV map too.
+
 ## Compatibility and migration
 
 All additions; no existing signature changes. New dependencies: `ss2-render -> ss2-render-api` (already in

@@ -115,6 +115,11 @@ pub struct ShadeLook {
     pub shades: [Option<LayerTexture>; 3],
     /// The texture added on top, its colour the RGB added for a white texel.
     pub add: Option<LayerTexture>,
+    /// Which of the shade textures and the add texture (in that order) are laid on the mesh's second coordinates, those
+    /// of a mesh made with [`crate::Renderer::create_layered_mesh`] or
+    /// [`crate::Renderer::create_skinned_mesh_with_second_uvs`] (RFC 0013 amendment 29, T04-072); a draw that flags
+    /// one on a mesh without them is an error.
+    pub second_uv: [bool; 4],
     /// What the material's modifiers change every frame, at the clock of [`crate::Renderer::set_animation_time`]
     /// (RFC 0013 amendment 22); `None` for a still look.
     pub animation: Option<Arc<ShadeAnimation>>,
@@ -252,6 +257,8 @@ struct GpuSkinnedMesh {
     vertices: wgpu::Buffer,
     /// One lightmap UV per vertex (zeros for a mesh without them; T04-047), like [`GpuMesh::lightmap_uvs`].
     lightmap_uvs: wgpu::Buffer,
+    /// The second texture coordinates of a mesh made with them (RFC 0013 amendment 29); `None` for the others.
+    second_uvs: Option<wgpu::Buffer>,
     indices: wgpu::Buffer,
     index_count: u32,
     inverse_bind: Vec<Mat4>,
@@ -326,6 +333,11 @@ fn material_uniform(
     u[13] = count as f32;
     u[15] = fog_neutral(look.blend);
     u[19] = flag(look.blend != ParticleBlend::Opaque);
+    // Which of the layers drawn are read with the second coordinates, one bit each (shades 1 to 3, then the add one).
+    u[23] = (0..4)
+        .filter(|&i| look.second_uv[i] && views[i].is_some())
+        .map(|i| (1 << i) as f32)
+        .sum();
     write_frame(
         &mut u,
         &look.frame(),
@@ -385,6 +397,42 @@ struct GpuBatch {
     /// As [`GpuSkinnedDraw::passes`].
     passes: Vec<GpuPass>,
     instances: Range<u32>,
+    /// For a batch blended in an order-dependent mode (alpha, premultiplied): the centre of each instance's placement
+    /// box in the world, what it is sorted back to front by (RFC 0013 amendment 29); empty for the others.
+    centres: Vec<Vec3>,
+}
+
+/// A surface blended in an order-dependent mode, as it is sorted back to front: one instance of a static batch, or a
+/// skinned draw (indices into [`WorldGpu::batches`] and [`WorldGpu::skinned`]).
+#[derive(Clone, Copy)]
+enum Sorted {
+    Static { batch: usize, instance: u32 },
+    Skinned(usize),
+}
+
+/// Whether the blended pipeline pair `blend` (an index into [`ParticleBlend::ALL`]) blends in an order-dependent mode.
+fn order_dependent(blend: Option<usize>) -> bool {
+    blend.is_some_and(|i| ParticleBlend::ALL[i].order_dependent())
+}
+
+/// `items` (with their distances from the eye) far first, the ones at the same distance in the order given.
+fn far_first<T>(mut items: Vec<(f32, T)>) -> impl Iterator<Item = T> {
+    items.sort_by(|a, b| b.0.total_cmp(&a.0));
+    items.into_iter().map(|(_, t)| t)
+}
+
+impl GpuMesh {
+    /// What the world shader's second coordinates are read from: the mesh's own, else its lightmap UVs (never read).
+    fn second_uvs(&self) -> &wgpu::Buffer {
+        self.mask_uvs.as_ref().unwrap_or(&self.lightmap_uvs)
+    }
+}
+
+impl GpuSkinnedMesh {
+    /// As [`GpuMesh::second_uvs`].
+    fn second_uvs(&self) -> &wgpu::Buffer {
+        self.second_uvs.as_ref().unwrap_or(&self.lightmap_uvs)
+    }
 }
 
 /// Everything the world pass owns on one device.
@@ -669,6 +717,8 @@ impl WorldGpu {
         let static_attributes =
             wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
         let lightmap_attributes = wgpu::vertex_attr_array![7 => Float32x2];
+        // A mesh's second coordinates (RFC 0013 amendment 29), or its lightmap UVs again for a mesh without them.
+        let second_uv_attributes = wgpu::vertex_attr_array![15 => Float32x2];
         let static_buffers = [
             Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<MeshVertex>() as u64,
@@ -685,11 +735,17 @@ impl WorldGpu {
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &lightmap_attributes,
             }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 8,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &second_uv_attributes,
+            }),
         ];
         let skinned_attributes = wgpu::vertex_attr_array![
             0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 8 => Uint16x4, 9 => Float32x4
         ];
         let skinned_lightmap_attributes = wgpu::vertex_attr_array![10 => Float32x2];
+        let skinned_second_uv_attributes = wgpu::vertex_attr_array![11 => Float32x2];
         let skinned_buffers = [
             Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<SkinnedVertex>() as u64,
@@ -701,6 +757,11 @@ impl WorldGpu {
                 array_stride: 8,
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &skinned_lightmap_attributes,
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 8,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &skinned_second_uv_attributes,
             }),
         ];
         let make_pipeline = |label: &str,
@@ -1119,6 +1180,8 @@ impl WorldGpu {
         let mut matrices: Vec<f32> = Vec::new();
         let mut planned = Vec::with_capacity(batches.len());
         let boxes = self.model_boxes(&batches);
+        // Every placement's box, made when a batch is sorted (RFC 0013 amendment 29).
+        let mut placements: Option<HashMap<[u32; 16], Aabb>> = None;
         let mut cache = HashMap::new();
         for (i, b) in batches.iter().enumerate() {
             let mesh = self.mesh_index(b.mesh)?;
@@ -1170,6 +1233,15 @@ impl WorldGpu {
                 None => (&self.white, &self.samplers[3]),
             };
             let shade = b.shade.as_ref().map(|s| self.shade_look(s)).transpose()?;
+            if b.shade
+                .as_ref()
+                .is_some_and(|s| s.second_uv.contains(&true))
+                && self.meshes[mesh as usize].mask_uvs.is_none()
+            {
+                return Err(RenderError::World(format!(
+                    "batch {i} reads second coordinates its mesh does not have"
+                )));
+            }
             let (material, animated) = self.material_with(
                 device,
                 view,
@@ -1184,14 +1256,30 @@ impl WorldGpu {
                 .build_passes(device, &b.passes)
                 .map_err(|e| RenderError::World(format!("batch {i}: {e}")))?;
             let replaced = passes::replaced_blend(&passes);
+            let blend = replaced.unwrap_or_else(|| shade.and_then(|(_, b)| b));
+            let centres = if order_dependent(blend) {
+                let placements =
+                    placements.get_or_insert_with(|| self.placement_boxes(batches.iter()));
+                let own = self.meshes[mesh as usize].bounds;
+                b.instances
+                    .iter()
+                    .map(|m| {
+                        let bounds = placements.get(&matrix_key(m)).copied().unwrap_or(own);
+                        m.transform_point3(bounds.center())
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             planned.push(GpuBatch {
                 mesh,
                 material,
                 animated,
-                blend: replaced.unwrap_or_else(|| shade.and_then(|(_, b)| b)),
+                blend,
                 replaced: replaced.is_some(),
                 passes,
                 instances: first..last,
+                centres,
             });
         }
         self.instances = (!matrices.is_empty()).then(|| {
@@ -1209,11 +1297,19 @@ impl WorldGpu {
     /// Per placement (matrix), the box around every unlit mesh drawn with it: the parts of one model share their
     /// placement, and the original lights the model for its whole box.
     fn model_boxes(&self, batches: &[WorldBatch]) -> HashMap<[u32; 16], Aabb> {
-        let mut boxes: HashMap<[u32; 16], Aabb> = HashMap::new();
         if self.lights.is_none() {
-            return boxes;
+            return HashMap::new();
         }
-        for b in batches.iter().filter(|b| b.lightmap.is_none()) {
+        self.placement_boxes(batches.iter().filter(|b| b.lightmap.is_none()))
+    }
+
+    /// Per placement (matrix), the box around every mesh of `batches` drawn with it.
+    fn placement_boxes<'a>(
+        &self,
+        batches: impl Iterator<Item = &'a WorldBatch>,
+    ) -> HashMap<[u32; 16], Aabb> {
+        let mut boxes: HashMap<[u32; 16], Aabb> = HashMap::new();
+        for b in batches {
             let Ok(mesh) = self.mesh_index(b.mesh) else {
                 continue;
             };
@@ -1458,6 +1554,7 @@ impl WorldGpu {
                 usage: wgpu::BufferUsages::VERTEX,
             }),
             lightmap_uvs,
+            second_uvs: None,
             indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("skinned mesh indices"),
                 contents: bytemuck::cast_slice(&mesh.indices),
@@ -1472,6 +1569,36 @@ impl WorldGpu {
             index,
             generation: self.generation,
         })
+    }
+
+    /// [`WorldGpu::create_skinned_mesh`] with a second set of texture coordinates, one per vertex (RFC 0013
+    /// amendment 29).
+    pub(crate) fn create_skinned_mesh_with_second_uvs(
+        &mut self,
+        device: &wgpu::Device,
+        mesh: &SkinnedMeshData,
+        second_uvs: &[[f32; 2]],
+    ) -> Result<SkinnedMeshHandle, RenderError> {
+        if second_uvs.len() != mesh.vertices.len() {
+            return Err(RenderError::World(format!(
+                "{} second coordinates for {} vertices",
+                second_uvs.len(),
+                mesh.vertices.len()
+            )));
+        }
+        if !second_uvs.iter().flatten().all(|c| c.is_finite()) {
+            return Err(RenderError::World(
+                "a second coordinate is not finite".into(),
+            ));
+        }
+        let handle = self.create_skinned_mesh(device, mesh)?;
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("skinned mesh second UVs"),
+            contents: bytemuck::cast_slice(second_uvs),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        self.skinned_meshes[handle.index as usize].second_uvs = Some(buffer);
+        Ok(handle)
     }
 
     fn skinned_mesh_index(&self, h: SkinnedMeshHandle) -> Result<u32, RenderError> {
@@ -1568,6 +1695,15 @@ impl WorldGpu {
             None => (&self.white, &self.samplers[3]),
         };
         let shade = d.shade.as_ref().map(|s| self.shade_look(s)).transpose()?;
+        if d.shade
+            .as_ref()
+            .is_some_and(|s| s.second_uv.contains(&true))
+            && self.skinned_meshes[mesh as usize].second_uvs.is_none()
+        {
+            return Err(RenderError::World(
+                "a skinned draw reads second coordinates its mesh does not have".into(),
+            ));
+        }
         let (material, animated) = self.material_with(
             device,
             view,
@@ -1978,6 +2114,7 @@ impl WorldGpu {
             pass.set_vertex_buffer(0, self.sky_mesh.vertices.slice(..));
             pass.set_vertex_buffer(1, self.sky_instance.slice(..));
             pass.set_vertex_buffer(2, self.sky_mesh.lightmap_uvs.slice(..));
+            pass.set_vertex_buffer(3, self.sky_mesh.second_uvs().slice(..));
             pass.set_index_buffer(self.sky_mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
             for (i, material) in (0u32..).zip(&sky.faces) {
                 let Some(material) = material else {
@@ -1996,12 +2133,13 @@ impl WorldGpu {
                 pass.set_bind_group(1, &b.material, &[]);
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
+                pass.set_vertex_buffer(3, mesh.second_uvs().slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 if !b.replaced {
                     pass.draw_indexed(0..mesh.index_count, 0, b.instances.clone());
                 }
                 if !b.passes.is_empty() {
-                    self.draw_batch_passes(&mut pass, b);
+                    self.draw_batch_passes(&mut pass, b, b.instances.clone());
                     pass.set_pipeline(&self.pipeline);
                 }
             }
@@ -2023,6 +2161,7 @@ impl WorldGpu {
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.set_vertex_buffer(1, d.instance.slice(..));
                 pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
+                pass.set_vertex_buffer(3, mesh.second_uvs().slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 if !d.replaced {
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);
@@ -2095,7 +2234,7 @@ impl WorldGpu {
             pass
         };
         // Blended surfaces of the world and its models after everything opaque (RFC 0013 amendment 17).
-        self.encode_blended(&mut pass, &frustum);
+        self.encode_blended(&mut pass, &frustum, camera.position);
         // The blended particles after the opaque geometry, depth-tested against it (T04-013).
         self.particles.encode(&mut pass);
         // After the world's own geometry (static and skinned), so depth-tested debug lines are hidden
@@ -2216,10 +2355,24 @@ impl WorldGpu {
             multiview_mask: None,
         });
         pass.set_bind_group(0, &self.viewmodel_camera_group, &[]);
-        // The opaque surfaces first, then the blended ones over them (RFC 0013 amendment 17).
-        let opaque = self.viewmodel_draws.iter().filter(|d| d.blend.is_none());
-        let blended = self.viewmodel_draws.iter().filter(|d| d.blend.is_some());
-        for d in opaque.chain(blended) {
+        // The opaque surfaces first, then the order-free blended ones over them (RFC 0013 amendment 17), then the
+        // alpha-blended ones back to front (amendment 29).
+        let draws = &self.viewmodel_draws;
+        let opaque = draws.iter().filter(|d| d.blend.is_none());
+        let blended = draws
+            .iter()
+            .filter(|d| d.blend.is_some() && !order_dependent(d.blend));
+        let sorted = far_first(
+            draws
+                .iter()
+                .filter(|d| order_dependent(d.blend))
+                .map(|d| {
+                    let centre = d.transform.transform_point3(d.lit_box.center());
+                    (centre.distance_squared(camera.position), d)
+                })
+                .collect(),
+        );
+        for d in opaque.chain(blended).chain(sorted) {
             let pipeline = match d.blend.and_then(|i| self.blend_pipelines[i].as_ref()) {
                 Some((_, skinned)) => skinned,
                 None => &self.skinned_pipeline,
@@ -2243,51 +2396,101 @@ impl WorldGpu {
         pass.set_vertex_buffer(0, mesh.vertices.slice(..));
         pass.set_vertex_buffer(1, d.instance.slice(..));
         pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
+        pass.set_vertex_buffer(3, mesh.second_uvs().slice(..));
         pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
         if !d.replaced {
             pass.draw_indexed(0..mesh.index_count, 0, 0..1);
         }
     }
 
-    /// The blended static batches, then the blended skinned draws, each with its blend mode's pipeline, in the order
-    /// they were given (the order-free modes do not need sorting).
-    fn encode_blended(&self, pass: &mut wgpu::RenderPass<'_>, frustum: &Frustum) {
+    /// The blended static batches and skinned draws, each with its blend mode's pipeline: first those of the order-free
+    /// modes in the order they were given (static, then skinned), then those blended with alpha or premultiplied alpha
+    /// back to front, each static instance and skinned draw by the distance from `eye` to the centre of its
+    /// placement's box (RFC 0013 amendment 29; the original sorts its objects by that distance).
+    fn encode_blended(&self, pass: &mut wgpu::RenderPass<'_>, frustum: &Frustum, eye: Vec3) {
         pass.set_bind_group(0, &self.camera_group, &[]);
+        let visible = |d: &GpuSkinnedDraw| skinned_draw_visible(frustum, d.bounds, d.transform);
         if let Some(instances) = &self.instances {
-            for b in &self.batches {
-                let Some((pipeline, _)) = b.blend.and_then(|i| self.blend_pipelines[i].as_ref())
-                else {
-                    continue;
-                };
-                let mesh = &self.meshes[b.mesh as usize];
-                pass.set_pipeline(pipeline);
-                pass.set_vertex_buffer(1, instances.slice(..));
-                pass.set_bind_group(1, &b.material, &[]);
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                if !b.replaced {
-                    pass.draw_indexed(0..mesh.index_count, 0, b.instances.clone());
+            for b in self.batches.iter().filter(|b| !order_dependent(b.blend)) {
+                self.draw_blended_batch(pass, instances, b, b.instances.clone());
+            }
+        }
+        for d in self.skinned.iter().filter(|d| !order_dependent(d.blend)) {
+            if visible(d) {
+                self.draw_blended_skinned(pass, d);
+            }
+        }
+        let mut sorted: Vec<(f32, Sorted)> = Vec::new();
+        if self.instances.is_some() {
+            for (batch, b) in self.batches.iter().enumerate() {
+                for (instance, c) in (b.instances.start..).zip(&b.centres) {
+                    sorted.push((c.distance_squared(eye), Sorted::Static { batch, instance }));
                 }
-                self.draw_batch_passes(pass, b);
             }
         }
-        for d in &self.skinned {
-            let Some((_, pipeline)) = d.blend.and_then(|i| self.blend_pipelines[i].as_ref()) else {
-                continue;
-            };
-            if !skinned_draw_visible(frustum, d.bounds, d.transform) {
-                continue;
+        for (i, d) in self.skinned.iter().enumerate() {
+            if order_dependent(d.blend) && visible(d) {
+                let centre = d.transform.transform_point3(d.lit_box.center());
+                sorted.push((centre.distance_squared(eye), Sorted::Skinned(i)));
             }
-            pass.set_pipeline(pipeline);
-            self.draw_skinned(pass, d);
-            self.draw_skinned_passes(pass, d);
         }
+        for item in far_first(sorted) {
+            match item {
+                Sorted::Static { batch, instance } => {
+                    if let Some(instances) = &self.instances {
+                        let b = &self.batches[batch];
+                        self.draw_blended_batch(pass, instances, b, instance..instance + 1);
+                    }
+                }
+                Sorted::Skinned(i) => self.draw_blended_skinned(pass, &self.skinned[i]),
+            }
+        }
+    }
+
+    /// The `instances` of a blended static batch and its later configs, with its blend mode's pipeline; nothing for an
+    /// unblended one.
+    fn draw_blended_batch(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        instance_buffer: &wgpu::Buffer,
+        b: &GpuBatch,
+        instances: Range<u32>,
+    ) {
+        let Some((pipeline, _)) = b.blend.and_then(|i| self.blend_pipelines[i].as_ref()) else {
+            return;
+        };
+        let mesh = &self.meshes[b.mesh as usize];
+        pass.set_pipeline(pipeline);
+        pass.set_vertex_buffer(1, instance_buffer.slice(..));
+        pass.set_bind_group(1, &b.material, &[]);
+        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+        pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
+        pass.set_vertex_buffer(3, mesh.second_uvs().slice(..));
+        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+        if !b.replaced {
+            pass.draw_indexed(0..mesh.index_count, 0, instances.clone());
+        }
+        self.draw_batch_passes(pass, b, instances);
+    }
+
+    /// A blended skinned draw and its later configs, with its blend mode's pipeline; nothing for an unblended one.
+    fn draw_blended_skinned(&self, pass: &mut wgpu::RenderPass<'_>, d: &GpuSkinnedDraw) {
+        let Some((_, pipeline)) = d.blend.and_then(|i| self.blend_pipelines[i].as_ref()) else {
+            return;
+        };
+        pass.set_pipeline(pipeline);
+        self.draw_skinned(pass, d);
+        self.draw_skinned_passes(pass, d);
     }
 
     /// A static batch's later configs (RFC 0013 amendment 26), with its mesh and instances already bound; leaves the
     /// last pass's pipeline set.
-    fn draw_batch_passes(&self, pass: &mut wgpu::RenderPass<'_>, b: &GpuBatch) {
+    fn draw_batch_passes(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        b: &GpuBatch,
+        instances: Range<u32>,
+    ) {
         let mesh = &self.meshes[b.mesh as usize];
         for p in &b.passes {
             let Some((pipeline, _)) = self.passes.built(p) else {
@@ -2295,7 +2498,7 @@ impl WorldGpu {
             };
             pass.set_pipeline(pipeline);
             pass.set_bind_group(1, &p.material, &[]);
-            pass.draw_indexed(0..mesh.index_count, 0, b.instances.clone());
+            pass.draw_indexed(0..mesh.index_count, 0, instances.clone());
         }
     }
 
@@ -2490,6 +2693,7 @@ mod skinned_culling_tests {
             base_uv: [2.0, 0.0, 0.5, 0.0, 2.0, 0.25],
             shades: [None; 3],
             add: None,
+            second_uv: [false; 4],
             animation: None,
         };
         let plain = material_uniform([1.0; 4], 0.5, false, false, true, None);
@@ -2507,6 +2711,22 @@ mod skinned_culling_tests {
         assert_eq!(&u[16..20], &[2.0, 0.0, 0.5, 1.0], "blended");
         assert_eq!(&u[20..23], &[0.0, 2.0, 0.25]);
         assert_eq!(u[39], 0.0, "no add texture");
+    }
+
+    #[test]
+    fn order_dependent_surfaces_are_drawn_far_first() {
+        let alpha = ParticleBlend::ALL
+            .iter()
+            .position(|m| *m == ParticleBlend::Alpha);
+        let additive = ParticleBlend::ALL
+            .iter()
+            .position(|m| *m == ParticleBlend::Additive);
+        assert!(order_dependent(alpha));
+        assert!(!order_dependent(additive) && !order_dependent(None));
+        // Far first; equal distances keep the order given (the parts of one model).
+        let order: Vec<char> =
+            far_first(vec![(1.0, 'a'), (9.0, 'b'), (4.0, 'c'), (9.0, 'd')]).collect();
+        assert_eq!(order, ['b', 'd', 'c', 'a']);
     }
 
     #[test]

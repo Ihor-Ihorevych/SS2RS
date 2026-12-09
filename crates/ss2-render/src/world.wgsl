@@ -28,7 +28,8 @@ struct Material {
     // w: what fog fades a blended surface towards (-1: the fog colour, as an opaque one).
     look: vec4<f32>,
     // The base texture's mapping: u' = dot(base_u.xyz, (u, v, 1)), v' likewise with base_v; base_u.w: 1 = blended
-    // (the alpha is written for the blend unit).
+    // (the alpha is written for the blend unit); base_v.w: which shade textures (bits 0 to 2) and whether the add
+    // texture (bit 3) are read with the mesh's second coordinates (RFC 0013 amendment 29).
     base_u: vec4<f32>,
     base_v: vec4<f32>,
     // Each shade texture's tiling: uv * xy + zw.
@@ -97,6 +98,9 @@ struct VertexIn {
     @location(12) sh_4: vec4<f32>,
     @location(13) sh_5: vec4<f32>,
     @location(14) sh_6: vec4<f32>,
+    // The mesh's second coordinates (a shade texture's own UV map, RFC 0013 amendment 29); the lightmap UVs again for
+    // a mesh without them, never read then.
+    @location(15) second_uv: vec2<f32>,
 };
 
 struct VertexOut {
@@ -107,6 +111,7 @@ struct VertexOut {
     @location(3) world: vec3<f32>,
     // The level's light at the vertex, in stored values (unclamped).
     @location(4) level: vec3<f32>,
+    @location(5) second_uv: vec2<f32>,
 };
 
 @vertex
@@ -119,6 +124,7 @@ fn vs_main(v: VertexIn) -> VertexOut {
     out.normal = (model * vec4<f32>(v.normal, 0.0)).xyz;
     out.uv = v.uv;
     out.lightmap_uv = v.lightmap_uv;
+    out.second_uv = v.second_uv;
     let sh = array<vec4<f32>, 7>(v.sh_0, v.sh_1, v.sh_2, v.sh_3, v.sh_4, v.sh_5, v.sh_6);
     out.level = level_light(sh, unit(out.normal));
     return out;
@@ -135,6 +141,8 @@ struct SkinnedIn {
     @location(8) joints: vec4<u32>,
     @location(9) weights: vec4<f32>,
     @location(10) lightmap_uv: vec2<f32>,
+    // As `VertexIn::second_uv`.
+    @location(11) second_uv: vec2<f32>,
 };
 
 // Linear blend skinning: the bind-pose vertex moved by its four skin matrices, weighted by the normalised weights; all
@@ -163,6 +171,7 @@ fn vs_skinned(v: SkinnedIn) -> VertexOut {
     out.normal = (model * (skin * vec4<f32>(v.normal, 0.0))).xyz;
     out.uv = v.uv;
     out.lightmap_uv = v.lightmap_uv;
+    out.second_uv = v.second_uv;
     out.level = level_light(skinned_lighting.c, unit(out.normal));
     return out;
 }
@@ -177,6 +186,12 @@ fn stored(c: vec3<f32>) -> vec3<f32> {
 
 fn tile(uv: vec2<f32>, t: vec4<f32>) -> vec2<f32> {
     return uv * t.xy + t.zw;
+}
+
+// The coordinates shade layer `bit` (0 to 2, the add texture 3) is read with: the mesh's own or its second ones.
+fn layer_uv(f: VertexOut, bit: u32) -> vec2<f32> {
+    let second = (u32(material.base_v.w + 0.5) >> bit) & 1u;
+    return select(f.uv, f.second_uv, second == 1u);
 }
 
 @fragment
@@ -239,20 +254,20 @@ fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
         }
         let count = material.look.y;
         if count > 0.5 {
-            c = c * 2.0 * stored(textureSample(shade_1, tiled, tile(f.uv, material.shade_uv[0])).rgb);
+            c = c * 2.0 * stored(textureSample(shade_1, tiled, tile(layer_uv(f, 0u), material.shade_uv[0])).rgb);
         }
         if count > 1.5 {
-            c = c * 2.0 * stored(textureSample(shade_2, tiled, tile(f.uv, material.shade_uv[1])).rgb);
+            c = c * 2.0 * stored(textureSample(shade_2, tiled, tile(layer_uv(f, 1u), material.shade_uv[1])).rgb);
         }
         if count > 2.5 {
-            c = c * 2.0 * stored(textureSample(shade_3, tiled, tile(f.uv, material.shade_uv[2])).rgb);
+            c = c * 2.0 * stored(textureSample(shade_3, tiled, tile(layer_uv(f, 2u), material.shade_uv[2])).rgb);
         }
         // A lightmap is drawn even on a full-bright surface (the game bakes it into a shade slot).
         if (!full_bright && !level) || lightmapped {
             c = c * light;
         }
         if material.add_colour.w > 0.5 {
-            let added = stored(textureSample(add_texture, tiled, tile(f.uv, material.add_uv)).rgb);
+            let added = stored(textureSample(add_texture, tiled, tile(layer_uv(f, 3u), material.add_uv)).rgb);
             c = c + material.add_colour.rgb * added;
         }
         c = min(c, vec3<f32>(1.0));

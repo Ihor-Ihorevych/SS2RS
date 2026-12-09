@@ -318,7 +318,10 @@ impl PassesGpu {
             11 => Float32x4, 12 => Float32x4, 13 => Float32x4, 14 => Float32x4, 15 => Float32x4
         ];
         let lightmap = wgpu::vertex_attr_array![7 => Float32x2];
+        // The world shader's second coordinates (RFC 0013 amendment 29): bound with the draw, never read by a pass.
+        let second_uv = wgpu::vertex_attr_array![15 => Float32x2];
         let skinned_lightmap = wgpu::vertex_attr_array![10 => Float32x2];
+        let skinned_second_uv = wgpu::vertex_attr_array![11 => Float32x2];
         let buffer = |stride: u64, step: wgpu::VertexStepMode, attributes| {
             Some(wgpu::VertexBufferLayout {
                 array_stride: stride,
@@ -332,11 +335,13 @@ impl PassesGpu {
                 buffer(vertex, Vertex, &mesh_attributes),
                 buffer(instance_stride, Instance, &world_instance),
                 buffer(8, Vertex, &lightmap),
+                buffer(8, Vertex, &second_uv),
             ],
             (PassShader::World, true) => vec![
                 buffer(skinned_vertex, Vertex, &skinned_attributes),
                 buffer(64, Instance, &model_attributes),
                 buffer(8, Vertex, &skinned_lightmap),
+                buffer(8, Vertex, &skinned_second_uv),
             ],
             (PassShader::Program, false) => vec![
                 buffer(vertex, Vertex, &mesh_attributes),
