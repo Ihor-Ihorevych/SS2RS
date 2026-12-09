@@ -512,7 +512,9 @@ mod tests {
             .uv_sets
             .push(vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]]);
         // Without a chosen stream, no lightmap UVs at all.
-        let (parts, _, _) = skinned_parts(&[two_streams.clone()], &s, &[], None, |_| (0, Some(0), None));
+        let (parts, _, _) = skinned_parts(&[two_streams.clone()], &s, &[], None, |_| {
+            (0, Some(0), None)
+        });
         assert_eq!(parts[0].mesh.lightmap_uvs, None);
         // With one, every vertex gets slot 1's coordinates, independent of the base-colour UV map.
         let (parts, _, _) = skinned_parts(&[two_streams], &s, &[], Some(1), |_| (0, Some(0), None));
@@ -532,7 +534,9 @@ mod tests {
             .uv_sets
             .push(vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]]);
         two_streams.uv_map_ids = vec![8, 6];
-        let (parts, _, _) = skinned_parts(&[two_streams.clone()], &s, &[], None, |_| (0, Some(8), Some(6)));
+        let (parts, _, _) = skinned_parts(&[two_streams.clone()], &s, &[], None, |_| {
+            (0, Some(8), Some(6))
+        });
         assert_eq!(
             parts[0].mask_uvs,
             Some(vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]])

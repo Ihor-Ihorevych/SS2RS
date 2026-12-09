@@ -427,7 +427,9 @@ fn a_skinned_shade_texture_is_read_on_the_mesh_s_second_coordinates() {
             ..draw(mesh, rest.clone())
         }])
         .unwrap();
-        let img = r.render_world_to_image(&Camera::default(), None, SKY).unwrap();
+        let img = r
+            .render_world_to_image(&Camera::default(), None, SKY)
+            .unwrap();
         for p in [point(0.0, -0.5), point(0.0, 0.5)] {
             let got = at(&img, p);
             assert!(
