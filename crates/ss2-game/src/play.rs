@@ -82,7 +82,7 @@ pub const ENEMY_SHOT_HIT_RADIUS: f32 = 0.6;
 /// the value of the catapults' throw description. **Stand-in**: not read from the thrower.
 const THROWN_TOOL_PITCH: f32 = 20.0;
 
-/// How far below its eyes a character's throwing hand is, metres (T09-212). **Stand-in**.
+/// How far below its eyes a character's throwing hand is, metres (T09-213). **Stand-in**.
 const THROWING_HAND_DROP: f32 = 0.5;
 
 /// Reused from `crate::weapon_fire`'s own provisional bounce numbers (module docs there: neither
@@ -1447,7 +1447,7 @@ impl PlaySession {
         });
     }
 
-    /// A character throws a tool that becomes an item (T09-212: the Simbas of `1_2` throw shells,
+    /// A character throws a tool that becomes an item (T09-213: the Simbas of `1_2` throw shells,
     /// health and the double shotgun to the player): the item is made at the thrower's hand and
     /// flies to the target on the arc the throw description gives (`crate::entities::GameplayWorld::throw_item`).
     /// **Stand-in**: the hand is [`THROWING_HAND_DROP`] below the thrower's eyes, not the
@@ -2348,12 +2348,47 @@ impl PlaySession {
         vfs: &dyn Vfs,
         targets: &mut [&mut dyn DamageTarget],
     ) -> Result<FireOutcome, String> {
+        self.fire_weapon_shot_from(
+            weapon_index,
+            fire_power,
+            count,
+            None,
+            deathmatch,
+            vfs,
+            targets,
+        )
+    }
+
+    /// [`Self::fire_weapon_shot`] with the weapon's muzzle given (T09-192): `muzzle` is where the barrel of the
+    /// weapon in that hand is, from the eye in the view's own axes (x right, y up, -z ahead). A projectile
+    /// launched by a weapon leaves from there ([`weapon_fire::muzzle_placement`]), so the two hands' projectiles
+    /// leave from their own side. **A stand-in:** hitscan rays, the saw and the beam still start at the eye
+    /// (module docs of [`crate::weapon_fire`]); the shot's own aim is the view's either way.
+    ///
+    /// # Errors
+    /// As [`Self::fire_weapon_shot`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn fire_weapon_shot_from(
+        &mut self,
+        weapon_index: u16,
+        fire_power: f32,
+        count: u32,
+        muzzle: Option<Vec3>,
+        deathmatch: bool,
+        vfs: &dyn Vfs,
+        targets: &mut [&mut dyn DamageTarget],
+    ) -> Result<FireOutcome, String> {
         let camera = self.camera();
-        let placement = Placement {
+        let mut placement = Placement {
             position: camera.position,
             orientation: camera.rotation,
             velocity: self.player_velocity(),
         };
+        if let Some(offset) = muzzle
+            && weapon_fire::fire_kind(weapon_index) == Some(weapon_fire::FireKind::Projectile)
+        {
+            placement = weapon_fire::muzzle_placement(placement, offset, &self.physics);
+        }
         // T09-049: the player's own outgoing-damage multiplier while "serious damage" is active
         // (`crate::power_ups::damage_multiplier`'s own single-player/deathmatch split).
         let damage_multiplier = if self.is_power_up_active(PowerUpIndex::Damage) {

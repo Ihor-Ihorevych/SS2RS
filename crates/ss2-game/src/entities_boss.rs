@@ -17,7 +17,7 @@
 //! * The `CSamMacroEvent`s of a clip a script plays (`LeftFistDown`, `RightFistDown`).
 //! * The balistas: `macDrawTool` and `macThrowToolAtTargetEntity` with their `ToolDrawn` and
 //!   `ToolThrown`; the shot itself is a [`ToolThrow`] the play session launches.
-//! * The Simbas of `1_2` (T09-212): the same two calls with a tool whose entity creator makes an
+//! * The Simbas of `1_2` (T09-213): the same two calls with a tool whose entity creator makes an
 //!   item (`CBaseItemToolEntityCreator`: shells, a medium health, the double shotgun). The
 //!   thrown tool becomes that item ([`ThrownTool::Item`]), launched at the target with the throw
 //!   description the script names (`docs/re/puppet-attacks.md` section 8), so the player can
@@ -203,7 +203,7 @@ impl GameplayWorld {
         self.boss.tools.insert(path.to_string(), what);
     }
 
-    /// Make the item a thrown tool becomes (`CBaseItemToolEntityCreator`, T09-212): an entity of
+    /// Make the item a thrown tool becomes (`CBaseItemToolEntityCreator`, T09-213): an entity of
     /// `class` showing `model` at `at`, flying at `velocity` under the level's gravity until it
     /// lands, then lying there for the player to pick up. `None` when `class` is not an item
     /// class this world knows.

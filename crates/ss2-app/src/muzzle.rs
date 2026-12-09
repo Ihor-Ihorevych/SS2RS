@@ -55,6 +55,8 @@ const ONE_HAND_EVENT: &str = "CPlayerWeaponEffectForOneHandAnimEvent";
 const RIGHT_HAND: i64 = 1;
 /// `PlayerHand` of the left hand.
 const LEFT_HAND: i64 = 0;
+/// The slot of the model a shot leaves from (`docs/re/projectile-launch.md` section 2.2).
+const BARREL: &str = "Barrel01";
 /// The scheme event of thrown casings (T04-051's).
 const CASINGS: &str = "Bullets";
 /// The most particles of the muzzle's effects at once.
@@ -127,6 +129,8 @@ pub(crate) struct WeaponShots {
     pub(crate) effects: EffectFiles,
     /// What was named but not found, for the log and the census.
     pub(crate) missing: Vec<String>,
+    /// The slot a projectile leaves from (`Barrel01`, T09-192); `None` for a model without one.
+    pub(crate) barrel: Option<ShotSlot>,
 }
 
 impl WeaponShots {
@@ -241,7 +245,17 @@ pub(crate) fn weapon_shots(
 ) -> Result<WeaponShots, String> {
     let bytes = read(vfs, model_path)?;
     let model = Model::from_bytes(&bytes).map_err(|e| format!("{model_path}: {e}"))?;
-    let mut shots = WeaponShots::default();
+    let mut shots = WeaponShots {
+        barrel: model
+            .children
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(BARREL))
+            .map(|child| ShotSlot {
+                child: child.clone(),
+                flare: None,
+            }),
+        ..WeaponShots::default()
+    };
     let Some(animation) = animation(vfs, &model, fire)? else {
         return Ok(shots);
     };

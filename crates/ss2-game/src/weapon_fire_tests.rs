@@ -410,3 +410,56 @@ fn the_serious_bomb_shot_launches_nothing() {
     assert_eq!(outcome, FireOutcome::default());
     assert!(projectiles.is_empty());
 }
+
+fn eye() -> Placement {
+    Placement {
+        position: Vec3::new(1.0, 2.0, 3.0),
+        orientation: Quat::IDENTITY,
+        velocity: Vec3::ZERO,
+    }
+}
+
+/// T09-192: the two hands' muzzles are on either side of the eye, so a projectile of each leaves from its own side.
+#[test]
+fn a_muzzle_in_the_open_is_where_the_barrel_is() {
+    let world = QueryWorld::new();
+    let right = muzzle_placement(eye(), Vec3::new(0.25, -0.1, -0.5), &world);
+    let left = muzzle_placement(eye(), Vec3::new(-0.25, -0.1, -0.5), &world);
+    assert_eq!(right.position, Vec3::new(1.25, 1.9, 2.5));
+    assert_eq!(left.position, Vec3::new(0.75, 1.9, 2.5));
+    assert_eq!(right.orientation, eye().orientation);
+    // No offset, no change.
+    assert_eq!(muzzle_placement(eye(), Vec3::ZERO, &world), eye());
+}
+
+/// The offset turns with the view.
+#[test]
+fn the_muzzle_offset_turns_with_the_view() {
+    let world = QueryWorld::new();
+    let mut turned = eye();
+    turned.orientation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    let p = muzzle_placement(turned, Vec3::new(0.0, 0.0, -1.0), &world);
+    // Facing -X after a quarter turn about Y: ahead is -X.
+    assert!(
+        (p.position - Vec3::new(0.0, 2.0, 3.0)).length() < 1.0e-5,
+        "{:?}",
+        p.position
+    );
+}
+
+/// A muzzle behind a wall: the projectile starts half a metre in front of it, and never behind the eye.
+#[test]
+fn a_muzzle_behind_a_wall_starts_in_front_of_it() {
+    // The wall is 1 m ahead of the eye; the muzzle 3 m ahead of it.
+    let world = flat_wall(2.0);
+    let behind = muzzle_placement(eye(), Vec3::new(0.0, 0.0, -3.0), &world);
+    assert!(
+        (behind.position - Vec3::new(1.0, 2.0, 2.5)).length() < 1.0e-4,
+        "{:?}",
+        behind.position
+    );
+    // A wall closer than the give: at the eye.
+    let close = flat_wall(2.8);
+    let at_eye = muzzle_placement(eye(), Vec3::new(0.0, 0.0, -1.0), &close);
+    assert_eq!(at_eye.position, eye().position);
+}

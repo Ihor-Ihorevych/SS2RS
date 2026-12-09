@@ -383,6 +383,19 @@ impl ViewModelSlots for Posed<'_> {
     }
 }
 
+impl Posed<'_> {
+    /// Where a projectile of this weapon leaves from: its `Barrel01` slot, from the eye in the view's own axes
+    /// (T09-192). The model is drawn squeezed to look as with its own field of view in the pass's; the squeeze is
+    /// undone here, since the shot is in the world and not in the pass. `None` for a model with no such slot.
+    pub(crate) fn barrel_offset(&self, time: f32) -> Option<Vec3> {
+        let slot = self.model.shots.barrel.as_ref()?;
+        let at = self.slot_matrix(slot, time)?.transform_point3(Vec3::ZERO);
+        let squeeze = self.model.squeeze;
+        let offset = Vec3::new(at.x / squeeze, at.y / squeeze, at.z);
+        offset.is_finite().then_some(offset)
+    }
+}
+
 impl WeaponViewModel {
     /// What a shot shows at the muzzle.
     #[cfg(test)]
