@@ -582,3 +582,38 @@ fn combo_weapons_choose_the_left_hand_and_fire_it_on_its_own_button() {
     shots(&mut pw, &mut cache, 100, false);
     assert_eq!(pw.left_weapon(), Some(12), "back to the pair");
 }
+
+/// T09-192: the Serious Bomb never goes to the left hand, so its key is not in the list while that hand is chosen.
+#[test]
+fn the_weapon_list_leaves_out_the_serious_bomb_while_the_left_hand_is_chosen() {
+    let mut cache = cache_with(&[
+        (12, colt()),
+        (1, data(0.2, 0.5, None, 0, 0)),
+        (11, data(0.2, 0.5, None, 0, 0)),
+    ]);
+    let vfs = MemoryVfs::new();
+    let mut owned = starting_weapons(false);
+    owned.insert(11);
+    let mut pw = PlayerWeapons::new(owned, AutoChangeWeapon::Off, 12, &mut cache, &vfs);
+    pw.set_combo_weapons(true);
+    let listed = |pw: &PlayerWeapons, cache: &mut WeaponDataCache| {
+        let list = pw.selection(cache, &vfs).expect("the list is up");
+        list.slots
+            .iter()
+            .flatten()
+            .flatten()
+            .map(|w| w.weapon)
+            .collect::<Vec<_>>()
+    };
+    shots(&mut pw, &mut cache, 100, false);
+    pw.hold_choose_left(true);
+    let list = listed(&pw, &mut cache);
+    assert!(!list.contains(&11), "{list:?}");
+    assert!(list.contains(&12) && list.contains(&1), "{list:?}");
+    pw.hold_choose_left(false);
+    // Not choosing the left hand: a switch brings the list up with the bomb's key.
+    pw.request_switch(SwitchRequest::Index(1), &mut cache, &vfs)
+        .unwrap();
+    pw.step(0.01, false, &mut cache, &vfs);
+    assert!(listed(&pw, &mut cache).contains(&11));
+}

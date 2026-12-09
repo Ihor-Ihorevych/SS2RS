@@ -85,6 +85,7 @@ fn fake() -> Fake {
             ],
             effects,
             missing: Vec::new(),
+            barrel: None,
         },
         at: Vec3::ZERO,
     }
@@ -313,4 +314,23 @@ fn every_retail_muzzle_is_in_front_of_the_eye() {
         seen += 1;
     }
     assert_eq!(seen, 8);
+}
+
+/// T09-192: the Colt's and the rocket launcher's view models have the slot a projectile leaves from.
+#[test]
+fn the_view_models_of_the_colt_and_the_rocket_launcher_have_a_barrel() {
+    use ss2_format_ep::{EntityParams, ParamValue};
+    use ss2_game::weapon_data::{nth_member, weapon_paths};
+
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    for index in [12u16, 6] {
+        let (params, _) = weapon_paths(index).unwrap();
+        let ep = EntityParams::from_bytes(&vfs.read(&params).unwrap()).unwrap();
+        let path = nth_member(&ep.root, "SBaseWeaponParams", 0)
+            .and_then(ParamValue::as_file)
+            .unwrap();
+        let shots = weapon_shots(&vfs, path, "Fire", false).unwrap();
+        assert!(shots.barrel.is_some(), "weapon {index} has no barrel slot");
+    }
 }

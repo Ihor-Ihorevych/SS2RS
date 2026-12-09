@@ -64,6 +64,7 @@ pub enum MenuCommand {
 pub(crate) enum ToggleSetting {
     Vsync,
     Fullscreen,
+    ComboWeapons,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,6 +191,11 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
             Item::Slider {
                 label: "SFX",
                 setting: SliderSetting::Sfx,
+            },
+            // T09-192: a different weapon in each hand.
+            Item::Toggle {
+                label: "Combo weapons",
+                setting: ToggleSetting::ComboWeapons,
             },
             Item::Spacer,
             Item::Button {
@@ -367,6 +373,9 @@ impl Menu {
                     ToggleSetting::Fullscreen => {
                         self.settings.fullscreen = !self.settings.fullscreen
                     }
+                    ToggleSetting::ComboWeapons => {
+                        self.settings.combo_weapons = !self.settings.combo_weapons
+                    }
                 }
                 vec![MenuCommand::SettingsChanged(self.settings.clone())]
             }
@@ -451,10 +460,31 @@ mod tests {
     fn spacer_is_skipped_by_focus() {
         let mut m = Menu::new(Settings::default());
         to_options(&mut m);
-        nav_n(&mut m, NavInput::Down, 4); // Vsync -> Fullscreen -> Master -> Music -> SFX
-        assert_eq!(m.focused(), Some(4));
-        nav(&mut m, NavInput::Down); // skips the spacer at index 5
-        assert_eq!(m.focused(), Some(6));
+        nav_n(&mut m, NavInput::Down, 5); // Vsync -> Fullscreen -> Master -> Music -> SFX -> Combo weapons
+        assert_eq!(m.focused(), Some(5));
+        nav(&mut m, NavInput::Down); // skips the spacer at index 6
+        assert_eq!(m.focused(), Some(7));
+    }
+
+    #[test]
+    fn the_combo_weapons_row_flips_the_option() {
+        let mut m = Menu::new(Settings::default());
+        to_options(&mut m);
+        nav_n(&mut m, NavInput::Down, 5);
+        assert!(matches!(
+            items(ScreenId::Options)[5],
+            Item::Toggle {
+                label: "Combo weapons",
+                ..
+            }
+        ));
+        assert!(!m.settings().combo_weapons);
+        let cmds = nav(&mut m, NavInput::Activate);
+        assert!(m.settings().combo_weapons);
+        assert_eq!(
+            cmds,
+            vec![MenuCommand::SettingsChanged(m.settings().clone())]
+        );
     }
 
     #[test]
