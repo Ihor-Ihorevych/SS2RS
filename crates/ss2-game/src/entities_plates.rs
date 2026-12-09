@@ -5,9 +5,9 @@
 //!
 //! **Stand-ins, labelled.** A taken prop has no rotation: it keeps the way it stood, follows the
 //! view without a joint (a wall stops it short) and falls as a [`FreeBody`] of the ball that fits
-//! its smallest side. A prop nobody has taken never moves by itself, whatever is pulled from under
-//! it, and walking into one does not push it (T09-124). A heavy prop, one on a joint and one with
-//! no mechanism cannot be taken. Puppets weigh nothing on a plate.
+//! its smallest side. A prop that is hit or pushed by the walking player moves the same way
+//! (T07-068, [`crate::prop_push`]), and so does one that lay on it. A heavy prop, one on a joint
+//! and one with no mechanism cannot be taken. Puppets weigh nothing on a plate.
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::geometry::Ray;
@@ -372,7 +372,7 @@ impl GameplayWorld {
         }
     }
 
-    /// Let the props that have been put down or thrown fall (after the moving colliders of this
+    /// Let the props that have been put down, thrown, hit or pushed fall (after the moving colliders of this
     /// tick are in `physics`). A prop in water is lifted by it (T07-064, [`fluids::lift_in`]), and
     /// each one that touches water for the first time in a quarter of a second throws up a splash:
     /// those of this tick are returned.
@@ -381,6 +381,8 @@ impl GameplayWorld {
         physics: &S,
         dt: f32,
     ) -> Vec<PropSplash> {
+        // T07-068: the hits of the last tick push the props they met.
+        self.apply_prop_pushes();
         let gravity = self.gravity;
         // The water of the level (a few boxes at most; none in most levels).
         let water: Vec<(Fluid, Mat4)> = self

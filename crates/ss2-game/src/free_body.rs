@@ -205,6 +205,15 @@ impl FreeBody {
         }
     }
 
+    /// A push of `by` metres per second on top of how it moves (T07-068: a hit's impulse over its
+    /// mass, or the walking player): it wakes and moves, whatever it was doing.
+    pub fn kick(&mut self, by: Vec3) {
+        if by.is_finite() && by != Vec3::ZERO {
+            self.velocity += by;
+            self.motion = Motion::Moving;
+        }
+    }
+
     /// What the body is doing.
     #[must_use]
     pub fn motion(&self) -> Motion {
