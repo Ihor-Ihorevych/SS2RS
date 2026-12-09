@@ -3684,6 +3684,7 @@ mod crumbs;
 mod frame;
 mod lightmap;
 mod skin;
+pub use skin::retarget_scale;
 mod sky;
 
 #[cfg(test)]
