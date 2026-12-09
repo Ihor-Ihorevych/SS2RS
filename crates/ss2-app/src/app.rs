@@ -1376,6 +1376,15 @@ impl App {
                                 let view = playing.session.view();
                                 let posed = Posed { model: vm, view };
                                 muzzle.fired(&posed, time);
+                                // T09-223: behind him, the weapon in his hand flashes too (none
+                                // in a ride: his hands are empty there, T09-169).
+                                if playing.session.riding().is_none() {
+                                    playing.player_body.fired(
+                                        hand == Hand::Left,
+                                        posed.shots().flash_slots(),
+                                        time,
+                                    );
+                                }
                                 barrel = posed.barrel_offset(time);
                             }
                             match playing.session.fire_weapon_shot_from(
@@ -2142,7 +2151,18 @@ impl App {
                         particles.fight(fight, vfs);
                     }
                     particles.update(playing.session.gameplay_mut(), dt, camera.position);
-                    particles.set_bodies(bodies.glow);
+                    // T09-223: the flashes of the weapons in Sam's hands while the view is behind him.
+                    let mut glow = bodies.glow;
+                    if let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.levels.vfs())
+                    {
+                        glow.extend(playing.player_body.flash_glow(
+                            renderer,
+                            vfs,
+                            &playing.puppet_cache,
+                            playing.animation_time as f32,
+                        ));
+                    }
+                    particles.set_bodies(glow);
                     if let Some(renderer) = self.renderer.as_mut() {
                         particles.draw(renderer, self.levels.vfs(), &camera);
                     }

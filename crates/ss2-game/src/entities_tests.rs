@@ -6201,7 +6201,9 @@ fn a_bigger_puppet_plays_its_run_slower() {
                 readiness: ss2_format_mat::MOVING_ANY,
                 shield: -1,
                 emotion: ss2_format_mat::MOVING_ANY,
+                no_body: false,
             }],
+            bodies: Vec::new(),
             transitions: Vec::new(),
             base: ss2_format_mat::SchemeRef::None,
         }]);

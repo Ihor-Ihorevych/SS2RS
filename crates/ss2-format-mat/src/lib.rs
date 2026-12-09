@@ -29,7 +29,9 @@ use ss2_core::{Error, Result};
 use ss2_meta::{Container, Decoded, MetaDeserialize, ObjectRef};
 
 mod moving;
-pub use moving::{MOVING_ANY, MovingAnimation, MovingAnimationScheme, PoseTransition};
+pub use moving::{
+    BodyOverride, MOVING_ANY, MovingAnimation, MovingAnimationScheme, PoseTransition,
+};
 
 const WHAT: &str = "scheme or material file";
 /// Deepest chain of embedded base schemes followed (the real files have one level).

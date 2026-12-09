@@ -1,9 +1,10 @@
 use ss2_core::math::Vec3;
 use ss2_format_mat::{
-    MOVING_ANY, MovingAnimation, MovingAnimationScheme, PoseTransition, SchemeRef,
+    BodyOverride, MOVING_ANY, MovingAnimation, MovingAnimationScheme, PoseTransition, SchemeRef,
 };
 
 use super::*;
+use crate::model_clips::{BlastEvent, BlastKind, Clip};
 use crate::moving_anim::{direction, speed};
 
 const ANY: i32 = MOVING_ANY;
@@ -79,6 +80,22 @@ fn record(id: &str, pose: i32, direction: i32, speed: i32, tools: &[&str]) -> Mo
         direction,
         speed,
         tools: tools.iter().map(|t| (*t).to_string()).collect(),
+        // As in `Player.mas`: a weapon's own run is for a ready player and takes no override.
+        readiness: if tools.is_empty() { ANY } else { 1 },
+        shield: -1,
+        emotion: ANY,
+        no_body: !tools.is_empty(),
+    }
+}
+
+const COLT_R: &str = "PlayerWeapon_Colt_R";
+const COLT_L: &str = "PlayerWeapon_Colt_L";
+
+fn body_override(id: &str, tools: &[&str], pose: i32) -> BodyOverride {
+    BodyOverride {
+        animation: id.into(),
+        tools: tools.iter().map(|t| (*t).to_string()).collect(),
+        pose,
         readiness: ANY,
         shield: -1,
         emotion: ANY,
@@ -111,7 +128,15 @@ fn body() -> BodyAnimation {
                 speed::FAST,
                 &["PlayerWeapon_MiniGun_R"],
             ),
+            record(
+                "Run_2Hands_IdleFight",
+                pose::STAND,
+                direction::FORWARD,
+                speed::FAST,
+                &[COLT_L, COLT_R],
+            ),
             record("Idle", pose::STAND, direction::NOT_MOVING, speed::IDLE, &[]),
+            record("Swim", pose::SWIM, ANY, ANY, &[]),
             record("Run", pose::STAND, ANY, speed::FAST, &[]),
             record(
                 "StrafeRunLeft",
@@ -129,26 +154,47 @@ fn body() -> BodyAnimation {
             ),
             record("FlyPose", AIR_POSE, ANY, ANY, &[]),
         ],
+        bodies: vec![
+            body_override("Body_2Hands_IdleFight", &[COLT_R, COLT_L], ANY),
+            body_override("Body_Swim_2ColtsPose", &[COLT_R, COLT_L], pose::SWIM),
+            body_override("Body_Idle", &[], ANY),
+        ],
         transitions: vec![
             transition("JumpStart", pose::STAND, AIR_POSE),
             transition("JumpEnd", AIR_POSE, pose::STAND),
         ],
         base: SchemeRef::None,
     };
-    let clips = ModelClips::with_clips(
-        [
-            ("Run_Minigun", 0.7),
-            ("Idle", 3.2),
-            ("Run", 0.6),
-            ("StrafeRunLeft", 0.7),
-            ("BackPedalRun", 0.7),
-            ("FlyPose", 0.1),
-            ("JumpStart", 0.2),
-            ("JumpEnd", 0.6),
-        ]
-        .map(|(n, s)| (n.to_string(), s)),
-    )
-    .with_moving_schemes(vec![scheme]);
+    let mut clips: Vec<Clip> = [
+        ("Run_Minigun", 0.7),
+        ("Run_2Hands_IdleFight", 0.73),
+        ("Idle", 3.2),
+        ("Swim", 1.0),
+        ("Run", 0.6),
+        ("StrafeRunLeft", 0.7),
+        ("BackPedalRun", 0.7),
+        ("FlyPose", 0.1),
+        ("JumpStart", 0.2),
+        ("JumpEnd", 0.6),
+        ("Body_2Hands_IdleFight", 0.0667),
+        ("Body_Swim_2ColtsPose", 0.1),
+        ("Body_Idle", 2.7),
+    ]
+    .into_iter()
+    .map(|(n, s)| Clip::plain(n, s))
+    .collect();
+    // The Colt's draw, as the retail clip has it: the draw-tool event at 0.033 s, for 0.1 s.
+    clips.push(Clip {
+        blasts: vec![BlastEvent {
+            kind: BlastKind::DrawTool,
+            id: String::new(),
+            seconds: 0.0333,
+            period: 0.1,
+            places: Vec::new(),
+        }],
+        ..Clip::plain("Body_ColtActivate_R", 0.3667)
+    });
+    let clips = ModelClips::with_full_clips(clips).with_moving_schemes(vec![scheme]);
     BodyAnimation::with_clips(clips, 2.5)
 }
 
@@ -204,6 +250,113 @@ fn a_jump_plays_its_start_then_the_air_pose_then_its_end() {
     assert_eq!(b.clip().map(|c| c.0), Some("Idle"));
 }
 
+#[test]
+fn the_arms_hold_the_colts_over_any_walk_but_their_own_run() {
+    let mut b = body();
+    let colts = [COLT_R, COLT_L];
+    b.update(&motion(Vec3::ZERO, pose::STAND, &colts), 0.05);
+    assert_eq!(b.clip().map(|c| c.0), Some("Idle"));
+    assert_eq!(b.body_clip().map(|c| c.0), Some("Body_2Hands_IdleFight"));
+    // The two Colts' own run has its arms up already: no override.
+    b.update(
+        &motion(Vec3::new(0.0, 0.0, -8.0), pose::STAND, &colts),
+        0.05,
+    );
+    assert_eq!(b.clip().map(|c| c.0), Some("Run_2Hands_IdleFight"));
+    assert_eq!(b.body_clip(), None);
+    // Strafing: the legs strafe, the arms keep the guns up.
+    b.update(
+        &motion(Vec3::new(-8.0, 0.0, 0.0), pose::STAND, &colts),
+        0.05,
+    );
+    assert_eq!(b.clip().map(|c| c.0), Some("StrafeRunLeft"));
+    assert_eq!(b.body_clip().map(|c| c.0), Some("Body_2Hands_IdleFight"));
+    // Swimming: the swimming pose of the arms beats the standing one.
+    b.update(&motion(Vec3::ZERO, pose::SWIM, &colts), 0.05);
+    assert_eq!(b.body_clip().map(|c| c.0), Some("Body_Swim_2ColtsPose"));
+    // Empty hands: the relaxed arms.
+    b.update(&motion(Vec3::ZERO, pose::STAND, &[]), 0.05);
+    assert_eq!(b.body_clip().map(|c| c.0), Some("Body_Idle"));
+}
+
+#[test]
+fn the_override_loops_and_restarts_with_the_legs() {
+    let mut b = body();
+    b.update(&motion(Vec3::ZERO, pose::STAND, &[]), 0.05);
+    b.update(&motion(Vec3::ZERO, pose::STAND, &[]), 1.0);
+    let (_, at) = b.body_clip().unwrap();
+    assert!((at - 1.0).abs() < 1e-4, "{at}");
+    b.update(&motion(Vec3::ZERO, pose::STAND, &[]), 2.0);
+    let (_, at) = b.body_clip().unwrap();
+    assert!((at - 0.3).abs() < 1e-3, "wraps at the clip's length: {at}");
+    // The legs start to run: the override starts again with them.
+    b.update(&motion(Vec3::new(0.0, 0.0, -8.0), pose::STAND, &[]), 0.05);
+    assert_eq!(b.body_clip(), Some(("Body_Idle", 0.0)));
+}
+
+fn colt(blend: bool) -> DrawnTool {
+    DrawnTool {
+        path: "Content/SeriousSam2/Databases/Tools/PlayerWeapon_Colt_R.ctl".into(),
+        draw: "Body_ColtActivate_R".into(),
+        blend,
+    }
+}
+
+#[test]
+fn a_drawn_colt_plays_its_draw_and_grows_from_its_event() {
+    let mut b = body();
+    let tool = colt(true);
+    b.hold(std::slice::from_ref(&tool), false);
+    assert_eq!(b.tool_size(&tool.path), 0.0);
+    let actions = b.actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!((actions[0].0, actions[0].2), ("Body_ColtActivate_R", 0.0));
+    let walk = motion(Vec3::ZERO, pose::STAND, &[COLT_R]);
+    b.update(&walk, 0.0833);
+    // 0.05 s past the event of 0.1 s: half grown; blended in over the 0.2 s lerp.
+    assert!((b.tool_size(&tool.path) - 0.5).abs() < 1e-3);
+    assert!((b.actions()[0].2 - 0.0833 / DEFAULT_LERP).abs() < 1e-4);
+    b.update(&walk, 0.3);
+    assert_eq!(b.tool_size(&tool.path), 1.0);
+    // Played once: held at its end while it fades out over the lerp time, then gone.
+    let (_, at, weight) = b.actions()[0];
+    assert!((at - 0.3667).abs() < 1e-4);
+    assert!(weight < 1.0 && weight > 0.0, "{weight}");
+    b.update(&walk, 0.3);
+    assert!(b.actions().is_empty());
+    // The same tool again: nothing new.
+    b.hold(std::slice::from_ref(&tool), false);
+    assert!(b.actions().is_empty());
+    // Gone from the hand at once.
+    b.hold(&[], false);
+    assert_eq!(
+        b.tool_size(&tool.path),
+        1.0,
+        "a tool not held is not shrunk"
+    );
+}
+
+#[test]
+fn tools_there_at_the_start_or_without_a_clip_show_at_once() {
+    let mut b = body();
+    b.hold(&[colt(false)], true);
+    assert!(b.actions().is_empty());
+    assert_eq!(b.tool_size(&colt(false).path), 1.0);
+    let mut b = body();
+    let flamer = DrawnTool {
+        path: "PlayerWeapon_Flamer_R.ctl".into(),
+        draw: String::new(),
+        blend: true,
+    };
+    b.hold(std::slice::from_ref(&flamer), false);
+    assert!(b.actions().is_empty());
+    assert_eq!(b.tool_size(&flamer.path), 1.0);
+    // Without blending the draw is in at once.
+    let mut b = body();
+    b.hold(&[colt(false)], false);
+    assert_eq!(b.actions()[0].2, 1.0);
+}
+
 /// The retail player's file: its camera, its weapons' tools and its body (data-gated).
 #[test]
 fn the_retail_players_camera_tools_and_body() {
@@ -223,11 +376,31 @@ fn the_retail_players_camera_tools_and_body() {
         Some("PlayerWeapon_Colt_L")
     );
     let mut b = BodyAnimation::load(&vfs, PLAYER_MODEL, PLAYER_PARAMS).expect("Sam's body");
-    let colt = [tool_id(&right.unwrap()), tool_id(&left.unwrap())];
+    let right_path = right.unwrap();
+    let colt = [tool_id(&right_path), tool_id(&left.unwrap())];
     let tools: Vec<&str> = colt.iter().map(String::as_str).collect();
     b.update(
         &motion(Vec3::new(0.0, 0.0, -8.0), pose::STAND, &tools),
         0.05,
     );
     assert_eq!(b.clip().map(|c| c.0), Some("Run_2Hands_IdleFight"));
+    assert_eq!(b.body_clip(), None);
+    // Standing, the arms hold the two Colts up over the biped idle.
+    b.update(&motion(Vec3::ZERO, pose::STAND, &tools), 0.05);
+    assert_eq!(b.body_clip().map(|c| c.0), Some("Body_2Hands_IdleFight"));
+    // The Colt's draw plays and the Colt grows from its event.
+    let path = right_path.clone();
+    b.hold(
+        &[DrawnTool {
+            path: path.clone(),
+            draw: "Body_ColtActivate_R".into(),
+            blend: true,
+        }],
+        false,
+    );
+    assert_eq!(
+        b.actions().first().map(|a| a.0),
+        Some("Body_ColtActivate_R")
+    );
+    assert_eq!(b.tool_size(&path), 0.0);
 }

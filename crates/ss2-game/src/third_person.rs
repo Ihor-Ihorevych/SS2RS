@@ -28,13 +28,38 @@
 //!   ([`crate::moving_anim`]) with the tools of the weapons in his hands (each weapon's
 //!   character tools, `SBaseWeaponParams` members 35 and 36), and plays the scheme's pose
 //!   transitions (the start and the end of a jump, crouching). [`BodyAnimation`] chooses; the
-//!   app draws.
+//!   app draws, in three layers, each over the bones its clip has keys for: the legs' ("all")
+//!   clip, the scheme's **upper-body override** for the tools held
+//!   ([`moving_anim::choose_body`]: `Body_2Hands_IdleFight` with two Colts, `Body_Gun_IdleFight`
+//!   with a shotgun, `Body_Minigun_IdleFight`, ...; looped at speed 1, restarted with the legs'
+//!   clip), and the **actions** (T09-223).
+//! * **Drawing a weapon** (the character tools' state machine, `docs/re/puppet-tools.md`): a tool
+//!   that comes into a hand plays its draw term (`Body_ColtActivate_R`, the tool's
+//!   `ct_idDrawAnimationTerm`) once as an action, blended in over the body's lerp time when the
+//!   tool asks for it, and the tool shows from the clip's draw-tool event, growing from nothing
+//!   over the event's period. A tool without the clip or the event is there at once. A tool that
+//!   leaves the hand goes at once: the player's weapon clips carry no store event, so the
+//!   original stores them at once too. The tools at the start (and when the view is turned on)
+//!   are there at once.
+//!
+//! **What the original does not do, so neither does this.** Sam's model plays no firing clip:
+//! `Body_Gun_Fire` and `Body_Minigun_Fire` are clips of the shared biped actions that only the
+//! enemies' behaviours name. No wound clip: the enemies' wounds are their behaviours' `Damage`
+//! reactions, and the player has a player brain. No death clip seen: a dead player's view is not
+//! behind him (the original's third-person rule asks for a living puppet), so the first-person
+//! death view shows as before. No grab or throw clip of a carried prop: the puppet asks for
+//! `ObjectGrab`, `ObjectThrowPrepare` and `ObjectThrow`, which Sam's model does not have; the
+//! prop is held two metres in front of the eye, where the world draws it, and the weapons are
+//! put away while it is carried. The shots leave the barrel of the weapon's view model (its
+//! `Barrel01` slot, from the eye) in the third person too: the original takes the shooting
+//! placement from the weapon's own (view) model whatever the view.
 //!
 //! **Stand-ins.** The wall probe and the aim ray see the level's static world only (the
-//! original's rays also meet models); the body has no upper-body layer (the scheme's body
-//! overrides, `Body_*_IdleFight`), no firing, wound or death clip, and nothing of the view
-//! animation of the first person (bob, roll, swim wobble) applies behind him. A death shows the
-//! first-person death view as before.
+//! original's rays also meet models); nothing of the view animation of the first person (bob,
+//! roll, swim wobble) applies behind him. Clips change without the original's blend, except an
+//! action's; an action fades out over the lerp time once it has played (the meaning of the
+//! original's play mode for it was not read); the upper-body override stays on through a pose
+//! transition.
 
 use ss2_core::math::Vec3;
 use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
@@ -212,15 +237,97 @@ pub fn in_air(air_time: f32, rise: f32) -> bool {
     air_time > 0.0 && (rise > JUMP_SPEED || air_time >= FALL_AFTER)
 }
 
-/// Which clip Sam's body plays (module docs, "The body").
+/// The default blend time of a character's animations when its file gives none, seconds.
+pub const DEFAULT_LERP: f32 = 0.2;
+/// Position of `SPuppetBodyParams` among `SPuppetParams`'s own members (`ep-schema.md`).
+const BODY_PARAMS_POS: usize = 1;
+/// Position of `pbp_fDefaultAnimationLerpTime` among `SPuppetBodyParams`'s own members.
+const LERP_POS: usize = 3;
+
+/// The upper-body override playing (module docs, "The body").
+#[derive(Clone, Debug, PartialEq)]
+struct Overlay {
+    /// The scheme's identifier.
+    id: String,
+    clip: String,
+    seconds: f32,
+    phase: f32,
+}
+
+/// A clip played once over everything (the original's action group): a tool's draw.
+#[derive(Clone, Debug, PartialEq)]
+struct Action {
+    clip: String,
+    seconds: f32,
+    elapsed: f32,
+    /// Seconds it takes to blend in (0: at once).
+    fade_in: f32,
+}
+
+/// A tool coming into one of Sam's hands, for [`BodyAnimation::hold`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DrawnTool {
+    /// The tool's file (`.ctl`).
+    pub path: String,
+    /// Its draw animation term (`ct_idDrawAnimationTerm`; empty: none).
+    pub draw: String,
+    /// Whether the draw blends in (`ct_bLerpDrawAnimation`).
+    pub blend: bool,
+}
+
+/// A tool in Sam's hands and how far it has grown.
+#[derive(Clone, Debug, PartialEq)]
+struct Held {
+    path: String,
+    /// Seconds since it came into the hand.
+    elapsed: f32,
+    /// When it starts to grow and over how long, seconds.
+    appear: f32,
+    period: f32,
+}
+
+impl Held {
+    fn size(&self) -> f32 {
+        if self.elapsed < self.appear {
+            0.0
+        } else if self.period <= 0.0 {
+            1.0
+        } else {
+            ((self.elapsed - self.appear) / self.period).min(1.0)
+        }
+    }
+}
+
+/// Which clips Sam's body plays (module docs, "The body").
 #[derive(Clone, Debug)]
 pub struct BodyAnimation {
     clips: ModelClips,
     slow_limit: f32,
+    /// `pbp_fDefaultAnimationLerpTime`.
+    lerp: f32,
     locomotion: Locomotion,
     pose: Option<i32>,
     yaw: Option<f32>,
     transition: Option<Transition>,
+    body: Option<Overlay>,
+    /// [`Locomotion::changes`] when the override was last looked at.
+    changes: u32,
+    actions: Vec<Action>,
+    held: Vec<Held>,
+}
+
+/// The default animation blend time of the puppet parameter file at `path`, seconds.
+fn lerp_of(vfs: &dyn Vfs, path: &str) -> Option<f32> {
+    let params = VfsPath::new(path)
+        .ok()
+        .and_then(|p| vfs.read(&p).ok())
+        .and_then(|b| EntityParams::from_bytes(&b).ok())?;
+    let body = crate::weapon_data::nth_member(&params.root, "SPuppetParams", BODY_PARAMS_POS)?
+        .as_object()?;
+    crate::weapon_data::nth_member(body, "SPuppetBodyParams", LERP_POS)
+        .and_then(ParamValue::as_f64)
+        .map(|v| v as f32)
+        .filter(|v| v.is_finite() && *v >= 0.0)
 }
 
 impl BodyAnimation {
@@ -235,7 +342,9 @@ impl BodyAnimation {
                     .map(|e| e.slow_limit)
             })
             .unwrap_or(moving_anim::DEFAULT_SLOW_LIMIT);
-        Some(Self::with_clips(clips, slow_limit))
+        let mut body = Self::with_clips(clips, slow_limit);
+        body.lerp = lerp_of(vfs, params_path).unwrap_or(DEFAULT_LERP);
+        Some(body)
     }
 
     /// The animation of `clips`, walking up to `slow_limit` metres per second.
@@ -244,11 +353,109 @@ impl BodyAnimation {
         Self {
             clips,
             slow_limit,
+            lerp: DEFAULT_LERP,
             locomotion: Locomotion::default(),
             pose: None,
             yaw: None,
             transition: None,
+            body: None,
+            changes: 0,
+            actions: Vec::new(),
+            held: Vec::new(),
         }
+    }
+
+    /// The tools now in Sam's hands (module docs, "Drawing a weapon"): one that leaves goes at
+    /// once; one that comes plays its draw clip and grows from its draw event, or is there at
+    /// once when `at_once` (the start, the view just turned on) or without the clip.
+    pub fn hold(&mut self, tools: &[DrawnTool], at_once: bool) {
+        self.held
+            .retain(|h| tools.iter().any(|t| t.path.eq_ignore_ascii_case(&h.path)));
+        for tool in tools {
+            if self
+                .held
+                .iter()
+                .any(|h| h.path.eq_ignore_ascii_case(&tool.path))
+            {
+                continue;
+            }
+            let drawn = (!at_once && !tool.draw.is_empty())
+                .then(|| self.clips.resolve(&tool.draw))
+                .and_then(|r| {
+                    r.alternatives.into_iter().find_map(|a| {
+                        let seconds = a.seconds.filter(|s| *s > 0.0)?;
+                        let event = a
+                            .blasts
+                            .iter()
+                            .find(|e| e.kind == crate::model_clips::BlastKind::DrawTool)?
+                            .clone();
+                        Some((a.clip, seconds, event))
+                    })
+                });
+            let (appear, period) = match drawn {
+                Some((clip, seconds, event)) => {
+                    self.actions.retain(|a| a.clip != clip);
+                    self.actions.push(Action {
+                        clip,
+                        seconds,
+                        elapsed: 0.0,
+                        fade_in: if tool.blend { self.lerp } else { 0.0 },
+                    });
+                    (event.seconds.max(0.0), event.period)
+                }
+                None => (0.0, 0.0),
+            };
+            self.held.push(Held {
+                path: tool.path.clone(),
+                elapsed: 0.0,
+                appear,
+                period,
+            });
+        }
+    }
+
+    /// How big the tool at `path` shows, 0 to 1 (1 for a tool [`Self::hold`] was not told of).
+    #[must_use]
+    pub fn tool_size(&self, path: &str) -> f32 {
+        self.held
+            .iter()
+            .find(|h| h.path.eq_ignore_ascii_case(path))
+            .map_or(1.0, Held::size)
+    }
+
+    /// The upper-body override to lay over [`Self::clip`] and how far into it, seconds; `None`
+    /// when the scheme gives none.
+    #[must_use]
+    pub fn body_clip(&self) -> Option<(&str, f32)> {
+        self.body.as_ref().map(|b| (b.clip.as_str(), b.phase))
+    }
+
+    /// The actions to lay over everything, oldest first: each clip, how far into it (seconds)
+    /// and its weight (0 to 1).
+    #[must_use]
+    pub fn actions(&self) -> Vec<(&str, f32, f32)> {
+        self.actions
+            .iter()
+            .map(|a| {
+                let fade_in = if a.fade_in > 0.0 {
+                    (a.elapsed / a.fade_in).min(1.0)
+                } else {
+                    1.0
+                };
+                let fade_out = if a.elapsed <= a.seconds {
+                    1.0
+                } else if self.lerp > 0.0 {
+                    (1.0 - (a.elapsed - a.seconds) / self.lerp).max(0.0)
+                } else {
+                    0.0
+                };
+                (
+                    a.clip.as_str(),
+                    a.elapsed.min(a.seconds),
+                    fade_in.min(fade_out),
+                )
+            })
+            .collect()
     }
 
     /// One step of `dt` seconds.
@@ -316,7 +523,45 @@ impl BodyAnimation {
             stretch: 1.0,
             dt,
         };
-        self.locomotion.update(&self.clips, wanted, step, 0);
+        self.locomotion.update(&self.clips, wanted.clone(), step, 0);
+        self.update_body(wanted, dt);
+        for held in &mut self.held {
+            held.elapsed += dt;
+        }
+        let lerp = self.lerp;
+        for action in &mut self.actions {
+            action.elapsed += dt;
+        }
+        self.actions.retain(|a| a.elapsed <= a.seconds + lerp);
+    }
+
+    /// The upper-body override for `wanted` over the "all" record the legs play: kept going while
+    /// it stays the same, restarted with the legs' clip.
+    fn update_body(&mut self, mut wanted: Selector, dt: f32) {
+        wanted.speed = self.locomotion.class();
+        let chain = self.clips.moving_schemes();
+        let record = moving_anim::choose(chain, &wanted)
+            .and_then(|all| moving_anim::choose_body(chain, &wanted, all));
+        let restarted = self.locomotion.changes() != self.changes;
+        self.changes = self.locomotion.changes();
+        let Some(record) = record else {
+            self.body = None;
+            return;
+        };
+        match &mut self.body {
+            Some(b) if b.id == record.animation && !restarted => {
+                b.phase = (b.phase + dt).rem_euclid(b.seconds);
+            }
+            _ => {
+                let clip = self.clips.resolve_plain(&record.animation);
+                self.body = clip.seconds.filter(|s| *s > 0.0).map(|seconds| Overlay {
+                    id: record.animation.clone(),
+                    clip: clip.clip,
+                    seconds,
+                    phase: 0.0,
+                });
+            }
+        }
     }
 
     /// The clip to show and how far into it, seconds; `None` when the scheme gives nothing.

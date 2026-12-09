@@ -41,7 +41,7 @@ pub(super) struct Stage {
     pub(super) effect_seconds: f64,
     pub(super) frames: u32,
     /// Sam's body, drawn while the view is behind him (T09-222), and the weapons in his hands.
-    body: puppet_render::PlayerBody,
+    pub(super) body: puppet_render::PlayerBody,
     pub(super) hands: (Option<u16>, Option<u16>),
 }
 
@@ -141,7 +141,14 @@ impl Stage {
         );
         self.drawn = bodies.drawn;
         held.extend(bodies.batches);
-        self.particles.set_bodies(bodies.glow);
+        let mut glow = bodies.glow;
+        glow.extend(self.body.flash_glow(
+            &mut self.renderer,
+            self.game.vfs(),
+            &self.cache,
+            self.time,
+        ));
+        self.particles.set_bodies(glow);
         // As the app: with nothing to add, `pose_attachments` sends nothing.
         if held.is_empty() {
             send_static_world(&mut self.renderer, &self.uploaded).unwrap();
