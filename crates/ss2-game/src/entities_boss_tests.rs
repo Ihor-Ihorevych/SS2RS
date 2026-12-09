@@ -203,3 +203,39 @@ fn the_tools_the_simbas_of_1_2_throw_become_their_items() {
         );
     }
 }
+
+#[test]
+fn a_drawn_tool_is_in_the_hand_until_it_is_thrown() {
+    let mut world = GameplayWorld::new();
+    let report =
+        world.spawn_records(&[puppet_at(1, [0.0, 0.0, 0.0]), puppet_at(2, [8.0, 0.0, 0.0])]);
+    let simba = report.entities[0].1.unwrap();
+    let marker = report.entities[1].1.unwrap();
+    let path = "Content/SeriousSam2/Databases/Tools/Health_Medium_L.ctl";
+    world.set_script_tool(
+        path,
+        ThrownTool::Item {
+            class: "SHealthItemMEntity".into(),
+            model: None,
+        },
+    );
+    let tool = [MacroValue::Str(path.into())];
+    assert_eq!(
+        world.boss_action(&[simba], "macDrawTool", &tool),
+        Some(ActionOutcome::Done)
+    );
+    // Drawing it again does not give it a second hand.
+    world.boss_action(&[simba], "macDrawTool", &tool);
+    assert_eq!(world.drawn_tools(simba), [path.to_string()]);
+    assert!(world.drawn_tools(marker).is_empty());
+    let throw = [
+        MacroValue::Str(path.into()),
+        MacroValue::Str("ThrowItem".into()),
+        MacroValue::Entity(marker),
+    ];
+    world.boss_action(&[simba], "macThrowToolAtTargetEntity", &throw);
+    assert_eq!(world.drawn_tools(simba), [path.to_string()]);
+    world.boss_advance(u64::MAX);
+    assert!(world.drawn_tools(simba).is_empty());
+    assert_eq!(world.take_tool_throws()[0].tool, path);
+}

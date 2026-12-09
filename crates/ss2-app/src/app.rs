@@ -1651,11 +1651,20 @@ impl App {
                 }
                 // The puppets' held models (their weapons) go with the items as `extra` world
                 // batches, posed on their bones every frame (`puppet_render::attachment_batches`).
-                let held = puppet_render::attachment_batches(
+                let mut held = puppet_render::attachment_batches(
                     &playing.puppet_draws,
                     &playing.puppet_cache,
                     playing.animation_time as f32,
                 );
+                // T09-214: the tools in their hands (the neanderthals' clubs and shields, what a
+                // script gave a Simba to throw).
+                let gameplay = playing.session.gameplay();
+                held.extend(puppet_render::tool_batches(
+                    &playing.puppet_draws,
+                    &playing.puppet_cache,
+                    playing.animation_time as f32,
+                    |id| gameplay.drawn_tools(id),
+                ));
                 // T04-056: the projectiles' bodies, their solid parts with the world too.
                 let mut bodies = match (self.renderer.as_mut(), self.levels.vfs()) {
                     (Some(renderer), Some(vfs)) => playing.projectile_models.draw(

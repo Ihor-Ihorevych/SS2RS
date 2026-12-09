@@ -73,6 +73,17 @@
 //! caller sends them with the world. A hidden slot (most of them: muzzle flashes and the like,
 //! shown later by game code) or an empty one is not drawn.
 //!
+//! **Character tools in hand** (T09-214, `docs/re/puppet-tools.md` section 4 and
+//! `mounted-tools.md`): a puppet's parameter file may mount tools (`pp_amtMountedTools`: the
+//! neanderthals' club and shield), and a level script may put one in its hand (`macDrawTool`: the
+//! Simbas' shells, health and double shotgun, [`ss2_game::entities::GameplayWorld::drawn_tools`]).
+//! Each `.ctl` is read once ([`PuppetModelCache`]): its model takes the place and offset of the
+//! puppet model's attachment slot it names (`ct_idAttachment`, the `Bat` and `Shield` slots that
+//! are hidden and empty in the model itself), else hangs on its target bone at its own offset, at
+//! the tool's stretch. [`tool_batches`] poses them like the held models. **Stand-ins**: a tool
+//! appears and goes at once (no draw, store or throw animation and no growing), and a dead
+//! puppet's tools are not drawn rather than thrown off as debris.
+//!
 //! **Size** (roadmap T09-147): every draw here is placed by `PuppetRuntime::world_from_model`
 //! (`Corpse::world_from_model`): the placement and the puppet's stretch, the same the hull, the
 //! eyes and the attack origins are made at. Held models hang on the same matrix, so they scale
@@ -384,12 +395,106 @@ fn upload_held(
     held
 }
 
+/// A character tool as it is drawn in a hand (module docs, "Character tools in hand").
+struct ToolLook {
+    /// The model's attachment slot whose place and offset it takes (`ct_idAttachment`).
+    slot: String,
+    /// Without that slot: the bone it hangs on (`ct_idTargetBone`) ...
+    bone: String,
+    /// ... at this placement (`ct_qvTargetOffset`).
+    offset: Mat4,
+    /// `ct_fStretch`.
+    stretch: f32,
+    /// Where the drawn prop sits in the tool's model: identity, or the offset of the prop an
+    /// item holder model shows (`crate::item_render::resolve_prop_model`: the thrown items'
+    /// models are such holders).
+    local: Mat4,
+    parts: Vec<HeldPart>,
+}
+
+/// The `.ctl` paths of the tools the puppet parameter file at `ep_path` mounts
+/// (`pp_amtMountedTools`, `docs/re/mounted-tools.md` section 2): a record's tool file, or the tool
+/// its identifier names in the `Tools` folder.
+fn mounted_tool_paths(vfs: &dyn Vfs, ep_path: &str) -> Vec<String> {
+    let Some(params) = VfsPath::new(ep_path)
+        .ok()
+        .and_then(|p| vfs.read(&p).ok())
+        .and_then(|bytes| EntityParams::from_bytes(&bytes).ok())
+    else {
+        return Vec::new();
+    };
+    let Some(records) = params
+        .root
+        .find("pp_amtMountedTools")
+        .and_then(ParamValue::as_list)
+    else {
+        return Vec::new();
+    };
+    records
+        .iter()
+        .filter_map(ParamValue::as_object)
+        .filter_map(|record| {
+            if let Some(file) = record.find("mt_pctTool").and_then(ParamValue::as_file) {
+                return Some(file.to_string());
+            }
+            match record.find("mt_idTool") {
+                Some(ParamValue::Ident(id)) if !id.is_empty() => {
+                    Some(format!("Content/SeriousSam2/Databases/Tools/{id}.ctl"))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Read the tool at `ctl_path` and upload its model (module docs, "Character tools in hand").
+fn load_tool(renderer: &mut Renderer, vfs: &dyn Vfs, ctl_path: &str) -> Option<ToolLook> {
+    let bytes = vfs.read(&VfsPath::new(ctl_path).ok()?).ok()?;
+    let tool = match ss2_format_rsc::CharacterTool::from_bytes(&bytes) {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::warn!(tool = ctl_path, error = %e, "character tool not read");
+            return None;
+        }
+    };
+    let model = tool.model.as_deref()?;
+    let mut local = Mat4::IDENTITY;
+    let mut parts = upload_static(renderer, vfs, model);
+    if parts.is_empty()
+        && let Some(prop) = crate::item_render::resolve_prop_model(vfs, model)
+    {
+        parts = upload_static(renderer, vfs, &prop.path);
+        local = prop.local_offset;
+    }
+    if parts.is_empty() {
+        tracing::warn!(tool = ctl_path, "character tool model not loaded");
+        return None;
+    }
+    let [x, y, z, w] = tool.target_offset.rotation;
+    let rotation = ss2_core::math::Quat::from_xyzw(x, y, z, w).normalize();
+    Some(ToolLook {
+        slot: tool.attachment,
+        bone: tool.target_bone,
+        offset: Mat4::from_rotation_translation(
+            rotation,
+            Vec3::from_array(tool.target_offset.position),
+        ),
+        stretch: tool.stretch,
+        local,
+        parts,
+    })
+}
+
 /// Resolved/uploaded puppet models, keyed by the puppet's own `.ep` path (module docs): shared by
 /// every puppet that names the same file; `None` is cached too for a file this module could not
 /// resolve or load, so it is not retried every [`rebuild`].
 #[derive(Default)]
 pub(crate) struct PuppetModelCache {
     models: BTreeMap<String, Option<PuppetModel>>,
+    /// T09-214: the tools each parameter file mounts, by `.ep` path.
+    mounted: BTreeMap<String, Vec<String>>,
+    /// T09-214: each character tool read, by its `.ctl` path in lower case.
+    tools: BTreeMap<String, Option<ToolLook>>,
     /// T09-162: rides whose model has no skeleton (the rolling ball), by `.ep` path.
     statics: BTreeMap<String, Vec<HeldPart>>,
 }
@@ -418,9 +523,27 @@ impl PuppetModelCache {
                     None
                 }
             };
+            let mounted = if model.is_some() {
+                mounted_tool_paths(vfs, ep_path)
+            } else {
+                Vec::new()
+            };
+            self.load_tools(renderer, vfs, &mounted);
+            self.mounted.insert(ep_path.to_string(), mounted);
             self.models.insert(ep_path.to_string(), model);
         }
         self.models.get(ep_path).and_then(Option::as_ref)
+    }
+
+    /// Read and upload every tool of `paths` not read yet (module docs, "Character tools in
+    /// hand"): the tools a level's scripts may put in a hand are loaded with the level's puppets.
+    pub(crate) fn load_tools(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs, paths: &[String]) {
+        for path in paths {
+            let key = path.to_ascii_lowercase();
+            self.tools
+                .entry(key)
+                .or_insert_with(|| load_tool(renderer, vfs, path));
+        }
     }
 
     /// The unanimated parts of the model `ep_path` names, loaded the first time.
@@ -596,6 +719,8 @@ pub(crate) fn rebuild(
     let mut slots = BTreeMap::new();
     let mut statics = BTreeMap::new();
     let mut report = PuppetModelReport::default();
+    // T09-214: the tools the level's scripts may put in a hand.
+    cache.load_tools(renderer, vfs, world.script_tool_paths());
     for puppet in world.alive_puppets() {
         report.total += 1;
         let Some(ep_path) = &puppet.params_path else {
@@ -1034,6 +1159,97 @@ pub(crate) fn attachment_batches(
     batches
 }
 
+/// The character tools in the hands of every drawn living puppet (module docs, "Character tools
+/// in hand"), posed at `time`: the tools its parameter file mounts and those `drawn` says a
+/// script put in its hand. Plain world batches, like [`attachment_batches`]'.
+pub(crate) fn tool_batches(
+    draws: &PuppetDraws,
+    cache: &PuppetModelCache,
+    time: f32,
+    drawn: impl Fn(EntityId) -> Vec<String>,
+) -> Vec<WorldBatch> {
+    let mut batches = Vec::new();
+    for (&id, slot) in &draws.slots {
+        if slot.living_intent.is_none() {
+            continue;
+        }
+        let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
+            continue;
+        };
+        let mut tools: Vec<String> = cache
+            .mounted
+            .get(&slot.ep_path)
+            .cloned()
+            .unwrap_or_default();
+        tools.extend(drawn(id));
+        if tools.is_empty() {
+            continue;
+        }
+        let own;
+        let palette: &[Mat4] = match &slot.blended {
+            Some(p) => p,
+            None => {
+                own = model.skinned.palette_of(&slot.player, time);
+                &own
+            }
+        };
+        for path in &tools {
+            let Some(Some(look)) = cache.tools.get(&path.to_ascii_lowercase()) else {
+                continue;
+            };
+            let Some((bone, offset)) = tool_place(&model.skinned, look) else {
+                continue;
+            };
+            let offset = offset * Mat4::from_scale(Vec3::splat(look.stretch)) * look.local;
+            let Some(world) = attachment_transform(slot.transform, palette, bone, offset) else {
+                continue;
+            };
+            for part in &look.parts {
+                batches.push(WorldBatch {
+                    mesh: part.mesh,
+                    texture: part.texture,
+                    tint: part.tint,
+                    alpha_cutoff: part.alpha_cutoff,
+                    instances: vec![world],
+                    lightmap: None,
+                    shade: part.shade.clone(),
+                    passes: part.passes.clone(),
+                });
+            }
+        }
+    }
+    batches
+}
+
+/// Where a tool hangs on `skinned` (`AttachTool`, `docs/re/puppet-tools.md` section 4): the bone
+/// and offset of the model's attachment slot the tool names, else its target bone and its own
+/// offset. `None` when the model has neither.
+fn tool_place(skinned: &SkinnedModelData, look: &ToolLook) -> Option<(usize, Mat4)> {
+    if !look.slot.is_empty()
+        && let Some(slot) = skinned
+            .attachments
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(&look.slot))
+    {
+        return Some((
+            slot.bone,
+            Mat4::from_rotation_translation(slot.offset.rotation, slot.offset.translation),
+        ));
+    }
+    if look.bone.is_empty() {
+        return None;
+    }
+    let bone = skinned.skeleton.index_of_name(&look.bone).or_else(|| {
+        (0..skinned.skeleton.bones().len()).find(|&i| {
+            skinned
+                .skeleton
+                .bone_name(i)
+                .is_some_and(|n| n.eq_ignore_ascii_case(&look.bone))
+        })
+    })?;
+    Some((bone, look.offset))
+}
+
 #[path = "puppet_ghost.rs"]
 mod ghost;
 pub(crate) use ghost::{GhostSlot, add_ghost, hide_ghost, place_ghost};
@@ -1465,5 +1681,103 @@ mod tests {
         }
         // No drawn puppet, no batches.
         assert!(attachment_batches(&PuppetDraws::default(), &cache, 0.5).is_empty());
+    }
+
+    /// Data-gated, headless (T09-214): the Neanderthal mounts its shield and club, which fill the
+    /// hidden `Shield` and `Bat` slots of its model; a living one is drawn holding both, a dead one
+    /// holds nothing, and a tool a script drew is added.
+    #[test]
+    fn a_neanderthal_holds_its_shield_and_club() {
+        let _gpu = crate::test_frames::gpu_guard();
+        let dir = ss2_testkit::require_game_data!();
+        let vfs = ss2_vfs::mount_install(&dir).unwrap();
+        let ep = "Content/SeriousSam2/Databases/Puppets/Enemies/Neanderthal.ep";
+        let paths = mounted_tool_paths(&vfs, ep);
+        assert_eq!(paths.len(), 2, "{paths:?}");
+        assert!(
+            paths[0]
+                .to_ascii_lowercase()
+                .ends_with("neanderthalshield.ctl")
+        );
+        assert!(
+            paths[1]
+                .to_ascii_lowercase()
+                .ends_with("neanderthalclub.ctl")
+        );
+        let mut renderer = match Renderer::new_offscreen((64, 64)) {
+            Ok(r) => r,
+            Err(ss2_render::RenderError::NoAdapter(reason)) => {
+                eprintln!("SKIPPED (no GPU adapter): {reason}");
+                return;
+            }
+            Err(e) => panic!("renderer creation failed: {e}"),
+        };
+        let mut cache = PuppetModelCache::new();
+        let model = cache
+            .get_or_load(&mut renderer, &vfs, ep)
+            .expect("the Neanderthal loads");
+        let player = model.skinned.default_player();
+        for path in &paths {
+            let look = cache.tools[&path.to_ascii_lowercase()]
+                .as_ref()
+                .expect("the tool loads");
+            let model = cache.models[ep].as_ref().unwrap();
+            assert!(tool_place(&model.skinned, look).is_some(), "{}", look.slot);
+        }
+        let at = Vec3::new(10.0, 0.0, -5.0);
+        let slot = |living| Slot {
+            first: 0,
+            parts: 0,
+            transform: Mat4::from_translation(at),
+            ep_path: ep.to_string(),
+            player,
+            living_intent: living,
+            scripted: None,
+            moving: false,
+            fade: None,
+            blended: None,
+        };
+        let mut draws = PuppetDraws::default();
+        draws
+            .slots
+            .insert(EntityId::new(1, 0), slot(Some(AnimIntent::Idle)));
+        let held = tool_batches(&draws, &cache, 0.5, |_| Vec::new());
+        let parts: usize = paths
+            .iter()
+            .map(|p| {
+                cache.tools[&p.to_ascii_lowercase()]
+                    .as_ref()
+                    .unwrap()
+                    .parts
+                    .len()
+            })
+            .sum();
+        assert_eq!(held.len(), parts);
+        for batch in &held {
+            let place = batch.instances[0].w_axis.truncate();
+            assert!((place - at).length() < 5.0, "{place:?}");
+        }
+        // A script's tool goes with them; a corpse holds nothing.
+        let shotgun = "Content/SeriousSam2/Databases/Tools/NPC_DoubleShotgun_Item.ctl".to_string();
+        cache.load_tools(&mut renderer, &vfs, std::slice::from_ref(&shotgun));
+        assert!(cache.tools[&shotgun.to_ascii_lowercase()].is_some());
+        let simba = "Content/SeriousSam2/Databases/Puppets/NPCs/Simba_Male.ep";
+        cache
+            .get_or_load(&mut renderer, &vfs, simba)
+            .expect("the Simba loads");
+        let mut simba_slot = slot(Some(AnimIntent::Idle));
+        simba_slot.ep_path = simba.to_string();
+        simba_slot.player = cache.models[simba]
+            .as_ref()
+            .unwrap()
+            .skinned
+            .default_player();
+        let mut draws = PuppetDraws::default();
+        draws.slots.insert(EntityId::new(2, 0), simba_slot);
+        assert!(tool_batches(&draws, &cache, 0.5, |_| Vec::new()).is_empty());
+        assert!(!tool_batches(&draws, &cache, 0.5, |_| vec![shotgun.clone()]).is_empty());
+        let mut draws = PuppetDraws::default();
+        draws.slots.insert(EntityId::new(1, 0), slot(None));
+        assert!(tool_batches(&draws, &cache, 0.5, |_| Vec::new()).is_empty());
     }
 }

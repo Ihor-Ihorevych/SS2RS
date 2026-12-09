@@ -85,9 +85,9 @@ struct ItemModel {
 
 /// What [`resolve_prop_model`] found to load (module docs): the real prop model's own path, and
 /// the wrapper-to-prop offset to apply on top of an item's own world placement.
-struct PropModel {
-    path: String,
-    local_offset: Mat4,
+pub(crate) struct PropModel {
+    pub(crate) path: String,
+    pub(crate) local_offset: Mat4,
 }
 
 /// Read the wrapper `.mdl` at `model_path` and find its real visible prop model (module docs):
@@ -96,7 +96,7 @@ struct PropModel {
 /// wrapper ([`ss2_game::model_attach::slot_at_rest`]). `None` (with a logged reason) when
 /// the wrapper cannot be read or parsed, has a mesh of its own (so no indirection applies) but no
 /// resolvable attachment either, or every attachment is hidden or unresolved.
-fn resolve_prop_model(vfs: &dyn Vfs, model_path: &str) -> Option<PropModel> {
+pub(crate) fn resolve_prop_model(vfs: &dyn Vfs, model_path: &str) -> Option<PropModel> {
     let path = match VfsPath::new(model_path) {
         Ok(p) => p,
         Err(e) => {

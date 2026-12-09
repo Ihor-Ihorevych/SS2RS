@@ -91,6 +91,8 @@ pub struct ToolThrow {
     pub from: EntityId,
     /// What it throws at.
     pub target: EntityId,
+    /// The tool's file (`.ctl`).
+    pub tool: String,
     /// What the tool becomes.
     pub what: ThrownTool,
     /// The throw description the script named (`ThrowItem`), if any.
@@ -128,6 +130,11 @@ pub(super) struct BossWorld {
     registered: Option<(EntityId, String)>,
     /// What the tools the scripts name become when thrown, by path.
     tools: BTreeMap<String, ThrownTool>,
+    /// The tools (`.ctl` paths) a script put in each character's hand (`macDrawTool`) and it has
+    /// not thrown yet (T09-214).
+    drawn: BTreeMap<EntityId, Vec<String>>,
+    /// Every tool the level's scripts name.
+    tool_paths: Vec<String>,
     due: Vec<(u64, Due)>,
     attachments: BTreeMap<EntityId, Vec<(String, Vec3)>>,
     throws: Vec<ToolThrow>,
@@ -190,7 +197,8 @@ impl GameplayWorld {
     /// Read what every tool (`.ctl`) the level's scripts name becomes when it is thrown, before
     /// they boot.
     pub(super) fn resolve_script_tools(&mut self, vfs: &dyn Vfs) {
-        for path in self.script_resources(".ctl") {
+        self.boss.tool_paths = self.script_resources(".ctl");
+        for path in self.boss.tool_paths.clone() {
             if let Some(what) = thrown_tool(vfs, &path) {
                 self.boss.tools.insert(path, what);
             }
@@ -276,6 +284,20 @@ impl GameplayWorld {
     /// The throws due since the last call, for the play session to launch.
     pub fn take_tool_throws(&mut self) -> Vec<ToolThrow> {
         std::mem::take(&mut self.boss.throws)
+    }
+
+    /// The tools (`.ctl` paths) a level script put in the hand of character `id` with
+    /// `macDrawTool` and it has not thrown yet (T09-214: drawn by the app in the hand).
+    #[must_use]
+    pub fn drawn_tools(&self, id: EntityId) -> Vec<String> {
+        self.boss.drawn.get(&id).cloned().unwrap_or_default()
+    }
+
+    /// Every tool (`.ctl` path) the level's scripts name, so the app can load their models with
+    /// the level's puppets.
+    #[must_use]
+    pub fn script_tool_paths(&self) -> &[String] {
+        &self.boss.tool_paths
     }
 
     /// The boss's own body hurt the player and threw him off (its kick).
@@ -399,6 +421,10 @@ impl GameplayWorld {
                 Due::Throw(throw) => {
                     if self.puppets.get(&throw.from).is_some_and(|p| p.alive) {
                         let from = throw.from;
+                        // It leaves the hand.
+                        if let Some(held) = self.boss.drawn.get_mut(&from) {
+                            held.retain(|t| !t.eq_ignore_ascii_case(&throw.tool));
+                        }
                         self.boss.throws.push(throw);
                         self.boss_send(from, "ToolThrown");
                     }
@@ -568,7 +594,15 @@ impl GameplayWorld {
                     // A script's damage has no attacker to turn on.
                     puppet.damaged_by = None;
                 }
-                "macDrawTool" => self.owe(TOOL_SECONDS, Due::Event(id, "ToolDrawn".into())),
+                "macDrawTool" => {
+                    if !text.is_empty() {
+                        let held = self.boss.drawn.entry(id).or_default();
+                        if !held.iter().any(|t| t.eq_ignore_ascii_case(text)) {
+                            held.push(text.to_string());
+                        }
+                    }
+                    self.owe(TOOL_SECONDS, Due::Event(id, "ToolDrawn".into()));
+                }
                 "macThrowToolAtTargetEntity" => {
                     let target = args.get(2).and_then(MacroValue::entity);
                     let what = self.boss.tools.get(text).cloned();
@@ -578,6 +612,7 @@ impl GameplayWorld {
                     let throw = ToolThrow {
                         from: id,
                         target,
+                        tool: text.to_string(),
                         what,
                         description: args
                             .get(1)
