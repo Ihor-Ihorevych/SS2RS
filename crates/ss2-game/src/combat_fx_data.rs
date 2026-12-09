@@ -298,6 +298,22 @@ pub fn puppet_sound_overrides(vfs: &dyn Vfs, params_path: &str) -> PuppetSoundOv
     }
 }
 
+/// The size of the splash a puppet's step makes (`pfx_fStepEffectStretch`, T07-065): the parameter file's, or
+/// 1 when it sets none (a negative value means "the global default", which is not read: **stand-in**, 1).
+#[must_use]
+pub fn puppet_step_stretch(vfs: &dyn Vfs, params_path: &str) -> f32 {
+    read(vfs, params_path)
+        .ok()
+        .and_then(|b| EntityParams::from_bytes(&b).ok())
+        .and_then(|ep| {
+            deep_member(&ep.root, "pfx_fStepEffectStretch")
+                .and_then(ParamValue::as_f64)
+                .map(|v| v as f32)
+        })
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(1.0)
+}
+
 /// The member called `name` of `object` or of an object it holds.
 fn deep_member<'a>(object: &'a ss2_format_ep::ParamObject, name: &str) -> Option<&'a ParamValue> {
     object.find(name).or_else(|| {

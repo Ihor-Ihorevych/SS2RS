@@ -140,3 +140,19 @@ fn the_air_bar_comes_up_half_way_through_the_breath_and_empties_by_the_drowning(
     breath.step(0.0, 0.1, period, 100.0);
     assert_eq!(breath.air_bar(period), None, "up again");
 }
+
+#[test]
+fn a_step_in_water_splashes_up_to_sixty_percent_in_and_is_silent_deeper() {
+    let at = |ratio| {
+        Some(Wading {
+            surface: 3.0,
+            ratio,
+        })
+    };
+    assert_eq!(step_in(None), StepIn::Ground);
+    assert_eq!(step_in(at(0.0)), StepIn::Ground);
+    assert_eq!(step_in(at(WADE_FROM)), StepIn::Ground);
+    assert_eq!(step_in(at(0.3)), StepIn::Splash(3.0));
+    assert_eq!(step_in(at(WADE_UP_TO)), StepIn::Splash(3.0));
+    assert_eq!(step_in(at(0.9)), StepIn::Silent);
+}

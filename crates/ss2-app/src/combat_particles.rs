@@ -258,12 +258,13 @@ impl CombatParticles {
                 ),
                 CombatFx::Death(death) => self.death(&death, play),
                 CombatFx::Broke(broke) => self.broke(&broke, play),
-                CombatFx::Wade { point } => self.material_effect(
+                CombatFx::Wade { point, stretch } => self.material_effect(
                     SHALLOW_WATER_MATERIAL,
                     WADE_EVENT,
                     point,
                     Vec3::Y,
                     Vec3::NEG_Y,
+                    stretch,
                     play,
                 ),
                 CombatFx::Bubbles { position, rotation } => {
@@ -490,11 +491,12 @@ impl CombatParticles {
                 .and_then(|p| p.surface.clone()),
         };
         if let Some(material) = material {
-            self.material_effect(&material, event, point, normal, direction, play);
+            self.material_effect(&material, event, point, normal, direction, 1.0, play);
         }
     }
 
-    /// Play what the material file `material` has for `event`.
+    /// Play what the material file `material` has for `event`, `stretch` times as big as its entry says.
+    #[allow(clippy::too_many_arguments)]
     fn material_effect(
         &mut self,
         material: &str,
@@ -502,6 +504,7 @@ impl CombatParticles {
         point: Vec3,
         normal: Vec3,
         direction: Vec3,
+        stretch: f32,
         play: &mut Play<'_>,
     ) {
         let Some(effects) = self.surface(play.vfs, material) else {
@@ -516,7 +519,7 @@ impl CombatParticles {
             };
             let rotation = facing.try_normalize().map_or(Quat::IDENTITY, look_along);
             let owner = surface_owner(point, rotation, normal, direction);
-            self.one_shot(&path, owner, scale, play);
+            self.one_shot(&path, owner, scale * stretch, play);
         }
     }
 

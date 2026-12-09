@@ -607,8 +607,17 @@ impl PlaySession {
                 position: self.camera.position(),
                 velocity: self.player_velocity(),
             }));
-            self.projectiles
-                .step(dt, &self.physics, self.scene.gravity, &targets)
+            let exploded = self
+                .projectiles
+                .step(dt, &self.physics, self.scene.gravity, &targets);
+            // T07-065: the flamer's flame goes out on touching water, without a burst or damage
+            // (only the flamer's file deals `DMT_HEAT`, as below).
+            let water = &self.gameplay;
+            self.projectiles.remove_where(|class, at| {
+                class.damage_type == projectile::DamageType::Heat
+                    && water.fluid_at(at, 0.0).is_some()
+            });
+            exploded
         } else {
             Vec::new()
         };
@@ -1558,7 +1567,10 @@ impl PlaySession {
                     }
                     let position = Vec3::new(step.position.x, surface, step.position.z);
                     // T07-063: and throws up the shallow water.
-                    self.fx.push(CombatFx::Wade { point: position });
+                    self.fx.push(CombatFx::Wade {
+                        point: position,
+                        stretch: 1.0,
+                    });
                     WorldSound::WaterStep { position }
                 }
                 _ => WorldSound::Step {
@@ -2292,6 +2304,12 @@ impl PlaySession {
     /// draw on top of the world; see [`crate::debug_viz::ImpactMarks::draw`].
     pub fn impact_marks(&self) -> &ImpactMarks {
         &self.impact_marks
+    }
+
+    /// Add an event the presentation worked out itself (T07-065: a puppet's wading step, which comes
+    /// from the animation it draws) to those [`Self::take_combat_fx`] hands out.
+    pub fn add_combat_fx(&mut self, event: CombatFx) {
+        self.fx.push(event);
     }
 
     /// What happened in the fight since the last call, for the presentation to draw ([`crate::combat_fx`]):

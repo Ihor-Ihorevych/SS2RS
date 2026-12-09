@@ -4,8 +4,10 @@
 //!   an event of its model's sound scheme. It plays as the drawn animation passes the event, from
 //!   where the puppet is, as far as the puppet's parameters say.
 //! * Its **footstep events** (`SAnimEventStep`) play `Step` of the sound scheme of the ground's
-//!   material under it. The foot's own place is not used (**stand-in**: the puppet's feet), and
-//!   there is no water step (there is no water).
+//!   material under it. The foot's own place is not used (**stand-in**: the puppet's feet). In shallow
+//!   water (T07-065) it is the water's own step instead, as for the player: `Step` of the shallow-water
+//!   material at the surface, with its splash grown by the puppet's `pfx_fStepEffectStretch`
+//!   ([`CombatFx::Wade`], handed back to be drawn); deeper than 0.6 of the body there is none.
 //! * A **static model** a script animates (the switches) plays the sound events of that clip, as far
 //!   as its record says. Clips a static model plays by itself are not heard.
 //!
@@ -16,10 +18,12 @@ use std::collections::BTreeMap;
 
 use ss2_audio_api::Audio;
 use ss2_core::math::Vec3;
-use ss2_game::combat_fx::{Surface, SurfaceImpact};
-use ss2_game::combat_fx_data::{PuppetSoundOverrides, puppet_sound_overrides};
+use ss2_game::combat_fx::{CombatFx, Surface, SurfaceImpact};
+use ss2_game::combat_fx_data::{PuppetSoundOverrides, puppet_sound_overrides, puppet_step_stretch};
 use ss2_game::entities::{GameplayWorld, MacroAnimMode};
+use ss2_game::fluids::{StepIn, step_in};
 use ss2_game::weapon_contact::WeaponContact;
+use ss2_game::world_sounds::SHALLOW_WATER_MATERIAL;
 use ss2_physics::query::PhysMaterialId;
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
@@ -45,6 +49,8 @@ struct Table {
     clips: BTreeMap<String, Vec<(f32, AnimCue)>>,
     /// A puppet's own hearing ranges.
     ranges: PuppetSoundOverrides,
+    /// How big its step's splash in water is (`pfx_fStepEffectStretch`).
+    step_stretch: f32,
 }
 
 /// The animation sounds of the level being played.
@@ -124,6 +130,7 @@ impl AnimAudio {
             .and_then(|model| read_table(&mut self.book, audio, vfs, model))
             .map(|table| Table {
                 ranges: puppet_sound_overrides(vfs, params),
+                step_stretch: puppet_step_stretch(vfs, params),
                 ..table
             });
         self.tables.insert(params.to_owned(), table);
@@ -137,7 +144,8 @@ impl AnimAudio {
     }
 
     /// Play the events the puppets' animations have passed since the last frame. `ground` is the
-    /// material under a place; footsteps out of earshot of `ears` are left out.
+    /// material under a place; footsteps out of earshot of `ears` are left out. Gives back the
+    /// splashes of the steps taken in water, for the particles to draw.
     pub(crate) fn hear<'a>(
         &mut self,
         audio: &mut dyn Audio,
@@ -145,7 +153,8 @@ impl AnimAudio {
         ears: Vec3,
         ground: &dyn Fn(Vec3) -> Option<PhysMaterialId>,
         playing: impl Iterator<Item = Playing<'a>>,
-    ) {
+    ) -> Vec<CombatFx> {
+        let mut splashes = Vec::new();
         let mut seen = BTreeMap::new();
         for now in playing {
             self.table(audio, vfs, now.ep_path);
@@ -175,6 +184,27 @@ impl AnimAudio {
                         if ears.distance(now.position) >= ranges.step.fall_off {
                             continue;
                         }
+                        let range = (ranges.step.hot_spot, ranges.step.fall_off);
+                        match step_in(now.wading) {
+                            StepIn::Silent => continue,
+                            StepIn::Splash(surface) => {
+                                let at = Vec3::new(now.position.x, surface, now.position.z);
+                                self.steps.play_material(
+                                    audio,
+                                    vfs,
+                                    SHALLOW_WATER_MATERIAL,
+                                    STEP_EVENT,
+                                    at,
+                                    range,
+                                );
+                                splashes.push(CombatFx::Wade {
+                                    point: at,
+                                    stretch: table.step_stretch,
+                                });
+                                continue;
+                            }
+                            StepIn::Ground => {}
+                        }
                         let Some(material) = ground(now.position) else {
                             continue;
                         };
@@ -190,13 +220,14 @@ impl AnimAudio {
                                     direction: Vec3::NEG_Y,
                                 },
                             },
-                            (ranges.step.hot_spot, ranges.step.fall_off),
+                            range,
                         );
                     }
                 }
             }
         }
         self.heard = seen;
+        splashes
     }
 
     /// Play the events the static models' script clips have passed since the last frame.
@@ -284,6 +315,7 @@ fn read_table(
         model,
         clips,
         ranges: PuppetSoundOverrides::default(),
+        step_stretch: 1.0,
     })
 }
 

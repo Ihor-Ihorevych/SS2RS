@@ -1742,8 +1742,13 @@ impl App {
                         playing.session.gameplay(),
                         playing.animation_time as f32,
                     );
-                    self.sound
-                        .animations(&mut playing.sounds, vfs, &playing.session, now);
+                    let splashes =
+                        self.sound
+                            .animations(&mut playing.sounds, vfs, &playing.session, now);
+                    // T07-065: a puppet's wading steps splash like the player's.
+                    for splash in splashes {
+                        playing.session.add_combat_fx(splash);
+                    }
                 }
                 // T07-055: every drawn, animated door's own pose follows its live
                 // `DoorRuntime::openness` every frame, independent of the rebuild above.
