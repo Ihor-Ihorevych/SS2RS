@@ -44,14 +44,16 @@ folder (`1_1_jungle`, `dm_dockingbay`) or its world file name, in any case.
 | Next / previous weapon | mouse wheel up / down, `B` / `V` (on release) | right / left shoulder button |
 | Toggle last weapon | not bound by default | |
 | Switch walking / flying | F | North (Y / Triangle) |
-| Combo wielding on / off (with `--combo-weapons` or the Options row) | Z | |
+| Combo wielding on / off (with `--combo-weapons` or the Options row "Combo weapons" on the Gameplay tab) | Z | |
 | Choose the left hand's weapon (with combo weapons) | hold Left Alt, then a number or the wheel | |
 | Pause menu (Resume, Options, Quit to Menu) | Esc | Start |
 | Screenshot | F12 | |
 
 The weapon keys can be changed in `bindings.toml` next to `settings.toml`; the weapon list can be the original's
-horizontal one at the top or the vertical one at the right edge (the Options row "Vertical weapons list", `--set
+horizontal one at the top or the vertical one at the right edge (Options, Gameplay tab, "Vertical weapons list", `--set
 vertical_weapons_list=on`, or `vertical_weapons_list = true` in `settings.toml`); see [Weapons](WEAPONS.md).
+
+**Options** (main menu and pause menu) has five tabs: Video (display mode, resolution, vsync, field of view), Graphics (the quality options), Audio (five volumes), Gameplay (difficulty, combo weapons, the weapons list, mouse sensitivity, invert look) and Accessibility. Arrow keys or the stick move and change values, Enter or Space applies a button, Esc goes back; the mouse works too. Most values apply at once; the display mode and the resolution wait for **Apply** and then ask "Keep these settings?" (Enter keeps, Esc or 15 seconds puts them back). What is chosen is saved in `settings.toml` and `options.toml` next to it. See [the settings screen](SETTINGS_SCREEN.md).
 
 The mouse is captured while you play; after switching to another window, click to take it back.
 

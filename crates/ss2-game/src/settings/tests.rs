@@ -39,6 +39,13 @@ fn everything_different() -> GameSettings {
         voice: 0.55,
         ui: 0.1,
     };
+    s.gameplay = GameplaySettings {
+        difficulty: Difficulty::Serious,
+        combo_weapons: true,
+        vertical_weapons_list: true,
+        mouse_sensitivity: 2.5,
+        invert_mouse: true,
+    };
     s.accessibility.set("text_scale", "1.5").unwrap();
     s.accessibility.set("colorblind", "tritanopia").unwrap();
     s.accessibility.set("subtitle_size", "extra_large").unwrap();
@@ -905,4 +912,175 @@ fn the_steps_of_the_graphics_rows_are_the_ones_documented() {
         .filter(|id| screen.row(id).unwrap().risky)
         .collect();
     assert_eq!(risky, ["window_mode", "resolution"]);
+}
+
+// ------------------------------------------------------------------ T04-052: the app's use of the screen
+
+#[test]
+fn the_gameplay_tab_has_the_weapon_options_and_the_mouse() {
+    let screen = default_screen();
+    let ids: Vec<&str> = screen.rows_in(3).iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "difficulty",
+            "combo_weapons",
+            "vertical_weapons_list",
+            "mouse_sensitivity",
+            "invert_mouse"
+        ]
+    );
+    assert_eq!(screen.row("combo_weapons").unwrap().label, "Combo weapons");
+    assert_eq!(
+        screen.row("vertical_weapons_list").unwrap().label,
+        "Vertical weapons list"
+    );
+    let mut screen = default_screen();
+    screen.set_text("mouse_sensitivity", "2").unwrap();
+    screen.set_text("invert_mouse", "on").unwrap();
+    screen.set_text("combo_weapons", "on").unwrap();
+    assert!(screen.set_text("mouse_sensitivity", "9").is_err());
+    screen.apply(0.0).unwrap();
+    let g = applied_settings(&screen).unwrap().gameplay;
+    assert_eq!(
+        (g.mouse_sensitivity, g.invert_mouse, g.combo_weapons),
+        (2.0, true, true)
+    );
+    assert!(screen.changed().is_empty(), "applied");
+}
+
+#[test]
+fn the_weapon_options_go_through_the_settings_file() {
+    let core = Settings {
+        combo_weapons: true,
+        vertical_weapons_list: true,
+        ..Settings::default()
+    };
+    let s = GameSettings::from_core(&core);
+    assert!(s.gameplay.combo_weapons && s.gameplay.vertical_weapons_list);
+    let mut out = Settings::default();
+    s.write_core(&mut out);
+    assert_eq!(out, core);
+}
+
+#[test]
+fn rows_can_be_left_out_and_keep_the_value_they_had() {
+    let mut base = GameSettings::default();
+    base.video.ui = ScaleSettings {
+        aspect: AspectMode::Letterbox,
+        user_scale: 0.75,
+    };
+    let screen =
+        build_screen_without(&base, &SIZES, 15.0, &["aspect", "ui_scale", "nope"]).unwrap();
+    assert_eq!(screen.rows_in(0).len(), 4);
+    assert!(screen.row("aspect").is_none() && screen.row("ui_scale").is_none());
+    assert_eq!(applied_settings_over(&screen, &base).unwrap(), base);
+    // without a base the left-out rows are the defaults
+    assert_eq!(
+        applied_settings(&screen).unwrap().video.ui,
+        ScaleSettings::default()
+    );
+    let mut screen = screen;
+    screen.set_text("fov", "100").unwrap();
+    assert_eq!(
+        pending_settings_over(&screen, &base).unwrap().video.ui,
+        base.video.ui
+    );
+    assert_eq!(
+        pending_settings_over(&screen, &base).unwrap().video.fov,
+        100.0
+    );
+}
+
+#[test]
+fn the_options_text_round_trips_what_the_settings_file_cannot_hold() {
+    // what a restart has: the settings file first, the options text over it
+    let mut s = everything_different();
+    s.video.window_mode = WindowMode::Exclusive;
+    let mut file = Settings::default();
+    s.write_core(&mut file);
+    let text = s.options_text();
+    assert!(!text.contains("vsync") && !text.contains("master_volume"));
+    assert!(text.contains("render_scale") && text.contains("mouse_sensitivity = \"2.5\""));
+    let back = GameSettings::from_core(&file).with_options_text(&text);
+    assert_eq!(back, s);
+}
+
+#[test]
+fn the_options_text_never_fails_and_never_overrides_the_settings_file() {
+    let base = GameSettings::default();
+    let junk = "# comment
+nonsense
+fov = \"500\"
+shadows = \"purple\"
+bloom = \"off\"
+vsync = \"off\"
+master_volume = \"0\"
+                resolution = \"10x10\"
+colorblind = \"deuteranopia\"
+unknown_row = \"1\"
+=
+";
+    let got = base.clone().with_options_text(junk);
+    let mut want = base.clone();
+    want.quality.set("bloom", "off").unwrap();
+    want.accessibility
+        .set("colorblind", "deuteranopia")
+        .unwrap();
+    assert_eq!(
+        got, want,
+        "only the valid values of rows the options file keeps"
+    );
+    assert_eq!(base.clone().with_options_text(""), base);
+    // a good resolution is taken
+    let got = base.clone().with_options_text(
+        "resolution = \"1600x900\"
+",
+    );
+    assert_eq!(got.video.resolution, (1600, 900));
+}
+
+#[test]
+fn the_window_mode_of_the_options_text_gives_way_to_the_settings_file() {
+    let text = "window_mode = \"exclusive\"
+";
+    // fullscreen in the settings file: the options file says which kind
+    let fullscreen = GameSettings::from_core(&Settings {
+        fullscreen: true,
+        ..Settings::default()
+    });
+    assert_eq!(
+        fullscreen.clone().with_options_text(text).video.window_mode,
+        WindowMode::Exclusive
+    );
+    assert_eq!(
+        fullscreen
+            .with_options_text(
+                "window_mode = \"windowed\"
+"
+            )
+            .video
+            .window_mode,
+        WindowMode::Borderless,
+        "the settings file says fullscreen"
+    );
+    // windowed in the settings file: a stale "exclusive" is ignored
+    let windowed = GameSettings::from_core(&Settings::default());
+    assert_eq!(
+        windowed.with_options_text(text).video.window_mode,
+        WindowMode::Windowed
+    );
+}
+
+#[test]
+fn a_saved_graphics_choice_is_told_from_a_file_without_one() {
+    assert!(!options_text_has_quality(""));
+    assert!(!options_text_has_quality(
+        "fov = \"80\"
+"
+    ));
+    assert!(options_text_has_quality(
+        &GameSettings::default().options_text()
+    ));
+    assert!(options_text_has_quality("bloom = \"on\""));
 }
