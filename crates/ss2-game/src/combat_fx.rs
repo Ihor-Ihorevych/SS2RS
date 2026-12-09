@@ -170,11 +170,13 @@ pub enum CombatFx {
         /// The surface, where and from which way.
         impact: SurfaceImpact,
     },
-    /// The player put a foot down in shallow water (T07-063): the `Step` effect of the world's shallow-water
-    /// material ([`crate::world_sounds::SHALLOW_WATER_MATERIAL`]) at the surface.
+    /// The player or a puppet put a foot down in shallow water (T07-063, T07-065): the `Step` effect of the
+    /// world's shallow-water material ([`crate::world_sounds::SHALLOW_WATER_MATERIAL`]) at the surface.
     Wade {
         /// Where the leg meets the surface.
         point: Vec3,
+        /// How much the effect is stretched: 1 for the player, the puppet's `pfx_fStepEffectStretch`.
+        stretch: f32,
     },
     /// The diving player breathes out (T07-063): the `UnderWaterBubbles` effect of the player model's particle
     /// scheme at the eye.

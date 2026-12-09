@@ -42,6 +42,7 @@ fn a_retail_soldier_s_animation_is_heard() {
             looped: false,
             position: Vec3::ZERO,
             evil: true,
+            wading: None,
         };
         anims.hear(audio, &vfs, Vec3::ZERO, &|_| None, std::iter::once(now));
     };
@@ -78,4 +79,63 @@ fn a_retail_switch_and_footstep_are_heard() {
     );
     let ranges = grunt.ranges.ranges(true);
     assert_eq!((ranges.step.hot_spot, ranges.step.fall_off), (1.0, 25.0));
+}
+
+/// A puppet's footstep in water (T07-065): shallow water splashes at the surface, grown by the puppet's own
+/// stretch, and the step on the ground does not; deeper than 0.6 of the body makes none.
+#[test]
+fn a_puppet_s_step_in_water_splashes_by_its_own_stretch() {
+    use ss2_game::fluids::Wading;
+    let dir = tempfile::tempdir().expect("a directory");
+    let vfs = ss2_vfs::DirectoryVfs::new(dir.path()).expect("it mounts");
+    let mut audio = NullAudio::new();
+    let mut anims = AnimAudio::new(Vec::new());
+    anims.tables.insert(
+        "walker.ep".into(),
+        Some(Table {
+            model: "walker.mdl".into(),
+            clips: BTreeMap::from([("walk".to_string(), vec![(0.1, AnimCue::Step)])]),
+            ranges: PuppetSoundOverrides::default(),
+            step_stretch: 2.5,
+        }),
+    );
+    let step = |anims: &mut AnimAudio, audio: &mut NullAudio, wading, phase| {
+        let now = Playing {
+            id: EntityId::new(1, 0),
+            ep_path: "walker.ep",
+            clip: "walk",
+            phase,
+            looped: true,
+            position: Vec3::new(4.0, 1.0, -2.0),
+            evil: true,
+            wading,
+        };
+        anims.hear(audio, &vfs, Vec3::ZERO, &|_| None, std::iter::once(now))
+    };
+    let wading = |ratio| {
+        Some(Wading {
+            surface: 1.4,
+            ratio,
+        })
+    };
+    // Each pass of the clip: first up to before the event, then past it.
+    assert!(step(&mut anims, &mut audio, wading(0.3), 0.0).is_empty());
+    let splashes = step(&mut anims, &mut audio, wading(0.3), 0.2);
+    assert_eq!(
+        splashes,
+        [CombatFx::Wade {
+            point: Vec3::new(4.0, 1.4, -2.0),
+            stretch: 2.5
+        }]
+    );
+    assert!(step(&mut anims, &mut audio, wading(0.9), 0.0).is_empty());
+    assert!(
+        step(&mut anims, &mut audio, wading(0.9), 0.2).is_empty(),
+        "too deep"
+    );
+    assert!(step(&mut anims, &mut audio, None, 0.0).is_empty());
+    assert!(
+        step(&mut anims, &mut audio, None, 0.2).is_empty(),
+        "dry: no ground here"
+    );
 }

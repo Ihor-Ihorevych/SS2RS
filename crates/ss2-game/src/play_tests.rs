@@ -2249,6 +2249,55 @@ fn a_flame_that_touches_a_puppet_leaves_it_burning_for_five_a_second() {
     );
 }
 
+/// T07-065: a flame that touches water goes out (no burst, no damage); one fired in the dry flies on.
+#[test]
+fn a_flame_goes_out_on_touching_water() {
+    let flame = ProjectileClass {
+        source: crate::combat_fx::ProjectileSource::NONE,
+        damage_type: DamageType::Heat,
+        ..test_projectile(6.0, 60.0)
+    };
+    // Fired from under the surface (the camera at 1.7 m, the water 4 m deep).
+    let mut s = flooded(4.0);
+    let cam = s.camera();
+    let id = spawn_test_puppet(&mut s, 30, cam.position + cam.forward() * 4.0);
+    let start = s.gameplay.puppet(id).unwrap().health;
+    launch_from_player(&mut s, flame, 0.5);
+    assert_eq!(s.projectiles().len(), 1);
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.projectiles().len(), 0, "put out");
+    assert!(
+        !s.take_combat_fx()
+            .iter()
+            .any(|e| matches!(e, CombatFx::Burst(_))),
+        "no explosion"
+    );
+    for _ in 0..10 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(s.gameplay.puppet(id).unwrap().health, start);
+    // Over the water it flies on until it lands.
+    let mut s = flooded(0.2);
+    launch_from_player(&mut s, flame, 0.5);
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.projectiles().len(), 1, "still burning");
+}
+
+/// T07-065: a puppet standing in water knows how deep it is in it.
+#[test]
+fn a_puppet_in_water_knows_its_depth() {
+    let mut s = flooded(0.8);
+    let id = spawn_test_puppet(&mut s, 31, Vec3::new(3.0, 0.0, 3.0));
+    let wading = s.gameplay.puppet_wading(id).expect("in the water");
+    assert_eq!(wading.surface, 0.8);
+    assert!(wading.ratio > 0.1 && wading.ratio < 0.9, "{}", wading.ratio);
+    let high = spawn_test_puppet(&mut s, 32, Vec3::new(3.0, 5.0, 3.0));
+    assert!(s.gameplay.puppet_wading(high).is_none(), "high and dry");
+    let mut dry = session();
+    let id = spawn_test_puppet(&mut dry, 33, Vec3::new(3.0, 0.0, 3.0));
+    assert!(dry.gameplay.puppet_wading(id).is_none());
+}
+
 /// T09-015: a zoomed sniper bullet does four times the damage of an unzoomed one in single player
 /// (300 against 75), through the same shot path; other weapons ignore the zoom; the zoom narrows
 /// the rendered view by its multiplier.
@@ -2971,7 +3020,7 @@ fn wading_steps_splash_at_the_surface_and_swimmers_float() {
         .take_combat_fx()
         .into_iter()
         .filter_map(|e| match e {
-            CombatFx::Wade { point } => Some(point),
+            CombatFx::Wade { point, .. } => Some(point),
             _ => None,
         })
         .collect();

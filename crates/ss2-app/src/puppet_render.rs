@@ -888,6 +888,8 @@ pub(crate) struct Playing<'a> {
     pub position: Vec3,
     /// Whether it is an enemy: how far it is heard.
     pub evil: bool,
+    /// The water it stands in, if any (T07-065: its steps splash).
+    pub wading: Option<ss2_game::fluids::Wading>,
 }
 
 /// What everything drawn with a model plays at `time` seconds. A clip a level script started
@@ -935,6 +937,7 @@ pub(crate) fn playing<'a>(
             evil: world
                 .puppet(id)
                 .is_none_or(|p| p.alignment == Alignment::Evil),
+            wading: world.puppet_wading(id),
         })
     })
 }

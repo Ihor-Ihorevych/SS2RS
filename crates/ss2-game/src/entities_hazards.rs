@@ -250,6 +250,20 @@ impl GameplayWorld {
         )
     }
 
+    /// How deep in water the living puppet `id` stands (T07-065): the fraction of its hull under
+    /// the surface, as the player's walker measures it. `None` out of any water (or for no such puppet).
+    #[must_use]
+    pub fn puppet_wading(&self, id: EntityId) -> Option<fluids::Wading> {
+        let puppet = self.puppet(id)?;
+        let feet = puppet.position + Vec3::Y * puppet.hull.bottom;
+        let height = (puppet.hull.top - puppet.hull.bottom).max(0.0);
+        let column = self.fluid_at(feet, height)?;
+        Some(fluids::Wading {
+            surface: column.surface,
+            ratio: column.ratio(feet.y, puppet.hull.radius, height),
+        })
+    }
+
     /// The level's freezing and healing boxes.
     #[must_use]
     pub fn freezing_zones(&self) -> &[Zone] {

@@ -1027,6 +1027,15 @@ impl ProjectileWorld {
         explosions
     }
 
+    /// Take away every live projectile for which `doomed(class, position)` holds, without an
+    /// explosion, a burst or damage (T07-065: a flamer's flame that touches water goes out); how
+    /// many went.
+    pub fn remove_where(&mut self, doomed: impl Fn(&ProjectileClass, Vec3) -> bool) -> usize {
+        let before = self.live.len();
+        self.live.retain(|p| !doomed(&p.class, p.position));
+        before - self.live.len()
+    }
+
     /// Forcibly ends the first live projectile found within `radius` of `point` that is not
     /// owned by `exclude_owner`, as if it had just struck something exactly at `point` (T09-048,
     /// `crate::play` module docs: this engine's player has no registered

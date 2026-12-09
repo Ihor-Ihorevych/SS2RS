@@ -23,7 +23,8 @@
 //! the collision world. A water surface that **is** solid (some swamps and pools of later levels)
 //! is an ordinary surface of the water material and splashes like one (`crate::combat_fx`). Going
 //! in has no particle effect either: the dive's sounds only. The player's wading steps and its
-//! bubbles are the water's particles (`crate::combat_fx::CombatFx`).
+//! bubbles are the water's particles (`crate::combat_fx::CombatFx`); a puppet's steps splash the same way
+//! ([`step_in`], T07-065), and a flamer's flame goes out on touching a fluid (`crate::play`).
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
 
@@ -51,6 +52,37 @@ pub const WADE_UP_TO: f32 = 0.6;
 pub const WADE_FROM: f32 = 0.01;
 /// A jump out of the water cries out when the wish was at least this much up.
 pub const LOUD_SWIM_JUMP: f32 = 0.75;
+
+/// How a body stands in water (T07-065): the height of the surface and the fraction of the body under it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wading {
+    /// The height of the water's surface over the body.
+    pub surface: f32,
+    /// The fraction of the body under it, 0 to 1 ([`FluidColumn::ratio`]).
+    pub ratio: f32,
+}
+
+/// What a step taken in `water` is: the shallow water's splash while up to [`WADE_UP_TO`] of the body is in it
+/// (and more than [`WADE_FROM`]), nothing deeper, the ground's step otherwise.
+#[must_use]
+pub fn step_in(water: Option<Wading>) -> StepIn {
+    match water {
+        Some(w) if w.ratio > WADE_UP_TO => StepIn::Silent,
+        Some(w) if w.ratio > WADE_FROM => StepIn::Splash(w.surface),
+        _ => StepIn::Ground,
+    }
+}
+
+/// What a foot put down makes, by the water it is in ([`step_in`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StepIn {
+    /// The sound and the effect of the ground's material.
+    Ground,
+    /// The shallow water's splash at this height.
+    Splash(f32),
+    /// Too deep to step: nothing.
+    Silent,
+}
 
 /// One box of fluid of a level.
 #[derive(Clone, Debug, PartialEq)]

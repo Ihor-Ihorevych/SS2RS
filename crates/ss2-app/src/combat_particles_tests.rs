@@ -496,7 +496,14 @@ fn a_wading_step_splashes_the_shallow_water_and_a_diver_s_bubbles_rise_at_the_ey
         .insert(SHALLOW_WATER_MATERIAL.to_ascii_lowercase(), Some(water));
     b.combat.bubbles = one("trail.pfx");
     let at = Vec3::new(3.0, 0.5, -2.0);
-    b.frame(vec![CombatFx::Wade { point: at }], Vec::new(), Vec::new());
+    b.frame(
+        vec![CombatFx::Wade {
+            point: at,
+            stretch: 1.0,
+        }],
+        Vec::new(),
+        Vec::new(),
+    );
     b.run(0.05);
     assert_eq!(b.combat.one_shot_count(), 1);
     let centre = b.centre().expect("the splash");
