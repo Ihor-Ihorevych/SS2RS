@@ -7,6 +7,7 @@ use ss2_physics::spatial::Layers;
 
 use crate::entities::GameplayWorld;
 use crate::player_hull::{PLAYER_HULL_CROUCH_HEIGHT, PLAYER_HULL_HEIGHT};
+use crate::prop_push;
 use crate::solid_bodies::{Grip, Solid, limit, push_out, shoves, way_out};
 
 /// [`Walker::step`] with the characters of `gameplay` in the way. `world` is what the walker
@@ -24,6 +25,19 @@ pub(super) fn walk_among(
     dt: f32,
 ) {
     let feet = walker.position;
+    let height = if walker.crouched() {
+        PLAYER_HULL_CROUCH_HEIGHT
+    } else {
+        PLAYER_HULL_HEIGHT
+    };
+    // T07-068: the free props at his side he pushes, and does not walk into.
+    let pushed;
+    let input = if dt.is_finite() && dt > 0.0 {
+        pushed = push_props(walker, gameplay, cfg, input, height, dt.min(MAX_FRAME));
+        &pushed
+    } else {
+        input
+    };
     let mut solids = gameplay.player_solids(feet);
     if solids.is_empty() || !dt.is_finite() || dt <= 0.0 {
         *grip = Grip::default();
@@ -31,28 +45,13 @@ pub(super) fn walk_among(
         return;
     }
     let dt = dt.min(MAX_FRAME);
-    let height = if walker.crouched() {
-        PLAYER_HULL_CROUCH_HEIGHT
-    } else {
-        PLAYER_HULL_HEIGHT
-    };
-    // The ground velocity the walker would steer to.
-    let (sin, cos) = input.yaw.sin_cos();
-    let forward = Vec3::new(-sin, 0.0, -cos);
-    let right = Vec3::new(cos, 0.0, -sin);
-    let wish = input.wish.clamp_length_max(1.0);
-    let sprint = if input.sprint && !walker.crouched() {
-        cfg.sprint_multiplier
-    } else {
-        1.0
-    };
-    let multiplier = if input.speed_multiplier.is_finite() && input.speed_multiplier > 0.0 {
-        input.speed_multiplier
-    } else {
-        1.0
-    };
-    let speed = cfg.speed * sprint * multiplier;
-    let wanted = (right * wish.x + forward * wish.y) * speed;
+    let Wanted {
+        wanted,
+        right,
+        forward,
+        speed,
+        wish,
+    } = Wanted::of(walker, cfg, input);
     grip.close(feet, height, &solids, wanted != Vec3::ZERO, dt);
     solids.retain(|s| !grip.passes(s.id));
 
@@ -98,6 +97,82 @@ pub(super) fn walk_among(
     };
     let enclosed = || !way_out(at, height, &solids, &|a, b| level_lets(world, a, b));
     grip.step(&holders, &solids, enclosed, dt);
+}
+
+/// The ground velocity the walker would steer to, and the axes of its keys.
+struct Wanted {
+    wanted: Vec3,
+    right: Vec3,
+    forward: Vec3,
+    speed: f32,
+    wish: Vec2,
+}
+
+impl Wanted {
+    fn of(walker: &Walker, cfg: &WalkConfig, input: &WalkInput) -> Self {
+        let (sin, cos) = input.yaw.sin_cos();
+        let forward = Vec3::new(-sin, 0.0, -cos);
+        let right = Vec3::new(cos, 0.0, -sin);
+        let wish = input.wish.clamp_length_max(1.0);
+        let sprint = if input.sprint && !walker.crouched() {
+            cfg.sprint_multiplier
+        } else {
+            1.0
+        };
+        let multiplier = if input.speed_multiplier.is_finite() && input.speed_multiplier > 0.0 {
+            input.speed_multiplier
+        } else {
+            1.0
+        };
+        let speed = cfg.speed * sprint * multiplier;
+        Self {
+            wanted: (right * wish.x + forward * wish.y) * speed,
+            right,
+            forward,
+            speed,
+            wish,
+        }
+    }
+}
+
+/// The walker against the free props beside him (T07-068, [`crate::prop_push`]): those he walks
+/// into are pushed, and his way and his velocity lose what would take him into their sides, so he
+/// does not climb them. The keys he is left with.
+fn push_props(
+    walker: &mut Walker,
+    gameplay: &mut GameplayWorld,
+    cfg: &WalkConfig,
+    input: &WalkInput,
+    height: f32,
+    dt: f32,
+) -> WalkInput {
+    let feet = walker.position;
+    let props = gameplay.prop_obstacles(feet);
+    if props.is_empty() {
+        return *input;
+    }
+    let Wanted {
+        wanted,
+        right,
+        forward,
+        speed,
+        wish,
+    } = Wanted::of(walker, cfg, input);
+    for (id, way, into) in prop_push::pushes(wanted, feet, height, &props) {
+        gameplay.push_prop(id, way, into, dt);
+    }
+    let allowed = prop_push::limit(wanted, feet, height, &props, dt);
+    let velocity = prop_push::limit(walker.velocity, feet, height, &props, dt);
+    walker.velocity.x = velocity.x;
+    walker.velocity.z = velocity.z;
+    WalkInput {
+        wish: if speed > 0.0 {
+            Vec2::new(allowed.dot(right), allowed.dot(forward)) / speed
+        } else {
+            wish
+        },
+        ..*input
+    }
 }
 
 /// Whether the level lets the walker's body from `from` to `to` (its upper part: what is lower he

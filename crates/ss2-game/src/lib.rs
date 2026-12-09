@@ -64,6 +64,7 @@ pub mod power_ups;
 pub mod projectile;
 pub mod projectile_data;
 pub mod prop_hulls;
+pub mod prop_push;
 pub mod props;
 pub mod puppet_anim;
 pub mod puppet_body;

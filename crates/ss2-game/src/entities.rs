@@ -180,6 +180,9 @@ pub use air::Vigour;
 // T09-158: weight plates, motors and carried props.
 #[path = "entities_plates.rs"]
 mod plates_glue;
+// T07-068: props pushed by hits and by the walking player.
+#[path = "entities_push.rs"]
+mod push_glue;
 
 // The items' pickup hulls and bodies.
 #[path = "entities_items.rs"]
