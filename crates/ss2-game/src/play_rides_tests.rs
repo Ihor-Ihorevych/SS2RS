@@ -29,6 +29,7 @@ fn session() -> (PlaySession, ss2_sim::EntityId) {
         camera: RideCamera::named("HoverFighterCamera"),
         camera_origin: 1.2,
         gun: None,
+        icon: None,
     })
 }
 
@@ -148,6 +149,7 @@ fn a_walking_ride_with_a_brain_stays_put_under_the_player() {
         camera: RideCamera::named("Dino_S_Camera"),
         camera_origin: 0.0,
         gun: None,
+        icon: None,
     });
     // A walking character with a brain, as the level's dinosaurs are.
     s.gameplay.puppet_mut(ride).unwrap().passive = false;
@@ -189,6 +191,7 @@ fn a_driven_walker_goes_at_its_speed_and_stops() {
         camera: RideCamera::named("Dino_S_Camera"),
         camera_origin: 0.0,
         gun: None,
+        icon: None,
     });
     s.gameplay.puppet_mut(ride).unwrap().passive = false;
     press_use(&mut s);
@@ -243,11 +246,15 @@ fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
         camera: RideCamera::named("TurretsCamera"),
         camera_origin: 0.0,
         gun: Some(crate::rides::RideGun {
-            period: 0.2,
             blasts: vec![ShootBlast::new("Blast01", None, Some(bullets))],
             barrels: vec![Vec3::new(0.0, 1.0, -1.0)],
-            animation: "Fire".into(),
+            passes: vec![crate::rides::GunPass {
+                animation: "Fire".into(),
+                period: 0.2,
+                events: Vec::new(),
+            }],
         }),
+        icon: None,
     });
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));
@@ -272,6 +279,31 @@ fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
             .any(|a| a.clip == "Fire"),
         "the turret plays its shooting clip"
     );
+}
+
+/// T09-227: the ride camera hangs over the ride's eyes (`GetViewOrigin`), not its feet.
+#[test]
+fn the_ride_camera_hangs_over_the_ride_s_eyes() {
+    let (mut s, ride) = session_with(RideProfile {
+        seats: vec![seat()],
+        kind: RideKind::Turret {
+            turn_rate: 300f32.to_radians(),
+            accel: f32::INFINITY,
+            decel: f32::INFINITY,
+        },
+        camera: RideCamera::named("TurretsCamera"),
+        camera_origin: 0.0,
+        gun: None,
+        icon: None,
+    });
+    press_use(&mut s);
+    assert_eq!(s.riding(), Some(ride));
+    let puppet = s.gameplay.puppet(ride).unwrap();
+    let eye = puppet.eye_point(s.ai_profile.eye_height);
+    assert!(eye.y > puppet.position.y + 0.5);
+    // Looking level, a wall can pull it in but not down.
+    let view = s.ride_view();
+    assert!((view.position.y - (eye.y + 2.066)).abs() < 1e-3, "{view:?}");
 }
 
 /// The ride camera hangs over the ride by its graph and is pulled back along the whole look, so
@@ -327,6 +359,7 @@ fn getting_on_and_off_plays_the_seat_s_sequences() {
         camera: RideCamera::named("Dino_S_Camera"),
         camera_origin: 0.0,
         gun: None,
+        icon: None,
     });
     s.rider_clips = Some(Arc::new(crate::model_clips::ModelClips::with_clips([(
         "Ride".to_string(),
@@ -394,6 +427,7 @@ fn the_player_s_turret_speeds_up_as_it_turns() {
         camera: RideCamera::named("TurretsCamera"),
         camera_origin: 0.0,
         gun: None,
+        icon: None,
     });
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));

@@ -41,10 +41,8 @@ fn the_view_key_puts_the_camera_four_metres_behind_and_back() {
     let feet = s.feet();
     let camera = s.rendered_camera(4.0 / 3.0).position;
     assert!((camera.z - (feet.z + 4.0)).abs() < 0.05, "{feet} {camera}");
-    assert!(
-        (camera.y - (feet.y + 1.424)).abs() < 0.05,
-        "{feet} {camera}"
-    );
+    // T09-227: 1.424 m over his eyes (`GetViewOrigin`), not his feet.
+    assert!((camera.y - (eye.y + 1.424)).abs() < 0.05, "{eye} {camera}");
     toggle(&mut s);
     assert!(!s.renders_in_third_person());
     assert!((s.rendered_camera(4.0 / 3.0).position - eye).length() < 0.05);
@@ -53,6 +51,10 @@ fn the_view_key_puts_the_camera_four_metres_behind_and_back() {
 #[test]
 fn a_wall_behind_pulls_the_camera_in_and_it_eases_back_out() {
     let mut s = session_at(Vec3::new(0.0, 0.0, 8.0));
+    // Looking 20 degrees up brings the camera down behind the room's 3 m walls.
+    let up = 20f32.to_radians();
+    let eye = s.camera().position;
+    s.look_at(eye + Vec3::new(0.0, up.tan() * 10.0, -10.0));
     toggle(&mut s);
     let feet = s.feet();
     let camera = s.rendered_camera(4.0 / 3.0).position;
@@ -67,12 +69,15 @@ fn a_wall_behind_pulls_the_camera_in_and_it_eases_back_out() {
         s.update(&PlayInput::default(), DT);
     }
     let far = s.rendered_camera(4.0 / 3.0).position.z - s.feet().z;
-    assert!((far - 4.0).abs() < 0.05, "{far}");
+    assert!((far - 4.0 * up.cos()).abs() < 0.05, "{far}");
 }
 
 #[test]
 fn the_shots_go_from_the_eye_to_what_the_crosshair_is_on() {
     let mut s = session_at(Vec3::ZERO);
+    // Looking 10 degrees down, so that the crosshair's ray meets the room's 3 m wall ahead.
+    let eye = s.camera().position;
+    s.look_at(eye + Vec3::new(0.0, -10f32.to_radians().tan() * 10.0, -10.0));
     toggle(&mut s);
     s.update(&PlayInput::default(), DT);
     let camera = s.rendered_camera(4.0 / 3.0);
@@ -81,8 +86,7 @@ fn the_shots_go_from_the_eye_to_what_the_crosshair_is_on() {
         (aim.position - s.camera().position).length() < 1e-4,
         "from the eye"
     );
-    // The wall ahead is at z = -9.9: the crosshair's ray meets it at the camera's height, and so
-    // does the shot.
+    // The wall ahead is at z = -9.9: the crosshair's ray meets it, and so does the shot.
     let at_wall = |from: Vec3, forward: Vec3| from + forward * ((-9.9 - from.z) / forward.z);
     let seen = at_wall(camera.position, camera.forward());
     let shot = at_wall(aim.position, aim.forward());

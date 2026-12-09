@@ -12,7 +12,8 @@
 //! * **The camera.** The puppet's third-person camera (`pp_id3rdPersonCamera`: the player's is
 //!   `3rdPersonCamera_Close`, 4 m behind and 1.424 m up whatever the pitch) is sampled at the look's
 //!   pitch: the point it looks from is that height (plus `op_fCameraOriginOffsetY`, 0 for the
-//!   player) over the feet, and the camera is that distance back from it along the whole look,
+//!   player) over his eyes (`GetViewOrigin`; T09-227: it was over his feet), and the camera is
+//!   that distance back from it along the whole look,
 //!   so it rises as the player looks down (the same placement as a ride's, [`RideCamera::place`]).
 //! * **Walls.** Once a step a sphere of [`PROBE_RADIUS`] is swept from that point to the camera.
 //!   The camera stands at a fraction of the way out ([`pulled_in`]): a hit pulls it in at once to
@@ -149,10 +150,10 @@ impl PlayerCameras {
     }
 
     /// The point the camera looks from and the camera's place with nothing in the way, for a
-    /// player whose feet are at `feet`, looking along the unit `forward` at `pitch` radians.
+    /// player whose eyes are at `eye`, looking along the unit `forward` at `pitch` radians.
     #[must_use]
-    pub fn place(&self, feet: Vec3, forward: Vec3, pitch: f32) -> (Vec3, Vec3) {
-        self.camera.place(feet, self.origin, forward, pitch)
+    pub fn place(&self, eye: Vec3, forward: Vec3, pitch: f32) -> (Vec3, Vec3) {
+        self.camera.place(eye, self.origin, forward, pitch)
     }
 }
 

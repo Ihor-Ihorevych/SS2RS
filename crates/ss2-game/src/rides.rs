@@ -12,6 +12,10 @@
 //! [`RideAnim`]); a turret's gun speeds up and slows down at its record's gun acceleration
 //! ([`crate::turret::spin_step`]).
 //!
+//! T09-227: the ride camera hangs over the ride's eyes, not its feet ([`RideCamera::place`]); a
+//! ride's gun fires each blast its shooting clip names, at the clip's time ([`RideGun`],
+//! [`GunClock`]); the ride's HUD picture is read ([`RideProfile::icon`]).
+//!
 //! **Stand-ins.** A hovercraft, a rolling ball and a ridden walker (the dinosaurs) move as a
 //! walker with the record's speeds, accelerations and jump speed: no spring suspension, lean or
 //! rolling mass. Only the first way to a seat is used, and a sequence's ride clips are not played
@@ -24,6 +28,7 @@ use ss2_vfs::{Vfs, VfsPath};
 
 use crate::enemy_attacks::{self, ShootBlast};
 use crate::model_attach::AttachmentRig;
+use crate::model_clips::{BlastKind, ModelClips};
 use crate::motion::Motion;
 
 /// `SF_WAY_POINT_SEAT`: not a seat to sit on.
@@ -235,29 +240,137 @@ impl RideCamera {
         sample(self.above, pitch.to_degrees())
     }
 
-    /// Where the camera looking along `forward` at the pitch `pitch` is put for a ride at
-    /// `position` whose `op_fCameraOriginOffsetY` is `origin`, and the point it is pulled back
-    /// from (the original's third-person placement, read in its decompiled game code): the target
-    /// is above the ride by the graph's height and the offset, and the camera is the graph's
+    /// Where the camera looking along `forward` at the pitch `pitch` is put for a puppet whose
+    /// eyes are at `eye` and whose `op_fCameraOriginOffsetY` is `origin`, and the point it is
+    /// pulled back from (the original's third-person placement, read in its decompiled game
+    /// code): the target is above the puppet's **eyes** (`GetViewOrigin`: `pbp_vViewOrigin` times
+    /// the puppet's stretch above its placement, [`crate::entities::PuppetRuntime::eye_point`]) by
+    /// the graph's height and the offset, neither stretched, and the camera is the graph's
     /// distance back from it along the whole look, so that it rises as the player looks down.
+    /// The same placement serves a ride (the ride's eyes) and the player seen in the third person
+    /// (his own).
     #[must_use]
-    pub fn place(&self, position: Vec3, origin: f32, forward: Vec3, pitch: f32) -> (Vec3, Vec3) {
-        let target = position + Vec3::Y * (self.above_at(pitch) + origin);
+    pub fn place(&self, eye: Vec3, origin: f32, forward: Vec3, pitch: f32) -> (Vec3, Vec3) {
+        let target = eye + Vec3::Y * (self.above_at(pitch) + origin);
         (target, target - forward * self.behind_at(pitch))
     }
 }
 
 /// The attack of the ride the player's primary fire button starts (`sp_pfPlayerFire` 1).
+///
+/// A shot is one pass of a shooting clip ([`GunPass`]; a ride with several clips plays them in
+/// turn, the hover fighter's `Fire_Left` and `Fire_Right`), and its blasts leave at the clip's
+/// own shoot events (`OnAnimEventShootingBlast`, read in the decompiled game code), each blast as
+/// often as the clip names it: the machine gun turret's `Fire` clip fires `Blast01` and
+/// `Blast02` in every pass, so it fires two bullets each 0.2 s.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RideGun {
-    /// Seconds between two shots.
-    pub period: f32,
-    /// The blasts, fired one per shot in turn (left barrel, right barrel).
+    /// The blasts of the attack.
     pub blasts: Vec<ShootBlast>,
-    /// Where each blast leaves the model, in model space.
+    /// Where each blast leaves the model at rest, in model space.
     pub barrels: Vec<Vec3>,
-    /// The clip the ride plays as it shoots (`sa_idShootAnimation`; empty: none).
+    /// The shooting clips, played in turn, one a shot (at least one).
+    pub passes: Vec<GunPass>,
+}
+
+/// One shot of a ride's gun: a pass of a shooting clip (`SShootAnimation`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GunPass {
+    /// The clip the ride plays (`sa_idShootAnimation`; empty: none).
     pub animation: String,
+    /// Seconds until the next shot (`sa_fShootPeriod`; the clip's speed is scaled to it when
+    /// `sa_bScaleAnimationSpeed` is set).
+    pub period: f32,
+    /// Its blasts, by time into the shot. Empty when the clip could not be read: then the shot
+    /// fires one blast at its start, the blasts in turn (a stand-in).
+    pub events: Vec<RideShot>,
+}
+
+/// One blast of a ride's shot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RideShot {
+    /// Seconds into the shot.
+    pub at: f32,
+    /// Which of [`RideGun::blasts`].
+    pub blast: usize,
+    /// Where it leaves the model, in model space (the barrel's attachment as the clip has it
+    /// then).
+    pub barrel: Vec3,
+}
+
+impl RideGun {
+    /// The clip of shot number `shot`.
+    #[must_use]
+    pub fn pass(&self, shot: usize) -> Option<&GunPass> {
+        self.passes.get(shot % self.passes.len().max(1))
+    }
+
+    /// The blasts of shot number `shot` that leave between `from` (included) and `to` (not)
+    /// seconds into it.
+    #[must_use]
+    pub fn due(&self, shot: usize, from: f32, to: f32) -> Vec<RideShot> {
+        let within = |at: f32| from <= at && at < to;
+        let Some(pass) = self.pass(shot) else {
+            return Vec::new();
+        };
+        if pass.events.is_empty() {
+            let n = self.blasts.len();
+            return if n > 0 && within(0.0) {
+                let blast = shot % n;
+                vec![RideShot {
+                    at: 0.0,
+                    blast,
+                    barrel: self.barrels.get(blast).copied().unwrap_or(Vec3::Y),
+                }]
+            } else {
+                Vec::new()
+            };
+        }
+        pass.events
+            .iter()
+            .filter(|e| within(e.at))
+            .copied()
+            .collect()
+    }
+}
+
+/// The fire button on a ride's gun: a new shot each pass's period while the button is held, and
+/// the blasts of the shot under way as their time comes. A shot once started plays out when the
+/// button is let go (a stand-in: whether the original cuts the clip short was not read).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GunClock {
+    /// Seconds until the next shot may start (at most one step below 0).
+    cooldown: f32,
+    /// The shot under way: its number and the seconds into it.
+    shot: Option<(usize, f32)>,
+    /// Shots started.
+    shots: usize,
+}
+
+impl GunClock {
+    /// One step of `dt` seconds with the button `fire` held (and the gun free to fire): the number
+    /// of the shot that started now, if one did (the ride then plays its clip), and the blasts
+    /// that leave.
+    pub fn step(&mut self, gun: &RideGun, fire: bool, dt: f32) -> (Option<usize>, Vec<RideShot>) {
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        self.cooldown = (self.cooldown - dt).max(-dt);
+        let mut started = None;
+        if fire
+            && self.cooldown <= 0.0
+            && let Some(pass) = gun.pass(self.shots)
+        {
+            self.cooldown += pass.period.max(1e-3);
+            self.shot = Some((self.shots, 0.0));
+            started = Some(self.shots);
+            self.shots += 1;
+        }
+        let Some((shot, into)) = self.shot else {
+            return (started, Vec::new());
+        };
+        let due = gun.due(shot, into, into + dt);
+        self.shot = Some((shot, into + dt));
+        (started, due)
+    }
 }
 
 /// Everything about one ride's parameter file.
@@ -273,6 +386,9 @@ pub struct RideProfile {
     pub camera_origin: f32,
     /// What the player shoots with from it.
     pub gun: Option<RideGun>,
+    /// `mpp_ptxRideIcon`: the picture of the vehicle HUD element while the player rides it (the
+    /// texture's path; `None`: the element's own, `vehicles_ATV`).
+    pub icon: Option<String>,
 }
 
 fn object<'a>(of: &'a ParamObject, name: &str) -> Option<&'a ParamObject> {
@@ -372,7 +488,15 @@ fn walker_mobility(params: &EntityParams) -> Option<Mobility> {
     })
 }
 
-fn gun(root: &ParamObject, rig: &AttachmentRig, vfs: &dyn Vfs) -> Option<RideGun> {
+/// The seconds between two shots of a ride gun whose clip gives none (a stand-in).
+const DEFAULT_SHOT_PERIOD: f32 = 0.25;
+
+fn gun(
+    root: &ParamObject,
+    rig: &AttachmentRig,
+    model: Option<&str>,
+    vfs: &dyn Vfs,
+) -> Option<RideGun> {
     let attacks = object(root, "pp_paPuppetAttack")?;
     let process = attacks
         .find("pa_aspShoot")
@@ -384,18 +508,7 @@ fn gun(root: &ParamObject, rig: &AttachmentRig, vfs: &dyn Vfs) -> Option<RideGun
     if series.blasts.is_empty() {
         return None;
     }
-    let period = series
-        .animations
-        .iter()
-        .map(|a| a.period)
-        .find(|p| *p > 0.0)
-        .unwrap_or(0.25);
-    let animation = series
-        .animations
-        .first()
-        .map(|a| a.id.clone())
-        .unwrap_or_default();
-    let barrels = series
+    let barrels: Vec<Vec3> = series
         .blasts
         .iter()
         .map(|b| {
@@ -403,11 +516,63 @@ fn gun(root: &ParamObject, rig: &AttachmentRig, vfs: &dyn Vfs) -> Option<RideGun
                 .map_or(Vec3::Y, |p| p.position)
         })
         .collect();
+    let clips = model.and_then(|m| ModelClips::load(vfs, m).ok());
+    let mut passes: Vec<GunPass> = series
+        .animations
+        .iter()
+        .map(|a| {
+            let clip = clips
+                .as_ref()
+                .filter(|_| !a.id.is_empty())
+                .and_then(|c| c.clip_info(&a.id).map(|(c, _)| c.clone()));
+            // A pass lasts its period, else the clip's own length.
+            let period = if a.period > 0.0 {
+                a.period
+            } else {
+                clip.as_ref()
+                    .map_or(DEFAULT_SHOT_PERIOD, |c| c.seconds)
+                    .max(1e-3)
+            };
+            let events = clip.map_or_else(Vec::new, |clip| {
+                // The speed that makes one pass of the clip last the period.
+                let speed = if a.scale_speed && a.period > 0.0 && clip.seconds > 0.0 {
+                    clip.seconds / a.period
+                } else {
+                    1.0
+                };
+                clip.blasts
+                    .iter()
+                    .filter(|e| e.kind == BlastKind::Shoot)
+                    .filter_map(|e| {
+                        let blast = series.blasts.iter().position(|b| b.id == e.id)?;
+                        Some(RideShot {
+                            at: e.seconds / speed,
+                            blast,
+                            barrel: e
+                                .place(&series.blasts[blast].attachment)
+                                .map_or(barrels[blast], |p| p.position),
+                        })
+                    })
+                    .collect()
+            });
+            GunPass {
+                animation: a.id.clone(),
+                period,
+                events,
+            }
+        })
+        .collect();
+    if passes.is_empty() {
+        passes.push(GunPass {
+            animation: String::new(),
+            period: DEFAULT_SHOT_PERIOD,
+            events: Vec::new(),
+        });
+    }
     Some(RideGun {
-        period,
         blasts: series.blasts,
         barrels,
-        animation,
+        passes,
     })
 }
 
@@ -425,11 +590,12 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
     if seat_data.is_empty() {
         return None;
     }
-    let rig = root
+    let model_path = root
         .get("SPuppetParams", "2")
         .and_then(ParamValue::as_object)
         .and_then(|body| body.find("pbp_pmcModel"))
-        .and_then(ParamValue::as_file)
+        .and_then(ParamValue::as_file);
+    let rig = model_path
         .and_then(|p| VfsPath::new(p).ok())
         .and_then(|p| vfs.read(&p).ok())
         .and_then(|b| Model::from_bytes(&b).ok())
@@ -488,7 +654,11 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
         camera_origin: operating
             .and_then(|o| number(o, "op_fCameraOriginOffsetY"))
             .unwrap_or(0.0),
-        gun: gun(root, &rig, vfs),
+        gun: gun(root, &rig, model_path, vfs),
+        icon: object(root, "pp_mppMiscPuppetParams")
+            .and_then(|m| m.find("mpp_ptxRideIcon"))
+            .and_then(ParamValue::as_file)
+            .map(str::to_string),
     })
 }
 

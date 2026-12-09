@@ -1036,3 +1036,51 @@ fn the_air_bar_is_drawn_while_there_is_one_and_turns_red_as_it_empties() {
     assert!(green[1] > 0.9 && green[0] < 0.2, "{green:?}");
     assert!(red[0] > 0.9 && red[1] < 0.1, "{red:?}");
 }
+
+// ---- the vehicle element (T09-227) -----------------------------------------------------------------------
+
+/// While the player rides, the vehicle element shows the ride's picture in the right bottom corner and one bar of
+/// its health growing leftwards from it; his health and armour are gone.
+#[test]
+fn a_ride_shows_its_own_element_in_place_of_health_and_armour() {
+    let riding = HudState {
+        vehicle: Some(VehicleShown {
+            health: 25.0,
+            max_health: 100.0,
+            icon: 1,
+        }),
+        ..full_state()
+    };
+    let frame = draw(&Hud::new(), (640, 480), &riding);
+    assert_eq!(count_of(&frame, HudImage::Health), 0);
+    assert_eq!(count_of(&frame, HudImage::Armor), 0);
+    let icon = images(&frame, HudImage::Vehicle(1));
+    assert_eq!(icon.len(), 1);
+    assert!((icon[0].x - 570.5).abs() < 1e-3 && (icon[0].y - 430.0).abs() < 1e-3);
+    // The fill: a quarter of 120 units, at the bar's right end (it ends at 420 + 39.98 + 120), mirrored.
+    let fill: Vec<_> = frame
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            HudCmd::Image {
+                image: HudImage::BarFillTile,
+                rect,
+                uv,
+                ..
+            } => Some((*rect, *uv)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fill.len(), 1);
+    let (rect, uv) = fill[0];
+    assert!((rect.w - 30.0).abs() < 1e-3, "{rect:?}");
+    assert!(
+        (rect.x + rect.w - (420.0 + 39.982 + 120.0)).abs() < 1e-2,
+        "{rect:?}"
+    );
+    assert!(uv[0] > uv[2], "mirrored: {uv:?}");
+    // On foot the health is back and the element is gone.
+    let walking = draw(&Hud::new(), (640, 480), &full_state());
+    assert_eq!(count_of(&walking, HudImage::Health), 1);
+    assert_eq!(count_of(&walking, HudImage::Vehicle(1)), 0);
+}

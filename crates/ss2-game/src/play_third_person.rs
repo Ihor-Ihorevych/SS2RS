@@ -62,8 +62,9 @@ impl PlaySession {
     /// The point the third-person camera looks from and where it would be with nothing in the way.
     fn third_person_rig(&self) -> (Vec3, Vec3) {
         let eye = self.camera.camera();
+        // Over his eyes (`GetViewOrigin`), not his feet (T09-227).
         self.player_cameras
-            .place(self.walker.position, eye.forward(), self.camera.pitch())
+            .place(eye.position, eye.forward(), self.camera.pitch())
     }
 
     /// One step of the view behind the player (`dt` seconds): the wall probe moves the camera in
