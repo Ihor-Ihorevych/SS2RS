@@ -7,10 +7,11 @@
 //! `docs/re/brain-rides.md` (registration), `docs/re/vehicles.md` (the movement records) and
 //! `docs/re/camera-tables.md` (the ride cameras).
 //!
-//! **Stand-ins.** A hovercraft and a rolling ball move as a walker with the record's speeds,
-//! accelerations and jump speed: no spring suspension, lean or rolling mass. A turret's gun turns
-//! at the record's speed without its acceleration. The entering and exiting animation sequences
-//! are not played: boarding and leaving are immediate. Aircraft cannot be flown (roadmap).
+//! **Stand-ins.** A hovercraft, a rolling ball and a ridden walker (the dinosaurs) move as a
+//! walker with the record's speeds, accelerations and jump speed: no spring suspension, lean or
+//! rolling mass. A turret's gun turns at the record's speed without its acceleration. The entering
+//! and exiting animation sequences are not played: boarding and leaving are immediate. Aircraft
+//! cannot be flown (roadmap).
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
@@ -19,6 +20,7 @@ use ss2_vfs::{Vfs, VfsPath};
 
 use crate::enemy_attacks::{self, ShootBlast};
 use crate::model_attach::AttachmentRig;
+use crate::motion::Motion;
 
 /// `SF_WAY_POINT_SEAT`: not a seat to sit on.
 pub const SEAT_WAY_POINT: u32 = 2;
@@ -62,7 +64,13 @@ pub struct Mobility {
     pub decel: f32,
     /// Upward speed of a jump.
     pub jump: f32,
+    /// How fast it turns to the way the player looks, radians per second.
+    pub turn: f32,
 }
+
+/// How fast a hovercraft or a rolling ball turns to the way the player looks, radians per second
+/// (`hpp_fMaxHVelocity` of the hover fighter, 150 degrees a second).
+pub const VEHICLE_TURN: f32 = 150.0 * std::f32::consts::PI / 180.0;
 
 /// What moving the ride means.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,44 +80,105 @@ pub enum RideKind {
         /// Radians per second.
         turn_rate: f32,
     },
-    /// A hovercraft or a rolling ball: driven over the ground.
+    /// A hovercraft, a rolling ball or a ridden walker (the dinosaurs): driven over the ground.
     Ground(Mobility),
     /// Anything else (aircraft, mounts): the player cannot steer it.
     Other,
 }
 
-/// A ride camera: `cc_fMinPitch`/`cc_fMaxPitch` and the distances behind and above the target.
+/// A ride camera of `Databases/Cameras.rsc` (`docs/re/camera-tables.md`): the pitch range
+/// (`cc_fMinPitch`/`cc_fMaxPitch`) and the distances behind and above the target as graphs over
+/// the pitch, points of (pitch in degrees, metres) joined by straight lines and held flat past
+/// the ends (a constant graph has one point).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RideCamera {
     /// Lowest look, radians.
     pub min_pitch: f32,
     /// Highest look, radians.
     pub max_pitch: f32,
-    /// Metres behind.
-    pub behind: f32,
-    /// Metres above.
-    pub above: f32,
+    /// Metres behind the target, over the pitch.
+    pub behind: &'static [(f32, f32)],
+    /// Metres above the ride, over the pitch.
+    pub above: &'static [(f32, f32)],
+}
+
+/// The value of the graph `points` at `x`.
+fn sample(points: &[(f32, f32)], x: f32) -> f32 {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return 0.0;
+    };
+    if x <= first.0 {
+        return first.1;
+    }
+    if x >= last.0 {
+        return last.1;
+    }
+    for pair in points.windows(2) {
+        let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
+        if x <= x1 {
+            let t = if x1 > x0 { (x - x0) / (x1 - x0) } else { 1.0 };
+            return y0 + (y1 - y0) * t;
+        }
+    }
+    last.1
 }
 
 impl RideCamera {
-    /// The camera `Databases/Cameras.rsc` names `name` (`camera-tables.md`; a graph is taken at
-    /// level look), `3rdPersonRideCamera` for any other.
+    /// The camera `Databases/Cameras.rsc` names `name` (`camera-tables.md`), `3rdPersonRideCamera`
+    /// for any other.
     #[must_use]
     pub fn named(name: &str) -> Self {
-        let (min, max, behind, above) = match name {
-            "HoverFighterCamera" | "HoverFighterCameraPyramid" => (-45.0, 45.0, 5.0, 0.5),
-            "RollingBallCamera" => (-45.0, 40.0, 6.57, 2.3),
-            "TurretsCamera" => (-30.0, 45.0, 4.68, 2.066),
-            "FlyingSaucer" => (-45.0, 45.0, 5.72, 0.5),
-            "HelicopterCamera" => (-45.0, 45.0, 23.0, 8.5),
-            _ => (-30.0, 35.0, 5.85, 1.646_f32),
+        type Graph = &'static [(f32, f32)];
+        let (min, max, behind, above): (f32, f32, Graph, Graph) = match name {
+            "HoverFighterCamera" => (-45.0, 45.0, &[(0.0, 5.0)], &[(0.0, 0.5)]),
+            "HoverFighterCameraPyramid" => (
+                -45.0,
+                45.0,
+                &[(0.0, 5.0), (34.9429, 4.63678)],
+                &[(0.0, 0.5), (35.0426, 1.44661)],
+            ),
+            "RollingBallCamera" => (-45.0, 40.0, &[(0.0, 6.57)], &[(0.0, 2.3)]),
+            "TurretsCamera" => (-30.0, 45.0, &[(0.0, 4.68)], &[(0.0, 2.066), (30.0, 2.3)]),
+            "FlyingSaucer" => (-45.0, 45.0, &[(0.0, 5.72)], &[(0.0, 0.5)]),
+            "HelicopterCamera" => (
+                -45.0,
+                45.0,
+                &[(-2.09512, 23.0493), (84.1715, 22.2993)],
+                &[(-0.92751, 8.50837), (88.0909, 8.10282)],
+            ),
+            "Dino_M_Camera" => (-30.0, 30.0, &[(0.0, 7.0)], &[(0.0, 3.0)]),
+            "Dino_S_Camera" => (-30.0, 30.0, &[(0.0, 6.21001)], &[(0.0, 3.096)]),
+            _ => (-30.0, 35.0, &[(0.0, 5.85)], &[(0.0, 1.646)]),
         };
         Self {
-            min_pitch: f32::to_radians(min),
-            max_pitch: f32::to_radians(max),
+            min_pitch: min.to_radians(),
+            max_pitch: max.to_radians(),
             behind,
             above,
         }
+    }
+
+    /// How far behind the target the camera is at the pitch `pitch` (radians, up positive).
+    #[must_use]
+    pub fn behind_at(&self, pitch: f32) -> f32 {
+        sample(self.behind, pitch.to_degrees())
+    }
+
+    /// How far above the ride the target is at the pitch `pitch` (radians, up positive).
+    #[must_use]
+    pub fn above_at(&self, pitch: f32) -> f32 {
+        sample(self.above, pitch.to_degrees())
+    }
+
+    /// Where the camera looking along `forward` at the pitch `pitch` is put for a ride at
+    /// `position` whose `op_fCameraOriginOffsetY` is `origin`, and the point it is pulled back
+    /// from (the original's third-person placement, read in its decompiled game code): the target
+    /// is above the ride by the graph's height and the offset, and the camera is the graph's
+    /// distance back from it along the whole look, so that it rises as the player looks down.
+    #[must_use]
+    pub fn place(&self, position: Vec3, origin: f32, forward: Vec3, pitch: f32) -> (Vec3, Vec3) {
+        let target = position + Vec3::Y * (self.above_at(pitch) + origin);
+        (target, target - forward * self.behind_at(pitch))
     }
 }
 
@@ -122,6 +191,8 @@ pub struct RideGun {
     pub blasts: Vec<ShootBlast>,
     /// Where each blast leaves the model, in model space.
     pub barrels: Vec<Vec3>,
+    /// The clip the ride plays as it shoots (`sa_idShootAnimation`; empty: none).
+    pub animation: String,
 }
 
 /// Everything about one ride's parameter file.
@@ -176,7 +247,8 @@ fn flags_of(of: &ParamObject, name: &str) -> u32 {
     }
 }
 
-fn mobility(root: &ParamObject) -> Option<Mobility> {
+fn mobility(params: &EntityParams) -> Option<Mobility> {
+    let root = &params.root;
     if let Some(forward) = number(root, "hpp_fMaxVelForward") {
         return Some(Mobility {
             forward,
@@ -185,7 +257,11 @@ fn mobility(root: &ParamObject) -> Option<Mobility> {
             accel: number(root, "hpp_fFrontAcceleration").unwrap_or(30.0),
             decel: number(root, "hpp_fFrontDecceleration").unwrap_or(15.0),
             jump: number(root, "hpp_fMaxJumpVelocity").unwrap_or(0.0),
+            turn: VEHICLE_TURN,
         });
+    }
+    if let Some(walker) = walker_mobility(params) {
+        return Some(walker);
     }
     let top = number(root, "rbpp_fMaxLinearVelocity")?;
     let accel = number(root, "rbpp_fLinearAccel").unwrap_or(15.0);
@@ -196,6 +272,38 @@ fn mobility(root: &ParamObject) -> Option<Mobility> {
         accel,
         decel: accel,
         jump: number(root, "rbpp_fMaxJumpVelocity").unwrap_or(0.0),
+        turn: VEHICLE_TURN,
+    })
+}
+
+/// A walking ride (the dinosaurs): the player's keys ask it for its land record's speed, as its
+/// operator, and it turns at its moving rotation speed; backwards and sideways only as its moving
+/// abilities allow.
+fn walker_mobility(params: &EntityParams) -> Option<Mobility> {
+    let motion = Motion::from_params(params)?;
+    if motion.model != crate::motion::Model::Legged {
+        return None;
+    }
+    let land = motion.environment(ss2_format_cb::Medium::Land)?;
+    let forward = land.speed.max;
+    if !(forward.is_finite() && forward > 0.0) {
+        return None;
+    }
+    let allowed = |flag: u32| {
+        if motion.abilities & flag != 0 {
+            forward
+        } else {
+            0.0
+        }
+    };
+    Some(Mobility {
+        forward,
+        backward: allowed(crate::motion::MA_CAN_MOVE_BACKWARD),
+        side: allowed(crate::motion::MA_CAN_STRAFE_H),
+        accel: land.acceleration,
+        decel: land.deceleration,
+        jump: motion.jump_speed,
+        turn: land.moving_rotation.max.to_radians(),
     })
 }
 
@@ -217,6 +325,11 @@ fn gun(root: &ParamObject, rig: &AttachmentRig, vfs: &dyn Vfs) -> Option<RideGun
         .map(|a| a.period)
         .find(|p| *p > 0.0)
         .unwrap_or(0.25);
+    let animation = series
+        .animations
+        .first()
+        .map(|a| a.id.clone())
+        .unwrap_or_default();
     let barrels = series
         .blasts
         .iter()
@@ -229,6 +342,7 @@ fn gun(root: &ParamObject, rig: &AttachmentRig, vfs: &dyn Vfs) -> Option<RideGun
         period,
         blasts: series.blasts,
         barrels,
+        animation,
     })
 }
 
@@ -273,7 +387,7 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
     let kind = if let Some(turn_rate) = crate::turret::turn_rate_of(root) {
         RideKind::Turret { turn_rate }
     } else {
-        mobility(root).map_or(RideKind::Other, RideKind::Ground)
+        mobility(&params).map_or(RideKind::Other, RideKind::Ground)
     };
     let operating = object(root, "pp_opOperatingParams");
     Some(RideProfile {

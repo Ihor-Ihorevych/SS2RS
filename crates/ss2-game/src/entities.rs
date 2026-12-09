@@ -4551,6 +4551,9 @@ impl GameplayWorld {
         }
         // What a flier keeps out of (`air` module docs).
         let breakables = self.flier_obstacles();
+        // T09-220: the rides a player sits in, and how fast he drives them.
+        let ridden = self.player_ridden();
+        let ride_motion = self.ride_motions();
         let path_budget = &mut self.path_budget;
         let (path_markers, tactics) = (&self.markers, &self.tactics);
         let mut macro_events: Vec<(EntityId, String)> = Vec::new();
@@ -4575,6 +4578,32 @@ impl GameplayWorld {
                     continue;
                 }
                 puppet.ko = KnockOutState::None;
+            }
+            if ridden.contains(&puppet.entity) {
+                // T09-220: a ride a player sits in is his to drive (`brain-rides.md`: the ride's
+                // brain is put out of play while he rides): its own brain neither moves nor turns
+                // nor shoots it, and the player standing in its middle pushes it nowhere (the
+                // crowd's push out of him flung a ridden dinosaur aside). It steps as fast as it
+                // is driven.
+                let velocity = ride_motion
+                    .get(&puppet.entity)
+                    .map_or(Vec3::ZERO, |v| Vec3::new(v.x, 0.0, v.z));
+                let speed = velocity.length();
+                let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
+                puppet.anim = puppet_anim::resolve_intent(false, None, speed, run_threshold);
+                let step = Movement {
+                    speed: if speed > facing::MIN_WANTED_SPEED {
+                        speed
+                    } else {
+                        0.0
+                    },
+                    relative: facing::wrap(
+                        facing::heading_of(velocity) - facing::heading_of(puppet_forward(puppet)),
+                    ),
+                    turn_rate: 0.0,
+                };
+                animate_movement(puppet, &self.anims.puppet_clips, step, dt);
+                continue;
             }
             if puppet.passive {
                 // No behaviour file, no think loop (`PuppetRuntime::passive`): nothing looks,

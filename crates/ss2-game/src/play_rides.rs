@@ -1,6 +1,7 @@
-//! The player in a ride (roadmap T09-162): getting in and out with the use key, driving a
-//! hovercraft or a rolling ball, turning a turret, shooting the ride's own guns with the fire key,
-//! and the camera behind it. Who sits where is [`crate::entities::GameplayWorld`]'s; what a ride
+//! The player in a ride (roadmap T09-162, T09-220): getting in and out with the use key, driving a
+//! hovercraft, a rolling ball or a dinosaur, turning a turret, shooting the ride's own guns with
+//! the fire key (with the ride's shooting clip and the bullets' impacts), and the camera behind
+//! it. Who sits where is [`crate::entities::GameplayWorld`]'s; what a ride
 //! is, [`crate::rides`]'s.
 //!
 //! While riding the walker stands where the ride is (so the level's areas see the player come),
@@ -26,9 +27,9 @@ use crate::rides::{Mobility, RideKind, SEAT_NO_EXIT, SEAT_PLAYER_DAMAGED};
 
 /// How high above its seat a sitting player looks from.
 const SITTING_EYE: f32 = 0.7;
-/// How fast a vehicle turns to the way the player looks, radians per second
-/// (`hpp_fMaxHVelocity` of the hover fighter).
-const VEHICLE_TURN: f32 = 150.0 * std::f32::consts::PI / 180.0;
+/// How far short of a wall between the ride and its camera the camera stops, metres (the radius
+/// of the original's camera probe).
+const CAMERA_PROBE: f32 = 0.3;
 /// How far a shot from a ride is aimed when the view meets nothing.
 const AIM_DISTANCE: f32 = 300.0;
 
@@ -171,7 +172,7 @@ impl PlaySession {
         let wanted = self.camera.yaw();
         let turn = match profile.kind {
             RideKind::Turret { turn_rate } => turn_rate,
-            RideKind::Ground(_) => VEHICLE_TURN,
+            RideKind::Ground(mobility) => mobility.turn,
             RideKind::Other => 0.0,
         };
         let max = turn * dt;
@@ -183,6 +184,9 @@ impl PlaySession {
         if profile.kind != RideKind::Other {
             let at = drive.body.position + Vec3::Y * lift;
             self.gameplay.place_upright(drive.ride, at, Some(drive.yaw));
+            // A walking ride steps as fast as it goes.
+            self.gameplay
+                .set_ride_motion(drive.ride, drive.body.velocity);
         } else if let Some(puppet) = self.gameplay.puppet(drive.ride) {
             drive.body = Walker::new(puppet.position - Vec3::Y * lift);
         }
@@ -208,7 +212,13 @@ impl PlaySession {
             drive.cooldown += gun.period;
             let i = drive.shots % gun.blasts.len();
             drive.shots += 1;
+            let ride = drive.ride;
             self.drive = Some(drive);
+            // The ride's own shooting clip, with its flash and its sound.
+            if !gun.animation.is_empty() {
+                self.gameplay
+                    .play_ride_clip(ride, &gun.animation, gun.period);
+            }
             self.fire_ride_blast(&gun.blasts[i], gun.barrels[i]);
             return;
         }
@@ -369,6 +379,23 @@ impl PlaySession {
         for ray in &rays {
             self.impact_marks.record(ray.point);
         }
+        // Where the bullets met the level or a character: the same sparks, dust and blood as the
+        // player's own bullets make.
+        let hits: Vec<crate::hitscan::HitscanHit> = rays
+            .iter()
+            .zip(0u32..)
+            .filter(|(r, _)| !matches!(r.end, RayEnd::Nothing))
+            .map(|(r, pellet)| crate::hitscan::HitscanHit {
+                pellet,
+                origin: r.origin,
+                direction: r.direction,
+                point: r.point,
+                distance: r.distance,
+                target: None,
+                killed: false,
+            })
+            .collect();
+        crate::combat_fx::hitscan_impacts(&hits, &self.physics, &self.gameplay, &mut self.fx);
         if self.gameplay.sync_deaths() > 0 {
             self.physics.set_dynamic(self.gameplay.colliders());
         }
@@ -417,7 +444,9 @@ impl PlaySession {
         true
     }
 
-    /// The camera behind and above the ride the player sits in, short of any wall between.
+    /// The camera behind and above the ride the player sits in, short of any wall between: the
+    /// ride camera of its parameter file, pulled back from above the ride along the player's
+    /// look ([`crate::rides::RideCamera::place`]).
     pub(super) fn ride_view(&self) -> Camera {
         let mut camera = self.camera();
         let Some(ride) = self.riding() else {
@@ -428,22 +457,22 @@ impl PlaySession {
         else {
             return camera;
         };
-        let anchor = puppet.position + Vec3::Y * profile.camera_origin.max(1.0);
-        let (sin, cos) = self.camera.yaw().sin_cos();
-        let back = Vec3::new(sin, 0.0, cos);
-        let wanted = puppet.position
-            + Vec3::Y * (profile.camera_origin + profile.camera.above)
-            + back * profile.camera.behind;
-        let to = wanted - anchor;
+        let (target, wanted) = profile.camera.place(
+            puppet.position,
+            profile.camera_origin,
+            camera.forward(),
+            self.camera.pitch(),
+        );
+        let to = wanted - target;
         let length = to.length();
         let level = QueryFilter {
             dynamics: false,
             ..QueryFilter::default()
         };
-        camera.position = Ray::new(anchor, to)
+        camera.position = Ray::new(target, to)
             .and_then(|ray| self.physics.raycast(&ray, length, &level))
             .map_or(wanted, |hit| {
-                anchor + to / length * (hit.distance - 0.3).max(0.0)
+                target + to / length * (hit.distance - CAMERA_PROBE).max(0.0)
             });
         camera
     }
