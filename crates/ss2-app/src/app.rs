@@ -311,6 +311,11 @@ fn drop_what_was_restored(playing: &mut Playing) {
     }
 }
 
+/// The session's combo weapons option: the command line's `--combo-weapons`, or the options menu's row (T09-192).
+fn combo_option(flag: bool, settings: &ss2_core::settings::Settings) -> bool {
+    flag || settings.combo_weapons
+}
+
 /// T09-203: after a death or a continue the current chapter gives the weapons and ammunition anew.
 fn reboot_player(playing: &mut Playing, vfs: Option<&dyn ss2_vfs::Vfs>, combo_weapons: bool) {
     let Some(boot) = playing.session.take_boot() else {
@@ -385,7 +390,8 @@ struct App {
     pending_carry: Option<PlayerCarry>,
     /// `--debug-shots`: draw the debug marks of shots over the game ([`draw_shot_marks`]). Off by default.
     debug_shots: bool,
-    /// `--combo-weapons`: the session's combo weapons option (T09-037). Off by default.
+    /// `--combo-weapons`: the session's combo weapons option (T09-037), as well as the settings' own
+    /// `combo_weapons` ([`combo_option`]). Off by default.
     combo_weapons: bool,
 }
 
@@ -658,7 +664,7 @@ impl App {
             start.preferred_weapon = Some(viewmodel::DEFAULT_WEAPON.to_string());
         }
         session.raise_vitals_floor(start.health as f32, start.armor as f32);
-        let combo_weapons = self.combo_weapons;
+        let combo_weapons = combo_option(self.combo_weapons, &self.state.settings);
         let weapons = self.levels.vfs().map(|vfs| {
             let mut weapons = chapter_start::armed(
                 &start,
@@ -796,6 +802,15 @@ impl App {
                         MenuCommand::ChooseGameFolder => self.choose_game_folder(),
                         MenuCommand::ContinuePlaying => self.continue_after_game_over(),
                         MenuCommand::RestartLevel => self.restart_level(),
+                        // T09-192: the options menu's combo weapons row takes effect at once.
+                        MenuCommand::SettingsChanged(_) => {
+                            let combo = combo_option(self.combo_weapons, &self.state.settings);
+                            if let Some(Phase::Playing(playing)) = &mut self.phase
+                                && let Some(weapons) = playing.weapons.as_mut()
+                            {
+                                weapons.set_combo_weapons(combo);
+                            }
+                        }
                         _ => {}
                     }
                     self.run_effects(effects);
@@ -828,7 +843,8 @@ impl App {
         };
         playing.session.continue_after_game_over();
         drop_what_was_restored(playing);
-        reboot_player(playing, self.levels.vfs(), self.combo_weapons);
+        let combo = combo_option(self.combo_weapons, &self.state.settings);
+        reboot_player(playing, self.levels.vfs(), combo);
         if self.is_playing() {
             self.capture_cursor(true);
         }
@@ -1141,7 +1157,8 @@ impl App {
                 }
                 // T10-003: the hits the player took, as the edge of the screen they came from.
                 drop_what_was_restored(playing);
-                reboot_player(playing, self.levels.vfs(), self.combo_weapons);
+                let combo = combo_option(self.combo_weapons, &self.state.settings);
+                reboot_player(playing, self.levels.vfs(), combo);
                 // T09-209: a chapter has begun; a death gives back what is held now.
                 if playing.session.checkpoint_wants_carry() && playing.weapons.is_some() {
                     let carry = carry_from_playing(playing);
@@ -1299,16 +1316,21 @@ impl App {
                                     (playing.left_viewmodel.as_mut(), &mut playing.left_muzzle)
                                 }
                             };
+                            // T09-192: a projectile leaves from this hand's barrel.
+                            let mut barrel = None;
                             if let Some(vm) = vm {
                                 vm.note_fired(time);
                                 // T04-050: what the shot shows at the muzzle.
                                 let view = playing.session.view();
-                                muzzle.fired(&Posed { model: vm, view }, time);
+                                let posed = Posed { model: vm, view };
+                                muzzle.fired(&posed, time);
+                                barrel = posed.barrel_offset(time);
                             }
-                            match playing.session.fire_weapon_shot(
+                            match playing.session.fire_weapon_shot_from(
                                 weapon,
                                 fire_power,
                                 count,
+                                barrel,
                                 false,
                                 vfs,
                                 &mut [],

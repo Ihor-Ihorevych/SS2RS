@@ -26,6 +26,11 @@
 //! first; the second would only ever move a projectile's spawn point by the distance between a
 //! muzzle and the eye, which this module's own placement does not have.
 //!
+//! **A projectile is the exception** (T09-192): a caller that knows where the weapon's barrel is can ask
+//! [`muzzle_placement`] for the start of the launch, so the projectiles of the left hand's weapon leave from the
+//! left and the right hand's from the right; the wall test of `docs/re/projectile-launch.md` section 2.3 is there
+//! (against the static world). Hitscan rays, the saw and the beam still start at the eye.
+//!
 //! ## The fire-power split (`docs/re/projectile-launch.md` section 1's table)
 //!
 //! `WeaponEvent::Fired`'s own `fire_power` is [`crate::weapon_state::WeaponMachine`]'s own charge
@@ -44,7 +49,8 @@
 //!   `Some(min + (max - min) * charge)` for the grenade launcher and the cannon (section 4).
 
 use ss2_core::math::{Quat, Vec3};
-use ss2_physics::query::{ColliderId, SpatialQuery};
+use ss2_physics::ballistics::ray_hit;
+use ss2_physics::query::{ColliderId, QueryFilter, SpatialQuery};
 use ss2_vfs::Vfs;
 
 use crate::beam_gun::{self, BEAM_GUN, BeamTick};
@@ -82,6 +88,37 @@ pub struct Placement {
     /// `bp_bAddShooterVelocity` (the Klodovik gun and the flamer, `docs/re/projectile-launch.md`
     /// section 2.1).
     pub velocity: Vec3,
+}
+
+/// How far in front of a wall a projectile starts when its muzzle is behind the wall.
+const WALL_GIVE: f32 = 0.5;
+
+/// Where a projectile leaves from: the muzzle, `offset` from the eye in the view's own axes (x right, y up, z
+/// towards the viewer, as the first-person model is placed), looking where the eye looks (T09-192; the original's
+/// `GetShootingPlacement`, `docs/re/projectile-launch.md` section 2.2 and its wall test, section 2.3).
+///
+/// When the line from the eye to the muzzle meets the static world, the muzzle is behind a wall (a corner, a
+/// thin barrier): the shot starts half a metre in front of it, towards the eye, and never behind the eye. **A
+/// stand-in:** the original also tells the projectile which entity it "hit immediately"; here the projectile just
+/// flies on from the new start and finds the wall by itself.
+#[must_use]
+pub fn muzzle_placement(eye: Placement, offset: Vec3, world: &dyn SpatialQuery) -> Placement {
+    let length = offset.length();
+    if !offset.is_finite() || length < 1.0e-4 {
+        return eye;
+    }
+    let muzzle = eye.position + eye.orientation * offset;
+    let along = (muzzle - eye.position) / length;
+    let solid = QueryFilter {
+        dynamics: false,
+        ..QueryFilter::default()
+    };
+    let position = match ray_hit(world, eye.position, along, length, &solid) {
+        Some(hit) if hit.distance <= WALL_GIVE => eye.position,
+        Some(hit) => eye.position + along * (hit.distance - WALL_GIVE),
+        None => muzzle,
+    };
+    Placement { position, ..eye }
 }
 
 /// Which of the two ways `weapon_index` fires; `None` for a weapon neither loader covers yet

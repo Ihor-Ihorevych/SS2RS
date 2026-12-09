@@ -602,6 +602,26 @@ const LEVEL_END_FADE: Duration = Duration::from_millis(100);
 /// How long a level waits at its start for its sounds to load, at most (they are small: normally a few milliseconds).
 const LEVEL_LOAD_WAIT: Duration = Duration::from_secs(5);
 
+/// The loops of the weapon in the left hand: the saw's, the minigun's, the beam's and the charge's sources, one set
+/// for that hand ([`LevelAudio`] has the right hand's).
+#[derive(Default)]
+struct LeftHandAudio {
+    saw: SawAudio,
+    minigun: MinigunAudio,
+    beam: BeamAudio,
+    charge: ChargeAudio,
+}
+
+impl LeftHandAudio {
+    /// An event of the left hand's machine, as an event of any hand's (`InventoryEvent::Weapon`).
+    fn observe(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, event: &InventoryEvent) {
+        self.saw.observe(audio, vfs, event);
+        self.minigun.observe(audio, vfs, event);
+        self.beam.observe(audio, vfs, event);
+        self.charge.observe(audio, vfs, event);
+    }
+}
+
 /// A level's sound state, kept with the level being played ([`AppAudio::begin_level`]).
 pub(crate) struct LevelAudio {
     level: LevelSounds,
@@ -612,6 +632,9 @@ pub(crate) struct LevelAudio {
     beam: BeamAudio,
     /// A weapon being charged (T09-187).
     charge: ChargeAudio,
+    /// The same four for the weapon in the left hand, each with sources of its own (T09-192): the saw, the beam
+    /// and a charge held in each hand are heard at once. Only a combo weapon is ever one of them.
+    left: LeftHandAudio,
     /// What the touched surfaces sound like.
     contacts: ContactAudio,
     /// The sounds the enemies' behaviours make (T09-079, `crate::enemy_sound`).
@@ -832,6 +855,7 @@ impl AppAudio {
             minigun,
             beam,
             charge,
+            left: LeftHandAudio::default(),
             contacts,
             enemies,
             fight,
@@ -984,6 +1008,12 @@ impl AppAudio {
             sounds.minigun.observe(audio, vfs, event);
             sounds.beam.observe(audio, vfs, event);
             sounds.charge.observe(audio, vfs, event);
+            // The left hand's machine speaks of its weapon as the right's does; its sources are its own.
+            if let InventoryEvent::Left { weapon, event } = *event {
+                sounds
+                    .left
+                    .observe(audio, vfs, &InventoryEvent::Weapon { weapon, event });
+            }
         }
     }
 

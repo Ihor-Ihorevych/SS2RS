@@ -56,7 +56,7 @@ impl PlatformClass {
     }
 }
 
-const OVERRIDE_KEYS: [&str; 7] = [
+const OVERRIDE_KEYS: [&str; 8] = [
     "vsync",
     "fullscreen",
     "master_volume",
@@ -64,6 +64,7 @@ const OVERRIDE_KEYS: [&str; 7] = [
     "sfx_volume",
     "sky_fog",
     "difficulty",
+    "combo_weapons",
 ];
 
 /// The five stable, lower-case difficulty names [`Settings::difficulty`] accepts (`ss2_game::difficulty::Difficulty::name`,
@@ -96,6 +97,9 @@ pub struct Settings {
     /// [`DEFAULT_DIFFICULTY`] on load/clamp, never rejected at parse time (the same "never fails" rule as the rest of
     /// this type).
     pub difficulty: String,
+    /// The session option that lets a different weapon be held in each hand (`sgp_bUseComboWeapons`, T09-192; the
+    /// `--combo-weapons` command line option turns it on for one run). Off by default, as in the original.
+    pub combo_weapons: bool,
 }
 
 /// Free-function form of [`Settings::default_path`].
@@ -113,6 +117,7 @@ impl Default for Settings {
             sfx_volume: 0.8,
             sky_fog: false,
             difficulty: DEFAULT_DIFFICULTY.to_owned(),
+            combo_weapons: false,
         }
     }
 }
@@ -167,6 +172,7 @@ impl Settings {
             "music_volume" => next.music_volume = parse_volume()?,
             "sfx_volume" => next.sfx_volume = parse_volume()?,
             "sky_fog" => next.sky_fog = parse_bool()?,
+            "combo_weapons" => next.combo_weapons = parse_bool()?,
             "difficulty" => {
                 let lower = value.to_ascii_lowercase();
                 if !DIFFICULTY_NAMES.contains(&lower.as_str()) {
