@@ -123,6 +123,7 @@ fn walk(
         physics: world,
         nav,
         gravity: DEFAULT_GRAVITY,
+        platforms: false,
     };
     let mut ground = Ground::default();
     let mut at = start;
@@ -478,6 +479,7 @@ fn a_puppet_slides_along_a_wall_it_walks_into_at_an_angle() {
         physics: &world,
         nav: None,
         gravity: DEFAULT_GRAVITY,
+        platforms: false,
     };
     let mut ground = Ground::default();
     let mut at = Vec3::new(0.0, 0.0, 0.0);
@@ -668,6 +670,7 @@ fn a_puppet_moved_by_somebody_else_looks_for_its_floor_again() {
         physics: &world,
         nav: None,
         gravity: DEFAULT_GRAVITY,
+        platforms: false,
     };
     let mut ground = Ground::default();
     let at = ground.resolve(
@@ -888,6 +891,7 @@ fn a_standing_puppet_costs_no_floor_query() {
         physics: &counting,
         nav: None,
         gravity: DEFAULT_GRAVITY,
+        platforms: false,
     };
     let mut ground = Ground::default();
     let mut at = Vec3::ZERO;

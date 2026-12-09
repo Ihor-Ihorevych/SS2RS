@@ -216,7 +216,8 @@ pub use macro_anim::{
     MacroAnimation, UNRESOLVED_ANIM_SECONDS,
 };
 pub use macro_glue::MAX_EVENT_ROUNDS;
-pub use mover_parts::mover_child_serials;
+pub(crate) use mover_parts::mover_part_of_collider;
+pub use mover_parts::{Riding, mover_child_serials};
 pub use patrol_glue::PatrolCensus;
 pub use spawners::{
     EffectEvent, HOP_SECONDS, SLOT_RETRY_SECONDS, SpawnEffect, SpawnFeatureCounts, SpawnerInfo,
@@ -653,6 +654,9 @@ pub struct PuppetRuntime {
     pub patrol: crate::patrol::PatrolState,
     /// How it stands on the level's floor (T09-125, [`crate::ground`]).
     pub ground: crate::ground::Ground,
+    /// The mover's part it stands on and where that part was a tick ago (T07-061): the part's
+    /// motion since then carries it.
+    riding: Option<Riding>,
     /// Its hull, the capsule that keeps it out of walls, props, doors and other puppets (T09-130,
     /// [`crate::hull`]): read from its model's default mechanism by
     /// [`GameplayWorld::resolve_enemy_attacks`], [`crate::hull::Hull::STAND_IN`] until then.
@@ -1488,6 +1492,8 @@ pub struct ItemRuntime {
     /// [`GameplayWorld::resolve_item_hulls`] has read it).
     pub hull: Hull,
     effect: ItemEffect,
+    /// The mover's part it rests on and where that part was when it was last put there (T07-061).
+    riding: Option<Riding>,
 }
 
 /// The classes this module registers, by family (`docs/re/wld-entities.md`'s own families).
@@ -2628,6 +2634,7 @@ impl GameplayWorld {
             nav: Navigator::default(),
             patrol: crate::patrol::PatrolState::new(id.to_u64()),
             ground: crate::ground::Ground::default(),
+            riding: None,
             hull: crate::hull::Hull::STAND_IN,
             steer: crate::steer::Steering::for_key(id.to_u64()),
             steer_switches: crate::steer::Switches::default(),
@@ -2737,6 +2744,7 @@ impl GameplayWorld {
             no_gravity,
             hull,
             effect,
+            riding: None,
         })
     }
 
@@ -4555,6 +4563,8 @@ impl GameplayWorld {
         }
         self.ai_time += dt;
         let now = self.ai_time;
+        // T07-061: a mover's part carries whoever stands on it, before they move on their own.
+        self.carry_puppet_riders();
         self.step_vigour(dt);
         // T09-079: the world-info entity counts the puppets that have a foe once per second
         // (`UpdateHostilityGraph`; players never count, a puppet without a behaviour has no foe
@@ -4597,6 +4607,7 @@ impl GameplayWorld {
             physics,
             nav,
             gravity: self.gravity,
+            platforms: self.has_mover_parts(),
         };
         // T09-130: the puppets that keep each other out, and the players ([`crate::hull::Crowd`]).
         let mut crowd = crate::hull::Crowd::new();
@@ -5711,6 +5722,8 @@ impl GameplayWorld {
                 0.0,
             );
         }
+        // T07-061: what each puppet stands on now, for the next tick's carry.
+        self.note_puppet_riders();
         events
     }
 }
