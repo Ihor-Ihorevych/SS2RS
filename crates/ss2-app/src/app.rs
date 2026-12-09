@@ -1656,12 +1656,14 @@ impl App {
                     &playing.puppet_cache,
                     playing.animation_time as f32,
                 );
-                // T09-213: the tools in their hands (the neanderthals' clubs and shields).
+                // T09-214: the tools in their hands (the neanderthals' clubs and shields, what a
+                // script gave a Simba to throw).
+                let gameplay = playing.session.gameplay();
                 held.extend(puppet_render::tool_batches(
                     &playing.puppet_draws,
                     &playing.puppet_cache,
                     playing.animation_time as f32,
-                    |_| Vec::new(),
+                    |id| gameplay.drawn_tools(id),
                 ));
                 // T04-056: the projectiles' bodies, their solid parts with the world too.
                 let mut bodies = match (self.renderer.as_mut(), self.levels.vfs()) {

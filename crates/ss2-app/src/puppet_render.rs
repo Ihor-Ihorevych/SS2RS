@@ -73,7 +73,7 @@
 //! caller sends them with the world. A hidden slot (most of them: muzzle flashes and the like,
 //! shown later by game code) or an empty one is not drawn.
 //!
-//! **Character tools in hand** (T09-213, `docs/re/puppet-tools.md` section 4 and
+//! **Character tools in hand** (T09-214, `docs/re/puppet-tools.md` section 4 and
 //! `mounted-tools.md`): a puppet's parameter file may mount tools (`pp_amtMountedTools`: the
 //! neanderthals' club and shield), and a level script may put one in its hand (`macDrawTool`: the
 //! Simbas' shells, health and double shotgun, [`ss2_game::entities::GameplayWorld::drawn_tools`]).
@@ -491,9 +491,9 @@ fn load_tool(renderer: &mut Renderer, vfs: &dyn Vfs, ctl_path: &str) -> Option<T
 #[derive(Default)]
 pub(crate) struct PuppetModelCache {
     models: BTreeMap<String, Option<PuppetModel>>,
-    /// T09-213: the tools each parameter file mounts, by `.ep` path.
+    /// T09-214: the tools each parameter file mounts, by `.ep` path.
     mounted: BTreeMap<String, Vec<String>>,
-    /// T09-213: each character tool read, by its `.ctl` path in lower case.
+    /// T09-214: each character tool read, by its `.ctl` path in lower case.
     tools: BTreeMap<String, Option<ToolLook>>,
     /// T09-162: rides whose model has no skeleton (the rolling ball), by `.ep` path.
     statics: BTreeMap<String, Vec<HeldPart>>,
@@ -720,6 +720,8 @@ pub(crate) fn rebuild(
     let mut slots = BTreeMap::new();
     let mut statics = BTreeMap::new();
     let mut report = PuppetModelReport::default();
+    // T09-214: the tools the level's scripts may put in a hand.
+    cache.load_tools(renderer, vfs, world.script_tool_paths());
     for puppet in world.alive_puppets() {
         report.total += 1;
         let Some(ep_path) = &puppet.params_path else {
@@ -1682,7 +1684,7 @@ mod tests {
         assert!(attachment_batches(&PuppetDraws::default(), &cache, 0.5).is_empty());
     }
 
-    /// Data-gated, headless (T09-213): the Neanderthal mounts its shield and club, which fill the
+    /// Data-gated, headless (T09-214): the Neanderthal mounts its shield and club, which fill the
     /// hidden `Shield` and `Bat` slots of its model; a living one is drawn holding both, a dead one
     /// holds nothing, and a tool a script drew is added.
     #[test]
