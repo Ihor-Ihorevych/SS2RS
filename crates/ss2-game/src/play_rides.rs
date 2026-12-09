@@ -33,7 +33,9 @@ use crate::enemy_bullets::{self, DrawnPairs, RayContext, RayEnd};
 use crate::entities::{BarrierMover, USAGE_DISTANCE, player_entity_id};
 use crate::hitscan::ScatterRng;
 use crate::projectile::{DamageHit, ProjectileSpawn, TargetId};
-use crate::rides::{Mobility, RideAnim, RideKind, RiderPose, SEAT_NO_EXIT, SEAT_PLAYER_DAMAGED};
+use crate::rides::{
+    GunClock, Mobility, RideAnim, RideKind, RiderPose, SEAT_NO_EXIT, SEAT_PLAYER_DAMAGED,
+};
 
 /// How high above its seat a sitting player looks from.
 const SITTING_EYE: f32 = 0.7;
@@ -50,8 +52,8 @@ pub(super) struct RideDrive {
     yaw: f32,
     /// How fast a turret's gun turns, radians per second.
     spin: f32,
-    cooldown: f32,
-    shots: usize,
+    /// The fire button on the ride's gun.
+    gun: GunClock,
     /// The entering or exiting sequence being played.
     sequence: Option<Sequence>,
     /// Seconds since he sat down.
@@ -237,8 +239,7 @@ impl PlaySession {
             body: Walker::new(position),
             yaw,
             spin: 0.0,
-            cooldown: 0.0,
-            shots: 0,
+            gun: GunClock::default(),
             sequence: None,
             seated_for: 0.0,
         });
@@ -371,24 +372,26 @@ impl PlaySession {
             },
             dt,
         );
-        drive.cooldown = (drive.cooldown - dt).max(-dt);
-        if input.fire
-            && !busy
-            && drive.cooldown <= 0.0
-            && let Some(gun) = &profile.gun
-        {
-            drive.cooldown += gun.period;
-            let i = drive.shots % gun.blasts.len();
-            drive.shots += 1;
-            let ride = drive.ride;
-            self.drive = Some(drive);
-            // The ride's own shooting clip, with its flash and its sound.
-            if !gun.animation.is_empty() {
-                self.gameplay
-                    .play_ride_clip(ride, &gun.animation, gun.period);
+        if let Some(gun) = &profile.gun {
+            let (started, due) = drive.gun.step(gun, input.fire && !busy, dt);
+            if started.is_some() || !due.is_empty() {
+                let ride = drive.ride;
+                self.drive = Some(drive);
+                // The ride's own shooting clip, with its flash and its sound, once a shot.
+                if let Some(pass) = started.and_then(|shot| gun.pass(shot))
+                    && !pass.animation.is_empty()
+                {
+                    self.gameplay
+                        .play_ride_clip(ride, &pass.animation, pass.period);
+                }
+                for shot in due {
+                    self.fire_ride_blast(&gun.blasts[shot.blast], shot.barrel);
+                }
+                let Some(back) = self.drive.take() else {
+                    return;
+                };
+                drive = back;
             }
-            self.fire_ride_blast(&gun.blasts[i], gun.barrels[i]);
-            return;
         }
         let fallen = drive.body.position.y < self.floor_limit || !drive.body.position.is_finite();
         self.drive = Some(drive);
@@ -669,8 +672,9 @@ impl PlaySession {
         else {
             return camera;
         };
+        // The camera hangs over the ride's eyes, not its feet (`GetViewOrigin`).
         let (target, wanted) = profile.camera.place(
-            puppet.position,
+            puppet.eye_point(self.ai_profile.eye_height),
             profile.camera_origin,
             camera.forward(),
             self.camera.pitch(),

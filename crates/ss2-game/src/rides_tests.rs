@@ -1,4 +1,5 @@
 use super::*;
+use crate::enemy_attacks::ShootBlast;
 
 #[test]
 fn a_seat_scores_by_nearness_and_aim_within_a_narrowing_cone() {
@@ -86,6 +87,78 @@ fn the_dinosaurs_walk_and_the_turret_shoots_as_their_files_say() {
     assert_eq!(turret.seats[0].sitting, "Turret_Seat");
     assert_eq!(turret.camera, RideCamera::named("TurretsCamera"));
     let gun = turret.gun.unwrap();
-    assert_eq!((gun.blasts.len(), gun.animation.as_str()), (2, "Fire"));
+    assert_eq!((gun.blasts.len(), gun.passes.len()), (2, 1));
+    assert_eq!(gun.passes[0].animation, "Fire");
     assert!(gun.blasts.iter().all(|b| b.bullets.is_some()));
+    // T09-230: its 0.37 s `Fire` clip, scaled to the 0.2 s period, fires both barrels each pass
+    // (`Blast01` at the start, `Blast02` at 0.167 s of the clip): ten bullets a second.
+    let pass = &gun.passes[0];
+    assert!((pass.period - 0.2).abs() < 1e-6);
+    let events: Vec<(usize, f32)> = pass.events.iter().map(|e| (e.blast, e.at)).collect();
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!((events[0].0, events[1].0), (0, 1));
+    assert!(events[0].1.abs() < 1e-6 && (events[1].1 - 0.0909).abs() < 1e-3);
+    // The ride icons of the vehicle element.
+    assert!(turret.icon.is_some_and(|p| {
+        p.to_ascii_lowercase()
+            .ends_with("hud/turret_machinegun.tex")
+    }));
+    assert!(
+        dino.icon
+            .is_some_and(|p| p.to_ascii_lowercase().ends_with("hud/vehicles_raptor.tex"))
+    );
+}
+
+fn turret_gun(events: Vec<RideShot>) -> RideGun {
+    RideGun {
+        blasts: vec![
+            ShootBlast::new("Blast01", None, None),
+            ShootBlast::new("Blast02", None, None),
+        ],
+        barrels: vec![Vec3::X, Vec3::NEG_X],
+        passes: vec![GunPass {
+            animation: "Fire".into(),
+            period: 0.2,
+            events,
+        }],
+    }
+}
+
+/// T09-230: held down, the fire button starts a shot each period and each shot fires every
+/// blast its clip names, at its time: the turret's two barrels, ten bullets a second.
+#[test]
+fn a_held_fire_button_fires_every_blast_of_each_pass() {
+    let shot = |at, blast: usize| RideShot {
+        at,
+        blast,
+        barrel: Vec3::Y * blast as f32,
+    };
+    let gun = turret_gun(vec![shot(0.0, 0), shot(0.0909, 1)]);
+    let mut clock = GunClock::default();
+    let dt = 1.0 / 60.0;
+    let (mut started, mut fired) = (0, Vec::new());
+    for _ in 0..60 {
+        let (start, due) = clock.step(&gun, true, dt);
+        started += usize::from(start.is_some());
+        fired.extend(due.iter().map(|d| d.blast));
+    }
+    assert_eq!(started, 5);
+    assert_eq!(fired, [0, 1, 0, 1, 0, 1, 0, 1, 0, 1]);
+    // Let go: the shot under way plays out, no new one starts.
+    let mut clock = GunClock::default();
+    assert_eq!(clock.step(&gun, true, dt).1.len(), 1);
+    let rest: usize = (0..30).map(|_| clock.step(&gun, false, dt).1.len()).sum();
+    assert_eq!(rest, 1);
+}
+
+/// Without the clip's events a shot fires one blast at its start, the blasts in turn.
+#[test]
+fn a_gun_without_clip_events_fires_its_blasts_in_turn() {
+    let gun = turret_gun(Vec::new());
+    let mut clock = GunClock::default();
+    let fired: Vec<usize> = (0..36)
+        .flat_map(|_| clock.step(&gun, true, 1.0 / 60.0).1)
+        .map(|d| d.blast)
+        .collect();
+    assert_eq!(fired, [0, 1, 0]);
 }

@@ -41,7 +41,7 @@ use ss2_render::{Renderer, WorldBatch};
 use ss2_render_api::quality::{DynamicResolution, DynamicResolutionConfig, QualitySettings};
 use ss2_render_api::{DebugCategory, DebugColor, DebugDraw, Projection};
 use ss2_ui::data_wizard::WizardInput;
-use ss2_ui::hud::{AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState};
+use ss2_ui::hud::{AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState, VehicleShown};
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
 use ss2_ui::{Canvas, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
 use ss2_world::collision::build_static;
@@ -270,25 +270,25 @@ fn hud_state_of(
         let selection = weapons.selection(&mut playing.weapon_cache, vfs?)?;
         Some(hud_view::weapon_list(&selection, vertical_weapons_list))
     })();
-    // T09-169: in a ride the health shown is the ride's, and no armour (the original's vehicle
-    // element takes the health element's place).
-    let ride_health = playing
-        .session
-        .riding()
-        .and_then(|ride| playing.session.gameplay().puppet(ride))
-        .filter(|p| p.max_health > 0.0)
-        .map(|p| (p.health, p.max_health));
-    let (health, max_health) =
-        ride_health.unwrap_or((playing.session.health(), ss2_game::player::MAX_HEALTH));
+    // T09-230: in a ride the vehicle element shows the ride's health with its picture, in place
+    // of the player's health and armour (`CVehicleSimpleHudElement`).
+    let vehicle = playing.session.riding().and_then(|ride| {
+        let gameplay = playing.session.gameplay();
+        let puppet = gameplay.puppet(ride)?;
+        let icon = gameplay
+            .ride_profile(ride)
+            .and_then(|profile| profile.icon.clone());
+        Some(VehicleShown {
+            health: puppet.health,
+            max_health: puppet.max_health,
+            icon: crate::hud_assets::vehicle_icon(icon.as_deref()),
+        })
+    });
     HudState {
         visible: !cutscene,
-        health,
-        max_health,
-        armor: if ride_health.is_some() {
-            0.0
-        } else {
-            playing.session.armor()
-        },
+        health: playing.session.health(),
+        max_health: ss2_game::player::MAX_HEALTH,
+        armor: playing.session.armor(),
         max_armor: ss2_game::player::MAX_ARMOR,
         // T10-043: while diving, once half the breath is used.
         air: playing.session.air_bar(),
@@ -310,6 +310,7 @@ fn hud_state_of(
             }),
         }),
         weapons: weapon_list,
+        vehicle,
     }
 }
 

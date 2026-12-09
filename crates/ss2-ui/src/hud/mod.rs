@@ -1,6 +1,7 @@
 //! The in-game HUD (roadmap T10-003): health, armour, the air left while diving, the ammunition of the weapon in hand, the hand grenades,
 //! lives and score, the crosshair, the damage edges, the weapon list ([`weapons`]), the lines scripts make people say and the
-//! "picked up" line.
+//! "picked up" line; while the player rides, the vehicle element (the ride's picture and health, T09-230) in place of
+//! his health and armour.
 //!
 //! **Where the layout comes from.** `docs/re/hud-classes.md`, `hud-classes-params.md` and `hud-classes-simple.md`
 //! describe the original's HUD: 44 elements, each with a position on a 640 x 480 canvas, an icon, a number and up
@@ -71,6 +72,9 @@ struct BarCfg {
     phase1: [f32; 4],
     /// `hbc_grPhase2`: the colour of the second bar (the upper half).
     phase2: [f32; 4],
+    /// `hbc_bFlipH`: the bar is mirrored, its fill growing from its right end leftwards and its
+    /// rounded ends on the left (**chosen**: mirrored about the bar's own length).
+    flip: bool,
 }
 
 /// One simple element (`SSimpleHudElementParams` and its records).
@@ -104,6 +108,7 @@ const HEALTH: SimpleCfg = SimpleCfg {
         holder: argb(0xFFFF_0000),
         phase1: argb(0xAFFF_0000),
         phase2: argb(0xEFFF_FFFF),
+        flip: false,
     }),
 };
 
@@ -119,6 +124,26 @@ const ARMOR: SimpleCfg = SimpleCfg {
         holder: argb(0xFFDF_DFDF),
         phase1: argb(0xC300_FF22),
         phase2: argb(0xFFFF_FFFF),
+        flip: false,
+    }),
+};
+
+/// `SVehicleSimpleHudElementParams` (T09-230): while the player rides, the ride's health in place of his
+/// health and armour (`CVehicleSimpleHudElement`, `docs/re/hud-classes-simple.md`): the mirror of the health
+/// element in the right bottom corner, the ride's own picture at the right, one bar of the ride's health of its
+/// maximum growing leftwards from it and the number right aligned over the bar's right end.
+const VEHICLE: SimpleCfg = SimpleCfg {
+    pos: (420.0, 430.0),
+    text: (155.0, 2.307, 4.0),
+    icon: (150.5, 0.0, 0.185),
+    bar: Some(BarCfg {
+        rel: (39.982, 9.87),
+        length: 120.0,
+        tile: 10.0,
+        holder: argb(0xFFDF_DFDF),
+        phase1: argb(0xAF00_FF00),
+        phase2: argb(0xFFFF_FFFF),
+        flip: true,
     }),
 };
 
@@ -134,6 +159,7 @@ const AIR: SimpleCfg = SimpleCfg {
         holder: argb(0xFF82_A0C5),
         phase1: argb(0xFF20_FF00),
         phase2: argb(0xFFFF_FFFF),
+        flip: false,
     }),
 };
 
@@ -190,7 +216,7 @@ const POINTS_POS: (f32, f32) = (320.0, 32.0);
 
 /// The positions this module draws its elements at, by the data class of the entry in `Databases/HudParams.rsc`
 /// (so a test with the install can compare them with the file).
-pub fn element_positions() -> [(&'static str, (f32, f32)); 10] {
+pub fn element_positions() -> [(&'static str, (f32, f32)); 11] {
     [
         ("SHorizontalWeaponsListHudElementParams", weapons::POSITION),
         ("SWeaponsListHudElementParams", weapons::VERTICAL_POSITION),
@@ -200,6 +226,7 @@ pub fn element_positions() -> [(&'static str, (f32, f32)); 10] {
         ("SLivesSimpleHudElementParams", LIVES.pos),
         ("SPointsSimpleHudElementParams", POINTS_POS),
         ("SBombsSimpleHudElementParams", BOMBS.pos),
+        ("SVehicleSimpleHudElementParams", VEHICLE.pos),
         ("SRightAmmoHudElementParams", AMMO_POS),
         ("SLeftAmmoHudElementParams", LEFT_AMMO_POS),
     ]
@@ -212,6 +239,17 @@ pub struct AmmoShown {
     pub icon: AmmoIcon,
     /// The quantity; `None` draws the icon alone (an unlimited weapon, `GetAmmoQuantityForWeapon` of -1).
     pub count: Option<u32>,
+}
+
+/// The ride the player sits in, as the vehicle element shows it (T09-230).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VehicleShown {
+    /// The ride's health.
+    pub health: f32,
+    /// Its maximum (the bar is full there).
+    pub max_health: f32,
+    /// Its picture: number `n` of the app's vehicle pictures ([`HudImage::Vehicle`]).
+    pub icon: u8,
 }
 
 /// The crosshair as the player chose it (`en_ptxCrosshairTexture`, `en_fCrosshairSize`, `en_colCrosshairColor`).
@@ -257,6 +295,8 @@ pub struct HudState {
     pub crosshair: Option<CrosshairShown>,
     /// The weapon list, while it is up.
     pub weapons: Option<WeaponListShown>,
+    /// The ride the player sits in (T09-230): its element replaces the health and armour.
+    pub vehicle: Option<VehicleShown>,
 }
 
 impl Default for HudState {
@@ -275,6 +315,7 @@ impl Default for HudState {
             score: None,
             crosshair: None,
             weapons: None,
+            vehicle: None,
         }
     }
 }
@@ -290,7 +331,7 @@ pub struct HudResources<'a> {
 }
 
 /// The number of values whose change shakes their text.
-const SHAKING: usize = 6;
+const SHAKING: usize = 7;
 /// Indexes into the shake table.
 const S_HEALTH: usize = 0;
 const S_ARMOR: usize = 1;
@@ -298,6 +339,7 @@ const S_AMMO: usize = 2;
 const S_LIVES: usize = 3;
 const S_SCORE: usize = 4;
 const S_BOMBS: usize = 5;
+const S_VEHICLE: usize = 6;
 
 /// The HUD's own state: the shakes of changing numbers, the damage flashes and the message lines.
 #[derive(Clone, Debug, PartialEq)]
@@ -353,6 +395,9 @@ impl Hud {
             state.lives.map(i64::from),
             state.score,
             state.grenades.map(i64::from),
+            state
+                .vehicle
+                .map(|v| vital_text_value(v.health, v.max_health)),
         ];
         for ((last, since), now) in self.last.iter_mut().zip(&mut self.since).zip(now) {
             *since = (*since + dt).min(SHAKE_END);
@@ -410,7 +455,29 @@ impl Hud {
                 Some(i64::from(lives)),
             );
         }
-        if state.armor > 0.0 {
+        if let Some(v) = state.vehicle {
+            // One bar of the ride's health of its maximum; the number right aligned, so drawn here.
+            let max = v.max_health.max(1.0);
+            let image = Some(HudImage::Vehicle(v.icon));
+            let bare = SimpleCfg {
+                bar: None,
+                ..VEHICLE
+            };
+            self.simple(&m, res, out, &bare, S_VEHICLE, image, 0.0, 0.0, None);
+            if let Some(bar) = &VEHICLE.bar {
+                let fill = (v.health / max).clamp(0.0, 1.0);
+                self.bar(&m, res, out, VEHICLE.pos, bar, fill, 0.0);
+            }
+            let (sx, sy) = self.shake(S_VEHICLE, VEHICLE.text.2);
+            let at = m.point(
+                VEHICLE.pos.0 + VEHICLE.text.0 + sx,
+                VEHICLE.pos.1 + VEHICLE.text.1 + sy,
+            );
+            let n = vital_text_value(v.health, v.max_health);
+            number_text(&m, res, out, n, at, HAlign::Right, NUMBER_SCALE, WHITE);
+        }
+        // The health and armour elements hide while the player rides (`CHealthSimpleHudElement`).
+        if state.armor > 0.0 && state.vehicle.is_none() {
             let value = vital_text_value(state.armor, state.max_armor);
             self.simple(
                 &m,
@@ -424,18 +491,20 @@ impl Hud {
                 Some(value),
             );
         }
-        let value = vital_text_value(state.health, state.max_health);
-        self.simple(
-            &m,
-            res,
-            out,
-            &HEALTH,
-            S_HEALTH,
-            Some(HudImage::Health),
-            state.health,
-            state.max_health,
-            Some(value),
-        );
+        if state.vehicle.is_none() {
+            let value = vital_text_value(state.health, state.max_health);
+            self.simple(
+                &m,
+                res,
+                out,
+                &HEALTH,
+                S_HEALTH,
+                Some(HudImage::Health),
+                state.health,
+                state.max_health,
+                Some(value),
+            );
+        }
         if let Some(air) = state.air {
             self.air(&m, res, out, air.clamp(0.0, 1.0));
         }
@@ -538,11 +607,19 @@ impl Hud {
         // placing each tile at a canvas position stretched the bar on a wide window, cut gaps between the holder's
         // tiles and left the holder sticking out past the fill).
         let start = m.point(pos.0 + cfg.rel.0, pos.1 + cfg.rel.1);
+        // A flipped bar: `at` counts from its right end leftwards, and the pictures are mirrored.
         let along = |at: f32, w: f32| Rect {
-            x: start.x + m.len(at),
+            x: start.x + m.len(if cfg.flip { cfg.length - at - w } else { at }),
             y: start.y,
             w: m.len(w),
             h: m.len(BAR_HEIGHT),
+        };
+        let uv = |[u0, v0, u1, v1]: [f32; 4]| {
+            if cfg.flip {
+                [u1, v0, u0, v1]
+            } else {
+                [u0, v0, u1, v1]
+            }
         };
         // The holder: the outline strip over the whole length, with its rounded end.
         // The holder's strip is a 4-texel gradient meant to repeat: one copy every `tile` canvas units
@@ -553,14 +630,16 @@ impl Hud {
             out.image_uv(
                 HudImage::BarTile,
                 along(at, run),
-                [0.0, 0.0, run / cfg.tile, 1.0],
+                uv([0.0, 0.0, run / cfg.tile, 1.0]),
                 Color(cfg.holder),
             );
             at += cfg.tile;
         }
-        out.image(
+        let whole = uv([0.0, 0.0, 1.0, 1.0]);
+        out.image_uv(
             HudImage::BarCorner,
             along(cfg.length, BAR_CAP),
+            whole,
             Color(cfg.holder),
         );
         for (fraction, color) in [(first, cfg.phase1), (second, cfg.phase2)] {
@@ -568,8 +647,13 @@ impl Hud {
                 continue;
             }
             let len = cfg.length * fraction;
-            out.image(HudImage::BarFillTile, along(0.0, len), Color(color));
-            out.image(HudImage::BarFillCorner, along(len, BAR_CAP), Color(color));
+            out.image_uv(HudImage::BarFillTile, along(0.0, len), whole, Color(color));
+            out.image_uv(
+                HudImage::BarFillCorner,
+                along(len, BAR_CAP),
+                whole,
+                Color(color),
+            );
         }
     }
 

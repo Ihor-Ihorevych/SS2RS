@@ -137,6 +137,35 @@ fn load_font(
     Ok((bitmap, handle, size))
 }
 
+/// The vehicle element's pictures (T09-230), [`HudImage::Vehicle`] by position: the element's own (`vehicles_ATV`,
+/// shown for a ride without a picture of its own) and the rides' `mpp_ptxRideIcon` pictures.
+pub(crate) const VEHICLE_FILES: [&str; 11] = [
+    "vehicles_atv",
+    "vehicles_raptor",
+    "vehicles_hoverfighter",
+    "vehicles_rollerball",
+    "vehicles_hoversaucer",
+    "vehicles_helicopter",
+    "vehicles_airfighter",
+    "turret_machinegun",
+    "turret_piratecannon",
+    "turret_plasmacannon",
+    "turret_crossbow",
+];
+
+/// The [`HudImage::Vehicle`] number of a ride's picture (`mpp_ptxRideIcon`, a texture path): its place in
+/// [`VEHICLE_FILES`], and 0 (the element's own picture) for none or another file.
+pub(crate) fn vehicle_icon(path: Option<&str>) -> u8 {
+    let Some(stem) = path.and_then(|p| p.rsplit(['/', '\\']).next()) else {
+        return 0;
+    };
+    let stem = stem.rsplit_once('.').map_or(stem, |(s, _)| s);
+    (0u8..)
+        .zip(VEHICLE_FILES)
+        .find(|(_, f)| f.eq_ignore_ascii_case(stem))
+        .map_or(0, |(i, _)| i)
+}
+
 /// The HUD's loaded pictures and fonts.
 pub(crate) struct HudAssets {
     images: HashMap<HudImage, (ImageHandle, (u32, u32))>,
@@ -197,6 +226,9 @@ impl HudAssets {
         for (index, name) in (0u8..).zip(WEAPON_FILES) {
             let path = format!("{WEAPONS}/{name}.tex");
             assets.add_texture(renderer, vfs, HudImage::WeaponIcon(index), &path);
+        }
+        for (index, name) in (0u8..).zip(VEHICLE_FILES) {
+            assets.add_texture(renderer, vfs, HudImage::Vehicle(index), &hud(name));
         }
         // The damage band and arrow: the file as it is (left and right edges) and turned a quarter (top and
         // bottom), because the renderer draws no rotated pictures.
@@ -331,5 +363,22 @@ fn crosshair_files(vfs: &dyn Vfs) -> Vec<String> {
             tracing::warn!(error = %e, "PlayerCrosshairs.rsc not read");
             Vec::new()
         }
+    }
+}
+
+#[cfg(test)]
+mod vehicle_icon_tests {
+    use super::vehicle_icon;
+
+    /// T09-230: a ride's `mpp_ptxRideIcon` picks its picture by the file's name, whatever the case; a ride
+    /// without one, or with another file, shows the element's own picture.
+    #[test]
+    fn a_ride_icon_is_found_by_its_file_name() {
+        let raptor = "Content/SeriousSam2/Textures/Interface/Hud/Vehicles_Raptor.tex";
+        assert_eq!(vehicle_icon(Some(raptor)), 1);
+        let turret = "Content/SeriousSam2/Textures/Interface/Hud/Turret_MachineGun.tex";
+        assert_eq!(vehicle_icon(Some(turret)), 7);
+        assert_eq!(vehicle_icon(Some("Textures/Other.tex")), 0);
+        assert_eq!(vehicle_icon(None), 0);
     }
 }
