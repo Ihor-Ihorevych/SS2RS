@@ -83,13 +83,15 @@ pub const STANDARD_ITEM_HULL: Hull = Hull {
     reach: 1.0,
 };
 
-/// **Stand-in.** The radius of the ball a thrown item's body flies as until it first lands,
+/// **Stand-in.** The radius of the ball a thrown item's body flies as until it comes to rest,
 /// metres; its bottom is the pickup hull's. The original's thrown item is a body with the full
 /// pickup ball on it in a rigid-body solver; here, where a contact takes away what runs into the
 /// surface and a friction as large again ([`crate::free_body`]), that ball, made at the hand
 /// of a Simba standing in a guard hut of `1_2`, caught the hut's posts and the lintel over its
 /// door and dropped on the hut's floor. In flight the item is about as large as its model; once
-/// it is down it has its whole pickup ball again. The player's pickup always uses the whole ball.
+/// it lies still it has its whole pickup ball again (T09-234: not at its first touch of a floor,
+/// which on a guard tower's platform is as it leaves the hand, and the whole ball then lodged
+/// under the tower's eaves). The player's pickup always uses the whole ball.
 pub const THROWN_FLIGHT_RADIUS: f32 = 0.25;
 
 /// How many times [`touches_item`] narrows down the point of a long hull nearest to the player
