@@ -16,6 +16,12 @@
 //! ride's gun fires each blast its shooting clip names, at the clip's time ([`RideGun`],
 //! [`GunClock`]); the ride's HUD picture is read ([`RideProfile::icon`]).
 //!
+//! T09-233: the player gets into the ride whose free seat his view points nearest to, without
+//! the view having to meet the ride's body (`TryFindBestRideAndSeat`,
+//! [`crate::entities::GameplayWorld::ride_to_board`]). A gun whose shooting clip loops (the
+//! machine gun turret's `Fire`) starts it once, at its fitted speed, and ends it with its clip for
+//! the end of the shooting ([`GunPass::looping`], [`RideGun::reload`], [`GunClock::ended`]).
+//!
 //! **Stand-ins.** A hovercraft, a rolling ball and a ridden walker (the dinosaurs) move as a
 //! walker with the record's speeds, accelerations and jump speed: no spring suspension, lean or
 //! rolling mass. Only the first way to a seat is used, and a sequence's ride clips are not played
@@ -271,6 +277,9 @@ pub struct RideGun {
     pub barrels: Vec<Vec3>,
     /// The shooting clips, played in turn, one a shot (at least one).
     pub passes: Vec<GunPass>,
+    /// `sp_idReloadAnimation`: the clip the ride plays once when the player stops shooting
+    /// (empty: none). The machine gun turret's `Unprepare` sounds the gun's rattle dying away.
+    pub reload: String,
 }
 
 /// One shot of a ride's gun: a pass of a shooting clip (`SShootAnimation`).
@@ -281,6 +290,13 @@ pub struct GunPass {
     /// Seconds until the next shot (`sa_fShootPeriod`; the clip's speed is scaled to it when
     /// `sa_bScaleAnimationSpeed` is set).
     pub period: f32,
+    /// How fast the clip plays: its own length over the period when scaled, else 1 (T09-233:
+    /// its picture and its sounds go at this speed, not only its blasts).
+    pub speed: f32,
+    /// `sa_bLoopShootAnimation`: the clip is started once, at the first shot, and loops until
+    /// the shooting stops (`docs/re/puppet-attacks.md` section 4, `PlayCGSAnim` and
+    /// `UnprepareCGS`); else it is played once a shot.
+    pub looping: bool,
     /// Its blasts, by time into the shot. Empty when the clip could not be read: then the shot
     /// fires one blast at its start, the blasts in turn (a stand-in).
     pub events: Vec<RideShot>,
@@ -345,6 +361,8 @@ pub struct GunClock {
     shot: Option<(usize, f32)>,
     /// Shots started.
     shots: usize,
+    /// A series of shots is under way: the button was held since the last end of one.
+    series: bool,
 }
 
 impl GunClock {
@@ -363,6 +381,7 @@ impl GunClock {
             self.shot = Some((self.shots, 0.0));
             started = Some(self.shots);
             self.shots += 1;
+            self.series = true;
         }
         let Some((shot, into)) = self.shot else {
             return (started, Vec::new());
@@ -370,6 +389,17 @@ impl GunClock {
         let due = gun.due(shot, into, into + dt);
         self.shot = Some((shot, into + dt));
         (started, due)
+    }
+
+    /// Whether the shooting ended at this step, with the button `fire` let go and the last shot's
+    /// period over (T09-233: the ride's looping shooting clip ends and its clip for the end of the
+    /// shooting plays, `UnprepareCGS`). Once a series.
+    pub fn ended(&mut self, fire: bool) -> bool {
+        let ended = self.series && !fire && self.cooldown <= 0.0;
+        if ended {
+            self.series = false;
+        }
+        ended
     }
 }
 
@@ -533,13 +563,14 @@ fn gun(
                     .map_or(DEFAULT_SHOT_PERIOD, |c| c.seconds)
                     .max(1e-3)
             };
-            let events = clip.map_or_else(Vec::new, |clip| {
-                // The speed that makes one pass of the clip last the period.
-                let speed = if a.scale_speed && a.period > 0.0 && clip.seconds > 0.0 {
+            // The speed that makes one pass of the clip last the period.
+            let speed = match &clip {
+                Some(clip) if a.scale_speed && a.period > 0.0 && clip.seconds > 0.0 => {
                     clip.seconds / a.period
-                } else {
-                    1.0
-                };
+                }
+                _ => 1.0,
+            };
+            let events = clip.map_or_else(Vec::new, |clip| {
                 clip.blasts
                     .iter()
                     .filter(|e| e.kind == BlastKind::Shoot)
@@ -558,6 +589,8 @@ fn gun(
             GunPass {
                 animation: a.id.clone(),
                 period,
+                speed,
+                looping: a.looping,
                 events,
             }
         })
@@ -566,6 +599,8 @@ fn gun(
         passes.push(GunPass {
             animation: String::new(),
             period: DEFAULT_SHOT_PERIOD,
+            speed: 1.0,
+            looping: false,
             events: Vec::new(),
         });
     }
@@ -573,6 +608,7 @@ fn gun(
         blasts: series.blasts,
         barrels,
         passes,
+        reload: series.reload,
     })
 }
 

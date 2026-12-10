@@ -61,10 +61,7 @@ fn a_boarded_ride_says_so_once_and_is_no_longer_in_the_way() {
     let player = player_entity_id(0);
     let physics = QueryWorld::new();
     assert_eq!(world.colliders().len(), 1);
-    assert_eq!(
-        world.ride_to_board(Vec3::Y, Vec3::NEG_Z, 4.0),
-        Some((ride, 0))
-    );
+    assert_eq!(world.ride_to_board(Vec3::Y, Vec3::NEG_Z), Some((ride, 0)));
     assert!(world.board(player, ride, 0));
     assert!(!world.board(player, ride, 0), "already riding");
     world.think_rides(&physics, DT);
@@ -87,7 +84,7 @@ fn a_boarded_ride_says_so_once_and_is_no_longer_in_the_way() {
 fn a_seat_closed_to_players_is_not_offered() {
     let (world, ride) = world_with(SEAT_NO_PLAYER, ride_record(1));
     assert_eq!(world.open_seat(ride), None);
-    assert_eq!(world.ride_to_board(Vec3::Y, Vec3::NEG_Z, 4.0), None);
+    assert_eq!(world.ride_to_board(Vec3::Y, Vec3::NEG_Z), None);
 }
 
 #[test]

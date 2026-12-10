@@ -24,7 +24,8 @@
 //!   the clip's last frame its weight falls from 1 to 0 over the state's fade time (at once when the
 //!   fade is 0), after which the clip no longer counts and the base shows again.
 //! * A clip's time is `now - start + offset` seconds into the clip (loops wrap by the clip's
-//!   duration, the others stop at its last frame).
+//!   duration, the others stop at its last frame), times its speed for a clip that plays faster
+//!   (a ride's gun clip fitted to its shot period, T09-233).
 //!
 //! **What this does not do:** a character's base is one clip here (the intent's) where the engine
 //! layers two (the "all" and the "body" groups) under the macro group, and the base is not
@@ -104,13 +105,15 @@ struct Clip {
     /// The app time at which the clip's own time is `offset`.
     start: f32,
     offset: f32,
+    /// How fast it plays (`MacroAnimation::speed`: a ride's gun clip fits its shot period).
+    speed: f32,
     /// The time of the clip's last key.
     last_key: f32,
 }
 
 impl Clip {
     fn elapsed(&self, now: f32) -> f32 {
-        now - self.start + self.offset
+        (now - self.start) * self.speed + self.offset
     }
 }
 
@@ -195,6 +198,7 @@ impl ScriptQueue {
                 end: l.mode.into(),
                 start,
                 offset: l.offset.max(0.0),
+                speed: pace(l),
                 last_key: last_key_time(&model.animations[anim]),
             });
         }
@@ -251,6 +255,15 @@ impl ScriptQueue {
             );
         }
         model.skeleton.model_transforms(&pose).ok()
+    }
+}
+
+/// How fast a script's clip plays: its own speed when that is a real one, else 1.
+pub(crate) fn pace(clip: &MacroAnimation) -> f32 {
+    if clip.speed.is_finite() && clip.speed > 0.0 {
+        clip.speed
+    } else {
+        1.0
     }
 }
 

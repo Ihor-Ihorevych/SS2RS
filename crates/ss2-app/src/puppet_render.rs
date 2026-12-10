@@ -992,8 +992,9 @@ fn script_clip<'a>(
         .animations
         .iter()
         .find(|a| a.name.eq_ignore_ascii_case(&listed.clip))?;
-    let since = world.macro_clock_seconds()
-        - GameplayWorld::macro_tick_seconds(listed.started_tick)
+    let since = (world.macro_clock_seconds()
+        - GameplayWorld::macro_tick_seconds(listed.started_tick))
+        * crate::script_anim::pace(listed)
         + listed.offset.max(0.0);
     let looped = listed.mode == MacroAnimMode::Loop;
     (looped || since <= animation.duration).then_some((animation, since, looped))

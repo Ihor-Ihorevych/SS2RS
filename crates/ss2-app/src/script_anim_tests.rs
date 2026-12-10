@@ -47,6 +47,7 @@ fn listed(clip: &str, mode: MacroAnimMode, started_tick: u64, offset: f32) -> Ma
         offset,
         seconds: Some(1.5),
         started_tick,
+        speed: 1.0,
     }
 }
 

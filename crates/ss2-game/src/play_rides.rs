@@ -30,7 +30,7 @@ use super::{PLAYER_TARGET, PlayInput, PlaySession};
 use crate::aim;
 use crate::damage::{Damage, Dealer};
 use crate::enemy_bullets::{self, DrawnPairs, RayContext, RayEnd};
-use crate::entities::{BarrierMover, USAGE_DISTANCE, player_entity_id};
+use crate::entities::{BarrierMover, player_entity_id};
 use crate::hitscan::ScatterRng;
 use crate::projectile::{DamageHit, ProjectileSpawn, TargetId};
 use crate::rides::{
@@ -54,6 +54,8 @@ pub(super) struct RideDrive {
     spin: f32,
     /// The fire button on the ride's gun.
     gun: GunClock,
+    /// The gun's looping shooting clip while it plays (T09-233).
+    gun_loop: Option<String>,
     /// The entering or exiting sequence being played.
     sequence: Option<Sequence>,
     /// Seconds since he sat down.
@@ -115,7 +117,8 @@ impl PlaySession {
             .map(|(ride, _)| ride)
     }
 
-    /// The use key as far as rides go: get out of the ride, or into the one looked at. Returns the
+    /// The use key as far as rides go: get out of the ride, or into the one whose free seat the
+    /// view points nearest to ([`crate::entities::GameplayWorld::ride_to_board`]). Returns the
     /// ride, `None` when the key was not about a ride.
     pub(super) fn use_ride(&mut self) -> Option<EntityId> {
         let player = player_entity_id(0);
@@ -135,9 +138,9 @@ impl PlaySession {
             return Some(ride);
         }
         let camera = self.camera();
-        let (ride, seat) =
-            self.gameplay
-                .ride_to_board(camera.position, camera.forward(), USAGE_DISTANCE)?;
+        let (ride, seat) = self
+            .gameplay
+            .ride_to_board(camera.position, camera.forward())?;
         if !self.enter_ride(ride, seat) {
             return None;
         }
@@ -191,16 +194,17 @@ impl PlaySession {
         }
     }
 
-    /// The ride the use key would get the player into now (T09-169: the HUD's prompt): one whose
-    /// body he looks at within reach with a free seat; `None` while he rides or is dead.
+    /// The ride the use key would get the player into now (T09-169: the HUD's prompt): the one
+    /// with the free seat his view points nearest to, when the view rests on nothing else the
+    /// use key works on (T09-233); `None` while he rides or is dead.
     #[must_use]
     pub fn ride_to_enter(&self) -> Option<EntityId> {
-        if self.riding().is_some() || !self.vitals.is_alive() {
+        if self.riding().is_some() || !self.vitals.is_alive() || self.used_in_view().is_some() {
             return None;
         }
         let camera = self.camera();
         self.gameplay
-            .ride_to_board(camera.position, camera.forward(), USAGE_DISTANCE)
+            .ride_to_board(camera.position, camera.forward())
             .map(|(ride, _)| ride)
     }
 
@@ -240,6 +244,7 @@ impl PlaySession {
             yaw,
             spin: 0.0,
             gun: GunClock::default(),
+            gun_loop: None,
             sequence: None,
             seated_for: 0.0,
         });
@@ -256,6 +261,13 @@ impl PlaySession {
     /// Get out of the ride: the player stands at the seat's enter point.
     pub(super) fn dismount(&mut self) {
         let drive = self.drive.take();
+        // A gun left looping stops with the shooting.
+        if let Some(drive) = &drive
+            && let Some(clip) = &drive.gun_loop
+        {
+            self.gameplay
+                .end_ride_shooting(drive.ride, Some(clip.as_str()), "");
+        }
         // A script may have emptied the seat already; every shipped ride has one seat.
         let at = self.gameplay.leave_ride(player_entity_id(0)).or_else(|| {
             let drive = drive.as_ref()?;
@@ -373,17 +385,37 @@ impl PlaySession {
             dt,
         );
         if let Some(gun) = &profile.gun {
-            let (started, due) = drive.gun.step(gun, input.fire && !busy, dt);
-            if started.is_some() || !due.is_empty() {
-                let ride = drive.ride;
-                self.drive = Some(drive);
-                // The ride's own shooting clip, with its flash and its sound, once a shot.
-                if let Some(pass) = started.and_then(|shot| gun.pass(shot))
-                    && !pass.animation.is_empty()
-                {
-                    self.gameplay
-                        .play_ride_clip(ride, &pass.animation, pass.period);
+            let fire = input.fire && !busy;
+            let (started, due) = drive.gun.step(gun, fire, dt);
+            let ended = drive.gun.ended(fire);
+            let ride = drive.ride;
+            // The ride's own shooting clip, with its flash and its sound: a looping one from the
+            // first shot until the shooting ends, else once a shot (T09-233).
+            if let Some(pass) = started.and_then(|shot| gun.pass(shot))
+                && !pass.animation.is_empty()
+                && drive.gun_loop.as_deref() != Some(pass.animation.as_str())
+            {
+                if let Some(old) = drive.gun_loop.take() {
+                    self.gameplay.end_ride_shooting(ride, Some(&old), "");
                 }
+                self.gameplay.play_ride_clip(
+                    ride,
+                    &pass.animation,
+                    pass.period,
+                    pass.speed,
+                    pass.looping,
+                );
+                if pass.looping {
+                    drive.gun_loop = Some(pass.animation.clone());
+                }
+            }
+            if ended {
+                let looping = drive.gun_loop.take();
+                self.gameplay
+                    .end_ride_shooting(ride, looping.as_deref(), &gun.reload);
+            }
+            if !due.is_empty() {
+                self.drive = Some(drive);
                 for shot in due {
                     self.fire_ride_blast(&gun.blasts[shot.blast], shot.barrel);
                 }

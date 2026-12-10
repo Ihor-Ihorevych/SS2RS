@@ -139,3 +139,52 @@ fn a_puppet_s_step_in_water_splashes_by_its_own_stretch() {
         "dry: no ground here"
     );
 }
+
+const TURRET: &str = "Content/SeriousSam2/Databases/Puppets/Turrets/Turret_MachineGun.ep";
+
+/// T09-233, the owner's report: the turret's shooting sounded too slow. Its `Fire` sound is a
+/// 0.1 s loop (one shot), started by the looping `Fire` clip: it goes on, one shot each 0.1 s,
+/// until the clip ends, and the clip at the end of the shooting plays the rattle's tail. Played
+/// once a pass (0.2 s) it gave five shots a second for ten bullets.
+#[test]
+fn a_retail_turret_s_fire_loop_goes_on_until_its_clip_ends() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let mut audio = NullAudio::new();
+    let mut anims = AnimAudio::new(Vec::new());
+    let id = EntityId::new(1, 0);
+    let frame = |anims: &mut AnimAudio, audio: &mut NullAudio, clip: &str, phase, looped| {
+        let now = Playing {
+            id,
+            ep_path: TURRET,
+            clip,
+            phase,
+            looped,
+            position: Vec3::ZERO,
+            evil: false,
+            wading: None,
+        };
+        anims.hear(audio, &vfs, Vec3::ZERO, &|_| None, std::iter::once(now));
+    };
+    // Three passes of the clip (0.367 s long), each passing its sound event at 0.033 s.
+    for _ in 0..3 {
+        for step in 0..11 {
+            frame(&mut anims, &mut audio, "Fire", step as f32 / 30.0, true);
+        }
+    }
+    let started: Vec<_> = audio
+        .calls()
+        .iter()
+        .filter_map(|c| match c {
+            ss2_audio_api::AudioCall::Play { voice, .. } => Some(*voice),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started.len(), 1, "one loop for the whole shooting");
+    let (_, params) = audio.voice(started[0]).expect("still playing");
+    assert!(params.looped);
+    // The shooting ends: the loop stops and the tail plays.
+    frame(&mut anims, &mut audio, "Unprepare", 0.02, false);
+    assert!(audio.voice(started[0]).is_none(), "the loop stopped");
+    assert_eq!(audio.playing_count(), 1, "the tail");
+}

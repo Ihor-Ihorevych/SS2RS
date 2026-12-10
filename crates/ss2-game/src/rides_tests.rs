@@ -98,6 +98,14 @@ fn the_dinosaurs_walk_and_the_turret_shoots_as_their_files_say() {
     assert_eq!(events.len(), 2, "{events:?}");
     assert_eq!((events[0].0, events[1].0), (0, 1));
     assert!(events[0].1.abs() < 1e-6 && (events[1].1 - 0.0909).abs() < 1e-3);
+    // T09-233: the clip loops while the gun shoots, at the speed that fits the period, and
+    // `Unprepare` (the rattle dying away) plays when it stops.
+    assert!(
+        pass.looping && (pass.speed - 0.3667 / 0.2).abs() < 0.01,
+        "{}",
+        pass.speed
+    );
+    assert_eq!(gun.reload, "Unprepare");
     // The ride icons of the vehicle element.
     assert!(turret.icon.is_some_and(|p| {
         p.to_ascii_lowercase()
@@ -119,8 +127,11 @@ fn turret_gun(events: Vec<RideShot>) -> RideGun {
         passes: vec![GunPass {
             animation: "Fire".into(),
             period: 0.2,
+            speed: 0.367 / 0.2,
+            looping: true,
             events,
         }],
+        reload: "Unprepare".into(),
     }
 }
 
