@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use ss2_physics::query::QueryWorld;
+use ss2_render_api::scene_data::TextureData;
 use ss2_ui::level_select::PickerEntry;
 use ss2_ui::loading::{LoadingTracker, StageId};
 use ss2_ui::{CANVAS_H, CANVAS_W, Color, DrawList, Quad, Rect, TextAlign, TextRun, Vec2, theme};
@@ -18,9 +19,20 @@ use crate::level_session::GameData;
 /// The id of the procedural room that is always listed (useful without game data and for tests).
 pub(crate) const TEST_ROOM_ID: &str = "test_room";
 
-/// A loaded level: its scene, its collision world, and (T09-001) its raw `.wld` bytes for
-/// `PlaySession::spawn_gameplay_entities` — empty for the procedural test room, which has none.
-type LoadResult = Result<(Arc<LevelScene>, QueryWorld, Vec<u8>), String>;
+/// A loaded level, as [`Levels::load`] gives it.
+pub(crate) struct LoadedLevel {
+    /// The scene, its textures taken out ([`LevelScene::take_textures`]).
+    pub(crate) scene: Arc<LevelScene>,
+    /// The scene's textures, on the CPU only until they are on the GPU (T02-021).
+    pub(crate) textures: Vec<TextureData>,
+    /// The collision world.
+    pub(crate) physics: QueryWorld,
+    /// The raw `.wld` bytes (T09-001) for `PlaySession::spawn_gameplay_entities`; empty for the procedural test
+    /// room, which has none.
+    pub(crate) wld_bytes: Vec<u8>,
+}
+
+type LoadResult = Result<LoadedLevel, String>;
 
 /// The levels the picker offers: the install's, if there is one, and the test room.
 pub(crate) struct Levels {
@@ -53,20 +65,10 @@ impl Levels {
         // T09-001: the level's own raw `.wld` bytes, re-read alongside the already-parsed scene,
         // so the caller can spawn the level's gameplay entities (`PlaySession::spawn_gameplay_entities`)
         // on top of it. The procedural test room has no `.wld` file, hence no bytes.
-        let (scene, wld_bytes) = if id == TEST_ROOM_ID {
-            (Arc::new(LevelScene::test_room()), Vec::new())
-        } else {
-            let game = self
-                .game
-                .as_ref()
-                .ok_or_else(|| "there is no game data".to_string())?;
-            let level = game
-                .find(id)
-                .ok_or_else(|| format!("no level named '{id}'"))?;
-            let scene = game.load(level, progress)?;
-            let bytes = game.vfs().read(&level.wld).unwrap_or_default();
-            (scene, bytes)
-        };
+        let (mut scene, wld_bytes) = self.scene(id, progress)?;
+        // T02-021: the texels leave the scene, to be dropped once they are on the GPU.
+        let textures = scene.take_textures();
+        let scene = Arc::new(scene);
         progress(LoadProgress {
             stage: LoadStage::Collision,
             done: 0,
@@ -78,7 +80,54 @@ impl Levels {
             done: 1,
             total: 1,
         });
-        Ok((scene, physics, wld_bytes))
+        Ok(LoadedLevel {
+            scene,
+            textures,
+            physics,
+            wld_bytes,
+        })
+    }
+
+    /// The scene of the level `id` and, for an install's level, its raw `.wld` bytes.
+    fn scene(
+        &self,
+        id: &str,
+        progress: &mut dyn FnMut(LoadProgress),
+    ) -> Result<(LevelScene, Vec<u8>), String> {
+        if id == TEST_ROOM_ID {
+            return Ok((LevelScene::test_room(), Vec::new()));
+        }
+        let game = self
+            .game
+            .as_ref()
+            .ok_or_else(|| "there is no game data".to_string())?;
+        let level = game
+            .find(id)
+            .ok_or_else(|| format!("no level named '{id}'"))?;
+        game.load_scene(level, progress)
+    }
+
+    /// The textures of the level `id` read again from the install (T02-021), in the order of its scene's: for the
+    /// GPU, which dropped them (a device rebuild), after the CPU copies were dropped once they were uploaded. The
+    /// level is loaded again for them (the load is deterministic, so the order is the same); empty when it fails.
+    pub(crate) fn reload_textures(&self, id: &str) -> Vec<TextureData> {
+        let started = std::time::Instant::now();
+        match self.scene(id, &mut |_| {}) {
+            Ok((mut scene, _)) => {
+                let textures = scene.take_textures();
+                tracing::info!(
+                    level = id,
+                    textures = textures.len(),
+                    ms = started.elapsed().as_millis(),
+                    "textures read again for the GPU"
+                );
+                textures
+            }
+            Err(e) => {
+                tracing::warn!(level = id, error = %e, "textures not read again: drawn white");
+                Vec::new()
+            }
+        }
     }
 
     /// The mounted install, when there is game data (T04-049: the player's view-model weapon reads its `.ep`
@@ -124,6 +173,8 @@ enum Message {
 pub(crate) struct Loading {
     /// What the screen calls it.
     pub(crate) name: String,
+    /// Its id, to load it again (T02-021: "Restart Level", or its textures after a GPU device rebuild).
+    pub(crate) id: String,
     rx: Receiver<Message>,
     tracker: LoadingTracker,
     stages: [StageId; 4],
@@ -162,6 +213,7 @@ impl Loading {
         ];
         Self {
             name,
+            id: id.to_string(),
             rx,
             tracker,
             stages,
@@ -373,12 +425,19 @@ mod tests {
         assert_eq!(levels.name_of(TEST_ROOM_ID), "Test room");
         let mut loading = Loading::start(levels.clone(), TEST_ROOM_ID);
         assert_eq!(loading.name, "Test room");
-        let (scene, _physics, wld_bytes) = wait(&mut loading).unwrap();
-        assert_eq!(scene.name, "test room");
+        assert_eq!(loading.id, TEST_ROOM_ID);
+        let level = wait(&mut loading).unwrap();
+        assert_eq!(level.scene.name, "test room");
         assert!(
-            wld_bytes.is_empty(),
+            level.wld_bytes.is_empty(),
             "the procedural test room has no .wld file"
         );
+        // T02-021: the texels are apart from the scene, which keeps white stand-ins in their place.
+        let room = LevelScene::test_room();
+        assert_eq!(level.textures, room.textures);
+        assert_eq!(level.scene.textures.len(), room.textures.len());
+        assert!(level.scene.memory().textures < room.memory().textures);
+        assert_eq!(levels.reload_textures(TEST_ROOM_ID), room.textures);
         for _ in 0..200 {
             loading.poll(0.05);
         }
@@ -407,9 +466,12 @@ mod tests {
         assert_eq!(entries.len(), 58 + 1);
         assert_eq!(entries.last().map(|e| e.id.as_str()), Some(TEST_ROOM_ID));
         let mut loading = Loading::start(levels, "dm_dockingbay");
-        let (scene, _physics, wld_bytes) = wait(&mut loading).unwrap();
-        assert!(!scene.instances.is_empty());
-        assert!(!wld_bytes.is_empty(), "the real level's own .wld bytes");
+        let level = wait(&mut loading).unwrap();
+        assert!(!level.scene.instances.is_empty());
+        assert!(
+            !level.wld_bytes.is_empty(),
+            "the real level's own .wld bytes"
+        );
     }
 
     #[test]

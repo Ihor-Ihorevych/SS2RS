@@ -104,15 +104,27 @@ impl GameData {
         })
     }
 
-    /// Load `level` with the default options, reporting progress.
-    ///
-    /// # Errors
-    /// When the world file itself cannot be read (anything else is listed in [`LevelScene::skipped`]).
+    /// [`GameData::load_scene`], the scene shared and the world's bytes dropped.
+    #[cfg(test)]
     pub(crate) fn load(
         &self,
         level: &LevelInfo,
         progress: &mut dyn FnMut(LoadProgress),
     ) -> Result<Arc<LevelScene>, String> {
+        self.load_scene(level, progress)
+            .map(|(scene, _)| Arc::new(scene))
+    }
+
+    /// Load `level` with the default options, reporting progress, and give its scene with the raw `.wld` bytes it
+    /// read (empty when they could not be read a second time), so that the caller need not read them again.
+    ///
+    /// # Errors
+    /// When the world file itself cannot be read (anything else is listed in [`LevelScene::skipped`]).
+    pub(crate) fn load_scene(
+        &self,
+        level: &LevelInfo,
+        progress: &mut dyn FnMut(LoadProgress),
+    ) -> Result<(LevelScene, Vec<u8>), String> {
         let scene = load_level(
             self.vfs.as_ref(),
             &level.wld,
@@ -125,15 +137,14 @@ impl GameData {
         // batches and the static collision. A world that cannot be read for its records keeps everything baked.
         // T09-081: so are the static models a level script makes `Disappear`/`Appear`, which must be
         // drawn and collided only while they are there.
-        let carried = self
-            .vfs
-            .read(&level.wld)
-            .ok()
+        let wld_bytes = self.vfs.read(&level.wld).unwrap_or_default();
+        let carried = Some(wld_bytes.as_slice())
+            .filter(|b| !b.is_empty())
             .and_then(|bytes| {
-                let records = ss2_sim::wld_records::world_records(&bytes).ok()?;
+                let records = ss2_sim::wld_records::world_records(bytes).ok()?;
                 let mut serials = ss2_game::entities::mover_child_serials(&records);
                 serials.extend(ss2_game::entities::macro_hidden_serials(
-                    &bytes,
+                    bytes,
                     &records,
                     Some(self.vfs.as_ref()),
                 ));
@@ -159,8 +170,27 @@ impl GameData {
                 "the level loaded without some of its parts"
             );
         }
-        Ok(Arc::new(scene))
+        log_memory(&level.id, &scene, "scene memory as loaded");
+        Ok((scene, wld_bytes))
     }
+}
+
+/// Log what a loaded level keeps on the CPU, in KiB by kind (T02-021).
+pub(crate) fn log_memory(level: &str, scene: &LevelScene, what: &str) {
+    let m = scene.memory();
+    let kib = |bytes: usize| bytes / 1024;
+    tracing::info!(
+        level,
+        total_kib = kib(m.total()),
+        textures_kib = kib(m.textures),
+        lightmaps_kib = kib(m.lightmaps),
+        meshes_kib = kib(m.meshes),
+        skinned_kib = kib(m.skinned_meshes),
+        animations_kib = kib(m.animations),
+        collision_kib = kib(m.collision),
+        crumbs_kib = kib(m.crumbs),
+        "{what}"
+    );
 }
 
 /// What [`upload`] put on the GPU.
@@ -459,12 +489,6 @@ pub(crate) fn pass_looks(
         .collect()
 }
 
-/// Put `scene` on the GPU as the renderer's world, replacing what was there: one mesh and one batch per model part,
-/// with every placement of its model.
-///
-/// # Errors
-/// When a mesh cannot be uploaded or the batches are refused (the scene was validated by the loader, so this means a
-/// GPU problem).
 /// Where the original keeps its options (the install's own `Sam2.ini`).
 const OPTIONS_FILE: &str = "Content/SeriousSam2/Sam2.ini";
 
@@ -487,7 +511,27 @@ fn option_value(text: &str, name: &str) -> Option<f32> {
     })
 }
 
+/// Put `scene` on the GPU as the renderer's world, replacing what was there: one mesh and one batch per model part,
+/// with every placement of its model.
+///
+/// # Errors
+/// When a mesh cannot be uploaded or the batches are refused (the scene was validated by the loader, so this means a
+/// GPU problem).
 pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<WorldUpload, String> {
+    upload_with(renderer, scene, &scene.textures)
+}
+
+/// [`upload`] with the scene's textures given apart (T02-021): the app takes them out of the scene
+/// ([`LevelScene::take_textures`]) and drops them once they are on the GPU. `textures[i]` stands for the scene's
+/// texture `i`; one `textures` does not reach is drawn with the scene's own (its stand-in).
+///
+/// # Errors
+/// As [`upload`].
+pub(crate) fn upload_with(
+    renderer: &mut Renderer,
+    scene: &LevelScene,
+    textures: &[TextureData],
+) -> Result<WorldUpload, String> {
     renderer.clear_world();
     // Before the static batches, which take their light when they are set (RFC 0013 amendment 19, T04-073).
     renderer
@@ -497,8 +541,10 @@ pub(crate) fn upload(renderer: &mut Renderer, scene: &LevelScene) -> Result<Worl
     let white = renderer
         .create_texture(&TextureData::solid([255, 255, 255, 255]))
         .map_err(|e| e.to_string())?;
+    let given = textures;
     let mut textures: Vec<TextureHandle> = Vec::with_capacity(scene.textures.len());
-    for t in &scene.textures {
+    for (i, own) in scene.textures.iter().enumerate() {
+        let t = given.get(i).unwrap_or(own);
         let handle = if renderer.supports(t.format) {
             renderer.create_texture(t).ok()
         } else {
@@ -1292,15 +1338,28 @@ pub(crate) fn take_level_screenshot(
         )
     })?;
     let started = std::time::Instant::now();
-    let scene = game.load(info, &mut |_| {})?;
+    // T02-021: when each stage of the load began, to see where its time goes.
+    let mut stages: Vec<(ss2_world::scene::LoadStage, u128)> = Vec::new();
+    let (mut scene, wld_bytes) = game.load_scene(info, &mut |p| {
+        if stages.last().is_none_or(|(s, _)| *s != p.stage) {
+            stages.push((p.stage, started.elapsed().as_millis()));
+        }
+    })?;
     let loaded = started.elapsed();
+    tracing::info!(level = %info.id, ?stages, "load stages began at (ms)");
     let mut renderer = Renderer::new_offscreen(size).map_err(|e| e.to_string())?;
-    let mut uploaded = upload(&mut renderer, &scene)?;
+    let upload_started = std::time::Instant::now();
+    // As the app does (T02-021): the texels go to the GPU and are dropped there.
+    let textures = scene.take_textures();
+    let mut uploaded = upload_with(&mut renderer, &scene, &textures)?;
+    drop(textures);
+    let upload_time = upload_started.elapsed();
+    log_memory(&info.id, &scene, "scene memory once on the GPU");
+    let scene = Arc::new(scene);
     let report = uploaded.report;
     // T09-040: spawn the level's gameplay entities (puppets among them, T09-001) and bind each
     // puppet's own model, the same as the interactive app's `enter_play`/`App::redraw`, so a
     // screenshot actually shows the level's enemies instead of only its static geometry.
-    let wld_bytes = game.vfs().read(&info.wld).unwrap_or_default();
     let mut gameplay = ss2_game::entities::GameplayWorld::new();
     let mut puppets_total = 0;
     let mut puppets_resolved = 0;
@@ -1598,6 +1657,7 @@ pub(crate) fn take_level_screenshot(
     tracing::info!(
         level = %info.id,
         load_ms = loaded.as_millis(),
+        upload_ms = upload_time.as_millis(),
         instances = report.instances,
         meshes = report.meshes,
         textures = report.textures,

@@ -862,7 +862,151 @@ pub struct LoadProgress {
     pub total: u32,
 }
 
+/// How many bytes a loaded level keeps on the CPU, by kind (T02-021): the heap held by the scene's lists, counted as
+/// each list's length times its element's size (not its spare capacity), so a lower bound of what the allocator holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SceneMemory {
+    /// Texels of [`LevelScene::textures`], every mip level (file textures, lightmaps and sky faces).
+    pub textures: usize,
+    /// Of `textures`, the placements' own lightmaps.
+    pub lightmaps: usize,
+    /// Vertices, indices and extra UVs of the static models' parts (and their attachments' held models).
+    pub meshes: usize,
+    /// Vertices, indices, extra UVs and bind matrices of the animated models' parts.
+    pub skinned_meshes: usize,
+    /// The animated models' bone tracks.
+    pub animations: usize,
+    /// Collision triangles, static and animated models alike.
+    pub collision: usize,
+    /// The ground crumbs and their culling tiles.
+    pub crumbs: usize,
+}
+
+impl SceneMemory {
+    /// Everything counted.
+    #[must_use]
+    pub fn total(&self) -> usize {
+        self.textures
+            + self.meshes
+            + self.skinned_meshes
+            + self.animations
+            + self.collision
+            + self.crumbs
+    }
+}
+
+/// Bytes held by the elements of a list.
+fn bytes_of<T>(list: &[T]) -> usize {
+    std::mem::size_of_val(list)
+}
+
+fn mesh_bytes(mesh: &MeshData) -> usize {
+    bytes_of(&mesh.vertices)
+        + bytes_of(&mesh.indices)
+        + mesh.lightmap_uvs.as_deref().map_or(0, bytes_of)
+}
+
+fn collision_bytes(c: Option<&CollisionData>) -> usize {
+    c.map_or(0, |c| {
+        bytes_of(&c.positions) + bytes_of(&c.indices) + bytes_of(&c.surfaces.triangles)
+    })
+}
+
+/// The mesh bytes and the collision bytes of a static model.
+fn model_bytes(model: &ModelData) -> (usize, usize) {
+    let meshes = model
+        .parts
+        .iter()
+        .map(|p| mesh_bytes(&p.mesh) + p.mask_uvs.as_deref().map_or(0, bytes_of))
+        .sum();
+    (meshes, collision_bytes(model.collision.as_ref()))
+}
+
+fn texel_bytes(t: &TextureData) -> usize {
+    t.mips.iter().map(Vec::len).sum()
+}
+
 impl LevelScene {
+    /// Take the texels out of the scene (T02-021), so that whoever puts them on the GPU can drop them there: the
+    /// textures are returned in order and each is left behind as a white 1 x 1 stand-in (a cube map's with six faces)
+    /// with the same wrapping, as a texture that cannot be read is, so the scene stays valid and every texture index
+    /// keeps its meaning.
+    pub fn take_textures(&mut self) -> Vec<TextureData> {
+        self.textures
+            .iter_mut()
+            .map(|t| {
+                let faces = if t.cube { 6 } else { 1 };
+                let stand_in = TextureData {
+                    mips: vec![[255; 4].repeat(faces)],
+                    cube: t.cube,
+                    repeat_u: t.repeat_u,
+                    repeat_v: t.repeat_v,
+                    ..TextureData::solid([255; 4])
+                };
+                std::mem::replace(t, stand_in)
+            })
+            .collect()
+    }
+
+    /// What the scene keeps on the CPU, by kind (T02-021).
+    #[must_use]
+    pub fn memory(&self) -> SceneMemory {
+        let mut out = SceneMemory {
+            textures: self.textures.iter().map(texel_bytes).sum(),
+            ..SceneMemory::default()
+        };
+        let lightmaps: BTreeSet<u32> = self
+            .instances
+            .iter()
+            .chain(&self.movable.instances)
+            .filter_map(|i| i.lightmap)
+            .chain(
+                self.skinned_instances
+                    .iter()
+                    .chain(&self.movable.skinned_instances)
+                    .filter_map(|i| i.lightmap),
+            )
+            .collect();
+        out.lightmaps = lightmaps
+            .iter()
+            .filter_map(|&l| self.textures.get(l as usize))
+            .map(texel_bytes)
+            .sum();
+        for model in &self.models {
+            let (meshes, collision) = model_bytes(model);
+            out.meshes += meshes;
+            out.collision += collision;
+        }
+        for model in &self.skinned_models {
+            for part in &model.parts {
+                let m = &part.mesh;
+                out.skinned_meshes += bytes_of(&m.vertices)
+                    + bytes_of(&m.indices)
+                    + bytes_of(&m.inverse_bind)
+                    + m.lightmap_uvs.as_deref().map_or(0, bytes_of)
+                    + part.mask_uvs.as_deref().map_or(0, bytes_of);
+            }
+            out.animations += model
+                .animations
+                .iter()
+                .flat_map(|a| &a.tracks)
+                .map(|t| bytes_of(&t.translations) + bytes_of(&t.rotations))
+                .sum::<usize>();
+            out.collision += collision_bytes(model.collision.as_ref());
+            for held in model.attachments.iter().filter_map(|a| a.model.as_ref()) {
+                let (meshes, collision) = model_bytes(held);
+                out.meshes += meshes;
+                out.collision += collision;
+            }
+        }
+        out.crumbs = self
+            .crumbs
+            .iter()
+            .map(|f| bytes_of(&f.crumbs) + bytes_of(&f.tiles))
+            .sum();
+        out
+    }
+
     /// The material a placement whose material list is `materials` ([`Instance::materials`],
     /// [`SkinnedInstance::materials`]) draws part `part` of its model with: the list's entry, or `own` (the part's
     /// own material) without a list or when the list does not reach that part.
@@ -1788,6 +1932,56 @@ mod tests {
         assert!(b.max.y >= 3.0);
         // A spawn stands on the floor.
         assert_eq!(room.start().position.y, 0.0);
+    }
+
+    #[test]
+    fn memory_counts_the_texels_meshes_and_collision_a_scene_holds() {
+        let room = LevelScene::test_room();
+        let m = room.memory();
+        let texels: usize = room
+            .textures
+            .iter()
+            .flat_map(|t| &t.mips)
+            .map(Vec::len)
+            .sum();
+        assert_eq!(m.textures, texels);
+        let lightmap = &room.textures[TEST_LIGHTMAP_TEXTURE as usize];
+        assert_eq!(
+            m.lightmaps,
+            lightmap.mips.iter().map(Vec::len).sum::<usize>()
+        );
+        assert!(m.meshes > 0 && m.collision > 0, "{m:?}");
+        assert_eq!(
+            m.total(),
+            m.textures + m.meshes + m.skinned_meshes + m.animations + m.collision + m.crumbs
+        );
+    }
+
+    #[test]
+    fn taking_the_textures_leaves_a_valid_scene_with_white_stand_ins() {
+        let mut room = LevelScene::test_room();
+        let before = room.textures.clone();
+        let taken = room.take_textures();
+        assert_eq!(taken, before);
+        assert_eq!(room.textures.len(), before.len());
+        room.validate().unwrap();
+        for (left, was) in room.textures.iter().zip(&before) {
+            assert_eq!((left.width, left.height), (1, 1));
+            assert_eq!(
+                (left.repeat_u, left.repeat_v, left.cube),
+                (was.repeat_u, was.repeat_v, was.cube)
+            );
+        }
+        assert!(room.memory().textures <= 4 * 6 * before.len());
+        // A cube map stays a cube map.
+        let mut cube = TextureData::solid([1, 2, 3, 4]);
+        cube.cube = true;
+        cube.mips = vec![[1, 2, 3, 4].repeat(6)];
+        room.textures.push(cube);
+        let _ = room.take_textures();
+        let left = room.textures.last().unwrap();
+        assert!(left.cube);
+        left.validate().unwrap();
     }
 
     #[test]

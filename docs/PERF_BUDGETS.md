@@ -68,7 +68,7 @@ HDD is not a reference tier.
 
 | Metric | Low | Mid | High | Needs |
 |---|---|---|---|---|
-| Process memory in a level (high-water mark) | TBD | TBD | TBD | cooked cache T02-011, streaming T02-021 |
+| Process memory in a level (high-water mark) | TBD | TBD | TBD | cooked cache T02-011; level loads measured in [§5.9](#59-level-load-and-scene-memory-t02-021) |
 | GPU memory in a level (high-water mark) | TBD | TBD | TBD | resource manager T04-003 |
 | Cold start to main menu | TBD | TBD | TBD | measurement |
 | Warm level load (cache present) | TBD | TBD | TBD | measurement |
@@ -256,6 +256,43 @@ foreach ($case in 'assets/load_cold_100', 'asset_archive/stored_4mib', 'asset_ar
 }
 ```
 
+### 5.9 Level load and scene memory (T02-021)
+
+What a level load reads and keeps, and what T02-021 changed. The app logs it on every load: `scene memory as
+loaded` (what `LevelScene::memory` counts, by kind), and the `--level NAME --screenshot OUT` mode also logs
+`load stages began at (ms)`, `upload_ms` and `scene memory once on the GPU`. Run with `SS2_LOG=info`.
+
+What a load does (unchanged by T02-021): it reads and parses the whole `.wld` (embedded models and every lit
+placement's lightmap with it), reads and builds every model the world places, then reads and converts every texture
+the materials, the sky and the crumbs name, all before the first frame. The app then reads the `.wld` again for its
+entity records (movers, script-hidden models, the gameplay entities). The first frame uploads everything to the GPU.
+
+Measured on 2026-12-10 with the release profile, 640 x 360 offscreen shots, Windows 11, 12th Gen Intel Core i5-12450HX
+laptop (not a reference tier), median of three runs each, back to back, with another `ss2-app` running on the same
+GPU. "Before" is `main` at the T02-021 claim, "after" the T02-021 branch. Peak working set and peak private bytes are
+the process's high-water marks over the whole run, sampled from outside; they include the GPU driver's own memory,
+which is most of the private bytes (about 300 to 450 MiB appear when the renderer is made).
+
+| Level | Load (ms) | Scene on the CPU as loaded (MiB) | of which textures | Scene on the CPU once on the GPU, before / after (MiB) | Peak working set, before / after (MiB) | Peak private, before / after (MiB) |
+|---|---:|---:|---:|---:|---:|---:|
+| `1_1_jungle` | 759 / 775 | 56.8 | 50.3 (lightmaps 5.8) | 56.8 / 6.5 | 328 / 276 | 632 / 587 |
+| `1_2_approachingvillage` | 591 / 611 | 46.3 | 41.8 (lightmaps 8.4) | 46.3 / 4.5 | 340 / 303 | 607 / 571 |
+| `3_2_chifang_city` | 726 / 743 | 45.1 | 37.7 (lightmaps 9.9) | 45.1 / 7.4 | 365 / 317 | 635 / 587 |
+
+Findings:
+
+- **Textures are 84 to 90 % of what a level keeps on the CPU**; meshes, collision, animations and crumbs together are
+  4.5 to 7.4 MiB. Since T02-021 the app takes the texels out of the scene, uploads them and drops them: a level keeps
+  4.5 to 7.4 MiB instead of 45 to 57 MiB, and the peaks fall by 36 to 52 MiB. A GPU device rebuild reads the textures
+  again from the install (the level is loaded again for them, on the main thread, about as long as a load), and
+  "Restart Level" loads the level again behind the loading screen.
+- **Load time did not change** (within run-to-run noise). In single jungle runs the world took about 0.15 s, the
+  models about 0.13 s and the textures, lightmaps and sky about 0.13 s; the app's second read and parse of the
+  `.wld` for its entity records took about 0.19 s of a 0.66 s load, the largest single step after the world itself.
+- **Not measured:** the interactive app (a window), the sound bank's decoded sounds, GPU memory, and a low-RAM
+  machine. The load itself still holds every decoded texture until the first frame (the peak during the load phase
+  is unchanged); the follow-ups in `docs/roadmap/T02-data-formats.md` stream them to the GPU during the load.
+
 ## 6. Regression policy
 
 1. **Micro-benchmarks (in force):** a change making a tracked benchmark more than 10 % slower on one machine
@@ -292,7 +329,7 @@ frame pacing T03-022. All start after M8 (`docs/roadmap/README.md`).
 4. Install size: design spec about 3.5 GB; the inventory archive table sums to 3,012 MB. One is wrong.
 5. No physical machine is assigned to any tier; owner and location TBD.
 6. GPU budgets and the frame-time split need T04-019 and T11-011.
-7. Working-set and load budgets depend on T02-011 (cache) and T02-021 (streaming).
+7. Working-set and load budgets depend on T02-011 (cache) and the streaming follow-ups of T02-021 (§5.9).
 8. The performance owner (`docs/PC_1_0_CHECKLIST.md` §9) is not named.
 9. Storage of results and alert delivery: T12-002 and T12-004.
 10. Linux and macOS have no reference machines or scene runs. Windows is the primary platform
