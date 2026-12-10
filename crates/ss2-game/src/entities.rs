@@ -1494,8 +1494,8 @@ pub struct ItemRuntime {
     effect: ItemEffect,
     /// The mover's part it rests on and where that part was when it was last put there (T07-061).
     riding: Option<Riding>,
-    /// A character threw it ([`GameplayWorld::throw_item`]): until it first lands its body flies
-    /// as [`items::THROWN_FLIGHT_RADIUS`]'s ball (`entities_items.rs`).
+    /// A character threw it ([`GameplayWorld::throw_item`]) and it has not come to rest yet: its
+    /// body flies as [`items::THROWN_FLIGHT_RADIUS`]'s ball (`entities_items.rs`, T09-234).
     thrown: bool,
 }
 

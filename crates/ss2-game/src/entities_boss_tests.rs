@@ -185,6 +185,55 @@ fn a_thrown_item_flies_out_from_under_a_low_roof_and_lands() {
     assert_eq!(world.moving_item_count(), 0);
 }
 
+/// T09-234, the owner's report: the ammunition a Simba throws from the platform of a guard tower
+/// of `1_2` stays up there. The Simba's hand is so low that the item is made with its origin on
+/// the platform: its ball touched the floor at once and grew back to the whole pickup ball
+/// (2 m across) under the tower's eaves, and lodged there. The numbers are the first tower's
+/// (the platform, the ground 4 m below, the throw at `FormationMarker001` 9 m away), with the
+/// eaves 2.2 m above the platform where the real ones are 2.4 m: the real platform's edge lifts
+/// the item 0.24 m at its first touch, which a flat floor does not.
+#[test]
+fn a_thrown_item_leaves_a_tower_platform_under_low_eaves() {
+    let floor = |x: f32, z: f32| Vec3::new(x, 0.0, z);
+    let eaves = |x: f32, z: f32| Vec3::new(x, 2.2, z);
+    let ground = |x: f32, z: f32| Vec3::new(x, -4.0, z);
+    let physics = quads(&[
+        [
+            floor(-2.0, -2.0),
+            floor(-2.0, 2.0),
+            floor(2.0, 2.0),
+            floor(2.0, -2.0),
+        ],
+        [
+            eaves(-2.2, -2.2),
+            eaves(-2.2, 2.2),
+            eaves(2.2, 2.2),
+            eaves(2.2, -2.2),
+        ],
+        [
+            ground(-50.0, -50.0),
+            ground(-50.0, 50.0),
+            ground(50.0, 50.0),
+            ground(50.0, -50.0),
+        ],
+    ]);
+    let mut world = GameplayWorld::new();
+    let id = world
+        .throw_item(
+            "SShellsItemEntity",
+            None,
+            Vec3::new(1.0, -0.01, 0.0),
+            Vec3::new(-10.75, 4.30, 0.65),
+        )
+        .expect("an item");
+    for _ in 0..240 {
+        world.step_items(&physics, 1.0 / 60.0);
+    }
+    let item = world.alive_items().find(|i| i.entity == id).unwrap();
+    assert!(item.position.x < -4.0, "{:?}", item.position);
+    assert!((item.position.y + 4.0).abs() < 0.05, "{:?}", item.position);
+}
+
 #[test]
 fn a_script_throw_of_an_item_tool_is_handed_to_the_session() {
     let mut world = GameplayWorld::new();

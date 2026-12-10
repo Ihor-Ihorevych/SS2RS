@@ -9,6 +9,7 @@ use ss2_sim::{EntityId, MemberKey, Record, RecordValue};
 use ss2_vfs::{Vfs, VfsPath};
 
 use super::{GameplayWorld, Riding};
+use crate::free_body::Motion;
 use crate::hull::Hull;
 
 /// The model path a spawner's item template names.
@@ -21,7 +22,7 @@ fn template_model(record: &Record) -> Option<String> {
     })
 }
 
-/// The ball a thrown item flies as until it first lands ([`crate::items::THROWN_FLIGHT_RADIUS`]):
+/// The ball a thrown item flies as until it comes to rest ([`crate::items::THROWN_FLIGHT_RADIUS`]):
 /// no larger than its pickup hull, its bottom where the pickup hull's is.
 fn flight_hull(hull: &Hull) -> Hull {
     let radius = crate::items::THROWN_FLIGHT_RADIUS.min(hull.radius);
@@ -52,7 +53,11 @@ impl GameplayWorld {
             if !item.body.is_awake() {
                 continue;
             }
-            let hull = if item.thrown && !item.body.has_touched_floor() {
+            // T09-234: a thrown item flies as the small ball until it has come to rest, not
+            // only until its first touch of a floor: one made on a guard tower's platform
+            // touches the platform as it leaves the hand, and its whole pickup ball then
+            // lodged under the tower's eaves.
+            let hull = if item.thrown {
                 flight_hull(&item.hull)
             } else {
                 item.hull
@@ -69,6 +74,9 @@ impl GameplayWorld {
                 item.no_gravity,
                 dt,
             );
+            if matches!(item.body.motion(), Motion::Resting { .. } | Motion::Still) {
+                item.thrown = false;
+            }
             let shift = to - item.position;
             if shift.length() > MOVED {
                 item.position = to;
