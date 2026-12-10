@@ -8,6 +8,9 @@
 //!   water (T07-065) it is the water's own step instead, as for the player: `Step` of the shallow-water
 //!   material at the surface, with its splash grown by the puppet's `pfx_fStepEffectStretch`
 //!   ([`CombatFx::Wade`], handed back to be drawn); deeper than 0.6 of the body there is none.
+//! * A sound whose scheme alternative **loops** (the machine gun turret's `Fire`) goes on while
+//!   the animation that started it plays, and stops when the puppet plays something else
+//!   (T09-233).
 //! * A **static model** a script animates (the switches) plays the sound events of that clip, as far
 //!   as its record says. Clips a static model plays by itself are not heard.
 //!
@@ -16,7 +19,9 @@
 
 use std::collections::BTreeMap;
 
-use ss2_audio_api::Audio;
+use std::time::Duration;
+
+use ss2_audio_api::{Audio, VoiceId, VoiceUpdate};
 use ss2_core::math::Vec3;
 use ss2_game::combat_fx::{CombatFx, Surface, SurfaceImpact};
 use ss2_game::combat_fx_data::{PuppetSoundOverrides, puppet_sound_overrides, puppet_step_stretch};
@@ -42,6 +47,8 @@ const VOICES: usize = 16;
 const STATIC_VOICES: usize = 8;
 /// How far into a newly started animation an event still counts, seconds.
 const LATE: f32 = 0.1;
+/// How long a looping animation sound fades out when its animation ends.
+const LOOP_CUT: Duration = Duration::from_millis(15);
 
 /// The animation sounds of one model: by animation name (lower case), when and what.
 struct Table {
@@ -61,6 +68,8 @@ pub(crate) struct AnimAudio {
     /// Each puppet's animation and how far it was heard.
     heard: BTreeMap<EntityId, (String, f32)>,
     voices: Voices,
+    /// The looping sound each puppet's animation started, by the animation (T09-233).
+    loops: BTreeMap<EntityId, (String, VoiceId)>,
     /// The puppets' footsteps, on their own sources so they cut nothing else off.
     steps: ContactAudio,
     /// The static models' tables, by model file.
@@ -81,6 +90,7 @@ impl AnimAudio {
             tables: BTreeMap::new(),
             heard: BTreeMap::new(),
             voices: Voices::new(VOICES),
+            loops: BTreeMap::new(),
             steps: ContactAudio::new(materials),
             static_tables: BTreeMap::new(),
             static_heard: BTreeMap::new(),
@@ -156,7 +166,9 @@ impl AnimAudio {
     ) -> Vec<CombatFx> {
         let mut splashes = Vec::new();
         let mut seen = BTreeMap::new();
+        let mut places = BTreeMap::new();
         for now in playing {
+            places.insert(now.id, now.position);
             self.table(audio, vfs, now.ep_path);
             let before = self.heard.get(&now.id).filter(|(clip, _)| clip == now.clip);
             let (from, mark) = passed(before.map(|b| b.1), now.phase, now.looped);
@@ -175,9 +187,36 @@ impl AnimAudio {
                 match cue {
                     AnimCue::Scheme(event) => {
                         let choices = self.book.choices(audio, vfs, &table.model, event);
-                        if let Some((sound, params)) = choose(choices, &mut self.rng) {
-                            let params = placed(params, now.position, ranges.puppet);
+                        let Some((sound, params)) = choose(choices, &mut self.rng) else {
+                            continue;
+                        };
+                        let looped = choices.iter().any(|(id, alt)| *id == sound && alt.looped);
+                        let params = placed(params, now.position, ranges.puppet);
+                        if !looped {
                             self.voices.play(audio, sound, &params);
+                            continue;
+                        }
+                        // T09-233: a looping sound (the machine gun turret's `Fire`) goes on
+                        // while the animation that started it plays, however often it passes the
+                        // event again (`OnAnimEventProduceSound` puts it on the list of sounds
+                        // the animation's end terminates).
+                        if self.loops.get(&now.id).is_some_and(|(clip, voice)| {
+                            clip == now.clip && audio.is_playing(*voice)
+                        }) {
+                            continue;
+                        }
+                        if let Some((_, old)) = self.loops.remove(&now.id) {
+                            audio.stop(old, LOOP_CUT);
+                        }
+                        let params = ss2_audio_api::PlayParams {
+                            looped: true,
+                            ..params
+                        };
+                        match audio.play(sound, &params) {
+                            Ok(voice) => {
+                                self.loops.insert(now.id, (now.clip.to_owned(), voice));
+                            }
+                            Err(why) => tracing::warn!("sound not played: {why}"),
                         }
                     }
                     AnimCue::Step => {
@@ -226,6 +265,28 @@ impl AnimAudio {
                 }
             }
         }
+        // A looping sound ends with the animation that started it; it follows its puppet.
+        let ended: Vec<EntityId> = self
+            .loops
+            .iter()
+            .filter(|(id, (clip, _))| seen.get(*id).is_none_or(|(now, _)| now != clip))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in ended {
+            if let Some((_, voice)) = self.loops.remove(&id) {
+                audio.stop(voice, LOOP_CUT);
+            }
+        }
+        for (id, (_, voice)) in &self.loops {
+            if let Some(position) = places.get(id).filter(|p| p.is_finite()) {
+                let update = VoiceUpdate {
+                    position: Some(*position),
+                    ..VoiceUpdate::default()
+                };
+                // A voice the mixer dropped is not an error worth a line.
+                let _ = audio.update_voice(*voice, &update);
+            }
+        }
         self.heard = seen;
         splashes
     }
@@ -248,8 +309,9 @@ impl AnimAudio {
             self.static_table(audio, vfs, model);
             for clip in gameplay.macro_animations(id) {
                 let key = (id, clip.clip.to_ascii_lowercase());
-                let since = gameplay.macro_clock_seconds()
-                    - GameplayWorld::macro_tick_seconds(clip.started_tick);
+                let since = (gameplay.macro_clock_seconds()
+                    - GameplayWorld::macro_tick_seconds(clip.started_tick))
+                    * crate::script_anim::pace(clip);
                 let looped = clip.mode == MacroAnimMode::Loop;
                 let at = (since + clip.offset).max(0.0);
                 let phase = match clip.seconds.filter(|s| *s > 0.0) {

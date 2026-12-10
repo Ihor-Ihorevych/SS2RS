@@ -269,27 +269,19 @@ impl GameplayWorld {
         Some(rides::ride_point(puppet.world_from_model(), local))
     }
 
-    /// The ride and seat a player at `eye` looking along `forward` gets into by using: the ride
-    /// whose body the view meets within `reach`, and its best free seat (`FindBestSeat`).
+    /// The ride and seat a player at `eye` looking along `forward` gets into by using: of every
+    /// ride's free seats, the one with the best `FindBestSeat` score ([`rides::seat_score`]: at
+    /// most [`rides::SEAT_REACH`] away, inside a cone about the view). The original's player brain
+    /// asks every ride so (`TryFindBestRideAndSeat`) whenever its view rests on nothing usable
+    /// within reach (T09-233): the view need not meet the ride's body.
     #[must_use]
-    pub fn ride_to_board(&self, eye: Vec3, forward: Vec3, reach: f32) -> Option<(EntityId, usize)> {
+    pub fn ride_to_board(&self, eye: Vec3, forward: Vec3) -> Option<(EntityId, usize)> {
         let mut best: Option<(f32, EntityId, usize)> = None;
         for puppet in self.puppets.values().filter(|p| p.present()) {
             let ride = puppet.entity;
             let Some(profile) = self.ride_profile(ride) else {
                 continue;
             };
-            // The body the aim has to meet: balls around the foot, middle and head of its hull.
-            let radius = puppet.hull.radius.max(1.0);
-            let (bottom, top) = (puppet.hull.bottom, puppet.hull.top);
-            let met = [bottom, (bottom + top) * 0.5, top].iter().any(|&height| {
-                let to = puppet.position + Vec3::Y * height - eye;
-                let along = to.dot(forward);
-                along >= 0.0 && along - radius <= reach && (to - forward * along).length() <= radius
-            });
-            if !met {
-                continue;
-            }
             for (i, seat) in profile.seats.iter().enumerate() {
                 if !self.open_to_player(ride, i) {
                     continue;
@@ -434,11 +426,34 @@ impl GameplayWorld {
             .collect()
     }
 
-    /// `ride` plays its shooting clip `clip` for `seconds` as the player fires its guns: its
-    /// barrels, flash and sound are those of the clip.
-    pub fn play_ride_clip(&mut self, ride: EntityId, clip: &str, seconds: f32) {
+    /// `ride` plays its shooting clip `clip` as the player fires its guns: once, lasting `seconds`,
+    /// or looping (T09-233), at `speed` times its own pace. Its barrels, flash and sound are those
+    /// of the clip.
+    pub fn play_ride_clip(
+        &mut self,
+        ride: EntityId,
+        clip: &str,
+        seconds: f32,
+        speed: f32,
+        looped: bool,
+    ) {
         if self.puppets.contains_key(&ride) {
-            self.play_tool_clip(ride, clip, seconds);
+            self.play_gun_clip(ride, clip, seconds, speed, looped);
+        }
+    }
+
+    /// The player stopped shooting `ride`'s guns (T09-233, `UnprepareCGS`): its looping shooting
+    /// clip `looping` ends, and its clip for the end of the shooting, `reload`, plays once.
+    pub fn end_ride_shooting(&mut self, ride: EntityId, looping: Option<&str>, reload: &str) {
+        if !self.puppets.contains_key(&ride) {
+            return;
+        }
+        if let Some(clip) = looping {
+            self.stop_clip(ride, clip);
+        }
+        if !reload.is_empty() {
+            let seconds = self.puppet_clip_seconds(ride, reload).unwrap_or(0.0);
+            self.play_gun_clip(ride, reload, seconds, 1.0, false);
         }
     }
 

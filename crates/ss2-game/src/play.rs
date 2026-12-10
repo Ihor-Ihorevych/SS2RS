@@ -1892,15 +1892,26 @@ impl PlaySession {
     /// The player's use action (T09-027b): the nearest thing usage is on for that the view hits
     /// within [`USAGE_DISTANCE`] gets `Used`, or the nearest prop that can be taken is taken
     /// (T09-158). Returns what was used. With a prop in hand it puts the prop down; in a ride it
-    /// gets the player out, and looking at a free seat it gets the player in (T09-162).
+    /// gets the player out (T09-162); with nothing usable in view it gets the player into the
+    /// ride whose free seat the view points nearest to (T09-233).
     pub fn use_object(&mut self) -> Option<ss2_sim::EntityId> {
         if let Some(id) = self.gameplay.carried_prop() {
             self.gameplay.release_prop(Vec3::ZERO);
             return Some(id);
         }
-        if let Some(ride) = self.use_ride() {
-            return Some(ride);
+        if self.riding().is_some() {
+            return self.use_ride();
         }
+        match self.used_in_view() {
+            Some(InView::Take(prop)) => self.gameplay.take_prop(prop).then_some(prop),
+            Some(InView::Use(entity)) => self.gameplay.use_entity(entity).then_some(entity),
+            None => self.use_ride(),
+        }
+    }
+
+    /// What the view rests on that the use key works on, within [`USAGE_DISTANCE`]: the nearest
+    /// thing usage is on for, or a nearer prop that can be taken.
+    fn used_in_view(&self) -> Option<InView> {
         let camera = self.camera();
         let (eye, forward) = (camera.position, camera.forward());
         let used = self
@@ -1916,10 +1927,9 @@ impl PlaySession {
         if let Some((distance, prop)) = self.gameplay.takeable_prop(eye, forward, USAGE_DISTANCE)
             && used.is_none_or(|(d, _)| distance < d)
         {
-            return self.gameplay.take_prop(prop).then_some(prop);
+            return Some(InView::Take(prop));
         }
-        let (_, entity) = used?;
-        self.gameplay.use_entity(entity).then_some(entity)
+        used.map(|(_, entity)| InView::Use(entity))
     }
 
     /// The box the use ray tests for `target`: a static model's drawn bounds, else a box of a
@@ -2588,6 +2598,15 @@ mod blows;
 #[path = "play_bodies.rs"]
 mod bodies;
 pub use scenery::add_destruction_substitutes;
+
+/// What the use key works on in the player's view ([`PlaySession::use_object`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InView {
+    /// A prop to take.
+    Take(ss2_sim::EntityId),
+    /// Something usage is on for.
+    Use(ss2_sim::EntityId),
+}
 
 #[cfg(test)]
 #[path = "play_tests.rs"]

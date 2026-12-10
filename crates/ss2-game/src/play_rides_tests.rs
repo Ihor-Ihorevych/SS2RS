@@ -251,8 +251,11 @@ fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
             passes: vec![crate::rides::GunPass {
                 animation: "Fire".into(),
                 period: 0.2,
+                speed: 0.367 / 0.2,
+                looping: true,
                 events: Vec::new(),
             }],
+            reload: "Unprepare".into(),
         }),
         icon: None,
     });
@@ -272,13 +275,40 @@ fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
         .filter(|fx| matches!(fx, CombatFx::Impact(_)))
         .count();
     assert!(impacts >= 2, "{impacts} impacts in half a second");
-    assert!(
+    // T09-233: the machine gun turret's `Fire` clip loops from the first shot, sped up to its
+    // period (its picture and its looping sound with it), and is not started again each shot.
+    let fire_clip = |s: &PlaySession| {
         s.gameplay
             .macro_animations(ride)
             .iter()
-            .any(|a| a.clip == "Fire"),
-        "the turret plays its shooting clip"
+            .find(|a| a.clip == "Fire")
+            .cloned()
+    };
+    let playing = fire_clip(&s).expect("the turret plays its shooting clip");
+    assert_eq!(playing.mode, crate::entities::MacroAnimMode::Loop);
+    assert!(
+        (playing.speed - 0.367 / 0.2).abs() < 1e-4,
+        "{}",
+        playing.speed
     );
+    for _ in 0..20 {
+        s.update(&fire, DT);
+    }
+    assert_eq!(
+        fire_clip(&s).map(|a| a.started_tick),
+        Some(playing.started_tick),
+        "started once"
+    );
+    // Let go: the loop ends once the last shot's period is over, and the clip for the end of
+    // the shooting plays.
+    s.update(&PlayInput::default(), DT);
+    assert!(fire_clip(&s).is_some(), "the last shot plays out");
+    for _ in 0..15 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert!(fire_clip(&s).is_none(), "the loop ends");
+    let clips = s.gameplay.macro_animations(ride);
+    assert_eq!(clips.last().map(|a| a.clip.as_str()), Some("Unprepare"));
 }
 
 /// T09-230: the ride camera hangs over the ride's eyes (`GetViewOrigin`), not its feet.
@@ -460,4 +490,53 @@ fn the_player_s_turret_speeds_up_as_it_turns() {
         last = now;
     }
     assert!(last > 3.0 * first);
+}
+
+/// T09-233, the owner's report: the turret could not be got into again after getting out of it.
+/// Out of it the player stands at its enter point, beside the gun, and the gun stands above the
+/// turret's low hull; the use key asked the view to meet that hull. The original's player brain
+/// asks every ride for its best free seat when the view rests on nothing usable (8 m, a cone
+/// about the view: `TryFindBestRideAndSeat`), so the gun itself does.
+#[test]
+fn the_player_gets_back_into_a_turret_while_looking_at_its_gun() {
+    let accel = 400f32.to_radians();
+    let (mut s, ride) = session_with(RideProfile {
+        seats: vec![Seat {
+            at: Vec3::new(0.0, 1.43, 0.15),
+            enter: Some(Vec3::new(-1.75, 0.13, 0.0)),
+            ..seat()
+        }],
+        kind: RideKind::Turret {
+            turn_rate: 300f32.to_radians(),
+            accel,
+            decel: accel,
+        },
+        camera: RideCamera::named("TurretsCamera"),
+        camera_origin: 0.0,
+        gun: None,
+        icon: None,
+    });
+    let hull = &mut s.gameplay.puppet_mut(ride).unwrap().hull;
+    (hull.radius, hull.bottom, hull.top) = (0.5, 0.0, 0.57);
+    for _ in 0..2 {
+        assert!(s.enter_ride(ride, 0));
+        press_use(&mut s);
+        for _ in 0..10 {
+            s.update(&PlayInput::default(), DT);
+        }
+        assert_eq!(s.riding(), None, "out of it");
+        // The muzzle of the gun, a metre ahead of the seat and above the hull.
+        let muzzle = s
+            .gameplay
+            .ride_point(ride, Vec3::new(0.0, 1.7, -1.0))
+            .unwrap();
+        s.look_at(muzzle);
+        assert_eq!(s.ride_to_enter(), Some(ride), "the prompt shows");
+        press_use(&mut s);
+        assert_eq!(s.riding(), Some(ride), "back in");
+        press_use(&mut s);
+        for _ in 0..10 {
+            s.update(&PlayInput::default(), DT);
+        }
+    }
 }

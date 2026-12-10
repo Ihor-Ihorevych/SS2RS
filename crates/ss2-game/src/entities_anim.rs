@@ -111,6 +111,9 @@ pub struct MacroAnimation {
     pub seconds: Option<f32>,
     /// The macro clock tick it started at.
     pub started_tick: u64,
+    /// How fast it plays: 1 at its own pace (every script clip); a ride's gun clip goes faster to
+    /// fit its shot period (T09-233, [`crate::rides::GunPass::speed`]).
+    pub speed: f32,
 }
 
 /// A camera's state (`CameraState`: 1 idle, 2 playing).
@@ -679,7 +682,53 @@ impl GameplayWorld {
             offset,
             seconds,
             started_tick,
+            speed: 1.0,
         });
+    }
+
+    /// A ride plays `clip` of its gun (T09-233): once (lasting `seconds`) or looping, at `speed`
+    /// times its own pace.
+    pub(super) fn play_gun_clip(
+        &mut self,
+        id: EntityId,
+        clip: &str,
+        seconds: f32,
+        speed: f32,
+        looped: bool,
+    ) {
+        let mode = if looped {
+            MacroAnimMode::Loop
+        } else {
+            MacroAnimMode::Once
+        };
+        self.start_clip(
+            id,
+            (clip.to_string(), Length::Known(seconds)),
+            mode,
+            None,
+            0.0,
+        );
+        if let Some(started) = self.anims.playing.get_mut(&id).and_then(|l| l.last_mut())
+            && speed.is_finite()
+            && speed > 0.0
+        {
+            started.speed = speed;
+        }
+    }
+
+    /// `id` stops playing `clip` (a ride's looping gun clip once the shooting stops).
+    pub(super) fn stop_clip(&mut self, id: EntityId, clip: &str) {
+        if let Some(list) = self.anims.playing.get_mut(&id) {
+            list.retain(|a| !a.clip.eq_ignore_ascii_case(clip));
+        }
+    }
+
+    /// The length of `clip` of the model of puppet `id`, at its own pace, when its clips are
+    /// known.
+    pub(super) fn puppet_clip_seconds(&self, id: EntityId, clip: &str) -> Option<f32> {
+        let params = self.puppets.get(&id)?.params_path.as_ref()?;
+        let (clips, _) = self.anims.puppet_clips.get(params)?;
+        clips.clip(clip).map(|(_, seconds, _)| seconds)
     }
 
     /// One character's command; whether it began a wait.
