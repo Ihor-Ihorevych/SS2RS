@@ -536,8 +536,8 @@ fn restart_level_builds_a_fresh_session() {
         [tap(KeyCode::ArrowDown), tap(KeyCode::Enter)]
             .into_iter()
             .flatten(),
-    ); // "Restart Level"
-    assert!(a.is_playing());
+    ); // "Restart Level": the level loads again (T02-021)
+    until_playing(&mut a);
     assert_eq!(a.state.scene, Scene::Playing);
     assert!(!session(&a).game_over(), "a fresh session is never over");
     assert_eq!(session(&a).game_mode().lives_left(), Some(max_lives));
@@ -958,6 +958,46 @@ fn ctrl_v_pastes_the_clipboard_into_the_path_field_at_the_cursor_without_new_lin
     );
 }
 
+// ---- level textures (roadmap T02-021) ---------------------------------------------------------------------
+
+/// The level's texels are on the CPU only until the first upload; when the GPU drops the world (a device rebuild,
+/// here `clear_world`), the next frame reads them again and the level is on the GPU again.
+#[test]
+fn a_level_drops_its_texels_once_uploaded_and_reads_them_again_for_a_new_gpu_world() {
+    let _gpu = crate::test_frames::gpu_guard();
+    let mut a = app();
+    let renderer = match ss2_render::Renderer::new_offscreen((64, 64)) {
+        Ok(r) => r,
+        Err(ss2_render::RenderError::NoAdapter(reason)) => {
+            eprintln!("SKIPPED (no GPU adapter): {reason}");
+            return;
+        }
+        Err(e) => panic!("renderer creation failed: {e}"),
+    };
+    a.renderer = Some(renderer);
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    let held = |a: &App| match &a.phase {
+        Some(Phase::Playing(p)) => (p.textures.len(), p.uploaded),
+        _ => panic!("not playing"),
+    };
+    let room_textures = ss2_world::scene::LevelScene::test_room().textures.len();
+    // The frame that entered the level drew it.
+    a.redraw();
+    let generation = a.renderer.as_ref().unwrap().world_generation();
+    assert_eq!(held(&a), (0, Some(generation)), "dropped once on the GPU");
+    a.renderer.as_mut().unwrap().clear_world();
+    a.redraw();
+    let rebuilt = a.renderer.as_ref().unwrap().world_generation();
+    assert_ne!(rebuilt, generation);
+    assert_eq!(held(&a), (0, Some(rebuilt)), "read again and uploaded");
+    let Some(Phase::Playing(p)) = &a.phase else {
+        panic!("not playing")
+    };
+    let report = p.world.as_ref().unwrap().report;
+    assert_eq!(report.textures + report.textures_replaced, room_textures);
+}
+
 // ---- render scale / dynamic resolution (roadmap T04-020b) ------------------------------------------------
 
 #[test]
@@ -1303,6 +1343,8 @@ fn walking_onto_a_health_item_in_the_jungle_raises_the_health() {
 
     let dir = ss2_testkit::require_game_data!();
     let game = crate::level_session::GameData::open(&dir).expect("the real install mounts");
+    let vfs = game.shared_vfs();
+    let info = game.find("1_1_jungle").expect("the jungle").clone();
     let mut a = App::new(
         Settings::for_platform(ss2_core::settings::PlatformClass::current()),
         None,
@@ -1320,8 +1362,9 @@ fn walking_onto_a_health_item_in_the_jungle_raises_the_health() {
         panic!("not playing")
     };
     let mut probe = GameplayWorld::new();
+    let jungle = vfs.read(&info.wld).expect("the jungle's world");
     let spawners: Vec<_> = probe
-        .spawn_level(&playing.wld_bytes)
+        .spawn_level(&jungle)
         .unwrap()
         .entities
         .iter()
@@ -1741,10 +1784,12 @@ fn a_level_starts_with_its_chapters_gear_and_what_was_carried() {
     weapons.ammo_mut().add(AmmoKind::Rockets, 9);
     a.pending_carry = Some(carry_from_playing(playing));
     a.restart_level();
+    until_playing(&mut a);
     // The chapter's quarter of the cap counts for the carried launcher too: 12 rockets over 9.
     assert_eq!(held(&a), (vec![0, 1, 2, 6, 12], Some(2), 50, 12, 130.0));
 
     // "Restart Level" itself is the chapter's alone again.
     a.restart_level();
+    until_playing(&mut a);
     assert_eq!(held(&a), (vec![0, 1, 2, 12], Some(2), 50, 0, 100.0));
 }
