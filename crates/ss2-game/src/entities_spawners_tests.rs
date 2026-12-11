@@ -743,6 +743,44 @@ fn a_spawned_puppet_is_thrown_stays_targetable_and_lands() {
     assert!(y(&world).abs() < 0.05, "{}", y(&world));
 }
 
+/// T09-235 (found in `1_8_bossarena`): a thrown puppet has one mover a tick, its arc. Its legs
+/// walked it over the ground below in `think_ai` and the arc put it back in `step_flights`, metres
+/// away, every tick.
+#[test]
+fn a_thrown_puppet_is_moved_by_its_arc_only() {
+    let mut world = GameplayWorld::new();
+    world.set_spawner_objects([straight_up()].into());
+    let report = world.spawn_records(&[
+        raised_spawner(0.0, 200, &[("32", RecordValue::Ref(Some(910)))]),
+        with_member(
+            puppet(200),
+            "SPuppetEntity",
+            "30",
+            RecordValue::Ref(Some(100)),
+        ),
+    ]);
+    let id = report.entities[0].1.unwrap();
+    let made = world.trigger_spawner_spawn_one(id).expect("a puppet");
+    let floor = ground();
+    let at = |world: &GameplayWorld| world.puppet(made).expect("live").position;
+    let player = [Vec3::new(6.0, 1.7, 0.0)];
+    let profile = crate::ai::AiProfile::default();
+    let mut frames = 0;
+    while world.is_in_flight(made) && frames < 120 {
+        let before = at(&world);
+        let _ = world.think_ai(&floor, &player, &profile, FRAME);
+        assert_eq!(
+            at(&world),
+            before,
+            "frame {frames}: its legs moved it in the air"
+        );
+        world.step_flights(&floor, FRAME);
+        frames += 1;
+    }
+    assert!((45..=51).contains(&frames), "{frames}");
+    assert!(at(&world).y.abs() < 0.05, "{}", at(&world).y);
+}
+
 #[test]
 fn an_auto_fall_spawner_puts_its_spawnee_on_the_ground_at_once() {
     let mut world = GameplayWorld::new();
