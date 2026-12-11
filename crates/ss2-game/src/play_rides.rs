@@ -508,10 +508,13 @@ impl PlaySession {
             let loaded = self.gameplay.ride_ammo(ride, slot) != Some(0);
             // T09-246: it clicks instead (`ggp_sndNoAmmoClick`), once a press (stand-in: the original ends
             // the shooting at the click; whether a held key tries again was not found).
-            if held && !busy && !loaded && !std::mem::replace(&mut drive.clicked[slot], true) {
-                if let Some(at) = self.gameplay.puppet(ride).map(|p| p.position) {
-                    self.gameplay.click_empty(at);
-                }
+            if held
+                && !busy
+                && !loaded
+                && !std::mem::replace(&mut drive.clicked[slot], true)
+                && let Some(at) = self.gameplay.puppet(ride).map(|p| p.position)
+            {
+                self.gameplay.click_empty(at);
             }
             if !held {
                 drive.clicked[slot] = false;
