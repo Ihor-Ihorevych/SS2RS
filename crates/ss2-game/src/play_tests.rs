@@ -30,6 +30,37 @@ fn forward() -> PlayInput {
 }
 
 #[test]
+fn a_started_shaker_shakes_the_rendered_camera_and_not_the_player_s_own_eye() {
+    // T09-255: the thunder of `1_7`.
+    let mut s = session();
+    let eye = s.camera().position;
+    let record = Record {
+        placement: Some(Transform::from_translation(eye.to_array())),
+        ..Record::new(1, "CLocatorEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(1));
+    let report = s.gameplay.spawn_records(&[record]);
+    let id = report.entities[0].1.expect("spawned");
+    s.gameplay_mut().insert_shaker(
+        id,
+        crate::shaker::Shaker::new(crate::shaker::ShakingParams::default()),
+    );
+    s.gameplay_mut().start_shaking(id);
+    let mut moved = false;
+    for _ in 0..30 {
+        s.update(&PlayInput::default(), DT);
+        let seen = s.rendered_camera(16.0 / 9.0);
+        moved |= (seen.position - s.camera().position).length() > 1.0e-4
+            || seen.rotation != s.camera().rotation;
+    }
+    assert!(moved, "the view moved");
+    assert!(
+        (s.camera().position - eye).length() < 0.5,
+        "the eye itself did not"
+    );
+}
+
+#[test]
 fn a_session_starts_walking_at_the_spawn_with_the_eye_above_it() {
     let s = session();
     assert_eq!(s.mode(), Mode::Walk);

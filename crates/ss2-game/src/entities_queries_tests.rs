@@ -1044,3 +1044,96 @@ fn a_script_sets_a_puppet_s_shots_and_ceiling() {
     assert!(world.spend_ride_ammo(p, 1), "no limit");
     assert_eq!(world.ride_ammo(p, 0), Some(0));
 }
+
+/// T09-246: the number a script keeps on a player (`SetCustomData`, `GetCustomData`: `5_7_bossarena`'s arrows)
+/// starts at 0 and is its own for each entity.
+#[test]
+fn a_script_keeps_a_number_on_a_player() {
+    let mut world = GameplayWorld::new();
+    let a = world.sync_player(0, Vec3::ZERO, true, 100.0);
+    let b = world.sync_player(1, Vec3::X, true, 100.0);
+    assert_eq!(
+        call(&mut world, e(a), "GetCustomData", &[]),
+        Some(MacroValue::Int(0))
+    );
+    assert_eq!(
+        world.action_for_test(e(a), "SetCustomData", &[MacroValue::Int(3)]),
+        crate::macros::ActionOutcome::Done
+    );
+    assert_eq!(
+        call(&mut world, e(a), "GetCustomData", &[]),
+        Some(MacroValue::Int(3))
+    );
+    assert_eq!(
+        call(&mut world, e(b), "GetCustomData", &[]),
+        Some(MacroValue::Int(0))
+    );
+}
+
+#[test]
+fn a_character_s_play_sound_is_a_voice_where_it_stands() {
+    // T09-255: `This.PlaySound(Yoohoo, 1, 1.25, 0.5)` of the waving Simbas of `1_7`.
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_at(1, [3.0, 0.0, 4.0], 100)]);
+    let id = report.entities[0].1.unwrap();
+    let outcome = world.state_action(
+        &[id],
+        "PlaySound",
+        &[
+            MacroValue::Str("Content/Sounds/Yoohoo.wav".into()),
+            MacroValue::Int(1),
+            MacroValue::Float(1.25),
+            MacroValue::Float(0.5),
+        ],
+    );
+    assert!(matches!(outcome, Some(ActionOutcome::Done)));
+    let heard = world.take_world_sounds();
+    let [
+        crate::world_sounds::WorldSound::Voice {
+            sound,
+            position,
+            volume,
+            pitch,
+            variation,
+        },
+    ] = heard.as_slice()
+    else {
+        panic!("{heard:?}");
+    };
+    assert_eq!(sound, "Content/Sounds/Yoohoo.wav");
+    assert!((position - Vec3::new(3.0, 0.0, 4.0)).length() < 1.0e-4);
+    assert_eq!((*volume, *pitch, *variation), (1.0, 1.25, 0.5));
+
+    // Left out, the volume and the pitch are 1 and nothing varies; a volume is held to 0..1.
+    world.state_action(&[id], "PlaySound", &[sound_of("Crying")]);
+    world.state_action(
+        &[id],
+        "PlaySound",
+        &[sound_of("Loud"), MacroValue::Float(7.0)],
+    );
+    let heard = world.take_world_sounds();
+    assert!(matches!(
+        &heard[0],
+        crate::world_sounds::WorldSound::Voice { volume, pitch, variation, .. }
+            if (*volume, *pitch, *variation) == (1.0, 1.0, 0.0)
+    ));
+    assert!(matches!(
+        &heard[1],
+        crate::world_sounds::WorldSound::Voice { volume, .. } if *volume == 1.0
+    ));
+    // Something that is not a character is not this call's business, and no file plays nothing.
+    assert!(
+        world
+            .state_action(&[EntityId::new(500, 0)], "PlaySound", &[sound_of("Nobody")])
+            .is_none()
+    );
+    assert!(matches!(
+        world.state_action(&[id], "PlaySound", &[MacroValue::Null]),
+        Some(ActionOutcome::Done)
+    ));
+    assert!(world.take_world_sounds().is_empty());
+}
+
+fn sound_of(name: &str) -> MacroValue {
+    MacroValue::Str(format!("Content/Sounds/{name}.wav"))
+}

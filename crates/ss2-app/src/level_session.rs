@@ -1241,7 +1241,9 @@ fn shot_hud(
     size: (u32, u32),
     shot: crate::cli::HudShot,
 ) -> ss2_render::UiFrame {
-    use ss2_ui::hud::{AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState};
+    use ss2_ui::hud::{
+        AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState, VehicleAmmoShown, VehicleShown,
+    };
     let weapon = shot.weapon.unwrap_or(crate::viewmodel::DEFAULT_WEAPON);
     let kind = ss2_game::weapon_data::WeaponDataCache::new(false)
         .get(game.vfs(), weapon)
@@ -1261,6 +1263,16 @@ fn shot_hud(
             index: 0,
             size: DEFAULT_CROSSHAIR_SIZE,
             color: ss2_ui::Color([1.0; 4]),
+        }),
+        // T09-246: `--ride-ammo N` sits the player in the helicopter.
+        vehicle: shot.ride_ammo.map(|_| VehicleShown {
+            health: 80.0,
+            max_health: 100.0,
+            icon: 5,
+        }),
+        vehicle_ammo: shot.ride_ammo.map(|count| VehicleAmmoShown {
+            count,
+            icon: Some(0),
         }),
         ..HudState::default()
     };

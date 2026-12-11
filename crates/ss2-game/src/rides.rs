@@ -458,6 +458,9 @@ pub struct RideProfile {
     /// `mpp_ptxRideIcon`: the picture of the vehicle HUD element while the player rides it (the
     /// texture's path; `None`: the element's own, `vehicles_ATV`).
     pub icon: Option<String>,
+    /// `mpp_ptxRideAmmoIcon`: the picture of the vehicle ammunition HUD element while the player rides it and its
+    /// shot count is not -1 (T09-246; the texture's path; `None`: the element shows the count alone).
+    pub ammo_icon: Option<String>,
     /// A turret's gun pivot in model space, the bone its gun tilts about (T09-225; `None`: no
     /// such bone, or not a turret).
     pub gun_pivot: Option<Vec3>,
@@ -757,6 +760,10 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
         secondary: gun(root, &rig, model_path, vfs, 2),
         icon: object(root, "pp_mppMiscPuppetParams")
             .and_then(|m| m.find("mpp_ptxRideIcon"))
+            .and_then(ParamValue::as_file)
+            .map(str::to_string),
+        ammo_icon: object(root, "pp_mppMiscPuppetParams")
+            .and_then(|m| m.find("mpp_ptxRideAmmoIcon"))
             .and_then(ParamValue::as_file)
             .map(str::to_string),
         gun_pivot: matches!(kind, RideKind::Turret { .. })

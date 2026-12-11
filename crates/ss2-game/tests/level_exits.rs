@@ -9,7 +9,8 @@
 //! used, and a ride a script waits to be boarded is boarded (T09-162). What it never does is call
 //! a script,
 //! a spawner, a door or a chapter. So a level reached here may still be blocked by something in
-//! its geometry, but a level not reached is blocked by the scripts.
+//! its geometry, but a level not reached is blocked by the scripts. (A puppet with more than 1000 health is
+//! worn down by 500 a second instead, so what a script does as it loses health happens.)
 //!
 //! `SS2_LEVEL` limits the run to the levels whose id contains it; `--nocapture` shows the table.
 //! `SS2_NEAREST` sends the player to the nearest place first, and to a chapter's own place when it
@@ -24,7 +25,7 @@ use ss2_game::entities::{GameplayWorld, player_entity_id};
 use ss2_game::items::PlayerPickups;
 use ss2_game::player::PlayerVitals;
 use ss2_game::player_hull::PlayerHull;
-use ss2_game::projectile::{DamageHit, DamageType, TargetId};
+use ss2_game::projectile::{DamageHit, DamageTarget, DamageType, TargetId};
 use ss2_physics::query::QueryWorld;
 use ss2_sim::EntityId;
 use ss2_vfs::Vfs;
@@ -38,6 +39,10 @@ const LIMIT: f32 = 1500.0;
 const QUIET: f32 = 40.0;
 /// Sim seconds a single chapter is given.
 const CHAPTER_LIMIT: f32 = 400.0;
+/// A puppet with more health than this is hurt in steps of [`BIG_BLOW`] a second.
+const BIG_HEALTH: f32 = 1000.0;
+/// The damage a big puppet takes a second.
+const BIG_BLOW: f32 = 500.0;
 /// Runs of one level, each holding back one more shortcut.
 const RUNS: usize = 12;
 
@@ -161,10 +166,22 @@ fn play(vfs: &dyn Vfs, bytes: &[u8], last: &BTreeSet<EntityId>, plan: Plan) -> O
         let _ = world.collect_pickups(&hull, &mut vitals, &mut pickups, Some(&mut weapons));
         // Everything that can be hurt dies, a second after the last time.
         if step % 20 == 19 {
+            // A big one (a boss, `2_5`'s spider with 4000) is worn down in steps, so what its
+            // script does as it loses health is seen (T09-256); the rest die at once.
+            let big: BTreeSet<TargetId> = world
+                .alive_puppets()
+                .filter(|p| p.health > BIG_HEALTH)
+                .map(DamageTarget::target_id)
+                .collect();
             for target in world.damage_targets_mut() {
                 let point = target.position();
+                let amount = if big.contains(&target.target_id()) {
+                    BIG_BLOW
+                } else {
+                    1.0e7
+                };
                 target.receive_damage(DamageHit {
-                    amount: 1.0e7,
+                    amount,
                     damage_type: DamageType::Piercing,
                     dealer: TargetId(0),
                     direction: Vec3::Y,

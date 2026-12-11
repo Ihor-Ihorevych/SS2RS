@@ -2035,6 +2035,19 @@ impl PlaySession {
     /// [`main_view_fov_y`]) and this frame's view-damping offset and strafe-lean roll
     /// ([`PlayerView::camera_damping_offset`], [`PlayerView::camera_roll`]).
     pub fn rendered_camera(&self, aspect: f32) -> Camera {
+        let mut camera = self.unshaken_camera(aspect);
+        // T09-255: a level's shakers (`SShakerEffectEntity`) move whatever view is looking, the
+        // third person and a ride's too.
+        let shake = self.gameplay.view_shake(camera.position);
+        if !shake.is_still() {
+            camera.position += camera.up() * shake.up + camera.forward() * shake.forward;
+            camera.rotation *= Quat::from_rotation_z(shake.roll);
+        }
+        camera
+    }
+
+    /// [`Self::rendered_camera`] before the level's shakers move it.
+    fn unshaken_camera(&self, aspect: f32) -> Camera {
         // T09-222: behind the player, nothing of the first person's view animation applies.
         if self.renders_in_third_person() {
             let mut camera = self.third_person_camera();
@@ -2316,6 +2329,9 @@ impl PlaySession {
     /// T09-236: the same file holds the auto-aim's capture angle, read here too.
     pub fn load_difficulty_table(&mut self, vfs: &dyn Vfs) {
         self.auto_aim_angle = AutoAimAngle::read_or_retail(vfs);
+        // T09-246: and the click of a shot with no shots left.
+        self.gameplay
+            .set_no_ammo_click(crate::world_sounds::read_no_ammo_click(vfs));
         self.set_difficulty_table(DifficultyTable::read_or_pc(vfs));
     }
 

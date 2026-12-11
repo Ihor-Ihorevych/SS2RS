@@ -204,6 +204,10 @@ pub use hazard_glue::KillerHits;
 #[path = "entities_bouncers.rs"]
 mod bounce_glue;
 
+// Camera shakers.
+#[path = "entities_shakers.rs"]
+mod shaker_glue;
+
 // Thrown puppets.
 #[path = "entities_flight.rs"]
 mod flight;
@@ -2263,6 +2267,10 @@ pub struct GameplayWorld {
     bouncers: BTreeMap<EntityId, crate::bouncers::Bouncer>,
     /// The simulation seconds the bouncers have run.
     bounce_clock: f64,
+    /// The level's camera shakers (module `shaker_glue`).
+    shakers: BTreeMap<EntityId, crate::shaker::Shaker>,
+    /// The simulation seconds the shakers' clock has run (it moves with every trigger think).
+    shake_clock: f64,
     /// When each item a player touches without needing it last said so (module `item_hulls`).
     refused_items: BTreeMap<EntityId, f64>,
     /// The puppets in the air on their launch (module `flight`).
@@ -2273,6 +2281,9 @@ pub struct GameplayWorld {
     spawn_sources: BTreeMap<EntityId, EntityId>,
     /// The items a player has taken, for a script's `GetPicker`.
     picked_items: BTreeSet<EntityId>,
+    /// The number a script keeps on an entity (`SetCustomData`, `GetCustomData`; T09-246: the arrows a player
+    /// collected for the crossbow turret of `5_7_bossarena`).
+    custom_data: BTreeMap<EntityId, i64>,
     /// Who sits in which ride (module `rides_glue`).
     rides: rides_glue::RideState,
     /// The items picked, or spawnees killed, of each spawner that runs no procedure.
@@ -2493,11 +2504,14 @@ impl GameplayWorld {
             hazard_clock: 0.0,
             bouncers: BTreeMap::new(),
             bounce_clock: 0.0,
+            shakers: BTreeMap::new(),
+            shake_clock: 0.0,
             refused_items: BTreeMap::new(),
             flights: BTreeMap::new(),
             launch_velocities: BTreeMap::new(),
             spawn_sources: BTreeMap::new(),
             picked_items: BTreeSet::new(),
+            custom_data: BTreeMap::new(),
             rides: rides_glue::RideState::default(),
             gone_without_procedure: BTreeMap::new(),
             spawn_one_count: BTreeMap::new(),
@@ -3237,6 +3251,8 @@ impl GameplayWorld {
         self.collect_hazards(wld_bytes, &records, &report);
         // T09-166: the bouncers' volumes and directions.
         self.collect_bouncers(wld_bytes, &records, &report);
+        // T09-255: the camera shakers.
+        self.collect_shakers(&records, &report);
         // T09-070: the level's macro entities and programs, booted on the first think.
         self.load_macros(wld_bytes, &report);
         // T07-057: every mover's own envelope (module docs, `crate::mechanisms`), resolved from
@@ -3585,6 +3601,7 @@ impl GameplayWorld {
         }
         // T09-070: the chapter boot runs every macro entity once, before the first trigger test.
         self.boot_macros();
+        self.shake_clock += f64::from(dt);
         self.flush_damage_reports();
         self.step_timer(dt);
         let player = player_entity_id(0);
@@ -4265,6 +4282,16 @@ impl GameplayWorld {
         self.sounds.push(event);
     }
 
+    /// Use `file` for the empty click of a shot with no shots left ([`crate::world_sounds::read_no_ammo_click`]).
+    pub fn set_no_ammo_click(&mut self, file: String) {
+        self.sounds.set_no_ammo_click(file);
+    }
+
+    /// A shooting puppet at `position` has no shots left (T09-246): the empty click plays there.
+    pub(crate) fn click_empty(&mut self, position: Vec3) {
+        self.sounds.click_empty(position);
+    }
+
     /// What broke, was picked up and so on since the last call (`crate::world_sounds`).
     pub fn take_world_sounds(&mut self) -> Vec<crate::world_sounds::WorldSound> {
         self.sounds.take()
@@ -4807,6 +4834,8 @@ impl GameplayWorld {
         let (path_markers, tactics) = (&self.markers, &self.tactics);
         let mut macro_events: Vec<(EntityId, String)> = Vec::new();
         let mut moment_swings: Vec<(EntityId, String)> = Vec::new();
+        // T09-246: where a shot with no shots left clicked.
+        let mut empty_clicks: Vec<Vec3> = Vec::new();
         for puppet in self.puppets.values_mut().filter(|p| p.present()) {
             puppet.forget_damage(dt);
             if puppet.ko_restart_gate > 0.0 {
@@ -4967,6 +4996,7 @@ impl GameplayWorld {
                 position: puppet.position,
                 foe_point: target.map(|t| foe_floor(t, &player_feet)),
                 airborne: puppet.ground.is_falling(),
+                ammo: puppet.script.ammo,
                 // T09-089, **stand-in** for the hull contact: the two bodies' circles meet and
                 // overlap in height.
                 foe_touching: foe_position.is_some_and(|p| {
@@ -5125,6 +5155,17 @@ impl GameplayWorld {
                 }
             }
             let action_tick = puppet.actions.tick(puppet.brain.as_ref(), &exec_ctx, dt);
+            // T09-246: the shots its series started come off its shot counts; one due with none left
+            // clicks instead.
+            let ammo_use = puppet.actions.take_ammo_use();
+            for (count, spent) in puppet.script.ammo.iter_mut().zip(ammo_use.spent) {
+                if let Some(n) = count {
+                    *n = (*n - spent).max(0);
+                }
+            }
+            if ammo_use.dry {
+                empty_clicks.push(puppet.position);
+            }
             if action_tick.attack_ended {
                 foes_glue::try_other_foe(puppet, &roster, &perception, physics, eye, now);
             }
@@ -5903,6 +5944,9 @@ impl GameplayWorld {
         }
         for (entity, animation) in moment_swings {
             self.land_moment_swing(entity, &animation);
+        }
+        for at in empty_clicks {
+            self.click_empty(at);
         }
         // T09-086: `CBAThrowMacroEvent`: the named event, with the puppet as its object.
         for (entity, name) in macro_events {

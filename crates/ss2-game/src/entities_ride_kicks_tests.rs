@@ -200,6 +200,7 @@ fn a_ball_nobody_drives_rolling_into_the_player_kicks_him() {
             gun: None,
             secondary: None,
             icon: None,
+            ammo_icon: None,
             gun_pivot: None,
         },
     );

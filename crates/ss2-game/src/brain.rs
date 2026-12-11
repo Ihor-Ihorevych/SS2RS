@@ -170,6 +170,9 @@ pub struct ExecContext {
     pub airborne: bool,
     /// The puppet's body touches the foe's.
     pub foe_touching: bool,
+    /// The shots its primary and secondary fire keys have left (`macSetPrimaryAmmo`, `macSetSecondaryAmmo`);
+    /// `None`: no limit (T09-246).
+    pub ammo: [Option<i64>; 2],
 }
 
 /// Look up what the action at `index` of the behaviour's table is.

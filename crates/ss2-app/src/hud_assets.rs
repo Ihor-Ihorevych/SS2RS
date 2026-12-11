@@ -166,6 +166,21 @@ pub(crate) fn vehicle_icon(path: Option<&str>) -> u8 {
         .map_or(0, |(i, _)| i)
 }
 
+/// The vehicle ammunition element's pictures (T09-246), [`HudImage::RideAmmo`] by position: the rides'
+/// `mpp_ptxRideAmmoIcon` pictures, in the ammunition icons' folder.
+pub(crate) const RIDE_AMMO_FILES: [&str; 2] = ["copter_rockets", "crossbow_arrows"];
+
+/// The [`HudImage::RideAmmo`] number of a ride's ammunition picture (`mpp_ptxRideAmmoIcon`, a texture path): its
+/// place in [`RIDE_AMMO_FILES`]; `None` for none or another file (the element then shows the count alone).
+pub(crate) fn ride_ammo_icon(path: Option<&str>) -> Option<u8> {
+    let stem = path?.rsplit(['/', '\\']).next()?;
+    let stem = stem.rsplit_once('.').map_or(stem, |(s, _)| s);
+    (0u8..)
+        .zip(RIDE_AMMO_FILES)
+        .find(|(_, f)| f.eq_ignore_ascii_case(stem))
+        .map(|(i, _)| i)
+}
+
 /// The HUD's loaded pictures and fonts.
 pub(crate) struct HudAssets {
     images: HashMap<HudImage, (ImageHandle, (u32, u32))>,
@@ -229,6 +244,10 @@ impl HudAssets {
         }
         for (index, name) in (0u8..).zip(VEHICLE_FILES) {
             assets.add_texture(renderer, vfs, HudImage::Vehicle(index), &hud(name));
+        }
+        for (index, name) in (0u8..).zip(RIDE_AMMO_FILES) {
+            let path = format!("{AMMO}/{name}.tex");
+            assets.add_texture(renderer, vfs, HudImage::RideAmmo(index), &path);
         }
         // The damage band and arrow: the file as it is (left and right edges) and turned a quarter (top and
         // bottom), because the renderer draws no rotated pictures.
@@ -380,5 +399,17 @@ mod vehicle_icon_tests {
         assert_eq!(vehicle_icon(Some(turret)), 7);
         assert_eq!(vehicle_icon(Some("Textures/Other.tex")), 0);
         assert_eq!(vehicle_icon(None), 0);
+    }
+
+    /// T09-246: a ride's `mpp_ptxRideAmmoIcon` picks its picture by the file's name; none or another file shows none.
+    #[test]
+    fn a_ride_ammunition_icon_is_found_by_its_file_name() {
+        use super::ride_ammo_icon;
+        let rockets = "Content/SeriousSam2/Textures/Interface/AmmoIcons/Copter_Rockets.tex";
+        assert_eq!(ride_ammo_icon(Some(rockets)), Some(0));
+        let arrows = "Content/SeriousSam2/Textures/Interface/AmmoIcons/Crossbow_Arrows.tex";
+        assert_eq!(ride_ammo_icon(Some(arrows)), Some(1));
+        assert_eq!(ride_ammo_icon(Some("Textures/Other.tex")), None);
+        assert_eq!(ride_ammo_icon(None), None);
     }
 }

@@ -49,6 +49,9 @@ pub struct HudShot {
     pub lives: Option<u32>,
     /// The score (default 0).
     pub score: Option<i64>,
+    /// The shots left of a ride the player sits in (`--ride-ammo N`, T09-246): shows the player's helicopter's
+    /// vehicle element (80 of 100 health) and its ammunition element; default none (on foot).
+    pub ride_ammo: Option<i64>,
     /// Seconds the HUD has been running before the shot (default 0.6): how far a line has faded in and a flash
     /// has faded out.
     pub age: Option<f32>,
@@ -351,6 +354,13 @@ fn parse_level_screenshot(args: Vec<String>) -> Result<Mode, String> {
                     .parse::<i64>()
                     .map_err(|_| format!("invalid score '{text}' in --score"))?;
                 view.hud.get_or_insert_with(HudShot::default).score = Some(n);
+            }
+            "--ride-ammo" => {
+                let text = value("--ride-ammo")?;
+                let n = text
+                    .parse::<i64>()
+                    .map_err(|_| format!("invalid count '{text}' in --ride-ammo"))?;
+                view.hud.get_or_insert_with(HudShot::default).ride_ammo = Some(n);
             }
             "--hit" => {
                 let text = value("--hit")?;

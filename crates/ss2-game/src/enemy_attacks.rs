@@ -351,6 +351,9 @@ impl ShootBlast {
 pub struct ShootSeries {
     /// `sp_fStartAttackDistance`: wait until the foe is nearer than this when above 0.
     pub start_distance: f32,
+    /// `sp_pfPlayerFire`: 1 spends the puppet's primary shot count (`macSetPrimaryAmmo`) a shot, 2 its secondary
+    /// count, 0 none (T09-246).
+    pub player_fire: u8,
     /// `sp_fMaxWaitStartAttackPeriod`: give up waiting after this long.
     pub max_wait: f32,
     /// `sp_bAttackTargetIfCantBeSeen`: shoot at a foe that cannot be seen.
@@ -686,6 +689,12 @@ fn swing_of(ma: &ParamObject, animation: &str, blasts: &str) -> MeleeSwing {
 pub(crate) fn shoot_series_of(sp: &ParamObject, vfs: &dyn Vfs) -> ShootSeries {
     let f = |name: &str, default: f32| as_f32(sp, name).unwrap_or(default);
     ShootSeries {
+        player_fire: match sp.find("sp_pfPlayerFire") {
+            Some(ParamValue::Enum { value, .. }) => u8::try_from(*value).unwrap_or(0).min(2),
+            other => other
+                .and_then(ParamValue::as_i64)
+                .map_or(0, |v| u8::try_from(v).unwrap_or(0).min(2)),
+        },
         start_distance: f("sp_fStartAttackDistance", -1.0),
         max_wait: f("sp_fMaxWaitStartAttackPeriod", 10.0),
         shoot_unseen: flag_of(sp, "sp_bAttackTargetIfCantBeSeen"),

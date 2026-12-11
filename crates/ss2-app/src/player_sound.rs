@@ -139,6 +139,8 @@ impl PlayerAudio {
                 WorldSound::PlayerDiving { on } => self.dive(audio, vfs, *on),
                 WorldSound::Broke { .. }
                 | WorldSound::Spawned { .. }
+                | WorldSound::Click { .. }
+                | WorldSound::Voice { .. }
                 | WorldSound::Delivered { .. } => {}
             }
         }

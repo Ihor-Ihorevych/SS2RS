@@ -1030,3 +1030,48 @@ fn a_series_forces_its_mover_from_the_order_to_the_end_and_a_stopped_puppet_stay
     .unwrap();
     assert_eq!(run.advance(DT, &held).forced_mover, None);
 }
+
+/// T09-246: a process of the primary fire key spends a shot of the puppet's primary count at each shot it starts, and
+/// with none left it fires nothing more and ends (the empty click is the caller's); the secondary key's count is
+/// its own and a count below 0 (`None`) is no limit.
+#[test]
+fn a_series_spends_the_puppets_shots_and_ends_when_none_are_left() {
+    let mut s = series();
+    s.player_fire = 1;
+    // Three shots left of five.
+    let with = |ammo| ExecContext { ammo, ..ctx() };
+    let mut run = start_series(s.clone(), 5, true);
+    let mut spent = AmmoUse::default();
+    let mut fires = 0;
+    let mut ended = false;
+    for _ in 0..(20.0 / DT) as usize {
+        let step = run.advance(DT, &with([Some(3 - spent.spent[0]), None]));
+        fires += step.fires.len();
+        spent.add(run.take_ammo_use());
+        if step.done {
+            ended = true;
+            break;
+        }
+    }
+    assert!(ended);
+    assert_eq!(fires, 3);
+    assert_eq!(spent.spent, [3, 0]);
+    assert!(spent.dry, "the fourth shot clicks");
+    // No limit: all five, nothing spent, no click.
+    let mut run = start_series(s.clone(), 5, true);
+    let out = run_series(&mut run, 20.0, |_| with([None, Some(0)]));
+    assert_eq!(out.fires.len(), 5);
+    assert_eq!(run.take_ammo_use(), AmmoUse::default());
+    // A process of the secondary key reads the secondary count.
+    s.player_fire = 2;
+    let mut run = start_series(s.clone(), 2, true);
+    let out = run_series(&mut run, 20.0, |_| with([Some(0), Some(9)]));
+    assert_eq!(out.fires.len(), 2);
+    assert_eq!(run.take_ammo_use().spent, [0, 2]);
+    // A process of no key spends none, even with the counts at 0.
+    s.player_fire = 0;
+    let mut run = start_series(s, 2, true);
+    let out = run_series(&mut run, 20.0, |_| with([Some(0), Some(0)]));
+    assert_eq!(out.fires.len(), 2);
+    assert_eq!(run.take_ammo_use(), AmmoUse::default());
+}
