@@ -222,8 +222,11 @@ pub struct PlaySession {
     fire_taken: bool,
     /// A death or a continue whose weapons and ammunition are still to be given (T09-203).
     boot: Option<PlayerBoot>,
-    /// The world as it was when the current chapter began (T09-209, module `checkpoint`), the
-    /// death or fall that goes back to it at the end of this update, and whether one did.
+    /// The world as the level file made it, before its scripts booted, which a reset to a chapter
+    /// boots from (T09-210); what the current chapter's start saved (T09-209, module
+    /// `checkpoint`); the death or fall that goes back to it at the end of this update, and
+    /// whether one did.
+    level_boot: Option<Box<GameplayWorld>>,
     checkpoint: Option<checkpoint::Checkpoint>,
     return_pending: bool,
     restored: bool,
@@ -360,6 +363,7 @@ impl PlaySession {
             throw_wound: None,
             fire_taken: false,
             boot: None,
+            level_boot: None,
             checkpoint: None,
             return_pending: false,
             restored: false,
@@ -557,6 +561,9 @@ impl PlaySession {
         if !dt.is_finite() || dt < 0.0 {
             return;
         }
+        // T09-210: the copy a reset to a chapter boots from, before the first update boots the
+        // scripts.
+        self.keep_level_boot();
         self.voice.tick(dt);
         // T09-050: sim seconds played so far (`Self::stats`) — not wall-clock time.
         self.play_time += dt;
@@ -993,7 +1000,7 @@ impl PlaySession {
         self.step_hazards(dt);
         // T09-209: only here, with nothing of the old world still being worked on.
         if self.return_pending {
-            self.return_to_chapter();
+            self.return_to_chapter(true);
         } else {
             self.mark_checkpoint();
         }
@@ -2331,13 +2338,14 @@ impl PlaySession {
     /// "Continue Playing" from the game-over screen (boot type 4,
     /// `docs/re/chapter-restore-players.md` §2.2): lives reset to
     /// [`crate::rules::GameRules::max_lives`] and the level goes back to the current chapter's
-    /// start, exactly as after an ordinary death (T09-209, module `checkpoint`). Calling it without a game over in
+    /// start as after an ordinary death, except that the treasure taken since comes back (T09-209,
+    /// T09-210, module `checkpoint`). Calling it without a game over in
     /// progress is harmless (an extra respawn). A caller that wants a full "new game" instead
     /// (lives, score, weapons and kills all from the chapter, boot type 0) builds a fresh
     /// [`PlaySession`].
     pub fn continue_after_game_over(&mut self) {
         self.game_mode.continue_after_game_over();
-        self.return_to_chapter();
+        self.return_to_chapter(false);
         self.boot = Some(PlayerBoot::Continue);
     }
 

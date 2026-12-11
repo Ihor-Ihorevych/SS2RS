@@ -32,16 +32,25 @@
 //!   detector areas (dead until a script recharges them). Doors, portals and the other classes
 //!   that carry a link keep their state.
 //!
-//! * **A death** (T09-209, [`GameplayWorld::restore_from`]): the player goes back to the current
-//!   chapter's placement ([`GameplayWorld::current_chapter_placement`],
-//!   `chapter-restore-players.md` section 2.8) and the level to how it was when that chapter
-//!   began. **Stand-in:** the original shuts every entity down and boots it again from the level
-//!   file, then runs the scripts from the top (section 3); the port keeps a copy of the world made
-//!   at the chapter's start ([`crate::play::PlaySession`]), so what was left over from the chapters
-//!   before is still there.
+//! * **A death** (T09-209, T09-210, [`GameplayWorld::reset_to_chapter`]): the player goes back
+//!   to the current chapter's placement ([`GameplayWorld::current_chapter_placement`],
+//!   `chapter-restore-players.md` section 2.8) and the level is reset to that chapter as the
+//!   original does it (section 3): every entity is shut down and booted again from what the level
+//!   file says, so what was made since is gone (spawned enemies, dropped items) and what is placed
+//!   is as it was placed (enemies, items, doors, movers, props, breakables, detector areas,
+//!   spawners); the boot rule leaves the earlier chapters' entities shut down; the scripts start
+//!   from the top, with a fresh state, and hear `Finished` of every chapter before, then the
+//!   chapter's `Started` and `Booted`. The world keeps a copy of itself as the level file made it
+//!   ([`crate::play::PlaySession`] takes it before the scripts boot), which is "the level file"
+//!   such a reset boots from. What survives the reset, as in the original: the secrets found, the
+//!   mission objectives and navigation beacons as the chapter began (the chapter save,
+//!   [`ChapterSave`]), and after a death the placed treasure and extra lives taken since the
+//!   chapter began.
 //!
-//! Not modelled: the world reset itself, the chapter save and the profile bookkeeping of
-//! `MarkStarted`, the boot type.
+//! Not modelled: the chapter save's profile bookkeeping of `MarkStarted`, the boot types beyond a
+//! death and a continue, the entity classes whose own shutdown keeps a state while their chapter
+//! is over (an earlier chapter's door or portal is as the level file placed it, not as it was
+//! left).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -50,7 +59,7 @@ use ss2_sim::{EntityId, Record, RecordValue, SpawnReport, World};
 use ss2_core::math::{Quat, Vec3};
 use ss2_physics::query::DynamicCollider;
 
-use super::level_flow::{StaticSoundCommand, StaticSoundMode};
+use super::level_flow::{ObjectiveSave, StaticSoundCommand, StaticSoundMode};
 use super::{GameplayWorld, MemberKey, TRIGGER_TICK_HZ};
 use crate::chapter_start::ChapterStart;
 use crate::items::ItemEffect;
@@ -68,6 +77,27 @@ pub struct ChapterPlacement {
     pub yaw: f32,
     /// `en_bAutoFallDown`: the player is put on the ground under the position.
     pub fall_down: bool,
+}
+
+/// What a reset to a chapter takes from the moment the chapter began: the world's part of the
+/// chapter save (`chapter-restore-players.md` section 3), made by [`GameplayWorld::chapter_save`]
+/// and kept while the chapter is current.
+#[derive(Clone, Debug)]
+pub(crate) struct ChapterSave {
+    chapter: EntityId,
+    objectives: ObjectiveSave,
+    /// The items taken when the chapter began or was last reset.
+    picked_before: BTreeSet<EntityId>,
+    /// `scs_ceidUnableToResurrect`: the placed treasure and extra lives taken since the chapter
+    /// began.
+    unable_to_resurrect: BTreeSet<EntityId>,
+}
+
+impl ChapterSave {
+    /// The chapter it was made for.
+    pub(crate) const fn chapter(&self) -> EntityId {
+        self.chapter
+    }
 }
 
 /// The level's chapter chain and which chapter is current.
@@ -274,57 +304,98 @@ impl GameplayWorld {
         })
     }
 
-    /// Go back to `saved`, an earlier copy of this world (module docs: a death). What the
-    /// presentation told this world since is kept, what was waiting to be drawn or heard is
-    /// dropped, and every counter a renderer watches goes on, so that all is drawn anew. The
-    /// sounds scripts command are told what they were doing in `saved`.
-    pub(crate) fn restore_from(&mut self, saved: &Self) {
-        let mut next = saved.clone();
+    /// The chapter save of the current chapter (module docs: a death), made as it becomes
+    /// current; `None` before the scripts boot and for a level without a chapter chain.
+    #[must_use]
+    pub(crate) fn chapter_save(&self) -> Option<ChapterSave> {
+        Some(ChapterSave {
+            chapter: self.chapters.current?,
+            objectives: self.objective_save(),
+            picked_before: self.picked_items.clone(),
+            unable_to_resurrect: BTreeSet::new(),
+        })
+    }
+
+    /// Whether the level's scripts have booted (the first [`Self::think_triggers`]): before that
+    /// this world is still as the level file made it.
+    #[must_use]
+    pub(crate) fn scripts_booted(&self) -> bool {
+        self.macros.booted()
+    }
+
+    /// The reset to the start of `save`'s chapter (module docs: a death; `chapter-restore.md`
+    /// section 3). `level` is this world as the level file made it, before its scripts booted:
+    /// everything is taken from it again, the entities of the chapters before are left shut down
+    /// and the scripts start from the top, hearing `Finished` of every earlier chapter, then the
+    /// chapter's `Started` and `Booted` ([`Self::boot_macros`]). Of the world before the reset only
+    /// stays what the original keeps: the secrets found (no boot restores them on a death), the
+    /// objectives and beacons as the chapter began (the chapter save), and, when `skip_taken` (a
+    /// death), the treasure and extra lives taken since the chapter began
+    /// (`scs_ceidUnableToResurrect`, section 3.3). What the presentation told this world (door
+    /// models and collision) is kept and every counter a renderer watches goes on, so that all is
+    /// drawn anew.
+    pub(crate) fn reset_to_chapter(
+        &mut self,
+        level: &Self,
+        save: &mut ChapterSave,
+        skip_taken: bool,
+    ) {
+        let mut next = level.clone();
+        if !next.set_start_chapter(save.chapter) {
+            tracing::warn!(chapter = ?save.chapter, "the chapter to reset to is not on the level's chain");
+        }
+        next.spawn_effective = self.spawn_effective;
         next.door_collision = self.door_collision;
         next.door_collider_half_extents = std::mem::take(&mut self.door_collider_half_extents);
         next.door_resolved = std::mem::take(&mut self.door_resolved);
+        for (id, door) in &self.doors {
+            if let Some(fresh) = next.doors.get_mut(id) {
+                fresh.anim_len = door.anim_len;
+            }
+        }
         next.event_log = self.event_log.take();
         next.roster_serial = self.roster_serial + 1;
         next.items_revision = self.items_revision + 1;
         next.props_revision = self.props_revision + 1;
         next.scenery.set_revision(self.scenery_revision() + 1);
         next.keep_secrets_of(self);
-        // A treasure or an extra life that lay in the level and was taken since stays taken
-        // (`chapter-restore.md` section 3.3); what a spawner made comes with its spawner.
-        for &id in &self.picked_items {
-            let kept = next.items.get(&id).is_some_and(|i| {
+        next.restore_objectives(&save.objectives);
+        // A placed treasure or extra life taken since the chapter began; what a spawner made is not
+        // in the level file.
+        for &id in self.picked_items.difference(&save.picked_before) {
+            let lasting = next.items.get(&id).is_some_and(|i| {
                 matches!(i.effect, ItemEffect::Treasure { .. } | ItemEffect::Life)
             }) && !next.spawned_by.contains_key(&id);
-            if kept {
-                next.items.remove(&id);
-                next.picked_items.insert(id);
-                let _ = next.model.destroy(id);
+            if lasting {
+                save.unable_to_resurrect.insert(id);
             }
         }
-        next.model.flush_destroyed();
+        if skip_taken {
+            for &id in &save.unable_to_resurrect {
+                if next.items.remove(&id).is_some() {
+                    let _ = next.model.destroy(id);
+                }
+                next.picked_items.insert(id);
+            }
+            next.model.flush_destroyed();
+        }
+        save.picked_before.clone_from(&next.picked_items);
         next.sounds = Default::default();
         next.effect_events.clear();
         next.death_bursts.clear();
         next.model_breaks.clear();
         next.take_script_messages();
         next.take_static_sound_commands();
-        // Scripts cannot command a sound that starts by itself; every other one is told again
-        // what it was doing, so one started since falls silent.
-        let sounds: Vec<EntityId> = next
-            .static_sounds()
-            .iter()
-            .filter(|s| !s.autoplay)
-            .map(|s| s.entity)
-            .collect();
-        for entity in sounds {
-            let looping = next.static_sound_mode(entity) == Some(StaticSoundMode::Looping);
-            next.push_static_sound(if looping {
-                StaticSoundCommand::PlayLooping(entity)
-            } else {
-                StaticSoundCommand::Stop(entity)
-            });
+        // A static sound is shut down: one a script started falls silent (one that plays by itself
+        // was never stopped).
+        for setup in self.static_sounds().iter().filter(|s| !s.autoplay) {
+            let mode = self.static_sound_mode(setup.entity).unwrap_or_default();
+            if mode != StaticSoundMode::Stopped {
+                next.push_static_sound(StaticSoundCommand::Stop(setup.entity));
+            }
         }
         *self = next;
+        self.boot_macros();
     }
 
     /// What a player put on the ground can stand on besides the static world: every moving
