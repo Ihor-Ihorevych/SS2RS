@@ -408,6 +408,43 @@ impl GameplayWorld {
         self.owe(seconds, Due::Swing(blow));
     }
 
+    /// T09-020c: the clip a script's `ExecuteAIMoment` started (Prince Chan's `LeftSweep` and
+    /// `RightSweep`, which his scheme maps to the clips of his two sweeps) lands the melee blasts
+    /// it carries, on everything within their reach, like a scripted swing (T09-198): that is
+    /// how his sweeps break the houses in his way. The original finds a blast in the attack the
+    /// puppet ran last (`docs/re/puppet-attacks.md` section 7); **stand-in**: here it is found in
+    /// the melee attack that plays the same clip.
+    pub(super) fn land_moment_swing(&mut self, id: EntityId, clip: &str) {
+        let Some(puppet) = self.puppets.get_mut(&id) else {
+            return;
+        };
+        let swings: Vec<_> = puppet
+            .brain
+            .as_ref()
+            .map(|b| b.attacks.swings.iter().map(|(_, s)| s.clone()).collect())
+            .unwrap_or_default();
+        let Some((swing, (picked, lerp))) = swings.into_iter().find_map(|swing| {
+            let found = puppet
+                .actions
+                .swing_clip(&swing.animation)
+                .filter(|(p, _)| p.clip.eq_ignore_ascii_case(clip))?;
+            Some((swing, found))
+        }) else {
+            return;
+        };
+        let length = (picked.seconds - lerp).max(0.0);
+        for planned in crate::attack_run::planned_blows(&picked, &swing, length) {
+            self.owe_blow(
+                planned.at,
+                ScriptBlow {
+                    attacker: id,
+                    damage: planned.damage,
+                    blow: planned.blow,
+                },
+            );
+        }
+    }
+
     /// The blows of scripted swings since the last call.
     pub(crate) fn take_script_blows(&mut self) -> Vec<ScriptBlow> {
         std::mem::take(&mut self.boss.blows)
@@ -506,8 +543,11 @@ impl GameplayWorld {
             }
             return Some(ActionOutcome::Done);
         }
-        const PUPPET_ACTIONS: [&str; 16] = [
+        const PUPPET_ACTIONS: [&str; 17] = [
             "macAllowRecharging",
+            // T09-020c: the original sends a script event once the brain's AI is on; its one use
+            // (`3_5_bossarena`) has no script waiting for it, so it is taken and nothing is sent.
+            "macNotifyAIEnabled",
             "macDisableAI",
             "macEnableAI",
             "LoseFoe",

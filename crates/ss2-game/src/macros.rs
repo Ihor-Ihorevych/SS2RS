@@ -75,7 +75,8 @@ pub enum MacroValue {
     Bool(bool),
     /// A string (or a resource path).
     Str(String),
-    /// A point of the world (`macGetAttachmentAbsolutePlacement`).
+    /// A point of the world (`macGetAttachmentAbsolutePlacement`) or another vector (an angle,
+    /// a velocity: `macGetViewAngle`, `macGetLinearVelocity`).
     Position([f32; 3]),
 }
 

@@ -1326,19 +1326,23 @@ impl DamageTarget for PuppetRuntime {
         // T09-087: a hit dealt by another puppet (a blast of an exploding enemy, an enemy's own
         // shot) is an evil dealer's; `gpp_bEnemiesCanFightEachother` is 1 in the data
         // (`docs/re/player-rules.md`), so an evil victim takes it six times over. Every other
-        // dealer is the player or a character on another side (T09-171).
+        // dealer is the player or a character on another side (T09-171). A hit nobody dealt (a
+        // script's `macInflictDamage`, whose dealer is a null handle in the original: T09-020c,
+        // the gong of `3_5` takes 5000 and not 30000) has no side.
         let from_puppet =
             hit.dealer != crate::play::PLAYER_TARGET && !self.friends.contains(&hit.dealer);
-        let dealer_alignment = if from_puppet {
-            Alignment::Evil
+        let dealer_alignment = if hit.dealer == crate::projectile::NO_DEALER {
+            None
+        } else if from_puppet {
+            Some(Alignment::Evil)
         } else {
-            Alignment::Good
+            Some(Alignment::Good)
         };
         let ctx = damage::ReceiveContext {
             enemies_can_fight_each_other: true,
             ..damage::ReceiveContext::single_player(1.0)
         };
-        let outcome = damage::receive_damage(&damage, Some(dealer_alignment), self, &ctx);
+        let outcome = damage::receive_damage(&damage, dealer_alignment, self, &ctx);
         if outcome.died {
             self.death_push = hit.direction;
         }
@@ -4540,6 +4544,25 @@ impl GameplayWorld {
                 counts.behaviors_missing += 1;
             }
             resolved.apply(puppet, now, enemy_health);
+            // T09-020c: the animations of the placed puppet's own moments (what a script's
+            // `ExecuteAIMoment` runs: Prince Chan's `Gong`, `LeftSweep`, `RightSweep`) are
+            // resolved for its model with its behaviour's; without them the moment cannot start.
+            if let (Some(instance), Some(params), Some(brain)) = (
+                puppet.script.instance.clone(),
+                puppet.params_path.clone(),
+                puppet.brain.as_ref(),
+            ) && let Ok(def) = brain.def.with_instance(&instance)
+            {
+                let key = format!(
+                    "{}#{}",
+                    puppet.behavior_path.as_deref().unwrap_or_default(),
+                    puppet.entity.to_u64()
+                );
+                let clips = files.clip_table(vfs, &params, &key, &def, &brain.attacks);
+                if clips.is_some() {
+                    puppet.actions.set_clips(clips);
+                }
+            }
             if let Some(params) = puppet.params_path.clone() {
                 self.resolved_cache
                     .insert((params, puppet.behavior_path.clone()), resolved);
@@ -4783,6 +4806,7 @@ impl GameplayWorld {
         let path_budget = &mut self.path_budget;
         let (path_markers, tactics) = (&self.markers, &self.tactics);
         let mut macro_events: Vec<(EntityId, String)> = Vec::new();
+        let mut moment_swings: Vec<(EntityId, String)> = Vec::new();
         for puppet in self.puppets.values_mut().filter(|p| p.present()) {
             puppet.forget_damage(dt);
             if puppet.ko_restart_gate > 0.0 {
@@ -4884,15 +4908,13 @@ impl GameplayWorld {
             // T09-086: what the `.cb` actions need to know of the puppet's surroundings.
             // T09-087: `CanSeeFoe(0)` is a line of sight to the foe itself, whether or not the
             // perception sees it this tick (its cone and range are the foe manager's).
-            // T09-171: a puppet foe's own body is not in the way to it.
-            let foe_is_puppet = puppet.blackboard.foe.is_some_and(|f| !f.is_player());
+            // T09-171: a puppet foe's own body is not in the way to it. T09-020c: nor are the
+            // bodies of other puppets in the way to a player (the line is the foe manager's,
+            // `crate::senses` "What blocks a line"): Prince Chan never swung at a player his
+            // minions stood around.
             let foe_visible = sight_los
                 || foe_position.is_some_and(|p| {
-                    if foe_is_puppet {
-                        foes_glue::clear_of_walls(puppet, &perception, physics, eye, p)
-                    } else {
-                        clear_line(physics, eye, p, puppet.collider_id())
-                    }
+                    foes_glue::clear_of_walls(puppet, &perception, physics, eye, p)
                 });
             let foe_flat = foe_position
                 .map(|p| Vec3::new(p.x - puppet.position.x, 0.0, p.z - puppet.position.z))
@@ -4974,8 +4996,8 @@ impl GameplayWorld {
                     war,
                 },
             );
-            // T09-020a: `ExecuteAIMoment`.
-            ai_moments::raise_forced(
+            // T09-020a: `ExecuteAIMoment`; T09-020c: the blows of the animation it started.
+            if let Some(animation) = ai_moments::raise_forced(
                 puppet,
                 &MomentEnv {
                     now,
@@ -4990,7 +5012,9 @@ impl GameplayWorld {
                     candidate_seen: seen.is_some(),
                     war,
                 },
-            );
+            ) {
+                moment_swings.push((puppet.entity, animation));
+            }
             // T09-063: a puppet with a real `.cb` behaviour looks its bands up in the behaviour's
             // own state and medium (`crate::brain::plan`); the stand-in below is for the rest.
             let brain_plan = puppet.brain.as_ref().map(|b| {
@@ -5876,6 +5900,9 @@ impl GameplayWorld {
                 animate_movement(puppet, &self.anims.puppet_clips, step, dt);
             }
             place_puppet(&mut self.model, puppet, new_position, turned);
+        }
+        for (entity, animation) in moment_swings {
+            self.land_moment_swing(entity, &animation);
         }
         // T09-086: `CBAThrowMacroEvent`: the named event, with the puppet as its object.
         for (entity, name) in macro_events {
