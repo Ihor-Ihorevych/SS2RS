@@ -96,6 +96,18 @@ fn tick(world: &mut GameplayWorld, players: &[Vec3], seconds: f32) {
     }
 }
 
+/// Tick until the puppet takes its first foe, which comes after its reaction delay (T09-096), and
+/// answer how long that took.
+fn tick_until_foe(world: &mut GameplayWorld, id: EntityId, players: &[Vec3]) -> f32 {
+    let mut waited = 0.0;
+    while world.puppet(id).unwrap().blackboard.foe.is_none() {
+        assert!(waited < 2.0, "no foe after {waited} s");
+        tick(world, players, 1.0 / 60.0);
+        waited += 1.0 / 60.0;
+    }
+    waited
+}
+
 const FOE: Vec3 = Vec3::new(30.0, 0.0, 0.0);
 
 fn hit(world: &mut GameplayWorld, amount: f32) {
@@ -273,7 +285,11 @@ fn foe_assigned_is_raised_for_each_new_foe_and_the_first_one_thinks_at_once() {
     let (mut world, id) = world_running(&cb);
     tick(&mut world, &[], 0.1);
     assert!(sounds(&mut world).is_empty(), "no foe, no moment");
-    tick(&mut world, &[FOE], 0.2);
+    // Seen, the player is no foe yet: the reaction delay (0.5 s, the behaviour gives none) comes
+    // first, and the sight reaction with the foe.
+    tick(&mut world, &[FOE], 0.3);
+    assert!(sounds(&mut world).is_empty(), "still reacting");
+    tick(&mut world, &[FOE], 0.4);
     assert_eq!(sounds(&mut world), ["Sight"]);
     tick(&mut world, &[FOE], 1.0);
     assert!(sounds(&mut world).is_empty(), "the same foe is not new");
@@ -281,7 +297,7 @@ fn foe_assigned_is_raised_for_each_new_foe_and_the_first_one_thinks_at_once() {
     world.puppet_mut(id).unwrap().blackboard.forget();
     tick(&mut world, &[], 1.0 / 60.0);
     assert!(sounds(&mut world).is_empty(), "nothing to assign");
-    tick(&mut world, &[FOE], 0.2);
+    tick_until_foe(&mut world, id, &[FOE]);
     assert_eq!(sounds(&mut world), ["Sight"]);
 }
 
@@ -359,7 +375,7 @@ fn a_hit_during_a_running_animation_does_not_start_another_reaction() {
         )],
     };
     let (mut world, id) = world_running(&cb);
-    tick(&mut world, &[FOE], 0.1);
+    tick_until_foe(&mut world, id, &[FOE]);
     assert!(world.puppet(id).unwrap().actions.is_busy());
     hit(&mut world, 5.0);
     tick(&mut world, &[FOE], 1.0 / 60.0);
@@ -388,7 +404,7 @@ fn change_state_switches_at_the_think_point_with_end_and_begin_state() {
         )],
     };
     let (mut world, id) = world_running(&cb);
-    tick(&mut world, &[FOE], 1.0 / 60.0);
+    tick_until_foe(&mut world, id, &[FOE]);
     // The action asked for the state; the switch waits for the next think point.
     assert_eq!(world.puppet(id).unwrap().blackboard.state, 0);
     assert_eq!(world.puppet(id).unwrap().moments.desired_state(), Some(1));
@@ -407,8 +423,7 @@ fn the_players_death_raises_all_foes_died_and_loses_the_foe() {
         vec![action(say("Won"), 1.0)],
     )]);
     let (mut world, id) = world_running(&cb);
-    tick(&mut world, &[FOE], 0.2);
-    assert!(world.puppet(id).unwrap().blackboard.foe.is_some());
+    tick_until_foe(&mut world, id, &[FOE]);
     world.player_died();
     tick(&mut world, &[], 1.0 / 60.0);
     assert_eq!(sounds(&mut world), ["Won"]);

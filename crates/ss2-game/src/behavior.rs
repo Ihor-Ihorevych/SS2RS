@@ -170,6 +170,9 @@ pub struct CompiledBehavior {
     pub altitude_max: Option<ss2_format_cb::Graph>,
     /// `fad_fAutoChangeFoeChance`: the chance of changing foes after an attack.
     pub auto_change_foe_chance: f32,
+    /// `cb_fInitialReactionPeriod`: seconds before a first sighting makes a foe (negative: the
+    /// default, [`crate::foe::DEFAULT_REACTION_PERIOD`]).
+    pub initial_reaction_period: f32,
     /// The behaviour-wide handler.
     pub handler: MomentHandler<AttackAction>,
     /// The states in file order.
@@ -247,6 +250,7 @@ impl CompiledBehavior {
             altitude_min: cb.altitude_min.clone(),
             altitude_max: cb.altitude_max.clone(),
             auto_change_foe_chance: cb.auto_change_foe_chance,
+            initial_reaction_period: cb.initial_reaction_period,
             handler,
             states,
             area_names: c.area_names,

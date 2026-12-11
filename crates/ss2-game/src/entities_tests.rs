@@ -1697,6 +1697,7 @@ fn melee_fires_for_a_melee_capable_enemy_and_shoot_for_a_shoot_only_one() {
     world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
     world.puppet_mut(id).unwrap().attack = Some(melee_and_shoot_profile());
     let close = [Vec3::new(2.0, 0.0, 0.0)]; // inside the 3 m melee range
+    world.wait_out_reaction_delay(&physics, &close, &profile);
     let attacks = world.think_ai(&physics, &close, &profile, 1.0 / 60.0);
     assert_eq!(attacks.len(), 1);
     assert_eq!(
@@ -1716,6 +1717,7 @@ fn melee_fires_for_a_melee_capable_enemy_and_shoot_for_a_shoot_only_one() {
         ..melee_and_shoot_profile()
     });
     let far = [Vec3::new(15.0, 0.0, 0.0)]; // well past where any melee range would be
+    world.wait_out_reaction_delay(&physics, &far, &profile);
     let attacks = world.think_ai(&physics, &far, &profile, 1.0 / 60.0);
     assert_eq!(attacks.len(), 1);
     match attacks[0].kind {
@@ -1746,6 +1748,7 @@ fn an_unresolved_puppet_keeps_the_shared_fallback_profile() {
     assert!(world.puppet(id).unwrap().attack.is_none());
 
     let close = [Vec3::new(1.0, 0.0, 0.0)];
+    world.wait_out_reaction_delay(&physics, &close, &profile);
     let attacks = world.think_ai(&physics, &close, &profile, 1.0 / 60.0);
     assert_eq!(attacks.len(), 1);
     assert_eq!(attacks[0].kind, AttackKind::Melee { damage: 99.0 });
@@ -1812,6 +1815,7 @@ fn the_blackboard_updates_on_sight_and_on_losing_sight_through_think_ai() {
     world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
     let target = [Vec3::new(0.0, 0.0, -20.0)];
 
+    world.wait_out_reaction_delay(&open, &target, &profile);
     world.think_ai(&open, &target, &profile, 1.0 / 60.0);
     let bb = world.puppet(id).unwrap().blackboard;
     assert_eq!(
@@ -1853,6 +1857,7 @@ fn losing_sight_moves_the_puppet_toward_the_last_seen_position_instead_of_freezi
     let target = [Vec3::new(0.0, 0.0, -20.0)];
     let dt = 1.0 / 60.0;
 
+    world.wait_out_reaction_delay(&open, &target, &profile);
     world.think_ai(&open, &target, &profile, dt); // first tick: seen, starts chasing
     let after_seen = world.puppet(id).unwrap().position;
     assert!(
@@ -1900,6 +1905,7 @@ fn the_puppet_forgets_the_foe_and_returns_to_idle_after_the_60_second_timeout() 
     // move period would.
     let dt = 0.1;
 
+    world.wait_out_reaction_delay(&open, &target, &profile);
     world.think_ai(&open, &target, &profile, dt); // seen once, fixes `last_seen_at`
     assert_eq!(
         world.puppet(id).unwrap().blackboard.foe,
@@ -1967,6 +1973,7 @@ fn an_attack_think_point_draws_from_the_puppets_own_selection_stream() {
         // Far away and unseen at first: no think point yet, no stream.
         assert!(world.puppet(id).unwrap().blackboard.action_rng.is_none());
         let close = [Vec3::new(2.0, 0.0, 0.0)];
+        world.wait_out_reaction_delay(&physics, &close, &profile);
         let attacks = world.think_ai(&physics, &close, &profile, 1.0 / 60.0);
         assert_eq!(
             attacks.len(),
@@ -2645,6 +2652,7 @@ fn a_script_patrol_is_latent_sends_marker_events_and_a_foe_stops_it() {
         world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
     }
     assert!(world.puppet(puppet).unwrap().patrol.is_patrolling());
+    world.wait_out_reaction_delay(&physics, &[Vec3::new(5.0, 0.0, 5.0)], &profile);
     world.think_ai(&physics, &[Vec3::new(5.0, 0.0, 5.0)], &profile, 1.0 / 60.0);
     assert!(
         !world.puppet(puppet).unwrap().patrol.is_patrolling(),
@@ -2978,6 +2986,7 @@ fn think_ai_sets_idle_with_no_foe_and_run_while_actually_chasing() {
 
     // Far outside melee/shoot range (no attack record at all), so this tick only chases.
     let target = [Vec3::new(0.0, 0.0, -50.0)];
+    world.wait_out_reaction_delay(&physics, &target, &profile);
     world.think_ai(&physics, &target, &profile, 1.0 / 60.0);
     assert_eq!(world.puppet(id).unwrap().anim, AnimIntent::Run);
 }
@@ -2996,6 +3005,7 @@ fn think_ai_sets_the_matching_attack_intent_on_the_firing_tick() {
     world.puppet_mut(id).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
     world.puppet_mut(id).unwrap().attack = Some(melee_and_shoot_profile());
     let close = [Vec3::new(2.0, 0.0, 0.0)];
+    world.wait_out_reaction_delay(&physics, &close, &profile);
     world.think_ai(&physics, &close, &profile, 1.0 / 60.0);
     assert_eq!(world.puppet(id).unwrap().anim, AnimIntent::AttackMelee);
 
@@ -3008,6 +3018,7 @@ fn think_ai_sets_the_matching_attack_intent_on_the_firing_tick() {
         ..melee_and_shoot_profile()
     });
     let far = [Vec3::new(15.0, 0.0, 0.0)];
+    world.wait_out_reaction_delay(&physics, &far, &profile);
     world.think_ai(&physics, &far, &profile, 1.0 / 60.0);
     assert_eq!(world.puppet(id).unwrap().anim, AnimIntent::AttackShoot);
 }
@@ -4862,7 +4873,11 @@ fn melee_only_profile() -> EnemyAttackProfile {
 /// How many melee attacks `world` fires over `seconds` of 60 Hz ticks against a fixed foe.
 fn melee_events(world: &mut GameplayWorld, physics: &QueryWorld, foe: Vec3, seconds: f32) -> usize {
     let profile = AiProfile::default();
-    let mut fired = 0;
+    let mut fired = world
+        .wait_out_reaction_delay(physics, &[foe], &profile)
+        .iter()
+        .filter(|e| matches!(e.kind, AttackKind::Melee { .. }))
+        .count();
     for _ in 0..(seconds * 60.0) as usize {
         fired += world
             .think_ai(physics, &[foe], &profile, 1.0 / 60.0)
@@ -4889,6 +4904,7 @@ fn a_puppet_that_lost_sight_of_its_foe_never_attacks_the_last_seen_point() {
 
     // In front of the wall and well inside melee reach: seen, so it attacks (control).
     let near = Vec3::new(0.0, 1.0, -2.0);
+    world.wait_out_reaction_delay(&wall, &[near], &profile);
     assert_eq!(
         world.think_ai(&wall, &[near], &profile, 1.0 / 60.0).len(),
         1
@@ -6058,6 +6074,7 @@ fn an_evil_puppet_with_a_foe_makes_the_music_a_fight() {
 
     // The player comes into sight: the puppet has a foe and the music is the fight, in the very step.
     let target = [Vec3::new(0.0, 0.0, -20.0)];
+    world.wait_out_reaction_delay(&open, &target, &profile);
     world.think_ai(&open, &target, &profile, 1.0 / 60.0);
     world.step_music(1.0 / 60.0);
     assert!(world.puppet_with_foe_exists());

@@ -49,8 +49,9 @@
 //!   tick, so the moment is at most one tick late. A hit that kills is not handled at all (the puppet
 //!   leaves the roster on the same tick; the original would run the list once, at death).
 //! * The foe manager's initial reaction delay before a seen player becomes a foe (0.5 s times the
-//!   difficulty multiplier, `foe-manager-numbers.md` section 3 step 7) is not modelled, so
-//!   `FoeAssigned` comes the tick the player is first seen.
+//!   difficulty multiplier, `foe-manager-numbers.md` section 3 step 7, T09-096) is modelled
+//!   ([`crate::foe::FoeMemory`]): `FoeAssigned` comes when the delay is over, not when the player
+//!   is first seen.
 //! * The foe's placement is the position the engine tracks for the player (the camera), and the
 //!   puppet's facing is its model's own rotation (a puppet does not turn to its foe yet).
 

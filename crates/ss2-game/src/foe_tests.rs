@@ -22,6 +22,7 @@ fn request(foe: Foe, rank: Rank, now: f32) -> Request {
         allow_player: true,
         allow_non_player: true,
         now,
+        delay: 0.5,
     }
 }
 
@@ -70,7 +71,7 @@ fn sides_decide_and_damage_may_set_the_same_side_against_itself() {
 fn a_foe_is_replaced_only_by_a_higher_rank() {
     let mut memory = FoeMemory::default();
     let (player, simba, other) = (Foe::Player(0), Foe::Puppet(id(2)), Foe::Puppet(id(3)));
-    assert!(memory.assign(None, request(simba, Rank::Seen, 0.0)));
+    memory.take(simba, Rank::Seen);
     assert!(!memory.assign(Some(simba), request(player, Rank::Light, 1.0)));
     assert!(memory.assign(Some(simba), request(player, Rank::Sensed, 1.0)));
     assert!(memory.assign(Some(player), request(simba, Rank::Near, 2.0)));
@@ -92,6 +93,50 @@ fn an_evil_puppet_fighting_a_non_player_turns_on_its_damager() {
     let mut memory = FoeMemory::default();
     assert!(memory.assign(None, request(simba, Rank::Hunting, 0.0)));
     assert!(!memory.assign(Some(simba), request(player, Rank::Damaged, 0.0)));
+}
+
+#[test]
+fn a_first_foe_of_low_rank_is_taken_after_the_reaction_delay() {
+    let mut memory = FoeMemory::default();
+    let (player, simba) = (Foe::Player(0), Foe::Puppet(id(2)));
+    // Seen, heard or lit: it waits (the request carries a delay of 0.5 s).
+    assert!(!memory.assign(None, request(player, Rank::Seen, 1.0)));
+    assert_eq!(memory.pending(), Some(player));
+    // The first one keeps the slot.
+    assert!(!memory.assign(None, request(simba, Rank::Heard, 1.1)));
+    assert_eq!(memory.pending(), Some(player));
+    // Strictly after the delay.
+    assert_eq!(memory.take_due(1.4), None);
+    assert_eq!(memory.take_due(1.5), None);
+    assert_eq!(memory.take_due(1.51), Some((player, Rank::Seen)));
+    assert_eq!(memory.pending(), None);
+    // A sense through walls, damage or an order does not wait.
+    let mut memory = FoeMemory::default();
+    assert!(memory.assign(None, request(player, Rank::Sensed, 0.0)));
+    let mut memory = FoeMemory::default();
+    assert!(memory.assign(None, request(player, Rank::Damaged, 0.0)));
+    assert_eq!(memory.pending(), None);
+}
+
+#[test]
+fn a_foe_taken_at_once_ends_the_wait() {
+    let mut memory = FoeMemory::default();
+    let (player, simba) = (Foe::Player(0), Foe::Puppet(id(2)));
+    assert!(!memory.assign(None, request(player, Rank::Seen, 0.0)));
+    assert!(memory.assign(None, request(simba, Rank::Damaged, 0.1)));
+    assert_eq!(memory.pending(), None);
+    assert_eq!(memory.take_due(5.0), None);
+    assert_eq!(memory.last_was_player, Some(false));
+}
+
+#[test]
+fn the_reaction_delay_is_the_period_times_the_difficulty() {
+    use crate::foe::reaction_delay;
+    assert_eq!(reaction_delay(None, 1.0), 0.5);
+    assert_eq!(reaction_delay(Some(-1.0), 1.0), 0.5);
+    assert_eq!(reaction_delay(Some(2.0), 1.5), 3.0);
+    assert_eq!(reaction_delay(Some(0.0), 1.5), 0.0, "zero is a period");
+    assert_eq!(reaction_delay(None, 0.25), 0.125);
 }
 
 #[test]
