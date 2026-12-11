@@ -19,7 +19,7 @@
 //! ([`PlaySession::rider_pose`]). A turret's gun speeds up and slows down
 //! ([`crate::turret::spin_step`]).
 //!
-//! T09-236: a driven ride that is a kicker (the rolling ball) kicks what it runs into
+//! T09-238: a driven ride that is a kicker (the rolling ball) kicks what it runs into
 //! ([`crate::entities::GameplayWorld::kick_from_ride`]); the kills are the player's.
 
 use ss2_core::math::{Vec2, Vec3};
@@ -371,7 +371,7 @@ impl PlaySession {
             // A walking ride steps as fast as it goes.
             self.gameplay
                 .set_ride_motion(drive.ride, drive.body.velocity);
-            // T09-236: what it runs into takes its kick.
+            // T09-238: what it runs into takes its kick.
             if let RideKind::Ground(mobility) = profile.kind {
                 self.ride_kicks(drive.ride, [before, drive.body.velocity], mobility.forward);
             }
@@ -442,7 +442,7 @@ impl PlaySession {
     }
 
     /// The kicks of the ride the player drives at `velocities` (before and after its step), whose
-    /// top speed is `nominal` (T09-236, [`crate::entities::GameplayWorld::kick_from_ride`]): the
+    /// top speed is `nominal` (T09-238, [`crate::entities::GameplayWorld::kick_from_ride`]): the
     /// characters it kills count as the player's.
     fn ride_kicks(&mut self, ride: EntityId, velocities: [Vec3; 2], nominal: f32) {
         let kicks = self

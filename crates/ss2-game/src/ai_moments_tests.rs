@@ -179,6 +179,7 @@ fn env_for<'a>(exec: &'a ExecContext, players: &'a [Vec3]) -> MomentEnv<'a> {
         horizontal_distance: Some(10.0),
         melee_busy: 1.0,
         puppet_rnd: 0.5,
+        think_multiplier: 1.0,
         exec,
         players,
         foe_position: players.first().copied(),
@@ -296,6 +297,7 @@ fn a_moment_that_starts_an_action_restarts_the_think_timer() {
     let env = MomentEnv {
         horizontal_distance: Some(30.0),
         puppet_rnd: 0.5,
+        think_multiplier: 1.0,
         ..env_for(&exec, &players)
     };
     let puppet = world.puppet_mut(id).unwrap();
@@ -635,6 +637,7 @@ fn every_real_event_moment_runs_on_every_real_behavior() {
         horizontal_distance: Some(20.0),
         melee_busy: 1.0,
         puppet_rnd: 0.5,
+        think_multiplier: 1.0,
         exec: &exec,
         players: &players,
         foe_position: players.first().copied(),

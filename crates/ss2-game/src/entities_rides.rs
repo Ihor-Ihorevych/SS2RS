@@ -61,11 +61,11 @@ pub(super) struct RideState {
     /// How fast the player drives each ride he sits in (T09-220).
     motion: BTreeMap<EntityId, Vec3>,
     /// How each rolling ball has turned by rolling, and where it was when last looked at
-    /// (T09-236).
+    /// (T09-238).
     rolls: BTreeMap<EntityId, Roll>,
 }
 
-/// The turn of a rolling ball's shell (T09-236): in the original the ball is a free sphere the
+/// The turn of a rolling ball's shell (T09-238): in the original the ball is a free sphere the
 /// physics rolls (its `Main` part), and only the seat inside keeps upright and turns to its way.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Roll {
@@ -554,7 +554,7 @@ impl GameplayWorld {
         }
     }
 
-    /// How the shell of the rolling ball `ride` is turned in the world now (T09-236), `None` for
+    /// How the shell of the rolling ball `ride` is turned in the world now (T09-238), `None` for
     /// any other puppet: its model is drawn so.
     #[must_use]
     pub fn ball_turn(&self, ride: EntityId) -> Option<Quat> {

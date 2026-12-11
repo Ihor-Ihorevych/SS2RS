@@ -771,7 +771,7 @@ pub(crate) fn rebuild(
 }
 
 /// Where a ride drawn unanimated is drawn: its placement, but the rolling ball's shell turned as
-/// it has rolled (T09-236, `ss2_game::entities::GameplayWorld::ball_turn`; the model is one
+/// it has rolled (T09-238, `ss2_game::entities::GameplayWorld::ball_turn`; the model is one
 /// shell about its middle, all of it on the `Main` bone the original's physics rolls).
 fn static_transform(world: &GameplayWorld, puppet: &PuppetRuntime) -> Mat4 {
     let placed = puppet.world_from_model();

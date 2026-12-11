@@ -1,4 +1,4 @@
-//! What a ride the player drives runs into takes its kick (T09-236: the rolling ball of
+//! What a ride the player drives runs into takes its kick (T09-238: the rolling ball of
 //! `1_4_approachingcity` hurt nobody). A child of `entities`.
 //!
 //! **What the original does** (`CPuppetEntity::OnHullTouched`, read in the decompiled game code):

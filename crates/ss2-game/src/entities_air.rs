@@ -74,7 +74,7 @@ impl Vigour {
         self.charge_nominal = nominal;
     }
 
-    /// Whether its period since the last kick of a character is over (T09-236).
+    /// Whether its period since the last kick of a character is over (T09-238).
     pub(super) fn kick_ready(&self) -> bool {
         self.kick_wait <= 0.0
     }
@@ -301,7 +301,7 @@ impl GameplayWorld {
                 std::mem::take(&mut puppet.vigour.charge),
                 puppet.vigour.charge_nominal,
             );
-            // A rolling ball notes the speed it rolled at too (T09-236).
+            // A rolling ball notes the speed it rolled at too (T09-238).
             if victims.is_empty()
                 || !puppet.present()
                 || !(puppet.walks_on_ground() || nominal > 0.0)
