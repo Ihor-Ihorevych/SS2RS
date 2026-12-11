@@ -6247,3 +6247,34 @@ fn a_bigger_puppet_plays_its_run_slower() {
     let rate = puppet.locomotion.playing().unwrap().rate;
     assert!((rate - 1.0 / 3.0).abs() < 1e-4, "{rate}");
 }
+
+/// T09-235 (found in `1_8_bossarena`): the boss's hull, taken from its model, is 130 m wide in
+/// radius; the characters around it were pushed out of it a metre a tick, and the catapults'
+/// crews 77 m off its last stand shook between their place and the push. Nothing is kept out of
+/// a boss, as nothing stops a boss.
+#[test]
+fn nobody_is_pushed_out_of_a_bosss_model_wide_hull() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        puppet_record(1, 100, 100, 0, 0),
+        puppet_record(2, 100, 100, 0, 0),
+    ]);
+    let (boss, near) = (report.entities[0].1.unwrap(), report.entities[1].1.unwrap());
+    {
+        let boss = world.puppet_mut(boss).unwrap();
+        boss.script.boss = true;
+        boss.position = Vec3::ZERO;
+        boss.hull.radius = 20.0;
+    }
+    world.puppet_mut(near).unwrap().position = Vec3::new(10.0, 0.0, 0.0);
+    for _ in 0..30 {
+        world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+    }
+    let at = world.puppet(near).unwrap().position;
+    assert!(
+        (at.x - 10.0).abs() < 1e-3 && at.z.abs() < 1e-3,
+        "pushed to {at}"
+    );
+}
