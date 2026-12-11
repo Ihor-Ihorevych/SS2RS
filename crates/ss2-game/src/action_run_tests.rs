@@ -747,6 +747,7 @@ fn an_animation_holds_a_puppet_still_and_silent_until_it_ends() {
     // length (no step, no new think point), then walks on.
     let (mut world, id) = world_doing(animation("Threat"), 4.0);
     let foe = Vec3::new(30.0, 0.0, 0.0);
+    world.wait_out_reaction_delay(&QueryWorld::new(), &[foe], &AiProfile::default());
     step(&mut world, foe, 0.1);
     let at_start = world.puppet(id).unwrap().position.x;
     assert!(world.puppet(id).unwrap().actions.is_busy());

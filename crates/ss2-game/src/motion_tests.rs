@@ -313,6 +313,8 @@ pub(crate) fn walked(world: &mut GameplayWorld, id: EntityId, seconds: f32) -> f
     let physics = QueryWorld::new();
     let profile = AiProfile::default();
     let foe = [Vec3::new(90.0, 0.0, 0.0)];
+    // It takes the foe after its reaction delay (T09-096), which is not walked time.
+    world.wait_out_reaction_delay(&physics, &foe, &profile);
     for _ in 0..(seconds * 60.0) as usize {
         world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
     }

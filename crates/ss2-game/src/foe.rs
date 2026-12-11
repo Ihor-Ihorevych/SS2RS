@@ -13,8 +13,12 @@
 //!   `macDisableNonPlayerFoes`, `CBAPlayerAssigning`). The switch refuses new foes only.
 //! * **Search**: one candidate per look, going round the list ([`next_candidate`]).
 //!
-//! The pace of the foe manager (the sleep between looks, the reaction delay of a first foe) is
-//! roadmap T09-096 and not here: a puppet looks on every think tick.
+//! * **Reaction delay** ([`FoeMemory::assign`], [`reaction_delay`], T09-096): a character seen, heard
+//!   or sensed-by-sight while the puppet has no foe becomes the foe only after the puppet's
+//!   initial reaction period times the difficulty's initial-delay multiplier
+//!   ([`FoeMemory::take_due`]); the first candidate keeps the slot.
+//!
+//! The sleep between looks (`CalculateSleepTime`) is not here: a puppet looks on every think tick.
 
 use std::sync::Arc;
 
@@ -29,6 +33,8 @@ pub const NEAR_INTERVAL: f32 = 2.0;
 /// An evil puppet that does not change foes by itself goes back to the players after fighting
 /// somebody else for this long.
 pub const PLAYER_SWITCH_SECONDS: f32 = 20.0;
+/// The reaction period of a puppet whose behaviour does not give one (`ggp_fDefaultInitialDelay`).
+pub const DEFAULT_REACTION_PERIOD: f32 = 0.5;
 /// `TrySwitchingToAnotherFoe` looks this many times as far as the current foe.
 pub const SWITCH_REACH: f32 = 1.5;
 
@@ -200,6 +206,8 @@ pub struct FoeMemory {
     pub last_tested: Option<Foe>,
     /// When a nearer foe was taken last.
     near_at: Option<f32>,
+    /// `en_henToBeFoe`: the character that becomes the foe at the given AI time, and its rank.
+    pending: Option<(Foe, Rank, f32)>,
 }
 
 /// A request to fight somebody.
@@ -217,6 +225,19 @@ pub struct Request {
     pub allow_non_player: bool,
     /// The AI clock.
     pub now: f32,
+    /// Seconds a first foe of a low rank waits ([`reaction_delay`]).
+    pub delay: f32,
+}
+
+/// How long a puppet takes to react to a character it sees first: its behaviour's
+/// `cb_fInitialReactionPeriod` (the default 0.5 s when it has none or it is negative) times the
+/// difficulty's `dif_fInitialDelayMultiplier` (`scale`).
+#[must_use]
+pub fn reaction_delay(period: Option<f32>, scale: f32) -> f32 {
+    period
+        .filter(|p| *p >= 0.0)
+        .unwrap_or(DEFAULT_REACTION_PERIOD)
+        * scale
 }
 
 impl FoeMemory {
@@ -230,6 +251,7 @@ impl FoeMemory {
             allow_player,
             allow_non_player,
             now,
+            delay,
         } = request;
         if current == Some(foe) {
             self.rank = self.rank.max(rank);
@@ -255,9 +277,44 @@ impl FoeMemory {
         if rank == Rank::Near {
             self.near_at = Some(now);
         }
+        if current.is_none() && rank < Rank::Sensed {
+            // The first foe of a low rank is taken after the reaction delay; while one is
+            // waiting, the others are dropped.
+            if self.pending.is_none() {
+                self.pending = Some((foe, rank, now + delay));
+            }
+            return false;
+        }
+        self.take(foe, rank);
+        true
+    }
+
+    /// `AssignFoeNow`: the foe is taken whatever the rank, and nobody else waits for the slot.
+    pub fn take(&mut self, foe: Foe, rank: Rank) {
+        self.pending = None;
         self.rank = rank;
         self.last_was_player = Some(foe.is_player());
-        true
+    }
+
+    /// The character waiting for its reaction delay, once the delay is over (`now` strictly past
+    /// its end); it is not waiting afterwards.
+    pub fn take_due(&mut self, now: f32) -> Option<(Foe, Rank)> {
+        let (foe, rank, due) = self.pending?;
+        (now > due).then(|| {
+            self.pending = None;
+            (foe, rank)
+        })
+    }
+
+    /// Nobody waits any more (the waiting character is gone).
+    pub fn cancel_pending(&mut self) {
+        self.pending = None;
+    }
+
+    /// The character that waits for its reaction delay.
+    #[must_use]
+    pub fn pending(&self) -> Option<Foe> {
+        self.pending.map(|(foe, ..)| foe)
     }
 }
 

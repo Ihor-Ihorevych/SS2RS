@@ -479,6 +479,14 @@ fn spawn_test_puppet(s: &mut PlaySession, id: u32, at: Vec3) -> ss2_sim::EntityI
     report.entities[0].1.expect("the puppet spawned")
 }
 
+/// The enemies look at the player and wait out their reaction delay (T09-096): the next update
+/// takes him as the foe and acts on it.
+fn let_enemies_react(s: &mut PlaySession) {
+    let eye = s.camera.position();
+    s.gameplay
+        .wait_out_reaction_delay(&s.physics, &[eye], &s.ai_profile);
+}
+
 /// T09-041 end to end: a puppet placed a few metres down the corridor the player starts facing
 /// sees the player (nothing is in the way, and both are well inside the test room's own walls),
 /// walks straight toward them, and stops close to the shared AI profile's attack range instead
@@ -650,6 +658,7 @@ fn enemy_attacks_reduce_player_health_at_the_attack_cadence() {
     // First tick: the puppet is already in range and fires at once. 15 raw damage, Normal
     // difficulty (x1), 0 armour: armourShare = floor(15*2/3) = 10 > armour(0), so all 15 come off
     // health (`puppet-damage.md` section 2's "armour cannot cover its own share" branch).
+    let_enemies_react(&mut s);
     s.update(&PlayInput::default(), DT);
     assert_eq!((s.health(), s.armor()), (85.0, 0.0));
 
@@ -703,6 +712,7 @@ fn set_difficulty_reaches_the_damage_the_player_takes() {
             .player_damage()
     );
     // 15 raw damage x2 (Serious) = 30, no armour: all 30 comes off health.
+    let_enemies_react(&mut s);
     s.update(&PlayInput::default(), DT);
     assert_eq!((s.health(), s.armor()), (70.0, 0.0));
 }
@@ -725,6 +735,7 @@ fn death_from_an_enemy_attack_respawns_with_the_chapters_start_values() {
 
     assert_eq!(s.deaths(), 0);
     assert!(!s.just_died());
+    let_enemies_react(&mut s);
     s.update(&PlayInput::default(), DT);
 
     assert_eq!(
@@ -770,6 +781,7 @@ fn running_out_of_lives_is_a_game_over_not_a_respawn_and_continuing_recovers() {
     assert!(!s.game_over());
     assert_eq!(s.game_mode().lives_left(), Some(1));
     let died_at = s.feet();
+    let_enemies_react(&mut s);
     s.update(&PlayInput::default(), DT);
 
     assert_eq!(s.deaths(), 1);
@@ -979,6 +991,7 @@ fn a_ranged_enemy_launches_a_real_projectile_that_damages_the_player_on_arrival(
 
     // Tick 1: the shot fires (fresh `AiState`, the shoot's own gate is always open) and a real
     // projectile is launched — no damage yet, it has not flown anywhere.
+    let_enemies_react(&mut s);
     s.update(&PlayInput::default(), DT);
     assert_eq!(s.projectiles().len(), 1, "a real projectile was launched");
     assert_eq!(
@@ -1042,6 +1055,7 @@ fn an_enemy_blast_of_bullets_hits_the_player_with_one_ray_per_bullet() {
     let mut s = session();
     bullet_shooter(&mut s, 90, 2, true);
     assert_eq!(s.health(), crate::player::NOMINAL_HEALTH);
+    let_enemies_react(&mut s);
     s.update(&PlayInput::default(), DT);
     assert_eq!(s.projectiles().len(), 0, "a ray bullet is no projectile");
     // Two bullets of 7 at the difficulty's player multiplier (1 at the default): 14 off.
@@ -1058,6 +1072,7 @@ fn an_enemy_blast_of_bullets_hits_the_player_with_one_ray_per_bullet() {
 fn a_gun_cannot_fire_further_round_than_its_decline() {
     let mut s = session();
     bullet_shooter(&mut s, 91, 2, false);
+    let_enemies_react(&mut s);
     s.update(&PlayInput::default(), DT);
     assert_eq!(s.health(), crate::player::NOMINAL_HEALTH);
     assert_eq!(s.armor(), 0.0);
@@ -1082,6 +1097,7 @@ fn a_resolved_melee_record_s_own_damage_reaches_the_player() {
         knockout: None,
     });
 
+    let_enemies_react(&mut s);
     s.update(&PlayInput::default(), DT);
     assert_eq!(
         (s.health(), s.armor()),
@@ -1676,6 +1692,7 @@ fn a_puppet_cannot_hurt_a_player_who_is_behind_a_wall() {
     let close = cam.position + cam.forward() * 1.0;
     spawn_test_puppet(&mut s, 90, close);
 
+    let_enemies_react(&mut s);
     s.update(&PlayInput::default(), DT);
     let after_first_hit = s.health();
     assert!(after_first_hit < crate::player::NOMINAL_HEALTH, "seen: hit");

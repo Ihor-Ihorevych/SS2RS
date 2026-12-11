@@ -68,8 +68,15 @@ pub(super) fn clear_of_walls<S: SpatialQuery>(
     senses::can_see(&looker(puppet, &senses, eye), perception, physics, target)
 }
 
-/// Ask the foe manager for `candidate` (`AssignFoe`); `true` when it is the new foe.
-fn assign(puppet: &mut PuppetRuntime, candidate: &Candidate, rank: Rank, now: f32) -> bool {
+/// Ask the foe manager for `candidate` (`AssignFoe`); `true` when it is the new foe. A low rank
+/// asked of a puppet with no foe only starts the reaction delay `delay` ([`foe::reaction_delay`]).
+fn assign(
+    puppet: &mut PuppetRuntime,
+    candidate: &Candidate,
+    rank: Rank,
+    now: f32,
+    delay: f32,
+) -> bool {
     let request = Request {
         foe: candidate.foe,
         rank,
@@ -77,15 +84,29 @@ fn assign(puppet: &mut PuppetRuntime, candidate: &Candidate, rank: Rank, now: f3
         allow_player: puppet.actions.foe.allow_player,
         allow_non_player: puppet.actions.foe.allow_non_player,
         now,
+        delay,
     };
     if !puppet.foes.assign(puppet.blackboard.foe, request) {
         return false;
     }
+    observe_foe(puppet, candidate, now);
+    true
+}
+
+/// The foe is taken: the blackboard learns of it.
+fn observe_foe(puppet: &mut PuppetRuntime, candidate: &Candidate, now: f32) {
     let health = puppet.blackboard.health_ratio;
     puppet
         .blackboard
         .observe_sight(Some((candidate.foe, candidate.eye)), health, now);
-    true
+}
+
+/// How long this puppet takes to react to a first sighting, with the difficulty's `scale`.
+fn reaction_delay(puppet: &PuppetRuntime, scale: f32) -> f32 {
+    foe::reaction_delay(
+        puppet.brain.as_ref().map(|b| b.def.initial_reaction_period),
+        scale,
+    )
 }
 
 /// The nearest character of `roster` the puppet may fight that `wanted` accepts.
@@ -107,7 +128,7 @@ fn switch_to_closest_player(puppet: &mut PuppetRuntime, roster: &Roster, now: f3
     let Some((player, _)) = nearest(puppet, roster, |c| c.foe.is_player()) else {
         return false;
     };
-    assign(puppet, player, Rank::Always, now)
+    assign(puppet, player, Rank::Always, now, 0.0)
 }
 
 /// Whether the behaviour changes foes by itself (`fad_fAutoChangeFoeChance` above zero).
@@ -120,7 +141,8 @@ fn auto_change_chance(puppet: &PuppetRuntime) -> f32 {
 
 /// One look of the foe manager: damage taken and screams heard are turned into foes, a foe
 /// held is kept, changed or lost, and without one the next candidate is looked at. Answers the
-/// foe **seen** now: who, where, and whether a clear line reaches it.
+/// foe **seen** now: who, where, and whether a clear line reaches it. `reaction_scale` is the
+/// difficulty's `dif_fInitialDelayMultiplier`.
 pub(super) fn choose_foe<S: SpatialQuery>(
     puppet: &mut PuppetRuntime,
     roster: &Roster,
@@ -128,6 +150,7 @@ pub(super) fn choose_foe<S: SpatialQuery>(
     physics: &S,
     eye: Vec3,
     now: f32,
+    reaction_scale: f32,
 ) -> Option<(Foe, Vec3, bool)> {
     let heard = puppet.blackboard.heard_foe.take();
     if std::mem::take(&mut puppet.just_spawned) {
@@ -160,12 +183,28 @@ pub(super) fn choose_foe<S: SpatialQuery>(
         }
     }
     let senses = puppet.senses;
+    let delay = reaction_delay(puppet, reaction_scale);
     // `OnBrainDamaged`.
     if senses.sensitivity.raw() > 1
         && let Some(by) = damaged_by.and_then(|d| roster.get(foe_of(d)))
         && foe::may_be_enemies(me, puppet.alignment, &puppet.kind, by, true)
     {
-        assign(puppet, by, Rank::Damaged, now);
+        assign(puppet, by, Rank::Damaged, now, 0.0);
+    }
+    // The reaction delay of a first foe is over: it is the foe now, whether it is still in sight
+    // or not (`AssignFoeNow`; the brain's `FoeAssigned` follows from the foe changing).
+    if puppet.blackboard.foe.is_none()
+        && let Some((waiting, rank)) = puppet.foes.take_due(now)
+        && let Some(waiting) = roster.get(waiting)
+        && foe::may_be_enemies(me, puppet.alignment, &puppet.kind, waiting, false)
+        && if waiting.foe.is_player() {
+            puppet.actions.foe.allow_player
+        } else {
+            puppet.actions.foe.allow_non_player
+        }
+    {
+        puppet.foes.take(waiting.foe, rank);
+        observe_foe(puppet, waiting, now);
     }
     // A scream.
     if puppet.blackboard.foe.is_none()
@@ -177,7 +216,7 @@ pub(super) fn choose_foe<S: SpatialQuery>(
         } else {
             Rank::Seen
         };
-        if assign(puppet, about, rank, now) {
+        if assign(puppet, about, rank, now, delay) {
             return Some((about.foe, about.eye, false));
         }
     }
@@ -210,7 +249,7 @@ pub(super) fn choose_foe<S: SpatialQuery>(
             } else {
                 Rank::Sensed
             };
-            return assign(puppet, candidate, rank, now).then_some((
+            return assign(puppet, candidate, rank, now, delay).then_some((
                 candidate.foe,
                 candidate.eye,
                 sight.line_of_sight,
@@ -230,7 +269,7 @@ pub(super) fn choose_foe<S: SpatialQuery>(
         if let Some((near, distance)) = nearest(puppet, roster, |_| true)
             && distance < threat
         {
-            assign(puppet, near, Rank::Near, now);
+            assign(puppet, near, Rank::Near, now, 0.0);
         }
     }
     // Tracking: can the foe still be seen?
@@ -284,7 +323,7 @@ pub(super) fn try_other_foe<S: SpatialQuery>(
         .into_iter()
         .find(|(_, c)| senses::can_see(&looker(puppet, &senses, eye), perception, physics, c.eye));
     if let Some((_, other)) = seen {
-        assign(puppet, other, Rank::Always, now);
+        assign(puppet, other, Rank::Always, now, 0.0);
     }
 }
 
@@ -304,6 +343,28 @@ pub(super) fn insert_puppet(
     }
     puppet.friends = friends.clone();
     puppets.insert(id, puppet);
+}
+
+#[cfg(test)]
+impl GameplayWorld {
+    /// For tests that need a puppet to have its foe on the next tick: the puppets look at
+    /// `players` (the first look comes a step after the birth, so twice), then the clock runs
+    /// past every reaction delay (T09-096: a first foe of low rank waits 0.5 s times the
+    /// difficulty's multiplier, 0.75 s at most). The next tick takes the foe. Answers the attacks
+    /// the ticks fired (a puppet that already had its foe may fire).
+    pub(crate) fn wait_out_reaction_delay<S: SpatialQuery>(
+        &mut self,
+        physics: &S,
+        players: &[Vec3],
+        profile: &crate::ai::AiProfile,
+    ) -> Vec<crate::ai::AttackEvent> {
+        let mut fired = Vec::new();
+        for _ in 0..2 {
+            fired.extend(self.think_ai(physics, players, profile, 1e-3));
+        }
+        self.ai_time += 1.0;
+        fired
+    }
 }
 
 impl GameplayWorld {
@@ -422,12 +483,12 @@ impl GameplayWorld {
                 // T09-194: a forced foe need not be an enemy (the fighter of 1_2 is told
                 // to shoot the villagers' plane).
                 ("ForceFoe", Some(prey)) => {
-                    assign(puppet, prey, Rank::Forced, now);
+                    assign(puppet, prey, Rank::Forced, now, 0.0);
                 }
                 (_, Some(prey)) => {
                     let me = Foe::Puppet(id);
                     if foe::may_be_enemies(me, puppet.alignment, &puppet.kind, prey, false) {
-                        assign(puppet, prey, Rank::Hunting, now);
+                        assign(puppet, prey, Rank::Hunting, now, 0.0);
                     }
                 }
                 _ => {}
