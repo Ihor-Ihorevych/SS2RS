@@ -5306,10 +5306,10 @@ fn the_first_chapter_is_started_after_the_macro_boot_so_a_script_waiting_on_it_r
     assert_eq!(world.activated_level_exit(), None);
 }
 
-/// T09-209: the copy a death goes back to is a world of its own: its areas still report, its
-/// scripts still hear, and what one of them did since is undone and can be done again.
+/// T09-210: a reset boots the level's copy again: its areas still report, its scripts start
+/// from the top, and what one of them did since is undone and can be done again.
 #[test]
-fn a_restored_world_runs_its_areas_and_scripts_again() {
+fn a_reset_runs_the_areas_and_scripts_again() {
     use crate::macros::MacroValue;
 
     let mut records = chapter_chain_records(1, [10, 11, 12], 20);
@@ -5331,6 +5331,7 @@ fn a_restored_world_runs_its_areas_and_scripts_again() {
         "Main",
         [("Area".to_string(), MacroValue::Entity(area))].into(),
     );
+    let level = world.clone();
     let away = Vec3::new(1.0e6, 1.0e6, 1.0e6);
     let walk_in = |world: &mut GameplayWorld| {
         for _ in 0..3 {
@@ -5339,15 +5340,143 @@ fn a_restored_world_runs_its_areas_and_scripts_again() {
         world.macros().variable(0, "Seen").cloned()
     };
     world.think_triggers(0.05, away);
-    let saved = world.clone();
+    let mut save = world.chapter_save().expect("the first chapter is current");
     let before = world.macros().variable(0, "Seen").cloned();
     assert_eq!(walk_in(&mut world), Some(MacroValue::Int(1)));
     for _ in 0..2 {
-        world.restore_from(&saved);
+        world.reset_to_chapter(&level, &mut save, true);
         world.think_triggers(0.05, away);
         assert_eq!(world.macros().variable(0, "Seen").cloned(), before);
         assert_eq!(walk_in(&mut world), Some(MacroValue::Int(1)));
     }
+}
+
+/// A placed item taken as a player takes it, for the reset tests.
+fn take_item(world: &mut GameplayWorld, id: EntityId) {
+    assert!(world.items.remove(&id).is_some(), "the item is there");
+    world.picked_items.insert(id);
+    let _ = world.model.destroy(id);
+    world.model.flush_destroyed();
+}
+
+/// T09-210 (`chapter-restore.md` sections 3 and 3.3, `chapter-restore-players.md` section 3.3): a
+/// reset to the second chapter boots the level again without what belongs to the first chapter,
+/// the scripts hear the first chapter's `Finished` and the second's `Booted` again, a placed enemy
+/// killed is back, the objectives are as the chapter began, and after a death the treasure taken
+/// since the chapter began stays taken while one taken before is back.
+#[test]
+fn a_reset_to_a_chapter_boots_the_level_again_without_the_chapters_before() {
+    use crate::macros::MacroValue;
+
+    let linked =
+        |r: Record, chapter: u32| r.member("SBaseEntity", "1", RecordValue::Ref(Some(chapter)));
+    let mut records = chapter_chain_records(1, [10, 11, 12], 20);
+    records.extend([
+        Record::new(21, "CMacroEntity"),
+        linked(puppet_record(30, 100, 100, 0, 0), 10),
+        puppet_record(31, 100, 100, 0, 0),
+        item_record(40, "STreasureItemSEntity", [5.0, 0.0, 0.0]),
+        item_record(41, "STreasureItemMEntity", [6.0, 0.0, 0.0]),
+        item_record(42, "SArmorItemMEntity", [7.0, 0.0, 0.0]),
+        Record::new(50, "SMissionObjectiveEntity"),
+    ]);
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&records);
+    let id = |k: usize| report.entities[k].1.unwrap();
+    let (second, first_script, second_script) = (id(2), id(4), id(5));
+    let (early, enemy) = (id(6), id(7));
+    let (before, since, armour, objective) = (id(8), id(9), id(10), id(11));
+    world.add_macro_instance(
+        first_script,
+        macro_main(vec![
+            wait_event("Chapter001", "Finished"),
+            set_flag("Finished1"),
+        ]),
+        "Main",
+        [("Chapter001".to_string(), MacroValue::Entity(id(1)))].into(),
+    );
+    world.add_macro_instance(
+        second_script,
+        macro_main(vec![
+            wait_event("Chapter002", "Booted"),
+            set_flag("Booted2"),
+        ]),
+        "Main",
+        [("Chapter002".to_string(), MacroValue::Entity(second))].into(),
+    );
+    let level = world.clone();
+    let away = Vec3::new(1.0e6, 1.0e6, 1.0e6);
+    world.think_triggers(0.05, away);
+    assert!(
+        world.puppet(early).is_some(),
+        "the first chapter's enemy is there"
+    );
+    take_item(&mut world, before);
+    assert!(world.activate_chapter(second));
+    world.think_triggers(0.05, away);
+    assert_eq!(
+        world.macros().variable(0, "Finished1"),
+        Some(&MacroValue::Int(1))
+    );
+    assert_eq!(
+        world.macros().variable(1, "Booted2"),
+        None,
+        "a start is not a boot"
+    );
+    let objective_then = world.objective(objective).unwrap();
+    let mut save = world.chapter_save().unwrap();
+
+    // Since the chapter began: the enemy dies, an objective is done, both items are taken.
+    world
+        .puppet_mut(enemy)
+        .unwrap()
+        .receive_damage(crate::projectile::DamageHit {
+            amount: 1.0e9,
+            damage_type: DamageType::Piercing,
+            dealer: TargetId(0),
+            direction: Vec3::ZERO,
+            point: Vec3::ZERO,
+        });
+    let _ = world.sync_deaths();
+    let _ = world.action_for_test(MacroValue::Entity(objective), "MarkDone", &[]);
+    take_item(&mut world, since);
+    take_item(&mut world, armour);
+    assert_ne!(world.objective(objective).unwrap(), objective_then);
+
+    world.reset_to_chapter(&level, &mut save, true);
+    assert_eq!(world.current_chapter(), Some(second));
+    assert!(world.puppet(enemy).is_some(), "the placed enemy is back");
+    assert!(
+        world.puppet(early).is_none(),
+        "the first chapter's enemy is left out"
+    );
+    assert_eq!(world.objective(objective).unwrap(), objective_then);
+    assert!(
+        world.items.contains_key(&before),
+        "taken before the chapter: back"
+    );
+    assert!(world.items.contains_key(&armour), "not treasure: back");
+    assert!(
+        !world.items.contains_key(&since),
+        "treasure taken since: gone"
+    );
+    world.think_triggers(0.05, away);
+    assert_eq!(
+        world.macros().variable(0, "Finished1"),
+        Some(&MacroValue::Int(1)),
+        "the scripts hear the first chapter's Finished again"
+    );
+    assert_eq!(
+        world.macros().variable(1, "Booted2"),
+        Some(&MacroValue::Int(1)),
+        "and the second chapter's Booted"
+    );
+
+    // A continue brings the treasure back, and the list stays for the next death.
+    world.reset_to_chapter(&level, &mut save, false);
+    assert!(world.items.contains_key(&since));
+    world.reset_to_chapter(&level, &mut save, true);
+    assert!(!world.items.contains_key(&since));
 }
 
 #[test]

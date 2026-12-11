@@ -1,30 +1,29 @@
-//! A death goes back to the start of the current chapter (T09-209,
+//! A death goes back to the start of the current chapter (T09-209, T09-210,
 //! `docs/re/chapter-restore.md` and `chapter-restore-players.md`).
 //!
-//! When a chapter becomes current the session keeps a copy of the whole gameplay world. A death
-//! with a life left, "Continue Playing" and a fall out of the level put that copy back: enemies,
-//! spawners, doors, detectors, props, breakables, pickups and the scripts, each as it was when
-//! the chapter began, so the fight can be fought again and whatever the chapter waits for can
-//! still happen. The player stands at the chapter's own placement with the chapter's health and
-//! armour; the owner of the inventory takes the weapons from [`PlaySession::boot_inventory`],
-//! which works from what [`PlaySession::set_checkpoint_carry`] was told. Lives, score, the time
-//! played and the secrets found are not taken back, and a treasure or an extra life lying in the
-//! level stays taken (`chapter-restore.md` section 3.3).
+//! Before the level's scripts boot the session keeps a copy of the gameplay world as the level
+//! file made it. A death with a life left, "Continue Playing" and a fall out of the level reset
+//! the world to the current chapter from that copy, as the original does
+//! ([`crate::entities::GameplayWorld::reset_to_chapter`]): everything placed is as placed, whatever was made since
+//! is gone, the earlier chapters' entities are left out and the scripts start again from the top,
+//! with the earlier chapters' `Finished` and the chapter's `Started` and `Booted`. The player
+//! stands at the chapter's own placement with the chapter's health and armour; the owner of the
+//! inventory takes the weapons from [`PlaySession::boot_inventory`], which works from what
+//! [`PlaySession::set_checkpoint_carry`] was told. Lives, score, the time played and the secrets
+//! found are not taken back; the mission objectives and beacons, the player's pickups and the
+//! kill count go back to how they were when the chapter began, and after a death a treasure or an
+//! extra life taken since then stays taken (`chapter-restore.md` section 3.3).
 //!
-//! **Stand-in.** The original shuts every entity down and boots it again from the level file,
-//! leaving out what belongs to earlier chapters, and runs the scripts from the top with the
-//! earlier chapters' `Finished`. A copy of the world differs in what is left over from before
-//! the chapter (it is still there) and in a script that was in the middle of something when the
-//! chapter began (it goes on from there). A fall out of the level is a stand-in of its own: it
-//! does what a death does without taking a life.
+//! **Stand-ins.** A fall out of the level does what a death does without taking a life.
+//! "Continue Playing" has no reset of its own in the original (boot type 4 has no caller): it
+//! resets as a death does but brings back the treasure.
 
 use ss2_core::math::Vec3;
 use ss2_physics::query::QueryFilter;
-use ss2_sim::EntityId;
 
 use super::PlaySession;
 use crate::campaign::PlayerCarry;
-use crate::entities::{ChapterPlacement, GameplayWorld, player_entity_id};
+use crate::entities::{ChapterPlacement, ChapterSave, player_entity_id};
 use crate::flames::Flames;
 use crate::items::PlayerPickups;
 
@@ -37,8 +36,7 @@ const FALL_DOWN_RANGE: f32 = 1000.0;
 
 /// How the level was when the current chapter began.
 pub(super) struct Checkpoint {
-    chapter: EntityId,
-    world: Box<GameplayWorld>,
+    save: ChapterSave,
     pickups: PlayerPickups,
     kills: u32,
     /// What the player held, once the owner of the inventory has said.
@@ -67,8 +65,16 @@ impl PlaySession {
         std::mem::take(&mut self.restored)
     }
 
-    /// Copy the world if a chapter has become current. A dead player keeps the one before, and
-    /// the chapter that ends the level is not one to come back to.
+    /// Keep the world as the level file made it, once, before its scripts boot (the copy every
+    /// reset boots from).
+    pub(super) fn keep_level_boot(&mut self) {
+        if self.level_boot.is_none() && !self.gameplay.scripts_booted() {
+            self.level_boot = Some(Box::new(self.gameplay.clone()));
+        }
+    }
+
+    /// Make the chapter save if a chapter has become current. A dead player keeps the one before,
+    /// and the chapter that ends the level is not one to come back to.
     pub(super) fn mark_checkpoint(&mut self) {
         if !self.vitals.is_alive() || self.gameplay.activated_level_exit().is_some() {
             return;
@@ -79,35 +85,40 @@ impl PlaySession {
         if self
             .checkpoint
             .as_ref()
-            .is_some_and(|c| c.chapter == chapter)
+            .is_some_and(|c| c.save.chapter() == chapter)
         {
             return;
         }
+        let Some(save) = self.gameplay.chapter_save() else {
+            return;
+        };
         self.checkpoint = Some(Checkpoint {
-            chapter,
-            world: Box::new(self.gameplay.clone()),
+            save,
             pickups: self.pickups.clone(),
             kills: self.kills,
             carry: None,
         });
     }
 
-    /// Put the level back to the current chapter's start and the player to its placement; a
-    /// level without chapters only puts the player back at its start.
-    pub(super) fn return_to_chapter(&mut self) {
+    /// Reset the level to the current chapter and put the player at its placement; a level
+    /// without chapters only puts the player back at its start. `death` says whether the treasure
+    /// taken since the chapter began stays taken (a death or a fall, not a continue).
+    pub(super) fn return_to_chapter(&mut self, death: bool) {
         self.return_pending = false;
         if self.drive.is_some() {
             self.dismount();
         }
-        let Some(checkpoint) = self.checkpoint.take() else {
+        let (Some(level), Some(checkpoint)) =
+            (self.level_boot.as_deref(), self.checkpoint.as_mut())
+        else {
             self.respawn();
             return;
         };
-        self.gameplay.restore_from(&checkpoint.world);
+        self.gameplay
+            .reset_to_chapter(level, &mut checkpoint.save, death);
         self.pickups = checkpoint.pickups.clone();
         self.kills = checkpoint.kills;
-        self.checkpoint = Some(checkpoint);
-        // The player was on a ride or held something when the chapter began.
+        // Nothing the player rode or held is left of the world before.
         let _ = self.gameplay.leave_ride(player_entity_id(0));
         self.gameplay.release_prop(Vec3::ZERO);
         let solidity = self.gameplay.static_solidity();
