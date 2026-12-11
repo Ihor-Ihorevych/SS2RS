@@ -263,17 +263,17 @@ fn the_next_think_follows_the_band_period() {
     let mut rng = ActionRng::for_key(1);
     // `Middle`: graph 3.0, randomiser 0.25, puppet rnd 0.9 -> 3.0 * (1 + 2 * 0.4 * 0.25) = 3.6.
     let p = plan(&brain, 0, Some(30.0), 8.0, 1.0, 0.9, Medium::Land);
-    let d = next_think(&p, 0.5, 0.9, &mut rng);
+    let d = next_think(&p, 0.5, 0.9, 1.0, &mut rng);
     assert!((d - 3.6).abs() < 1e-5, "{d}");
     // `Slash`: period 0 -> the engine's fastest rate.
     let p = plan(&brain, 0, Some(2.0), 8.0, 1.0, 0.9, Medium::Land);
     assert_eq!(
-        next_think(&p, 0.5, 0.9, &mut rng),
+        next_think(&p, 0.5, 0.9, 1.0, &mut rng),
         crate::action_select::MIN_THINK_DELAY
     );
     // No band: 1 + u seconds, u a fresh draw.
     let p = plan(&brain, 0, Some(900.0), 8.0, 1.0, 0.9, Medium::Land);
-    let d = next_think(&p, -1.0, 0.9, &mut rng);
+    let d = next_think(&p, -1.0, 0.9, 1.0, &mut rng);
     assert!((1.0..2.0).contains(&d), "{d}");
 }
 

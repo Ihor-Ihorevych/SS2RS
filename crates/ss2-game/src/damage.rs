@@ -265,10 +265,11 @@ fn impulse_magnitude(d: f32, damage_type: DamageType) -> f32 {
 
 /// `docs/re/puppet-damage.md` section 1's order of operations, against any [`DamageReceiver`]:
 ///
-/// 1. The enemy-vs-enemy multiplier, then `GetReceiveDamageMultiplier` (the player's own
-///    difficulty override, or the co-op/extra-enemy-strength formula for an evil puppet, or 1.0
-///    for anything else), then a floor to a minimum of 1 for a non-negative result — skipped
-///    entirely for the kill sentinel.
+/// 1. The enemy-vs-enemy multiplier, then, for a positive amount only, `GetReceiveDamageMultiplier`
+///    (the player's own difficulty override, or the co-op/extra-enemy-strength formula for an evil
+///    puppet, or 1.0 for anything else) and a floor to a minimum of 1 — skipped entirely for the
+///    kill sentinel. A heal (negative) and a zero amount pass unscaled (T09-031b, read in the
+///    decompiled original: the multiplier sits behind a "more than zero" test).
 /// 2. The sniper multiplier, for a `DMT_SNIPER_BULLET` hit of non-negative D, floored again.
 /// 3. If the target was already dead when this call began: no further change, no knockback.
 /// 4. The health/armour change: the kill sentinel zeroes both; a negative D raises health alone
@@ -302,14 +303,16 @@ pub fn receive_damage<T: DamageReceiver>(
         {
             d *= ENEMY_VS_ENEMY_MULTIPLIER;
         }
-        d *= if target.is_player() {
-            ctx.player_damage_multiplier
-        } else if target.alignment() == Alignment::Evil {
-            ctx.coop_enemy_strength.multiplier()
-        } else {
-            1.0
-        };
-        if d >= 0.0 {
+        // T09-031b: only a positive amount is scaled (and floored): a heal (negative) is not cut
+        // by the difficulty, and a zero hit stays zero, as in the original.
+        if d > 0.0 {
+            d *= if target.is_player() {
+                ctx.player_damage_multiplier
+            } else if target.alignment() == Alignment::Evil {
+                ctx.coop_enemy_strength.multiplier()
+            } else {
+                1.0
+            };
             d = d.floor().max(1.0);
         }
     }
