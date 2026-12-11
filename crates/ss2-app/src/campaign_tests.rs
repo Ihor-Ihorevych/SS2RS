@@ -36,6 +36,8 @@ struct Driver {
     walking: bool,
     /// How often a game over was answered with "Continue".
     continues: u32,
+    /// The health and armour given back before every frame ([`Self::frame`]).
+    refill: (f32, f32),
     /// Only with `SS2_FRAMES_OUT`: where pictures go, and the renderer that draws them.
     pictures: Option<(std::path::PathBuf, Option<Renderer>)>,
 }
@@ -60,6 +62,7 @@ impl Driver {
             firing: false,
             walking: false,
             continues: 0,
+            refill: (100.0, 100.0),
             pictures: std::env::var_os("SS2_FRAMES_OUT").map(|d| (d.into(), None)),
         };
         driver.until_loaded();
@@ -101,6 +104,13 @@ impl Driver {
         &self.playing().expect("playing").session
     }
 
+    /// Give the player the most health and armour there is before every frame, not 100 of each:
+    /// what a boss's single hit takes (Kwongo's rock, 300) then never kills. A death would put
+    /// the level back to the start of its chapter (T09-209), the boss's fight with it.
+    fn refill_to_the_most(&mut self) {
+        self.refill = (ss2_game::player::MAX_HEALTH, ss2_game::player::MAX_ARMOR);
+    }
+
     fn time(&self) -> f32 {
         self.frames as f32 * DT.as_secs_f32()
     }
@@ -110,7 +120,8 @@ impl Driver {
         if self.playing().is_none() {
             return false;
         }
-        self.playing_mut().session.set_vitals(100.0, 100.0);
+        let (health, armor) = self.refill;
+        self.playing_mut().session.set_vitals(health, armor);
         self.frames += 1;
         let _ = self.a.frame(&FrameInfo {
             index: self.frames,
@@ -119,8 +130,9 @@ impl Driver {
         if self.playing().is_none() {
             return false;
         }
-        // A hit can be bigger than any refill (a boss's rock): the lives it costs are given
-        // back through the game-over screen's "Continue".
+        // A hit can be bigger than the refill (a boss's rock: [`Self::refill_to_the_most`]): the
+        // lives it costs are given back through the game-over screen's "Continue". Since T09-209
+        // a death also puts the level back to the start of its chapter.
         if self.playing().is_some_and(|p| p.session.game_over()) {
             let _ = self.a.state.apply(ss2_ui::MenuCommand::ContinuePlaying);
             self.a.continue_after_game_over();
