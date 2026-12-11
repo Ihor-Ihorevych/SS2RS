@@ -35,6 +35,20 @@ pub enum WorldSound {
         /// Where.
         position: Vec3,
     },
+    /// A script made a character say something (`PlaySound` of a puppet, T09-255): a sound file
+    /// from the puppet's own place.
+    Voice {
+        /// The sound file.
+        sound: String,
+        /// Where the puppet stood.
+        position: Vec3,
+        /// How loud, 0 to 1.
+        volume: f32,
+        /// The pitch, 1 as the file is.
+        pitch: f32,
+        /// The random variation of the pitch (`sndCalcPitch`), 0 for none.
+        variation: f32,
+    },
     /// A spawnee a projectile carried has appeared: the projectile's burst, where it lands.
     Delivered {
         /// The projectile's parameter file.

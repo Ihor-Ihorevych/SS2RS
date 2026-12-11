@@ -204,6 +204,10 @@ pub use hazard_glue::KillerHits;
 #[path = "entities_bouncers.rs"]
 mod bounce_glue;
 
+// Camera shakers.
+#[path = "entities_shakers.rs"]
+mod shaker_glue;
+
 // Thrown puppets.
 #[path = "entities_flight.rs"]
 mod flight;
@@ -2259,6 +2263,10 @@ pub struct GameplayWorld {
     bouncers: BTreeMap<EntityId, crate::bouncers::Bouncer>,
     /// The simulation seconds the bouncers have run.
     bounce_clock: f64,
+    /// The level's camera shakers (module `shaker_glue`).
+    shakers: BTreeMap<EntityId, crate::shaker::Shaker>,
+    /// The simulation seconds the shakers' clock has run (it moves with every trigger think).
+    shake_clock: f64,
     /// When each item a player touches without needing it last said so (module `item_hulls`).
     refused_items: BTreeMap<EntityId, f64>,
     /// The puppets in the air on their launch (module `flight`).
@@ -2492,6 +2500,8 @@ impl GameplayWorld {
             hazard_clock: 0.0,
             bouncers: BTreeMap::new(),
             bounce_clock: 0.0,
+            shakers: BTreeMap::new(),
+            shake_clock: 0.0,
             refused_items: BTreeMap::new(),
             flights: BTreeMap::new(),
             launch_velocities: BTreeMap::new(),
@@ -3237,6 +3247,8 @@ impl GameplayWorld {
         self.collect_hazards(wld_bytes, &records, &report);
         // T09-166: the bouncers' volumes and directions.
         self.collect_bouncers(wld_bytes, &records, &report);
+        // T09-255: the camera shakers.
+        self.collect_shakers(&records, &report);
         // T09-070: the level's macro entities and programs, booted on the first think.
         self.load_macros(wld_bytes, &report);
         // T07-057: every mover's own envelope (module docs, `crate::mechanisms`), resolved from
@@ -3585,6 +3597,7 @@ impl GameplayWorld {
         }
         // T09-070: the chapter boot runs every macro entity once, before the first trigger test.
         self.boot_macros();
+        self.shake_clock += f64::from(dt);
         self.flush_damage_reports();
         self.step_timer(dt);
         let player = player_entity_id(0);

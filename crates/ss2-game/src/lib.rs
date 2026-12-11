@@ -76,6 +76,7 @@ pub mod rides;
 pub mod rules;
 pub mod senses;
 pub mod settings;
+pub mod shaker;
 pub mod sniper_zoom;
 pub mod solid_bodies;
 pub mod spawn_shapes;

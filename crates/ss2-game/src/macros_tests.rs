@@ -866,3 +866,73 @@ fn a_wait_for_all_does_not_wait_for_a_detector_that_is_spent() {
     // Armed (or recharged since): the detector has yet to report.
     assert_eq!(run(false), 0);
 }
+
+/// T09-256: a call on a group answers nothing and never reaches the host (the original's call
+/// evaluation takes one object only), where the same call on one entity is answered.
+#[test]
+fn a_call_on_a_group_answers_nothing() {
+    let call_on = |object: &str| ObjExpr::Call {
+        object: Some(Box::new(var(object))),
+        name: "KnownOne".into(),
+        args: vec![],
+    };
+    let program = main_fn(
+        vec![
+            MacroStatement::Assign {
+                var: "one".into(),
+                value: call_on("Single"),
+            },
+            MacroStatement::Assign {
+                var: "many".into(),
+                value: call_on("Group"),
+            },
+            MacroStatement::If {
+                clauses: vec![(
+                    BoolExpr::Compare {
+                        op: CompareOp::Eq,
+                        left: var("one"),
+                        right: ObjExpr::Int(1),
+                    },
+                    block(vec![send("OneAnswered")]),
+                )],
+                otherwise: None,
+            },
+            MacroStatement::If {
+                clauses: vec![(
+                    BoolExpr::Compare {
+                        op: CompareOp::Eq,
+                        left: var("many"),
+                        right: ObjExpr::Int(1),
+                    },
+                    block(vec![send("GroupAnswered")]),
+                )],
+                otherwise: Some(block(vec![send("GroupSilent")])),
+            },
+        ],
+        vec![],
+    );
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        program,
+        "Main",
+        vars(&[
+            ("Single", MacroValue::Entity(eid(2))),
+            ("Group", MacroValue::Entities(vec![eid(2), eid(3)])),
+        ]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    let names: Vec<&str> = log
+        .lines
+        .iter()
+        .map(|l| l.split(' ').nth(1).unwrap())
+        .collect();
+    assert_eq!(names, vec!["OneAnswered", "GroupSilent"]);
+    assert_eq!(rt.group_calls().get("KnownOne"), Some(&1));
+    assert!(
+        rt.unsupported().is_empty(),
+        "it is not a gap: {:?}",
+        rt.unsupported()
+    );
+}

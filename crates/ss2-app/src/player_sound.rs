@@ -140,6 +140,7 @@ impl PlayerAudio {
                 WorldSound::Broke { .. }
                 | WorldSound::Spawned { .. }
                 | WorldSound::Click { .. }
+                | WorldSound::Voice { .. }
                 | WorldSound::Delivered { .. } => {}
             }
         }
