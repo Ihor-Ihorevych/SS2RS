@@ -2035,6 +2035,19 @@ impl PlaySession {
     /// [`main_view_fov_y`]) and this frame's view-damping offset and strafe-lean roll
     /// ([`PlayerView::camera_damping_offset`], [`PlayerView::camera_roll`]).
     pub fn rendered_camera(&self, aspect: f32) -> Camera {
+        let mut camera = self.unshaken_camera(aspect);
+        // T09-255: a level's shakers (`SShakerEffectEntity`) move whatever view is looking, the
+        // third person and a ride's too.
+        let shake = self.gameplay.view_shake(camera.position);
+        if !shake.is_still() {
+            camera.position += camera.up() * shake.up + camera.forward() * shake.forward;
+            camera.rotation *= Quat::from_rotation_z(shake.roll);
+        }
+        camera
+    }
+
+    /// [`Self::rendered_camera`] before the level's shakers move it.
+    fn unshaken_camera(&self, aspect: f32) -> Camera {
         // T09-222: behind the player, nothing of the first person's view animation applies.
         if self.renders_in_third_person() {
             let mut camera = self.third_person_camera();

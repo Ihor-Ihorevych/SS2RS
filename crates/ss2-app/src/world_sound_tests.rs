@@ -22,6 +22,27 @@ fn a_further_sound_cuts_the_oldest() {
     assert_eq!(audio.playing_count(), 2);
 }
 
+/// T09-255: a character's `PlaySound` is heard, at the volume and pitch the script gave, and a
+/// further voice cuts the oldest like the other bursts.
+#[test]
+fn a_script_made_voice_is_heard_where_the_character_stands() {
+    let mut audio = NullAudio::new();
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let mut fight = FightAudio::new(Vec::new());
+    let said = |volume| WorldSound::Voice {
+        sound: "Content/Sounds/Yoohoo.wav".to_owned(),
+        position: Vec3::new(1.0, 0.0, 2.0),
+        volume,
+        pitch: 1.25,
+        variation: 0.5,
+    };
+    fight.world(&mut audio, &vfs, &[said(1.0)]);
+    assert_eq!(fight.speaking(&audio), 1);
+    assert_eq!(audio.playing_count(), 1);
+    fight.world(&mut audio, &vfs, &[said(0.5)]);
+    assert_eq!(fight.speaking(&audio), 2, "two characters at once");
+}
+
 /// The projectile file weapon `index` shoots.
 fn projectile_of(vfs: &dyn Vfs, index: u16) -> ProjectileSource {
     let (path, _) = weapon_paths(index).unwrap();

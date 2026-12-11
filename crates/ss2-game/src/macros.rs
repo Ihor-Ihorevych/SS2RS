@@ -34,6 +34,11 @@
 //!   and carries on (an unsupported action finishes at once; an unsupported call yields `NULL`;
 //!   an unsupported condition never fires) instead of failing.
 //!
+//! * **A call on a group** (a variable that holds an array of handles: `Simbas.GetLastSpawned()`)
+//!   is answered with nothing and never reaches the host ([`MacroRuntime::group_calls`] counts
+//!   it): the original's call evaluation refuses anything but one object. An action on a group
+//!   is the other way round (every member gets it, [`MacroValue::entities`]).
+//!
 //! Sim-safe: ordered maps only, no clock of its own (the caller passes `dt` and a fixed tick rate),
 //! so the same calls always give the same host calls in the same order.
 
@@ -326,6 +331,8 @@ pub struct MacroRuntime {
     latents: BTreeMap<EntityId, Waiter>,
     booted: bool,
     unsupported: BTreeMap<String, usize>,
+    /// Calls made on a group (T09-256), by name: answered with nothing, as the original does.
+    group_calls: BTreeMap<String, usize>,
     executed: usize,
 }
 
@@ -399,6 +406,7 @@ impl MacroRuntime {
             latents: BTreeMap::new(),
             booted: false,
             unsupported: BTreeMap::new(),
+            group_calls: BTreeMap::new(),
             executed: 0,
         }
     }
@@ -526,6 +534,13 @@ impl MacroRuntime {
     #[must_use]
     pub fn unsupported(&self) -> &BTreeMap<String, usize> {
         &self.unsupported
+    }
+
+    /// The calls scripts made on a group of entities, by name, and how often. The original gives
+    /// no answer to such a call (module docs), so neither does this.
+    #[must_use]
+    pub fn group_calls(&self) -> &BTreeMap<String, usize> {
+        &self.group_calls
     }
 
     /// The events the scripts listen for right now, as `(object, event name)`, from every waiting
@@ -915,6 +930,17 @@ impl MacroRuntime {
                 };
                 let args: Vec<MacroValue> =
                     args.iter().map(|a| self.variant(a, instance)).collect();
+                // T09-256: a call on a group (a variable that holds an array of handles, such as
+                // `Simbas.GetLastSpawned()` of `1_7`) is refused by the original's call
+                // evaluation ("called on non object value or non single object value"): it
+                // answers an empty value and nothing is called on any member. (Actions are the
+                // other way round: they run on every member.) The scripts that did this were
+                // written against it: the Simbas of `1_7` chapter 15 keep the health they spawn
+                // with.
+                if matches!(target, MacroValue::Entities(_)) {
+                    *self.group_calls.entry(name.clone()).or_insert(0) += 1;
+                    return MacroValue::Null;
+                }
                 match host.call(&target, name, &args) {
                     Some(v) => v,
                     None => {

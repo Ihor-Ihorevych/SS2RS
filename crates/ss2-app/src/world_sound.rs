@@ -188,6 +188,8 @@ pub(crate) struct FightAudio {
     bursts: Voices,
     breaks: Voices,
     spawns: Voices,
+    /// What scripts made characters say (`PlaySound`, T09-255).
+    voices: Voices,
     destruction: BTreeMap<String, Destruction>,
     rng: SoundRng,
 }
@@ -204,6 +206,7 @@ impl FightAudio {
             bursts: Voices::new(BURST_VOICES),
             breaks: Voices::new(BURST_VOICES),
             spawns: Voices::new(BURST_VOICES),
+            voices: Voices::new(BURST_VOICES),
             destruction: BTreeMap::new(),
             rng: SoundRng::new(0xF16_0030),
         }
@@ -316,6 +319,23 @@ impl FightAudio {
                     let sound = audio.resources().sound(sound);
                     let params = placed(PlayParams::sfx(), *position, PUPPET_RANGE);
                     self.spawns.play(audio, sound, &params);
+                }
+                // T09-255: a character's `PlaySound`: the file, at the volume and the (varied)
+                // pitch the script gave, from where the character stands.
+                WorldSound::Voice {
+                    sound,
+                    position,
+                    volume,
+                    pitch,
+                    variation,
+                } => {
+                    let sound = audio.resources().sound(sound);
+                    let u = self.rng.next_f32();
+                    let params = PlayParams::sfx()
+                        .with_volume(volume.clamp(0.0, 1.0))
+                        .with_pitch(vary_pitch(*pitch, *variation, u).clamp(0.1, 4.0));
+                    self.voices
+                        .play(audio, sound, &placed(params, *position, PUPPET_RANGE));
                 }
                 WorldSound::Delivered {
                     projectile,
@@ -488,6 +508,12 @@ impl FightAudio {
             self.breaks
                 .play(audio, sound, &placed(params, position, range));
         }
+    }
+
+    /// Characters' voices playing now.
+    #[cfg(test)]
+    pub(crate) fn speaking(&self, audio: &dyn Audio) -> usize {
+        self.voices.playing(audio)
     }
 
     /// Spawn sounds playing now.

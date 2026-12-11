@@ -292,6 +292,10 @@ impl MacroHost for WorldHost<'_> {
         if let Some(outcome) = self.world.bouncer_action(&targets, name) {
             return outcome;
         }
+        // T09-255: `StartShaking` and `StopShaking` of a camera shaker.
+        if let Some(outcome) = self.world.shaker_action(&targets, name) {
+            return outcome;
+        }
         // T09-162: the commands of rides.
         if let Some(outcome) = self.world.ride_action(&targets, name, args) {
             return outcome;

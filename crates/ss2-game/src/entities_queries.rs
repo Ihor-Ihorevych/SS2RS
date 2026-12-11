@@ -274,6 +274,41 @@ impl GameplayWorld {
                 }
                 Some(ActionOutcome::Done)
             }
+            // T09-255 (`CPuppetEntity::PlaySound(sound, volume, pitch, pitch variation)`): the
+            // character's voice plays the file once from where it stands. Volume is held to
+            // 0..1; left out, the volume and the pitch are 1 and the variation 0. A script that
+            // gives no sound (or one that is not a file) plays nothing.
+            "PlaySound" => {
+                if !targets.iter().all(|&t| self.puppets.contains_key(&t)) {
+                    return None;
+                }
+                let number = |i: usize, default: f32| {
+                    args.get(i)
+                        .and_then(MacroValue::number)
+                        .map_or(default, |v| v as f32)
+                };
+                let (volume, pitch, variation) = (
+                    number(1, 1.0).clamp(0.0, 1.0),
+                    number(2, 1.0),
+                    number(3, 0.0),
+                );
+                if let Some(sound) = args.first().and_then(MacroValue::as_str) {
+                    for &t in targets {
+                        let Some(p) = self.puppets.get(&t) else {
+                            continue;
+                        };
+                        let position = p.position;
+                        self.sounds.push(crate::world_sounds::WorldSound::Voice {
+                            sound: sound.to_owned(),
+                            position,
+                            volume,
+                            pitch,
+                            variation,
+                        });
+                    }
+                }
+                Some(ActionOutcome::Done)
+            }
             // T09-246 (`CPlayerPuppetEntity::SetCustomData`).
             "SetCustomData" => {
                 let value = args.first().and_then(MacroValue::number)? as i64;
