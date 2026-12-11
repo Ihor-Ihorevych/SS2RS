@@ -176,6 +176,9 @@ pub use foes_glue::AttackTarget;
 
 #[path = "entities_air.rs"]
 mod air;
+#[path = "entities_ride_kicks.rs"]
+mod ride_kicks;
+pub use ride_kicks::RideKicks;
 #[path = "entities_props.rs"]
 mod props_glue;
 pub use air::Vigour;

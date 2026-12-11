@@ -24,8 +24,10 @@
 //!
 //! **Stand-ins.** A hovercraft, a rolling ball and a ridden walker (the dinosaurs) move as a
 //! walker with the record's speeds, accelerations and jump speed: no spring suspension, lean or
-//! rolling mass. Only the first way to a seat is used, and a sequence's ride clips are not played
-//! (no shipped sequence has one). Aircraft cannot be flown (roadmap).
+//! rolling mass (the rolling ball's shell only turns as it rolls, T09-238,
+//! [`crate::entities::GameplayWorld::ball_turn`]). Only the first way to a seat is used, and a
+//! sequence's ride clips are not played (no shipped sequence has one). Aircraft cannot be flown
+//! (roadmap).
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_format_ep::{EntityParams, ParamObject, ParamValue};

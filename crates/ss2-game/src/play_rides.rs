@@ -18,6 +18,9 @@
 //! loops the seat's sitting clip, or its moving clip while the ride moves
 //! ([`PlaySession::rider_pose`]). A turret's gun speeds up and slows down
 //! ([`crate::turret::spin_step`]).
+//!
+//! T09-238: a driven ride that is a kicker (the rolling ball) kicks what it runs into
+//! ([`crate::entities::GameplayWorld::kick_from_ride`]); the kills are the player's.
 
 use ss2_core::math::{Vec2, Vec3};
 use ss2_physics::controller::{WalkConfig, WalkInput, Walker};
@@ -355,6 +358,7 @@ impl PlaySession {
             }
             RideKind::Other => {}
         }
+        let before = drive.body.velocity;
         if let RideKind::Ground(mobility) = profile.kind {
             // Still while getting on or off: no keys reach it.
             let keys = if busy { &PlayInput::default() } else { input };
@@ -367,6 +371,10 @@ impl PlaySession {
             // A walking ride steps as fast as it goes.
             self.gameplay
                 .set_ride_motion(drive.ride, drive.body.velocity);
+            // T09-238: what it runs into takes its kick.
+            if let RideKind::Ground(mobility) = profile.kind {
+                self.ride_kicks(drive.ride, [before, drive.body.velocity], mobility.forward);
+            }
         } else if let Some(puppet) = self.gameplay.puppet(drive.ride) {
             drive.body = Walker::new(puppet.position - Vec3::Y * lift);
         }
@@ -430,6 +438,26 @@ impl PlaySession {
         if fallen {
             self.respawns += 1;
             self.return_pending = true;
+        }
+    }
+
+    /// The kicks of the ride the player drives at `velocities` (before and after its step), whose
+    /// top speed is `nominal` (T09-238, [`crate::entities::GameplayWorld::kick_from_ride`]): the
+    /// characters it kills count as the player's.
+    fn ride_kicks(&mut self, ride: EntityId, velocities: [Vec3; 2], nominal: f32) {
+        let kicks = self
+            .gameplay
+            .kick_from_ride(ride, velocities, nominal, PLAYER_TARGET);
+        if kicks.kicked == 0 {
+            return;
+        }
+        for victim in kicks.killed {
+            let score = self.gameplay.kill_score_of(victim);
+            self.game_mode.add_score(self.scored(score));
+            self.kills += 1;
+        }
+        if self.gameplay.sync_deaths() > 0 {
+            self.physics.set_dynamic(self.gameplay.colliders());
         }
     }
 

@@ -60,6 +60,39 @@ pub(super) struct RideState {
     waiting: Vec<(EntityId, u32, Box<Record>)>,
     /// How fast the player drives each ride he sits in (T09-220).
     motion: BTreeMap<EntityId, Vec3>,
+    /// How each rolling ball has turned by rolling, and where it was when last looked at
+    /// (T09-238).
+    rolls: BTreeMap<EntityId, Roll>,
+}
+
+/// The turn of a rolling ball's shell (T09-238): in the original the ball is a free sphere the
+/// physics rolls (its `Main` part), and only the seat inside keeps upright and turns to its way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Roll {
+    /// Where its middle was.
+    last: Vec3,
+    /// The shell's rotation in the world.
+    turn: Quat,
+}
+
+/// The class whose shell rolls.
+const ROLLING_BALL_CLASS: &str = "SRollingBallCharacterEntity";
+
+/// A ball that moved further than this in one look jumped (a teleport, a restore): it does not
+/// roll for it, metres.
+const ROLL_JUMP: f32 = 5.0;
+
+/// `turn` after a ball of `radius` rolled over the level ground by `moved`: about the level axis
+/// across the way it went, by the way over the radius (the top goes ahead).
+#[must_use]
+pub(crate) fn rolled(turn: Quat, moved: Vec3, radius: f32) -> Quat {
+    let level = Vec3::new(moved.x, 0.0, moved.z);
+    let distance = level.length();
+    if radius <= 0.0 || distance <= 1e-6 || distance > ROLL_JUMP {
+        return turn;
+    }
+    let axis = Vec3::Y.cross(level / distance);
+    (Quat::from_axis_angle(axis, distance / radius) * turn).normalize()
 }
 
 impl RideState {
@@ -500,6 +533,7 @@ impl GameplayWorld {
             self.raise_spawner_event("AllRidersSittingInRide", ride);
         }
         self.drive_patrols(physics, dt);
+        self.roll_balls(dt);
         let carried: Vec<(EntityId, Seated)> = self
             .rides
             .riders
@@ -517,6 +551,57 @@ impl GameplayWorld {
             };
             // Its own turning (aiming) is left alone.
             self.place_upright(rider, at, None);
+        }
+    }
+
+    /// How the shell of the rolling ball `ride` is turned in the world now (T09-238), `None` for
+    /// any other puppet: its model is drawn so.
+    #[must_use]
+    pub fn ball_turn(&self, ride: EntityId) -> Option<Quat> {
+        self.rides.rolls.get(&ride).map(|r| r.turn)
+    }
+
+    /// Roll every rolling ball's shell by how far it went since the last look, `dt` seconds ago.
+    /// A ball nobody drives runs into the player with that speed (its kick,
+    /// `crate::entities::air`'s contact kick; its nominal speed is its top speed).
+    fn roll_balls(&mut self, dt: f32) {
+        let ridden = self.player_ridden();
+        let balls: Vec<(EntityId, Vec3, f32, Quat)> = self
+            .puppets
+            .values()
+            .filter(|p| p.present() && self.has_class(p.entity, ROLLING_BALL_CLASS))
+            .map(|p| {
+                let (_, rotation, _) = p.model_transform.to_scale_rotation_translation();
+                // Its origin is its middle: its underside (the hull is at its stretch) is its
+                // radius below.
+                let radius = if p.hull.bottom < -0.1 {
+                    -p.hull.bottom
+                } else {
+                    p.hull.radius
+                };
+                (p.entity, p.position, radius, rotation)
+            })
+            .collect();
+        for (id, at, radius, placed) in balls {
+            let roll = self.rides.rolls.entry(id).or_insert(Roll {
+                last: at,
+                turn: placed,
+            });
+            let moved = at - roll.last;
+            roll.turn = rolled(roll.turn, moved, radius);
+            roll.last = at;
+            let top = match self.ride_profile(id).map(|p| p.kind) {
+                Some(rides::RideKind::Ground(mobility)) => mobility.forward,
+                _ => 0.0,
+            };
+            if dt > 0.0
+                && top > 0.0
+                && moved.length() <= ROLL_JUMP
+                && !ridden.contains(&id)
+                && let Some(puppet) = self.puppets.get_mut(&id)
+            {
+                puppet.vigour.note_charge(moved, dt, top);
+            }
         }
     }
 

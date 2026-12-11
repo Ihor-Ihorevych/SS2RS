@@ -1,0 +1,237 @@
+use ss2_core::math::{Quat, Vec3};
+use ss2_physics::query::QueryWorld;
+use ss2_sim::{Record, RecordValue, Transform};
+
+use super::*;
+use crate::entities::rides_glue::rolled;
+use crate::hull::Hull;
+use crate::puppet_body::{Kick, PuppetBody};
+
+/// The rolling ball's kick (`RollingBall_Player.ep`).
+fn ball_kick() -> Kick {
+    Kick {
+        damage: 700.0,
+        min_damage: 700.0,
+        env_multiplier: 2.0,
+        period: 0.1,
+        period_non_puppets: 0.1,
+        impulse: 2000.0,
+        launch_pitch: 15.0,
+        launch_heading: 20.0,
+        trampling: true,
+        kick_all: false,
+        kicked_multiplier: 1.0,
+        min_speed_ratio: 0.01,
+        max_speed_ratio: 1.0,
+    }
+}
+
+/// Its sphere: 2.88 across, its origin in its middle.
+const BALL: Hull = Hull {
+    radius: 1.44,
+    bottom: -1.44,
+    top: 1.44,
+    reach: 1.44,
+};
+
+/// The ball's top speed (`rbpp_fMaxLinearVelocity`).
+const TOP: f32 = 15.0;
+
+fn record(id: u32, class: &str, at: Vec3, health: i64) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(id, class)
+    }
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(health))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(health))
+}
+
+/// The ball standing at the origin (its middle 1.44 m up) and an evil walker with `health` 2 m
+/// ahead of it along -Z: touching.
+fn ball_and_foe(health: i64) -> (GameplayWorld, EntityId, EntityId) {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        record(1, "SRollingBallCharacterEntity", Vec3::Y * 1.44, 500),
+        record(
+            2,
+            "SLeggedCharacterEntity",
+            Vec3::new(0.0, 0.0, -1.9),
+            health,
+        ),
+    ]);
+    let ball = report.entities[0].1.unwrap();
+    let foe = report.entities[1].1.unwrap();
+    let puppet = world.puppets.get_mut(&ball).unwrap();
+    puppet.hull = BALL;
+    puppet.body = Some(PuppetBody {
+        stretch: 1.0,
+        view_origin: Vec3::ZERO,
+        shoot_target: Vec3::ZERO,
+        max_health: None,
+        healing: None,
+        kick: Some(ball_kick()),
+    });
+    world.puppets.get_mut(&foe).unwrap().alignment = Alignment::Evil;
+    (world, ball, foe)
+}
+
+fn roll_at(world: &mut GameplayWorld, ball: EntityId, speed: f32) -> RideKicks {
+    let v = Vec3::new(0.0, 0.0, -speed);
+    world.kick_from_ride(ball, [v, v], TOP, crate::play::PLAYER_TARGET)
+}
+
+#[test]
+fn the_rolling_ball_kills_the_foe_it_rolls_into() {
+    let (mut world, ball, foe) = ball_and_foe(100);
+    let target = world.puppet(foe).unwrap().target_id();
+    let kicks = roll_at(&mut world, ball, 10.0);
+    assert_eq!(kicks.kicked, 1);
+    assert_eq!(kicks.killed, vec![target]);
+    assert!(!world.puppets[&foe].alive);
+}
+
+#[test]
+fn a_tough_foe_takes_the_kick_s_damage_once_in_its_period_and_is_thrown() {
+    let (mut world, ball, foe) = ball_and_foe(5000);
+    assert_eq!(roll_at(&mut world, ball, 10.0).kicked, 1);
+    // 700 to 700: below 701 at a third of the top speed.
+    assert_eq!(world.puppet(foe).unwrap().health, 4300.0);
+    assert!(world.flights.contains_key(&foe), "thrown off");
+    // Within its tenth of a second it kicks nobody.
+    assert_eq!(roll_at(&mut world, ball, 10.0).kicked, 0);
+    world.step_vigour(0.1);
+    // It was knocked back; the ball catches up with it.
+    world.puppets.get_mut(&foe).unwrap().position = Vec3::new(0.0, 0.0, -1.9);
+    assert_eq!(roll_at(&mut world, ball, 15.0).kicked, 1);
+    // At its top speed the draw reaches the top of the range.
+    assert_eq!(world.puppet(foe).unwrap().health, 4300.0 - 701.0);
+}
+
+#[test]
+fn the_ball_spares_a_friend_a_foe_out_of_reach_and_one_it_rolls_away_from() {
+    let (mut world, ball, foe) = ball_and_foe(100);
+    world.puppets.get_mut(&foe).unwrap().alignment = Alignment::Good;
+    assert_eq!(roll_at(&mut world, ball, 10.0).kicked, 0);
+    let (mut world, ball, foe) = ball_and_foe(100);
+    assert_eq!(roll_at(&mut world, ball, -10.0).kicked, 0, "rolling away");
+    assert_eq!(roll_at(&mut world, ball, 0.0).kicked, 0, "standing");
+    world.puppets.get_mut(&foe).unwrap().position = Vec3::new(0.0, 0.0, -3.0);
+    assert_eq!(roll_at(&mut world, ball, 10.0).kicked, 0, "out of reach");
+    assert!(world.puppet(foe).unwrap().alive);
+}
+
+#[test]
+fn a_ball_without_a_kick_hurts_nobody() {
+    let (mut world, ball, foe) = ball_and_foe(100);
+    world.puppets.get_mut(&ball).unwrap().body = None;
+    assert_eq!(roll_at(&mut world, ball, 10.0).kicked, 0);
+    assert!(world.puppet(foe).unwrap().alive);
+}
+
+#[test]
+fn a_ball_rolled_a_quarter_round_has_its_top_ahead() {
+    let quarter = std::f32::consts::FRAC_PI_2 * 1.44;
+    let turn = rolled(Quat::IDENTITY, Vec3::new(quarter, 0.3, 0.0), 1.44);
+    let top = turn * Vec3::Y;
+    assert!((top - Vec3::X).length() < 1e-4, "{top}");
+    // Its axis is across the way it rolls: a point on the axis stays.
+    assert!((turn * Vec3::Z - Vec3::Z).length() < 1e-4);
+    // A jump (a teleport) and standing still do not roll it.
+    assert_eq!(rolled(turn, Vec3::X * 50.0, 1.44), turn);
+    assert_eq!(rolled(turn, Vec3::Y * 2.0, 1.44), turn);
+}
+
+#[test]
+fn the_rolling_ball_s_shell_turns_as_it_goes_and_nothing_else_has_one() {
+    let (mut world, ball, foe) = ball_and_foe(100);
+    let physics = QueryWorld::default();
+    world.think_rides(&physics, 0.05);
+    assert_eq!(world.ball_turn(ball), Some(Quat::IDENTITY));
+    assert_eq!(world.ball_turn(foe), None);
+    let at = world.puppet(ball).unwrap().position;
+    world.place_upright(ball, at + Vec3::Z * 1.44, Some(1.0));
+    world.think_rides(&physics, 0.05);
+    let turn = world.ball_turn(ball).unwrap();
+    // One radian about +X: rolling towards +Z brings the top forwards; the heading the ride
+    // was given does not turn the shell.
+    let top = turn * Vec3::Y;
+    assert!(
+        (top - Vec3::new(0.0, 1f32.cos(), 1f32.sin())).length() < 1e-4,
+        "{top}"
+    );
+}
+
+/// An enemy's ball (`RollingBall.ep`): 15 a kick, twice a second.
+fn enemy_ball_kick() -> Kick {
+    Kick {
+        damage: 15.0,
+        min_damage: 15.0,
+        env_multiplier: 10.0,
+        period: 0.5,
+        period_non_puppets: 1.0,
+        trampling: false,
+        kicked_multiplier: 0.1,
+        ..ball_kick()
+    }
+}
+
+#[test]
+fn a_ball_nobody_drives_rolling_into_the_player_kicks_him() {
+    use crate::rides::{Mobility, RideCamera, RideKind, RideProfile};
+    const EP: &str = "Content/Test/RollingBall.ep";
+    let mut world = GameplayWorld::new();
+    world.set_ride_profile(
+        EP,
+        RideProfile {
+            seats: Vec::new(),
+            kind: RideKind::Ground(Mobility {
+                forward: TOP,
+                backward: TOP,
+                side: TOP,
+                accel: 7.0,
+                decel: 7.0,
+                jump: 0.0,
+                turn: 1.0,
+            }),
+            camera: RideCamera::named(""),
+            camera_origin: 0.0,
+            gun: None,
+            icon: None,
+        },
+    );
+    let ball = world
+        .spawn_records(&[
+            record(1, "SRollingBallCharacterEntity", Vec3::Y * 1.44, 325).member(
+                "SPuppetEntity",
+                "en_pppPuppetParams",
+                RecordValue::File(EP.into()),
+            ),
+        ])
+        .entities[0]
+        .1
+        .unwrap();
+    let puppet = world.puppets.get_mut(&ball).unwrap();
+    puppet.hull = BALL;
+    puppet.alignment = Alignment::Evil;
+    puppet.body = Some(PuppetBody {
+        stretch: 1.0,
+        view_origin: Vec3::ZERO,
+        shoot_target: Vec3::ZERO,
+        max_health: None,
+        healing: None,
+        kick: Some(enemy_ball_kick()),
+    });
+    world.sync_player(0, Vec3::new(0.0, 0.0, -1.84), true, 100.0);
+    let physics = QueryWorld::default();
+    let dt = 1.0 / 60.0;
+    world.think_rides(&physics, dt);
+    world.step_vigour(dt);
+    assert!(world.take_script_player_damage().is_empty(), "standing");
+    // Half its top speed towards him.
+    let at = world.puppets[&ball].position;
+    world.place_upright(ball, at - Vec3::Z * (TOP * 0.5 * dt), None);
+    world.think_rides(&physics, dt);
+    world.step_vigour(dt);
+    assert_eq!(world.take_script_player_damage(), vec![15.0]);
+}

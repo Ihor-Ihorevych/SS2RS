@@ -74,6 +74,26 @@ impl Vigour {
         self.charge_nominal = nominal;
     }
 
+    /// Whether its period since the last kick of a character is over (T09-238).
+    pub(super) fn kick_ready(&self) -> bool {
+        self.kick_wait <= 0.0
+    }
+
+    /// Whether its period since the last kick of anything else is over.
+    pub(super) fn kick_ready_other(&self) -> bool {
+        self.kick_wait_other <= 0.0
+    }
+
+    /// It kicked a character: the next waits `period` seconds.
+    pub(super) fn kicked(&mut self, period: f32) {
+        self.kick_wait = period;
+    }
+
+    /// It kicked something else: the next of those waits `period` seconds.
+    pub(super) fn kicked_other(&mut self, period: f32) {
+        self.kick_wait_other = period;
+    }
+
     /// Whether it is healing.
     #[must_use]
     pub fn healing(&self) -> bool {
@@ -281,7 +301,11 @@ impl GameplayWorld {
                 std::mem::take(&mut puppet.vigour.charge),
                 puppet.vigour.charge_nominal,
             );
-            if victims.is_empty() || !puppet.present() || !puppet.walks_on_ground() {
+            // A rolling ball notes the speed it rolled at too (T09-238).
+            if victims.is_empty()
+                || !puppet.present()
+                || !(puppet.walks_on_ground() || nominal > 0.0)
+            {
                 continue;
             }
             let Some(kick) = puppet.body.and_then(|b| b.kick) else {
