@@ -604,6 +604,44 @@ fn a_puppet_in_the_air_falls_from_any_height_and_lands_on_the_floor() {
 }
 
 #[test]
+fn a_puppet_that_leaps_up_a_slope_lands_on_it_and_does_not_sink_through_it() {
+    // T09-180: a single sheet of a 40 degree ramp over nothing at all (the retail `1_5` corridor
+    // is built so): a puppet that leaps along it rises less than the ramp does, ends its step
+    // under the surface and, with the window of a fall only 5 cm over its feet, fell through the
+    // sheet and on for good.
+    let tan = 40.0_f32.to_radians().tan();
+    let mut level = Level::default();
+    level.quad(
+        Vec3::new(0.0, 0.0, -20.0),
+        Vec3::new(0.0, 0.0, 20.0),
+        Vec3::new(30.0, 30.0 * tan, 20.0),
+        Vec3::new(30.0, 30.0 * tan, -20.0),
+    );
+    let world = level.world();
+    let env = GroundEnv {
+        physics: &world,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: false,
+    };
+    for speed in [2.0_f32, 4.0, 8.0] {
+        let mut ground = Ground::default();
+        let mut at = Vec3::new(2.0, 2.0 * tan + 0.02, 0.0);
+        ground.leap(at, 2.0);
+        for _ in 0..(4.0 / DT) as usize {
+            let to = at + Vec3::X * speed * DT;
+            at = ground.resolve(&env, &LIMITS, at, to, DT);
+            let sheet = at.x.clamp(0.0, 30.0) * tan;
+            assert!(
+                at.y > sheet - 0.02,
+                "speed {speed}: under the ramp at {at:?}, its surface is {sheet}"
+            );
+        }
+        assert!(matches!(ground.footing(), Footing::Standing(_)), "{speed}");
+    }
+}
+
+#[test]
 fn a_puppet_below_the_floor_by_a_step_is_put_on_it_and_one_inside_a_wall_is_not_moved_through_it() {
     let mut level = Level::default();
     level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
