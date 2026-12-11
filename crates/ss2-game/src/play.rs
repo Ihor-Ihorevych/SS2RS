@@ -1408,6 +1408,12 @@ impl PlaySession {
         // T09-020a: what the boss scripts did to the fight.
         hits.puppets_killed += self.gameplay.take_script_kills();
         self.walker.velocity += self.gameplay.take_player_push();
+        // T09-166: a launch pad throws the player (and the puppets that walk onto it).
+        let on_foot = player.map(|hull| (hull, self.walker.velocity));
+        if let Some(velocity) = self.gameplay.step_bouncers(on_foot, dt) {
+            self.walker.velocity = velocity;
+            self.walker.grounded = false;
+        }
         for amount in self.gameplay.take_script_player_damage() {
             hits.player.push((amount, DamageType::Unset));
         }

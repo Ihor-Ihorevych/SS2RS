@@ -3187,3 +3187,33 @@ fn a_deathmatch_shot_and_one_with_nothing_that_supports_it_are_not_bent() {
         assert!(shot.hitscan[0].target.is_none(), "weapon {weapon}");
     }
 }
+
+#[test]
+fn a_launch_pad_under_the_player_throws_it_into_the_air() {
+    // T09-166: the pad's volume is 4 m wide and 1 m high on the spawn.
+    let mut s = session();
+    run(&mut s, &PlayInput::default(), 0.5);
+    assert!(s.grounded());
+    let spawn = s.feet();
+    let pad = Record {
+        placement: Some(Transform::from_translation(spawn.to_array())),
+        ..Record::new(1, "CBouncerEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text("Pad".into()))
+    .member("CEntity", "1", RecordValue::Int(1));
+    let report = s.gameplay_mut().spawn_records(&[pad]);
+    let id = report.entities[0].1.expect("spawned");
+    s.gameplay_mut().insert_bouncer(
+        id,
+        crate::bouncers::Bouncer::new(
+            1,
+            [2.0, 0.5, 2.0],
+            ss2_core::math::Mat4::IDENTITY,
+            Vec3::Y,
+            20.0,
+        ),
+    );
+    run(&mut s, &PlayInput::default(), 0.3);
+    assert!(!s.grounded(), "off the floor");
+    assert!(s.feet().y > spawn.y + 1.0, "{}", s.feet());
+}

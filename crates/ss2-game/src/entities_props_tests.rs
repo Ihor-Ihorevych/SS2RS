@@ -375,6 +375,36 @@ fn a_script_destroys_one_phase_of_a_prop_and_an_argument_takes_them_all() {
     assert_eq!(world.prop_count(), 0);
 }
 
+#[test]
+fn a_prop_that_reports_damage_tells_its_first_hit_once() {
+    // T09-166: `5_1_village`'s bridge arm is waited for as `Arm.Damaged`.
+    let models = [(CRATE, data(500, 0, Substitute::None))];
+    let (mut world, ids) = world_with(&[prop(1, [0.0; 3])], &models);
+    hit(&mut world, ids[0], 1.0, DamageType::Piercing, PLAYER_TARGET);
+    world.think_triggers(0.05, Vec3::splat(100.0));
+    assert!(
+        world.take_event_log().is_empty(),
+        "nothing armed, nothing said"
+    );
+    world.set_event_log(true);
+    world.action_for_test(MacroValue::Entity(ids[0]), "ReportDamage", &[]);
+    for _ in 0..2 {
+        hit(&mut world, ids[0], 1.0, DamageType::Piercing, PLAYER_TARGET);
+    }
+    for _ in 0..3 {
+        world.think_triggers(0.05, Vec3::splat(100.0));
+    }
+    let said = ("Damaged".to_string(), Some(ids[0]));
+    assert_eq!(
+        world
+            .take_event_log()
+            .iter()
+            .filter(|e| **e == said)
+            .count(),
+        1
+    );
+}
+
 const PLATFORM: &str = "Models/Platform.mdl";
 const STICK: &str = "Models/Stick.mdl";
 

@@ -24,7 +24,7 @@ pub struct KillerHits {
 }
 
 /// A killer's primitive hull: its kind, sizes and placement in the killer's own.
-fn primitive_hull(decoded: &Decoded, id: u32) -> Option<(i64, [f32; 3], Mat4)> {
+pub(super) fn primitive_hull(decoded: &Decoded, id: u32) -> Option<(i64, [f32; 3], Mat4)> {
     let object = decoded
         .objects
         .iter()
@@ -109,7 +109,7 @@ fn fluid_hull(decoded: &Decoded, id: u32) -> Option<Fluid> {
     })
 }
 
-fn number(record: &Record, owner: &str, name: &str) -> f32 {
+pub(super) fn number(record: &Record, owner: &str, name: &str) -> f32 {
     match record.find(&MemberKey::named(owner, name)) {
         Some(RecordValue::Float(v)) => *v as f32,
         Some(RecordValue::Int(v)) => *v as f32,
