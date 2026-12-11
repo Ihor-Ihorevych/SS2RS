@@ -62,6 +62,13 @@
 //!   fall height (the navigation sends it down a link of the mesh of up to the first); a deeper
 //!   one is an edge it stops at, as at a wall. A puppet that appears in the air (a spawner's
 //!   copy, a level that places one there) falls from any height.
+//! - **A slope that rises under a fall** (T09-180). A puppet in the air (a jump, a leap, a fall)
+//!   that moves along a ramp rises less than the ramp does and would end its step under the
+//!   surface; on a single sheet of the level's collision (the `1_5` corridor is built of them)
+//!   nothing is under it then and it fell through the sheet for good. The window of a fall
+//!   therefore reaches as far above the feet as the step is long (a 45 degree slope climbs that
+//!   much), besides the 5 cm it always had. **Stand-in** for the solver keeping the hull on the
+//!   ramp; the original's puppets cannot get under a surface at all.
 //! - **A mover's part** (T07-061). A lift's platform, a gondola: what the data parents to a mover
 //!   left the static collision (T07-059) and is a moving collider of its own. It is a floor like
 //!   the static world's ([`Source::Platform`], the higher of the two under the puppet), and the
@@ -896,12 +903,18 @@ impl Ground {
         let speed = speed - env.gravity * dt;
         let y = from.y + speed * dt;
         // The floor between the puppet's old height and its new one: a puppet in the air lands,
-        // it does not climb (a balcony above it is not a step).
+        // it does not climb (a balcony above it is not a step). A slope that rises under the
+        // move meets the feet that far higher (T09-180): a puppet that leaps or falls along a
+        // ramp, rising less than the ramp does, would end its step under a single sheet of the
+        // collision and, with nothing in its window, go through it for good. What the move's own
+        // length climbs a surface of the walkable slope is therefore a landing too.
+        let along = Vec3::new(target.x - from.x, 0.0, target.z - from.z).length();
+        let lift = FALL_LIFT + along;
         let window = Window {
-            top: from.y + FALL_LIFT,
-            depth: FALL_LIFT + from.y - y,
+            top: from.y + lift,
+            depth: lift + from.y - y,
             feet: from.y,
-            rise: FALL_LIFT,
+            rise: lift,
             trust_mesh: false,
         };
         if let Some(floor) = env.floor(target.x, target.z, &window)
