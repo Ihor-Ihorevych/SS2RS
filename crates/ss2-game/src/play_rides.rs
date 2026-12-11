@@ -19,6 +19,9 @@
 //! ([`PlaySession::rider_pose`]). A turret's gun speeds up and slows down
 //! ([`crate::turret::spin_step`]).
 //!
+//! T09-225: a hovercraft banks into its turns and side steps ([`crate::rides::Lean`]), a turret's gun
+//! tilts to the way the player looks, at the gun's own acceleration, and its muzzles tilt with it.
+//!
 //! T09-238: a driven ride that is a kicker (the rolling ball) kicks what it runs into
 //! ([`crate::entities::GameplayWorld::kick_from_ride`]); the kills are the player's.
 
@@ -48,6 +51,11 @@ const CAMERA_PROBE: f32 = 0.3;
 /// How far a shot from a ride is aimed when the view meets nothing.
 const AIM_DISTANCE: f32 = 300.0;
 
+/// The rotation of a gun tilted up by `pitch` radians about the model's right axis.
+fn tilt_rotation(pitch: f32) -> ss2_core::math::Quat {
+    ss2_core::math::Quat::from_rotation_x(pitch)
+}
+
 /// What the session keeps of the ride the player sits in.
 pub(super) struct RideDrive {
     ride: EntityId,
@@ -55,6 +63,11 @@ pub(super) struct RideDrive {
     yaw: f32,
     /// How fast a turret's gun turns, radians per second.
     spin: f32,
+    /// How far a hovercraft is banked, radians, and how fast it banks (T09-225).
+    bank: f32,
+    bank_speed: f32,
+    /// The tilt of a turret's gun (T09-225).
+    tilt: crate::turret::GunMotion,
     /// The fire button on the ride's gun.
     gun: GunClock,
     /// The gun's looping shooting clip while it plays (T09-233).
@@ -246,6 +259,9 @@ impl PlaySession {
             body: Walker::new(position),
             yaw,
             spin: 0.0,
+            bank: 0.0,
+            bank_speed: 0.0,
+            tilt: crate::turret::GunMotion::default(),
             gun: GunClock::default(),
             gun_loop: None,
             sequence: None,
@@ -264,6 +280,13 @@ impl PlaySession {
     /// Get out of the ride: the player stands at the seat's enter point.
     pub(super) fn dismount(&mut self) {
         let drive = self.drive.take();
+        // T09-225: a banked hovercraft rights itself.
+        if let Some(drive) = &drive
+            && drive.bank != 0.0
+            && let Some(at) = self.gameplay.puppet(drive.ride).map(|p| p.position)
+        {
+            self.gameplay.place_banked(drive.ride, at, drive.yaw, 0.0);
+        }
         // A gun left looping stops with the shooting.
         if let Some(drive) = &drive
             && let Some(clip) = &drive.gun_loop
@@ -335,6 +358,7 @@ impl PlaySession {
         self.camera
             .clamp_pitch(profile.camera.min_pitch, profile.camera.max_pitch);
         let wanted = self.camera.yaw();
+        let mut turning = 0.0;
         match profile.kind {
             _ if busy => drive.spin = 0.0,
             RideKind::Turret {
@@ -352,9 +376,23 @@ impl PlaySession {
                 );
                 drive.yaw = (drive.yaw + step).rem_euclid(std::f32::consts::TAU);
                 drive.spin = spin;
+                // T09-225: the gun tilts to the way he looks, at the same speed and force.
+                drive
+                    .tilt
+                    .tilt_towards(self.camera.pitch(), turn_rate, (accel, decel), dt);
+                self.gameplay
+                    .set_ride_gun_pitch(drive.ride, drive.tilt.pitch);
             }
             RideKind::Ground(mobility) => {
-                drive.yaw += crate::turret::turn_step(drive.yaw, wanted, mobility.turn * dt);
+                let turned = crate::turret::turn_step(drive.yaw, wanted, mobility.turn * dt);
+                drive.yaw += turned;
+                // T09-225: the share of its full turn it makes, for the lean.
+                let share = if mobility.turn * dt > 0.0 {
+                    (turned / (mobility.turn * dt)).clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+                turning = share;
             }
             RideKind::Other => {}
         }
@@ -367,7 +405,35 @@ impl PlaySession {
         let lift = self.gameplay.ride_lift(drive.ride);
         if profile.kind != RideKind::Other {
             let at = drive.body.position + Vec3::Y * lift;
-            self.gameplay.place_upright(drive.ride, at, Some(drive.yaw));
+            match profile.kind {
+                // T09-225: a hovercraft banks into its turn and its side step.
+                RideKind::Ground(Mobility {
+                    lean: Some(lean),
+                    side,
+                    ..
+                }) => {
+                    let step = if busy {
+                        0.0
+                    } else {
+                        input.movement.x.clamp(-1.0, 1.0)
+                    };
+                    let side = if side > 0.0 { step } else { 0.0 };
+                    let wanted = lean.wanted(if busy { 0.0 } else { turning }, side);
+                    let (change, speed) = crate::turret::spin_step(
+                        drive.bank,
+                        wanted,
+                        drive.bank_speed,
+                        lean.speed,
+                        (lean.accel, lean.accel),
+                        dt,
+                    );
+                    drive.bank += change;
+                    drive.bank_speed = speed;
+                    self.gameplay
+                        .place_banked(drive.ride, at, drive.yaw, drive.bank);
+                }
+                _ => self.gameplay.place_upright(drive.ride, at, Some(drive.yaw)),
+            }
             // A walking ride steps as fast as it goes.
             self.gameplay
                 .set_ride_motion(drive.ride, drive.body.velocity);
@@ -509,6 +575,14 @@ impl PlaySession {
     fn fire_ride_blast(&mut self, blast: &crate::enemy_attacks::ShootBlast, barrel: Vec3) {
         let Some(ride) = self.riding() else {
             return;
+        };
+        // T09-225: the muzzles of a turret tilt with its gun, about the gun's pivot.
+        let barrel = match (
+            self.drive.as_ref().map(|d| d.tilt.pitch),
+            self.gameplay.ride_profile(ride).and_then(|p| p.gun_pivot),
+        ) {
+            (Some(pitch), Some(pivot)) => pivot + tilt_rotation(pitch) * (barrel - pivot),
+            _ => barrel,
         };
         let Some(origin) = self.gameplay.ride_point(ride, barrel) else {
             return;

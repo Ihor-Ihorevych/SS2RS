@@ -288,6 +288,14 @@ impl AttachmentRig {
         })
     }
 
+    /// Where the bone `name` is in model space with the skeleton at rest (its pivot); `None`
+    /// without such a bone.
+    #[must_use]
+    pub fn bone_point(&self, name: &str) -> Option<Vec3> {
+        let index = self.skeleton.as_ref()?.index_of_name(name)?;
+        self.rest.get(index).map(|m| m.transform_point3(Vec3::ZERO))
+    }
+
     /// Whether the rig has the attachment `name` (ignoring ASCII case).
     #[must_use]
     pub fn has(&self, name: &str) -> bool {

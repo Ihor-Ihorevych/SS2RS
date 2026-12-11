@@ -427,6 +427,43 @@ impl GameplayWorld {
         }
     }
 
+    /// Put the ride `id` at `position`, turned to `yaw` and banked by `bank` radians about its own
+    /// front axis (positive: the right side up, as in a turn to the left; T09-225, a hovercraft
+    /// leans into its turns).
+    pub(crate) fn place_banked(&mut self, id: EntityId, position: Vec3, yaw: f32, bank: f32) {
+        let Some(puppet) = self.puppets.get_mut(&id) else {
+            return;
+        };
+        let rotation = Quat::from_rotation_y(yaw) * Quat::from_rotation_z(bank);
+        let transform = Transform::new(rotation.to_array(), position.to_array());
+        if position.is_finite() && self.model.set_world_transform(id, transform).is_ok() {
+            puppet.position = position;
+            puppet.model_transform = Mat4::from_rotation_translation(rotation, position);
+        }
+    }
+
+    /// The player tilts the gun of the turret `ride` to `pitch` radians (positive up, T09-225).
+    pub fn set_ride_gun_pitch(&mut self, ride: EntityId, pitch: f32) {
+        if let Some(puppet) = self.puppets.get_mut(&ride)
+            && pitch.is_finite()
+        {
+            puppet.gun.pitch =
+                pitch.clamp(crate::turret::PITCH_RANGE.0, crate::turret::PITCH_RANGE.1);
+        }
+    }
+
+    /// How far the gun of the turret `id` is tilted, radians, positive up (T09-225): what the
+    /// gun part of its model is drawn turned by. `None` for anything that is not a turret, or a
+    /// gun that is level.
+    #[must_use]
+    pub fn gun_pitch(&self, id: EntityId) -> Option<f32> {
+        self.puppets
+            .get(&id)
+            .filter(|p| p.turn_rate.is_some())
+            .map(|p| p.gun.pitch)
+            .filter(|pitch| pitch.abs() > 1e-4)
+    }
+
     /// The player drives `ride` at `velocity` this tick (its walk animation follows it).
     pub fn set_ride_motion(&mut self, ride: EntityId, velocity: Vec3) {
         if velocity.is_finite() {

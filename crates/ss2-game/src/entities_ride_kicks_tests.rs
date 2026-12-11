@@ -193,11 +193,13 @@ fn a_ball_nobody_drives_rolling_into_the_player_kicks_him() {
                 decel: 7.0,
                 jump: 0.0,
                 turn: 1.0,
+                lean: None,
             }),
             camera: RideCamera::named(""),
             camera_origin: 0.0,
             gun: None,
             icon: None,
+            gun_pivot: None,
         },
     );
     let ball = world

@@ -9,7 +9,8 @@
 //! and whose force is the gun's inertia times the acceleration. [`spin_step`] is that as
 //! arithmetic (T09-169): the gun speeds up at the acceleration, never faster than the rotation
 //! speed, and slows down at the deceleration so that it stops on the heading. The player's
-//! turret turns so; a turret's own brain still turns it at the constant rate ([`aimed`]).
+//! turret turns so, and (T09-225) so does a turret's own brain ([`GunMotion`], [`aimed_spin`]); both
+//! also tilt the gun up and down towards what they aim at ([`GunMotion::pitch`]).
 //!
 //! This module holds the arithmetic only ([`GameplayWorld::think_ai`](crate::entities::GameplayWorld::think_ai)
 //! applies it): the heading convention is the engine's own, 0 faces -Z and a positive turn goes
@@ -103,6 +104,73 @@ pub fn spin_step(
     (step, speed)
 }
 
+/// How far a gun tilts, radians: down and up (the range of the turrets' ride camera, 30 degrees
+/// down and 45 up; the instance's own joint limits `tpe_fDnJointLimitEul` and `tpe_fUpJointLimitEul`
+/// are not read, a stand-in).
+pub const PITCH_RANGE: (f32, f32) = (-std::f32::consts::FRAC_PI_6, std::f32::consts::FRAC_PI_4);
+
+/// What a fixed mount's gun is doing (T09-225): how fast it turns about the vertical and which
+/// way it tilts. The turn is the puppet's own heading ([`yaw_of`]); the tilt is only drawn (the gun
+/// part of the model is turned about its pivot, `ss2-app`) and moves the muzzles of a ridden gun.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GunMotion {
+    /// The turning speed about the vertical, radians per second, positive towards -X.
+    pub yaw_speed: f32,
+    /// The tilt, radians, positive up.
+    pub pitch: f32,
+    /// The tilting speed, radians per second.
+    pub pitch_speed: f32,
+}
+
+impl GunMotion {
+    /// One step of `dt` seconds of the tilt towards `desired` (clamped to [`PITCH_RANGE`]), at the
+    /// gun's top speed `max_speed` and its acceleration and deceleration `accel`.
+    pub fn tilt_towards(&mut self, desired: f32, max_speed: f32, accel: (f32, f32), dt: f32) {
+        let desired = desired.clamp(PITCH_RANGE.0, PITCH_RANGE.1);
+        let (step, speed) = spin_step(self.pitch, desired, self.pitch_speed, max_speed, accel, dt);
+        self.pitch = (self.pitch + step).clamp(PITCH_RANGE.0, PITCH_RANGE.1);
+        self.pitch_speed = speed;
+    }
+
+    /// The gun is at rest.
+    pub fn stop(&mut self) {
+        self.yaw_speed = 0.0;
+        self.pitch_speed = 0.0;
+    }
+}
+
+/// The tilt that points from `from` at `to`, radians, positive up; `None` when the two are one
+/// above the other (or the same).
+#[must_use]
+pub fn pitch_towards(from: Vec3, to: Vec3) -> Option<f32> {
+    let d = to - from;
+    let level = (d.x * d.x + d.z * d.z).sqrt();
+    (level > 1e-3 || d.y.abs() > 1e-3).then(|| d.y.atan2(level))
+}
+
+/// [`aimed`] with the gun's own speeding up and slowing down: `rotation` turned about the
+/// vertical towards the heading that faces `to` from `from`, at the top speed `top` radians per
+/// second, `accel` (acceleration, deceleration) in radians per second squared, starting from the
+/// speed `motion.yaw_speed`, which this updates. `None` when nothing turns.
+#[must_use]
+pub fn aimed_spin(
+    rotation: Quat,
+    from: Vec3,
+    to: Vec3,
+    top: f32,
+    accel: (f32, f32),
+    motion: &mut GunMotion,
+    dt: f32,
+) -> Option<Quat> {
+    let Some(desired) = yaw_towards(from, to) else {
+        motion.yaw_speed = 0.0;
+        return None;
+    };
+    let (step, speed) = spin_step(yaw_of(rotation), desired, motion.yaw_speed, top, accel, dt);
+    motion.yaw_speed = speed;
+    (step.abs() > 1e-7).then(|| (Quat::from_rotation_y(step) * rotation).normalize())
+}
+
 /// `tpp_fGunAcceleration` and `tpp_fGunDecceleration` of a parameter file, in radians per second
 /// squared; infinite (the gun turns at its full speed at once) where the file has none.
 #[must_use]
@@ -124,6 +192,16 @@ pub fn turn_rate_of(root: &ParamObject) -> Option<f32> {
         ParamValue::Float(degrees) => Some((*degrees as f32).to_radians()),
         _ => None,
     }
+}
+
+/// `tpp_fGunAcceleration` and `tpp_fGunDecceleration` of the parameter file at `path` (see
+/// [`gun_acceleration_of`]); `None` when the file cannot be read.
+#[must_use]
+pub fn read_gun_acceleration(vfs: &dyn Vfs, path: &str) -> Option<(f32, f32)> {
+    let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
+    Some(gun_acceleration_of(
+        &EntityParams::from_bytes(&bytes).ok()?.root,
+    ))
 }
 
 /// [`turn_rate_of`] for the parameter file at `path`; `None` when the file cannot be read or is not
@@ -202,6 +280,62 @@ mod tests {
         );
         // Already facing it: nothing to do.
         assert!(aimed(rotation, from, foe, PI, 0.1).is_none());
+    }
+
+    #[test]
+    fn a_turret_s_own_brain_turns_its_gun_with_the_acceleration_and_stops_on_the_foe() {
+        let from = Vec3::new(10.0, 3.0, 10.0);
+        let foe = Vec3::new(10.0, 3.0, 50.0); // half a turn away from a puppet facing -Z
+        let accel = (400f32.to_radians(), 400f32.to_radians());
+        let dt = 1.0 / 60.0;
+        let mut motion = GunMotion::default();
+        let mut rotation = Quat::IDENTITY;
+        let first = aimed_spin(rotation, from, foe, PI, accel, &mut motion, dt).unwrap();
+        assert!(
+            yaw_of(first).abs() < 0.01,
+            "the first step only starts it: {}",
+            yaw_of(first)
+        );
+        let mut peak = 0.0f32;
+        for _ in 0..600 {
+            if let Some(next) = aimed_spin(rotation, from, foe, PI, accel, &mut motion, dt) {
+                rotation = next;
+            }
+            peak = peak.max(motion.yaw_speed.abs());
+        }
+        assert!(
+            (yaw_of(rotation).abs() - PI).abs() < 1e-3,
+            "{}",
+            yaw_of(rotation)
+        );
+        assert!(
+            motion.yaw_speed == 0.0 && peak <= PI + 1e-4 && peak > 0.9 * PI,
+            "{peak}"
+        );
+        // Without an acceleration it is the constant rate again.
+        let mut motion = GunMotion::default();
+        let inf = (f32::INFINITY, f32::INFINITY);
+        let step = aimed_spin(Quat::IDENTITY, from, foe, PI, inf, &mut motion, 0.1).unwrap();
+        assert!((yaw_of(step).abs() - 0.1 * PI).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_gun_tilts_towards_a_foe_above_and_below_within_its_range() {
+        let up = pitch_towards(Vec3::ZERO, Vec3::new(0.0, 10.0, -10.0)).unwrap();
+        assert!((up - std::f32::consts::FRAC_PI_4).abs() < 1e-5);
+        let down = pitch_towards(Vec3::ZERO, Vec3::new(3.0, -3.0, 0.0)).unwrap();
+        assert!(down < 0.0);
+        assert!(pitch_towards(Vec3::ONE, Vec3::ONE).is_none());
+        let mut gun = GunMotion::default();
+        let inf = (f32::INFINITY, f32::INFINITY);
+        for _ in 0..100 {
+            gun.tilt_towards(2.0, PI, inf, 0.1);
+        }
+        assert!((gun.pitch - PITCH_RANGE.1).abs() < 1e-5, "{}", gun.pitch);
+        for _ in 0..100 {
+            gun.tilt_towards(-2.0, PI, inf, 0.1);
+        }
+        assert!((gun.pitch - PITCH_RANGE.0).abs() < 1e-5);
     }
 
     #[test]
