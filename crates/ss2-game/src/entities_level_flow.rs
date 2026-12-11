@@ -55,7 +55,8 @@
 //!
 //! ## Not modelled (counted as unsupported, follow-ups in the roadmap)
 //!
-//! The chapter-save bookkeeping of objectives and secrets, and the actual HUD/audio presentation of
+//! The chapter save's secrets (a death leaves them as they are; T09-210 keeps the objectives and
+//! beacons, `GameplayWorld::reset_to_chapter`), and the actual HUD/audio presentation of
 //! messages and effects: this module keeps their state ([`GameplayWorld::script_messages`],
 //! [`GameplayWorld::effect_state`], [`GameplayWorld::static_sound_mode`]) for the layer that
 //! draws and plays them. A static sound's placement ([`GameplayWorld::static_sounds`]) and the
@@ -244,6 +245,15 @@ pub struct ScriptMessage {
     pub text: String,
     /// Seconds it stays (`0` when the script gave none).
     pub stay: f32,
+}
+
+/// The mission objectives' and navigation beacons' states as a chapter began: the two lists of
+/// the chapter save that a death and a chapter restart give back (`chapter-restore-players.md`
+/// section 3, T09-210).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct ObjectiveSave {
+    objectives: BTreeMap<EntityId, Objective>,
+    beacons: BTreeMap<EntityId, bool>,
 }
 
 /// The level-flow state of one [`GameplayWorld`] (module docs).
@@ -939,6 +949,29 @@ impl GameplayWorld {
     pub(super) fn keep_secrets_of(&mut self, other: &Self) {
         self.flow.secrets.clone_from(&other.flow.secrets);
         self.flow.secrets_found = other.flow.secrets_found;
+    }
+
+    /// The objectives' and beacons' states now, for the chapter save (T09-210).
+    pub(super) fn objective_save(&self) -> ObjectiveSave {
+        ObjectiveSave {
+            objectives: self.flow.objectives.clone(),
+            beacons: self.flow.beacons.clone(),
+        }
+    }
+
+    /// Give each objective and beacon the state `save` kept for it (`CGameInfoEntity::OnBoot`,
+    /// `chapter-restore-players.md` section 3.3: by entity id, whatever chapter it belongs to).
+    pub(super) fn restore_objectives(&mut self, save: &ObjectiveSave) {
+        for (id, saved) in &save.objectives {
+            if let Some(objective) = self.flow.objectives.get_mut(id) {
+                *objective = *saved;
+            }
+        }
+        for (id, saved) in &save.beacons {
+            if let Some(active) = self.flow.beacons.get_mut(id) {
+                *active = *saved;
+            }
+        }
     }
 
     /// Queue a command for the layer that plays the static sounds.
