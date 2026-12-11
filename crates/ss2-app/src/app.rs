@@ -1444,6 +1444,12 @@ impl App {
                         .session
                         .set_sniper_zoom(zoom.fov_multiplier(), zoom.damage_scale());
                 }
+                // T09-236: the shot and the marker bend by what the two hands hold.
+                playing
+                    .session
+                    .set_auto_aim_hands(playing.weapons.as_ref().is_some_and(|w| {
+                        ss2_game::auto_aim::hands_support(w.current(), w.left_weapon())
+                    }));
                 if let Some(vfs) = self.levels.vfs()
                     && let Some(weapons) = playing.weapons.as_mut()
                 {
@@ -1578,20 +1584,11 @@ impl App {
                     .is_alive()
                     .then(|| playing.session.aimed_puppet(&camera))
                     .flatten();
-                // The marker only with a weapon that can aim by itself: not the sniper rifle and
-                // not the serious bomb.
-                let current = playing.weapons.as_ref().and_then(PlayerWeapons::current);
-                let marker = aimed
-                    .filter(|a| {
-                        a.marked
-                            && !matches!(
-                                current,
-                                Some(
-                                    ss2_game::sniper_zoom::SNIPER
-                                        | ss2_game::weapon_data::SERIOUS_BOMB_INDEX
-                                )
-                            )
-                    })
+                // T09-236: the ring is on the puppet auto-aim has chosen (the one under the
+                // crosshair, or the nearest one the shot would bend towards).
+                let marker = playing
+                    .session
+                    .auto_aimed()
                     .and_then(|a| hud_view::target_marker(&camera, aspect, &a));
                 self.hud.set_target(marker);
                 let vertical = self.state.settings.vertical_weapons_list;

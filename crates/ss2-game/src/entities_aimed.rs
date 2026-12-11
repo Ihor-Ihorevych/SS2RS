@@ -5,7 +5,8 @@ use ss2_core::math::Vec3;
 use ss2_physics::query::ColliderId;
 use ss2_sim::EntityId;
 
-use super::{Alignment, GameplayWorld};
+use super::{Alignment, GameplayWorld, PuppetRuntime};
+use crate::auto_aim::Candidate;
 use crate::projectile::DamageTarget;
 
 /// The living puppet under the crosshair.
@@ -21,6 +22,9 @@ pub struct AimedPuppet {
     pub centre: Vec3,
     /// The length of the box's diagonal, metres.
     pub diagonal: f32,
+    /// The point a shot is bent to when it is auto-aimed
+    /// ([`PuppetRuntime::shoot_target`]).
+    pub shoot_point: Vec3,
 }
 
 impl GameplayWorld {
@@ -31,6 +35,13 @@ impl GameplayWorld {
             .puppets
             .values()
             .find(|p| p.present() && p.collider_id() == collider)?;
+        self.aimed(puppet)
+    }
+
+    /// `puppet` as the player's view sees it: its health, and whether the original may aim at it
+    /// (`IsAutoAimable`: evil, vulnerable and its parameter file allows it). `None` for one
+    /// without health.
+    fn aimed(&self, puppet: &PuppetRuntime) -> Option<AimedPuppet> {
         if puppet.health <= 0.0 || puppet.max_health <= 0.0 {
             return None;
         }
@@ -47,7 +58,39 @@ impl GameplayWorld {
             marked: allowed && puppet.alignment == Alignment::Evil && !puppet.invulnerable,
             centre: puppet.position + Vec3::Y * (hull.bottom + hull.top) * 0.5,
             diagonal: Vec3::new(width, height, width).length(),
+            shoot_point: puppet.shoot_target(),
         })
+    }
+
+    /// The puppets the player's auto-aim may choose from (T09-236): present, alive and marked
+    /// ([`AimedPuppet::marked`]). The box of one is that of its movement hull, grown by the
+    /// caller's margin; its key is the collider the line-of-sight test must find first.
+    #[must_use]
+    pub fn auto_aim_candidates(&self) -> Vec<Candidate<(EntityId, ColliderId)>> {
+        self.puppets
+            .values()
+            .filter(|p| p.present())
+            .filter(|p| self.aimed(p).is_some_and(|a| a.marked))
+            .map(|p| {
+                let hull = p.hull;
+                let radius = Vec3::new(hull.radius, 0.0, hull.radius);
+                Candidate {
+                    key: (p.entity, p.collider_id()),
+                    point: p.shoot_target(),
+                    min: p.position + Vec3::Y * hull.bottom - radius,
+                    max: p.position + Vec3::Y * hull.top + radius,
+                }
+            })
+            .collect()
+    }
+
+    /// The living puppet `entity` as the player's view sees it ([`Self::aimed_puppet`]).
+    #[must_use]
+    pub fn aimed_entity(&self, entity: EntityId) -> Option<AimedPuppet> {
+        self.puppets
+            .get(&entity)
+            .filter(|p| p.present())
+            .and_then(|p| self.aimed(p))
     }
 }
 

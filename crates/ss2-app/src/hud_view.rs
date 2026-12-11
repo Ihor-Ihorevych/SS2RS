@@ -380,6 +380,7 @@ mod tests {
             marked: true,
             centre: camera.position + camera.rotation * ss2_core::math::Vec3::new(0.0, 0.0, -10.0),
             diagonal: 2.0,
+            shoot_point: ss2_core::math::Vec3::ZERO,
         };
         let marker = target_marker(&camera, 16.0 / 9.0, &target).expect("ahead");
         assert!((marker.at.0 - 0.5).abs() < 1e-4 && (marker.at.1 - 0.5).abs() < 1e-4);

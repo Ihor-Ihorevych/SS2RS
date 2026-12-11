@@ -34,6 +34,7 @@ use ss2_world::scene::{Instance, LevelScene};
 use crate::action_select::ActionRng;
 use crate::ai::{AttackGeometry, AttackKind};
 use crate::aim::{self, AimInput, Foe, Payload, ShotAim, Solution};
+use crate::auto_aim::AutoAimAngle;
 use crate::circular_saw::{SawCut, SawShake};
 use crate::combat_fx::{self, BurningPuppet, CombatFx, FxQueue};
 use crate::damage::{Damage, Dealer, KillCredit};
@@ -321,6 +322,12 @@ pub struct PlaySession {
     difficulty_table: DifficultyTable,
     /// Tourist's health recharging (T09-031b, [`crate::player::Recharge`]).
     recharge: crate::player::Recharge,
+    /// The auto-aim's capture angle over the distance (T09-236, [`crate::auto_aim`]).
+    auto_aim_angle: AutoAimAngle,
+    /// The player's own auto-aim option (`en_bAutoAiming`).
+    auto_aiming: bool,
+    /// Whether the weapons in the two hands allow auto-aim ([`PlaySession::set_auto_aim_hands`]).
+    auto_aim_hands: bool,
 }
 
 impl PlaySession {
@@ -384,6 +391,9 @@ impl PlaySession {
             coop_scaling: CoopScaling::NONE,
             difficulty_table: DifficultyTable::PC,
             recharge: crate::player::Recharge::default(),
+            auto_aim_angle: AutoAimAngle::retail(),
+            auto_aiming: true,
+            auto_aim_hands: false,
         };
         // T09-125: a puppet without a floor falls by the level's own gravity.
         session.gameplay.set_gravity(session.scene.gravity);
@@ -2282,7 +2292,10 @@ impl PlaySession {
     /// when one ships it; [`DifficultyTable::read_or_pc`]) and re-resolve the current difficulty
     /// against it. Call before [`Self::resolve_enemy_attacks`], which gives the enemies their
     /// health by it.
+    ///
+    /// T09-236: the same file holds the auto-aim's capture angle, read here too.
     pub fn load_difficulty_table(&mut self, vfs: &dyn Vfs) {
+        self.auto_aim_angle = AutoAimAngle::read_or_retail(vfs);
         self.set_difficulty_table(DifficultyTable::read_or_pc(vfs));
     }
 
@@ -2514,6 +2527,12 @@ impl PlaySession {
         } else {
             damage_multiplier
         };
+        // T09-236: a shot of a weapon in the hands that may auto-aim bends towards the puppet the
+        // view's auto-aim has chosen; the zoomed sniper shoots from the plain eye.
+        let aim_at = (!zoomed && !deathmatch)
+            .then(|| self.auto_aimed())
+            .flatten()
+            .map(|a| a.shoot_point);
         // T09-001: the session's own puppets are always in the fight, on top of whatever
         // `targets` the caller tracks itself (disjoint fields of `self`, borrowed separately so
         // this does not conflict with `&self.physics`/`&mut self.projectiles` below).
@@ -2521,12 +2540,13 @@ impl PlaySession {
         for t in targets.iter_mut() {
             all_targets.push(&mut **t);
         }
-        let outcome = weapon_fire::fire_weapon_from(
+        let outcome = weapon_fire::fire_weapon_aimed(
             weapon_index,
             fire_power,
             count,
             eye,
             muzzle,
+            aim_at,
             PLAYER_TARGET,
             None,
             damage_multiplier,
@@ -2630,6 +2650,8 @@ mod scenery;
 #[path = "play_third_person.rs"]
 mod third_person_view;
 
+#[path = "play_auto_aim.rs"]
+mod auto_aim;
 #[path = "play_blows.rs"]
 mod blows;
 #[path = "play_bodies.rs"]

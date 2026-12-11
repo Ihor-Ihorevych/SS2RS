@@ -3048,3 +3048,125 @@ fn wading_steps_splash_at_the_surface_and_swimmers_float() {
         under.camera().position
     );
 }
+
+// ---- T09-236: the player's auto-aim -------------------------------------------------------
+
+/// An evil puppet with plenty of health, `ahead` metres in front of the eye and `right` metres to
+/// its right, its placement at the height of the eye.
+fn spawn_auto_aim_foe(s: &mut PlaySession, ahead: f32, right: f32) -> ss2_sim::EntityId {
+    let cam = s.camera();
+    let at = cam.position + cam.forward() * ahead + cam.rotation * Vec3::X * right;
+    let record = Record {
+        placement: Some(Transform::from_translation([at.x, at.y - 0.5, at.z])),
+        ..Record::new(1, "SLeggedCharacterEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text("Target".into()))
+    .member("CEntity", "1", RecordValue::Int(1))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(1000))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(1000));
+    let id = s.gameplay.spawn_records(&[record]).entities[0].1.unwrap();
+    s.gameplay.puppet_mut(id).unwrap().alignment = crate::entities::Alignment::Evil;
+    s.physics.set_dynamic(s.gameplay.colliders());
+    id
+}
+
+#[test]
+fn auto_aim_picks_an_evil_puppet_the_view_passes_close_to_and_only_with_a_weapon_that_allows_it() {
+    let mut s = session();
+    let id = spawn_auto_aim_foe(&mut s, 8.0, 0.9);
+    assert_eq!(s.auto_aimed(), None, "nothing in the hands supports it yet");
+    s.set_auto_aim_hands(true);
+    let aimed = s
+        .auto_aimed()
+        .expect("0.45 m outside the box at 8 m is within the margin");
+    assert_eq!(aimed.entity, id);
+    assert!(aimed.marked);
+    // Too far to the side for the margin.
+    let mut wide = session();
+    spawn_auto_aim_foe(&mut wide, 8.0, 3.0);
+    wide.set_auto_aim_hands(true);
+    assert_eq!(wide.auto_aimed(), None);
+    // The player's own option.
+    s.set_auto_aiming(false);
+    assert_eq!(s.auto_aimed(), None);
+    s.set_auto_aiming(true);
+    // Not a puppet that is on the player's side.
+    s.gameplay.puppet_mut(id).unwrap().alignment = crate::entities::Alignment::Good;
+    assert_eq!(s.auto_aimed(), None);
+}
+
+#[test]
+fn the_difficulty_widens_and_narrows_the_cone() {
+    // 8 m ahead and 1.1 m to the side: 0.65 m outside the box. The margin there is 0.68 m on
+    // Normal, 0.85 m on Tourist and 0.54 m on Serious.
+    let aimed_on = |difficulty| {
+        let mut s = session();
+        s.set_difficulty(difficulty);
+        spawn_auto_aim_foe(&mut s, 8.0, 1.1);
+        s.set_auto_aim_hands(true);
+        s.auto_aimed().is_some()
+    };
+    assert!(aimed_on(Difficulty::Tourist));
+    assert!(aimed_on(Difficulty::Normal));
+    assert!(!aimed_on(Difficulty::Serious));
+}
+
+#[test]
+fn a_shot_bends_towards_the_chosen_puppet_and_a_straight_one_misses() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let hit = |hands: bool| {
+        let mut s = session();
+        spawn_auto_aim_foe(&mut s, 8.0, 0.9);
+        s.set_auto_aim_hands(hands);
+        let mut no_targets: [&mut dyn DamageTarget; 0] = [];
+        let shot = s
+            .fire_weapon_shot(12, 0.0, 1, false, &vfs, &mut no_targets)
+            .expect("the Colt fires");
+        shot.hitscan[0].target.is_some()
+    };
+    assert!(
+        !hit(false),
+        "straight ahead, the pellet misses the puppet to the side"
+    );
+    assert!(hit(true), "auto-aimed, it hits");
+}
+
+#[test]
+fn a_projectile_leaves_towards_the_chosen_puppet() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let mut s = session();
+    let id = spawn_auto_aim_foe(&mut s, 8.0, 0.9);
+    s.set_auto_aim_hands(true);
+    let mut no_targets: [&mut dyn DamageTarget; 0] = [];
+    let shot = s
+        .fire_weapon_shot(6, 0.0, 1, false, &vfs, &mut no_targets)
+        .expect("the rocket launcher fires");
+    assert_eq!(shot.spawned.len(), 1);
+    let aim = s.gameplay.puppet(id).unwrap().shoot_target();
+    let start = s.projectiles().position(shot.spawned[0]).expect("flying");
+    let flying = s.projectiles().velocity(shot.spawned[0]).expect("flying");
+    let way = (aim - start).normalize();
+    assert!(
+        (flying.normalize() - way).length() < 1e-3,
+        "{} against {way}",
+        flying.normalize()
+    );
+}
+
+#[test]
+fn a_deathmatch_shot_and_one_with_nothing_that_supports_it_are_not_bent() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    for (weapon, deathmatch, hands) in [(12, false, false), (12, true, true)] {
+        let mut s = session();
+        spawn_auto_aim_foe(&mut s, 8.0, 0.9);
+        s.set_auto_aim_hands(hands);
+        let mut no_targets: [&mut dyn DamageTarget; 0] = [];
+        let shot = s
+            .fire_weapon_shot(weapon, 0.0, 1, deathmatch, &vfs, &mut no_targets)
+            .expect("fires");
+        assert!(shot.hitscan[0].target.is_none(), "weapon {weapon}");
+    }
+}

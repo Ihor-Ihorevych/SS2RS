@@ -9,6 +9,7 @@ pub mod aim;
 pub mod air_flight;
 pub mod air_pass;
 pub mod attack_run;
+pub mod auto_aim;
 pub mod beam_gun;
 pub mod behavior;
 pub mod brain;
