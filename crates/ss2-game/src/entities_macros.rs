@@ -288,6 +288,10 @@ impl MacroHost for WorldHost<'_> {
         if let Some(outcome) = self.world.motor_action(&targets, name, args) {
             return outcome;
         }
+        // T09-166: `Activate` and `Deactivate` of a bouncer.
+        if let Some(outcome) = self.world.bouncer_action(&targets, name) {
+            return outcome;
+        }
         // T09-162: the commands of rides.
         if let Some(outcome) = self.world.ride_action(&targets, name, args) {
             return outcome;

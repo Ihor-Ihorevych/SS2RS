@@ -237,7 +237,10 @@ impl GameplayWorld {
         match name {
             "ReportDamage" => {
                 let takes = |w: &Self, t: EntityId| {
-                    w.puppets.contains_key(&t) || w.is_dormant_puppet(t) || w.is_static_model(t)
+                    w.puppets.contains_key(&t)
+                        || w.is_dormant_puppet(t)
+                        || w.is_static_model(t)
+                        || w.props.contains_key(&t)
                 };
                 if !targets.iter().all(|&t| takes(self, t)) {
                     return None;
@@ -245,6 +248,9 @@ impl GameplayWorld {
                 for &t in targets {
                     if let Some(p) = self.puppets.get_mut(&t) {
                         p.report_damage = true;
+                    } else if let Some(prop) = self.props.get_mut(&t) {
+                        // T09-166: a prop (`5_1_village`'s bridge arm) tells its first hit.
+                        prop.report = true;
                     } else {
                         self.damage_reports.insert(t);
                         self.report_static_damage(t);
@@ -344,7 +350,16 @@ impl GameplayWorld {
                 id
             })
             .collect();
-        for id in fired.into_iter().chain(self.take_damaged_scenery()) {
+        let hurt_props: Vec<EntityId> = self
+            .props
+            .iter_mut()
+            .filter_map(|(&id, p)| std::mem::take(&mut p.damaged).then_some(id))
+            .collect();
+        for id in fired
+            .into_iter()
+            .chain(self.take_damaged_scenery())
+            .chain(hurt_props)
+        {
             self.triggers.send_after(
                 GameEvent::Named {
                     name: "Damaged".into(),

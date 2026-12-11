@@ -12,6 +12,7 @@ pub mod attack_run;
 pub mod auto_aim;
 pub mod beam_gun;
 pub mod behavior;
+pub mod bouncers;
 pub mod brain;
 pub mod camera_shot;
 pub mod campaign;

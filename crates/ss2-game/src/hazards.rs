@@ -88,15 +88,7 @@ impl Killer {
     /// Whether `toucher` touches the volume of a killer whose entity stands at `placement`.
     #[must_use]
     pub fn touches(&self, placement: Mat4, toucher: &Toucher) -> bool {
-        let at = placement * self.offset;
-        let (_, rotation, position) = at.to_scale_rotation_translation();
-        let Some((shape, radius)) = AreaShape::from_primitive(self.kind, self.sizes, rotation)
-        else {
-            return false;
-        };
-        let mut area = TriggerArea::new(position, radius);
-        area.shape = shape;
-        area.touches(toucher)
+        volume_touches(self.kind, self.sizes, self.offset, placement, toucher)
     }
 
     /// A periodic killer touched by `entity` at `now`: the amount to deal now, if a period has
@@ -114,6 +106,26 @@ impl Killer {
     pub fn forget(&mut self, alive: impl Fn(EntityId) -> bool) {
         self.times.retain(|&id, _| alive(id));
     }
+}
+
+/// Whether `toucher` touches the primitive `kind` of `sizes` that sits at `offset` in an entity
+/// standing at `placement` (the volume of a killer, a bouncer).
+#[must_use]
+pub fn volume_touches(
+    kind: i64,
+    sizes: [f32; 3],
+    offset: Mat4,
+    placement: Mat4,
+    toucher: &Toucher,
+) -> bool {
+    let at = placement * offset;
+    let (_, rotation, position) = at.to_scale_rotation_translation();
+    let Some((shape, radius)) = AreaShape::from_primitive(kind, sizes, rotation) else {
+        return false;
+    };
+    let mut area = TriggerArea::new(position, radius);
+    area.shape = shape;
+    area.touches(toucher)
 }
 
 /// One freezing or healing box.

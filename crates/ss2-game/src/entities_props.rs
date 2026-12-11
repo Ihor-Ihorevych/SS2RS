@@ -142,6 +142,11 @@ pub struct PropRuntime {
     /// The impulse the hits since the last step have given its body, kilogram metres per second
     /// (T07-068, [`crate::prop_push::hit_impulse`]).
     pub(super) push: Vec3,
+    /// A script armed `ReportDamage`: the next hit is told as `Damaged` (T09-166, the same
+    /// one-shot as a static model's).
+    pub(super) report: bool,
+    /// The armed report has fired and has not been sent yet.
+    pub(super) damaged: bool,
 }
 
 impl PropRuntime {
@@ -312,6 +317,8 @@ impl GameplayWorld {
             water_idle: crate::fluids::SPLASH_GAP * 4.0,
             carried: false,
             push: Vec3::ZERO,
+            report: false,
+            damaged: false,
         };
         self.fit_prop(&mut prop);
         Some(prop)
@@ -850,6 +857,10 @@ impl DamageTarget for PropRuntime {
     fn receive_damage(&mut self, hit: DamageHit) -> bool {
         if self.destroyed {
             return false;
+        }
+        // T09-166: `ReportDamage` is told for any hit, whether or not the model can be hurt.
+        if hit.amount > 0.0 && std::mem::take(&mut self.report) {
+            self.damaged = true;
         }
         // T07-068: the hit's impulse, for its body when it is free to move.
         if !self.carried {
