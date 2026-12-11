@@ -3248,3 +3248,77 @@ fn a_launch_pad_under_the_player_throws_it_into_the_air() {
     assert!(!s.grounded(), "off the floor");
     assert!(s.feet().y > spawn.y + 1.0, "{}", s.feet());
 }
+
+#[test]
+fn a_scripts_added_score_reaches_the_game_mode_without_the_kill_multiplier() {
+    // T09-172: the arena's `WorldInfo.macAddScore(5000)` when its boss dies.
+    let mut s = session();
+    let before = s.game_mode().score();
+    s.gameplay_mut().add_script_score_for_test(5000);
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.game_mode().score(), before + 5000);
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.game_mode().score(), before + 5000, "given once");
+}
+
+#[test]
+fn a_character_throws_the_item_it_picked_up_at_its_target() {
+    // T09-175: `macPickTool` then `macThrowPickedToolAtTargetEntity`.
+    use crate::macros::{ActionOutcome, MacroValue};
+    let mut s = session();
+    let puppet = |id: u32, at: [f32; 3]| {
+        Record {
+            placement: Some(Transform::from_translation(at)),
+            ..Record::new(id, "SLeggedCharacterEntity")
+        }
+        .member("CEntity", "1", RecordValue::Int(id.into()))
+        .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+        .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+        .member("SPuppetEntity", "en_slArmor", RecordValue::Int(0))
+        .member("SPuppetEntity", "en_slArmorMax", RecordValue::Int(0))
+        .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(0))
+    };
+    let report = s
+        .gameplay
+        .spawn_records(&[puppet(1, [0.0, 0.0, 0.0]), puppet(2, [8.0, 0.0, 0.0])]);
+    let (giver, target) = (report.entities[0].1.unwrap(), report.entities[1].1.unwrap());
+    let item = s
+        .gameplay_mut()
+        .throw_item(
+            "SHealthItemMEntity",
+            None,
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::ZERO,
+        )
+        .unwrap();
+    let g = s.gameplay_mut();
+    let pick = [MacroValue::Entity(item), MacroValue::Bool(true)];
+    assert_eq!(
+        g.action_for_test(MacroValue::Entity(giver), "macPickTool", &pick),
+        ActionOutcome::Done
+    );
+    let throw = [
+        MacroValue::Str("ThrowExact".into()),
+        MacroValue::Entity(target),
+    ];
+    assert_eq!(
+        g.action_for_test(
+            MacroValue::Entity(giver),
+            "macThrowPickedToolAtTargetEntity",
+            &throw
+        ),
+        ActionOutcome::Done
+    );
+    s.update(&PlayInput::default(), DT);
+    assert!(!s.gameplay().is_item_held(item), "it left the hand");
+    let flying = s
+        .gameplay()
+        .alive_items()
+        .find(|i| i.entity == item)
+        .unwrap();
+    assert!(
+        flying.body.velocity().x > 1.0,
+        "toward the target: {:?}",
+        flying.body.velocity()
+    );
+}

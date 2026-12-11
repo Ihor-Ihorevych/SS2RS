@@ -161,6 +161,11 @@ fn play(vfs: &dyn Vfs, bytes: &[u8], last: &BTreeSet<EntityId>, plan: Plan) -> O
         }
         world.step_items(&physics, DT);
         let _ = world.think_ai(&physics, &[at], &profile, DT);
+        // What a character holds and a brain or script throws leaves its hand (the play session
+        // aims it on the thrower's arc; here it only has to be let go of).
+        for throw in world.take_picked_throws() {
+            world.throw_picked_item(throw.from, throw.item, Vec3::Y);
+        }
         world.step_flights(&physics, DT);
         let mut vitals = PlayerVitals::spawn(1.0, 0.0);
         let _ = world.collect_pickups(&hull, &mut vitals, &mut pickups, Some(&mut weapons));

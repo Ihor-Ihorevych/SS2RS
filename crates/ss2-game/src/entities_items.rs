@@ -48,9 +48,11 @@ impl GameplayWorld {
     /// [`crate::play::PlaySession::update`], after the tick's moving colliders are in place.
     pub fn step_items<S: SpatialQuery + ?Sized>(&mut self, physics: &S, dt: f32) {
         let gravity = self.gravity;
+        // T09-175: what characters hold moves with them, not by its own body.
+        self.step_picks();
         let mut moved = self.carry_item_riders();
         for (&id, item) in &mut self.items {
-            if !item.body.is_awake() {
+            if !item.body.is_awake() || self.picks.is_held(id) {
                 continue;
             }
             // T09-234: a thrown item flies as the small ball until it has come to rest, not

@@ -439,6 +439,38 @@ fn is_destroyed_of_a_puppet_is_not_alive() {
     assert_eq!(destroyed(&mut world, ents[0]), Some(MacroValue::Bool(true)));
 }
 
+#[test]
+fn is_destroyed_of_what_cannot_break_or_is_gone() {
+    let mut world = GameplayWorld::new();
+    let ents = spawn(
+        &mut world,
+        &[puppet_at(1, [0.0; 3], 10), static_model(2, [1.0, 0.0, 0.0])],
+    );
+    let destroyed = |w: &mut GameplayWorld, id| call(w, e(id), "IsDestroyed", &[]);
+    // A static model that is not on the roster of the breakable ones stands for good.
+    assert_eq!(
+        destroyed(&mut world, ents[1]),
+        Some(MacroValue::Bool(false))
+    );
+    // A puppet that died is gone from the model at once: still destroyed, and a handle to it
+    // compares equal to NULL (T09-172).
+    damage(&mut world, 99.0);
+    world.sync_deaths();
+    assert_eq!(destroyed(&mut world, ents[0]), Some(MacroValue::Bool(true)));
+    assert!(world.is_gone(ents[0]));
+    assert!(!world.is_gone(ents[1]));
+    // The player and a null handle are never gone.
+    assert!(!world.is_gone(player_entity_id(0)));
+    assert!(!world.is_gone(EntityId::NULL));
+}
+
+#[test]
+fn the_game_is_single_player_until_co_op_lands() {
+    let mut world = GameplayWorld::new();
+    let ask = |w: &mut GameplayWorld| call(w, MacroValue::Null, "macIsSinglePlayer", &[]);
+    assert_eq!(ask(&mut world), Some(MacroValue::Bool(true)));
+}
+
 // ---- distance ---------------------------------------------------------------------------------
 
 #[test]

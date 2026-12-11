@@ -417,6 +417,77 @@ fn change_state_switches_at_the_think_point_with_end_and_begin_state() {
 }
 
 #[test]
+fn a_picked_tool_raises_tool_picked_and_has_tool_holds_while_it_is_held() {
+    // The civilians' behaviour: `ToolPicked` goes to `Shooter` (their `ThrowItem`) only with the
+    // generic entity tool in hand.
+    let has = |id: &str| Term {
+        not_true: false,
+        kind: CbTerm::HasTool(id.into()),
+    };
+    let to_shooter = || CbAction::ChangeState {
+        state: "Shooter".into(),
+    };
+    let mut gated = action(to_shooter(), 1.0);
+    gated.term = Some(has("GenericEntity"));
+    let mut wrong_tool = action(to_shooter(), 1.0);
+    wrong_tool.term = Some(has("GenericItem"));
+    for (name, list_actions, expected) in [
+        ("with the tool", vec![gated], Some(1)),
+        ("another tool", vec![wrong_tool], None),
+    ] {
+        let cb = behavior_with(vec![list(CbMoment::ToolPicked, list_actions)]);
+        let (mut world, id) = world_running(&cb);
+        tick(&mut world, &[FOE], 0.5);
+        // Nothing is picked: the moment is not raised.
+        assert_eq!(world.puppet(id).unwrap().moments.desired_state(), None);
+        world.puppet_mut(id).unwrap().moments.note_tool_picked();
+        tick(&mut world, &[FOE], 0.1);
+        assert_eq!(
+            world.puppet(id).unwrap().moments.desired_state(),
+            expected,
+            "{name}"
+        );
+    }
+    // Once the tool is gone `HasTool` is false again, and the moment is not raised late.
+    let mut gated = action(to_shooter(), 1.0);
+    gated.term = Some(has("GenericEntity"));
+    let cb = behavior_with(vec![list(CbMoment::ToolPicked, vec![gated])]);
+    let (mut world, id) = world_running(&cb);
+    let moments = &mut world.puppet_mut(id).unwrap().moments;
+    moments.note_tool_picked();
+    moments.note_picked_tool_gone();
+    tick(&mut world, &[FOE], 0.1);
+    assert_eq!(world.puppet(id).unwrap().moments.desired_state(), None);
+}
+
+#[test]
+fn only_a_puppet_holding_a_picked_tool_and_without_a_foe_raises_idle() {
+    // T09-175, the stand-in for T09-078: the civilians' `ThrowItem` state forces the player as
+    // the foe from its `Idle` list.
+    let cb = behavior_with(vec![list(CbMoment::Idle, vec![action(say("Idle"), 1.0)])]);
+    let (mut world, id) = world_running(&cb);
+    tick(&mut world, &[FOE], 0.1);
+    let _ = sounds(&mut world);
+    tick(&mut world, &[], 5.0);
+    assert!(sounds(&mut world).is_empty(), "nothing is held: no Idle");
+    world.puppet_mut(id).unwrap().moments.note_tool_picked();
+    tick(&mut world, &[], 5.0);
+    let heard = sounds(&mut world);
+    assert!(
+        (2..=5).contains(&heard.len()),
+        "every 1 to 2 s: {}",
+        heard.len()
+    );
+    world
+        .puppet_mut(id)
+        .unwrap()
+        .moments
+        .note_picked_tool_gone();
+    tick(&mut world, &[], 3.0);
+    assert!(sounds(&mut world).is_empty(), "let go: no more Idle");
+}
+
+#[test]
 fn the_players_death_raises_all_foes_died_and_loses_the_foe() {
     let cb = behavior_with(vec![list(
         CbMoment::AllFoesDied,
@@ -608,7 +679,8 @@ fn every_real_moment_list_is_counted_as_reachable_or_not() {
         before.0, before.1, now.0, now.1, total.0, total.1
     );
     // `behavior-action-choice.md` section 3: 171 behaviour-wide, 61 state and 321 band lists; of
-    // the event ones, `Idle` (T09-078), `ToolPicked` and the two riding moments stay unreached.
+    // the event ones, `Idle` (T09-078), `ToolPicked` (raised by a character that picks an entity up,
+    // T09-175, not by this census) and the two riding moments stay unreached.
     assert_eq!(before.0, 384);
     assert_eq!(now.0, 384 + 51 + 53 + 14 + 11 + 3 + 3 + 5 + 3);
     assert_eq!(counts[&("Damage".to_string(), "behaviour")].0, 51);
