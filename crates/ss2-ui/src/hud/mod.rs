@@ -147,6 +147,16 @@ const VEHICLE: SimpleCfg = SimpleCfg {
     }),
 };
 
+/// `CVehicleAmmoSimpleHudElementParams` (T09-246): while the player rides a ride whose shot count is not
+/// -1, the shots left (`CVehicleAmmoSimpleHudElement`): the ride's own ammunition picture (`mpp_ptxRideAmmoIcon`)
+/// at the position and the count right aligned 23 units right of it; no bar.
+const VEHICLE_AMMO: SimpleCfg = SimpleCfg {
+    pos: (565.0, 380.0),
+    text: (23.0, 0.0, 4.0),
+    icon: (0.0, 0.0, 0.2),
+    bar: None,
+};
+
 /// `SAirSimpleHudElementParams`; the fill takes its colour from [`AIR_GRADIENT`].
 const AIR: SimpleCfg = SimpleCfg {
     pos: (195.0, 55.0),
@@ -216,7 +226,7 @@ const POINTS_POS: (f32, f32) = (320.0, 32.0);
 
 /// The positions this module draws its elements at, by the data class of the entry in `Databases/HudParams.rsc`
 /// (so a test with the install can compare them with the file).
-pub fn element_positions() -> [(&'static str, (f32, f32)); 11] {
+pub fn element_positions() -> [(&'static str, (f32, f32)); 12] {
     [
         ("SHorizontalWeaponsListHudElementParams", weapons::POSITION),
         ("SWeaponsListHudElementParams", weapons::VERTICAL_POSITION),
@@ -227,6 +237,7 @@ pub fn element_positions() -> [(&'static str, (f32, f32)); 11] {
         ("SPointsSimpleHudElementParams", POINTS_POS),
         ("SBombsSimpleHudElementParams", BOMBS.pos),
         ("SVehicleSimpleHudElementParams", VEHICLE.pos),
+        ("CVehicleAmmoSimpleHudElementParams", VEHICLE_AMMO.pos),
         ("SRightAmmoHudElementParams", AMMO_POS),
         ("SLeftAmmoHudElementParams", LEFT_AMMO_POS),
     ]
@@ -250,6 +261,16 @@ pub struct VehicleShown {
     pub max_health: f32,
     /// Its picture: number `n` of the app's vehicle pictures ([`HudImage::Vehicle`]).
     pub icon: u8,
+}
+
+/// The shots left of the ride the player sits in, as the vehicle ammunition element shows them (T09-246).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VehicleAmmoShown {
+    /// The shots left (the element is not there for a ride without a limit).
+    pub count: i64,
+    /// Its picture: number `n` of the app's ride ammunition pictures ([`HudImage::RideAmmo`]); `None` for a ride that
+    /// names none (the element then shows the count alone).
+    pub icon: Option<u8>,
 }
 
 /// The crosshair as the player chose it (`en_ptxCrosshairTexture`, `en_fCrosshairSize`, `en_colCrosshairColor`).
@@ -297,6 +318,8 @@ pub struct HudState {
     pub weapons: Option<WeaponListShown>,
     /// The ride the player sits in (T09-230): its element replaces the health and armour.
     pub vehicle: Option<VehicleShown>,
+    /// The shots left of the ride the player sits in (T09-246).
+    pub vehicle_ammo: Option<VehicleAmmoShown>,
 }
 
 impl Default for HudState {
@@ -316,6 +339,7 @@ impl Default for HudState {
             crosshair: None,
             weapons: None,
             vehicle: None,
+            vehicle_ammo: None,
         }
     }
 }
@@ -331,7 +355,7 @@ pub struct HudResources<'a> {
 }
 
 /// The number of values whose change shakes their text.
-const SHAKING: usize = 7;
+const SHAKING: usize = 8;
 /// Indexes into the shake table.
 const S_HEALTH: usize = 0;
 const S_ARMOR: usize = 1;
@@ -340,6 +364,7 @@ const S_LIVES: usize = 3;
 const S_SCORE: usize = 4;
 const S_BOMBS: usize = 5;
 const S_VEHICLE: usize = 6;
+const S_VEHICLE_AMMO: usize = 7;
 
 /// The HUD's own state: the shakes of changing numbers, the damage flashes and the message lines.
 #[derive(Clone, Debug, PartialEq)]
@@ -398,6 +423,7 @@ impl Hud {
             state
                 .vehicle
                 .map(|v| vital_text_value(v.health, v.max_health)),
+            state.vehicle_ammo.map(|a| a.count),
         ];
         for ((last, since), now) in self.last.iter_mut().zip(&mut self.since).zip(now) {
             *since = (*since + dt).min(SHAKE_END);
@@ -475,6 +501,30 @@ impl Hud {
             );
             let n = vital_text_value(v.health, v.max_health);
             number_text(&m, res, out, n, at, HAlign::Right, NUMBER_SCALE, WHITE);
+        }
+        if let Some(a) = state.vehicle_ammo {
+            // T09-246: the ride's own picture and the shots left, right aligned.
+            let image = a.icon.map(HudImage::RideAmmo);
+            let bare = SimpleCfg {
+                bar: None,
+                ..VEHICLE_AMMO
+            };
+            self.simple(&m, res, out, &bare, S_VEHICLE_AMMO, image, 0.0, 0.0, None);
+            let (sx, sy) = self.shake(S_VEHICLE_AMMO, VEHICLE_AMMO.text.2);
+            let at = m.point(
+                VEHICLE_AMMO.pos.0 + VEHICLE_AMMO.text.0 + sx,
+                VEHICLE_AMMO.pos.1 + VEHICLE_AMMO.text.1 + sy,
+            );
+            number_text(
+                &m,
+                res,
+                out,
+                a.count,
+                at,
+                HAlign::Right,
+                NUMBER_SCALE,
+                WHITE,
+            );
         }
         // The health and armour elements hide while the player rides (`CHealthSimpleHudElement`).
         if state.armor > 0.0 && state.vehicle.is_none() {

@@ -152,6 +152,13 @@ impl GameplayWorld {
                     self.items.contains_key(&item).then_some(MacroValue::Null)
                 }
             }
+            // T09-246 (`CPlayerPuppetEntity::GetCustomData`): the number scripts keep on it, 0 at first.
+            "GetCustomData" => {
+                let id = target.entity()?;
+                Some(MacroValue::Int(
+                    self.custom_data.get(&id).copied().unwrap_or(0),
+                ))
+            }
             "macGetHealth" => self.script_health(target.entity()?).map(MacroValue::Int),
             // T09-168 (`CPuppetEntity::macGetPrimaryAmmo`, `…Secondary…`): -1 is no limit.
             "macGetPrimaryAmmo" | "macGetSecondaryAmmo" => {
@@ -264,6 +271,14 @@ impl GameplayWorld {
                         // The parameter file's health, resolved later, must not undo it.
                         p.script.health_set = true;
                     }
+                }
+                Some(ActionOutcome::Done)
+            }
+            // T09-246 (`CPlayerPuppetEntity::SetCustomData`).
+            "SetCustomData" => {
+                let value = args.first().and_then(MacroValue::number)? as i64;
+                for &t in targets {
+                    self.custom_data.insert(t, value);
                 }
                 Some(ActionOutcome::Done)
             }

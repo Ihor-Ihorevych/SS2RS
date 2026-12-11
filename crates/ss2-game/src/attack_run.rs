@@ -391,9 +391,30 @@ struct LoopClip {
     events: Vec<Event>,
 }
 
+/// The shots a series spent of its puppet's shot counts since they were last taken (T09-246,
+/// `macSetPrimaryAmmo`), and whether it ended on an empty one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AmmoUse {
+    /// The shots started with the primary (`sp_pfPlayerFire` 1) and the secondary (2) count.
+    pub spent: [i64; 2],
+    /// A shot was due with none left: the series ended and the empty click is to play.
+    pub dry: bool,
+}
+
+impl AmmoUse {
+    /// Add what `more` spent.
+    pub fn add(&mut self, more: Self) {
+        self.spent[0] += more.spent[0];
+        self.spent[1] += more.spent[1];
+        self.dry |= more.dry;
+    }
+}
+
 /// A series of shots in progress (module docs).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShootRun {
+    /// The shots spent, not yet taken ([`Self::take_ammo_use`]).
+    used: AmmoUse,
     series: ShootSeries,
     clips: Option<SharedClips>,
     /// No clip data: lengths are 0, a shot lasts its period (or [`MIN_SHOOT_COOLDOWN`]) and fires
@@ -445,6 +466,7 @@ impl ShootRun {
         let series_forced = own_mover.map(|m| crate::behavior::mover_kind_of(m, ctx.puppet_rnd));
         let air = own_mover.and_then(crate::air_pass::AirPass::of);
         let mut run = Self {
+            used: AmmoUse::default(),
             air,
             series,
             clips: clips.cloned(),
@@ -476,6 +498,11 @@ impl ShootRun {
     /// Where the series' air-attack mover flies to this tick, `None` for a series without one.
     pub fn air_goal(&mut self, ctx: &ExecContext) -> Option<ss2_core::math::Vec3> {
         self.air.as_mut().and_then(|a| a.goal(ctx))
+    }
+
+    /// The shots the series spent since the last call: the caller takes them off the puppet's counts.
+    pub fn take_ammo_use(&mut self) -> AmmoUse {
+        std::mem::take(&mut self.used)
     }
 
     /// The number of shots this series makes.
@@ -665,6 +692,22 @@ impl ShootRun {
             // "Shoot animation is not defined": the series ends.
             return self.enter_unprepare();
         };
+        // `DoConsecutiveGenericShooting`: a process of a player fire key spends one shot of the puppet's
+        // count of it (a count below 0 is no limit); with none left the series ends at once (T09-246).
+        let slot = match self.series.player_fire {
+            1 => Some(0),
+            2 => Some(1),
+            _ => None,
+        };
+        if let Some(slot) = slot
+            && let Some(count) = ctx.ammo[slot]
+        {
+            if count - self.used.spent[slot] <= 0 {
+                self.used.dry = true;
+                return self.enter_unprepare();
+            }
+            self.used.spent[slot] += 1;
+        }
         let (length, _) = self.shot_timing(&anim);
         match self.since_shot {
             Some(since) if length > since => Self::timer(length - since, After::ShotGap),

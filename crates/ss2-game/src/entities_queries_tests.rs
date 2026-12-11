@@ -979,3 +979,28 @@ fn a_script_sets_a_puppet_s_shots_and_ceiling() {
     assert!(world.spend_ride_ammo(p, 1), "no limit");
     assert_eq!(world.ride_ammo(p, 0), Some(0));
 }
+
+/// T09-246: the number a script keeps on a player (`SetCustomData`, `GetCustomData`: `5_7_bossarena`'s arrows)
+/// starts at 0 and is its own for each entity.
+#[test]
+fn a_script_keeps_a_number_on_a_player() {
+    let mut world = GameplayWorld::new();
+    let a = world.sync_player(0, Vec3::ZERO, true, 100.0);
+    let b = world.sync_player(1, Vec3::X, true, 100.0);
+    assert_eq!(
+        call(&mut world, e(a), "GetCustomData", &[]),
+        Some(MacroValue::Int(0))
+    );
+    assert_eq!(
+        world.action_for_test(e(a), "SetCustomData", &[MacroValue::Int(3)]),
+        crate::macros::ActionOutcome::Done
+    );
+    assert_eq!(
+        call(&mut world, e(a), "GetCustomData", &[]),
+        Some(MacroValue::Int(3))
+    );
+    assert_eq!(
+        call(&mut world, e(b), "GetCustomData", &[]),
+        Some(MacroValue::Int(0))
+    );
+}

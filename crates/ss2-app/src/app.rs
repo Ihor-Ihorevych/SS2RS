@@ -42,7 +42,9 @@ use ss2_render_api::quality::{DynamicResolution, DynamicResolutionConfig, Qualit
 use ss2_render_api::scene_data::TextureData;
 use ss2_render_api::{DebugCategory, DebugColor, DebugDraw, Projection};
 use ss2_ui::data_wizard::WizardInput;
-use ss2_ui::hud::{AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState, VehicleShown};
+use ss2_ui::hud::{
+    AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState, VehicleAmmoShown, VehicleShown,
+};
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
 use ss2_ui::{Canvas, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
 #[cfg(doc)]
@@ -288,6 +290,19 @@ fn hud_state_of(
             icon: crate::hud_assets::vehicle_icon(icon.as_deref()),
         })
     });
+    // T09-246: and the shots it has left (`CVehicleAmmoSimpleHudElement`): its primary count, shown
+    // while the count is not -1 (a script's `macSetPrimaryAmmo`), with the ride's ammunition picture.
+    let vehicle_ammo = playing.session.riding().and_then(|ride| {
+        let gameplay = playing.session.gameplay();
+        let count = gameplay.ride_ammo(ride, 0)?;
+        let icon = gameplay
+            .ride_profile(ride)
+            .and_then(|profile| profile.ammo_icon.clone());
+        Some(VehicleAmmoShown {
+            count,
+            icon: crate::hud_assets::ride_ammo_icon(icon.as_deref()),
+        })
+    });
     HudState {
         visible: !cutscene,
         health: playing.session.health(),
@@ -315,6 +330,7 @@ fn hud_state_of(
         }),
         weapons: weapon_list,
         vehicle,
+        vehicle_ammo,
     }
 }
 

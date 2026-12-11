@@ -32,6 +32,7 @@ fn session() -> (PlaySession, ss2_sim::EntityId) {
         gun: None,
         secondary: None,
         icon: None,
+        ammo_icon: None,
         gun_pivot: None,
     })
 }
@@ -159,6 +160,7 @@ fn a_walking_ride_with_a_brain_stays_put_under_the_player() {
         gun: None,
         secondary: None,
         icon: None,
+        ammo_icon: None,
         gun_pivot: None,
     });
     // A walking character with a brain, as the level's dinosaurs are.
@@ -204,6 +206,7 @@ fn a_driven_walker_goes_at_its_speed_and_stops() {
         gun: None,
         secondary: None,
         icon: None,
+        ammo_icon: None,
         gun_pivot: None,
     });
     s.gameplay.puppet_mut(ride).unwrap().passive = false;
@@ -272,6 +275,7 @@ fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
         }),
         secondary: None,
         icon: None,
+        ammo_icon: None,
         gun_pivot: None,
     });
     press_use(&mut s);
@@ -341,6 +345,7 @@ fn the_ride_camera_hangs_over_the_ride_s_eyes() {
         gun: None,
         secondary: None,
         icon: None,
+        ammo_icon: None,
         gun_pivot: None,
     });
     press_use(&mut s);
@@ -409,6 +414,7 @@ fn getting_on_and_off_plays_the_seat_s_sequences() {
         gun: None,
         secondary: None,
         icon: None,
+        ammo_icon: None,
         gun_pivot: None,
     });
     s.rider_clips = Some(Arc::new(crate::model_clips::ModelClips::with_clips([(
@@ -479,6 +485,7 @@ fn the_player_s_turret_speeds_up_as_it_turns() {
         gun: None,
         secondary: None,
         icon: None,
+        ammo_icon: None,
         gun_pivot: None,
     });
     press_use(&mut s);
@@ -538,6 +545,7 @@ fn the_player_gets_back_into_a_turret_while_looking_at_its_gun() {
         gun: None,
         secondary: None,
         icon: None,
+        ammo_icon: None,
         gun_pivot: None,
     });
     let hull = &mut s.gameplay.puppet_mut(ride).unwrap().hull;
@@ -602,6 +610,7 @@ fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
         gun: None,
         secondary: None,
         icon: None,
+        ammo_icon: None,
         gun_pivot: None,
     });
     press_use(&mut s);
@@ -671,6 +680,7 @@ fn a_turret_gun_tilts_to_the_look_at_its_acceleration() {
         gun: None,
         secondary: None,
         icon: None,
+        ammo_icon: None,
         gun_pivot: Some(Vec3::Y),
     });
     press_use(&mut s);
@@ -738,6 +748,7 @@ fn aircraft(gun: Option<crate::rides::RideGun>) -> RideProfile {
         gun,
         secondary: None,
         icon: None,
+        ammo_icon: None,
         gun_pivot: None,
     }
 }
@@ -855,4 +866,25 @@ fn a_ride_gun_stops_when_its_shots_run_out() {
         .count();
     assert_eq!(s.gameplay.ride_ammo(ride, 0), Some(0));
     assert!((1..=3).contains(&impacts), "{impacts} impacts");
+    // T09-246: the held key clicked once on the empty gun; a new press clicks again; the key of a gun the
+    // ride does not have does not.
+    let clicks = |s: &mut crate::play::PlaySession| {
+        s.gameplay
+            .take_world_sounds()
+            .into_iter()
+            .filter(|e| matches!(e, crate::world_sounds::WorldSound::Click { .. }))
+            .count()
+    };
+    assert_eq!(clicks(&mut s), 1);
+    for _ in 0..5 {
+        s.update(&PlayInput::default(), DT);
+    }
+    for _ in 0..10 {
+        s.update(&fire, DT);
+    }
+    assert_eq!(clicks(&mut s), 1);
+    for _ in 0..10 {
+        s.update(&secondary, DT);
+    }
+    assert_eq!(clicks(&mut s), 0);
 }
