@@ -4658,6 +4658,13 @@ impl GameplayWorld {
             .think_frequency()
             .thousandths() as f32
             / 1000.0;
+        // T09-096: `dif_fInitialDelayMultiplier`: how long an enemy waits before it reacts.
+        let reaction_scale = self
+            .spawn_effective
+            .modifiers()
+            .initial_delay()
+            .thousandths() as f32
+            / 1000.0;
         let perception = profile.perception();
         // T09-171: everybody who can be fought, where they stand at the start of the tick.
         let roster = self.foe_roster(player_positions, profile.eye_height);
@@ -4805,7 +4812,15 @@ impl GameplayWorld {
             let eye = puppet.eye_point(profile.eye_height);
             // T09-109, T09-171: the foe manager (`crate::foe`): who the puppet may fight, what
             // it senses and sees, and whom it takes, keeps and changes.
-            let chosen_foe = foes_glue::choose_foe(puppet, &roster, &perception, physics, eye, now);
+            let chosen_foe = foes_glue::choose_foe(
+                puppet,
+                &roster,
+                &perception,
+                physics,
+                eye,
+                now,
+                reaction_scale,
+            );
             let sight_los = chosen_foe.is_some_and(|(_, _, line)| line);
             let seen = chosen_foe.map(|(foe, position, _)| (foe, position));
             let health_ratio = if puppet.max_health > 0.0 {

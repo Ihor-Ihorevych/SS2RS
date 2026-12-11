@@ -250,6 +250,11 @@ fn tick(world: &mut GameplayWorld, foe: Vec3) {
     world.think_ai(&physics, &[foe], &AiProfile::default(), DT);
 }
 
+/// The puppets see `foe` and wait out their reaction delay: the next tick takes it as the foe.
+fn react(world: &mut GameplayWorld, foe: Vec3) {
+    world.wait_out_reaction_delay(&QueryWorld::new(), &[foe], &AiProfile::default());
+}
+
 fn heading_of_puppet(world: &GameplayWorld, id: EntityId) -> f32 {
     let (_, rotation, _) = world
         .puppet(id)
@@ -271,6 +276,7 @@ fn a_walking_enemy_turns_to_a_foe_behind_it_and_only_then_walks() {
         Some(motion),
     );
     let foe = Vec3::new(0.0, 0.0, 50.0);
+    react(&mut w, foe);
     let mut still_for = 0;
     let mut previous = heading_of_puppet(&w, id);
     for _ in 0..240 {
@@ -424,6 +430,7 @@ fn a_local_move_is_held_until_the_body_faces_its_direction() {
     let motion = walker_with(MA_WALK, 10.0, 90.0, 360.0);
     let (mut w, id) = world_with(vec![band], vec![], 1, Some(motion));
     let foe = Vec3::new(60.0, 0.0, 0.0);
+    react(&mut w, foe);
     // The think point starts the move on the first tick; the body then turns from -Z to +X.
     for _ in 0..30 {
         tick(&mut w, foe);
@@ -454,6 +461,7 @@ fn the_band_s_rotation_multipliers_scale_the_turn_rate() {
         band.velocity.standing_rotation = standing;
         let motion = walker_with(MA_WALK, 45.0, 90.0, 360.0);
         let (mut w, id) = world_with(vec![band], vec![], 1, Some(motion));
+        react(&mut w, Vec3::new(0.0, 0.0, 30.0));
         for _ in 0..30 {
             tick(&mut w, Vec3::new(0.0, 0.0, 30.0));
         }

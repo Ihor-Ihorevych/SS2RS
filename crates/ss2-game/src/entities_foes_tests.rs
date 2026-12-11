@@ -61,6 +61,9 @@ fn kill(world: &mut GameplayWorld, id: EntityId) {
     world.puppet_mut(id).unwrap().alive = false;
 }
 
+/// Ticks for a puppet to look, wait out its reaction delay (0.5 s) and take its first foe.
+const REACTION: usize = 40;
+
 /// Past everybody's sight, so only the other puppets are around.
 const NOWHERE: Vec3 = Vec3::new(0.0, 1.0, 5000.0);
 
@@ -71,7 +74,7 @@ fn friends_and_enemies_fight_and_villagers_are_left_alone() {
         puppet(2, Vec3::new(20.0, 0.0, 0.0), GOOD),
         puppet(3, Vec3::new(-20.0, 0.0, 0.0), VILLAGER),
     ]);
-    run(&mut world, NOWHERE, 10);
+    run(&mut world, NOWHERE, REACTION);
     let (evil, good, villager) = (ids[0], ids[1], ids[2]);
     assert_eq!(foe(&world, good), Some(Foe::Puppet(evil)));
     assert_eq!(foe(&world, villager), Some(Foe::Puppet(evil)));
@@ -92,7 +95,7 @@ fn disabled_player_foes_leave_the_others_until_enabled_again() {
     let close = Vec3::new(1.0, 1.0, 1.0);
     command(&mut world, evil, "macDisablePlayerFoes", &[]);
     // The player stands next to it and is ignored.
-    run(&mut world, close, 30);
+    run(&mut world, close, REACTION);
     assert_eq!(foe(&world, evil), Some(Foe::Puppet(good)));
 
     // The friend dies and players are still refused.
@@ -115,7 +118,7 @@ fn an_evil_puppet_goes_to_the_player_when_its_other_foe_dies() {
     let (evil, good) = (ids[0], ids[1]);
     let enable = [MacroValue::Bool(false)];
     command(&mut world, evil, "macDisablePlayerFoes", &[]);
-    run(&mut world, NOWHERE, 10);
+    run(&mut world, NOWHERE, REACTION);
     assert_eq!(foe(&world, evil), Some(Foe::Puppet(good)));
     command(&mut world, evil, "macDisablePlayerFoes", &enable);
     kill(&mut world, good);
@@ -132,7 +135,7 @@ fn damage_turns_a_puppet_on_whoever_did_it() {
         puppet(3, Vec3::new(-20.0, 0.0, 0.0), EVIL),
     ]);
     let (evil, good, other) = (ids[0], ids[1], ids[2]);
-    run(&mut world, NOWHERE, 10);
+    run(&mut world, NOWHERE, REACTION);
     assert_eq!(foe(&world, evil), Some(Foe::Puppet(good)));
     let player = Vec3::new(0.0, 1.0, 200.0);
     let hit_by = |world: &mut GameplayWorld, dealer| {
@@ -189,4 +192,37 @@ fn a_forced_foe_need_not_be_an_enemy() {
     );
     run(&mut world, NOWHERE, 2);
     assert_eq!(foe(&world, evil), Some(Foe::Puppet(villager)));
+}
+
+/// The seconds an evil puppet beside the player (seen from the first look) takes to have him
+/// as its foe on `level`.
+fn reaction_seconds(level: crate::difficulty::Difficulty) -> f32 {
+    use crate::difficulty::{CoopScaling, DifficultyTable, Effective};
+    let (mut world, ids) = world_of(&[puppet(1, Vec3::ZERO, EVIL)]);
+    world.set_spawn_effective(
+        Effective::new(DifficultyTable::PC.get(level), &CoopScaling::NONE, 1).expect("one player"),
+    );
+    let (physics, profile) = (QueryWorld::new(), AiProfile::default());
+    let mut waited = 0.0;
+    while foe(&world, ids[0]).is_none() {
+        assert!(waited < 3.0, "no foe on {level:?}");
+        let _ = world.think_ai(&physics, &[Vec3::new(5.0, 1.0, 0.0)], &profile, 1.0 / 60.0);
+        waited += 1.0 / 60.0;
+    }
+    waited
+}
+
+#[test]
+fn a_seen_player_becomes_the_foe_after_the_reaction_delay_of_the_difficulty() {
+    use crate::difficulty::Difficulty;
+    // 0.5 s times 1.5 (Tourist), 1 (Normal) and 0.25 (Serious), after the first look (one
+    // tick after the birth), to a tick.
+    let (tourist, normal, serious) = (
+        reaction_seconds(Difficulty::Tourist),
+        reaction_seconds(Difficulty::Normal),
+        reaction_seconds(Difficulty::Serious),
+    );
+    assert!((0.75..0.82).contains(&tourist), "{tourist}");
+    assert!((0.5..0.57).contains(&normal), "{normal}");
+    assert!((0.125..0.2).contains(&serious), "{serious}");
 }

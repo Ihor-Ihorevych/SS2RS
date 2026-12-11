@@ -69,7 +69,8 @@ fn a_puppet_that_sees_through_walls_has_a_distant_player_as_its_foe_at_once() {
         puppet(1, Vec3::ZERO, &[("1300", 8)]),
         puppet(2, Vec3::new(0.0, 0.0, 5.0), &[("1300", 5)]),
     ]);
-    run(&mut world, Vec3::new(120.0, 0.0, 0.0), 0.1);
+    // The reaction delay (0.5 s) passes first.
+    run(&mut world, Vec3::new(120.0, 0.0, 0.0), 0.7);
     assert_eq!(foe_of(&world, ids[0]), Some(0));
     assert_eq!(foe_of(&world, ids[1]), None, "the standard puppet sees 100");
 }
@@ -88,7 +89,7 @@ fn a_neutral_puppet_takes_no_player_as_its_foe() {
         puppet_of(1, Vec3::ZERO, 2, &[("1300", 8)]),
         puppet(2, Vec3::new(0.0, 0.0, 3.0), &[("1300", 8)]),
     ]);
-    run(&mut world, Vec3::new(10.0, 0.0, 0.0), 0.2);
+    run(&mut world, Vec3::new(10.0, 0.0, 0.0), 0.7);
     assert_eq!(foe_of(&world, ids[0]), None);
     assert_eq!(foe_of(&world, ids[1]), Some(0));
 }
@@ -118,7 +119,9 @@ fn a_puppet_that_has_had_its_foe_a_while_wakes_the_group_around_it() {
     for id in &ids[1..] {
         assert_eq!(foe_of(&world, *id), None, "nobody has screamed yet");
     }
-    run(&mut world, player, 1.5);
+    // The scream comes 1 s and its random share after the screamer's foe, and the hearer
+    // waits out its own reaction delay.
+    run(&mut world, player, 2.5);
     assert_eq!(foe_of(&world, ids[1]), Some(0), "the hearer joins");
     assert_eq!(foe_of(&world, ids[2]), None, "the sound check is off");
     assert_eq!(foe_of(&world, ids[3]), None, "out of earshot");
