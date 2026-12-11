@@ -13,7 +13,7 @@
 //! T09-031b: the session reads the table from the game's `GlobalGameParameters.rsc` (a mod's, when one ships it:
 //! [`DifficultyTable::read`]) and the game applies it: the damage the player takes (`crate::damage`), the enemies' health
 //! (`crate::entities`, when a puppet is equipped), speed (`crate::motion`), think period (`crate::brain::next_think`) and Tourist's
-//! health recharging (`crate::player::Recharge`). The reaction delay is T09-096, auto-aim T09-238. `docs/DIFFICULTY.md` says which helper of this module is used
+//! health recharging (`crate::player::Recharge`). The reaction delay is T09-096, auto-aim T09-236. `docs/DIFFICULTY.md` says which helper of this module is used
 //! where and which are not.
 
 use crate::level_progress::MAX_PLAYERS;
