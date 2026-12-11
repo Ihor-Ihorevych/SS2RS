@@ -388,11 +388,17 @@ impl GameplayWorld {
         };
         for (record, &(_, entity)) in records.iter().zip(&report.entities) {
             let has = |owner: &str| record.members.iter().any(|m| m.owner == owner);
+            // The motor joins its first body to its second; a null end is the world. A plate
+            // is the first body (`1_1`); the gong of `3_5` is the second, held by the world.
+            let (first, second) = (
+                end(record, "CGenericMotorEntity", "3"),
+                end(record, "CGenericMotorEntity", "5"),
+            );
             if has("CGenericMotorEntity")
                 && let Some(motor) = entity
-                && let Some(source) = end(record, "CGenericMotorEntity", "3")
+                && let Some(source) = first.or(second)
             {
-                self.add_motor(motor, source);
+                self.add_motor(motor, source, first.is_none());
             }
             let joint = if has("CTestJointEntity") {
                 PropJoint {
@@ -410,7 +416,8 @@ impl GameplayWorld {
                 }
             } else if has("CGenericMotorEntity") {
                 PropJoint {
-                    a: end(record, "CGenericMotorEntity", "3"),
+                    a: end(record, "CGenericMotorEntity", "3")
+                        .or_else(|| end(record, "CGenericMotorEntity", "5")),
                     b: None,
                     anchor: Vec3::ZERO,
                     motor: true,

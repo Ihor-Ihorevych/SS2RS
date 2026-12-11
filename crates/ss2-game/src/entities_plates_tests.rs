@@ -355,3 +355,66 @@ fn a_wound_up_throw_sends_a_crate_a_stone_and_the_banana_off_at_fifty_metres_a_s
         assert!((flown.x - 25.0).abs() < 0.1, "{mass} kg flew {flown}");
     }
 }
+
+/// T09-020c: the gong of `3_5_bossarena`: a motor whose first body is the world and whose
+/// second is the prop, turned so that its X axis is the world's -Z, slides the prop out along
+/// that axis to the position a script gives, at the speed it gives, and back.
+#[test]
+fn a_motor_held_by_the_world_slides_its_prop_along_the_driven_axis() {
+    const GONG: &str = "Models/Gong.mdl";
+    // X onto -Z: a quarter turn about Y.
+    let turn = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    let motor = Record {
+        placement: Some(Transform::new(turn.to_array(), [0.0, 10.0, 0.0])),
+        ..Record::new(2, "CGenericMotorEntity")
+    }
+    .member("CGenericMotorEntity", "3", RecordValue::Ref(None))
+    .member("CGenericMotorEntity", "5", RecordValue::Ref(Some(1)));
+    let mut world = GameplayWorld::new();
+    world.set_gravity(Vec3::new(0.0, -30.0, 0.0));
+    let report = world.spawn_records(&[prop(1, [0.0, 10.0, -60.0], GONG), motor]);
+    let ids: Vec<EntityId> = report.entities.iter().filter_map(|&(_, e)| e).collect();
+    world.prop_mechanisms.insert(
+        (GONG.into(), DEFAULT_MECHANISM.into()),
+        Ok(mechanism(Vec3::new(1.0, 1.0, 0.2), 300.0, None)),
+    );
+    for id in world.props.keys().copied().collect::<Vec<_>>() {
+        let mut p = world.props.remove(&id).unwrap();
+        world.fit_prop(&mut p);
+        world.props.insert(id, p);
+    }
+    for (name, value) in [
+        ("SetForceX", 1_000_000),
+        ("SetVelocityX", 15),
+        ("SetPositionX", -60),
+    ] {
+        assert_eq!(
+            world.motor_action(&[ids[1]], name, &[MacroValue::Int(value)]),
+            Some(ActionOutcome::Done)
+        );
+    }
+    let mut physics = QueryWorld::default();
+    run(&mut world, &mut physics, 2.0);
+    let halfway = world.prop(ids[0]).unwrap().position;
+    assert!(
+        (halfway.z + 30.0).abs() < 2.0,
+        "15 m/s for 2 s: {halfway:?}"
+    );
+    let MacroValue::Position(v) = world
+        .query_call(&MacroValue::Entity(ids[1]), "macGetLinearVelocity", &[])
+        .unwrap()
+    else {
+        panic!("a vector");
+    };
+    assert!((Vec3::from_array(v).length() - 15.0).abs() < 0.5, "{v:?}");
+    run(&mut world, &mut physics, 3.0);
+    let out = world.prop(ids[0]).unwrap().position;
+    assert!(
+        (out - Vec3::new(0.0, 10.0, 0.0)).length() < 0.1,
+        "out: {out:?}"
+    );
+    world.motor_action(&[ids[1]], "SetPositionX", &[MacroValue::Int(0)]);
+    run(&mut world, &mut physics, 5.0);
+    let back = world.prop(ids[0]).unwrap().position;
+    assert!((back.z + 60.0).abs() < 0.1, "back: {back:?}");
+}

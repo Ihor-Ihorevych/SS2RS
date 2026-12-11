@@ -340,17 +340,16 @@ fn raise_with(
 }
 
 /// `ExecuteAIMoment` (T09-020a): once the brain can handle moments, run the named moment of the
-/// puppet's own handler. A name the handler does not have does nothing.
-pub fn raise_forced(puppet: &mut PuppetRuntime, env: &MomentEnv<'_>) {
+/// puppet's own handler. A name the handler does not have does nothing. Returns the clip the
+/// moment started, if it started one (T09-020c: it may carry melee blasts).
+pub fn raise_forced(puppet: &mut PuppetRuntime, env: &MomentEnv<'_>) -> Option<String> {
     if puppet.actions.is_busy() {
-        return;
+        return None;
     }
-    let Some(name) = puppet.script.forced_moment.take() else {
-        return;
-    };
+    let name = puppet.script.forced_moment.take()?;
     let (Some(mut brain), Some(instance)) = (puppet.brain.take(), puppet.script.instance.clone())
     else {
-        return;
+        return None;
     };
     if brain.def.named_moment(&name).is_none()
         && let Ok(def) = brain.def.with_instance(&instance)
@@ -384,6 +383,7 @@ pub fn raise_forced(puppet: &mut PuppetRuntime, env: &MomentEnv<'_>) {
         );
     }
     puppet.brain = Some(brain);
+    puppet.actions.animation().map(str::to_string)
 }
 
 /// Everything the brain raises as an event this tick, in the order the original meets them

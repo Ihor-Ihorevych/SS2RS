@@ -457,3 +457,187 @@ fn zumzum_probe() {
         100.0 * near10 as f32 / samples as f32,
     );
 }
+
+/// The Gong of `3_5_bossarena` and a point on it to shoot at.
+fn gong(d: &Driver) -> (EntityId, Vec3) {
+    let g = d.session().gameplay();
+    g.alive_props()
+        .find(|p| g.entity_name(p.entity) == Some("Gong"))
+        .map(|p| (p.entity, p.position + Vec3::Y * 3.0))
+        .expect("the gong")
+}
+
+/// Shoot at the gong until it is struck (its `Gong` event comes once more): whether it was.
+fn strike_gong(d: &mut Driver, seconds: f32) -> bool {
+    let count = |d: &Driver| d.events.iter().filter(|(_, e)| e == "Gong@Gong").count();
+    let before = count(d);
+    let end = d.time() + seconds;
+    while count(d) == before && d.time() < end && d.playing().is_some() {
+        let at = gong(d).1;
+        d.playing_mut().session.look_at(at);
+        d.set_firing(true);
+        if let Some(w) = d.playing_mut().weapons.as_mut() {
+            w.ammo_mut().add(AmmoKind::Bullets, 5);
+        }
+        if !d.frame() {
+            break;
+        }
+    }
+    d.set_firing(false);
+    count(d) > before
+}
+
+fn boss_state(d: &Driver, id: EntityId) -> (u16, Option<String>) {
+    let p = d.session().gameplay().puppet(id).expect("the boss");
+    (
+        p.blackboard.state,
+        p.actions.animation().map(str::to_string),
+    )
+}
+
+/// T09-020c: the Prince Chan fight (`3_5_bossarena`). The gong slides out of the temple and
+/// takes 5000 of the boss's 50,000 points each time it is struck; under half the boss leaves
+/// its balcony, comes down to the arena in its `Agressive` state and swings at the player; the
+/// last of it is struck away with the gong and `4_1` loads. The drive sets the boss's health
+/// between the parts (the whole fight is ten strikes of the gong, half a minute each).
+#[test]
+fn prince_chan_is_fought_and_won() {
+    let Some(mut d) = Driver::start("3_5_bossarena") else {
+        return;
+    };
+    assert!(
+        d.run_until(5.0, |d| boss(d).is_some()),
+        "no boss registered"
+    );
+    let (id, balcony, health, _) = boss(&d).expect("a boss");
+    assert_eq!(health, 50_000.0, "the parameter file's health");
+    assert_eq!(
+        d.session().gameplay().boss_bar().expect("a health bar").1,
+        1.0
+    );
+    assert_eq!(boss_state(&d, id).0, 0, "it starts in its Default state");
+    let rest = gong(&d).1;
+
+    // Part one: the gong comes out over the boss's head; striking it hurts him.
+    d.arm();
+    assert!(
+        d.run_until(10.0, |d| gong(d).1.z > rest.z + 50.0),
+        "the gong never came out"
+    );
+    assert!(strike_gong(&mut d, 30.0), "the gong was never struck");
+    report(&d, "gong struck");
+    assert!(d.seen("GongDamage@LeggedCharacter001"));
+    let after = boss(&d).expect("a boss").2;
+    assert!(
+        (40_000.0..=45_000.0).contains(&after),
+        "a strike takes 5000: {after}"
+    );
+    let gong_clip = |d: &Driver| {
+        d.session()
+            .gameplay()
+            .macro_animations(id)
+            .iter()
+            .any(|a| a.clip.eq_ignore_ascii_case("Gong"))
+    };
+    assert!(d.run_until(2.0, gong_clip), "he does not cover his ears");
+    assert!(
+        d.run_until(30.0, |d| d.seen("Closed@Gong")),
+        "the gong never went back"
+    );
+
+    // Part two: under half he comes down and fights.
+    hurt_to(&mut d, 24_000.0);
+    let agressive = d.run_until(60.0, |d| boss_state(d, id).0 == 1);
+    report(&d, "agressive");
+    assert!(agressive, "he never turned Agressive");
+    let down = boss(&d).expect("a boss").1;
+    assert!(
+        down.y < balcony.y - 40.0,
+        "he is not down in the arena: {down:?}"
+    );
+    let swung = d.run_until(90.0, |d| {
+        boss_state(d, id)
+            .1
+            .is_some_and(|a| a.ends_with("_Hand_Sweep"))
+    });
+    report(&d, "swing");
+    assert!(swung, "he never swung at the player");
+
+    // The end: the gong still hurts him.
+    hurt_to(&mut d, 3_000.0);
+    let mut struck = false;
+    while !struck && d.time() < 900.0 && boss(&d).is_some_and(|b| b.3) {
+        struck = strike_gong(&mut d, 60.0);
+    }
+    report(&d, "killed");
+    assert!(!boss(&d).is_some_and(|b| b.3), "the boss did not die");
+    assert!(d.session().gameplay().boss_bar().is_none());
+    assert!(
+        d.run_until(15.0, |d| d.playing().is_none()),
+        "the level never changed"
+    );
+    d.until_loaded();
+    let playing = d.playing().expect("playing");
+    // The world that loaded is the one whose exit leads on to `4_2`: the wasteland, `4_1`.
+    let exits: Vec<_> = playing
+        .session
+        .gameplay()
+        .player_starts()
+        .iter()
+        .filter_map(|s| s.next_level.clone())
+        .collect();
+    assert!(
+        exits
+            .iter()
+            .any(|n| n.to_ascii_lowercase().contains("4_2_")),
+        "not 4_1 but {} with exits {exits:?}",
+        playing.name
+    );
+}
+
+/// T09-020c: in his `Agressive` state Prince Chan sweeps away the houses in his way (the arena
+/// script's `ExecuteAIMoment`, whose clips carry his melee blasts). The boss is put by a house
+/// with the player beyond it.
+#[test]
+fn prince_chan_sweeps_the_houses_in_his_way() {
+    let Some(mut d) = Driver::start("3_5_bossarena") else {
+        return;
+    };
+    assert!(d.run_until(5.0, |d| boss(d).is_some()), "no boss");
+    let id = boss(&d).expect("a boss").0;
+    hurt_to(&mut d, 24_000.0);
+    assert!(
+        d.run_until(60.0, |d| boss_state(d, id).0 == 1),
+        "never Agressive"
+    );
+    let (house, at) = {
+        let g = d.session().gameplay();
+        g.static_breakables()
+            .find(|s| g.entity_name(s.entity) == Some("House_18"))
+            .map(|s| (s.entity, s.bounds().center()))
+            .expect("a house of the script's obstacles")
+    };
+    let ground = boss(&d).expect("a boss").1.y;
+    let away = (Vec3::new(0.0, at.y, -40.0) - at).normalize();
+    let foot = Vec3::new(at.x, ground, at.z);
+    d.playing_mut()
+        .session
+        .gameplay_mut()
+        .puppet_mut(id)
+        .expect("the boss")
+        .position = foot + away * 22.0;
+    d.teleport(foot - away * 15.0);
+    let swept = d.run_until(20.0, |d| {
+        boss_state(d, id)
+            .1
+            .is_some_and(|a| a.ends_with("_Hand_Sweep"))
+    });
+    assert!(swept, "no sweep");
+    let broken = d.run_until(20.0, |d| {
+        d.session()
+            .gameplay()
+            .static_breakable(house)
+            .is_some_and(|s| s.phase() > 0)
+    });
+    assert!(broken, "the house stands");
+}

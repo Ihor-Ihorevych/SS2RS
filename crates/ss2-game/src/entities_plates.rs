@@ -21,7 +21,7 @@ use crate::hull::Hull;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::player_hull::PLAYER_HULL_RADIUS;
 use crate::prop_hulls::bounds_of;
-use crate::weights::{MotorAxis, PLAYER_MASS, SLIDER_STEP, carry_speed};
+use crate::weights::{MotorAxis, PLAYER_MASS, SLIDER_STEP, Slider, carry_speed};
 
 /// How far under the top of a hull a thing's foot may be to stand on it, metres.
 const STAND_UNDER: f32 = 0.15;
@@ -43,7 +43,15 @@ pub(super) struct MotorState {
     axes: [MotorAxis; 3],
     /// A script has given it a force: the prop is awake.
     used: bool,
+    /// The prop is the motor's second body and the world its first (the gong of
+    /// `3_5_bossarena`): with no slider of its own, it slides along the first axis a script
+    /// gives a force.
+    world_held: bool,
 }
+
+/// How far a motor holding a prop to the world lets it go either way, metres (the joint has no
+/// limits).
+const UNLIMITED: f32 = 1.0e6;
 
 /// Whether `foot` is on top of the box from `low` to `high`, `margin` round it.
 fn on_top(low: Vec3, high: Vec3, foot: Vec3, margin: f32) -> bool {
@@ -57,7 +65,7 @@ fn on_top(low: Vec3, high: Vec3, foot: Vec3, margin: f32) -> bool {
 
 impl GameplayWorld {
     /// Register the motor entity `motor` that drives the entity `source`.
-    pub(super) fn add_motor(&mut self, motor: EntityId, source: EntityId) {
+    pub(super) fn add_motor(&mut self, motor: EntityId, source: EntityId, world_held: bool) {
         let rotation = self
             .model
             .world_transform(motor)
@@ -72,6 +80,7 @@ impl GameplayWorld {
                 rotation,
                 axes: [MotorAxis::default(); 3],
                 used: false,
+                world_held,
             },
         );
     }
@@ -98,7 +107,7 @@ impl GameplayWorld {
             self.motors.get(t).is_some_and(|m| {
                 self.props.get(&m.source).is_some_and(|p| {
                     // Before the models are read nothing says yet whether it is on a slider.
-                    p.slider.is_some() || self.prop_mechanism(m.source).is_none()
+                    m.world_held || p.slider.is_some() || self.prop_mechanism(m.source).is_none()
                 })
             })
         }) {
@@ -121,8 +130,33 @@ impl GameplayWorld {
                 _ => set.position = None,
             }
             motor.used |= set.force > 0.0;
+            let (source, line) = (
+                motor.source,
+                motor.rotation * [Vec3::X, Vec3::Y, Vec3::Z][axis],
+            );
+            if motor.world_held
+                && command == "SetForce"
+                && value > 0.0
+                && let Some(prop) = self.props.get_mut(&source)
+                && prop.slider.is_none()
+            {
+                prop.slider = Some(Slider::new(line, -UNLIMITED, UNLIMITED));
+            }
         }
         Some(ActionOutcome::Done)
+    }
+
+    /// `macGetLinearVelocity` of a generic motor: how fast the prop it slides moves, m/s along
+    /// the slider (T09-020c: the gong of `3_5` plays its sound while it moves). `None` for
+    /// anything that is not a motor.
+    pub(super) fn motor_velocity(&self, motor: EntityId) -> Option<Vec3> {
+        let source = self.motors.get(&motor)?.source;
+        Some(
+            self.props
+                .get(&source)
+                .and_then(|p| p.slider)
+                .map_or(Vec3::ZERO, |s| s.axis * s.speed),
+        )
     }
 
     /// The loose props lying on `under`, and on those.

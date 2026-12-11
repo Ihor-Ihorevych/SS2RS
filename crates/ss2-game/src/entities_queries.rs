@@ -28,6 +28,10 @@
 //!   `macRemoveFromGroup` removes the first match of each member of the second operand by moving
 //!   the **last element into the hole** (the original does exactly that, so the order a script
 //!   later iterates in is the same).
+//! * `macGetViewAngle(a, b)` (T09-020c) is where `b` is seen from `a` in `a`'s own frame:
+//!   heading (positive to the left) and pitch in degrees, as a vector whose third part is 0;
+//!   `macGetX`/`macGetY`/`macGetZ` read one part of a vector and `macLenV3f` its length.
+//!   `macGetLinearVelocity` of a generic motor is the speed of the prop it slides.
 //! * `BeInvulnerable(flag)` sets (flag missing or non-zero) or clears the puppet's invulnerable
 //!   bit; while it is set, [`crate::entities::PuppetRuntime`] ignores every hit except the
 //!   instant-kill amount. `ReportDamage()` arms a **one-shot**: the next hit that takes health
@@ -42,7 +46,7 @@
 //! static model, which needs the destruction state, vectors for `macGetLinearVelocity`/
 //! `macLenV3f`, `macRnd`, `macIsSinglePlayer`) stay unsupported and counted.
 
-use ss2_core::math::Vec3;
+use ss2_core::math::{Quat, Vec3};
 use ss2_sim::{EntityId, World};
 
 use super::GameplayWorld;
@@ -58,6 +62,9 @@ const PLAYER_NOMINAL_HEALTH: i64 = 100;
 
 /// What `macGetDistance` answers when either entity is gone (`-1.0`, read from the original).
 const NO_DISTANCE: f64 = -1.0;
+
+/// The sine of the pitch above which `macGetViewAngle` gives no heading (a stand-in).
+const STRAIGHT_UP: f32 = 0.9999;
 
 /// An integer health from this engine's float one: up, so alive means at least 1.
 fn health_int(h: f32) -> i64 {
@@ -123,6 +130,43 @@ impl GameplayWorld {
             (Some(a), Some(b)) => f64::from((b - a).length()),
             _ => NO_DISTANCE,
         }
+    }
+
+    /// `macGetViewAngle(from, to)` (T09-020c; `Engine.dll`'s helper read as a reference): where
+    /// `to` is seen from `from`, in `from`'s own frame, as a heading and a pitch in degrees. The
+    /// heading is positive to the left (forward is -Z) and 0 when `to` is straight above or
+    /// below; both are 0 when either handle is null.
+    #[must_use]
+    pub fn view_angle(&self, from: Option<EntityId>, to: Option<EntityId>) -> [f32; 2] {
+        let (Some(from), Some(to)) = (from, to) else {
+            return [0.0; 2];
+        };
+        let (Some(at), Some(target), Some(turn)) = (
+            self.entity_position(from),
+            self.entity_position(to),
+            self.entity_rotation(from),
+        ) else {
+            return [0.0; 2];
+        };
+        let local = turn.inverse() * (target - at).normalize_or_zero();
+        let pitch = local.y.clamp(-1.0, 1.0).asin();
+        // Stand-in: the original's straight-up cut-off is not read; this one is a hair from 90
+        // degrees.
+        let heading = if local.y.abs() > STRAIGHT_UP {
+            0.0
+        } else {
+            (-local.x).atan2(-local.z)
+        };
+        [heading.to_degrees(), pitch.to_degrees()]
+    }
+
+    /// How an entity is turned: a puppet as it is drawn, anything else as the model has it.
+    fn entity_rotation(&self, id: EntityId) -> Option<Quat> {
+        if let Some(puppet) = self.puppets.get(&id) {
+            return Some(puppet.model_transform.to_scale_rotation_translation().1);
+        }
+        let [x, y, z, w] = self.model.world_transform(id).ok()?.rotation;
+        Some(Quat::from_xyzw(x, y, z, w).normalize())
     }
 
     /// An entity's placement from the entity model itself: what the live rosters do not own
@@ -192,6 +236,27 @@ impl GameplayWorld {
             "macGetDistance" => Some(MacroValue::Float(
                 self.script_distance(arg(0).entity(), arg(1).entity()),
             )),
+            // T09-020c: the arena of `3_5` turns the boss towards what is in its way.
+            "macGetViewAngle" => {
+                let [h, p] = self.view_angle(arg(0).entity(), arg(1).entity());
+                Some(MacroValue::Position([h, p, 0.0]))
+            }
+            "macGetX" | "macGetY" | "macGetZ" => {
+                let MacroValue::Position(v) = arg(0) else {
+                    return Some(MacroValue::Float(0.0));
+                };
+                let i = usize::from(name == "macGetY") + 2 * usize::from(name == "macGetZ");
+                Some(MacroValue::Float(f64::from(v[i])))
+            }
+            "macLenV3f" => {
+                let MacroValue::Position(v) = arg(0) else {
+                    return Some(MacroValue::Float(0.0));
+                };
+                Some(MacroValue::Float(f64::from(Vec3::from_array(v).length())))
+            }
+            "macGetLinearVelocity" => self
+                .motor_velocity(target.entity()?)
+                .map(|v| MacroValue::Position(v.to_array())),
             "macGetMembersCount" => Some(MacroValue::Int(arg(0).entities().len() as i64)),
             "macGetMemberIndex" => {
                 let group = arg(0).entities();

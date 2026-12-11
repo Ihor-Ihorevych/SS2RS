@@ -463,6 +463,61 @@ fn distance_is_the_length_between_two_placements() {
     );
 }
 
+/// T09-020c: `macGetViewAngle` from a puppet facing -Z: a heading positive to the left, the pitch
+/// up, in degrees; `macGetX` and `macGetY` read them out of the vector.
+#[test]
+fn view_angle_is_heading_and_pitch_in_the_looker_s_frame() {
+    let mut world = GameplayWorld::new();
+    let ents = spawn(
+        &mut world,
+        &[
+            puppet_at(1, [0.0, 0.0, 0.0], 10),
+            static_model(2, [-10.0, 0.0, -10.0]),
+            static_model(3, [10.0, 0.0, -10.0]),
+            static_model(4, [0.0, 10.0, -10.0]),
+        ],
+    );
+    let part = |w: &mut GameplayWorld, to: EntityId, which: &str| {
+        let angle = call(w, MacroValue::Null, "macGetViewAngle", &[e(ents[0]), e(to)]).unwrap();
+        match call(w, MacroValue::Null, which, &[angle]) {
+            Some(MacroValue::Float(v)) => v,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(
+        (part(&mut world, ents[1], "macGetX") - 45.0).abs() < 1e-3,
+        "left"
+    );
+    assert!(
+        (part(&mut world, ents[2], "macGetX") + 45.0).abs() < 1e-3,
+        "right"
+    );
+    assert!(part(&mut world, ents[3], "macGetX").abs() < 1e-3);
+    assert!(
+        (part(&mut world, ents[3], "macGetY") - 45.0).abs() < 1e-3,
+        "up"
+    );
+    // A null handle: nothing.
+    assert_eq!(
+        call(
+            &mut world,
+            MacroValue::Null,
+            "macGetViewAngle",
+            &[e(ents[0]), MacroValue::Null]
+        ),
+        Some(MacroValue::Position([0.0; 3]))
+    );
+    assert_eq!(
+        call(
+            &mut world,
+            MacroValue::Null,
+            "macLenV3f",
+            &[MacroValue::Position([3.0, 0.0, 4.0])]
+        ),
+        Some(MacroValue::Float(5.0))
+    );
+}
+
 #[test]
 fn distance_with_a_null_or_vanished_handle_is_minus_one() {
     let mut world = GameplayWorld::new();
@@ -662,6 +717,16 @@ fn a_scripts_damage_hurts_a_simba() {
     let simba = spawn(&mut world, &[aligned_puppet_at(1, [0.0; 3], 100, 3)])[0];
     world.action_for_test(e(simba), "macInflictDamage", &[MacroValue::Int(25)]);
     assert_eq!(world.script_health(simba), Some(75));
+}
+
+/// T09-020c: a script's damage has no dealer, so an evil puppet does not take it six times over
+/// as from another evil one (Prince Chan's gong takes 5000 of his 50,000).
+#[test]
+fn a_scripts_damage_to_an_evil_puppet_is_not_multiplied() {
+    let mut world = GameplayWorld::new();
+    let boss = spawn(&mut world, &[puppet_at(1, [0.0; 3], 50_000)])[0];
+    world.action_for_test(e(boss), "macInflictDamage", &[MacroValue::Int(5000)]);
+    assert_eq!(world.script_health(boss), Some(45_000));
 }
 
 #[test]
