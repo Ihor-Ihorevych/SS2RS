@@ -30,6 +30,7 @@ fn session() -> (PlaySession, ss2_sim::EntityId) {
         camera: RideCamera::named("HoverFighterCamera"),
         camera_origin: 1.2,
         gun: None,
+        secondary: None,
         icon: None,
         gun_pivot: None,
     })
@@ -47,6 +48,11 @@ fn seat() -> Seat {
 
 /// The test room with the ride `profile` describes 3 m ahead of the player.
 fn session_with(profile: RideProfile) -> (PlaySession, ss2_sim::EntityId) {
+    session_of(profile, "SLeggedCharacterEntity")
+}
+
+/// [`session_with`], the ride placed as an entity of `class`.
+fn session_of(profile: RideProfile, class: &str) -> (PlaySession, ss2_sim::EntityId) {
     let room = Arc::new(LevelScene::test_room());
     let physics = build_static(&room).unwrap();
     let mut s = PlaySession::new(room, physics);
@@ -54,7 +60,7 @@ fn session_with(profile: RideProfile) -> (PlaySession, ss2_sim::EntityId) {
     let at = s.feet() + Vec3::new(0.0, 0.0, -3.0);
     let record = Record {
         placement: Some(Transform::from_translation(at.to_array())),
-        ..Record::new(1, "SLeggedCharacterEntity")
+        ..Record::new(1, class)
     }
     .member("CEntity", "1", RecordValue::Int(1))
     .member(
@@ -151,6 +157,7 @@ fn a_walking_ride_with_a_brain_stays_put_under_the_player() {
         camera: RideCamera::named("Dino_S_Camera"),
         camera_origin: 0.0,
         gun: None,
+        secondary: None,
         icon: None,
         gun_pivot: None,
     });
@@ -195,6 +202,7 @@ fn a_driven_walker_goes_at_its_speed_and_stops() {
         camera: RideCamera::named("Dino_S_Camera"),
         camera_origin: 0.0,
         gun: None,
+        secondary: None,
         icon: None,
         gun_pivot: None,
     });
@@ -262,6 +270,7 @@ fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
             }],
             reload: "Unprepare".into(),
         }),
+        secondary: None,
         icon: None,
         gun_pivot: None,
     });
@@ -330,6 +339,7 @@ fn the_ride_camera_hangs_over_the_ride_s_eyes() {
         camera: RideCamera::named("TurretsCamera"),
         camera_origin: 0.0,
         gun: None,
+        secondary: None,
         icon: None,
         gun_pivot: None,
     });
@@ -397,6 +407,7 @@ fn getting_on_and_off_plays_the_seat_s_sequences() {
         camera: RideCamera::named("Dino_S_Camera"),
         camera_origin: 0.0,
         gun: None,
+        secondary: None,
         icon: None,
         gun_pivot: None,
     });
@@ -466,6 +477,7 @@ fn the_player_s_turret_speeds_up_as_it_turns() {
         camera: RideCamera::named("TurretsCamera"),
         camera_origin: 0.0,
         gun: None,
+        secondary: None,
         icon: None,
         gun_pivot: None,
     });
@@ -524,6 +536,7 @@ fn the_player_gets_back_into_a_turret_while_looking_at_its_gun() {
         camera: RideCamera::named("TurretsCamera"),
         camera_origin: 0.0,
         gun: None,
+        secondary: None,
         icon: None,
         gun_pivot: None,
     });
@@ -587,6 +600,7 @@ fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
         camera: RideCamera::named("HoverFighterCamera"),
         camera_origin: 1.2,
         gun: None,
+        secondary: None,
         icon: None,
         gun_pivot: None,
     });
@@ -655,6 +669,7 @@ fn a_turret_gun_tilts_to_the_look_at_its_acceleration() {
         camera: RideCamera::named("TurretsCamera"),
         camera_origin: 0.0,
         gun: None,
+        secondary: None,
         icon: None,
         gun_pivot: Some(Vec3::Y),
     });
@@ -682,4 +697,162 @@ fn a_turret_gun_tilts_to_the_look_at_its_acceleration() {
         held <= crate::turret::PITCH_RANGE.1 + 1e-6 && held > 0.1,
         "{held}"
     );
+}
+
+/// An aircraft as the player's helicopter flies (T09-168), with `gun` as its primary attack.
+fn aircraft(gun: Option<crate::rides::RideGun>) -> RideProfile {
+    use crate::ride_flight::{Axis, Controls, Flight, LeanRule, Spin, action};
+    let axis = Axis {
+        top: 30.0,
+        accel: 40.0,
+        decel: 40.0,
+    };
+    let spin = Spin {
+        speed: 80f32.to_radians(),
+        accel: 2000f32.to_radians(),
+    };
+    RideProfile {
+        seats: vec![seat()],
+        kind: RideKind::Air(Flight {
+            controls: Controls {
+                move_lr: action::RIGHT,
+                move_fb: action::FRONT,
+                move_ud: action::UP,
+                look_lr: action::HEADING,
+                look_fb: action::NONE,
+            },
+            front: axis,
+            up: axis,
+            right: axis,
+            heading: spin,
+            pitch: spin,
+            bank: spin,
+            lean_pitch: Some(LeanRule {
+                max: 25.0,
+                drag: 2.0,
+            }),
+            lean_bank: None,
+        }),
+        camera: RideCamera::named("HelicopterCamera"),
+        camera_origin: 0.0,
+        gun,
+        secondary: None,
+        icon: None,
+        gun_pivot: None,
+    }
+}
+
+/// T09-168: in an aircraft the keys fly it forwards and up, it leans as it speeds up, the room's
+/// wall stops it, the up key does nothing above the height a script gave it, and it stays in the
+/// air when he gets out.
+#[test]
+fn the_keys_fly_an_aircraft_and_the_level_stops_it() {
+    let (mut s, ride) = session_of(aircraft(None), "SAircraftCharacterEntity");
+    press_use(&mut s);
+    assert_eq!(s.riding(), Some(ride));
+    let start = s.gameplay.puppet(ride).unwrap().position;
+    let climb = PlayInput {
+        movement: Vec3::new(0.0, 1.0, 1.0),
+        ..PlayInput::default()
+    };
+    for _ in 0..15 {
+        s.update(&climb, DT);
+    }
+    let at = s.gameplay.puppet(ride).unwrap().position;
+    assert!(at.y - start.y > 1.0, "it climbs: {start} {at}");
+    assert!(start.z - at.z > 1.0, "it flies forwards: {start} {at}");
+    assert!((s.feet() - at).length() < 0.1, "the player goes with it");
+    let (_, rotation, _) = s
+        .gameplay
+        .puppet(ride)
+        .unwrap()
+        .model_transform
+        .to_scale_rotation_translation();
+    assert!(
+        (rotation * Vec3::NEG_Z).y < -0.01,
+        "it noses down as it speeds up"
+    );
+    // Level flight into the room's wall (3 m tall, at z = -10): it stops short of it.
+    let level = PlayInput {
+        movement: Vec3::new(0.0, -0.2, 1.0),
+        ..PlayInput::default()
+    };
+    for _ in 0..120 {
+        s.update(&level, DT);
+    }
+    let at = s.gameplay.puppet(ride).unwrap().position;
+    assert!(at.z > -10.0 && at.z < -8.5, "{at}");
+    // A script's height limit: the up key does nothing above it.
+    s.gameplay.puppet_mut(ride).unwrap().script.max_altitude = Some(at.y - 0.5);
+    let up = PlayInput {
+        movement: Vec3::Y,
+        ..PlayInput::default()
+    };
+    for _ in 0..30 {
+        s.update(&up, DT);
+    }
+    let high = s.gameplay.puppet(ride).unwrap().position;
+    assert!(high.y <= at.y + 0.3, "{at} {high}");
+    press_use(&mut s);
+    assert_eq!(s.riding(), None);
+    for _ in 0..30 {
+        s.update(&PlayInput::default(), DT);
+    }
+    let left = s.gameplay.puppet(ride).unwrap().position;
+    assert!((left.y - high.y).abs() < 0.5, "it stays up: {high} {left}");
+}
+
+/// T09-168: a script's shot count (`macSetPrimaryAmmo`) runs out, and then the fire key starts
+/// no shot; the secondary fire key starts nothing on a ride without a secondary attack.
+#[test]
+fn a_ride_gun_stops_when_its_shots_run_out() {
+    use crate::combat_fx::CombatFx;
+    use crate::enemy_attacks::ShootBlast;
+    use crate::enemy_bullets::{BulletKind, BulletShot};
+    let bullets = BulletShot {
+        count: 1,
+        damage: 10.0,
+        damage_type: DamageType::Bullet,
+        kind: BulletKind::RayStaticTrail,
+        velocity: 80.0,
+        reach: 160.0,
+    };
+    let gun = crate::rides::RideGun {
+        blasts: vec![ShootBlast::new("Blast01", None, Some(bullets))],
+        barrels: vec![Vec3::new(0.0, 1.0, -1.0)],
+        passes: vec![crate::rides::GunPass {
+            animation: String::new(),
+            period: 0.1,
+            speed: 1.0,
+            looping: false,
+            events: Vec::new(),
+        }],
+        reload: String::new(),
+    };
+    let (mut s, ride) = session_of(aircraft(Some(gun)), "SAircraftCharacterEntity");
+    press_use(&mut s);
+    s.gameplay.puppet_mut(ride).unwrap().script.ammo[0] = Some(3);
+    let _ = s.take_combat_fx();
+    let secondary = PlayInput {
+        alt_fire: true,
+        ..PlayInput::default()
+    };
+    for _ in 0..30 {
+        s.update(&secondary, DT);
+    }
+    assert_eq!(s.gameplay.ride_ammo(ride, 0), Some(3));
+    let fire = PlayInput {
+        fire: true,
+        ..PlayInput::default()
+    };
+    for _ in 0..60 {
+        s.update(&fire, DT);
+    }
+    let impacts = s
+        .take_combat_fx()
+        .into_iter()
+        .filter(|fx| matches!(fx, CombatFx::Impact(_)))
+        .count();
+    assert_eq!(s.gameplay.ride_ammo(ride, 0), Some(0));
+    assert!((1..=3).contains(&impacts), "{impacts} impacts");
 }

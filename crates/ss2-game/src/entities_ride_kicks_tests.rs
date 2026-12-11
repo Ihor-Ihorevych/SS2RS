@@ -198,6 +198,7 @@ fn a_ball_nobody_drives_rolling_into_the_player_kicks_him() {
             camera: RideCamera::named(""),
             camera_origin: 0.0,
             gun: None,
+            secondary: None,
             icon: None,
             gun_pivot: None,
         },

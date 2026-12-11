@@ -39,8 +39,10 @@ use crate::enemy_bullets::{self, DrawnPairs, RayContext, RayEnd};
 use crate::entities::{BarrierMover, player_entity_id};
 use crate::hitscan::ScatterRng;
 use crate::projectile::{DamageHit, ProjectileSpawn, TargetId};
+use crate::ride_flight::{self, Flight, FlightState};
 use crate::rides::{
     GunClock, Mobility, RideAnim, RideKind, RiderPose, SEAT_NO_EXIT, SEAT_PLAYER_DAMAGED,
+    SEAT_RIDER_DIES,
 };
 
 /// How high above its seat a sitting player looks from.
@@ -50,6 +52,11 @@ const SITTING_EYE: f32 = 0.7;
 const CAMERA_PROBE: f32 = 0.3;
 /// How far a shot from a ride is aimed when the view meets nothing.
 const AIM_DISTANCE: f32 = 300.0;
+/// The smallest and the largest radius of a flown ride's ball, metres (T09-168: a stand-in for
+/// its mechanism's shapes).
+const FLIGHT_BALL: (f32, f32) = (0.5, 4.0);
+/// The damage that kills the rider of a seat that dies with its ride, more than any health.
+const RIDER_DEATH: f32 = 1.0e6;
 
 /// The rotation of a gun tilted up by `pitch` radians about the model's right axis.
 fn tilt_rotation(pitch: f32) -> ss2_core::math::Quat {
@@ -68,10 +75,12 @@ pub(super) struct RideDrive {
     bank_speed: f32,
     /// The tilt of a turret's gun (T09-225).
     tilt: crate::turret::GunMotion,
-    /// The fire button on the ride's gun.
-    gun: GunClock,
-    /// The gun's looping shooting clip while it plays (T09-233).
-    gun_loop: Option<String>,
+    /// The primary and the secondary fire buttons on the ride's guns (T09-168: the second).
+    guns: [GunClock; 2],
+    /// Each gun's looping shooting clip while it plays (T09-233).
+    gun_loops: [Option<String>; 2],
+    /// An aircraft's flight (T09-168).
+    flight: FlightState,
     /// The entering or exiting sequence being played.
     sequence: Option<Sequence>,
     /// Seconds since he sat down.
@@ -262,8 +271,12 @@ impl PlaySession {
             bank: 0.0,
             bank_speed: 0.0,
             tilt: crate::turret::GunMotion::default(),
-            gun: GunClock::default(),
-            gun_loop: None,
+            guns: [GunClock::default(); 2],
+            gun_loops: [None, None],
+            flight: FlightState {
+                yaw,
+                ..FlightState::default()
+            },
             sequence: None,
             seated_for: 0.0,
         });
@@ -287,12 +300,23 @@ impl PlaySession {
         {
             self.gameplay.place_banked(drive.ride, at, drive.yaw, 0.0);
         }
-        // A gun left looping stops with the shooting.
+        // T09-168: an aircraft left in the air levels out where it is.
         if let Some(drive) = &drive
-            && let Some(clip) = &drive.gun_loop
+            && (drive.flight.pitch != 0.0 || drive.flight.bank != 0.0)
+            && let Some(at) = self.gameplay.puppet(drive.ride).map(|p| p.position)
         {
-            self.gameplay
-                .end_ride_shooting(drive.ride, Some(clip.as_str()), "");
+            self.gameplay.place_turned(
+                drive.ride,
+                at,
+                ss2_core::math::Quat::from_rotation_y(drive.flight.yaw),
+            );
+        }
+        // A gun left looping stops with the shooting.
+        if let Some(drive) = &drive {
+            for clip in drive.gun_loops.iter().flatten() {
+                self.gameplay
+                    .end_ride_shooting(drive.ride, Some(clip.as_str()), "");
+            }
         }
         // A script may have emptied the seat already; every shipped ride has one seat.
         let at = self.gameplay.leave_ride(player_entity_id(0)).or_else(|| {
@@ -394,7 +418,8 @@ impl PlaySession {
                 };
                 turning = share;
             }
-            RideKind::Other => {}
+            // T09-168: the flight turns it ([`Self::fly`]).
+            RideKind::Air(_) | RideKind::Other => {}
         }
         let before = drive.body.velocity;
         if let RideKind::Ground(mobility) = profile.kind {
@@ -403,7 +428,14 @@ impl PlaySession {
             self.drive_ground(&mut drive, mobility, keys, dt);
         }
         let lift = self.gameplay.ride_lift(drive.ride);
-        if profile.kind != RideKind::Other {
+        if let RideKind::Air(flight) = profile.kind {
+            self.fly(
+                &mut drive,
+                &flight,
+                if busy { None } else { Some(input) },
+                dt,
+            );
+        } else if profile.kind != RideKind::Other {
             let at = drive.body.position + Vec3::Y * lift;
             match profile.kind {
                 // T09-225: a hovercraft banks into its turn and its side step.
@@ -458,18 +490,32 @@ impl PlaySession {
             },
             dt,
         );
-        if let Some(gun) = &profile.gun {
-            let fire = input.fire && !busy;
-            let (started, due) = drive.gun.step(gun, fire, dt);
-            let ended = drive.gun.ended(fire);
+        // The primary and the secondary fire keys, each on its own gun (T09-168).
+        for (slot, held) in [input.fire, input.alt_fire].into_iter().enumerate() {
+            let gun = if slot == 0 {
+                profile.gun.as_ref()
+            } else {
+                profile.secondary.as_ref()
+            };
+            let Some(gun) = gun else {
+                continue;
+            };
             let ride = drive.ride;
+            // T09-168: a gun out of shots does not start one (`macSetPrimaryAmmo`).
+            let loaded = self.gameplay.ride_ammo(ride, slot) != Some(0);
+            let fire = held && !busy && loaded;
+            let (started, due) = drive.guns[slot].step(gun, fire, dt);
+            let ended = drive.guns[slot].ended(fire);
+            if started.is_some() {
+                self.gameplay.spend_ride_ammo(ride, slot);
+            }
             // The ride's own shooting clip, with its flash and its sound: a looping one from the
             // first shot until the shooting ends, else once a shot (T09-233).
             if let Some(pass) = started.and_then(|shot| gun.pass(shot))
                 && !pass.animation.is_empty()
-                && drive.gun_loop.as_deref() != Some(pass.animation.as_str())
+                && drive.gun_loops[slot].as_deref() != Some(pass.animation.as_str())
             {
-                if let Some(old) = drive.gun_loop.take() {
+                if let Some(old) = drive.gun_loops[slot].take() {
                     self.gameplay.end_ride_shooting(ride, Some(&old), "");
                 }
                 self.gameplay.play_ride_clip(
@@ -480,11 +526,11 @@ impl PlaySession {
                     pass.looping,
                 );
                 if pass.looping {
-                    drive.gun_loop = Some(pass.animation.clone());
+                    drive.gun_loops[slot] = Some(pass.animation.clone());
                 }
             }
             if ended {
-                let looping = drive.gun_loop.take();
+                let looping = drive.gun_loops[slot].take();
                 self.gameplay
                     .end_ride_shooting(ride, looping.as_deref(), &gun.reload);
             }
@@ -525,6 +571,50 @@ impl PlaySession {
         if self.gameplay.sync_deaths() > 0 {
             self.physics.set_dynamic(self.gameplay.colliders());
         }
+    }
+
+    /// One step of the aircraft the player flies (T09-168, [`crate::ride_flight`]): it turns to
+    /// his look, its motors take it towards what his keys want (`None` while he gets on or off:
+    /// it slows to a hover), it leans, and its ball is swept through the level. Above the height
+    /// a script gave it (`macSetMaxAltitude`) the up key does nothing.
+    fn fly(&mut self, drive: &mut RideDrive, flight: &Flight, input: Option<&PlayInput>, dt: f32) {
+        let Some((at, hull)) = self
+            .gameplay
+            .puppet(drive.ride)
+            .map(|p| (p.position, p.hull))
+        else {
+            return;
+        };
+        let mut keys = input.map_or(Vec3::ZERO, |i| i.movement);
+        if let Some(top) = self.gameplay.max_altitude(drive.ride)
+            && at.y > top
+        {
+            keys.y = keys.y.min(0.0);
+        }
+        let look = if input.is_some() {
+            self.camera.yaw()
+        } else {
+            drive.flight.yaw
+        };
+        flight.step(&mut drive.flight, keys, look, self.scene.gravity, dt);
+        // Its ball: the hull's middle and radius. The ride is no collider while he sits in it.
+        let middle = Vec3::Y * ((hull.bottom + hull.top) * 0.5);
+        let radius = hull.radius.clamp(FLIGHT_BALL.0, FLIGHT_BALL.1);
+        let center = ride_flight::fly_through(
+            &self.physics,
+            at + middle,
+            radius,
+            &mut drive.flight.velocity,
+            dt,
+            &QueryFilter::default(),
+        );
+        let to = center - middle;
+        self.gameplay
+            .place_turned(drive.ride, to, drive.flight.rotation());
+        drive.yaw = drive.flight.yaw;
+        drive.body = Walker::new(to - Vec3::Y * self.gameplay.ride_lift(drive.ride));
+        self.gameplay
+            .set_ride_motion(drive.ride, drive.flight.velocity);
     }
 
     fn drive_ground(
@@ -712,15 +802,11 @@ impl PlaySession {
         let Some((ride, seat)) = self.gameplay.ride_of(player_entity_id(0)) else {
             return false;
         };
-        let exposed = self
+        let flags = self
             .gameplay
             .ride_profile(ride)
-            .and_then(|p| {
-                p.seats
-                    .get(seat)
-                    .map(|s| s.flags & SEAT_PLAYER_DAMAGED != 0)
-            })
-            .unwrap_or(true);
+            .and_then(|p| p.seats.get(seat).map(|s| s.flags));
+        let exposed = flags.is_none_or(|f| f & SEAT_PLAYER_DAMAGED != 0);
         if exposed {
             return false;
         }
@@ -746,6 +832,14 @@ impl PlaySession {
             self.dismount();
             let _ = self.gameplay.sync_deaths();
             self.physics.set_dynamic(self.gameplay.colliders());
+            // T09-168: the rider of a seat that dies with its ride (`SF_RIDER_DIES_WITH_RIDE`, the
+            // player's helicopter) dies with it.
+            if flags.is_some_and(|f| f & SEAT_RIDER_DIES != 0) {
+                self.apply_damage_to_player(Damage {
+                    amount: RIDER_DEATH,
+                    ..*damage
+                });
+            }
         }
         true
     }
@@ -780,7 +874,7 @@ impl PlaySession {
             });
         }
         let velocity = drive.body.velocity;
-        let moving = matches!(profile.kind, RideKind::Ground(_))
+        let moving = matches!(profile.kind, RideKind::Ground(_) | RideKind::Air(_))
             && Vec2::new(velocity.x, velocity.z).length() > crate::facing::MIN_WANTED_SPEED;
         Some(RiderPose {
             ride,

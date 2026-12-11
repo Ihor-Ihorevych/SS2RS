@@ -115,7 +115,7 @@ pub const DEATH_MESSAGE_SECONDS: f32 = 2.0;
 /// What the player does this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PlayInput {
-    /// `x` right, `y` up (fly mode only), `z` forward; each from -1 to 1.
+    /// `x` right, `y` up (fly mode and a flown ride, T09-168), `z` forward; each from -1 to 1.
     pub movement: Vec3,
     /// Look change in input units (mouse pixels): `x` positive turns right, `y` positive looks down.
     pub look: Vec2,
@@ -137,6 +137,9 @@ pub struct PlayInput {
     /// The fire key is held: a ride reads it here (T09-162) and a carried prop's throw
     /// (T09-158); the player's own weapons are stepped by the caller.
     pub fire: bool,
+    /// The secondary fire key is held: a ride's secondary attack reads it here (T09-168: the
+    /// player's helicopter's machine gun); the player's own weapons are stepped by the caller.
+    pub alt_fire: bool,
     /// The "3rd person view" key was pressed this frame (T09-222,
     /// [`PlaySession::toggle_third_person`]).
     pub toggle_view: bool,

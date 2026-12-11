@@ -527,6 +527,57 @@ impl GameplayWorld {
         }
     }
 
+    /// The shots `ride` has left for its primary (`slot` 0) or secondary (1) fire key; `None` for
+    /// no limit (T09-168, `macSetPrimaryAmmo`).
+    #[must_use]
+    pub fn ride_ammo(&self, ride: EntityId, slot: usize) -> Option<i64> {
+        self.puppets
+            .get(&ride)
+            .and_then(|p| p.script.ammo.get(slot).copied().flatten())
+    }
+
+    /// A shot of `ride`'s fire key `slot` starts: one less is left. `false` when none is (the
+    /// original then stops the shooting, `DoConsecutiveGenericShooting`).
+    pub fn spend_ride_ammo(&mut self, ride: EntityId, slot: usize) -> bool {
+        let Some(left) = self
+            .puppets
+            .get_mut(&ride)
+            .and_then(|p| p.script.ammo.get_mut(slot))
+        else {
+            return true;
+        };
+        match left {
+            Some(0) => false,
+            Some(n) => {
+                *n -= 1;
+                true
+            }
+            None => true,
+        }
+    }
+
+    /// The height above which the aircraft `ride` does not climb (`macSetMaxAltitude`), if a
+    /// script gave one.
+    #[must_use]
+    pub fn max_altitude(&self, ride: EntityId) -> Option<f32> {
+        self.puppets.get(&ride).and_then(|p| p.script.max_altitude)
+    }
+
+    /// Put the aircraft `id` at `position`, turned by `rotation` (T09-168: heading, lean and bank).
+    pub(crate) fn place_turned(&mut self, id: EntityId, position: Vec3, rotation: Quat) {
+        let Some(puppet) = self.puppets.get_mut(&id) else {
+            return;
+        };
+        let transform = Transform::new(rotation.to_array(), position.to_array());
+        if position.is_finite()
+            && rotation.is_finite()
+            && self.model.set_world_transform(id, transform).is_ok()
+        {
+            puppet.position = position;
+            puppet.model_transform = Mat4::from_rotation_translation(rotation, position);
+        }
+    }
+
     /// Hurt `ride` in its rider's place. Returns whether that destroyed it.
     pub fn damage_ride(&mut self, ride: EntityId, hit: crate::projectile::DamageHit) -> bool {
         use crate::projectile::DamageTarget;
