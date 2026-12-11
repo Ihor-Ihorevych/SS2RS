@@ -200,6 +200,10 @@ mod hazard_glue;
 
 pub use hazard_glue::KillerHits;
 
+// Bouncers.
+#[path = "entities_bouncers.rs"]
+mod bounce_glue;
+
 // Thrown puppets.
 #[path = "entities_flight.rs"]
 mod flight;
@@ -2251,6 +2255,10 @@ pub struct GameplayWorld {
     fluids: BTreeMap<EntityId, crate::fluids::Fluid>,
     /// The simulation seconds the killers have run.
     hazard_clock: f64,
+    /// The level's bouncers (module `bounce_glue`).
+    bouncers: BTreeMap<EntityId, crate::bouncers::Bouncer>,
+    /// The simulation seconds the bouncers have run.
+    bounce_clock: f64,
     /// When each item a player touches without needing it last said so (module `item_hulls`).
     refused_items: BTreeMap<EntityId, f64>,
     /// The puppets in the air on their launch (module `flight`).
@@ -2479,6 +2487,8 @@ impl GameplayWorld {
             zones: Vec::new(),
             fluids: BTreeMap::new(),
             hazard_clock: 0.0,
+            bouncers: BTreeMap::new(),
+            bounce_clock: 0.0,
             refused_items: BTreeMap::new(),
             flights: BTreeMap::new(),
             launch_velocities: BTreeMap::new(),
@@ -3221,6 +3231,8 @@ impl GameplayWorld {
         self.attach_barrier_geometry(wld_bytes);
         // T09-142: the killers' volumes and the freezing zones.
         self.collect_hazards(wld_bytes, &records, &report);
+        // T09-166: the bouncers' volumes and directions.
+        self.collect_bouncers(wld_bytes, &records, &report);
         // T09-070: the level's macro entities and programs, booted on the first think.
         self.load_macros(wld_bytes, &report);
         // T07-057: every mover's own envelope (module docs, `crate::mechanisms`), resolved from

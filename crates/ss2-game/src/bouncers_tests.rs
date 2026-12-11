@@ -1,0 +1,74 @@
+use ss2_core::math::{Mat4, Vec3};
+use ss2_sim::EntityId;
+
+use super::*;
+
+fn pad(direction: Vec3, speed: f32) -> Bouncer {
+    Bouncer::new(1, [2.0, 0.5, 2.0], Mat4::IDENTITY, direction, speed)
+}
+
+#[test]
+fn a_plain_pad_sets_the_velocity_whatever_came_in() {
+    // The spec's test vector: speed 30 up, the toucher falling and drifting.
+    let b = pad(Vec3::Y, 30.0);
+    assert_eq!(
+        b.exit_velocity(Vec3::Y, Vec3::new(5.0, -12.0, 3.0)),
+        Vec3::new(0.0, 30.0, 0.0)
+    );
+}
+
+#[test]
+fn the_cap_scales_the_exit_velocity_down() {
+    let mut b = pad(Vec3::Y, 30.0);
+    b.max_exit = 20.0;
+    assert_eq!(
+        b.exit_velocity(Vec3::Y, Vec3::new(5.0, -12.0, 3.0)),
+        Vec3::new(0.0, 20.0, 0.0)
+    );
+}
+
+#[test]
+fn a_normal_multiplier_gives_back_what_came_in_along_the_direction() {
+    // The spec's test vector of the one pad with 0.6.
+    let mut b = pad(Vec3::Y, 30.0);
+    b.normal = 0.6;
+    b.max_exit = 200.0;
+    let out = b.exit_velocity(Vec3::Y, Vec3::new(0.0, -10.0, 0.0));
+    assert!((out - Vec3::new(0.0, 36.0, 0.0)).length() < 1e-4, "{out}");
+}
+
+#[test]
+fn a_parallel_multiplier_keeps_the_sideways_part() {
+    let mut b = pad(Vec3::Y, 10.0);
+    b.parallel = 0.5;
+    let out = b.exit_velocity(Vec3::Y, Vec3::new(4.0, -3.0, 2.0));
+    assert!((out - Vec3::new(2.0, 10.0, 1.0)).length() < 1e-4, "{out}");
+}
+
+#[test]
+fn a_direction_of_no_length_throws_nowhere() {
+    let b = pad(Vec3::ZERO, 30.0);
+    assert_eq!(
+        b.exit_velocity(Vec3::ZERO, Vec3::new(5.0, 5.0, 5.0)),
+        Vec3::ZERO
+    );
+}
+
+#[test]
+fn the_same_entity_is_let_be_for_a_tenth_of_a_second() {
+    let mut b = pad(Vec3::Y, 30.0);
+    let (a, other) = (EntityId::new(1, 0), EntityId::new(2, 0));
+    assert!(b.throw(a, 1.0));
+    assert!(!b.throw(a, 1.05), "the same one again");
+    assert!(b.throw(other, 1.05), "another one");
+    assert!(b.throw(a, 1.2), "after the period");
+}
+
+#[test]
+fn a_pad_without_a_hull_touches_nothing() {
+    let mut b = pad(Vec3::Y, 30.0);
+    let toucher = Toucher::point(EntityId::new(1, 0), Vec3::new(0.0, 0.1, 0.0), true);
+    assert!(b.touches(Mat4::IDENTITY, &toucher));
+    b.active = false;
+    assert!(!b.touches(Mat4::IDENTITY, &toucher));
+}

@@ -12,6 +12,8 @@
 //! its geometry, but a level not reached is blocked by the scripts.
 //!
 //! `SS2_LEVEL` limits the run to the levels whose id contains it; `--nocapture` shows the table.
+//! `SS2_NEAREST` sends the player to the nearest place first, and to a chapter's own place when it
+//! starts: it keeps the order the level was built for better than "least visited" does.
 //! `SS2_TRACE` (comma-separated parts of `Event@Object`) prints the matching events as they come.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,10 +36,14 @@ const LIMIT: f32 = 1500.0;
 
 /// How long nothing may happen before the player goes to a place held back for last.
 const QUIET: f32 = 40.0;
+/// Sim seconds a single chapter is given.
+const CHAPTER_LIMIT: f32 = 400.0;
 /// Runs of one level, each holding back one more shortcut.
 const RUNS: usize = 12;
 
 struct Outcome {
+    /// Sim seconds until the chapter a run was made for finished.
+    finished: Option<f32>,
     /// Sim seconds until the next level was asked for.
     left: Option<f32>,
     /// The chapter the level was in at the end.
@@ -59,9 +65,25 @@ fn name(world: &GameplayWorld, id: EntityId) -> String {
         .map_or_else(|| format!("{id:?}"), str::to_string)
 }
 
-fn play(vfs: &dyn Vfs, bytes: &[u8], last: &BTreeSet<EntityId>) -> Outcome {
+/// What a run is for.
+#[derive(Clone, Copy, Default)]
+struct Plan {
+    /// Start the level at this chapter of the chain and end the run when it finishes.
+    chapter: Option<usize>,
+    /// Nearest place first (`SS2_NEAREST`; always on for a single chapter).
+    nearest: bool,
+}
+
+fn play(vfs: &dyn Vfs, bytes: &[u8], last: &BTreeSet<EntityId>, plan: Plan) -> Outcome {
     let mut world = GameplayWorld::new();
     world.spawn_level(bytes).expect("the level spawns");
+    let target = plan
+        .chapter
+        .and_then(|n| world.chapter_chain().get(n).copied());
+    if let Some(chapter) = target {
+        assert!(world.set_start_chapter(chapter), "a chapter of the chain");
+    }
+    let nearest = plan.nearest || target.is_some();
     let profile = AiProfile::default();
     world.resolve_enemy_attacks(vfs, &profile);
     world.resolve_macro_files(vfs);
@@ -77,10 +99,9 @@ fn play(vfs: &dyn Vfs, bytes: &[u8], last: &BTreeSet<EntityId>) -> Outcome {
     );
     let mut pickups = PlayerPickups::default();
     // Where the app starts the player: the first chapter of the chain.
-    let mut at = world
-        .chapter_chain()
-        .first()
-        .and_then(|&c| world.entity_position(c))
+    let mut at = target
+        .or_else(|| world.chapter_chain().first().copied())
+        .and_then(|c| world.entity_position(c))
         .or_else(|| world.player_starts().first().map(|s| s.position))
         .unwrap_or(Vec3::ZERO);
     let mut visits: BTreeMap<EntityId, u32> = BTreeMap::new();
@@ -90,7 +111,13 @@ fn play(vfs: &dyn Vfs, bytes: &[u8], last: &BTreeSet<EntityId>) -> Outcome {
     let mut heard: BTreeSet<(String, Option<EntityId>)> = BTreeSet::new();
     world.set_event_log(true);
     let (mut time, mut step) = (0.0f32, 0u32);
-    while time < LIMIT && world.activated_level_exit().is_none() {
+    let limit = if target.is_some() {
+        CHAPTER_LIMIT
+    } else {
+        LIMIT
+    };
+    let mut finished = None;
+    while time < limit && world.activated_level_exit().is_none() && finished.is_none() {
         let hull = PlayerHull::standing(at);
         world.set_player_hull(0, hull);
         world.sync_player(0, at, true, 100.0);
@@ -115,6 +142,13 @@ fn play(vfs: &dyn Vfs, bytes: &[u8], last: &BTreeSet<EntityId>) -> Outcome {
                 && let Some(chapter) = object
             {
                 started.insert(chapter);
+                // A chapter is started where the player stands in it.
+                if nearest && let Some(place) = world.entity_position(chapter) {
+                    at = place;
+                }
+            }
+            if event == "Finished" && object.is_some() && object == target {
+                finished = Some(time);
             }
             if heard.insert((event, object)) {
                 news = time;
@@ -170,7 +204,12 @@ fn play(vfs: &dyn Vfs, bytes: &[u8], last: &BTreeSet<EntityId>) -> Outcome {
             if let Some(&(id, position)) = goals
                 .iter()
                 .filter(|(id, _)| quiet || !last.contains(id))
-                .min_by_key(|(id, _)| visits.get(id).copied().unwrap_or(0))
+                .min_by_key(|(id, p)| {
+                    let seen = visits.get(id).copied().unwrap_or(0);
+                    // Nearest first: a person walks on from where they are.
+                    let far = if nearest { p.distance(at) } else { 0.0 };
+                    (seen, (far * 100.0) as i64)
+                })
             {
                 *visits.entry(id).or_insert(0) += 1;
                 at = position;
@@ -221,6 +260,7 @@ fn play(vfs: &dyn Vfs, bytes: &[u8], last: &BTreeSet<EntityId>) -> Outcome {
         .position(|&c| Some(c) == world.current_chapter())
         .unwrap_or(0);
     Outcome {
+        finished,
         left: world.activated_level_exit().map(|_| time),
         skipped: chain[..before]
             .iter()
@@ -265,6 +305,10 @@ fn every_campaign_level_can_be_left() {
         .filter(|l| l.has_map_type("SINGLE") && l.id != "7_7_mental" && l.id.contains(&only))
         .collect();
     levels.sort_by(|a, b| a.id.cmp(&b.id));
+    let plan = Plan {
+        chapter: None,
+        nearest: std::env::var_os("SS2_NEAREST").is_some(),
+    };
     let mut stuck = Vec::new();
     for level in &levels {
         let bytes = vfs.read(&level.wld).unwrap();
@@ -274,7 +318,7 @@ fn every_campaign_level_can_be_left() {
         let mut last = BTreeSet::new();
         let mut best: Option<Outcome> = None;
         for _ in 0..RUNS {
-            let outcome = play(&vfs, &bytes, &last);
+            let outcome = play(&vfs, &bytes, &last, plan);
             let early = match outcome.left {
                 Some(_) if outcome.skipped.is_empty() => Vec::new(),
                 Some(_) => outcome.last_goal.into_iter().collect(),
@@ -295,8 +339,8 @@ fn every_campaign_level_can_be_left() {
         let outcome = best.expect("played at least once");
         match outcome.left {
             Some(t) => println!(
-                "{:<28} left after {t:.0} s, chapters never started: {:?}",
-                level.id, outcome.skipped
+                "{:<28} left after {t:.0} s, chapters never started: {:?}\n    {}",
+                level.id, outcome.skipped, outcome.unsupported
             ),
             None => {
                 println!(
@@ -317,4 +361,54 @@ fn every_campaign_level_can_be_left() {
         stuck.is_empty(),
         "levels that could be left before: {stuck:?}"
     );
+}
+
+/// Does each chapter of a level finish when the level starts at it? The player goes to the
+/// nearest place a script waits for, as in the census above, so what it shows is what the
+/// scripts and the engine can do: a chapter that does not finish lists what its scripts still
+/// wait for. (Doors and walls still do not exist here.) `SS2_LEVEL` picks the levels and `SS2_CHAIN` one chapter of the chain.
+#[test]
+#[ignore = "seconds per chapter in a release build: run with --release -- --ignored --nocapture"]
+fn every_chapter_can_be_finished_where_it_starts() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let only = std::env::var("SS2_LEVEL").unwrap_or_default();
+    let mut levels: Vec<_> = discover_levels(&vfs)
+        .unwrap()
+        .into_iter()
+        .filter(|l| l.has_map_type("SINGLE") && l.id.contains(&only))
+        .collect();
+    levels.sort_by(|a, b| a.id.cmp(&b.id));
+    for level in &levels {
+        let bytes = vfs.read(&level.wld).unwrap();
+        let count = {
+            let mut world = GameplayWorld::new();
+            world.spawn_level(&bytes).expect("the level spawns");
+            world.chapter_chain().len()
+        };
+        let only_chain = std::env::var("SS2_CHAIN")
+            .ok()
+            .and_then(|c| c.parse::<usize>().ok());
+        for n in 0..count {
+            if only_chain.is_some_and(|c| c != n) {
+                continue;
+            }
+            let plan = Plan {
+                chapter: Some(n),
+                nearest: true,
+            };
+            let outcome = play(&vfs, &bytes, &BTreeSet::new(), plan);
+            if std::env::var_os("SS2_UNSUPPORTED").is_some() {
+                println!("{} chain {n}: {}", level.id, outcome.unsupported);
+            }
+            match (outcome.finished, outcome.left) {
+                (Some(t), _) => println!("{} chain {n}: finished after {t:.0} s", level.id),
+                (None, Some(t)) => println!("{} chain {n}: level left after {t:.0} s", level.id),
+                (None, None) => println!(
+                    "{} chain {n}: NOT finished in {} (waits {:?})",
+                    level.id, outcome.current, outcome.awaited
+                ),
+            }
+        }
+    }
 }
