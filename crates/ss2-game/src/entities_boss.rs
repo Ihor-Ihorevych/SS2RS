@@ -73,6 +73,13 @@ pub struct ScriptState {
     pub health_set: bool,
     /// `macAllowRecharging(false)`: its healing does not run.
     pub no_recharge: bool,
+    /// `macSetPrimaryAmmo`/`macSetSecondaryAmmo` (T09-168): the shots left of the attacks the
+    /// primary and the secondary fire keys start; `None` (the original's -1, the default) for no
+    /// limit.
+    pub ammo: [Option<i64>; 2],
+    /// `macSetMaxAltitude` (T09-168): above this height an aircraft does not climb; `None` (the
+    /// default) for no limit.
+    pub max_altitude: Option<f32>,
 }
 
 /// What a tool (`.ctl`) a script throws becomes: its entity creator.

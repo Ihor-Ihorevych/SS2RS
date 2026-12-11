@@ -940,3 +940,42 @@ fn a_script_names_the_senses_and_has_a_character_speak() {
     );
     assert_eq!(said[0].position, Vec3::new(1.0, 0.0, 2.0));
 }
+
+// ---- ride shots and height (T09-168) -----------------------------------------------------
+
+/// `macSetPrimaryAmmo` and its kin (`docs/re/level-logic-api.md`; `6_5_bossarena` gives each
+/// player helicopter six rockets and a 150 m ceiling): what the getters read back, -1 for no
+/// limit, and the spending of a shot.
+#[test]
+fn a_script_sets_a_puppet_s_shots_and_ceiling() {
+    let mut world = GameplayWorld::new();
+    let p = spawn(&mut world, &[puppet_at(1, [0.0; 3], 100)])[0];
+    assert_eq!(
+        call(&mut world, e(p), "macGetPrimaryAmmo", &[]),
+        Some(MacroValue::Int(-1))
+    );
+    let six = [MacroValue::Int(6)];
+    assert_eq!(
+        world.action_for_test(e(p), "macSetPrimaryAmmo", &six),
+        crate::macros::ActionOutcome::Done
+    );
+    assert_eq!(
+        world.action_for_test(e(p), "macSetMaxAltitude", &[MacroValue::Int(150)]),
+        crate::macros::ActionOutcome::Done
+    );
+    assert_eq!(
+        call(&mut world, e(p), "macGetPrimaryAmmo", &[]),
+        Some(MacroValue::Int(6))
+    );
+    assert_eq!(
+        call(&mut world, e(p), "macGetSecondaryAmmo", &[]),
+        Some(MacroValue::Int(-1))
+    );
+    assert_eq!(world.max_altitude(p), Some(150.0));
+    for _ in 0..6 {
+        assert!(world.spend_ride_ammo(p, 0));
+    }
+    assert!(!world.spend_ride_ammo(p, 0), "out of shots");
+    assert!(world.spend_ride_ammo(p, 1), "no limit");
+    assert_eq!(world.ride_ammo(p, 0), Some(0));
+}

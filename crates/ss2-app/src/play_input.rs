@@ -229,6 +229,7 @@ impl PlayControls {
             toggle_fly: std::mem::take(&mut self.toggle_fly),
             use_object: std::mem::take(&mut self.use_object),
             fire: self.fire_held,
+            alt_fire: self.alt_fire_held,
             toggle_view: std::mem::take(&mut self.toggle_view),
         }
     }
