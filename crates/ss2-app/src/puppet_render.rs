@@ -700,7 +700,10 @@ pub(crate) fn rebuild(
             if world.ride_profile(puppet.entity).is_some()
                 && cache.load_static(renderer, vfs, ep_path)
             {
-                statics.insert(puppet.entity, (puppet.world_from_model(), ep_path.clone()));
+                statics.insert(
+                    puppet.entity,
+                    (static_transform(world, puppet), ep_path.clone()),
+                );
                 report.resolved += 1;
             }
             continue;
@@ -767,6 +770,20 @@ pub(crate) fn rebuild(
     (draws, PuppetDraws { slots, statics }, report)
 }
 
+/// Where a ride drawn unanimated is drawn: its placement, but the rolling ball's shell turned as
+/// it has rolled (T09-236, `ss2_game::entities::GameplayWorld::ball_turn`; the model is one
+/// shell about its middle, all of it on the `Main` bone the original's physics rolls).
+fn static_transform(world: &GameplayWorld, puppet: &PuppetRuntime) -> Mat4 {
+    let placed = puppet.world_from_model();
+    match world.ball_turn(puppet.entity) {
+        Some(turn) => {
+            let (scale, _, at) = placed.to_scale_rotation_translation();
+            Mat4::from_scale_rotation_translation(scale, turn, at)
+        }
+        None => placed,
+    }
+}
+
 /// Re-pose every puppet/corpse draw's own current clip at `time` seconds (module docs: the same
 /// per-instance `Renderer::set_bone_palette` pattern `crate::level_session::pose_skinned` uses for
 /// the level's own animated placements). A living slot whose puppet's own
@@ -790,7 +807,7 @@ pub(crate) fn pose(
 ) -> Result<(), String> {
     for (&id, (transform, _)) in &mut draws.statics {
         if let Some(puppet) = world.puppet(id) {
-            *transform = puppet.world_from_model();
+            *transform = static_transform(world, puppet);
         }
     }
     for (&id, slot) in &mut draws.slots {
