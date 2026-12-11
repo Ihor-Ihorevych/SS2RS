@@ -187,6 +187,8 @@ pub struct MomentEnv<'a> {
     pub melee_busy: f32,
     /// The puppet's fixed random number.
     pub puppet_rnd: f32,
+    /// The difficulty's `dif_fThinkFrequencyMultiplier` (T09-031b, [`brain::next_think`]).
+    pub think_multiplier: f32,
     /// What the actions need to know (`brain::ExecContext`).
     pub exec: &'a ExecContext,
     /// Where the players are (the camera positions).
@@ -331,7 +333,8 @@ fn raise_with(
     }
     // `ResetActionTime`: the next think point is a think period after this action.
     let area_ratio = plan.matched.map_or(-1.0, |m| m.area_ratio);
-    puppet.ai.attack_cooldown = brain::next_think(&plan, area_ratio, env.puppet_rnd, rng);
+    puppet.ai.attack_cooldown =
+        brain::next_think(&plan, area_ratio, env.puppet_rnd, env.think_multiplier, rng);
     true
 }
 

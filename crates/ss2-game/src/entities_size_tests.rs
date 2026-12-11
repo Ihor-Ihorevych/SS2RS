@@ -65,7 +65,11 @@ fn world(placed: f32, file: PuppetBody) -> (GameplayWorld, EntityId) {
         mass: None,
         loadout: None,
     };
-    resolved.apply(world.puppet_mut(id).unwrap(), 0.0);
+    resolved.apply(
+        world.puppet_mut(id).unwrap(),
+        0.0,
+        crate::difficulty::Milli::ONE,
+    );
     (world, id)
 }
 
@@ -299,4 +303,21 @@ fn a_corpse_is_as_big_as_the_puppet_was() {
     let corpse = world.corpses().next().unwrap();
     assert!((corpse.stretch - FILE_STRETCH * PLACED_STRETCH).abs() < 1e-6);
     assert!(corpse.world_from_model().abs_diff_eq(drawn, 1e-5));
+}
+
+#[test]
+fn an_enemy_gets_its_nominal_health_times_the_difficulty_cut_to_a_whole_number() {
+    use crate::difficulty::{Difficulty, DifficultyTable, Milli};
+    use crate::entities::enemy_nominal_health;
+    let tourist = DifficultyTable::PC.get(Difficulty::Tourist).enemy_health();
+    assert_eq!(enemy_nominal_health(75.0, tourist), 37.0);
+    assert_eq!(enemy_nominal_health(100.0, tourist), 50.0);
+    assert_eq!(enemy_nominal_health(1.0, tourist), 0.0);
+    let normal = DifficultyTable::PC.get(Difficulty::Normal).enemy_health();
+    assert_eq!(enemy_nominal_health(75.0, normal), 75.0);
+    assert_eq!(
+        enemy_nominal_health(100.0, Milli::from_thousandths(899)),
+        89.0
+    );
+    assert_eq!(enemy_nominal_health(0.0, tourist), 0.0);
 }

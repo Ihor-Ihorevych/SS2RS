@@ -477,3 +477,25 @@ fn a_fatal_hit_s_own_dealer_is_what_a_caller_turns_into_kill_credit() {
     };
     assert_eq!(credit.dealer, Dealer::Puppet(TargetId(99)));
 }
+
+#[test]
+fn the_player_s_difficulty_multiplier_scales_only_a_positive_amount() {
+    // Tourist (x0.2): a 50-point hit becomes 10 (armour 7, health 3); a hit of 2 still costs 1.
+    let tourist = ReceiveContext::single_player(0.2);
+    let mut player = Fake::player(100.0, 50.0);
+    let outcome = receive_damage(&hit(50.0, DamageType::Bullet), None, &mut player, &tourist);
+    assert_eq!(outcome.scaled_amount, 10.0);
+    let outcome = receive_damage(&hit(2.0, DamageType::Bullet), None, &mut player, &tourist);
+    assert_eq!(outcome.scaled_amount, 1.0);
+    // Serious (x2): 50 becomes 100.
+    let mut player = Fake::player(100.0, 0.0);
+    let serious = ReceiveContext::single_player(2.0);
+    let outcome = receive_damage(&hit(50.0, DamageType::Bullet), None, &mut player, &serious);
+    assert_eq!((outcome.scaled_amount, outcome.died), (100.0, true));
+    // A heal is not cut by the multiplier, and a zero hit stays zero (T09-031b).
+    let mut player = Fake::player(50.0, 0.0);
+    let outcome = receive_damage(&hit(-10.0, DamageType::Unset), None, &mut player, &tourist);
+    assert_eq!((outcome.scaled_amount, player.health), (-10.0, 60.0));
+    let outcome = receive_damage(&hit(0.0, DamageType::Bullet), None, &mut player, &tourist);
+    assert_eq!((outcome.scaled_amount, player.health), (0.0, 60.0));
+}

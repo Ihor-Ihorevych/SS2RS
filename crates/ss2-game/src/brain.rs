@@ -330,11 +330,13 @@ pub fn handlers<'a>(
 
 /// The delay to the next think point (`behavior-action-choice.md` section 7), at least
 /// [`crate::action_select::MIN_THINK_DELAY`]. A fresh draw is taken from `rng` only when the
-/// formula needs one (no band, or a band without a graph).
+/// formula needs one (no band, or a band without a graph). `think_multiplier` is the
+/// difficulty's `dif_fThinkFrequencyMultiplier` (T09-031b): the period is divided by it.
 pub fn next_think(
     plan: &BrainPlan,
     area_ratio: f32,
     puppet_rnd: f32,
+    think_multiplier: f32,
     rng: &mut dyn UnitRng,
 ) -> f32 {
     let needs_draw = plan.timing.as_ref().is_none_or(|t| t.period.is_none());
@@ -342,7 +344,13 @@ pub fn next_think(
     // `think_delay(now, period, now)`: the delay is counted from the action just started.
     crate::action_select::think_delay(
         0.0,
-        think_period(plan.timing.as_ref(), area_ratio, puppet_rnd, 1.0, u),
+        think_period(
+            plan.timing.as_ref(),
+            area_ratio,
+            puppet_rnd,
+            think_multiplier,
+            u,
+        ),
         0.0,
     )
 }

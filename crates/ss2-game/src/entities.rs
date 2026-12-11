@@ -78,7 +78,9 @@ use crate::behavior;
 use crate::brain::{self, PuppetBrain};
 use crate::chapter_start;
 use crate::damage::{self, DamageReceiver, Dealer};
-use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
+use crate::difficulty::{
+    CoopScaling, Difficulty, DifficultyTable, Effective, Milli, Modifiers, Rounding,
+};
 use crate::enemy_attacks::{self, AttackAction, EnemyAttackCounts, EnemyAttackProfile};
 use crate::facing;
 use crate::hull::Hull;
@@ -880,11 +882,26 @@ struct ResolvedPuppet {
     loadout: Option<Arc<crate::puppet_tools::Loadout>>,
 }
 
+/// An enemy's nominal health on this difficulty (T09-031b): the parameter file's health times
+/// `dif_fEnemyHealthMultiplier`, cut to a whole number (the original truncates the product to an
+/// integer; here exactly, in thousandths). Tourist halves it: 75 becomes 37. No floor: a 1-point
+/// enemy has 0 on Tourist, as in the original.
+#[must_use]
+pub fn enemy_nominal_health(nominal: f32, enemy_health: Milli) -> f32 {
+    if !(nominal.is_finite() && nominal > 0.0) {
+        return nominal;
+    }
+    // Health in the parameter files is a whole number; a fraction is dropped first.
+    let base = nominal.min(u32::MAX as f32) as u32;
+    enemy_health.apply_u32(base, Rounding::Down) as f32
+}
+
 impl ResolvedPuppet {
     /// Equip `puppet`: the profile with the nominal speed drawn for **this** puppet from the
     /// range, the brain, and its start state ([`PuppetRuntime::default_state`], else `Default`)
-    /// beginning at `now`.
-    fn apply(&self, puppet: &mut PuppetRuntime, now: f32) {
+    /// beginning at `now`. `enemy_health` is the difficulty's `dif_fEnemyHealthMultiplier`
+    /// (T09-031b).
+    fn apply(&self, puppet: &mut PuppetRuntime, now: f32, enemy_health: Milli) {
         let mut attack = self.attack.clone();
         if let Some((min, max)) = self.speed_range {
             attack.chase_speed = enemy_attacks::nominal_speed(min, max, puppet.entity);
@@ -897,6 +914,11 @@ impl ResolvedPuppet {
             && puppet.health == puppet.max_health
             && !puppet.script.health_set
         {
+            let nominal = if puppet.alignment == Alignment::Evil {
+                enemy_nominal_health(nominal, enemy_health)
+            } else {
+                nominal
+            };
             puppet.health = nominal;
             puppet.max_health = nominal;
         }
@@ -2672,6 +2694,11 @@ impl GameplayWorld {
         self.equip_from_cache(puppet);
     }
 
+    /// The difficulty's `dif_fEnemyHealthMultiplier` this world gives new enemies (T09-031b).
+    fn enemy_health_multiplier(&self) -> Milli {
+        self.spawn_effective.modifiers().enemy_health()
+    }
+
     /// Give a puppet created after [`Self::resolve_enemy_attacks`] ran (a spawner's copy) what
     /// that call resolved for its parameter and behaviour files (T09-063): its own nominal speed
     /// from the same range, the same attack profile and the same `.cb` brain. A file pair never
@@ -2684,7 +2711,7 @@ impl GameplayWorld {
             .resolved_cache
             .get(&(params, puppet.behavior_path.clone()))
         {
-            resolved.apply(puppet, self.ai_time);
+            resolved.apply(puppet, self.ai_time, self.enemy_health_multiplier());
         }
     }
 
@@ -4452,6 +4479,7 @@ impl GameplayWorld {
                 .or_insert(resolved);
         }
         let now = self.ai_time;
+        let enemy_health = self.enemy_health_multiplier();
         for puppet in self.puppets.values_mut() {
             if puppet.fixed_mount {
                 puppet.turn_rate = puppet
@@ -4475,7 +4503,7 @@ impl GameplayWorld {
             } else if resolved.behavior_failed {
                 counts.behaviors_missing += 1;
             }
-            resolved.apply(puppet, now);
+            resolved.apply(puppet, now, enemy_health);
             if let Some(params) = puppet.params_path.clone() {
                 self.resolved_cache
                     .insert((params, puppet.behavior_path.clone()), resolved);
@@ -4620,6 +4648,13 @@ impl GameplayWorld {
         // T09-088: `dif_fEnemySpeedMultiplier` of the level's difficulty (`crate::motion` docs).
         let enemy_speed =
             self.spawn_effective.modifiers().enemy_speed().thousandths() as f32 / 1000.0;
+        // T09-031b: `dif_fThinkFrequencyMultiplier`: the think period is divided by it.
+        let think_multiplier = self
+            .spawn_effective
+            .modifiers()
+            .think_frequency()
+            .thousandths() as f32
+            / 1000.0;
         let perception = profile.perception();
         // T09-171: everybody who can be fought, where they stand at the start of the tick.
         let roster = self.foe_roster(player_positions, profile.eye_height);
@@ -4871,6 +4906,7 @@ impl GameplayWorld {
                     horizontal_distance,
                     melee_busy: profile.attack_cooldown,
                     puppet_rnd,
+                    think_multiplier,
                     exec: &exec_ctx,
                     players: player_positions,
                     foe_position,
@@ -4887,6 +4923,7 @@ impl GameplayWorld {
                     horizontal_distance,
                     melee_busy: profile.attack_cooldown,
                     puppet_rnd,
+                    think_multiplier,
                     exec: &exec_ctx,
                     players: player_positions,
                     foe_position,
@@ -5219,6 +5256,7 @@ impl GameplayWorld {
                     horizontal_distance,
                     melee_busy: profile.attack_cooldown,
                     puppet_rnd,
+                    think_multiplier,
                     exec: &exec_ctx,
                     players: player_positions,
                     foe_position,
@@ -5239,8 +5277,13 @@ impl GameplayWorld {
             if action_tick.finished
                 && let Some(plan) = &brain_plan
             {
-                puppet.ai.attack_cooldown =
-                    brain::next_think(plan, steering.area_ratio, puppet_rnd, &mut *rng);
+                puppet.ai.attack_cooldown = brain::next_think(
+                    plan,
+                    steering.area_ratio,
+                    puppet_rnd,
+                    think_multiplier,
+                    &mut *rng,
+                );
             }
             let step = crate::ai::step_moving(
                 &mut puppet.ai,
@@ -5282,7 +5325,13 @@ impl GameplayWorld {
                     // A real behaviour paces itself by its band's period graph, and a started
                     // action keeps the puppet busy for its own duration (`crate::brain` docs).
                     let next_think = brain_plan.as_ref().map(|plan| {
-                        brain::next_think(plan, steering.area_ratio, puppet_rnd, &mut *rng)
+                        brain::next_think(
+                            plan,
+                            steering.area_ratio,
+                            puppet_rnd,
+                            think_multiplier,
+                            &mut *rng,
+                        )
                     });
                     crate::ai::ThinkResult {
                         started: handled.started() && chosen.is_some(),

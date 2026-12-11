@@ -10,10 +10,17 @@
 //! * **Chosen**: not in the data, so ours: what a rounding does, the co-op rule ([`CoopScaling`]), the limits a table must keep to, and
 //!   when the level may be changed ([`ChangePolicy`]).
 //!
-//! **Nothing calls this module yet**; it has only been used by its own tests. Reading the table from `GlobalGameParameters.rsc` is
-//! follow-up T09-031b (the data-gated test shows how, and checks the constants against the real file).
+//! T09-031b: the session reads the table from the game's `GlobalGameParameters.rsc` (a mod's, when one ships it:
+//! [`DifficultyTable::read`]) and the game applies it: the damage the player takes (`crate::damage`), the enemies' health
+//! (`crate::entities`, when a puppet is equipped), speed (`crate::motion`), think period (`crate::brain::next_think`) and Tourist's
+//! health recharging (`crate::player::Recharge`). The reaction delay is T09-096, auto-aim T09-235. `docs/DIFFICULTY.md` says which helper of this module is used
+//! where and which are not.
 
 use crate::level_progress::MAX_PLAYERS;
+
+#[path = "difficulty_file.rs"]
+mod file;
+pub use file::{GLOBAL_PARAMS_PATH, PC_TABLE, TableReadError, XBOX_TABLE};
 
 /// Whether a value comes from the reverse-engineering specs or is our own choice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

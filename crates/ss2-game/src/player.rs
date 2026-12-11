@@ -213,6 +213,60 @@ impl DamageReceiver for PlayerVitals {
     }
 }
 
+/// Tourist's health recharging (T09-031b, [`Recharge`]): health below this rises back to it.
+/// Read from the original's healing numbers for the player (start below 100, stop at 100).
+pub const RECHARGE_UP_TO: f32 = NOMINAL_HEALTH;
+/// The rate of [`Recharge`]: points a second (the original's player heals 1 a second).
+pub const RECHARGE_PER_SECOND: f32 = 1.0;
+
+/// The player's health recharging (T09-031b) on a difficulty whose `dif_bPlayerHealthRecharging`
+/// is set (Tourist in the PC table). As the original's healing step does for any character that
+/// heals, with the player's numbers: healing **starts** on a step that finds the health below
+/// [`RECHARGE_UP_TO`] (that step heals nothing), then each step adds the whole points
+/// [`RECHARGE_PER_SECOND`] has earned since the last one (keeping the fraction for the next) and
+/// **stops** once the health is at or above [`RECHARGE_UP_TO`]. The heal is not scaled by the
+/// difficulty (the damage multiplier applies only to a positive amount) and leaves armour alone.
+/// Off, or dead, it stops at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Recharge {
+    healing: bool,
+    clock: f32,
+}
+
+impl Recharge {
+    /// Whether a recharge is under way.
+    #[must_use]
+    pub const fn is_healing(&self) -> bool {
+        self.healing
+    }
+
+    /// One step of `dt` seconds; `on` is the difficulty's flag. Returns the points healed.
+    pub fn step(&mut self, on: bool, vitals: &mut PlayerVitals, dt: f32) -> f32 {
+        if !on || !vitals.is_alive() || !dt.is_finite() {
+            self.healing = false;
+            return 0.0;
+        }
+        if !self.healing {
+            if vitals.health() < RECHARGE_UP_TO {
+                self.healing = true;
+                self.clock = 0.0;
+            }
+            return 0.0;
+        }
+        self.clock += dt.max(0.0);
+        let points = (self.clock * RECHARGE_PER_SECOND).floor();
+        if points < 1.0 {
+            return 0.0;
+        }
+        self.clock -= points / RECHARGE_PER_SECOND;
+        vitals.heal(points);
+        if vitals.health() >= RECHARGE_UP_TO {
+            self.healing = false;
+        }
+        points
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,5 +365,55 @@ mod tests {
             trace
         };
         assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn recharge_starts_below_100_heals_one_point_a_second_and_stops_at_100() {
+        let mut v = PlayerVitals::spawn(97.0, 10.0);
+        let mut r = Recharge::default();
+        // The step that finds the health low starts it and heals nothing.
+        assert_eq!(r.step(true, &mut v, 0.5), 0.0);
+        assert!(r.is_healing());
+        // 0.9 s: nothing yet; 1.2 s: one point, 0.2 s kept.
+        assert_eq!(r.step(true, &mut v, 0.9), 0.0);
+        assert_eq!(r.step(true, &mut v, 0.3), 1.0);
+        assert_eq!(v.health(), 98.0);
+        // A long step heals the whole points it earned.
+        assert_eq!(r.step(true, &mut v, 1.85), 2.0);
+        assert_eq!(v.health(), 100.0);
+        assert!(!r.is_healing(), "stops at 100");
+        assert_eq!(v.armor(), 10.0, "armour is left alone");
+        // At 100 it does not start again.
+        assert_eq!(r.step(true, &mut v, 5.0), 0.0);
+        assert!(!r.is_healing());
+    }
+
+    #[test]
+    fn recharge_is_off_without_the_flag_or_when_dead_and_never_above_100_from_120() {
+        let mut v = PlayerVitals::spawn(50.0, 0.0);
+        let mut r = Recharge::default();
+        for _ in 0..10 {
+            assert_eq!(r.step(false, &mut v, 1.0), 0.0);
+        }
+        assert_eq!(v.health(), 50.0);
+        r.step(true, &mut v, 0.1);
+        assert!(r.is_healing());
+        // Turned off on the way: it stops.
+        r.step(false, &mut v, 1.0);
+        assert!(!r.is_healing());
+        // A player over 100 (a pickup) is not touched.
+        let mut v = PlayerVitals::spawn(120.0, 0.0);
+        let mut r = Recharge::default();
+        for _ in 0..5 {
+            r.step(true, &mut v, 1.0);
+        }
+        assert_eq!(v.health(), 120.0);
+        // Dead: nothing.
+        let mut v = PlayerVitals::spawn(10.0, 0.0);
+        v.apply_damage(&normal(), 100.0);
+        let mut r = Recharge::default();
+        r.step(true, &mut v, 1.0);
+        assert_eq!(r.step(true, &mut v, 3.0), 0.0);
+        assert!(!v.is_alive());
     }
 }

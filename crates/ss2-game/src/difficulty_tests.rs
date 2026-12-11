@@ -1300,6 +1300,13 @@ fn the_constants_match_the_difficulty_tables_of_the_real_install() {
 
     let pc = DifficultyTable::from_raw(table_from_object(&db, "ggp_gdGameDifficulties")).unwrap();
     assert_eq!(pc, DifficultyTable::PC);
+    // T09-031b: the reader the game uses gives the same table, from the file and through the VFS.
+    assert_eq!(DifficultyTable::from_database(&db, PC_TABLE).unwrap(), pc);
+    assert_eq!(DifficultyTable::read(&vfs).unwrap(), pc);
+    assert_eq!(
+        DifficultyTable::from_database(&db, XBOX_TABLE).unwrap(),
+        DifficultyTable::XBOX
+    );
     let xbox =
         DifficultyTable::from_raw(table_from_object(&db, "ggp_gdGameDifficultiesXBox")).unwrap();
     assert_eq!(xbox, DifficultyTable::XBOX);
@@ -1318,4 +1325,22 @@ fn the_constants_match_the_difficulty_tables_of_the_real_install() {
             x.auto_aim()
         );
     }
+}
+
+#[test]
+fn a_missing_or_broken_global_params_file_leaves_the_pc_table() {
+    let empty = ss2_vfs::MemoryVfs::new();
+    assert!(matches!(
+        DifficultyTable::read(&empty),
+        Err(TableReadError::File(_))
+    ));
+    assert_eq!(DifficultyTable::read_or_pc(&empty), DifficultyTable::PC);
+    let mut junk = ss2_vfs::MemoryVfs::new();
+    junk.insert(GLOBAL_PARAMS_PATH, b"not a resource file".to_vec())
+        .unwrap();
+    assert!(matches!(
+        DifficultyTable::read(&junk),
+        Err(TableReadError::Parse(_))
+    ));
+    assert_eq!(DifficultyTable::read_or_pc(&junk), DifficultyTable::PC);
 }

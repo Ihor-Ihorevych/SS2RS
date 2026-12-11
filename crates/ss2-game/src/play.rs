@@ -316,6 +316,11 @@ pub struct PlaySession {
     /// default [`CoopScaling::NONE`] — "what the original's data says" (module docs on
     /// `CoopScaling::NONE`), unchanged until a real co-op session supplies its own table.
     coop_scaling: CoopScaling,
+    /// The difficulty table the session plays by (T09-031b): [`DifficultyTable::PC`] until
+    /// [`Self::load_difficulty_table`] reads the game's own (or a mod's).
+    difficulty_table: DifficultyTable,
+    /// Tourist's health recharging (T09-031b, [`crate::player::Recharge`]).
+    recharge: crate::player::Recharge,
 }
 
 impl PlaySession {
@@ -377,6 +382,8 @@ impl PlaySession {
             power_ups: PowerUpTimers::new(),
             player_count: 1,
             coop_scaling: CoopScaling::NONE,
+            difficulty_table: DifficultyTable::PC,
+            recharge: crate::player::Recharge::default(),
         };
         // T09-125: a puppet without a floor falls by the level's own gravity.
         session.gameplay.set_gravity(session.scene.gravity);
@@ -552,6 +559,9 @@ impl PlaySession {
         // the scripts (and, on the very first call, the chapter boot).
         self.gameplay
             .set_spawn_effective(self.effective_difficulty());
+        // T09-031b: Tourist's health recharging.
+        let recharging = self.game_mode.rules().modifiers().health_recharging();
+        self.recharge.step(recharging, &mut self.vitals, dt);
         // T09-071: keep the player's own script-visible record (position, alive, health) fresh
         // every tick (`GameplayWorld::sync_player` module docs), before `think_triggers` below —
         // the macro queries a script runs this same tick (`GetClosestPlayer`,
@@ -1769,6 +1779,7 @@ impl PlaySession {
                 }),
         };
         self.vitals = PlayerVitals::spawn(start_health, start_armor);
+        self.recharge = crate::player::Recharge::default();
         self.freezing = crate::hazards::Freezing::default();
         self.leave_water();
     }
@@ -2246,14 +2257,40 @@ impl PlaySession {
         self.game_mode.rules().modifiers()
     }
 
-    /// Change the difficulty, re-resolved against [`DifficultyTable::PC`] (e.g. from a campaign's
-    /// own choice, or a test wanting a different level's numbers). Does not itself change the
-    /// player's current health/armour. T09-002: use [`Self::game_mode_mut`] for every other rule
+    /// Change the difficulty, re-resolved against [`Self::difficulty_table`] (e.g. from a
+    /// campaign's own choice, the options screen, or a test wanting a different level's numbers).
+    /// Does not itself change the player's current health/armour, nor the health of enemies
+    /// already in the level (the original reads the health multiplier when a puppet is made); the
+    /// damage the player takes, the enemies' speed and think rate and Tourist's recharging follow
+    /// at once. T09-002: use [`Self::game_mode_mut`] for every other rule
     /// (sprint, lives, ...).
     pub fn set_difficulty(&mut self, difficulty: Difficulty) {
         self.game_mode
             .rules_mut()
-            .set_difficulty(difficulty, &DifficultyTable::PC);
+            .set_difficulty(difficulty, &self.difficulty_table);
+        self.gameplay
+            .set_spawn_effective(self.effective_difficulty());
+    }
+
+    /// The difficulty table this session plays by (T09-031b).
+    #[must_use]
+    pub const fn difficulty_table(&self) -> &DifficultyTable {
+        &self.difficulty_table
+    }
+
+    /// Read the difficulty table from the `GlobalGameParameters.rsc` that `vfs` serves (a mod's,
+    /// when one ships it; [`DifficultyTable::read_or_pc`]) and re-resolve the current difficulty
+    /// against it. Call before [`Self::resolve_enemy_attacks`], which gives the enemies their
+    /// health by it.
+    pub fn load_difficulty_table(&mut self, vfs: &dyn Vfs) {
+        self.set_difficulty_table(DifficultyTable::read_or_pc(vfs));
+    }
+
+    /// Play by `table` from now on (re-resolving the current difficulty against it).
+    pub fn set_difficulty_table(&mut self, table: DifficultyTable) {
+        self.difficulty_table = table;
+        let level = self.game_mode.rules().difficulty();
+        self.set_difficulty(level);
     }
 
     /// The game rules / mode manager this session is playing under (T09-002): difficulty, the

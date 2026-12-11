@@ -682,6 +682,9 @@ impl App {
             // T09-048: each puppet's own attacks from its `.ep` file, instead of the one shared
             // profile every enemy used before.
             if let Some(vfs) = self.levels.vfs() {
+                // T09-031b: the difficulty table of the game's (or a mod's) `GlobalGameParameters.rsc`,
+                // before the enemies are given their health by it.
+                session.load_difficulty_table(vfs);
                 let counts = session.resolve_enemy_attacks(vfs);
                 tracing::info!(
                     resolved = counts.resolved,
