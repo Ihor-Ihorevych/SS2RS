@@ -622,7 +622,17 @@ fn what_lies_on_a_hit_platform_falls_to_the_floor_and_can_be_taken() {
         let mut step = |world: &mut GameplayWorld, at: &mut Vec3, body: &mut FreeBody| {
             world.think_mechanisms(1.0 / 60.0);
             physics.set_dynamic(world.colliders());
-            *at = body.step(&physics, &hull, middle, *at, 30.0, false, 1.0 / 60.0);
+            let surfaces = crate::free_body::SurfaceTable::default();
+            *at = body.step(
+                &physics,
+                &hull,
+                middle,
+                *at,
+                30.0,
+                false,
+                1.0 / 60.0,
+                surfaces.for_body(crate::free_body::Surface::DEFAULT),
+            );
         };
         for _ in 0..120 {
             step(&mut world, &mut at, &mut body);

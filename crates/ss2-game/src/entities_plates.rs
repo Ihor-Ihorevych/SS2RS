@@ -421,8 +421,24 @@ impl GameplayWorld {
             } else {
                 0.0
             };
+            let own = prop
+                .model_path
+                .as_ref()
+                .and_then(|p| self.model_surfaces.get(p))
+                .copied()
+                .unwrap_or_default();
+            let surfaces = self.surfaces.for_body(own);
             let to = if water.is_empty() {
-                body.step(physics, &hull, centre, prop.position, gravity, false, dt)
+                body.step(
+                    physics,
+                    &hull,
+                    centre,
+                    prop.position,
+                    gravity,
+                    false,
+                    dt,
+                    surfaces,
+                )
             } else {
                 let wet = |origin: Vec3| match column(origin) {
                     Some((c, ratio, _)) if ratio > 0.0 => Wet {
@@ -445,6 +461,7 @@ impl GameplayWorld {
                     gravity,
                     false,
                     dt,
+                    surfaces,
                     &wet,
                 )
             };

@@ -23,10 +23,24 @@
 //!
 //! **Stand-ins, labelled.**
 //!
-//! - The friction coefficient is [`FRICTION`] (the body's multiplier; the surfaces' own friction
-//!   was not measured), so an item rests on a slope of up to 45 degrees and slides off a steeper
-//!   one.
-//! - Nothing bounces (the surfaces' restitution was not measured).
+//! - Friction and bounce (T09-143) follow the original's contact rule as read from the engine's
+//!   contact joint: the friction coefficient of a contact is the product of the two touching
+//!   surfaces' friction numbers (`CMaterialAttributes.2` of their physical materials, each times
+//!   its body's friction multiplier, 1 in every dynamic body of the level files) and the
+//!   restitution the product of their bounce numbers (`.3`, times the body's bounce multiplier);
+//!   a surface with no material counts as the engine's default one ([`Surface::DEFAULT`]). The
+//!   static world's triangles carry their material ([`SurfaceTable`], loaded from the level's
+//!   `.mat` files); a body's own surface is the default mechanism template's material of its
+//!   model. The impulse's friction is that coefficient times the normal impulse, so a body rests
+//!   where the slope's tangent is no more than the coefficient. A body bounces off a contact it
+//!   closes on faster than [`BOUNCE_STEP_SPEED`] times the substep (the original's threshold,
+//!   just above a gravity of 30 m/s2, so a body at rest does not jitter; raised a little here
+//!   for the coarser substeps). The solver's softness
+//!   (an iterative, spring-like contact) is not reproduced: the contact here is exact.
+//! - Not read: a hull's own material (`CPrimitiveHull.2`) where it differs from its template's,
+//!   the body's friction and bounce multipliers (1 in every dynamic body of the worlds, so it
+//!   changes nothing), and the "random friction" bodies; a hit on a moving collider (a prop, a
+//!   door) counts as the default surface.
 //! - An item with gravity that has nothing at all under it stays where it is: the original would
 //!   let it fall out of the world, and here such a place is more likely a gap in the collision.
 //!   One that is thrown and falls [`FALL_GIVE_UP`] below where it started is put back there.
@@ -43,7 +57,7 @@
 
 use ss2_core::math::Vec3;
 use ss2_physics::geometry::Ray;
-use ss2_physics::query::{ColliderId, QueryFilter, Shape, SpatialQuery};
+use ss2_physics::query::{ColliderId, PhysMaterialId, QueryFilter, Shape, SpatialQuery};
 use ss2_physics::spatial::Layers;
 
 use crate::hull::{Hull, PUPPET_LAYER};
@@ -71,11 +85,174 @@ impl Wet {
     };
 }
 
-/// The friction coefficient of a contact (module docs).
+/// What a surface does to a body that touches it: the two numbers of its physical material that a
+/// contact uses (module docs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Surface {
+    /// `CMaterialAttributes.2`: 0.173 (ice) to 0.983 (the high-friction materials).
+    pub friction: f32,
+    /// `CMaterialAttributes.3`: 0.448 to 0.772 in the shipped materials.
+    pub bounce: f32,
+}
+
+impl Surface {
+    /// What a contact with no material on a side counts as (the engine's own defaults, the numbers
+    /// of `default.mat` too).
+    pub const DEFAULT: Self = Self {
+        friction: std::f32::consts::FRAC_1_SQRT_2,
+        bounce: 0.547_72,
+    };
+
+    /// The surface of the physical material `material` (a number that is not finite or is
+    /// negative falls back on the default).
+    #[must_use]
+    pub fn of_material(material: &ss2_format_mat::PhysicalMaterial) -> Self {
+        let number = |v: f32, default: f32| {
+            if v.is_finite() && v >= 0.0 {
+                v
+            } else {
+                default
+            }
+        };
+        Self {
+            friction: number(material.friction, Self::DEFAULT.friction),
+            bounce: number(material.attribute3, Self::DEFAULT.bounce),
+        }
+    }
+
+    /// The surface of the physical material file `path` (`.mat`); `None` when it cannot be read.
+    #[must_use]
+    pub fn read(vfs: &dyn ss2_vfs::Vfs, path: &str) -> Option<Self> {
+        let bytes = vfs.read(&ss2_vfs::VfsPath::new(path).ok()?).ok()?;
+        ss2_format_mat::PhysicalMaterial::from_bytes(&bytes)
+            .ok()
+            .map(|m| Self::of_material(&m))
+    }
+
+    /// The surface of the default mechanism template's material of the model file `bytes` (what
+    /// the original gives the body and hulls it makes from that template), `None` when the model
+    /// names none or it cannot be read.
+    #[must_use]
+    pub fn of_model(vfs: &dyn ss2_vfs::Vfs, bytes: &[u8]) -> Option<Self> {
+        let read = |path: &str| vfs.read(&ss2_vfs::VfsPath::new(path).ok()?).ok();
+        let path = ss2_format_mdl::mechanism_material(bytes, &read)?;
+        Self::read(vfs, &path)
+    }
+}
+
+impl Default for Surface {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// The surfaces of the level's static triangles, by [`PhysMaterialId`] (the place of the material
+/// in `ss2_world::collision::physical_materials`, plus 1; 0 and anything beyond the table is the
+/// default).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SurfaceTable {
+    surfaces: Vec<Surface>,
+}
+
+impl SurfaceTable {
+    /// A table of `surfaces`, the first for material id 1.
+    #[must_use]
+    pub fn new(surfaces: Vec<Surface>) -> Self {
+        Self { surfaces }
+    }
+
+    /// The table of the materials `paths` name (a file that cannot be read is the default
+    /// surface).
+    #[must_use]
+    pub fn read(vfs: &dyn ss2_vfs::Vfs, paths: &[String]) -> Self {
+        Self::new(
+            paths
+                .iter()
+                .map(|p| Surface::read(vfs, p).unwrap_or(Surface::DEFAULT))
+                .collect(),
+        )
+    }
+
+    /// The surface of material `id`.
+    #[must_use]
+    pub fn get(&self, id: PhysMaterialId) -> Surface {
+        usize::from(id.0)
+            .checked_sub(1)
+            .and_then(|i| self.surfaces.get(i))
+            .copied()
+            .unwrap_or(Surface::DEFAULT)
+    }
+
+    /// How many materials the table has.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.surfaces.len()
+    }
+
+    /// Whether the table has none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.surfaces.is_empty()
+    }
+
+    /// What a body of surface `own` meets in this table.
+    #[must_use]
+    pub fn for_body(&self, own: Surface) -> Surfaces<'_> {
+        Surfaces { table: self, own }
+    }
+}
+
+/// What a body's contacts are made of: its own surface and the level's table.
+#[derive(Clone, Copy, Debug)]
+pub struct Surfaces<'a> {
+    table: &'a SurfaceTable,
+    own: Surface,
+}
+
+impl Surfaces<'_> {
+    /// The friction coefficient and the bounce of a contact with material `id`: the products of
+    /// the two surfaces' numbers.
+    #[must_use]
+    pub fn between(&self, id: PhysMaterialId) -> (f32, f32) {
+        let other = self.table.get(id);
+        (
+            self.own.friction * other.friction,
+            self.own.bounce * other.bounce,
+        )
+    }
+}
+
+/// The closing speed over which a contact bounces, per second of the substep it is found in: the
+/// original's [`BOUNCE_STEP_SPEED`], raised so that a hop comes down slower than it left (a body
+/// that hops comes down about three substeps' pull faster than it left, because it is found at the
+/// skin's width over the surface and the substeps are coarser than the solver's; a bounce `bounce`
+/// times the arrival must not be over the threshold again, or a body at rest would keep hopping).
+fn bounce_over(pull: f32, bounce: f32) -> f32 {
+    let keep = 1.0 - bounce.clamp(0.0, 0.9);
+    BOUNCE_STEP_SPEED.max(3.2 * pull.max(0.0) / keep)
+}
+
+/// Whether a surface of unit `normal` holds a body at rest when the friction coefficient is `mu`:
+/// the tangent of its slope is no more than `mu`.
+fn holds(normal: Vec3, mu: f32) -> bool {
+    let up = normal.y.clamp(-1.0, 1.0);
+    up > 0.0 && (mu + HOLD_SLACK) * up >= (1.0 - up * up).sqrt()
+}
+
+/// The friction coefficient a prop's resistance to the player's push is reckoned with (a prop
+/// that the player's drive does not beat does not move, [`crate::prop_push::push_kick`]); the
+/// contact of a moving body uses the surfaces' own numbers ([`Surface`]).
 pub const FRICTION: f32 = 1.0;
-/// A surface whose normal is at least this upright holds an item at rest (the cosine of the
-/// steepest slope a friction of [`FRICTION`] holds).
+/// A surface whose normal is at least this upright is a floor: a thrown body that meets one has
+/// landed ([`FreeBody::has_touched_floor`]), the steepest slope a walking character stands on.
 pub const SUPPORT_COS: f32 = 0.707;
+/// How much margin the slope that a friction coefficient holds is given (a flat floor's normal is
+/// not exactly up).
+const HOLD_SLACK: f32 = 0.01;
+/// The original's bounce threshold: a body bounces off a contact it closes on faster than this
+/// times the length of the solver's substep (metres per second per second, a little over the
+/// pull of 30 that every level has).
+pub const BOUNCE_STEP_SPEED: f32 = 33.0;
 /// An item on a supporting surface that is slower than this rests, metres per second.
 pub const REST_SPEED: f32 = 0.05;
 /// A body stops this far from what it met, metres.
@@ -247,7 +424,7 @@ impl FreeBody {
 
     /// Where the item whose origin is at `origin`, with the pickup hull `hull` whose middle is
     /// `middle` away from the origin, is after `dt` seconds under a pull of `gravity` metres per
-    /// second squared (`no_gravity`: none).
+    /// second squared (`no_gravity`: none), its contacts made of `surfaces`.
     #[allow(clippy::too_many_arguments)]
     pub fn step<S: SpatialQuery + ?Sized>(
         &mut self,
@@ -258,6 +435,7 @@ impl FreeBody {
         gravity: f32,
         no_gravity: bool,
         dt: f32,
+        surfaces: Surfaces<'_>,
     ) -> Vec3 {
         self.step_wet(
             physics,
@@ -267,6 +445,7 @@ impl FreeBody {
             gravity,
             no_gravity,
             dt,
+            surfaces,
             &|_| Wet::DRY,
         )
     }
@@ -283,6 +462,7 @@ impl FreeBody {
         gravity: f32,
         no_gravity: bool,
         dt: f32,
+        surfaces: Surfaces<'_>,
         wet: &dyn Fn(Vec3) -> Wet,
     ) -> Vec3 {
         if !(origin.is_finite() && middle.is_finite() && dt.is_finite() && dt > 0.0) {
@@ -333,7 +513,8 @@ impl FreeBody {
                     &self.filter(),
                 );
                 if matches!(under, Ok(Some(hit)) if !hit.started_overlapping
-                    && hit.normal.y >= SUPPORT_COS && hit.distance <= SKIN * 4.0)
+                    && holds(hit.normal, surfaces.between(hit.material).0)
+                    && hit.distance <= SKIN * 4.0)
                 {
                     return origin;
                 }
@@ -361,7 +542,15 @@ impl FreeBody {
             } else {
                 0.0
             };
-            origin = self.substep(physics, &shape, middle, origin, pull * (1.0 - lift), h);
+            origin = self.substep(
+                physics,
+                &shape,
+                middle,
+                origin,
+                pull * (1.0 - lift),
+                h,
+                surfaces,
+            );
             if lift > 0.0 {
                 // Bobbing on the water is not being wedged.
                 self.wedged = 0.0;
@@ -375,6 +564,7 @@ impl FreeBody {
         origin
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn substep<S: SpatialQuery + ?Sized>(
         &mut self,
         physics: &S,
@@ -383,6 +573,7 @@ impl FreeBody {
         origin: Vec3,
         pull: f32,
         h: f32,
+        surfaces: Surfaces<'_>,
     ) -> Vec3 {
         // A negative pull is a rise (a body lighter than the water it is in).
         let acceleration = Vec3::NEG_Y * pull;
@@ -398,9 +589,14 @@ impl FreeBody {
                 break;
             };
             let normal = hit.normal;
-            self.contact(normal);
-            if normal.y >= SUPPORT_COS {
+            let (mu, bounce) = surfaces.between(hit.material);
+            // A hull that starts inside what it meets (it is being moved out) does not bounce.
+            let bounce = if hit.started_overlapping { 0.0 } else { bounce };
+            self.contact(normal, mu, bounce, bounce_over(pull, bounce) * h);
+            if holds(normal, mu) {
                 support = Some(hit.collider.is_some());
+            }
+            if normal.y >= SUPPORT_COS {
                 self.touched_floor = true;
             }
             if hit.started_overlapping {
@@ -452,18 +648,28 @@ impl FreeBody {
         result
     }
 
-    /// A contact with a surface of unit `normal`: the velocity into it is removed, and friction
-    /// takes up to [`FRICTION`] times as much from what runs along it.
-    fn contact(&mut self, normal: Vec3) {
+    /// A contact with a surface of unit `normal`, friction coefficient `mu` and bounce `bounce`: the
+    /// velocity into it is removed, a closing speed over `bounce_over` comes back as `bounce`
+    /// times itself, and friction takes `mu` times the whole normal impulse from what runs along
+    /// the surface.
+    fn contact(&mut self, normal: Vec3, mu: f32, bounce: f32, bounce_over: f32) {
         let into = -self.velocity.dot(normal);
         if into <= 0.0 {
             return;
         }
-        self.velocity += normal * into;
-        let speed = self.velocity.length();
-        if speed > 0.0 {
-            self.velocity *= (speed - FRICTION * into).max(0.0) / speed;
-        }
+        let back = if bounce > 0.0 && into > bounce_over {
+            into * bounce
+        } else {
+            0.0
+        };
+        let along = self.velocity + normal * into;
+        let speed = along.length();
+        let along = if speed > 0.0 {
+            along * ((speed - mu.max(0.0) * (into + back)).max(0.0) / speed)
+        } else {
+            along
+        };
+        self.velocity = along + normal * back;
     }
 }
 

@@ -22,7 +22,7 @@ use ss2_physics::query::SpatialQuery;
 use ss2_sim::EntityId;
 
 use super::GameplayWorld;
-use crate::free_body::{FreeBody, auto_fall_position};
+use crate::free_body::{FreeBody, Surface, auto_fall_position};
 use crate::hull::Hull;
 
 /// A puppet in the air on its launch.
@@ -115,9 +115,16 @@ impl GameplayWorld {
             flight.velocity = Vec3::ZERO;
             let hull = flight_hull(&puppet.hull);
             let middle = Vec3::Y * ((hull.bottom + hull.top) * 0.5);
-            flight.at = flight
-                .body
-                .step(physics, &hull, middle, flight.at, gravity, false, dt);
+            flight.at = flight.body.step(
+                physics,
+                &hull,
+                middle,
+                flight.at,
+                gravity,
+                false,
+                dt,
+                self.surfaces.for_body(Surface::DEFAULT),
+            );
             moved.push((id, flight.at));
             if flight.body.has_touched_floor() || !flight.body.is_awake() {
                 done.push(id);

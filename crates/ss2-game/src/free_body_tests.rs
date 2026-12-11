@@ -47,6 +47,7 @@ fn run(
             GRAVITY,
             no_gravity,
             DT,
+            SurfaceTable::default().for_body(Surface::DEFAULT),
         );
         time += DT;
     }
@@ -115,16 +116,17 @@ fn an_item_placed_on_or_a_little_into_the_floor_stays_on_it() {
 
 #[test]
 fn a_gentle_slope_holds_an_item_and_a_steep_one_lets_it_slide() {
-    let gentle = floor(0.0, 0.5);
+    let gentle = floor(0.0, 0.4);
     let start = Vec3::new(0.0, 4.0, 0.0);
     let mut body = FreeBody::new(start, false);
     let rest = run(&mut body, &gentle, start, false, 3.0);
     assert_eq!(body.motion(), Motion::Resting { on_moving: false });
-    assert!(rest.x.abs() < 0.1, "{rest}");
+    // (It lands with a bounce and a slide, and comes to rest on the slope.)
+    assert!(rest.x.abs() < 1.5, "{rest}");
     // The ball touches the slope beside its lowest point, so the origin stands a little over
     // the surface under it: radius / cos - radius.
-    let over = rest.y - 0.5 * rest.x;
-    assert!((over - (1.25_f32.sqrt() - 1.0)).abs() < 0.02, "{rest}");
+    let over = rest.y - 0.4 * rest.x;
+    assert!((over - (1.16_f32.sqrt() - 1.0)).abs() < 0.02, "{rest}");
     let steep = floor(0.0, 1.7);
     let mut body = FreeBody::new(start, false);
     let slid = run(&mut body, &steep, start, false, 2.0);
@@ -163,8 +165,15 @@ fn a_thrown_item_without_gravity_flies_straight_until_it_meets_something() {
     let start = Vec3::ZERO;
     let mut body = FreeBody::new(start, true);
     body.launch(Vec3::new(5.0, 0.0, 0.0), false);
-    let end = run(&mut body, &wall, start, true, 3.0);
-    assert!((end.x - 5.0).abs() < 0.1 && end.y.abs() < 1e-3, "{end}");
+    // It meets the wall after a second, 5 m on (the ball is 1 m across to its middle).
+    let at_wall = run(&mut body, &wall, start, true, 1.02);
+    assert!(
+        (at_wall.x - 5.0).abs() < 0.1 && at_wall.y.abs() < 1e-3,
+        "{at_wall}"
+    );
+    // And comes back at the bounce's share of its speed (T09-143).
+    let back = run(&mut body, &wall, at_wall, true, 1.0);
+    assert!(back.x < at_wall.x - 0.5 && back.y.abs() < 1e-3, "{back}");
 }
 
 #[test]
@@ -237,4 +246,188 @@ fn an_item_made_inside_a_prop_stays_until_the_prop_is_gone() {
     world.set_dynamic(Vec::new());
     let down = run(&mut body, &world, start, false, 2.0);
     assert!(down.y.abs() < 0.02, "{down}");
+}
+
+/// A static world of one floor whose triangles all have material id 1.
+fn floor_of_material(slope: f32) -> QueryWorld {
+    let at = |x: f32, z: f32| Vec3::new(x, slope * x, z);
+    let corners = [
+        at(-50.0, -50.0),
+        at(-50.0, 50.0),
+        at(50.0, 50.0),
+        at(50.0, -50.0),
+    ];
+    let mesh = TriMesh::new(&corners, &[0, 1, 2, 0, 2, 3]).unwrap();
+    let mut world = QueryWorld::new();
+    world.set_static(mesh, vec![PhysMaterialId(1); 2]).unwrap();
+    world
+}
+
+const ICE: Surface = Surface {
+    friction: 0.173,
+    bounce: 0.548,
+};
+const GRASS: Surface = Surface {
+    friction: 0.983,
+    bounce: 0.448,
+};
+const RUBBER: Surface = Surface {
+    friction: 0.847,
+    bounce: 0.99,
+};
+
+/// [`run`] on a world whose material 1 is `surface`, the item's own being the default.
+fn run_on(
+    surface: Surface,
+    body: &mut FreeBody,
+    world: &QueryWorld,
+    mut at: Vec3,
+    seconds: f32,
+) -> Vec3 {
+    let table = SurfaceTable::new(vec![surface]);
+    let mut time = 0.0;
+    while time < seconds {
+        at = body.step(
+            world,
+            &STANDARD_ITEM_HULL,
+            MIDDLE,
+            at,
+            GRAVITY,
+            false,
+            DT,
+            table.for_body(Surface::DEFAULT),
+        );
+        time += DT;
+    }
+    at
+}
+
+#[test]
+fn the_table_gives_each_material_id_its_surface_and_the_default_to_the_rest() {
+    let table = SurfaceTable::new(vec![ICE, GRASS]);
+    assert_eq!(table.get(PhysMaterialId(1)), ICE);
+    assert_eq!(table.get(PhysMaterialId(2)), GRASS);
+    assert_eq!(table.get(PhysMaterialId(0)), Surface::DEFAULT);
+    assert_eq!(table.get(PhysMaterialId(3)), Surface::DEFAULT);
+    // A contact's numbers are the products of the two surfaces'.
+    let (mu, e) = table.for_body(GRASS).between(PhysMaterialId(1));
+    assert!((mu - 0.983 * 0.173).abs() < 1e-6 && (e - 0.448 * 0.548).abs() < 1e-6);
+    let (mu, e) = SurfaceTable::default()
+        .for_body(Surface::DEFAULT)
+        .between(PhysMaterialId(0));
+    assert!((mu - 0.5).abs() < 1e-3 && (e - 0.3).abs() < 1e-3);
+}
+
+#[test]
+fn a_thrown_item_slides_further_on_ice_than_on_grass() {
+    let throw = |surface: Surface| {
+        let world = floor_of_material(0.0);
+        let start = Vec3::new(0.0, 0.0, 0.0);
+        let mut body = FreeBody::new(start, false);
+        body.launch(Vec3::new(8.0, 4.0, 0.0), false);
+        let rest = run_on(surface, &mut body, &world, start, 6.0);
+        assert_eq!(body.motion(), Motion::Resting { on_moving: false });
+        rest.x
+    };
+    let (ice, grass) = (throw(ICE), throw(GRASS));
+    assert!(ice > grass + 3.0, "ice {ice} grass {grass}");
+}
+
+#[test]
+fn a_slope_holds_an_item_on_grass_that_lets_it_slide_on_ice() {
+    // 28 degrees: over what the default surface and the ice hold, under what grass holds.
+    let slope = 0.55;
+    let start = Vec3::new(0.0, 1.0, 0.0);
+    let mut on_grass = FreeBody::new(start, false);
+    let grass = run_on(GRASS, &mut on_grass, &floor_of_material(slope), start, 4.0);
+    assert_eq!(on_grass.motion(), Motion::Resting { on_moving: false });
+    assert!(grass.x.abs() < 1.5, "{grass}");
+    let mut on_ice = FreeBody::new(start, false);
+    let ice = run_on(ICE, &mut on_ice, &floor_of_material(slope), start, 3.0);
+    assert!(ice.x < -5.0, "it slid down the slope: {ice}");
+}
+
+#[test]
+fn a_dropped_item_bounces_by_the_surfaces_restitution_and_then_rests() {
+    let rise_after_landing = |surface: Surface| {
+        let world = floor_of_material(0.0);
+        let start = Vec3::new(0.0, 6.0, 0.0);
+        let mut body = FreeBody::new(start, false);
+        let mut at = start;
+        let mut landed = false;
+        let mut highest = 0.0_f32;
+        for _ in 0..300 {
+            at = run_on(surface, &mut body, &world, at, DT);
+            if landed {
+                highest = highest.max(at.y);
+            } else if body.velocity().y > 0.0 {
+                landed = true;
+                highest = at.y;
+            }
+        }
+        assert_eq!(body.motion(), Motion::Resting { on_moving: false });
+        assert!(at.y.abs() < 0.05, "{at}");
+        highest
+    };
+    let rubber = rise_after_landing(RUBBER);
+    let default = rise_after_landing(Surface::DEFAULT);
+    let grass = rise_after_landing(GRASS);
+    // The restitution is the product of the two numbers: the rebound's height goes with its square.
+    assert!(rubber > 1.0, "rubber {rubber}");
+    assert!(rubber > default * 2.0, "rubber {rubber} default {default}");
+    assert!(default > grass, "default {default} grass {grass}");
+    assert!(grass > 0.0, "grass {grass}");
+}
+
+#[test]
+fn a_surface_with_no_bounce_does_not_bounce() {
+    let world = floor_of_material(0.0);
+    let start = Vec3::new(0.0, 6.0, 0.0);
+    let dead = Surface {
+        friction: 0.7,
+        bounce: 0.0,
+    };
+    let mut body = FreeBody::new(start, false);
+    let mut at = start;
+    let mut up = false;
+    for _ in 0..300 {
+        at = run_on(dead, &mut body, &world, at, DT);
+        up |= body.velocity().y > 0.0;
+    }
+    assert!(!up);
+    assert_eq!(body.motion(), Motion::Resting { on_moving: false });
+}
+
+#[test]
+fn a_slope_is_held_when_its_tangent_is_within_the_friction() {
+    let tilted = |slope: f32| Vec3::new(-slope, 1.0, 0.0).normalize();
+    assert!(holds(tilted(0.0), 0.0));
+    assert!(holds(tilted(0.4), 0.5));
+    assert!(!holds(tilted(0.6), 0.5));
+    assert!(!holds(Vec3::NEG_Y, 10.0));
+    assert!(!holds(Vec3::X, 10.0));
+}
+
+#[test]
+fn the_shipped_materials_give_their_numbers() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let dir = "Content/SeriousSam2/Databases/Materials";
+    let table = SurfaceTable::read(
+        &vfs,
+        &[
+            format!("{dir}/Ice.mat"),
+            format!("{dir}/Grass.mat"),
+            format!("{dir}/NoSuchMaterial.mat"),
+        ],
+    );
+    assert_eq!(table.len(), 3);
+    let ice = table.get(PhysMaterialId(1));
+    assert!((ice.friction - 0.173).abs() < 1e-3, "{ice:?}");
+    assert!((ice.bounce - 0.548).abs() < 1e-3, "{ice:?}");
+    let grass = table.get(PhysMaterialId(2));
+    assert!((grass.friction - 0.983).abs() < 1e-3, "{grass:?}");
+    assert!((grass.bounce - 0.448).abs() < 1e-3, "{grass:?}");
+    // A file that is not there is the default surface.
+    assert_eq!(table.get(PhysMaterialId(3)), Surface::DEFAULT);
 }
