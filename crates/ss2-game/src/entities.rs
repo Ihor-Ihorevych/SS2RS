@@ -2340,6 +2340,11 @@ pub struct GameplayWorld {
     /// The pickup hulls read from the item models, by model path
     /// ([`Self::resolve_item_hulls`]).
     item_hulls: BTreeMap<String, Hull>,
+    /// What the static triangles of the level are made of ([`Self::set_surfaces`], T09-143).
+    surfaces: crate::free_body::SurfaceTable,
+    /// The surface of the bodies of an item or prop model, by model path
+    /// ([`Self::resolve_model_surfaces`]); a model not in it is the default surface.
+    model_surfaces: BTreeMap<String, crate::free_body::Surface>,
     /// Each player's hull as the session last reported it ([`Self::set_player_hull`]).
     player_hulls: BTreeMap<EntityId, PlayerHull>,
     /// Every spawned `SLocatorEntity` (T09-071, [`LocatorVolume`] module docs): `IsInside`'s own
@@ -2514,6 +2519,8 @@ impl GameplayWorld {
             dormant_prop_templates: 0,
             players: BTreeMap::new(),
             item_hulls: BTreeMap::new(),
+            surfaces: crate::free_body::SurfaceTable::default(),
+            model_surfaces: BTreeMap::new(),
             player_hulls: BTreeMap::new(),
             locators: BTreeMap::new(),
             doors: BTreeMap::new(),
@@ -4476,6 +4483,7 @@ impl GameplayWorld {
         self.resolve_props(vfs);
         self.resolve_doors(vfs);
         self.resolve_item_hulls(vfs);
+        self.resolve_model_surfaces(vfs);
         self.resolve_script_tools(vfs);
         // T09-063: each file is read once however many puppets share it, and the spawners'
         // templates are resolved too (they are data, not puppets, but every copy a spawner

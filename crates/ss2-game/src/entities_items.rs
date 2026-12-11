@@ -65,6 +65,12 @@ impl GameplayWorld {
             let middle = item
                 .model_transform
                 .transform_vector3(Vec3::Y * ((hull.bottom + hull.top) * 0.5));
+            let own = item
+                .model_path
+                .as_ref()
+                .and_then(|p| self.model_surfaces.get(p))
+                .copied()
+                .unwrap_or_default();
             let to = item.body.step(
                 physics,
                 &hull,
@@ -73,6 +79,7 @@ impl GameplayWorld {
                 gravity,
                 item.no_gravity,
                 dt,
+                self.surfaces.for_body(own),
             );
             if matches!(item.body.motion(), Motion::Resting { .. } | Motion::Still) {
                 item.thrown = false;
@@ -265,5 +272,43 @@ impl GameplayWorld {
             }
         }
         self.item_hulls.len()
+    }
+
+    /// Give the level's static triangles their surfaces (T09-143): the friction and bounce of the
+    /// physical materials `materials` name (`ss2_world::collision::physical_materials` of the
+    /// level, which is what the triangles' material ids index) read through `vfs`. Part of
+    /// [`crate::play::PlaySession::resolve_enemy_attacks`]; without it every contact is the
+    /// engine's default surface ([`crate::free_body::Surface::DEFAULT`]).
+    pub fn set_surfaces(&mut self, vfs: &dyn Vfs, materials: &[String]) {
+        self.surfaces = crate::free_body::SurfaceTable::read(vfs, materials);
+    }
+
+    /// What the static triangles are made of.
+    #[must_use]
+    pub fn surfaces(&self) -> &crate::free_body::SurfaceTable {
+        &self.surfaces
+    }
+
+    /// Read the surface of the body of every item and prop model the level has (the default
+    /// mechanism template's material, [`crate::free_body::Surface::of_model`]); items and props
+    /// made later use the same cache. A model that names no readable material is the default
+    /// surface. Returns how many models gave one. Part of [`Self::resolve_enemy_attacks`], after
+    /// the item hulls and the props are resolved.
+    pub fn resolve_model_surfaces(&mut self, vfs: &dyn Vfs) -> usize {
+        let mut wanted: std::collections::BTreeSet<String> =
+            self.item_hulls.keys().cloned().collect();
+        wanted.extend(self.prop_mechanisms.keys().map(|(model, _)| model.clone()));
+        wanted.retain(|path| !self.model_surfaces.contains_key(path));
+        let mut found = 0;
+        for path in wanted {
+            let surface = VfsPath::new(&path)
+                .ok()
+                .and_then(|p| vfs.read(&p).ok())
+                .and_then(|bytes| crate::free_body::Surface::of_model(vfs, &bytes));
+            found += usize::from(surface.is_some());
+            self.model_surfaces
+                .insert(path, surface.unwrap_or_default());
+        }
+        found
     }
 }
