@@ -534,6 +534,10 @@ impl PlaySession {
         &mut self,
         vfs: &dyn ss2_vfs::Vfs,
     ) -> crate::enemy_attacks::EnemyAttackCounts {
+        // T09-143: what the level's triangles are made of, for the friction and bounce of the
+        // free bodies (items, thrown props and puppets).
+        self.gameplay
+            .set_surfaces(vfs, &ss2_world::collision::physical_materials(&self.scene));
         self.gameplay.resolve_enemy_attacks(vfs, &self.ai_profile)
     }
 
