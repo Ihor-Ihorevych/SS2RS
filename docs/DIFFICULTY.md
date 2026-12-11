@@ -80,8 +80,8 @@ The behaviour below was read in the decompiled original (as a reference; the cod
 - **Enemy speed** (`dif_fEnemySpeedMultiplier`, live since T09-088, `crate::motion`): evil puppets, unless their movement record opts out.
 - **Think rate** (`dif_fThinkFrequencyMultiplier`): the time to the next think point is divided by it (`brain::next_think`; it was fixed at 1 before). Serious thinks 1.75 times as often.
 - **Tourist's recharging** (`dif_bPlayerHealthRecharging`, `player::Recharge`): with the flag set, health under 100 starts recharging on the next step and rises **1 point a second** back to 100, then stops; armour is not touched and health above 100 (from pickups) is left alone. The numbers are the original's healing numbers for the player.
-- **Not used yet**: `dif_fInitialDelayMultiplier` (the reaction delay before a seen player becomes the foe, 0.5 s times the multiplier: T09-096; it changes when every enemy takes its foe, so it has its own task) and `dif_fAutoAimingFactor` (the engine has no auto-aim yet: T09-235). The integer helpers `scale_enemy_health`, `scale_think_period` and the others above are not what the game calls: the game follows the original's own roundings listed here.
-- **Spawn counts / enemy multiplier.** The single-player "enemy multiplier" is 1 by default in the original; the settings for it are T09-053. Co-op rules (who may change the level, the co-op enemy-strength settings) are T09-236.
+- **Not used yet**: `dif_fInitialDelayMultiplier` (the reaction delay before a seen player becomes the foe, 0.5 s times the multiplier: T09-096; it changes when every enemy takes its foe, so it has its own task) and `dif_fAutoAimingFactor` (the engine has no auto-aim yet: T09-236). The integer helpers `scale_enemy_health`, `scale_think_period` and the others above are not what the game calls: the game follows the original's own roundings listed here.
+- **Spawn counts / enemy multiplier.** The single-player "enemy multiplier" is 1 by default in the original; the settings for it are T09-053. Co-op rules (who may change the level, the co-op enemy-strength settings) are T09-237.
 
 ## How it was tested
 
@@ -91,6 +91,6 @@ The behaviour below was read in the decompiled original (as a reference; the cod
 
 ## Not covered
 
-- **How the multipliers combine** and the recharge rate were answered by T09-031b ("How the game uses it" above); the reaction delay and auto-aim are still open (T09-096, T09-235).
-- **The co-op rule is ours** and off by default; no number for it is claimed to match the original. Nothing decides who may change the level in a co-op game (T09-236); the original's difficulty menu (`SMSSelectDifficulty`, T10) is not there, the options screen's difficulty row is (T04-052).
+- **How the multipliers combine** and the recharge rate were answered by T09-031b ("How the game uses it" above); the reaction delay and auto-aim are still open (T09-096, T09-236).
+- **The co-op rule is ours** and off by default; no number for it is claimed to match the original. Nothing decides who may change the level in a co-op game (T09-237); the original's difficulty menu (`SMSSelectDifficulty`, T10) is not there, the options screen's difficulty row is (T04-052).
 - **Linux/WSL runs**: see the pull request.

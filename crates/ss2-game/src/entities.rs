@@ -4684,7 +4684,14 @@ impl GameplayWorld {
         };
         // T09-130: the puppets that keep each other out, and the players ([`crate::hull::Crowd`]).
         let mut crowd = crate::hull::Crowd::new();
-        for puppet in self.puppets.values().filter(|p| p.present()) {
+        // T09-235, **stand-in** (T09-172): a boss is not in it. Its hull is taken from its model
+        // (130 m of radius for Kwongo), so the characters around it were pushed out of it a metre
+        // a tick and the catapults' crews shook in place; nothing stops a boss either (below).
+        for puppet in self
+            .puppets
+            .values()
+            .filter(|p| p.present() && !p.script.boss)
+        {
             if puppet.walks_on_ground() {
                 crowd.add_puppet(
                     puppet.entity.to_u64(),
@@ -4728,6 +4735,8 @@ impl GameplayWorld {
         // T09-220: the rides a player sits in, and how fast he drives them.
         let ridden = self.player_ridden();
         let ride_motion = self.ride_motions();
+        // T09-235: the puppets on a launch arc, which the arc moves, not their legs.
+        let in_flight = &self.flights;
         let path_budget = &mut self.path_budget;
         let (path_markers, tactics) = (&self.markers, &self.tactics);
         let mut macro_events: Vec<(EntityId, String)> = Vec::new();
@@ -5523,7 +5532,10 @@ impl GameplayWorld {
                     action_tick.movement,
                     action_run::Movement::Free | action_run::Movement::Forced(_)
                 );
-            let new_position = if puppet.fixed_mount {
+            let new_position = if puppet.fixed_mount || in_flight.contains_key(&puppet.entity) {
+                // A puppet on its launch arc (`entities_flight`) is where the arc takes it: its
+                // legs walking it over the ground below would be undone by
+                // [`Self::step_flights`] in the same tick, metres away.
                 puppet.position
             } else if free_flight {
                 // T09-020b: a flying boss goes up and down too (`air` module docs).
