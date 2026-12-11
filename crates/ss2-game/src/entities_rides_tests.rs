@@ -22,6 +22,7 @@ fn profile(flags: u32) -> RideProfile {
         camera: RideCamera::named(""),
         camera_origin: 0.0,
         gun: None,
+        secondary: None,
         icon: None,
         gun_pivot: None,
     }

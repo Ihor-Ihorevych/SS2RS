@@ -24,17 +24,18 @@
 //!
 //! T09-225: a hovercraft banks into its turns and side steps ([`Lean`]); a turret's gun tilts to
 //! the way it aims, and the bone it tilts about is named here ([`GUN_BONES`],
-//! [`RideProfile::gun_pivot`]). No shipped ride has a secondary-fire process (`sp_pfPlayerFire` 2
-//! is only the enemy `scifi_commander`'s), so the fire keys other than the first have nothing to
-//! start; the hover fighter's run-over record is for its brain, the player's ramming is its kick
+//! [`RideProfile::gun_pivot`]). The hover fighter's run-over record is for its brain, the player's ramming is its kick
 //! record ([`crate::entities::GameplayWorld::kick_from_ride`]).
+//!
+//! T09-168: an aircraft is flown ([`RideKind::Air`], [`crate::ride_flight`]), and a ride's
+//! secondary fire key starts its `sp_pfPlayerFire` 2 attack ([`RideProfile::secondary`]: the
+//! player's helicopter has one, its machine gun; T09-225 missed it, it read only the vehicles).
 //!
 //! **Stand-ins.** A hovercraft, a rolling ball and a ridden walker (the dinosaurs) move as a
 //! walker with the record's speeds, accelerations and jump speed: no spring suspension or
 //! rolling mass (the rolling ball's shell only turns as it rolls, T09-238,
 //! [`crate::entities::GameplayWorld::ball_turn`]). Only the first way to a seat is used, and a
-//! sequence's ride clips are not played (no shipped sequence has one). Aircraft cannot be flown
-//! (roadmap).
+//! sequence's ride clips are not played (no shipped sequence has one).
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
@@ -172,7 +173,9 @@ pub enum RideKind {
     },
     /// A hovercraft, a rolling ball or a ridden walker (the dinosaurs): driven over the ground.
     Ground(Mobility),
-    /// Anything else (aircraft, mounts): the player cannot steer it.
+    /// An aircraft (`SAircraftPuppetParams`, T09-168): flown ([`crate::ride_flight`]).
+    Air(crate::ride_flight::Flight),
+    /// Anything else: the player cannot steer it.
     Other,
 }
 
@@ -447,8 +450,11 @@ pub struct RideProfile {
     pub camera: RideCamera,
     /// `op_fCameraOriginOffsetY`.
     pub camera_origin: f32,
-    /// What the player shoots with from it.
+    /// What the player shoots with from it: the primary fire key's attack (`sp_pfPlayerFire` 1).
     pub gun: Option<RideGun>,
+    /// The secondary fire key's attack (`sp_pfPlayerFire` 2; T09-168: the player's helicopter's
+    /// machine gun, its rockets being the primary).
+    pub secondary: Option<RideGun>,
     /// `mpp_ptxRideIcon`: the picture of the vehicle HUD element while the player rides it (the
     /// texture's path; `None`: the element's own, `vehicles_ATV`).
     pub icon: Option<String>,
@@ -574,11 +580,13 @@ fn walker_mobility(params: &EntityParams) -> Option<Mobility> {
 /// The seconds between two shots of a ride gun whose clip gives none (a stand-in).
 const DEFAULT_SHOT_PERIOD: f32 = 0.25;
 
+/// The attack the fire key `fire` (`sp_pfPlayerFire`: 1 primary, 2 secondary) starts.
 fn gun(
     root: &ParamObject,
     rig: &AttachmentRig,
     model: Option<&str>,
     vfs: &dyn Vfs,
+    fire: u32,
 ) -> Option<RideGun> {
     let attacks = object(root, "pp_paPuppetAttack")?;
     let process = attacks
@@ -586,7 +594,7 @@ fn gun(
         .and_then(ParamValue::as_list)?
         .iter()
         .filter_map(ParamValue::as_object)
-        .find(|p| flags_of(p, "sp_pfPlayerFire") == 1)?;
+        .find(|p| flags_of(p, "sp_pfPlayerFire") == fire)?;
     let series = enemy_attacks::shoot_series_of(process, vfs);
     if series.blasts.is_empty() {
         return None;
@@ -721,7 +729,9 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
             }
         })
         .collect();
-    let kind = if let Some(turn_rate) = crate::turret::turn_rate_of(root) {
+    let kind = if let Some(flight) = crate::ride_flight::Flight::read(root) {
+        RideKind::Air(flight)
+    } else if let Some(turn_rate) = crate::turret::turn_rate_of(root) {
         let (accel, decel) = crate::turret::gun_acceleration_of(root);
         RideKind::Turret {
             turn_rate,
@@ -743,7 +753,8 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
         camera_origin: operating
             .and_then(|o| number(o, "op_fCameraOriginOffsetY"))
             .unwrap_or(0.0),
-        gun: gun(root, &rig, model_path, vfs),
+        gun: gun(root, &rig, model_path, vfs, 1),
+        secondary: gun(root, &rig, model_path, vfs, 2),
         icon: object(root, "pp_mppMiscPuppetParams")
             .and_then(|m| m.find("mpp_ptxRideIcon"))
             .and_then(ParamValue::as_file)

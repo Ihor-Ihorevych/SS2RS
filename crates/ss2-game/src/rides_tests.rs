@@ -212,3 +212,69 @@ fn a_gun_without_clip_events_fires_its_blasts_in_turn() {
         .collect();
     assert_eq!(fired, [0, 1, 0]);
 }
+
+/// T09-168, data-gated: the player's helicopter and the air fighter are flown as their files
+/// say; the helicopter's rockets are its primary fire and its machine gun its secondary, and its
+/// seat neither lets him out nor outlives it; the flying cars of Sirius have no seat.
+#[test]
+fn the_players_aircraft_fly_and_shoot_as_their_files_say() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let heli = read_ride(
+        &vfs,
+        "Content/SeriousSam2/Databases/Puppets/BossVehicles/PlayerHelicopter.ep",
+    )
+    .unwrap();
+    let RideKind::Air(flight) = heli.kind else {
+        panic!("{:?}", heli.kind);
+    };
+    use crate::ride_flight::action;
+    assert_eq!(
+        (
+            flight.controls.move_lr,
+            flight.controls.move_fb,
+            flight.controls.move_ud,
+            flight.controls.look_lr
+        ),
+        (action::RIGHT, action::FRONT, action::UP, action::HEADING)
+    );
+    assert_eq!(
+        (flight.front.top, flight.up.top, flight.right.top),
+        (30.0, 30.0, 30.0)
+    );
+    assert_eq!((flight.front.accel, flight.front.decel), (40.0, 40.0));
+    assert!((flight.heading.speed - 80f32.to_radians()).abs() < 1e-5);
+    assert_eq!(
+        flight.lean_pitch.map(|l| (l.max, l.drag)),
+        Some((25.0, 2.0))
+    );
+    assert_eq!(flight.lean_bank.map(|l| (l.max, l.drag)), Some((40.0, 0.5)));
+    assert_eq!(heli.camera, RideCamera::named("HelicopterCamera"));
+    assert_eq!(heli.seats[0].flags, SEAT_RIDER_DIES | SEAT_NO_EXIT);
+    let rockets = heli.gun.as_ref().unwrap();
+    assert_eq!(rockets.passes.len(), 2);
+    assert!(rockets.blasts.iter().all(|b| b.projectile.is_some()));
+    let machine_gun = heli.secondary.as_ref().unwrap();
+    assert!(machine_gun.blasts.iter().all(|b| b.bullets.is_some()));
+    assert!((machine_gun.passes[0].period - 0.1).abs() < 1e-6);
+
+    let fighter = read_ride(
+        &vfs,
+        "Content/SeriousSam2/Databases/Puppets/Vehicles/AirFighter_Rockets.ep",
+    )
+    .unwrap();
+    let RideKind::Air(flight) = fighter.kind else {
+        panic!("{:?}", fighter.kind);
+    };
+    assert_eq!((flight.front.top, flight.up.top), (15.0, 5.0));
+    assert_eq!(flight.lean_pitch, None);
+    assert!(fighter.gun.is_some() && fighter.secondary.is_none());
+    assert_eq!(fighter.seats[0].flags, 0);
+    assert!(
+        read_ride(
+            &vfs,
+            "Content/SeriousSam2/Databases/Puppets/Vehicles/Sirius_Car05_Blue.ep"
+        )
+        .is_none()
+    );
+}

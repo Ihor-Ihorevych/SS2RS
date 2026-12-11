@@ -153,6 +153,12 @@ impl GameplayWorld {
                 }
             }
             "macGetHealth" => self.script_health(target.entity()?).map(MacroValue::Int),
+            // T09-168 (`CPuppetEntity::macGetPrimaryAmmo`, `…Secondary…`): -1 is no limit.
+            "macGetPrimaryAmmo" | "macGetSecondaryAmmo" => {
+                let slot = usize::from(name == "macGetSecondaryAmmo");
+                let puppet = self.puppets.get(&target.entity()?)?;
+                Some(MacroValue::Int(puppet.script.ammo[slot].unwrap_or(-1)))
+            }
             "macGetNominalHealth" => self
                 .script_nominal_health(target.entity()?)
                 .map(MacroValue::Int),
@@ -251,6 +257,28 @@ impl GameplayWorld {
                         p.max_health = health;
                         // The parameter file's health, resolved later, must not undo it.
                         p.script.health_set = true;
+                    }
+                }
+                Some(ActionOutcome::Done)
+            }
+            // T09-168 (`CPuppetEntity::macSetPrimaryAmmo`, `…Secondary…`, `macSetMaxAltitude`):
+            // the shots its fire keys have left (below 0: no limit) and the height it climbs to.
+            "macSetPrimaryAmmo" | "macSetSecondaryAmmo" | "macSetMaxAltitude" => {
+                if !targets.iter().all(|&t| self.puppets.contains_key(&t)) {
+                    return None;
+                }
+                let value = args.first().and_then(MacroValue::number)?;
+                for &t in targets {
+                    let Some(p) = self.puppets.get_mut(&t) else {
+                        continue;
+                    };
+                    match name {
+                        "macSetMaxAltitude" => p.script.max_altitude = Some(value as f32),
+                        _ => {
+                            let slot = usize::from(name == "macSetSecondaryAmmo");
+                            let shots = value as i64;
+                            p.script.ammo[slot] = (shots >= 0).then_some(shots);
+                        }
                     }
                 }
                 Some(ActionOutcome::Done)
