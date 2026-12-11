@@ -23,6 +23,7 @@ fn profile(flags: u32) -> RideProfile {
         camera_origin: 0.0,
         gun: None,
         icon: None,
+        gun_pivot: None,
     }
 }
 

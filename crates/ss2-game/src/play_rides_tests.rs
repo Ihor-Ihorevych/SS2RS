@@ -25,11 +25,13 @@ fn session() -> (PlaySession, ss2_sim::EntityId) {
             decel: 15.0,
             jump: 5.0,
             turn: crate::rides::VEHICLE_TURN,
+            lean: None,
         }),
         camera: RideCamera::named("HoverFighterCamera"),
         camera_origin: 1.2,
         gun: None,
         icon: None,
+        gun_pivot: None,
     })
 }
 
@@ -150,6 +152,7 @@ fn a_walking_ride_with_a_brain_stays_put_under_the_player() {
         camera_origin: 0.0,
         gun: None,
         icon: None,
+        gun_pivot: None,
     });
     // A walking character with a brain, as the level's dinosaurs are.
     s.gameplay.puppet_mut(ride).unwrap().passive = false;
@@ -187,11 +190,13 @@ fn a_driven_walker_goes_at_its_speed_and_stops() {
             decel: 200.0,
             jump: 10.0,
             turn: 360f32.to_radians(),
+            lean: None,
         }),
         camera: RideCamera::named("Dino_S_Camera"),
         camera_origin: 0.0,
         gun: None,
         icon: None,
+        gun_pivot: None,
     });
     s.gameplay.puppet_mut(ride).unwrap().passive = false;
     press_use(&mut s);
@@ -258,6 +263,7 @@ fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
             reload: "Unprepare".into(),
         }),
         icon: None,
+        gun_pivot: None,
     });
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));
@@ -325,6 +331,7 @@ fn the_ride_camera_hangs_over_the_ride_s_eyes() {
         camera_origin: 0.0,
         gun: None,
         icon: None,
+        gun_pivot: None,
     });
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));
@@ -385,11 +392,13 @@ fn getting_on_and_off_plays_the_seat_s_sequences() {
             decel: 15.0,
             jump: 5.0,
             turn: crate::rides::VEHICLE_TURN,
+            lean: None,
         }),
         camera: RideCamera::named("Dino_S_Camera"),
         camera_origin: 0.0,
         gun: None,
         icon: None,
+        gun_pivot: None,
     });
     s.rider_clips = Some(Arc::new(crate::model_clips::ModelClips::with_clips([(
         "Ride".to_string(),
@@ -458,6 +467,7 @@ fn the_player_s_turret_speeds_up_as_it_turns() {
         camera_origin: 0.0,
         gun: None,
         icon: None,
+        gun_pivot: None,
     });
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));
@@ -515,6 +525,7 @@ fn the_player_gets_back_into_a_turret_while_looking_at_its_gun() {
         camera_origin: 0.0,
         gun: None,
         icon: None,
+        gun_pivot: None,
     });
     let hull = &mut s.gameplay.puppet_mut(ride).unwrap().hull;
     (hull.radius, hull.bottom, hull.top) = (0.5, 0.0, 0.57);
@@ -539,4 +550,136 @@ fn the_player_gets_back_into_a_turret_while_looking_at_its_gun() {
             s.update(&PlayInput::default(), DT);
         }
     }
+}
+
+/// The bank of a ride: how far its right side is up, radians.
+fn bank_of(s: &PlaySession, ride: ss2_sim::EntityId) -> f32 {
+    let (_, rotation, _) = s
+        .gameplay
+        .puppet(ride)
+        .unwrap()
+        .model_transform
+        .to_scale_rotation_translation();
+    (rotation * Vec3::X).y.asin()
+}
+
+/// T09-225: a hovercraft banks into its turns, as far as its record's lean and at its banking
+/// speed, and rights itself when it goes straight and when the player gets off.
+#[test]
+fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
+    let lean = crate::rides::Lean {
+        max: 15f32.to_radians(),
+        speed: 60f32.to_radians(),
+        accel: 1000f32.to_radians(),
+    };
+    let (mut s, ride) = session_with(RideProfile {
+        seats: vec![seat()],
+        kind: RideKind::Ground(Mobility {
+            forward: 20.0,
+            backward: 12.0,
+            side: 12.0,
+            accel: 30.0,
+            decel: 15.0,
+            jump: 10.0,
+            turn: crate::rides::VEHICLE_TURN,
+            lean: Some(lean),
+        }),
+        camera: RideCamera::named("HoverFighterCamera"),
+        camera_origin: 1.2,
+        gun: None,
+        icon: None,
+        gun_pivot: None,
+    });
+    press_use(&mut s);
+    assert!(bank_of(&s, ride).abs() < 1e-3, "level at first");
+    // Looking to the left (the mouse moving left turns the view): it turns left, right side up.
+    let left = PlayInput {
+        look: ss2_core::math::Vec2::new(-400.0, 0.0),
+        ..PlayInput::default()
+    };
+    let yaw = |s: &PlaySession| {
+        crate::turret::yaw_of(
+            s.gameplay
+                .puppet(ride)
+                .unwrap()
+                .model_transform
+                .to_scale_rotation_translation()
+                .1,
+        )
+    };
+    let before = yaw(&s);
+    s.update(&left, DT);
+    let first = bank_of(&s, ride);
+    for _ in 0..4 {
+        s.update(&PlayInput::default(), DT);
+    }
+    let turning = bank_of(&s, ride);
+    assert!(yaw(&s) != before, "it turned");
+    assert!(first.abs() < lean.max * 0.5, "banking takes time: {first}");
+    assert!(
+        turning.abs() > first.abs() && turning.abs() <= lean.max + 1e-4,
+        "{first} {turning}"
+    );
+    let into_the_turn = turning.signum();
+    // Straight again: it comes level.
+    for _ in 0..60 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert!(bank_of(&s, ride).abs() < 1e-2, "{}", bank_of(&s, ride));
+    // The other way round, the other way banked.
+    let right = PlayInput {
+        look: ss2_core::math::Vec2::new(400.0, 0.0),
+        ..PlayInput::default()
+    };
+    s.update(&right, DT);
+    for _ in 0..4 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(bank_of(&s, ride).signum(), -into_the_turn);
+    // Getting off levels it at once.
+    s.dismount();
+    assert!(bank_of(&s, ride).abs() < 1e-4);
+}
+
+/// T09-225: a turret's gun tilts to the way the player looks, speeding up at its record's
+/// acceleration and no further than the range of its camera.
+#[test]
+fn a_turret_gun_tilts_to_the_look_at_its_acceleration() {
+    let (mut s, ride) = session_with(RideProfile {
+        seats: vec![seat()],
+        kind: RideKind::Turret {
+            turn_rate: 300f32.to_radians(),
+            accel: 400f32.to_radians(),
+            decel: 400f32.to_radians(),
+        },
+        camera: RideCamera::named("TurretsCamera"),
+        camera_origin: 0.0,
+        gun: None,
+        icon: None,
+        gun_pivot: Some(Vec3::Y),
+    });
+    press_use(&mut s);
+    let pitch = |s: &PlaySession| s.gameplay.puppet(ride).unwrap().gun.pitch;
+    assert_eq!(pitch(&s), 0.0);
+    // Look up (the mouse moving up gives a negative `y`).
+    let up = PlayInput {
+        look: ss2_core::math::Vec2::new(0.0, -300.0),
+        ..PlayInput::default()
+    };
+    s.update(&up, DT);
+    let first = pitch(&s);
+    assert!(first > 0.0 && first < 0.01, "it starts slowly: {first}");
+    for _ in 0..120 {
+        s.update(&PlayInput::default(), DT);
+    }
+    let held = pitch(&s);
+    assert!(
+        (held - s.camera().forward().y.asin()).abs() < 1e-3,
+        "it ends on the look: {held} {}",
+        s.camera().forward().y.asin()
+    );
+    assert!(
+        held <= crate::turret::PITCH_RANGE.1 + 1e-6 && held > 0.1,
+        "{held}"
+    );
 }

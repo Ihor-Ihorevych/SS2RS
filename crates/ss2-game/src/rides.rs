@@ -22,8 +22,15 @@
 //! machine gun turret's `Fire`) starts it once, at its fitted speed, and ends it with its clip for
 //! the end of the shooting ([`GunPass::looping`], [`RideGun::reload`], [`GunClock::ended`]).
 //!
+//! T09-225: a hovercraft banks into its turns and side steps ([`Lean`]); a turret's gun tilts to
+//! the way it aims, and the bone it tilts about is named here ([`GUN_BONES`],
+//! [`RideProfile::gun_pivot`]). No shipped ride has a secondary-fire process (`sp_pfPlayerFire` 2
+//! is only the enemy `scifi_commander`'s), so the fire keys other than the first have nothing to
+//! start; the hover fighter's run-over record is for its brain, the player's ramming is its kick
+//! record ([`crate::entities::GameplayWorld::kick_from_ride`]).
+//!
 //! **Stand-ins.** A hovercraft, a rolling ball and a ridden walker (the dinosaurs) move as a
-//! walker with the record's speeds, accelerations and jump speed: no spring suspension, lean or
+//! walker with the record's speeds, accelerations and jump speed: no spring suspension or
 //! rolling mass (the rolling ball's shell only turns as it rolls, T09-238,
 //! [`crate::entities::GameplayWorld::ball_turn`]). Only the first way to a seat is used, and a
 //! sequence's ride clips are not played (no shipped sequence has one). Aircraft cannot be flown
@@ -120,6 +127,30 @@ pub struct Mobility {
     pub jump: f32,
     /// How fast it turns to the way the player looks, radians per second.
     pub turn: f32,
+    /// How it leans into a turn: a hovercraft only (T09-225).
+    pub lean: Option<Lean>,
+}
+
+/// How a hovercraft banks (`hpp_fMaxLeanBanking`, `hpp_fAngAccelB`, `hpp_fMaxBVelocity`): the
+/// original sets the banking joint's wanted angle to the share of its turn (and side step) times
+/// the lean, and the joint's motor takes it there at the banking speed and force.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lean {
+    /// The most it banks, radians.
+    pub max: f32,
+    /// How fast it banks, radians per second.
+    pub speed: f32,
+    /// How fast the banking speeds up and slows down, radians per second squared.
+    pub accel: f32,
+}
+
+impl Lean {
+    /// The bank the wanted turn `turn` (-1 to 1, positive to the left) and side step `side` (-1 to
+    /// 1, positive to the right) ask for, radians, positive with the right side up.
+    #[must_use]
+    pub fn wanted(&self, turn: f32, side: f32) -> f32 {
+        (turn - side).clamp(-1.0, 1.0) * self.max
+    }
 }
 
 /// How fast a hovercraft or a rolling ball turns to the way the player looks, radians per second
@@ -421,7 +452,14 @@ pub struct RideProfile {
     /// `mpp_ptxRideIcon`: the picture of the vehicle HUD element while the player rides it (the
     /// texture's path; `None`: the element's own, `vehicles_ATV`).
     pub icon: Option<String>,
+    /// A turret's gun pivot in model space, the bone its gun tilts about (T09-225; `None`: no
+    /// such bone, or not a turret).
+    pub gun_pivot: Option<Vec3>,
 }
+
+/// The bones a turret's gun tilts on, the first the model has: the up-down joint of the cannon
+/// (`GunUD`), else the gun (`Gun`) the other turrets' guns hang on.
+pub const GUN_BONES: [&str; 2] = ["GunUD", "Gun"];
 
 fn object<'a>(of: &'a ParamObject, name: &str) -> Option<&'a ParamObject> {
     of.find(name).and_then(ParamValue::as_object)
@@ -471,6 +509,7 @@ fn mobility(params: &EntityParams) -> Option<Mobility> {
             decel: number(root, "hpp_fFrontDecceleration").unwrap_or(15.0),
             jump: number(root, "hpp_fMaxJumpVelocity").unwrap_or(0.0),
             turn: VEHICLE_TURN,
+            lean: lean_of(root),
         });
     }
     if let Some(walker) = walker_mobility(params) {
@@ -486,6 +525,17 @@ fn mobility(params: &EntityParams) -> Option<Mobility> {
         decel: accel,
         jump: number(root, "rbpp_fMaxJumpVelocity").unwrap_or(0.0),
         turn: VEHICLE_TURN,
+        lean: None,
+    })
+}
+
+/// The banking of a hovercraft's parameter file; `None` when it names no lean.
+fn lean_of(root: &ParamObject) -> Option<Lean> {
+    let max = number(root, "hpp_fMaxLeanBanking")?.to_radians();
+    (max > 0.0).then(|| Lean {
+        max,
+        speed: number(root, "hpp_fMaxBVelocity").map_or(f32::INFINITY, f32::to_radians),
+        accel: number(root, "hpp_fAngAccelB").map_or(f32::INFINITY, f32::to_radians),
     })
 }
 
@@ -517,6 +567,7 @@ fn walker_mobility(params: &EntityParams) -> Option<Mobility> {
         decel: land.deceleration,
         jump: motion.jump_speed,
         turn: land.moving_rotation.max.to_radians(),
+        lean: None,
     })
 }
 
@@ -697,6 +748,9 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
             .and_then(|m| m.find("mpp_ptxRideIcon"))
             .and_then(ParamValue::as_file)
             .map(str::to_string),
+        gun_pivot: matches!(kind, RideKind::Turret { .. })
+            .then(|| GUN_BONES.iter().find_map(|b| rig.bone_point(b)))
+            .flatten(),
     })
 }
 

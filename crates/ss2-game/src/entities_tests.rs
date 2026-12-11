@@ -5861,6 +5861,48 @@ fn a_turret_turns_towards_its_foe_but_never_walks() {
     );
 }
 
+/// T09-225: a turret's own brain turns its gun with the record's acceleration (it starts slowly
+/// and ends on the foe) and tilts it up to a foe above it.
+#[test]
+fn a_turret_s_gun_speeds_up_and_tilts_towards_a_foe_above() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let mut world = GameplayWorld::new();
+    let id = world
+        .spawn_records(&[turret_record(300, [0.0, 0.0, 0.0])])
+        .entities[0]
+        .1
+        .unwrap();
+    {
+        let puppet = world.puppet_mut(id).unwrap();
+        puppet.attack = Some(melee_and_shoot_profile());
+        puppet.turn_rate = Some(std::f32::consts::PI);
+        puppet.gun_accel = Some((400f32.to_radians(), 400f32.to_radians()));
+    }
+    // Towards -X and 10 m up: a heading of +90 degrees.
+    let foe = [Vec3::new(-10.0, 10.0, 0.0)];
+    let mut first = 0.0;
+    for _ in 0..90 {
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+        first = heading_of(&world, id);
+        if first > 0.0 {
+            break;
+        }
+    }
+    assert!(first > 0.0 && first < 0.01, "it starts slowly: {first}");
+    for _ in 0..180 {
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+    }
+    assert!((heading_of(&world, id) - std::f32::consts::FRAC_PI_2).abs() < 1e-3);
+    let gun = world.puppet(id).unwrap().gun;
+    assert!(
+        gun.pitch > 0.3 && gun.pitch <= crate::turret::PITCH_RANGE.1 + 1e-5,
+        "{gun:?}"
+    );
+    assert_eq!(gun.yaw_speed, 0.0, "it stopped on the foe");
+    assert_eq!(world.gun_pitch(id), Some(gun.pitch));
+}
+
 #[test]
 fn a_legged_puppet_still_walks_where_a_turret_does_not() {
     let physics = QueryWorld::new();

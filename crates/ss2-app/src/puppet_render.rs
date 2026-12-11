@@ -95,7 +95,7 @@
 
 use std::collections::BTreeMap;
 
-use ss2_core::math::{Mat4, Vec3};
+use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_game::entities::{Alignment, GameplayWorld, MacroAnimMode, PuppetRuntime};
 use ss2_game::puppet_anim::AnimIntent;
@@ -784,6 +784,25 @@ fn static_transform(world: &GameplayWorld, puppet: &PuppetRuntime) -> Mat4 {
     }
 }
 
+/// The palette `player` gives at `time` with the gun of a turret tilted up by `pitch` radians
+/// (T09-225): the gun bone (`ss2_game::rides::GUN_BONES`, the first the skeleton has) is turned
+/// about its own pivot on top of what its clip does, so a shooting clip still plays. `None` when
+/// the skeleton has no such bone.
+fn tilted_palette(
+    model: &SkinnedModelData,
+    player: &AnimationPlayer,
+    time: f32,
+    pitch: f32,
+) -> Option<Vec<Mat4>> {
+    let bone = ss2_game::rides::GUN_BONES
+        .iter()
+        .find_map(|name| model.skeleton.index_of_name(name))?;
+    let mut pose = base_pose(model, player, time);
+    let local = pose.get_mut(bone)?;
+    local.rotation = (Quat::from_rotation_x(pitch) * local.rotation).normalize();
+    model.skeleton.model_transforms(&pose).ok()
+}
+
 /// Re-pose every puppet/corpse draw's own current clip at `time` seconds (module docs: the same
 /// per-instance `Renderer::set_bone_palette` pattern `crate::level_session::pose_skinned` uses for
 /// the level's own animated placements). A living slot whose puppet's own
@@ -916,7 +935,11 @@ pub(crate) fn pose(
         let palette: &[Mat4] = match &slot.blended {
             Some(p) => p,
             None => {
-                own = model.skinned.palette_of(&slot.player, time);
+                // T09-225: a turret's gun is tilted to the way it aims.
+                own = world
+                    .gun_pitch(id)
+                    .and_then(|pitch| tilted_palette(&model.skinned, &slot.player, time, pitch))
+                    .unwrap_or_else(|| model.skinned.palette_of(&slot.player, time));
                 &own
             }
         };

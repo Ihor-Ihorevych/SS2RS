@@ -630,6 +630,12 @@ pub struct PuppetRuntime {
     /// until [`GameplayWorld::resolve_enemy_attacks`] reads the parameter file
     /// ([`crate::turret::DEFAULT_TURN_RATE`] is used meanwhile).
     pub turn_rate: Option<f32>,
+    /// How fast a fixed mount's gun speeds up and slows down, radians per second squared
+    /// (`tpp_fGunAcceleration`, `tpp_fGunDecceleration`, T09-225); `None` until the file is read
+    /// (the gun then turns at its full speed at once).
+    pub gun_accel: Option<(f32, f32)>,
+    /// What the gun of a fixed mount is doing: its turning and tilting (T09-225).
+    pub gun: crate::turret::GunMotion,
     /// `Disappear` ran (T09-081, `crate::entities::GameplayWorld::level_flow_action`): not drawn,
     /// not hit, not targeted, not thinking, until `Appear`. The original also clears `en_bAlive`;
     /// here `alive` stays what it was, because `false` means dead (corpse, kill credit).
@@ -2653,6 +2659,8 @@ impl GameplayWorld {
             just_spawned: false,
             friends: Arc::default(),
             turn_rate: None,
+            gun_accel: None,
+            gun: crate::turret::GunMotion::default(),
             hidden: false,
             motion: None,
             turning: facing::Turning::default(),
@@ -4489,6 +4497,10 @@ impl GameplayWorld {
                     .params_path
                     .as_deref()
                     .and_then(|path| crate::turret::read_turn_rate(vfs, path));
+                puppet.gun_accel = puppet
+                    .params_path
+                    .as_deref()
+                    .and_then(|path| crate::turret::read_gun_acceleration(vfs, path));
             }
             let resolved = files.resolve(
                 vfs,
@@ -5794,23 +5806,38 @@ impl GameplayWorld {
             if puppet.actions.animation().is_some() {
                 puppet.anim = AnimIntent::Scripted;
             }
-            if puppet.fixed_mount
-                && let Some(target) = target
-            {
-                let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
-                let rate = puppet.turn_rate.unwrap_or(crate::turret::DEFAULT_TURN_RATE);
-                if let Some(turned) =
-                    crate::turret::aimed(rotation, puppet.position, target, rate, dt)
-                {
-                    let transform = Transform::new(turned.to_array(), puppet.position.to_array());
-                    if self
-                        .model
-                        .set_world_transform(puppet.entity, transform)
-                        .is_ok()
-                    {
-                        puppet.model_transform =
-                            Mat4::from_rotation_translation(turned, puppet.position);
+            if puppet.fixed_mount {
+                // T09-225: the gun speeds up and slows down at its record's acceleration, and
+                // tilts towards what it aims at (the foe's shoot target).
+                if let Some(target) = target {
+                    let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+                    let rate = puppet.turn_rate.unwrap_or(crate::turret::DEFAULT_TURN_RATE);
+                    let accel = puppet.gun_accel.unwrap_or((f32::INFINITY, f32::INFINITY));
+                    if let Some(turned) = crate::turret::aimed_spin(
+                        rotation,
+                        puppet.position,
+                        target,
+                        rate,
+                        accel,
+                        &mut puppet.gun,
+                        dt,
+                    ) {
+                        let transform =
+                            Transform::new(turned.to_array(), puppet.position.to_array());
+                        if self
+                            .model
+                            .set_world_transform(puppet.entity, transform)
+                            .is_ok()
+                        {
+                            puppet.model_transform =
+                                Mat4::from_rotation_translation(turned, puppet.position);
+                        }
                     }
+                    if let Some(pitch) = crate::turret::pitch_towards(eye, target) {
+                        puppet.gun.tilt_towards(pitch, rate, accel, dt);
+                    }
+                } else {
+                    puppet.gun.stop();
                 }
             }
             if !puppet.fixed_mount {

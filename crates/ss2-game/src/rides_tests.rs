@@ -117,6 +117,45 @@ fn the_dinosaurs_walk_and_the_turret_shoots_as_their_files_say() {
     );
 }
 
+/// T09-225, data-gated: the hover fighter leans 15 degrees at 60 degrees a second, and the
+/// turrets name the bone their gun tilts about.
+#[test]
+fn the_hover_fighter_leans_and_the_turrets_name_their_gun_pivot() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let hover = read_ride(
+        &vfs,
+        "Content/SeriousSam2/Databases/Puppets/Vehicles/hoverfighter.ep",
+    )
+    .unwrap();
+    let RideKind::Ground(mobility) = hover.kind else {
+        panic!("{:?}", hover.kind);
+    };
+    let lean = mobility.lean.expect("a hovercraft leans");
+    assert!((lean.max - 15f32.to_radians()).abs() < 1e-5);
+    assert!((lean.speed - 60f32.to_radians()).abs() < 1e-5);
+    assert!((lean.accel - 1000f32.to_radians()).abs() < 1e-4);
+    assert!(hover.gun_pivot.is_none());
+    let ball = read_ride(
+        &vfs,
+        "Content/SeriousSam2/Databases/Puppets/Vehicles/rollingball_player.ep",
+    )
+    .unwrap();
+    assert!(matches!(ball.kind, RideKind::Ground(m) if m.lean.is_none()));
+    // The machine gun's gun bone sits 1.06 m above its base, the cannon's up-down joint 0.74 m.
+    let pivot = |file: &str| {
+        read_ride(
+            &vfs,
+            &format!("Content/SeriousSam2/Databases/Puppets/Turrets/{file}"),
+        )
+        .unwrap()
+        .gun_pivot
+        .unwrap_or_else(|| panic!("{file} has a gun bone"))
+    };
+    assert!((pivot("Turret_MachineGun.ep").y - 1.0578).abs() < 1e-3);
+    assert!((pivot("Turret_Cannon.ep").y - 0.74).abs() < 0.02);
+}
+
 fn turret_gun(events: Vec<RideShot>) -> RideGun {
     RideGun {
         blasts: vec![
