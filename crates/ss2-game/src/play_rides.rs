@@ -79,6 +79,8 @@ pub(super) struct RideDrive {
     guns: [GunClock; 2],
     /// Each gun's looping shooting clip while it plays (T09-233).
     gun_loops: [Option<String>; 2],
+    /// Each fire key's press that already clicked on an empty gun (T09-246).
+    clicked: [bool; 2],
     /// An aircraft's flight (T09-168).
     flight: FlightState,
     /// The entering or exiting sequence being played.
@@ -273,6 +275,7 @@ impl PlaySession {
             tilt: crate::turret::GunMotion::default(),
             guns: [GunClock::default(); 2],
             gun_loops: [None, None],
+            clicked: [false; 2],
             flight: FlightState {
                 yaw,
                 ..FlightState::default()
@@ -503,6 +506,16 @@ impl PlaySession {
             let ride = drive.ride;
             // T09-168: a gun out of shots does not start one (`macSetPrimaryAmmo`).
             let loaded = self.gameplay.ride_ammo(ride, slot) != Some(0);
+            // T09-246: it clicks instead (`ggp_sndNoAmmoClick`), once a press (stand-in: the original ends
+            // the shooting at the click; whether a held key tries again was not found).
+            if held && !busy && !loaded && !std::mem::replace(&mut drive.clicked[slot], true) {
+                if let Some(at) = self.gameplay.puppet(ride).map(|p| p.position) {
+                    self.gameplay.click_empty(at);
+                }
+            }
+            if !held {
+                drive.clicked[slot] = false;
+            }
             let fire = held && !busy && loaded;
             let (started, due) = drive.guns[slot].step(gun, fire, dt);
             let ended = drive.guns[slot].ended(fire);

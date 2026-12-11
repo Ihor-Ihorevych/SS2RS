@@ -121,6 +121,9 @@ pub enum HudImage {
     /// The vehicle element's picture number `n` (`Hud/vehicles_ATV`, `Hud/Vehicles_Raptor`, ...: the app's list,
     /// T09-230).
     Vehicle(u8),
+    /// The vehicle ammunition element's picture number `n` (`AmmoIcons/Copter_Rockets`, `Crossbow_Arrows`: the app's
+    /// list, T09-246).
+    RideAmmo(u8),
 }
 
 /// One drawing command, in window pixels.

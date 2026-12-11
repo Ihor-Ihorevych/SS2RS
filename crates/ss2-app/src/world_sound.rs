@@ -311,7 +311,8 @@ impl FightAudio {
                 WorldSound::Broke { model, position } => {
                     self.broke(audio, vfs, model, *position);
                 }
-                WorldSound::Spawned { sound, position } => {
+                // T09-246: the click of a shot with no shots left plays where the puppet stands.
+                WorldSound::Spawned { sound, position } | WorldSound::Click { sound, position } => {
                     let sound = audio.resources().sound(sound);
                     let params = placed(PlayParams::sfx(), *position, PUPPET_RANGE);
                     self.spawns.play(audio, sound, &params);

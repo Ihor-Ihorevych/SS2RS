@@ -2310,6 +2310,9 @@ impl PlaySession {
     /// T09-236: the same file holds the auto-aim's capture angle, read here too.
     pub fn load_difficulty_table(&mut self, vfs: &dyn Vfs) {
         self.auto_aim_angle = AutoAimAngle::read_or_retail(vfs);
+        // T09-246: and the click of a shot with no shots left.
+        self.gameplay
+            .set_no_ammo_click(crate::world_sounds::read_no_ammo_click(vfs));
         self.set_difficulty_table(DifficultyTable::read_or_pc(vfs));
     }
 

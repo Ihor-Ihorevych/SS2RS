@@ -494,6 +494,10 @@ mod tests {
         for n in 0..crate::hud_assets::VEHICLE_FILES.len() as u8 {
             assert!(assets.image_size(I::Vehicle(n)).is_some(), "vehicle {n}");
         }
+        // T09-246: the vehicle ammunition element's pictures.
+        for n in 0..crate::hud_assets::RIDE_AMMO_FILES.len() as u8 {
+            assert!(assets.image_size(I::RideAmmo(n)).is_some(), "ride ammo {n}");
+        }
         // The damage band is 16 by 64 and its turned copy 64 by 16.
         assert_eq!(assets.image_size(I::DamageSide), Some((16, 64)));
         assert_eq!(assets.image_size(I::DamageFlat), Some((64, 16)));

@@ -7,7 +7,9 @@
 use std::collections::VecDeque;
 
 use ss2_core::math::Vec3;
+use ss2_format_rsc::ResourceDatabase;
 use ss2_physics::query::PhysMaterialId;
+use ss2_vfs::{Vfs, VfsPath};
 
 use crate::action_run::SoundRequest;
 
@@ -63,12 +65,35 @@ pub enum WorldSound {
         /// Where the leg meets the surface.
         position: Vec3,
     },
+    /// A shooting puppet had no shots left (T09-246, `ggp_sndNoAmmoClick`): the click plays where it stands.
+    Click {
+        /// The sound file.
+        sound: String,
+        /// Where.
+        position: Vec3,
+    },
     /// The player went under (T07-018): the `Diving` event of its sound scheme loops until it
     /// comes up (`on` false).
     PlayerDiving {
         /// Start or stop.
         on: bool,
     },
+}
+
+/// The empty click of the global game parameters (`ggp_sndNoAmmoClick`), as the retail file has it.
+pub const NO_AMMO_CLICK: &str = "Content/SeriousSam2/Sounds/Weapons/Common/DryFire01.wav";
+
+/// The sound a shot with no shots left makes: `ggp_sndNoAmmoClick` of the `GlobalGameParameters.rsc` that `vfs`
+/// serves (a mod's, when one ships it), else [`NO_AMMO_CLICK`].
+#[must_use]
+pub fn read_no_ammo_click(vfs: &dyn Vfs) -> String {
+    let read = || {
+        let path = VfsPath::new(crate::difficulty::GLOBAL_PARAMS_PATH).ok()?;
+        let db = ResourceDatabase::from_bytes(&vfs.read(&path).ok()?).ok()?;
+        let file = db.root.find("ggp_sndNoAmmoClick")?.as_file()?;
+        Some(file.to_owned())
+    };
+    read().unwrap_or_else(|| NO_AMMO_CLICK.to_owned())
 }
 
 /// The material a wading step sounds and splashes like: the world info's `en_pmaShallowWater`
@@ -138,6 +163,8 @@ pub struct WorldSounds {
     events: VecDeque<WorldSound>,
     /// The death cries of puppets already gone from the roster.
     pub(crate) deaths: Vec<SoundRequest>,
+    /// The file of the empty click ([`NO_AMMO_CLICK`] while empty).
+    no_ammo_click: String,
 }
 
 impl WorldSounds {
@@ -147,6 +174,21 @@ impl WorldSounds {
             self.events.pop_front();
         }
         self.events.push_back(event);
+    }
+
+    /// Use `file` for the empty click ([`read_no_ammo_click`]).
+    pub fn set_no_ammo_click(&mut self, file: String) {
+        self.no_ammo_click = file;
+    }
+
+    /// A shot with no shots left clicks at `position`.
+    pub fn click_empty(&mut self, position: Vec3) {
+        let sound = if self.no_ammo_click.is_empty() {
+            NO_AMMO_CLICK.to_owned()
+        } else {
+            self.no_ammo_click.clone()
+        };
+        self.push(WorldSound::Click { sound, position });
     }
 
     /// Add a death cry.

@@ -1084,3 +1084,50 @@ fn a_ride_shows_its_own_element_in_place_of_health_and_armour() {
     assert_eq!(count_of(&walking, HudImage::Health), 1);
     assert_eq!(count_of(&walking, HudImage::Vehicle(1)), 0);
 }
+
+// ---- the vehicle ammunition element (T09-246) ------------------------------------------------------------
+
+/// A ride with a shot count shows the ride's ammunition picture at (565, 380) and the count, one glyph a digit; a
+/// ride without a limit, or on foot, shows none, and a ride without a picture shows the count alone.
+#[test]
+fn a_ride_with_shots_shows_its_ammunition_element() {
+    let ride = |ammo| HudState {
+        vehicle: Some(VehicleShown {
+            health: 25.0,
+            max_health: 100.0,
+            icon: 1,
+        }),
+        vehicle_ammo: ammo,
+        ..full_state()
+    };
+    let hud = Hud::new();
+    let glyphs = |s: &HudState| count_of(&draw(&hud, (640, 480), s), HudImage::NumberFont);
+    let none = ride(None);
+    let twelve = ride(Some(VehicleAmmoShown {
+        count: 12,
+        icon: Some(0),
+    }));
+    let frame = draw(&hud, (640, 480), &twelve);
+    let icon = images(&frame, HudImage::RideAmmo(0));
+    assert_eq!(icon.len(), 1);
+    assert!((icon[0].x - 565.0).abs() < 1e-3 && (icon[0].y - 380.0).abs() < 1e-3);
+    assert_eq!(glyphs(&twelve), glyphs(&none) + 2);
+    // Empty is still shown: a count of 0 is not "no limit".
+    let empty = ride(Some(VehicleAmmoShown {
+        count: 0,
+        icon: Some(0),
+    }));
+    assert_eq!(glyphs(&empty), glyphs(&none) + 1);
+    // No picture named: the count alone.
+    let bare = ride(Some(VehicleAmmoShown {
+        count: 6,
+        icon: None,
+    }));
+    let frame = draw(&hud, (640, 480), &bare);
+    assert_eq!(count_of(&frame, HudImage::RideAmmo(0)), 0);
+    assert_eq!(glyphs(&bare), glyphs(&none) + 1);
+    assert_eq!(
+        count_of(&draw(&hud, (640, 480), &none), HudImage::RideAmmo(0)),
+        0
+    );
+}

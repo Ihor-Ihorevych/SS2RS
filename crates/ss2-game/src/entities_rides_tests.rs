@@ -24,6 +24,7 @@ fn profile(flags: u32) -> RideProfile {
         gun: None,
         secondary: None,
         icon: None,
+        ammo_icon: None,
         gun_pivot: None,
     }
 }

@@ -361,6 +361,8 @@ pub struct ActionRunner {
     started: Vec<Executed>,
     effects: Vec<WorldEffect>,
     sounds: Vec<SoundRequest>,
+    /// The shots its series spent since the last [`Self::take_ammo_use`] (T09-246).
+    ammo_use: attack_run::AmmoUse,
 }
 
 impl Default for ActionRunner {
@@ -385,6 +387,7 @@ impl ActionRunner {
             started: Vec::new(),
             effects: Vec::new(),
             sounds: Vec::new(),
+            ammo_use: attack_run::AmmoUse::default(),
         }
     }
 
@@ -536,6 +539,11 @@ impl ActionRunner {
     /// The melee blows, shots and state changes list members started since the last call.
     pub fn take_started(&mut self) -> Vec<Executed> {
         std::mem::take(&mut self.started)
+    }
+
+    /// The shots the shooting series spent of the puppet's shot counts since the last call (T09-246).
+    pub fn take_ammo_use(&mut self) -> attack_run::AmmoUse {
+        std::mem::take(&mut self.ammo_use)
     }
 
     /// The world effects actions raised since the last call.
@@ -918,6 +926,7 @@ impl ActionRunner {
             }
             Latent::Shoot(mut run) => {
                 let step = run.advance(dt, ctx);
+                self.ammo_use.add(run.take_ammo_use());
                 self.record(step.fires);
                 self.attack_ended |= step.done;
                 let air = run.air_goal(ctx).filter(|_| !step.done);
