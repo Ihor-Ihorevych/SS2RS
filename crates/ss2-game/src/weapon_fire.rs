@@ -18,8 +18,7 @@
 //! projectile uses the very same placement). **Simplified by design**: this module takes whatever
 //! [`Placement`] the caller gives it — typically the player's own eye, with no muzzle-attachment
 //! offset, no walk-bob/view-damping sway (`docs/re/weapon-view.md` section 3, a rendering
-//! concern) and no auto-aim (`docs/re/hitscan-shot.md` section 3 point 4, which needs a puppet
-//! brain and an auto-aimed entity that do not exist yet). Because of that, neither the
+//! concern) and no auto-aim of its own ([`fire_weapon_aimed`] has it, T09-236). Because of that, neither the
 //! muzzle-behind-a-wall test of `docs/re/hitscan-shot.md` section 5.1 point 2 nor the one of
 //! `docs/re/projectile-launch.md` section 2.3 has anything to test against (eye and muzzle
 //! coincide here) and neither is implemented — see [`crate::hitscan`]'s own module docs for the
@@ -30,8 +29,7 @@
 //! [`fire_weapon_from`] the muzzle's offset from the eye. Every shot of the weapon then starts there and keeps
 //! the view's direction, as the original's `GetShootingPlacement` does (it takes the barrel attachment's
 //! position and the owner's view orientation, so the rays run parallel to the line of sight and do **not**
-//! converge on the crosshair; only an auto-aimed target bends the direction, which this engine does not have for
-//! the player). A projectile, the saw's cut and the beam start at [`muzzle_placement`]; a hitscan pellet at the
+//! converge on the crosshair; only an auto-aimed target bends the direction, T09-236: [`fire_weapon_aimed`]). A projectile, the saw's cut and the beam start at [`muzzle_placement`]; a hitscan pellet at the
 //! muzzle itself. The wall test (`docs/re/hitscan-shot.md` section 5.1 point 2, `docs/re/projectile-launch.md`
 //! section 2.3) is there, against the static world: when the line from the eye to the muzzle meets a wall,
 //! a projectile, the saw and the beam start half a metre in front of it, and every pellet **hits that wall
@@ -300,6 +298,50 @@ pub fn fire_weapon_from(
     projectiles: &mut ProjectileWorld,
     targets: &mut [&mut dyn DamageTarget],
 ) -> Result<FireOutcome, String> {
+    fire_weapon_aimed(
+        weapon_index,
+        fire_power,
+        count,
+        eye,
+        muzzle,
+        None,
+        owner,
+        owner_exclude,
+        damage_multiplier,
+        deathmatch,
+        rng,
+        vfs,
+        world,
+        projectiles,
+        targets,
+    )
+}
+
+/// [`fire_weapon_from`] with the point the shot is auto-aimed at (T09-236, [`crate::auto_aim`]): when
+/// `aim_at` is given, every shot keeps the place it starts from (the muzzle) and points from there at
+/// the point, with heading and pitch only (`GetShootingPlacement`). The wall test of a muzzle behind a
+/// wall is not bent: it casts nothing else.
+///
+/// # Errors
+/// As [`fire_weapon`].
+#[allow(clippy::too_many_arguments)]
+pub fn fire_weapon_aimed(
+    weapon_index: u16,
+    fire_power: f32,
+    count: u32,
+    eye: Placement,
+    muzzle: Option<Vec3>,
+    aim_at: Option<Vec3>,
+    owner: TargetId,
+    owner_exclude: Option<ColliderId>,
+    damage_multiplier: f32,
+    deathmatch: bool,
+    rng: &mut dyn ScatterRng,
+    vfs: &dyn Vfs,
+    world: &dyn SpatialQuery,
+    projectiles: &mut ProjectileWorld,
+    targets: &mut [&mut dyn DamageTarget],
+) -> Result<FireOutcome, String> {
     let shots = count.max(1);
     let kind = fire_kind(weapon_index);
     // The start of the shot. A hitscan pellet starts at the muzzle itself, the rest at the muzzle pushed in front
@@ -311,6 +353,14 @@ pub fn fire_weapon_from(
         },
         (Some(offset), _) => muzzle_placement(eye, offset, world),
         (None, _) => eye,
+    };
+    // T09-236: the direction becomes the one from the start of the shot to the auto-aimed point.
+    let placement = match aim_at {
+        Some(point) => Placement {
+            orientation: crate::auto_aim::look_at(placement.position, point, placement.orientation),
+            ..placement
+        },
+        None => placement,
     };
     // The wall test of a hitscan shot: the line from the eye to the muzzle meets the static world.
     let wall = match (muzzle, kind) {
