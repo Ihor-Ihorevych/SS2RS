@@ -211,6 +211,12 @@ pub use hazard_glue::KillerHits;
 #[path = "entities_bouncers.rs"]
 mod bounce_glue;
 
+// T09-020d: the diamond hands of the Kleerofski arena.
+#[path = "entities_diamonds.rs"]
+mod diamonds_glue;
+
+pub use diamonds_glue::HandPart;
+
 // Camera shakers.
 #[path = "entities_shakers.rs"]
 mod shaker_glue;
@@ -2277,6 +2283,8 @@ pub struct GameplayWorld {
     bouncers: BTreeMap<EntityId, crate::bouncers::Bouncer>,
     /// The simulation seconds the bouncers have run.
     bounce_clock: f64,
+    /// T09-020d: the diamond hands (module `diamonds_glue`).
+    diamonds: diamonds_glue::DiamondWorld,
     /// The level's camera shakers (module `shaker_glue`).
     shakers: BTreeMap<EntityId, crate::shaker::Shaker>,
     /// The simulation seconds the shakers' clock has run (it moves with every trigger think).
@@ -2521,6 +2529,7 @@ impl GameplayWorld {
             hazard_clock: 0.0,
             bouncers: BTreeMap::new(),
             bounce_clock: 0.0,
+            diamonds: diamonds_glue::DiamondWorld::default(),
             shakers: BTreeMap::new(),
             shake_clock: 0.0,
             refused_items: BTreeMap::new(),
@@ -3271,6 +3280,8 @@ impl GameplayWorld {
         self.collect_hazards(wld_bytes, &records, &report);
         // T09-166: the bouncers' volumes and directions.
         self.collect_bouncers(wld_bytes, &records, &report);
+        // T09-020d: the diamond hands, their chain and where their parts stand.
+        self.collect_diamonds(wld_bytes, &records, &report);
         // T09-255: the camera shakers.
         self.collect_shakers(&records, &report);
         // T09-070: the level's macro entities and programs, booted on the first think.
@@ -3346,6 +3357,15 @@ impl GameplayWorld {
                     .filter(|s| !s.gone() && !self.flow.hidden.contains(&s.entity))
                     .map(|s| s as &mut dyn DamageTarget),
             )
+            // T09-020d: and the diamond hands.
+            .chain(
+                self.diamonds
+                    .chain
+                    .hands
+                    .values_mut()
+                    .filter(|h| !h.hulls.is_empty())
+                    .map(|h| h as &mut dyn DamageTarget),
+            )
             .collect()
     }
 
@@ -3372,6 +3392,7 @@ impl GameplayWorld {
                     .filter(|s| !s.gone() && !self.flow.hidden.contains(&s.entity))
                     .map(|s| s as &dyn DamageTarget),
             )
+            .chain(self.diamond_targets())
             .collect()
     }
 
@@ -3532,6 +3553,8 @@ impl GameplayWorld {
             .chain(self.door_colliders())
             // T07-059: a mover's children, at their live placement (module `mover_parts`).
             .chain(self.mover_part_colliders())
+            // T09-020d: the diamond hands' hulls.
+            .chain(self.diamond_colliders())
             .collect()
     }
 
@@ -3624,6 +3647,7 @@ impl GameplayWorld {
         self.shake_clock += f64::from(dt);
         self.flush_damage_reports();
         self.step_timer(dt);
+        self.step_diamonds(dt);
         let player = player_entity_id(0);
         let crouched = self.player_crouched(player);
         let mut touchers = vec![Toucher::player(
@@ -4549,6 +4573,7 @@ impl GameplayWorld {
         self.resolve_props(vfs);
         self.resolve_doors(vfs);
         self.resolve_item_hulls(vfs);
+        self.resolve_diamond_hulls(vfs);
         self.resolve_model_surfaces(vfs);
         self.resolve_script_tools(vfs);
         // T09-063: each file is read once however many puppets share it, and the spawners'
@@ -5697,9 +5722,11 @@ impl GameplayWorld {
                     let step = speed * air::MOVE_PERIOD;
                     air::adjust_altitude(puppet.position, point, feet.y, height, step)
                 };
+                // T09-020d: a scripted patrol flies its markers even with the AI off (Kleerofski
+                // to his diamond), as the brain's patrol does not need the AI.
                 let goal = match (steering.mover, steering.movement_goal_override) {
-                    (MoverKind::DontMove, _) => None,
                     (_, Some(marker)) => Some((marker, false)),
+                    (MoverKind::DontMove, _) => None,
                     // `CMCTowardsFoe`: at the foe, at the altitude over him, on through him.
                     (MoverKind::TowardsFoe, None) => {
                         target.map(|t| (aloft.map_or(t, |(feet, h)| adjust(feet, feet, h)), true))

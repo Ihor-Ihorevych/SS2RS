@@ -321,6 +321,9 @@ struct Instance {
     /// The variables its own statements have assigned: a borrowed instance takes every other
     /// one from the instance that calls on it ([`MacroRuntime::instance_on`]).
     own: BTreeSet<String>,
+    /// The instance that last ran one of its functions on a borrowed instance: the variables of
+    /// that caller are the ones the run reads and assigns ([`MacroRuntime::home`]).
+    origin: Option<usize>,
 }
 
 /// The macro interpreter of one level (module docs).
@@ -450,6 +453,7 @@ impl MacroRuntime {
             auto_start,
             borrowed: false,
             own: BTreeSet::new(),
+            origin: None,
         });
     }
 
@@ -482,6 +486,7 @@ impl MacroRuntime {
                     .map(|(name, value)| (name.clone(), value.clone()))
                     .collect();
                 self.instances[i].vars.extend(theirs);
+                self.instances[i].origin = Some(source);
             }
             return i;
         }
@@ -490,14 +495,55 @@ impl MacroRuntime {
         copy.auto_start = false;
         copy.borrowed = true;
         copy.own = BTreeSet::new();
+        copy.origin = Some(source);
         self.instances.push(copy);
         self.instances.len() - 1
     }
 
+    /// The instance whose variable `name` a run in `instance` reads and assigns. A function run
+    /// on another object shares the variables its caller has: `4_4_bossarena`'s `Recharge`, run on
+    /// the boss, clears the chapter's `RequiresRecharging`, and its `HandClosing` sees the
+    /// chapter's `ClosingInterupted` set while it waits (without that the boss flies back to his
+    /// diamond every second). A name the caller does not have stays the run's own: each flower of
+    /// `2_6_bossarena` counts its own `Health` ([`Self::instance_on`]).
+    fn home(&self, mut instance: usize, name: &str) -> usize {
+        for _ in 0..8 {
+            let here = &self.instances[instance];
+            match here.origin {
+                Some(origin)
+                    if here.borrowed
+                        && origin != instance
+                        && !here.own.contains(name)
+                        && self.instances[origin].vars.contains_key(name) =>
+                {
+                    instance = origin;
+                }
+                _ => break,
+            }
+        }
+        instance
+    }
+
+    /// The value of variable `name` as a run in `instance` sees it ([`Self::home`]).
+    fn read(&self, instance: usize, name: &str) -> Option<&MacroValue> {
+        self.instances[self.home(instance, name)].vars.get(name)
+    }
+
     fn assign(&mut self, instance: usize, var: String, value: MacroValue) {
-        let instance = &mut self.instances[instance];
-        instance.own.insert(var.clone());
-        instance.vars.insert(var, value);
+        let home = self.home(instance, &var);
+        let target = &mut self.instances[home];
+        if home == instance {
+            target.own.insert(var.clone());
+        }
+        target.vars.insert(var, value);
+    }
+
+    /// A `foreach` variable: always the run's own, so two loops over the same name in a caller
+    /// and in a function it runs on another object do not step on each other.
+    fn assign_own(&mut self, instance: usize, var: String, value: MacroValue) {
+        let target = &mut self.instances[instance];
+        target.own.insert(var.clone());
+        target.vars.insert(var, value);
     }
 
     /// How many instances were added.
@@ -905,11 +951,7 @@ impl MacroRuntime {
     fn variant(&mut self, v: &MacroVariant, instance: usize) -> MacroValue {
         match v {
             MacroVariant::Str(s) => MacroValue::Str(s.clone()),
-            MacroVariant::Var(name) => self.instances[instance]
-                .vars
-                .get(name)
-                .cloned()
-                .unwrap_or_default(),
+            MacroVariant::Var(name) => self.read(instance, name).cloned().unwrap_or_default(),
             MacroVariant::Int(i) => MacroValue::Int(*i),
             MacroVariant::Float(f) => MacroValue::Float(*f),
             MacroVariant::Bool(b) => MacroValue::Bool(*b),
@@ -920,11 +962,7 @@ impl MacroRuntime {
 
     fn eval(&mut self, e: &ObjExpr, instance: usize, host: &mut dyn MacroHost) -> MacroValue {
         match e {
-            ObjExpr::Var(name) => self.instances[instance]
-                .vars
-                .get(name)
-                .cloned()
-                .unwrap_or_default(),
+            ObjExpr::Var(name) => self.read(instance, name).cloned().unwrap_or_default(),
             ObjExpr::This => MacroValue::Entity(self.instances[instance].entity),
             ObjExpr::Null => MacroValue::Null,
             ObjExpr::Float(f) => MacroValue::Float(*f),
@@ -1195,15 +1233,12 @@ impl MacroRuntime {
                 MacroStatement::Foreach {
                     var, collection, ..
                 } => {
-                    let items = self.instances[instance]
-                        .vars
-                        .get(collection)
+                    let items = self
+                        .read(instance, collection)
                         .map(MacroValue::entities)
                         .unwrap_or_default();
                     if let Some(&first) = items.first() {
-                        self.instances[instance]
-                            .vars
-                            .insert(var.clone(), MacroValue::Entity(first));
+                        self.assign_own(instance, var.clone(), MacroValue::Entity(first));
                         self.push(
                             id,
                             (index, 0),
@@ -1293,9 +1328,7 @@ impl MacroRuntime {
                     *next += 1;
                     frame.pc = 0;
                     let var = var.clone();
-                    self.instances[instance]
-                        .vars
-                        .insert(var, MacroValue::Entity(item));
+                    self.assign_own(instance, var, MacroValue::Entity(item));
                     return;
                 }
             }
