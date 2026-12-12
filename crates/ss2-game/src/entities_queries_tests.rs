@@ -981,6 +981,40 @@ fn a_teleported_player_goes_to_the_marker_and_faces_its_way() {
     assert!(world.take_script_teleport().is_none());
 }
 
+/// T09-020f: a teleported puppet stands on the marker and faces the marker's way (the
+/// Transformer of `6_5_bossarena`, put on the marker of a chapter a restart boots).
+#[test]
+fn a_teleported_puppet_goes_to_the_marker_and_faces_its_way() {
+    let mut world = GameplayWorld::new();
+    let mut marker = static_model(1, [3.0, 4.0, 5.0]);
+    // A quarter turn to the left: forward is along -X.
+    let half = std::f32::consts::FRAC_PI_4;
+    marker.placement = Some(Transform::new(
+        [0.0, half.sin(), 0.0, half.cos()],
+        [3.0, 4.0, 5.0],
+    ));
+    let report = world.spawn_records(&[marker, puppet_at(2, [0.0, 0.0, 0.0], 100)]);
+    let (marker, puppet) = (
+        report.entities[0].1.unwrap(),
+        report.entities[1].1.unwrap(),
+    );
+    let done = world.boss_action(&[puppet], "macTeleport", &[MacroValue::Entity(marker)]);
+    assert!(matches!(done, Some(ActionOutcome::Done)));
+    let p = world.puppet(puppet).unwrap();
+    assert!((p.position - Vec3::new(3.0, 4.0, 5.0)).length() < 1e-4);
+    let (_, rotation, _) = p.model_transform.to_scale_rotation_translation();
+    let forward = rotation * Vec3::NEG_Z;
+    assert!((forward - Vec3::NEG_X).length() < 1e-4, "{forward}");
+    // `macSetPlacementEntity` moves it and leaves its heading.
+    world.boss_action(&[puppet], "macSetPlacementEntity", &[MacroValue::Entity(marker)]);
+    let (_, again, _) = world
+        .puppet(puppet)
+        .unwrap()
+        .model_transform
+        .to_scale_rotation_translation();
+    assert!((again * Vec3::NEG_Z - Vec3::NEG_X).length() < 1e-4);
+}
+
 #[test]
 fn the_picker_of_an_item_is_the_player_who_took_it() {
     let mut world = GameplayWorld::new();

@@ -100,6 +100,9 @@ pub struct MomentLog {
     booted: bool,
     /// The state a `SBAChangeState` asked for, applied at the next think point.
     desired_state: Option<u16>,
+    /// A desired state waited for a generic action: the think point that comes when the action
+    /// has finished applies it (T09-020f).
+    state_after_action: bool,
     /// The foe the last tick saw (what `FoeAssigned` compares against).
     known_foe: Option<Foe>,
     /// The brain had a foe at least once (`en_bFoeAssignedBefore`).
@@ -432,12 +435,21 @@ pub fn raise_events(puppet: &mut PuppetRuntime, env: &MomentEnv<'_>) {
         raise(puppet, Moment::BeginState, None, env);
         raise(puppet, Moment::Born, None, env);
     }
+    // T09-020f: a state asked for while a generic action runs is applied at the think point
+    // that comes as soon as the action has finished (the brain thinks again when its behaviour
+    // action ends), not a whole think period later: the Transformer of `6_5_bossarena`, hurt
+    // while he shoots, turns `Flying` before his script's waiting tactic, one second on, has
+    // walked him to the place under its first marker in the air.
+    if puppet.moments.desired_state.is_some() && puppet.actions.is_busy() {
+        puppet.moments.state_after_action = true;
+    }
     // The think point applies a desired state first, when moments can be handled.
     if let Some(next) = puppet.moments.desired_state
-        && puppet.ai.attack_cooldown <= env.dt
+        && (puppet.ai.attack_cooldown <= env.dt || puppet.moments.state_after_action)
         && !puppet.actions.is_busy()
     {
         puppet.moments.desired_state = None;
+        puppet.moments.state_after_action = false;
         if next != puppet.blackboard.state {
             raise(puppet, Moment::EndState, None, env);
             brain::enter_state(&mut puppet.blackboard, next, env.now);

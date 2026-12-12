@@ -5835,10 +5835,12 @@ impl GameplayWorld {
                     crowd.constrain(key, &me, from, target)
                 };
                 let ceiling = target.y.max(from.y) + crate::hull::RIDE;
+                // T09-020f: nor does a prop (the Transformer walks into the 16-ton weight that
+                // hangs from the crane of `6_5_bossarena`'s hangar and would stand there for good).
                 let mut landed = puppet.ground.resolve_with(
                     &ground_env,
                     &limits,
-                    Some(crate::ground::Walls {
+                    (!free).then_some(crate::ground::Walls {
                         hull: &hull,
                         statics,
                     }),

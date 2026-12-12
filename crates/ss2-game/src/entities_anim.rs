@@ -833,7 +833,8 @@ impl GameplayWorld {
     /// `AttackMelee(attack)`: the character swings its melee attack of that name, and the script
     /// goes on when the swing is over (the clip less the model's blend time). Its blows land at
     /// the clip's `Melee blast` events, like those of a swing the brain chose, on whatever is
-    /// within reach; a character without a foe hurts nothing (T09-198).
+    /// within reach; a character without a foe hurts nothing (T09-198). Its clip's macro events
+    /// are sent at their times, as those of any clip a script plays (T09-020f).
     fn scripted_swing(&mut self, id: EntityId, attack: &str) -> bool {
         let swing = self.puppets.get_mut(&id).and_then(|p| {
             let record = p.brain.as_ref()?.attacks.swing_named(attack)?.clone();
@@ -843,7 +844,22 @@ impl GameplayWorld {
         let Some((record, picked, lerp)) = swing else {
             return self.finish_wait_at_once(id, true);
         };
-        self.owe_clip_events(id, Vec::new());
+        // T09-020f: the clip's macro events are sent as those of a clip a script plays (the
+        // Transformer's `Melee` sends `WallHit`, which `6_5_bossarena`'s chapter 6 waits for).
+        let events = picked
+            .blasts
+            .iter()
+            .filter(|e| e.kind == crate::model_clips::BlastKind::Macro)
+            .map(|e| {
+                let places = e
+                    .places
+                    .iter()
+                    .map(|(n, p)| (n.clone(), p.position))
+                    .collect();
+                (e.seconds, e.id.clone(), places)
+            })
+            .collect();
+        self.owe_clip_events(id, events);
         self.anims.playing.remove(&id);
         let remaining = picked.seconds - lerp;
         for planned in crate::attack_run::planned_blows(&picked, &record, remaining.max(0.0)) {
