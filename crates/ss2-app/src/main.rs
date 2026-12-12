@@ -102,11 +102,13 @@ fn main() -> ExitCode {
             forget_data,
             debug_shots,
             combo_weapons,
+            chapter,
         } => launch(
             &options,
             forget_data,
             debug_shots,
             combo_weapons,
+            chapter,
             paths.as_ref(),
         ),
         cli::Mode::Smoke { frames } => {
@@ -118,6 +120,7 @@ fn main() -> ExitCode {
                 paths: None,
                 levels: play::Levels::new(None),
                 start_level: None,
+                start_chapter: None,
                 wizard: None,
                 data_store: None,
                 audio,
@@ -163,6 +166,7 @@ fn launch(
     forget_data: bool,
     debug_shots: bool,
     combo_weapons: bool,
+    chapter: Option<String>,
     paths: Option<&ss2_platform_api::PlatformPaths>,
 ) -> Result<(), String> {
     if options.connect.is_some() || options.listen {
@@ -223,6 +227,7 @@ fn launch(
         paths,
         levels: play::Levels::new(game),
         start_level: options.level.clone(),
+        start_chapter: chapter,
         wizard,
         data_store: store,
         audio,

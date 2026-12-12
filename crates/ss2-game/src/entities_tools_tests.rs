@@ -425,3 +425,55 @@ fn a_thrower_s_own_throw_descriptions_are_used() {
         crate::entities::ThrowDescription::DEFAULT
     );
 }
+
+/// T09-020g: a part that is armour of its own (an empty tool name, the Pyramid's doors) takes no
+/// hit; swung away by the face's clip, what is behind it does.
+#[test]
+fn armour_of_its_own_takes_nothing_until_the_clip_swings_it_away() {
+    let (mut world, id, _) = world();
+    let p = world.puppet_mut(id).unwrap();
+    p.solids = vec![
+        Primitive {
+            kind: 1,
+            centre: Vec3::new(0.0, 1.0, -1.0),
+            axes: [Vec3::X, Vec3::Y, Vec3::Z],
+            size: [2.0, 2.0, 0.2],
+            part: part_id("Door_Left"),
+        },
+        Primitive {
+            kind: 0,
+            centre: Vec3::new(0.0, 1.0, 0.0),
+            axes: [Vec3::X, Vec3::Y, Vec3::Z],
+            size: [1.0, 1.0, 1.0],
+            part: part_id("Crystal"),
+        },
+    ]
+    .into();
+    p.alignment = crate::entities::Alignment::Evil;
+    p.tools.loadout = Some(Arc::new(Loadout {
+        mounted: Vec::new(),
+        shields: vec![Shield {
+            tool: String::new(),
+            part: part_id("Door_Left"),
+        }],
+        throws: Vec::new(),
+    }));
+    let on_door = Vec3::new(0.0, 1.0, -1.0);
+    let health = world.puppet(id).unwrap().health;
+    assert_eq!(hit(&mut world, id, on_door, 25.0), health, "the shut door");
+    // The door swings four units to the side: the same point is the crystal's now.
+    world.puppet_mut(id).unwrap().moved_parts = vec![crate::model_clips::MovedPart {
+        part: part_id("Door_Left"),
+        moved: ss2_core::math::Mat4::from_translation(Vec3::new(4.0, 0.0, 0.0)),
+    }];
+    assert!(
+        hit(&mut world, id, Vec3::new(0.0, 1.0, -0.45), 25.0) < health,
+        "the crystal"
+    );
+    let after = world.puppet(id).unwrap().health;
+    assert_eq!(
+        hit(&mut world, id, Vec3::new(4.0, 1.0, -1.0), 25.0),
+        after,
+        "the open door"
+    );
+}

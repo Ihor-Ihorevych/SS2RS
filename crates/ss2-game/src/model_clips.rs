@@ -25,6 +25,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use ss2_core::math::Mat4;
 use ss2_format_ans::AnimSet;
 use ss2_format_ep::EntityParams;
 use ss2_format_mat::{AnimationScheme, MovingAnimationScheme, SchemeRef};
@@ -209,6 +210,82 @@ pub struct ModelClips {
     moving: Vec<MovingAnimationScheme>,
     /// Every attachment of the model at its rest pose, in model space, by name.
     rest: Vec<(String, Placement)>,
+    /// T09-020g: for each clip of an upper-body override of the moving scheme, the mechanism
+    /// parts (as [`crate::hull::part_id`] of the bone of the same name) that the clip moves from
+    /// where they rest by its last frame, with how it moves them: the Pyramid's doors and
+    /// crystal in `Door_Opened`.
+    opened: Vec<(String, Vec<MovedPart>)>,
+}
+
+/// T09-020g: a mechanism part an upper-body override clip moves ([`ModelClips::moved_parts`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MovedPart {
+    /// The part, as [`crate::hull::part_id`] of its bone's name.
+    pub part: u64,
+    /// Model space at rest to model space at the clip's last frame, for the part's hulls.
+    pub moved: Mat4,
+}
+
+/// How far, in model units, a bone has to move by a clip's end for its part to count as moved.
+const MOVED_DISTANCE: f32 = 1.0;
+
+/// For each upper-body override clip of `moving`, the parts with hulls (`hulled`) whose bone the
+/// clip has moved more than [`MOVED_DISTANCE`] from its rest by its last frame, and how
+/// ([`ModelClips::moved_parts`]).
+fn moved_parts(
+    rig: &AttachmentRig,
+    moving: &[MovingAnimationScheme],
+    sets: &[&AnimSet],
+    hulled: &[u64],
+) -> Vec<(String, Vec<MovedPart>)> {
+    // Only the bones that name a part with hulls: what a shot meets.
+    let bones: Vec<String> = rig
+        .bone_names()
+        .into_iter()
+        .filter(|b| hulled.contains(&crate::hull::part_id(b)))
+        .collect();
+    if bones.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<(String, Vec<MovedPart>)> = Vec::new();
+    for body in moving.iter().flat_map(|m| &m.bodies) {
+        if out
+            .iter()
+            .any(|(c, _)| c.eq_ignore_ascii_case(&body.animation))
+        {
+            continue;
+        }
+        let Some(animation) = sets
+            .iter()
+            .flat_map(|s| &s.animations)
+            .find(|a| a.name.eq_ignore_ascii_case(&body.animation))
+        else {
+            continue;
+        };
+        let last = animation.frame_count().saturating_sub(1) as f32;
+        let parts: Vec<MovedPart> = bones
+            .iter()
+            .filter_map(|bone| {
+                let rest = rig.place_at_rest(bone)?;
+                let end = rig.place_at(bone, animation, last)?;
+                if rest.position.distance(end.position) <= MOVED_DISTANCE {
+                    return None;
+                }
+                let turn = end.rotation * rest.rotation.inverse();
+                Some(MovedPart {
+                    part: crate::hull::part_id(bone),
+                    moved: Mat4::from_rotation_translation(
+                        turn,
+                        end.position - turn * rest.position,
+                    ),
+                })
+            })
+            .collect();
+        if !parts.is_empty() {
+            out.push((body.animation.clone(), parts));
+        }
+    }
+    out
 }
 
 /// External animation sets already read, by path: each one's clip names and lengths.
@@ -364,12 +441,39 @@ impl ModelClips {
                 Vec::new()
             }
         };
+        let sets: Vec<&AnimSet> = model
+            .anim_sets
+            .iter()
+            .filter_map(|source| match source {
+                AnimSetSource::Embedded(set) => Some(set),
+                AnimSetSource::External(p) => cache.0.get(p).and_then(|s| s.as_deref()),
+                _ => None,
+            })
+            .collect();
+        let read = |file: &str| vfs.read(&VfsPath::new(file).ok()?).ok();
+        let hulled: Vec<u64> = crate::hull::primitives_from_model(&bytes, &read)
+            .iter()
+            .map(|p| p.part)
+            .filter(|&p| p != 0)
+            .collect();
+        let opened = moved_parts(&rig, &moving, &sets, &hulled);
         Ok(Self {
             clips,
             schemes,
             moving,
             rest,
+            opened,
         })
+    }
+
+    /// The mechanism parts the upper-body override clip `clip` moves, and how (T09-020g: the
+    /// Pyramid's doors open on its crystal); empty for any other clip.
+    #[must_use]
+    pub fn moved_parts(&self, clip: &str) -> &[MovedPart] {
+        self.opened
+            .iter()
+            .find(|(c, _)| c.eq_ignore_ascii_case(clip))
+            .map_or(&[], |(_, parts)| parts.as_slice())
     }
 
     /// The length of the clip called `name` (exact, else ignoring ASCII case) and the clip's own
@@ -408,6 +512,7 @@ impl ModelClips {
             schemes: Vec::new(),
             moving: Vec::new(),
             rest: Vec::new(),
+            opened: Vec::new(),
         }
     }
 
@@ -419,6 +524,7 @@ impl ModelClips {
             schemes: Vec::new(),
             moving: Vec::new(),
             rest: Vec::new(),
+            opened: Vec::new(),
         }
     }
 
@@ -741,6 +847,7 @@ mod tests {
             schemes,
             moving: Vec::new(),
             rest: Vec::new(),
+            opened: Vec::new(),
         }
     }
 

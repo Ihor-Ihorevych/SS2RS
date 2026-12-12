@@ -115,7 +115,7 @@ use ss2_world::scene::{AnimationPlayer, PlayMode, SkeletalAnimation, SkinnedMode
 use crate::level_session::{
     alpha_cutoff, create_part_mesh, create_skinned_part_mesh, pass_looks, shade_look,
 };
-use crate::script_anim::{ScriptAnims, base_pose, mix_pose};
+use crate::script_anim::{ScriptAnims, base_pose, lay_over, mix_pose};
 
 /// Position of `SPuppetBodyParams` among `SPuppetParams`'s own 18 declared members (module docs;
 /// `ep-schema.md`'s `SPuppetParams.2`).
@@ -931,6 +931,17 @@ pub(crate) fn pose(
                 slot.blended = model.skinned.skeleton.model_transforms(&pose).ok();
             }
         }
+        // T09-020g: the upper-body override that moved parts out of the way (the Pyramid's open
+        // doors) shows over the rest, held at its end, so what a shot meets is what is seen.
+        if slot.living_intent.is_some()
+            && slot.blended.is_none()
+            && let Some(palette) = world
+                .puppet(id)
+                .and_then(|p| p.opening_clip.as_deref())
+                .and_then(|clip| opened_palette(&model.skinned, &slot.player, clip, time))
+        {
+            slot.blended = Some(palette);
+        }
         let own;
         let palette: &[Mat4] = match &slot.blended {
             Some(p) => p,
@@ -1118,6 +1129,24 @@ fn movement_clip(skinned: &SkinnedModelData, puppet: &PuppetRuntime) -> Option<(
         .iter()
         .position(|a| a.name.eq_ignore_ascii_case(&playing.clip))?;
     Some((u32::try_from(index).ok()?, playing.time()))
+}
+
+/// T09-020g: `player`'s palette with clip `clip` of `skinned` laid over it at its last frame;
+/// `None` when the model has no such clip.
+fn opened_palette(
+    skinned: &SkinnedModelData,
+    player: &AnimationPlayer,
+    clip: &str,
+    time: f32,
+) -> Option<Vec<Mat4>> {
+    let anim = skinned
+        .animations
+        .iter()
+        .position(|a| a.name.eq_ignore_ascii_case(clip))?;
+    let end = skinned.animations[anim].duration;
+    let mut pose = base_pose(skinned, player, time);
+    lay_over(&mut pose, skinned, anim, end, false, 1.0);
+    skinned.skeleton.model_transforms(&pose).ok()
 }
 
 /// The `.cb` animation a puppet plays now, when its intent is [`AnimIntent::Scripted`].

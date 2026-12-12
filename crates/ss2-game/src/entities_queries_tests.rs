@@ -1226,3 +1226,89 @@ fn a_character_s_play_sound_is_a_voice_where_it_stands() {
 fn sound_of(name: &str) -> MacroValue {
     MacroValue::Str(format!("Content/Sounds/{name}.wav"))
 }
+
+// ---- T09-020g: the Pyramid's script calls ----------------------------------------------------
+
+#[test]
+fn set_emotion_state_names_the_face_and_anything_else_is_normal() {
+    let mut world = GameplayWorld::default();
+    let id = spawn(&mut world, &[puppet_at(1, [0.0, 0.0, 0.0], 100)])[0];
+    let emotion = |w: &GameplayWorld| w.puppet(id).expect("puppet").actions.status.emotion;
+    for (name, want) in [
+        ("Frightened", 0),
+        ("Brave", 2),
+        ("Enrage", 3),
+        ("Charge", 4),
+        ("Normal", 1),
+        ("Frightened", 0),
+        ("Sleepy", 1),
+    ] {
+        world.action_for_test(e(id), "macSetEmotionState", &[MacroValue::Str(name.into())]);
+        assert_eq!(emotion(&world), want, "{name}");
+    }
+}
+
+#[test]
+fn integer_division_and_remainder_are_c_s_and_a_zero_divisor_gives_zero() {
+    let mut world = GameplayWorld::default();
+    let int = |v: Option<MacroValue>| match v {
+        Some(MacroValue::Int(i)) => i,
+        other => panic!("{other:?}"),
+    };
+    let mut op = |name: &str, a: i64, b: i64| {
+        int(call(
+            &mut world,
+            MacroValue::Null,
+            name,
+            &[MacroValue::Int(a), MacroValue::Int(b)],
+        ))
+    };
+    assert_eq!(op("macModI", 7, 3), 1);
+    assert_eq!(op("macModI", -7, 3), -1);
+    assert_eq!(op("macDivI", -7, 2), -3);
+    assert_eq!(op("macModI", 5, 0), 0);
+}
+
+#[test]
+fn a_placement_is_built_taken_apart_and_put_on_a_puppet() {
+    let mut world = GameplayWorld::default();
+    let id = spawn(&mut world, &[puppet_at(1, [1.0, 2.0, 3.0], 100)])[0];
+    let at = call(&mut world, e(id), "GetAbsPlacement", &[]).expect("a placement");
+    let v = call(&mut world, MacroValue::Null, "macGetV", &[at]).expect("a vector");
+    assert_eq!(v, MacroValue::Position([1.0, 2.0, 3.0]));
+    let offset = call(
+        &mut world,
+        MacroValue::Null,
+        "macV3f",
+        &[
+            MacroValue::Float(10.0),
+            MacroValue::Int(0),
+            MacroValue::Float(375.0),
+        ],
+    )
+    .expect("a vector");
+    assert_eq!(offset, MacroValue::Position([10.0, 0.0, 375.0]));
+    // A half turn of heading.
+    let q = call(
+        &mut world,
+        MacroValue::Null,
+        "macQ",
+        &[MacroValue::Int(180), MacroValue::Int(0), MacroValue::Int(0)],
+    )
+    .expect("a rotation");
+    let qv = call(
+        &mut world,
+        MacroValue::Null,
+        "macQV",
+        &[q, MacroValue::Position([5.0, 0.0, 7.0])],
+    )
+    .expect("a placement");
+    let MacroValue::Placement { rotation, position } = qv.clone() else {
+        panic!("{qv:?}");
+    };
+    assert_eq!(position, [5.0, 0.0, 7.0]);
+    assert!((rotation[1].abs() - 1.0).abs() < 1e-5, "{rotation:?}");
+    world.action_for_test(e(id), "macSetPlacement", &[qv]);
+    let puppet = world.puppet(id).expect("puppet");
+    assert_eq!(puppet.position, Vec3::new(5.0, 0.0, 7.0));
+}
