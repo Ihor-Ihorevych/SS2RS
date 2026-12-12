@@ -894,6 +894,15 @@ fn dragon_is_fought_and_won() {
     });
     assert!(loaded, "the turret did not take the arrows");
     assert_eq!(d.session().gameplay().custom_data(me), 0);
+    // T09-266: the Dragon makes its passes at the turret's rider and its breath hurts him (the
+    // seat lets its rider be hurt). A pass that began a few metres from him used to hang over
+    // his head, never breathing (`air_pass`'s own test; here the pass starts elsewhere).
+    let whole = d.session().health() + d.session().armor();
+    assert!(
+        d.run_until(40.0, |d| d.session().health() + d.session().armor() < whole),
+        "the rider was never hurt"
+    );
+    d.refill_to_the_most();
 
     // Shoot at it when it is near, until two arrows have hit.
     hurt_to(&mut d, 9_000.0);
