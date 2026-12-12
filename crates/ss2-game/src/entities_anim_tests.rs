@@ -595,7 +595,14 @@ fn a_scripted_melee_swing_holds_the_script_for_the_swings_clip() {
             weight: 1,
             clip: "Smash".into(),
             seconds: Some(1.2),
-            blasts: Vec::new(),
+            // T09-020f: the clip's macro event is sent (the Transformer's `WallHit`).
+            blasts: vec![crate::model_clips::BlastEvent {
+                kind: crate::model_clips::BlastKind::Macro,
+                id: "WallHit".into(),
+                seconds: 0.5,
+                period: 0.0,
+                places: Vec::new(),
+            }],
         }],
     )]);
     let p = world.puppet_mut(ids[0]).unwrap();
@@ -618,8 +625,16 @@ fn a_scripted_melee_swing_holds_the_script_for_the_swings_clip() {
             done("Done"),
         ],
     );
+    ticks(&mut world, 25);
+    assert_eq!(count(&world, "WallHit"), 0);
+    ticks(&mut world, 10);
+    assert_eq!(
+        count(&world, "WallHit"),
+        1,
+        "the clip's macro event at 0.5 s"
+    );
     // 1.2 s less the 0.2 s blend: 60 ticks.
-    ticks(&mut world, 55);
+    ticks(&mut world, 20);
     assert_eq!(count(&world, "Done"), 0);
     assert_eq!(world.macro_animations(ids[0])[0].clip, "Smash");
     ticks(&mut world, 10);

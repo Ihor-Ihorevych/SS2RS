@@ -940,3 +940,175 @@ fn dragon_is_fought_and_won() {
         playing.name
     );
 }
+
+/// The index of the boss's behaviour state `name`.
+fn state_named(d: &Driver, id: EntityId, name: &str) -> u16 {
+    let p = d.session().gameplay().puppet(id).expect("the boss");
+    let def = &p.brain.as_ref().expect("a brain").def;
+    def.state_index(name)
+        .and_then(|i| u16::try_from(i).ok())
+        .unwrap_or_else(|| panic!("no state {name}"))
+}
+
+/// The player's helicopter of `6_5_bossarena` (the newest one, a death makes another).
+fn helicopter(d: &Driver) -> Option<EntityId> {
+    d.session()
+        .gameplay()
+        .alive_puppets()
+        .filter(|p| {
+            p.params_path
+                .as_deref()
+                .is_some_and(|p| p.contains("PlayerHelicopter"))
+        })
+        .map(|p| p.entity)
+        .max_by_key(|e| e.to_u64())
+}
+
+/// Fire the ride's primary (the helicopter's rockets) at the boss for `seconds`, keeping the
+/// rockets coming; whether the boss lost health.
+fn rocket_the_boss(d: &mut Driver, heli: EntityId, seconds: f32) -> bool {
+    let (id, _, before, _) = boss(d).expect("a boss");
+    let end = d.time() + seconds;
+    while d.time() < end && boss(d).is_some_and(|b| b.3 && b.2 >= before) {
+        let aim = d
+            .session()
+            .gameplay()
+            .puppet(id)
+            .expect("the boss")
+            .aim_point();
+        d.playing_mut().session.look_at(aim);
+        if let Some(ride) = d.playing_mut().session.gameplay_mut().puppet_mut(heli) {
+            ride.script.ammo[0] = Some(6);
+        }
+        // One press a shot: the fire key starts the rockets' series.
+        d.set_firing(!d.firing);
+        if !d.frame() {
+            break;
+        }
+    }
+    d.set_firing(false);
+    boss(d).is_some_and(|b| b.2 < before) || boss(d).is_none_or(|b| !b.3)
+}
+
+/// T09-020f: the Transformer (`6_5_bossarena`). Invulnerable, he walks his tactic markers through
+/// the town (eight chapters), smashing the walls in his way (`WallHit` of his `Melee` clip) and
+/// turning `Outside` at chapter 6 (his blasts kill a player who stands in his way: the chapter
+/// then boots again and teleports him to its marker, so the walk goes on). At
+/// chapter 8 the player's helicopter is spawned; at chapter 9 he stands `Static` and can be hurt,
+/// and under 80 % (or after 30 s) he turns `Flying`, takes off on his waiting tactic and fights
+/// from the air. Six seconds after his death the next level loads. The drive sits the player in
+/// the helicopter, keeps it alive and its rockets coming, and sets the boss's health between the
+/// parts (100,000 points is twenty rockets of 5,000).
+#[test]
+fn transformer_is_fought_and_won() {
+    let Some(mut d) = Driver::start("6_5_bossarena") else {
+        return;
+    };
+    d.refill_to_the_most();
+    assert!(
+        d.run_until(5.0, |d| boss(d).is_some()),
+        "no boss registered"
+    );
+    let (id, _, health, _) = boss(&d).expect("a boss");
+    assert_eq!(health, 100_000.0, "the parameter file's health");
+    assert_eq!(
+        d.session().gameplay().boss_bar().expect("a health bar").1,
+        1.0
+    );
+    assert!(
+        d.session()
+            .gameplay()
+            .puppet(id)
+            .expect("the boss")
+            .invulnerable
+    );
+
+    // The walk through the town: his tactics lead him from chapter to chapter.
+    d.expect("WallHit@LeggedCharacter001", 120.0);
+    let outside = state_named(&d, id, "Outside");
+    for chapter in ["Chapter006", "Chapter007", "Chapter008"] {
+        d.expect(&format!("Started@{chapter}"), 120.0);
+        report(&d, chapter);
+    }
+    assert_eq!(boss_state(&d, id).0, outside, "Outside from chapter 6 on");
+
+    // The helicopter: the player sits in it, and the boss stands Static and can be hurt.
+    assert!(
+        d.run_until(10.0, |d| helicopter(d).is_some()),
+        "no helicopter spawned"
+    );
+    let heli = helicopter(&d).expect("a helicopter");
+    assert!(d.playing_mut().session.enter_ride(heli, 0), "not seated");
+    assert_eq!(
+        d.session().gameplay().ride_ammo(heli, 0),
+        Some(6),
+        "macSetPrimaryAmmo(6)"
+    );
+    d.expect("Started@Chapter009", 120.0);
+    let static_state = state_named(&d, id, "Static");
+    assert!(
+        d.run_until(5.0, |d| boss_state(d, id).0 == static_state),
+        "never Static"
+    );
+    assert!(
+        !d.session()
+            .gameplay()
+            .puppet(id)
+            .expect("the boss")
+            .invulnerable
+    );
+    report(&d, "static");
+    d.playing_mut()
+        .session
+        .gameplay_mut()
+        .puppet_mut(heli)
+        .expect("the helicopter")
+        .health = 1.0e9;
+    assert!(rocket_the_boss(&mut d, heli, 20.0), "the rockets missed");
+    report(&d, "rocketed");
+
+    // Under 80 % he takes off.
+    hurt_to(&mut d, 79_000.0);
+    let flying = state_named(&d, id, "Flying");
+    assert!(
+        d.run_until(15.0, |d| boss_state(d, id).0 == flying),
+        "never Flying"
+    );
+    let flies = d.run_until(20.0, |d| {
+        boss(d).is_some_and(|b| b.1.y > 30.0)
+            && d.session()
+                .gameplay()
+                .puppet(id)
+                .expect("the boss")
+                .abilities()
+                & ss2_game::motion::MA_FLY
+                != 0
+    });
+    report(&d, "flying");
+    assert!(flies, "he never took off");
+
+    // The end: the last of him is rocketed away, and the next level loads.
+    hurt_to(&mut d, 1_000.0);
+    assert!(
+        rocket_the_boss(&mut d, heli, 30.0),
+        "the rockets missed him in the air"
+    );
+    assert!(
+        d.run_until(10.0, |d| !boss(d).is_some_and(|b| b.3)),
+        "the boss did not die"
+    );
+    report(&d, "killed");
+    assert!(
+        d.run_until(15.0, |d| d.playing().is_none()),
+        "the level never changed"
+    );
+    d.until_loaded();
+    let playing = d.playing().expect("playing");
+    println!("next: {} ({})", playing.level_id, playing.name);
+    assert!(
+        playing.level_id.to_ascii_lowercase().contains("7_1"),
+        "not 7_1 but {} ({})",
+        playing.level_id,
+        playing.name
+    );
+}
