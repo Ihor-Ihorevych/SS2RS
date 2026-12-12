@@ -51,6 +51,9 @@ fn kwongo_is_fought_and_won() {
     let Some(mut d) = Driver::start("1_8_bossarena") else {
         return;
     };
+    // The player stands still where the arena begins: the boss's rock would kill one with 100
+    // of health and armour, and the death would start the fight again (T09-209).
+    d.refill_to_the_most();
     assert!(
         d.run_until(5.0, |d| boss(d).is_some()),
         "no boss registered"
@@ -79,6 +82,7 @@ fn kwongo_is_fought_and_won() {
     report(&d, "rock thrown and catapult hit");
     assert!(rock, "the boss never shot");
     assert!(hit, "no catapult ever hurt the boss");
+    assert_eq!(d.session().deaths(), 0, "the fight was started again");
 
     // The three parts: under each threshold the boss walks on to the next stand. Four manned
     // catapults would kill it in about a minute, so from here the drive sets the pace.
@@ -168,6 +172,8 @@ fn the_catapult_crews_are_attacked_and_replaced() {
     let Some(mut d) = Driver::start("1_8_bossarena") else {
         return;
     };
+    // A death would make the crews anew with the rest of the chapter (T09-209), not replace one.
+    d.refill_to_the_most();
     assert!(d.run_until(5.0, |d| boss(d).is_some()), "no boss");
     set_invulnerable(&mut d, true);
     let boss = boss(&d).expect("a boss").0;
@@ -201,6 +207,7 @@ fn the_catapult_crews_are_attacked_and_replaced() {
     }
     assert!(!hunters.is_empty(), "nobody went for the crews");
     assert!(crews.len() > 4, "no crew died and was replaced: {crews:?}");
+    assert_eq!(d.session().deaths(), 0, "the chapter was started again");
 }
 
 /// The breakable static models of the entity name, with the middle of their box.
