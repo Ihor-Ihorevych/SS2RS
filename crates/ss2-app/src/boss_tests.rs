@@ -788,3 +788,155 @@ fn kleerofski_is_fought_and_won() {
         playing.name
     );
 }
+
+/// The crossbow turret of `5_7_bossarena` and the arrows lying about for it.
+fn crossbow(d: &Driver) -> (EntityId, Vec3, Vec<Vec3>) {
+    let g = d.session().gameplay();
+    let turret = g
+        .alive_puppets()
+        .find(|p| {
+            p.params_path
+                .as_deref()
+                .is_some_and(|s| s.ends_with("Turret_CrossBow.ep"))
+        })
+        .map(|p| (p.entity, p.position))
+        .expect("the crossbow turret");
+    let arrows = g
+        .alive_items()
+        .filter(|i| {
+            i.model_path
+                .as_deref()
+                .is_some_and(|m| m.ends_with("CrossBow_Item.mdl"))
+        })
+        .map(|i| i.position)
+        .collect();
+    (turret.0, turret.1, arrows)
+}
+
+/// T09-020e: the Dragon fight (`5_7_bossarena`). The Dragon flies at the player and breathes
+/// fire; the arrows the player picks up are counted by the arena's scripts and become the
+/// crossbow turret's shots when he sits in it, and they come back; an arrow takes 5000 of the
+/// boss's 50,000; the arrow on the crossbow is put away when it is shot and the next is drawn.
+/// The drive picks up all eight arrows and sets the boss's health so that two hits kill it; when
+/// it dies the next level loads.
+#[test]
+fn dragon_is_fought_and_won() {
+    let Some(mut d) = Driver::start("5_7_bossarena") else {
+        return;
+    };
+    d.refill_to_the_most();
+    assert!(
+        d.run_until(5.0, |d| boss(d).is_some()),
+        "no boss registered"
+    );
+    let (id, _, health, _) = boss(&d).expect("a boss");
+    assert_eq!(health, 50_000.0, "the parameter file's health");
+    assert_eq!(
+        d.session().gameplay().boss_bar().expect("a health bar").1,
+        1.0
+    );
+    // The turret and the arrows come from their spawners.
+    d.wait(1.0);
+    let (turret, at, arrows) = crossbow(&d);
+    assert_eq!(arrows.len(), 8, "eight arrows lie about");
+    let start = d.session().feet();
+    let me = ss2_game::entities::player_entity_id(0);
+    for (n, arrow) in arrows.iter().enumerate() {
+        d.teleport(*arrow);
+        let picked = d.run_until(2.0, |d| {
+            d.session().gameplay().custom_data(me) == n as i64 + 1
+        });
+        assert!(picked, "arrow {n} was not counted");
+    }
+
+    // Away from where they lay: the Dragon flies about and breathes fire, and the arrows come
+    // back (each spawner respawns by group, and its group is one arrow).
+    d.teleport(start);
+    let breathed = std::cell::Cell::new(false);
+    let back = d.run_until(60.0, |d| {
+        breathed.set(
+            breathed.get()
+                || d.session()
+                    .gameplay()
+                    .puppet(id)
+                    .and_then(|p| p.actions.animation())
+                    == Some("FireBreath"),
+        );
+        breathed.get() && crossbow(d).2.len() == 8
+    });
+    report(&d, "arrows back");
+    assert!(breathed.get(), "it never breathed fire");
+    assert!(back, "the arrows did not come back");
+
+    // Into the turret: the arrows are its shots, and one is drawn on the crossbow.
+    d.teleport(at + Vec3::new(2.0, 0.0, 0.0));
+    d.wait(0.2);
+    assert!(d.playing_mut().session.enter_ride(turret, 0), "no seat");
+    let loaded = d.run_until(2.0, |d| {
+        let g = d.session().gameplay();
+        g.ride_ammo(turret, 0) == Some(8) && !g.held_tools(turret).is_empty()
+    });
+    assert!(loaded, "the turret did not take the arrows");
+    assert_eq!(d.session().gameplay().custom_data(me), 0);
+
+    // Shoot at it when it is near, until two arrows have hit.
+    hurt_to(&mut d, 9_000.0);
+    let (mut first_hit, mut stored, mut redrawn) = (None, false, false);
+    let end = d.time() + 120.0;
+    while d.time() < end && boss(&d).is_some_and(|b| b.3) && d.playing().is_some() {
+        let g = d.session().gameplay();
+        let (boss_at, aim, now) = {
+            let p = g.puppet(id).expect("the boss");
+            (p.position, p.aim_point(), p.health)
+        };
+        if first_hit.is_none() && now < 9_000.0 {
+            first_hit = Some(now);
+        }
+        let held = !g.held_tools(turret).is_empty();
+        redrawn |= stored && held;
+        stored |= !held;
+        let near = boss_at.distance(d.session().feet()) < 80.0;
+        let left = g.ride_ammo(turret, 0).unwrap_or(0);
+        if left == 0 {
+            break;
+        }
+        d.playing_mut().session.look_at(aim);
+        d.set_firing(near);
+        d.frame();
+    }
+    d.set_firing(false);
+    report(&d, "arrows shot");
+    assert!(
+        d.seen("ArrowFired@?"),
+        "the crossbow's clip sent no ArrowFired"
+    );
+    assert!(
+        stored && redrawn,
+        "the arrow on the crossbow was not put away and drawn again"
+    );
+    assert_eq!(first_hit, Some(4_000.0), "an arrow takes 5000");
+    assert!(d.seen("Damaged@LeggedCharacter001"));
+    assert!(!boss(&d).is_some_and(|b| b.3), "the boss did not die");
+    assert!(d.session().gameplay().boss_bar().is_none());
+    assert!(
+        d.run_until(15.0, |d| d.playing().is_none()),
+        "the level never changed"
+    );
+    d.until_loaded();
+    let playing = d.playing().expect("playing");
+    let exits: Vec<_> = playing
+        .session
+        .gameplay()
+        .player_starts()
+        .iter()
+        .filter_map(|s| s.next_level.clone())
+        .collect();
+    println!("loaded {} with exits {exits:?}", playing.name);
+    assert!(
+        exits
+            .iter()
+            .any(|n| n.to_ascii_lowercase().contains("6_2_")),
+        "not 6_1 but {} with exits {exits:?}",
+        playing.name
+    );
+}

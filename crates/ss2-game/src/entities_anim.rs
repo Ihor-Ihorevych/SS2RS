@@ -708,11 +708,25 @@ impl GameplayWorld {
             None,
             0.0,
         );
-        if let Some(started) = self.anims.playing.get_mut(&id).and_then(|l| l.last_mut())
-            && speed.is_finite()
-            && speed > 0.0
-        {
+        let speed = if speed.is_finite() && speed > 0.0 {
+            speed
+        } else {
+            1.0
+        };
+        if let Some(started) = self.anims.playing.get_mut(&id).and_then(|l| l.last_mut()) {
             started.speed = speed;
+        }
+        // T09-020e: the clip's script events (`CSamMacroEvent`), once a play: the crossbow
+        // turret's `Fire` clip sends `ArrowFired`, on which `5_7_bossarena` puts the shot arrow
+        // away and draws the next. **Stand-in**: a looping clip sends them in its first round only.
+        let events = self
+            .puppets
+            .get(&id)
+            .and_then(|p| p.params_path.as_deref())
+            .and_then(|p| self.anims.puppet_clips.get(p))
+            .map_or_else(Vec::new, |(clips, _)| clip_moments(clips, clip, 0.0, speed));
+        if !events.is_empty() {
+            self.owe_clip_events(id, events);
         }
     }
 
@@ -786,23 +800,9 @@ impl GameplayWorld {
             },
             None => (clip.to_string(), Length::Unresolved),
         };
-        let events = known
-            .as_ref()
-            .and_then(|(clips, _)| clips.clip_info(clip))
-            .map_or_else(Vec::new, |(c, _)| {
-                c.blasts
-                    .iter()
-                    .filter(|e| e.kind == crate::model_clips::BlastKind::Macro)
-                    .map(|e| {
-                        let places = e
-                            .places
-                            .iter()
-                            .map(|(n, p)| (n.clone(), p.position))
-                            .collect();
-                        ((e.seconds - offset).max(0.0), e.id.clone(), places)
-                    })
-                    .collect()
-            });
+        let events = known.as_ref().map_or_else(Vec::new, |(clips, _)| {
+            clip_moments(clips, clip, offset, 1.0)
+        });
         self.owe_clip_events(id, events);
         // The macro layer holds one clip: the layer is cleared first.
         self.anims.playing.remove(&id);
@@ -1207,6 +1207,31 @@ impl GameplayWorld {
     pub fn macro_tick_seconds(tick: u64) -> f32 {
         tick as f32 / TRIGGER_TICK_HZ as f32
     }
+}
+
+/// The script events (`CSamMacroEvent`) of `clip` among `clips`, each when it comes in a play
+/// from `offset` seconds in at `speed` times its own pace, with where the model's attachments are
+/// then (model space).
+fn clip_moments(
+    clips: &crate::model_clips::ModelClips,
+    clip: &str,
+    offset: f32,
+    speed: f32,
+) -> Vec<super::boss::ClipMoment> {
+    clips.clip_info(clip).map_or_else(Vec::new, |(c, _)| {
+        c.blasts
+            .iter()
+            .filter(|e| e.kind == crate::model_clips::BlastKind::Macro)
+            .map(|e| {
+                let places = e
+                    .places
+                    .iter()
+                    .map(|(n, p)| (n.clone(), p.position))
+                    .collect();
+                ((e.seconds - offset).max(0.0) / speed, e.id.clone(), places)
+            })
+            .collect()
+    })
 }
 
 #[cfg(test)]

@@ -24,7 +24,8 @@
 //!
 //! **Stand-ins**: a tool that takes a limb another tool holds pushes that one out at once (the
 //! original stores it with its store animation first); the store and pick animations are not
-//! played (no tool of `1_1` or `1_2` is stored or picked); a draw without its animation still
+//! played (no tool of `1_1` or `1_2` is stored or picked; a script's `macStoreTool`, the crossbow
+//! turret of `5_7_bossarena`, whose arrow has no store animation, puts the tool away at once); a draw without its animation still
 //! sends `ToolDrawn` (the original sends none, a script waiting for it would wait for ever).
 
 use std::sync::Arc;
