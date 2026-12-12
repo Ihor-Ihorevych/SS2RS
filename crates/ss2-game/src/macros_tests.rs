@@ -713,13 +713,71 @@ fn event_all_on_a_group_waits_for_every_member() {
 /// T09-020b: what `2_6_bossarena`'s recharge needs. A function run on another object reads the
 /// caller's variables as they are at the call, its repeating handler ends with it, and a wait
 /// of no length still yields.
+fn assign(name: &str, value: ObjExpr) -> MacroStatement {
+    MacroStatement::Assign {
+        var: name.into(),
+        value,
+    }
+}
+
+fn global_var(name: &str) -> MacroStatement {
+    MacroStatement::VarHint {
+        name: name.into(),
+        ty: "INDEX".into(),
+        global: true,
+    }
+}
+
+fn if_eq(name: &str, value: i64, then: MacroStatement) -> MacroStatement {
+    MacroStatement::If {
+        clauses: vec![(
+            BoolExpr::Compare {
+                op: CompareOp::Eq,
+                left: var(name),
+                right: ObjExpr::Int(value),
+            },
+            block(vec![then]),
+        )],
+        otherwise: None,
+    }
+}
+
+/// `for (i=0; i<n; i=i+1) {body}`.
+fn count_loop(n: i64, body: Vec<MacroStatement>) -> MacroStatement {
+    MacroStatement::For {
+        init: ObjExpr::Assign {
+            var: "i".into(),
+            value: Box::new(ObjExpr::Int(0)),
+        },
+        condition: BoolExpr::Compare {
+            op: CompareOp::Lt,
+            left: var("i"),
+            right: ObjExpr::Int(n),
+        },
+        step: ObjExpr::Assign {
+            var: "i".into(),
+            value: Box::new(ObjExpr::Arith {
+                op: ArithOp::Add,
+                left: Box::new(var("i")),
+                right: Box::new(ObjExpr::Int(1)),
+            }),
+        },
+        body: block(body),
+    }
+}
+
+fn event_names(log: &Log) -> Vec<&str> {
+    log.lines
+        .iter()
+        .map(|l| l.split(' ').nth(1).unwrap())
+        .collect()
+}
+
+/// T09-265: `Run Flower.Control` is one more thread of the caller's instance with `This` = the
+/// flower. It shares the instance's variables (a `global var`) both ways, not the caller
+/// thread's own, and the handlers of the run end with it.
 #[test]
-fn a_run_on_another_object_sees_the_caller_and_its_handlers_end_with_it() {
-    let run = |function: &str| MacroStatement::Run {
-        object: var("Flower"),
-        function: function.into(),
-        is_async: false,
-    };
+fn a_run_on_another_object_shares_the_instance_variables_and_its_handlers_end_with_it() {
     let function = |name: &str, body, handlers| MacroFunction {
         name: name.into(),
         class: String::new(),
@@ -731,22 +789,30 @@ fn a_run_on_another_object_sees_the_caller_and_its_handlers_end_with_it() {
             function(
                 "Main",
                 vec![
-                    // Makes the flower's instance before the variable is there.
-                    run("Boot"),
-                    MacroStatement::Assign {
-                        var: "Chosen".into(),
-                        value: ObjExpr::Int(7),
+                    global_var("Chosen"),
+                    assign("Chosen", ObjExpr::Int(7)),
+                    assign("Mine", ObjExpr::Int(3)),
+                    MacroStatement::Run {
+                        object: var("Flower"),
+                        function: "Control".into(),
+                        is_async: false,
                     },
-                    run("Control"),
+                    if_eq("Chosen", 8, send("SawItsAssignment")),
                     send("Over"),
                     MacroStatement::Wait(BoolExpr::False),
                 ],
                 vec![],
             ),
-            function("Boot", vec![], vec![]),
             function(
                 "Control",
-                vec![wait_secs(0.0), wait_secs(0.2)],
+                vec![
+                    if_eq("Chosen", 7, send("SeesTheGlobal")),
+                    if_eq("Mine", 3, send("SeesTheCallersOwn")),
+                    assign("Chosen", ObjExpr::Int(8)),
+                    send("OnThis"),
+                    wait_secs(0.0),
+                    wait_secs(0.2),
+                ],
                 vec![MacroHandler {
                     id: 0,
                     condition: BoolExpr::Every(Box::new(BoolExpr::True)),
@@ -767,18 +833,128 @@ fn a_run_on_another_object_sees_the_caller_and_its_handlers_end_with_it() {
     for _ in 0..60 {
         rt.think(DT, &mut log);
     }
-    assert_eq!(rt.variable(1, "Chosen"), Some(&MacroValue::Int(7)));
-    let names: Vec<&str> = log
-        .lines
-        .iter()
-        .map(|l| l.split(' ').nth(1).unwrap())
-        .collect();
+    assert_eq!(rt.instance_count(), 1, "no instance is made for the flower");
+    assert_eq!(rt.variable(0, "Chosen"), Some(&MacroValue::Int(8)));
+    assert!(
+        log.lines
+            .contains(&format!("event OnThis {:?}", Some(eid(2)))),
+        "This of the run is the flower: {:?}",
+        log.lines
+    );
+    let names = event_names(&log);
+    assert!(names.contains(&"SeesTheGlobal"));
+    assert!(!names.contains(&"SeesTheCallersOwn"));
+    assert!(names.contains(&"SawItsAssignment"));
     let over = names.iter().position(|&n| n == "Over").expect("it ends");
-    assert!(over > 0, "the handler ran meanwhile");
+    assert!(names[..over].contains(&"Tick"), "the handler ran meanwhile");
     assert!(
         names[over + 1..].len() <= 1,
         "and stopped with the function: {names:?}"
     );
+}
+
+/// T09-265, `4_4_bossarena`'s `VulnerabilityControl`: `Main` loops on `i` and a handler counts
+/// its own `i` up to 100; the handler's counter is its thread's own, so `Main` goes on looping.
+#[test]
+fn two_threads_count_the_same_loop_variable_apart() {
+    let program = main_fn(
+        vec![MacroStatement::For {
+            init: ObjExpr::Assign {
+                var: "i".into(),
+                value: Box::new(ObjExpr::Int(0)),
+            },
+            condition: BoolExpr::Compare {
+                op: CompareOp::Lt,
+                left: var("i"),
+                right: ObjExpr::Int(1),
+            },
+            step: ObjExpr::Assign {
+                var: "i".into(),
+                value: Box::new(var("i")),
+            },
+            body: block(vec![wait_secs(0.1), send("MainLoop")]),
+        }],
+        vec![MacroHandler {
+            id: 0,
+            condition: event_on("Boss", "Invulnerable"),
+            body: block(vec![
+                count_loop(100, vec![wait_secs(0.05)]),
+                send("Counted"),
+            ]),
+        }],
+    );
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        program,
+        "Main",
+        vars(&[("Boss", MacroValue::Entity(eid(2)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    rt.deliver_event("Invulnerable", Some(eid(2)), &mut log);
+    for _ in 0..(10 * 60) {
+        rt.think(DT, &mut log);
+    }
+    let names = event_names(&log);
+    let counted = names.iter().position(|&n| n == "Counted").expect("counted");
+    assert!(
+        names[counted..].contains(&"MainLoop"),
+        "Main still loops after the handler counted: {names:?}"
+    );
+    assert!(names.iter().filter(|&&n| n == "MainLoop").count() > 80);
+}
+
+/// T09-265: a name a thread assigns is its own unless the instance has it (a binding or a
+/// `global var`); `global var` sets it to void each time it runs.
+#[test]
+fn a_handler_sees_the_instance_variables_but_not_main_s_own() {
+    let program = main_fn(
+        vec![
+            assign("Own", ObjExpr::Int(1)),
+            global_var("Shared"),
+            assign("Shared", ObjExpr::Int(1)),
+            assign("Bound", ObjExpr::Int(1)),
+            MacroStatement::Wait(BoolExpr::False),
+        ],
+        vec![MacroHandler {
+            id: 0,
+            condition: event_on("Boss", "Go"),
+            body: block(vec![
+                if_eq("Own", 1, send("SeesOwn")),
+                if_eq("Shared", 1, send("SeesShared")),
+                if_eq("Bound", 1, send("SeesBound")),
+                global_var("Shared"),
+                MacroStatement::If {
+                    clauses: vec![(
+                        BoolExpr::Compare {
+                            op: CompareOp::Eq,
+                            left: var("Shared"),
+                            right: ObjExpr::Null,
+                        },
+                        block(vec![send("Void")]),
+                    )],
+                    otherwise: None,
+                },
+            ]),
+        }],
+    );
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        program,
+        "Main",
+        vars(&[
+            ("Boss", MacroValue::Entity(eid(2))),
+            ("Bound", MacroValue::Int(0)),
+        ]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    rt.deliver_event("Go", Some(eid(2)), &mut log);
+    let names = event_names(&log);
+    assert_eq!(names, vec!["SeesShared", "SeesBound", "Void"]);
+    assert_eq!(rt.variable(0, "Bound"), Some(&MacroValue::Int(1)));
 }
 
 /// A script's seconds are the same at any frame rate: the app passes each frame's own length.

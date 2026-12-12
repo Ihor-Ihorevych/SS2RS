@@ -34,6 +34,15 @@ fn set_invulnerable(d: &mut Driver, on: bool) {
     gameplay.puppet_mut(id).expect("the boss").invulnerable = on;
 }
 
+fn invulnerable(d: &Driver) -> bool {
+    boss(d).is_some_and(|(id, ..)| {
+        d.session()
+            .gameplay()
+            .puppet(id)
+            .is_some_and(|p| p.invulnerable)
+    })
+}
+
 fn arrivals(d: &Driver) -> usize {
     d.events
         .iter()
@@ -740,6 +749,13 @@ fn kleerofski_is_fought_and_won() {
         "the recharge never ended"
     );
     assert_eq!(boss(&d).expect("a boss").2, 5_000.0);
+    // T09-265: and he can be hurt again. `VulnerabilityControl`'s `Main` loop makes him so; it
+    // stopped while its `Invulnerable` handler counted the same `i` when the two threads shared
+    // their variables.
+    assert!(
+        d.run_until(5.0, |d| !invulnerable(d)),
+        "he stays invulnerable after the recharge"
+    );
 
     // The hands take the player's bullets.
     d.arm();
