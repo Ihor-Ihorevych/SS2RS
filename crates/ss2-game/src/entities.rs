@@ -629,7 +629,8 @@ pub struct PuppetRuntime {
     pub locomotion: moving_anim::Locomotion,
     /// T09-020g: the mechanism parts its upper-body override clip has moved
     /// ([`crate::model_clips::ModelClips::moved_parts`]): a shot meets their hulls where the clip
-    /// put them (the Pyramid's open doors and its crystal).
+    /// put them (the Pyramid's open doors and its crystal). Only for a body with armour of its
+    /// own ([`crate::puppet_tools::HeldTools::has_armour`]).
     pub moved_parts: Vec<crate::model_clips::MovedPart>,
     /// The upper-body override clip that moved [`Self::moved_parts`], while it has; the app lays
     /// it over the puppet's drawn pose.
@@ -6110,9 +6111,11 @@ fn animate_movement(
     };
     let seed = puppet.entity.to_u64();
     // T09-020g: the parts the upper-body override for this state moves (the Pyramid opens its
-    // doors on its crystal when frightened). The legs' record and the override are chosen as they are drawn.
+    // doors on its crystal when frightened), chosen as it is drawn. Only a body with armour of
+    // its own has them: the rest are hit at rest, as before.
     let chain = clips.moving_schemes();
     let body = moving_anim::choose(chain, &wanted)
+        .filter(|_| puppet.tools.has_armour())
         .and_then(|all| moving_anim::choose_body(chain, &wanted, all))
         .map(|b| b.animation.as_str());
     let moved = body.map_or(&[][..], |clip| clips.moved_parts(clip));

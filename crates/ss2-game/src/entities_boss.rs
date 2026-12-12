@@ -600,7 +600,7 @@ impl GameplayWorld {
             }
             return Some(ActionOutcome::Done);
         }
-        const PUPPET_ACTIONS: [&str; 20] = [
+        const PUPPET_ACTIONS: [&str; 21] = [
             "macAllowRecharging",
             // T09-020g: the Pyramid's face (its doors) with the phase of the fight.
             "macSetEmotionState",

@@ -13,6 +13,7 @@ ss2-app --data "D:/Games/Serious Sam 2" --level dm_dockingbay
 ss2-app --forget-data                # forget the chosen game folder: the first-run wizard shows again
 ss2-app --debug-shots                # debug: a red cross over everything where each shot hits or bursts
 ss2-app --combo-weapons              # allow a different weapon in each hand (docs/WEAPONS.md)
+ss2-app --level 7_7_mental --chapter Boss_Fight_Chapter   # start a level at one of its chapters (the last boss)
 ss2-app --level dm_dockingbay --screenshot out.png --size 1920x1080   # offscreen picture, no window
 ss2-app --level 3_2_chifang_city --screenshot hud.png --script 2 --hud --health 40 --armor 60 --weapon 6 --ammo 24 --hit -1,0,0,35   # with the HUD and given values
 ```

@@ -3,7 +3,6 @@
 
 use super::*;
 use ss2_game::hull::part_id;
-use ss2_game::projectile::DamageTarget as _;
 
 /// The Pyramid: id, place, health, whether it lives.
 fn pyramid(d: &Driver) -> Option<(EntityId, Vec3, f32, bool)> {
@@ -221,8 +220,9 @@ fn pyramid_probe() {
             let g = d.session().gameplay();
             let p = pyramid(&d).and_then(|(id, ..)| g.puppet(id));
             println!(
-                "t {:5.1} player {:?} hp {} riding {:?} boss {:?} pyr {:?}",
+                "t {:5.1} shots {} player {:?} hp {} riding {:?} boss {:?} pyr {:?}",
                 d.time(),
+                d.session().projectiles().views().count(),
                 d.session().feet(),
                 d.session().health(),
                 d.session().riding(),
@@ -237,6 +237,14 @@ fn pyramid_probe() {
                     p.actions.animation().map(str::to_string)
                 )),
             );
+            if std::env::var("PY_SHOTS").is_ok() {
+                for v in d.session().projectiles().views().take(8) {
+                    println!(
+                        "   shot {:?} at {:?} v {:?} age {:.1}",
+                        v.source, v.position, v.velocity, v.age
+                    );
+                }
+            }
             for (t, e) in &d.events[seen..] {
                 println!("   {t:5.1} {e}");
             }

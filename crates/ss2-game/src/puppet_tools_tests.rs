@@ -94,7 +94,8 @@ fn a_shield_soaks_its_health_and_is_thrown_when_it_is_gone() {
     assert!(!held.shield_soaks(part_id("Head"), 25.0));
     assert!(!held.shield_soaks(0, 25.0));
     assert!(held.shield_soaks(part_id("Door_Left"), 25.0));
-    assert!(held.has_shields());
+    assert!(held.has_shields() && held.has_armour());
+    assert!(!HeldTools::default().has_armour());
     // Once the shield is out of the hand the hand is hit.
     held.tools.clear();
     assert!(!held.shield_soaks(part_id("L_Hand"), 25.0));

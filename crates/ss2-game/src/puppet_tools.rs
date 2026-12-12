@@ -425,6 +425,15 @@ impl HeldTools {
         self.loadout.as_ref().is_some_and(|l| !l.shields.is_empty())
     }
 
+    /// Whether a part of it is armour of its own (a shield with no tool: the Pyramid's doors,
+    /// T09-020g).
+    #[must_use]
+    pub fn has_armour(&self) -> bool {
+        self.loadout
+            .as_ref()
+            .is_some_and(|l| l.shields.iter().any(|s| s.tool.is_empty()))
+    }
+
     /// The held tool read from `path` (ignoring ASCII case), one still in the hand before one on
     /// its way out.
     #[must_use]
