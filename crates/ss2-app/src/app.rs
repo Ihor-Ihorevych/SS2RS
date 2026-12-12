@@ -197,6 +197,9 @@ struct Playing {
     /// (the campaign's last level, or data this slice could not match) — the hold still plays out
     /// and is logged, but no load starts.
     exit_hold: Option<(Option<String>, f32)>,
+    /// T09-020g: seconds "THE END" still shows after the scripts asked for the campaign's end
+    /// sequence (`macTheEndSequence`).
+    the_end: f32,
     /// The level's particle effects (T04-013, `particles_view`): its effect entities, stepped and drawn every frame
     /// from the gameplay state; `None` without game data.
     particles: Option<LevelParticles>,
@@ -220,6 +223,29 @@ struct Playing {
 /// section 6's own end sequence plays outro movies and a statistics screen first (T06, split
 /// off); this is a short, silent stand-in for that pause, not a reading.
 const LEVEL_COMPLETE_HOLD_SECONDS: f32 = 1.5;
+
+/// **T09-020g, stand-in**: how long "THE END" shows when the scripts ask for the campaign's end
+/// sequence, in place of its movies and statistics screen.
+const THE_END_SECONDS: f32 = 10.0;
+
+/// Start `session`'s level at its chapter called `name` (`--chapter`, T09-020g); a name the level
+/// has no chapter of on its chain is logged and the level starts at its first chapter.
+fn start_at_chapter(session: &mut PlaySession, name: &str) {
+    let gameplay = session.gameplay_mut();
+    let found: Vec<ss2_sim::EntityId> = gameplay
+        .named_entities()
+        .filter(|(_, n)| n.eq_ignore_ascii_case(name))
+        .map(|(id, _)| id)
+        .collect();
+    if found.into_iter().any(|id| gameplay.set_start_chapter(id)) {
+        tracing::info!(chapter = name, "the level starts at a chosen chapter");
+    } else {
+        tracing::warn!(
+            chapter = name,
+            "no chapter of that name on the level's chain"
+        );
+    }
+}
 
 /// What the HUD shows of `playing` right now (T10-003): the player's health and armour, the ammunition of the
 /// weapon in hand (`WeaponData::ammo_kind`; a weapon with none, like the Colt, shows no ammunition), lives and
@@ -407,6 +433,9 @@ struct App {
     controls: PlayControls,
     /// `--level NAME`: load this level at the first frame (after the wizard, when it shows).
     start_level: Option<String>,
+    /// `--chapter NAME` (T09-020g): the first level loaded starts at its chapter of this name
+    /// instead of its first one (`GameplayWorld::set_start_chapter`).
+    start_chapter: Option<String>,
     /// The first-run wizard, shown before everything else while it is here.
     wizard: Option<WizardScene>,
     wizard_keys: WizardKeys,
@@ -487,6 +516,8 @@ pub(crate) struct RunOptions<'a> {
     pub levels: Levels,
     /// `--level NAME`: go straight into this level.
     pub start_level: Option<String>,
+    /// `--chapter NAME` (T09-020g): start that level at its chapter of this name.
+    pub start_chapter: Option<String>,
     /// The first-run wizard to show first (no usable install was found).
     pub wizard: Option<WizardScene>,
     /// Where the wizard remembers the chosen folder (`data_location::store_path`); without it the menu cannot open the wizard.
@@ -525,6 +556,7 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     app.sound
         .set_extra_volumes(app.game.audio.voice, app.game.audio.ui);
     app.start_level = options.start_level;
+    app.start_chapter = options.start_chapter;
     app.debug_shots = options.debug_shots;
     app.combo_weapons = options.combo_weapons;
     app.wizard = options.wizard;
@@ -590,6 +622,7 @@ impl App {
             phase: None,
             controls: PlayControls::with_weapon_keys(weapon_keys),
             start_level: None,
+            start_chapter: None,
             wizard: None,
             wizard_keys: WizardKeys::new(Box::new(SystemClipboard)),
             choose_folder: None,
@@ -730,6 +763,10 @@ impl App {
                 let lengths = crate::game_sound::resolve_sound_lengths(&mut session, vfs);
                 tracing::info!(lengths, "sound entity lengths resolved");
             }
+            // T09-020g: `--chapter NAME` starts the first level at that chapter.
+            if let Some(chapter) = self.start_chapter.take() {
+                start_at_chapter(&mut session, &chapter);
+            }
             // T09-025b: `PlaySession::new` already called `respawn()` once, before any
             // `CChapterInfoEntity` existed to read from; this one reads the level's own.
             session.respawn();
@@ -816,6 +853,7 @@ impl App {
             cutscene: CutsceneView::default(),
             hud_state: HudState::default(),
             exit_hold: None,
+            the_end: 0.0,
             particles,
             projectile_models: ProjectileModels::default(),
             bodies_sent: false,
@@ -1409,6 +1447,23 @@ impl App {
                     );
                     playing.exit_hold = Some((next_id, LEVEL_COMPLETE_HOLD_SECONDS));
                 }
+                // T09-020g: the campaign's end sequence (`chapter-restore-players.md` section 6:
+                // the level's outro movies, the statistics, then the ending movie with the
+                // credits). None of them is played yet: "THE END" shows instead, and the world
+                // goes on as the original's does once the sequence is over.
+                for movie in playing.session.gameplay_mut().take_end_sequence() {
+                    let stats = playing.session.stats();
+                    tracing::info!(
+                        level = %playing.name,
+                        movie = %movie,
+                        score = stats.score,
+                        kills = stats.kills,
+                        time = stats.time,
+                        "the end sequence (outro, statistics, ending movie and credits: not played yet)"
+                    );
+                    playing.the_end = THE_END_SECONDS;
+                }
+                playing.the_end = (playing.the_end - dt).max(0.0);
                 let mut start_next = None;
                 if let Some((next_id, remaining)) = &mut playing.exit_hold {
                     *remaining -= dt;
@@ -2174,6 +2229,7 @@ impl App {
                     &power_ups,
                     playing.session.just_died(),
                     playing.exit_hold.is_some(),
+                    playing.the_end > 0.0,
                 );
                 // The debug lines, freshly drawn from the session's own state every frame.
                 playing.debug_draw.clear();

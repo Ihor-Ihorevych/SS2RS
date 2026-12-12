@@ -296,6 +296,19 @@ impl PuppetRuntime {
         })
     }
 
+    /// `solid` where the puppet's upper-body override has moved its part (T09-020g,
+    /// [`PuppetRuntime::moved_parts`]: the Pyramid's doors swing open), else as it rests.
+    fn posed(&self, solid: &Primitive) -> Primitive {
+        let Some(moved) = self.moved_parts.iter().find(|m| m.part == solid.part) else {
+            return *solid;
+        };
+        Primitive {
+            centre: moved.moved.transform_point3(solid.centre),
+            axes: solid.axes.map(|a| moved.moved.transform_vector3(a)),
+            ..*solid
+        }
+    }
+
     /// What a shot, a projectile or another puppet's blast line meets (module docs, "What a
     /// shot meets"): shapes and where their centres are in the world, at least one.
     #[must_use]
@@ -304,7 +317,8 @@ impl PuppetRuntime {
         let stretch = self.puppet_stretch();
         let mut out = Vec::with_capacity(self.solids.len().max(1));
         for solid in self.solids.iter() {
-            shapes_of(solid, self.position, rotation, stretch, &mut out);
+            let solid = self.posed(solid);
+            shapes_of(&solid, self.position, rotation, stretch, &mut out);
         }
         if out.is_empty() {
             out.push(self.hull_volume());
@@ -325,7 +339,13 @@ impl PuppetRuntime {
         let mut shapes = Vec::new();
         for solid in self.solids.iter() {
             shapes.clear();
-            shapes_of(solid, self.position, rotation, stretch, &mut shapes);
+            shapes_of(
+                &self.posed(solid),
+                self.position,
+                rotation,
+                stretch,
+                &mut shapes,
+            );
             for (centre, shape) in &shapes {
                 let d = distance_outside(*centre, shape, point);
                 if best.is_none_or(|(b, _)| d < b) {

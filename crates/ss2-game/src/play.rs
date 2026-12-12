@@ -1843,6 +1843,8 @@ impl PlaySession {
         self.recharge = crate::player::Recharge::default();
         self.freezing = crate::hazards::Freezing::default();
         self.leave_water();
+        // T09-020g: a new player puppet; the world info tells the scripts (`PlayerBorn`).
+        self.gameplay.player_born();
     }
 
     /// **T09-025b**: the next level's own path once a script or a detector area has activated a

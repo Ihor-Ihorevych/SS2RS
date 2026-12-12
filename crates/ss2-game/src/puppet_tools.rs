@@ -419,6 +419,21 @@ pub struct HeldTools {
 }
 
 impl HeldTools {
+    /// Whether its parameter file lists any shield (a part covered by a tool or armoured).
+    #[must_use]
+    pub fn has_shields(&self) -> bool {
+        self.loadout.as_ref().is_some_and(|l| !l.shields.is_empty())
+    }
+
+    /// Whether a part of it is armour of its own (a shield with no tool: the Pyramid's doors,
+    /// T09-020g).
+    #[must_use]
+    pub fn has_armour(&self) -> bool {
+        self.loadout
+            .as_ref()
+            .is_some_and(|l| l.shields.iter().any(|s| s.tool.is_empty()))
+    }
+
     /// The held tool read from `path` (ignoring ASCII case), one still in the hand before one on
     /// its way out.
     #[must_use]
@@ -472,7 +487,8 @@ impl HeldTools {
     /// A hit of `amount` on mechanism part `part` (`OnReceiveDamage`'s shield part,
     /// `docs/re/puppet-tools.md` section 6): `true` when a shield soaks it all. A shield whose
     /// health is gone is told to leave the hand. A part that is armour of its own (an empty tool
-    /// name, the pyramid boss) is **not** applied here: the hit volumes do not follow its doors.
+    /// name: the Pyramid's doors, hole and body) takes nothing, ever (T09-020g; its doors swing
+    /// out of the way while they are open, [`crate::entities::PuppetRuntime::moved_parts`]).
     pub fn shield_soaks(&mut self, part: u64, amount: f32) -> bool {
         if part == 0 {
             return false;
@@ -484,7 +500,7 @@ impl HeldTools {
             return false;
         };
         if shield.tool.is_empty() {
-            return false;
+            return true;
         }
         let Some(tool) = self
             .tools

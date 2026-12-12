@@ -1,0 +1,133 @@
+//! The world info's player birth and the end of the campaign (roadmap T09-020g, the Pyramid of
+//! `7_7_mental`; the behaviour of `CPlayerPuppetEntity::OnStep` and
+//! `CWorldInfoEntity::macGetBornPlayer`/`macTheEndSequence` read in the decompiled game code,
+//! `docs/re/chapter-restore-players.md` section 6).
+//!
+//! * **`PlayerBorn`**: on its first step a new player puppet (the level's start, a respawn)
+//!   names itself the world info's born player and sends the world info `PlayerBorn`; scripts
+//!   ask `macGetBornPlayer` who it was. The boss chapter of `7_7_mental` mounts the player born
+//!   in it into a fighter that way. Here the birth is told on the first trigger tick after the
+//!   scripts have booted, so that a script that waits for it at the boot hears it.
+//! * **`macTheEndSequence(movie)`**: the end sequence (the level's outro movies, the statistics
+//!   screen, then the named movie: `END.ogv`, the ending with the credits) is queued; the world
+//!   itself is not changed. The world keeps the movie asked for until the session takes it
+//!   ([`GameplayWorld::take_end_sequence`]).
+//!
+//! **Stand-ins**: the original clears the born player right after the event is sent (a script
+//! reads it in its handler, which runs within the send); here it stays the last one born, since
+//! the event reaches a waiting script on a later step. Single player: the born player is always
+//! the first player.
+
+use ss2_sim::EntityId;
+
+use super::{GameplayWorld, player_entity_id};
+use crate::macros::{ActionOutcome, MacroValue};
+
+impl GameplayWorld {
+    /// A player puppet was made (the level's start or a respawn): `PlayerBorn` is owed.
+    pub fn player_born(&mut self) {
+        self.campaign_end.born_pending = true;
+    }
+
+    /// The player `macGetBornPlayer` names: the last one born, `None` before any.
+    pub(super) fn born_player(&self) -> Option<EntityId> {
+        self.campaign_end.born.then(|| player_entity_id(0))
+    }
+
+    /// Send the world info `PlayerBorn` when a birth is owed (once the scripts run).
+    pub(super) fn announce_born_player(&mut self) {
+        if !self.campaign_end.born_pending {
+            return;
+        }
+        let Some(world_info) = self.music.world_info else {
+            return;
+        };
+        self.campaign_end.born_pending = false;
+        self.campaign_end.born = true;
+        self.raise_spawner_event("PlayerBorn", world_info);
+    }
+
+    /// `macTheEndSequence` on the world info; `None` for anything else.
+    pub(super) fn end_sequence_action(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+        args: &[MacroValue],
+    ) -> Option<ActionOutcome> {
+        if name != "macTheEndSequence" {
+            return None;
+        }
+        let world_info = self.music.world_info?;
+        if !targets.iter().all(|t| *t == world_info) {
+            return None;
+        }
+        let movie = args.first().and_then(MacroValue::as_str).unwrap_or("");
+        self.campaign_end.end_sequences.push(movie.to_string());
+        Some(ActionOutcome::Done)
+    }
+
+    /// The end sequences the scripts asked for since the last call, each by the movie it ends
+    /// with (empty: none).
+    pub fn take_end_sequence(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.campaign_end.end_sequences)
+    }
+}
+
+/// What this module keeps of the world.
+#[derive(Clone, Debug, Default)]
+pub(super) struct CampaignEnd {
+    /// A player was born and the world info has not told it yet.
+    born_pending: bool,
+    /// A player was born and told (`macGetBornPlayer` names him).
+    born: bool,
+    /// `macTheEndSequence` calls not taken yet, by movie.
+    end_sequences: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn world_with_info() -> (GameplayWorld, EntityId) {
+        let mut world = GameplayWorld::new();
+        let info = EntityId::new(7, 0);
+        world.music.world_info = Some(info);
+        (world, info)
+    }
+
+    #[test]
+    fn a_born_player_is_told_once_and_named() {
+        let (mut world, info) = world_with_info();
+        world.set_event_log(true);
+        assert_eq!(world.born_player(), None);
+        world.announce_born_player();
+        assert!(world.take_event_log().is_empty(), "nobody was born");
+        world.player_born();
+        world.announce_born_player();
+        world.announce_born_player();
+        assert_eq!(
+            world.take_event_log(),
+            [("PlayerBorn".to_string(), Some(info))]
+        );
+        assert_eq!(world.born_player(), Some(player_entity_id(0)));
+    }
+
+    #[test]
+    fn the_end_sequence_is_kept_for_the_session() {
+        let (mut world, info) = world_with_info();
+        let movie = "Content/SeriousSam2/Movies/NTSC/END.ogv";
+        let done = world.end_sequence_action(
+            &[info],
+            "macTheEndSequence",
+            &[MacroValue::Str(movie.into())],
+        );
+        assert_eq!(done, Some(ActionOutcome::Done));
+        assert_eq!(world.take_end_sequence(), [movie]);
+        assert!(world.take_end_sequence().is_empty());
+        let other = EntityId::new(8, 0);
+        assert_eq!(
+            world.end_sequence_action(&[other], "macTheEndSequence", &[]),
+            None
+        );
+    }
+}

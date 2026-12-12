@@ -83,6 +83,14 @@ pub enum MacroValue {
     /// A point of the world (`macGetAttachmentAbsolutePlacement`) or another vector (an angle,
     /// a velocity: `macGetViewAngle`, `macGetLinearVelocity`).
     Position([f32; 3]),
+    /// A placement, a rotation (x, y, z, w) and a position (T09-020g: `GetAbsPlacement`,
+    /// `macQV`); a rotation alone (`macQ`, `macGetQ`) is one at the origin.
+    Placement {
+        /// The rotation, a unit quaternion.
+        rotation: [f32; 4],
+        /// The position.
+        position: [f32; 3],
+    },
 }
 
 impl MacroValue {
@@ -118,7 +126,7 @@ impl MacroValue {
             Self::Float(f) => *f != 0.0,
             Self::Bool(b) => *b,
             Self::Str(s) => !s.is_empty(),
-            Self::Position(_) => true,
+            Self::Position(_) | Self::Placement { .. } => true,
         }
     }
 
@@ -1421,6 +1429,18 @@ fn compare(op: CompareOp, l: &MacroValue, r: &MacroValue, host: &dyn MacroHost) 
 
 fn arith(op: ArithOp, l: &MacroValue, r: &MacroValue) -> MacroValue {
     match (l, r) {
+        // T09-020g: vectors add and subtract part by part and scale by a number.
+        (MacroValue::Position(a), MacroValue::Position(b)) => match op {
+            ArithOp::Add => MacroValue::Position([a[0] + b[0], a[1] + b[1], a[2] + b[2]]),
+            ArithOp::Sub => MacroValue::Position([a[0] - b[0], a[1] - b[1], a[2] - b[2]]),
+            _ => MacroValue::Null,
+        },
+        (MacroValue::Position(v), n) | (n, MacroValue::Position(v))
+            if op == ArithOp::Mul && n.number().is_some() =>
+        {
+            let k = n.number().unwrap_or(0.0) as f32;
+            MacroValue::Position(v.map(|x| x * k))
+        }
         (MacroValue::Int(a), MacroValue::Int(b)) => match op {
             ArithOp::Add => MacroValue::Int(a.wrapping_add(*b)),
             ArithOp::Sub => MacroValue::Int(a.wrapping_sub(*b)),

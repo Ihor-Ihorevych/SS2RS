@@ -20,6 +20,9 @@ use std::time::Instant;
 #[path = "boss_tests.rs"]
 mod bosses;
 
+#[path = "boss_pyramid_tests.rs"]
+mod pyramid;
+
 #[path = "campaign_city_tests.rs"]
 mod city;
 
@@ -45,6 +48,12 @@ struct Driver {
 impl Driver {
     /// An app on the real install playing `level`; `None` without game data.
     fn start(level: &str) -> Option<Self> {
+        Self::start_at(level, None)
+    }
+
+    /// An app on the real install playing `level` from its chapter called `chapter` (the app's
+    /// `--chapter`), or from its first; `None` without game data.
+    fn start_at(level: &str, chapter: Option<&str>) -> Option<Self> {
         let dir = ss2_testkit::game_data_dir().ok()?;
         let game = crate::level_session::GameData::open(&dir).expect("the real install mounts");
         let mut a = App::new(
@@ -55,6 +64,7 @@ impl Driver {
             Levels::new(Some(game)),
         );
         a.start_level = Some(level.to_string());
+        a.start_chapter = chapter.map(str::to_string);
         let mut driver = Self {
             a,
             frames: 0,

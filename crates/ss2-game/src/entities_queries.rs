@@ -32,6 +32,10 @@
 //!   heading (positive to the left) and pitch in degrees, as a vector whose third part is 0;
 //!   `macGetX`/`macGetY`/`macGetZ` read one part of a vector and `macLenV3f` its length.
 //!   `macGetLinearVelocity` of a generic motor is the speed of the prop it slides.
+//! * `GetAbsPlacement` of an entity, `macV3f`, `macQ`, `macQV`, `macGetV` and `macGetQ`
+//!   (T09-020g): placements as a rotation and a position ([`MacroValue::Placement`]).
+//! * `macDivI`/`macModI` (T09-020g): C's integer quotient and remainder (towards zero); 0 for a
+//!   zero divisor, where the original faults.
 //! * `BeInvulnerable(flag)` sets (flag missing or non-zero) or clears the puppet's invulnerable
 //!   bit; while it is set, [`crate::entities::PuppetRuntime`] ignores every hit except the
 //!   instant-kill amount. `ReportDamage()` arms a **one-shot**: the next hit that takes health
@@ -283,6 +287,67 @@ impl GameplayWorld {
                 };
                 Some(MacroValue::Float(f64::from(Vec3::from_array(v).length())))
             }
+            // T09-020g: placements and vectors (the boss chapter of `7_7_mental` puts the
+            // player's fighter in front of the Pyramid).
+            "GetAbsPlacement" => {
+                let id = target.entity()?;
+                let position = self.entity_position(id)?;
+                let rotation = self
+                    .model
+                    .world_transform(id)
+                    .map_or([0.0, 0.0, 0.0, 1.0], |t| t.rotation);
+                Some(MacroValue::Placement {
+                    rotation,
+                    position: position.to_array(),
+                })
+            }
+            "macV3f" => {
+                let f = |i: usize| arg(i).number().unwrap_or(0.0) as f32;
+                Some(MacroValue::Position([f(0), f(1), f(2)]))
+            }
+            "macQ" => {
+                let f = |i: usize| (arg(i).number().unwrap_or(0.0) as f32).to_radians();
+                Some(MacroValue::Placement {
+                    rotation: euler_rotation(f(0), f(1), f(2)),
+                    position: [0.0; 3],
+                })
+            }
+            "macQV" => {
+                let rotation = match arg(0) {
+                    MacroValue::Placement { rotation, .. } => rotation,
+                    _ => [0.0, 0.0, 0.0, 1.0],
+                };
+                let position = match arg(1) {
+                    MacroValue::Position(v) | MacroValue::Placement { position: v, .. } => v,
+                    _ => [0.0; 3],
+                };
+                Some(MacroValue::Placement { rotation, position })
+            }
+            "macGetV" => Some(match arg(0) {
+                MacroValue::Placement { position, .. } | MacroValue::Position(position) => {
+                    MacroValue::Position(position)
+                }
+                _ => MacroValue::Position([0.0; 3]),
+            }),
+            "macGetQ" => Some(MacroValue::Placement {
+                rotation: match arg(0) {
+                    MacroValue::Placement { rotation, .. } => rotation,
+                    _ => [0.0, 0.0, 0.0, 1.0],
+                },
+                position: [0.0; 3],
+            }),
+            // T09-020g: integer division and remainder, truncated towards zero as C's; the
+            // original faults on a zero divisor, here it gives 0.
+            "macDivI" | "macModI" => {
+                let int = |v: &MacroValue| v.number().map_or(0, |n| n as i32);
+                let (a, b) = (int(&arg(0)), int(&arg(1)));
+                let value = match (b, name == "macModI") {
+                    (0, _) => 0,
+                    (_, true) => a.wrapping_rem(b),
+                    (_, false) => a.wrapping_div(b),
+                };
+                Some(MacroValue::Int(i64::from(value)))
+            }
             "macGetLinearVelocity" => self
                 .motor_velocity(target.entity()?)
                 .map(|v| MacroValue::Position(v.to_array())),
@@ -502,6 +567,16 @@ impl GameplayWorld {
 }
 
 /// `macAddToGroup(a, b)`: `a`'s members, then each member of `b` not already in the result.
+/// `macQ(heading, pitch, banking)` in radians as a rotation (x, y, z, w): the heading about the
+/// vertical axis, then the pitch about the turned side axis, then the banking about the turned
+/// forward axis (the order of the engine's Euler angles; only the identity is used by a retail
+/// script, the order of the other two is a reading).
+fn euler_rotation(heading: f32, pitch: f32, banking: f32) -> [f32; 4] {
+    (Quat::from_rotation_y(heading) * Quat::from_rotation_x(pitch) * Quat::from_rotation_z(banking))
+        .normalize()
+        .to_array()
+}
+
 fn group_add(mut result: Vec<EntityId>, b: &[EntityId]) -> Vec<EntityId> {
     for &x in b {
         if !result.contains(&x) {

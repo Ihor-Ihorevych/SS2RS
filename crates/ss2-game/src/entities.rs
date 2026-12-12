@@ -135,6 +135,9 @@ mod timer;
 #[path = "entities_score.rs"]
 mod score;
 
+#[path = "entities_campaign_end.rs"]
+mod campaign_end;
+
 #[path = "entities_pick.rs"]
 mod pick;
 
@@ -624,6 +627,14 @@ pub struct PuppetRuntime {
     /// The animation of its movement from the model's moving-animation scheme (T09-105,
     /// [`crate::moving_anim`]): shown while [`Self::anim`] is one of standing, walking or turning.
     pub locomotion: moving_anim::Locomotion,
+    /// T09-020g: the mechanism parts its upper-body override clip has moved
+    /// ([`crate::model_clips::ModelClips::moved_parts`]): a shot meets their hulls where the clip
+    /// put them (the Pyramid's open doors and its crystal). Only for a body with armour of its
+    /// own ([`crate::puppet_tools::HeldTools::has_armour`]).
+    pub moved_parts: Vec<crate::model_clips::MovedPart>,
+    /// The upper-body override clip that moved [`Self::moved_parts`], while it has; the app lays
+    /// it over the puppet's drawn pose.
+    pub opening_clip: Option<String>,
     /// The way the killing hit pushed it (T09-190), zero for a death without one.
     death_push: Vec3,
     /// A fixed mount (`STurretCharacterEntity`, [`crate::turret`]): the brain turns the gun, but
@@ -1313,8 +1324,9 @@ impl DamageTarget for PuppetRuntime {
         if self.script.boss && hit.amount >= queries::INSTAKILL_DAMAGE {
             return false;
         }
-        // T09-215: a shield soaks a hit on the part it covers (the neanderthal's left hand).
-        if !self.tools.tools.is_empty()
+        // T09-215: a shield soaks a hit on the part it covers (the neanderthal's left hand);
+        // T09-020g: a part that is armour of its own takes nothing (the Pyramid's doors).
+        if self.tools.has_shields()
             && let Some(part) = self.part_at(hit.point)
             && self.tools.shield_soaks(part, hit.amount)
         {
@@ -2443,6 +2455,8 @@ pub struct GameplayWorld {
     event_log: Option<Vec<(String, Option<EntityId>)>>,
     /// Seconds left on the world info's script timer, while it runs (`timer`).
     timer: Option<f32>,
+    /// T09-020g: the player's birth and the campaign's end sequence (`campaign_end`).
+    campaign_end: campaign_end::CampaignEnd,
     /// The macro entities whose `CMacroEntity.4` is 0: the boot does not start their function
     /// (`macro_glue`).
     macro_idle: std::collections::BTreeSet<EntityId>,
@@ -2595,6 +2609,7 @@ impl GameplayWorld {
             names: BTreeMap::new(),
             event_log: None,
             timer: None,
+            campaign_end: Default::default(),
             macro_idle: std::collections::BTreeSet::new(),
             damage_reports: std::collections::BTreeSet::new(),
             script_score: 0,
@@ -2714,6 +2729,8 @@ impl GameplayWorld {
             ko_restart_gate: 0.0,
             anim: AnimIntent::default(),
             locomotion: moving_anim::Locomotion::default(),
+            moved_parts: Vec::new(),
+            opening_clip: None,
             death_push: Vec3::ZERO,
             fixed_mount: self.is_fixed_mount(id),
             legged: self.has_class(id, LEGGED_CLASS),
@@ -3643,10 +3660,15 @@ impl GameplayWorld {
             return 0;
         }
         // T09-070: the chapter boot runs every macro entity once, before the first trigger test.
+        let booted = self.macros.booted();
         self.boot_macros();
         self.shake_clock += f64::from(dt);
         self.flush_damage_reports();
         self.step_timer(dt);
+        // T09-020g: a player born since the last tick is told once the scripts run.
+        if booted {
+            self.announce_born_player();
+        }
         self.step_diamonds(dt);
         let player = player_entity_id(0);
         let crouched = self.player_crouched(player);
@@ -6090,6 +6112,19 @@ fn animate_movement(
         dt,
     };
     let seed = puppet.entity.to_u64();
+    // T09-020g: the parts the upper-body override for this state moves (the Pyramid opens its
+    // doors on its crystal when frightened), chosen as it is drawn. Only a body with armour of
+    // its own has them: the rest are hit at rest, as before.
+    let chain = clips.moving_schemes();
+    let body = moving_anim::choose(chain, &wanted)
+        .filter(|_| puppet.tools.has_armour())
+        .and_then(|all| moving_anim::choose_body(chain, &wanted, all))
+        .map(|b| b.animation.as_str());
+    let moved = body.map_or(&[][..], |clip| clips.moved_parts(clip));
+    if puppet.moved_parts != moved {
+        puppet.moved_parts = moved.to_vec();
+        puppet.opening_clip = body.filter(|_| !moved.is_empty()).map(str::to_string);
+    }
     puppet.locomotion.update(clips, wanted, step, seed);
 }
 
