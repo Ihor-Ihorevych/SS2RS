@@ -129,6 +129,37 @@ fn s(v: &str) -> MacroValue {
 
 // ---- static models -------------------------------------------------------------------------
 
+#[test]
+fn static_auto_animation_starts_once_at_boot_and_ignores_unknown_clips() {
+    let auto = |id, clip: &str| {
+        static_model(id).member(
+            "CStaticModelProperties",
+            "8",
+            RecordValue::Text(clip.into()),
+        )
+    };
+    let (mut world, ids) = spawn(&[auto(1, "Hum"), auto(2, "Missing"), static_model(3)]);
+    for id in &ids {
+        world.set_static_model_clips(*id, clips(&[("Hum", 2.0)]));
+    }
+    assert!(world.macro_animations(ids[0]).is_empty());
+
+    ticks(&mut world, 2);
+    let [animation] = world.macro_animations(ids[0]) else {
+        panic!("the authored clip should start exactly once");
+    };
+    assert_eq!(animation.clip, "Hum");
+    assert_eq!(animation.mode, MacroAnimMode::Loop);
+    assert_eq!(animation.seconds, Some(2.0));
+    assert_eq!(animation.started_tick, 0);
+    assert!(world.macro_animations(ids[1]).is_empty());
+    assert!(world.macro_animations(ids[2]).is_empty());
+
+    act(&mut world, ids[0], "StopAnim", &[s("Hum")]);
+    ticks(&mut world, 2);
+    assert!(world.macro_animations(ids[0]).is_empty());
+}
+
 /// The wait is the clip's length minus the offset minus the engine's own 0.2 s trim.
 #[test]
 fn a_static_models_play_anim_wait_lasts_the_clip_less_the_trim() {
