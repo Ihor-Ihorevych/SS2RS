@@ -1366,6 +1366,9 @@ impl DamageTarget for PuppetRuntime {
         // T09-171: the brain learns who did it (`OnBrainDamaged`).
         if outcome.scaled_amount > 0.0 {
             self.damaged_by = Some(hit.dealer);
+            // T09-020e: what `GetLastDamage` reads (`5_7_bossarena` plays the Dragon's wound
+            // sound for a hit of 5000 or more).
+            self.script.last_damage = (outcome.scaled_amount.round() as i64).max(1);
         }
         if !outcome.died && outcome.scaled_amount > 0.0 {
             // T09-079: the brain's `Damage` moment, handled by the next `think_ai` tick.

@@ -227,6 +227,15 @@ impl GameplayWorld {
             {
                 self.scenery_call(target.entity()?, name)
             }
+            // T09-020e (`CPuppetEntity::GetLastDamage`): what the last hit that hurt it took.
+            "GetLastDamage"
+                if target
+                    .entity()
+                    .is_some_and(|id| self.puppets.contains_key(&id)) =>
+            {
+                let puppet = self.puppets.get(&target.entity()?)?;
+                Some(MacroValue::Int(puppet.script.last_damage))
+            }
             "IsDestroyed" => {
                 // `CPuppetEntity::IsDestroyed` is "not alive"; a dormant template never lived.
                 let id = target.entity()?;
