@@ -25,7 +25,7 @@ use crate::weights::Slider;
 const MOVABLE_LAYERS: Layers = Layers::BODY;
 /// The layers of a hull of a fixed part, and of a free prop's (T07-068): the walking player is
 /// stopped by it too and stands on it; a free prop he pushes ([`crate::prop_push`]).
-const FIXED_LAYERS: Layers = Layers(Layers::BODY.0 | Layers::PLATFORM.0);
+pub(super) const FIXED_LAYERS: Layers = Layers(Layers::BODY.0 | Layers::PLATFORM.0);
 
 /// A tie of the level between two things, one of them a prop.
 #[derive(Clone, Copy, Debug, PartialEq)]

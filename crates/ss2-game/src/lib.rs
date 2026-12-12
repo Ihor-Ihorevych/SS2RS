@@ -25,6 +25,7 @@ pub mod combat_fx_data;
 pub mod damage;
 pub mod debris;
 pub mod debug_viz;
+pub mod diamond_hands;
 pub mod difficulty;
 pub mod enemy_attacks;
 pub mod enemy_bullets;

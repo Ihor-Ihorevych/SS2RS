@@ -641,3 +641,143 @@ fn prince_chan_sweeps_the_houses_in_his_way() {
     });
     assert!(broken, "the house stands");
 }
+
+/// The health of a diamond hand of `4_4_bossarena`.
+fn hand_health(d: &Driver, hand: EntityId) -> i32 {
+    let g = d.session().gameplay();
+    g.diamond_hand(hand).expect("a diamond hand").health()
+}
+
+/// Shoot at a diamond hand with the minigun until it is hurt.
+fn shoot_hand(d: &mut Driver, hand: EntityId, seconds: f32) -> bool {
+    let at = d
+        .session()
+        .gameplay()
+        .diamond_hand(hand)
+        .expect("a hand")
+        .centre;
+    let end = d.time() + seconds;
+    while hand_health(d, hand) == 500 && d.time() < end && d.playing().is_some() {
+        d.playing_mut().session.look_at(at);
+        d.set_firing(true);
+        if let Some(w) = d.playing_mut().weapons.as_mut() {
+            w.ammo_mut().add(AmmoKind::Bullets, 5);
+        }
+        if !d.frame() {
+            break;
+        }
+    }
+    d.set_firing(false);
+    hand_health(d, hand) < 500
+}
+
+/// Shoot a diamond hand all the way open, as the player's bullets would.
+fn open_hand(d: &mut Driver, hand: EntityId) {
+    use ss2_game::projectile::{DamageHit, DamageType, TargetId};
+    let gameplay = d.playing_mut().session.gameplay_mut();
+    let wanted = TargetId(hand.to_u64() + 1);
+    let mut targets = gameplay.damage_targets_mut();
+    let target = targets
+        .iter_mut()
+        .find(|t| t.target_id() == wanted)
+        .expect("the hand is a damage target");
+    target.receive_damage(DamageHit {
+        amount: 500.0,
+        damage_type: DamageType::Piercing,
+        dealer: ss2_game::play::PLAYER_TARGET,
+        direction: Vec3::Y,
+        point: Vec3::ZERO,
+    });
+}
+
+/// T09-020d: the Kleerofski fight (`4_4_bossarena`). Hurt to 80 % he flies up to the diamond
+/// over the arena and heals there; shooting the diamond hands open joins them with a beam, and
+/// when the circle closes the diamond goes, the boss turns `Agressive` and can be killed; six
+/// seconds after his death the next level loads. The drive sets the boss's health and opens the
+/// hands past the first (fourteen hands of 500 points each).
+#[test]
+fn kleerofski_is_fought_and_won() {
+    let Some(mut d) = Driver::start("4_4_bossarena") else {
+        return;
+    };
+    assert!(
+        d.run_until(5.0, |d| boss(d).is_some()),
+        "no boss registered"
+    );
+    let (id, _, health, _) = boss(&d).expect("a boss");
+    assert_eq!(health, 5_000.0, "the parameter file's health");
+    assert_eq!(
+        d.session().gameplay().boss_bar().expect("a health bar").1,
+        1.0
+    );
+    let hands: Vec<EntityId> = d
+        .session()
+        .gameplay()
+        .diamond_hands()
+        .map(|h| h.entity)
+        .collect();
+    assert_eq!(hands.len(), 14, "the arena's diamond hands");
+    d.wait(2.0);
+
+    // Hurt under 80 % he flies to the diamond and recharges.
+    hurt_to(&mut d, 3_500.0);
+    assert!(
+        d.run_until(20.0, |d| d.seen("HealingStarted@SP_Kleerofski")),
+        "he never started healing"
+    );
+    let up = boss(&d).expect("a boss").1;
+    report(&d, "healing");
+    assert!(up.y > 35.0, "he heals up at the diamond: {up:?}");
+    assert!(
+        d.run_until(15.0, |d| d.seen("RechargingOver@SP_Kleerofski")),
+        "the recharge never ended"
+    );
+    assert_eq!(boss(&d).expect("a boss").2, 5_000.0);
+
+    // The hands take the player's bullets.
+    d.arm();
+    let first = hands[0];
+    assert!(shoot_hand(&mut d, first, 20.0), "a hand took no bullets");
+
+    // All hands open: the beam goes round and the circle closes.
+    for &hand in &hands {
+        open_hand(&mut d, hand);
+    }
+    assert!(
+        d.run_until(30.0, |d| d.seen("CircleClosed@LastDiamond")),
+        "the circle never closed"
+    );
+    report(&d, "circle closed");
+    let agressive = d.run_until(10.0, |d| boss_state(d, id).0 != 0);
+    assert!(agressive, "he never turned Agressive");
+    assert!(d.session().gameplay().diamond_hands().all(|h| h.disabled()));
+
+    // The end: he can be killed, and the next level loads.
+    hurt_to(&mut d, 1.0);
+    d.arm();
+    let end = d.time() + 60.0;
+    while d.time() < end && boss(&d).is_some_and(|b| b.3) {
+        let at = boss(&d).expect("a boss").1 + Vec3::new(0.0, 3.0, 0.0);
+        d.playing_mut().session.look_at(at);
+        d.set_firing(true);
+        if !d.frame() {
+            break;
+        }
+    }
+    d.set_firing(false);
+    report(&d, "killed");
+    assert!(!boss(&d).is_some_and(|b| b.3), "the boss did not die");
+    assert!(
+        d.run_until(15.0, |d| d.playing().is_none()),
+        "the level never changed"
+    );
+    d.until_loaded();
+    let playing = d.playing().expect("playing");
+    println!("next: {} ({})", playing.level_id, playing.name);
+    assert!(
+        playing.level_id.to_ascii_lowercase().contains("5_1_"),
+        "not 5_1 but {} ({})",
+        playing.level_id,
+        playing.name
+    );
+}
