@@ -212,6 +212,8 @@ pub(super) struct MacroAnims {
     ended: Vec<EntityId>,
     /// Every static model entity and the model file its record names.
     static_models: BTreeMap<EntityId, Option<String>>,
+    /// Each static model's authored animation term, played on boot.
+    static_auto_start: BTreeMap<EntityId, String>,
     /// How far each one's animation sounds are heard (`ep_fSoundHotSpot`, `ep_fSoundFallOff`).
     static_ranges: BTreeMap<EntityId, SoundRange>,
     static_clips: BTreeMap<EntityId, Arc<ModelClips>>,
@@ -256,6 +258,12 @@ impl GameplayWorld {
                         _ => None,
                     };
                     self.anims.static_models.insert(id, path);
+                    if let Some(ss2_sim::RecordValue::Text(term)) =
+                        record.find(&MemberKey::named("CStaticModelProperties", "8"))
+                        && !term.is_empty()
+                    {
+                        self.anims.static_auto_start.insert(id, term.clone());
+                    }
                     let number = |n: &str, default: f32| match record
                         .find(&MemberKey::named("CStaticModelProperties", n))
                     {
@@ -352,8 +360,8 @@ impl GameplayWorld {
         }
     }
 
-    /// Read the model clips of every static model some script starts an animation on (the static
-    /// walk of the scripts' own programs, `animation_targets`) through `vfs`, so that
+    /// Read model clips for static models with an authored auto-start animation or a script
+    /// animation target (the static walk of scripts in `animation_targets`) through `vfs`, so that
     /// `PlayAnimWait` and `PlayAnimNLoops` last the clip's real time. Call it **after**
     /// [`Self::resolve_macro_files`] and before the scripts boot (the first update); characters'
     /// models are read by [`Self::resolve_enemy_attacks`].
@@ -365,6 +373,7 @@ impl GameplayWorld {
             .animation_targets()
             .into_iter()
             .filter(|t| self.anims.static_models.contains_key(t))
+            .chain(self.anims.static_auto_start.keys().copied())
             .collect();
         counts.targeted = targets.len();
         for t in targets {
@@ -392,6 +401,32 @@ impl GameplayWorld {
         }
         self.anims.lengths = counts;
         counts
+    }
+
+    /// Start the authored loops before the chapter's scripts run. The scripts can stop or
+    /// replace these clips through the same animation queue they use for their own clips.
+    pub(super) fn boot_static_animations(&mut self) {
+        let clips: Vec<_> = self
+            .anims
+            .static_auto_start
+            .iter()
+            .filter_map(|(&id, term)| {
+                let resolution = self.anims.static_clips.get(&id)?.resolve(term);
+                let mut rng = crate::tactics::MoverRng::new(id.to_u64());
+                let choice =
+                    crate::model_clips::pick(&resolution.alternatives, || rng.next_unit())?;
+                Some((id, choice.clip.clone(), choice.seconds?))
+            })
+            .collect();
+        for (id, clip, seconds) in clips {
+            self.start_clip(
+                id,
+                (clip, Length::Known(seconds)),
+                MacroAnimMode::Loop,
+                None,
+                0.0,
+            );
+        }
     }
 
     /// What the last [`Self::resolve_animation_lengths`] did.

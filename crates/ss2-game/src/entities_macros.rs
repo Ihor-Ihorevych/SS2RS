@@ -748,6 +748,7 @@ impl GameplayWorld {
         if self.macros.booted() {
             return;
         }
+        self.boot_static_animations();
         // Computed from `self.macro_pending` before the loop below consumes it.
         let referenced = self.spawners_referenced();
         for p in std::mem::take(&mut self.macro_pending) {
