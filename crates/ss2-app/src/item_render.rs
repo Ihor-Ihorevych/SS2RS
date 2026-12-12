@@ -397,17 +397,24 @@ pub(crate) fn rebuild(
     // one is not here).
     let drawn = world
         .alive_items()
-        .map(|i| (i.model_path.as_ref(), i.model_transform, i.entity))
+        .map(|i| (i.model_path.as_deref(), i.model_transform, i.entity))
         .chain(
             world
                 .alive_props()
                 // A swung platform is drawn in parts, below.
                 .filter(|p| p.swung_part().is_none())
-                .map(|p| (p.model_path.as_ref(), p.model_transform, p.entity)),
+                .map(|p| (p.model_path.as_deref(), p.model_transform, p.entity)),
         );
+    // T09-020d: the diamond hands of `4_4_bossarena`, their crystals and the beams between them.
+    let hands = world.diamond_models();
+    let drawn = drawn.chain(
+        hands
+            .iter()
+            .map(|(entity, model, transform)| (Some(*model), *transform, *entity)),
+    );
     for (model_path, transform, entity) in drawn {
         report.total += 1;
-        let Some(model_path) = model_path else {
+        let Some(model_path) = model_path.map(str::to_string) else {
             continue;
         };
         instances
@@ -417,7 +424,7 @@ pub(crate) fn rebuild(
                 Vec::new()
             })
             .push(transform);
-        entities.entry(model_path.clone()).or_default().push(entity);
+        entities.entry(model_path).or_default().push(entity);
     }
 
     let mut batches = Vec::new();

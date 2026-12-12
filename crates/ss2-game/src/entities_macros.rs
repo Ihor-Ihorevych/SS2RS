@@ -248,6 +248,10 @@ impl MacroHost for WorldHost<'_> {
         if targets.is_empty() {
             return ActionOutcome::Unsupported;
         }
+        // T09-020d: the diamond hands' `Disable` and `SetHealthRatio`.
+        if let Some(outcome) = self.world.diamond_action(&targets, name, args) {
+            return outcome;
+        }
         // T06-005: `SetMusic`/`ForceMusic`/`SetMusicVolume` of the world-info entity.
         if let Some(outcome) = self.world.music_action(&targets, name, args) {
             return outcome;
@@ -509,6 +513,10 @@ impl MacroHost for WorldHost<'_> {
                 Some(MacroValue::Bool(area?.contains(pos)))
             }
             // T09-076: health getters, distance, group helpers (`entities_queries` module docs).
+            // T09-020d: the diamond hands, and the nearest entity of a class.
+            "GetHealthRatio" | "GetRandomBeamPassingDiamond" | "GetClosestEntity" => {
+                self.world.diamond_call(target, name, args)
+            }
             _ => self
                 .world
                 .boss_call(target, name, args)

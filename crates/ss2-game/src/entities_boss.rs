@@ -10,6 +10,8 @@
 //! * `PlaySchemeSound`: a sound of the model's scheme, queued with the behaviours' own.
 //! * `ChangeState`, `ExecuteAIMoment` (a named moment of the placed puppet's own handler) and
 //!   `macNotifyIdle` (an `Idle` event once the brain runs nothing).
+//! * `macEnableMovingAbility`/`macDisableMovingAbility` (T09-020d): one bit of the puppet's moving
+//!   abilities, by its name; `Flying` puts a legged puppet in the air.
 //! * `macSetPlacementEntity`, `macSetPlacement`, `macGetAttachmentAbsolutePlacement` (as of the
 //!   last clip event of the puppet), `macGetFoe`, `macInflictDamage`, `DropDead`,
 //!   `PauseSpawning`, and `macTeleport` (a puppet is placed like `macSetPlacementEntity`; the
@@ -158,6 +160,19 @@ pub(super) struct BossWorld {
     /// Where a script's `macTeleport` put the player: the feet and the way to face.
     player_teleport: Option<(Vec3, Vec3)>,
     killed: usize,
+}
+
+/// The bit of the `MoveAbilities` flag a script names, by the name the game shows or its own.
+fn moving_ability(name: &str) -> Option<u32> {
+    Some(match name {
+        "Walking" | "MA_WALK" => crate::motion::MA_WALK,
+        "Flying" | "MA_FLY" => crate::motion::MA_FLY,
+        "Diving" | "MA_SWIM" => crate::motion::MA_SWIM,
+        "Can strafe horizontally" | "MA_CANSTRAFEH" => crate::motion::MA_CAN_STRAFE_H,
+        "Can strafe vertically" | "MA_CANSTRAFEV" => 16,
+        "Can move backwards" | "MA_CANMOVEBACKWARD" => crate::motion::MA_CAN_MOVE_BACKWARD,
+        _ => return None,
+    })
 }
 
 /// The `CAIMomentHandler` a placed puppet's record refers to.
@@ -543,8 +558,11 @@ impl GameplayWorld {
             }
             return Some(ActionOutcome::Done);
         }
-        const PUPPET_ACTIONS: [&str; 17] = [
+        const PUPPET_ACTIONS: [&str; 19] = [
             "macAllowRecharging",
+            // T09-020d: Kleerofski flies to his diamond and to the hands he closes.
+            "macEnableMovingAbility",
+            "macDisableMovingAbility",
             // T09-020c: the original sends a script event once the brain's AI is on; its one use
             // (`3_5_bossarena`) has no script waiting for it, so it is taken and nothing is sent.
             "macNotifyAIEnabled",
@@ -636,6 +654,18 @@ impl GameplayWorld {
                 }
                 "ExecuteAIMoment" => puppet.script.forced_moment = Some(text.to_string()),
                 "macNotifyIdle" => puppet.script.notify_idle = true,
+                // `CPuppetEntity::macEnableMovingAbility`/`macDisableMovingAbility`: one bit of the
+                // abilities by its name; an unknown name changes nothing.
+                "macEnableMovingAbility" | "macDisableMovingAbility" => {
+                    if let Some(bit) = moving_ability(text) {
+                        let status = &mut puppet.actions.status;
+                        status.abilities = if name == "macEnableMovingAbility" {
+                            status.abilities.changed(bit, 0)
+                        } else {
+                            status.abilities.changed(0, bit)
+                        };
+                    }
+                }
                 "macSetPlacementEntity" | "macTeleport" => {
                     if let Some(at) = place {
                         place_puppet(&mut self.model, puppet, at, 0.0);
