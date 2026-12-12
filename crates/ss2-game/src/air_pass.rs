@@ -5,7 +5,8 @@
 //! his head.
 //!
 //! **Stand-ins, labelled:** the graphs are read as [`crate::air_flight`] reads them; no
-//! horizontal offset graph (none is stored); the front is the puppet's horizontal facing.
+//! horizontal offset graph (none is stored); the front is the puppet's horizontal facing; a
+//! flier over its target commits to the way it is going (T09-266, [`AirPass::goal`]).
 //!
 //! Sim-safe: no clock, no hash maps.
 
@@ -92,6 +93,20 @@ impl AirPass {
         let d = target - from;
         let way = Vec3::new(d.x, 0.0, d.z).try_normalize().unwrap_or(front);
         let goal = from + way * (2.0 * reach);
+        // **Stand-in** (T09-266): the original's flier turns towards its goal and flies along its
+        // front, so it is facing its target by the time it gets there and commits as below. Ours
+        // steps straight at the goal: one that reached its target facing away from it stepped
+        // over it, turned the goal round, stepped back and hung there over the foe (the Dragon
+        // over the crossbow turret's rider, never breathing). Over the target, it commits to the
+        // way it is going.
+        if Vec3::new(d.x, 0.0, d.z).length() <= 2.0 * reach {
+            self.frozen_front = Some(way);
+            return Some(Vec3::new(
+                goal.x,
+                from.y + (target.y + height - from.y) * self.factor,
+                goal.z,
+            ));
+        }
         if !self.mostly_front {
             self.mostly_front = flat
                 .try_normalize()
@@ -140,5 +155,41 @@ mod tests {
         // 400 m flown from 200 m out: well past the foe, up at the graph's height.
         assert!(ctx.position.z < -150.0, "{}", ctx.position);
         assert!((ctx.position.y - 10.0).abs() < 3.0, "{}", ctx.position);
+    }
+
+    /// T09-266: a flier that starts its pass a few metres from its foe, never facing him (its
+    /// body cannot follow a goal that turns round every tick), passes over and flies on instead
+    /// of hanging over his head.
+    #[test]
+    fn a_flier_over_its_foe_facing_aside_flies_on() {
+        let mut pass = AirPass {
+            altitude: Some(Graph::Constant(10.0)),
+            max_altitude: None,
+            factor: 0.5,
+            freeze: 20.0,
+            fly_away: -1.0,
+            frozen_foe: None,
+            frozen_front: None,
+            mostly_front: false,
+        };
+        let mut ctx = ExecContext {
+            position: Vec3::new(3.0, 10.0, 0.0),
+            forward: Vec3::Z,
+            foe_point: Some(Vec3::ZERO),
+            nominal_speed: 120.0,
+            ..ExecContext::default()
+        };
+        // The step the game takes towards the goal: 2 m a tick, the body still facing aside.
+        for _ in 0..60 {
+            let goal = pass.goal(&ctx).unwrap();
+            let way = Vec3::new(goal.x - ctx.position.x, 0.0, goal.z - ctx.position.z);
+            ctx.position += way.clamp_length_max(2.0);
+        }
+        let flat = Vec3::new(ctx.position.x, 0.0, ctx.position.z);
+        assert!(
+            flat.length() > 50.0,
+            "it hung over the foe at {}",
+            ctx.position
+        );
     }
 }

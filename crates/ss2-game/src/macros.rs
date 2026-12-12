@@ -7,8 +7,29 @@
 //!
 //! ## Design
 //!
-//! * **Instances.** One [`MacroRuntime`] instance per `CMacroEntity`: its program, the function it
-//!   runs, its variables (the entity's bindings, then whatever the script assigns) and `This`.
+//! * **Instances.** One [`MacroRuntime`] instance per `CMacroEntity` (the original's interpreter
+//!   of that entity): its program, the function it runs, its own variables and the entity, which
+//!   is `This` of the threads its boot starts.
+//! * **Variables** (T09-265, read in the decompiled engine: the interpreter's variable list, the
+//!   thread's own list, and the statements that read and assign them). Two kinds:
+//!   * the instance's own: the entity's bindings with a value (a void binding has no name in the
+//!     entity) and every name a `global var Type Name` statement declares (the statement sets the
+//!     name to void, each time it runs);
+//!   * each thread's own: every other name a thread assigns. A new thread starts with none: a
+//!     handler's thread, a `Run`'s and a `StartFunction`'s alike.
+//!
+//!   A name is read from the thread first, then from the instance. An assignment (`x = …`, a
+//!   `for`'s counter) goes to the instance when it has the name, otherwise to the thread; a
+//!   `foreach` variable goes to whichever of the two has it, the thread first, otherwise to the
+//!   thread. So two loops of `i` in two threads (`4_4_bossarena`'s `VulnerabilityControl`: its
+//!   `Main` and its `Invulnerable` handler) count apart, while a declared `global var` is seen by
+//!   every thread of the instance.
+//! * **`This`** belongs to a thread. `Run Obj.Function` starts the function of the running
+//!   thread's program as a new thread of the **same instance** with `This` = `Obj` (one more
+//!   thread of the caller's interpreter, whatever `Obj` is: a puppet, a flower, another macro
+//!   entity), so it shares the caller's instance variables; a handler's thread has the `This`
+//!   of the run that armed it; `StartFunction("Name", Obj)` starts `Name` in the target macro
+//!   entity's instance with `This` = `Obj`.
 //! * **Boot once.** [`MacroRuntime::boot`] starts every instance's function exactly once, in the
 //!   order the instances were added (the world's entity order), and runs each thread until it
 //!   blocks (`main-loop.md` 5.1, vector 25: `CExecuteMacrosIterator` from
@@ -42,7 +63,7 @@
 //! Sim-safe: ordered maps only, no clock of its own (the caller passes `dt` and a fixed tick rate),
 //! so the same calls always give the same host calls in the same order.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ss2_sim::wld_macro::{
@@ -249,6 +270,20 @@ struct Thread {
     root: Root,
     frames: Vec<Frame>,
     state: ThreadState,
+    /// `This` of the thread (module docs).
+    this: EntityId,
+    /// The thread's own variables (module docs).
+    locals: BTreeMap<String, MacroValue>,
+}
+
+/// Where a statement or a condition runs: the instance, the thread (whose own variables it sees
+/// first) and `This`. A handler's condition runs in the thread of the run that armed it; once
+/// that thread is gone it sees the instance's variables only.
+#[derive(Clone, Copy, Debug)]
+struct Scope {
+    instance: usize,
+    thread: u32,
+    this: EntityId,
 }
 
 /// The state of one condition node (mirrors the [`BoolExpr`] tree).
@@ -306,6 +341,8 @@ struct HandlerSlot {
     handler: usize,
     /// The thread of the function run that armed it.
     owner: u32,
+    /// `This` of that run, which the handler's threads take.
+    this: EntityId,
     /// The condition with a top-level `every` stripped.
     condition: BoolExpr,
     repeat: bool,
@@ -318,20 +355,14 @@ struct Instance {
     entity: EntityId,
     program: Arc<MacroProgram>,
     function: String,
+    /// The instance's own variables (module docs): its bindings and its `global var`s.
     vars: BTreeMap<String, MacroValue>,
     /// Whether the boot starts [`Self::function`] (`CMacroEntity.4`); an instance without it
     /// waits for a script's `StartFunction`.
     auto_start: bool,
-    /// An instance made at run time to run one of another instance's functions with `This` set
-    /// to an entity that is not a macro entity ([`MacroRuntime::instance_on`]), not a level's
-    /// own macro entity.
-    borrowed: bool,
-    /// The variables its own statements have assigned: a borrowed instance takes every other
-    /// one from the instance that calls on it ([`MacroRuntime::instance_on`]).
-    own: BTreeSet<String>,
-    /// The instance that last ran one of its functions on a borrowed instance: the variables of
-    /// that caller are the ones the run reads and assigns ([`MacroRuntime::home`]).
-    origin: Option<usize>,
+    /// The last value any of its threads gave a variable of its own, by name: only for
+    /// [`MacroRuntime::variable`] (tests and diagnostics), never read by a script.
+    last_local: BTreeMap<String, MacroValue>,
 }
 
 /// The macro interpreter of one level (module docs).
@@ -459,99 +490,63 @@ impl MacroRuntime {
             function: function.to_string(),
             vars,
             auto_start,
-            borrowed: false,
-            own: BTreeSet::new(),
-            origin: None,
+            last_local: BTreeMap::new(),
         });
     }
 
     /// The level macro entity whose `This` is `entity`, if there is one.
     fn instance_of(&self, entity: EntityId) -> Option<usize> {
-        self.instances
-            .iter()
-            .position(|i| i.entity == entity && !i.borrowed)
+        self.instances.iter().position(|i| i.entity == entity)
     }
 
-    /// An instance that runs `source`'s program with `This` = `entity` (`Run Spawnee.Behaviour`
-    /// on a puppet, `StartFunction("Main", Spawnee)`): the functions of a program are written
-    /// for an object of their class (`Macro Name Class`), and the object they run on need not be
-    /// a macro entity. Made once per (entity, program) and reused. At every call it takes
-    /// `source`'s variables as they are then, but for the ones it assigns itself: the flower
-    /// `2_6_bossarena` runs `FlowerHealthControl` on reads which flower the caller chose, and
-    /// each flower counts its own health.
-    fn instance_on(&mut self, source: usize, entity: EntityId) -> usize {
-        let program = Arc::clone(&self.instances[source].program);
-        if let Some(i) = self
-            .instances
-            .iter()
-            .position(|i| i.borrowed && i.entity == entity && Arc::ptr_eq(&i.program, &program))
-        {
-            if i != source {
-                let theirs: Vec<_> = self.instances[source]
-                    .vars
-                    .iter()
-                    .filter(|(name, _)| !self.instances[i].own.contains(*name))
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect();
-                self.instances[i].vars.extend(theirs);
-                self.instances[i].origin = Some(source);
-            }
-            return i;
+    /// The scope of thread `id`, if it is alive.
+    fn scope_of(&self, id: u32) -> Option<Scope> {
+        self.threads.get(&id).map(|t| Scope {
+            instance: t.instance,
+            thread: id,
+            this: t.this,
+        })
+    }
+
+    /// The value of variable `name` as `scope` sees it: the thread's own, then the instance's
+    /// (module docs).
+    fn read(&self, scope: Scope, name: &str) -> Option<&MacroValue> {
+        self.threads
+            .get(&scope.thread)
+            .and_then(|t| t.locals.get(name))
+            .or_else(|| self.instances[scope.instance].vars.get(name))
+    }
+
+    /// An assignment: to the instance when it has the name, otherwise to the thread.
+    fn assign(&mut self, scope: Scope, var: String, value: MacroValue) {
+        if let Some(slot) = self.instances[scope.instance].vars.get_mut(&var) {
+            *slot = value;
+        } else {
+            self.assign_local(scope, var, value);
         }
-        let mut copy = self.instances[source].clone();
-        copy.entity = entity;
-        copy.auto_start = false;
-        copy.borrowed = true;
-        copy.own = BTreeSet::new();
-        copy.origin = Some(source);
-        self.instances.push(copy);
-        self.instances.len() - 1
     }
 
-    /// The instance whose variable `name` a run in `instance` reads and assigns. A function run
-    /// on another object shares the variables its caller has: `4_4_bossarena`'s `Recharge`, run on
-    /// the boss, clears the chapter's `RequiresRecharging`, and its `HandClosing` sees the
-    /// chapter's `ClosingInterupted` set while it waits (without that the boss flies back to his
-    /// diamond every second). A name the caller does not have stays the run's own: each flower of
-    /// `2_6_bossarena` counts its own `Health` ([`Self::instance_on`]).
-    fn home(&self, mut instance: usize, name: &str) -> usize {
-        for _ in 0..8 {
-            let here = &self.instances[instance];
-            match here.origin {
-                Some(origin)
-                    if here.borrowed
-                        && origin != instance
-                        && !here.own.contains(name)
-                        && self.instances[origin].vars.contains_key(name) =>
-                {
-                    instance = origin;
-                }
-                _ => break,
-            }
+    /// A `foreach` variable: to the thread when it has the name, else to the instance when that
+    /// has it, else to the thread.
+    fn assign_loop(&mut self, scope: Scope, var: String, value: MacroValue) {
+        let thread_has = self
+            .threads
+            .get(&scope.thread)
+            .is_some_and(|t| t.locals.contains_key(&var));
+        if thread_has {
+            self.assign_local(scope, var, value);
+        } else {
+            self.assign(scope, var, value);
         }
-        instance
     }
 
-    /// The value of variable `name` as a run in `instance` sees it ([`Self::home`]).
-    fn read(&self, instance: usize, name: &str) -> Option<&MacroValue> {
-        self.instances[self.home(instance, name)].vars.get(name)
-    }
-
-    fn assign(&mut self, instance: usize, var: String, value: MacroValue) {
-        let home = self.home(instance, &var);
-        let target = &mut self.instances[home];
-        if home == instance {
-            target.own.insert(var.clone());
+    fn assign_local(&mut self, scope: Scope, var: String, value: MacroValue) {
+        self.instances[scope.instance]
+            .last_local
+            .insert(var.clone(), value.clone());
+        if let Some(t) = self.threads.get_mut(&scope.thread) {
+            t.locals.insert(var, value);
         }
-        target.vars.insert(var, value);
-    }
-
-    /// A `foreach` variable: always the run's own, so two loops over the same name in a caller
-    /// and in a function it runs on another object do not step on each other.
-    fn assign_own(&mut self, instance: usize, var: String, value: MacroValue) {
-        let target = &mut self.instances[instance];
-        target.own.insert(var.clone());
-        target.vars.insert(var, value);
     }
 
     /// How many instances were added.
@@ -609,28 +604,64 @@ impl MacroRuntime {
     /// tools). Objects that are not a plain variable or `This` are left out.
     #[must_use]
     pub fn awaited_events(&self) -> Vec<(EntityId, String)> {
-        let waits = self.threads.values().filter_map(|t| match &t.state {
-            ThreadState::Waiting(expr, _) => Some((t.instance, expr)),
+        let waits = self.threads.iter().filter_map(|(&id, t)| match &t.state {
+            ThreadState::Waiting(expr, _) => Some((self.scope_of(id)?, expr)),
             _ => None,
         });
-        let handlers = self
-            .handlers
-            .iter()
-            .filter(|h| h.active)
-            .map(|h| (h.instance, &h.condition));
+        let handlers = self.handlers.iter().filter(|h| h.active).map(|h| {
+            let scope = Scope {
+                instance: h.instance,
+                thread: h.owner,
+                this: h.this,
+            };
+            (scope, &h.condition)
+        });
         let mut out = Vec::new();
-        for (instance, expr) in waits.chain(handlers) {
-            awaited(expr, &self.instances[instance], &mut out);
+        for (scope, expr) in waits.chain(handlers) {
+            self.awaited(expr, scope, &mut out);
         }
         out.sort();
         out.dedup();
         out
     }
 
-    /// A variable of instance `index` (tests and diagnostics).
+    /// Collect the events `expr` names into `out` ([`Self::awaited_events`]).
+    fn awaited(&self, expr: &BoolExpr, scope: Scope, out: &mut Vec<(EntityId, String)>) {
+        match expr {
+            BoolExpr::Event { events, .. } => {
+                for (object, name) in events {
+                    let objects = match object {
+                        ObjExpr::This => vec![scope.this],
+                        ObjExpr::Var(v) => self
+                            .read(scope, v)
+                            .map(MacroValue::entities)
+                            .unwrap_or_default(),
+                        _ => Vec::new(),
+                    };
+                    out.extend(objects.into_iter().map(|o| (o, name.clone())));
+                }
+            }
+            BoolExpr::Every(a) | BoolExpr::Not(a) | BoolExpr::Counter { inner: a, .. } => {
+                self.awaited(a, scope, out);
+            }
+            BoolExpr::Or(a, b) | BoolExpr::And(a, b) | BoolExpr::AndThen(a, b) => {
+                self.awaited(a, scope, out);
+                self.awaited(b, scope, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// Variable `name` of instance `index` (tests and diagnostics): the instance's own (a binding
+    /// or a `global var`), else the last value one of its threads gave a variable of that name
+    /// of its own (module docs).
     #[must_use]
     pub fn variable(&self, index: usize, name: &str) -> Option<&MacroValue> {
-        self.instances.get(index)?.vars.get(name)
+        let instance = self.instances.get(index)?;
+        instance
+            .vars
+            .get(name)
+            .or_else(|| instance.last_local.get(name))
     }
 
     fn count(&mut self, what: String) {
@@ -649,7 +680,8 @@ impl MacroRuntime {
                 continue;
             }
             let name = self.instances[i].function.clone();
-            if self.start_function(i, &name).is_none() {
+            let this = self.instances[i].entity;
+            if self.start_function(i, &name, this).is_none() {
                 self.count(format!("Function {name} (not in the program)"));
             }
         }
@@ -657,7 +689,8 @@ impl MacroRuntime {
     }
 
     /// `Action Macro.StartFunction("Name"[, Object])` on macro entities: each target starts its
-    /// program's function `Name` as a new thread, with `This` = `Object` when one is given (the
+    /// program's function `Name` as a new thread of its own instance, with `This` = `Object` when
+    /// the argument is given (a `NULL` one included) and the target itself otherwise (the
     /// standard-behaviour macros of the retail levels are started this way for each spawnee).
     /// `false` when a target is not a macro entity or the name is missing, so the caller counts
     /// the action as unsupported.
@@ -680,21 +713,20 @@ impl MacroRuntime {
         if targets.is_empty() {
             return false;
         }
-        let this = args.get(1).and_then(MacroValue::entity);
         let mut started = false;
         for t in targets {
-            let t = match this {
-                Some(e) if e != self.instances[t].entity => self.instance_on(t, e),
-                _ => t,
+            let this = match args.get(1) {
+                Some(v) => v.entity().unwrap_or(EntityId::NULL),
+                None => self.instances[t].entity,
             };
-            started |= self.start_function(t, &function).is_some();
+            started |= self.start_function(t, &function, this).is_some();
         }
         started
     }
 
-    /// Start `function` of instance `index` as a new thread (arming its handlers); `None` if the
-    /// program has no such function or the thread limit is reached.
-    fn start_function(&mut self, index: usize, function: &str) -> Option<u32> {
+    /// Start `function` of instance `index` as a new thread with `This` = `this` (arming its
+    /// handlers); `None` if the program has no such function or the thread limit is reached.
+    fn start_function(&mut self, index: usize, function: &str, this: EntityId) -> Option<u32> {
         let program = Arc::clone(&self.instances.get(index)?.program);
         let f = program.functions.iter().position(|f| f.name == function)?;
         if self.threads.len() >= MAX_THREADS {
@@ -713,6 +745,7 @@ impl MacroRuntime {
                 function: f,
                 handler: h,
                 owner,
+                this,
                 condition,
                 repeat,
                 arm,
@@ -725,10 +758,12 @@ impl MacroRuntime {
                 function: f,
                 handler: None,
             },
+            this,
         ))
     }
 
-    fn spawn(&mut self, instance: usize, root: Root) -> u32 {
+    /// A new thread of `instance`, with no variables of its own (module docs).
+    fn spawn(&mut self, instance: usize, root: Root, this: EntityId) -> u32 {
         let id = self.next_thread;
         self.next_thread = self.next_thread.wrapping_add(1);
         self.threads.insert(
@@ -742,6 +777,8 @@ impl MacroRuntime {
                     kind: FrameKind::Plain,
                 }],
                 state: ThreadState::Scheduled,
+                this,
+                locals: BTreeMap::new(),
             },
         );
         self.queue.set(key(id), self.tick, 0);
@@ -781,13 +818,17 @@ impl MacroRuntime {
             let Some(thread) = self.threads.get_mut(&id) else {
                 continue;
             };
-            let instance = thread.instance;
+            let scope = Scope {
+                instance: thread.instance,
+                thread: id,
+                this: thread.this,
+            };
             let ThreadState::Waiting(expr, mut arm) =
                 std::mem::replace(&mut thread.state, ThreadState::Scheduled)
             else {
                 continue;
             };
-            let fired = self.fire(&expr, &mut arm, input, instance, host);
+            let fired = self.fire(&expr, &mut arm, input, scope, host);
             if fired {
                 self.queue.set(key(id), self.tick, 0);
             } else if let Some(thread) = self.threads.get_mut(&id) {
@@ -800,8 +841,12 @@ impl MacroRuntime {
             }
             let condition = self.handlers[i].condition.clone();
             let mut arm = std::mem::take(&mut self.handlers[i].arm);
-            let instance = self.handlers[i].instance;
-            let fired = self.fire(&condition, &mut arm, input, instance, host);
+            let scope = Scope {
+                instance: self.handlers[i].instance,
+                thread: self.handlers[i].owner,
+                this: self.handlers[i].this,
+            };
+            let fired = self.fire(&condition, &mut arm, input, scope, host);
             let slot = &mut self.handlers[i];
             slot.arm = arm;
             if fired {
@@ -813,7 +858,7 @@ impl MacroRuntime {
                     handler: Some(slot.handler),
                 };
                 if self.threads.len() < MAX_THREADS {
-                    self.spawn(instance, root);
+                    self.spawn(scope.instance, root, scope.this);
                 } else {
                     self.count("Handler (thread limit)".to_string());
                 }
@@ -827,7 +872,7 @@ impl MacroRuntime {
         expr: &BoolExpr,
         arm: &mut Arm,
         input: Input<'_>,
-        instance: usize,
+        scope: Scope,
         host: &mut dyn MacroHost,
     ) -> bool {
         match expr {
@@ -843,7 +888,7 @@ impl MacroRuntime {
                     let Some(o) = object else {
                         continue;
                     };
-                    if self.eval(obj, instance, host).entities().contains(&o) {
+                    if self.eval(obj, scope, host).entities().contains(&o) {
                         any = true;
                         if let Some(s) = arm.seen.get_mut(i)
                             && !s.contains(&o)
@@ -863,7 +908,7 @@ impl MacroRuntime {
                 // crosses the last detector before the first Neanderthal of the final fight
                 // dies. A `Wait` therefore does not wait for what can never come again.
                 for (i, (obj, event)) in events.iter().enumerate() {
-                    let members = self.eval(obj, instance, host).entities();
+                    let members = self.eval(obj, scope, host).entities();
                     let mut over = Vec::new();
                     if arm.in_wait {
                         over.clone_from(&members);
@@ -884,7 +929,7 @@ impl MacroRuntime {
                 if !matches!(input, Input::Tick) {
                     return false;
                 }
-                let secs = self.eval(e, instance, host).number().unwrap_or(0.0) as f32;
+                let secs = self.eval(e, scope, host).number().unwrap_or(0.0) as f32;
                 let due = due_tick_after(arm.start, secs, self.tick_hz);
                 if self.tick >= due {
                     arm.start = self.tick;
@@ -892,9 +937,9 @@ impl MacroRuntime {
                 }
                 false
             }
-            BoolExpr::Every(a) => self.fire(a, &mut arm.children[0], input, instance, host),
+            BoolExpr::Every(a) => self.fire(a, &mut arm.children[0], input, scope, host),
             BoolExpr::Counter { count, inner } => {
-                if self.fire(inner, &mut arm.children[0], input, instance, host) {
+                if self.fire(inner, &mut arm.children[0], input, scope, host) {
                     arm.count += 1;
                     if arm.count >= (*count).max(1) {
                         arm.count = 0;
@@ -907,46 +952,46 @@ impl MacroRuntime {
             BoolExpr::False => false,
             BoolExpr::Or(a, b) => {
                 let (left, right) = arm.children.split_at_mut(1);
-                let x = self.fire(a, &mut left[0], input, instance, host);
-                let y = self.fire(b, &mut right[0], input, instance, host);
+                let x = self.fire(a, &mut left[0], input, scope, host);
+                let y = self.fire(b, &mut right[0], input, scope, host);
                 x || y
             }
             BoolExpr::And(a, b) => {
                 let (left, right) = arm.children.split_at_mut(1);
-                let x = self.fire(a, &mut left[0], input, instance, host);
-                let y = self.fire(b, &mut right[0], input, instance, host);
+                let x = self.fire(a, &mut left[0], input, scope, host);
+                let y = self.fire(b, &mut right[0], input, scope, host);
                 x && y
             }
             BoolExpr::AndThen(a, b) => {
                 let (left, right) = arm.children.split_at_mut(1);
                 if arm.phase {
-                    if self.fire(b, &mut right[0], input, instance, host) {
+                    if self.fire(b, &mut right[0], input, scope, host) {
                         arm.phase = false;
                         return true;
                     }
-                } else if self.fire(a, &mut left[0], input, instance, host) {
+                } else if self.fire(a, &mut left[0], input, scope, host) {
                     arm.phase = true;
                 }
                 false
             }
-            BoolExpr::Not(a) => !self.fire(a, &mut arm.children[0], input, instance, host),
-            BoolExpr::Compare { .. } | BoolExpr::Object(_) => self.level(expr, instance, host),
+            BoolExpr::Not(a) => !self.fire(a, &mut arm.children[0], input, scope, host),
+            BoolExpr::Compare { .. } | BoolExpr::Object(_) => self.level(expr, scope, host),
         }
     }
 
     /// A condition as a plain truth value (`If`, `for`): event and time conditions have no level
     /// and count as unsupported there.
-    fn level(&mut self, expr: &BoolExpr, instance: usize, host: &mut dyn MacroHost) -> bool {
+    fn level(&mut self, expr: &BoolExpr, scope: Scope, host: &mut dyn MacroHost) -> bool {
         match expr {
             BoolExpr::True => true,
             BoolExpr::False => false,
-            BoolExpr::Not(a) => !self.level(a, instance, host),
-            BoolExpr::And(a, b) => self.level(a, instance, host) && self.level(b, instance, host),
-            BoolExpr::Or(a, b) => self.level(a, instance, host) || self.level(b, instance, host),
-            BoolExpr::Object(e) => self.eval(e, instance, host).truthy(),
+            BoolExpr::Not(a) => !self.level(a, scope, host),
+            BoolExpr::And(a, b) => self.level(a, scope, host) && self.level(b, scope, host),
+            BoolExpr::Or(a, b) => self.level(a, scope, host) || self.level(b, scope, host),
+            BoolExpr::Object(e) => self.eval(e, scope, host).truthy(),
             BoolExpr::Compare { op, left, right } => {
-                let l = self.eval(left, instance, host);
-                let r = self.eval(right, instance, host);
+                let l = self.eval(left, scope, host);
+                let r = self.eval(right, scope, host);
                 compare(*op, &l, &r, &*host)
             }
             other => {
@@ -956,33 +1001,32 @@ impl MacroRuntime {
         }
     }
 
-    fn variant(&mut self, v: &MacroVariant, instance: usize) -> MacroValue {
+    fn variant(&mut self, v: &MacroVariant, scope: Scope) -> MacroValue {
         match v {
             MacroVariant::Str(s) => MacroValue::Str(s.clone()),
-            MacroVariant::Var(name) => self.read(instance, name).cloned().unwrap_or_default(),
+            MacroVariant::Var(name) => self.read(scope, name).cloned().unwrap_or_default(),
             MacroVariant::Int(i) => MacroValue::Int(*i),
             MacroVariant::Float(f) => MacroValue::Float(*f),
             MacroVariant::Bool(b) => MacroValue::Bool(*b),
-            MacroVariant::This => MacroValue::Entity(self.instances[instance].entity),
+            MacroVariant::This => MacroValue::Entity(scope.this),
             MacroVariant::Null => MacroValue::Null,
         }
     }
 
-    fn eval(&mut self, e: &ObjExpr, instance: usize, host: &mut dyn MacroHost) -> MacroValue {
+    fn eval(&mut self, e: &ObjExpr, scope: Scope, host: &mut dyn MacroHost) -> MacroValue {
         match e {
-            ObjExpr::Var(name) => self.read(instance, name).cloned().unwrap_or_default(),
-            ObjExpr::This => MacroValue::Entity(self.instances[instance].entity),
+            ObjExpr::Var(name) => self.read(scope, name).cloned().unwrap_or_default(),
+            ObjExpr::This => MacroValue::Entity(scope.this),
             ObjExpr::Null => MacroValue::Null,
             ObjExpr::Float(f) => MacroValue::Float(*f),
             ObjExpr::Int(i) => MacroValue::Int(*i),
             ObjExpr::Str(s) => MacroValue::Str(s.clone()),
             ObjExpr::Call { object, name, args } => {
                 let target = match object {
-                    Some(o) => self.eval(o, instance, host),
+                    Some(o) => self.eval(o, scope, host),
                     None => MacroValue::Null,
                 };
-                let args: Vec<MacroValue> =
-                    args.iter().map(|a| self.variant(a, instance)).collect();
+                let args: Vec<MacroValue> = args.iter().map(|a| self.variant(a, scope)).collect();
                 // T09-256: a call on a group (a variable that holds an array of handles, such as
                 // `Simbas.GetLastSpawned()` of `1_7`) is refused by the original's call
                 // evaluation ("called on non object value or non single object value"): it
@@ -1003,16 +1047,16 @@ impl MacroRuntime {
                 }
             }
             ObjExpr::Assign { var, value } => {
-                let v = self.eval(value, instance, host);
-                self.assign(instance, var.clone(), v.clone());
+                let v = self.eval(value, scope, host);
+                self.assign(scope, var.clone(), v.clone());
                 v
             }
             ObjExpr::Arith { op, left, right } => {
-                let l = self.eval(left, instance, host);
-                let r = self.eval(right, instance, host);
+                let l = self.eval(left, scope, host);
+                let r = self.eval(right, scope, host);
                 arith(*op, &l, &r)
             }
-            ObjExpr::Neg(a) => match self.eval(a, instance, host) {
+            ObjExpr::Neg(a) => match self.eval(a, scope, host) {
                 MacroValue::Int(i) => MacroValue::Int(i.wrapping_neg()),
                 MacroValue::Float(f) => MacroValue::Float(-f),
                 _ => MacroValue::Null,
@@ -1102,7 +1146,12 @@ impl MacroRuntime {
             return;
         };
         thread.state = ThreadState::Scheduled;
-        let instance = thread.instance;
+        let scope = Scope {
+            instance: thread.instance,
+            thread: id,
+            this: thread.this,
+        };
+        let instance = scope.instance;
         let root = thread.root;
         let program = Arc::clone(&self.instances[instance].program);
         for _ in 0..MAX_STEPS_PER_RUN {
@@ -1133,9 +1182,9 @@ impl MacroRuntime {
                     args,
                     is_async,
                 } => {
-                    let target = self.eval(object, instance, host);
+                    let target = self.eval(object, scope, host);
                     let args: Vec<MacroValue> =
-                        args.iter().map(|a| self.variant(a, instance)).collect();
+                        args.iter().map(|a| self.variant(a, scope)).collect();
                     if name == "StartFunction" && self.start_function_action(&target, &args) {
                         continue;
                     }
@@ -1163,7 +1212,7 @@ impl MacroRuntime {
                 MacroStatement::Wait(cond) => match cond {
                     BoolExpr::True => {}
                     BoolExpr::Time(e) => {
-                        let secs = self.eval(e, instance, host).number().unwrap_or(0.0) as f32;
+                        let secs = self.eval(e, scope, host).number().unwrap_or(0.0) as f32;
                         // A wait always yields: a loop of `Wait 0` (the length of an animation
                         // of a dead puppet) must not hang the game.
                         let due = due_tick_after(self.tick, secs, self.tick_hz);
@@ -1186,17 +1235,17 @@ impl MacroRuntime {
                     }
                 },
                 MacroStatement::Assign { var, value } => {
-                    let v = self.eval(value, instance, host);
-                    self.assign(instance, var.clone(), v);
+                    let v = self.eval(value, scope, host);
+                    self.assign(scope, var.clone(), v);
                 }
                 MacroStatement::SendEvent { object, event } => {
-                    let target = self.eval(object, instance, host);
+                    let target = self.eval(object, scope, host);
                     host.send_event(target.entity(), event);
                 }
                 MacroStatement::If { clauses, otherwise } => {
                     let mut chosen = None;
                     for (k, (c, _)) in clauses.iter().enumerate() {
-                        if self.level(c, instance, host) {
+                        if self.level(c, scope, host) {
                             chosen = Some(k);
                             break;
                         }
@@ -1206,6 +1255,15 @@ impl MacroRuntime {
                         self.push(id, (index, which), FrameKind::Plain);
                     }
                 }
+                // `global var Type Name` makes `Name` the instance's own, void, each time it runs;
+                // a plain `var` only hints the editor.
+                MacroStatement::VarHint {
+                    name, global: true, ..
+                } => {
+                    self.instances[instance]
+                        .vars
+                        .insert(name.clone(), MacroValue::Null);
+                }
                 MacroStatement::VarHint { .. } | MacroStatement::Error => {}
                 MacroStatement::Print { .. } => {}
                 MacroStatement::Run {
@@ -1213,15 +1271,11 @@ impl MacroRuntime {
                     function,
                     is_async,
                 } => {
-                    let target = self.eval(object, instance, host);
-                    // A macro entity runs its own program's function; any other object runs
-                    // this program's function with itself as `This` (`instance_on`).
-                    let target_instance = target.entity().map(|e| {
-                        self.instance_of(e)
-                            .unwrap_or_else(|| self.instance_on(instance, e))
-                    });
-                    let child = match target_instance {
-                        Some(t) => self.start_function(t, function),
+                    let target = self.eval(object, scope, host);
+                    // One more thread of this instance, running this program's function with
+                    // `This` = the object, whatever it is (module docs).
+                    let child = match target.entity() {
+                        Some(this) => self.start_function(instance, function, this),
                         None => None,
                     };
                     match child {
@@ -1242,11 +1296,11 @@ impl MacroRuntime {
                     var, collection, ..
                 } => {
                     let items = self
-                        .read(instance, collection)
+                        .read(scope, collection)
                         .map(MacroValue::entities)
                         .unwrap_or_default();
                     if let Some(&first) = items.first() {
-                        self.assign_own(instance, var.clone(), MacroValue::Entity(first));
+                        self.assign_loop(scope, var.clone(), MacroValue::Entity(first));
                         self.push(
                             id,
                             (index, 0),
@@ -1261,8 +1315,8 @@ impl MacroRuntime {
                 MacroStatement::For {
                     init, condition, ..
                 } => {
-                    self.eval(init, instance, host);
-                    if self.level(condition, instance, host) {
+                    self.eval(init, scope, host);
+                    if self.level(condition, scope, host) {
                         self.push(id, (index, 0), FrameKind::For);
                     }
                 }
@@ -1325,7 +1379,11 @@ impl MacroRuntime {
         let Some(thread) = self.threads.get_mut(&id) else {
             return;
         };
-        let instance = thread.instance;
+        let scope = Scope {
+            instance: thread.instance,
+            thread: id,
+            this: thread.this,
+        };
         let Some(frame) = thread.frames.last_mut() else {
             return;
         };
@@ -1336,7 +1394,7 @@ impl MacroRuntime {
                     *next += 1;
                     frame.pc = 0;
                     let var = var.clone();
-                    self.assign_own(instance, var, MacroValue::Entity(item));
+                    self.assign_loop(scope, var, MacroValue::Entity(item));
                     return;
                 }
             }
@@ -1352,8 +1410,8 @@ impl MacroRuntime {
                 }) = stmt
                 {
                     let (condition, step) = (condition.clone(), step.clone());
-                    self.eval(&step, instance, host);
-                    if self.level(&condition, instance, host) {
+                    self.eval(&step, scope, host);
+                    if self.level(&condition, scope, host) {
                         if let Some(f) = self.threads.get_mut(&id).and_then(|t| t.frames.last_mut())
                         {
                             f.pc = 0;
@@ -1370,34 +1428,6 @@ impl MacroRuntime {
         if thread.frames.is_empty() {
             self.finish(id);
         }
-    }
-}
-
-/// Collect the events `expr` names into `out` ([`MacroRuntime::awaited_events`]).
-fn awaited(expr: &BoolExpr, instance: &Instance, out: &mut Vec<(EntityId, String)>) {
-    match expr {
-        BoolExpr::Event { events, .. } => {
-            for (object, name) in events {
-                let objects = match object {
-                    ObjExpr::This => vec![instance.entity],
-                    ObjExpr::Var(v) => instance
-                        .vars
-                        .get(v)
-                        .map(MacroValue::entities)
-                        .unwrap_or_default(),
-                    _ => Vec::new(),
-                };
-                out.extend(objects.into_iter().map(|o| (o, name.clone())));
-            }
-        }
-        BoolExpr::Every(a) | BoolExpr::Not(a) | BoolExpr::Counter { inner: a, .. } => {
-            awaited(a, instance, out);
-        }
-        BoolExpr::Or(a, b) | BoolExpr::And(a, b) | BoolExpr::AndThen(a, b) => {
-            awaited(a, instance, out);
-            awaited(b, instance, out);
-        }
-        _ => {}
     }
 }
 

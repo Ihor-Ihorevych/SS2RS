@@ -5758,16 +5758,17 @@ fn start_function_with_an_object_and_run_on_a_puppet_set_this_to_that_object() {
         "{:?}",
         world.macros().unsupported()
     );
-    // Instances 0 and 1 are the level's; the ones the two commands made follow.
-    assert_eq!(world.macros().variable(0, "Handled"), None, "idle at boot");
-    let found = |var: &str| {
-        (0..world.macros().instance_count())
-            .filter_map(|i| world.macros().variable(i, var))
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(found("Handled"), vec![MacroValue::Entity(puppet)]);
-    assert_eq!(found("Marked"), vec![MacroValue::Entity(puppet)]);
+    // T09-265: both are threads of a level instance (`StartFunction`'s of the behaviour's, the
+    // `Run`'s of the script's own); no instance is made for the puppet.
+    assert_eq!(world.macros().instance_count(), 2);
+    assert_eq!(
+        world.macros().variable(0, "Handled"),
+        Some(&MacroValue::Entity(puppet))
+    );
+    assert_eq!(
+        world.macros().variable(1, "Marked"),
+        Some(&MacroValue::Entity(puppet))
+    );
 }
 
 /// T09-063: a puppet made after `resolve_enemy_attacks` ran (a spawner's copy goes through the
