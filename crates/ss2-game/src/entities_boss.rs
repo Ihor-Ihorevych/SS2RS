@@ -33,7 +33,8 @@
 //! [`TOOL_SECONDS`] each; `PauseSpawning` stops the
 //! spawner (a later spawn command starts it again); `macSetLookTarget` is accepted and not
 //! drawn. In
-//! `GameplayWorld` a registered boss is also neither knocked back nor stopped on its path.
+//! `GameplayWorld` a registered boss is also neither knocked back nor stopped on its path (by a
+//! prop neither, T09-020f).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

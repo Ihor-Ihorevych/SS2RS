@@ -1015,7 +1015,13 @@ fn transformer_is_fought_and_won() {
         d.session().gameplay().boss_bar().expect("a health bar").1,
         1.0
     );
-    assert!(d.session().gameplay().puppet(id).expect("the boss").invulnerable);
+    assert!(
+        d.session()
+            .gameplay()
+            .puppet(id)
+            .expect("the boss")
+            .invulnerable
+    );
 
     // The walk through the town: his tactics lead him from chapter to chapter.
     d.expect("WallHit@LeggedCharacter001", 120.0);
@@ -1044,7 +1050,13 @@ fn transformer_is_fought_and_won() {
         d.run_until(5.0, |d| boss_state(d, id).0 == static_state),
         "never Static"
     );
-    assert!(!d.session().gameplay().puppet(id).expect("the boss").invulnerable);
+    assert!(
+        !d.session()
+            .gameplay()
+            .puppet(id)
+            .expect("the boss")
+            .invulnerable
+    );
     report(&d, "static");
     d.playing_mut()
         .session
@@ -1064,7 +1076,11 @@ fn transformer_is_fought_and_won() {
     );
     let flies = d.run_until(20.0, |d| {
         boss(d).is_some_and(|b| b.1.y > 30.0)
-            && d.session().gameplay().puppet(id).expect("the boss").abilities()
+            && d.session()
+                .gameplay()
+                .puppet(id)
+                .expect("the boss")
+                .abilities()
                 & ss2_game::motion::MA_FLY
                 != 0
     });
@@ -1073,7 +1089,10 @@ fn transformer_is_fought_and_won() {
 
     // The end: the last of him is rocketed away, and the next level loads.
     hurt_to(&mut d, 1_000.0);
-    assert!(rocket_the_boss(&mut d, heli, 30.0), "the rockets missed him in the air");
+    assert!(
+        rocket_the_boss(&mut d, heli, 30.0),
+        "the rockets missed him in the air"
+    );
     assert!(
         d.run_until(10.0, |d| !boss(d).is_some_and(|b| b.3)),
         "the boss did not die"

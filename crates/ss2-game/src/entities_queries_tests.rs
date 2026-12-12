@@ -1016,10 +1016,7 @@ fn a_teleported_puppet_goes_to_the_marker_and_faces_its_way() {
         [3.0, 4.0, 5.0],
     ));
     let report = world.spawn_records(&[marker, puppet_at(2, [0.0, 0.0, 0.0], 100)]);
-    let (marker, puppet) = (
-        report.entities[0].1.unwrap(),
-        report.entities[1].1.unwrap(),
-    );
+    let (marker, puppet) = (report.entities[0].1.unwrap(), report.entities[1].1.unwrap());
     let done = world.boss_action(&[puppet], "macTeleport", &[MacroValue::Entity(marker)]);
     assert!(matches!(done, Some(ActionOutcome::Done)));
     let p = world.puppet(puppet).unwrap();
@@ -1028,7 +1025,11 @@ fn a_teleported_puppet_goes_to_the_marker_and_faces_its_way() {
     let forward = rotation * Vec3::NEG_Z;
     assert!((forward - Vec3::NEG_X).length() < 1e-4, "{forward}");
     // `macSetPlacementEntity` moves it and leaves its heading.
-    world.boss_action(&[puppet], "macSetPlacementEntity", &[MacroValue::Entity(marker)]);
+    world.boss_action(
+        &[puppet],
+        "macSetPlacementEntity",
+        &[MacroValue::Entity(marker)],
+    );
     let (_, again, _) = world
         .puppet(puppet)
         .unwrap()

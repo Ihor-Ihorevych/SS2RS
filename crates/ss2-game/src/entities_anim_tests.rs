@@ -628,7 +628,11 @@ fn a_scripted_melee_swing_holds_the_script_for_the_swings_clip() {
     ticks(&mut world, 25);
     assert_eq!(count(&world, "WallHit"), 0);
     ticks(&mut world, 10);
-    assert_eq!(count(&world, "WallHit"), 1, "the clip's macro event at 0.5 s");
+    assert_eq!(
+        count(&world, "WallHit"),
+        1,
+        "the clip's macro event at 0.5 s"
+    );
     // 1.2 s less the 0.2 s blend: 60 ticks.
     ticks(&mut world, 20);
     assert_eq!(count(&world, "Done"), 0);

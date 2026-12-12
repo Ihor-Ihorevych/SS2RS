@@ -435,7 +435,11 @@ fn a_state_asked_for_during_an_action_switches_when_the_action_ends() {
     puppet.ai.attack_cooldown = 9.0;
     let mut waited = 0.0;
     while world.puppet(id).unwrap().actions.is_busy() {
-        assert_eq!(world.puppet(id).unwrap().blackboard.state, 0, "not while busy");
+        assert_eq!(
+            world.puppet(id).unwrap().blackboard.state,
+            0,
+            "not while busy"
+        );
         assert!(waited < 8.0, "the animation never ended");
         tick(&mut world, &[FOE], 1.0 / 60.0);
         waited += 1.0 / 60.0;
