@@ -260,6 +260,10 @@ impl MacroHost for WorldHost<'_> {
         if let Some(outcome) = self.world.timer_action(&targets, name, args) {
             return outcome;
         }
+        // T09-020g: `macTheEndSequence` of the world-info entity.
+        if let Some(outcome) = self.world.end_sequence_action(&targets, name, args) {
+            return outcome;
+        }
         // T09-172: `macAddScore` of the world-info entity.
         if let Some(outcome) = self.world.score_action(&targets, name, args) {
             return outcome;
@@ -415,6 +419,12 @@ impl MacroHost for WorldHost<'_> {
             // `docs/re/level-logic-api.md`'s own "call" table: a script that keeps `SpawnOne`'s
             // own return value calls it this way instead of (or as well as, in different places)
             // the fire-and-forget form above.
+            // T09-020g: the player whose birth the world info's `PlayerBorn` tells.
+            "macGetBornPlayer" => Some(
+                self.world
+                    .born_player()
+                    .map_or(MacroValue::Null, MacroValue::Entity),
+            ),
             "GetLastSpawned" => Some(
                 self.world
                     .last_spawned(target.entity()?)

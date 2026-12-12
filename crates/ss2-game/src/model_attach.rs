@@ -296,6 +296,22 @@ impl AttachmentRig {
         self.rest.get(index).map(|m| m.transform_point3(Vec3::ZERO))
     }
 
+    /// The names of the skeleton's bones, in bone order (none without a skeleton; a bone with no
+    /// name is left out).
+    #[must_use]
+    pub fn bone_names(&self) -> Vec<String> {
+        let Some(sk) = &self.skeleton else {
+            return Vec::new();
+        };
+        (0..sk.bones().len())
+            .filter_map(|i| {
+                sk.bone_name(i)
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_string)
+            })
+            .collect()
+    }
+
     /// Whether the rig has the attachment `name` (ignoring ASCII case).
     #[must_use]
     pub fn has(&self, name: &str) -> bool {

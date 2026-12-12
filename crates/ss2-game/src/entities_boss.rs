@@ -10,6 +10,8 @@
 //! * `PlaySchemeSound`: a sound of the model's scheme, queued with the behaviours' own.
 //! * `ChangeState`, `ExecuteAIMoment` (a named moment of the placed puppet's own handler) and
 //!   `macNotifyIdle` (an `Idle` event once the brain runs nothing).
+//! * `macSetEmotionState` (T09-020g): a legged puppet's emotion by its name (`Frightened`,
+//!   `Normal`, `Brave`, `Enrage`, `Charge`), which its moving-animation scheme reads.
 //! * `macEnableMovingAbility`/`macDisableMovingAbility` (T09-020d): one bit of the puppet's moving
 //!   abilities, by its name; `Flying` puts a legged puppet in the air.
 //! * `macSetPlacementEntity`, `macSetPlacement`, `macGetAttachmentAbsolutePlacement` (as of the
@@ -176,6 +178,31 @@ fn moving_ability(name: &str) -> Option<u32> {
 }
 
 /// The `CAIMomentHandler` a placed puppet's record refers to.
+/// Put `puppet` at `at` turned as `rotation`, in its own record and in the entity model.
+fn set_puppet_placement(
+    model: &mut ss2_sim::EntityModel<ss2_sim::SimpleWorld>,
+    puppet: &mut super::PuppetRuntime,
+    at: Vec3,
+    rotation: Quat,
+) {
+    let transform = Transform::new(rotation.to_array(), at.to_array());
+    if model.set_world_transform(puppet.entity, transform).is_ok() {
+        puppet.position = at;
+        puppet.model_transform = ss2_core::math::Mat4::from_rotation_translation(rotation, at);
+    }
+}
+
+/// `CharacterEmotion` of a `macSetEmotionState` name (`None`: the argument was left out).
+pub(crate) fn emotion_of(name: Option<&str>) -> u32 {
+    match name {
+        Some("Frightened") => 0,
+        Some("Brave") => 2,
+        Some("Enrage") => 3,
+        Some("Charge") => crate::action_run::EMOTION_CHARGE,
+        _ => crate::action_run::EMOTION_NORMAL,
+    }
+}
+
 fn handler_ref(record: &Record) -> Option<u32> {
     record
         .members
@@ -550,16 +577,30 @@ impl GameplayWorld {
             return any.then_some(ActionOutcome::Done);
         }
         if name == "macSetPlacement" {
-            let Some(&MacroValue::Position(at)) = args.first() else {
-                return None;
+            let (at, rotation) = match args.first() {
+                Some(&MacroValue::Position(at)) => (at, None),
+                Some(&MacroValue::Placement { rotation, position }) => (position, Some(rotation)),
+                _ => return None,
             };
             for &t in targets {
+                // T09-020g: a puppet (the player's fighter of `7_7_mental`) is put there, turned
+                // as the placement says.
+                if let Some(puppet) = self.puppets.get_mut(&t) {
+                    let rotation = rotation.map_or_else(
+                        || puppet.model_transform.to_scale_rotation_translation().1,
+                        |r| Quat::from_array(r).normalize(),
+                    );
+                    set_puppet_placement(&mut self.model, puppet, Vec3::from_array(at), rotation);
+                    continue;
+                }
                 self.move_marker(t, Vec3::from_array(at));
             }
             return Some(ActionOutcome::Done);
         }
-        const PUPPET_ACTIONS: [&str; 19] = [
+        const PUPPET_ACTIONS: [&str; 20] = [
             "macAllowRecharging",
+            // T09-020g: the Pyramid's face (its doors) with the phase of the fight.
+            "macSetEmotionState",
             // T09-020d: Kleerofski flies to his diamond and to the hands he closes.
             "macEnableMovingAbility",
             "macDisableMovingAbility",
@@ -653,6 +694,13 @@ impl GameplayWorld {
                     }
                 }
                 "ExecuteAIMoment" => puppet.script.forced_moment = Some(text.to_string()),
+                // `CLeggedPuppetEntity::macSetEmotionState`: the emotion member by its name; a
+                // missing or unknown name is `Normal`. Only a legged puppet has the member.
+                "macSetEmotionState" => {
+                    if puppet.legged {
+                        puppet.actions.status.emotion = emotion_of(args.first().map(|_| text));
+                    }
+                }
                 "macNotifyIdle" => puppet.script.notify_idle = true,
                 // `CPuppetEntity::macEnableMovingAbility`/`macDisableMovingAbility`: one bit of the
                 // abilities by its name; an unknown name changes nothing.

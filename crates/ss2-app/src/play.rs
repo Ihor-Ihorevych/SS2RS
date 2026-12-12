@@ -329,6 +329,9 @@ const HINT: Color = Color([0.85, 0.85, 0.9, 1.0]);
 /// respawn has already happened by the time this is drawn, `ss2_game::play::PlaySession::just_died`) and a
 /// "LEVEL COMPLETE" line during the exit hold (T09-025b). Health, armour, ammunition, lives and score are the
 /// HUD's own (T10-003, `ss2_ui::hud`), drawn as the original draws them.
+/// What the HUD shows when the campaign ends (T09-020g).
+pub(crate) const THE_END: &str = "THE END";
+
 pub(crate) fn draw_hud(
     out: &mut DrawList,
     level: &str,
@@ -336,6 +339,7 @@ pub(crate) fn draw_hud(
     power_ups: &[(&str, f32)],
     just_died: bool,
     level_complete: bool,
+    the_end: bool,
 ) {
     out.clear();
     let mode = if flying { "FLY" } else { "WALK" };
@@ -395,6 +399,20 @@ pub(crate) fn draw_hud(
             text: Cow::Borrowed("LEVEL COMPLETE"),
             size: 64.0,
             color: Color([0.25, 0.85, 0.35, 1.0]),
+            align: TextAlign::Center,
+        });
+    }
+    // T09-020g: the end of the campaign (`macTheEndSequence`), a stand-in for the outro movie,
+    // the statistics screen and the ending movie with the credits, none of which is played yet.
+    if the_end {
+        out.texts.push(TextRun {
+            pos: Vec2 {
+                x: CANVAS_W / 2.0,
+                y: CANVAS_H * 0.4,
+            },
+            text: Cow::Borrowed(THE_END),
+            size: 64.0,
+            color: Color([0.95, 0.8, 0.3, 1.0]),
             align: TextAlign::Center,
         });
     }
@@ -490,9 +508,9 @@ mod tests {
     #[test]
     fn the_debug_text_names_the_level_and_the_mode() {
         let mut list = DrawList::default();
-        draw_hud(&mut list, "Jungle", true, &[], false, false);
+        draw_hud(&mut list, "Jungle", true, &[], false, false, false);
         assert!(list.texts[0].text.contains("Jungle") && list.texts[0].text.contains("FLY"));
-        draw_hud(&mut list, "Jungle", false, &[], false, false);
+        draw_hud(&mut list, "Jungle", false, &[], false, false, false);
         assert_eq!(list.texts.len(), 1, "cleared first, the help line only");
         assert!(list.texts[0].text.contains("WALK"));
     }
@@ -500,7 +518,7 @@ mod tests {
     #[test]
     fn the_debug_text_has_no_vitals_the_hud_draws_them() {
         let mut list = DrawList::default();
-        draw_hud(&mut list, "Jungle", false, &[], false, false);
+        draw_hud(&mut list, "Jungle", false, &[], false, false, false);
         assert!(
             list.texts
                 .iter()
@@ -512,9 +530,9 @@ mod tests {
     #[test]
     fn a_death_message_is_drawn_while_just_died() {
         let mut list = DrawList::default();
-        draw_hud(&mut list, "Jungle", false, &[], true, false);
+        draw_hud(&mut list, "Jungle", false, &[], true, false, false);
         assert!(list.texts.iter().any(|t| t.text == "YOU DIED"));
-        draw_hud(&mut list, "Jungle", false, &[], false, false);
+        draw_hud(&mut list, "Jungle", false, &[], false, false, false);
         assert!(!list.texts.iter().any(|t| t.text == "YOU DIED"));
     }
 
@@ -529,13 +547,14 @@ mod tests {
             &[("SPEED", 42.4), ("INVULNERABILITY", 7.9)],
             false,
             false,
+            false,
         );
         let line = &list.texts[1].text;
         assert!(
             line.contains("SPEED") && line.contains("42s") && line.contains("INVULNERABILITY"),
             "{line}"
         );
-        draw_hud(&mut list, "Jungle", false, &[], false, false);
+        draw_hud(&mut list, "Jungle", false, &[], false, false, false);
         assert_eq!(list.texts.len(), 1, "no power-up line when none are active");
     }
 
@@ -543,9 +562,19 @@ mod tests {
     #[test]
     fn a_level_complete_message_is_drawn_when_asked() {
         let mut list = DrawList::default();
-        draw_hud(&mut list, "Jungle", false, &[], false, true);
+        draw_hud(&mut list, "Jungle", false, &[], false, true, false);
         assert!(list.texts.iter().any(|t| t.text == "LEVEL COMPLETE"));
-        draw_hud(&mut list, "Jungle", false, &[], false, false);
+        draw_hud(&mut list, "Jungle", false, &[], false, false, false);
         assert!(!list.texts.iter().any(|t| t.text == "LEVEL COMPLETE"));
+    }
+
+    /// T09-020g: "THE END" while the campaign's end sequence shows.
+    #[test]
+    fn the_end_is_drawn_when_the_campaign_ends() {
+        let mut list = DrawList::default();
+        draw_hud(&mut list, "Mental", false, &[], false, false, true);
+        assert!(list.texts.iter().any(|t| t.text == THE_END));
+        draw_hud(&mut list, "Mental", false, &[], false, false, false);
+        assert!(!list.texts.iter().any(|t| t.text == THE_END));
     }
 }

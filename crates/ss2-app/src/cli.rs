@@ -84,6 +84,8 @@ pub enum Mode {
         debug_shots: bool,
         /// `--combo-weapons`: the session's combo weapons option (T09-037).
         combo_weapons: bool,
+        /// `--chapter NAME` (T09-020g): start `--level` at its chapter of this name.
+        chapter: Option<String>,
     },
     /// Print the usage text and exit.
     Help,
@@ -426,6 +428,7 @@ pub const APP_HELP: &str = concat!(
     "  --forget-data          forget the remembered game folder and choose it again\n",
     "  --debug-shots          draw debug marks where shots hit and burst\n",
     "  --combo-weapons        allow a different weapon in each hand (Left Alt, Z)\n",
+    "  --chapter NAME         start --level at its chapter NAME (e.g. Boss_Fight_Chapter)\n",
 );
 
 /// Parse the arguments after the program name.
@@ -437,6 +440,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Mode, Strin
             forget_data: false,
             debug_shots: false,
             combo_weapons: false,
+            chapter: None,
         });
     };
     match first.as_str() {
@@ -503,7 +507,27 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Mode, Strin
             }
             let debug_shots = all.iter().any(|a| a == "--debug-shots");
             let combo_weapons = all.iter().any(|a| a == "--combo-weapons");
-            let all = all
+            // T09-020g: `--chapter NAME` or `--chapter=NAME`.
+            let mut chapter = None;
+            let mut rest = Vec::with_capacity(all.len());
+            let mut words = all.into_iter();
+            while let Some(word) = words.next() {
+                if word == "--chapter" {
+                    let name = words
+                        .next()
+                        .filter(|n| !n.starts_with("--"))
+                        .ok_or_else(|| format!("--chapter needs a chapter name\n{USAGE}"))?;
+                    chapter = Some(name);
+                } else if let Some(name) = word.strip_prefix("--chapter=") {
+                    if name.is_empty() {
+                        return Err(format!("--chapter needs a chapter name\n{USAGE}"));
+                    }
+                    chapter = Some(name.to_string());
+                } else {
+                    rest.push(word);
+                }
+            }
+            let all = rest
                 .into_iter()
                 .filter(|a| a != "--forget-data" && a != "--debug-shots" && a != "--combo-weapons");
             match parse_launch_options(Role::Client, all).map_err(|e| e.to_string())? {
@@ -512,6 +536,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Mode, Strin
                     forget_data: forgets == 1,
                     debug_shots,
                     combo_weapons,
+                    chapter,
                 }),
                 Parsed::Help => Ok(Mode::Help),
                 Parsed::Version => Ok(Mode::Version),
@@ -538,9 +563,31 @@ mod tests {
                 options: LaunchOptions::default(),
                 forget_data: false,
                 debug_shots: false,
-                combo_weapons: false
+                combo_weapons: false,
+                chapter: None
             })
         );
+    }
+
+    /// T09-020g: `--chapter` belongs to the app and goes with `--level`.
+    #[test]
+    fn chapter_names_the_chapter_to_start_at() {
+        for args in [
+            &["--level", "7_7_mental", "--chapter", "Boss_Fight_Chapter"][..],
+            &["--chapter=Boss_Fight_Chapter", "--level", "7_7_mental"][..],
+        ] {
+            let Ok(Mode::Window {
+                options, chapter, ..
+            }) = parse(args)
+            else {
+                panic!("{args:?} is a window");
+            };
+            assert_eq!(options.level.as_deref(), Some("7_7_mental"));
+            assert_eq!(chapter.as_deref(), Some("Boss_Fight_Chapter"));
+        }
+        assert!(parse(&["--chapter"]).is_err());
+        assert!(parse(&["--chapter", "--level", "x"]).is_err());
+        assert!(parse(&["--chapter="]).is_err());
     }
 
     #[test]
