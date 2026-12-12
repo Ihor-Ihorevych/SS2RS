@@ -358,6 +358,28 @@ fn health_getters_read_a_live_puppet_and_follow_damage() {
     );
 }
 
+/// T09-020e: `GetLastDamage` of a character is what its last hit took (0 before any): the Dragon
+/// of `5_7_bossarena` cries out at a hit of 5000 or more.
+#[test]
+fn last_damage_of_a_puppet_is_what_its_last_hit_took() {
+    let mut world = GameplayWorld::new();
+    let p = spawn(&mut world, &[puppet_at(1, [0.0; 3], 10_000)])[0];
+    assert_eq!(
+        call(&mut world, e(p), "GetLastDamage", &[]),
+        Some(MacroValue::Int(0))
+    );
+    damage(&mut world, 5_000.0);
+    assert_eq!(
+        call(&mut world, e(p), "GetLastDamage", &[]),
+        Some(MacroValue::Int(5_000))
+    );
+    damage(&mut world, 30.0);
+    assert_eq!(
+        call(&mut world, e(p), "GetLastDamage", &[]),
+        Some(MacroValue::Int(30))
+    );
+}
+
 #[test]
 fn a_puppet_with_a_sliver_of_health_is_still_at_least_one() {
     let mut world = GameplayWorld::new();

@@ -145,6 +145,49 @@ fn a_drawn_tool_grows_from_the_clip_s_draw_event_and_then_says_tool_drawn() {
     assert!(advance(&mut world, 0.4).is_empty());
 }
 
+/// T09-020e: `macStoreTool` puts the tool away (the crossbow turret's arrow once shot), and a
+/// later `macDrawTool` draws it again.
+#[test]
+fn a_stored_tool_leaves_the_hand_and_can_be_drawn_again() {
+    let (mut world, simba, _) = world();
+    world.set_tool_spec(shells());
+    advance(&mut world, 0.0);
+    let tool = [MacroValue::Str(SHELLS.into())];
+    world.boss_action(&[simba], "macDrawTool", &tool);
+    advance(&mut world, 1.0);
+    assert_eq!(world.held_tools(simba).len(), 1);
+    assert_eq!(
+        world.boss_action(&[simba], "macStoreTool", &tool),
+        Some(ActionOutcome::Done)
+    );
+    assert!(world.held_tools(simba).is_empty());
+    world.boss_action(&[simba], "macDrawTool", &tool);
+    assert_eq!(advance(&mut world, 2.0), ["ToolDrawn"]);
+    assert_eq!(world.held_tools(simba).len(), 1);
+}
+
+/// T09-020e: a ride's shooting clip sends its script events (`CSamMacroEvent`), at its pace: the
+/// crossbow turret's `Fire` sends `ArrowFired`.
+#[test]
+fn a_ride_s_shooting_clip_sends_its_script_events() {
+    let (mut world, simba, _) = world();
+    let clips = ModelClips::with_full_clips([Clip {
+        name: "Fire".into(),
+        seconds: 1.0,
+        blasts: vec![BlastEvent {
+            id: "ArrowFired".into(),
+            ..event(BlastKind::Macro, 0.4, 0.0, Vec::new())
+        }],
+    }]);
+    world.set_puppet_model_clips(PARAMS, Arc::new(clips), 0.2);
+    advance(&mut world, 0.0);
+    // At twice its pace the event comes 0.2 s in.
+    world.play_ride_clip(simba, "Fire", 1.0, 2.0, false);
+    assert!(advance(&mut world, 0.15).is_empty());
+    assert_eq!(advance(&mut world, 0.25), ["ArrowFired"]);
+    assert!(advance(&mut world, 1.0).is_empty(), "once a play");
+}
+
 #[test]
 fn a_thrown_tool_leaves_the_hand_at_the_detach_event_from_where_the_clip_has_the_hand() {
     let (mut world, simba, marker) = world();

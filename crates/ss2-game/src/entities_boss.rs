@@ -82,6 +82,9 @@ pub struct ScriptState {
     /// `macSetMaxAltitude` (T09-168): above this height an aircraft does not climb; `None` (the
     /// default) for no limit.
     pub max_altitude: Option<f32>,
+    /// `GetLastDamage` (T09-020e): the points the last hit that hurt it took, after every
+    /// multiplier and at least 1 (the original's `OnReceiveDamage`); 0 before any.
+    pub last_damage: i64,
 }
 
 /// What a tool (`.ctl`) a script throws becomes: its entity creator.
@@ -558,7 +561,7 @@ impl GameplayWorld {
             }
             return Some(ActionOutcome::Done);
         }
-        const PUPPET_ACTIONS: [&str; 19] = [
+        const PUPPET_ACTIONS: [&str; 20] = [
             "macAllowRecharging",
             // T09-020d: Kleerofski flies to his diamond and to the hands he closes.
             "macEnableMovingAbility",
@@ -580,6 +583,7 @@ impl GameplayWorld {
             "DropDead",
             "macSetLookTarget",
             "macDrawTool",
+            "macStoreTool",
             "macThrowToolAtTargetEntity",
         ];
         if !PUPPET_ACTIONS.contains(&name) {
@@ -708,6 +712,9 @@ impl GameplayWorld {
                         self.owe(TOOL_SECONDS, Due::Event(id, "ToolDrawn".into()));
                     }
                 }
+                // T09-020e: the crossbow turret of `5_7_bossarena` puts its arrow away when it
+                // has shot it.
+                "macStoreTool" => self.store_tool(id, text),
                 "macThrowToolAtTargetEntity" => {
                     let target = args.get(2).and_then(MacroValue::entity);
                     let description = args
