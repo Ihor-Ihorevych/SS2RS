@@ -29,8 +29,8 @@
 //! * A death credited to the spawner ([`GameplayWorld::credit_spawnee_death`]) counts and raises
 //!   `OneKilled`/`GroupKilled`/`AllKilled`, then moves a maintain-group spawner waiting for a death
 //!   (9) and a respawn-by-group spawner waiting for all of them (11) on to the death delay (8). A
-//!   picked item counts the same way with the `...Picked` events
-//!   ([`GameplayWorld::credit_spawnee_pick`]).
+//!   picked item counts the same way with the `...Picked` events and moves the spawner on the
+//!   same way ([`GameplayWorld::credit_spawnee_pick`]).
 //!
 //! A spawner a script gave a **spawn source** (`SetSpawnSource`, T09-159; `spawner-spawn-side.md`
 //! sections 2 and 8: the dropships and the aircraft that drops the crates) does not make its
@@ -1029,7 +1029,12 @@ impl GameplayWorld {
             self.slots.lag = (self.slots.lag - lag).max(0.0);
         }
         self.count_one_gone(spawner, ["OneKilled", "GroupKilled", "AllKilled"]);
-        // The internal notification: a handler of the events above may have moved the spawner on.
+        self.spawnee_gone_notification(spawner);
+    }
+
+    /// `OnSpawneeKilledInternalNotification`, after a death or a pick was counted: a handler of
+    /// the events may have moved the spawner on, so the state is read again.
+    fn spawnee_gone_notification(&mut self, spawner: EntityId) {
         let now = self.spawner_clock;
         let Some(i) = self.runtime_index(spawner) else {
             return;
@@ -1047,10 +1052,13 @@ impl GameplayWorld {
 
     /// `OnSpawneePicked`: an item `spawnee` made by a spawner was picked up. It counts like a death
     /// with the `OnePicked`/`GroupPicked`/`AllPicked` events, releases the spawner's slot (which
-    /// wakes the first waiting spawner of its type) and does **not** call the internal
-    /// notification, so a maintain-group spawner of items does not refill on a pick
-    /// (`spawner-state-machine.md` section 8). [`Self::collect_pickups`] calls this for every item
-    /// it grants; does nothing for an id nothing here ever spawned.
+    /// wakes the first waiting spawner of its type) and then, as a death does, calls the internal
+    /// notification: a maintain-group spawner of items refills after its death delay, and a
+    /// respawn-by-group one makes its next group once the whole group is picked (T09-020e: the
+    /// crossbow arrows of `5_7_bossarena`, eight for a boss that takes ten). Read in the
+    /// decompiled game code: the pick ends with the same call as the death;
+    /// `spawner-state-machine.md` section 8 said it did not (medium). [`Self::collect_pickups`]
+    /// calls this for every item it grants; does nothing for an id nothing here ever spawned.
     pub fn credit_spawnee_pick(&mut self, spawnee: EntityId) {
         self.launch_velocities.remove(&spawnee);
         let Some(spawner) = self.spawned_by.remove(&spawnee) else {
@@ -1065,6 +1073,7 @@ impl GameplayWorld {
         let limit_type = self.spawners[i].limit_type;
         self.count_one_gone(spawner, ["OnePicked", "GroupPicked", "AllPicked"]);
         self.wake_first_waiting(limit_type);
+        self.spawnee_gone_notification(spawner);
     }
 
     /// [`Self::count_one_gone`] for a spawner no script has started: its counter is kept

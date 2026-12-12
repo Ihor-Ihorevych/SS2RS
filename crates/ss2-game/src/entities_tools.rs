@@ -158,6 +158,16 @@ impl GameplayWorld {
         Drawn::Started
     }
 
+    /// `macStoreTool(tool)`: character `id` puts the tool at `path` away, so that it shows no
+    /// more and a later `macDrawTool` draws it again. One on its way out of the hand goes on.
+    pub(super) fn store_tool(&mut self, id: EntityId, path: &str) {
+        if let Some(p) = self.puppets.get_mut(&id) {
+            p.tools
+                .tools
+                .retain(|t| t.leaving() || !t.spec.path.eq_ignore_ascii_case(path));
+        }
+    }
+
     /// `ThrowTool`: character `id` throws the tool at `path` it holds, at `target` with its throw
     /// description `description`. `false` when it holds no such tool.
     pub(super) fn throw_held_tool(

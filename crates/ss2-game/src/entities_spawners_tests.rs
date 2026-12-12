@@ -207,6 +207,30 @@ fn a_picked_item_counts_for_its_spawner_and_wakes_the_first_waiting_one() {
     near(refill[0].0 - at, 0.1 + hops(4.0));
 }
 
+/// T09-020e: a respawn-by-group spawner makes its next group once the whole group is picked, as
+/// once it is dead (the crossbow arrows of `5_7_bossarena`).
+#[test]
+fn a_respawn_by_group_spawner_makes_the_next_group_once_all_are_picked() {
+    let (mut world, id) = world_with(&Spec {
+        single: 0.1,
+        group_delay: 0.1,
+        death: 2.0,
+        limit_type: 4,
+        ..Spec::new(6, 2)
+    });
+    assert!(world.trigger_spawner_respawn_by_group(id, &effective()));
+    let made = run_for(&mut world, 2.0);
+    assert_eq!(made.len(), 2, "the first group");
+    world.credit_spawnee_pick(made[0].1);
+    assert!(
+        run_for(&mut world, 5.0).is_empty(),
+        "one of the group is left"
+    );
+    world.credit_spawnee_pick(made[1].1);
+    let next = run_for(&mut world, 5.0);
+    assert_eq!(next.len(), 2, "the next group");
+}
+
 #[test]
 fn a_spawnee_made_by_spawn_one_counts_when_it_dies() {
     // T09-162: such a spawner runs no procedure, and a script still waits for its `AllKilled`.

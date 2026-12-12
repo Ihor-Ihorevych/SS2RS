@@ -527,6 +527,13 @@ impl GameplayWorld {
         }
     }
 
+    /// The number scripts keep on entity `id` (`SetCustomData`; T09-020e: the arrows a player of
+    /// `5_7_bossarena` collected for the crossbow turret), 0 when none was set.
+    #[must_use]
+    pub fn custom_data(&self, id: EntityId) -> i64 {
+        self.custom_data.get(&id).copied().unwrap_or(0)
+    }
+
     /// The shots `ride` has left for its primary (`slot` 0) or secondary (1) fire key; `None` for
     /// no limit (T09-168, `macSetPrimaryAmmo`).
     #[must_use]
