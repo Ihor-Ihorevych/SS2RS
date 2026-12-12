@@ -1414,6 +1414,11 @@ impl PlaySession {
         let mut hits = self.gameplay.step_killers(player, dt);
         // T09-020a: what the boss scripts did to the fight.
         hits.puppets_killed += self.gameplay.take_script_kills();
+        // T09-172: the world info's `macAddScore` (no multiplier, no kill counted).
+        let points = self.gameplay.take_script_score();
+        if points != 0 {
+            self.game_mode.add_score(points);
+        }
         self.walker.velocity += self.gameplay.take_player_push();
         // T09-166: a launch pad throws the player (and the puppets that walk onto it).
         let on_foot = player.map(|hull| (hull, self.walker.velocity));
@@ -1426,6 +1431,9 @@ impl PlaySession {
         }
         for throw in self.gameplay.take_tool_throws() {
             self.launch_tool_throw(throw);
+        }
+        for throw in self.gameplay.take_picked_throws() {
+            self.launch_picked_throw(&throw);
         }
         for blow in self.gameplay.take_script_blows() {
             self.land_script_blow(&blow);
@@ -1521,6 +1529,29 @@ impl PlaySession {
             bounce_factor: ENEMY_SHOT_BOUNCE_FACTOR,
             max_bounces: ENEMY_SHOT_MAX_BOUNCES,
         });
+    }
+
+    /// T09-175: a character throws the item it holds ([`crate::entities::PickedThrow`]): it leaves
+    /// the hand and flies to the target on the arc of the thrower's own throw description, as
+    /// [`Self::throw_item_tool`]'s items do (**stand-in**: the throw animation is not played).
+    fn launch_picked_throw(&mut self, throw: &crate::entities::PickedThrow) {
+        let Some(thrower) = self.gameplay.puppet(throw.from) else {
+            return;
+        };
+        let origin = thrower.eye_point(self.ai_profile.eye_height) - Vec3::Y * THROWING_HAND_DROP;
+        let aim = match self.gameplay.puppet(throw.target) {
+            Some(p) => p.shoot_target(),
+            None => match self.gameplay.entity_position(throw.target) {
+                Some(at) => at,
+                None => return,
+            },
+        };
+        let velocity = self
+            .gameplay
+            .throw_description(throw.from, throw.description.as_deref())
+            .launch_velocity(origin, aim, Vec3::ZERO, self.scene.gravity.length());
+        self.gameplay
+            .throw_picked_item(throw.from, throw.item, velocity);
     }
 
     /// A character throws a tool that becomes an item (T09-213: the Simbas of `1_2` throw shells,

@@ -18,8 +18,14 @@
 //! | `Damage` | the puppet took a hit of positive scaled damage and lives | behaviour-wide |
 //! | `AllFoesDied` | the foe died and the brain has no other; the foe is lost right after | state, behaviour-wide |
 //!
-//! Left out: `Idle` is T09-078; `ToolPicked` needs picked tools, which this engine does not have
-//! (T09-094); `StartRiding`/`StopRiding` need rides; the three band lists with an empty moment id
+//! `ToolPicked` is raised the tick after a character takes an entity in its hand
+//! ([`MomentLog::note_tool_picked`], T09-175), and the validity term `HasTool("GenericEntity")` is
+//! true while it holds one: the civilians' brains throw the gift at the player from there.
+//!
+//! `Idle` is raised only for a puppet that holds a picked tool and has no foe (the stand-in for
+//! T09-078's general rule).
+//!
+//! Left out: `Idle` of the other puppets is T09-078; `StartRiding`/`StopRiding` need rides; the three band lists with an empty moment id
 //! are never reached by any stored file.
 //!
 //! ## Rules read from the original
@@ -83,6 +89,9 @@ struct PendingHit {
     health_after: i32,
 }
 
+/// The id of the tool a character holds an entity with (`HasTool` terms ask for it).
+const PICKED_TOOL_ID: &str = "GenericEntity";
+
 /// What a puppet remembers between its moments (module docs). Lives in
 /// [`PuppetRuntime::moments`].
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -101,6 +110,12 @@ pub struct MomentLog {
     last_damage: i32,
     accumulated: i32,
     last_hit_at: Option<f32>,
+    /// The puppet holds an entity it picked up as a tool (`HasTool("GenericEntity")`, T09-175).
+    holds_picked: bool,
+    /// It picked one up and the brain has yet to hear (`ToolPicked`).
+    tool_picked: bool,
+    /// Seconds until the next `Idle` of a puppet that holds a picked tool and has no foe.
+    idle_in: f32,
 }
 
 impl MomentLog {
@@ -119,6 +134,19 @@ impl MomentLog {
     /// Forget the hits waiting for a moment (a knocked-out puppet does not handle moments).
     pub fn discard_hits(&mut self) {
         self.hits.clear();
+    }
+
+    /// The puppet took an entity in its hand as a tool: the validity term `HasTool` answers yes
+    /// for the generic tool, and the brain hears the `ToolPicked` moment (T09-175).
+    pub fn note_tool_picked(&mut self) {
+        self.holds_picked = true;
+        self.tool_picked = true;
+    }
+
+    /// What the puppet picked up has left its hand.
+    pub fn note_picked_tool_gone(&mut self) {
+        self.holds_picked = false;
+        self.tool_picked = false;
     }
 
     /// `SetDesiredState`: the state the next think point switches to.
@@ -256,7 +284,11 @@ pub fn build_situation(
         foe_angle: foe_place.map(|p| foe_angle(facing.0, facing.1, p - puppet.position)),
         closest_player_distance: closest_index(puppet.position, env.players)
             .map(|i| env.players[i].distance(puppet.position)),
-        tools: Vec::new(),
+        tools: if puppet.moments.holds_picked {
+            vec![PICKED_TOOL_ID.to_string()]
+        } else {
+            Vec::new()
+        },
         war: env.war,
     }
 }
@@ -425,6 +457,27 @@ pub fn raise_events(puppet: &mut PuppetRuntime, env: &MomentEnv<'_>) {
                 // The first foe of the brain's life: its next think point is immediate.
                 puppet.ai.attack_cooldown = 0.0;
             }
+        }
+    }
+    // T09-175, **stand-in for T09-078** (the `Idle` moment of any puppet without a foe, every 1 to
+    // 2 seconds): only a puppet that holds a picked tool raises it, which is how the civilians'
+    // `ThrowItem` state makes the player its foe and walks up to hand the gift over.
+    if puppet.moments.holds_picked && puppet.blackboard.foe.is_none() && !puppet.actions.is_busy() {
+        puppet.moments.idle_in -= env.dt;
+        if puppet.moments.idle_in <= 0.0 {
+            puppet.moments.idle_in = 1.0 + env.puppet_rnd.clamp(0.0, 1.0);
+            raise(puppet, Moment::Idle, None, env);
+        }
+    }
+    // T09-175: an entity was taken as a tool. **Stand-in**: the moment waits for the puppet to
+    // be free (the original raises it when the tool is attached and a busy brain misses it).
+    if puppet.moments.tool_picked && !puppet.actions.is_busy() {
+        puppet.moments.tool_picked = false;
+        raise(puppet, Moment::ToolPicked, None, env);
+        // The think timer only runs for a puppet with a foe; the state this asked for is to be
+        // applied at the next tick, as the first foe's think point is.
+        if puppet.moments.desired_state.is_some() {
+            puppet.ai.attack_cooldown = 0.0;
         }
     }
     let hits = std::mem::take(&mut puppet.moments.hits);

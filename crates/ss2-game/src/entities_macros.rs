@@ -256,6 +256,14 @@ impl MacroHost for WorldHost<'_> {
         if let Some(outcome) = self.world.timer_action(&targets, name, args) {
             return outcome;
         }
+        // T09-172: `macAddScore` of the world-info entity.
+        if let Some(outcome) = self.world.score_action(&targets, name, args) {
+            return outcome;
+        }
+        // T09-175: `macPickTool` and `macThrowPickedToolAtTargetEntity` of a character.
+        if let Some(outcome) = self.world.pick_action(&targets, name, args) {
+            return outcome;
+        }
         // T09-073: the level-flow commands (latent mover animations, objectives, beacons, …).
         if let Some(outcome) = self.world.level_flow_action(&targets, name, args) {
             return outcome;
@@ -355,6 +363,10 @@ impl MacroHost for WorldHost<'_> {
                 .is_some_and(|area| !area.custom && area.activated && area.last_activator.is_some())
     }
 
+    fn is_gone(&self, entity: EntityId) -> bool {
+        self.world.is_gone(entity)
+    }
+
     fn send_event(&mut self, object: Option<EntityId>, name: &str) {
         self.world.triggers.send_after(
             GameEvent::Named {
@@ -372,6 +384,8 @@ impl MacroHost for WorldHost<'_> {
             "macRnd" => Some(MacroValue::Float(f64::from(
                 self.world.script_rng.next_fraction(),
             ))),
+            // T09-102: `CWorldInfoEntity::macIsSinglePlayer`, the game info's mode.
+            "macIsSinglePlayer" => Some(MacroValue::Bool(self.world.single_player)),
             // T09-080: the character's `PlayAnimNet` also answers the clip's length.
             "PlayAnimNet" => {
                 let target = target.entity()?;

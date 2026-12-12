@@ -183,6 +183,12 @@ pub trait MacroHost {
     fn never_raises_again(&mut self, _object: EntityId, _event: &str) -> bool {
         false
     }
+    /// Whether `entity` has been destroyed: a handle to it no longer resolves, so it compares
+    /// equal to `NULL` (T09-172: the scripts of a boss arena guard every action of a crew that
+    /// may be dead with `This Eq NULL`). The default host destroys nothing.
+    fn is_gone(&self, _entity: EntityId) -> bool {
+        false
+    }
 }
 
 /// Where a thread's code starts: a function body or one of its handlers.
@@ -887,7 +893,7 @@ impl MacroRuntime {
             BoolExpr::Compare { op, left, right } => {
                 let l = self.eval(left, instance, host);
                 let r = self.eval(right, instance, host);
-                compare(*op, &l, &r)
+                compare(*op, &l, &r, &*host)
             }
             other => {
                 self.count(format!("Condition {} as a value", kind_name(other)));
@@ -1354,7 +1360,7 @@ fn awaited(expr: &BoolExpr, instance: &Instance, out: &mut Vec<(EntityId, String
     }
 }
 
-fn compare(op: CompareOp, l: &MacroValue, r: &MacroValue) -> bool {
+fn compare(op: CompareOp, l: &MacroValue, r: &MacroValue, host: &dyn MacroHost) -> bool {
     if let (Some(a), Some(b)) = (l.number(), r.number()) {
         return match op {
             CompareOp::Eq => a == b,
@@ -1366,10 +1372,10 @@ fn compare(op: CompareOp, l: &MacroValue, r: &MacroValue) -> bool {
         };
     }
     // Entities, strings and NULL: only equality is meaningful.
-    // A null entity handle equals NULL.
+    // A null entity handle equals NULL, and so does the handle of an entity that is gone.
     let null_like = |v: &MacroValue| match v {
         MacroValue::Null => true,
-        MacroValue::Entity(e) => e.is_null(),
+        MacroValue::Entity(e) => e.is_null() || host.is_gone(*e),
         _ => false,
     };
     let equal = l == r || (null_like(l) && null_like(r));

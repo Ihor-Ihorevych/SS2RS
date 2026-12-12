@@ -28,9 +28,11 @@
 //!   volume or pitch from the action (the explicit-sound branch is null in all 47 stored
 //!   actions).
 //! * `CBAThrowMacroEvent`: the named event is sent with the puppet as its object.
-//! * `CBAThrowPickedTool`, `CBAStopUsingTactic`, `CBAReuseTactic`: succeed and change nothing.
-//!   **This engine has no picked tools and no tactic entities** (the puppet never has one), and
-//!   in the original the first answers true whether or not a tool is held.
+//! * `CBAThrowPickedTool`: asks for a throw of the item the puppet holds (T09-175,
+//!   [`ActionRunner::take_picked_throw`], the world's `pick` module); it answers true whether or
+//!   not an item is held, as the original does.
+//! * `CBAStopUsingTactic`, `CBAReuseTactic`: succeed and change nothing. **This engine has no
+//!   tactic entities** (the puppet never has one).
 //!
 //! ## Latent behaviours
 //!
@@ -240,6 +242,8 @@ pub enum WorldEffect {
     },
     /// `CBAThrowMacroEvent`: send this named event with the puppet as its object.
     MacroEvent(String),
+    /// `CBAThrowPickedTool`: throw the held item (the throw description's id, may be empty).
+    ThrowPicked(String),
 }
 
 /// What [`ActionRunner::tick`] says about this frame.
@@ -361,6 +365,8 @@ pub struct ActionRunner {
     started: Vec<Executed>,
     effects: Vec<WorldEffect>,
     sounds: Vec<SoundRequest>,
+    /// A `CBAThrowPickedTool` since the last [`Self::take_picked_throw`]: its description id.
+    picked_throw: Option<String>,
     /// The shots its series spent since the last [`Self::take_ammo_use`] (T09-246).
     ammo_use: attack_run::AmmoUse,
 }
@@ -387,6 +393,7 @@ impl ActionRunner {
             started: Vec::new(),
             effects: Vec::new(),
             sounds: Vec::new(),
+            picked_throw: None,
             ammo_use: attack_run::AmmoUse::default(),
         }
     }
@@ -556,6 +563,17 @@ impl ActionRunner {
         self.sounds.push(request);
     }
 
+    /// A throw of the held item is wanted (a brain's `CBAThrowPickedTool`): its description id.
+    pub fn request_picked_throw(&mut self, id: String) {
+        self.picked_throw = Some(id);
+    }
+
+    /// The throw of a held item a brain asked for since the last call (its throw description id,
+    /// possibly empty).
+    pub fn take_picked_throw(&mut self) -> Option<String> {
+        self.picked_throw.take()
+    }
+
     /// The sounds said since the last call.
     pub fn take_sounds(&mut self) -> Vec<SoundRequest> {
         std::mem::take(&mut self.sounds)
@@ -600,7 +618,10 @@ impl ActionRunner {
             ActionKind::NoAction | ActionKind::StopUsingTactic | ActionKind::ReuseTactic => {
                 Started::Instant
             }
-            ActionKind::ThrowPickedTool { .. } => Started::Instant,
+            ActionKind::ThrowPickedTool { id } => {
+                self.effects.push(WorldEffect::ThrowPicked(id.clone()));
+                Started::Instant
+            }
             ActionKind::PassOn => Started::Refused,
             ActionKind::ChangeState { .. } => self.run_basic(brain, index, ctx),
             ActionKind::Melee { id } => {
@@ -1077,6 +1098,7 @@ pub fn apply_effects(
                 puppet.actions.foe.forced_until = (auto_off > 0.0).then_some(now + auto_off);
             }
             WorldEffect::MacroEvent(name) => events.push(name),
+            WorldEffect::ThrowPicked(id) => puppet.actions.request_picked_throw(id),
         }
     }
     events

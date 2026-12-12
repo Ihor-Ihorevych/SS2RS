@@ -936,3 +936,57 @@ fn a_call_on_a_group_answers_nothing() {
         rt.unsupported()
     );
 }
+
+/// A host where entity 4 has been destroyed.
+struct Destroyed(Log);
+
+impl MacroHost for Destroyed {
+    fn action(&mut self, target: &MacroValue, name: &str, args: &[MacroValue]) -> ActionOutcome {
+        self.0.action(target, name, args)
+    }
+
+    fn send_event(&mut self, object: Option<EntityId>, name: &str) {
+        self.0.send_event(object, name);
+    }
+
+    fn call(&mut self, t: &MacroValue, name: &str, a: &[MacroValue]) -> Option<MacroValue> {
+        self.0.call(t, name, a)
+    }
+
+    fn is_gone(&self, entity: EntityId) -> bool {
+        entity == eid(4)
+    }
+}
+
+#[test]
+fn a_destroyed_entity_compares_equal_to_null() {
+    // `If (Crew Eq NULL) Send Gone  else Send Here` and the same with `Ne`.
+    let test = |var_name: &str, op: CompareOp| MacroStatement::If {
+        clauses: vec![(
+            BoolExpr::Compare {
+                op,
+                left: var(var_name),
+                right: ObjExpr::Null,
+            },
+            block(vec![send("Yes")]),
+        )],
+        otherwise: Some(block(vec![send("No")])),
+    };
+    let run = |entity: EntityId, op: CompareOp| {
+        let program = main_fn(vec![test("Crew", op)], vec![]);
+        let mut rt = MacroRuntime::new(HZ);
+        rt.add_instance(
+            eid(1),
+            program,
+            "Main",
+            vars(&[("Crew", MacroValue::Entity(entity))]),
+        );
+        let mut host = Destroyed(Log::default());
+        rt.boot(&mut host);
+        host.0.lines.join("|")
+    };
+    assert!(run(eid(4), CompareOp::Eq).starts_with("event Yes"));
+    assert!(run(eid(4), CompareOp::Ne).starts_with("event No"));
+    assert!(run(eid(5), CompareOp::Eq).starts_with("event No"));
+    assert!(run(eid(5), CompareOp::Ne).starts_with("event Yes"));
+}
