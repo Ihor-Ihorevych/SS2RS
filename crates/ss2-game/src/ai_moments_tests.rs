@@ -416,6 +416,39 @@ fn change_state_switches_at_the_think_point_with_end_and_begin_state() {
     assert_eq!(sounds(&mut world), ["End", "Begin"]);
 }
 
+/// T09-020f: a state asked for while a generic action runs switches as soon as the action ends,
+/// not a think period later.
+#[test]
+fn a_state_asked_for_during_an_action_switches_when_the_action_ends() {
+    let mut cb = behavior_with(Vec::new());
+    cb.states[0].land[1].handler = CbHandler {
+        lists: vec![list(
+            CbMoment::Action,
+            vec![action(animation("Threat"), 1.0)],
+        )],
+    };
+    let (mut world, id) = world_running(&cb);
+    tick_until_foe(&mut world, id, &[FOE]);
+    assert!(world.puppet(id).unwrap().actions.is_busy());
+    let puppet = world.puppet_mut(id).unwrap();
+    puppet.moments.request_state(1);
+    puppet.ai.attack_cooldown = 9.0;
+    let mut waited = 0.0;
+    while world.puppet(id).unwrap().actions.is_busy() {
+        assert_eq!(
+            world.puppet(id).unwrap().blackboard.state,
+            0,
+            "not while busy"
+        );
+        assert!(waited < 8.0, "the animation never ended");
+        tick(&mut world, &[FOE], 1.0 / 60.0);
+        waited += 1.0 / 60.0;
+    }
+    tick(&mut world, &[FOE], 1.0 / 60.0);
+    assert_eq!(world.puppet(id).unwrap().blackboard.state, 1);
+    assert_eq!(world.puppet(id).unwrap().moments.desired_state(), None);
+}
+
 #[test]
 fn a_picked_tool_raises_tool_picked_and_has_tool_holds_while_it_is_held() {
     // The civilians' behaviour: `ToolPicked` goes to `Shooter` (their `ThrowItem`) only with the

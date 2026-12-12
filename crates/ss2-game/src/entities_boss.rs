@@ -16,8 +16,8 @@
 //!   abilities, by its name; `Flying` puts a legged puppet in the air.
 //! * `macSetPlacementEntity`, `macSetPlacement`, `macGetAttachmentAbsolutePlacement` (as of the
 //!   last clip event of the puppet), `macGetFoe`, `macInflictDamage`, `DropDead`,
-//!   `PauseSpawning`, and `macTeleport` (a puppet is placed like `macSetPlacementEntity`; the
-//!   player also turns to face the marker's way).
+//!   `PauseSpawning`, and `macTeleport` (a puppet is placed like `macSetPlacementEntity` and, as
+//!   the player, turns to face the marker's way, T09-020f).
 //! * The `CSamMacroEvent`s of a clip a script plays (`LeftFistDown`, `RightFistDown`).
 //! * The balistas: `macDrawTool` and `macThrowToolAtTargetEntity` with their `ToolDrawn` and
 //!   `ToolThrown`; the shot itself is a [`ToolThrow`] the play session launches.
@@ -35,7 +35,8 @@
 //! [`TOOL_SECONDS`] each; `PauseSpawning` stops the
 //! spawner (a later spawn command starts it again); `macSetLookTarget` is accepted and not
 //! drawn. In
-//! `GameplayWorld` a registered boss is also neither knocked back nor stopped on its path.
+//! `GameplayWorld` a registered boss is also neither knocked back nor stopped on its path (by a
+//! prop neither, T09-020f).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -652,6 +653,14 @@ impl GameplayWorld {
                 .then(|| args.first().and_then(MacroValue::entity))
                 .flatten()
                 .and_then(|e| self.entity_position(e));
+            // T09-020f: `macTeleport` gives the puppet the marker's whole placement, so it also
+            // faces the marker's way (the Transformer of `6_5_bossarena` is put on the marker of
+            // the chapter a restart boots, looking down his path).
+            let heading = (name == "macTeleport")
+                .then(|| args.first().and_then(MacroValue::entity))
+                .flatten()
+                .and_then(|e| self.teleport_place(e))
+                .map(|(_, forward)| (-forward.x).atan2(-forward.z));
             let Some(puppet) = self.puppets.get_mut(&id) else {
                 continue;
             };
@@ -720,7 +729,12 @@ impl GameplayWorld {
                 }
                 "macSetPlacementEntity" | "macTeleport" => {
                     if let Some(at) = place {
-                        place_puppet(&mut self.model, puppet, at, 0.0);
+                        let turned = heading.map_or(0.0, |h| {
+                            let (_, rotation, _) =
+                                puppet.model_transform.to_scale_rotation_translation();
+                            h - crate::turret::yaw_of(rotation)
+                        });
+                        place_puppet(&mut self.model, puppet, at, turned);
                     }
                 }
                 "macInflictDamage" | "DropDead" => {
