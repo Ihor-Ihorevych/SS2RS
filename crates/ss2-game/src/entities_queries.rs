@@ -42,9 +42,8 @@
 //!
 //! `ReportDamage` on a static model only records the request ([`GameplayWorld::damage_reports`]):
 //! static models take no damage in this engine yet, so the event it would arm never fires. The
-//! rest of the unsupported queries on classes without an implementation here (`IsDestroyed` of a
-//! static model, which needs the destruction state, vectors for `macGetLinearVelocity`/
-//! `macLenV3f`, `macRnd`, `macIsSinglePlayer`) stay unsupported and counted.
+//! rest of the unsupported queries on classes without an implementation here (vectors for
+//! `macGetLinearVelocity`/`macLenV3f`) stay unsupported and counted.
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_sim::{EntityId, World};
@@ -85,6 +84,13 @@ impl GameplayWorld {
     /// Whether `id` still exists in the entity model (a destroyed puppet does not).
     fn exists(&self, id: EntityId) -> bool {
         self.model.world().class_of(id).is_ok()
+    }
+
+    /// Whether a script's handle to `id` no longer resolves: the entity was destroyed (a dead
+    /// puppet, a prop that was removed). A player is always there.
+    #[must_use]
+    pub(super) fn is_gone(&self, id: EntityId) -> bool {
+        !id.is_null() && super::player_slot_of(id).is_none() && !self.exists(id)
     }
 
     /// `macGetHealth` of `id` (module docs): `None` only for an id that is not a puppet, a player
@@ -228,8 +234,22 @@ impl GameplayWorld {
                     !p.alive
                 } else if self.is_dormant_puppet(id) {
                     true
+                } else if let Some(p) = self.players.get(&id) {
+                    !p.alive
+                } else if let Some(p) = self.props.get(&id) {
+                    // `CPropEntity::IsDestroyed`: its last phase has broken.
+                    p.destroyed
+                } else if !self.exists(id) {
+                    // A puppet that died is gone from the model at once here (the original
+                    // keeps the entity until its body is cleared away).
+                    true
+                } else if self.is_static_model(id) {
+                    // `CStaticModelEntity::IsDestroyed` of one that cannot break (it is not on
+                    // the roster of [`Self::static_breakable`]): its model is the one it was
+                    // placed with and it has no destruction record, so it stands.
+                    false
                 } else {
-                    !self.players.get(&id)?.alive
+                    return None;
                 };
                 Some(MacroValue::Bool(destroyed))
             }

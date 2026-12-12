@@ -132,6 +132,12 @@ mod appear;
 #[path = "entities_timer.rs"]
 mod timer;
 
+#[path = "entities_score.rs"]
+mod score;
+
+#[path = "entities_pick.rs"]
+mod pick;
+
 #[path = "entities_aimed.rs"]
 mod aimed;
 #[path = "entities_breakables.rs"]
@@ -164,6 +170,7 @@ pub(crate) use boss::ScriptBlow;
 pub(crate) use boss::ThrowDescription;
 pub(crate) use boss::item_class;
 pub use boss::{ScriptState, TOOL_SECONDS, ThrownTool, ToolThrow};
+pub use pick::PickedThrow;
 
 // T09-215: character tools in the hands.
 #[path = "entities_tools.rs"]
@@ -2431,6 +2438,13 @@ pub struct GameplayWorld {
     /// `ReportDamage` requests on entities without a puppet runtime to arm (T09-076, `queries`
     /// module docs).
     damage_reports: std::collections::BTreeSet<EntityId>,
+    /// Points the world info's `macAddScore` gave since the last
+    /// [`Self::take_script_score`] (`score` module).
+    script_score: i64,
+    /// The game info's mode is single player (`macIsSinglePlayer`): true until co-op lands.
+    single_player: bool,
+    /// The items the characters hold as tools (`pick` module).
+    picks: pick::Picks,
 }
 
 /// The fixed tick rate [`TriggerRouter::think`]/[`TriggerRouter::send_after`] convert a delay's
@@ -2571,6 +2585,9 @@ impl GameplayWorld {
             timer: None,
             macro_idle: std::collections::BTreeSet::new(),
             damage_reports: std::collections::BTreeSet::new(),
+            script_score: 0,
+            single_player: true,
+            picks: pick::Picks::default(),
         }
     }
 
@@ -4464,7 +4481,10 @@ impl GameplayWorld {
         let mut granted = Vec::new();
         let mut refused = Vec::new();
         for (&id, item) in &self.items {
-            if !items::touches_item(item.model_transform, &item.hull, player) {
+            // T09-175: what a character holds is out of the player's reach.
+            if self.picks.is_held(id)
+                || !items::touches_item(item.model_transform, &item.hull, player)
+            {
                 continue;
             }
             // Without somewhere to put it, an ammunition or weapon pickup was not asked.

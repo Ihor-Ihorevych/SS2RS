@@ -200,14 +200,8 @@ fn crouch_stop_moving_and_the_abilities_change_act_at_once() {
 }
 
 #[test]
-fn tactics_and_picked_tools_succeed_without_changing_anything() {
-    for kind in [
-        CbAction::StopUsingTactic,
-        CbAction::ReuseTactic,
-        CbAction::ThrowPickedTool {
-            id: "ThrowItem".into(),
-        },
-    ] {
+fn tactics_succeed_without_changing_anything() {
+    for kind in [CbAction::StopUsingTactic, CbAction::ReuseTactic] {
         let (brain, i) = brain_with(kind);
         let mut r = runner();
         assert!(start(&mut r, &brain, i, &ctx()).is_some());
@@ -215,6 +209,21 @@ fn tactics_and_picked_tools_succeed_without_changing_anything() {
         assert_eq!(r.status, PuppetStatus::default());
         assert!(r.take_effects().is_empty());
     }
+}
+
+#[test]
+fn a_throw_of_the_picked_tool_asks_the_world_for_it() {
+    let (brain, i) = brain_with(CbAction::ThrowPickedTool {
+        id: "ThrowItem".into(),
+    });
+    let mut r = runner();
+    assert!(start(&mut r, &brain, i, &ctx()).is_some());
+    assert!(!r.is_busy());
+    assert_eq!(r.status, PuppetStatus::default());
+    assert_eq!(
+        r.take_effects(),
+        vec![WorldEffect::ThrowPicked("ThrowItem".into())]
+    );
 }
 
 #[test]
