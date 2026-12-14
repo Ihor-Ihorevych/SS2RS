@@ -1143,15 +1143,19 @@ impl GameplayWorld {
         }
     }
 
-    /// Ask the audio layer again for the loops a script started: a load has none playing.
-    pub(crate) fn replay_looping_sounds(&mut self) {
-        let looping = self
+    /// Tell the audio layer again where the sounds stand, after a load: the loops that play, and
+    /// the stops, so that an auto-starting sound that was switched off does not start again.
+    pub(crate) fn replay_sounds(&mut self) {
+        let commands = self
             .flow
             .sounds
             .iter()
-            .filter(|(_, mode)| **mode == StaticSoundMode::Looping)
-            .map(|(id, _)| StaticSoundCommand::PlayLooping(*id));
-        self.flow.sound_commands.extend(looping);
+            .filter_map(|(&id, mode)| match mode {
+                StaticSoundMode::Looping => Some(StaticSoundCommand::PlayLooping(id)),
+                StaticSoundMode::Stopped => Some(StaticSoundCommand::Stop(id)),
+                _ => None,
+            });
+        self.flow.sound_commands.extend(commands);
     }
 
     /// Queue a command for the layer that plays the static sounds.

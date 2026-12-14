@@ -188,7 +188,7 @@ impl PlaySession {
         self.last_kills.clear();
         self.impact_marks = ImpactMarks::new();
         self.player_hits.clear();
-        self.gameplay.replay_looping_sounds();
+        self.gameplay.replay_sounds();
         // The collision world is the level's with what the gameplay world says on it.
         let solidity = self.gameplay.static_solidity();
         self.physics.set_static_solid(&solidity);

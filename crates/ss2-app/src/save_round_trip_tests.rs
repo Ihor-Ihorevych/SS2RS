@@ -72,7 +72,7 @@ fn alive_enemies(app: &mut App) -> usize {
 }
 
 /// The state and weapons of `app`, the sound commands nobody has played yet left out: a load
-/// asks for the running loops again.
+/// says again where the sounds stand.
 fn state(app: &mut App) -> (Vec<u8>, String) {
     let playing = playing(app);
     let _ = playing.session.gameplay_mut().take_static_sound_commands();
