@@ -33,6 +33,7 @@ pub mod session_screens;
 mod session_screens_tests;
 pub mod settings_model;
 mod skin;
+pub mod statistics_screen;
 pub mod subtitles;
 #[cfg(test)]
 mod subtitles_tests;

@@ -103,6 +103,7 @@ impl TextPainter {
             let align = match run.align {
                 TextAlign::Left => None,
                 TextAlign::Center => Some(Align::Center),
+                TextAlign::Right => Some(Align::Right),
             };
             buffer.set_text(&run.text, &attrs, Shaping::Advanced, align);
             buffer.shape_until_scroll(&mut self.font_system, false);
@@ -116,6 +117,7 @@ impl TextPainter {
                 let left = match run.align {
                     TextAlign::Left => p.x,
                     TextAlign::Center => p.x - BOX_WIDTH * scale / 2.0,
+                    TextAlign::Right => p.x - BOX_WIDTH * scale,
                 };
                 let c = run.color.0;
                 TextArea {
