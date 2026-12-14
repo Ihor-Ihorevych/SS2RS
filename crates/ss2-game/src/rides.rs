@@ -130,6 +130,9 @@ pub struct Mobility {
     pub turn: f32,
     /// How it leans into a turn: a hovercraft only (T09-225).
     pub lean: Option<Lean>,
+    /// A walker without the strafe ability (the dinosaurs): it turns its body to where the keys
+    /// send it and walks there, instead of side-stepping (T09-285).
+    pub turns_to_walk: bool,
 }
 
 /// How a hovercraft banks (`hpp_fMaxLeanBanking`, `hpp_fAngAccelB`, `hpp_fMaxBVelocity`): the
@@ -526,6 +529,7 @@ fn mobility(params: &EntityParams) -> Option<Mobility> {
             jump: number(root, "hpp_fMaxJumpVelocity").unwrap_or(0.0),
             turn: VEHICLE_TURN,
             lean: lean_of(root),
+            turns_to_walk: false,
         });
     }
     if let Some(walker) = walker_mobility(params) {
@@ -542,6 +546,7 @@ fn mobility(params: &EntityParams) -> Option<Mobility> {
         jump: number(root, "rbpp_fMaxJumpVelocity").unwrap_or(0.0),
         turn: VEHICLE_TURN,
         lean: None,
+        turns_to_walk: false,
     })
 }
 
@@ -557,7 +562,7 @@ fn lean_of(root: &ParamObject) -> Option<Lean> {
 
 /// A walking ride (the dinosaurs): the player's keys ask it for its land record's speed, as its
 /// operator, and it turns at its moving rotation speed; backwards and sideways only as its moving
-/// abilities allow.
+/// abilities allow. One that may not side-step turns to the way the keys point and walks it.
 fn walker_mobility(params: &EntityParams) -> Option<Mobility> {
     let motion = Motion::from_params(params)?;
     if motion.model != crate::motion::Model::Legged {
@@ -584,6 +589,7 @@ fn walker_mobility(params: &EntityParams) -> Option<Mobility> {
         jump: motion.jump_speed,
         turn: land.moving_rotation.max.to_radians(),
         lean: None,
+        turns_to_walk: motion.abilities & crate::motion::MA_CAN_STRAFE_H == 0,
     })
 }
 

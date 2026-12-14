@@ -26,6 +26,7 @@ fn session() -> (PlaySession, ss2_sim::EntityId) {
             jump: 5.0,
             turn: crate::rides::VEHICLE_TURN,
             lean: None,
+            turns_to_walk: false,
         }),
         camera: RideCamera::named("HoverFighterCamera"),
         camera_origin: 1.2,
@@ -200,6 +201,7 @@ fn a_driven_walker_goes_at_its_speed_and_stops() {
             jump: 10.0,
             turn: 360f32.to_radians(),
             lean: None,
+            turns_to_walk: true,
         }),
         camera: RideCamera::named("Dino_S_Camera"),
         camera_origin: 0.0,
@@ -225,16 +227,44 @@ fn a_driven_walker_goes_at_its_speed_and_stops() {
         last = at;
     }
     assert!((last - start).length() > 1.0, "it walked: {start} {last}");
-    // Sideways keys do nothing to a walker that cannot strafe.
-    let side = PlayInput {
-        movement: Vec3::X,
+    // A walker that cannot strafe turns to where a sideways key points and walks there.
+    let still = PlayInput::default();
+    for _ in 0..10 {
+        s.update(&still, DT);
+    }
+    let from = s.gameplay.puppet(ride).unwrap().position;
+    let left = PlayInput {
+        movement: -Vec3::X,
         ..PlayInput::default()
     };
     for _ in 0..30 {
-        s.update(&side, DT);
+        s.update(&left, DT);
     }
-    let after = s.gameplay.puppet(ride).unwrap().position;
-    assert!((after - last).length() < 0.5, "{last} {after}");
+    let puppet = s.gameplay.puppet(ride).unwrap();
+    // The player looks along -Z: his left is -X.
+    let went = puppet.position - from;
+    assert!(went.x < -2.0 && went.z.abs() < 0.5, "{went}");
+    let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+    let facing = rotation * Vec3::NEG_Z;
+    assert!(facing.x < -0.99, "faces where it goes: {facing}");
+}
+
+#[test]
+fn a_walker_s_body_faces_where_the_keys_point_and_backs_up() {
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+    let at = |x: f32, z: f32| super::walk_offset(Vec3::new(x, 0.0, z), true);
+    assert_eq!(at(0.0, 0.0), 0.0);
+    assert_eq!(at(0.0, 1.0), 0.0);
+    assert!((at(-1.0, 0.0) - FRAC_PI_2).abs() < 1e-5, "left");
+    assert!((at(1.0, 1.0) + FRAC_PI_4).abs() < 1e-5, "ahead and right");
+    assert!(at(0.0, -1.0).abs() < 1e-5, "backs up facing ahead");
+    assert!(
+        (at(1.0, -1.0) - FRAC_PI_4).abs() < 1e-5,
+        "backs to the right"
+    );
+    // One that cannot walk backwards turns round.
+    let turned = super::walk_offset(-Vec3::Z, false);
+    assert!((turned.abs() - std::f32::consts::PI).abs() < 1e-5);
 }
 
 /// The fire key in a turret shoots its gun: the bullets meet the room's wall and show it, and the
@@ -408,6 +438,7 @@ fn getting_on_and_off_plays_the_seat_s_sequences() {
             jump: 5.0,
             turn: crate::rides::VEHICLE_TURN,
             lean: None,
+            turns_to_walk: false,
         }),
         camera: RideCamera::named("Dino_S_Camera"),
         camera_origin: 0.0,
@@ -604,6 +635,7 @@ fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
             jump: 10.0,
             turn: crate::rides::VEHICLE_TURN,
             lean: Some(lean),
+            turns_to_walk: false,
         }),
         camera: RideCamera::named("HoverFighterCamera"),
         camera_origin: 1.2,

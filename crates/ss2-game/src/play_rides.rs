@@ -58,6 +58,23 @@ const FLIGHT_BALL: (f32, f32) = (0.5, 4.0);
 /// The damage that kills the rider of a seat that dies with its ride, more than any health.
 const RIDER_DEATH: f32 = 1.0e6;
 
+/// The angle from the way the player looks to the way the body of a walker without the strafe
+/// ability faces for the movement keys `movement`, radians, positive to the left: where the keys
+/// point; past a third of a turn from the view, one that can walk backwards (`backs`) keeps its
+/// back to where it goes.
+fn walk_offset(movement: Vec3, backs: bool) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    if movement.x == 0.0 && movement.z == 0.0 {
+        return 0.0;
+    }
+    let way = (-movement.x).atan2(movement.z);
+    if backs && way.abs() > TAU / 3.0 {
+        way - PI.copysign(way)
+    } else {
+        way
+    }
+}
+
 /// The rotation of a gun tilted up by `pitch` radians about the model's right axis.
 fn tilt_rotation(pitch: f32) -> ss2_core::math::Quat {
     ss2_core::math::Quat::from_rotation_x(pitch)
@@ -411,7 +428,12 @@ impl PlaySession {
                     .set_ride_gun_pitch(drive.ride, drive.tilt.pitch);
             }
             RideKind::Ground(mobility) => {
-                let turned = crate::turret::turn_step(drive.yaw, wanted, mobility.turn * dt);
+                let heading = if mobility.turns_to_walk {
+                    wanted + walk_offset(input.movement, mobility.backward > 0.0)
+                } else {
+                    wanted
+                };
+                let turned = crate::turret::turn_step(drive.yaw, heading, mobility.turn * dt);
                 drive.yaw += turned;
                 // T09-225: the share of its full turn it makes, for the lean.
                 let share = if mobility.turn * dt > 0.0 {
@@ -654,8 +676,14 @@ impl PlaySession {
         };
         let top = mobility.forward.max(1e-3);
         let along = input.movement.z;
+        // A walker that turns to its way goes where the key points at its full speed.
+        let side = if mobility.turns_to_walk {
+            top
+        } else {
+            mobility.side
+        };
         let wish = Vec2::new(
-            input.movement.x * mobility.side / top,
+            input.movement.x * side / top,
             if along < 0.0 {
                 along * mobility.backward / top
             } else {
