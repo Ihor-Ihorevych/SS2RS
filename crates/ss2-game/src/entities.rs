@@ -175,7 +175,7 @@ mod boss;
 pub(crate) use boss::ScriptBlow;
 pub(crate) use boss::ThrowDescription;
 pub(crate) use boss::item_class;
-pub use boss::{ScriptState, TOOL_SECONDS, ThrownTool, ToolThrow};
+pub use boss::{LookTarget, ScriptLook, ScriptState, TOOL_SECONDS, ThrownTool, ToolThrow};
 pub use pick::PickedThrow;
 
 // T09-215: character tools in the hands.

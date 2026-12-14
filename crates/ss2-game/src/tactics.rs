@@ -636,13 +636,17 @@ impl TacticRun {
 
     /// Whether `position` is on the goal point of the current order and that arrival has not been
     /// reported yet (the puppet's report that it reached its goal, module docs). Marks it
-    /// reported.
-    pub fn take_arrival(&mut self, position: Vec3) -> bool {
+    /// reported. The original's movement step measures the way to the goal without its height
+    /// unless the puppet moves in three dimensions (`MovingIn3DArea`: a legged puppet that flies
+    /// or swims): a walker reaches a marker in the air standing under it, a flier only on it
+    /// (`in_3d`, T09-268).
+    pub fn take_arrival(&mut self, position: Vec3, in_3d: bool) -> bool {
         let Order::Goto { point, .. } = self.order else {
             return false;
         };
         let (dx, dz) = (position.x - point.x, position.z - point.z);
-        if dx.hypot(dz) > GOAL_REACHED_RADIUS || self.reported {
+        let dy = if in_3d { position.y - point.y } else { 0.0 };
+        if dx.hypot(dz).hypot(dy) > GOAL_REACHED_RADIUS || self.reported {
             return false;
         }
         // Standing on the point the puppet last reached already is "already there": no report
