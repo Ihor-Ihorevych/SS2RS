@@ -39,7 +39,9 @@ pub const DEFAULT_REACTION_PERIOD: f32 = 0.5;
 pub const SWITCH_REACH: f32 = 1.5;
 
 /// A character that can be a foe.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Foe {
     /// A player, by its index in the players the AI is given.
     Player(usize),
@@ -56,7 +58,18 @@ impl Foe {
 }
 
 /// `FoeHostility`: why a foe is fought.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub enum Rank {
     /// The lowest.
     #[default]
@@ -82,7 +95,7 @@ pub enum Rank {
 }
 
 /// What a puppet's record says about whom it may fight besides its alignment.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Kind {
     /// `en_idPuppet`: two characters of one id never fight.
     pub id: Option<Arc<str>>,
@@ -196,7 +209,7 @@ pub fn next_candidate<'a>(
 }
 
 /// What the foe manager remembers besides the foe itself.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FoeMemory {
     /// The rank of the current foe.
     pub rank: Rank,

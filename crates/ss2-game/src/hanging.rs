@@ -36,7 +36,7 @@ const SUBSTEP: f32 = 1.0 / 120.0;
 const MAX_SUBSTEPS: u32 = 60;
 
 /// A slab on its hinge (module docs).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Swing {
     /// A point of the axis, world.
     pub pivot: Vec3,
@@ -161,7 +161,7 @@ fn rigid(turn: Quat, pivot: Vec3, shift: Vec3) -> Mat4 {
 }
 
 /// The stick that props a slab up, tied to it at one end (module docs).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Brace {
     /// The joint's place at the level pose, world.
     pub anchor: Vec3,
@@ -224,7 +224,7 @@ const PENDULUM_REST_SPEED: f32 = 0.05;
 /// it then swings back under the level's gravity and slowly comes to rest. It does not turn
 /// about itself, a hit does not move it, and it swings no further than
 /// [`PENDULUM_MAX_SWING`] from straight down.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pendulum {
     /// The joint, world.
     pub anchor: Vec3,

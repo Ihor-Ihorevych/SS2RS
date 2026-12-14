@@ -87,7 +87,7 @@ const MAX_GRID_CELLS: usize = 1 << 16;
 /// lookup that picks "the first of equal height distance" agrees with a linear scan). It stands in
 /// for the original's quadtree `CNavigationGrid` (`wld-navigation.md`), which is not read: a
 /// lookup here is a bucket scan, not a mesh scan.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Grid {
     origin_x: i32,
     origin_z: i32,
@@ -228,7 +228,7 @@ impl Candidates {
 }
 
 /// A pathfinding graph built from an authored [`NavMesh`] (T07-050).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NavGraph {
     mesh: NavMesh,
     grid: Grid,

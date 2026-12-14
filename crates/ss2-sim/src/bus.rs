@@ -16,7 +16,7 @@
 use std::fmt;
 
 /// Who an event is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Audience {
     /// The simulation only: not sent to anyone.
     Local,
@@ -27,7 +27,7 @@ pub enum Audience {
 }
 
 /// The limits of a bus.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BusConfig {
     /// The most events waiting (delivered or delayed) at once; more are refused and counted.
     pub max_queued: usize,
@@ -70,7 +70,7 @@ impl std::error::Error for BusError {}
 pub struct EventHandle(u64);
 
 /// An event recorded for the network layer.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Replicated<E> {
     /// The sequence number, increasing in emission order.
     pub seq: u64,
@@ -111,7 +111,7 @@ impl<E> Outbox<E> {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Queued<E> {
     due: u64,
     seq: u64,
@@ -139,11 +139,17 @@ type Handler<W, E> = Box<dyn FnMut(&mut W, &E, &mut Outbox<E>)>;
 /// assert_eq!(world, [1, 2]);
 /// assert_eq!(bus.take_replicated().len(), 1, "only the audience event is for the network");
 /// ```
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(bound(
+    serialize = "E: serde::Serialize",
+    deserialize = "E: serde::Deserialize<'de>"
+))]
 pub struct EventBus<W, E> {
     config: BusConfig,
     tick: u64,
     next_seq: u64,
     queue: Vec<Queued<E>>,
+    #[serde(skip)]
     subscribers: Vec<(String, Handler<W, E>)>,
     replicated: Vec<Replicated<E>>,
     dropped: u64,

@@ -274,7 +274,7 @@ pub(crate) const KILL_SENTINEL: f32 = 2_147_483_647.0;
 /// `en_baAlignment`/`ep_baAlignment` (`docs/re/puppet-entity-classes.md` section 3, group
 /// "Identity..."): the Team component. `Other` keeps a raw value the four named ones do not cover
 /// (none should occur in the retail data).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Alignment {
     /// `BA_GOOD` (0).
     Good,
@@ -350,7 +350,7 @@ pub fn player_slot_of(id: EntityId) -> Option<u32> {
 /// [`crate::play::PlaySession`]'s own walker/vitals ([`GameplayWorld::sync_player`]): position,
 /// whether they are alive and their current health — exactly the three things the roadmap line
 /// asks for, no more (no armour/weapons/name: nothing reads those through a macro call yet).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PlayerRecord {
     /// Where the player is this tick (`PlaySession::feet`: the walker's own ground position,
     /// the same point [`GameplayWorld::think_triggers`] already tested against trigger areas
@@ -425,7 +425,7 @@ pub fn apply_damage_to_player(
 /// `docs/re/puppet-legged-sequences.md` section 1): this engine's puppets have no ragdoll/get-up
 /// animation to time the real `LPS_KNOCK_OUT` state machine against, so the whole sequence (steps
 /// 1-5 of the spec) is folded into one countdown (module docs on [`PuppetRuntime::ko`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum KnockOutState {
     /// Not knocked out (the common case, and `LPS_NONE` after `OnKOFinished`/`SetState`).
     #[default]
@@ -468,7 +468,7 @@ pub const CORPSE_SINK_SECONDS: f32 = 0.45;
 /// and never by the AI clock (`GameplayWorld`'s own `ai_time`: a puppet-less world stops calling
 /// [`GameplayWorld::think_ai`] at all, so a clock that only moved there would leave the very last
 /// corpse stuck forever).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Corpse {
     /// The entity that died (the same id its own [`PuppetRuntime::entity`] had).
     pub entity: EntityId,
@@ -520,7 +520,7 @@ impl Corpse {
 /// One spawned puppet's live damage state: `docs/ENTITIES.md`'s "Health, Armour... link to the
 /// model" component, held outside the entity model's own property store (module docs) so several
 /// puppets can be handed out as `&mut dyn DamageTarget` at once.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PuppetRuntime {
     /// The spawned entity.
     pub entity: EntityId,
@@ -734,7 +734,7 @@ pub struct PuppetRuntime {
 /// The explosion of a puppet that died with `pdp_bExplodes` (T09-087), for the session to apply:
 /// who is hurt, how much and how far is [`enemy_attacks::DeathExplosion`]'s. Also the damage
 /// around a model that broke (T09-160).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PuppetExplosion {
     /// The exploding puppet: the dealer, and the one entity the blast never hurts.
     pub entity: EntityId,
@@ -899,7 +899,7 @@ pub const MELEE_REACH_SLACK: f32 = 1.0;
 /// [`crate::ai::step`] (private: `think_ai`'s own bookkeeping, not part of the module's API).
 /// What [`GameplayWorld::resolve_enemy_attacks`] learned about one parameter file plus behaviour
 /// file pair (T09-063): enough to equip a puppet, or a copy of it made later.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct ResolvedPuppet {
     /// The profile (resolved or the shared fallback).
     attack: EnemyAttackProfile,
@@ -1498,7 +1498,7 @@ fn has_no_behavior(record: &Record) -> bool {
 /// (`en_slHealth`/`en_slArmor`), collected at spawn time (T09-006) so
 /// [`crate::play::PlaySession::respawn`] can read them without reaching into the entity model
 /// itself.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PlayerStartInfo {
     /// This chapter info's own world placement.
     pub position: Vec3,
@@ -1537,7 +1537,7 @@ pub fn level_id_from_next_level_path(path: &str) -> Option<String> {
 /// from [`GameplayWorld`]'s own item roster (and the entity model, deferred) the moment
 /// [`GameplayWorld::collect_pickups`] actually grants it — there is no hidden/respawn state to
 /// track beyond that in single player (`crate::items` module docs).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ItemRuntime {
     /// The spawned entity (T09-061: `ss2-app`'s own key into its per-item draw slot, the same
     /// role [`PuppetRuntime::entity`] plays for a puppet).
@@ -1576,7 +1576,7 @@ pub struct ItemRuntime {
 }
 
 /// The classes this module registers, by family (`docs/re/wld-entities.md`'s own families).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GameClasses {
     /// `CWorldInfoEntity`.
     pub world_info: ClassId,
@@ -2023,7 +2023,7 @@ const DOOR_COLLIDER_HALF_EXTENTS: Vec3 = Vec3::new(1.0, 1.1, 0.15);
 /// machinery (`register`'s own door binding, same conversion a puppet's `.ep` path or an item's
 /// `en_strBodyPath` gets). `None` for either when the record has no usable reference — a door
 /// `ss2-app` cannot draw, but still simulated (module docs on [`DoorRuntime`]).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DoorPlacement {
     /// The door's own world position.
     pub position: Vec3,
@@ -2048,7 +2048,7 @@ pub struct DoorPlacement {
 /// tick (a no-op), never left blank. `default_clip` is what an id-less [`GameplayWorld::
 /// mover_play`] (a diagnostic or a test, never a script) plays: the clip `ep_idAnimation` names,
 /// else the set's first (`AnimatedMover`, the retail `ep_idAnimation`, names no clip).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct MoverEnvelope {
     default_local: Transform,
     clips: Vec<ss2_format_ans::Animation>,
@@ -2064,7 +2064,7 @@ struct MoverEnvelope {
 /// model's); **not modelled**: any other entity's box (it is tested as its single placement
 /// point, [`LocatorVolume::contains`]) and a locator's child locators (no retail locator has a
 /// child: every placement's parent is null).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LocatorVolume {
     /// The volume's own placement (this entity's world position; `en_penParent` is null in every
     /// retail placement, module docs on [`register`]'s own locator section, so this is never
@@ -2149,6 +2149,7 @@ impl std::fmt::Display for GameplayError {
 impl std::error::Error for GameplayError {}
 
 /// The entity model, with a `Clone` of its own for the checkpoint a death goes back to (T09-209).
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Model(EntityModel<SimpleWorld>);
 
 impl Clone for Model {
@@ -2176,10 +2177,24 @@ impl std::ops::DerefMut for Model {
     }
 }
 
+impl GameplayWorld {
+    /// Take from a freshly loaded copy of the level what a save does not hold.
+    pub(crate) fn adopt_level_data(&mut self, fresh: &GameplayWorld) {
+        self.model.0.adopt_classes(&fresh.model.0);
+        // A copy of the router subscribes its own handler again; a read one has none.
+        self.triggers = self.triggers.clone();
+    }
+
+    /// The hash of the entity classes: a state saved with other classes is refused.
+    pub(crate) fn class_schema_hash(&self) -> u64 {
+        self.model().world().registry().schema_hash()
+    }
+}
+
 /// The game's own class registry plus the spawned entities of one level: the class registration
 /// (module docs' scope), the puppet damage roster ([`PuppetRuntime`]) and the physics colliders
 /// that stand in for them.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct GameplayWorld {
     model: Model,
     classes: GameClasses,
@@ -2225,6 +2240,7 @@ pub struct GameplayWorld {
     /// default tactic) resolve through.
     record_entities: BTreeMap<u32, EntityId>,
     /// How often each tactic or patrol script command ran (T09-046, `patrol_command_counts`).
+    #[serde(skip)]
     patrol_commands: BTreeMap<&'static str, usize>,
     /// Every dead puppet still drawn, counting down its own [`CORPSE_CLEANUP_SECONDS`] budget
     /// (roadmap T09-004, module docs on [`Corpse`]); [`Self::sync_deaths`] appends to this the

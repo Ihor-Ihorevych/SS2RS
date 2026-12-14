@@ -54,7 +54,7 @@ const LONG_AGO: f32 = -100.0;
 // ---- random numbers --------------------------------------------------------------------------
 
 /// A puppet's own stream of uniform numbers in `[0, 1)` for its movers (module docs).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MoverRng {
     key: u64,
     drawn: u64,
@@ -78,7 +78,7 @@ impl MoverRng {
 // ---- what the world stores ------------------------------------------------------------------
 
 /// `InitialMarkersDirection`: `IMD_FORWARD` 0, `IMD_BACKWARD` 1, `IMD_RANDOM` 2.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum InitialDirection {
     /// Towards the next marker.
     Forward,
@@ -89,7 +89,7 @@ pub enum InitialDirection {
 }
 
 /// `BehaviorOnLastMarker`: 0 go back, 1 stop using the tactic, 2 stay forever, 3 disappear, 4 die.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum OnLastMarker {
     /// `BOLM_GO_BACK`: turn round.
     GoBack,
@@ -104,7 +104,7 @@ pub enum OnLastMarker {
 }
 
 /// The patrol mover's members (`CMCMarkersMovingOrdered`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OrderedParams {
     /// `mm_imdInitMarkersDir`.
     pub initial: InitialDirection,
@@ -119,7 +119,7 @@ pub struct OrderedParams {
 }
 
 /// The closest-to-foe mover's members (`CMCMarkersMovingClosestToFoe`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ClosestParams {
     /// `mmctf_bTestLOS`: only a marker that sees the foe is a candidate.
     pub test_los: bool,
@@ -130,7 +130,7 @@ pub struct ClosestParams {
 }
 
 /// The diamond mover's members (`CMCDiamond`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DiamondParams {
     /// `mc_amdAllovedMovingDirections`: 0 left, 1 right, 2 both.
     pub allowed: u32,
@@ -149,7 +149,7 @@ pub struct DiamondParams {
 }
 
 /// The "Mellon" mover's members (`CMCMellon`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MellonParams {
     /// `mc_amdAllovedMovingDirections`.
     pub allowed: u32,
@@ -164,7 +164,7 @@ pub struct MellonParams {
 }
 
 /// A steering mover of the band lists, held by a tactic.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SteerSpec {
     /// The mover.
     pub mover: MoverKind,
@@ -174,7 +174,7 @@ pub struct SteerSpec {
 }
 
 /// Which mover a tactic holds.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TacticMoverKind {
     /// `CMCMarkersMovingOrdered`.
     Ordered(OrderedParams),
@@ -191,7 +191,7 @@ pub enum TacticMoverKind {
 }
 
 /// A tactic's mover with the members every mover has.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MoverSpec {
     /// Which mover and its own members.
     pub kind: TacticMoverKind,
@@ -356,7 +356,7 @@ impl MoverSpec {
 }
 
 /// What the world stores of a tactic (`STacticEntity`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TacticDef {
     /// The mover (`en_hmcCharacterMover`; null in 3 of 993 tactics).
     pub mover: Option<MoverSpec>,
@@ -402,7 +402,7 @@ impl TacticDef {
 // ---- running a mover -------------------------------------------------------------------------
 
 /// What the puppet is told to do (`ValidateAndSetGoalPoint`, `StopMoving`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Order {
     /// `StopMoving`.
     Stop,
@@ -434,7 +434,7 @@ pub enum PuppetCommand {
 }
 
 /// The puppet's marker members a patrol mover reads and writes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PuppetMarkers {
     /// `en_henCurrentPathMarker`.
     pub current: Option<EntityId>,
@@ -491,7 +491,7 @@ pub struct MoverOut {
     pub events: Vec<&'static str>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct OrderedState {
     params: OrderedParams,
     toward_next: bool,
@@ -502,7 +502,7 @@ struct OrderedState {
     wait: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct RandomState {
     wait_min: f32,
     wait_max: f32,
@@ -511,7 +511,7 @@ struct RandomState {
     wait: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct ClosestState {
     params: ClosestParams,
     last_check: f32,
@@ -520,14 +520,14 @@ struct ClosestState {
     moving_forward: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct DiamondState {
     params: DiamondParams,
     offset_rnd: f32,
     last_randomization: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 enum RunState {
     Ordered(OrderedState),
     Random(RandomState),
@@ -538,7 +538,7 @@ enum RunState {
 }
 
 /// A tactic's mover as the brain runs it: the copy made when the tactic is taken (module docs).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TacticRun {
     spec: MoverSpec,
     auto_off_time: f32,

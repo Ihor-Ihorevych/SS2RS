@@ -136,7 +136,7 @@ pub const DEFAULT_RANGED_ENGAGE_DISTANCE: f32 = 20.0;
 
 /// One resolved melee attack: `CMeleeBlast`'s own radius and damage (`puppet-attacks.md` section
 /// 1 / `enemy-runtime-tables.md`'s "melee: damage x radius" column).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MeleeAttack {
     /// `mb_fDamageRadius`, metres — this profile's own stand-in for the `.cb` band's outer
     /// distance (module docs).
@@ -148,7 +148,7 @@ pub struct MeleeAttack {
 /// One resolved shooting process: its own gate distance and CGS pacing (`puppet-attacks.md`
 /// section 4), the blast count, and the first blast's own projectile class when it has one
 /// (`sb_pgppProjectileParams`, resolved eagerly here so firing it later needs no further I/O).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShootAttack {
     /// `sp_fStartAttackDistance`: `-1` (or any non-positive value) means "always available".
     pub start_distance: f32,
@@ -192,7 +192,7 @@ pub fn is_unset_id(id: &str) -> bool {
 
 /// One blast of a melee attack (`CMeleeBlast`): the attack lands when the swing's animation
 /// reaches the `Melee blast` event that names it (`docs/re/puppet-attacks.md` section 7).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MeleeBlast {
     /// `mb_idBlast`.
     pub id: String,
@@ -251,7 +251,7 @@ impl MeleeBlast {
 
 /// The geometry of a melee blow that landed (T09-113, `docs/re/puppet-attacks.md` section 7):
 /// where it was measured from, and what the victim's body is pushed by.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Blow {
     /// `mb_fDamageRadius`.
     pub radius: f32,
@@ -297,7 +297,7 @@ impl Blow {
 
 /// What a melee attack plays and which blasts it has (`CMeleeAttack`, beside the first blast's own
 /// numbers in [`MeleeAttack`]).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MeleeSwing {
     /// `ma_idAnimation`: a term of the model's animation scheme (empty: none).
     pub animation: String,
@@ -306,7 +306,7 @@ pub struct MeleeSwing {
 }
 
 /// One shoot animation of a shooting process (`CShootAnimation`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShootAnim {
     /// `sa_idShootAnimation`: the clip's own name (`sa_bTerm` is 0 in all 137 stored records, so
     /// it is not a scheme term; a record that sets it is read the same).
@@ -320,7 +320,7 @@ pub struct ShootAnim {
 }
 
 /// One blast of a shooting process (`CSingleBlast`): what an `Shoot blast` event of that id fires.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShootBlast {
     /// `sb_idBlast`.
     pub id: String,
@@ -356,7 +356,7 @@ impl ShootBlast {
 /// The whole of a shooting process (`CShootingProcess`) that its series of shots needs: the gates,
 /// the pauses, the animations and the blasts (`docs/re/puppet-attacks.md` section 4). Beside the
 /// pacing summary in [`ShootAttack`].
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShootSeries {
     /// `sp_fStartAttackDistance`: wait until the foe is nearer than this when above 0.
     pub start_distance: f32,
@@ -403,7 +403,7 @@ pub struct ShootSeries {
 /// `SKnockOutParams` (roadmap T09-058, `docs/re/puppet-legged-sequences.md` section 1): the two
 /// numbers `CheckImpulseForKnockOut`/`StartKO` need once `kop_bCanBeInKO` is set — the reader
 /// below only ever builds one when it is, so there is no separate flag to carry.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct KnockOutParams {
     /// `kop_fKOKickImpulse`: the impulse-vector-length threshold `CheckImpulseForKnockOut` gates
     /// on (`crate::damage::knockback_impulse_magnitude`'s own units).
@@ -419,7 +419,7 @@ pub struct KnockOutParams {
 
 /// One puppet's own resolved attack numbers (module docs), covering this task's priority slice:
 /// speed, melee, shoot, knock-out.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EnemyAttackProfile {
     /// [`nominal_speed`]'s own draw, metres/second.
     pub chase_speed: f32,
@@ -516,7 +516,7 @@ impl EnemyAttackProfile {
 /// The attack an action list can pick (T09-044): the two kinds this crate resolves from a `.ep`
 /// file, standing in for the real action catalogue (`SBAMelee`, `SBAShoot`) until a `.cb` reader
 /// supplies the lists (T09-063).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AttackAction {
     /// The melee blast.
     Melee,
@@ -555,7 +555,7 @@ pub fn band_handler(band: crate::ai::BandId) -> crate::action_select::MomentHand
 /// action's id (`SBAMelee.mel_idMeleeAttack`, `SBAShoot.as_idShoot`) names
 /// (`docs/re/enemy-runtime-behavior.md` section 1: the join of the two files). The profile above
 /// keeps only the first of each kind, for the stand-in bands.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AttackTables {
     /// `CMeleeAttack`'s `ma_idName` and its first blast.
     pub melee: Vec<(String, MeleeAttack)>,
@@ -954,7 +954,7 @@ fn attack_tables(attack: &ParamObject, vfs: &dyn Vfs) -> AttackTables {
 ///   that has a clear line from the puppet to one of three points on its hull, except the puppet
 ///   itself: full damage inside [`Self::hotspot`], falling linearly to nothing at the fall-off
 ///   distance (see [`crate::play::PlaySession`]'s application).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DeathExplosion {
     /// `pdp_slExplodingDamage`: the accumulated damage a death needs to explode (0: always).
     pub threshold: i32,

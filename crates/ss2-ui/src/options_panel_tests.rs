@@ -381,7 +381,10 @@ fn the_menu_opens_the_panel_and_reports_what_it_applied() {
 fn from_the_pause_menu_back_returns_to_it_and_the_clock_runs_out_a_countdown() {
     let mut m = Menu::new(Settings::default());
     m.open_pause();
-    m.handle(nav(NavInput::Down));
+    // Resume, Save Game, Load Game, then Options.
+    for _ in 0..3 {
+        m.handle(nav(NavInput::Down));
+    }
     assert_eq!(
         m.handle(nav(NavInput::Activate)),
         vec![MenuCommand::OpenOptions]

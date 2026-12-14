@@ -43,7 +43,7 @@ pub const FAVOURITE_WEAPONS: [u16; 10] = [8, 5, 4, 3, 2, 6, 7, 10, 1, 12];
 const WEAPON_COUNT: u16 = 17;
 
 /// A boot that rebuilds a player who is already in the level.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PlayerBoot {
     /// A death with a life left.
     Respawn,
@@ -52,7 +52,7 @@ pub enum PlayerBoot {
 }
 
 /// What one chapter gives.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ChapterStart {
     /// `en_slHealth`.
     pub health: u32,

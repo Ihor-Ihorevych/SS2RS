@@ -29,7 +29,7 @@ const POSITION_GAIN: f32 = 0.2;
 pub const SLIDER_STEP: f32 = 1.0 / 60.0;
 
 /// What a script has set on one axis of a motor.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MotorAxis {
     /// The most force the motor pushes with, newtons; 0 or less: the axis is no motor.
     pub force: f32,
@@ -40,7 +40,7 @@ pub struct MotorAxis {
 }
 
 /// A slider body as it is now: how far along its line, and how fast.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Slider {
     /// The line, world space, unit length.
     pub axis: Vec3,

@@ -33,7 +33,7 @@ const MOVED: f32 = 1.0e-4;
 const MAX_STEPS: u32 = 30;
 
 /// A generic motor of the level and what its scripts have set.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct MotorState {
     /// The prop it drives.
     source: EntityId,

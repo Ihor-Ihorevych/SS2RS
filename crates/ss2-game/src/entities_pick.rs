@@ -40,7 +40,7 @@ const MOVED: f32 = 1e-4;
 const DROP_SPEED: f32 = 0.01;
 
 /// A throw of a held item that the play session has yet to launch.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PickedThrow {
     /// The holder.
     pub from: EntityId,
@@ -53,7 +53,7 @@ pub struct PickedThrow {
 }
 
 /// What the characters hold.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Picks {
     /// Every held item and its holder.
     held: BTreeMap<EntityId, EntityId>,

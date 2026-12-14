@@ -22,7 +22,7 @@ pub const SPAWN_TABLE_SEED: u32 = 0x2F6E_2B15;
 const TABLE_ENTRIES: usize = 1024;
 
 /// A position and orientation: the spawn origin, a marker, a formation's result.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Placement {
     /// The orientation.
     pub rotation: Quat,
@@ -48,13 +48,13 @@ impl Placement {
 }
 
 /// The table of random numbers (module docs): 1,024 entries of three fractions in `[0, 1)`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SpawnTable {
     entries: Vec<[f32; 3]>,
 }
 
 /// A small 32-bit generator (xorshift): the table's own and the "fresh random" stream's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SpawnRng(u32);
 
 impl SpawnRng {
@@ -145,7 +145,7 @@ pub struct SpawnCtx<'a> {
 }
 
 /// A formation's shape (spec section 3). Lengths and radii in metres, angles in degrees.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Shape {
     /// `CLineFormation`: along local x, `length` long, centred on the origin.
     Line {
@@ -184,7 +184,7 @@ pub enum Shape {
 }
 
 /// `CWeightedFormationMarkers`: the markers of a formation or markers launcher.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MarkerList {
     /// The markers that exist, in list order, with their weights (a marker whose entity is missing
     /// is not here: the original skips it too).
@@ -246,7 +246,7 @@ impl MarkerList {
 }
 
 /// A formation: a [`Shape`] and the flags of `CFormation` (spec section 3).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Formation {
     /// The shape.
     pub shape: Shape,
@@ -364,7 +364,7 @@ fn perimeter(s: f32, depth: f32, width: f32) -> (f32, f32) {
 }
 
 /// A launcher (spec section 4): what velocity a spawnee leaves the origin with.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Launcher {
     /// `SRelativeRandomConeLauncher`: a random heading, pitch and speed from one table entry,
     /// turned by the origin's orientation.

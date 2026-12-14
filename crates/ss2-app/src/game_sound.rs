@@ -220,7 +220,11 @@ impl LevelSounds {
                     ));
                 }
                 StaticSoundCommand::PlayLooping(_) => self.start(audio, i, true),
-                StaticSoundCommand::Stop(_) => self.stop(audio, i),
+                StaticSoundCommand::Stop(_) => {
+                    // Also the auto start still to come (T10-045: a load replays the stops).
+                    self.emitters[i].start_at = None;
+                    self.stop(audio, i);
+                }
                 StaticSoundCommand::StopLooping(_) => {
                     let e = &mut self.emitters[i];
                     if e.looping && e.voice.is_some_and(|v| audio.is_playing(v)) {

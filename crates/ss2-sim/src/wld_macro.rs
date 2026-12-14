@@ -49,7 +49,7 @@ fn bad(what: impl Into<String>) -> MacroReadError {
 }
 
 /// One program: its functions (`CMacroProgram.2`, layout items dropped).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MacroProgram {
     /// The functions, in stored order.
     pub functions: Vec<MacroFunction>,
@@ -64,7 +64,7 @@ impl MacroProgram {
 }
 
 /// `CMacroFunction`: a named body block plus the `On` handlers stored on that body.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MacroFunction {
     /// `.2`: the function's name (`Main`, `ChapterControl`, …).
     pub name: String,
@@ -78,7 +78,7 @@ pub struct MacroFunction {
 }
 
 /// `CMacroStatementBlock`: a list of statements.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MacroBlock {
     /// `CMacroCodeSegment.1`, the code segment id (unique inside one program only).
     pub id: i32,
@@ -87,7 +87,7 @@ pub struct MacroBlock {
 }
 
 /// `COnHandler`: `On (condition) do { body }`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MacroHandler {
     /// The code segment id.
     pub id: i32,
@@ -98,7 +98,7 @@ pub struct MacroHandler {
 }
 
 /// One statement of a block (`wld-macro.md`'s statement table).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MacroStatement {
     /// `Action Obj.Name(args)` / `ActionAsync …` (`CObjectActionStatement`, `…AsyncStatement`).
     Action {
@@ -192,7 +192,7 @@ pub enum MacroStatement {
 }
 
 /// The kind of an event expression (`CEventBoolExpression.4`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EventKind {
     /// `event(A.E)`.
     Single,
@@ -203,7 +203,7 @@ pub enum EventKind {
 }
 
 /// A comparison operator (`CBinaryBoolMacroExpression`'s derived classes).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CompareOp {
     /// `==`.
     Eq,
@@ -220,7 +220,7 @@ pub enum CompareOp {
 }
 
 /// A boolean expression (a condition).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum BoolExpr {
     /// `event(…)`, `event any(…)`, `event all(…)`: `(object, event name)` pairs.
     Event {
@@ -266,7 +266,7 @@ pub enum BoolExpr {
 }
 
 /// An arithmetic operator (`CBinaryObjectExpression`'s derived classes).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ArithOp {
     /// `+`.
     Add,
@@ -279,7 +279,7 @@ pub enum ArithOp {
 }
 
 /// An object (value) expression.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ObjExpr {
     /// A name, resolved through the macro entity's variables.
     Var(String),
@@ -323,7 +323,7 @@ pub enum ObjExpr {
 }
 
 /// An argument of an action or call (`CMacroVariant…`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MacroVariant {
     /// A string literal.
     Str(String),

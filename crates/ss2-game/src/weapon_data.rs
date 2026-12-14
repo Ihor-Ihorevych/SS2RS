@@ -141,7 +141,7 @@ pub fn nth_member<'a>(obj: &'a ParamObject, owner: &str, pos: usize) -> Option<&
 
 /// One ammunition kind a weapon can use (`docs/re/weapon-runtime-behaviour.md` section 2's
 /// "Ammo" column). The Colt and the circular saw need none at all (`WEAPON_FIXED`'s `None`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum AmmoKind {
     /// Uzi, minigun (and the Colt's own bullet, which needs no ammunition kind at all — not this).
     Bullets,
@@ -212,7 +212,7 @@ impl AmmoKind {
 /// behaviour.md` section 2: the cap is the same for every session; this module does not model the
 /// run-time enemy-multiplier scale, `docs/re/weapon-pickups.md` section 3). No `HashMap`: a fixed
 /// array indexed by `AmmoKind`'s own position in its enumeration.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Inventory {
     counts: [u32; AMMO_KIND_COUNT],
     caps: [u32; AMMO_KIND_COUNT],

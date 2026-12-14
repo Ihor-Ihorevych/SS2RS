@@ -60,7 +60,7 @@ use ss2_core::math::Vec3;
 
 /// A moment the brain raises (`behavior-action-choice.md` section 3). Only [`Moment::Action`]
 /// exists per band; the others are state-level or behaviour-wide.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Moment {
     /// Raised at every think point while the puppet has a foe.
     Action,
@@ -89,7 +89,7 @@ pub enum Moment {
 }
 
 /// What an action does when chosen (`behavior-action-choice.md` section 6).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ActionKind<A> {
     /// A real action; its execution is up to the caller.
     Act(A),
@@ -101,7 +101,7 @@ pub enum ActionKind<A> {
 
 /// A weight multiplier graph (`ba_pgrWeightOver...Multiplier`, and a band's period graph).
 /// All the stored weight graphs are null; the stored period graphs are all constants.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ValueGraph {
     /// `CValueGraph`: a constant.
     Constant(f32),
@@ -143,7 +143,7 @@ impl ValueGraph {
 }
 
 /// One entry of an action list (`CBehaviorAction`: weight, optional term, three optional graphs).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActionEntry<A> {
     /// What the entry does.
     pub kind: ActionKind<A>,
@@ -198,7 +198,7 @@ impl<A> ActionEntry<A> {
 }
 
 /// The actions a handler holds for one moment (`CBehaviorActionList`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActionList<A> {
     /// The moment the list answers.
     pub moment: Moment,
@@ -208,7 +208,7 @@ pub struct ActionList<A> {
 
 /// A handler: lists for several moments (`CAIMomentHandler`). The data never repeats a moment in
 /// one handler; only the first matching list can matter.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MomentHandler<A> {
     /// The lists, in stored order.
     pub lists: Vec<ActionList<A>>,
@@ -239,8 +239,9 @@ pub const WAR_RING_LEN: usize = 60;
 /// second the number of puppets that have a foe is stored, the oldest of 60 samples being
 /// overwritten. `GetMaxWarMeasureLately(period)` is the maximum of the most recent samples. The
 /// initial contents were not read from the original; zeros here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WarRing {
+    #[serde(with = "crate::serde_array")]
     samples: [u16; WAR_RING_LEN],
     /// Where the next sample goes.
     next: usize,
@@ -280,7 +281,7 @@ impl WarRing {
 
 /// The numbers the last hit left on a puppet (`behavior-validity-terms.md` section 2), for the
 /// health term. All integers, like the original's.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HealthRecord {
     /// `GetHealth()`.
     pub health: i32,
@@ -297,7 +298,7 @@ pub struct HealthRecord {
 /// The brain's action-selection record (`CActionSelectionData`) as far as selection and the terms
 /// read it. The caller fills what it knows; a field a term needs and the caller lacks makes that
 /// term false, as in the original when there is no foe.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Situation {
     /// The current band's id, `None` with no band.
     pub area: Option<u32>,
@@ -389,7 +390,7 @@ pub fn foe_angle(puppet_heading: f32, puppet_pitch: f32, to_foe: Vec3) -> (f32, 
 // ---- validity terms -----------------------------------------------------------------------------
 
 /// `HealthObservation` (`vth_hoObservation`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HealthMode {
     /// 0: `h < v`.
     Below,
@@ -407,7 +408,7 @@ pub enum HealthMode {
 }
 
 /// How a combiner joins its two sub-terms (`TC_AND` 0, `TC_OR` 1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CombineOp {
     /// Both.
     And,
@@ -416,7 +417,7 @@ pub enum CombineOp {
 }
 
 /// The term classes (`behavior-action-classes.md` section 3).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TermKind {
     /// `CBAVTHealth`.
     Health {
@@ -476,7 +477,7 @@ pub enum TermKind {
 }
 
 /// A validity term: a class plus the negation flag every term carries (`vt_bNotTrue`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ValidityTerm {
     /// `vt_bNotTrue`, applied by whoever evaluates the term, never by the class itself.
     pub not_true: bool,
@@ -589,7 +590,7 @@ pub trait UnitRng {
 
 /// A small deterministic generator (splitmix64, top 24 bits), seeded per puppet from its entity
 /// id. It is `Copy` so it can sit in the AI blackboard.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ActionRng(u64);
 
 impl ActionRng {
@@ -804,7 +805,7 @@ pub fn handle_moment<'a, A>(
 pub const MIN_THINK_DELAY: f32 = 1e-5;
 
 /// A band's timing (`cba_pgrActionFrequencyOverAreaRatio`, `cba_fActionPeriodRandomizeMultiplier`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BandTiming {
     /// The period in seconds over the area ratio. All 381 stored graphs are constants, 0 to 20 s
     /// (0 means "as fast as the engine allows").

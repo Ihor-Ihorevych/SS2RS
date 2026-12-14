@@ -58,7 +58,7 @@ pub const MA_CAN_MOVE_BACKWARD: u32 = 32;
 
 /// A pair of record members `Min`/`Max` (`CLPEnvironmentParams::GetInstanceMoveSpeed` and the
 /// rotation limit of the legged movement step both read `Min + (Max - Min) x en_fRnd`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Range {
     /// The minimum.
     pub min: f32,
@@ -93,7 +93,7 @@ impl Environment {
 
 /// One of a legged puppet's three environment records (`SPuppetEnvironmentParams`): land, air,
 /// water, or the aircraft's single flight record.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Environment {
     /// `pep_fAcceleration` (the motion joint's force per unit of mass).
     pub acceleration: f32,
@@ -112,7 +112,7 @@ pub struct Environment {
 }
 
 /// The movement model of a puppet's `.ep` class (module docs: "The medium").
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Model {
     /// A walker (`SLeggedPuppetParams`, `SGenericLeggedPuppetParams`): three environment records.
     Legged,
@@ -121,7 +121,7 @@ pub enum Model {
 }
 
 /// What the movement step reads of a puppet's `.ep` (T09-088, T09-097).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Motion {
     /// The movement model.
     pub model: Model,

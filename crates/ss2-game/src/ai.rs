@@ -94,7 +94,7 @@ use crate::foe::Foe;
 
 /// A puppet's minimal behaviour state (module docs). `Default` is a freshly spawned puppet:
 /// idle, with no attack pacing debt (so its first attack, once in range, fires at once).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AiState {
     /// The current phase.
     pub phase: AiPhase,
@@ -103,7 +103,7 @@ pub struct AiState {
 }
 
 /// The minimal state machine (module docs): no bands, no movers, no tactics.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AiPhase {
     /// No visible foe.
     #[default]
@@ -131,7 +131,7 @@ pub enum AiPhase {
 /// own outer edge. A band list must be in strictly ascending `distance` order (the data's own
 /// invariant, section 2.4: "132 of 132 non-empty lists ascending") — [`band_lookup`] does not sort
 /// or validate this; an unsorted list just gives a wrong (not panicking) answer.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Band<Id> {
     /// The band's own identifier (`cba_idArea`; section 2.5: compared by identity, not object).
     pub id: Id,
@@ -155,7 +155,7 @@ pub struct BandMatch<Id> {
 
 /// The two attack kinds this crate can resolve without a `.cb` reader (module docs), standing in
 /// for a real band's own identifier (`cba_idArea`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BandId {
     /// The melee blast's own band (`crate::enemy_attacks::MeleeAttack`).
     Melee,
@@ -186,7 +186,7 @@ impl BandId {
 /// [`MoverReason::None`] and [`MoverReason::Area`] are ever set by this crate today — no
 /// movers/tactics/navigation exist yet (T09-043's own job) — the rest are named here so that
 /// slice can reuse [`Blackboard::mover_reason`] without a breaking change.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MoverReason {
     /// `MR_NONE` (0): no mover, or no foe at all.
     #[default]
@@ -266,7 +266,7 @@ pub fn closest_index(from: Vec3, players: &[Vec3]) -> Option<usize> {
 /// `HashMap`/`HashSet`, no wall-clock time — every time field is the caller's own running AI
 /// clock (accumulated `dt`, `crate::entities::GameplayWorld::think_ai` module docs), never
 /// `Instant`/`SystemTime`, so replay is deterministic.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Blackboard {
     /// The foe (`en_henFoe`): a player or another character ([`crate::foe`]); `None` when there
     /// is no foe at all (never acquired, or forgotten, [`Self::forget`]).
@@ -515,7 +515,7 @@ impl Blackboard {
 
 /// The shared, provisional numbers every puppet uses today (module docs: "Provisional
 /// numbers").
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AiProfile {
     /// How far a puppet sees, metres (`brain-senses.md` section 3's global standard distance).
     pub sight_range: f32,

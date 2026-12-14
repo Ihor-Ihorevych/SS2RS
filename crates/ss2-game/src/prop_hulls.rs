@@ -32,7 +32,7 @@ const ALIGNED: f32 = 0.999_99;
 const DEPTH: usize = 16;
 
 /// A primitive hull's kind and size (metres, at stretch 1).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum HullKind {
     /// A ball.
     Sphere {
@@ -88,7 +88,7 @@ impl HullKind {
 }
 
 /// One hull of a mechanism template, in the model's space.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TemplateHull {
     /// Its kind and size.
     pub kind: HullKind,
@@ -105,7 +105,7 @@ pub struct TemplateHull {
 }
 
 /// The hinge of a template: a body that turns about one axis against its fixed parent part.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HingeTemplate {
     /// The name of the part on the hinge.
     pub part: String,
@@ -121,7 +121,7 @@ pub struct HingeTemplate {
 
 /// The slider joint of a template whose root part is a body: it moves along one line only (a
 /// weight plate, [`crate::weights`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SliderTemplate {
     /// The line, model space (the joint frame's X).
     pub axis: Vec3,
@@ -132,7 +132,7 @@ pub struct SliderTemplate {
 }
 
 /// A mechanism template's hulls (module docs).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PropMechanism {
     /// Every primitive hull of every part.
     pub hulls: Vec<TemplateHull>,
@@ -146,7 +146,9 @@ pub struct PropMechanism {
 }
 
 /// Why a model gives a prop no hull.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum NoHull {
     /// The file cannot be read as a model.
     Unreadable,
@@ -445,7 +447,7 @@ impl PropMechanism {
 }
 
 /// A hull in the world.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PlacedHull {
     /// Its kind and size, stretched.
     pub kind: HullKind,

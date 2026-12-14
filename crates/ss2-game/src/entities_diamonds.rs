@@ -39,7 +39,7 @@ use crate::triggers::GameEvent;
 const MECHANISM: &str = "Default";
 
 /// A part of a hand as the level stores it: its model, where it stands and its stretch.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HandPart {
     /// The model file.
     pub model: String,
@@ -52,7 +52,7 @@ pub struct HandPart {
 }
 
 /// The parts of every hand, by entity.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct DiamondWorld {
     pub(super) chain: DiamondChain,
     /// The hands' parts the shots meet (hands and crystal), by hand.

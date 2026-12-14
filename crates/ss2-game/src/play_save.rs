@@ -1,0 +1,198 @@
+//! Saving a level being played and putting it back (T10-045).
+//!
+//! A save holds what play changes. What the level and the game's data give is not in it: a load
+//! needs a session made from the same level the way a fresh one is (spawned, its data resolved),
+//! and lays the saved state over it. The walker, the gameplay world with its entities and scripts,
+//! the chapter save a death goes back to, the projectiles and the player's own counters are saved.
+//!
+//! The encoding is MessagePack with field names, so a build whose types have changed refuses the
+//! save instead of reading it wrongly.
+
+use ss2_physics::controller::{WalkConfig, Walker};
+
+use super::{Mode, PlaySession, checkpoint, grenade, rides};
+use crate::action_select::ActionRng;
+use crate::ai::AiProfile;
+use crate::chapter_start::PlayerBoot;
+use crate::circular_saw::SawShake;
+use crate::combat_fx::FxQueue;
+use crate::debug_viz::ImpactMarks;
+use crate::difficulty::CoopScaling;
+use crate::entities::GameplayWorld;
+use crate::flames::Flames;
+use crate::fluids::Breath;
+use crate::freefly::FreeFlyCamera;
+use crate::hazards::Freezing;
+use crate::hitscan::ScatterLcg;
+use crate::items::PlayerPickups;
+use crate::player::{PlayerVitals, Recharge};
+use crate::player_view::PlayerView;
+use crate::power_ups::PowerUpTimers;
+use crate::projectile::ProjectileWorld;
+use crate::rules::SinglePlayerCampaign;
+use crate::third_person::ThirdPerson;
+use crate::world_sounds::PlayerVoice;
+
+/// Why a saved state could not be written or put back.
+#[derive(Debug, thiserror::Error)]
+pub enum StateError {
+    /// The state could not be encoded.
+    #[error("cannot encode the game: {0}")]
+    Encode(#[from] rmp_serde::encode::Error),
+    /// The bytes are not a state of this build.
+    #[error("the saved game is damaged or was made by another build: {0}")]
+    Decode(#[from] rmp_serde::decode::Error),
+    /// The entity classes are not the ones the state was saved with.
+    #[error("the saved game was made by another build (the entity classes differ)")]
+    Schema,
+}
+
+/// Name every field of [`PlaySession`] once: `saved` goes into a save, `kept` stays as the fresh
+/// session made it. The destructuring names them all, so a new field has to be put in one list.
+macro_rules! session_state {
+    (saved: { $($field:ident: $ty:ty,)* } kept: { $($kept:ident,)* }) => {
+        #[derive(serde::Serialize)]
+        struct StateRef<'a> {
+            schema: u64,
+            $($field: &'a $ty,)*
+        }
+
+        #[derive(serde::Deserialize)]
+        struct State {
+            schema: u64,
+            $($field: $ty,)*
+        }
+
+        impl PlaySession {
+            fn state_ref(&self) -> StateRef<'_> {
+                let PlaySession { $($field,)* $($kept: _,)* } = self;
+                StateRef {
+                    schema: self.gameplay.class_schema_hash(),
+                    $($field,)*
+                }
+            }
+
+            fn put_state(&mut self, mut state: State) {
+                state.gameplay.adopt_level_data(&self.gameplay);
+                $(self.$field = state.$field;)*
+            }
+        }
+    };
+}
+
+session_state! {
+    saved: {
+        walk: WalkConfig,
+        walker: Walker,
+        grip: crate::solid_bodies::Grip,
+        camera: FreeFlyCamera,
+        mode: Mode,
+        floor_limit: f32,
+        respawns: u32,
+        view: PlayerView,
+        last_fall_damage: Option<u32>,
+        projectiles: ProjectileWorld,
+        flames: Flames,
+        fire_before: bool,
+        throw_wound: Option<f32>,
+        fire_taken: bool,
+        boot: Option<PlayerBoot>,
+        checkpoint: Option<checkpoint::Checkpoint>,
+        return_pending: bool,
+        grenade: grenade::Throwing,
+        saw_shake: SawShake,
+        scatter_rng: ScatterLcg,
+        drive: Option<rides::RideDrive>,
+        ride_rng: ActionRng,
+        third_person: ThirdPerson,
+        gameplay: GameplayWorld,
+        ai_profile: AiProfile,
+        freezing: Freezing,
+        vitals: PlayerVitals,
+        game_mode: SinglePlayerCampaign,
+        deaths: u32,
+        death_message: f32,
+        respawn_on_fire: bool,
+        dying: Option<f32>,
+        voice: PlayerVoice,
+        breath: Breath,
+        pickups: PlayerPickups,
+        kills: u32,
+        play_time: f32,
+        power_ups: PowerUpTimers,
+        player_count: u8,
+        coop_scaling: CoopScaling,
+        since_use: f32,
+        recharge: Recharge,
+        auto_aiming: bool,
+        auto_aim_hands: bool,
+    }
+    kept: {
+        scene,
+        physics,
+        zoom_fov_multiplier,
+        zoom_damage_scale,
+        level_boot,
+        restored,
+        rider_clips,
+        player_cameras,
+        difficulty_table,
+        auto_aim_angle,
+        fx,
+        weapon_contacts,
+        last_explosions,
+        last_kills,
+        impact_marks,
+        player_hits,
+    }
+}
+
+impl PlaySession {
+    /// Everything of the session that play changes, as bytes.
+    ///
+    /// # Errors
+    /// When a value cannot be encoded.
+    pub fn save_state(&self) -> Result<Vec<u8>, StateError> {
+        Ok(rmp_serde::to_vec_named(&self.state_ref())?)
+    }
+
+    /// Whether `bytes` read as a state of this build, before a level is given up for them.
+    ///
+    /// # Errors
+    /// When they do not.
+    pub fn check_state(bytes: &[u8]) -> Result<(), StateError> {
+        rmp_serde::from_slice::<State>(bytes)?;
+        Ok(())
+    }
+
+    /// Put a state of [`Self::save_state`] over this session, which has to be a session of the same
+    /// level with its entities spawned and its data resolved. Nothing changes on an error.
+    ///
+    /// # Errors
+    /// When the bytes are damaged or were written by a build with other types.
+    pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        // The copy a chapter reset boots from has to be taken while the scripts have not run.
+        self.keep_level_boot();
+        let state: State = rmp_serde::from_slice(bytes)?;
+        if state.schema != self.gameplay.class_schema_hash() {
+            return Err(StateError::Schema);
+        }
+        self.put_state(state);
+        self.restored = false;
+        // The scope is the app's, which starts unzoomed.
+        self.zoom_fov_multiplier = 1.0;
+        self.zoom_damage_scale = 1.0;
+        self.fx = FxQueue::default();
+        self.weapon_contacts.clear();
+        self.last_explosions.clear();
+        self.last_kills.clear();
+        self.impact_marks = ImpactMarks::new();
+        self.player_hits.clear();
+        self.gameplay.replay_sounds();
+        // The collision world is the level's with what the gameplay world says on it.
+        let solidity = self.gameplay.static_solidity();
+        self.physics.set_static_solid(&solidity);
+        self.physics.set_dynamic(self.gameplay.colliders());
+        Ok(())
+    }
+}

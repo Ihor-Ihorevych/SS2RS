@@ -134,7 +134,7 @@ impl From<(EntityId, Vec3, bool)> for Toucher {
 }
 
 /// The gameplay event vocabulary this slice delivers (module docs).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum GameEvent {
     /// The generic "notify this entity" delivery (`OnTrigger(source)` in the spec's own naming):
     /// a trigger area's bound target, or a future sender's own target.
@@ -157,7 +157,7 @@ pub enum GameEvent {
 
 /// Where delivered events land: a plain recorder (module docs on why classification happens one
 /// level up, in `GameplayWorld`, not here).
-#[derive(Default, Clone)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TriggerSink {
     log: Vec<GameEvent>,
 }
@@ -171,7 +171,7 @@ impl TriggerSink {
 /// One spawned `CDetectorAreaEntity` (`trigger-area-rules.md` section 2,
 /// `mechanism-classes-triggers.md` section 2): a volume that raises `"Activated"`/
 /// `"CustomDetection"` and notifies its bound target when something enters.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TriggerArea {
     /// `ep_hepTarget` (`CDetectorAreaProperties.2`): the entity to notify on entry, if any (3 of
     /// 1,077 detectors in the retail data have one).
@@ -209,7 +209,7 @@ pub struct TriggerArea {
 /// and height: the engine's own bounding box of a primitive is each number times plus and minus
 /// one half, for every type, and a box's volume is the plain product of the three (`GetVolume`,
 /// `GetBoundingBox`; the 0.5 is a constant of `Core.dll`'s data section).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AreaShape {
     /// A ball of [`TriggerArea::radius`] around the centre.
     Sphere,
@@ -530,7 +530,7 @@ pub struct TriggerTickReport {
 /// The part of a tick a script clock still owes. The app's frames are of any length (7 ms at
 /// 144 Hz is under half a tick), so a clock that rounded each of them to whole ticks stood
 /// still on a fast screen and ran fast just under it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TickRemainder(f32);
 
 impl TickRemainder {
@@ -551,6 +551,7 @@ impl TickRemainder {
 /// `dt` and a fixed `tick_hz` every call and derives its own tick count from them exactly as
 /// `main-loop.md` section 7's think queue would (`ss2_sim::due_tick_after`), so the same sequence
 /// of calls always gives the same delivery order.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct TriggerRouter {
     areas: BTreeMap<EntityId, TriggerArea>,
     bus: EventBus<TriggerSink, GameEvent>,

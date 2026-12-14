@@ -52,7 +52,7 @@ use crate::world::{SimpleWorld, World, WorldError};
 pub const PLACEHOLDER_CLASS: &str = "engine.Placeholder";
 
 /// A rotation and a translation: `p' = rotation(p) + translation`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Transform {
     /// A unit quaternion `(x, y, z, w)`, the file convention.
     pub rotation: [f32; 4],
@@ -296,7 +296,7 @@ impl<W: World> Classes<W> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Life {
     /// Spawned, `init` not run yet.
     Spawned,
@@ -304,8 +304,11 @@ enum Life {
     Active,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(bound = "")]
 struct Runtime<W: World> {
     id: EntityId,
+    #[serde(skip)]
     behavior: Option<Box<dyn Behavior<W>>>,
     local: Transform,
     life: Life,
@@ -338,8 +341,17 @@ pub struct SpawnReport {
 }
 
 /// Entities with behaviour: see the module documentation.
+///
+/// Serialized, it is its entities and their timing: the classes and behaviours are code, so a read
+/// model has none until [`EntityModel::adopt_classes`].
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(bound(
+    serialize = "W: serde::Serialize",
+    deserialize = "W: serde::Deserialize<'de>"
+))]
 pub struct EntityModel<W: World = SimpleWorld> {
     world: W,
+    #[serde(skip)]
     classes: Vec<ClassEntry<W>>,
     placeholder: ClassId,
     runtime: Vec<Option<Runtime<W>>>,
@@ -353,6 +365,18 @@ pub struct EntityModel<W: World = SimpleWorld> {
 }
 
 impl<W: World + Clone> EntityModel<W> {
+    /// Take the classes of `from`, a model made with the same registrations.
+    pub fn adopt_classes(&mut self, from: &Self) {
+        self.classes = from
+            .classes
+            .iter()
+            .map(|c| ClassEntry {
+                bindings: c.bindings.clone(),
+                ctor: c.ctor.clone(),
+            })
+            .collect();
+    }
+
     /// A copy of the model; `None` when an entity has a behaviour, which cannot be copied.
     #[must_use]
     pub fn copy_without_behaviors(&self) -> Option<Self> {

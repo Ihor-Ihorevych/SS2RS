@@ -121,7 +121,7 @@ const NEVER: f32 = -1_000.0;
 
 /// One end time per [`PowerUpIndex`] (module docs): built only by [`Self::new`], so every power-up
 /// starts inactive.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PowerUpTimers {
     end: [f32; POWERUP_COUNT],
 }

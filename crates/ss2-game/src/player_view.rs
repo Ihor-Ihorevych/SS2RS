@@ -110,7 +110,7 @@ pub struct PlayerViewInput {
 /// The player's view state: the walk-bob phase, the strafe lean, the sprint factor and the
 /// view-damping spring, each a pure function of the movement fed to [`PlayerView::update`] tick by
 /// tick. `Default` is at rest (no movement, no sprint, the spring settled at 0).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PlayerView {
     /// Walk-bob phase `p`, in `[-1, 1]`.
     phase: f32,

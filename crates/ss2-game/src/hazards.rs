@@ -33,7 +33,7 @@ pub const THAW_SECONDS: f32 = 5.0;
 pub const COLD_DAMAGE_PER_SECOND: f32 = 1.5;
 
 /// One killer: its volume and what it does to what touches it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Killer {
     /// The kind of the volume's primitive (`CPrimitiveDesc`, [`AreaShape::from_primitive`]).
     pub kind: i64,
@@ -129,7 +129,7 @@ pub fn volume_touches(
 }
 
 /// One freezing or healing box.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Zone {
     /// The box's lowest corner, in the zone's own placement.
     pub min: Vec3,
@@ -165,7 +165,7 @@ pub fn is_freezing(zones: &[Zone], centre: Vec3) -> bool {
 }
 
 /// How frozen the player is (`en_fFreezingRatio`) and its damage schedule.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Freezing {
     ratio: f32,
     now: f64,

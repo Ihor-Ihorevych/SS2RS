@@ -37,7 +37,7 @@ use crate::markers::Markers;
 use crate::tactics::{MoverRng, PuppetMarkers, TacticDef, TacticRun};
 
 /// The brain's patrol state (`BS_PATROLLING_MARKERS`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BrainPatrol {
     /// The goal point of the go-to-point behaviour being run: the marker's position, whether the
     /// puppet runs through it and the orientation it turns to when it is the last.
@@ -48,7 +48,7 @@ pub struct BrainPatrol {
 }
 
 /// One go-to-point behaviour of a patrol (`OrderPuppetToGoToGoalPoint`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PatrolGoal {
     /// The marker's position.
     pub point: Vec3,
@@ -68,7 +68,7 @@ pub struct PatrolOutput {
 }
 
 /// The tactic and patrol members of one puppet.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PatrolState {
     /// `en_henDefaultTacticEntity` (from the placed record's `ep_henTacticEntity`).
     pub default_tactic: Option<EntityId>,

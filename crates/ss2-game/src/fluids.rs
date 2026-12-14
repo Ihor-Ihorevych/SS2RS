@@ -160,7 +160,7 @@ pub enum StepIn {
 }
 
 /// One box of fluid of a level.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Fluid {
     /// The box's lowest corner, in its entity's placement.
     pub min: Vec3,
@@ -273,7 +273,7 @@ pub struct BreathEvents {
 }
 
 /// The dive clock of one body (module docs).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Breath {
     /// The fraction of the body in the water at the last step.
     last_ratio: f32,

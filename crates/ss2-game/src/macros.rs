@@ -84,7 +84,7 @@ pub const MAX_THREADS: usize = 4_096;
 pub const MAX_SETTLE_ROUNDS: usize = 64;
 
 /// A value as a script sees it.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub enum MacroValue {
     /// `NULL`, an unbound name, or an unsupported call's result.
     #[default]
@@ -221,7 +221,7 @@ pub trait MacroHost {
 }
 
 /// Where a thread's code starts: a function body or one of its handlers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Root {
     function: usize,
     handler: Option<usize>,
@@ -232,7 +232,7 @@ struct Root {
 type Step = (usize, usize);
 const ELSE: usize = usize::MAX;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 enum FrameKind {
     Plain,
     Foreach {
@@ -243,14 +243,14 @@ enum FrameKind {
     For,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Frame {
     step: Option<Step>,
     pc: usize,
     kind: FrameKind,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 enum ThreadState {
     /// In the think queue (or running).
     Scheduled,
@@ -264,7 +264,7 @@ enum ThreadState {
     Parked,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Thread {
     instance: usize,
     root: Root,
@@ -287,7 +287,7 @@ struct Scope {
 }
 
 /// The state of one condition node (mirrors the [`BoolExpr`] tree).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 struct Arm {
     start: u64,
     count: i64,
@@ -334,7 +334,7 @@ enum Input<'e> {
     Tick,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct HandlerSlot {
     instance: usize,
     function: usize,
@@ -350,7 +350,7 @@ struct HandlerSlot {
     active: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Instance {
     entity: EntityId,
     program: Arc<MacroProgram>,
@@ -366,7 +366,7 @@ struct Instance {
 }
 
 /// The macro interpreter of one level (module docs).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MacroRuntime {
     tick_hz: u32,
     tick: u64,
@@ -386,7 +386,7 @@ pub struct MacroRuntime {
 }
 
 /// Who waits on a latent slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Waiter {
     /// A script thread (a non-`Async` action).
     Thread(u32),
@@ -1495,7 +1495,7 @@ fn arith(op: ArithOp, l: &MacroValue, r: &MacroValue) -> MacroValue {
 }
 
 /// What loading one level's macro entities found (`crate::entities::GameplayWorld::load_macros`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MacroLoadReport {
     /// `CMacroEntity` placements read.
     pub entities: usize,

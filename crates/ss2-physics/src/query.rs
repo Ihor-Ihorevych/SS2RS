@@ -26,12 +26,25 @@ use crate::turned::{Contact, Solid, capsule_axis, cylinder_reach};
 use ss2_core::math::{Quat, Vec3};
 
 /// The identity of a moving collider (an entity's body); assigned by the simulation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct ColliderId(pub u64);
 
 /// A physical material: what a surface is made of (grass, metal), for footstep sounds, impact
 /// effects and friction. The table that says what each id means is T07-009.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub struct PhysMaterialId(pub u16);
 
 /// What a query looks at.

@@ -54,7 +54,7 @@ const BODY_PARAMS_POS: usize = 1;
 const HEALTH_PARAMS_POS: usize = 0;
 
 /// The body record's numbers that depend on the puppet's size.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PuppetBody {
     /// `pbp_fStretch`: the parameter file's own scale (0.5 to 30 in the retail files).
     pub stretch: f32,
@@ -74,7 +74,7 @@ pub struct PuppetBody {
 
 /// `php_slHealingStart`/`End`/`PerSec`: healing starts while the health is under `start` and
 /// goes on until it reaches `end`, `per_second` points a second.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Healing {
     /// Healing starts under this health.
     pub start: f32,
@@ -85,7 +85,7 @@ pub struct Healing {
 }
 
 /// What `SKickingAbilities` says a kicker's touch does.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Kick {
     /// `ka_slMaxKickDamage` (the two limits are equal for the kickers this serves).
     pub damage: f32,

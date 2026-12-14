@@ -62,7 +62,7 @@ pub mod action {
 }
 
 /// Which axis each of the player's controls drives (`SAircraftPlayerControls`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Controls {
     /// `apc_aaMoveLR`: the side keys.
     pub move_lr: u32,
@@ -91,7 +91,7 @@ impl Default for Controls {
 
 /// One linear axis: its top speed, metres per second, and how fast its motor speeds up and brakes,
 /// metres per second squared.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Axis {
     /// Top speed.
     pub top: f32,
@@ -117,7 +117,7 @@ impl Axis {
 
 /// One angular motor: its top speed, radians per second, and its acceleration, radians per second
 /// squared.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Spin {
     /// Top speed.
     pub speed: f32,
@@ -126,7 +126,7 @@ pub struct Spin {
 }
 
 /// How an aircraft leans as it speeds up along one axis.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LeanRule {
     /// `app_fMaxLeanP`/`app_fMaxLeanB`, degrees: the lean at a right angle of tilt.
     pub max: f32,
@@ -151,7 +151,7 @@ impl LeanRule {
 }
 
 /// How an aircraft flies (`SAircraftPuppetParams`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Flight {
     /// What the player's controls drive.
     pub controls: Controls,
@@ -174,7 +174,7 @@ pub struct Flight {
 }
 
 /// Where an aircraft the player flies is in its flight.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FlightState {
     /// Its velocity, metres per second.
     pub velocity: Vec3,

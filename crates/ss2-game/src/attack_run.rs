@@ -135,7 +135,7 @@ pub struct Step {
 // ---- the swing -----------------------------------------------------------------------------------
 
 /// A melee swing in progress (module docs).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MeleeRun {
     clip: Option<String>,
     elapsed: f32,
@@ -146,7 +146,7 @@ pub struct MeleeRun {
 }
 
 /// One blow of a swing: when it lands, for how much, and its geometry.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PlannedBlow {
     pub(crate) at: f32,
     pub(crate) damage: f32,
@@ -341,7 +341,7 @@ fn stand_in_series(s: &ShootAttack) -> ShootSeries {
 }
 
 /// Where the series is.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Phase {
     /// Waiting for the foe to come near: time to the next poll.
     Distance { next_poll: f32 },
@@ -354,7 +354,7 @@ enum Phase {
 }
 
 /// What follows a [`Phase::Timer`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum After {
     /// The pose pause is over: wait before shooting.
     Pose,
@@ -376,7 +376,7 @@ enum After {
 
 /// One blast event of a playing shot clip: the time in the clip's own (scaled) timeline and the
 /// blast it fires.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Event {
     at: f32,
     blast: String,
@@ -385,7 +385,7 @@ struct Event {
 }
 
 /// A clip that loops through the series: its events recur every pass.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct LoopClip {
     clock: f32,
     pass: f32,
@@ -394,7 +394,7 @@ struct LoopClip {
 
 /// The shots a series spent of its puppet's shot counts since they were last taken (T09-246,
 /// `macSetPrimaryAmmo`), and whether it ended on an empty one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AmmoUse {
     /// The shots started with the primary (`sp_pfPlayerFire` 1) and the secondary (2) count.
     pub spent: [i64; 2],
@@ -412,7 +412,7 @@ impl AmmoUse {
 }
 
 /// A series of shots in progress (module docs).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShootRun {
     /// The shots spent, not yet taken ([`Self::take_ammo_use`]).
     used: AmmoUse,

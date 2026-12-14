@@ -322,7 +322,7 @@ pub fn death_clip(clips: &ModelClips, wanted: &Selector, seed: u64) -> Option<(S
 }
 
 /// The clip playing for the movement, and where in it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Playing {
     /// The identifier the scheme gave.
     id: String,
@@ -352,7 +352,7 @@ impl Playing {
 }
 
 /// The upper-body override playing over the legs, looped at its own speed.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Overlay {
     clip: String,
     seconds: f32,
@@ -373,7 +373,7 @@ pub struct Step {
 }
 
 /// What one puppet's movement animation keeps between steps.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Locomotion {
     class: Option<i32>,
     /// The speed the class and the rate were last set at.

@@ -42,7 +42,7 @@ pub const LANDING_AFTER: f32 = 0.5;
 const AIR_LIMIT: f32 = 5.0;
 
 /// `CLeapAttack`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LeapRecord {
     /// `la_idAnimation`, a term of the model's animation scheme.
     pub animation: String,
@@ -67,7 +67,7 @@ pub struct LeapRecord {
 }
 
 /// `CRunOverFoeAttack`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RunOverRecord {
     /// `rof_fSpeedMultiplier`.
     pub speed: f32,
@@ -125,7 +125,7 @@ fn run(way: Vec3, speed: f32, dt: f32) -> Movement {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 enum LeapStage {
     Turn { left: f32 },
     Air { tempo: Vec3, elapsed: f32 },
@@ -134,7 +134,7 @@ enum LeapStage {
 }
 
 /// A leap in progress.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LeapRun {
     record: LeapRecord,
     clip: Option<String>,
@@ -256,7 +256,7 @@ impl LeapRun {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 enum OverStage {
     Turn { left: f32 },
     Approach,
@@ -265,7 +265,7 @@ enum OverStage {
 }
 
 /// A run-over in progress.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RunOverRun {
     record: RunOverRecord,
     time: f32,

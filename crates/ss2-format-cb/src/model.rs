@@ -105,7 +105,7 @@ pub struct Band {
 }
 
 /// `SAreaVelocityAdjuster`: copied into the puppet's `en_ava` while the band applies.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VelocityAdjuster {
     /// `ava_fAccelerationMultiplier`.
     pub acceleration: f32,
@@ -135,7 +135,7 @@ impl Default for VelocityAdjuster {
 // ---- graphs ---------------------------------------------------------------------------------
 
 /// A value graph (`CGraph` and its subclasses, `Engine.dll`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Graph {
     /// `CValueGraph`: a constant (the y of its one control point times the graph's scale).
     Constant(f32),
@@ -213,7 +213,7 @@ impl Graph {
 // ---- movers ---------------------------------------------------------------------------------
 
 /// A band's mover (`CMoveCharacter` subclass): the class and its members.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Mover {
     /// The saved class name (`CMCTowardsFoe`, ...).
     pub class: String,
@@ -232,7 +232,7 @@ pub struct Mover {
 }
 
 /// The mover classes the bands of the shipped files use, with their own members.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MoverKind {
     /// `CMCTowardsFoe`.
     TowardsFoe,
@@ -297,7 +297,7 @@ pub enum MoverKind {
 
 /// The key of an action list (`bal_idMoment`): the AI moments of `behavior-action-choice.md`
 /// section 3.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Moment {
     /// `Action`.
     Action,
@@ -350,7 +350,7 @@ impl Moment {
 }
 
 /// `CAIMomentHandler`: action lists per moment, in stored order.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MomentHandler {
     /// The lists (`caimh_amhMomentHandlers`).
     pub lists: Vec<ActionList>,
@@ -365,7 +365,7 @@ impl MomentHandler {
 }
 
 /// `CBehaviorActionList`: the actions one moment can choose among.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActionList {
     /// `bal_idMoment`.
     pub moment: Moment,
@@ -374,7 +374,7 @@ pub struct ActionList {
 }
 
 /// One entry of an action list (`CBehaviorAction` plus its subclass).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Action {
     /// `ba_fWeight`.
     pub weight: f32,
@@ -403,7 +403,7 @@ impl Action {
 }
 
 /// `SBAShoot`'s own members.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShootAction {
     /// `as_idShoot`: the id of a shooting process of the puppet's `.ep`.
     pub id: String,
@@ -422,7 +422,7 @@ pub struct ShootAction {
 }
 
 /// `SBALocalMove`'s own members (a short scripted step).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LocalMoveAction {
     /// `balm_fHeading`.
     pub heading: f32,
@@ -450,7 +450,7 @@ pub struct LocalMoveAction {
 
 /// The action classes. Names are the saved ones; the `S`-twin and `C` spellings of a class are
 /// one variant.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ActionKind {
     /// `CBANoAction` ("Do nothing"): succeeds, does nothing.
     NoAction,
@@ -622,7 +622,7 @@ impl ActionKind {
 // ---- validity terms ----------------------------------------------------------------------------
 
 /// A validity term: the negation flag every term carries and its class.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Term {
     /// `vt_bNotTrue`.
     pub not_true: bool,
@@ -632,7 +632,7 @@ pub struct Term {
 
 /// The term classes (`behavior-action-classes.md` section 3). Classes the shipped files never
 /// use are read too, from the member names of the spec.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TermKind {
     /// `SBAVTHealth`.
     Health {

@@ -28,7 +28,7 @@ const MOVABLE_LAYERS: Layers = Layers::BODY;
 pub(super) const FIXED_LAYERS: Layers = Layers(Layers::BODY.0 | Layers::PLATFORM.0);
 
 /// A tie of the level between two things, one of them a prop.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct PropJoint {
     /// One end; `None`: the world.
     pub a: Option<EntityId>,
@@ -56,7 +56,7 @@ impl PropJoint {
 }
 
 /// A prop's hanging slab (module docs of [`crate::hanging`]).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Hanging {
     /// The name of the model's bone the slab moves.
     bone: String,
@@ -83,7 +83,7 @@ fn joint_place(record: &Record) -> Vec3 {
 }
 
 /// One placed prop (module docs).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PropRuntime {
     /// The spawned entity.
     pub entity: EntityId,

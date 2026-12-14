@@ -12,6 +12,7 @@ publish = false
 workspace = true
 
 [dependencies]
+serde.workspace = true
 ss2-core = { path = "../ss2-core" }
 ss2-assets = { path = "../ss2-assets" }
 ss2-format-ep = { path = "../ss2-format-ep" }

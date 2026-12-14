@@ -12,7 +12,7 @@ use ss2_core::math::{Quat, Vec2, Vec3};
 use ss2_render_api::{Camera, Projection};
 
 /// How the camera feels.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FreeFlyConfig {
     /// Cruising speed in units per second.
     pub speed: f32,
@@ -75,7 +75,7 @@ pub struct FreeFlyInput {
 /// assert!((cam.position().z + 0.8).abs() < 1e-5);
 /// assert!(cam.camera().is_valid());
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FreeFlyCamera {
     position: Vec3,
     velocity: Vec3,

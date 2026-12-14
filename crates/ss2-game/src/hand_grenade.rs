@@ -17,7 +17,7 @@ const PLAYER_PARAMS: &str = "content/serioussam2/databases/entityparams/playerpu
 const OWNER: &str = "SPlayerPuppetParams";
 
 /// What the player's parameter file says about throwing.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HandGrenade {
     /// `ppp_pgppHandGrenade`.
     pub class: ProjectileClass,

@@ -28,7 +28,7 @@ pub const PLAYER_HULL_HEIGHT: f32 = 2.2 * PLAYER_STRETCH;
 pub const PLAYER_HULL_CROUCH_HEIGHT: f32 = 1.5 * PLAYER_STRETCH;
 
 /// The player's hull this tick: an upright capsule on the feet.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PlayerHull {
     /// Where the feet are (the hull's lowest point).
     pub feet: Vec3,

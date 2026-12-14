@@ -82,7 +82,7 @@ pub struct ChapterPlacement {
 /// What a reset to a chapter takes from the moment the chapter began: the world's part of the
 /// chapter save (`chapter-restore-players.md` section 3), made by [`GameplayWorld::chapter_save`]
 /// and kept while the chapter is current.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ChapterSave {
     chapter: EntityId,
     objectives: ObjectiveSave,
@@ -101,7 +101,7 @@ impl ChapterSave {
 }
 
 /// The level's chapter chain and which chapter is current.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Chapters {
     /// Every `CChapterInfoEntity` of the level.
     all: BTreeSet<EntityId>,

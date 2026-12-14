@@ -108,6 +108,7 @@ fn pointer_and_nav_fuzz_never_panics_and_keeps_focus_valid() {
     };
     for screen in [
         ScreenId::Main,
+        ScreenId::MainContinue,
         ScreenId::Options,
         ScreenId::Pause,
         ScreenId::About,
@@ -126,6 +127,7 @@ fn pointer_and_nav_fuzz_never_panics_and_keeps_focus_valid() {
             }
             ScreenId::GameOver => m.open_game_over(),
             ScreenId::Main => {}
+            ScreenId::MainContinue => m.set_can_continue(true),
         }
         for _ in 0..200 {
             let p = Vec2 {

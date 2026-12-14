@@ -32,7 +32,19 @@ pub const MAX_QUEUED: usize = 512;
 
 /// Which projectile parameter file a [`crate::projectile::ProjectileClass`] was read from: a hash of its path
 /// (compared without regard to case), so the class stays a plain value.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub struct ProjectileSource(pub u64);
 
 impl ProjectileSource {
@@ -73,7 +85,7 @@ pub struct ProjectileView {
 }
 
 /// What a bursting projectile touched.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProjectileContact {
     /// The point touched.
     pub point: Vec3,
@@ -86,7 +98,7 @@ pub struct ProjectileContact {
 }
 
 /// A projectile that burst.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProjectileBurst {
     /// Which one.
     pub id: ProjectileId,
@@ -125,7 +137,7 @@ pub struct SurfaceImpact {
 }
 
 /// A puppet that exploded as it died.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DeathBurst {
     /// The puppet (already gone from the roster by the time this is read).
     pub entity: EntityId,

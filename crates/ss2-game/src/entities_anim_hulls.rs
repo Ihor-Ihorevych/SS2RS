@@ -32,14 +32,14 @@ use super::{GameplayWorld, MacroAnimMode, SpawnReport, TRIGGER_TICK_HZ};
 use crate::prop_hulls::{DEFAULT_MECHANISM, PropMechanism, TemplateHull};
 
 /// What a skinned placement is animated with.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct Rig {
     pub(super) skeleton: SkeletonData,
     pub(super) animations: Vec<SkeletalAnimation>,
 }
 
 /// The template hulls of a model, each with the bone that moves it.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct BoneHulls {
     rig: Arc<Rig>,
     hulls: Vec<(Option<usize>, TemplateHull)>,

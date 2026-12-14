@@ -38,7 +38,7 @@ const WHAT: &str = "scheme or material file";
 const MAX_DEPTH: usize = 8;
 
 /// A reference from a scheme or a material to another scheme.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SchemeRef<T> {
     /// None.
     None,
@@ -267,7 +267,7 @@ impl ParticleScheme {
 }
 
 /// One alternative of an animation term: an animation of the model's animation set.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AnimationAlternative {
     /// Relative probability (1 in every retail alternative).
     pub weight: i64,
@@ -276,7 +276,7 @@ pub struct AnimationAlternative {
 }
 
 /// A named animation term with its alternatives.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AnimationTerm {
     /// The term (`Wound`, `Alive`, ...): the animation name a script or a behaviour asks for.
     pub name: String,
@@ -289,7 +289,7 @@ pub struct AnimationTerm {
 ///
 /// A term that no scheme of the chain has stays what it is: the asked-for name is itself looked up
 /// in the model's animations.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AnimationScheme {
     /// The terms in file order.
     pub terms: Vec<AnimationTerm>,

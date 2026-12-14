@@ -89,7 +89,7 @@ const MAX_PENDING_MESSAGES: usize = 64;
 const NO_WAIT: f32 = -1.0;
 
 /// What kind of level-flow entity a record spawned as (by record class name).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Kind {
     Objective,
     Beacon,
@@ -102,7 +102,7 @@ enum Kind {
 }
 
 /// `MissionObjectiveState` (`secrets-objectives-beacons.md` section 1).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ObjectiveState {
     /// 0 `MOS_NONE`: never activated.
     #[default]
@@ -116,7 +116,7 @@ pub enum ObjectiveState {
 }
 
 /// One mission objective: its state and its HUD slot (`en_iRenderingIndex`, -1 until assigned).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Objective {
     /// `en_mosMissionObjectiveState`.
     pub state: ObjectiveState,
@@ -125,7 +125,7 @@ pub struct Objective {
 }
 
 /// `ParticleEffectState` of an effect entity (`CEffectEntity.en_pesEffectState`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EffectState {
     /// 0: not started (a freshly booted effect with auto start off).
     #[default]
@@ -141,7 +141,7 @@ pub enum EffectState {
 /// One particle effect entity as the level placed it (`CEffectEntity` with its `CEffectProperties` record,
 /// `docs/re/worldcontent-effects.md` section 1), for the layer that draws it: its state is
 /// [`GameplayWorld::effect_state`]/[`GameplayWorld::effect_emitting`], its placement the entity's world transform.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ParticleEffectSetup {
     /// The entity the script commands name.
     pub entity: EntityId,
@@ -155,7 +155,7 @@ pub struct ParticleEffectSetup {
 
 /// What a static sound entity was last told to do (`StaticSoundState`, `PlayOnce`/`PlayLooping`/
 /// `Stop`/`StopLooping`'s own mode numbers 1, 3, 4, 5; the sound's end is not timed).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum StaticSoundMode {
     /// Not playing.
     #[default]
@@ -170,7 +170,7 @@ pub enum StaticSoundMode {
 
 /// One static sound entity as the level placed it, for the layer that plays it (`SStaticSoundEntity`'s members, `docs/re/worldcontent-sound-media.md`
 /// section 1; the hot spot is the properties record's).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StaticSoundSetup {
     /// The entity the script commands name.
     pub entity: EntityId,
@@ -205,7 +205,7 @@ impl StaticSoundSetup {
 }
 
 /// A script command to a static sound entity that is accepted (an autoplay one refuses them all), in the order the scripts gave them.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum StaticSoundCommand {
     /// `PlayOnce`: play the sound once, from the start (again if it already plays).
     PlayOnce(EntityId),
@@ -222,7 +222,7 @@ pub enum StaticSoundCommand {
 }
 
 /// Who a [`ScriptMessage`] is spoken by.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Speaker {
     /// `SayNetricsa`: the player's Netricsa.
     Netricsa,
@@ -234,7 +234,7 @@ pub enum Speaker {
 
 /// One line a script made a player say (`SayNetricsa`/`SayPlayer`/`SayPuppet`: speech sound,
 /// text, how long it stays).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScriptMessage {
     /// The player that says it (`player_entity_id` of its slot).
     pub player: EntityId,
@@ -251,7 +251,7 @@ pub struct ScriptMessage {
 }
 
 /// What a `CSecretEntity` tells the player who found it (T09-286).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct SecretNotice {
     text: String,
     stay: f32,
@@ -297,14 +297,14 @@ fn secret_notice(record: &Record) -> SecretNotice {
 /// The mission objectives' and navigation beacons' states as a chapter began: the two lists of
 /// the chapter save that a death and a chapter restart give back (`chapter-restore-players.md`
 /// section 3, T09-210).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct ObjectiveSave {
     objectives: BTreeMap<EntityId, Objective>,
     beacons: BTreeMap<EntityId, bool>,
 }
 
 /// The level-flow state of one [`GameplayWorld`] (module docs).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct LevelFlow {
     kinds: BTreeMap<EntityId, Kind>,
     /// The macro runtime's tick at the last [`GameplayWorld::flow_advance`].
@@ -1141,6 +1141,21 @@ impl GameplayWorld {
                 *active = *saved;
             }
         }
+    }
+
+    /// Tell the audio layer again where the sounds stand, after a load: the loops that play, and
+    /// the stops, so that an auto-starting sound that was switched off does not start again.
+    pub(crate) fn replay_sounds(&mut self) {
+        let commands = self
+            .flow
+            .sounds
+            .iter()
+            .filter_map(|(&id, mode)| match mode {
+                StaticSoundMode::Looping => Some(StaticSoundCommand::PlayLooping(id)),
+                StaticSoundMode::Stopped => Some(StaticSoundCommand::Stop(id)),
+                _ => None,
+            });
+        self.flow.sound_commands.extend(commands);
     }
 
     /// Queue a command for the layer that plays the static sounds.

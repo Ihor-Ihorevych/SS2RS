@@ -89,7 +89,7 @@ const VERTICAL_NORMAL: f32 = 0.9;
 pub const RIDE: f32 = 0.2;
 
 /// A puppet's hull: an upright capsule round the vertical axis through its feet.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Hull {
     /// The capsule's radius, metres.
     pub radius: f32,
@@ -305,7 +305,7 @@ fn external_templates(bytes: &[u8], read: &dyn Fn(&str) -> Option<Vec<u8>>) -> O
 
 /// One primitive hull of a part of a puppet's default mechanism, in model space at stretch 1 and
 /// the rest placement (T09-147: what a shot meets, [`crate::puppet_body`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Primitive {
     /// 0 sphere, 1 box, 2 capsule, 3 cylinder (`docs/re/wld-geometry.md`).
     pub kind: i64,

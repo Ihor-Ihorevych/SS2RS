@@ -63,7 +63,7 @@ pub const TURN_RATE: f32 = 3.0;
 pub const MAX_TURN: f32 = 1.6;
 
 /// The two record switches (`en_bDisableFeelers`, `en_bDisableDeblocking`), as "enabled".
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Switches {
     /// The feelers are on.
     pub feelers: bool,
@@ -81,7 +81,7 @@ impl Default for Switches {
 }
 
 /// What a puppet's steering is doing (`en_iFeelerSteer`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Mode {
     /// Straight on (0).
     Straight,
@@ -92,7 +92,7 @@ pub enum Mode {
 }
 
 /// A puppet's steering state.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Steering {
     mode: Mode,
     /// The turn away from the wanted heading while feeling, radians (positive: counter-clockwise seen from above).

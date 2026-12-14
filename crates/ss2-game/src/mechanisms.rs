@@ -82,7 +82,7 @@ use ss2_sim::Transform;
 /// `EDoorState` (`door-mover-rules.md` section 1, the binary's own enumeration table): the four
 /// states a door is ever in. The discriminants match the binary's own numbers (`1..=4`), not used
 /// by this crate but kept as a visible cross-check against the spec.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum DoorState {
     /// `DS_CLOSED` (1): at rest, shut.
     #[default]
@@ -110,7 +110,7 @@ impl DoorState {
 pub const DEFAULT_DOOR_ANIM_LEN: f32 = 1.0;
 
 /// One spawned `CDoorEntity` (module docs; `docs/re/door-mover-rules.md` sections 2-6).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DoorRuntime {
     /// `en_dsState`.
     pub state: DoorState,
@@ -258,7 +258,7 @@ impl DoorRuntime {
 }
 
 /// `AnimatedMoverState` (`door-mover-rules.md` section 1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum MoverState {
     /// `AMS_IDLE` (0).
     #[default]
@@ -272,7 +272,7 @@ pub enum MoverState {
 pub const DEFAULT_MOVER_ANIM_LEN: f32 = 3.0;
 
 /// One spawned `CAnimatedMoverEntity` (module docs; section 8).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MoverRuntime {
     /// `en_amsState`.
     pub state: MoverState,

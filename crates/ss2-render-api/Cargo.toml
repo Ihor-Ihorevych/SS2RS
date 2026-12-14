@@ -12,6 +12,7 @@ publish = false
 workspace = true
 
 [dependencies]
+serde.workspace = true
 bytemuck.workspace = true
 ss2-core = { path = "../ss2-core" }
 ss2-ui = { path = "../ss2-ui" }

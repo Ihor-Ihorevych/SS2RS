@@ -117,7 +117,9 @@ const LIFE_SCORE: u32 = 1_000;
 /// (`CStrengthItemEntity` is "not saved": [`effect_for_class`] never actually returns it from real
 /// data, the same way `crate::entities`'s own `CPowerUpItemEntity` leaf never spawns from a
 /// retail `.wld`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum PowerUpIndex {
     /// 0, never placed.
     Strength,
@@ -182,7 +184,7 @@ impl PowerUpIndex {
 /// What a touched item's own leaf class would do (module docs): the class constructor's constant
 /// facts, restated — never a record member for the size/ammo/weapon/power-up families (`size
 /// classes carry a constant`, `crate::entities` module docs).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ItemEffect {
     /// A health item: heals by `amount` (`item-classes-vitals.md` section 2's own table).
     Health {
@@ -451,7 +453,7 @@ pub fn effect_for_class(name: &str) -> Option<ItemEffect> {
 /// docs): keys, which power-ups have been taken at least once, extra lives and the running
 /// pickup score. A death takes it back to how it was when the chapter began
 /// ([`crate::play::PlaySession`], T09-209).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PlayerPickups {
     keys: u32,
     powerups_owned: [bool; POWERUP_COUNT],

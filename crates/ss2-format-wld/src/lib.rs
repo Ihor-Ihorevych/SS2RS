@@ -591,7 +591,7 @@ impl Sky {
 
 /// A `CNMLink`'s direction (`.4`): which side of the owner node's rectangle the link crosses, and
 /// so the direction of travel from the owner to the target (`wld-navigation.md`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NavDirection {
     /// `+z`.
     PlusZ,
@@ -631,7 +631,7 @@ impl NavDirection {
 
 /// One outgoing link of a [`NavNode`] (`CNMLink`/`CNMLinkSearch`): a directed edge to a
 /// neighbouring node across their shared rectangle edge.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NavLink {
     /// The neighbour this link leads to, an index into [`NavMesh::nodes`].
     pub target: u32,
@@ -645,7 +645,7 @@ pub struct NavLink {
 
 /// One node of the authored navigation mesh (`CNMNode`): an axis-aligned rectangle of the ground
 /// plane, in integer world units, with a height plane and its own outgoing links.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NavNode {
     /// The rectangle's minimum corner, x (`.5`).
     pub x: i32,
@@ -704,7 +704,7 @@ impl NavNode {
 /// faster index lines up one to one with the nodes, so a linear scan is always correct, just not
 /// the fast path the real engine takes â€” a documented follow-up, T07-052/T07-054's own
 /// performance budget, not this task's).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NavMesh {
     /// Every node, in file order; a link's `target` indexes this list.
     pub nodes: Vec<NavNode>,

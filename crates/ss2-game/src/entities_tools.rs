@@ -22,7 +22,7 @@ use crate::puppet_tools::{FlungTool, HeldTool, ToolCreator, ToolSpec, ToolState,
 use crate::triggers::GameEvent;
 
 /// What the tools of a dead character do (`ThrowDeathTools`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct BodyTools {
     /// What it held when it died.
     tools: Vec<HeldTool>,
@@ -33,7 +33,7 @@ struct BodyTools {
 }
 
 /// The world's tools.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct ToolsWorld {
     /// Every tool file read, by its path in lower case.
     specs: BTreeMap<String, Arc<ToolSpec>>,

@@ -26,7 +26,7 @@ use crate::free_body::{FreeBody, Surface, auto_fall_position};
 use crate::hull::Hull;
 
 /// A puppet in the air on its launch.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct Flight {
     body: FreeBody,
     /// Where the arc has brought it.

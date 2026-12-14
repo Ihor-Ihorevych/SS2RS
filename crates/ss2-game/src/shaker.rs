@@ -24,7 +24,7 @@
 use std::ops::{Add, AddAssign};
 
 /// The ten numbers of a shaker (`CShakingParams`), with the defaults of its constructor.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShakingParams {
     /// Metres from the shaker out to which the shake is at full strength.
     pub hot_spot: f32,
@@ -103,7 +103,7 @@ impl AddAssign for ViewShake {
 }
 
 /// One shaker: its numbers and when it was last started.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Shaker {
     /// The numbers.
     pub params: ShakingParams,

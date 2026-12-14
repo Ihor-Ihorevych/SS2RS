@@ -94,7 +94,7 @@ pub const UNLIMITED_SIGHT: f32 = 3.0e38;
 pub const SCREAM_DELAY: f32 = 1.0;
 
 /// `EThreatSensitivity` (`brain-senses.md` section 2): what a puppet's senses do.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Sensitivity {
     /// 1, `TS_DEADHORSE`: never looks for a foe and ignores every sound.
     DeadHorse,
@@ -172,7 +172,7 @@ impl Sensitivity {
 }
 
 /// What a puppet's own record says about its senses (`SPuppetEntity`'s members).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Senses {
     /// The threat sensitivity (member 1300, the default that the brain copies when it is made).
     pub sensitivity: Sensitivity,

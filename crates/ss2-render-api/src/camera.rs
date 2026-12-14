@@ -6,7 +6,7 @@ use ss2_core::math::{Mat4, Quat, Vec3, projection};
 ///
 /// Depth is **reverse-Z** (near plane maps to depth `1`, far to `0`) for precision, and
 /// perspective projections have an **infinite far plane** (roadmap T04-004).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Projection {
     /// Perspective with an infinite far plane.
     Perspective {

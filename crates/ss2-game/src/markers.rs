@@ -22,7 +22,7 @@ pub const PRIMITIVE_LIFT: f32 = 0.25;
 const MAX_PATH_STEPS: usize = 1001;
 
 /// One path marker.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PathMarker {
     /// Where a mover sends a puppet: the primitive's position ([`PRIMITIVE_LIFT`]).
     pub position: Vec3,
@@ -38,7 +38,7 @@ pub struct PathMarker {
 }
 
 /// Every path marker of a level, by entity.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Markers {
     markers: BTreeMap<EntityId, PathMarker>,
 }
