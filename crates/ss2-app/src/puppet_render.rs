@@ -116,7 +116,7 @@ use crate::level_session::{
     alpha_cutoff, create_part_mesh, create_skinned_part_mesh, pass_looks, shade_look,
     skinned_refraction,
 };
-use crate::script_anim::{ScriptAnims, base_pose, lay_over, mix_pose};
+use crate::script_anim::{Layers, ScriptAnims, base_pose, lay_over, mix_pose};
 
 /// Position of `SPuppetBodyParams` among `SPuppetParams`'s own 18 declared members (module docs;
 /// `ep-schema.md`'s `SPuppetParams.2`).
@@ -583,14 +583,26 @@ struct Slot {
     scripted: Option<String>,
     /// `player` is the movement clip of the puppet's moving-animation scheme (T09-105).
     moving: bool,
-    /// The movement clip being faded out, and the time the fade started.
-    fade: Option<(AnimationPlayer, f32)>,
-    /// The palette of this frame when it is not `player`'s alone: a level script's clip over it
-    /// (T09-106, `crate::script_anim`) or a cross-fade of two movement clips. Its held models
-    /// follow it too.
+    /// The upper-body override over the movement clip, while there is one.
+    body: Option<AnimationPlayer>,
+    /// The movement clips being faded out, and the time the fade started.
+    fade: Option<(Layers, f32)>,
+    /// The palette of this frame when it is not `player`'s alone: the upper-body override over
+    /// it, a level script's clip (T09-106, `crate::script_anim`) or a cross-fade of two movement
+    /// clips. Its held models and tools follow it too.
     blended: Option<Vec<Mat4>>,
     /// `player` is its seat's sitting or moving clip: it rides (T09-169, [`rider::seat_clip`]).
     seated: bool,
+}
+
+impl Slot {
+    /// The clip it plays of its own, with the override over it.
+    fn layers(&self) -> Layers {
+        Layers {
+            player: self.player,
+            body: self.body,
+        }
+    }
 }
 
 /// What is drawn for every spawned puppet with a resolved model, this build (module docs):
@@ -730,6 +742,7 @@ pub(crate) fn rebuild(
                 living_intent: Some(puppet.anim),
                 scripted,
                 moving: false,
+                body: None,
                 fade: None,
                 blended: None,
                 seated: false,
@@ -763,6 +776,7 @@ pub(crate) fn rebuild(
                 living_intent: None,
                 scripted: None,
                 moving: false,
+                body: None,
                 fade: None,
                 blended: None,
                 seated: false,
@@ -874,6 +888,7 @@ pub(crate) fn pose(
                 slot.fade = None;
             }
             slot.seated = true;
+            slot.body = None;
             slot.moving = false;
             slot.scripted = None;
             if let Some(puppet) = world.puppet(id) {
@@ -892,9 +907,15 @@ pub(crate) fn pose(
             let movement = puppet
                 .filter(|_| is_movement(intent))
                 .and_then(|p| movement_clip(&model.skinned, p));
+            let body = puppet
+                .filter(|_| movement.is_some())
+                .and_then(|p| body_clip(&model.skinned, p))
+                .map(|(animation, at)| AnimationPlayer::looping(animation, time - at));
             if let Some((animation, at)) = movement {
-                if slot.moving && slot.player.animation != animation {
-                    slot.fade = Some((slot.player, time));
+                let changed = slot.player.animation != animation
+                    || slot.body.map(|b| b.animation) != body.map(|b| b.animation);
+                if slot.moving && changed {
+                    slot.fade = Some((slot.layers(), time));
                 }
                 slot.player = AnimationPlayer::looping(animation, time - at);
             } else if intent != last_intent
@@ -908,6 +929,7 @@ pub(crate) fn pose(
                 };
                 slot.fade = None;
             }
+            slot.body = body;
             slot.moving = movement.is_some();
             slot.living_intent = Some(intent);
             slot.scripted = scripted;
@@ -915,7 +937,7 @@ pub(crate) fn pose(
         }
         // T09-106: a clip a level script started shows over the puppet's own animation.
         slot.blended = if slot.living_intent.is_some() {
-            scripts.palette(world, id, &model.skinned, &slot.player, fade_seconds, time)
+            scripts.palette(world, id, &model.skinned, slot.layers(), fade_seconds, time)
         } else {
             None
         };
@@ -924,14 +946,14 @@ pub(crate) fn pose(
             if factor >= 1.0 {
                 slot.fade = None;
             } else if slot.blended.is_none() {
-                let mut pose = base_pose(&model.skinned, &from, time);
-                mix_pose(
-                    &mut pose,
-                    &base_pose(&model.skinned, &slot.player, time),
-                    factor,
-                );
+                let mut pose = from.pose(&model.skinned, time);
+                mix_pose(&mut pose, &slot.layers().pose(&model.skinned, time), factor);
                 slot.blended = model.skinned.skeleton.model_transforms(&pose).ok();
             }
+        }
+        if slot.blended.is_none() && slot.body.is_some() {
+            let pose = slot.layers().pose(&model.skinned, time);
+            slot.blended = model.skinned.skeleton.model_transforms(&pose).ok();
         }
         // T09-020g: the upper-body override that moved parts out of the way (the Pyramid's open
         // doors) shows over the rest, held at its end, so what a shot meets is what is seen.
@@ -1131,6 +1153,20 @@ fn movement_clip(skinned: &SkinnedModelData, puppet: &PuppetRuntime) -> Option<(
         .iter()
         .position(|a| a.name.eq_ignore_ascii_case(&playing.clip))?;
     Some((u32::try_from(index).ok()?, playing.time()))
+}
+
+/// The upper-body override clip of `puppet`'s movement and the time into it. A body with armour
+/// of its own has its override laid by [`opened_palette`] instead (T09-020g).
+fn body_clip(skinned: &SkinnedModelData, puppet: &PuppetRuntime) -> Option<(u32, f32)> {
+    let (clip, at) = puppet.locomotion.body()?;
+    if puppet.tools.has_armour() {
+        return None;
+    }
+    let index = skinned
+        .animations
+        .iter()
+        .position(|a| a.name.eq_ignore_ascii_case(clip))?;
+    Some((u32::try_from(index).ok()?, at))
 }
 
 /// T09-020g: `player`'s palette with clip `clip` of `skinned` laid over it at its last frame;
@@ -1534,6 +1570,7 @@ mod tests {
             living_intent: living.then_some(AnimIntent::Idle),
             scripted: None,
             moving: false,
+            body: None,
             fade: None,
             blended: None,
             seated: false,
@@ -1733,6 +1770,7 @@ mod tests {
                 living_intent: None,
                 scripted: None,
                 moving: false,
+                body: None,
                 fade: None,
                 blended: None,
                 seated: false,
@@ -1795,6 +1833,7 @@ mod tests {
             living_intent: living,
             scripted: None,
             moving: false,
+            body: None,
             fade: None,
             blended: None,
             seated: false,

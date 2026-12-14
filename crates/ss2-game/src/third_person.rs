@@ -245,16 +245,6 @@ const BODY_PARAMS_POS: usize = 1;
 /// Position of `pbp_fDefaultAnimationLerpTime` among `SPuppetBodyParams`'s own members.
 const LERP_POS: usize = 3;
 
-/// The upper-body override playing (module docs, "The body").
-#[derive(Clone, Debug, PartialEq)]
-struct Overlay {
-    /// The scheme's identifier.
-    id: String,
-    clip: String,
-    seconds: f32,
-    phase: f32,
-}
-
 /// A clip played once over everything (the original's action group): a tool's draw.
 #[derive(Clone, Debug, PartialEq)]
 struct Action {
@@ -310,9 +300,6 @@ pub struct BodyAnimation {
     pose: Option<i32>,
     yaw: Option<f32>,
     transition: Option<Transition>,
-    body: Option<Overlay>,
-    /// [`Locomotion::changes`] when the override was last looked at.
-    changes: u32,
     actions: Vec<Action>,
     held: Vec<Held>,
 }
@@ -359,8 +346,6 @@ impl BodyAnimation {
             pose: None,
             yaw: None,
             transition: None,
-            body: None,
-            changes: 0,
             actions: Vec::new(),
             held: Vec::new(),
         }
@@ -428,7 +413,7 @@ impl BodyAnimation {
     /// when the scheme gives none.
     #[must_use]
     pub fn body_clip(&self) -> Option<(&str, f32)> {
-        self.body.as_ref().map(|b| (b.clip.as_str(), b.phase))
+        self.locomotion.body()
     }
 
     /// The actions to lay over everything, oldest first: each clip, how far into it (seconds)
@@ -524,8 +509,7 @@ impl BodyAnimation {
             stretch: 1.0,
             dt,
         };
-        self.locomotion.update(&self.clips, wanted.clone(), step, 0);
-        self.update_body(wanted, dt);
+        self.locomotion.update(&self.clips, wanted, step, 0);
         for held in &mut self.held {
             held.elapsed += dt;
         }
@@ -534,35 +518,6 @@ impl BodyAnimation {
             action.elapsed += dt;
         }
         self.actions.retain(|a| a.elapsed <= a.seconds + lerp);
-    }
-
-    /// The upper-body override for `wanted` over the "all" record the legs play: kept going while
-    /// it stays the same, restarted with the legs' clip.
-    fn update_body(&mut self, mut wanted: Selector, dt: f32) {
-        wanted.speed = self.locomotion.class();
-        let chain = self.clips.moving_schemes();
-        let record = moving_anim::choose(chain, &wanted)
-            .and_then(|all| moving_anim::choose_body(chain, &wanted, all));
-        let restarted = self.locomotion.changes() != self.changes;
-        self.changes = self.locomotion.changes();
-        let Some(record) = record else {
-            self.body = None;
-            return;
-        };
-        match &mut self.body {
-            Some(b) if b.id == record.animation && !restarted => {
-                b.phase = (b.phase + dt).rem_euclid(b.seconds);
-            }
-            _ => {
-                let clip = self.clips.resolve_plain(&record.animation);
-                self.body = clip.seconds.filter(|s| *s > 0.0).map(|seconds| Overlay {
-                    id: record.animation.clone(),
-                    clip: clip.clip,
-                    seconds,
-                    phase: 0.0,
-                });
-            }
-        }
     }
 
     /// The clip to show and how far into it, seconds; `None` when the scheme gives nothing.
