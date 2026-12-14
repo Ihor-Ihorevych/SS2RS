@@ -66,6 +66,7 @@
 //! blast's attachment at the event) and how it is aimed ([`crate::aim`]) travel with the
 //! [`Fire`]; [`crate::play`] does the aiming.
 
+use crate::action_run::ClipPlay;
 use crate::action_select::UnitRng;
 use crate::aim::ShotAim;
 use crate::brain::ExecContext;
@@ -442,6 +443,8 @@ pub struct ShootRun {
     shot_looping: bool,
     looping: Option<LoopClip>,
     clip: Option<String>,
+    /// How `clip` is played (T09-276); `serial` counts its starts.
+    play: ClipPlay,
 }
 
 impl ShootRun {
@@ -484,6 +487,7 @@ impl ShootRun {
             shot_looping: false,
             looping: None,
             clip: None,
+            play: ClipPlay::default(),
         };
         run.phase = if run.series.start_distance > 0.0 {
             Phase::Distance {
@@ -515,6 +519,22 @@ impl ShootRun {
     #[must_use]
     pub fn clip(&self) -> Option<&str> {
         self.clip.as_deref()
+    }
+
+    /// How that clip is played: each shot starts it again.
+    #[must_use]
+    pub fn clip_play(&self) -> ClipPlay {
+        self.play
+    }
+
+    /// Start `clip` anew at `speed` (below 0: backwards).
+    fn show(&mut self, clip: Option<String>, speed: f32, looping: bool) {
+        self.clip = clip;
+        self.play = ClipPlay {
+            serial: self.play.serial + 1,
+            speed,
+            looping,
+        };
     }
 
     /// Advance the series by `dt`.
@@ -652,14 +672,14 @@ impl ShootRun {
                 } else {
                     let name = self.series.prepare.clone();
                     let len = self.plain_length(&name);
-                    self.clip = Some(name);
+                    self.show(Some(name), 1.0, false);
                     Self::timer(len.max(MIN_DELAY), After::Prepare)
                 }
             }
             After::Prepare => {
                 self.clip = None;
                 if self.series.aim_time > 0.0 && !is_unset_id(&self.series.aim_animation) {
-                    self.clip = Some(self.series.aim_animation.clone());
+                    self.show(Some(self.series.aim_animation.clone()), 1.0, false);
                     Self::timer(self.series.aim_time, After::Aim)
                 } else {
                     self.after_timer(After::Aim, ctx)
@@ -750,7 +770,7 @@ impl ShootRun {
         let (length, speed) = self.shot_timing(&anim);
         self.since_shot = Some(0.0);
         let picked: Option<PickedClip> = self.clips.as_ref().and_then(|t| t.plain(&anim.id));
-        self.clip = picked.as_ref().map(|p| p.clip.clone());
+        let clip = picked.as_ref().map(|p| p.clip.clone());
         let events: Vec<Event> = if self.blind {
             // No clip data: every blast leaves when the shot starts.
             self.series
@@ -780,6 +800,10 @@ impl ShootRun {
                 .collect()
         };
         self.shot_looping = anim.looping && !self.blind;
+        // A looping clip goes on over the later shots; any other starts again with each.
+        if !(self.shot_looping && self.index > 0 && self.clip == clip) {
+            self.show(clip, speed, self.shot_looping);
+        }
         if self.shot_looping {
             // A looping clip starts with the first shot and its events recur each pass.
             if self.index == 0 {
@@ -845,7 +869,7 @@ impl ShootRun {
             if !is_unset_id(&self.series.consecutive_reload) {
                 let name = self.series.consecutive_reload.clone();
                 let len = self.plain_length(&name);
-                self.clip = Some(name);
+                self.show(Some(name), 1.0, false);
                 return Self::timer(len.max(MIN_DELAY), After::Reload);
             }
         }
@@ -867,7 +891,8 @@ impl ShootRun {
         self.events.clear();
         self.clip = None;
         let lerp = self.clips.as_ref().map_or(0.0, |t| t.lerp());
-        let leave = if !is_unset_id(&self.series.prepare) && self.series.unprepare_inverted {
+        let inverted = !is_unset_id(&self.series.prepare) && self.series.unprepare_inverted;
+        let leave = if inverted {
             Some(self.series.prepare.clone())
         } else if !is_unset_id(&self.series.reload) {
             Some(self.series.reload.clone())
@@ -877,7 +902,7 @@ impl ShootRun {
         match leave {
             Some(name) => {
                 let len = self.plain_length(&name);
-                self.clip = Some(name);
+                self.show(Some(name), if inverted { -1.0 } else { 1.0 }, false);
                 Self::timer((len - lerp).max(MIN_DELAY), After::Unprepare)
             }
             None => self.enter_wait_after(),

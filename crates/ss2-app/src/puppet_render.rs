@@ -97,6 +97,7 @@ use std::collections::BTreeMap;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_ep::{EntityParams, ParamValue};
+use ss2_game::action_run::ClipPlay;
 use ss2_game::entities::{Alignment, GameplayWorld, MacroAnimMode, PuppetRuntime};
 use ss2_game::puppet_anim::AnimIntent;
 use ss2_game::weapon_data::nth_member;
@@ -106,7 +107,7 @@ use ss2_render::{
 };
 use ss2_render_api::Aabb;
 use ss2_render_api::scene_data::{MaterialData, TextureData};
-use ss2_render_api::skinning::attachment_transform;
+use ss2_render_api::skinning::{BoneTransform, attachment_transform};
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
@@ -116,7 +117,7 @@ use crate::level_session::{
     alpha_cutoff, create_part_mesh, create_skinned_part_mesh, pass_looks, shade_look,
     skinned_refraction,
 };
-use crate::script_anim::{Layers, ScriptAnims, base_pose, lay_over, mix_pose};
+use crate::script_anim::{Action, Layers, ScriptAnims, base_pose, lay_over, mix_pose};
 
 /// Position of `SPuppetBodyParams` among `SPuppetParams`'s own 18 declared members (module docs;
 /// `ep-schema.md`'s `SPuppetParams.2`).
@@ -224,12 +225,17 @@ fn start_player(skinned: &SkinnedModelData, intent: AnimIntent, time: f32) -> An
     }
 }
 
-/// The player for a `.cb` animation action (`SBAAnimation`, T09-086): the model's clip called `id`,
-/// played once. The simulation has already mapped the behaviour's id through the model's animation
+/// The clip of a `.cb` action (`SBAAnimation`, T09-086; a swing or a shot): the model's clip
+/// called `id`. The simulation has already mapped the behaviour's id through the model's animation
 /// scheme (T09-090, `ss2_game::model_clips`), so `id` is the clip's own name (an exact,
 /// case-insensitive match); a puppet whose model the simulation could not read still passes the
-/// behaviour's id, matched as before by a name that contains it, else the idle.
-fn start_scripted_player(skinned: &SkinnedModelData, id: &str, time: f32) -> AnimationPlayer {
+/// behaviour's id, matched as before by a name that contains it, else nothing.
+fn scripted_action(
+    skinned: &SkinnedModelData,
+    id: &str,
+    play: ClipPlay,
+    time: f32,
+) -> Option<Action> {
     let id = id.to_ascii_lowercase();
     let clip = skinned
         .animations
@@ -241,10 +247,23 @@ fn start_scripted_player(skinned: &SkinnedModelData, id: &str, time: f32) -> Ani
                 .iter()
                 .position(|a| a.name.to_ascii_lowercase().contains(&id))
         });
-    match clip {
-        Some(clip) => AnimationPlayer::once(clip as u32, time),
-        None => skinned.default_player(),
-    }
+    clip.map(|clip| Action {
+        player: if play.looping {
+            AnimationPlayer::looping(clip as u32, time)
+        } else {
+            AnimationPlayer::once(clip as u32, time)
+        },
+        speed: play.speed,
+    })
+}
+
+/// Whether `intent` is an attack or an action: a clip over whatever the puppet stands or moves
+/// with (T09-276). A knock-out and a death replace all of it.
+fn is_action(intent: AnimIntent) -> bool {
+    matches!(
+        intent,
+        AnimIntent::Scripted | AnimIntent::AttackMelee | AnimIntent::AttackShoot
+    )
 }
 
 /// One puppet model, uploaded once and shared by every puppet whose `.ep` file names it (module
@@ -574,13 +593,16 @@ struct Slot {
     transform: Mat4,
     ep_path: String,
     player: AnimationPlayer,
-    /// The [`AnimIntent`] `player` was last started for, re-checked every [`pose`] call against
+    /// The attack or action clip over it.
+    action: Option<Action>,
+    /// The [`AnimIntent`] last shown, re-checked every [`pose`] call against
     /// the puppet's own live `ss2_game::entities::PuppetRuntime::anim` — `None` for a corpse slot
     /// (module docs on [`rebuild`]'s own corpse pass): its player is fixed once at creation and
     /// never revisited, since a corpse has only ever the one, permanent, death intent.
     living_intent: Option<AnimIntent>,
-    /// The `.cb` animation id `player` plays while the intent is [`AnimIntent::Scripted`].
-    scripted: Option<String>,
+    /// The `.cb` animation id `action` plays while the intent is [`AnimIntent::Scripted`], and
+    /// which start of it.
+    scripted: Option<(String, u64)>,
     /// `player` is the movement clip of the puppet's moving-animation scheme (T09-105).
     moving: bool,
     /// The upper-body override over the movement clip, while there is one.
@@ -601,6 +623,7 @@ impl Slot {
         Layers {
             player: self.player,
             body: self.body,
+            action: self.action,
         }
     }
 }
@@ -726,11 +749,8 @@ pub(crate) fn rebuild(
         // T09-147: the model at the puppet's stretch, as its hull is.
         let transform = puppet.world_from_model();
         let parts = push_draws(&mut draws, model, transform);
-        let scripted = scripted_id(puppet);
-        let player = match &scripted {
-            Some(id) => start_scripted_player(&model.skinned, id, time),
-            None => start_player(&model.skinned, puppet.anim, time),
-        };
+        // What it does now is laid over this at the next `pose`.
+        let player = start_player(&model.skinned, AnimIntent::Idle, time);
         slots.insert(
             puppet.entity,
             Slot {
@@ -739,8 +759,9 @@ pub(crate) fn rebuild(
                 transform,
                 ep_path: ep_path.clone(),
                 player,
-                living_intent: Some(puppet.anim),
-                scripted,
+                action: None,
+                living_intent: Some(AnimIntent::Idle),
+                scripted: None,
                 moving: false,
                 body: None,
                 fade: None,
@@ -773,6 +794,7 @@ pub(crate) fn rebuild(
                 transform: corpse.world_from_model(),
                 ep_path: ep_path.clone(),
                 player,
+                action: None,
                 living_intent: None,
                 scripted: None,
                 moving: false,
@@ -800,30 +822,24 @@ fn static_transform(world: &GameplayWorld, puppet: &PuppetRuntime) -> Mat4 {
     }
 }
 
-/// The palette `player` gives at `time` with the gun of a turret tilted up by `pitch` radians
-/// (T09-225): the gun bone (`ss2_game::rides::GUN_BONES`, the first the skeleton has) is turned
-/// about its own pivot on top of what its clip does, so a shooting clip still plays. `None` when
-/// the skeleton has no such bone.
-fn tilted_palette(
-    model: &SkinnedModelData,
-    player: &AnimationPlayer,
-    time: f32,
-    pitch: f32,
-) -> Option<Vec<Mat4>> {
+/// Tilt the gun of a turret in `pose` up by `pitch` radians (T09-225): the gun bone
+/// (`ss2_game::rides::GUN_BONES`, the first the skeleton has) is turned about its own pivot on top
+/// of what its clip does, so a shooting clip still plays. Nothing when the skeleton has no such
+/// bone.
+fn tilt_gun(model: &SkinnedModelData, pose: &mut [BoneTransform], pitch: f32) {
     let bone = ss2_game::rides::GUN_BONES
         .iter()
-        .find_map(|name| model.skeleton.index_of_name(name))?;
-    let mut pose = base_pose(model, player, time);
-    let local = pose.get_mut(bone)?;
-    local.rotation = (Quat::from_rotation_x(pitch) * local.rotation).normalize();
-    model.skeleton.model_transforms(&pose).ok()
+        .find_map(|name| model.skeleton.index_of_name(name));
+    if let Some(local) = bone.and_then(|b| pose.get_mut(b)) {
+        local.rotation = (Quat::from_rotation_x(pitch) * local.rotation).normalize();
+    }
 }
 
 /// Re-pose every puppet/corpse draw's own current clip at `time` seconds (module docs: the same
 /// per-instance `Renderer::set_bone_palette` pattern `crate::level_session::pose_skinned` uses for
 /// the level's own animated placements). A living slot whose puppet's own
-/// `ss2_game::entities::PuppetRuntime::anim` has changed since the last call starts a fresh
-/// [`AnimationPlayer`] on the new intent's own clip ([`start_player`]); a corpse slot's player is
+/// `ss2_game::entities::PuppetRuntime::anim` has changed since the last call starts the new
+/// intent's clip (an attack or action over the movement clip); a corpse slot's player is
 /// never touched here (module docs on [`Slot::living_intent`]). Nothing happens for a slot whose
 /// model fell out of `cache` (should not happen: `cache` is never cleared without also rebuilding
 /// `draws`), or whose own puppet is no longer alive by the time this runs (a one-tick race between
@@ -889,6 +905,7 @@ pub(crate) fn pose(
             }
             slot.seated = true;
             slot.body = None;
+            slot.action = None;
             slot.moving = false;
             slot.scripted = None;
             if let Some(puppet) = world.puppet(id) {
@@ -899,40 +916,70 @@ pub(crate) fn pose(
             let mut intent = puppet.map_or(AnimIntent::Idle, |p| p.anim);
             // T09-193: the clip of a blow or shot outlasts the one tick that fired it.
             if is_movement(intent)
-                && attack_playing(&model.skinned, last_intent, &slot.player, time)
+                && attack_playing(&model.skinned, last_intent, slot.action.as_ref(), time)
             {
                 intent = last_intent;
             }
-            let scripted = puppet.and_then(scripted_id);
+            let scripted = puppet.and_then(scripted_play);
+            let key = scripted
+                .as_ref()
+                .map(|(id, play)| (id.clone(), play.serial));
+            // T09-276: an attack or action goes over what the puppet stands or moves with.
+            let acting = is_action(intent);
+            let action = if !acting {
+                None
+            } else if intent == last_intent && key == slot.scripted {
+                slot.action
+            } else {
+                match &scripted {
+                    Some((id, play)) => scripted_action(&model.skinned, id, *play, time),
+                    None => resolve_clip(&model.skinned, intent).map(|clip| Action {
+                        player: AnimationPlayer::once(clip, time),
+                        speed: 1.0,
+                    }),
+                }
+            };
             let movement = puppet
-                .filter(|_| is_movement(intent))
+                .filter(|_| is_movement(intent) || acting)
                 .and_then(|p| movement_clip(&model.skinned, p));
             let body = puppet
                 .filter(|_| movement.is_some())
                 .and_then(|p| body_clip(&model.skinned, p))
                 .map(|(animation, at)| AnimationPlayer::looping(animation, time - at));
+            let before = slot.layers();
+            let acted = match (&before.action, &action) {
+                (Some(old), Some(new)) => !old.same(new),
+                (old, new) => old.is_some() != new.is_some(),
+            };
             if let Some((animation, at)) = movement {
                 let changed = slot.player.animation != animation
                     || slot.body.map(|b| b.animation) != body.map(|b| b.animation);
-                if slot.moving && changed {
-                    slot.fade = Some((slot.layers(), time));
+                if acted || (slot.moving && changed) {
+                    slot.fade = Some((before, time));
                 }
                 slot.player = AnimationPlayer::looping(animation, time - at);
-            } else if intent != last_intent
-                || scripted != slot.scripted
-                || slot.moving
-                || slot.seated
-            {
-                slot.player = match &scripted {
-                    Some(clip) => start_scripted_player(&model.skinned, clip, time),
-                    None => start_player(&model.skinned, intent, time),
+            } else {
+                // Under an action what already loops goes on.
+                let restart = if acting {
+                    slot.player.mode != PlayMode::Loop
+                } else {
+                    intent != last_intent || slot.moving || slot.seated
                 };
-                slot.fade = None;
+                if restart {
+                    let under = if acting { AnimIntent::Idle } else { intent };
+                    slot.player = start_player(&model.skinned, under, time);
+                }
+                if acted {
+                    slot.fade = Some((before, time));
+                } else if restart {
+                    slot.fade = None;
+                }
             }
             slot.body = body;
+            slot.action = action;
             slot.moving = movement.is_some();
             slot.living_intent = Some(intent);
-            slot.scripted = scripted;
+            slot.scripted = key;
             slot.seated = false;
         }
         // T09-106: a clip a level script started shows over the puppet's own animation.
@@ -941,40 +988,46 @@ pub(crate) fn pose(
         } else {
             None
         };
+        // The cross-fade from what was shown before, while it lasts.
+        let mut faded = None;
         if let Some((from, since)) = slot.fade {
             let factor = crate::script_anim::state_factor(time - since, fade_seconds);
             if factor >= 1.0 {
                 slot.fade = None;
-            } else if slot.blended.is_none() {
+            } else {
                 let mut pose = from.pose(&model.skinned, time);
                 mix_pose(&mut pose, &slot.layers().pose(&model.skinned, time), factor);
-                slot.blended = model.skinned.skeleton.model_transforms(&pose).ok();
+                faded = Some(pose);
             }
-        }
-        if slot.blended.is_none() && slot.body.is_some() {
-            let pose = slot.layers().pose(&model.skinned, time);
-            slot.blended = model.skinned.skeleton.model_transforms(&pose).ok();
         }
         // T09-020g: the upper-body override that moved parts out of the way (the Pyramid's open
         // doors) shows over the rest, held at its end, so what a shot meets is what is seen.
-        if slot.living_intent.is_some()
-            && slot.blended.is_none()
-            && let Some(palette) = world
+        // T09-225: a turret's gun is tilted to the way it aims.
+        if slot.blended.is_none() {
+            let living = slot.living_intent.is_some();
+            let opening = world
                 .puppet(id)
-                .and_then(|p| p.opening_clip.as_deref())
-                .and_then(|clip| opened_palette(&model.skinned, &slot.player, clip, time))
-        {
-            slot.blended = Some(palette);
+                .filter(|_| living)
+                .and_then(|p| p.opening_clip.as_deref());
+            let pitch = world.gun_pitch(id).filter(|_| living);
+            let layered = slot.body.is_some() || slot.action.is_some();
+            let own = layered || opening.is_some() || pitch.is_some();
+            let pose = faded.or_else(|| own.then(|| slot.layers().pose(&model.skinned, time)));
+            if let Some(mut pose) = pose {
+                if let Some(clip) = opening {
+                    open_over(&mut pose, &model.skinned, clip);
+                }
+                if let Some(pitch) = pitch {
+                    tilt_gun(&model.skinned, &mut pose, pitch);
+                }
+                slot.blended = model.skinned.skeleton.model_transforms(&pose).ok();
+            }
         }
         let own;
         let palette: &[Mat4] = match &slot.blended {
             Some(p) => p,
             None => {
-                // T09-225: a turret's gun is tilted to the way it aims.
-                own = world
-                    .gun_pitch(id)
-                    .and_then(|pitch| tilted_palette(&model.skinned, &slot.player, time, pitch))
-                    .unwrap_or_else(|| model.skinned.palette_of(&slot.player, time));
+                own = model.skinned.palette_of(&slot.player, time);
                 &own
             }
         };
@@ -1021,18 +1074,20 @@ pub(crate) fn playing<'a>(
             .and_then(|_| script_clip(&model.skinned, world, id));
         let (animation, since, looped) = match scripted {
             Some(clip) => clip,
-            None => (
-                model
-                    .skinned
-                    .animations
-                    .get(slot.player.animation as usize)?,
-                // A held first frame never starts.
-                slot.player
-                    .start
-                    .is_finite()
-                    .then_some(time - slot.player.start)?,
-                slot.player.mode == PlayMode::Loop,
-            ),
+            None => {
+                let (player, speed) = slot
+                    .action
+                    .map_or((slot.player, 1.0), |a| (a.player, a.speed.abs()));
+                (
+                    model.skinned.animations.get(player.animation as usize)?,
+                    // A held first frame never starts.
+                    player
+                        .start
+                        .is_finite()
+                        .then_some((time - player.start) * speed)?,
+                    player.mode == PlayMode::Loop,
+                )
+            }
         };
         let phase = if looped && animation.duration > 0.0 {
             since.rem_euclid(animation.duration)
@@ -1116,19 +1171,21 @@ fn corpse_player(skinned: &SkinnedModelData, clip: Option<&str>, start: f32) -> 
     }
 }
 
-/// Whether `player` still has an attack's clip, started for `intent`, left to play at `time`.
+/// Whether `action` still has an attack's clip, started for `intent`, left to play at `time`.
 fn attack_playing(
     skinned: &SkinnedModelData,
     intent: AnimIntent,
-    player: &AnimationPlayer,
+    action: Option<&Action>,
     time: f32,
 ) -> bool {
     matches!(intent, AnimIntent::AttackMelee | AnimIntent::AttackShoot)
-        && player.mode == PlayMode::Once
-        && skinned
-            .animations
-            .get(player.animation as usize)
-            .is_some_and(|a| time - player.start < a.duration)
+        && action.is_some_and(|action| {
+            action.player.mode == PlayMode::Once
+                && skinned
+                    .animations
+                    .get(action.player.animation as usize)
+                    .is_some_and(|a| time - action.player.start < a.duration)
+        })
 }
 
 /// Whether `intent` only says how the puppet stands or moves, so the movement clip of its model's
@@ -1156,7 +1213,7 @@ fn movement_clip(skinned: &SkinnedModelData, puppet: &PuppetRuntime) -> Option<(
 }
 
 /// The upper-body override clip of `puppet`'s movement and the time into it. A body with armour
-/// of its own has its override laid by [`opened_palette`] instead (T09-020g).
+/// of its own has its override laid by [`open_over`] instead (T09-020g).
 fn body_clip(skinned: &SkinnedModelData, puppet: &PuppetRuntime) -> Option<(u32, f32)> {
     let (clip, at) = puppet.locomotion.body()?;
     if puppet.tools.has_armour() {
@@ -1169,29 +1226,26 @@ fn body_clip(skinned: &SkinnedModelData, puppet: &PuppetRuntime) -> Option<(u32,
     Some((u32::try_from(index).ok()?, at))
 }
 
-/// T09-020g: `player`'s palette with clip `clip` of `skinned` laid over it at its last frame;
-/// `None` when the model has no such clip.
-fn opened_palette(
-    skinned: &SkinnedModelData,
-    player: &AnimationPlayer,
-    clip: &str,
-    time: f32,
-) -> Option<Vec<Mat4>> {
-    let anim = skinned
+/// T09-020g: lay clip `clip` of `skinned` over `pose` at its last frame; nothing when the model
+/// has no such clip.
+fn open_over(pose: &mut [BoneTransform], skinned: &SkinnedModelData, clip: &str) {
+    let found = skinned
         .animations
         .iter()
-        .position(|a| a.name.eq_ignore_ascii_case(clip))?;
-    let end = skinned.animations[anim].duration;
-    let mut pose = base_pose(skinned, player, time);
-    lay_over(&mut pose, skinned, anim, end, false, 1.0);
-    skinned.skeleton.model_transforms(&pose).ok()
+        .position(|a| a.name.eq_ignore_ascii_case(clip));
+    if let Some(anim) = found {
+        let end = skinned.animations[anim].duration;
+        lay_over(pose, skinned, anim, end, false, 1.0);
+    }
 }
 
-/// The `.cb` animation a puppet plays now, when its intent is [`AnimIntent::Scripted`].
-fn scripted_id(puppet: &PuppetRuntime) -> Option<String> {
-    (puppet.anim == AnimIntent::Scripted)
-        .then(|| puppet.actions.animation().map(str::to_string))
-        .flatten()
+/// The `.cb` animation a puppet plays now and how, when its intent is [`AnimIntent::Scripted`].
+fn scripted_play(puppet: &PuppetRuntime) -> Option<(String, ClipPlay)> {
+    if puppet.anim != AnimIntent::Scripted {
+        return None;
+    }
+    let id = puppet.actions.animation()?.to_string();
+    Some((id, puppet.actions.animation_play()))
 }
 
 /// The new model-to-world matrix a living slot's draw must move to, when its puppet has moved
@@ -1519,9 +1573,12 @@ mod tests {
     #[test]
     fn an_attack_clip_plays_out_before_the_puppet_stands_again() {
         let model = model_with_clips(&["Idle", "Melee"]);
-        let player = start_player(&model, AnimIntent::AttackMelee, 2.0);
+        let action = Action {
+            player: start_player(&model, AnimIntent::AttackMelee, 2.0),
+            speed: 1.0,
+        };
         let length = model.animations[1].duration;
-        let at = |intent, time| attack_playing(&model, intent, &player, time);
+        let at = |intent, time| attack_playing(&model, intent, Some(&action), time);
         assert!(at(AnimIntent::AttackMelee, 2.0 + 0.5 * length));
         assert!(!at(AnimIntent::AttackMelee, 2.0 + length));
         assert!(!at(AnimIntent::Idle, 2.0));
@@ -1567,6 +1624,7 @@ mod tests {
             transform: placed,
             ep_path: String::new(),
             player: model.default_player(),
+            action: None,
             living_intent: living.then_some(AnimIntent::Idle),
             scripted: None,
             moving: false,
@@ -1767,6 +1825,7 @@ mod tests {
                 transform: Mat4::from_translation(at),
                 ep_path: ep.to_string(),
                 player,
+                action: None,
                 living_intent: None,
                 scripted: None,
                 moving: false,
@@ -1830,6 +1889,7 @@ mod tests {
             transform: Mat4::from_translation(at),
             ep_path: ep.to_string(),
             player,
+            action: None,
             living_intent: living,
             scripted: None,
             moving: false,
