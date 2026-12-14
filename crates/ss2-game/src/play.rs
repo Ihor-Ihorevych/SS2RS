@@ -1653,7 +1653,12 @@ impl PlaySession {
     /// `pressed_jump`: the walker stood and was asked to jump.
     fn hear_walk(&mut self, pressed_jump: bool, rise: f32, dt: f32) {
         // T07-018: a jump out of the water cries out too when the wish is mostly up.
+        // T09-289: a high auto-jump is heard as a jump too.
         let jumped = (pressed_jump && self.walker.velocity.y > 0.0)
+            || self
+                .walker
+                .auto_jumped()
+                .is_some_and(|share| share >= ss2_physics::controller::LOUD_AUTO_JUMP)
             || (self.walker.jumped_from_water() && rise >= crate::fluids::LOUD_SWIM_JUMP);
         // In the water the player is held, not falling.
         let held = self.walker.grounded || self.walker.pose() != WaterPose::Land;

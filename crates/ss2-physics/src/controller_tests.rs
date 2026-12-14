@@ -158,27 +158,107 @@ fn a_walker_slides_along_a_wall_it_meets_at_an_angle() {
     assert!(p.position.x > 0.3 * speed, "slid along +X: {}", p.position);
 }
 
-#[test]
-fn a_low_step_is_climbed_and_a_high_one_is_not() {
-    let low = (Vec3::new(-1.0, 0.0, -4.0), Vec3::new(1.0, 1.9, -2.0));
-    let w = world(&[floor(), low]);
+/// A ledge `height` high from z = -3 on, and how a walker going at it for `seconds` did: the
+/// auto-jumps it made and the eye's largest rise in one tick while on the ground.
+fn at_a_ledge(height: f32, input: &WalkInput, seconds: f32) -> (Walker, Vec<f32>, f32) {
+    let ledge = (Vec3::new(-3.0, 0.0, -30.0), Vec3::new(3.0, height, -3.0));
+    let w = world(&[floor(), ledge]);
+    let cfg = WalkConfig::PROVISIONAL;
     let mut p = Walker::new(Vec3::ZERO);
-    run(&w, &mut p, &forward(), 0.3);
-    let mut on_top = false;
-    for _ in 0..60 {
-        p.step(&w, &WalkConfig::PROVISIONAL, GRAVITY, &forward(), DT);
-        if p.position.z < -2.5 && p.position.z > -3.5 {
-            on_top |= (p.position.y - 1.9).abs() < 0.03 && p.grounded;
+    let (mut jumps, mut most) = (Vec::new(), 0.0_f32);
+    for _ in 0..(seconds / DT).round() as usize {
+        let (eye, stood) = (p.eye(&cfg).y, p.grounded);
+        p.step(&w, &cfg, GRAVITY, input, DT);
+        jumps.extend(p.auto_jumped());
+        if stood && p.grounded {
+            most = most.max(p.eye(&cfg).y - eye);
         }
     }
-    assert!(on_top, "never stood on the low step");
+    (p, jumps, most)
+}
 
-    let high = (Vec3::new(-1.0, 0.0, -4.0), Vec3::new(1.0, 2.5, -2.0));
-    let w = world(&[floor(), high]);
-    let mut p = Walker::new(Vec3::ZERO);
-    run(&w, &mut p, &forward(), 2.0);
-    assert!(p.position.z > -2.0 + 0.3, "{}", p.position);
-    assert!(p.position.y < 0.05);
+#[test]
+fn a_low_riser_is_walked_up_and_the_eye_follows() {
+    let (p, jumps, eye_rise) = at_a_ledge(0.4, &forward(), 2.0);
+    assert!(jumps.is_empty(), "{jumps:?}");
+    assert!(
+        p.grounded && (p.position.y - 0.4).abs() < 0.03,
+        "{}",
+        p.position
+    );
+    assert!(
+        eye_rise > 0.0 && eye_rise < 0.2,
+        "the eye jumped by {eye_rise}"
+    );
+    let cfg = WalkConfig::PROVISIONAL;
+    assert!((p.eye(&cfg).y - p.position.y - cfg.eye_height).abs() < 0.01);
+}
+
+#[test]
+fn a_ledge_within_the_jumps_height_is_jumped_onto_with_the_strength_it_needs() {
+    let mut shares = Vec::new();
+    for height in [0.9, 1.5] {
+        let (p, jumps, _) = at_a_ledge(height, &forward(), 2.0);
+        assert_eq!(jumps.len(), 1, "{height}: {jumps:?}");
+        assert!(
+            p.grounded && (p.position.y - height).abs() < 0.03 && p.position.z < -3.5,
+            "{height}: {}",
+            p.position
+        );
+        // The speed that reaches the top, times 1.1.
+        let expected = (2.0 * 30.0 * height).sqrt() / WalkConfig::PROVISIONAL.jump_speed * 1.1;
+        assert!((jumps[0] - expected.min(1.0)).abs() < 0.03, "{jumps:?}");
+        shares.push(jumps[0]);
+    }
+    assert!(shares[0] < shares[1]);
+}
+
+#[test]
+fn a_ledge_taller_than_the_jump_holds_the_walker() {
+    let (p, jumps, _) = at_a_ledge(2.0, &forward(), 2.0);
+    assert!(jumps.is_empty(), "{jumps:?}");
+    assert!(
+        p.grounded && p.position.y < 0.05 && p.position.z > -3.0,
+        "{}",
+        p.position
+    );
+}
+
+#[test]
+fn a_crouched_walker_does_not_jump_by_itself() {
+    let input = WalkInput {
+        crouch: true,
+        ..forward()
+    };
+    let (p, jumps, _) = at_a_ledge(1.0, &input, 2.0);
+    assert!(
+        jumps.is_empty() && p.position.y < 0.05,
+        "{jumps:?} {}",
+        p.position
+    );
+}
+
+#[test]
+fn a_deep_drop_is_a_fall_and_a_shallow_one_is_walked_down() {
+    for (height, falls) in [(0.3, false), (1.5, true)] {
+        let ledge = (Vec3::new(-3.0, 0.0, -3.0), Vec3::new(3.0, height, 3.0));
+        let w = world(&[floor(), ledge]);
+        let cfg = WalkConfig::PROVISIONAL;
+        let mut p = Walker::new(Vec3::new(0.0, height + 0.01, 0.0));
+        run(&w, &mut p, &idle(), 0.3);
+        let mut airborne = 0;
+        let mut fell = None;
+        for _ in 0..60 {
+            let y = p.position.y;
+            p.step(&w, &cfg, GRAVITY, &forward(), DT);
+            assert!(y - p.position.y < 0.5, "snapped from {y} to {}", p.position);
+            airborne += usize::from(!p.grounded);
+            fell = fell.or(p.landed_fall_height());
+        }
+        assert!(p.grounded && p.position.y < 0.03, "{}", p.position);
+        assert_eq!(fell.is_some(), falls, "{height}: {fell:?}");
+        assert!(!falls || airborne > 10, "{height}: {airborne}");
+    }
 }
 
 #[test]
@@ -399,7 +479,7 @@ fn the_eye_is_above_the_feet() {
     let cfg = WalkConfig::PROVISIONAL;
     let p = Walker::new(Vec3::new(1.0, 2.0, 3.0));
     assert_eq!(p.eye(&cfg), Vec3::new(1.0, 2.0 + cfg.eye_height, 3.0));
-    assert!(cfg.eye_height < cfg.height && cfg.step_height > 1.9 && cfg.step_height < 2.5);
+    assert!(cfg.eye_height < cfg.height && cfg.step_height < cfg.radius);
 }
 
 // --- T09-007: crouch, sprint, footsteps, fall height -----------------------------------------

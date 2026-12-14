@@ -12,6 +12,18 @@
 //! (state, input, world, dt): it runs fixed substeps of [`SUBSTEP`] seconds and carries the
 //! remainder to the next call, so frame rate does not change the path. No clock, no hash maps.
 //!
+//! **Steps and ledges** (T09-289). The original moves the player as a rigid body: it has no step-up
+//! and no snap down a ledge (`ma_fStepUpHeight2` and `ma_fStepDownHeight` are the path service's).
+//! What its round bottom cannot ride over is climbed by the **auto-jump**
+//! (`CLeggedPuppetEntity::AutoJump`, read in the decompiled game code; the same rules as the
+//! puppets' in `ss2_game::ground`): on the ground, the move keys towards a face met, not crouched,
+//! the jump key not held and a second after the last jump, rays go up as high as the full jump,
+//! `jump^2 / 2g`, forward 1.5 times as far as the face, and down again; the body jumps with the
+//! speed that reaches the top found times 1.1, at most the full jump (nothing found: the full
+//! jump). Walking off a ledge is a fall. **Stand-ins** for the solver's rolling over edges: a low
+//! riser is walked up ([`WalkConfig::step_height`]) and a shallow drop followed down
+//! ([`WalkConfig::step_down`]), with the eye trailing the body ([`EYE_STEP_TIME`]).
+//!
 //! **T09-007** adds four things on top of T07-030's walk/jump: **crouch** (the capsule shrinks to
 //! [`WalkConfig::crouch_height`] while [`WalkInput::crouch`] is held and the eyes drop to
 //! [`WalkConfig::crouch_eye_height`], `docs/re/player-movement-constants.md`'s stored 0.7, data,
@@ -56,7 +68,8 @@
 //! deceleration (10) are rates of change of velocity, and the float is damped by a drag of
 //! [`WATER_DRAG`] per second that is not in the data. The swimming mechanism's second, lying
 //! capsule is not modelled (the body stays the upright one). A blocked swimmer steps up onto a
-//! ledge as a walker does, so a bank up to the step height over the swimmer's feet is climbed.
+//! ledge, so a bank up to [`WalkConfig::swim_step_height`] over the swimmer's feet is climbed
+//! (**stand-in**).
 //!
 //! The eye follows the pose: [`WalkConfig::swim_eye_height`] and
 //! [`WalkConfig::dive_eye_height`] in the water, and every change of the eye's height, crouching
@@ -127,6 +140,28 @@ pub enum WaterPose {
     Dive,
 }
 
+/// The auto-jump looks for the top it lands on this many times as far as the face it met.
+const AUTO_JUMP_LOOK_AHEAD: f32 = 1.5;
+/// The auto-jump's speed is the one that reaches the top found, times this.
+const AUTO_JUMP_OVERSHOOT: f32 = 1.1;
+/// A top less than this above the feet is not jumped onto, metres; also the least the keys must
+/// point towards the face (a cosine).
+const AUTO_JUMP_LEAST: f32 = 0.01;
+/// Seconds after any jump before the next auto-jump.
+pub const AUTO_JUMP_GAP: f32 = 1.0;
+/// An auto-jump of at least this share of the full jump is one the player is heard to make.
+pub const LOUD_AUTO_JUMP: f32 = 0.75;
+/// **Stand-in**: the auto-jump's rays start this far over the feet, and the ray down ends this far
+/// under them, metres.
+const AUTO_JUMP_RAY_LIFT: f32 = 0.02;
+/// **Stand-in**: how long the eye takes to follow a step up or down (the time constant), seconds.
+pub const EYE_STEP_TIME: f32 = 0.08;
+/// The least sudden rise or drop of the feet in one substep that the eye trails, metres; less is a
+/// slope.
+const EYE_STEP_LEAST: f32 = 0.07;
+/// The furthest the eye trails the body, metres.
+const EYE_STEP_MOST: f32 = 0.7;
+
 /// Length of one internal step, seconds.
 pub const SUBSTEP: f32 = 1.0 / 120.0;
 /// The longest frame [`Walker::step`] simulates; longer frames are cut to this.
@@ -160,8 +195,18 @@ pub struct WalkConfig {
     pub height: f32,
     /// Height of the eyes above the feet.
     pub eye_height: f32,
-    /// The highest ledge walked onto without jumping.
+    /// The riser a walker is lifted up without a jump (module docs "Steps and ledges").
     pub step_height: f32,
+    /// The deepest drop the feet follow down without falling.
+    pub step_down: f32,
+    /// The riser a swimmer is lifted up onto a bank.
+    pub swim_step_height: f32,
+    /// Whether the body jumps by itself onto what is in its way (the original's `gpp_bAutoJumpSP`
+    /// is on, `...DM` off).
+    pub auto_jump: bool,
+    /// Cosine of the steepest surface the auto-jump lands on, and of the flattest face it jumps at
+    /// (`lpbp_fMaxValidSlopeForJump`, 60 degrees).
+    pub jump_slope_cos: f32,
     /// Cosine of the steepest slope that counts as ground.
     pub max_slope_cos: f32,
     /// Running speed on the ground.
@@ -214,8 +259,17 @@ impl WalkConfig {
         // The stored standing view height 1.95 (data, high) times the same stretch: the original
         // multiplies the pose's view origin by it (code, high).
         eye_height: 1.755,
-        // Stored step-up height (high for the value; it is shared with most enemies, so its exact use is open).
-        step_height: 2.0,
+        // **Stand-in**: what the body's round end rolls over (the original has no step-up, see the
+        // module docs); with the edge the slide rides over, risers to about half a metre are walked.
+        step_height: 0.2,
+        // **Stand-in**: stairs and slopes are walked down, a deeper drop is a fall.
+        step_down: 0.45,
+        // **Stand-in**: the bank a swimmer climbs.
+        swim_step_height: 2.0,
+        // On in single player (data, high: `gpp_bAutoJumpSP` 1).
+        auto_jump: true,
+        // The stored jump slope of 60 degrees (data, high).
+        jump_slope_cos: 0.5,
         // Guess: no general walkable-slope limit was found (the stored 60 degrees is only for starting a jump).
         max_slope_cos: 0.707,
         // Stored nominal ground speed, one for all directions (high).
@@ -384,6 +438,10 @@ pub struct Walker {
     eye_blend: f32,
     /// A jump out of the water happened during the last [`Walker::step`] (T07-018).
     jumped_from_water: bool,
+    /// The share of the full jump of an auto-jump during the last [`Walker::step`].
+    auto_jumped: Option<f32>,
+    /// How far above (+) or below (-) its place the eye still is after a step, metres.
+    eye_step: f32,
 }
 
 impl Walker {
@@ -409,6 +467,8 @@ impl Walker {
             eye_to: None,
             eye_blend: EYE_BLEND,
             jumped_from_water: false,
+            auto_jumped: None,
+            eye_step: 0.0,
         }
     }
 
@@ -424,7 +484,7 @@ impl Walker {
             }
             _ => target,
         };
-        self.position + Vec3::Y * h
+        self.position + Vec3::Y * (h + self.eye_step)
     }
 
     /// The eye's height above the feet in the current pose, unblended.
@@ -455,6 +515,18 @@ impl Walker {
     /// Whether the body jumped out of the water during the last [`Walker::step`] (T07-018).
     pub fn jumped_from_water(&self) -> bool {
         self.jumped_from_water
+    }
+
+    /// The share of the full jump (0 to 1) of an auto-jump during the last [`Walker::step`].
+    pub fn auto_jumped(&self) -> Option<f32> {
+        self.auto_jumped
+    }
+
+    /// The feet rose by `rise` at once (a step): the eye stays where it was and follows.
+    fn trail_eye(&mut self, rise: f32) {
+        if rise.abs() > EYE_STEP_LEAST {
+            self.eye_step = (self.eye_step - rise).clamp(-EYE_STEP_MOST, EYE_STEP_MOST);
+        }
     }
 
     /// Crouched (T09-007): the body is shorter and the eyes are lower; set by
@@ -493,6 +565,7 @@ impl Walker {
         self.footsteps.clear();
         self.landed_fall_height = None;
         self.jumped_from_water = false;
+        self.auto_jumped = None;
         self.carry += dt.min(MAX_FRAME);
         // The jump press is taken once per frame, by the first substep that stands on ground.
         let mut jump = input.jump;
@@ -571,6 +644,7 @@ impl Walker {
     ) {
         let h = SUBSTEP;
         self.since_jump += h;
+        self.eye_step -= self.eye_step * (h / EYE_STEP_TIME).min(1.0);
         self.take_pose(cfg, input);
         if self.pose != WaterPose::Land {
             self.swim_substep(world, cfg, gravity, input);
@@ -663,9 +737,32 @@ impl Walker {
         let delta = self.velocity * h;
         let blocked = self.slide(world, cfg, delta, height, was_grounded && !jumped);
 
-        // A wall met while walking may be a step: try again from higher up.
-        if was_grounded && !jumped && blocked.is_some_and(|n| n.y.abs() < cfg.max_slope_cos) {
-            self.try_step_up(world, cfg, start, wished, h, height);
+        // A wall met while walking may be a low step: try again from higher up. What is not, the
+        // original jumps.
+        if was_grounded
+            && !jumped
+            && let Some((normal, contact)) = blocked
+            && normal.y.abs() < cfg.max_slope_cos
+            && !self.try_step_up(world, cfg, start, wished, h, (cfg.step_height, height))
+            && cfg.auto_jump
+            && normal.y < cfg.jump_slope_cos
+            && !input.jump
+            && !self.crouched
+            && self.since_jump > AUTO_JUMP_GAP
+        {
+            let multiplier = if input.jump_multiplier.is_finite() && input.jump_multiplier > 0.0 {
+                input.jump_multiplier
+            } else {
+                1.0
+            };
+            let full = cfg.jump_speed * multiplier;
+            if let Some(share) = self.auto_jump(world, cfg, gravity, target, contact, full) {
+                self.velocity = Vec3::new(wished.x, full * share, wished.z);
+                self.grounded = false;
+                self.since_jump = 0.0;
+                self.auto_jumped = Some(share);
+                jumped = true;
+            }
         }
 
         // Find the ground under the feet; stick to it when walking down. Skipped while rising
@@ -674,7 +771,7 @@ impl Walker {
         let mut grounded_now = false;
         if !skip_probe {
             let probe = if was_grounded {
-                cfg.step_height
+                cfg.step_down
             } else {
                 2.0 * SKIN
             };
@@ -692,7 +789,11 @@ impl Walker {
                     .flatten()
             }) {
                 if !hit.started_overlapping {
-                    self.position.y -= (hit.distance - SKIN).max(0.0);
+                    let drop = (hit.distance - SKIN).max(0.0);
+                    self.position.y -= drop;
+                    if was_grounded {
+                        self.trail_eye(-drop);
+                    }
                 }
                 grounded_now = true;
                 self.velocity.y = 0.0;
@@ -858,8 +959,11 @@ impl Walker {
         let wished = self.velocity;
         let delta = self.velocity * h;
         let blocked = self.slide(world, cfg, delta, height, false);
-        if !jumped && wish != Vec2::ZERO && blocked.is_some_and(|n| n.y.abs() < cfg.max_slope_cos) {
-            self.try_step_up(world, cfg, start, wished, h, height);
+        if !jumped
+            && wish != Vec2::ZERO
+            && blocked.is_some_and(|(n, _)| n.y.abs() < cfg.max_slope_cos)
+        {
+            self.try_step_up(world, cfg, start, wished, h, (cfg.swim_step_height, height));
         }
 
         // On the bottom, or on a bank, unless rising.
@@ -886,7 +990,7 @@ impl Walker {
 
     /// Move by `delta`, sliding along surfaces; `height` is this substep's effective body height
     /// (standing or crouched, T09-007). Returns the normal of the last wall that blocked the
-    /// move (else of the last surface), if any.
+    /// move (else of the last surface) and the point met, if any.
     ///
     /// `walking`: the body moves along the ground. A face too steep to stand on, met higher than
     /// [`LOW_EDGE`], is then an upright wall, so that pushing into a rock or the side of a step
@@ -899,10 +1003,10 @@ impl Walker {
         delta: Vec3,
         height: f32,
         walking: bool,
-    ) -> Option<Vec3> {
+    ) -> Option<(Vec3, Vec3)> {
         let mut delta = delta;
         let mut planes = [Vec3::ZERO; MAX_SLIDES];
-        let mut last: Option<Vec3> = None;
+        let mut last: Option<(Vec3, Vec3)> = None;
         for count in 0..MAX_SLIDES {
             let len = delta.length();
             if len < 1e-6 {
@@ -930,9 +1034,10 @@ impl Walker {
             {
                 n = Vec3::new(n.x, 0.0, n.z).normalize_or(n);
             }
-            if last.is_none_or(|l| l.y.abs() >= cfg.max_slope_cos || n.y.abs() < cfg.max_slope_cos)
-            {
-                last = Some(n);
+            if last.is_none_or(|(l, _)| {
+                l.y.abs() >= cfg.max_slope_cos || n.y.abs() < cfg.max_slope_cos
+            }) {
+                last = Some((n, hit.point));
             }
             let mut rest = clip(delta - dir * moved, n);
             self.velocity = clip(self.velocity, n);
@@ -949,10 +1054,55 @@ impl Walker {
         last
     }
 
+    /// The speed of the original's auto-jump at a face met at `contact` while the keys point to
+    /// `towards`, as a share of the full jump `full` (module docs "Steps and ledges"); `None` when
+    /// there is nothing to jump onto or over.
+    fn auto_jump(
+        &self,
+        world: &dyn SpatialQuery,
+        cfg: &WalkConfig,
+        gravity: Vec3,
+        towards: Vec3,
+        contact: Vec3,
+        full: f32,
+    ) -> Option<f32> {
+        let face = contact - self.position;
+        let face = Vec3::new(face.x, 0.0, face.z);
+        let direction = face.try_normalize()?;
+        if towards.try_normalize()?.dot(direction) < AUTO_JUMP_LEAST || full <= 0.0 {
+            return None;
+        }
+        let g = gravity.y.abs().max(1.0);
+        let height = full * full / (2.0 * g);
+        let filter = walk_filter();
+        let cast = |from: Vec3, to: Vec3, length: f32| {
+            Ray::new(from, to).and_then(|ray| world.raycast(&ray, length, &filter))
+        };
+        let feet = self.position + Vec3::Y * AUTO_JUMP_RAY_LIFT;
+        if cast(feet, Vec3::Y, height).is_some() {
+            return None;
+        }
+        let up = feet + Vec3::Y * height;
+        let reach = face.length() * AUTO_JUMP_LOOK_AHEAD;
+        if cast(up, direction, reach).is_some() {
+            return None;
+        }
+        let over = up + direction * reach;
+        let Some(hit) = cast(over, Vec3::NEG_Y, height + 2.0 * AUTO_JUMP_RAY_LIFT) else {
+            return Some(1.0);
+        };
+        let top = (height + AUTO_JUMP_RAY_LIFT - hit.distance).clamp(0.0, height);
+        if hit.normal.y < cfg.jump_slope_cos || top < AUTO_JUMP_LEAST {
+            return None;
+        }
+        Some(((2.0 * g * top).sqrt() / full * AUTO_JUMP_OVERSHOOT).min(1.0))
+    }
+
     /// From `start`, rise by the step height, redo the horizontal part of the substep's move
     /// (`wished`, the velocity before it was blocked, over `h` seconds) and come back down; keep
     /// the result only if it stands on walkable ground and got further, and then keep the speed
-    /// too: a step is not a wall. `height` is this substep's effective body height (T09-007).
+    /// too: a step is not a wall. `step` is the step height and this substep's effective body
+    /// height (T09-007). Returns whether it stepped.
     fn try_step_up(
         &mut self,
         world: &dyn SpatialQuery,
@@ -960,8 +1110,8 @@ impl Walker {
         start: Vec3,
         wished: Vec3,
         h: f32,
-        height: f32,
-    ) {
+        (step_height, height): (f32, f32),
+    ) -> bool {
         let flat = Vec3::new(wished.x, 0.0, wished.z) * h;
         // Metres along the move, so that a slow body's steps count too.
         let along = flat.normalize_or_zero();
@@ -969,11 +1119,11 @@ impl Walker {
         let blocked_at_position = self.position;
         let mut trial = self.clone();
         trial.position = start;
-        let up = Vec3::Y * cfg.step_height;
+        let up = Vec3::Y * step_height;
         let rise = match cast_body(world, cfg, &mut trial.position, up, height) {
             Some(hit) if !hit.started_overlapping => (hit.distance - SKIN).max(0.0),
-            Some(_) => return,
-            None => cfg.step_height,
+            Some(_) => return false,
+            None => step_height,
         };
         trial.position.y += rise;
         trial.slide(world, cfg, flat, height, true);
@@ -982,12 +1132,15 @@ impl Walker {
             Some(hit) if !hit.started_overlapping && walkable(world, cfg, &hit) => {
                 trial.position.y -= (hit.distance - SKIN).max(0.0);
             }
-            _ => return,
+            _ => return false,
         }
-        if progress(trial.position) > progress(blocked_at_position) + 1e-4 {
+        let further = progress(trial.position) > progress(blocked_at_position) + 1e-4;
+        if further {
             trial.velocity = Vec3::new(wished.x, 0.0, wished.z);
+            trial.trail_eye(trial.position.y - start.y);
             *self = trial;
         }
+        further
     }
 }
 
