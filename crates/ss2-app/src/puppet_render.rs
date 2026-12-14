@@ -114,6 +114,7 @@ use ss2_world::scene::{AnimationPlayer, PlayMode, SkeletalAnimation, SkinnedMode
 
 use crate::level_session::{
     alpha_cutoff, create_part_mesh, create_skinned_part_mesh, pass_looks, shade_look,
+    skinned_refraction,
 };
 use crate::script_anim::{ScriptAnims, base_pose, lay_over, mix_pose};
 
@@ -653,6 +654,7 @@ fn push_draws(draws: &mut Vec<SkinnedDraw>, model: &PuppetModel, transform: Mat4
             passes: pass_looks(material, part.mask_uvs.is_some(), |t| {
                 model.textures.get(t as usize).copied()
             }),
+            refraction: skinned_refraction(material, part.mask_uvs.is_some(), &model.textures),
         });
         pushed += 1;
     }

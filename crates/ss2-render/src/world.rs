@@ -92,6 +92,10 @@ pub struct SkinnedDraw {
     pub shade: Option<ShadeLook>,
     /// The material's later configs, drawn over it in order (RFC 0013 amendment 26, T04-071).
     pub passes: Vec<PassLook>,
+    /// The part refracts (RFC 0013 amendment 25, T04-080): the refraction pass bends the picture behind it at the
+    /// draw's live transform and pose, and nothing else of the draw is drawn. A mask is read at the mesh's second
+    /// coordinates. The view model is drawn without it.
+    pub refraction: Option<refraction::RefractionLook>,
 }
 
 /// How a surface of the game's shade material is drawn (RFC 0013 amendment 17, T04-067; the numbers of
@@ -298,6 +302,8 @@ struct GpuSkinnedDraw {
     lit_box: Aabb,
     /// The placement (in the world) and lights generation `sh` was last computed for; `None`: never.
     lit_for: Option<(Mat4, u64)>,
+    /// What draws it in the refraction pass instead of the plain draws.
+    refraction: Option<refraction::GpuSkinnedRefraction>,
 }
 
 /// A [`ShadeLook`] with its textures' views (shades 1 to 3, then the add texture).
@@ -917,7 +923,8 @@ impl WorldGpu {
         let crumbs = crumbs::CrumbsGpu::new(device, format, &camera_layout, &material_layout);
         let layered = layered::LayeredGpu::new(device, format, &camera_layout);
         let water = water::WaterGpu::new(device, format, &camera_layout);
-        let refraction = refraction::RefractionGpu::new(device, format, &camera_layout);
+        let refraction =
+            refraction::RefractionGpu::new(device, format, &camera_layout, &palette_layout);
         let passes = passes::PassesGpu::new(
             device,
             queue,
@@ -1716,7 +1723,13 @@ impl WorldGpu {
         );
         let passes = self.build_passes(device, &d.passes)?;
         let replaced = passes::replaced_blend(&passes);
+        let refraction = d
+            .refraction
+            .as_ref()
+            .map(|r| self.skinned_refraction(device, r))
+            .transpose()?;
         Ok(GpuSkinnedDraw {
+            refraction,
             mesh,
             material,
             animated,
@@ -2024,8 +2037,14 @@ impl WorldGpu {
         // T04-076: the water's waves and bump maps, the layered grounds' tilings.
         self.water.update(queue, self.animation_time, self.srgb);
         self.layered.update(queue, self.animation_time);
-        self.refraction
-            .update(queue, camera, size, self.animation_time, self.srgb);
+        self.refraction.update(
+            queue,
+            camera,
+            size,
+            self.animation_time,
+            self.srgb,
+            &self.skinned,
+        );
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         // Culls the skinned draws below (T04-048); not the static batches, which have no per-instance bounds yet.
         let frustum = Frustum::from_camera(camera, aspect);
@@ -2151,7 +2170,8 @@ impl WorldGpu {
         if !self.skinned.is_empty() {
             pass.set_pipeline(&self.skinned_pipeline);
             pass.set_bind_group(0, &self.camera_group, &[]);
-            for d in self.skinned.iter().filter(|d| d.blend.is_none()) {
+            let plain = |d: &&GpuSkinnedDraw| d.blend.is_none() && d.refraction.is_none();
+            for d in self.skinned.iter().filter(plain) {
                 if !skinned_draw_visible(&frustum, d.bounds, d.transform) {
                     continue;
                 }
@@ -2213,7 +2233,11 @@ impl WorldGpu {
                 target,
                 &refraction_pass,
                 &self.camera_group,
-                &self.meshes,
+                refraction::Geometry {
+                    meshes: &self.meshes,
+                    skinned_meshes: &self.skinned_meshes,
+                    skinned: &self.skinned,
+                },
             );
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world after refraction"),
@@ -2407,7 +2431,9 @@ impl WorldGpu {
     /// placement's box (RFC 0013 amendment 29; the original sorts its objects by that distance).
     fn encode_blended(&self, pass: &mut wgpu::RenderPass<'_>, frustum: &Frustum, eye: Vec3) {
         pass.set_bind_group(0, &self.camera_group, &[]);
-        let visible = |d: &GpuSkinnedDraw| skinned_draw_visible(frustum, d.bounds, d.transform);
+        let visible = |d: &GpuSkinnedDraw| {
+            d.refraction.is_none() && skinned_draw_visible(frustum, d.bounds, d.transform)
+        };
         if let Some(instances) = &self.instances {
             for b in self.batches.iter().filter(|b| !order_dependent(b.blend)) {
                 self.draw_blended_batch(pass, instances, b, b.instances.clone());

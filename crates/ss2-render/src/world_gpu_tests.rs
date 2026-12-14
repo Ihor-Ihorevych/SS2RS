@@ -1550,13 +1550,15 @@ fn a_refracting_surface_shows_the_picture_behind_moved_by_its_bump_map() {
     let refraction = |ripple: f32| crate::RefractionBatch {
         mesh: layered,
         bounds: ss2_render_api::Aabb::new(Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0)),
-        bump: Some((bump, [1.0, 1.0, 0.0, 0.0])),
-        mask: None,
-        colour: [0.5, 0.5, 0.5, 1.0],
-        distortion: 0.0,
-        ripple,
-        two_sided: false,
-        animation: None,
+        look: crate::RefractionLook {
+            bump: Some((bump, [1.0, 1.0, 0.0, 0.0])),
+            mask: None,
+            colour: [0.5, 0.5, 0.5, 1.0],
+            distortion: 0.0,
+            ripple,
+            two_sided: false,
+            animation: None,
+        },
         instances: vec![at(-3.0)],
     };
     // No ripple: the picture as it is.
@@ -1610,9 +1612,9 @@ fn a_refracting_surface_shows_the_picture_behind_moved_by_its_bump_map() {
     );
 
     // The second pane reuses the exact same crop size. It should see the first pane's tint in the current frame.
-    pane.ripple = 0.0;
+    pane.look.ripple = 0.0;
     let mut tinted = pane.clone();
-    tinted.colour[1] = 0.25;
+    tinted.look.colour[1] = 0.25;
     r.set_refraction(vec![tinted.clone()]).unwrap();
     let first = r.render_world_to_image(&camera(), None, SKY).unwrap();
     r.set_refraction(vec![tinted, pane]).unwrap();
@@ -1660,13 +1662,15 @@ fn refraction_filters_the_stored_picture_colors_on_an_srgb_target() {
     r.set_refraction(vec![crate::RefractionBatch {
         mesh: pane,
         bounds: ss2_render_api::Aabb::new(Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0)),
-        bump: None,
-        mask: None,
-        colour: [0.5, 0.5, 0.5, 1.0],
-        distortion: 0.0,
-        ripple: 0.0,
-        two_sided: false,
-        animation: None,
+        look: crate::RefractionLook {
+            bump: None,
+            mask: None,
+            colour: [0.5, 0.5, 0.5, 1.0],
+            distortion: 0.0,
+            ripple: 0.0,
+            two_sided: false,
+            animation: None,
+        },
         instances: vec![placed(0.5, -3.0, 32.5, 48.0)],
     }])
     .unwrap();
@@ -1677,6 +1681,73 @@ fn refraction_filters_the_stored_picture_colors_on_an_srgb_target() {
     assert!(
         close(px(&img, 64, 64), [128, 128, 128, 255], 3),
         "{:?}",
+        px(&img, 64, 64)
+    );
+}
+
+/// T04-080: a skinned draw with a refraction look bends and tints what is behind it where it stands now, and its own
+/// plain draw (here opaque red) is not made.
+#[test]
+fn a_refracting_skinned_draw_follows_its_transform() {
+    use ss2_render_api::skinning::{SkinnedMeshData, SkinnedVertex};
+    let Some(mut r) = offscreen((128, 128)) else {
+        return;
+    };
+    let quad = square();
+    let mesh = r.create_mesh(&quad).unwrap();
+    r.set_world(vec![batch(mesh, [1.0; 4], -6.0)]).unwrap();
+    let skinned = r
+        .create_skinned_mesh(&SkinnedMeshData {
+            vertices: quad
+                .vertices
+                .iter()
+                .map(|v| SkinnedVertex {
+                    position: v.position,
+                    normal: v.normal,
+                    uv: v.uv,
+                    joints: [0; 4],
+                    weights: [1.0, 0.0, 0.0, 0.0],
+                })
+                .collect(),
+            indices: quad.indices.clone(),
+            inverse_bind: vec![Mat4::IDENTITY],
+            lightmap_uvs: None,
+        })
+        .unwrap();
+    r.set_skinned(vec![crate::SkinnedDraw {
+        mesh: skinned,
+        texture: None,
+        tint: [1.0, 0.0, 0.0, 1.0],
+        alpha_cutoff: None,
+        transform: at(-3.0),
+        palette: vec![Mat4::IDENTITY],
+        bounds: ss2_render_api::Aabb::new(Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0)),
+        lightmap: None,
+        shade: None,
+        passes: Vec::new(),
+        refraction: Some(crate::RefractionLook {
+            bump: None,
+            mask: None,
+            colour: [0.5, 0.25, 0.5, 1.0],
+            distortion: 0.0,
+            ripple: 0.0,
+            two_sided: false,
+            animation: None,
+        }),
+    }])
+    .unwrap();
+    let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    let through = px(&img, 64, 64);
+    assert!(
+        through[0] > 200 && through[1] < 200 && through[2] > 200,
+        "the white wall seen through the pane, its green halved: {through:?}"
+    );
+    r.set_skinned_transform(0, Mat4::from_translation(Vec3::new(50.0, 0.0, -3.0)))
+        .unwrap();
+    let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    assert!(
+        close(px(&img, 64, 64), [255, 255, 255, 255], 3),
+        "moved away: {:?}",
         px(&img, 64, 64)
     );
 }

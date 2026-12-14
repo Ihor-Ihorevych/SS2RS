@@ -73,7 +73,7 @@ use ss2_world::scene::{AnimationPlayer, ModelData, SkinnedModelData};
 
 use crate::level_session::{
     alpha_cutoff, create_part_mesh, create_skinned_part_mesh, pass_looks, reads_second_uvs,
-    shade_look,
+    shade_look, skinned_refraction,
 };
 
 /// How far into the open animation a door at `openness` (`[0, 1]`) shows, given the clip's own
@@ -415,6 +415,11 @@ pub(crate) fn rebuild(
                         passes: pass_looks(material, part.mask_uvs.is_some(), |t| {
                             model.textures.get(t as usize).copied()
                         }),
+                        refraction: skinned_refraction(
+                            material,
+                            part.mask_uvs.is_some(),
+                            &model.textures,
+                        ),
                     });
                 }
                 skinned_slots.insert(

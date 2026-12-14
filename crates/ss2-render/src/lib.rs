@@ -44,7 +44,7 @@ pub use viewmodel::ViewModel;
 pub use world::crumbs::{CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile};
 pub use world::layered::{LayerTexture, LayeredBatch};
 pub use world::passes::{PassLook, PassLookProgram};
-pub use world::refraction::RefractionBatch;
+pub use world::refraction::{RefractionBatch, RefractionLook};
 pub use world::water::WaterBatch;
 pub use world::{
     MeshHandle, ShadeLook, SkinnedDraw, SkinnedMeshHandle, SkyBatch, TextureHandle, WorldBatch,

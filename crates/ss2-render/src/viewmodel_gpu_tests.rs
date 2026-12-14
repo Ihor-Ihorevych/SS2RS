@@ -131,6 +131,7 @@ fn viewmodel_draw(
         lightmap: None,
         shade: None,
         passes: Vec::new(),
+        refraction: None,
     }
 }
 

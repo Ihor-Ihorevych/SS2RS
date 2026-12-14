@@ -58,6 +58,27 @@ struct VertexIn {
     @location(9) crop: vec4<f32>,
 };
 
+// A skinned surface (T04-080): the same, with the four bones each vertex follows.
+struct SkinnedIn {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) model_0: vec4<f32>,
+    @location(4) model_1: vec4<f32>,
+    @location(5) model_2: vec4<f32>,
+    @location(6) model_3: vec4<f32>,
+    @location(7) screen: vec4<f32>,
+    @location(8) mask_uv: vec2<f32>,
+    @location(9) crop: vec4<f32>,
+    @location(10) joints: vec4<u32>,
+    @location(11) weights: vec4<f32>,
+};
+
+struct Palette {
+    bones: array<mat4x4<f32>, 256>,
+};
+@group(3) @binding(0) var<uniform> palette: Palette;
+
 struct VertexOut {
     @builtin(position) clip: vec4<f32>,
     // The colour, already faded to grey by the angle, and the opacity.
@@ -70,7 +91,27 @@ struct VertexOut {
 
 @vertex
 fn vs_refraction(v: VertexIn) -> VertexOut {
-    let model = mat4x4<f32>(v.model_0, v.model_1, v.model_2, v.model_3);
+    return surface(v, mat4x4<f32>(v.model_0, v.model_1, v.model_2, v.model_3));
+}
+
+// Linear blend skinning, as the world pass's `vs_skinned`.
+@vertex
+fn vs_skinned(v: SkinnedIn) -> VertexOut {
+    let total = v.weights.x + v.weights.y + v.weights.z + v.weights.w;
+    var model = mat4x4<f32>(v.model_0, v.model_1, v.model_2, v.model_3);
+    if total > 0.0 {
+        let w = v.weights / total;
+        let j = min(v.joints, vec4<u32>(255u));
+        model = model * (palette.bones[j.x] * w.x + palette.bones[j.y] * w.y + palette.bones[j.z] * w.z
+            + palette.bones[j.w] * w.w);
+    }
+    let still = VertexIn(v.position, v.normal, v.uv, v.model_0, v.model_1, v.model_2, v.model_3, v.screen,
+        v.mask_uv, v.crop);
+    return surface(still, model);
+}
+
+// A vertex of a surface placed by `model`.
+fn surface(v: VertexIn, model: mat4x4<f32>) -> VertexOut {
     let world = model * vec4<f32>(v.position, 1.0);
     let n = normalize((model * vec4<f32>(v.normal, 0.0)).xyz);
     let to_eye = normalize(camera.eye.xyz - world.xyz);
