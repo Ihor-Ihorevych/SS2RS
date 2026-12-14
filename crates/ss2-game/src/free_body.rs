@@ -46,8 +46,11 @@
 //!   One that is thrown and falls [`FALL_GIVE_UP`] below where it started is put back there.
 //! - Items do not collide with each other.
 //! - A mover's part collides as a box round its model (a prop collides as its mechanism's hulls,
-//!   [`crate::prop_hulls`]). An item made well inside a moving collider stays there until that
-//!   thing is gone, where the original's item would lie on the model's own hull in it.
+//!   [`crate::prop_hulls`]). An item whose origin is made inside a hull ([`FreeBody::settling`],
+//!   T09-249) is moved up or aside to the nearest clear place within [`SETTLE_REACH`] and falls
+//!   from there; one into which only the pickup ball reaches drops to what is under it. That
+//!   stands in for the original's contact solver pushing the two apart. In a mover's box, too deep
+//!   in a hull, and for props and puppets, the body still stays until that thing is gone.
 //! - A body that cannot be moved out of what it is in rests where it was before the step.
 //! - In water (T07-064, [`Wet`]) a body is lifted by the fluid and slowed by a drag of its own: the
 //!   solver's fluid force was not read, so the lift is Archimedes' (the fluid's density over the body's, times the
@@ -60,6 +63,7 @@ use ss2_physics::geometry::Ray;
 use ss2_physics::query::{ColliderId, PhysMaterialId, QueryFilter, Shape, SpatialQuery};
 use ss2_physics::spatial::Layers;
 
+use crate::entities::mover_part_of_collider;
 use crate::hull::{Hull, PUPPET_LAYER};
 
 /// What water does to a body for one step (T07-064): the fluid's pull on it and its drag.
@@ -277,6 +281,10 @@ const MAX_PUSHES: u32 = 60;
 /// A body is inside a moving collider when this much less than its hull still overlaps it,
 /// metres.
 const INSIDE: f32 = 0.1;
+/// The furthest an item made inside a hull is moved to get out of it, metres.
+pub const SETTLE_REACH: f32 = 3.0;
+/// An item was made inside a hull when the point this far above its origin is in it, metres.
+const BASE_LIFT: f32 = 0.2;
 /// A body that has stayed within [`WEDGED_ROOM`] of one spot for this long without finding a
 /// support (wedged between steep faces) rests where it is, seconds.
 const WEDGED_SECONDS: f32 = 1.0;
@@ -311,7 +319,7 @@ pub enum Motion {
     Loose,
     /// It is moving.
     Moving,
-    /// It was made inside the box of a moving collider and stays while that is there.
+    /// It was made into a moving collider and stays while that is there.
     Held(ColliderId),
     /// It lies on something; `on_moving`: on a door, a mover or a prop, which may leave it.
     Resting {
@@ -333,6 +341,8 @@ pub struct FreeBody {
     touched_floor: bool,
     /// The collider that is the body's own (a prop's), which its sweeps pass through.
     own: Option<ColliderId>,
+    /// An item's body: made into a hull, it gets out and lies on it ([`Self::settling`]).
+    settles: bool,
     /// The spot it has stayed near ([`WEDGED_ROOM`]) and for how long.
     near: Vec3,
     wedged: f32,
@@ -353,6 +363,7 @@ impl FreeBody {
             auto_fall: false,
             touched_floor: false,
             own: None,
+            settles: false,
             near: at,
             wedged: 0.0,
         }
@@ -362,6 +373,14 @@ impl FreeBody {
     #[must_use]
     pub fn with_own_collider(mut self, own: ColliderId) -> Self {
         self.own = Some(own);
+        self
+    }
+
+    /// The body of an item: made inside a prop's hull it does not wait there for the prop to go,
+    /// it gets out and lies on it (T09-249).
+    #[must_use]
+    pub fn settling(mut self) -> Self {
+        self.settles = true;
         self
     }
 
@@ -487,10 +506,28 @@ impl FreeBody {
                 self.motion = Motion::Moving;
             }
             Motion::Loose => {
-                if let Some(&by) = inside(physics, &shape, origin + middle, &self.filter()).first()
-                {
-                    self.motion = Motion::Held(by);
-                    return origin;
+                let found = inside(physics, &shape, origin + middle, &self.filter());
+                if let Some(&by) = found.first() {
+                    // (A mover's part is only a box round its model: nothing to lie on.)
+                    if !self.settles || found.iter().any(|&c| mover_part_of_collider(c).is_some()) {
+                        self.motion = Motion::Held(by);
+                        return origin;
+                    }
+                    let base = origin + Vec3::Y * BASE_LIFT;
+                    let point = Shape::Sphere { radius: SKIN };
+                    if inside(physics, &point, base, &self.filter()).is_empty() {
+                        // Only the pickup ball, much wider than the model, reaches in.
+                        let under = Ray::new(base, Vec3::NEG_Y)
+                            .and_then(|ray| physics.raycast(&ray, FALL_GIVE_UP, &self.filter()));
+                        self.motion = Motion::Held(by);
+                        return under.map_or(origin, |hit| hit.point);
+                    }
+                    let Some(out) = way_out(physics, &shape, origin + middle, &self.filter())
+                    else {
+                        self.motion = Motion::Held(by);
+                        return origin;
+                    };
+                    origin = out - middle;
                 }
                 let below = physics.shapecast(
                     &shape,
@@ -705,6 +742,34 @@ fn inside<S: SpatialQuery + ?Sized>(
         return Vec::new();
     }
     found.into_iter().filter_map(|o| o.collider).collect()
+}
+
+/// The nearest place up or aside of `centre`, within [`SETTLE_REACH`] and with no static wall on
+/// the way, where a hull of `shape` is inside no moving collider; up wins over aside.
+fn way_out<S: SpatialQuery + ?Sized>(
+    physics: &S,
+    shape: &Shape,
+    centre: Vec3,
+    filter: &QueryFilter,
+) -> Option<Vec3> {
+    let statics = QueryFilter {
+        dynamics: false,
+        ..*filter
+    };
+    let mut away = 0.0;
+    while away < SETTLE_REACH {
+        away += PUSH_OUT;
+        for way in [Vec3::Y, Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z] {
+            let to = centre + way * away;
+            if inside(physics, shape, to, filter).is_empty()
+                && Ray::new(centre, way)
+                    .is_some_and(|ray| physics.raycast(&ray, away, &statics).is_none())
+            {
+                return Some(to);
+            }
+        }
+    }
+    None
 }
 
 /// The shape a body's hull is swept as.
