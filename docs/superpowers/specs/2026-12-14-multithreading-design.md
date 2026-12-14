@@ -1,6 +1,6 @@
 # Multithreading: per-frame workers, then a render thread
 
-Status: design, waiting for the owner's approval. Date: 2026-12-14.
+Status: approved by the owner. Date: 2026-12-14.
 
 ## Intent
 
