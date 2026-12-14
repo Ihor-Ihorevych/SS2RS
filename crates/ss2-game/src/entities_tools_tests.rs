@@ -477,3 +477,17 @@ fn armour_of_its_own_takes_nothing_until_the_clip_swings_it_away() {
         "the open door"
     );
 }
+
+/// The moving-animation chooser is told the held tools by name, in the order they were taken:
+/// the neanderthal's own walks ask for them.
+#[test]
+fn the_chooser_is_told_the_held_tools() {
+    let (mut world, id, _) = world();
+    neanderthal(&mut world, id);
+    let wanted = super::super::moving_selector(
+        world.puppet(id).unwrap(),
+        crate::moving_anim::direction::FORWARD,
+        crate::moving_anim::speed::SLOW,
+    );
+    assert_eq!(wanted.tools, ["NeanderthalShield", "NeanderthalClub"]);
+}
