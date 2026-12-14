@@ -310,6 +310,8 @@ impl HudView {
 /// puppet's `Press {plcmdUse} to enter`, the use command being bound to E here). **Stand-in**:
 /// English only, and not the ride that needs fixing first.
 pub(crate) const RIDE_PROMPT: &str = "Press E to enter";
+/// The prompt over a locked door (`ETRSObjectActionMessage.TheDoorIsLocked`, English only).
+pub(crate) const DOOR_LOCKED_PROMPT: &str = "The door is locked";
 
 /// The use key's prompt under the middle of the 640 x 480 HUD canvas. **Placeholder look and
 /// place**: the original's object action element has its own font and position.

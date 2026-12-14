@@ -3160,6 +3160,9 @@ impl GameplayWorld {
             if none("2") && none("3") {
                 continue;
             }
+            if let Some(body) = self.door_bodies.get_mut(&id) {
+                body.detector = true;
+            }
             let mut area = TriggerArea::new(position, DOOR_DETECTION_RADIUS);
             area.target = Some(id);
             area.players_only = players_only;
