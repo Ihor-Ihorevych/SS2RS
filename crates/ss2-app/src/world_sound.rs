@@ -302,7 +302,8 @@ impl FightAudio {
                 | CombatFx::PropSplash { .. }
                 | CombatFx::Broke(_)
                 // T09-215: a flung tool makes no sound of its own (stand-in, as the debris).
-                | CombatFx::ToolFlew(_) => {}
+                | CombatFx::ToolFlew(_)
+                | CombatFx::Trail(_) => {}
             }
         }
     }

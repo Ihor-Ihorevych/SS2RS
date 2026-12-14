@@ -214,6 +214,8 @@ struct Playing {
     particles_clock: f64,
     /// The pieces of the models that broke (T09-160), and when they were last moved.
     debris: crate::debris_view::DebrisView,
+    /// The tracers of the player's shots (T09-014).
+    tracers: crate::tracers::Tracers,
     debris_clock: f64,
     /// Sam's own body, drawn while the view is behind him (T09-222).
     player_body: puppet_render::PlayerBody,
@@ -368,6 +370,7 @@ fn drop_what_was_restored(playing: &mut Playing) {
         playing.script_draw = Default::default();
         playing.sniper_zoom = None;
         playing.debris = Default::default();
+        playing.tracers = Default::default();
     }
 }
 
@@ -910,6 +913,7 @@ impl App {
             muzzle: Muzzle::default(),
             particles_clock: 0.0,
             debris: Default::default(),
+            tracers: Default::default(),
             debris_clock: 0.0,
             player_body: puppet_render::PlayerBody::default(),
         })));
@@ -2474,6 +2478,7 @@ impl App {
                     let live: Vec<_> = playing.session.projectiles().views().collect();
                     self.sound.fight(&mut playing.sounds, vfs, &events, &live);
                     playing.debris.take(&events, vfs);
+                    playing.tracers.take(&events, playing.animation_time as f32);
                 }
                 if let Some(particles) = playing.particles.as_mut() {
                     profiling::profile_scope!("particles");
@@ -2515,6 +2520,12 @@ impl App {
                             &playing.puppet_cache,
                             playing.animation_time as f32,
                         ));
+                    }
+                    // T09-014: the tracers, in the same blended pass.
+                    if let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.levels.vfs())
+                    {
+                        let time = playing.animation_time as f32;
+                        glow.extend(playing.tracers.runs(renderer, vfs, time));
                     }
                     particles.set_bodies(glow);
                     if let Some(renderer) = self.renderer.as_mut() {
