@@ -272,6 +272,9 @@ struct GpuSkinnedMesh {
 
 struct GpuSkinnedDraw {
     mesh: u32,
+    /// What it was built from, the pose left out: a later [`WorldGpu::set_skinned`] that holds a draw of the same
+    /// look keeps these objects ([`held_for`]).
+    look: SkinnedDraw,
     material: wgpu::BindGroup,
     /// Its material's animation, when its look has one.
     animated: Option<AnimatedMaterial>,
@@ -510,6 +513,9 @@ pub(crate) struct WorldGpu {
     lights: Option<lighting::LevelLights>,
     /// Bumped by every [`WorldGpu::set_lights`], so skinned draws relight.
     lights_generation: u64,
+    /// How many skinned draws [`WorldGpu::set_skinned`] has made GPU objects for.
+    #[cfg(test)]
+    pub(crate) skinned_built: u64,
     /// The static instances' coefficients and average light of the last [`WorldGpu::set_world`], by placement and model
     /// box: a level redrawn with a moved attachment does not relight the rest.
     sh_cache: HashMap<([u32; 16], [u32; 6]), [f32; INSTANCE_FLOATS - 16]>,
@@ -975,6 +981,8 @@ impl WorldGpu {
             viewmodel_particles: ParticlesGpu::new(device, format),
             lights: None,
             lights_generation: 0,
+            #[cfg(test)]
+            skinned_built: 0,
             sh_cache: HashMap::new(),
             animation_time: 0.0,
             last_camera: None,
@@ -1652,15 +1660,7 @@ impl WorldGpu {
         let texture = d.texture.map(|t| self.texture(t)).transpose()?;
         let lightmap = d.lightmap.map(|t| self.texture(t)).transpose()?;
         let cutoff = d.alpha_cutoff.unwrap_or(0.0);
-        if !d.tint.iter().all(|c| c.is_finite())
-            || !cutoff.is_finite()
-            || !d.transform.is_finite()
-            || !(d.bounds.min.is_finite() && d.bounds.max.is_finite())
-        {
-            return Err(RenderError::World(
-                "a non-finite tint, cutoff, transform or bounds".into(),
-            ));
-        }
+        finite_draw(d)?;
         let skin = Self::skin_bytes(&self.skinned_meshes[mesh as usize], &d.palette)?;
         let mut palette_data = vec![0f32; MAX_BONES * 16];
         palette_data[..skin.len()].copy_from_slice(&skin);
@@ -1731,6 +1731,10 @@ impl WorldGpu {
         Ok(GpuSkinnedDraw {
             refraction,
             mesh,
+            look: SkinnedDraw {
+                palette: Vec::new(),
+                ..d.clone()
+            },
             material,
             animated,
             blend: replaced.unwrap_or_else(|| shade.and_then(|(_, b)| b)),
@@ -1749,20 +1753,90 @@ impl WorldGpu {
 
     /// Replace the skinned draws; draw `i` of `draws` becomes skinned instance `i`. Nothing changes if it returns an
     /// error.
+    ///
+    /// The app gives the whole list again whenever one model in it comes or goes, so a draw that is already held
+    /// ([`held_for`]) keeps its buffers and bind groups and only takes the new pose and place: making them all again
+    /// cost more than a frame on a level with a few hundred animated placements (T09-279).
     pub(crate) fn set_skinned(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         draws: Vec<SkinnedDraw>,
     ) -> Result<(), RenderError> {
-        let mut planned = Vec::with_capacity(draws.len());
-        for (i, d) in draws.iter().enumerate() {
-            planned.push(
-                self.build_skinned_draw(device, d)
-                    .map_err(|e| RenderError::World(format!("skinned draw {i}: {e}")))?,
-            );
+        /// What becomes of one draw of the new list.
+        enum Planned {
+            /// The held draw at this index, with the skin matrices, place and box of the new one.
+            Held(usize, Vec<f32>, Mat4, Aabb),
+            New(Box<GpuSkinnedDraw>),
         }
-        share_lit_boxes(&mut planned);
-        self.skinned = planned;
+        let held: Vec<(&SkinnedDraw, Mat4)> = self
+            .skinned
+            .iter()
+            .map(|d| (&d.look, d.transform))
+            .collect();
+        let kept = held_for(&held, &draws);
+        // Everything that can fail comes before anything changes.
+        let mut planned = Vec::with_capacity(draws.len());
+        for (i, (d, kept)) in draws.iter().zip(kept).enumerate() {
+            let in_draw = |e| RenderError::World(format!("skinned draw {i}: {e}"));
+            planned.push(match kept {
+                Some(j) => {
+                    finite_draw(d).map_err(in_draw)?;
+                    let mesh = self.skinned_mesh_index(d.mesh).map_err(in_draw)?;
+                    let skin = Self::skin_bytes(&self.skinned_meshes[mesh as usize], &d.palette)
+                        .map_err(in_draw)?;
+                    Planned::Held(j, skin, d.transform, d.bounds)
+                }
+                None => Planned::New(Box::new(
+                    self.build_skinned_draw(device, d).map_err(in_draw)?,
+                )),
+            });
+        }
+        let mut old: Vec<Option<GpuSkinnedDraw>> = std::mem::take(&mut self.skinned)
+            .into_iter()
+            .map(Some)
+            .collect();
+        let mut new = Vec::with_capacity(planned.len());
+        // The box each held draw was lit for.
+        let mut lit_for_box = Vec::with_capacity(planned.len());
+        for plan in planned {
+            match plan {
+                Planned::Held(j, skin, transform, bounds) => {
+                    let Some(mut g) = old[j].take() else {
+                        unreachable!("held_for gives each held draw once");
+                    };
+                    queue.write_buffer(&g.palette, 0, bytemuck::cast_slice(&skin));
+                    if g.transform != transform {
+                        g.transform = transform;
+                        queue.write_buffer(
+                            &g.instance,
+                            0,
+                            bytemuck::cast_slice(&transform.to_cols_array()),
+                        );
+                    }
+                    g.bounds = bounds;
+                    lit_for_box.push(Some(g.lit_box));
+                    g.lit_box = self.skinned_meshes[g.mesh as usize].bounds;
+                    new.push(g);
+                }
+                Planned::New(g) => {
+                    #[cfg(test)]
+                    {
+                        self.skinned_built += 1;
+                    }
+                    lit_for_box.push(None);
+                    new.push(*g);
+                }
+            }
+        }
+        share_lit_boxes(&mut new);
+        for (g, before) in new.iter_mut().zip(lit_for_box) {
+            // The parts it is lit together with have changed: light it again.
+            if before.is_some_and(|b| b != g.lit_box) {
+                g.lit_for = None;
+            }
+        }
+        self.skinned = new;
         Ok(())
     }
 
@@ -2552,6 +2626,77 @@ impl WorldGpu {
 /// never `Outside` for something a pixel could show).
 fn skinned_draw_visible(frustum: &Frustum, bounds: Aabb, transform: Mat4) -> bool {
     frustum.test_aabb(bounds.transformed(transform)) != Visibility::Outside
+}
+
+/// An error unless every number of `d` but its palette can be drawn with.
+fn finite_draw(d: &SkinnedDraw) -> Result<(), RenderError> {
+    if d.tint.iter().all(|c| c.is_finite())
+        && d.alpha_cutoff.unwrap_or(0.0).is_finite()
+        && d.transform.is_finite()
+        && d.bounds.min.is_finite()
+        && d.bounds.max.is_finite()
+    {
+        Ok(())
+    } else {
+        Err(RenderError::World(
+            "a non-finite tint, cutoff, transform or bounds".into(),
+        ))
+    }
+}
+
+/// Whether `a` and `b` are made into the same GPU objects: all but where the draw stands, its box and its pose.
+fn same_look(a: &SkinnedDraw, b: &SkinnedDraw) -> bool {
+    // Every field is named, so that a new one is decided on here.
+    let SkinnedDraw {
+        mesh,
+        texture,
+        tint,
+        alpha_cutoff,
+        transform: _,
+        palette: _,
+        bounds: _,
+        lightmap,
+        shade,
+        passes,
+        refraction,
+    } = a;
+    *mesh == b.mesh
+        && *texture == b.texture
+        && *tint == b.tint
+        && *alpha_cutoff == b.alpha_cutoff
+        && *lightmap == b.lightmap
+        && *shade == b.shade
+        && *passes == b.passes
+        && *refraction == b.refraction
+}
+
+/// For each of `next`, the index of the draw of `held` (its look, and where it stands) whose objects it takes; each
+/// is given once. A draw of the same look in the same place is preferred, so that it need not be lit again.
+fn held_for(held: &[(&SkinnedDraw, Mat4)], next: &[SkinnedDraw]) -> Vec<Option<usize>> {
+    let mut here: HashMap<(SkinnedMeshHandle, [u32; 16]), Vec<usize>> = HashMap::new();
+    let mut anywhere: HashMap<SkinnedMeshHandle, Vec<usize>> = HashMap::new();
+    for (j, (look, at)) in held.iter().enumerate() {
+        here.entry((look.mesh, matrix_key(at))).or_default().push(j);
+        anywhere.entry(look.mesh).or_default().push(j);
+    }
+    let mut taken = vec![false; held.len()];
+    let mut take = |among: Option<&Vec<usize>>, d: &SkinnedDraw| {
+        let j = *among?
+            .iter()
+            .find(|&&j| !taken[j] && same_look(held[j].0, d))?;
+        taken[j] = true;
+        Some(j)
+    };
+    let mut kept: Vec<Option<usize>> = next
+        .iter()
+        .map(|d| take(here.get(&(d.mesh, matrix_key(&d.transform))), d))
+        .collect();
+    for (d, kept) in next.iter().zip(&mut kept) {
+        if kept.is_none() {
+            *kept = take(anywhere.get(&d.mesh), d);
+        }
+    }
+    kept
 }
 
 /// Light every skinned draw for the box around all draws given with the same transform: the parts of one model,

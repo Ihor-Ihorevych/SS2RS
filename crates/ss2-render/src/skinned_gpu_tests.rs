@@ -5,7 +5,7 @@
 use std::f32::consts::FRAC_PI_2;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
-use ss2_render_api::scene_data::{MeshData, MeshVertex, TextureData};
+use ss2_render_api::scene_data::{MeshData, MeshVertex, SceneLight, SceneLightKind, TextureData};
 use ss2_render_api::skinning::{
     BoneTransform, SkeletonBone, SkeletonData, SkinnedMeshData, SkinnedVertex,
 };
@@ -445,4 +445,92 @@ fn a_skinned_shade_texture_is_read_on_the_mesh_s_second_coordinates() {
         ..draw(plain, rest)
     };
     assert!(r.set_skinned(vec![flagged]).is_err());
+}
+
+/// T09-279: the whole list is given again when one draw of it comes or goes (a puppet dies, a body is gone). The
+/// draws already held keep their objects, and are drawn as fresh ones would be.
+#[test]
+fn a_draw_held_from_the_last_set_is_not_built_again() {
+    let _gpu = gpu_test_guard();
+    let (Some(mut r), Some(mut fresh)) = (offscreen(), offscreen()) else {
+        return;
+    };
+    // A sun from the camera's side, so that the draws are lit for where they stand.
+    let sun = || SceneLight {
+        colour: 0x80_8080,
+        ambient: 0x20_2020,
+        dark: false,
+        intensity: 1.0,
+        rotation: Quat::from_rotation_y(0.7),
+        position: Vec3::ZERO,
+        kind: SceneLightKind::Directional {
+            min: Vec3::splat(-100.0),
+            max: Vec3::splat(100.0),
+            shadow: None,
+        },
+    };
+    let s = skeleton();
+    let rest = s.model_transforms(&s.rest_pose()).unwrap();
+    let mut pose = s.rest_pose();
+    pose[1].rotation = Quat::from_rotation_z(FRAC_PI_2);
+    let bent = s.model_transforms(&pose).unwrap();
+    let placed = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, DEPTH));
+    let bar_at = |mesh, x: f32, tint: [f32; 4], palette: &[Mat4]| SkinnedDraw {
+        transform: placed(x),
+        tint,
+        ..draw(mesh, palette.to_vec())
+    };
+    let white = [1.0, 1.0, 1.0, 1.0];
+
+    r.set_lights(Some(vec![sun()])).unwrap();
+    let mesh = r.create_skinned_mesh(&skinned_bar(&s)).unwrap();
+    r.set_skinned(vec![
+        bar_at(mesh, -0.7, white, &rest),
+        bar_at(mesh, 0.0, RED, &rest),
+    ])
+    .unwrap();
+    assert_eq!(r.skinned_built(), 2);
+    r.render_world_to_image(&Camera::default(), None, SKY)
+        .unwrap();
+
+    // The first goes, the second moves and bends, a third of another look comes.
+    let green = [0.0, 1.0, 0.0, 1.0];
+    let next = |mesh| {
+        vec![
+            bar_at(mesh, -0.5, RED, &bent),
+            bar_at(mesh, 0.7, green, &rest),
+        ]
+    };
+    r.set_skinned(next(mesh)).unwrap();
+    assert_eq!(r.skinned_built(), 3, "only the new one is built");
+    assert_eq!(r.skinned_count(), 2);
+    let kept = r
+        .render_world_to_image(&Camera::default(), None, SKY)
+        .unwrap();
+
+    fresh.set_lights(Some(vec![sun()])).unwrap();
+    let mesh = fresh.create_skinned_mesh(&skinned_bar(&s)).unwrap();
+    fresh.set_skinned(next(mesh)).unwrap();
+    let new = fresh
+        .render_world_to_image(&Camera::default(), None, SKY)
+        .unwrap();
+    assert!(kept.pixels == new.pixels, "drawn as fresh draws are");
+    assert!(
+        !close(at(&kept, point(-0.5, -0.6)), SKY_PX),
+        "the moved bar"
+    );
+    assert!(!close(at(&kept, point(0.7, 0.6)), SKY_PX), "the new bar");
+
+    // A refused list changes nothing.
+    let mut nan = rest.clone();
+    nan[1] = Mat4::from_cols_array(&[f32::NAN; 16]);
+    let (before, mesh) = (kept, r.create_skinned_mesh(&skinned_bar(&s)).unwrap());
+    assert!(
+        r.set_skinned(vec![draw(mesh, rest), draw(mesh, nan)])
+            .is_err()
+    );
+    let after = r
+        .render_world_to_image(&Camera::default(), None, SKY)
+        .unwrap();
+    assert!(before.pixels == after.pixels && r.skinned_count() == 2);
 }

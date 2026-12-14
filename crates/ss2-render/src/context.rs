@@ -1362,7 +1362,7 @@ impl Renderer {
     /// changes if it returns an error (a stale or unknown handle, a palette whose length is not the mesh's bone
     /// count, a non-finite value).
     pub fn set_skinned(&mut self, draws: Vec<SkinnedDraw>) -> Result<(), RenderError> {
-        self.world.set_skinned(&self.device, draws)
+        self.world.set_skinned(&self.device, &self.queue, draws)
     }
 
     /// Pose skinned instance `instance` from the next frame on: one bone-to-model matrix per bone of its mesh
@@ -1384,6 +1384,12 @@ impl Renderer {
     ) -> Result<(), RenderError> {
         self.world
             .set_skinned_transform(&self.queue, instance, transform)
+    }
+
+    /// How many skinned draws GPU objects have been made for, for the tests.
+    #[cfg(test)]
+    pub(crate) fn skinned_built(&self) -> u64 {
+        self.world.skinned_built
     }
 
     /// The number of skinned instances ([`Renderer::set_skinned`]).
