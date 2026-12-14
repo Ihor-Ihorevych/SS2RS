@@ -27,9 +27,12 @@ an environment variable.
 
 | Scope | Where | What it covers |
 |---|---|---|
-| frame | `profiling::frame()` at the start of `redraw` | the boundary between two frames (puffin groups scopes by it) |
-| `redraw` | `crates/ss2-app/src/app.rs` | the whole redraw handler |
-| `render` | same | `Renderer::render` (building and submitting the frame) |
+| frame | `profiling::frame()` at the start of `App::frame` | the boundary between two frames (puffin groups scopes by it) |
+| `logic` | `crates/ss2-app/src/app.rs` | `App::advance`: the game's tick and what reads its results straight after it |
+| `redraw` | same | the whole redraw handler |
+| `pose` | same, inside `redraw` | `puppet_render::pose` |
+| `particles` | same, inside `redraw` | stepping the particles, building their vertices and sending them to the GPU |
+| `render` | same, inside `redraw` | `Renderer::render` (waiting for the window's next picture, encode, submit, present) |
 
 To time more code, add `profiling::profile_scope!("name");` (a string literal) at the top of a block in `ss2-app`.
 The scope ends with the block. Without the `profile` feature the macro expands to nothing.
@@ -37,6 +40,71 @@ The scope ends with the block. Without the `profile` feature the macro expands t
 The `tracing` spans of the engine (for example the `job` span of the worker pool, `ss2_core::jobs`) are **not**
 forwarded to puffin: they are written to the log (at `trace` level) and a puffin scope has to be added by hand. A
 bridge from `tracing` to the profiler is not part of this task.
+
+## Stage times in the log, without a viewer
+
+`SS2_FRAME_STATS=1` needs no build feature. Every five seconds of play the log gets one line with the mean, the 99th
+percentile and the worst of each stage, in milliseconds:
+
+```
+$env:SS2_FRAME_STATS = "1"          # PowerShell
+cargo run --release -p ss2-app
+```
+
+```
+frame stats: 488 frames in 5.0 s of frame time; ms mean/p99/worst: logic 0.93/1.64/2.38, particles 0.03/0.05/0.12, ...
+```
+
+The line goes to the terminal and to `ss2-app.log` (on Windows `%LOCALAPPDATA%\SS2RS\logs`). Only frames of a running
+level are counted: not the menus, the pause screen, loading or the frame that enters a level.
+
+| Stage | What it covers |
+|---|---|
+| `logic` | the `logic` scope |
+| `particles` | the `particles` scope (muzzle flashes and smoke are in `upload`) |
+| `pose` | the `pose` scope: puppets only, not the other animated things |
+| `upload` | the rest of `redraw`: rebuilds, the other poses, the HUD, the uploads |
+| `render` | the `render` scope, so the wait for the window's next picture counts too |
+| `frame` | the whole of the app's frame |
+
+The times are the main thread's. Turn vsync off (Options, or `--set vsync=off`), or waiting for the display counts.
+
+## Measured 2026-12-14 (T03-042)
+
+A release build on the owner's PC (12 logical processors), 1920x1080 borderless, MSAA 2x, high shadows, vsync off.
+The player stands at the level's start and does not move or shoot. Each row is three five-second windows after a
+first one that was left out as warm-up: the mean over the three, then the highest 99th percentile and the worst.
+
+| Stage (ms) | `1_1_jungle` mean | p99 | worst | `6_5_bossarena` mean | p99 | worst |
+|---|---|---|---|---|---|---|
+| logic | 0.92 | 1.64 | 2.38 | 2.21 | 3.41 | 54.64 |
+| particles | 0.03 | 0.05 | 0.12 | 0.03 | 0.09 | 0.19 |
+| pose | 0.12 | 0.24 | 1.72 | 0.05 | 0.14 | 0.23 |
+| upload | 5.23 | 6.83 | 18.42 | 6.56 | 8.17 | 23.89 |
+| render | 4.01 | 5.44 | 6.93 | 3.36 | 4.64 | 5.97 |
+| frame | 10.32 | 12.54 | 26.35 | 12.21 | 14.14 | 78.53 |
+| frames per second | 97 | | | 82 | | |
+
+The gates of the multithreading design
+([`2026-12-14-multithreading-design.md`](superpowers/specs/2026-12-14-multithreading-design.md)):
+
+| Gate | `1_1_jungle` | `6_5_bossarena` | Verdict on these captures |
+|---|---|---|---|
+| puppet posing at least 0.5 ms | 0.12 ms | 0.05 ms | **fails** (T03-043) |
+| particles at least 0.5 ms | 0.03 ms | 0.03 ms | **fails** (T03-044) |
+| render at least 20% of the frame | 39% | 27% | **passes** (T03-045) |
+
+What these captures do not show:
+
+- **No fights.** Up to eleven puppets in the jungle and one in the arena, and next to no particles. A play log of a
+  fight can overturn the two failed gates.
+- **How much of `render` is waiting for the GPU.** The stage holds the wait for the window's next picture, and no
+  capture at a smaller size was taken to separate it from the CPU's work.
+- **What `upload` is made of.** It is the largest stage, half of the frame, and no task of the plan is aimed at it
+  (T03-046).
+- **What a render thread would gain.** In the design the uploads need the renderer, so only `logic` can run beside
+  `render`: by these means a frame would be at most 0.9 ms (jungle, 9%) and 2.2 ms (arena, 18%) shorter. That is
+  arithmetic on the table, not a measurement.
 
 ## Settings
 
