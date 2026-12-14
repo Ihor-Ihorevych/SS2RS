@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ss2_audio::GameAudio;
 use ss2_core::input::NavInput;
@@ -52,6 +52,7 @@ use ss2_world::scene::LevelScene;
 
 use crate::cutscene_view::CutsceneView;
 use crate::door_render::{self, DoorDraws, DoorModelCache};
+use crate::frame_stats::{self, FrameStats, Stage};
 use crate::game_sound::{AppAudio, LevelAudio};
 use crate::hud_view::{self, HudView};
 use crate::input::{WizardKeys, nav_for_button, nav_for_key};
@@ -469,6 +470,8 @@ struct App {
     /// `--combo-weapons`: the session's combo weapons option (T09-037), as well as the settings' own
     /// `combo_weapons` ([`combo_option`]). Off by default.
     combo_weapons: bool,
+    /// The stage times of the frames of play, with `SS2_FRAME_STATS=1` ([`FrameStats`]).
+    stats: Option<FrameStats>,
 }
 
 /// The debug marks of shots (T09-039), drawn only when `switched_on` (T04-060): a yellow cross on every live
@@ -559,6 +562,7 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     app.start_chapter = options.start_chapter;
     app.debug_shots = options.debug_shots;
     app.combo_weapons = options.combo_weapons;
+    app.stats = FrameStats::from_env();
     app.wizard = options.wizard;
     app.choose_folder = options.data_store.map(|store| -> SceneMaker {
         Box::new(move || WizardScene::for_system(crate::wizard_scene::from_menu(), store.clone()))
@@ -637,6 +641,7 @@ impl App {
             pending_carry: None,
             debug_shots: false,
             combo_weapons: false,
+            stats: None,
         }
     }
 
@@ -650,6 +655,24 @@ impl App {
             DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
                 .expect("the default config and a ceiling of 1.0 are always valid")
         });
+    }
+
+    /// Keep this frame's stage times if it was one of play from start to end, and log the report when one is due.
+    fn end_stats_frame(&mut self, was_playing: bool, redraw: Duration, frame: Duration) {
+        let counted = was_playing && self.is_playing();
+        let Some(stats) = self.stats.as_mut() else {
+            return;
+        };
+        if !counted {
+            stats.discard_frame();
+            return;
+        }
+        stats.record_redraw(redraw);
+        stats.record(Stage::Frame, frame);
+        stats.end_frame();
+        if let Some(report) = stats.report_if_due() {
+            tracing::info!("frame stats: {report}");
+        }
     }
 
     fn control(&self) -> AppControl {
@@ -1680,7 +1703,6 @@ impl App {
     }
 
     fn redraw(&mut self) {
-        profiling::frame();
         profiling::profile_scope!("redraw");
         let mut world = None;
         // The fog where the camera is (RFC 0013 amendment 4); none outside a level.
@@ -2048,18 +2070,23 @@ impl App {
                 {
                     tracing::warn!(error = %e, "attachments not posed");
                 }
-                if let Some(renderer) = self.renderer.as_mut()
-                    && let Err(e) = puppet_render::pose(
-                        renderer,
-                        &mut playing.puppet_draws,
-                        &playing.puppet_cache,
-                        playing.session.gameplay(),
-                        &mut playing.script_draw.anims,
-                        playing.animation_time as f32,
-                    )
+                let posing = Instant::now();
                 {
-                    tracing::warn!(error = %e, "puppet models not posed");
+                    profiling::profile_scope!("pose");
+                    if let Some(renderer) = self.renderer.as_mut()
+                        && let Err(e) = puppet_render::pose(
+                            renderer,
+                            &mut playing.puppet_draws,
+                            &playing.puppet_cache,
+                            playing.session.gameplay(),
+                            &mut playing.script_draw.anims,
+                            playing.animation_time as f32,
+                        )
+                    {
+                        tracing::warn!(error = %e, "puppet models not posed");
+                    }
                 }
+                frame_stats::lap(&mut self.stats, Stage::Pose, posing);
                 // T06-030: the sound events of the animations just posed.
                 if let Some(vfs) = self.levels.vfs() {
                     let now = puppet_render::playing(
@@ -2346,6 +2373,8 @@ impl App {
                     playing.debris.take(&events, vfs);
                 }
                 if let Some(particles) = playing.particles.as_mut() {
+                    profiling::profile_scope!("particles");
+                    let stepping = Instant::now();
                     let dt = (playing.animation_time - playing.particles_clock) as f32;
                     playing.particles_clock = playing.animation_time;
                     // T04-054: explosions, trails, impacts, death bursts and flames.
@@ -2379,6 +2408,7 @@ impl App {
                     if let Some(renderer) = self.renderer.as_mut() {
                         particles.draw(renderer, self.levels.vfs(), &camera);
                     }
+                    frame_stats::lap(&mut self.stats, Stage::Particles, stepping);
                 }
                 fog = playing.session.scene().fog_at(camera.position);
                 blooms = playing.session.scene().blooms_at(camera.position);
@@ -2417,6 +2447,7 @@ impl App {
         } else {
             self.hud.build(None, None, window_px, &HudState::default());
         }
+        let rendering = Instant::now();
         let rendered =
             {
                 profiling::profile_scope!("render");
@@ -2427,6 +2458,7 @@ impl App {
                     None => renderer.render(&self.draw_list, clear),
                 })
             };
+        frame_stats::lap(&mut self.stats, Stage::Render, rendering);
         if let Some(Err(e)) = rendered {
             self.failure = Some(format!("rendering failed: {e}"));
             self.exit = true;
@@ -2541,6 +2573,10 @@ impl AppHandler for App {
     }
 
     fn frame(&mut self, frame: &FrameInfo) -> AppControl {
+        profiling::frame();
+        let started = Instant::now();
+        // The frame that enters a level (spawning, the first upload) is not one of play.
+        let was_playing = self.is_playing();
         self.poll_wizard();
         if self.wizard.is_none()
             && let Some(id) = self.start_level.take()
@@ -2572,8 +2608,15 @@ impl AppHandler for App {
             self.dispatch(UiInput::Nav(nav));
         }
         self.sound.sync(&self.state.settings, self.is_playing());
-        self.advance(dt);
+        let ticking = Instant::now();
+        {
+            profiling::profile_scope!("logic");
+            self.advance(dt);
+        }
+        frame_stats::lap(&mut self.stats, Stage::Logic, ticking);
+        let drawing = Instant::now();
         self.redraw();
+        self.end_stats_frame(was_playing, drawing.elapsed(), started.elapsed());
         if let Some(left) = self.frames_left.as_mut() {
             *left = left.saturating_sub(1);
             if *left == 0 {

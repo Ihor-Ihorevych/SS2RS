@@ -20,6 +20,7 @@ mod diagnostics;
 mod door_render;
 mod door_sound;
 mod enemy_sound;
+mod frame_stats;
 mod game_sound;
 mod hud_assets;
 #[cfg(test)]
