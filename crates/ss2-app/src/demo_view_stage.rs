@@ -80,14 +80,13 @@ impl Stage {
             &mut DoorModelCache::new(),
             &world.base_skinned,
         );
-        let (item_batches, _items, _report) = item_render::rebuild(
-            renderer,
-            vfs,
-            loaded.session.gameplay(),
-            &mut ItemModelCache::new(),
-        );
+        let mut item_cache = ItemModelCache::new();
+        let (item_batches, items, _report) =
+            item_render::rebuild(renderer, vfs, loaded.session.gameplay(), &mut item_cache);
         let mut extra = door_batches;
         extra.extend(item_batches);
+        // T09-273: the turning items, as they stand when made.
+        extra.extend(item_cache.turning(&items, 0.0));
         let mut cache = PuppetModelCache::new();
         let mut slots = Vec::with_capacity(loaded.model.ghosts.len());
         let mut with_model = 0;

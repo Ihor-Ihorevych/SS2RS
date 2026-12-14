@@ -241,14 +241,10 @@ impl GameplayWorld {
             .count()
     }
 
-    /// Read the pickup hull of every item model the level's items and spawner templates name
-    /// (the default mechanism's, [`Hull::from_model`]) and give it to the items; copies made
-    /// later get it from the same cache. A model that cannot be read leaves its items the
-    /// standard ball ([`crate::items::STANDARD_ITEM_HULL`]). Returns how many models gave a hull.
-    /// Part of [`Self::resolve_enemy_attacks`], the resolve pass the app runs after loading.
-    pub fn resolve_item_hulls(&mut self, vfs: &dyn Vfs) -> usize {
-        let mut wanted: std::collections::BTreeSet<String> = self
-            .items
+    /// Every item model this level can show: of the items in it and of its spawners' item templates.
+    #[must_use]
+    pub fn item_model_paths(&self) -> std::collections::BTreeSet<String> {
+        self.items
             .values()
             .filter_map(|i| i.model_path.clone())
             .chain(
@@ -256,7 +252,16 @@ impl GameplayWorld {
                     .values()
                     .filter_map(|s| template_model(&s.template)),
             )
-            .collect();
+            .collect()
+    }
+
+    /// Read the pickup hull of every item model the level's items and spawner templates name
+    /// (the default mechanism's, [`Hull::from_model`]) and give it to the items; copies made
+    /// later get it from the same cache. A model that cannot be read leaves its items the
+    /// standard ball ([`crate::items::STANDARD_ITEM_HULL`]). Returns how many models gave a hull.
+    /// Part of [`Self::resolve_enemy_attacks`], the resolve pass the app runs after loading.
+    pub fn resolve_item_hulls(&mut self, vfs: &dyn Vfs) -> usize {
+        let mut wanted = self.item_model_paths();
         wanted.retain(|path| !self.item_hulls.contains_key(path));
         let read = |path: &str| vfs.read(&VfsPath::new(path).ok()?).ok();
         for path in wanted {

@@ -1,7 +1,8 @@
 //! The level's particle effects on screen (roadmap T04-013): the gameplay side keeps the state of its effect entities
 //! (`ss2_game::entities::GameplayWorld::{particle_effects, effect_state, effect_emitting}`, the script commands `Start`,
 //! `Stop`, `Terminate`, `EnableEmitting`, `DisableEmitting` and auto start) and queues the one-shot effects it starts
-//! (`GameplayWorld::take_effect_events`: the spawners' spawn effects); this layer reads both every frame, turns them
+//! (`GameplayWorld::take_effect_events`: the spawners' spawn effects); this layer reads both every frame, with the
+//! items lying in the world (their glows, `crate::item_particles`), turns them
 //! into calls on the device-free particle system (`ss2_particles`), steps the system by the frame time and hands its
 //! quads to the renderer's particle pass. Presentation only: nothing here writes back into the game state (taking the
 //! queued events empties a queue kept for this layer alone).
@@ -28,6 +29,7 @@ use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::scene::LevelScene;
 
 use crate::combat_particles::{CombatParticles, Fight, Play};
+use crate::item_particles::ItemParticles;
 use crate::projectile_render::GlowRun;
 
 /// Effect files read so far, by lower-case path (`None`: it could not be read).
@@ -49,6 +51,8 @@ pub(crate) struct LevelParticles {
     files: EffectFiles,
     /// The effects of the fights.
     combat: CombatParticles,
+    /// The glows of the items in the world.
+    items: ItemParticles,
     /// Seeds the next one-shot effect's random numbers.
     next_seed: u64,
     /// One per texture key of the system; `None` until loaded (or when it cannot be: drawn white).
@@ -97,6 +101,8 @@ impl LevelParticles {
                 emitting: false,
             });
         }
+        // T09-273: and what the items, placed or yet to be made, glow with.
+        let items = ItemParticles::load(gameplay.item_model_paths(), &mut files, vfs);
         tracing::info!(
             entities = entities.len(),
             files = files.len(),
@@ -107,6 +113,7 @@ impl LevelParticles {
             entities,
             files,
             combat: CombatParticles::default(),
+            items,
             next_seed: 1 << 32,
             textures: Vec::new(),
             textures_for: None,
@@ -209,6 +216,7 @@ impl LevelParticles {
             self.system
                 .set_owner(e.handle, owner_of(gameplay, e.entity));
         }
+        self.items.sync(gameplay, &mut self.system);
         self.system.update(dt, camera);
     }
 
