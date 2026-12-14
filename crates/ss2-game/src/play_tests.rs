@@ -3082,7 +3082,7 @@ fn wading_steps_splash_at_the_surface_and_swimmers_float() {
     assert_eq!(splashes, steps);
 
     // Water up to the chin: the body floats off the floor, its eyes over the surface.
-    let mut deep = flooded(2.0);
+    let mut deep = flooded(1.8);
     run(&mut deep, &PlayInput::default(), 3.0);
     assert!(!deep.grounded());
     assert!(deep.feet().y > 0.5, "{}", deep.feet());

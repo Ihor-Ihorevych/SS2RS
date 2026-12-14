@@ -123,6 +123,9 @@ mod fx_glue;
 #[path = "entities_mover_parts.rs"]
 mod mover_parts;
 
+#[path = "entities_anim_hulls.rs"]
+mod anim_hulls;
+
 #[path = "entities_barriers.rs"]
 mod barriers;
 
@@ -235,7 +238,8 @@ mod spawners;
 
 #[path = "entities_patrol.rs"]
 mod patrol_glue;
-pub use appear::macro_hidden_serials;
+pub use anim_hulls::animated_hull_serials;
+pub use appear::{macro_animated_serials, macro_hidden_serials};
 pub use barriers::{BarrierCollision, BarrierSet, Body as BarrierBody, Mover as BarrierMover};
 pub use level_flow::{
     EffectState, Objective, ObjectiveState, ParticleEffectSetup, ScriptMessage, Speaker,

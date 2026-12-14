@@ -911,10 +911,10 @@ mod tests {
             AreaShape::from_primitive(1, [2.0, 1.0, 2.0], Quat::IDENTITY).unwrap();
         assert!(!area.contains(Vec3::ZERO));
         assert!(area.touches(&player(0.0)), "walked under");
-        // Half a metre of body beside its face, no more.
-        assert!(area.touches(&player(1.49)));
-        assert!(!area.touches(&player(1.51)));
-        // Above the head (2.2 m) nothing.
+        // The body's 0.45 m radius beside its face, no more.
+        assert!(area.touches(&player(1.44)));
+        assert!(!area.touches(&player(1.46)));
+        // Above the head (1.98 m) nothing.
         area.position.y = 2.8;
         assert!(!area.touches(&player(0.0)));
         // A ball and a capsule on the ground beside the player.
@@ -922,8 +922,8 @@ mod tests {
             let mut area = TriggerArea::new(Vec3::new(0.0, 1.0, 0.0), 1.0);
             (area.shape, area.radius) =
                 AreaShape::from_primitive(kind, [2.0, 2.0, 0.0], Quat::IDENTITY).unwrap();
-            assert!(area.touches(&player(1.49)), "{kind}");
-            assert!(!area.touches(&player(1.51)), "{kind}");
+            assert!(area.touches(&player(1.44)), "{kind}");
+            assert!(!area.touches(&player(1.46)), "{kind}");
         }
         // A point toucher (a puppet) is still its one point.
         let mut area = TriggerArea::new(Vec3::ZERO, 1.0);

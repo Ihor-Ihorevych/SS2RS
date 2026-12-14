@@ -6,20 +6,26 @@
 //! original's touches (items, detector areas) are contacts between that hull and the other
 //! entity's, never a test of one point of the player.
 //!
-//! The walker ([`ss2_physics::controller::WalkConfig::PROVISIONAL`]) moves the player through
-//! the level with the same radius and crouched height; standing it is 0.1 m shorter (its docs say
-//! why).
+//! **What the code does with it** (read in the original): a puppet's model is stretched by its
+//! parameter file's `pbp_fStretch` before its mechanism is made from it, and every primitive hull
+//! of that mechanism is multiplied by the stretch ([`PLAYER_STRETCH`], 0.9 for the player). The
+//! player that walks the levels is therefore 0.9 m across and 1.98 m tall, 1.35 m crouched, and
+//! looks from 0.9 of the stored view heights. The walker
+//! ([`ss2_physics::controller::WalkConfig::PROVISIONAL`]) has the same three numbers.
 //!
 //! Sim-safe: plain arithmetic.
 
 use ss2_core::math::Vec3;
 
-/// The hull's radius, metres.
-pub const PLAYER_HULL_RADIUS: f32 = 0.5;
-/// The standing hull's height above the feet, metres.
-pub const PLAYER_HULL_HEIGHT: f32 = 2.2;
-/// The crouched hull's height above the feet, metres.
-pub const PLAYER_HULL_CROUCH_HEIGHT: f32 = 1.5;
+/// The player's stretch (`pbp_fStretch` of its parameter file, data): what the mechanism's
+/// capsules and the view heights are multiplied by.
+pub const PLAYER_STRETCH: f32 = 0.9;
+/// The hull's radius, metres (0.5 in the mechanism, stretched).
+pub const PLAYER_HULL_RADIUS: f32 = 0.5 * PLAYER_STRETCH;
+/// The standing hull's height above the feet, metres (2.2 in the mechanism, stretched).
+pub const PLAYER_HULL_HEIGHT: f32 = 2.2 * PLAYER_STRETCH;
+/// The crouched hull's height above the feet, metres (1.5 in the mechanism, stretched).
+pub const PLAYER_HULL_CROUCH_HEIGHT: f32 = 1.5 * PLAYER_STRETCH;
 
 /// The player's hull this tick: an upright capsule on the feet.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -108,27 +114,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_hull_stands_on_the_feet_and_is_a_metre_across() {
+    fn the_hull_stands_on_the_feet_at_the_player_s_stretch() {
         let hull = PlayerHull::standing(Vec3::new(1.0, 2.0, 3.0));
         let (low, high) = hull.bounds();
-        assert_eq!(low, Vec3::new(0.5, 2.0, 2.5));
-        assert!((high - Vec3::new(1.5, 4.2, 3.5)).length() < 1e-6);
+        assert!((low - Vec3::new(0.55, 2.0, 2.55)).length() < 1e-6);
+        assert!((high - Vec3::new(1.45, 3.98, 3.45)).length() < 1e-6);
         let (a, b) = hull.axis();
-        assert!((a.y - 2.5).abs() < 1e-6 && (b.y - 3.7).abs() < 1e-6);
-        assert_eq!(PlayerHull::posed(Vec3::ZERO, true).height, 1.5);
+        assert!((a.y - 2.45).abs() < 1e-6 && (b.y - 3.53).abs() < 1e-6);
+        assert!((PlayerHull::posed(Vec3::ZERO, true).height - 1.35).abs() < 1e-6);
     }
 
     #[test]
     fn a_ball_is_touched_from_the_side_from_below_the_feet_and_over_the_head() {
         let hull = PlayerHull::standing(Vec3::ZERO);
         // Beside the body: the two radii.
-        assert!(hull.touches_sphere(Vec3::new(1.49, 1.0, 0.0), 1.0));
-        assert!(!hull.touches_sphere(Vec3::new(1.51, 1.0, 0.0), 1.0));
+        assert!(hull.touches_sphere(Vec3::new(1.44, 1.0, 0.0), 1.0));
+        assert!(!hull.touches_sphere(Vec3::new(1.46, 1.0, 0.0), 1.0));
         // Under the feet and over the head, by the same margin.
         assert!(hull.touches_sphere(Vec3::new(0.0, -0.99, 0.0), 1.0));
         assert!(!hull.touches_sphere(Vec3::new(0.0, -1.01, 0.0), 1.0));
-        assert!(hull.touches_sphere(Vec3::new(0.0, 3.19, 0.0), 1.0));
-        assert!(!hull.touches_sphere(Vec3::new(0.0, 3.21, 0.0), 1.0));
+        assert!(hull.touches_sphere(Vec3::new(0.0, 2.97, 0.0), 1.0));
+        assert!(!hull.touches_sphere(Vec3::new(0.0, 2.99, 0.0), 1.0));
         assert!(!hull.touches_sphere(Vec3::new(f32::NAN, 0.0, 0.0), 1.0));
     }
 }
