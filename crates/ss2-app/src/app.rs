@@ -2433,6 +2433,15 @@ impl App {
                             bones: &bones,
                         };
                         particles.fight(fight, vfs);
+                        // T09-014: the flash and smoke at a shooting enemy's barrel.
+                        let playing_now =
+                            puppet_render::playing(draws, cache, playing.session.gameplay(), time);
+                        let place = |id, at: &crate::puppet_effects::SlotAt| {
+                            let slot = at.attachment.as_deref();
+                            puppet_render::slot_matrix(draws, cache, id, slot, time)
+                                .map(|on| on * at.local)
+                        };
+                        particles.follow_puppets(playing_now, &place, camera.position, vfs);
                     }
                     particles.update(playing.session.gameplay_mut(), dt, camera.position);
                     // T09-223: the flashes of the weapons in Sam's hands while the view is behind him.

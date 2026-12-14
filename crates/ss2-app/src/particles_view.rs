@@ -31,6 +31,8 @@ use ss2_world::scene::LevelScene;
 use crate::combat_particles::{CombatParticles, Fight, Play};
 use crate::item_particles::ItemParticles;
 use crate::projectile_render::GlowRun;
+use crate::puppet_effects::{PuppetEffectsView, SlotPlace};
+use crate::puppet_render::Playing;
 
 /// Effect files read so far, by lower-case path (`None`: it could not be read).
 pub(crate) type EffectFiles = BTreeMap<String, Option<Arc<Effect>>>;
@@ -51,6 +53,8 @@ pub(crate) struct LevelParticles {
     files: EffectFiles,
     /// The effects of the fights.
     combat: CombatParticles,
+    /// What the puppets' animations play at their slots.
+    puppets: PuppetEffectsView,
     /// The glows of the items in the world.
     items: ItemParticles,
     /// Seeds the next one-shot effect's random numbers.
@@ -113,6 +117,7 @@ impl LevelParticles {
             entities,
             files,
             combat: CombatParticles::default(),
+            puppets: PuppetEffectsView::default(),
             items,
             next_seed: 1 << 32,
             textures: Vec::new(),
@@ -153,6 +158,27 @@ impl LevelParticles {
             .into_iter()
             .map(|(params, _)| params);
         self.combat.load(scene, puppets, &mut play);
+        self.prepare_puppets(gameplay, vfs);
+    }
+
+    /// Read what the animations of the level's puppets play at their slots (T09-014).
+    pub(crate) fn prepare_puppets(&mut self, gameplay: &GameplayWorld, vfs: &dyn Vfs) {
+        for (params, _) in gameplay.puppet_kinds() {
+            self.puppets.prepare(&params, &mut self.files, vfs);
+        }
+    }
+
+    /// Play the effects the drawn puppets' animations have reached ([`PuppetEffectsView::follow`]); call it before
+    /// [`Self::update`], which steps them.
+    pub(crate) fn follow_puppets<'a>(
+        &mut self,
+        playing: impl Iterator<Item = Playing<'a>>,
+        place: &SlotPlace<'_>,
+        eye: Vec3,
+        vfs: &dyn Vfs,
+    ) {
+        self.puppets
+            .follow(playing, place, eye, &mut self.system, &mut self.files, vfs);
     }
 
     /// Draw what the gameplay says of the fight this frame ([`CombatParticles::update`]); call it before

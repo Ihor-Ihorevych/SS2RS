@@ -383,7 +383,7 @@ fn read_table(
 
 /// Whether an event at `delay` lies in the span [`passed`] gave; `from > mark` means the loop
 /// wrapped.
-fn crossed(delay: f32, from: f32, mark: f32) -> bool {
+pub(crate) fn crossed(delay: f32, from: f32, mark: f32) -> bool {
     if from <= mark {
         delay > from && delay <= mark
     } else {
@@ -394,7 +394,7 @@ fn crossed(delay: f32, from: f32, mark: f32) -> bool {
 /// The span of an animation passed since the last frame, as `(after, up to and including)`;
 /// `before` is how far the same animation was heard. An `after` beyond the end of the span means
 /// the loop wrapped round.
-fn passed(before: Option<f32>, phase: f32, looped: bool) -> (f32, f32) {
+pub(crate) fn passed(before: Option<f32>, phase: f32, looped: bool) -> (f32, f32) {
     match before {
         None => (phase - LATE, phase),
         Some(at) if phase >= at => (at, phase),
