@@ -2714,6 +2714,8 @@ impl PlaySession {
             &self.gameplay,
             &mut self.fx,
         );
+        // T09-014: and the tracers they leave.
+        combat_fx::hitscan_trails(weapon_index, &outcome.hitscan, &mut self.fx);
         // T09-050: credit each hitscan/projectile-launch kill's own `GetKillScore` *before*
         // `sync_deaths` destroys the puppet below (`Self::update`'s own module comment, same
         // reason: `kill_score_of` needs the puppet still here).

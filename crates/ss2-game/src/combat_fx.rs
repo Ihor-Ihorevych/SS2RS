@@ -161,6 +161,8 @@ pub enum CombatFx {
     Burst(ProjectileBurst),
     /// A hitscan pellet met a surface.
     Impact(SurfaceImpact),
+    /// A pellet of the player's left its tracer (T09-014).
+    Trail(BulletTrail),
     /// A puppet exploded as it died.
     Death(DeathBurst),
     /// A weapon touched a surface and plays that material's `event` (the circular saw's
@@ -234,6 +236,44 @@ impl FxQueue {
     /// Everything waiting, oldest first.
     pub fn take(&mut self) -> Vec<CombatFx> {
         std::mem::take(&mut self.0).into()
+    }
+}
+
+/// The tracer of one hitscan pellet (`docs/re/hitscan-shot.md` section 5.1 point 6).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BulletTrail {
+    /// Where the pellet's ray started.
+    pub start: Vec3,
+    /// Which way it flew.
+    pub direction: Vec3,
+    /// How far: to what it hit, else the weapon's range.
+    pub length: f32,
+    /// A moving trail, else a static one.
+    pub moving: bool,
+}
+
+/// Whether the trail of the player's hitscan weapon `weapon_index` moves (section 6: the Colt's, the Uzi's and the
+/// sniper's are static, the minigun's and both shotguns' moving); `None` for a weapon without one.
+fn trail_moves(weapon_index: u16) -> Option<bool> {
+    match weapon_index {
+        4 | 12 | 13 => Some(false),
+        2 | 3 | 5 => Some(true),
+        _ => None,
+    }
+}
+
+/// The tracers of the pellets `hits` of one shot of weapon `weapon_index`, queued.
+pub fn hitscan_trails(weapon_index: u16, hits: &[HitscanHit], queue: &mut FxQueue) {
+    let Some(moving) = trail_moves(weapon_index) else {
+        return;
+    };
+    for hit in hits {
+        queue.push(CombatFx::Trail(BulletTrail {
+            start: hit.origin,
+            direction: hit.direction,
+            length: hit.distance.max(0.001),
+            moving,
+        }));
     }
 }
 

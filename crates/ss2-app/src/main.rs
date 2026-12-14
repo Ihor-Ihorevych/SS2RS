@@ -52,6 +52,7 @@ mod speech_sound;
 mod state;
 #[cfg(test)]
 mod test_frames;
+mod tracers;
 mod viewmodel;
 mod weapon_keys;
 mod weapon_loops;

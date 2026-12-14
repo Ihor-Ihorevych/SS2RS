@@ -74,3 +74,29 @@ fn a_projectile_source_is_the_file_however_it_is_spelled() {
     assert_ne!(a, ProjectileSource::of("Content/A/Grenade.ep"));
     assert_ne!(a, ProjectileSource::NONE);
 }
+
+#[test]
+fn each_pellet_of_a_hitscan_weapon_leaves_its_weapon_s_trail() {
+    let hit = crate::hitscan::HitscanHit {
+        pellet: 0,
+        origin: Vec3::Y,
+        direction: Vec3::NEG_Z,
+        point: Vec3::new(0.0, 1.0, -15.0),
+        distance: 15.0,
+        target: None,
+        killed: false,
+    };
+    let mut queue = FxQueue::default();
+    hitscan_trails(12, &[hit], &mut queue);
+    hitscan_trails(5, &[hit], &mut queue);
+    hitscan_trails(6, &[hit], &mut queue);
+    let moving: Vec<bool> = queue
+        .take()
+        .into_iter()
+        .filter_map(|e| match e {
+            CombatFx::Trail(t) => Some(t.moving),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moving, [false, true]);
+}
