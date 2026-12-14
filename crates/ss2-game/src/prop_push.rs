@@ -16,7 +16,7 @@
 //! thrown prop already is (T09-158): one ball that does not turn, with gravity, the surfaces' friction on
 //! what it lies on, and the water's lift and drag. [`hit_impulse`] is the hit's impulse; the push is
 //! [`push_kick`]; [`limit`] keeps the walker from walking into the side of a prop he pushes (so he
-//! does not climb it with his 2 m step: he pushes it, or jumps onto it).
+//! does not climb it: he pushes it, or jumps onto it).
 //!
 //! **Stand-ins, labelled.** The impulse acts at the centre (no turning); an explosion's impulse is
 //! [`BLAST_IMPULSE_PER_DAMAGE`] times the damage it does to the prop (the projectile's own range

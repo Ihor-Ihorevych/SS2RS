@@ -672,6 +672,9 @@ impl PlaySession {
             friction: mobility.decel,
             air_accel: mobility.accel,
             jump_speed: mobility.jump,
+            // A big mount's round bottom rides over more.
+            step_height: radius.max(self.walk.step_height),
+            step_down: radius.max(self.walk.step_down),
             ..self.walk
         };
         let top = mobility.forward.max(1e-3);
