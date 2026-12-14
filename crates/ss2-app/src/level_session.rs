@@ -151,11 +151,13 @@ impl GameData {
                     &records,
                     Some(self.vfs.as_ref()),
                 ));
-                let animated = ss2_game::entities::macro_animated_serials(
+                let mut animated = ss2_game::entities::macro_animated_serials(
                     bytes,
                     &records,
                     Some(self.vfs.as_ref()),
                 );
+                // T09-275: and those the level configures a clip for.
+                animated.extend(ss2_game::entities::posed_hull_candidates(&records));
                 serials.extend(ss2_game::entities::animated_hull_serials(
                     self.vfs.as_ref(),
                     &scene,

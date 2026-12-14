@@ -127,6 +127,29 @@ pub struct StaticModel {
     /// An oven modifier is listed by its class with the name it pushes the lightmap under (its `.1`) as the target
     /// and nothing else ([`StaticModel::lightmap`] has the rest). Empty without a list or when it cannot be read.
     pub modifiers: Vec<Modifier>,
+    /// The animation the entity is configured to loop (`CStaticModelEntity.20`), empty without one. The original
+    /// starts it over whatever the queue holds.
+    pub configured_animation: String,
+    /// What the instance's animation queue holds as the level is stored.
+    pub animation: QueuedAnimation,
+}
+
+/// What a placement's animation queue holds as the level is stored (`CModelInstance.2` → `CAnimQueue.1` →
+/// `CAnimQueueImp.6`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum QueuedAnimation {
+    /// No queue is stored, or it cannot be read.
+    #[default]
+    Unknown,
+    /// The queue is empty: nothing plays.
+    Nothing,
+    /// The newest animation of the newest list of the queue.
+    Clip {
+        /// The animation's name, empty when its identifier is not in the table.
+        name: String,
+        /// Whether it repeats (the lowest bit of its flags).
+        looping: bool,
+    },
 }
 
 /// An identifier as stored (`IDENT`): its index in the file's identifier table and its text.
@@ -1208,6 +1231,46 @@ struct InstanceModifiers {
     list: ObjectRef,
 }
 
+/// Read apart from [`StaticModelEntity`]: a missing name costs the animation, not the model.
+#[derive(MetaDeserialize)]
+struct ConfiguredAnimation {
+    #[meta(owner = "CStaticModelEntity", name = "20")]
+    name: u32,
+}
+
+/// Read apart from [`ModelInstance`], as [`InstanceModifiers`] is.
+#[derive(MetaDeserialize)]
+struct InstanceAnimQueue {
+    #[meta(owner = "CModelInstance", name = "2")]
+    queue: AnimQueueHandle,
+}
+
+#[derive(MetaDeserialize)]
+struct AnimQueueHandle {
+    #[meta(owner = "CAnimQueue", name = "1")]
+    queue: ObjectRef,
+}
+
+#[derive(MetaDeserialize)]
+struct AnimQueue {
+    #[meta(owner = "CAnimQueueImp", name = "6")]
+    lists: Vec<PlayedList>,
+}
+
+#[derive(MetaDeserialize)]
+struct PlayedList {
+    #[meta(owner = "PlayedListImp", name = "5")]
+    anims: Vec<PlayedAnim>,
+}
+
+#[derive(MetaDeserialize)]
+struct PlayedAnim {
+    #[meta(owner = "PlayedAnimImp", name = "7")]
+    name: u32,
+    #[meta(owner = "PlayedAnimImp", name = "8")]
+    flags: u32,
+}
+
 #[derive(MetaDeserialize)]
 struct ModifierList {
     #[meta(owner = "CShaderModifierList", name = "1")]
@@ -1433,6 +1496,32 @@ impl<'a> Graph<'a> {
             .into_iter()
             .filter(|o| self.class_of(o) == OVEN_MODIFIER)
             .collect()
+    }
+
+    /// What a model instance's animation queue plays ([`StaticModel::animation`]).
+    fn queued_animation(&self, instance: &Object) -> QueuedAnimation {
+        let Ok(InstanceAnimQueue {
+            queue: AnimQueueHandle {
+                queue: ObjectRef(Some(id)),
+            },
+        }) = self.typed(instance, "")
+        else {
+            return QueuedAnimation::Unknown;
+        };
+        let Some(queue) = self.by_id.get(&id) else {
+            return QueuedAnimation::Unknown;
+        };
+        let Ok(queue) = self.typed::<AnimQueue>(queue, "") else {
+            return QueuedAnimation::Unknown;
+        };
+        queue
+            .lists
+            .last()
+            .and_then(|l| l.anims.last())
+            .map_or(QueuedAnimation::Nothing, |a| QueuedAnimation::Clip {
+                name: self.ident(a.name).name,
+                looping: a.flags & 1 != 0,
+            })
     }
 
     /// Every modifier of a model instance's list ([`StaticModel::modifiers`]).
@@ -1784,6 +1873,10 @@ fn static_model(g: &Graph<'_>, o: &Object, serial: u32, name: String) -> Result<
         has_hull: entity.mechanism.0.is_some(),
         lightmap: g.lightmap(instance_object),
         modifiers: g.instance_modifiers(instance_object),
+        configured_animation: g
+            .typed::<ConfiguredAnimation>(o, "")
+            .map_or_else(|_| String::new(), |c| g.ident(c.name).name),
+        animation: g.queued_animation(instance_object),
     })
 }
 

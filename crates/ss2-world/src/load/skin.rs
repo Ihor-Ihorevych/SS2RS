@@ -7,11 +7,14 @@ use std::collections::BTreeMap;
 use ss2_format_ans::{AnimSet, Animation};
 use ss2_format_bmf::Surface;
 use ss2_format_skl::SkeletonLod;
+use ss2_format_wld::QueuedAnimation;
 use ss2_render_api::skinning::{
     BoneTransform, SkeletonBone, SkeletonData, SkinnedMeshData, SkinnedVertex,
 };
 
-use crate::scene::{AnimKey, BoneTrack, SkeletalAnimation, SkinnedPart};
+use crate::scene::{
+    AnimKey, AnimationPlayer, BoneTrack, SkeletalAnimation, SkinnedModelData, SkinnedPart,
+};
 
 /// The format-free skeleton of one skeleton level of detail, with its bone names (`docs/re/skl.md`; names bind the
 /// animation tracks, `docs/re/ans.md` reader invariant 3).
@@ -132,7 +135,37 @@ pub(super) fn bind_animations<'a>(
     (animations, u32::try_from(default).unwrap_or(0))
 }
 
-/// The animation a placement plays, of animations named `names` in order: the first named exactly `idle`, else the
+/// The player a placement of `model` starts with (T09-275): the `configured` animation looped, else what the
+/// level's animation queue holds for it, looped or played once; an empty queue stands still. Where neither says
+/// anything usable (no queue stored, or a queued name the model does not have), the model's own guess
+/// ([`SkinnedModelData::default_player`]).
+pub(super) fn placed_player(
+    model: &SkinnedModelData,
+    configured: &str,
+    queued: &QueuedAnimation,
+) -> AnimationPlayer {
+    let index = |name: &str| {
+        model
+            .animations
+            .iter()
+            .position(|a| a.name.eq_ignore_ascii_case(name))
+            .and_then(|i| u32::try_from(i).ok())
+    };
+    if let Some(i) = index(configured) {
+        return AnimationPlayer::looping(i, 0.0);
+    }
+    match queued {
+        QueuedAnimation::Nothing => AnimationPlayer::held(model.default_animation),
+        QueuedAnimation::Unknown => model.default_player(),
+        QueuedAnimation::Clip { name, looping } => match index(name) {
+            Some(i) if *looping => AnimationPlayer::looping(i, 0.0),
+            Some(i) => AnimationPlayer::once(i, 0.0),
+            None => model.default_player(),
+        },
+    }
+}
+
+/// The animation a placement plays where the level's queue does not say, of animations named `names` in order: the first named exactly `idle`, else the
 /// first whose name contains `idle`, else the first named `default` (all ignoring case), else the first. The exact
 /// match comes first, as in `ss2-app`'s `puppet_render::resolve_clip`, so a model with both `CrouchIdle` and `Idle`
 /// stands rather than crouches. The specs do not say what the
@@ -583,5 +616,47 @@ mod tests {
         );
         let (parts, _, _) = skinned_parts(&[two_streams], &s, &[], None, |_| (0, Some(8), None));
         assert_eq!(parts[0].mask_uvs, None);
+    }
+
+    /// T09-275: a placement plays what the level says for it, not what its clips' names suggest.
+    #[test]
+    fn a_placement_plays_what_the_level_says() {
+        let mut model = crate::scene::test_skinned_bar();
+        let mut action = model.animations[0].clone();
+        action.name = "Action".into();
+        model.animations.push(action);
+        model.animations[0].name = "Idle".into();
+        model.default_animation = 0;
+        let queued = |name: &str, looping| QueuedAnimation::Clip {
+            name: name.into(),
+            looping,
+        };
+        assert_eq!(
+            placed_player(&model, "Action", &QueuedAnimation::Nothing),
+            AnimationPlayer::looping(1, 0.0),
+            "the configured animation starts although nothing is queued"
+        );
+        assert_eq!(
+            placed_player(&model, "Gone", &queued("action", true)),
+            AnimationPlayer::looping(1, 0.0),
+            "a configured name the model lacks leaves the queue's"
+        );
+        assert_eq!(
+            placed_player(&model, "", &queued("action", true)),
+            AnimationPlayer::looping(1, 0.0),
+            "an action the level loops is looped"
+        );
+        assert_eq!(
+            placed_player(&model, "", &queued("Action", false)),
+            AnimationPlayer::once(1, 0.0)
+        );
+        assert_eq!(
+            placed_player(&model, "", &QueuedAnimation::Nothing),
+            AnimationPlayer::held(0),
+            "an empty queue stands still, idle clip or not"
+        );
+        for unknown in [QueuedAnimation::Unknown, queued("Gone", true)] {
+            assert_eq!(placed_player(&model, "", &unknown), model.default_player());
+        }
     }
 }

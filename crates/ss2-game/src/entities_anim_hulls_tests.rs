@@ -2,9 +2,10 @@ use std::sync::Arc;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_render_api::skinning::{BoneTransform, SkeletonBone, SkeletonData};
+use ss2_sim::record::{Record, RecordMember, RecordValue};
 use ss2_world::scene::{AnimKey, BoneTrack, SkeletalAnimation};
 
-use super::{BoneHulls, MacroAnimMode, Rig};
+use super::{BoneHulls, MacroAnimMode, Rig, posed_hull_candidates};
 use crate::prop_hulls::{HullKind, TemplateHull};
 
 /// A frame and a leaf whose clip `Open` slides it 4 m along +X in one second.
@@ -70,4 +71,42 @@ fn a_leaf_s_hull_follows_its_bone_and_the_frame_stays() {
     assert_eq!(at(&door, Some(("Open", 9.0, MacroAnimMode::Once))), shut);
     // A clip the model does not have moves nothing.
     assert_eq!(at(&door, Some(("Close", 0.5, MacroAnimMode::Stay))), shut);
+}
+
+/// T09-275: the hulls of a placement the level configures a clip for start in that clip, where the
+/// placement's hulls move with its animation.
+#[test]
+fn a_configured_clip_poses_the_hulls_only_where_they_move_with_the_animation() {
+    let placed = |serial: i64, clip: &str, moves: i64| Record {
+        id: u32::try_from(serial).unwrap(),
+        class: "CStaticModelEntity".into(),
+        members: vec![
+            RecordMember::new("CEntity", "1", RecordValue::Int(serial)),
+            RecordMember::new("CStaticModelEntity", "20", RecordValue::Text(clip.into())),
+            RecordMember::new(
+                "CStaticModelEntity",
+                "en_bMoveHulls",
+                RecordValue::Int(moves),
+            ),
+        ],
+        ..Record::default()
+    };
+    let records = [placed(1, "Down", 1), placed(2, "Down", 0), placed(3, "", 1)];
+    assert_eq!(
+        posed_hull_candidates(&records)
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [1]
+    );
+}
+
+#[test]
+fn a_looped_clip_of_no_length_poses_without_dividing_by_it() {
+    let mut door = door();
+    let rig = Arc::get_mut(&mut door.rig).unwrap();
+    rig.animations[0].duration = 0.0;
+    rig.animations[0].tracks[0].translations.truncate(1);
+    rig.animations[0].tracks[0].translations[0].value = [4.0, 0.0, 0.0];
+    let posed = at(&door, Some(("Open", 2.0, MacroAnimMode::Loop)));
+    assert_eq!(posed[1], Vec3::new(14.0, 1.0, 0.0));
 }

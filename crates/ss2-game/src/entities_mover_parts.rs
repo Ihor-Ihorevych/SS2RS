@@ -175,6 +175,9 @@ pub(super) struct MoverPart {
 /// What [`GameplayWorld`] keeps for the placements movers carry.
 #[derive(Clone, Debug, Default)]
 pub(super) struct MoverParts {
+    /// The configured clip of the static models whose hulls start in one (T09-275,
+    /// `anim_hulls`).
+    pub(super) posed: std::collections::BTreeMap<EntityId, String>,
     /// Every carried static model entity by serial, from the level's records.
     carried: std::collections::BTreeMap<u32, Carried>,
     /// The detached placements, in the order [`GameplayWorld::register_mover_parts`] got them: the
