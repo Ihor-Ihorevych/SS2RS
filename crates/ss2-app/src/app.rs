@@ -46,7 +46,7 @@ use ss2_ui::hud::{
     AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState, VehicleAmmoShown, VehicleShown,
 };
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
-use ss2_ui::{Canvas, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
+use ss2_ui::{Canvas, Color, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
 #[cfg(doc)]
 use ss2_world::scene::LevelScene;
 
@@ -61,6 +61,7 @@ use crate::level_end::LevelEnd;
 use crate::level_session::{
     SKY, WorldUpload, pose_attachments, pose_skinned, send_static_world, upload_with,
 };
+use crate::loading_screen::LoadingScreen;
 use crate::mover_render;
 use crate::muzzle::{Muzzle, ViewModelSlots};
 use crate::options;
@@ -86,7 +87,7 @@ mod saves;
 enum Phase {
     /// Choosing a level.
     Picking(LevelPicker),
-    /// Loading one.
+    /// Loading one, behind [`App::loading_screen`].
     Loading(Loading),
     /// Playing one.
     Playing(Box<Playing>),
@@ -408,6 +409,8 @@ struct App {
     menu: Menu,
     /// Reused every frame, so that drawing a screen allocates nothing (`docs/UI_BUDGET.md`).
     draw_list: DrawList,
+    /// The pictures and the frame of the screen a level loads behind (T10-009b).
+    loading_screen: LoadingScreen,
     /// T10-020b: the statistics of the level just ended, on screen until "Continue".
     level_end: Option<LevelEnd>,
     /// The in-game HUD (T10-003): its assets, lines, flashes and the frame it draws over the world.
@@ -613,6 +616,7 @@ impl App {
             state: AppState::new(settings.clone()),
             menu: Menu::new(settings),
             draw_list: DrawList::default(),
+            loading_screen: LoadingScreen::default(),
             level_end: None,
             hud: HudView::new(),
             settings_path,
@@ -1806,6 +1810,7 @@ impl App {
         let mut world = None;
         // The fog where the camera is (RFC 0013 amendment 4); none outside a level.
         let mut fog = None;
+        let mut loading_shown = false;
         // The blooms where the camera is (RFC 0013 amendment 6); none outside a level.
         let mut blooms = Vec::new();
         // T09-039: this frame's debug lines (live-projectile crosses and fading impact marks);
@@ -1835,8 +1840,14 @@ impl App {
                 theme::BACKGROUND
             }
             (Scene::Playing, Some(Phase::Loading(loading))) => {
-                loading.draw(&mut self.draw_list);
-                theme::BACKGROUND
+                self.draw_list.clear();
+                if let Some(renderer) = self.renderer.as_mut() {
+                    self.loading_screen
+                        .prepare(renderer, &self.levels, &loading.id);
+                }
+                self.loading_screen.build(loading);
+                loading_shown = true;
+                Color([0.0, 0.0, 0.0, 1.0])
             }
             (Scene::Playing, Some(Phase::Playing(playing))) => {
                 if let Some(renderer) = self.renderer.as_mut()
@@ -2578,6 +2589,9 @@ impl App {
                     Some(camera) if !self.hud.frame().is_empty() => renderer
                         .render_world_with_frame(camera, &self.draw_list, self.hud.frame(), clear),
                     Some(camera) => renderer.render_world(camera, &self.draw_list, clear),
+                    None if loading_shown => {
+                        renderer.render_frame(self.loading_screen.frame(), clear)
+                    }
                     None => renderer.render(&self.draw_list, clear),
                 })
             };

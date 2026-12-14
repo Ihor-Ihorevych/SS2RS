@@ -152,6 +152,15 @@ impl Levels {
         read().unwrap_or(0)
     }
 
+    /// The loading picture the level's `.nfo` names (`LOADING_SCREEN`), empty when it names none; `None` for a
+    /// level that is not the install's.
+    pub(crate) fn loading_picture(&self, id: &str) -> Option<String> {
+        let game = self.game.as_ref()?;
+        let level = game.levels().iter().find(|l| l.id == id)?;
+        let nfo = ss2_vfs::Nfo::parse(&game.vfs().read(&level.nfo).ok()?).ok()?;
+        Some(nfo.get("LOADING_SCREEN").unwrap_or_default().to_string())
+    }
+
     /// The display name of `id`.
     pub(crate) fn name_of(&self, id: &str) -> String {
         self.entries()
@@ -191,6 +200,8 @@ pub(crate) struct Loading {
     stages: [StageId; 4],
     /// The last count reported for each stage (the tracker takes increments).
     reported: [u64; 4],
+    /// The worker's result, held until the bar has been shown full.
+    result: Option<Box<LoadResult>>,
 }
 
 impl Loading {
@@ -229,6 +240,7 @@ impl Loading {
             tracker,
             stages,
             reported: [0; 4],
+            result: None,
         }
     }
 
@@ -241,10 +253,14 @@ impl Loading {
         }
     }
 
-    /// Take what the worker reported, advance the bar by `dt` seconds, and return the result once it is done.
+    /// Take what the worker reported, advance the bar by `dt` seconds, and return the result once it is done:
+    /// a loaded level one call after it arrived, with the bar full in between, so that the full bar is on the
+    /// screen while the level is entered.
     pub(crate) fn poll(&mut self, dt: f32) -> Option<LoadResult> {
-        let mut done = None;
-        loop {
+        if self.result.is_some() {
+            return self.result.take().map(|r| *r);
+        }
+        while self.result.is_none() {
             match self.rx.try_recv() {
                 Ok(Message::Progress(p)) => {
                     let i = Self::index(p.stage);
@@ -263,70 +279,27 @@ impl Loading {
                     }
                 }
                 Ok(Message::Done(result)) => {
-                    if result.is_ok() {
-                        for stage in self.stages {
-                            self.tracker.finish(stage);
-                        }
+                    if result.is_err() {
+                        return Some(*result);
                     }
-                    done = Some(*result);
-                    break;
+                    for stage in self.stages {
+                        self.tracker.finish(stage);
+                    }
+                    self.result = Some(result);
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
-                    done = Some(Err("the loading thread stopped without a result".into()));
-                    break;
+                    return Some(Err("the loading thread stopped without a result".into()));
                 }
             }
         }
+        // A loaded level: the bar goes to its end at once, not at its own pace.
+        let dt = if self.result.is_some() { 60.0 } else { dt };
         self.tracker.update(dt);
-        done
-    }
-
-    /// The loading screen: the level's name, a bar and the current stage.
-    pub(crate) fn draw(&self, out: &mut DrawList) {
-        out.clear();
-        let w = 900.0;
-        let x = (CANVAS_W - w) / 2.0;
-        let y = CANVAS_H * 0.55;
-        out.texts.push(TextRun {
-            pos: Vec2 {
-                x: CANVAS_W / 2.0,
-                y: y - 140.0,
-            },
-            text: Cow::Owned(format!("Loading {}", self.name)),
-            size: 52.0,
-            color: theme::TEXT,
-            align: TextAlign::Center,
-        });
-        out.quads.push(Quad {
-            rect: Rect { x, y, w, h: 24.0 },
-            color: theme::TRACK,
-        });
-        out.quads.push(Quad {
-            rect: Rect {
-                x,
-                y,
-                w: w * self.tracker.displayed().clamp(0.0, 1.0),
-                h: 24.0,
-            },
-            color: theme::FOCUSED,
-        });
-        if let Some(status) = self.tracker.status() {
-            out.texts.push(TextRun {
-                pos: Vec2 {
-                    x: CANVAS_W / 2.0,
-                    y: y + 48.0,
-                },
-                text: Cow::Owned(status),
-                size: 30.0,
-                color: HINT,
-                align: TextAlign::Center,
-            });
-        }
+        None
     }
 
     /// The bar's displayed share, 0 to 1.
-    #[cfg(test)]
     pub(crate) fn displayed(&self) -> f32 {
         self.tracker.displayed()
     }
@@ -462,14 +435,10 @@ mod tests {
         assert_eq!(level.scene.textures.len(), room.textures.len());
         assert!(level.scene.memory().textures < room.memory().textures);
         assert_eq!(levels.reload_textures(TEST_ROOM_ID), room.textures);
-        for _ in 0..200 {
-            loading.poll(0.05);
-        }
-        assert!(loading.displayed() > 0.99, "the bar runs to the end");
-        let mut list = DrawList::default();
-        loading.draw(&mut list);
-        assert!(list.texts.iter().any(|t| t.text.contains("Test room")));
-        assert_eq!(list.quads.len(), 2, "the track and the bar");
+        assert!(
+            loading.displayed() > 0.99,
+            "the level is handed over once the bar is full"
+        );
     }
 
     #[test]
