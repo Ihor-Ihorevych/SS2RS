@@ -1,4 +1,5 @@
-//! **A STAND-IN** for the hanging platforms (T09-145; the faithful hinged rigid body is T09-146).
+//! **A STAND-IN** for the hanging platforms (T09-145; the faithful hinged rigid body is T09-146),
+//! and for a prop hung from a fixed point that a boss walks into ([`Pendulum`], T09-267).
 //!
 //! **What the data and the original say.** `Platform_01.mdl` (the campaign's hanging platforms) is a
 //! fixed bracket and a slab, a dynamic body on a hinge with limits of 0 to 90 degrees and no motor
@@ -201,6 +202,187 @@ impl Brace {
         let (turn, shift) = self.follow(swing);
         rigid(turn, self.anchor, shift)
     }
+}
+
+/// How far from straight down a shoved [`Pendulum`] goes at most, radians (**stand-in**).
+pub const PENDULUM_MAX_SWING: f32 = 1.3;
+/// The share of its speed a swinging [`Pendulum`] loses per second (**stand-in**: the air and
+/// the joint's friction).
+const PENDULUM_DAMPING: f32 = 0.5;
+/// The most a shove sets a [`Pendulum`] moving at, metres per second (**stand-in**: the walking
+/// speed of the boss that does the shoving, so that one found deep inside a weight does not fling
+/// it).
+const PENDULUM_SHOVE_SPEED: f32 = 9.0;
+/// A [`Pendulum`] slower than this, metres per second, near the bottom of its swing comes to rest.
+const PENDULUM_REST_SPEED: f32 = 0.05;
+
+/// A prop that hangs from a fixed point by a joint of the level (T09-267, **a stand-in**: the
+/// 16-ton weights on the cranes of `6_5_bossarena`'s hangar). In the original it is a body on a
+/// ball joint, and the body of a boss walking into it pushes it aside on its joint. Here it is a
+/// point on a sphere about the joint ([`Self::anchor`]): a boss's body that overlaps the prop
+/// shoves it out of the way ([`Self::shove`], the boss always wins, whatever the masses), and
+/// it then swings back under the level's gravity and slowly comes to rest. It does not turn
+/// about itself, a hit does not move it, and it swings no further than
+/// [`PENDULUM_MAX_SWING`] from straight down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pendulum {
+    /// The joint, world.
+    pub anchor: Vec3,
+    /// From the joint to the prop's centre where the level hangs it.
+    rest: Vec3,
+    /// From the joint to the prop's centre now (as long as [`Self::rest`]).
+    arm: Vec3,
+    /// The centre's velocity, metres per second.
+    velocity: Vec3,
+    awake: bool,
+}
+
+impl Pendulum {
+    /// The prop whose centre is at `centre`, hung from `anchor`; `None` unless the centre is
+    /// below the joint, further down than twice its way to the side (a thing hinged at its side,
+    /// a door, does not hang).
+    #[must_use]
+    pub fn new(anchor: Vec3, centre: Vec3) -> Option<Self> {
+        let rest = centre - anchor;
+        let aside = rest.x.hypot(rest.z);
+        (rest.y < -0.1 && aside <= -0.5 * rest.y).then_some(Self {
+            anchor,
+            rest,
+            arm: rest,
+            velocity: Vec3::ZERO,
+            awake: false,
+        })
+    }
+
+    /// Where the prop's centre is now.
+    #[must_use]
+    pub fn centre(&self) -> Vec3 {
+        self.anchor + self.arm
+    }
+
+    /// Whether it is swinging.
+    #[must_use]
+    pub fn awake(&self) -> bool {
+        self.awake
+    }
+
+    /// The turn about [`Self::anchor`] from where the level hangs it.
+    #[must_use]
+    pub fn turn(&self) -> Quat {
+        match (self.rest.try_normalize(), self.arm.try_normalize()) {
+            (Some(a), Some(b)) => Quat::from_rotation_arc(a, b),
+            _ => Quat::IDENTITY,
+        }
+    }
+
+    /// `hull` of the prop, as it is now.
+    #[must_use]
+    pub fn carry(&self, hull: &PlacedHull) -> PlacedHull {
+        hull.moved(self.turn(), self.anchor, Vec3::ZERO)
+    }
+
+    /// The motion of the prop so far, world to world.
+    #[must_use]
+    pub fn motion(&self) -> Mat4 {
+        rigid(self.turn(), self.anchor, Vec3::ZERO)
+    }
+
+    /// Put the centre on the sphere about the joint, no further than [`PENDULUM_MAX_SWING`] from
+    /// straight down.
+    fn keep_on_sphere(&self, arm: Vec3) -> Vec3 {
+        let length = self.rest.length();
+        let Some(way) = arm.try_normalize() else {
+            return self.arm;
+        };
+        let lowest = PENDULUM_MAX_SWING.cos();
+        let way = if way.dot(Vec3::NEG_Y) >= lowest {
+            way
+        } else {
+            let side = Vec3::new(way.x, 0.0, way.z)
+                .try_normalize()
+                .unwrap_or(Vec3::X);
+            side * PENDULUM_MAX_SWING.sin() + Vec3::NEG_Y * lowest
+        };
+        way * length
+    }
+
+    /// A body shoves the prop's centre by `by` in the step of `dt` seconds: it moves so, as far
+    /// as the joint lets it, and swings on with the speed of that move.
+    pub fn shove(&mut self, by: Vec3, dt: f32) {
+        if by.length_squared() < 1e-8 || dt <= 0.0 {
+            return;
+        }
+        let before = self.arm;
+        self.arm = self.keep_on_sphere(self.arm + by);
+        self.velocity = ((self.arm - before) / dt).clamp_length_max(PENDULUM_SHOVE_SPEED);
+        self.awake = true;
+    }
+
+    /// Swing for `dt` seconds under a pull of `gravity` metres per second squared. Returns
+    /// whether it moved.
+    pub fn tick(&mut self, dt: f32, gravity: f32) -> bool {
+        if !self.awake || dt <= 0.0 {
+            return false;
+        }
+        let steps = ((dt / SUBSTEP).ceil() as u32).clamp(1, MAX_SUBSTEPS);
+        let h = (dt / steps as f32).min(SUBSTEP);
+        let before = self.arm;
+        for _ in 0..steps {
+            let way = self.arm.try_normalize().unwrap_or(Vec3::NEG_Y);
+            self.velocity += Vec3::NEG_Y * gravity.max(0.0) * h;
+            // The joint holds the centre on its sphere: no speed along the arm.
+            self.velocity -= way * self.velocity.dot(way);
+            self.velocity *= (1.0 - PENDULUM_DAMPING * h).max(0.0);
+            let next = self.keep_on_sphere(self.arm + self.velocity * h);
+            if (next - (self.arm + self.velocity * h)).length() > 1e-4 {
+                // It met its limit: what is left of the speed goes along the sphere.
+                let way = next.try_normalize().unwrap_or(Vec3::NEG_Y);
+                self.velocity = (next - self.arm) / h;
+                self.velocity -= way * self.velocity.dot(way);
+            }
+            self.arm = next;
+        }
+        let low = self
+            .arm
+            .try_normalize()
+            .unwrap_or(Vec3::NEG_Y)
+            .dot(Vec3::NEG_Y)
+            > 0.9999;
+        if low && self.velocity.length() < PENDULUM_REST_SPEED {
+            self.arm = Vec3::NEG_Y * self.rest.length();
+            self.velocity = Vec3::ZERO;
+            self.awake = false;
+        }
+        self.arm != before
+    }
+}
+
+/// How far a body standing at `feet` with `hull` (a boss's upright capsule) has to push a thing
+/// whose box is `bounds` sideways to be clear of it: zero when they do not overlap.
+#[must_use]
+pub fn shove_out(
+    feet: Vec3,
+    hull: &crate::hull::Hull,
+    bounds: &ss2_physics::geometry::Aabb,
+) -> Vec3 {
+    if feet.y + hull.top < bounds.min.y || feet.y + hull.bottom > bounds.max.y {
+        return Vec3::ZERO;
+    }
+    let near = Vec3::new(
+        feet.x.clamp(bounds.min.x, bounds.max.x),
+        0.0,
+        feet.z.clamp(bounds.min.z, bounds.max.z),
+    );
+    let flat = Vec3::new(feet.x, 0.0, feet.z);
+    let gap = near.distance(flat);
+    if gap >= hull.radius {
+        return Vec3::ZERO;
+    }
+    let centre = bounds.center();
+    let away = Vec3::new(centre.x - feet.x, 0.0, centre.z - feet.z)
+        .try_normalize()
+        .unwrap_or(Vec3::X);
+    away * (hull.radius - gap)
 }
 
 #[cfg(test)]

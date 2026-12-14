@@ -33,8 +33,9 @@
 //!
 //! **Stand-ins**: the draw and the throw of a tool whose file could not be read take
 //! [`TOOL_SECONDS`] each; `PauseSpawning` stops the
-//! spawner (a later spawn command starts it again); `macSetLookTarget` is accepted and not
-//! drawn. In
+//! spawner (a later spawn command starts it again); the look target `macSetLookTarget` sets
+//! (T09-267, [`LookTarget`]) is what a blow needs, and is not drawn (the head and spine do not
+//! turn to it). In
 //! `GameplayWorld` a registered boss is also neither knocked back nor stopped on its path (by a
 //! prop neither, T09-020f).
 
@@ -88,6 +89,57 @@ pub struct ScriptState {
     /// `GetLastDamage` (T09-020e): the points the last hit that hurt it took, after every
     /// multiplier and at least 1 (the original's `OnReceiveDamage`); 0 before any.
     pub last_damage: i64,
+    /// `macSetLookTarget` (T09-267): the look target a script set, until the brain takes or loses
+    /// a foe ([`super::PuppetRuntime::look_target`]).
+    pub look: Option<ScriptLook>,
+}
+
+/// A look target a script set (`macSetLookTarget`, T09-267), with the foe the brain had then.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScriptLook {
+    /// The entity looked at; `None`: the script cleared the look target (`NULL`).
+    pub target: Option<EntityId>,
+    /// The brain's foe when the script set it, and when that foe was assigned.
+    foe: Option<(Foe, f32)>,
+}
+
+/// What a puppet looks at (`en_henLookTarget`, T09-267): its foe, or what a script named.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LookTarget {
+    /// The brain's foe: taking a foe makes it the look target (`OnFoeAssigned`).
+    Foe(Foe),
+    /// An entity a script named (`macSetLookTarget`): a house the Transformer smashes.
+    Entity(EntityId),
+}
+
+impl super::PuppetRuntime {
+    /// The brain's foe and when it was assigned.
+    fn foe_key(&self) -> Option<(Foe, f32)> {
+        self.blackboard
+            .foe
+            .map(|foe| (foe, self.blackboard.foe_assigned_at))
+    }
+
+    /// The puppet's look target (`en_henLookTarget`): the original's brain sets it to the foe
+    /// when it assigns one and clears it when it loses it (`OnFoeAssigned`, `OnFoeLost`), and
+    /// `macSetLookTarget` sets it to whatever the script names, until the foe changes. A melee
+    /// blow lands only while there is one (`docs/re/puppet-attacks.md` section 7 step 1: the
+    /// puppet's "target entity" is this member).
+    #[must_use]
+    pub fn look_target(&self) -> Option<LookTarget> {
+        match self.script.look {
+            Some(look) if look.foe == self.foe_key() => look.target.map(LookTarget::Entity),
+            _ => self.blackboard.foe.map(LookTarget::Foe),
+        }
+    }
+
+    /// `macSetLookTarget(target)`.
+    pub(crate) fn set_look_target(&mut self, target: Option<EntityId>) {
+        self.script.look = Some(ScriptLook {
+            target,
+            foe: self.foe_key(),
+        });
+    }
 }
 
 /// What a tool (`.ctl`) a script throws becomes: its entity creator.
@@ -518,13 +570,15 @@ impl GameplayWorld {
                         self.boss_send(object, &name);
                     }
                 }
-                // A blow needs a target (`docs/re/puppet-attacks.md` section 7 step 1): a
-                // character that has found no foe swings at nothing.
+                // A blow needs a target (`docs/re/puppet-attacks.md` section 7 step 1): the
+                // look target, which is the foe or what a script named (T09-267: with his AI
+                // off and no foe, the Transformer smashes the house he is told to look at); a
+                // character that looks at nothing swings at nothing.
                 Due::Swing(blow) => {
                     if self
                         .puppets
                         .get(&blow.attacker)
-                        .is_some_and(|p| p.alive && p.blackboard.foe.is_some())
+                        .is_some_and(|p| p.alive && p.look_target().is_some())
                     {
                         self.boss.blows.push(blow);
                     }
@@ -677,6 +731,10 @@ impl GameplayWorld {
                     puppet.script.no_recharge = args.first().is_some_and(|a| !a.truthy());
                 }
                 "LoseFoe" => puppet.blackboard.forget(),
+                // T09-267: what a blow lands on needs (the Transformer's houses).
+                "macSetLookTarget" => {
+                    puppet.set_look_target(args.first().and_then(MacroValue::entity));
+                }
                 // T09-173: an unknown name changes nothing.
                 "macSetThreatSensitivity" => {
                     if let Some(sensitivity) = Sensitivity::from_name(text) {

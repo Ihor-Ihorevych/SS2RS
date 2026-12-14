@@ -2136,6 +2136,7 @@ fn a_blow_hurts_as_a_punch_dealt_by_the_puppet_and_kicks_along_its_launch_direct
         kick_impulse: 2000.0,
         launch_heading: 0.0,
         launch_pitch: 0.0,
+        environment_damage: None,
     };
     let before = s.walker.velocity;
     s.land_enemy_blow(who, 15.9, AttackGeometry::Blow(blow));
@@ -2943,7 +2944,7 @@ fn arm_with_a_swing(s: &mut PlaySession, id: ss2_sim::EntityId) {
 }
 
 /// What the swinger, the character beside it and the player lose to one scripted swing.
-fn scripted_swing_losses(with_foe: bool) -> (f32, f32, f32) {
+fn scripted_swing_losses(with_foe: bool, look_at_other: bool) -> (f32, f32, f32) {
     use crate::macros::MacroValue;
 
     let mut s = session();
@@ -2953,13 +2954,35 @@ fn scripted_swing_losses(with_foe: bool) -> (f32, f32, f32) {
     let swinger = spawn_test_puppet(&mut s, 1, ahead);
     let other = spawn_test_puppet(&mut s, 2, ahead + Vec3::X * 1.2);
     arm_with_a_swing(&mut s, swinger);
+    // What a house would take instead of the 20 damage; no character takes it.
+    s.gameplay
+        .puppet_mut(swinger)
+        .unwrap()
+        .brain
+        .as_mut()
+        .unwrap()
+        .attacks
+        .swings[0]
+        .1
+        .blasts[0]
+        .environment_damage = Some(500.0);
     s.gameplay.puppet_mut(other).unwrap().senses.sensitivity =
         crate::senses::Sensitivity::DeadHorse;
     run(&mut s, &PlayInput::default(), 0.5);
     let health = |s: &PlaySession, id| s.gameplay.puppet(id).map_or(0.0, |p| p.health);
-    let before = (health(&s, swinger), health(&s, other), s.vitals().health());
+    let before = (health(&s, swinger), 1000.0, s.vitals().health());
+    // Room for the six times an evil character takes of another puppet's blow.
+    s.gameplay.puppet_mut(other).unwrap().max_health = 1000.0;
+    s.gameplay.puppet_mut(other).unwrap().health = 1000.0;
     if with_foe {
         s.gameplay.puppet_mut(swinger).unwrap().blackboard.foe = Some(crate::foe::Foe::Player(0));
+    }
+    if look_at_other {
+        s.gameplay.action_for_test(
+            MacroValue::Entity(swinger),
+            "macSetLookTarget",
+            &[MacroValue::Entity(other)],
+        );
     }
     s.gameplay.action_for_test(
         MacroValue::Entity(swinger),
@@ -2976,15 +2999,26 @@ fn scripted_swing_losses(with_foe: bool) -> (f32, f32, f32) {
 
 #[test]
 fn a_scripted_swing_without_a_foe_hurts_nothing() {
-    assert_eq!(scripted_swing_losses(false), (0.0, 0.0, 0.0));
+    assert_eq!(scripted_swing_losses(false, false), (0.0, 0.0, 0.0));
 }
 
 #[test]
 fn a_scripted_swing_with_a_foe_hurts_everything_in_reach_but_the_swinger() {
-    let (swinger, other, player) = scripted_swing_losses(true);
+    let (swinger, other, player) = scripted_swing_losses(true, false);
     assert_eq!(swinger, 0.0);
     assert!(other > 0.0, "the character beside it");
     assert!(player > 0.0, "the player");
+}
+
+/// T09-267: a blow needs a look target, which a script may name for a puppet with no foe (the
+/// Transformer, his AI off, told to look at a house); characters do not take the environment's
+/// damage.
+#[test]
+fn a_scripted_swing_lands_on_what_the_script_has_the_puppet_look_at() {
+    let (swinger, other, player) = scripted_swing_losses(false, true);
+    assert_eq!(swinger, 0.0);
+    // 20 from the blow: six times that to the evil character, not the environment's 500.
+    assert_eq!((other, player), (120.0, 20.0));
 }
 
 // --- T07-018: water ------------------------------------------------------------------------------

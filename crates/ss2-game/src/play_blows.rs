@@ -1,9 +1,12 @@
 //! Where a melee blow lands: on the player, and for a swing a level script ordered (T09-198) on
 //! everything within the blast's reach (`docs/re/puppet-attacks.md` section 7).
 //!
+//! A thing that is not a character (a prop, a house) takes the blast's
+//! `mb_slEnvironmentDamageOverride` instead of its damage when the blast has one (T09-267: the
+//! Transformer's `RightHandSmash` does 30 to a character and 500 to a house).
+//!
 //! **Stand-ins:** the reach is measured to a character's capsule, to a prop's points and to the
-//! box around a static model, not to their collision shapes; `mb_slEnvironmentDamageOverride`
-//! (one blast of the data) is not read.
+//! box around a static model, not to their collision shapes.
 
 use std::collections::BTreeSet;
 
@@ -83,7 +86,12 @@ impl PlaySession {
                 target.blast_distance(centre) <= radius
             };
             if near {
-                target.receive_damage(hit);
+                let amount = if characters.contains(&id) {
+                    hit.amount
+                } else {
+                    swing.blow.environment_damage.map_or(hit.amount, f32::trunc)
+                };
+                target.receive_damage(DamageHit { amount, ..hit });
             }
         }
         drop(targets);
