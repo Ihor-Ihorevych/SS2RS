@@ -1793,12 +1793,19 @@ impl App {
                 self.hud.update(dt, &state);
                 self.hud.set_boss(playing.session.gameplay().boss_bar());
                 // T09-169: "press to use" over a ride the player can get into.
-                self.hud.set_prompt(
+                // T09-177: and "The door is locked" over a locked door.
+                let ride = playing
+                    .session
+                    .ride_to_enter()
+                    .map(|_| hud_view::RIDE_PROMPT);
+                let locked = || {
                     playing
                         .session
-                        .ride_to_enter()
-                        .map(|_| hud_view::RIDE_PROMPT.to_string()),
-                );
+                        .locked_door_in_view()
+                        .then_some(hud_view::DOOR_LOCKED_PROMPT)
+                };
+                self.hud
+                    .set_prompt(ride.or_else(locked).map(str::to_string));
                 playing.hud_state = state;
             }
             _ => {}

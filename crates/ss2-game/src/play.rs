@@ -2013,6 +2013,24 @@ impl PlaySession {
         }
     }
 
+    /// Whether the player looks, from at most [`USAGE_DISTANCE`], at a door that answers "The
+    /// door is locked" (T09-177, [`GameplayWorld::locked_door`]).
+    #[must_use]
+    pub fn locked_door_in_view(&self) -> bool {
+        if self.riding().is_some() || !self.vitals.is_alive() {
+            return false;
+        }
+        let camera = self.camera();
+        ss2_physics::ballistics::ray_hit(
+            &self.physics,
+            camera.position,
+            camera.forward(),
+            USAGE_DISTANCE,
+            &ss2_physics::query::QueryFilter::default(),
+        )
+        .is_some_and(|hit| hit.collider.is_some_and(|c| self.gameplay.locked_door(c)))
+    }
+
     /// What the view rests on that the use key works on, within [`USAGE_DISTANCE`]: the nearest
     /// thing usage is on for, or a nearer prop that can be taken.
     fn used_in_view(&self) -> Option<InView> {

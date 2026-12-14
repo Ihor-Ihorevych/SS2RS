@@ -1,18 +1,35 @@
-//! What a closed door collides with (T09-178).
+//! What a door collides with (T09-178, T09-177).
 //!
 //! A door makes a mechanism from the template of its model that its record names, scaled by the
 //! record's stretch, and its primitive hulls stop the player and the puppets: the same templates a
 //! prop uses ([`crate::prop_hulls`]). A door whose model gives no hull here keeps the box round the
 //! model (T07-055).
+//!
+//! **A moving door** (T09-177). The original keeps the hulls on the door's mechanism in every
+//! state, each part's body following the bone of its name while the open animation plays forwards
+//! or backwards, so a closing door can be run through while the gap lasts. Here the same: once the
+//! app gave the door its skeleton and open clip ([`GameplayWorld::set_door_rig`]), its hulls are
+//! posed at its openness, open doors included. A door without them (no animated model, or no hull
+//! on a moving bone) blocks at its closed placement until fully open. **Stand-in**: a leaf does
+//! not push a body; the walker steps out of one that moved into it.
+//!
+//! **"The door is locked"** (`door-mover-rules.md` section 4): the use prompt of a closed door
+//! that is locked or has no detection hull, unless a script switched usage on for it.
 
-use ss2_core::math::{Quat, Vec3};
+use std::sync::Arc;
+
+use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId};
 use ss2_physics::spatial::Layers;
+use ss2_render_api::skinning::SkeletonData;
 use ss2_sim::{EntityId, Record};
 use ss2_vfs::{Vfs, VfsPath};
+use ss2_world::scene::SkeletalAnimation;
 
-use super::{DOOR_COLLIDER_HALF_EXTENTS, GameplayWorld, vec3_member};
-use crate::prop_hulls::{DEFAULT_MECHANISM, PlacedHull, PropMechanism};
+use super::anim_hulls::{BoneHulls, Rig};
+use super::{DOOR_COLLIDER_HALF_EXTENTS, GameplayWorld, MacroAnimMode, vec3_member};
+use crate::mechanisms::DoorState;
+use crate::prop_hulls::{DEFAULT_MECHANISM, PlacedHull, PropMechanism, TemplateHull};
 
 /// The layers of a closed door's colliders: [`Layers::BODY`] for the puppets, the shots and the
 /// props, and [`Layers::PLATFORM`], the moving layer the player's walking body collides with
@@ -20,11 +37,21 @@ use crate::prop_hulls::{DEFAULT_MECHANISM, PlacedHull, PropMechanism};
 /// player walked through a closed door that is drawn shut.
 const DOOR_LAYERS: Layers = Layers(Layers::BODY.0 | Layers::PLATFORM.0);
 
-/// A door's stretch and the hulls it has when closed.
+/// A door's stretch, its hulls and what moves them.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct DoorBody {
     stretch: Vec3,
+    /// The hulls at the closed placement.
     hulls: Vec<PlacedHull>,
+    /// The same as the template has them, and where the door stands.
+    template: Vec<TemplateHull>,
+    at: Vec3,
+    turn: Quat,
+    /// The skeleton and open clip, until [`Self::posed`] takes them.
+    rig: Option<Arc<Rig>>,
+    posed: Option<(BoneHulls, Arc<Rig>)>,
+    /// Whether the door has a detection hull: without one no touch opens it.
+    pub(super) detector: bool,
 }
 
 impl DoorBody {
@@ -35,7 +62,34 @@ impl DoorBody {
                 .filter(|s| s.is_finite() && s.min_element() > 0.0)
                 .unwrap_or(Vec3::ONE),
             hulls: Vec::new(),
+            template: Vec::new(),
+            at: Vec3::ZERO,
+            turn: Quat::IDENTITY,
+            rig: None,
+            posed: None,
+            detector: false,
         }
+    }
+
+    /// Put the hulls on the bones, once both the template and the rig are here.
+    fn pose(&mut self) {
+        if let Some(rig) = &self.rig
+            && let Some(posed) = BoneHulls::of(self.template.clone(), rig)
+        {
+            self.posed = Some((posed, Arc::clone(rig)));
+            self.rig = None;
+        }
+    }
+
+    /// The hulls `openness` of the way through the open clip; `None` when nothing moves them.
+    fn hulls_at(&self, openness: f32) -> Option<impl Iterator<Item = PlacedHull> + '_> {
+        let (posed, rig) = self.posed.as_ref()?;
+        let matrix = Mat4::from_scale_rotation_translation(self.stretch, self.turn, self.at);
+        let clip = rig
+            .animations
+            .first()
+            .map(|c| (c.name.as_str(), openness * c.duration, MacroAnimMode::Stay));
+        Some(posed.placed(matrix, clip))
     }
 
     /// The record's stretch: what the model and its mechanism are made at.
@@ -78,8 +132,41 @@ impl GameplayWorld {
                     .iter()
                     .map(|h| h.place_stretched(translation, rotation, body.stretch))
                     .collect();
+                (body.at, body.turn) = (translation, rotation);
+                body.template = mechanism.hulls;
+                body.pose();
             }
         }
+    }
+
+    /// The skeleton of door `id`'s drawn model and its open animation: its hulls follow them from
+    /// now on. Ignored for a door that was never spawned.
+    pub fn set_door_rig(
+        &mut self,
+        id: EntityId,
+        skeleton: &SkeletonData,
+        open: &SkeletalAnimation,
+    ) {
+        if let Some(body) = self.door_bodies.get_mut(&id) {
+            body.posed = None;
+            body.rig = Some(Arc::new(Rig {
+                skeleton: skeleton.clone(),
+                animations: vec![open.clone()],
+            }));
+            body.pose();
+        }
+    }
+
+    /// Whether the view ray that hit `collider` rests on a door that answers the use key with
+    /// "The door is locked".
+    #[must_use]
+    pub fn locked_door(&self, collider: ColliderId) -> bool {
+        self.doors.iter().any(|(&id, door)| {
+            id.to_u64() == collider.0
+                && door.state == DoorState::Closed
+                && (door.locked || self.door_bodies.get(&id).is_some_and(|b| !b.detector))
+                && !self.usage_enabled(id)
+        })
     }
 
     /// The hulls door `id` collides with when closed. Empty before
@@ -91,18 +178,18 @@ impl GameplayWorld {
             .map_or(&[], |b| b.hulls.as_slice())
     }
 
-    /// What every door that is not open collides with ([`crate::mechanisms::DoorRuntime::
-    /// blocking`]), once [`Self::set_door_collision`] turned doors on: its mechanism's hulls, or
-    /// the box of [`Self::set_door_collider_half_extents`] where the model gives none.
+    /// What every door collides with once [`Self::set_door_collision`] turned doors on: its
+    /// mechanism's hulls where its animation has them now. A door whose hulls nothing moves
+    /// collides with them at the closed placement, or with the box of
+    /// [`Self::set_door_collider_half_extents`] where the model gives none, until it is fully open
+    /// ([`crate::mechanisms::DoorRuntime::blocking`]).
     pub(super) fn door_colliders(&self) -> impl Iterator<Item = DynamicCollider> + '_ {
         self.doors
             .iter()
-            .filter(|&(id, door)| {
-                self.door_collision
-                    && door.blocking()
-                    && self.door_resolved.get(id).copied().unwrap_or(true)
+            .filter(|&(id, _)| {
+                self.door_collision && self.door_resolved.get(id).copied().unwrap_or(true)
             })
-            .flat_map(|(&id, _)| {
+            .flat_map(|(&id, door)| {
                 let collider = move |shape, position| DynamicCollider {
                     id: ColliderId(id.to_u64()),
                     layers: DOOR_LAYERS,
@@ -110,11 +197,16 @@ impl GameplayWorld {
                     position,
                     material: PhysMaterialId::default(),
                 };
-                let hulls = self.door_hulls(id);
+                let moving = self
+                    .door_bodies
+                    .get(&id)
+                    .and_then(|b| b.hulls_at(door.openness()));
+                let still = moving.is_none() && door.blocking();
+                let hulls = if still { self.door_hulls(id) } else { &[] };
                 let fallback = self
                     .door_placements
                     .get(&id)
-                    .filter(|_| hulls.is_empty())
+                    .filter(|_| still && hulls.is_empty())
                     .map(|p| {
                         let half_extents = self
                             .door_collider_half_extents
@@ -127,6 +219,16 @@ impl GameplayWorld {
                     .iter()
                     .map(move |h| collider(h.shape(), h.position))
                     .chain(fallback)
+                    .chain(
+                        moving
+                            .into_iter()
+                            .flatten()
+                            .map(move |h| collider(h.shape(), h.position)),
+                    )
             })
     }
 }
+
+#[cfg(test)]
+#[path = "entities_doors_tests.rs"]
+mod tests;

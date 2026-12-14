@@ -159,9 +159,8 @@ impl DoorRuntime {
         self.openness
     }
 
-    /// Whether this door currently blocks movement (module docs' own labelled simplification: a
-    /// door not fully open still blocks, even mid-swing — the real engine's own moving geometry is
-    /// not modelled, only "closed" vs "open").
+    /// Whether a door whose hulls no animation moves blocks its doorway: in every state but fully
+    /// open. A door with moving hulls collides where they are instead (T09-177).
     #[must_use]
     pub const fn blocking(&self) -> bool {
         !matches!(self.state, DoorState::Open)

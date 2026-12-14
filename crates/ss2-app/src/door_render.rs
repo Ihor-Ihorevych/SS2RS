@@ -434,6 +434,9 @@ pub(crate) fn rebuild(
                 if duration > 0.0 {
                     world.set_door_anim_len(snap.id, duration);
                 }
+                if let Some(clip) = skinned.animations.get(*open_clip as usize) {
+                    world.set_door_rig(snap.id, &skinned.skeleton, clip);
+                }
             }
             DoorBody::Static {
                 model: static_model,
