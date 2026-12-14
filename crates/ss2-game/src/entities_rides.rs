@@ -73,6 +73,8 @@ struct Roll {
     last: Vec3,
     /// The shell's rotation in the world.
     turn: Quat,
+    /// How fast it is falling, metres a second.
+    fall: f32,
 }
 
 /// The class whose shell rolls.
@@ -81,6 +83,9 @@ const ROLLING_BALL_CLASS: &str = "SRollingBallCharacterEntity";
 /// A ball that moved further than this in one look jumped (a teleport, a restore): it does not
 /// roll for it, metres.
 const ROLL_JUMP: f32 = 5.0;
+
+/// How far below a ball its floor is looked for, metres.
+const BALL_FALL_REACH: f32 = 200.0;
 
 /// `turn` after a ball of `radius` rolled over the level ground by `moved`: about the level axis
 /// across the way it went, by the way over the radius (the top goes ahead).
@@ -628,6 +633,7 @@ impl GameplayWorld {
             self.raise_spawner_event("AllRidersSittingInRide", ride);
         }
         self.drive_patrols(physics, dt);
+        self.drop_balls(physics, dt);
         self.roll_balls(dt);
         let carried: Vec<(EntityId, Seated)> = self
             .rides
@@ -656,6 +662,50 @@ impl GameplayWorld {
         self.rides.rolls.get(&ride).map(|r| r.turn)
     }
 
+    /// A rolling ball nobody can sit in lies on the level's floor, its middle its radius above
+    /// it, and falls to it from higher up: in the original it is a free sphere of the physics,
+    /// and many are placed above their floor.
+    ///
+    /// **Stand-in:** only its height; it does not bounce, pick up speed down a slope or rest
+    /// on anything that moves.
+    fn drop_balls<S: SpatialQuery>(&mut self, physics: &S, dt: f32) {
+        let balls: Vec<(EntityId, Vec3, f32, Quat)> = self
+            .puppets
+            .values()
+            .filter(|p| p.present() && p.hull.bottom < -0.5)
+            .filter(|p| self.has_class(p.entity, ROLLING_BALL_CLASS))
+            .filter(|p| self.ride_profile(p.entity).is_none())
+            .map(|p| {
+                let (_, rotation, _) = p.model_transform.to_scale_rotation_translation();
+                (p.entity, p.position, -p.hull.bottom, rotation)
+            })
+            .collect();
+        for (id, at, radius, placed) in balls {
+            // From its top: a ball put with its middle in the floor is lifted out.
+            let from = at + Vec3::Y * radius;
+            let Some(floor) = floor_under(physics, from, radius + BALL_FALL_REACH) else {
+                continue;
+            };
+            let rest = floor + radius;
+            let roll = self.rides.rolls.entry(id).or_insert(Roll {
+                last: at,
+                turn: placed,
+                fall: 0.0,
+            });
+            let mut height = rest;
+            if at.y > rest {
+                roll.fall += crate::ground::DEFAULT_GRAVITY * dt;
+                height = (at.y - roll.fall * dt).max(rest);
+            }
+            if height <= rest {
+                roll.fall = 0.0;
+            }
+            if (height - at.y).abs() > 1e-4 {
+                self.place_upright(id, Vec3::new(at.x, height, at.z), None);
+            }
+        }
+    }
+
     /// Roll every rolling ball's shell by how far it went since the last look, `dt` seconds ago.
     /// A ball nobody drives runs into the player with that speed (its kick,
     /// `crate::entities::air`'s contact kick; its nominal speed is its top speed).
@@ -681,6 +731,7 @@ impl GameplayWorld {
             let roll = self.rides.rolls.entry(id).or_insert(Roll {
                 last: at,
                 turn: placed,
+                fall: 0.0,
             });
             let moved = at - roll.last;
             roll.turn = rolled(roll.turn, moved, radius);

@@ -368,13 +368,38 @@ impl Effect {
         Self::from_decoded(&container, &decoded)
     }
 
+    /// Read the `CEffect` that is object `id` of the file `bytes`: an effect kept inside
+    /// another file (an item model's glow), not in a `.pfx` of its own.
+    ///
+    /// # Errors
+    /// As [`Effect::from_bytes`], and when object `id` is no `CEffect`.
+    pub fn from_object(bytes: &[u8], id: u32) -> Result<Self> {
+        let (container, decoded) = Ctx::decode(bytes, WHAT)?;
+        let ctx = Ctx {
+            container: &container,
+            decoded: &decoded,
+            what: WHAT,
+        };
+        let effect = ctx.object(id)?;
+        if effect.class() != "CEffect" {
+            return Err(ctx.bad(format!(
+                "object {id} is a `{}`, not a `CEffect`",
+                effect.class()
+            )));
+        }
+        Self::read(effect)
+    }
+
     fn from_decoded(container: &Container<'_>, decoded: &Decoded) -> Result<Self> {
         let ctx = Ctx {
             container,
             decoded,
             what: WHAT,
         };
-        let root = ctx.root("CEffect")?;
+        Self::read(ctx.root("CEffect")?)
+    }
+
+    fn read(root: Obj<'_>) -> Result<Self> {
         let b = root.sub("CEffect", "ef_boxInitialBoundingBox")?;
         let corner = |x: &str, y: &str, z: &str| -> Result<[f32; 3]> {
             Ok([b.get("Box3f", x)?, b.get("Box3f", y)?, b.get("Box3f", z)?])

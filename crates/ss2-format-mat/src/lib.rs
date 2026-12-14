@@ -150,12 +150,32 @@ impl SoundScheme {
     }
 }
 
+/// The object of the scheme's own file that `effect` ([`ParticleAlternative::effect`]) names,
+/// when it is not a file of its own: one item model keeps its glow inside itself.
+#[must_use]
+pub fn inline_effect(effect: &str) -> Option<u32> {
+    effect.strip_prefix('#')?.parse().ok()
+}
+
+/// What an alternative's effect reference names: the file, or `#<id>` for a `CEffect` object of
+/// this file.
+fn effect_ref(c: &Container<'_>, d: &Decoded, id: u32) -> Result<String> {
+    let here = d
+        .object(id)
+        .is_some_and(|o| d.types.type_name(o.type_id) == Some("CEffect"));
+    if here {
+        return Ok(format!("#{id}"));
+    }
+    external(c, id, "an effect")
+}
+
 /// One alternative of a particle event.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticleAlternative {
     /// Relative probability.
     pub weight: i64,
-    /// The `.pfx` file; `None` for an empty slot.
+    /// The `.pfx` file, or `#<id>` for an effect stored in the scheme's own file
+    /// ([`inline_effect`]); `None` for an empty slot.
     pub effect: Option<String>,
     /// Member `.3` (0 in the sampled files, meaning unknown).
     pub extra: i64,
@@ -229,11 +249,7 @@ impl ParticleScheme {
                 .map(|a| {
                     Ok(ParticleAlternative {
                         weight: a.weight,
-                        effect: a
-                            .effect
-                            .0
-                            .map(|id| external(c, id, "an effect"))
-                            .transpose()?,
+                        effect: a.effect.0.map(|id| effect_ref(c, d, id)).transpose()?,
                         extra: a.extra,
                     })
                 })
@@ -1066,10 +1082,15 @@ mod tests {
     }
 
     /// A model whose custom data holds a particle scheme with the events a projectile model has.
-    fn model_with_particle_scheme() -> Vec<u8> {
+    /// Its effect is a `.pfx` file, or with `inline` an object of the model file itself.
+    fn model_with_particle_scheme(inline: bool) -> Vec<u8> {
         let mut b = MetaBuilder::new();
         let pfx = b.file_ref("Content/Test/Effects/boom.pfx", 0);
-        b.external_type(101, "CEffect");
+        if inline {
+            b.type_block(TypeBlock::class(101, "CEffect", 1, 5, None, &[]));
+        } else {
+            b.external_type(101, "CEffect");
+        }
         types(&mut b);
         b.type_block(TypeBlock::pointer(33, "CSamCustomModelData*", 34));
         b.type_block(TypeBlock::class(
@@ -1089,7 +1110,11 @@ mod tests {
             &[("16", 33)],
         ));
         let explosion = b.identifier("Explosion");
-        b.external_object(10, pfx, 1, 101);
+        if inline {
+            b.object(10, 101, ObjectBytes::new().finish());
+        } else {
+            b.external_object(10, pfx, 1, 101);
+        }
         b.object(0, 7, ObjectBytes::new().i32(1).finish());
         b.object(1, 35, ObjectBytes::new().object_ref(Some(2)).finish());
         b.object(2, 34, ObjectBytes::new().object_ref(Some(3)).finish());
@@ -1113,7 +1138,7 @@ mod tests {
 
     #[test]
     fn a_model_s_particle_scheme_is_read_from_its_custom_data() {
-        let s = ParticleScheme::of_model(&model_with_particle_scheme()).unwrap();
+        let s = ParticleScheme::of_model(&model_with_particle_scheme(false)).unwrap();
         let s = s.embedded().unwrap();
         assert_eq!(
             s.event("explosion").unwrap().alternatives[0]
@@ -1123,6 +1148,22 @@ mod tests {
         );
         assert!(s.event("Flying").is_none());
         assert!(ParticleScheme::of_model(&sound_scheme_file()).is_err());
+    }
+
+    #[test]
+    fn an_effect_stored_in_the_model_file_is_named_by_its_object() {
+        let s = ParticleScheme::of_model(&model_with_particle_scheme(true)).unwrap();
+        let effect = s
+            .embedded()
+            .unwrap()
+            .event("Explosion")
+            .unwrap()
+            .alternatives[0]
+            .effect
+            .clone()
+            .unwrap();
+        assert_eq!(inline_effect(&effect), Some(10));
+        assert_eq!(inline_effect("Content/Test/Effects/boom.pfx"), None);
     }
 
     #[test]

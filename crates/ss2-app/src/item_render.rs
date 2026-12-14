@@ -1,8 +1,8 @@
 //! Binding a spawned item pickup's real model (roadmap T09-061, follow-up to T09-016/T09-040):
 //! read each item's own model path straight off its record
 //! ([`ss2_game::entities::ItemRuntime::model_path`], `docs/re/item-classes.md` section 3's
-//! `en_strBodyPath`), resolve the actual visible prop model (module docs, "the wrapper and its
-//! attachment child") and load it standalone (T04-049/T09-040, `ss2_world::load::
+//! `en_strBodyPath`), resolve the actual visible prop models (module docs, "the wrapper and its
+//! attachments") and load them standalone (T04-049/T09-040, `ss2_world::load::
 //! load_standalone_model`), cache one GPU upload per distinct model path, and draw it with one
 //! static batch per model part — the same `ss2_render::WorldBatch` instancing
 //! `crate::level_session::upload` already uses for the level's own static models — appended,
@@ -10,19 +10,18 @@
 //! draw list (`crate::level_session::pose_attachments`'s own `extra` batches, `Renderer::
 //! set_world` replacing the whole list each time either part changes).
 //!
-//! **The wrapper and its attachment child**, checked directly against the retail data, not
+//! **The wrapper and its attachments**, checked directly against the retail data, not
 //! guessed: `en_strBodyPath` names a thin `.mdl` (e.g. `Health/Large_Item.mdl`) whose own
 //! `CModelConfiguration` has **no mesh of its own** (`ss2_world::load`'s `MeshSource::None`,
-//! "the model has no mesh") — only a one-bone skeleton (`ItemHolder`) and one visible
-//! (`hidden: false`) attachment child naming the real prop `.mdl` (e.g. `Health/Large.mdl`,
-//! `docs/re/mdl.md`'s "Attachment children"). [`resolve_prop_model`] reads the wrapper, finds
-//! that child, and [`load_and_upload`] loads *it* instead — where the child's slot is on its bone
-//! of the wrapper's skeleton, with the slot's stretch (T04-061: a weapon pickup's prop is its held model made up
-//! to five times larger), becomes [`ItemModel::local_offset`], applied on top
-//! of the item's own world placement so the prop sits exactly where the wrapper's skeleton would
-//! have put it. A wrapper whose own `.mdl` *does* have a mesh (none observed in the retail data,
-//! but not excluded) is tried directly first, with an identity offset, before falling back to the
-//! attachment-child search — so a model that does not use this indirection still resolves.
+//! "the model has no mesh") — only a one-bone skeleton (`ItemHolder`) and one or more visible
+//! (`hidden: false`) attachment children naming the real prop `.mdl`s (e.g. `Health/Large.mdl`,
+//! `docs/re/mdl.md`'s "Attachment children"). A prop may have attachments of its own, and theirs
+//! more: the armour pickups are put together so, and the biggest one's own model has a render
+//! mesh with no level of detail at all. [`resolve_prop_models`] walks that tree and every model in
+//! it that has a mesh is drawn, each where its slot is on its bone (T04-061: with the slot's
+//! stretch, a weapon pickup's prop is its held model made up to five times larger), which becomes
+//! [`ItemModel::local_offset`], applied on top of the item's own world placement. A named model
+//! that has a mesh of its own (a crate) is drawn itself, with what is attached to it.
 //!
 //! **Static, not skinned**: every attachment child this module has loaded from the real data
 //! (`2_3_branchester`'s own 21 recognised items) is itself a plain static prop — no skeleton — so
@@ -58,7 +57,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ss2_core::math::Mat4;
-use ss2_format_mdl::{AttachedModel, Model};
+use ss2_format_mdl::{AttachedModel, MeshSource, Model};
 use ss2_game::entities::GameplayWorld;
 use ss2_game::model_attach::{SlotMotion, slot_at_rest};
 use ss2_render::{MeshHandle, Renderer, TextureHandle, WorldBatch};
@@ -74,9 +73,9 @@ use crate::level_session::{
     alpha_cutoff, create_part_mesh, pass_looks, reads_second_uvs, shade_look,
 };
 
-/// One item model, uploaded once and shared by every item whose record names it (module docs):
-/// its static mesh parts, the textures/materials they draw with, and the wrapper-to-prop offset
-/// (module docs, "the wrapper and its attachment child") every instance applies on top of the
+/// One model of an item, uploaded once and shared by every item whose record names it (module
+/// docs): its static mesh parts, the textures/materials they draw with, and the wrapper-to-prop
+/// offset (module docs, "the wrapper and its attachments") every instance applies on top of the
 /// item's own world placement.
 struct ItemModel {
     model: ModelData,
@@ -91,95 +90,143 @@ struct ItemModel {
 /// The clip of an item wrapper played on every item lying in the world.
 const OSCILLATION: &str = "MediumOscilation";
 
-/// What [`resolve_prop_model`] found to load (module docs): the real prop model's own path, and
-/// the wrapper-to-prop offset to apply on top of an item's own world placement.
+/// How deep attached models are followed (a prop on a prop on a wrapper).
+const MAX_DEPTH: usize = 4;
+
+/// One model [`resolve_prop_models`] found to load (module docs): its path, and where it is on
+/// the item's own world placement.
 pub(crate) struct PropModel {
     pub(crate) path: String,
     pub(crate) local_offset: Mat4,
-    /// How an item lying in the world moves the prop ([`OSCILLATION`]), when the wrapper does.
+    /// How an item lying in the world moves it ([`OSCILLATION`]), when the wrapper does.
     pub(crate) motion: Option<SlotMotion>,
 }
 
-/// Read the wrapper `.mdl` at `model_path` and find its real visible prop model (module docs):
-/// first the wrapper's own mesh, if it has one (identity offset); otherwise its first visible
-/// (`hidden: false`) attachment child naming an external model, offset to where its slot is on the
-/// wrapper ([`ss2_game::model_attach::slot_at_rest`]). `None` (with a logged reason) when
-/// the wrapper cannot be read or parsed, has a mesh of its own (so no indirection applies) but no
-/// resolvable attachment either, or every attachment is hidden or unresolved.
-pub(crate) fn resolve_prop_model(vfs: &dyn Vfs, model_path: &str) -> Option<PropModel> {
+/// The models `model_path` shows (module docs, "the wrapper and its attachments"): itself when it
+/// has a mesh to draw, and every model in its visible attachment slots and in theirs, each offset
+/// to where its slot is at rest ([`ss2_game::model_attach::slot_at_rest`]). Empty (with a logged
+/// reason) when the wrapper cannot be read or parsed, or nothing in it has a mesh.
+pub(crate) fn resolve_prop_models(vfs: &dyn Vfs, model_path: &str) -> Vec<PropModel> {
+    let mut found = Vec::new();
     let path = match VfsPath::new(model_path) {
         Ok(p) => p,
         Err(e) => {
             tracing::warn!(model = model_path, error = %e, "item wrapper: bad path");
-            return None;
+            return found;
         }
     };
     let bytes = match vfs.read(&path) {
         Ok(b) => b,
         Err(e) => {
             tracing::warn!(model = model_path, error = %e, "item wrapper not read");
-            return None;
+            return found;
         }
     };
     let model = match Model::from_bytes(&bytes) {
         Ok(m) => m,
         Err(e) => {
             tracing::warn!(model = model_path, error = %e, "item wrapper not parsed");
-            return None;
+            return found;
         }
     };
-    if !matches!(model.mesh(), ss2_format_mdl::MeshSource::None) {
-        return Some(PropModel {
-            path: model_path.to_string(),
-            local_offset: Mat4::IDENTITY,
-            motion: None,
-        });
+    let top = PropModel {
+        path: model_path.to_string(),
+        local_offset: Mat4::IDENTITY,
+        motion: None,
+    };
+    collect_models(vfs, &model, top, 0, &mut found);
+    if found.is_empty() {
+        tracing::warn!(
+            model = model_path,
+            "item wrapper has no mesh of its own and no visible attachment child \
+             (not drawn; the debug box stays)"
+        );
     }
-    for child in &model.children {
-        if child.hidden {
-            continue;
-        }
-        if let AttachedModel::External(child_path) = &child.model
-            && let Some(local_offset) = slot_at_rest(vfs, &model, child)
-        {
-            return Some(PropModel {
-                path: child_path.clone(),
-                local_offset,
-                motion: SlotMotion::load(vfs, &model, child, OSCILLATION),
-            });
-        }
-    }
-    tracing::warn!(
-        model = model_path,
-        "item wrapper has no mesh of its own and no visible attachment child \
-         (not drawn; the debug box stays)"
-    );
-    None
+    found
 }
 
-/// Load and upload the wrapper at `model_path`'s own real prop model (module docs,
-/// [`resolve_prop_model`]), drawn here as plain static batches rather than skinned (module docs,
-/// "static, not skinned"). `None` (with a logged reason) when the wrapper or its prop cannot be
-/// resolved, read or parsed, the prop has no parts to draw, or a mesh/texture upload fails.
-fn load_and_upload(renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) -> Option<ItemModel> {
-    let prop = resolve_prop_model(vfs, model_path)?;
-    let path = match VfsPath::new(&prop.path) {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::warn!(model = model_path, prop = prop.path, error = %e, "item prop: bad path");
-            return None;
+/// Whether `model` itself has something to draw: a mesh, and (of one stored in it) a level of
+/// detail for the PC.
+fn has_mesh(model: &Model) -> bool {
+    match model.mesh() {
+        MeshSource::None => false,
+        MeshSource::Embedded(mesh) => mesh.lods.iter().any(|l| l.is_for_pc()),
+        MeshSource::External(_) => true,
+    }
+}
+
+/// Add to `found` the model `here` (decoded as `model`) if it has a mesh, then what is attached
+/// to it.
+fn collect_models(
+    vfs: &dyn Vfs,
+    model: &Model,
+    here: PropModel,
+    depth: usize,
+    found: &mut Vec<PropModel>,
+) {
+    let (at, motion) = (here.local_offset, here.motion.clone());
+    // Only a wrapper's own slots are moved by its clip; deeper ones are carried by their parent.
+    let wrapper = depth == 0 && !has_mesh(model);
+    if has_mesh(model) {
+        found.push(here);
+    }
+    if depth >= MAX_DEPTH {
+        return;
+    }
+    for child in model.children.iter().filter(|c| !c.hidden) {
+        let AttachedModel::External(child_path) = &child.model else {
+            continue;
+        };
+        let Some(slot) = slot_at_rest(vfs, model, child) else {
+            continue;
+        };
+        let attached = PropModel {
+            path: child_path.clone(),
+            local_offset: at * slot,
+            motion: match &motion {
+                Some(m) => Some(m.clone().carrying(slot)),
+                None if wrapper => SlotMotion::load(vfs, model, child, OSCILLATION),
+                None => None,
+            },
+        };
+        let decoded = VfsPath::new(child_path)
+            .ok()
+            .and_then(|p| vfs.read(&p).ok())
+            .and_then(|b| Model::from_bytes(&b).ok());
+        match decoded {
+            Some(m) => collect_models(vfs, &m, attached, depth + 1, found),
+            // Loading it says why it cannot be drawn.
+            None => found.push(attached),
         }
-    };
-    let built = match load_standalone_model(vfs, &path, &LoadOptions::default()) {
-        Ok(b) => b,
-        Err(e) => {
-            tracing::warn!(model = model_path, error = %e, "item model not loaded");
-            return None;
-        }
-    };
-    let mut model = upload(renderer, model_path, built, prop.local_offset)?;
-    model.motion = prop.motion;
-    Some(model)
+    }
+}
+
+/// Load and upload every model the wrapper at `model_path` shows ([`resolve_prop_models`]), drawn
+/// here as plain static batches rather than skinned (module docs, "static, not skinned"). One that
+/// cannot be read, parsed or uploaded is left out with a logged reason.
+fn load_and_upload(renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) -> Vec<ItemModel> {
+    resolve_prop_models(vfs, model_path)
+        .into_iter()
+        .filter_map(|prop| {
+            let path = match VfsPath::new(&prop.path) {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!(model = model_path, prop = prop.path, error = %e, "item prop: bad path");
+                    return None;
+                }
+            };
+            let built = match load_standalone_model(vfs, &path, &LoadOptions::default()) {
+                Ok(b) => b,
+                Err(e) => {
+                    tracing::warn!(model = model_path, error = %e, "item model not loaded");
+                    return None;
+                }
+            };
+            let mut model = upload(renderer, model_path, built, prop.local_offset)?;
+            model.motion = prop.motion;
+            Some(model)
+        })
+        .collect()
 }
 
 /// Upload a loaded model's textures and meshes; `None` (with a logged reason) when it has no parts
@@ -305,7 +352,8 @@ fn push_placed(batches: &mut Vec<WorldBatch>, model: &ItemModel, placed: &[Mat4]
 /// load, so it is not retried every [`rebuild`].
 #[derive(Default)]
 pub(crate) struct ItemModelCache {
-    models: BTreeMap<String, Option<ItemModel>>,
+    /// Each named model's drawn models; none for one that cannot be drawn.
+    models: BTreeMap<String, Vec<ItemModel>>,
     /// The swung platforms' models in their two parts, by (model, bone).
     parted: BTreeMap<(String, String), Option<[ItemModel; 2]>>,
     /// When each turning item was first drawn: its clip runs from then.
@@ -329,7 +377,7 @@ impl ItemModelCache {
         instances: &[Mat4],
         batches: &mut Vec<WorldBatch>,
     ) {
-        if let Some(model) = self.get_or_load(renderer, vfs, model_path) {
+        for model in self.get_or_load(renderer, vfs, model_path) {
             push_batches(batches, model, instances);
         }
     }
@@ -339,37 +387,36 @@ impl ItemModelCache {
     pub(crate) fn turning(&mut self, draws: &ItemDraws, time: f64) -> Vec<WorldBatch> {
         let mut batches = Vec::new();
         for (model_path, items) in &draws.turning {
-            let Some(model) = self.models.get(model_path).and_then(Option::as_ref) else {
-                continue;
-            };
-            let Some(motion) = &model.motion else {
-                continue;
-            };
-            let placed: Vec<Mat4> = items
-                .iter()
-                .map(|(entity, transform)| {
-                    let born = *self.born.entry(*entity).or_insert(time);
-                    *transform * motion.at(time - born)
-                })
-                .collect();
-            push_placed(&mut batches, model, &placed);
+            for model in self.models.get(model_path).into_iter().flatten() {
+                let Some(motion) = &model.motion else {
+                    continue;
+                };
+                let placed: Vec<Mat4> = items
+                    .iter()
+                    .map(|(entity, transform)| {
+                        let born = *self.born.entry(*entity).or_insert(time);
+                        *transform * motion.at(time - born)
+                    })
+                    .collect();
+                push_placed(&mut batches, model, &placed);
+            }
         }
         batches
     }
 
-    /// The model `model_path` names, loading and uploading it the first time this path is seen
+    /// The models `model_path` shows, loading and uploading them the first time this path is seen
     /// (module docs); borrows `self` immutably afterwards since the cache already has the answer.
     fn get_or_load(
         &mut self,
         renderer: &mut Renderer,
         vfs: &dyn Vfs,
         model_path: &str,
-    ) -> Option<&ItemModel> {
+    ) -> &[ItemModel] {
         if !self.models.contains_key(model_path) {
-            let model = load_and_upload(renderer, vfs, model_path);
-            self.models.insert(model_path.to_string(), model);
+            let models = load_and_upload(renderer, vfs, model_path);
+            self.models.insert(model_path.to_string(), models);
         }
-        self.models.get(model_path).and_then(Option::as_ref)
+        self.models.get(model_path).map_or(&[], Vec::as_slice)
     }
 
     /// The model `model_path` in its two parts about the bone `bone`, loaded the first time.
@@ -477,20 +524,32 @@ pub(crate) fn rebuild(
     let mut resolved = BTreeSet::new();
     let mut turning = Vec::new();
     for model_path in &order {
-        let Some(model) = cache.get_or_load(renderer, vfs, model_path) else {
+        let models = cache.get_or_load(renderer, vfs, model_path);
+        if models.is_empty() {
             continue;
-        };
-        // T09-273: an item on a turning wrapper is drawn each frame; a prop of the same model is not.
-        let (turns, still): (Vec<_>, Vec<_>) = entities[model_path]
-            .iter()
-            .copied()
-            .zip(instances[model_path].iter().copied())
-            .partition(|(entity, _)| model.motion.is_some() && items.contains(entity));
-        if !still.is_empty() {
-            let still: Vec<Mat4> = still.into_iter().map(|(_, t)| t).collect();
-            push_batches(&mut batches, model, &still);
         }
-        if !turns.is_empty() {
+        let mut turns_any = false;
+        for model in models {
+            // T09-273: an item on a turning wrapper is drawn each frame; a prop of the same model
+            // is not.
+            let still: Vec<Mat4> = entities[model_path]
+                .iter()
+                .zip(&instances[model_path])
+                .filter(|(entity, _)| model.motion.is_none() || !items.contains(entity))
+                .map(|(_, transform)| *transform)
+                .collect();
+            turns_any |= still.len() < instances[model_path].len();
+            if !still.is_empty() {
+                push_batches(&mut batches, model, &still);
+            }
+        }
+        if turns_any {
+            let turns = entities[model_path]
+                .iter()
+                .copied()
+                .zip(instances[model_path].iter().copied())
+                .filter(|(entity, _)| items.contains(entity))
+                .collect();
             turning.push((model_path.clone(), turns));
         }
         resolved.extend(entities[model_path].iter().copied());
@@ -504,10 +563,14 @@ pub(crate) fn rebuild(
         if let Some([rest, moving]) = cache.get_or_load_parted(renderer, vfs, model_path, bone) {
             push_batches(&mut batches, rest, &[prop.model_transform]);
             push_batches(&mut batches, moving, &[swung]);
-        } else if let Some(model) = cache.get_or_load(renderer, vfs, model_path) {
-            push_batches(&mut batches, model, &[prop.model_transform]);
         } else {
-            continue;
+            let models = cache.get_or_load(renderer, vfs, model_path);
+            if models.is_empty() {
+                continue;
+            }
+            for model in models {
+                push_batches(&mut batches, model, &[prop.model_transform]);
+            }
         }
         resolved.insert(prop.entity);
         report.resolved += 1;
@@ -531,8 +594,8 @@ mod tests {
     }
 
     /// Data-gated: every one of `2_3_branchester`'s recognised items whose wrapper `.mdl` has no
-    /// mesh of its own resolves to a visible attachment child instead (module docs, "the
-    /// wrapper and its attachment child") — checked against the real retail data, not assumed.
+    /// mesh of its own resolves to its visible attachment children instead (module docs, "the
+    /// wrapper and its attachments") — checked against the real retail data, not assumed.
     #[test]
     fn branchester_s_item_wrappers_resolve_a_prop_model() {
         let dir = ss2_testkit::require_game_data!();
@@ -547,7 +610,7 @@ mod tests {
         let resolved = world
             .alive_items()
             .filter_map(|i| i.model_path.as_deref())
-            .filter(|p| resolve_prop_model(&vfs, p).is_some())
+            .filter(|p| !resolve_prop_models(&vfs, p).is_empty())
             .count();
         eprintln!("2_3_branchester: {resolved}/{total} item wrappers resolve a prop model");
         assert!(total > 0, "the level has no recognised items at all");
@@ -555,6 +618,43 @@ mod tests {
             resolved, total,
             "every recognised item's own wrapper should resolve a prop model"
         );
+    }
+
+    /// Data-gated: the armour pickups are put together out of attached models, some of them
+    /// inside others, and the biggest one's own model has no mesh at all.
+    #[test]
+    fn an_armor_pickup_shows_every_model_attached_to_it() {
+        let dir = ss2_testkit::require_game_data!();
+        let vfs = ss2_vfs::mount_install(&dir).unwrap();
+        let shown = |wrapper: &str| {
+            let path = format!("Content/SeriousSam2/Models/Items/Armor/{wrapper}.mdl");
+            resolve_prop_models(&vfs, &path)
+        };
+        let names = |pieces: &[PropModel]| -> Vec<String> {
+            let name = |p: &PropModel| p.path.rsplit('/').next().unwrap().to_string();
+            pieces.iter().map(name).collect()
+        };
+        let biggest = shown("ExtraLarge_Item");
+        assert_eq!(
+            names(&biggest),
+            ["Large.mdl", "ExtraSmall.mdl", "Medium.mdl", "Small.mdl"]
+        );
+        assert_eq!(
+            names(&shown("Large_Item")),
+            ["Large.mdl", "ExtraSmall.mdl", "Medium.mdl"]
+        );
+        assert_eq!(
+            names(&shown("Super_Item")),
+            ["Super.mdl", "Large.mdl", "ExtraSmall.mdl", "Medium.mdl"]
+        );
+        // All of them turn, a piece inside another with it: it stays where it is on it.
+        let (outer, inner) = (&biggest[0], &biggest[1]);
+        let (Some(outer_motion), Some(inner_motion)) = (&outer.motion, &inner.motion) else {
+            panic!("the armour turns");
+        };
+        let on_it = outer.local_offset.inverse() * inner.local_offset;
+        let later = outer_motion.at(1.0).inverse() * inner_motion.at(1.0);
+        assert!(later.abs_diff_eq(on_it, 1e-4), "{later} {on_it}");
     }
 
     #[test]

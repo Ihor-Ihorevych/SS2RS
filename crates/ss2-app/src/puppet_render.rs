@@ -4,7 +4,8 @@
 //! `SPuppetBodyParams.pbp_pmcModel` names, load it standalone the way a weapon's own view-model
 //! does (T04-049, `ss2_world::load::load_standalone_model`), upload it as a skinned mesh posed by
 //! its idle animation (`SkinnedModelData::default_player`), and draw it at the puppet's own world
-//! transform — appended, after the level's own animated placements, to the renderer's one
+//! transform (a model with no animation to pose is drawn as it stands, with the world's static
+//! batches: the rolling balls) — appended, after the level's own animated placements, to the renderer's one
 //! skinned-draw pool (`crate::level_session::WorldUpload::base_skinned`; `Renderer::set_skinned`
 //! replaces that whole pool, so every rebuild here resends the level's own part unchanged
 //! alongside this module's).
@@ -297,8 +298,9 @@ struct HeldModel {
 }
 
 /// Load and upload the model at `model_path` (module docs: the same build T04-049's weapon
-/// view-model uses, `load_standalone_model`). `None` (with a logged reason) when it cannot be
-/// read, has no animated build to pose with an idle player, or a mesh/texture upload fails.
+/// view-model uses, `load_standalone_model`). `None` when it has no animated build to pose (it
+/// is then drawn as it stands, [`PuppetModelCache::load_static`]), and (with a logged reason)
+/// when it cannot be read or a mesh/texture upload fails.
 fn load_and_upload(
     renderer: &mut Renderer,
     vfs: &dyn Vfs,
@@ -322,9 +324,9 @@ fn load_and_upload(
         tracing::debug!(model = model_path, "skipped: {line}");
     }
     let Some(skinned) = built.skinned else {
-        tracing::warn!(
+        tracing::debug!(
             model = model_path,
-            "the model has no animated build, so no idle pose (not drawn; the debug box stays)"
+            "the model has no animated build: drawn as it stands"
         );
         return None;
     };
@@ -428,7 +430,7 @@ struct ToolLook {
     /// `ct_fStretch`.
     stretch: f32,
     /// Where the drawn prop sits in the tool's model: identity, or the offset of the prop an
-    /// item holder model shows (`crate::item_render::resolve_prop_model`: the thrown items'
+    /// item holder model shows (`crate::item_render::resolve_prop_models`: the thrown items'
     /// models are such holders).
     local: Mat4,
     parts: Vec<HeldPart>,
@@ -448,7 +450,9 @@ fn load_tool(renderer: &mut Renderer, vfs: &dyn Vfs, ctl_path: &str) -> Option<T
     let mut local = Mat4::IDENTITY;
     let mut parts = upload_static(renderer, vfs, model);
     if parts.is_empty()
-        && let Some(prop) = crate::item_render::resolve_prop_model(vfs, model)
+        && let Some(prop) = crate::item_render::resolve_prop_models(vfs, model)
+            .into_iter()
+            .next()
     {
         parts = upload_static(renderer, vfs, &prop.path);
         local = prop.local_offset;
@@ -480,7 +484,7 @@ pub(crate) struct PuppetModelCache {
     models: BTreeMap<String, Option<PuppetModel>>,
     /// T09-214: each character tool read, by its `.ctl` path in lower case.
     tools: BTreeMap<String, Option<ToolLook>>,
-    /// T09-162: rides whose model has no skeleton (the rolling ball), by `.ep` path.
+    /// T09-162: puppets whose model has no animated build (the rolling balls), by `.ep` path.
     statics: BTreeMap<String, Vec<HeldPart>>,
 }
 
@@ -532,6 +536,9 @@ impl PuppetModelCache {
                 .and_then(|path| resolve_model_path(vfs, &path))
                 .map(|model| upload_static(renderer, vfs, &model))
                 .unwrap_or_default();
+            if parts.is_empty() {
+                tracing::warn!(ep_path, "puppet not drawn (the debug box stays)");
+            }
             self.statics.insert(ep_path.to_string(), parts);
         }
         self.statics.get(ep_path).is_some_and(|p| !p.is_empty())
@@ -635,7 +642,7 @@ impl Slot {
 #[derive(Default)]
 pub(crate) struct PuppetDraws {
     slots: BTreeMap<EntityId, Slot>,
-    /// T09-162: the rides drawn unanimated: their place and `.ep` path.
+    /// T09-162: the puppets drawn unanimated: their place and `.ep` path.
     statics: BTreeMap<EntityId, (Mat4, String)>,
 }
 
@@ -733,10 +740,9 @@ pub(crate) fn rebuild(
             continue;
         };
         let Some(model) = cache.get_or_load(renderer, vfs, ep_path) else {
-            // T09-162: a ride the player sits in must be seen, skeleton or not.
-            if world.ride_profile(puppet.entity).is_some()
-                && cache.load_static(renderer, vfs, ep_path)
-            {
+            // A model with nothing to animate is drawn as it stands: the rolling balls, ridden
+            // or not.
+            if cache.load_static(renderer, vfs, ep_path) {
                 statics.insert(
                     puppet.entity,
                     (static_transform(world, puppet), ep_path.clone()),
@@ -808,7 +814,7 @@ pub(crate) fn rebuild(
     (draws, PuppetDraws { slots, statics }, report)
 }
 
-/// Where a ride drawn unanimated is drawn: its placement, but the rolling ball's shell turned as
+/// Where a puppet drawn unanimated is drawn: its placement, but the rolling ball's shell turned as
 /// it has rolled (T09-238, `ss2_game::entities::GameplayWorld::ball_turn`; the model is one
 /// shell about its middle, all of it on the `Main` bone the original's physics rolls).
 fn static_transform(world: &GameplayWorld, puppet: &PuppetRuntime) -> Mat4 {
@@ -1846,6 +1852,43 @@ mod tests {
         }
         // No drawn puppet, no batches.
         assert!(attachment_batches(&PuppetDraws::default(), &cache, 0.5).is_empty());
+    }
+
+    /// Data-gated, headless: `1_1_jungle`'s rolling ball has a skeleton and no animation, and
+    /// nobody can sit in it; it is drawn as it stands.
+    #[test]
+    fn an_enemy_s_rolling_ball_is_drawn() {
+        let _gpu = crate::test_frames::gpu_guard();
+        let dir = ss2_testkit::require_game_data!();
+        let vfs = ss2_vfs::mount_install(&dir).unwrap();
+        let mut renderer = match Renderer::new_offscreen((64, 64)) {
+            Ok(r) => r,
+            Err(ss2_render::RenderError::NoAdapter(reason)) => {
+                eprintln!("SKIPPED (no GPU adapter): {reason}");
+                return;
+            }
+            Err(e) => panic!("renderer creation failed: {e}"),
+        };
+        let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();
+        let level = levels.iter().find(|l| l.id == "1_1_jungle").unwrap();
+        let mut world = GameplayWorld::new();
+        world.spawn_level(&vfs.read(&level.wld).unwrap()).unwrap();
+        for spawner in world.spawner_ids().collect::<Vec<_>>() {
+            let _ = world.trigger_spawner_spawn_one(spawner);
+        }
+        let ball = world
+            .alive_puppets()
+            .find(|p| {
+                let params = p.params_path.as_deref().unwrap_or_default();
+                params.ends_with("RollingBall.ep")
+            })
+            .expect("a rolling ball")
+            .entity;
+        assert!(world.ride_profile(ball).is_none(), "no seat in it");
+        let mut cache = PuppetModelCache::new();
+        let (_, draws, _) = rebuild(&mut renderer, &vfs, &world, &mut cache, &[], 0.0);
+        assert!(draws.has_model(ball));
+        assert!(!attachment_batches(&draws, &cache, 0.0).is_empty());
     }
 
     /// Data-gated, headless (T09-214, T09-215): the Neanderthal's shield and club fill the
