@@ -94,6 +94,8 @@ impl Driver {
         // As the running app does once it has drawn the doors (this driver draws nothing): a
         // closed door stops the player (T09-178).
         gameplay.set_door_collision(true);
+        // No one presses fire for this driver: a death respawns at once (T10-020b).
+        self.playing_mut().session.set_respawn_on_fire(false);
     }
 
     fn playing(&self) -> Option<&Playing> {
@@ -137,6 +139,10 @@ impl Driver {
             index: self.frames,
             delta: DT,
         });
+        // T10-020b: a level's statistics are read and left.
+        if self.a.level_end.is_some() {
+            self.a.dispatch(UiInput::Nav(NavInput::Activate));
+        }
         if self.playing().is_none() {
             return false;
         }

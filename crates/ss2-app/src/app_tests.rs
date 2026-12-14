@@ -1793,3 +1793,23 @@ fn a_level_starts_with_its_chapters_gear_and_what_was_carried() {
     until_playing(&mut a);
     assert_eq!(held(&a), (vec![0, 1, 2, 12], Some(2), 50, 0, 100.0));
 }
+
+/// T10-020b: the statistics stand between a level and what follows: the world stands while they
+/// are read, and "Continue" goes on.
+#[test]
+fn the_statistics_screen_holds_the_game_until_continue() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    a.show_statistics(None);
+    assert!(a.level_end.is_some() && !a.is_playing());
+    let time = session(&a).stats().time;
+    run_script(&mut a, [ScriptStep::Frame, ScriptStep::Frame]);
+    assert_eq!(session(&a).stats().time, time, "the world stands");
+    run_script(&mut a, tap(KeyCode::Enter));
+    assert!(a.level_end.is_none() && a.is_playing());
+
+    a.show_statistics(Some(TEST_ROOM_ID.to_string()));
+    run_script(&mut a, tap(KeyCode::Enter));
+    assert!(matches!(a.phase, Some(Phase::Loading(_))), "the next level");
+}

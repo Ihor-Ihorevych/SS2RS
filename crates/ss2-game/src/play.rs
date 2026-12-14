@@ -49,6 +49,7 @@ use crate::flames::Flames;
 use crate::freefly::{FreeFlyCamera, FreeFlyConfig, FreeFlyInput};
 use crate::hitscan::{ScatterLcg, ScatterRng};
 use crate::items::{ItemEffect, PickedUp, PlayerPickups, PowerUpIndex};
+use crate::level_statistics::LevelStatistics;
 use crate::player::{self, PlayerVitals};
 use crate::player_hull::PlayerHull;
 use crate::player_view::{PlayerView, PlayerViewInput, main_view_fov_y};
@@ -108,8 +109,8 @@ const SCATTER_SEED: u64 = 0x5EED;
 pub const FALL_LIMIT: f32 = 100.0;
 
 /// Chosen: how long [`PlaySession::just_died`] reports `true` after the player dies — purely
-/// cosmetic (a "YOU DIED" HUD state), not a gate on the respawn itself (`crate::player` module
-/// docs: the respawn happens at once, in the same tick).
+/// cosmetic. It gates nothing: the respawn waits for the fire key
+/// ([`PlaySession::set_respawn_on_fire`]) or, by default, happens at once.
 pub const DEATH_MESSAGE_SECONDS: f32 = 2.0;
 
 /// What the player does this frame.
@@ -289,6 +290,10 @@ pub struct PlaySession {
     /// [`DEATH_MESSAGE_SECONDS`] on death, counted down by [`PlaySession::update`]'s own `dt`.
     /// Cosmetic only (module docs); does not delay the respawn itself.
     death_message: f32,
+    /// Whether a death waits for the fire key ([`Self::set_respawn_on_fire`]).
+    respawn_on_fire: bool,
+    /// Seconds the player has lain dead, waiting for that key (module `death`).
+    dying: Option<f32>,
     /// Hits the player took that no HUD has taken yet (T10-003, [`PlaySession::take_player_hits`]).
     player_hits: Vec<PlayerHit>,
     /// When the player cries out (T06-030).
@@ -387,6 +392,8 @@ impl PlaySession {
             game_mode: SinglePlayerCampaign::default(),
             deaths: 0,
             death_message: 0.0,
+            respawn_on_fire: false,
+            dying: None,
             player_hits: Vec::new(),
             voice: Default::default(),
             breath: crate::fluids::Breath::default(),
@@ -594,6 +601,8 @@ impl PlaySession {
         self.gameplay.set_player_hull(0, self.player_hull());
         self.gameplay
             .sync_player(0, self.feet(), self.vitals.is_alive(), self.health());
+        // T10-020b: a dead player keeps nothing of the input but the key that respawns him.
+        let input = &self.step_death(input, dt);
         // T09-158: the fire key winds up and lets go a carried prop.
         self.throw_carried(input.fire, dt);
         // T09-027b: the use key, before the scripts run so they see `Used` this tick.
@@ -983,7 +992,10 @@ impl PlaySession {
                     .walker
                     .landed_fall_height()
                     .and_then(crate::fall_damage::fall_damage);
-                if self.walker.position.y < self.floor_limit || !self.walker.position.is_finite() {
+                if self.dying.is_none()
+                    && (self.walker.position.y < self.floor_limit
+                        || !self.walker.position.is_finite())
+                {
                     self.respawns += 1;
                     self.return_pending = true;
                 }
@@ -1803,8 +1815,7 @@ impl PlaySession {
             match self.game_mode.on_player_death() {
                 DeathOutcome::Respawn => {
                     tracing::info!(dealer = ?damage.dealer, "T09-006/T09-002: the player died; respawning");
-                    self.return_pending = true;
-                    self.boot = Some(PlayerBoot::Respawn);
+                    self.die_and_wait();
                 }
                 DeathOutcome::GameOver => {
                     tracing::info!(dealer = ?damage.dealer, "T09-002: the player died with no lives left; game over");
@@ -1821,6 +1832,7 @@ impl PlaySession {
     /// [`player::NOMINAL_HEALTH`]/[`player::DEFAULT_START_ARMOR`] without one (the procedural
     /// test room, or a level this slice could not find a chapter info in).
     pub fn respawn(&mut self) {
+        self.dying = None;
         if self.drive.is_some() {
             self.dismount();
         }
@@ -2086,6 +2098,16 @@ impl PlaySession {
 
     /// [`Self::rendered_camera`] before the level's shakers move it.
     fn unshaken_camera(&self, aspect: f32) -> Camera {
+        // T10-020b: the view of the player lying dead.
+        if let Some(mut camera) = self.death_camera() {
+            if let Projection::Perspective { near, .. } = camera.projection {
+                camera.projection = Projection::Perspective {
+                    fov_y: main_view_fov_y(aspect),
+                    near,
+                };
+            }
+            return camera;
+        }
         // T09-222: behind the player, nothing of the first person's view animation applies.
         if self.renders_in_third_person() {
             let mut camera = self.third_person_camera();
@@ -2291,6 +2313,10 @@ impl PlaySession {
     /// (incremented inside [`crate::items::try_apply`]) stays its own separate counter, same as
     /// before this task.
     pub fn collect_pickups(&mut self, weapons: Option<&mut PlayerWeapons>) -> Vec<PickedUp> {
+        // T10-020b: a body lying where it fell takes nothing.
+        if !self.vitals.is_alive() {
+            return Vec::new();
+        }
         let hull = self.player_hull();
         let picked =
             self.gameplay
@@ -2475,6 +2501,22 @@ impl PlaySession {
             secrets: None,
             time: self.play_time,
             score: self.game_mode.score(),
+        }
+    }
+
+    /// What the level's statistics screen shows now (T10-020b); `par_seconds` is the level's
+    /// estimated time (0 without one).
+    #[must_use]
+    pub fn level_statistics(&self, par_seconds: u32) -> LevelStatistics {
+        LevelStatistics {
+            score: self.game_mode.score(),
+            difficulty: self.game_mode.rules().difficulty(),
+            kills: self.kills,
+            secrets: self.gameplay.secrets_found(),
+            secrets_total: u32::try_from(self.gameplay.secrets_total()).unwrap_or(u32::MAX),
+            lives: self.game_mode.lives_left(),
+            playing_seconds: self.play_time.max(0.0) as u32,
+            par_seconds,
         }
     }
 
@@ -2729,6 +2771,9 @@ mod third_person_view;
 mod auto_aim;
 #[path = "play_blows.rs"]
 mod blows;
+#[path = "play_death.rs"]
+mod death;
+pub use death::DEATH_VIEW_SECONDS;
 #[path = "play_bodies.rs"]
 mod bodies;
 pub use scenery::add_destruction_substitutes;

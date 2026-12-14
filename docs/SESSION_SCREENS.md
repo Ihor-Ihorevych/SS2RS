@@ -1,5 +1,16 @@
 # Death, respawn and end-of-level screens
 
+## What the game shows (T10-020b)
+
+The original differs from the two screens below, and the game follows the original:
+
+- **A death** in single player opens no screen. The world goes on, the view sinks in one second to half a metre over the body and tilts, "Press fire to respawn" stands in the middle of the screen, and only a fire press made after that second respawns at the current chapter (`PlaySession::set_respawn_on_fire`, `play_death.rs`). Out of lives, the game-over menu opens as before.
+- **A level's end** shows `ss2_ui::statistics_screen`, the original's `CMSStatistics`: score, difficulty, kills, secrets, lives, playtime and estimated time (the level's `ETA`), then the difficulty, kills, secrets, lives and time bonuses counting up into the total bonus and total score (`ss2_game::level_statistics`, `docs/re/chapter-restore-players.md` section 5). "Continue" loads the next level.
+
+Not there yet: the outro movies, the medal, the counting sounds, the layout file's font and logo. The text alignment inside the original's columns is chosen.
+
+`DeathScreen` and `SummaryScreen` below are not shown by the single-player game; they stay for co-op.
+
 `ss2_ui::session_screens` (T10-020) holds the two screens that come between playing and the menu. The third part of the task, the **pause menu**, already existed (`Menu::open_pause`, a "Paused" screen with Resume, Options and Quit to Menu, with golden images). Both new screens are state machines like the menu: they take `UiInput` and ticks, answer with a command for the app, and draw into a `DrawList` in canvas units with the placeholder theme. They know nothing of the game.
 
 ## `DeathScreen`
@@ -25,7 +36,7 @@ Twenty-one unit tests: the buttons (wrap, hover, press and release on the same a
 
 ## Not covered (follow-up T10-020b)
 
-- **Nothing shows or feeds them yet**: the app does not switch to the death screen when the player dies, nor to the summary at the end of a level; the stats are not collected (T09-023), the checkpoint reload and the respawn happen nowhere (T09-023, T08-023, T08-024b), and there is no input mapping (the menu's `UiInput` is reused).
+- **Nothing shows or feeds these two yet**: the app does not switch to the death screen when the player dies, nor to the summary at the end of a level; the stats are not collected (T09-023), the checkpoint reload and the respawn happen nowhere (T09-023, T08-023, T08-024b), and there is no input mapping (the menu's `UiInput` is reused).
 - **Placeholder look**: the layout is the menu's, with no fade or screen-shake on death, no rank or medal on the summary, no per-player rows for co-op (names, kills, deaths), and no sound.
 - **No text for other languages**: the strings are English literals until the localization pipeline (T10-011).
 - **Death cause and killer's name** ("killed by …") are not shown: the game does not report them yet.

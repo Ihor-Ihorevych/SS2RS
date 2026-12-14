@@ -105,6 +105,7 @@ impl PlaySession {
     /// taken since the chapter began stays taken (a death or a fall, not a continue).
     pub(super) fn return_to_chapter(&mut self, death: bool) {
         self.return_pending = false;
+        self.dying = None;
         if self.drive.is_some() {
             self.dismount();
         }

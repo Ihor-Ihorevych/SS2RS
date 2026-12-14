@@ -57,6 +57,7 @@ use crate::game_sound::{AppAudio, LevelAudio};
 use crate::hud_view::{self, HudView};
 use crate::input::{WizardKeys, nav_for_button, nav_for_key};
 use crate::item_render::{self, ItemDraws, ItemModelCache};
+use crate::level_end::LevelEnd;
 use crate::level_session::{
     SKY, WorldUpload, pose_attachments, pose_skinned, send_static_world, upload_with,
 };
@@ -190,14 +191,8 @@ struct Playing {
     cutscene: CutsceneView,
     /// What the HUD shows, as `App::advance` last read it from the session (T10-003).
     hud_state: HudState,
-    /// **T09-025b**: the next level's own id, once `App::advance` has resolved
-    /// [`PlaySession::level_exit`] and the hold ([`LEVEL_COMPLETE_HOLD_SECONDS`]) remaining before
-    /// the transition actually starts; `None` while the player has not reached the exit (or the
-    /// exit was already handled this session: this only ever starts once). A `None` next-level id
-    /// inside `Some` means the chapter's own next-level path did not resolve to a known level
-    /// (the campaign's last level, or data this slice could not match) — the hold still plays out
-    /// and is logged, but no load starts.
-    exit_hold: Option<(Option<String>, f32)>,
+    /// The level's exit has been taken (T09-025b): it is taken once.
+    exit_taken: bool,
     /// T09-020g: seconds "THE END" still shows after the scripts asked for the campaign's end
     /// sequence (`macTheEndSequence`).
     the_end: f32,
@@ -218,12 +213,6 @@ struct Playing {
     /// Sam's own body, drawn while the view is behind him (T09-222).
     player_body: puppet_render::PlayerBody,
 }
-
-/// **T09-025b, Chosen**: how long the "LEVEL COMPLETE" HUD message (and the log line) show
-/// before the actual transition starts loading the next level — `chapter-restore-players.md`
-/// section 6's own end sequence plays outro movies and a statistics screen first (T06, split
-/// off); this is a short, silent stand-in for that pause, not a reading.
-const LEVEL_COMPLETE_HOLD_SECONDS: f32 = 1.5;
 
 /// **T09-020g, stand-in**: how long "THE END" shows when the scripts ask for the campaign's end
 /// sequence, in place of its movies and statistics screen.
@@ -411,6 +400,8 @@ struct App {
     menu: Menu,
     /// Reused every frame, so that drawing a screen allocates nothing (`docs/UI_BUDGET.md`).
     draw_list: DrawList,
+    /// T10-020b: the statistics of the level just ended, on screen until "Continue".
+    level_end: Option<LevelEnd>,
     /// The in-game HUD (T10-003): its assets, lines, flashes and the frame it draws over the world.
     hud: HudView,
     settings_path: Option<PathBuf>,
@@ -608,6 +599,7 @@ impl App {
             state: AppState::new(settings.clone()),
             menu: Menu::new(settings),
             draw_list: DrawList::default(),
+            level_end: None,
             hud: HudView::new(),
             settings_path,
             screenshot_dir,
@@ -696,7 +688,9 @@ impl App {
     }
 
     fn is_playing(&self) -> bool {
-        self.state.scene == Scene::Playing && matches!(self.phase, Some(Phase::Playing(_)))
+        self.state.scene == Scene::Playing
+            && self.level_end.is_none()
+            && matches!(self.phase, Some(Phase::Playing(_)))
     }
 
     fn capture_cursor(&self, captured: bool) {
@@ -713,6 +707,7 @@ impl App {
 
     fn start_loading(&mut self, id: &str) {
         self.sound.end_level();
+        self.level_end = None;
         self.state.scene = Scene::Playing;
         self.phase = Some(Phase::Loading(Loading::start(self.levels.clone(), id)));
     }
@@ -737,6 +732,8 @@ impl App {
         let mut session = PlaySession::new(scene, physics);
         // T04-052: the difficulty the options screen (or the settings file) has; set before the level's spawners read it.
         session.set_difficulty(self.game.gameplay.difficulty);
+        // T10-020b: a death waits for the fire key.
+        session.set_respawn_on_fire(true);
         // T09-001: the level's own gameplay entities (player start markers, static models, the
         // world info entity, puppets and item pickups), spawned on load; the procedural test
         // room has no `.wld` bytes, so there is nothing to spawn for it.
@@ -875,7 +872,7 @@ impl App {
             script_draw: ScriptDraw::default(),
             cutscene: CutsceneView::default(),
             hud_state: HudState::default(),
-            exit_hold: None,
+            exit_taken: false,
             the_end: 0.0,
             particles,
             projectile_models: ProjectileModels::default(),
@@ -889,6 +886,25 @@ impl App {
         self.capture_cursor(true);
     }
 
+    /// T10-020b: put the statistics of the level being played on screen.
+    fn show_statistics(&mut self, next: Option<String>) {
+        let Some(Phase::Playing(playing)) = &self.phase else {
+            return;
+        };
+        let par = self.levels.par_seconds(&playing.level_id);
+        self.level_end = Some(LevelEnd::new(&playing.session, par, next));
+        self.controls.release_all();
+        self.capture_cursor(false);
+    }
+
+    /// "Continue" on the statistics: the next level loads, or the game goes on where there is none.
+    fn leave_statistics(&mut self) {
+        match self.level_end.take().and_then(|end| end.next) {
+            Some(id) => self.start_loading(&id),
+            None => self.capture_cursor(true),
+        }
+    }
+
     fn pause(&mut self) {
         self.state.scene = Scene::Menu;
         self.menu.open_pause();
@@ -898,6 +914,7 @@ impl App {
 
     fn leave_game(&mut self) {
         self.sound.end_level();
+        self.level_end = None;
         self.phase = None;
         self.controls.release_all();
         self.capture_cursor(false);
@@ -909,6 +926,12 @@ impl App {
     fn dispatch(&mut self, input: UiInput) {
         if let Some(wizard) = &mut self.wizard {
             wizard.handle(WizardInput::Ui(input));
+            return;
+        }
+        if let Some(end) = &mut self.level_end {
+            if end.screen.handle(input) {
+                self.leave_statistics();
+            }
             return;
         }
         match self.state.scene {
@@ -1362,6 +1385,11 @@ impl App {
 
     /// Advance the game scene by `dt` seconds.
     fn advance(&mut self, dt: f32) {
+        // T10-020b: the world stands while its statistics are read.
+        if let Some(end) = &mut self.level_end {
+            end.screen.update(dt);
+            return;
+        }
         match &mut self.phase {
             Some(Phase::Loading(loading)) => {
                 if let Some(result) = loading.poll(dt) {
@@ -1452,13 +1480,10 @@ impl App {
                 }
                 playing.animation_time += f64::from(dt);
 
-                // T09-025b: the level-change exit trigger (`PlaySession::level_exit`,
-                // `docs/re/mechanism-classes-world-info.md`'s `CChapterInfoEntity::OnTrigger`) —
-                // armed once per `Playing` (`exit_hold` parks after the first detection, whether
-                // or not it resolves to a known level), held for `LEVEL_COMPLETE_HOLD_SECONDS`
-                // (the "LEVEL COMPLETE" HUD message above) before the actual transition starts
-                // loading the level the chapter's own `en_strNextLevel` names.
-                if playing.exit_hold.is_none()
+                // T09-025b: the level-change exit (`PlaySession::level_exit`, the chapter's own
+                // `en_strNextLevel`), taken once. T10-020b: its statistics come first.
+                let mut statistics = None;
+                if !playing.exit_taken
                     && let Some(path) = playing.session.level_exit()
                 {
                     let next_id = level_id_from_next_level_path(path)
@@ -1472,38 +1497,28 @@ impl App {
                         time = stats.time,
                         "level complete"
                     );
-                    playing.exit_hold = Some((next_id, LEVEL_COMPLETE_HOLD_SECONDS));
+                    playing.exit_taken = true;
+                    statistics = Some(next_id);
                 }
                 // T09-020g: the campaign's end sequence (`chapter-restore-players.md` section 6:
                 // the level's outro movies, the statistics, then the ending movie with the
-                // credits). None of them is played yet: "THE END" shows instead, and the world
-                // goes on as the original's does once the sequence is over.
+                // credits). No movie is played: the statistics show, then "THE END", and the
+                // world goes on as the original's does once the sequence is over.
                 for movie in playing.session.gameplay_mut().take_end_sequence() {
-                    let stats = playing.session.stats();
                     tracing::info!(
                         level = %playing.name,
                         movie = %movie,
-                        score = stats.score,
-                        kills = stats.kills,
-                        time = stats.time,
-                        "the end sequence (outro, statistics, ending movie and credits: not played yet)"
+                        "the end sequence (outro, ending movie and credits: not played yet)"
                     );
                     playing.the_end = THE_END_SECONDS;
+                    statistics.get_or_insert(None);
                 }
                 playing.the_end = (playing.the_end - dt).max(0.0);
-                let mut start_next = None;
-                if let Some((next_id, remaining)) = &mut playing.exit_hold {
-                    *remaining -= dt;
-                    if *remaining <= 0.0 {
-                        // Park: once handled, `exit_hold` never counts down again (`remaining`
-                        // pinned at `f32::INFINITY`), whether or not there was a level to load.
-                        start_next = next_id.take();
-                        *remaining = f32::INFINITY;
+                if let Some(next_id) = statistics {
+                    if next_id.is_some() {
+                        self.pending_carry = Some(carry_from_playing(playing));
                     }
-                }
-                if let Some(id) = start_next {
-                    self.pending_carry = Some(carry_from_playing(playing));
-                    self.start_loading(&id);
+                    self.show_statistics(next_id);
                     return;
                 }
 
@@ -1526,7 +1541,9 @@ impl App {
                 // yet, `docs/DEBUG_DRAW.md`; see T09-035's own follow-up task for the visuals).
                 // T09-162: in a ride the fire key shoots the ride's guns (`PlayInput::fire`).
                 // T09-158: with a prop in hand it throws the prop (`PlayInput::fire` again).
+                let alive = playing.session.vitals().is_alive();
                 let fire_held = self.controls.fire_held()
+                    && alive
                     && playing.session.riding().is_none()
                     && !playing.session.hands_busy();
                 // T09-015: the sniper zoom ramps while zoomed and ends with the weapon (a switch away
@@ -1534,7 +1551,8 @@ impl App {
                 let holds_sniper = playing.weapons.as_ref().and_then(PlayerWeapons::current)
                     == Some(sniper_zoom::SNIPER);
                 if let Some(zoom) = playing.sniper_zoom.as_mut() {
-                    if !holds_sniper {
+                    // T10-020b: and with its holder.
+                    if !holds_sniper || !playing.session.vitals().is_alive() {
                         zoom.deactivate();
                     }
                     zoom.step(dt);
@@ -1554,6 +1572,7 @@ impl App {
                     weapons.hold_choose_left(self.controls.choose_left_held());
                     weapons.set_alt_trigger(
                         self.controls.alt_fire_held()
+                            && alive
                             && playing.session.riding().is_none()
                             && !playing.session.hands_busy(),
                     );
@@ -1725,6 +1744,13 @@ impl App {
             }
             (Scene::Menu, _) => {
                 self.menu.draw_into(&mut self.draw_list);
+                theme::BACKGROUND
+            }
+            (Scene::Playing, _) if self.level_end.is_some() => {
+                self.draw_list.clear();
+                if let Some(end) = &self.level_end {
+                    end.screen.draw(&mut self.draw_list);
+                }
                 theme::BACKGROUND
             }
             (Scene::Playing, Some(Phase::Picking(picker))) => {
@@ -2201,6 +2227,8 @@ impl App {
                         .is_some_and(SniperZoom::is_zoomed)
                         || playing.session.riding().is_some()
                         || playing.session.hands_busy()
+                        // T10-020b: nor does a dead player.
+                        || !playing.session.vitals().is_alive()
                         // T09-222: behind the player his body holds the weapons.
                         || playing.session.renders_in_third_person();
                     let vm = viewmodel::pose_hands(
@@ -2264,8 +2292,7 @@ impl App {
                     &playing.name,
                     playing.session.mode() == Mode::Fly,
                     &power_ups,
-                    playing.session.just_died(),
-                    playing.exit_hold.is_some(),
+                    playing.session.waiting_to_respawn(),
                     playing.the_end > 0.0,
                 );
                 // The debug lines, freshly drawn from the session's own state every frame.

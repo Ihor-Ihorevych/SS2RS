@@ -141,6 +141,17 @@ impl Levels {
         self.game.as_ref().map(GameData::shared_vfs)
     }
 
+    /// The estimated time of the level `id` in seconds (`ETA` of its `.nfo`), 0 without one.
+    pub(crate) fn par_seconds(&self, id: &str) -> u32 {
+        let read = || {
+            let game = self.game.as_ref()?;
+            let level = game.levels().iter().find(|l| l.id == id)?;
+            let nfo = ss2_vfs::Nfo::parse(&game.vfs().read(&level.nfo).ok()?).ok()?;
+            ss2_game::level_statistics::seconds_of_hms(nfo.get("ETA")?)
+        };
+        read().unwrap_or(0)
+    }
+
     /// The display name of `id`.
     pub(crate) fn name_of(&self, id: &str) -> String {
         self.entries()
@@ -325,10 +336,12 @@ const HINT: Color = Color([0.85, 0.85, 0.9, 1.0]);
 
 /// The developer text over the game: the line of help (the level, the mode and the keys), the power-ups line
 /// (T09-049, `ss2_game::play::PlaySession::active_power_ups`: one `NAME Ns` entry per active power-up, nothing
-/// when none are active; T09-060 replaces it with icons), a "YOU DIED" line while `just_died` (cosmetic only: the
-/// respawn has already happened by the time this is drawn, `ss2_game::play::PlaySession::just_died`) and a
-/// "LEVEL COMPLETE" line during the exit hold (T09-025b). Health, armour, ammunition, lives and score are the
+/// when none are active; T09-060 replaces it with icons) and, while the player lies dead, the original's
+/// "Press fire to respawn" in the middle of the screen on a half-black strip (T10-020b). Health, armour, ammunition, lives and score are the
 /// HUD's own (T10-003, `ss2_ui::hud`), drawn as the original draws them.
+/// What a dead player reads (`ETRSGamePlayerRespawn`'s default text).
+pub(crate) const RESPAWN_PROMPT: &str = "Press fire to respawn";
+
 /// What the HUD shows when the campaign ends (T09-020g).
 pub(crate) const THE_END: &str = "THE END";
 
@@ -337,8 +350,7 @@ pub(crate) fn draw_hud(
     level: &str,
     flying: bool,
     power_ups: &[(&str, f32)],
-    just_died: bool,
-    level_complete: bool,
+    respawn_prompt: bool,
     the_end: bool,
 ) {
     out.clear();
@@ -375,30 +387,24 @@ pub(crate) fn draw_hud(
             align: TextAlign::Left,
         });
     }
-    if just_died {
-        out.texts.push(TextRun {
-            pos: Vec2 {
-                x: CANVAS_W / 2.0,
-                y: CANVAS_H * 0.4,
+    if respawn_prompt {
+        out.quads.push(Quad {
+            rect: Rect {
+                x: CANVAS_W / 2.0 - 320.0,
+                y: CANVAS_H / 2.0 - 32.0,
+                w: 640.0,
+                h: 64.0,
             },
-            text: Cow::Borrowed("YOU DIED"),
-            size: 64.0,
-            color: Color([0.85, 0.15, 0.15, 1.0]),
-            align: TextAlign::Center,
+            color: Color([0.0, 0.0, 0.0, 0.5]),
         });
-    }
-    // T09-025b: the exit-trigger hold (`App::advance`'s own `exit_hold`), drawn while it counts
-    // down to the actual transition — the "Level complete" hook's HUD half (the log line is the
-    // other half, `App::advance`).
-    if level_complete {
         out.texts.push(TextRun {
             pos: Vec2 {
                 x: CANVAS_W / 2.0,
-                y: CANVAS_H * 0.4,
+                y: CANVAS_H / 2.0 - 24.0,
             },
-            text: Cow::Borrowed("LEVEL COMPLETE"),
-            size: 64.0,
-            color: Color([0.25, 0.85, 0.35, 1.0]),
+            text: Cow::Borrowed(RESPAWN_PROMPT),
+            size: 40.0,
+            color: Color([1.0, 1.0, 1.0, 1.0]),
             align: TextAlign::Center,
         });
     }
@@ -508,9 +514,9 @@ mod tests {
     #[test]
     fn the_debug_text_names_the_level_and_the_mode() {
         let mut list = DrawList::default();
-        draw_hud(&mut list, "Jungle", true, &[], false, false, false);
+        draw_hud(&mut list, "Jungle", true, &[], false, false);
         assert!(list.texts[0].text.contains("Jungle") && list.texts[0].text.contains("FLY"));
-        draw_hud(&mut list, "Jungle", false, &[], false, false, false);
+        draw_hud(&mut list, "Jungle", false, &[], false, false);
         assert_eq!(list.texts.len(), 1, "cleared first, the help line only");
         assert!(list.texts[0].text.contains("WALK"));
     }
@@ -518,7 +524,7 @@ mod tests {
     #[test]
     fn the_debug_text_has_no_vitals_the_hud_draws_them() {
         let mut list = DrawList::default();
-        draw_hud(&mut list, "Jungle", false, &[], false, false, false);
+        draw_hud(&mut list, "Jungle", false, &[], false, false);
         assert!(
             list.texts
                 .iter()
@@ -528,12 +534,12 @@ mod tests {
     }
 
     #[test]
-    fn a_death_message_is_drawn_while_just_died() {
+    fn a_dead_player_is_asked_to_press_fire() {
         let mut list = DrawList::default();
-        draw_hud(&mut list, "Jungle", false, &[], true, false, false);
-        assert!(list.texts.iter().any(|t| t.text == "YOU DIED"));
-        draw_hud(&mut list, "Jungle", false, &[], false, false, false);
-        assert!(!list.texts.iter().any(|t| t.text == "YOU DIED"));
+        draw_hud(&mut list, "Jungle", false, &[], true, false);
+        assert!(list.texts.iter().any(|t| t.text == RESPAWN_PROMPT));
+        draw_hud(&mut list, "Jungle", false, &[], false, false);
+        assert!(!list.texts.iter().any(|t| t.text == RESPAWN_PROMPT));
     }
 
     /// T09-049: the power-up line, from `PlaySession::active_power_ups`.
@@ -547,34 +553,23 @@ mod tests {
             &[("SPEED", 42.4), ("INVULNERABILITY", 7.9)],
             false,
             false,
-            false,
         );
         let line = &list.texts[1].text;
         assert!(
             line.contains("SPEED") && line.contains("42s") && line.contains("INVULNERABILITY"),
             "{line}"
         );
-        draw_hud(&mut list, "Jungle", false, &[], false, false, false);
+        draw_hud(&mut list, "Jungle", false, &[], false, false);
         assert_eq!(list.texts.len(), 1, "no power-up line when none are active");
-    }
-
-    /// T09-025b: the "LEVEL COMPLETE" message while the exit-trigger hold runs.
-    #[test]
-    fn a_level_complete_message_is_drawn_when_asked() {
-        let mut list = DrawList::default();
-        draw_hud(&mut list, "Jungle", false, &[], false, true, false);
-        assert!(list.texts.iter().any(|t| t.text == "LEVEL COMPLETE"));
-        draw_hud(&mut list, "Jungle", false, &[], false, false, false);
-        assert!(!list.texts.iter().any(|t| t.text == "LEVEL COMPLETE"));
     }
 
     /// T09-020g: "THE END" while the campaign's end sequence shows.
     #[test]
     fn the_end_is_drawn_when_the_campaign_ends() {
         let mut list = DrawList::default();
-        draw_hud(&mut list, "Mental", false, &[], false, false, true);
+        draw_hud(&mut list, "Mental", false, &[], false, true);
         assert!(list.texts.iter().any(|t| t.text == THE_END));
-        draw_hud(&mut list, "Mental", false, &[], false, false, false);
+        draw_hud(&mut list, "Mental", false, &[], false, false);
         assert!(!list.texts.iter().any(|t| t.text == THE_END));
     }
 }

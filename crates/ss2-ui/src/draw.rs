@@ -24,6 +24,8 @@ pub enum TextAlign {
     Left,
     /// `pos.x` is the horizontal center.
     Center,
+    /// `pos.x` is the right edge.
+    Right,
 }
 
 /// A single line of text.
