@@ -33,6 +33,7 @@ use crate::world::layered::LayerTexture;
 use crate::world::passes::{GpuPass, PassLook};
 
 pub(crate) mod crumbs;
+mod kept;
 pub(crate) mod layered;
 pub(crate) mod lighting;
 pub(crate) mod passes;
@@ -396,15 +397,8 @@ struct GpuTexture {
 
 struct GpuBatch {
     mesh: u32,
-    material: wgpu::BindGroup,
-    /// Its material's animation, when its look has one.
-    animated: Option<AnimatedMaterial>,
-    /// As [`GpuSkinnedDraw::blend`].
-    blend: Option<usize>,
-    /// As [`GpuSkinnedDraw::replaced`].
-    replaced: bool,
-    /// As [`GpuSkinnedDraw::passes`].
-    passes: Vec<GpuPass>,
+    /// What it is drawn with, shared with the batches that look alike and kept by a later list ([`kept`]).
+    look: Arc<kept::GpuBatchLook>,
     instances: Range<u32>,
     /// For a batch blended in an order-dependent mode (alpha, premultiplied): the centre of each instance's placement
     /// box in the world, what it is sorted back to front by (RFC 0013 amendment 29); empty for the others.
@@ -516,6 +510,9 @@ pub(crate) struct WorldGpu {
     /// How many skinned draws [`WorldGpu::set_skinned`] has made GPU objects for.
     #[cfg(test)]
     pub(crate) skinned_built: u64,
+    /// How many static batch looks [`WorldGpu::set_world`] has made GPU objects for.
+    #[cfg(test)]
+    pub(crate) batch_looks_built: u64,
     /// The static instances' coefficients and average light of the last [`WorldGpu::set_world`], by placement and model
     /// box: a level redrawn with a moved attachment does not relight the rest.
     sh_cache: HashMap<([u32; 16], [u32; 6]), [f32; INSTANCE_FLOATS - 16]>,
@@ -983,6 +980,8 @@ impl WorldGpu {
             lights_generation: 0,
             #[cfg(test)]
             skinned_built: 0,
+            #[cfg(test)]
+            batch_looks_built: 0,
             sh_cache: HashMap::new(),
             animation_time: 0.0,
             last_camera: None,
@@ -1198,6 +1197,13 @@ impl WorldGpu {
         // Every placement's box, made when a batch is sorted (RFC 0013 amendment 29).
         let mut placements: Option<HashMap<[u32; 16], Aabb>> = None;
         let mut cache = HashMap::new();
+        // The looks of the batches held: a list that repeats them builds nothing for them (T09-280).
+        let mut looks = kept::KeptLooks::default();
+        for b in &self.batches {
+            looks.hold(&b.look);
+        }
+        #[cfg(test)]
+        let mut built = 0;
         for (i, b) in batches.iter().enumerate() {
             let mesh = self.mesh_index(b.mesh)?;
             let texture = b.texture.map(|t| self.texture(t)).transpose()?;
@@ -1240,14 +1246,6 @@ impl WorldGpu {
             if first == last {
                 continue;
             }
-            let (view, sampler) = match texture {
-                Some(t) => (
-                    &t.view,
-                    &self.samplers[usize::from(t.repeat_u) + 2 * usize::from(t.repeat_v)],
-                ),
-                None => (&self.white, &self.samplers[3]),
-            };
-            let shade = b.shade.as_ref().map(|s| self.shade_look(s)).transpose()?;
             if b.shade
                 .as_ref()
                 .is_some_and(|s| s.second_uv.contains(&true))
@@ -1257,22 +1255,48 @@ impl WorldGpu {
                     "batch {i} reads second coordinates its mesh does not have"
                 )));
             }
-            let (material, animated) = self.material_with(
-                device,
-                view,
-                sampler,
-                b.tint,
-                cutoff,
-                false,
-                lightmap.map(|l| &l.view),
-                shade.as_ref().map(|(s, _)| s),
-            );
-            let passes = self
-                .build_passes(device, &b.passes)
-                .map_err(|e| RenderError::World(format!("batch {i}: {e}")))?;
-            let replaced = passes::replaced_blend(&passes);
-            let blend = replaced.unwrap_or_else(|| shade.and_then(|(_, b)| b));
-            let centres = if order_dependent(blend) {
+            let look = match looks.find(b) {
+                Some(look) => look,
+                None => {
+                    let (view, sampler) = match texture {
+                        Some(t) => (
+                            &t.view,
+                            &self.samplers[usize::from(t.repeat_u) + 2 * usize::from(t.repeat_v)],
+                        ),
+                        None => (&self.white, &self.samplers[3]),
+                    };
+                    let shade = b.shade.as_ref().map(|s| self.shade_look(s)).transpose()?;
+                    let (material, animated) = self.material_with(
+                        device,
+                        view,
+                        sampler,
+                        b.tint,
+                        cutoff,
+                        false,
+                        lightmap.map(|l| &l.view),
+                        shade.as_ref().map(|(s, _)| s),
+                    );
+                    let passes = self
+                        .build_passes(device, &b.passes)
+                        .map_err(|e| RenderError::World(format!("batch {i}: {e}")))?;
+                    let replaced = passes::replaced_blend(&passes);
+                    let look = Arc::new(kept::GpuBatchLook {
+                        source: kept::BatchLook::of(b),
+                        material,
+                        animated,
+                        blend: replaced.unwrap_or_else(|| shade.and_then(|(_, b)| b)),
+                        replaced: replaced.is_some(),
+                        passes,
+                    });
+                    looks.hold(&look);
+                    #[cfg(test)]
+                    {
+                        built += 1;
+                    }
+                    look
+                }
+            };
+            let centres = if order_dependent(look.blend) {
                 let placements =
                     placements.get_or_insert_with(|| self.placement_boxes(batches.iter()));
                 let own = self.meshes[mesh as usize].bounds;
@@ -1288,11 +1312,7 @@ impl WorldGpu {
             };
             planned.push(GpuBatch {
                 mesh,
-                material,
-                animated,
-                blend,
-                replaced: replaced.is_some(),
-                passes,
+                look,
                 instances: first..last,
                 centres,
             });
@@ -1306,6 +1326,10 @@ impl WorldGpu {
         });
         self.batches = planned;
         self.sh_cache = cache;
+        #[cfg(test)]
+        {
+            self.batch_looks_built += built;
+        }
         Ok(())
     }
 
@@ -2096,9 +2120,10 @@ impl WorldGpu {
             ));
         }
         let batches = self.batches.iter().flat_map(|b| {
-            b.animated
+            b.look
+                .animated
                 .iter()
-                .chain(b.passes.iter().filter_map(|p| p.animated.as_ref()))
+                .chain(b.look.passes.iter().filter_map(|p| p.animated.as_ref()))
         });
         let skinned = self.skinned.iter().flat_map(|d| {
             d.animated
@@ -2221,17 +2246,17 @@ impl WorldGpu {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_group, &[]);
             pass.set_vertex_buffer(1, instances.slice(..));
-            for b in self.batches.iter().filter(|b| b.blend.is_none()) {
+            for b in self.batches.iter().filter(|b| b.look.blend.is_none()) {
                 let mesh = &self.meshes[b.mesh as usize];
-                pass.set_bind_group(1, &b.material, &[]);
+                pass.set_bind_group(1, &b.look.material, &[]);
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
                 pass.set_vertex_buffer(3, mesh.second_uvs().slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                if !b.replaced {
+                if !b.look.replaced {
                     pass.draw_indexed(0..mesh.index_count, 0, b.instances.clone());
                 }
-                if !b.passes.is_empty() {
+                if !b.look.passes.is_empty() {
                     self.draw_batch_passes(&mut pass, b, b.instances.clone());
                     pass.set_pipeline(&self.pipeline);
                 }
@@ -2514,7 +2539,11 @@ impl WorldGpu {
             d.refraction.is_none() && skinned_draw_visible(frustum, d.bounds, d.transform)
         };
         if let Some(instances) = &self.instances {
-            for b in self.batches.iter().filter(|b| !order_dependent(b.blend)) {
+            for b in self
+                .batches
+                .iter()
+                .filter(|b| !order_dependent(b.look.blend))
+            {
                 self.draw_blended_batch(pass, instances, b, b.instances.clone());
             }
         }
@@ -2559,18 +2588,19 @@ impl WorldGpu {
         b: &GpuBatch,
         instances: Range<u32>,
     ) {
-        let Some((pipeline, _)) = b.blend.and_then(|i| self.blend_pipelines[i].as_ref()) else {
+        let Some((pipeline, _)) = b.look.blend.and_then(|i| self.blend_pipelines[i].as_ref())
+        else {
             return;
         };
         let mesh = &self.meshes[b.mesh as usize];
         pass.set_pipeline(pipeline);
         pass.set_vertex_buffer(1, instance_buffer.slice(..));
-        pass.set_bind_group(1, &b.material, &[]);
+        pass.set_bind_group(1, &b.look.material, &[]);
         pass.set_vertex_buffer(0, mesh.vertices.slice(..));
         pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
         pass.set_vertex_buffer(3, mesh.second_uvs().slice(..));
         pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-        if !b.replaced {
+        if !b.look.replaced {
             pass.draw_indexed(0..mesh.index_count, 0, instances.clone());
         }
         self.draw_batch_passes(pass, b, instances);
@@ -2595,7 +2625,7 @@ impl WorldGpu {
         instances: Range<u32>,
     ) {
         let mesh = &self.meshes[b.mesh as usize];
-        for p in &b.passes {
+        for p in &b.look.passes {
             let Some((pipeline, _)) = self.passes.built(p) else {
                 continue;
             };
