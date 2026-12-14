@@ -2165,8 +2165,13 @@ impl WorldGpu {
         }
         pass.set_bind_group(0, &self.camera_group, &[]);
         self.layered.encode(&mut pass, &self.meshes);
-        self.crumbs
-            .encode(&mut pass, &self.meshes, camera.position, &frustum);
+        self.crumbs.encode(
+            &mut pass,
+            &self.meshes,
+            camera.position,
+            &frustum,
+            crumbs::view_scale(&camera.projection, aspect),
+        );
         if !self.skinned.is_empty() {
             pass.set_pipeline(&self.skinned_pipeline);
             pass.set_bind_group(0, &self.camera_group, &[]);

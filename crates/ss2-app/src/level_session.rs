@@ -21,7 +21,7 @@ use ss2_render_api::{Aabb, Camera};
 use ss2_ui::Color;
 use ss2_vfs::levels::{LevelInfo, discover_levels};
 use ss2_vfs::{SystemEnvironment, Vfs};
-use ss2_world::load::{LoadOptions, load_level};
+use ss2_world::load::{LoadOptions, ini_number, load_level};
 use ss2_world::scene::{LevelScene, LoadProgress, ModelPart, PlacementRef, SkinnedPart};
 
 use crate::scenery_render::{SceneryDraws, Tag};
@@ -63,11 +63,21 @@ pub(crate) struct GameData {
 impl GameData {
     /// Mount the install in `dir` and list its levels.
     ///
+    /// The archives hold the game; the player's settings ([`OPTIONS_FILE`]) lie loose beside them, so that one file
+    /// is served over the archives when it is there (T04-090).
+    ///
     /// # Errors
     /// When the folder cannot be mounted or its levels cannot be listed.
     pub(crate) fn open(dir: &Path) -> Result<Self, String> {
-        let vfs = ss2_vfs::mount_install(dir)
+        let mut vfs = ss2_vfs::mount_install(dir)
             .map_err(|e| format!("cannot mount the game data in {}: {e}", dir.display()))?;
+        if let Ok(bytes) = std::fs::read(dir.join(OPTIONS_FILE)) {
+            let mut loose = ss2_vfs::MemoryVfs::new();
+            loose
+                .insert(OPTIONS_FILE, bytes)
+                .map_err(|e| e.to_string())?;
+            vfs.mount(OPTIONS_FILE, loose);
+        }
         Self::from_vfs(Arc::new(vfs))
     }
 
@@ -547,17 +557,9 @@ pub(crate) fn bloom_bias(vfs: &dyn Vfs) -> f32 {
     ss2_vfs::VfsPath::new(OPTIONS_FILE)
         .ok()
         .and_then(|path| vfs.read(&path).ok())
-        .and_then(|bytes| option_value(&String::from_utf8_lossy(&bytes), "efx_fBloomBias"))
+        .and_then(|bytes| ini_number(&String::from_utf8_lossy(&bytes), "efx_fBloomBias"))
         .filter(|v| v.is_finite())
         .unwrap_or(ss2_render::DEFAULT_BLOOM_BIAS)
-}
-
-/// The number set for `name` in an options file of `name = value;` lines (the last one wins).
-fn option_value(text: &str, name: &str) -> Option<f32> {
-    text.lines().rev().find_map(|line| {
-        let (key, value) = line.split_once('=')?;
-        (key.trim() == name).then(|| value.trim().trim_end_matches(';').trim().parse().ok())?
-    })
 }
 
 /// Put `scene` on the GPU as the renderer's world, replacing what was there: one mesh and one batch per model part,
@@ -1762,11 +1764,30 @@ mod tests {
         let ini = "[ProcRender]\r\nefx_fBloomBias = 1.2;\r\nefx_fParticleBias = 2;\r\n";
         vfs.insert(OPTIONS_FILE, ini.as_bytes().to_vec()).unwrap();
         assert_eq!(bloom_bias(&vfs), 1.2);
-        assert_eq!(option_value("a = 1;\nb=x;\n", "b"), None);
-        assert_eq!(
-            option_value("efx_fBloomBias=0;", "efx_fBloomBias"),
-            Some(0.0)
+        assert_eq!(ini_number("a = 1;\nb=x;\n", "b"), None);
+        assert_eq!(ini_number("efx_fBloomBias=0;", "efx_fBloomBias"), Some(0.0));
+    }
+
+    /// The options file lies loose in the install, not in an archive: an opened install serves it.
+    #[test]
+    fn an_opened_install_serves_its_loose_options_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let gro = ss2_testkit::fixtures::ZipBuilder::new()
+            .add("Content/a.txt", b"a".to_vec())
+            .finish()
+            .unwrap();
+        std::fs::write(dir.path().join("All_PC_01.gro"), gro).unwrap();
+        let without = GameData::open(dir.path()).unwrap();
+        assert!(
+            !without
+                .vfs()
+                .exists(&ss2_vfs::VfsPath::new(OPTIONS_FILE).unwrap())
         );
+        let ini = dir.path().join(OPTIONS_FILE);
+        std::fs::create_dir_all(ini.parent().unwrap()).unwrap();
+        std::fs::write(ini, "efx_fBloomBias = 1.2;\n").unwrap();
+        let game = GameData::open(dir.path()).unwrap();
+        assert_eq!(bloom_bias(game.vfs()), 1.2);
     }
 
     /// The glass stand-in is see-through, not a cutout that drops it altogether.

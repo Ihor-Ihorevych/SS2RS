@@ -21,17 +21,71 @@
 //!   `r2`, coloured by the kind's gradient at `r0` times the shade (`colour × shade / 255`, the original's halved
 //!   shade times its doubling colour multiply).
 //!
-//! Which crumbs are drawn is the renderer's matter (distance, fade); the crumbs are grouped into square tiles
-//! here so it can skip far ones quickly.
+//! The player's settings change both ([`CrumbSettings`], the original's crumbs level in its video options): the gap
+//! is divided by the density bias (kept at least 0.01 m; the random margin is not scaled), and the draw distance and
+//! fade length are multiplied by the distance bias.
+//!
+//! Which crumbs are drawn is the renderer's matter (distance, fade, the view's own factor on both); the crumbs are
+//! grouped into square tiles here so it can skip far ones quickly.
 
 use std::collections::BTreeMap;
 
 use ss2_core::math::Vec3;
 use ss2_format_wld::{CrumbKind, Crumbs};
 use ss2_render_api::Aabb;
+use ss2_vfs::{Vfs, VfsPath};
 
 use super::sky::srgb_to_linear;
 use crate::scene::{Crumb, CrumbField, CrumbLight};
+
+/// Where the original keeps the player's settings (the install's own `Sam2.ini`).
+const SETTINGS_FILE: &str = "Content/SeriousSam2/Sam2.ini";
+
+/// What the player's settings say about crumbs: the original's console variables, which its video options write
+/// from the crumbs level (the highest level is a distance bias of 3 and a density bias of 1.25).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CrumbSettings {
+    /// `crm_bAllowRendering`: whether crumbs are shown at all.
+    pub rendering: bool,
+    /// `crm_fDistanceBias`: multiplies the draw distance and the fade length.
+    pub distance_bias: f32,
+    /// `crm_fDensityBias`: divides the gap.
+    pub density_bias: f32,
+}
+
+impl Default for CrumbSettings {
+    /// The engine's own values, for an install without a settings file.
+    fn default() -> Self {
+        Self {
+            rendering: true,
+            distance_bias: 1.0,
+            density_bias: 1.0,
+        }
+    }
+}
+
+impl CrumbSettings {
+    /// The settings in `vfs`'s options file; the defaults where it is missing or says nothing.
+    pub(super) fn read(vfs: &dyn Vfs) -> Self {
+        VfsPath::new(SETTINGS_FILE)
+            .ok()
+            .and_then(|path| vfs.read(&path).ok())
+            .map_or_else(Self::default, |bytes| {
+                Self::from_ini(&String::from_utf8_lossy(&bytes))
+            })
+    }
+
+    fn from_ini(text: &str) -> Self {
+        let value = |name| super::ini_number(text, name).filter(|v| v.is_finite());
+        // The original keeps both biases in 0.2 to 5.
+        let bias = |name| value(name).map_or(1.0, |v| v.clamp(0.2, 5.0));
+        Self {
+            rendering: value("crm_bAllowRendering").is_none_or(|v| v != 0.0),
+            distance_bias: bias("crm_fDistanceBias"),
+            density_bias: bias("crm_fDensityBias"),
+        }
+    }
+}
 
 /// The three random numbers of the grid point `(x, z)`, each in `[0, 1)`.
 pub(super) fn random3(x: i64, z: i64) -> [f32; 3] {
@@ -117,6 +171,7 @@ fn stand_in(ha: f32, hb: f32, a: f32, b: f32) -> (f32, f32) {
 /// whose cell count is not its width times its height.
 pub(super) fn scatter(
     c: &Crumbs,
+    settings: &CrumbSettings,
     models: &[Vec<Option<u32>>],
     radius: &[f32],
 ) -> Result<CrumbField, String> {
@@ -149,7 +204,7 @@ pub(super) fn scatter(
     if !(size.is_finite() && size.x > 0.0 && size.z > 0.0) {
         return Err(format!("a layout box of size {size}"));
     }
-    let gap = c.gap.max(0.01);
+    let gap = (c.gap / settings.density_bias).max(0.01);
     let jitter = (gap * 0.5 - c.random_margin.max(0.0)).max(0.0);
     let (wf, hf) = (w as f32, h as f32);
     let cell = |i: usize, j: usize| layout.cells[j * w + i];
@@ -266,9 +321,10 @@ pub(super) fn scatter(
         crumb.tile = id;
         out.push(crumb);
     }
+    let distance = c.max_distance.max(0.0);
     Ok(CrumbField {
-        max_distance: c.max_distance.max(0.0),
-        fade_length: c.fade_length.clamp(0.0, c.max_distance.max(0.0)),
+        max_distance: distance * settings.distance_bias,
+        fade_length: c.fade_length.clamp(0.0, distance) * settings.distance_bias,
         light: light_of(c),
         tiles,
         crumbs: out,
@@ -325,6 +381,52 @@ mod tests {
         }
     }
 
+    fn plain(
+        c: &Crumbs,
+        models: &[Vec<Option<u32>>],
+        radius: &[f32],
+    ) -> Result<CrumbField, String> {
+        scatter(c, &CrumbSettings::default(), models, radius)
+    }
+
+    #[test]
+    fn the_settings_come_from_the_options_file() {
+        let ini =
+            "crm_fDistanceBias = 3;\r\ncrm_fDensityBias = 1.25;\r\ncrm_bAllowRendering = 1;\r\n";
+        assert_eq!(
+            CrumbSettings::from_ini(ini),
+            CrumbSettings {
+                rendering: true,
+                distance_bias: 3.0,
+                density_bias: 1.25,
+            }
+        );
+        // The engine's defaults without them; the biases are kept in 0.2 to 5.
+        assert_eq!(CrumbSettings::from_ini(""), CrumbSettings::default());
+        let out = CrumbSettings::from_ini(
+            "crm_fDistanceBias=10;\ncrm_fDensityBias=0.01;\ncrm_bAllowRendering=0;",
+        );
+        assert_eq!((out.distance_bias, out.density_bias), (5.0, 0.2));
+        assert!(!out.rendering);
+    }
+
+    #[test]
+    fn the_biases_scale_the_gap_and_the_draw_distance() {
+        let models = [vec![Some(0)]];
+        let one = plain(&field(100, 0.2), &models, &[0.0]).unwrap();
+        let settings = CrumbSettings {
+            rendering: true,
+            distance_bias: 3.0,
+            density_bias: 2.0,
+        };
+        let two = scatter(&field(100, 0.2), &settings, &models, &[0.0]).unwrap();
+        // Half the gap: about four times as many in the same box.
+        let ratio = two.crumbs.len() as f32 / one.crumbs.len() as f32;
+        assert!((ratio - 4.0).abs() < 0.5, "{ratio}");
+        assert_eq!(two.max_distance, 90.0);
+        assert_eq!(two.fade_length, 15.0);
+    }
+
     #[test]
     fn random_numbers_are_stable_and_in_range() {
         assert_eq!(random3(3, -7), random3(3, -7));
@@ -344,7 +446,7 @@ mod tests {
 
     #[test]
     fn crumbs_stand_on_the_layout_in_the_targets_frame() {
-        let f = scatter(&field(32768, 0.25), &[vec![Some(7)]], &[0.0; 8]).unwrap();
+        let f = plain(&field(32768, 0.25), &[vec![Some(7)]], &[0.0; 8]).unwrap();
         // 8x8 grid points fall in the 2x2 m box with a 0.25 m gap (the jitter keeps them in it or drops them).
         assert!(
             f.crumbs.len() > 40 && f.crumbs.len() <= 81,
@@ -366,7 +468,7 @@ mod tests {
     #[test]
     fn no_ground_no_bag_or_no_model_grows_nothing() {
         assert!(
-            scatter(&field(0, 0.25), &[vec![Some(0)]], &[0.0])
+            plain(&field(0, 0.25), &[vec![Some(0)]], &[0.0])
                 .unwrap()
                 .crumbs
                 .is_empty()
@@ -376,13 +478,13 @@ mod tests {
             l.cells.iter_mut().for_each(|c| *c |= 0xFF);
         }
         assert!(
-            scatter(&none, &[vec![Some(0)]], &[0.0])
+            plain(&none, &[vec![Some(0)]], &[0.0])
                 .unwrap()
                 .crumbs
                 .is_empty()
         );
         assert!(
-            scatter(&field(100, 0.25), &[vec![None]], &[0.0])
+            plain(&field(100, 0.25), &[vec![None]], &[0.0])
                 .unwrap()
                 .crumbs
                 .is_empty()
@@ -393,7 +495,7 @@ mod tests {
     fn a_bag_grows_by_its_density() {
         let mut half = field(100, 0.05);
         half.bags[0].kinds = vec![kind(0.25), kind(0.25)];
-        let f = scatter(&half, &[vec![Some(0), Some(1)]], &[0.0, 0.0]).unwrap();
+        let f = plain(&half, &[vec![Some(0), Some(1)]], &[0.0, 0.0]).unwrap();
         let points = 40.0 * 40.0;
         let share = f.crumbs.len() as f32 / points;
         assert!((share - 0.5).abs() < 0.05, "{share}");
@@ -407,7 +509,7 @@ mod tests {
         if let Some(l) = big.layout.as_mut() {
             l.max = Vec3::new(60.0, 10.0, 60.0);
         }
-        let f = scatter(&big, &[vec![Some(0)]], &[0.5]).unwrap();
+        let f = plain(&big, &[vec![Some(0)]], &[0.5]).unwrap();
         assert!(f.tiles.len() > 1);
         assert!(f.crumbs.windows(2).all(|w| w[0].tile <= w[1].tile));
         for c in &f.crumbs {
@@ -429,9 +531,9 @@ mod tests {
     fn a_field_without_layout_or_target_is_refused() {
         let mut f = field(100, 0.5);
         f.layout = None;
-        assert!(scatter(&f, &[vec![Some(0)]], &[0.0]).is_err());
+        assert!(plain(&f, &[vec![Some(0)]], &[0.0]).is_err());
         let mut f = field(100, 0.5);
         f.target = None;
-        assert!(scatter(&f, &[vec![Some(0)]], &[0.0]).is_err());
+        assert!(plain(&f, &[vec![Some(0)]], &[0.0]).is_err());
     }
 }

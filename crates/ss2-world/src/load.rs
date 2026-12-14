@@ -385,6 +385,14 @@ impl Default for LoadOptions {
     }
 }
 
+/// The number set for `name` in one of the game's settings files of `name = value;` lines (the last one wins).
+pub fn ini_number(text: &str, name: &str) -> Option<f32> {
+    text.lines().rev().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == name).then(|| value.trim().trim_end_matches(';').trim().parse().ok())?
+    })
+}
+
 /// Blend type that disables blending (`mtr.md`, "The blend mechanism").
 const BLEND_NONE: u32 = 0x1F4;
 
@@ -1025,8 +1033,12 @@ fn scene_of_world(
         })
         .collect();
     let mut crumbs = Vec::with_capacity(world.crumbs.len());
-    for (field, models) in world.crumbs.iter().zip(&crumb_models) {
-        match crumbs::scatter(field, models, &radius) {
+    let settings = crumbs::CrumbSettings::read(vfs);
+    let shown = crumb_models
+        .iter()
+        .take(if settings.rendering { usize::MAX } else { 0 });
+    for (field, models) in world.crumbs.iter().zip(shown) {
+        match crumbs::scatter(field, &settings, models, &radius) {
             Ok(f) => crumbs.push(f),
             Err(why) => loader.skip(format!(
                 "crumbs {} ({}): not scattered: {why}",

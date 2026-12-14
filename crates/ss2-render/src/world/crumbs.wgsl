@@ -53,6 +53,16 @@ struct CrumbOut {
     @location(3) colour: vec3<f32>,
 };
 
+// The original scales the draw distance and the fade length by the view's 1 / tan(horizontal fov / 2), which is the
+// length of the view-projection matrix's first row (1 for an orthographic view, whose last row has no direction).
+fn view_scale() -> f32 {
+    let m = camera.view_proj;
+    if length(vec3<f32>(m[0].w, m[1].w, m[2].w)) < 0.5 {
+        return 1.0;
+    }
+    return length(vec3<f32>(m[0].x, m[1].x, m[2].x));
+}
+
 @vertex
 fn vs_crumb(v: CrumbIn) -> CrumbOut {
     let model = mat4x4<f32>(v.model_0, v.model_1, v.model_2, v.model_3);
@@ -60,7 +70,7 @@ fn vs_crumb(v: CrumbIn) -> CrumbOut {
     let world = model * vec4<f32>(v.position, 1.0);
     // A crumb whose origin is past the draw distance is not drawn at all: every vertex lands on one point outside the
     // clip volume.
-    if distance(v.model_3.xyz, camera.eye.xyz) > field.range.x {
+    if distance(v.model_3.xyz, camera.eye.xyz) > field.range.x * view_scale() {
         out.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0);
     } else {
         out.clip = camera.view_proj * world;
@@ -78,7 +88,8 @@ fn fs_crumb(f: CrumbOut) -> @location(0) vec4<f32> {
     // Fading out: over the last `fade` metres the cutoff rises from the material's to above 1, so the crumb thins
     // out instead of popping.
     let d = distance(f.world, camera.eye.xyz);
-    let fade = clamp((field.range.x - d) / max(field.range.y, 1e-4), 0.0, 1.0);
+    let scale = view_scale();
+    let fade = clamp((field.range.x * scale - d) / max(field.range.y * scale, 1e-4), 0.0, 1.0);
     let cutoff = mix(1.001, material.params.x, fade);
     if texel.a < cutoff {
         discard;
