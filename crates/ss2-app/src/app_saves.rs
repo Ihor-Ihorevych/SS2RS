@@ -1,0 +1,162 @@
+//! Saving in the single-player campaign (T10-045): the quick save and load of the original's keys
+//! (F6, F9) and of the pause menu, the autosave as a level starts, and "Continue" on the main menu.
+//!
+//! A load goes the way a level start does and then lays the saved game over the fresh level
+//! ([`PlaySession::load_state`]). The saves are files of our own in the platform's save folder.
+
+use std::path::PathBuf;
+
+use ss2_game::play::PlaySession;
+use ss2_game::save_game::{SaveGame, SaveInfo};
+use ss2_game::weapon_switch::PlayerWeapons;
+use ss2_ui::hud::messages::Talker;
+
+use super::{App, Phase, Playing, Scene};
+
+/// The file F6 writes and F9 reads.
+pub(crate) const QUICK_SAVE: &str = "quicksave.ss2save";
+/// The file written as a level starts.
+pub(crate) const AUTO_SAVE: &str = "autosave.ss2save";
+
+/// Seconds a "Game saved" line stays.
+const NOTE_SECONDS: f32 = 2.0;
+
+/// The game `playing` is at.
+fn save_of(playing: &Playing) -> Result<SaveGame, String> {
+    let info = SaveInfo {
+        level_id: playing.level_id.clone(),
+        level_name: playing.name.clone(),
+    };
+    SaveGame::of(info, &playing.session, playing.weapons.as_ref()).map_err(|e| e.to_string())
+}
+
+/// Whether the level is at a point a save can come back to: not with the player dead, nor on the
+/// way out of the level.
+fn can_save(playing: &Playing) -> bool {
+    playing.session.vitals().is_alive()
+        && !playing.session.game_over()
+        && !playing.exit_taken
+        && playing.the_end <= 0.0
+}
+
+/// Lay `save` over the level just started: its session and, if it has them, its weapons.
+pub(super) fn apply_save(
+    save: SaveGame,
+    session: &mut PlaySession,
+    weapons: &mut Option<PlayerWeapons>,
+    combo_weapons: bool,
+) -> Result<(), String> {
+    session.load_state(&save.state).map_err(|e| e.to_string())?;
+    if weapons.is_some()
+        && let Some(mut saved) = save.weapons
+    {
+        saved.set_combo_weapons(combo_weapons);
+        *weapons = Some(saved);
+    }
+    Ok(())
+}
+
+impl App {
+    fn save_path(&self, name: &str) -> Option<PathBuf> {
+        self.save_dir.as_ref().map(|dir| dir.join(name))
+    }
+
+    /// The save written last, what "Continue" loads.
+    fn newest_save(&self) -> Option<PathBuf> {
+        [QUICK_SAVE, AUTO_SAVE]
+            .into_iter()
+            .filter_map(|name| {
+                let path = self.save_path(name)?;
+                let written = std::fs::metadata(&path).ok()?.modified().ok()?;
+                Some((written, path))
+            })
+            .max_by_key(|(written, _)| *written)
+            .map(|(_, path)| path)
+    }
+
+    /// Offer "Continue" on the main menu if there is a save.
+    pub(super) fn refresh_continue(&mut self) {
+        let can = self.newest_save().is_some();
+        self.menu.set_can_continue(can);
+    }
+
+    /// A short line on the HUD, and in the log.
+    fn note(&mut self, text: &str) {
+        tracing::info!("{text}");
+        self.hud.say(Talker::Netricsa, text, NOTE_SECONDS);
+    }
+
+    fn write_save(&mut self, name: &str) -> Result<(), String> {
+        let path = self
+            .save_path(name)
+            .ok_or_else(|| "there is no save folder".to_string())?;
+        let Some(Phase::Playing(playing)) = &self.phase else {
+            return Err("no level is being played".to_string());
+        };
+        if !can_save(playing) {
+            return Err("not now".to_string());
+        }
+        let save = save_of(playing)?;
+        save.write(&path).map_err(|e| e.to_string())?;
+        tracing::info!(path = %path.display(), bytes = save.state.len(), "game saved");
+        self.refresh_continue();
+        Ok(())
+    }
+
+    /// F6 and "Save Game".
+    pub(super) fn quick_save(&mut self) {
+        if self.level_end.is_some() || !matches!(self.phase, Some(Phase::Playing(_))) {
+            return;
+        }
+        match self.write_save(QUICK_SAVE) {
+            Ok(()) => self.note("Game saved"),
+            Err(e) => self.note(&format!("Cannot save: {e}")),
+        }
+    }
+
+    /// As a level starts.
+    pub(super) fn autosave(&mut self) {
+        if self.save_dir.is_some()
+            && let Err(e) = self.write_save(AUTO_SAVE)
+        {
+            tracing::warn!("no autosave: {e}");
+        }
+    }
+
+    /// Read the save at `path` and start loading its level. The game being played stays if it
+    /// cannot be read.
+    fn load_save(&mut self, path: Option<PathBuf>) -> Result<(), String> {
+        let path = path
+            .filter(|path| path.is_file())
+            .ok_or_else(|| "there is no saved game".to_string())?;
+        let save = SaveGame::read(&path).map_err(|e| e.to_string())?;
+        PlaySession::check_state(&save.state).map_err(|e| e.to_string())?;
+        let id = save.info.level_id.clone();
+        self.pending_carry = None;
+        self.start_loading(&id);
+        // After `start_loading`, which forgets a load that was given up.
+        self.pending_load = Some(save);
+        Ok(())
+    }
+
+    /// F9 and "Load Game": the quick save.
+    pub(super) fn quick_load(&mut self) {
+        let path = self.save_path(QUICK_SAVE);
+        if let Err(e) = self.load_save(path) {
+            self.note(&format!("Cannot load: {e}"));
+            if self.is_playing() {
+                self.capture_cursor(true);
+            }
+        }
+    }
+
+    /// "Continue" on the main menu.
+    pub(super) fn continue_game(&mut self) {
+        let path = self.newest_save();
+        if let Err(e) = self.load_save(path) {
+            tracing::warn!("cannot continue: {e}");
+            self.state.scene = Scene::Menu;
+            self.menu.open_main();
+        }
+    }
+}

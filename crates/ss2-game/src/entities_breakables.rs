@@ -34,7 +34,7 @@ use crate::props::{self, Accumulator, PhaseData};
 use crate::spawn_shapes::Placement;
 
 /// What the level's scene says about one static model that can break.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StaticSetup {
     /// The entity's serial in the level file.
     pub serial: u32,
@@ -70,7 +70,7 @@ impl StaticSetup {
 }
 
 /// One static model that can break.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct StaticBreakable {
     /// The entity.
     pub entity: EntityId,
@@ -246,7 +246,7 @@ impl DamageTarget for StaticBreakable {
 }
 
 /// What the records say about the static models, kept for the scene's registration.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Scenery {
     pub(super) roster: BTreeMap<EntityId, StaticBreakable>,
     /// Records with "Disable destruction".

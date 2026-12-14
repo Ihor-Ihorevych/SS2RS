@@ -17,6 +17,7 @@ pub fn take(screen: ScreenId, out: &Path, size: (u32, u32)) -> Result<(), String
     let mut menu = Menu::new(Settings::default());
     match screen {
         ScreenId::Main => {}
+        ScreenId::MainContinue => menu.set_can_continue(true),
         ScreenId::Options => {
             menu.handle(UiInput::Nav(NavInput::Down));
             menu.handle(UiInput::Nav(NavInput::Activate));

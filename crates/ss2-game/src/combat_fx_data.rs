@@ -214,7 +214,7 @@ pub fn projectile_visual(vfs: &dyn Vfs, path: &str) -> Result<ProjectileVisual, 
 }
 
 /// How far a sound is heard: full volume to `hot_spot`, silent from `fall_off`, metres.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SoundRange {
     /// Full volume to here.
     pub hot_spot: f32,

@@ -47,7 +47,8 @@ folder (`1_1_jungle`, `dm_dockingbay`) or its world file name, in any case.
 | Switch walking / flying | F | North (Y / Triangle) |
 | Combo wielding on / off (with `--combo-weapons` or the Options row "Combo weapons" on the Gameplay tab) | Z | |
 | Choose the left hand's weapon (with combo weapons) | hold Left Alt, then a number or the wheel | |
-| Pause menu (Resume, Options, Quit to Menu) | Esc | Start |
+| Pause menu (Resume, Save Game, Load Game, Options, Quit to Menu) | Esc | Start |
+| Quick save / quick load | F6 / F9 | through the pause menu |
 | Screenshot | F12 | |
 
 The weapon keys can be changed in `bindings.toml` next to `settings.toml`; the weapon list can be the original's
@@ -57,6 +58,10 @@ vertical_weapons_list=on`, or `vertical_weapons_list = true` in `settings.toml`)
 **Options** (main menu and pause menu) has five tabs: Video (display mode, resolution, vsync, field of view), Graphics (the quality options), Audio (five volumes), Gameplay (difficulty, combo weapons, the weapons list, mouse sensitivity, invert look) and Accessibility. Arrow keys or the stick move and change values, Enter or Space applies a button, Esc goes back; the mouse works too. Most values apply at once; the display mode and the resolution wait for **Apply** and then ask "Keep these settings?" (Enter keeps, Esc or 15 seconds puts them back). What is chosen is saved in `settings.toml` and `options.toml` next to it. See [the settings screen](SETTINGS_SCREEN.md).
 
 The mouse is captured while you play; after switching to another window, click to take it back.
+
+## Saving
+
+**F6** saves and **F9** loads the quick save, as in the original; **Save Game** and **Load Game** in the pause menu do the same, and the game-over screen has **Load Game** too. A save is also written as each level starts, and **Continue** on the main menu loads whichever of the two was written last. There is one slot of each. The player cannot save while dead or on the way out of a level. The files are our own (`quicksave.ss2save`, `autosave.ss2save`); saves of the original are not read, and a build whose game state has changed refuses an older save. See [Save files](SAVES.md).
 
 ## What you will notice
 

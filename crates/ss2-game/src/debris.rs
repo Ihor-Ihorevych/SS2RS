@@ -23,7 +23,7 @@ use crate::fluids;
 use crate::prop_hulls::{DEFAULT_MECHANISM, PropMechanism, bounds_of, volume_of};
 
 /// A model that broke: where it stood, for the presentation to play its destruction effects.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ModelBreak {
     /// The `.mdl` whose phase broke.
     pub model: String,

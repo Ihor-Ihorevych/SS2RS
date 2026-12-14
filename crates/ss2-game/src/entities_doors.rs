@@ -21,7 +21,7 @@ use crate::prop_hulls::{DEFAULT_MECHANISM, PlacedHull, PropMechanism};
 const DOOR_LAYERS: Layers = Layers(Layers::BODY.0 | Layers::PLATFORM.0);
 
 /// A door's stretch and the hulls it has when closed.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct DoorBody {
     stretch: Vec3,
     hulls: Vec<PlacedHull>,

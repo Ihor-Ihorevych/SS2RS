@@ -124,7 +124,7 @@ pub(crate) fn mover_part_of_collider(id: ColliderId) -> Option<usize> {
 
 /// A body standing on a mover's part (T07-061): which part, and where that part was when the body
 /// last stood on it. The part's motion since then is what carries the body.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Riding {
     /// The detached placement ([`GameplayWorld::mover_part_matrix`]'s index).
     pub part: usize,
@@ -140,7 +140,7 @@ impl Riding {
 }
 
 /// A carried entity and where it stood when the level was spawned.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct Carried {
     entity: EntityId,
     /// The inverse of its rest world placement.
@@ -148,7 +148,7 @@ struct Carried {
 }
 
 /// One detached placement (module docs).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct MoverPart {
     /// The static model entity this placement is, when the level has one with its serial: a script
     /// can hide it (`Disappear`, `crate::entities::macro_hidden_serials`).
@@ -173,7 +173,7 @@ pub(super) struct MoverPart {
 }
 
 /// What [`GameplayWorld`] keeps for the placements movers carry.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct MoverParts {
     /// The configured clip of the static models whose hulls start in one (T09-275,
     /// `anim_hulls`).

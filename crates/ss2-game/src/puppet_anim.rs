@@ -38,7 +38,7 @@ use crate::entities::PuppetRuntime;
 /// Which family of clip a puppet should be showing, resolved fresh every [`crate::entities::
 /// GameplayWorld::think_ai`] tick (module docs). `Default` is [`AnimIntent::Idle`] (a freshly
 /// spawned puppet, same as [`crate::ai::AiState`]'s own default).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AnimIntent {
     /// Not moving, not acting.
     #[default]

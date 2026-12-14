@@ -31,6 +31,10 @@ ss2-format-skl = { path = "../ss2-format-skl" }
 ss2-format-bmf = { path = "../ss2-format-bmf" }
 ss2-format-rsc = { path = "../ss2-format-rsc" }
 tracing = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
+rmp-serde.workspace = true
+flate2.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 ss2-format-fx = { path = "../ss2-format-fx" }

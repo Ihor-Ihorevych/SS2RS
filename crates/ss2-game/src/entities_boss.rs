@@ -61,7 +61,7 @@ use crate::triggers::GameEvent;
 pub const TOOL_SECONDS: f32 = 0.5;
 
 /// What scripts have made of one puppet.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScriptState {
     /// `macDisableAI`.
     pub ai_disabled: bool,
@@ -95,7 +95,7 @@ pub struct ScriptState {
 }
 
 /// A look target a script set (`macSetLookTarget`, T09-267), with the foe the brain had then.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScriptLook {
     /// The entity looked at; `None`: the script cleared the look target (`NULL`).
     pub target: Option<EntityId>,
@@ -143,7 +143,7 @@ impl super::PuppetRuntime {
 }
 
 /// What a tool (`.ctl`) a script throws becomes: its entity creator.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ThrownTool {
     /// A projectile (the balistas' bolts).
     Projectile(ProjectileClass),
@@ -159,7 +159,7 @@ pub enum ThrownTool {
 }
 
 /// A tool a character was told to throw at a target, for the play session to launch.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ToolThrow {
     /// The thrower.
     pub from: EntityId,
@@ -181,7 +181,7 @@ pub struct ToolThrow {
 pub(super) type ClipMoment = (f32, String, Vec<(String, Vec3)>);
 
 /// What a script does to a fight, owed until its time.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 enum Due {
     Event(EntityId, String),
     /// A clip's macro event, with where the model's attachments are (world space) then.
@@ -192,7 +192,7 @@ enum Due {
 }
 
 /// A blow of a scripted swing whose time has come (`crate::play`, T09-198).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ScriptBlow {
     pub(crate) attacker: EntityId,
     pub(crate) damage: f32,
@@ -200,7 +200,7 @@ pub(crate) struct ScriptBlow {
 }
 
 /// The world's side of the boss scripts.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct BossWorld {
     /// Blows of scripted swings for the session to land.
     blows: Vec<ScriptBlow>,
@@ -943,7 +943,7 @@ fn tool_projectile(vfs: &dyn Vfs, path: &str) -> Option<ProjectileClass> {
 /// A throw description (`CThrowDescription`, `docs/re/puppet-attacks.md` section 8): the pitch
 /// above the line to the target, how far short of it to aim and how much of its motion to lead,
 /// each a graph over the distance, and the speed window.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ThrowDescription {
     /// Degrees added to the elevation of the target (`td_pgrPitchOverDist`).
     pitch: AimGraph,

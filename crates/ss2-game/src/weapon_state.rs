@@ -80,7 +80,9 @@
 /// The weapon's current state (`docs/re/weapon-timing.md` section 1's ten-state enumeration,
 /// numbered there `WS_IDLE` 1 .. `WS_WAIT_FUSE_TO_BURN` 10; the numbers are not reproduced here,
 /// only the names and transitions).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum WeaponState {
     /// At rest; the idle animation loops. The only "fresh" state (`WeaponMachine::new` starts
     /// here).
@@ -126,7 +128,7 @@ pub struct BeamTiming {
 }
 
 /// A beam that is on.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct BeamRun {
     /// When the next damage tick is due (`en_tmNextDamage`).
     next_damage: f64,
@@ -305,7 +307,7 @@ impl AmmoSource for UnlimitedAmmo {
 /// The weapon state machine itself. `Default`/[`WeaponMachine::new`] is a freshly brought-up
 /// weapon: [`WeaponState::Idle`], never fired, the "fire exactly one next" flag set (matching the
 /// original's constructor, `docs/re/weapon-timing.md` section 5).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WeaponMachine {
     state: WeaponState,
     /// Accumulated sim seconds; advances only by [`step`](Self::step)'s own `dt`, never a wall

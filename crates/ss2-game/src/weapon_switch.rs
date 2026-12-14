@@ -80,7 +80,7 @@ pub enum Hand {
 }
 
 /// The second weapon.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
 struct LeftHand {
     weapon: u16,
     machine: WeaponMachine,
@@ -120,7 +120,7 @@ pub fn starting_weapons(deathmatch: bool) -> OwnedWeapons {
 
 /// A player's owned-weapon set: a bit per `WeaponIndex` (0 to 16 fit comfortably; no `HashSet`,
 /// matching `crate::weapon_data::Inventory`'s own fixed-size convention).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OwnedWeapons(u32);
 
 impl OwnedWeapons {
@@ -155,7 +155,7 @@ impl OwnedWeapons {
 
 /// `en_acwAutoChangeWeapon` (`docs/re/weapon-pickups.md` section 3): what
 /// [`PlayerWeapons::receive_weapon`] does after a weapon is received.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AutoChangeWeapon {
     /// Never switch on a pickup.
     Off,
@@ -238,7 +238,7 @@ pub enum InventoryEvent {
 /// fresh one for the new weapon (module docs: this *is* "creating/deleting a weapon entity on
 /// bring-up/put-down", there being no separate entity here to create or delete beyond the
 /// machine itself and the app's own view-model upload).
-#[derive(Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PlayerWeapons {
     owned: OwnedWeapons,
     auto_change: AutoChangeWeapon,

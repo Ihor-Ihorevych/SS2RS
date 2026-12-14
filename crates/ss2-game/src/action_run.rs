@@ -119,7 +119,7 @@ const LOCAL_MOVE_MIN_RATIO: f32 = 0.001;
 
 /// `(abilities OR or) AND and`: the net of every `CBAChangeMovingAbilities` the puppet ran, so
 /// the result applies to whatever its own `.ep` abilities are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AbilityMask {
     or: u32,
     and: u32,
@@ -152,7 +152,7 @@ impl AbilityMask {
 /// `en_cssShieldStatus` and their reset times, the desired velocity, the moving abilities). The
 /// animation selector reads emotion and shield; no consumer of the others exists yet, so they
 /// are state a test or a later movement step can read.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PuppetStatus {
     /// `CE_FRIGHTENED` 0, `CE_NORMAL` 1, `CE_BRAVE` 2, `CE_ENRAGE` 3, `CE_CHARGE` 4.
     pub emotion: u32,
@@ -185,7 +185,7 @@ impl Default for PuppetStatus {
 }
 
 /// The foe manager's switches (`CBAFoeAssigning`, `CBAForcePlayerFoe`, `CBALoseFoe`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FoePolicy {
     /// `EnablePlayerFoes` / `DisablePlayerFoes`.
     pub allow_player: bool,
@@ -212,7 +212,7 @@ impl Default for FoePolicy {
 
 /// A scheme sound a puppet says (`SaySchemeSound`): the app plays the model's sound scheme entry
 /// with this id at the puppet.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SoundRequest {
     /// The puppet that speaks.
     pub entity: EntityId,
@@ -227,7 +227,7 @@ pub struct SoundRequest {
 
 /// What an action changes on the puppet or the world, beyond the runner's own state: applied by
 /// [`apply_effects`] with the whole puppet in hand.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum WorldEffect {
     /// `SBADie`: lethal damage.
     Die,
@@ -290,7 +290,7 @@ pub enum Movement {
 }
 
 /// The generic behaviour that is running.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Latent {
     Animation {
         id: String,
@@ -321,7 +321,7 @@ enum Latent {
 }
 
 /// A scripted step (`behavior-generic-puppet.md` section 4).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct LocalMove {
     /// Unit direction of the step, horizontal.
     direction: Vec3,
@@ -346,7 +346,7 @@ enum Started {
 }
 
 /// How the clip of [`ActionRunner::animation`] is played (T09-276).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ClipPlay {
     /// Changes each time the clip starts again (the next shot of a series, the same action once
     /// more).
@@ -368,7 +368,7 @@ impl Default for ClipPlay {
 
 /// One puppet's action execution state (module docs). Lives in
 /// [`crate::entities::PuppetRuntime::actions`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActionRunner {
     /// Members the actions set.
     pub status: PuppetStatus,

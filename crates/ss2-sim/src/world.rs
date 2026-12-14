@@ -73,7 +73,7 @@ impl fmt::Display for WorldError {
 impl std::error::Error for WorldError {}
 
 /// Something that happened to the set of entities.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LifecycleEvent {
     /// An entity was created.
     Spawned(EntityId),
@@ -83,7 +83,9 @@ pub enum LifecycleEvent {
 
 /// A replicated property that changed: the entity and the property's slot in its class
 /// ([`ClassRegistry::properties`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct Change {
     /// The entity.
     pub entity: EntityId,
@@ -145,7 +147,7 @@ pub trait World {
     fn drain_lifecycle(&mut self) -> Vec<LifecycleEvent>;
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Entity {
     class: ClassId,
     parent: Option<EntityId>,
@@ -153,7 +155,7 @@ struct Entity {
     values: Vec<PropertyValue>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Slot {
     generation: u32,
     entity: Option<Entity>,
@@ -163,7 +165,7 @@ struct Slot {
 pub const DEFAULT_MAX_ENTITIES: usize = 1 << 20;
 
 /// The reference [`World`]: a vector of slots. Plain and deterministic, not fast.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SimpleWorld {
     registry: ClassRegistry,
     slots: Vec<Slot>,

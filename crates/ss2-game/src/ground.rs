@@ -220,7 +220,7 @@ pub const DEFAULT_GRAVITY: f32 = 30.0;
 pub const DEFAULT_FALL_HEIGHT: f32 = 2.5;
 
 /// What a floor was found from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Source {
     /// The level's static collision.
     Collision,
@@ -235,7 +235,7 @@ pub enum Source {
 }
 
 /// How a puppet stands in the world.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Footing {
     /// Nothing is known of the floor under it yet (just placed, moved from outside, or nothing
     /// under it): it keeps its height until a floor is found.
@@ -252,7 +252,7 @@ pub enum Footing {
 }
 
 /// Why the last move was refused (diagnostics).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Refusal {
     /// A wall higher than the step-up height (the move was slid along it or stopped).
     Wall,
@@ -263,7 +263,7 @@ pub enum Refusal {
 }
 
 /// Why the auto-jump did not take a puppet over the face it walked into (diagnostics, T09-134).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NoClimb {
     /// The face is not the level's static collision (a prop, a door, a field).
     NotStatic,
@@ -435,7 +435,7 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
 }
 
 /// A puppet's footing and what it remembers of it (T09-125, module docs).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Ground {
     footing: Footing,
     /// Where the last resolve left the puppet: a puppet found anywhere else was put there by

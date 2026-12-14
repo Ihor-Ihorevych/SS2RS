@@ -16,7 +16,7 @@ const BOUNCE_FACTOR: f32 = 0.5;
 const MAX_BOUNCES: u32 = 8;
 
 /// What the session keeps between two throws.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Throwing {
     /// Read at the first throw.
     data: Option<HandGrenade>,

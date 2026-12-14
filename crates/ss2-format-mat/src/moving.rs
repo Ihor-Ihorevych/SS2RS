@@ -13,7 +13,7 @@ use crate::{MAX_DEPTH, RawModelCustom, SchemeRef, bad, decode, ident, root_id, s
 pub const MOVING_ANY: i32 = -2;
 
 /// One "all" animation of a scheme: what to play and when.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MovingAnimation {
     /// The animation identifier: a clip, or a term of the model's animation scheme.
     pub animation: String,
@@ -43,7 +43,7 @@ pub struct MovingAnimation {
 
 /// One upper-body override of a scheme (`CBodyMovingAnimation`): what the arms and the chest play
 /// over the "all" animation for the tools held.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BodyOverride {
     /// The animation identifier (a clip of the model).
     pub animation: String,
@@ -60,7 +60,7 @@ pub struct BodyOverride {
 }
 
 /// One pose transition: what to play on the way from one pose into another.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PoseTransition {
     /// The animation identifier.
     pub animation: String,
@@ -85,7 +85,7 @@ pub struct PoseTransition {
 }
 
 /// A moving-animation scheme.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MovingAnimationScheme {
     /// The "all" animations in file order.
     pub animations: Vec<MovingAnimation>,

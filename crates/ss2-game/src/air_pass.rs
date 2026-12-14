@@ -17,7 +17,7 @@ use crate::air_flight::{MOVE_PERIOD, wanted_height};
 use crate::brain::ExecContext;
 
 /// One flier's passes, with the record's members.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AirPass {
     altitude: Option<Graph>,
     max_altitude: Option<Graph>,

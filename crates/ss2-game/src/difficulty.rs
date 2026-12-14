@@ -35,7 +35,19 @@ pub enum Provenance {
 
 /// A difficulty level. **Spec**: the names and their order (`player-rules.md`: Tourist, Easy, Normal, Hard, Serious). The derived ordering
 /// is the order of difficulty: `Tourist < Easy < Normal < Hard < Serious`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub enum Difficulty {
     /// The easiest; the only level where health recharges.
     Tourist,
@@ -174,7 +186,9 @@ fn saturate_i64(v: i128) -> i64 {
 
 /// A multiplier in **thousandths** (1000 is x1, 1125 is x1.125). Every spec value of the tables is a whole number of thousandths, so
 /// nothing is rounded to build them; arithmetic is integer and exact apart from the rounding named at each call.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct Milli(u32);
 
 /// What is wrong with a number that should become a [`Milli`] or a flag.
@@ -433,7 +447,7 @@ impl std::error::Error for DifficultyError {}
 ///
 /// **Chosen** limits: health, speed and think frequency are above zero (an enemy that cannot be killed-from-zero, move or think is a
 /// broken table), the others may be zero; all are at most [`Milli::MAX_TABLE`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Modifiers {
     enemy_health: Milli,
     enemy_speed: Milli,
@@ -741,7 +755,7 @@ impl Default for DifficultyTable {
 /// exactly 1 for one player. There are two independent steps, one for the **health** of each enemy and one for the **number** of
 /// enemies a spawner makes. The level's modifiers ([`Modifiers`]) are *not* changed by the player count: damage taken, speed, think rate,
 /// delay and auto-aim stay as the level says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct CoopScaling {
     health_step: Milli,
     count_step: Milli,
@@ -816,7 +830,7 @@ impl Default for CoopScaling {
 }
 
 /// A level's modifiers combined with the player count: what the game actually applies. Built by [`Effective::new`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Effective {
     modifiers: Modifiers,
     players: u8,

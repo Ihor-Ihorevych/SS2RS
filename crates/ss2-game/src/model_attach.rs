@@ -43,7 +43,7 @@ use ss2_vfs::{Vfs, VfsPath};
 const MAX_DEPTH: usize = 4;
 
 /// A position and an orientation in a model's own space.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Placement {
     /// Where.
     pub position: Vec3,

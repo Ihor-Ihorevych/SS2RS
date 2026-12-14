@@ -76,6 +76,11 @@ use crate::viewmodel::{self, Posed, WeaponViewModel};
 use crate::weapon_keys::WeaponKeys;
 use crate::wizard_scene::{Outcome, SceneMaker, WizardScene};
 use crate::{profiling, screenshot};
+use ss2_game::save_game::SaveGame;
+use ss2_ui::hud::messages::Talker;
+
+#[path = "app_saves.rs"]
+mod saves;
 
 /// What the game scene is doing.
 enum Phase {
@@ -456,6 +461,10 @@ struct App {
     /// level's chapter start by [`App::enter_play`]. `None` for every load that is not a level
     /// change (a fresh pick, "Restart Level").
     pending_carry: Option<PlayerCarry>,
+    /// T10-045: the saved game to lay over the level being loaded (module `saves`).
+    pending_load: Option<SaveGame>,
+    /// T10-045: where the saves are; `None` in a run that keeps nothing.
+    save_dir: Option<PathBuf>,
     /// `--debug-shots`: draw the debug marks of shots over the game ([`draw_shot_marks`]). Off by default.
     debug_shots: bool,
     /// `--combo-weapons`: the session's combo weapons option (T09-037), as well as the settings' own
@@ -552,6 +561,8 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     app.start_level = options.start_level;
     app.start_chapter = options.start_chapter;
     app.debug_shots = options.debug_shots;
+    app.save_dir = options.paths.map(|paths| paths.save_dir.clone());
+    app.refresh_continue();
     app.combo_weapons = options.combo_weapons;
     app.stats = FrameStats::from_env();
     app.wizard = options.wizard;
@@ -631,6 +642,8 @@ impl App {
             dynres: DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
                 .expect("the default dynamic-resolution config and ceiling are valid"),
             pending_carry: None,
+            pending_load: None,
+            save_dir: None,
             debug_shots: false,
             combo_weapons: false,
             stats: None,
@@ -708,6 +721,7 @@ impl App {
     fn start_loading(&mut self, id: &str) {
         self.sound.end_level();
         self.level_end = None;
+        self.pending_load = None;
         self.state.scene = Scene::Playing;
         self.phase = Some(Phase::Loading(Loading::start(self.levels.clone(), id)));
     }
@@ -805,7 +819,7 @@ impl App {
         }
         session.raise_vitals_floor(start.health as f32, start.armor as f32);
         let combo_weapons = combo_option(self.combo_weapons, &self.state.settings);
-        let weapons = self.levels.vfs().map(|vfs| {
+        let mut weapons = self.levels.vfs().map(|vfs| {
             let mut weapons = chapter_start::armed(
                 &start,
                 viewmodel::DEFAULT_WEAPON,
@@ -825,6 +839,22 @@ impl App {
                 held = ?weapons.as_ref().and_then(PlayerWeapons::current),
                 "level start inventory"
             );
+        }
+        // T10-045: a saved game is laid over the level as it has just started.
+        let saved = self
+            .pending_load
+            .take()
+            .filter(|save| save.info.level_id == level_id);
+        let resumed = saved.is_some();
+        if let Some(save) = saved {
+            match saves::apply_save(save, &mut session, &mut weapons, combo_weapons) {
+                Ok(()) => self.hud.say(Talker::Netricsa, "Game loaded", 2.0),
+                Err(e) => {
+                    tracing::warn!("cannot load the saved game: {e}");
+                    let text = format!("Cannot load: {e}");
+                    self.hud.say(Talker::Netricsa, &text, 4.0);
+                }
+            }
         }
         // T06-024: the level's sound entities and the weapon's sounds, registered with the audio (the loads run in the background; a moment is
         // given them here so that the first sound of the level is not lost to a file still being read).
@@ -884,6 +914,10 @@ impl App {
             player_body: puppet_render::PlayerBody::default(),
         })));
         self.capture_cursor(true);
+        // T10-045: the original saves as a level starts.
+        if !resumed {
+            self.autosave();
+        }
     }
 
     /// T10-020b: put the statistics of the level being played on screen.
@@ -915,7 +949,9 @@ impl App {
     fn leave_game(&mut self) {
         self.sound.end_level();
         self.level_end = None;
+        self.pending_load = None;
         self.phase = None;
+        self.refresh_continue();
         self.controls.release_all();
         self.capture_cursor(false);
         if let Some(r) = self.renderer.as_mut() {
@@ -975,6 +1011,14 @@ impl App {
                     }
                 }
                 MenuCommand::QuitToMenu => self.leave_game(),
+                MenuCommand::ContinueGame => self.continue_game(),
+                MenuCommand::SaveGame => {
+                    self.quick_save();
+                    if self.is_playing() {
+                        self.capture_cursor(true);
+                    }
+                }
+                MenuCommand::LoadGame => self.quick_load(),
                 MenuCommand::ChooseGameFolder => self.choose_game_folder(),
                 MenuCommand::ContinuePlaying => self.continue_after_game_over(),
                 MenuCommand::RestartLevel => self.restart_level(),
@@ -1144,6 +1188,12 @@ impl App {
                     tracing::warn!("no screenshot folder is available");
                 }
             }
+        } else if key == KeyCode::F9 && matches!(self.phase, Some(Phase::Playing(_))) {
+            // T10-045: the quick load also works from the pause and game-over screens.
+            if !repeat {
+                self.state.scene = Scene::Playing;
+                self.quick_load();
+            }
         } else if let Some(nav) = nav_for_key(key) {
             self.dispatch(UiInput::Nav(nav));
         }
@@ -1173,6 +1223,17 @@ impl App {
                 pressed: true,
                 repeat,
             } => self.key_pressed(KeyCode::F12, repeat),
+            // T10-045: the original's quick save and quick load keys.
+            InputEvent::Key {
+                key: KeyCode::F6,
+                pressed: true,
+                repeat: false,
+            } => self.quick_save(),
+            InputEvent::Key {
+                key: KeyCode::F9,
+                pressed: true,
+                repeat: false,
+            } => self.quick_load(),
             InputEvent::MouseButton {
                 button: MouseButton::Right,
                 pressed: true,
@@ -2725,6 +2786,10 @@ mod sound_tests;
 #[cfg(test)]
 #[path = "app_music_tests.rs"]
 mod music_tests;
+
+#[cfg(test)]
+#[path = "save_round_trip_tests.rs"]
+mod save_round_trip_tests;
 
 #[cfg(test)]
 #[path = "campaign_tests.rs"]

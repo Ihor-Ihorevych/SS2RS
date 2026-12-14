@@ -1,5 +1,17 @@
 # Save files
 
+## Saved games (T10-045)
+
+What the player saves (F6, F9, the menus, the autosave as a level starts; [Playing](PLAYING.md)) is `ss2_game::save_game`, not the `ss2_sim::save` below: much of a level's state is not in entity properties (puppet runtimes, scripts, doors, spawners, projectiles, the player), so it is the session's own types, serialized with serde.
+
+- A file is `SS2RSAVE`, then a gzip stream (its checksum catches damage) of MessagePack with field names: the level, the weapons and ammunition, and `PlaySession::save_state`.
+- A load starts the level as usual and lays the state over it (`PlaySession::load_state`). What the level and the game's data give (the scene, the difficulty table, the camera parameters, the class constructors) is not in the file. Every field of `PlaySession` is listed as saved or kept in `play_save.rs`; a new field does not compile until it is in one of the lists. **A new type in the state derives `Serialize` and `Deserialize`.**
+- A field added, renamed or retyped makes older saves refused (there is no migration); an added `Option` field reads as empty.
+- Not kept: what is only drawn or heard at the moment (particles of the fight, debris pieces, sounds in flight, HUD lines, the sniper zoom, a mark where a shot hit).
+- The test `save_round_trip_tests` (needs the game data) saves in a fight on `1_1_jungle`, loads into a second app, compares the whole state byte for byte, and again after both have played on and after a return to the chapter's start.
+
+## The entity format of `ss2_sim::save`
+
 `ss2_sim::save` (T08-022) writes the entities of a world as bytes and reads them back, in **a format of our own** (nothing from the original's saves). It works on any
 `World` (`docs/rfcs/0009-sim-contract.md`): `save(&world, &header)` gives the bytes, `load(&bytes, &mut empty_world, &limits)` builds them into an empty world, and `parse` / `restore` do
 the two halves separately.

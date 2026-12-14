@@ -91,7 +91,7 @@ impl Wet {
 
 /// What a surface does to a body that touches it: the two numbers of its physical material that a
 /// contact uses (module docs).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Surface {
     /// `CMaterialAttributes.2`: 0.173 (ice) to 0.983 (the high-friction materials).
     pub friction: f32,
@@ -153,7 +153,7 @@ impl Default for Surface {
 /// The surfaces of the level's static triangles, by [`PhysMaterialId`] (the place of the material
 /// in `ss2_world::collision::physical_materials`, plus 1; 0 and anything beyond the table is the
 /// default).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SurfaceTable {
     surfaces: Vec<Surface>,
 }
@@ -311,7 +311,7 @@ pub fn auto_fall_position<S: SpatialQuery + ?Sized>(physics: &S, at: Vec3) -> Op
 }
 
 /// What the body is doing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Motion {
     /// It stays where it is for good: no gravity and nothing threw it.
     Still,
@@ -329,7 +329,7 @@ pub enum Motion {
 }
 
 /// One free body (module docs).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FreeBody {
     motion: Motion,
     velocity: Vec3,

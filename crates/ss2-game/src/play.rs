@@ -147,7 +147,7 @@ pub struct PlayInput {
 }
 
 /// Walking or flying.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Mode {
     /// On foot, with collision.
     Walk,
@@ -2755,6 +2755,10 @@ fn ray_into_box(from: Vec3, along: Vec3, target: Aabb) -> Option<f32> {
 
 #[path = "play_checkpoint.rs"]
 mod checkpoint;
+
+#[path = "play_save.rs"]
+mod save;
+pub use save::StateError;
 
 #[path = "play_grenade.rs"]
 mod grenade;

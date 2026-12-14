@@ -129,7 +129,7 @@ pub struct SkinnedPart {
 }
 
 /// One key of a [`BoneTrack`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AnimKey<T> {
     /// Seconds since the animation's start.
     pub time: f32,
@@ -139,7 +139,7 @@ pub struct AnimKey<T> {
 
 /// The keys of one bone of a [`SkeletalAnimation`]: parent-relative translations and rotations (`[x, y, z, w]`), in
 /// ascending time. An empty list leaves that part of the bone at its rest pose.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BoneTrack {
     /// Index into the skeleton's bones ([`SkeletonData::bones`]).
     pub bone: u32,
@@ -153,7 +153,7 @@ pub struct BoneTrack {
 /// [`SkeletalAnimation::duration`] seconds. Between keys translations are interpolated linearly and rotations
 /// spherically along the shorter arc (`docs/re/ans.md`, reader invariant 6); before the first and after the last key
 /// the nearest key is held.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SkeletalAnimation {
     /// The animation's name, for messages and for choosing one.
     pub name: String,

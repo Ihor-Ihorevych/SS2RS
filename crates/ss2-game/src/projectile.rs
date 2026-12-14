@@ -76,7 +76,9 @@ pub const PROBE_RADIUS: f32 = 0.1;
 /// Stable identity of a damageable target (`docs/re/puppet-damage.md`'s "health and armour belong
 /// to the thing hit, not the weapon"), independent of the physics layer's own [`ColliderId`] — a
 /// target may exist in the damage model a tick before or after it has a body.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct TargetId(pub u64);
 
 /// The dealer of a hit nobody dealt: a level script's `macInflictDamage` (the original hands
@@ -85,7 +87,9 @@ pub struct TargetId(pub u64);
 pub const NO_DEALER: TargetId = TargetId(u64::MAX);
 
 /// Identity of one live projectile, handed back by [`ProjectileWorld::spawn`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct ProjectileId(pub u64);
 
 /// The binary's `EDamageType` enumeration (`docs/re/trigger-area-rules.md` section 1, cross-checked
@@ -94,7 +98,7 @@ pub struct ProjectileId(pub u64);
 /// no second, "area damage type" member in the data — one type is applied twice). Values 0 and 10
 /// are not in the binary's table; a raw value not named here (never produced by this module's own
 /// loader) becomes [`DamageType::Other`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum DamageType {
     /// -1 `DMT_NONE`.
     Unset,
@@ -189,7 +193,7 @@ impl DamageType {
 /// A value given at fire power 0 and at fire power 1, interpolated linearly in between
 /// (`docs/re/projectile-classes.md` section 4: direct damage, area damage, hot spot, fall-off all
 /// come as such a pair).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pair {
     /// The value at fire power 0.
     pub at_zero: f32,
@@ -218,7 +222,7 @@ impl Pair {
 /// `SBaseProjectileParams` and `SGenericProjectileParams` together, the 48+2 members every `.ep`
 /// file under `GenericProjectiles/` shares; [`crate::projectile_data::load_projectile_for_weapon`]
 /// loads one from the install). Pure data: `Copy`, no handles, replication-friendly by itself.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProjectileClass {
     /// Which parameter file the class was read from, for the presentation to find the model's effects
     /// ([`crate::combat_fx`]); [`ProjectileSource::NONE`] for a class made by hand. Nothing in the flight uses it.
@@ -278,7 +282,7 @@ pub struct ProjectileClass {
 
 /// The members of a homing projectile's file that choose a target (`docs/re/projectile-classes.md`
 /// section 4, positions 30 to 34 and 39). All zero for a file that does not home.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SeekParams {
     /// `bp_fSeekFrequency`: seconds between two target searches while there is no live target.
     pub frequency: f32,
@@ -567,7 +571,7 @@ pub fn apply_explosion(
 }
 
 /// The player as a homing candidate or target (the player is not a [`DamageTarget`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SeekPoint {
     /// Who this is (the player's own [`TargetId`]).
     pub id: TargetId,
@@ -579,7 +583,7 @@ pub struct SeekPoint {
 
 /// One live projectile's mutable state. Not public: callers only ever see a [`ProjectileId`] plus
 /// [`ProjectileWorld`]'s own read accessors.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct Projectile {
     id: ProjectileId,
     class: ProjectileClass,
@@ -619,7 +623,7 @@ fn reflect(v: Vec3, normal: Vec3) -> Vec3 {
 /// [`ProjectileSpawn`], [`step`](Self::step) advances every live one by `dt` and returns the
 /// [`Explosion`]s that happened this step (impact or expiry) — applying them to the game's own
 /// targets is the caller's job, through the free function [`apply_explosion`].
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct ProjectileWorld {
     next_id: u64,
     live: Vec<Projectile>,

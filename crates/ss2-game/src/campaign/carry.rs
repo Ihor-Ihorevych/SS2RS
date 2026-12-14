@@ -71,7 +71,7 @@ impl std::fmt::Display for CarryError {
 impl std::error::Error for CarryError {}
 
 /// What a player carries (and what a chapter's start inventory holds): the same shape.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PlayerCarry {
     /// Health points.
     pub health: u32,

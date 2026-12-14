@@ -80,7 +80,7 @@ pub const STAY_IN_AREA_CORE_RATIO: f32 = 0.5;
 pub const STAY_IN_AREA_SHELL_RATIO: f32 = 0.25;
 
 /// One of the six movers this crate supports (module docs: "Scope").
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub enum MoverKind {
     /// `CMCTowardsFoe`: walk straight at the foe (`behavior-mover-steering.md` section 1.4).
     /// `brain-movement.md` section 3.2's own default with no band.

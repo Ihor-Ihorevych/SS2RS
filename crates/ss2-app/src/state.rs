@@ -49,6 +49,9 @@ impl AppState {
         match cmd {
             MenuCommand::StartGame
             | MenuCommand::Resume
+            | MenuCommand::ContinueGame
+            | MenuCommand::SaveGame
+            | MenuCommand::LoadGame
             | MenuCommand::ContinuePlaying
             | MenuCommand::RestartLevel => self.scene = Scene::Playing,
             // The menu stays the scene: the wizard shows over it until it closes (`app`).

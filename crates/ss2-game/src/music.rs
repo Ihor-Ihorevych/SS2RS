@@ -34,7 +34,9 @@
 use tracing::warn;
 
 /// The six music slots (`DynamicMusicType`; the numbers are the original's).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum MusicType {
     /// 0: calm; where a level starts.
     Relaxing = 0,
@@ -146,7 +148,7 @@ pub struct MusicView {
     pub slots: [MusicSlotView; 6],
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Slot {
     /// `dm_pbsMusic`: what starts the next time the slot is started.
     sound: Option<String>,
@@ -201,7 +203,7 @@ pub enum ForceSound {
 }
 
 /// How many script calls reached the music, by command (for tests and the census).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MusicCalls {
     /// `SetMusic` calls.
     pub set_music: u32,
@@ -214,7 +216,7 @@ pub struct MusicCalls {
 }
 
 /// The dynamic music of a world. See the module documentation.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct WorldMusic {
     calls: MusicCalls,
     slots: [Slot; 6],

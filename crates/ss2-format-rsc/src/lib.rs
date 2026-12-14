@@ -332,7 +332,7 @@ pub struct QuatVect {
 }
 
 /// The launch velocities and angle ranges of a thrown tool (`CLaunchVelocities`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LaunchVelocities {
     /// The angles are relative to the attachment.
     pub relative_to_attachment: bool,

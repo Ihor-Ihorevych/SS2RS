@@ -40,7 +40,7 @@ pub const ENTITY_LIFETIME: f32 = 7.5;
 pub const MAX_FLAMES: usize = 5;
 
 /// One burning puppet's flame entity.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Burn {
     /// Seconds each live flame has left.
     flames: Vec<f32>,
@@ -51,7 +51,7 @@ struct Burn {
 }
 
 /// Every burning puppet of a level (module docs).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Flames {
     burning: BTreeMap<TargetId, Burn>,
 }

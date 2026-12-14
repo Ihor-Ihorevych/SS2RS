@@ -26,6 +26,7 @@ pub const MAX_PROPERTIES: usize = 1024;
 /// a wildcard arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum PropertyType {
     /// `true` or `false`.
     Bool,
@@ -66,6 +67,7 @@ impl PropertyType {
 /// A property's value.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum PropertyValue {
     /// See [`PropertyType::Bool`].
     Bool(bool),
@@ -124,7 +126,7 @@ impl PropertyValue {
 }
 
 /// Whether and to whom a property is sent.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ReplicationMode {
     /// Never: simulation-only state.
     #[default]
@@ -149,7 +151,7 @@ impl ReplicationMode {
 }
 
 /// How precisely a float or vector goes on the wire.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Quantize {
     /// Full precision.
     #[default]
@@ -166,7 +168,7 @@ pub enum Quantize {
 }
 
 /// The replication attributes of a property.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ReplicationAttr {
     /// Whether and to whom.
     pub mode: ReplicationMode,
@@ -178,7 +180,7 @@ pub struct ReplicationAttr {
 }
 
 /// One property of a class.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PropertyDesc {
     /// The name, unique within the class including inherited properties.
     pub name: String,
@@ -344,7 +346,7 @@ fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct ClassEntry {
     name: String,
     parent: Option<ClassId>,
@@ -369,7 +371,7 @@ struct ClassEntry {
 /// assert_eq!(names, ["origin", "health"]);
 /// assert!(registry.is_a(enemy, base));
 /// ```
-#[derive(Default, Clone)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ClassRegistry {
     classes: Vec<ClassEntry>,
     by_name: BTreeMap<String, ClassId>,

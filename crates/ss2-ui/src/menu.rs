@@ -14,6 +14,8 @@ pub(crate) const MAX_STEPS: i32 = 20;
 pub enum ScreenId {
     /// The main menu.
     Main,
+    /// The main menu when there is a saved game to continue ([`Menu::set_can_continue`]).
+    MainContinue,
     /// Video/audio options.
     Options,
     /// The in-game pause menu.
@@ -44,6 +46,12 @@ pub enum UiInput {
 pub enum MenuCommand {
     /// Start a new game.
     StartGame,
+    /// "Continue" on the main menu: load the last saved game.
+    ContinueGame,
+    /// "Save Game" on the pause menu: the quick save.
+    SaveGame,
+    /// "Load Game" on the pause and game-over menus: the quick load.
+    LoadGame,
     /// Leave the pause menu and continue playing.
     Resume,
     /// Leave the game and show the main menu.
@@ -85,6 +93,9 @@ pub(crate) enum SliderSetting {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
     StartGame,
+    ContinueGame,
+    SaveGame,
+    LoadGame,
     Resume,
     QuitToMenu,
     Quit,
@@ -118,7 +129,7 @@ pub(crate) enum Item {
 
 pub(crate) fn title(screen: ScreenId) -> &'static str {
     match screen {
-        ScreenId::Main => "SS2RS",
+        ScreenId::Main | ScreenId::MainContinue => "SS2RS",
         ScreenId::Options => "Options",
         ScreenId::Pause => "Paused",
         ScreenId::About => "About",
@@ -130,6 +141,32 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
     use Action::*;
     match screen {
         ScreenId::Main => &[
+            Item::Button {
+                label: "New Game",
+                action: StartGame,
+            },
+            Item::Button {
+                label: "Options",
+                action: Open(ScreenId::Options),
+            },
+            Item::Button {
+                label: "Choose Game Folder...",
+                action: ChooseGameFolder,
+            },
+            Item::Button {
+                label: "About",
+                action: Open(ScreenId::About),
+            },
+            Item::Button {
+                label: "Quit",
+                action: Quit,
+            },
+        ],
+        ScreenId::MainContinue => &[
+            Item::Button {
+                label: "Continue",
+                action: ContinueGame,
+            },
             Item::Button {
                 label: "New Game",
                 action: StartGame,
@@ -222,6 +259,14 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
                 action: Resume,
             },
             Item::Button {
+                label: "Save Game",
+                action: SaveGame,
+            },
+            Item::Button {
+                label: "Load Game",
+                action: LoadGame,
+            },
+            Item::Button {
                 label: "Options",
                 action: Open(ScreenId::Options),
             },
@@ -238,6 +283,10 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
             Item::Button {
                 label: "Restart Level",
                 action: RestartLevel,
+            },
+            Item::Button {
+                label: "Load Game",
+                action: LoadGame,
             },
         ],
     }
@@ -270,6 +319,8 @@ pub struct Menu {
     pub(crate) focus: usize,
     pub(crate) settings: Settings,
     pub(crate) pressed: Option<usize>,
+    /// Whether the main menu offers "Continue".
+    can_continue: bool,
     /// The tabbed options screen the host attached (T04-052); the options screen shows it instead of the built-in rows while there is one.
     pub(crate) options: Option<OptionsPanel>,
 }
@@ -282,6 +333,7 @@ impl Menu {
             focus: 0,
             settings: settings.clamped(),
             pressed: None,
+            can_continue: false,
             options: None,
         };
         m.reset_focus();
@@ -304,8 +356,31 @@ impl Menu {
 
     /// Show the main screen.
     pub fn open_main(&mut self) {
-        self.stack = vec![ScreenId::Main];
+        self.stack = vec![self.main_screen()];
         self.reset_focus();
+    }
+
+    /// Whether there is a saved game: the main menu then has "Continue" first.
+    pub fn set_can_continue(&mut self, can: bool) {
+        if self.can_continue == can {
+            return;
+        }
+        let old = self.main_screen();
+        self.can_continue = can;
+        if self.stack.first() == Some(&old) {
+            self.stack[0] = self.main_screen();
+            if self.stack.len() == 1 {
+                self.reset_focus();
+            }
+        }
+    }
+
+    fn main_screen(&self) -> ScreenId {
+        if self.can_continue {
+            ScreenId::MainContinue
+        } else {
+            ScreenId::Main
+        }
     }
 
     /// The screen currently shown.
@@ -448,6 +523,9 @@ impl Menu {
     pub(crate) fn perform(&mut self, action: Action) -> Vec<MenuCommand> {
         match action {
             Action::StartGame => vec![MenuCommand::StartGame],
+            Action::ContinueGame => vec![MenuCommand::ContinueGame],
+            Action::SaveGame => vec![MenuCommand::SaveGame],
+            Action::LoadGame => vec![MenuCommand::LoadGame],
             Action::Resume => vec![MenuCommand::Resume],
             Action::Quit => vec![MenuCommand::Quit],
             Action::ChooseGameFolder => vec![MenuCommand::ChooseGameFolder],
@@ -614,6 +692,29 @@ mod tests {
     }
 
     #[test]
+    fn continue_is_offered_only_with_a_saved_game() {
+        let mut m = Menu::new(Settings::default());
+        m.set_can_continue(true);
+        assert_eq!(m.screen(), ScreenId::MainContinue);
+        assert_eq!(
+            nav(&mut m, NavInput::Activate),
+            vec![MenuCommand::ContinueGame]
+        );
+        m.set_can_continue(false);
+        assert_eq!(m.screen(), ScreenId::Main);
+    }
+
+    #[test]
+    fn the_pause_menu_saves_and_loads() {
+        for (downs, command) in [(1, MenuCommand::SaveGame), (2, MenuCommand::LoadGame)] {
+            let mut m = Menu::new(Settings::default());
+            m.open_pause();
+            nav_n(&mut m, NavInput::Down, downs);
+            assert_eq!(nav(&mut m, NavInput::Activate), vec![command]);
+        }
+    }
+
+    #[test]
     fn back_on_pause_emits_resume() {
         let mut m = Menu::new(Settings::default());
         m.open_pause();
@@ -674,7 +775,7 @@ mod tests {
     fn quit_to_menu_from_pause_emits_quit_to_menu_and_shows_main() {
         let mut m = Menu::new(Settings::default());
         m.open_pause();
-        nav_n(&mut m, NavInput::Down, 2); // Resume -> Options -> Quit to Menu
+        nav_n(&mut m, NavInput::Down, 4); // Resume, Save, Load, Options, then Quit to Menu
         assert_eq!(
             nav(&mut m, NavInput::Activate),
             vec![MenuCommand::QuitToMenu]
@@ -686,7 +787,7 @@ mod tests {
     fn options_from_pause_returns_to_pause() {
         let mut m = Menu::new(Settings::default());
         m.open_pause();
-        nav(&mut m, NavInput::Down);
+        nav_n(&mut m, NavInput::Down, 3);
         nav(&mut m, NavInput::Activate);
         assert_eq!(m.screen(), ScreenId::Options);
         nav(&mut m, NavInput::Back);

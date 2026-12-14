@@ -48,7 +48,7 @@ const BODY_PARAMS_POS: usize = 1;
 const DEFAULT_DEBRIS_LIFE: f32 = 5.0;
 
 /// What a tool becomes when it leaves the hand (its entity creator, `ct_ptecToolEntityCreator`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ToolCreator {
     /// Nothing: the tool is just gone.
     None,
@@ -71,7 +71,7 @@ pub enum ToolCreator {
 }
 
 /// One tool file (`.ctl`), as the hands use it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ToolSpec {
     /// The file.
     pub path: String,
@@ -196,7 +196,7 @@ pub fn tool_id(path: &str) -> String {
 }
 
 /// A shield of a parameter file (`CShieldDescription`): the tool that covers a mechanism part.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Shield {
     /// `sd_idShieldTool`: the [`ToolSpec::id`] of the tool; empty for a part that is armour of
     /// its own (the pyramid boss).
@@ -206,7 +206,7 @@ pub struct Shield {
 }
 
 /// What a puppet parameter file says about tools.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Loadout {
     /// The tools it holds from the start (`pp_amtMountedTools`, `docs/re/mounted-tools.md`).
     pub mounted: Vec<Arc<ToolSpec>>,
@@ -309,7 +309,7 @@ pub fn mounted_tool_paths(params: &EntityParams) -> Vec<String> {
 }
 
 /// Where a held tool is in its life (module docs).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ToolState {
     /// Waiting to be drawn (0).
     ReadyToDraw,
@@ -353,7 +353,7 @@ pub enum ToolState {
 }
 
 /// A tool in a character's hand.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HeldTool {
     /// The tool.
     pub spec: Arc<ToolSpec>,
@@ -408,7 +408,7 @@ impl HeldTool {
 }
 
 /// The tools a character holds and what its parameter file says about them.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HeldTools {
     /// In the order they were taken.
     pub tools: Vec<HeldTool>,
@@ -556,7 +556,7 @@ pub fn random_launch(launch: &LaunchVelocities, frame: Quat, rolls: &mut Rolls) 
 }
 
 /// A tool that flew off a character as a piece of debris, for the presentation to throw.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FlungTool {
     /// The tool's model.
     pub model: String,

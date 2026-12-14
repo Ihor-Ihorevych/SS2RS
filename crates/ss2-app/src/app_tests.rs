@@ -444,6 +444,8 @@ fn escape_pauses_resume_continues_and_quit_to_menu_drops_the_level() {
         [
             tap(KeyCode::ArrowDown),
             tap(KeyCode::ArrowDown),
+            tap(KeyCode::ArrowDown),
+            tap(KeyCode::ArrowDown),
             tap(KeyCode::Enter),
         ]
         .into_iter()

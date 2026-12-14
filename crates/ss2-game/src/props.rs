@@ -61,7 +61,7 @@ pub const KICKING_MULTIPLIER: f32 = 2.0;
 pub const NON_PLAYER_MULTIPLIER: f32 = 6.0;
 
 /// What the model's first configuration for the PC says about a break.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Custom {
     /// The damage dealt around the model when it breaks (`mdcd_slRangeDamage`).
     pub range: Option<RangeDamage>,
@@ -72,7 +72,7 @@ pub struct Custom {
 }
 
 /// The damage a breaking model deals around itself (`mdcd_slRangeDamage` and its companions).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RangeDamage {
     /// The damage at the middle (`mdcd_slRangeDamage`).
     pub damage: f32,
@@ -87,7 +87,7 @@ pub struct RangeDamage {
 }
 
 /// Where a break leads.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Substitute {
     /// The model has no substitute: a break hides the prop.
     None,
@@ -98,7 +98,7 @@ pub enum Substitute {
 }
 
 /// One model's destruction data (module docs): the first configuration that applies to the PC.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ModelDestruction {
     /// The model's bounding box, model space.
     pub min: Vec3,
@@ -244,7 +244,7 @@ pub fn read_path(vfs: &dyn Vfs, path: &str) -> Option<ModelDestruction> {
 }
 
 /// One model of a [`destruction_chain`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PhaseData {
     /// The model's file.
     pub model: String,
@@ -389,7 +389,7 @@ pub fn breaks_every_phase(damage_type: DamageType) -> bool {
 }
 
 /// A prop's running damage sum (`en_slAccuDamage`, `en_tmLastDamage`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Accumulator {
     /// The damage summed so far.
     pub sum: i32,

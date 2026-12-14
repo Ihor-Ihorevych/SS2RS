@@ -127,7 +127,7 @@ impl Default for StepLimits {
 }
 
 /// What the puppet's placed record says of navigation (`SPuppetEntity`'s members).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NavSettings {
     /// `en_bDisableNavigation`.
     pub disabled: bool,
@@ -220,7 +220,7 @@ impl NavSettings {
 }
 
 /// Why a plan failed (`CMR_NAVIGATION_FAILED`), kept for diagnostics.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FailureCause {
     /// The path service found no route (or one shorter than 2 waypoints) within the step limits.
     NoRoute,
@@ -309,7 +309,7 @@ pub struct NavInput<'a> {
 }
 
 /// A path being walked (`CMNavigationMovingType`'s own members).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Path {
     waypoints: Vec<Vec3>,
     /// The waypoint index `i`.
@@ -322,7 +322,7 @@ struct Path {
     made_at: f32,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Phase {
     /// The brain's own mover runs.
     #[default]
@@ -338,7 +338,7 @@ enum Phase {
 }
 
 /// A puppet's navigation: the brain's navigation mover and its failure fallback (module docs).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Navigator {
     phase: Phase,
     /// What the placed record says (the caller fills it at spawn).

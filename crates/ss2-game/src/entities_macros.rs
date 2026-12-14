@@ -85,7 +85,7 @@ const DOOR_COMMANDS: [&str; 6] = [
 const MOVER_COMMANDS: [&str; 5] = ["PlayAnim", "PlayAnimLoop", "PlayAnimWait", "Start", "Stop"];
 
 /// Where a pending macro entity's program is.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum PendingProgram {
     Ready(Arc<MacroProgram>),
     File(String),
@@ -93,7 +93,7 @@ pub(super) enum PendingProgram {
 }
 
 /// A macro entity read at spawn, added to the runtime at boot.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct PendingMacro {
     entity: EntityId,
     program: PendingProgram,

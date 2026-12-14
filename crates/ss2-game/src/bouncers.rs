@@ -26,7 +26,7 @@ use crate::triggers::Toucher;
 const TINY: f32 = 1.0e-6;
 
 /// One bouncer: its volume and what it does to what touches it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Bouncer {
     /// The kind of the volume's primitive (`CPrimitiveDesc`).
     pub kind: i64,

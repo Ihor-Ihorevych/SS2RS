@@ -63,7 +63,7 @@ pub const RAY_RADIUS: f32 = 0.5;
 
 /// `EBulletType`: how a bullet flies and which trail it leaves (`docs/re/hitscan-shot.md` section
 /// 6).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BulletKind {
     /// 0 `BT_PHYSICAL`: a flying bullet entity (the helicopter).
     Physical,
@@ -97,7 +97,7 @@ impl BulletKind {
 /// The scatter ring of a blast (`sb_fScatteringDistance`, `sb_fMinScatteringRange`,
 /// `sb_fMaxScatteringRange`; `docs/re/projectile-classes.md` section 6.3): bullets are spread
 /// uniformly over the ring between the angles `atan(min / distance)` and `atan(max / distance)`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScatterRing {
     /// The distance at which the two radii apply.
     pub distance: f32,
@@ -109,7 +109,7 @@ pub struct ScatterRing {
 
 /// What one shooting blast fires when it has bullets: `CBulletFireing` (module docs); how they
 /// are aimed and scattered is the blast's [`crate::aim::AimSpec`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BulletShot {
     /// `bf_ctBullets`: bullets per blast, above 0.
     pub count: u32,

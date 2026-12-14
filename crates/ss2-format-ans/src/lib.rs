@@ -47,7 +47,7 @@ fn bad(detail: impl Into<String>) -> Error {
 }
 
 /// One keyframe: a frame number on the animation's integer frame grid and a value.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Key<T> {
     /// Frame number (inside the animation's frame range, strictly ascending within a track).
     pub frame: i32,
@@ -56,7 +56,7 @@ pub struct Key<T> {
 }
 
 /// The translation of one bone over time.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TranslationTrack {
     /// The target's name (identifier of the file; a bone name).
     pub target: String,
@@ -71,7 +71,7 @@ pub struct TranslationTrack {
 }
 
 /// The rotation of one bone over time.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RotationTrack {
     /// The target's name.
     pub target: String,
@@ -82,7 +82,7 @@ pub struct RotationTrack {
 }
 
 /// A float channel (the spec does not say what the 743 target ids animate).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScalarTrack {
     /// The target's name.
     pub target: String,
@@ -93,7 +93,7 @@ pub struct ScalarTrack {
 }
 
 /// A value of an event member (see [`EventParam`]).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum EventValue {
     /// An integer, an `BOOL` or an enumeration (the raw number).
     Int(i64),
@@ -118,7 +118,7 @@ pub enum EventValue {
 }
 
 /// One class-specific member of an [`AnimEvent`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EventParam {
     /// The class that declares the member (`CSamSoundAnimEvent`).
     pub owner: String,
@@ -132,7 +132,7 @@ pub struct EventParam {
 ///
 /// What each class does is gameplay and not specified by `ans.md`; the class-specific members are
 /// kept as generic [`EventParam`]s, in file order, and nothing is guessed.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AnimEvent {
     /// The class name (`SPuppetSoundAnimEvent`, `CSamEffectAnimEvent`, …).
     pub class: String,
@@ -166,7 +166,7 @@ impl AnimEvent {
 }
 
 /// One animation of a set.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Animation {
     /// `CAnimation.1`: the animation's name (an identifier, `Boss_Kleerofski_Alive`).
     pub name: String,

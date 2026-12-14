@@ -81,6 +81,7 @@ fn tilt_rotation(pitch: f32) -> ss2_core::math::Quat {
 }
 
 /// What the session keeps of the ride the player sits in.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct RideDrive {
     ride: EntityId,
     body: Walker,
@@ -107,7 +108,7 @@ pub(super) struct RideDrive {
 }
 
 /// A seat's entering or exiting sequence being played (module docs).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Sequence {
     exiting: bool,
     /// Each step and its length, seconds.

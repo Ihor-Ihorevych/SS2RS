@@ -140,6 +140,8 @@ fn the_difficulty_reaches_the_session_when_a_level_starts_and_while_it_runs() {
         &[
             Escape,
             Down,
+            Down,
+            Down,
             Enter,
             Right,
             Right,

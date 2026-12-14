@@ -7,7 +7,9 @@
 //! [`ClassRegistry`](crate::reflect::ClassRegistry).
 
 /// A handle to an entity: an index into the world's slots and the generation of that slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct EntityId {
     index: u32,
     generation: u32,
@@ -71,7 +73,9 @@ impl std::fmt::Display for EntityId {
 }
 
 /// A kind of entity, assigned by the class registry in registration order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct ClassId(pub u16);
 
 #[cfg(test)]

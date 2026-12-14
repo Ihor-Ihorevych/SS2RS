@@ -90,7 +90,7 @@ pub fn puppet_model_path(vfs: &dyn Vfs, params_path: &str) -> Option<String> {
 /// or `Shoot blast (<id>)` (`SPuppetFireAnimEvent.pfae_idBlast`), `docs/re/helper-classes-events.md`
 /// section 2. The attack lands at this moment of the animation, not at a fixed time
 /// (`docs/re/puppet-attacks.md` sections 4 and 7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BlastKind {
     /// `Melee blast`.
     Melee,
@@ -112,7 +112,7 @@ pub enum BlastKind {
 }
 
 /// One attack event of a clip.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BlastEvent {
     /// Which kind of attack event.
     pub kind: BlastKind,
@@ -141,7 +141,7 @@ impl BlastEvent {
 }
 
 /// One clip of a model: its name, its length and its attack events.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Clip {
     /// The clip's name as the model spells it.
     pub name: String,
@@ -164,7 +164,7 @@ impl Clip {
 }
 
 /// One clip a term may resolve to.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ClipAlternative {
     /// Relative probability (1 in every retail alternative).
     pub weight: u32,
@@ -200,7 +200,7 @@ pub struct PickedClip {
 }
 
 /// A model's clips and animation scheme, read once.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct ModelClips {
     /// Every clip of the animation host in the host's order (the first of a name wins).
     clips: Vec<Clip>,
@@ -218,7 +218,7 @@ pub struct ModelClips {
 }
 
 /// T09-020g: a mechanism part an upper-body override clip moves ([`ModelClips::moved_parts`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MovedPart {
     /// The part, as [`crate::hull::part_id`] of its bone's name.
     pub part: u64,
@@ -715,7 +715,7 @@ pub fn pick(
 }
 
 /// A behaviour's animation ids resolved for one model: what the simulation keeps (module docs).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ClipTable {
     entries: BTreeMap<String, Vec<ClipAlternative>>,
     /// Clips named by their own name, not as scheme terms ([`ModelClips::resolve_plain`]).

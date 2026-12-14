@@ -79,7 +79,7 @@ const fn container_of(limit_type: i32) -> Option<usize> {
 /// `en_hepSpawnProperties` copy at `.21` by hand (a nested structure the generic property
 /// machinery has no shape for), since the owner record already carries every member the spawnee's
 /// own class needs, exactly as the level's author placed it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct SpawnerSetup {
     pub(super) entity: EntityId,
     pub(super) position: Vec3,
@@ -105,7 +105,7 @@ pub(super) struct SpawnerSetup {
 /// `docs/re/spawner-spawn-side.md`): its own placement (`en_qvOwnerProperties`, `.60`), the
 /// formation (`en_hfFormation`, `.54`) and launcher (`en_hlcLauncher`, `.32`) it names, the
 /// templates of a multi-spawner, its random base (`.100`) and the group-spawner flag.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct SpawnExtras {
     /// The spawner's own placement, when its record stores one.
     pub(super) origin: Option<Placement>,
@@ -123,7 +123,7 @@ pub(super) struct SpawnExtras {
 }
 
 /// A spawner's spawn effect configuration (`CSpawnEffectConfiguration`, spec section 6).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) enum EffectConfig {
     /// No configuration: the spawnee is made at once.
     #[default]
@@ -141,7 +141,7 @@ pub(super) enum EffectConfig {
 /// [`crate::world_sounds::WorldSound::Spawned`]; a projectile's flight is not modelled, so a
 /// projectile-carried spawnee also appears after the delay, with the projectile's burst heard
 /// there then ([`crate::world_sounds::WorldSound::Delivered`]).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SpawnEffect {
     /// `sfx_fSpawnDelay`, seconds.
     pub delay: f32,
@@ -163,7 +163,7 @@ const DEFAULT_SOURCE_ATTACHMENT: &str = "Barrel01";
 /// A one-shot particle effect the game started (a spawn effect, `docs/re/spawner-spawn-side.md`
 /// section 6: the original's `CSimpleEffectEntity` at the effect placement), for the presentation
 /// layer to show: it is taken with [`GameplayWorld::take_effect_events`] and plays out by itself.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EffectEvent {
     /// The `.pfx` file.
     pub effect: String,
@@ -176,7 +176,7 @@ pub struct EffectEvent {
 }
 
 /// A spawnee whose spawn effect is still playing (the original's spawn delayer).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct DelayedSpawn {
     due: f64,
     spawner: EntityId,
@@ -188,7 +188,7 @@ pub(super) struct DelayedSpawn {
 }
 
 /// How a new spawnee leaves its spawner (`SpawnOneSpawnee` rule 8).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Launch {
     /// The velocity the launcher gave it (zero without one).
     velocity: Vec3,
@@ -213,7 +213,7 @@ impl Launch {
 
 /// The templates a multi-spawner chooses among (`CMultiSpawnerProperties`, spec section 10): the
 /// ones that exist and are marked as multi-spawner templates, with their weights.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct MultiTemplates {
     pub(super) templates: Vec<(Arc<Record>, u32)>,
     /// `ep_bRandomizeTemplateOrder`.
@@ -285,7 +285,7 @@ pub struct SpawnerInfo {
 /// (`SpawnOne`) has no runtime of its own (module docs on
 /// [`GameplayWorld::trigger_spawner_spawn_one`]: no delays, no states, it spawns and returns at
 /// once).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum SpawnerKind {
     /// `SpawnSimple`: make `total` spawnees one by one.
     Simple,
@@ -301,7 +301,7 @@ pub(super) enum SpawnerKind {
 /// The stored state number of `SpawnerState` (`spawner-state-machine.md` section 2) — only the
 /// numbers code acts on. The number says which function ran last, not what is pending
 /// ([`Think`] says that).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum State {
     /// 0: nothing pending, waiting for a command or a poke.
     Idle,
@@ -330,7 +330,7 @@ pub(super) enum State {
 }
 
 /// The one pending think of a spawner: what runs when it is due.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Think {
     /// The function of a state `SetState` entered.
     Run(State),
@@ -342,7 +342,7 @@ pub(super) enum Think {
 
 /// One spawner's own running procedure (module docs), advanced by
 /// [`GameplayWorld::think_spawners`] once one of the `trigger_spawner_*` methods starts it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct SpawnerRuntime {
     pub(super) entity: EntityId,
     template: Arc<Record>,
@@ -490,7 +490,7 @@ impl SpawnerRuntime {
 /// The world info's spawn slot bookkeeping (`spawner-state-machine.md` section 10,
 /// `mechanism-classes-world-info.md` section 3): the waiting containers, the enemy lag factor and
 /// the numbers `IsSpawningAllowed` compares.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct SpawnSlots {
     /// The waiting container of each limit type, evil, good, misc ([`container_of`]): every active
     /// spawner of that type in order of arrival.

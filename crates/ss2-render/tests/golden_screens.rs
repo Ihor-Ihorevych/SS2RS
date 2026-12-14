@@ -140,6 +140,7 @@ fn name(shot: Shot, (w, h): (u32, u32)) -> String {
 fn word(shot: Shot) -> &'static str {
     match shot {
         Shot::Menu(ScreenId::Main) => "main",
+        Shot::Menu(ScreenId::MainContinue) => "main_continue",
         Shot::Menu(ScreenId::Options) => "options",
         Shot::Menu(ScreenId::Pause) => "pause",
         Shot::Menu(ScreenId::About) => "about",
@@ -177,6 +178,7 @@ fn menu_at(screen: ScreenId) -> Menu {
     let press = |menu: &mut Menu, nav| menu.handle(UiInput::Nav(nav));
     match screen {
         ScreenId::Main => {}
+        ScreenId::MainContinue => menu.set_can_continue(true),
         ScreenId::Options => {
             press(&mut menu, NavInput::Down);
             press(&mut menu, NavInput::Activate);

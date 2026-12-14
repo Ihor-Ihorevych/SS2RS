@@ -49,7 +49,7 @@ use crate::projectile::ProjectileClass;
 use ss2_core::math::Vec3;
 
 /// A puppet's behaviour and the attack records its action ids name.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PuppetBrain {
     /// The compiled `.cb` (shared by every puppet of the same file).
     pub def: Arc<CompiledBehavior>,
@@ -75,7 +75,7 @@ pub enum Resolved<'a> {
 }
 
 /// What an executed action means for the caller.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Executed {
     /// A melee blow of this raw damage (what a swing's `Melee blast` event does,
     /// [`crate::attack_run`]).

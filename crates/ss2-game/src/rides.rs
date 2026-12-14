@@ -62,7 +62,7 @@ pub const SEAT_NO_EXIT: u32 = 128;
 pub const SEAT_REACH: f32 = 8.0;
 
 /// One step of a seat's entering or exiting sequence (`SRideAndRiderAnim`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RideAnim {
     /// `rra_idRiderAnim`: the clip the rider plays (empty: none).
     pub rider: String,
@@ -76,7 +76,7 @@ pub struct RideAnim {
 }
 
 /// One seat of a ride (`SPuppetSeatData`).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Seat {
     /// `psd_idSeatName`.
     pub name: String,
@@ -112,7 +112,7 @@ impl Seat {
 }
 
 /// How a vehicle moves.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Mobility {
     /// Top speed forward, metres per second.
     pub forward: f32,
@@ -138,7 +138,7 @@ pub struct Mobility {
 /// How a hovercraft banks (`hpp_fMaxLeanBanking`, `hpp_fAngAccelB`, `hpp_fMaxBVelocity`): the
 /// original sets the banking joint's wanted angle to the share of its turn (and side step) times
 /// the lean, and the joint's motor takes it there at the banking speed and force.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Lean {
     /// The most it banks, radians.
     pub max: f32,
@@ -162,7 +162,7 @@ impl Lean {
 pub const VEHICLE_TURN: f32 = 150.0 * std::f32::consts::PI / 180.0;
 
 /// What moving the ride means.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RideKind {
     /// A fixed gun: it turns towards where the player looks.
     Turret {
@@ -186,16 +186,46 @@ pub enum RideKind {
 /// (`cc_fMinPitch`/`cc_fMaxPitch`) and the distances behind and above the target as graphs over
 /// the pitch, points of (pitch in degrees, metres) joined by straight lines and held flat past
 /// the ends (a constant graph has one point).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RideCamera {
     /// Lowest look, radians.
     pub min_pitch: f32,
     /// Highest look, radians.
     pub max_pitch: f32,
     /// Metres behind the target, over the pitch.
+    #[serde(deserialize_with = "known_graph")]
     pub behind: &'static [(f32, f32)],
     /// Metres above the ride, over the pitch.
+    #[serde(deserialize_with = "known_graph")]
     pub above: &'static [(f32, f32)],
+}
+
+/// Every camera [`RideCamera::named`] knows apart from the default.
+const CAMERA_NAMES: [&str; 11] = [
+    "HoverFighterCamera",
+    "HoverFighterCameraPyramid",
+    "RollingBallCamera",
+    "TurretsCamera",
+    "FlyingSaucer",
+    "HelicopterCamera",
+    "Dino_M_Camera",
+    "Dino_S_Camera",
+    "3rdPersonCamera",
+    "3rdPersonCamera_Close",
+    "3rdPersonRideCamera",
+];
+
+/// A saved graph read back as the table's own.
+fn known_graph<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<&'static [(f32, f32)], D::Error> {
+    let saved = <Vec<(f32, f32)> as serde::Deserialize>::deserialize(deserializer)?;
+    CAMERA_NAMES
+        .into_iter()
+        .map(RideCamera::named)
+        .flat_map(|c| [c.behind, c.above])
+        .find(|graph| **graph == *saved)
+        .ok_or_else(|| serde::de::Error::custom("a camera graph that is not in the table"))
 }
 
 /// The value of the graph `points` at `x`.
@@ -308,7 +338,7 @@ impl RideCamera {
 /// own shoot events (`OnAnimEventShootingBlast`, read in the decompiled game code), each blast as
 /// often as the clip names it: the machine gun turret's `Fire` clip fires `Blast01` and
 /// `Blast02` in every pass, so it fires two bullets each 0.2 s.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RideGun {
     /// The blasts of the attack.
     pub blasts: Vec<ShootBlast>,
@@ -322,7 +352,7 @@ pub struct RideGun {
 }
 
 /// One shot of a ride's gun: a pass of a shooting clip (`SShootAnimation`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GunPass {
     /// The clip the ride plays (`sa_idShootAnimation`; empty: none).
     pub animation: String,
@@ -342,7 +372,7 @@ pub struct GunPass {
 }
 
 /// One blast of a ride's shot.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RideShot {
     /// Seconds into the shot.
     pub at: f32,
@@ -392,7 +422,7 @@ impl RideGun {
 /// The fire button on a ride's gun: a new shot each pass's period while the button is held, and
 /// the blasts of the shot under way as their time comes. A shot once started plays out when the
 /// button is let go (a stand-in: whether the original cuts the clip short was not read).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GunClock {
     /// Seconds until the next shot may start (at most one step below 0).
     cooldown: f32,
@@ -443,7 +473,7 @@ impl GunClock {
 }
 
 /// Everything about one ride's parameter file.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RideProfile {
     /// Its seats (every shipped ride has one).
     pub seats: Vec<Seat>,

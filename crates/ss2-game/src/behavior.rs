@@ -46,7 +46,7 @@ use crate::enemy_attacks::AttackAction;
 use crate::movers::MoverKind;
 
 /// A band of a compiled state.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CompiledBand {
     /// The identifier (module docs).
     pub id: BandId,
@@ -102,7 +102,7 @@ impl CompiledBand {
 
 /// One member of an `SBAList` action: its action-table index and its validity term, evaluated by
 /// the list itself (`behavior-generic-puppet.md` section 3: the member weights are not used).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ListEntry {
     /// The member's index in [`CompiledBehavior::action`].
     pub action: u32,
@@ -111,7 +111,7 @@ pub struct ListEntry {
 }
 
 /// A compiled `.cb` state.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CompiledState {
     /// `cs_idState`.
     pub name: String,
@@ -150,7 +150,7 @@ impl CompiledState {
 }
 
 /// A compiled behaviour (module docs).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CompiledBehavior {
     /// `cb_idName`.
     pub name: String,

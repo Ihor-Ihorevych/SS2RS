@@ -30,21 +30,21 @@ use crate::rides::{self, RideProfile, SEAT_NO_PLAYER, SEAT_WAY_POINT};
 const PATROL_SPEED: f32 = 15.0;
 
 /// One rider a puppet is placed with (`CCharacterMount`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Mount {
     params: String,
     behavior: Option<String>,
     seat: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Seated {
     ride: EntityId,
     seat: usize,
 }
 
 /// The rides of a level.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct RideState {
     /// What each parameter file with seats says, by path.
     profiles: BTreeMap<String, Arc<RideProfile>>,
@@ -72,7 +72,7 @@ pub(super) struct RideState {
 
 /// The turn of a rolling ball's shell (T09-238): in the original the ball is a free sphere the
 /// physics rolls (its `Main` part), and only the seat inside keeps upright and turns to its way.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Roll {
     /// Where its middle was.
     last: Vec3,

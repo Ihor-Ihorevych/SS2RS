@@ -89,7 +89,7 @@ pub trait ScatterRng {
 /// A small, deterministic, seedable [`ScatterRng`] (module docs: the original's own sequence is
 /// explicitly unreproducible, so any uniform generator satisfies the spec — this one exists so
 /// tests, and a caller that wants repeatable play, can fix a seed).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScatterLcg(u64);
 
 impl ScatterLcg {

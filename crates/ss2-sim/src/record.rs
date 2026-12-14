@@ -19,6 +19,7 @@ use crate::reflect::{PropertyType, PropertyValue};
 /// One value of a record member.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum RecordValue {
     /// An integer of any width, a flag word, an enumeration or a boolean.
     Int(i64),
@@ -37,7 +38,7 @@ pub enum RecordValue {
 }
 
 /// A member of a record or structure.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RecordMember {
     /// The class that declares the member.
     pub owner: String,
@@ -59,7 +60,7 @@ impl RecordMember {
 }
 
 /// The design data of one entity.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Record {
     /// An id unique in the set of records spawned together; [`RecordValue::Ref`] points at it.
     pub id: u32,

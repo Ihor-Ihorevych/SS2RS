@@ -35,6 +35,7 @@ const FALL_DOWN_LIFT: f32 = 2.0;
 const FALL_DOWN_RANGE: f32 = 1000.0;
 
 /// How the level was when the current chapter began.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Checkpoint {
     save: ChapterSave,
     pickups: PlayerPickups,

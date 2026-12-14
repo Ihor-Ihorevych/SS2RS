@@ -41,7 +41,7 @@ impl Plane {
 }
 
 /// An axis-aligned box.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Aabb {
     /// The corner with the smallest coordinates.
     pub min: Vec3,

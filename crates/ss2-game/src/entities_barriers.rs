@@ -66,7 +66,7 @@ const SKIN: f32 = 0.002;
 const MAX_SLIDES: usize = 4;
 
 /// `BarrierCollision`: how a character reacts to barrier fields (`puppet-classes.md`, `BC_`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BarrierCollision {
     /// 0 `BC_BLOCKED_BY_BARRIER`: the default.
     #[default]
@@ -422,7 +422,7 @@ impl BarrierSet {
 }
 
 /// One placed barrier field.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Field {
     /// `en_bEnabled`.
     enabled: bool,
@@ -440,7 +440,7 @@ struct Field {
 }
 
 /// What [`GameplayWorld`] keeps for barrier and force fields.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Barriers {
     fields: BTreeMap<EntityId, Field>,
     /// `en_bEnabled` of each force field.

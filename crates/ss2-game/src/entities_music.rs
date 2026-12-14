@@ -21,7 +21,7 @@ use crate::music::{ForceSound, MusicLevelData, MusicType, MusicView, WorldMusic}
 const ENEMY_HEALTH_LIMIT: f32 = 8_000.0;
 
 /// What the gameplay world keeps for the music.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct MusicState {
     /// The state machine.
     music: WorldMusic,

@@ -213,7 +213,7 @@ fn skin_point(
 }
 
 /// A parent-relative rigid transform: rotate, then translate.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BoneTransform {
     /// Unit rotation.
     pub rotation: Quat,
@@ -243,7 +243,7 @@ impl BoneTransform {
 }
 
 /// One bone of a [`SkeletonData`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SkeletonBone {
     /// The bone's id, unique in its skeleton (parent links and [`SkeletonData::index_of`] use it;
     /// animation tracks find bones by name, [`SkeletonData::with_bone_names`]).
@@ -269,7 +269,7 @@ impl SkeletonBone {
 }
 
 /// A bone hierarchy: bones in an order where every parent precedes its children.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SkeletonData {
     bones: Vec<SkeletonBone>,
     /// The index of each bone's parent in `bones`.

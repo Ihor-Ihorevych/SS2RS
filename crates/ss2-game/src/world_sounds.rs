@@ -127,7 +127,7 @@ const LAND_GAP: f32 = 0.5;
 /// When the player cries out: which event of its sound scheme a wound, a jump or a landing plays,
 /// if any. The death cry (`Death`, `DeathWater` under water) has no condition. The water's own
 /// events (diving, surfacing, bubbles, the breath warning) come from `crate::fluids::Breath`.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct PlayerVoice {
     wound_wait: f32,
     land_wait: f32,
@@ -172,10 +172,12 @@ impl PlayerVoice {
 }
 
 /// The events waiting for the presentation.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct WorldSounds {
+    #[serde(skip)]
     events: VecDeque<WorldSound>,
     /// The death cries of puppets already gone from the roster.
+    #[serde(skip)]
     pub(crate) deaths: Vec<SoundRequest>,
     /// The file of the empty click ([`NO_AMMO_CLICK`] while empty).
     no_ammo_click: String,

@@ -53,7 +53,7 @@ pub const DEFAULT_LOB_PITCH_DEG: f32 = 45.0;
 /// of at most three control points, or a ramp between two (`CStepUpGraph` and `CStepDownGraph`
 /// are the same code in the original: linear between the first two control points, held outside
 /// them). `Copy` so a blast's whole aim can be handed to the world as plain data.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AimGraph {
     points: [(f32, f32); 3],
     count: u8,
@@ -164,7 +164,7 @@ impl AimGraph {
 }
 
 /// The aim members of one `CSingleBlast` (module docs).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AimSpec {
     /// `sb_fBarrelShootoutDeclineH`, degrees.
     pub decline_heading: f32,
@@ -259,7 +259,7 @@ impl AimSpec {
 
 /// One blast's aim as the shot's event hands it on: the blast's aim members, its place in the
 /// series and where its attachment was when the event fired.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShotAim {
     /// The blast's aim members.
     pub spec: AimSpec,

@@ -52,7 +52,7 @@ pub const BEAM_TOLERANCE: f32 = 0.2;
 const OSCILLATOR_START: f32 = 0.00001;
 
 /// Where a hand is in the chain (`en_cptType`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ChainPlace {
     /// Not in the chain (`CPT_FAKE`).
     Fake,
@@ -79,7 +79,7 @@ impl ChainPlace {
 }
 
 /// One hand.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DiamondHand {
     /// Its entity.
     pub entity: EntityId,
@@ -288,7 +288,7 @@ impl DamageTarget for DiamondHand {
 }
 
 /// The hands of a level and the beam they share.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DiamondChain {
     /// Every hand, by entity.
     pub hands: BTreeMap<EntityId, DiamondHand>,

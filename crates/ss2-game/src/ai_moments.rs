@@ -81,7 +81,7 @@ pub const BURST_SECONDS: f32 = 0.25;
 pub const MAX_PENDING_HITS: usize = 16;
 
 /// One hit that left the puppet alive, waiting for its `Damage` moment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct PendingHit {
     /// The whole damage of the hit, before the armour split (`en_slLastDamage`).
     amount: i32,
@@ -94,7 +94,7 @@ const PICKED_TOOL_ID: &str = "GenericEntity";
 
 /// What a puppet remembers between its moments (module docs). Lives in
 /// [`PuppetRuntime::moments`].
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MomentLog {
     /// The initial state has begun and `Born` was raised.
     booted: bool,

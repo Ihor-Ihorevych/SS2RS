@@ -86,7 +86,7 @@ const STATIC_MODEL_CLASS: &str = "CStaticModelEntity";
 const CAMERA_CLASS: &str = "SCameraEntity";
 
 /// How a script-started clip plays.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MacroAnimMode {
     /// `PlayAnim`: once.
     Once,
@@ -97,7 +97,7 @@ pub enum MacroAnimMode {
 }
 
 /// One clip a script started on a static model or a character.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MacroAnimation {
     /// The clip's name, as the script gave it (the model's own spelling when known).
     pub clip: String,
@@ -117,7 +117,7 @@ pub struct MacroAnimation {
 }
 
 /// A camera's state (`CameraState`: 1 idle, 2 playing).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CameraState {
     /// Not playing.
     Idle,
@@ -141,7 +141,7 @@ pub struct CurrentCamera {
 }
 
 /// What [`GameplayWorld::resolve_animation_lengths`] did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AnimationLengths {
     /// Static models some script starts an animation on.
     pub targeted: usize,
@@ -169,7 +169,7 @@ pub struct AnimationUse {
 }
 
 /// How the animation commands fared so far (a diagnostic for the data-gated campaign count).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AnimationReport {
     /// Waits and plays whose clip length came from the model.
     pub known: usize,
@@ -181,7 +181,7 @@ pub struct AnimationReport {
     pub instant_waits: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Camera {
     /// `SCameraProperties.1`: the animation played when a script names none.
     default_clip: String,
@@ -204,7 +204,7 @@ struct Camera {
 }
 
 /// The state of the animation commands in one [`GameplayWorld`].
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct MacroAnims {
     pub(super) clock: u64,
     thinks: ThinkQueue,

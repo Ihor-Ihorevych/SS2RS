@@ -129,7 +129,7 @@ pub const WATER_DRAG: f32 = 12.0;
 pub const EYE_BLEND: f32 = 0.1;
 
 /// What the water makes of the body (T07-018, module docs "Water").
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WaterPose {
     /// Not in the water, or only wading: walking.
     #[default]
@@ -187,7 +187,7 @@ const MIN_FOOTSTEP_SPEED: f32 = 0.05;
 const MAX_FOOTSTEPS_PER_STEP: usize = 16;
 
 /// The walker's size and feel. Units: metres, seconds, radians.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WalkConfig {
     /// Radius of the body's capsule.
     pub radius: f32,
@@ -379,7 +379,7 @@ impl Default for WalkInput {
 /// sound is played here. Fired by distance travelled while grounded, not by animation (the
 /// original's own mechanism, `OnAnimEventStep`, needs an animation system this crate does not
 /// have yet).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FootstepEvent {
     /// The walker's feet at the moment of the step.
     pub position: Vec3,
@@ -396,7 +396,7 @@ pub struct FootstepEvent {
 }
 
 /// A walking body.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Walker {
     /// Feet position.
     pub position: Vec3,

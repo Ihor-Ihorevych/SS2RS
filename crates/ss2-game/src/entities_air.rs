@@ -45,7 +45,7 @@ const PLAYER_RADIUS: f32 = 0.4;
 const KICK_REACH: f32 = 0.1;
 
 /// What a puppet's healing and flight remember.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Vigour {
     healing: bool,
     /// Seconds not yet turned into health.
