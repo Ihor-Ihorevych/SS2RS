@@ -920,3 +920,23 @@ fn a_ride_gun_stops_when_its_shots_run_out() {
     }
     assert_eq!(clicks(&mut s), 0);
 }
+
+#[test]
+fn only_a_legged_mount_jumps_by_itself() {
+    let walk = ss2_physics::controller::WalkConfig::PROVISIONAL;
+    let mobility = Mobility {
+        forward: 15.0,
+        backward: 15.0,
+        side: 15.0,
+        accel: 15.0,
+        decel: 15.0,
+        jump: 20.0,
+        turn: crate::rides::VEHICLE_TURN,
+        lean: None,
+        turns_to_walk: false,
+    };
+    let ball = super::ground_config(&walk, mobility, 1.44, false);
+    assert!(!ball.auto_jump);
+    assert!((ball.step_height - 1.44).abs() < 1e-6 && (ball.jump_speed - 20.0).abs() < 1e-6);
+    assert!(super::ground_config(&walk, mobility, 1.44, true).auto_jump);
+}
