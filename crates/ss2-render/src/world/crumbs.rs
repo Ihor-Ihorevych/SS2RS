@@ -4,13 +4,14 @@
 //! A field is cut into tiles; every frame a tile is skipped when it lies outside the view or farther than the
 //! field's draw distance, and the shader drops each crumb past that distance and thins the last
 //! [`CrumbField::fade_length`] metres out by raising the alpha cutoff (the original passes the same fade start and
-//! end to its crumb shader). The light is the field's own directional light with its ambient term, not the world
-//! pass's headlight.
+//! end to its crumb shader). As the original does, both lengths are multiplied by the view's
+//! `1 / tan(horizontal fov / 2)` ([`view_scale`]): a narrower view, such as a zoom, draws farther. The light is the
+//! field's own directional light with its ambient term, not the world pass's headlight.
 
 use std::ops::Range;
 
 use ss2_core::math::{Mat4, Vec3};
-use ss2_render_api::{Aabb, Frustum, Visibility};
+use ss2_render_api::{Aabb, Frustum, Projection, Visibility};
 use wgpu::util::DeviceExt;
 
 use super::{DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu};
@@ -73,7 +74,7 @@ pub struct CrumbLighting {
 /// One field of crumbs ([`crate::Renderer::set_crumbs`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CrumbField {
-    /// The draw distance from the eye, metres.
+    /// The draw distance from the eye, metres, in a view 90 degrees wide ([`view_scale`] scales it).
     pub max_distance: f32,
     /// How many metres before `max_distance` the crumbs start to thin out (0: they stop at once).
     pub fade_length: f32,
@@ -200,14 +201,15 @@ impl CrumbsGpu {
         self.fields.clear();
     }
 
-    /// Draw the fields' tiles that `frustum` and the draw distance from `eye` keep. The camera bind group must be
-    /// set on `pass` already.
+    /// Draw the fields' tiles that `frustum` and the draw distance from `eye` (times `scale`, [`view_scale`]) keep.
+    /// The camera bind group must be set on `pass` already.
     pub(super) fn encode(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         meshes: &[GpuMesh],
         eye: Vec3,
         frustum: &Frustum,
+        scale: f32,
     ) {
         if self.fields.is_empty() {
             return;
@@ -217,7 +219,7 @@ impl CrumbsGpu {
             pass.set_bind_group(2, &field.uniform, &[]);
             pass.set_vertex_buffer(1, field.instances.slice(..));
             for tile in &field.tiles {
-                if !tile_visible(tile.bounds, eye, field.max_distance, frustum) {
+                if !tile_visible(tile.bounds, eye, field.max_distance * scale, frustum) {
                     continue;
                 }
                 for run in &tile.runs {
@@ -231,6 +233,15 @@ impl CrumbsGpu {
                 }
             }
         }
+    }
+}
+
+/// The factor on every field's draw distance and fade length in a view with this projection: the original's
+/// `1 / tan(horizontal fov / 2)`; 1 for an orthographic view. The shader reads the same number from its matrix.
+pub(super) fn view_scale(projection: &Projection, aspect: f32) -> f32 {
+    match projection {
+        Projection::Perspective { fov_y, .. } => 1.0 / ((fov_y * 0.5).tan() * aspect),
+        Projection::Orthographic { .. } => 1.0,
     }
 }
 
@@ -381,7 +392,7 @@ impl WorldGpu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ss2_render_api::Camera;
+    use ss2_render_api::{Camera, Projection};
 
     fn field() -> CrumbField {
         CrumbField {
@@ -416,6 +427,24 @@ mod tests {
         assert!(!tile_visible(b, camera.position, 8.0, &frustum));
         let behind = Aabb::new(Vec3::new(0.0, 0.0, 20.0), Vec3::new(1.0, 1.0, 21.0));
         assert!(!tile_visible(behind, camera.position, 30.0, &frustum));
+    }
+
+    #[test]
+    fn the_draw_distance_scales_with_the_field_of_view() {
+        // 90 degrees across a 16:9 view: the original's factor 1 / tan(hfov / 2) is 1.
+        let aspect = 16.0_f32 / 9.0;
+        let camera = |fov_y: f32| Camera {
+            projection: Projection::Perspective { fov_y, near: 0.1 },
+            ..Camera::default()
+        };
+        let wide = camera(2.0 * (1.0 / aspect).atan());
+        assert!((view_scale(&wide.projection, aspect) - 1.0).abs() < 1e-5);
+        // A narrower view (a zoom) draws farther, and the shader's reading of the matrix agrees.
+        let narrow = camera(0.3);
+        let scale = view_scale(&narrow.projection, aspect);
+        assert!(scale > 3.0);
+        let m = narrow.view_projection(aspect);
+        assert!((scale - m.row(0).truncate().length()).abs() < 1e-4);
     }
 
     #[test]

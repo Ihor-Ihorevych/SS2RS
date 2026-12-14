@@ -998,6 +998,27 @@ coordinates, but the app drew the rest without them: the Primitives' body stripe
 No boundary type changes; `ModelPart::mask_uvs` and `SkinnedPart::mask_uvs` are now also given for a material whose
 shade pass alone reads the second map.
 
+### Amendment 31: the player's crumb settings, and the view's factor on draw distances (T04-090)
+
+The original scales every crumb field by two console variables its video options write into the install's
+`Content/SeriousSam2/Sam2.ini` (crumbs levels 0 to 4: distance and density biases 0.5 and 0.5, 0.75 and 0.666,
+1 and 1, 2 and 1.1, 3 and 1.25; level 0 also turns crumbs off with `crm_bAllowRendering`), and scales the draw
+distance by the view as well. Without them the grass ended at about a third of the original's distance.
+
+- The loader (`ss2_world::load`) reads `crm_bAllowRendering`, `crm_fDistanceBias` and `crm_fDensityBias` from that
+  file in its VFS, defaulting to the engine's own 1, 1 and on, with both biases kept in 0.2 to 5. A field's gap is
+  divided by the density bias; `CrumbField::max_distance` and `fade_length` are multiplied by the distance bias;
+  with rendering off no field is scattered.
+- `ss2_world::load::ini_number(text, name)` is the reader of such a `name = value;` file (moved from the app).
+- The renderer multiplies both lengths by the view's `1 / tan(horizontal fov / 2)` (1 for an orthographic view),
+  for the tile cull and in the crumb shader, so `ss2_render::CrumbField`'s lengths are now those of a view 90
+  degrees wide.
+- The options file lies loose beside the archives, which alone `mount_install` mounts: the app serves that one file
+  over them (`GameData::open`). This also makes amendment 18's bloom bias reach the renderer, which until now always
+  got the default.
+
+One addition (`ini_number`); no boundary type changes.
+
 ## Compatibility and migration
 
 All additions; no existing signature changes. New dependencies: `ss2-render -> ss2-render-api` (already in
