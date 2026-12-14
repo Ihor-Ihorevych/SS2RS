@@ -411,7 +411,7 @@ pub(crate) fn angle(n: u64) -> f32 {
     (z >> 40) as f32 / (1u32 << 24) as f32 * std::f32::consts::TAU
 }
 
-fn owner_of(matrix: Mat4) -> Option<Owner> {
+pub(crate) fn owner_of(matrix: Mat4) -> Option<Owner> {
     let (_, rotation, position) = matrix.to_scale_rotation_translation();
     (position.is_finite() && rotation.is_finite()).then(|| Owner {
         placement: Placement { position, rotation },

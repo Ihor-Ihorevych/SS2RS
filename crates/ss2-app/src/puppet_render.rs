@@ -1161,6 +1161,37 @@ pub(crate) fn bone_positions(
     crate::combat_particles::bone_points(slot.transform, palette)
 }
 
+/// Where the slot `name` of the model of the puppet `id` (`None`: the model itself) is in the world as it is drawn
+/// at `time` seconds (T09-014: the effects its animations play there), the stretches included; `None` when it is not
+/// drawn with a model that has the slot.
+pub(crate) fn slot_matrix(
+    draws: &PuppetDraws,
+    cache: &PuppetModelCache,
+    id: EntityId,
+    name: Option<&str>,
+    time: f32,
+) -> Option<Mat4> {
+    let slot = draws.slots.get(&id)?;
+    let Some(name) = name else {
+        return Some(slot.transform);
+    };
+    let model = cache.models.get(&slot.ep_path)?.as_ref()?;
+    let at = model
+        .skinned
+        .attachments
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(name))?;
+    let own;
+    let palette: &[Mat4] = match &slot.blended {
+        Some(p) => p,
+        None => {
+            own = model.skinned.palette_of(&slot.player, time);
+            &own
+        }
+    };
+    attachment_transform(slot.transform, palette, at.bone, at.local_matrix())
+}
+
 /// What a corpse plays, once and then held: the fall its scheme chose, else a clip named for
 /// death, else nothing new (the first frame of the model's own animation, held still).
 fn corpse_player(skinned: &SkinnedModelData, clip: Option<&str>, start: f32) -> AnimationPlayer {
