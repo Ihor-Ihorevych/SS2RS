@@ -1386,6 +1386,12 @@ impl Renderer {
             .set_skinned_transform(&self.queue, instance, transform)
     }
 
+    /// How many static batch looks GPU objects have been made for, for the tests.
+    #[cfg(test)]
+    pub(crate) fn batch_looks_built(&self) -> u64 {
+        self.world.batch_looks_built
+    }
+
     /// How many skinned draws GPU objects have been made for, for the tests.
     #[cfg(test)]
     pub(crate) fn skinned_built(&self) -> u64 {

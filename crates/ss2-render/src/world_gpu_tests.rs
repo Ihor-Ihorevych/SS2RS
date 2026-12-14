@@ -1751,3 +1751,197 @@ fn a_refracting_skinned_draw_follows_its_transform() {
         px(&img, 64, 64)
     );
 }
+
+/// T09-280: a list that holds the looks of the one before builds only the ones that are new, and draws as a renderer
+/// that was never given another list does: textured, lightmapped, animated, two-pass and blended batches among them,
+/// lit by the level's lights, moved, reordered, dropped, doubled and changed.
+#[test]
+fn a_new_list_keeps_the_looks_it_holds_and_draws_as_a_full_build_does() {
+    use ss2_render_api::material_animation::{
+        MaterialCurve, ShadeAnimation, ShadeTarget, ShadeTrack,
+    };
+    use ss2_render_api::particles::ParticleBlend;
+    use ss2_render_api::scene_data::{SceneLight, SceneLightKind, ShadeMaterial, SpecularMaterial};
+
+    let _gpu = gpu_test_guard();
+    let (Some(mut kept), Some(mut full)) = (offscreen((96, 96)), offscreen((96, 96))) else {
+        return;
+    };
+    // The same handles on both: made in the same order on two new renderers.
+    let resources = |r: &mut Renderer| {
+        r.set_lights(Some(vec![SceneLight {
+            colour: 0x00C0_C0C0,
+            ambient: 0x0040_4040,
+            dark: false,
+            intensity: 1.0,
+            rotation: Quat::IDENTITY,
+            position: Vec3::ZERO,
+            kind: SceneLightKind::Directional {
+                min: Vec3::splat(-100.0),
+                max: Vec3::splat(100.0),
+                shadow: None,
+            },
+        }]))
+        .unwrap();
+        let mut texture = |mips: Vec<u8>| {
+            r.create_texture(&TextureData {
+                width: 2,
+                height: 1,
+                format: TexelFormat::Rgba8,
+                mips: vec![mips],
+                repeat_u: true,
+                repeat_v: true,
+                cube: false,
+            })
+            .unwrap()
+        };
+        let stripes = texture(vec![255, 255, 255, 255, 96, 96, 96, 255]);
+        let dim = texture(vec![128, 64, 255, 255, 128, 64, 255, 255]);
+        (r.create_mesh(&square()).unwrap(), stripes, dim)
+    };
+    let (mesh, stripes, dim) = resources(&mut kept);
+    assert_eq!(resources(&mut full), (mesh, stripes, dim));
+
+    let at = |x: f32, y: f32, z: f32| vec![Mat4::from_translation(Vec3::new(x, y, z))];
+    let placed = |x: f32, y: f32, z: f32| WorldBatch {
+        instances: at(x, y, z),
+        ..batch(mesh, [1.0; 4], z)
+    };
+    let shade = |colour: [f32; 4], blend, animation| crate::ShadeLook {
+        colour,
+        full_bright: true,
+        blend,
+        base_uv: ShadeMaterial::IDENTITY_UV,
+        shades: [None; 3],
+        add: None,
+        second_uv: [false; 4],
+        animation,
+    };
+    let pulse = std::sync::Arc::new(ShadeAnimation {
+        tracks: vec![ShadeTrack {
+            target: ShadeTarget::Colour,
+            period: 2.0,
+            curve: MaterialCurve::Gradient(vec![
+                (0.0, 0xFF00_8000),
+                (0.5, 0xFF00_0080),
+                (1.0, 0xFF00_8000),
+            ]),
+        }],
+        base: ([1.0, 1.0], [0.0, 0.0], 0.0),
+    });
+    let specular = |colour: [f32; 4]| crate::PassLook {
+        texture: None,
+        alpha_cutoff: None,
+        program: crate::PassLookProgram::Specular(SpecularMaterial {
+            colour,
+            specular_colour: [0.0; 3],
+            power: 1.0,
+            gloss: 0.0,
+            full_bright: true,
+            blend: ParticleBlend::Additive,
+            base_uv: ShadeMaterial::IDENTITY_UV,
+            detail: None,
+            shade: None,
+        }),
+        replaces_base: false,
+    };
+
+    let textured = WorldBatch {
+        texture: Some(stripes),
+        alpha_cutoff: Some(0.25),
+        ..placed(-2.5, 1.5, -8.0)
+    };
+    let lightmapped = WorldBatch {
+        texture: Some(stripes),
+        lightmap: Some(dim),
+        ..placed(0.0, 1.5, -8.0)
+    };
+    let pulsing = WorldBatch {
+        shade: Some(shade(
+            [0.0, 0.0, 0.0, 1.0],
+            ParticleBlend::Opaque,
+            Some(pulse),
+        )),
+        ..placed(2.5, 1.5, -8.0)
+    };
+    let two_pass = WorldBatch {
+        tint: RED,
+        passes: vec![specular([0.0, 0.0, 0.25, 1.0])],
+        ..placed(-2.5, -1.5, -8.0)
+    };
+    let pane = |colour, x: f32, z: f32| WorldBatch {
+        shade: Some(shade(colour, ParticleBlend::Alpha, None)),
+        ..placed(x, -1.5, z)
+    };
+    let red_pane = pane([0.5, 0.0, 0.0, 0.5], 0.0, -7.0);
+    let green_pane = pane([0.0, 0.5, 0.0, 0.5], 0.3, -9.0);
+
+    let first = vec![
+        textured.clone(),
+        lightmapped.clone(),
+        pulsing.clone(),
+        two_pass.clone(),
+        red_pane.clone(),
+        green_pane.clone(),
+    ];
+    kept.set_world(first.clone()).unwrap();
+    assert_eq!(kept.batch_looks_built(), 6);
+    let picture = |r: &mut Renderer, time: f64| {
+        r.set_animation_time(time);
+        r.render_world_to_image(&camera(), None, SKY).unwrap()
+    };
+    let before = picture(&mut kept, 0.0);
+    kept.set_world(first).unwrap();
+    assert_eq!(kept.batch_looks_built(), 6, "nothing is new");
+    assert!(picture(&mut kept, 0.0).pixels == before.pixels);
+
+    // Moved, reordered, one gone, one drawn twice; and three looks that differ from held ones only in what the
+    // search does not go by: a pane's colour, a pass's colour and a tint.
+    let second = vec![
+        green_pane,
+        WorldBatch {
+            instances: at(-2.0, 2.0, -8.0),
+            ..textured
+        },
+        lightmapped,
+        pulsing,
+        two_pass.clone(),
+        WorldBatch {
+            passes: vec![specular([0.0, 0.25, 0.0, 1.0])],
+            instances: at(2.5, -1.5, -8.0),
+            ..two_pass.clone()
+        },
+        WorldBatch {
+            instances: at(2.5, 0.0, -8.0),
+            ..two_pass
+        },
+        pane([0.0, 0.0, 0.5, 0.5], 0.0, -7.0),
+        WorldBatch {
+            tint: GREEN,
+            ..placed(-2.5, 0.0, -8.0)
+        },
+    ];
+    kept.set_world(second.clone()).unwrap();
+    assert_eq!(kept.batch_looks_built(), 9, "only the three new looks");
+    full.set_world(second).unwrap();
+    for time in [0.0, 1.0] {
+        let a = picture(&mut kept, time);
+        let b = picture(&mut full, time);
+        assert!(a.pixels == b.pixels, "as a full build at {time}");
+        assert!(a.pixels != before.pixels, "the list did change");
+    }
+    assert!(
+        picture(&mut kept, 0.0).pixels != picture(&mut kept, 1.0).pixels,
+        "a kept look still animates"
+    );
+
+    // A refused list changes nothing.
+    let held = picture(&mut kept, 0.0);
+    let bad = WorldBatch {
+        tint: [f32::NAN; 4],
+        ..batch(mesh, RED, -3.0)
+    };
+    assert!(kept.set_world(vec![batch(mesh, RED, -3.0), bad]).is_err());
+    assert!(picture(&mut kept, 0.0).pixels == held.pixels);
+    assert_eq!(kept.batch_looks_built(), 9);
+}
