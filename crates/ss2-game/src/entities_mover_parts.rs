@@ -250,23 +250,24 @@ impl GameplayWorld {
                 .clone()
         };
         let mut rigs: BTreeMap<u32, Arc<super::anim_hulls::Rig>> = BTreeMap::new();
-        let mut part = |entity: Option<u32>, baked: Mat4, boxes: Arc<[Aabb]>, model: String, rig| {
-            let carried = entity
-                .and_then(|s| self.mover_parts.carried.get(&s))
-                .copied();
-            parts.push(MoverPart {
-                entity: entity
-                    .and_then(|s| self.flow.static_serial.get(&s))
-                    .copied(),
-                carried,
-                baked,
-                boxes,
-                model,
-                phase: 0,
-                rig,
-                hulls: None,
-            });
-        };
+        let mut part =
+            |entity: Option<u32>, baked: Mat4, boxes: Arc<[Aabb]>, model: String, rig| {
+                let carried = entity
+                    .and_then(|s| self.mover_parts.carried.get(&s))
+                    .copied();
+                parts.push(MoverPart {
+                    entity: entity
+                        .and_then(|s| self.flow.static_serial.get(&s))
+                        .copied(),
+                    carried,
+                    baked,
+                    boxes,
+                    model,
+                    phase: 0,
+                    rig,
+                    hulls: None,
+                });
+            };
         for inst in &scene.movable.instances {
             let collision = scene
                 .models

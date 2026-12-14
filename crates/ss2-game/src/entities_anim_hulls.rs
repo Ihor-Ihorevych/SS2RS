@@ -108,8 +108,7 @@ impl BoneHulls {
                     .map_or(Mat4::IDENTITY, |(now, was)| *now * was.inverse());
                 let mut hull = hull.clone();
                 hull.position = delta.transform_point3(hull.position);
-                hull.rotation =
-                    (Quat::from_mat4(&delta).normalize() * hull.rotation).normalize();
+                hull.rotation = (Quat::from_mat4(&delta).normalize() * hull.rotation).normalize();
                 let placed = hull.place_stretched(at, turn, stretch);
                 DynamicCollider {
                     id: ColliderId(first_id + i as u64),

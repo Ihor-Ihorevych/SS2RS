@@ -133,8 +133,7 @@ fn walk<'a>(
                 object: ObjExpr::Var(name),
                 name: action,
                 ..
-            } if actions.contains(&action.as_str()) =>
-            {
+            } if actions.contains(&action.as_str()) => {
                 for id in scope.entities_of(name) {
                     if let Some(&serial) = serials.get(&id) {
                         hidden.insert(serial);
