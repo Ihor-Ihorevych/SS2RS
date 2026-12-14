@@ -9,6 +9,7 @@
 
 use ss2_game::entities::AimedPuppet;
 use ss2_game::items::ItemEffect;
+use ss2_game::way_markers::{self, WayMarker, WayMarkerKind};
 use ss2_game::weapon_data::AmmoKind;
 use ss2_game::weapon_slots::WeaponSelection;
 use ss2_game::weapon_switch::strength_rank;
@@ -37,6 +38,13 @@ pub(crate) struct HudView {
     /// The enemy marker of this frame, and the seconds since another one was aimed at (T09-191).
     target: Option<TargetMarker>,
     target_age: f32,
+    /// The way point markers of this frame and their pulse, 0 to 1 (T09-092).
+    way_marks: Vec<WayMark>,
+    way_pulse: f32,
+    /// A level script keeps Netricsa's icon up.
+    netricsa: bool,
+    /// Seconds the icon stays up for a found secret.
+    netricsa_left: f32,
 }
 
 /// The marker on the aimed enemy (T09-191), placed by its share of the window.
@@ -51,6 +59,51 @@ pub(crate) struct TargetMarker {
     /// Its health colour.
     pub(crate) color: Color,
 }
+
+/// A navigation beacon's or objective's marker on the screen (T09-092), placed by its share of the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WayMark {
+    /// 0 to 1 from the left and from the top.
+    pub(crate) at: (f32, f32),
+    /// The distance from the camera, written below the marker.
+    pub(crate) metres: u32,
+    /// Yellow for a beacon, orange for an objective; the alpha is the marker's strength.
+    pub(crate) color: Color,
+}
+
+/// Where `camera` shows the `markers`, `since_use` seconds after the Use key: none behind the eye, none near by,
+/// none once the key's seven seconds are over.
+pub(crate) fn way_marks(
+    camera: &Camera,
+    aspect: f32,
+    since_use: f32,
+    markers: &[WayMarker],
+) -> Vec<WayMark> {
+    let shown = way_markers::use_strength(since_use);
+    let view_projection = camera.view_projection(aspect);
+    markers
+        .iter()
+        .filter_map(|marker| {
+            let distance = camera.position.distance(marker.position);
+            let alpha = shown * way_markers::distance_strength(distance);
+            let clip = view_projection * marker.position.extend(1.0);
+            (alpha > 0.0 && clip.w > 0.0).then(|| {
+                let [r, g, b] = match marker.kind {
+                    WayMarkerKind::Beacon => [1.0, 1.0, 0.0],
+                    WayMarkerKind::Objective => [1.0, 127.0 / 255.0, 63.0 / 255.0],
+                };
+                WayMark {
+                    at: (0.5 + 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w),
+                    metres: distance as u32,
+                    color: Color([r, g, b, alpha]),
+                }
+            })
+        })
+        .collect()
+}
+
+/// The marker's picture at the top of its pulse, window pixels (`ggp_pixNavBeaconCrosshairSize`).
+const WAY_MARK_PIXELS: f32 = 100.0;
 
 /// The colour of an enemy's health: red under a quarter, green from three quarters, else yellow.
 pub(crate) fn health_color(ratio: f32) -> Color {
@@ -100,6 +153,10 @@ impl HudView {
             prompt: None,
             target: None,
             target_age: 0.0,
+            way_marks: Vec::new(),
+            way_pulse: 0.0,
+            netricsa: false,
+            netricsa_left: 0.0,
         }
     }
 
@@ -109,6 +166,25 @@ impl HudView {
         self.boss = None;
         self.prompt = None;
         self.target = None;
+        self.way_marks.clear();
+        self.netricsa = false;
+        self.netricsa_left = 0.0;
+    }
+
+    /// The way point markers of this frame.
+    pub(crate) fn set_way_marks(&mut self, marks: Vec<WayMark>, pulse: f32) {
+        self.way_marks = marks;
+        self.way_pulse = pulse;
+    }
+
+    /// Whether a level script keeps Netricsa's icon up.
+    pub(crate) fn set_netricsa(&mut self, shown: bool) {
+        self.netricsa = shown;
+    }
+
+    /// Show Netricsa's icon for `seconds`: a found secret's message.
+    pub(crate) fn show_netricsa_for(&mut self, seconds: f32) {
+        self.netricsa_left = self.netricsa_left.max(seconds);
     }
 
     /// The boss fight's health bar for this frame, if one is on.
@@ -152,6 +228,7 @@ impl HudView {
     pub(crate) fn update(&mut self, dt: f32, state: &HudState) {
         self.hud.update(dt, state);
         self.target_age += dt;
+        self.netricsa_left = (self.netricsa_left - dt).max(0.0);
     }
 
     /// Lay the HUD out for a window of `window` pixels and fill [`HudView::frame`]; `renderer` and `vfs` are what
@@ -181,15 +258,27 @@ impl HudView {
         let size_of = |image| assets.image_size(image);
         let res = assets.resources(&size_of);
         self.hud.draw(window, state, &res, &mut self.frame);
+        let metrics = HudMetrics::new(window.0, window.1);
         if state.visible
-            && let Some((name, ratio)) = &self.boss
+            && let Some(m) = &metrics
         {
-            boss_bar(&mut self.frame, name, *ratio);
-        }
-        if state.visible
-            && let Some(prompt) = &self.prompt
-        {
-            use_prompt(&mut self.frame, prompt);
+            if let Some((name, ratio)) = &self.boss {
+                boss_bar(&mut self.frame, m, name, *ratio);
+            }
+            if let Some(prompt) = &self.prompt {
+                use_prompt(&mut self.frame, m, prompt);
+            }
+            for mark in &self.way_marks {
+                way_mark(&mut self.frame, m, mark, self.way_pulse);
+            }
+            if (self.netricsa || self.netricsa_left > 0.0)
+                && let Some((w, h)) = assets.image_size(HudImage::NetricsaIcon)
+            {
+                // `CNetricsaIconHudElementParams`: its corner at (25, 270), a quarter of the picture's size.
+                let rect = m.rect(25.0, 270.0, w as f32 * 0.25, h as f32 * 0.25);
+                self.frame
+                    .image(HudImage::NetricsaIcon, rect, Color([1.0; 4]));
+            }
         }
         if state.visible
             && let Some(t) = self.target
@@ -224,11 +313,11 @@ pub(crate) const RIDE_PROMPT: &str = "Press E to enter";
 
 /// The use key's prompt under the middle of the 640 x 480 HUD canvas. **Placeholder look and
 /// place**: the original's object action element has its own font and position.
-fn use_prompt(frame: &mut HudFrame, text: &str) {
+fn use_prompt(frame: &mut HudFrame, m: &HudMetrics, text: &str) {
     frame.cmds.push(HudCmd::Text {
-        pos: Vec2 { x: 320.0, y: 300.0 },
+        pos: m.point(320.0, 300.0),
         text: text.to_string().into(),
-        px: 14.0,
+        px: m.len(14.0),
         color: Color([1.0; 4]),
         align: HAlign::Center,
     });
@@ -236,31 +325,49 @@ fn use_prompt(frame: &mut HudFrame, text: &str) {
 
 /// The boss's health at the top of the 640 x 480 HUD canvas. **Placeholder look**: the
 /// original draws the boss's icon and name from its parameter file.
-fn boss_bar(frame: &mut HudFrame, name: &str, ratio: f32) {
+fn boss_bar(frame: &mut HudFrame, m: &HudMetrics, name: &str, ratio: f32) {
     let (x, y, w, h) = (170.0, 28.0, 300.0, 10.0);
     let ratio = ratio.clamp(0.0, 1.0);
-    let back = Rect {
-        x: x - 2.0,
-        y: y - 2.0,
-        w: w + 4.0,
-        h: h + 4.0,
-    };
+    let back = m.rect(x - 2.0, y - 2.0, w + 4.0, h + 4.0);
     frame.quad(back, Color([0.0, 0.0, 0.0, 0.6]));
-    let fill = Rect {
-        x,
-        y,
-        w: w * ratio,
-        h,
-    };
+    let fill = m.rect(x, y, w * ratio, h);
     frame.quad(fill, Color([0.85, 0.12, 0.08, 0.9]));
     frame.cmds.push(HudCmd::Text {
-        pos: Vec2 {
-            x: 320.0,
-            y: y - 18.0,
-        },
+        pos: m.point(320.0, y - 18.0),
         text: name.to_string().into(),
-        px: 14.0,
+        px: m.len(14.0),
         color: Color([1.0; 4]),
+        align: HAlign::Center,
+    });
+}
+
+/// A way point marker: the picture grows and comes in once a second, the distance stays written below the point.
+/// The text's size is **this HUD's choice**.
+fn way_mark(frame: &mut HudFrame, m: &HudMetrics, mark: &WayMark, pulse: f32) {
+    let centre = Vec2 {
+        x: mark.at.0 * m.window.0,
+        y: mark.at.1 * m.window.1,
+    };
+    let side = WAY_MARK_PIXELS * pulse;
+    let [r, g, b, a] = mark.color.0;
+    // From a clear white at the start of a pulse to the marker's own colour at its top.
+    let towards = |c: f32| 1.0 + (c - 1.0) * pulse;
+    let rect = Rect {
+        x: centre.x - side / 2.0,
+        y: centre.y - side / 2.0,
+        w: side,
+        h: side,
+    };
+    let tint = Color([towards(r), towards(g), towards(b), a * pulse]);
+    frame.image(HudImage::WayPoint, rect, tint);
+    frame.cmds.push(HudCmd::Text {
+        pos: Vec2 {
+            x: centre.x,
+            y: centre.y + m.len(6.0),
+        },
+        text: mark.metres.to_string().into(),
+        px: m.len(14.0),
+        color: mark.color,
         align: HAlign::Center,
     });
 }

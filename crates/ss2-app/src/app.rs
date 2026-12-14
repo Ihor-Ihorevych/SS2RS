@@ -1496,6 +1496,8 @@ impl App {
                     // T09-286: a found secret's jingle.
                     if let Some(jingle) = &line.jingle {
                         self.sound.jingle(&mut playing.sounds, jingle);
+                        // T09-092: the finder's Netricsa icon stays for the message and half a second.
+                        self.hud.show_netricsa_for(line.stay + 0.5);
                     }
                 }
                 // T10-003: the hits the player took, as the edge of the screen they came from.
@@ -1769,6 +1771,15 @@ impl App {
                     .auto_aimed()
                     .and_then(|a| hud_view::target_marker(&camera, aspect, &a));
                 self.hud.set_target(marker);
+                // T09-092: the beacon's and the objectives' markers after the Use key, and Netricsa's icon.
+                let since_use = playing.session.since_use();
+                let way_markers = playing.session.gameplay().way_markers();
+                let way_marks = hud_view::way_marks(&camera, aspect, since_use, &way_markers);
+                self.hud
+                    .set_way_marks(way_marks, ss2_game::way_markers::pulse(since_use));
+                let player = ss2_game::entities::player_entity_id(0);
+                let netricsa = playing.session.gameplay().netricsa_icon_shown(player);
+                self.hud.set_netricsa(netricsa);
                 let vertical = self.state.settings.vertical_weapons_list;
                 let state = hud_state_of(playing, self.levels.vfs(), aimed.as_ref(), vertical);
                 self.hud.update(dt, &state);

@@ -90,6 +90,7 @@ pub mod tactics;
 pub mod third_person;
 pub mod triggers;
 pub mod turret;
+pub mod way_markers;
 pub mod weapon_contact;
 pub mod weapon_data;
 pub mod weapon_fire;

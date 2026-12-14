@@ -70,6 +70,7 @@ use ss2_sim::{EntityId, Record, RecordValue, SpawnReport, ThinkQueue, World, due
 
 use super::{GameplayWorld, MemberKey, TRIGGER_TICK_HZ};
 use crate::macros::{ActionOutcome, MacroValue};
+use crate::way_markers::{WayMarker, WayMarkerKind};
 
 /// `SetNextThink`'s delay in the original (`0x3727c5ac` as a float): the "next step" hop.
 const THINK_HOP: f32 = 0.00001;
@@ -343,6 +344,8 @@ pub(super) struct LevelFlow {
     /// Entities `EnableUsage` switched on (door `DF_CAN_BE_USED`, static model and puppet flags).
     pub(super) usage: BTreeSet<EntityId>,
     messages: Vec<ScriptMessage>,
+    /// The objectives the level shows on the scanner and marks in the world (`en_bVisibleOnScanner`).
+    scanner_objectives: BTreeSet<EntityId>,
     /// Whether a player's Netricsa icon is shown (`ShowNetricsaIcon`/`HideNetricsaIcon`).
     icon_shown: BTreeSet<EntityId>,
     /// Script actions no handler took, by `"Name on Class"` (a diagnostic for the data-gated
@@ -384,6 +387,15 @@ impl GameplayWorld {
                             slot: -1,
                         },
                     );
+                    if matches!(
+                        record.find(&MemberKey::named(
+                            "SMissionObjectiveEntity",
+                            "en_bVisibleOnScanner"
+                        )),
+                        Some(RecordValue::Int(v)) if *v != 0
+                    ) {
+                        flow.scanner_objectives.insert(id);
+                    }
                 }
                 Kind::Beacon => {
                     flow.beacons.insert(id, false);
@@ -982,6 +994,29 @@ impl GameplayWorld {
             .iter()
             .filter(|(_, a)| **a)
             .map(|(&id, _)| id)
+    }
+
+    /// Where the Use key's markers belong now: the active beacons, and the open objectives the level shows on the
+    /// scanner (T09-092).
+    #[must_use]
+    pub fn way_markers(&self) -> Vec<WayMarker> {
+        let at = |id: EntityId, kind| {
+            let position = self.model.world_transform(id).ok()?.translation;
+            Some(WayMarker {
+                position: Vec3::from(position),
+                kind,
+            })
+        };
+        let objectives = self.flow.scanner_objectives.iter().filter(|id| {
+            self.flow
+                .objectives
+                .get(id)
+                .is_some_and(|o| o.state == ObjectiveState::Activated)
+        });
+        self.active_beacons()
+            .filter_map(|id| at(id, WayMarkerKind::Beacon))
+            .chain(objectives.filter_map(|&id| at(id, WayMarkerKind::Objective)))
+            .collect()
     }
 
     /// `gs_ctSecrets`: how many secrets scripts marked fulfilled.

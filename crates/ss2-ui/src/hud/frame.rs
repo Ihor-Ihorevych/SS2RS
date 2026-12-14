@@ -81,6 +81,10 @@ pub enum HudImage {
     Crosshair(u8),
     /// The ring on the enemy under the crosshair (`Crosshairs/AutoAimTarget`).
     AutoAimTarget,
+    /// The marker of a navigation beacon or an objective (`Menu/sniper`, `ggp_ptxNavBeaconCrosshair`).
+    WayPoint,
+    /// Netricsa's "new message" icon (`Hud/netricsa`).
+    NetricsaIcon,
     /// `Hud/Damage` as it is: brightest at its left edge, for the left and right screen edges.
     DamageSide,
     /// `Hud/Damage` turned a quarter (rows and columns swapped): brightest at its top edge, for the top and the

@@ -331,6 +331,8 @@ pub struct PlaySession {
     /// The difficulty table the session plays by (T09-031b): [`DifficultyTable::PC`] until
     /// [`Self::load_difficulty_table`] reads the game's own (or a mod's).
     difficulty_table: DifficultyTable,
+    /// Seconds since the Use key was last pressed: the way point markers show for a while after it (T09-092).
+    since_use: f32,
     /// Tourist's health recharging (T09-031b, [`crate::player::Recharge`]).
     recharge: crate::player::Recharge,
     /// The auto-aim's capture angle over the distance (T09-236, [`crate::auto_aim`]).
@@ -404,6 +406,8 @@ impl PlaySession {
             player_count: 1,
             coop_scaling: CoopScaling::NONE,
             difficulty_table: DifficultyTable::PC,
+            // As at a level's boot in the original: no press yet.
+            since_use: f32::INFINITY,
             recharge: crate::player::Recharge::default(),
             auto_aim_angle: AutoAimAngle::retail(),
             auto_aiming: true,
@@ -460,6 +464,13 @@ impl PlaySession {
         self.gameplay
             .set_spawn_effective(self.effective_difficulty());
         Ok(report)
+    }
+
+    /// Seconds since the Use key was last pressed (infinite before the first press): how strong and how pulsed the
+    /// way point markers are ([`crate::way_markers`]).
+    #[must_use]
+    pub const fn since_use(&self) -> f32 {
+        self.since_use
     }
 
     /// This session's own [`Effective`] (difficulty modifiers, the co-op scaling table
@@ -605,8 +616,10 @@ impl PlaySession {
         let input = &self.step_death(input, dt);
         // T09-158: the fire key winds up and lets go a carried prop.
         self.throw_carried(input.fire, dt);
+        self.since_use += dt;
         // T09-027b: the use key, before the scripts run so they see `Used` this tick.
         if input.use_object && self.vitals.is_alive() {
+            self.since_use = 0.0;
             self.use_object();
         }
         // T09-021: the level's own trigger areas and delayed event sends (`crate::triggers`
