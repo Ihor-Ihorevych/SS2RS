@@ -122,6 +122,7 @@ session_state! {
         power_ups: PowerUpTimers,
         player_count: u8,
         coop_scaling: CoopScaling,
+        since_use: f32,
         recharge: Recharge,
         auto_aiming: bool,
         auto_aim_hands: bool,
