@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_core::{Error, Result};
+use ss2_format_wld::QueuedAnimation;
 use ss2_format_wld::World;
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{QueryFilter, SpatialQuery};
@@ -1281,36 +1282,39 @@ fn animated_placements_pose_with_finite_bounded_palettes() {
     }
 }
 
-/// T04-048: no placement loops an action (module docs, "Animated models"): a placement's player loops only when
-/// its chosen animation reads as a resting loop ([`is_idle_or_default`]); an action instead holds its first frame
-/// ([`PlayMode::Once`]) until the game gives it a real start.
+/// T09-275: a placement plays what the level says for it: an action loops only where the level has it looping
+/// (the ventilators' `Rotating_01`); where the level says nothing, a placement holds still.
 #[test]
-fn dm_dockingbay_holds_actions_instead_of_looping_them() {
+fn dm_dockingbay_loops_the_actions_the_level_loops() {
     let dir = ss2_testkit::require_game_data!();
     let vfs = ss2_vfs::mount_install(&dir).unwrap();
     let levels = discover_levels(&vfs).unwrap();
     let info = level(&levels, "dm_dockingbay");
     let scene = load_level(&vfs, &info.wld, &LoadOptions::default(), &mut |_| {}).unwrap();
     scene.validate().unwrap();
-    assert!(!scene.skinned_instances.is_empty());
-    let mut held = 0;
+    let world = World::from_bytes(&vfs.read(&info.wld).unwrap()).unwrap();
+    let mut actions = 0;
     for inst in &scene.skinned_instances {
         let model = &scene.skinned_models[inst.model as usize];
         let name = &model.animations[inst.animation.animation as usize].name;
-        let loops = inst.animation.mode == PlayMode::Loop;
-        if !is_idle_or_default(name) {
-            assert!(
-                !loops,
-                "`{}` loops its action `{name}` instead of holding it",
-                model.name
-            );
-            held += 1;
+        if inst.animation.mode != PlayMode::Loop || is_idle_or_default(name) {
+            continue;
         }
+        let placed = world
+            .static_models
+            .iter()
+            .find(|m| Some(m.serial) == inst.entity)
+            .expect("a placement's entity");
+        let queued = matches!(&placed.animation,
+            QueuedAnimation::Clip { name: n, looping: true } if n.eq_ignore_ascii_case(name));
+        assert!(
+            queued || placed.configured_animation.eq_ignore_ascii_case(name),
+            "`{}` loops its action `{name}`, which the level does not",
+            model.name
+        );
+        actions += 1;
     }
-    eprintln!(
-        "dm_dockingbay: {held} of {} placements hold an action's first frame instead of looping it",
-        scene.skinned_instances.len()
-    );
+    assert!(actions > 0, "the ventilators spin");
 }
 
 /// T04-048: the box the renderer culls a model's draws with ([`ss2_world::scene::SkinnedModelData::culling_bounds`])

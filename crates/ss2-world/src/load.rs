@@ -287,15 +287,15 @@
 //!   times are seconds since the first frame and one pass lasts `last - first + 1` frames (the
 //!   frame count `ans.md` loops by), so the last key is held for one frame before the loop.
 //!   Scalar tracks and events are not carried.
-//! - The animation a placement plays is the first whose name contains `idle` (ignoring case),
-//!   else the first named `default`, else the first. The specs do not say what the original
-//!   plays on a placed model; this is a choice, and its placements start with their own player
-//!   accordingly (RFC 0013 amendment 9, [`SkinnedModelData::default_player`], T04-048): looping
-//!   from the scene's start if that name reads as a resting loop (contains `idle` or is exactly
-//!   `default`, [`crate::scene::is_idle_or_default`]), else held at its first frame. Mechanisms
-//!   (doors, lifts) whose animations are all actions (`open`, `close`, `up`, `down`, `activate`,
-//!   ...) fall into the second case: they hold their rest-ish first frame, not loop the action,
-//!   until something (game logic, later) gives the placement a real start time.
+//! - A placement plays what the level file says for it (T09-275): the animation its entity is
+//!   configured to loop ([`ss2_format_wld::StaticModel::configured_animation`]), else what its
+//!   animation queue holds ([`ss2_format_wld::StaticModel::animation`]), looped or played once
+//!   from the scene's start; with an empty queue it stands on the first frame of the model's
+//!   default animation (the first whose name contains `idle`, else the first named `default`,
+//!   else the first). Where no queue can be read, or it names an animation the model does not
+//!   have, the default animation is looped if its name reads as a resting loop
+//!   ([`crate::scene::is_idle_or_default`]), else held at its first frame
+//!   ([`SkinnedModelData::default_player`], T04-048).
 //! - The collision is the static build's, in the bind pose; a placement collides as a static
 //!   one would. A lit placement of an animated model gets its own lightmap exactly as a lit static placement
 //!   would (T04-047, "Lightmaps", below; [`LightmapReport::unlit_animated`] is the residual count of those that
@@ -898,10 +898,12 @@ fn scene_of_world(
                 model,
                 transform,
                 collidable: m.has_hull && skinned_models[model as usize].collision.is_some(),
-                // Its own player, starting at the model's default (T04-048): every placement used to share one
-                // clock on its model's default animation; now each gets the module docs' "Animated models" rule
-                // for itself.
-                animation: skinned_models[model as usize].default_player(),
+                // Its own player (T04-048), playing what the level says for this placement (T09-275).
+                animation: skin::placed_player(
+                    &skinned_models[model as usize],
+                    &m.configured_animation,
+                    &m.animation,
+                ),
                 // Set after the textures, below, exactly like a static placement's (T04-047).
                 lightmap: None,
                 entity: Some(m.serial),
