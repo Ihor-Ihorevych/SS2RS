@@ -306,12 +306,40 @@ pub(crate) fn base_pose(
     }
 }
 
-/// What a character plays of its own: a clip, and over its arms and chest the upper-body
-/// override of its moving-animation scheme, if it plays one.
+/// What a character plays of its own, in the original's three groups: the clip it stands or
+/// moves with, over its arms and chest the upper-body override of its moving-animation scheme,
+/// and over both the clip of an attack or a behaviour's action (T09-276). Each moves only the
+/// bones it has keys for.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Layers {
     pub player: AnimationPlayer,
     pub body: Option<AnimationPlayer>,
+    pub action: Option<Action>,
+}
+
+/// The clip of an attack or of a behaviour's action.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Action {
+    pub player: AnimationPlayer,
+    /// Times the clip's own speed; below 0 it plays backwards.
+    pub speed: f32,
+}
+
+impl Action {
+    /// Whether it is the same start of the same clip.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        self.player.animation == other.player.animation
+            && self.player.start.to_bits() == other.player.start.to_bits()
+    }
+
+    /// The time into its clip at `time`.
+    pub(crate) fn clip_time(&self, model: &SkinnedModelData, time: f32) -> f32 {
+        let elapsed = (time - self.player.start) * self.speed.abs();
+        match model.animations.get(self.player.animation as usize) {
+            Some(a) if self.speed < 0.0 => (a.duration - elapsed).max(0.0),
+            _ => elapsed,
+        }
+    }
 }
 
 impl From<&AnimationPlayer> for Layers {
@@ -319,6 +347,7 @@ impl From<&AnimationPlayer> for Layers {
         Self {
             player: *player,
             body: None,
+            action: None,
         }
     }
 }
@@ -334,6 +363,16 @@ impl Layers {
                 body.animation as usize,
                 time - body.start,
                 body.mode == PlayMode::Loop,
+                1.0,
+            );
+        }
+        if let Some(action) = &self.action {
+            lay_over(
+                &mut pose,
+                model,
+                action.player.animation as usize,
+                action.clip_time(model, time),
+                action.player.mode == PlayMode::Loop,
                 1.0,
             );
         }

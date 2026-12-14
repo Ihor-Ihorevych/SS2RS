@@ -431,6 +431,41 @@ fn a_series_makes_exactly_the_drawn_number_of_shots_each_at_its_clips_event() {
     }
 }
 
+/// T09-276: each shot starts its clip again, a looping clip once, and the leave animation that
+/// is the prepare clip inverted plays backwards.
+#[test]
+fn each_shot_starts_the_clip_again() {
+    let starts = |s: ShootSeries| {
+        let mut run = start_series(s, 3, true);
+        let mut seen: Vec<(String, u64, f32)> = Vec::new();
+        for _ in 0..(5.0 / DT) as usize {
+            let step = run.advance(DT, &ctx());
+            let play = run.clip_play();
+            if let Some(clip) = run.clip()
+                && seen.last().is_none_or(|l| l.1 != play.serial)
+            {
+                seen.push((clip.to_owned(), play.serial, play.speed));
+            }
+            if step.done {
+                break;
+            }
+        }
+        seen.into_iter().map(|l| (l.0, l.2)).collect::<Vec<_>>()
+    };
+    let fire = ("Fire".to_string(), 1.0);
+    assert_eq!(starts(series()), vec![fire.clone(); 3]);
+    let mut looping = series();
+    looping.animations[0].looping = true;
+    assert_eq!(starts(looping), vec![fire.clone()]);
+    let mut inverted = series();
+    inverted.prepare = "Prepare".into();
+    inverted.unprepare_inverted = true;
+    let played = starts(inverted);
+    assert_eq!(played.first(), Some(&("Prepare".to_string(), 1.0)));
+    assert_eq!(played.last(), Some(&("Prepare".to_string(), -1.0)));
+    assert_eq!(played.len(), 5);
+}
+
 #[test]
 fn the_pauses_and_animations_before_the_first_shot_take_their_own_time() {
     let mut s = series();

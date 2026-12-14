@@ -408,3 +408,28 @@ fn posing_a_script_clip_is_cheap() {
     );
     assert!(each < 2000.0, "{each} us per pose");
 }
+
+/// T09-276: an action goes over what is under it, bone by bone, and backwards from its end.
+#[test]
+fn an_action_moves_only_the_bones_it_has_keys_for() {
+    let model = bar();
+    let action = |speed| Layers {
+        player: base(),
+        body: None,
+        action: Some(Action {
+            player: AnimationPlayer::once(1, 0.0),
+            speed,
+        }),
+    };
+    let under = Layers::from(&base()).pose(&model, 1.0);
+    let over = action(1.0).pose(&model, 1.0);
+    assert_eq!(over[0], under[0], "a bone without keys stays");
+    assert_ne!(over[1], under[1]);
+    let palette = |layers: Layers, time| {
+        let pose = layers.pose(&model, time);
+        model.skeleton.model_transforms(&pose).unwrap()
+    };
+    assert!((tip_angle(&palette(action(2.0), 0.25)) - QUARTER_TURN / 2.0).abs() < 1e-3);
+    assert!((tip_angle(&palette(action(-1.0), 0.0)) - QUARTER_TURN).abs() < 1e-3);
+    assert!(tip_angle(&palette(action(-1.0), 1.5)).abs() < 1e-3);
+}
