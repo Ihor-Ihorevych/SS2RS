@@ -227,8 +227,57 @@ fn a_puppet_is_no_floor_for_an_item() {
     assert!(rest.y.abs() < 0.02, "{rest}");
 }
 
+/// A level floor at 0 with a box collider on it or over it.
+fn floor_with_box(centre: Vec3, half_extents: Vec3) -> QueryWorld {
+    let mut world = floor(0.0, 0.0);
+    world.set_dynamic(vec![DynamicCollider {
+        id: ColliderId(7),
+        layers: Layers::BODY,
+        shape: Shape::Box { half_extents },
+        position: centre,
+        material: PhysMaterialId::default(),
+    }]);
+    world
+}
+
 #[test]
-fn an_item_made_inside_a_prop_stays_until_the_prop_is_gone() {
+fn an_item_made_inside_a_crate_or_a_slab_lies_on_it() {
+    // A crate 1.5 m high on the floor, and a thin slab 5 m up with the item sunk into it.
+    for (centre, half, start, top) in [
+        (0.75, Vec3::splat(0.75), Vec3::ZERO, 1.5),
+        (5.0, Vec3::new(2.0, 0.14, 2.0), Vec3::Y * 4.9, 5.14),
+    ] {
+        let world = floor_with_box(Vec3::Y * centre, half);
+        let mut body = FreeBody::new(start, false).settling();
+        let at = run(&mut body, &world, start, false, 2.0);
+        assert!((at.y - top).abs() < 0.03, "{at}");
+        assert_eq!((at.x, at.z), (0.0, 0.0));
+        assert_eq!(body.motion(), Motion::Resting { on_moving: true });
+    }
+}
+
+#[test]
+fn an_item_only_its_pickup_ball_reaches_from_drops_beside_the_crate() {
+    let world = floor_with_box(Vec3::Y * 0.75, Vec3::splat(0.75));
+    // Beside the crate, over the floor and on it.
+    for start in [Vec3::new(1.0, 0.6, 0.0), Vec3::new(1.0, 0.0, 0.0)] {
+        let mut body = FreeBody::new(start, false).settling();
+        let at = run(&mut body, &world, start, false, 2.0);
+        assert!((at - Vec3::X).length() < 0.02, "{at}");
+    }
+}
+
+#[test]
+fn an_item_too_deep_in_a_hull_to_get_out_stays() {
+    let world = floor_with_box(Vec3::Y * 10.0, Vec3::splat(8.0));
+    let start = Vec3::new(0.0, 9.0, 0.0);
+    let mut body = FreeBody::new(start, false).settling();
+    assert_eq!(run(&mut body, &world, start, false, 2.0), start);
+    assert_eq!(body.motion(), Motion::Held(ColliderId(7)));
+}
+
+#[test]
+fn a_prop_or_puppet_made_inside_a_prop_stays_until_the_prop_is_gone() {
     let mut world = floor(0.0, 0.0);
     world.set_dynamic(vec![DynamicCollider {
         id: ColliderId(7),
