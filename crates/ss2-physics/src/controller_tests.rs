@@ -902,7 +902,7 @@ fn a_swimmer_climbs_out_onto_a_low_bank_and_jumps_out_of_the_water() {
     let (w, water) = pool(0.8);
     // Swim to the bank (it is at z < -10) and onto it.
     let mut p = Walker::new(Vec3::new(0.0, -1.1, 0.0));
-    run(&w, &mut p, &swim(forward(), water), 4.0);
+    run(&w, &mut p, &swim(forward(), water), 2.5);
     assert_eq!(p.pose(), WaterPose::Land);
     assert!(p.grounded && p.position.y > 0.7, "{:?}", p.position);
 
@@ -958,7 +958,7 @@ fn a_swimmer_is_deterministic_across_frame_splits() {
 #[test]
 fn crouching_in_waist_deep_water_stays_a_steady_crouch() {
     let waist = FluidColumn {
-        surface: 1.0,
+        surface: 0.9,
         bottom: -1.0,
         density: 1000.0,
     };

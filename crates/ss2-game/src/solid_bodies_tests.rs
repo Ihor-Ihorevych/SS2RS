@@ -43,7 +43,8 @@ fn he_stops_at_a_body_and_does_not_walk_through_it() {
     let solids = [body(1, Vec3::new(5.0, 0.0, 0.0), 0.5, 2.1)];
     let at = walk(Vec3::ZERO, Vec3::X * SPEED, &solids, 2.0);
     let apart = 5.0 - at.x;
-    assert!((apart - player_spacing(1.0)).abs() < 0.02, "{at}");
+    let radii = 0.5 + crate::player_hull::PLAYER_HULL_RADIUS;
+    assert!((apart - player_spacing(radii)).abs() < 0.02, "{at}");
 }
 
 #[test]

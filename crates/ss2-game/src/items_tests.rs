@@ -423,11 +423,11 @@ fn an_item_on_the_floor_is_touched_by_a_player_walking_over_it() {
     assert!(touches(item, &PlayerHull::standing(Vec3::ZERO)));
     assert!(touches(
         item,
-        &PlayerHull::standing(Vec3::new(1.49, 0.0, 0.0))
+        &PlayerHull::standing(Vec3::new(1.44, 0.0, 0.0))
     ));
     assert!(!touches(
         item,
-        &PlayerHull::standing(Vec3::new(1.51, 0.0, 0.0))
+        &PlayerHull::standing(Vec3::new(1.46, 0.0, 0.0))
     ));
     // Crouched too.
     assert!(touches(item, &PlayerHull::posed(Vec3::ZERO, true)));
@@ -441,12 +441,12 @@ fn an_item_on_the_floor_is_touched_by_a_player_walking_over_it() {
 fn an_item_in_the_air_is_touched_up_to_the_player_s_own_height() {
     let at = |y: f32| lying_at(Vec3::new(0.0, y, 0.0));
     let standing = PlayerHull::standing(Vec3::ZERO);
-    assert!(touches(at(2.19), &standing));
-    assert!(!touches(at(2.21), &standing));
+    assert!(touches(at(1.97), &standing));
+    assert!(!touches(at(1.99), &standing));
     // A crouched player is shorter.
     let crouched = PlayerHull::posed(Vec3::ZERO, true);
-    assert!(touches(at(1.49), &crouched));
-    assert!(!touches(at(1.51), &crouched));
+    assert!(touches(at(1.34), &crouched));
+    assert!(!touches(at(1.36), &crouched));
     // Under the floor the player stands on: the item's hull reaches 2 m up from its origin.
     assert!(touches(at(-1.9), &standing));
     assert!(!touches(at(-2.1), &standing));
@@ -471,8 +471,8 @@ fn a_long_narrow_hull_is_touched_along_its_whole_length() {
     };
     let item = lying_at(Vec3::ZERO);
     let beside = |x: f32| PlayerHull::standing(Vec3::new(x, 0.0, 0.0));
-    assert!(touches_item(item, &key, &beside(0.99)));
-    assert!(!touches_item(item, &key, &beside(1.01)));
+    assert!(touches_item(item, &key, &beside(0.94)));
+    assert!(!touches_item(item, &key, &beside(0.96)));
     // Lying flat along x, it reaches further that way.
     let flat = Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_2);
     assert!(touches_item(flat, &key, &beside(2.3)));
