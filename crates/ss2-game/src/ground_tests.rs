@@ -253,18 +253,18 @@ fn a_puppet_walks_down_a_staircase_and_never_falls() {
 }
 
 #[test]
-fn a_puppet_walks_up_a_staircase_by_its_auto_jumps() {
-    // Risers of 0.3 m are faces the hull meets (above what its round bottom rides over): the
+fn a_puppet_walks_up_a_stair_and_climbs_what_is_higher_by_its_auto_jumps() {
+    // Risers of 0.5 m are faces the hull meets (above what its round bottom rides over): the
     // puppet hops up them by the auto-jump, at most one jump a second (T09-134).
     let mut level = Level::default();
     level.floor(0.0, (-20.0, 0.0), (-10.0, 10.0));
-    for k in 0..10 {
+    for k in 0..6 {
         level.block(
-            Vec3::new(0.5 * k as f32, -1.0, -10.0),
-            Vec3::new(0.5 * (k + 1) as f32, 0.3 * (k + 1) as f32, 10.0),
+            Vec3::new(1.5 * k as f32, -1.0, -10.0),
+            Vec3::new(1.5 * (k + 1) as f32, 0.5 * (k + 1) as f32, 10.0),
         );
     }
-    level.block(Vec3::new(5.0, -1.0, -10.0), Vec3::new(40.0, 3.0, 10.0));
+    level.block(Vec3::new(9.0, -1.0, -10.0), Vec3::new(40.0, 3.0, 10.0));
     let (ground, trace) = walk(
         &level.world(),
         None,
@@ -280,16 +280,16 @@ fn a_puppet_walks_up_a_staircase_by_its_auto_jumps() {
     );
     assert!(trace.end().x > 10.0, "it walked on: {:?}", trace.end());
     assert!(ground.jumps() >= 2, "{} jumps", ground.jumps());
-    // Risers of 0.1 m are walked without a jump.
+    // A stair of 0.3 m risers is walked without a jump or a stop.
     let mut level = Level::default();
     level.floor(0.0, (-20.0, 0.0), (-10.0, 10.0));
     for k in 0..10 {
         level.block(
-            Vec3::new(0.3 * k as f32, -1.0, -10.0),
-            Vec3::new(0.3 * (k + 1) as f32, 0.1 * (k + 1) as f32, 10.0),
+            Vec3::new(0.5 * k as f32, -1.0, -10.0),
+            Vec3::new(0.5 * (k + 1) as f32, 0.3 * (k + 1) as f32, 10.0),
         );
     }
-    level.block(Vec3::new(3.0, -1.0, -10.0), Vec3::new(40.0, 1.0, 10.0));
+    level.block(Vec3::new(5.0, -1.0, -10.0), Vec3::new(40.0, 3.0, 10.0));
     let (ground, trace) = walk(
         &level.world(),
         None,
@@ -298,7 +298,8 @@ fn a_puppet_walks_up_a_staircase_by_its_auto_jumps() {
         4.0,
         3.0,
     );
-    assert!((trace.end().y - 1.0).abs() < 1e-3, "{:?}", trace.end());
+    assert!((trace.end().y - 3.0).abs() < 1e-3, "{:?}", trace.end());
+    assert!(trace.end().x > 8.5, "never stopped: {:?}", trace.end());
     assert_eq!(ground.jumps(), 0);
     assert!(
         trace

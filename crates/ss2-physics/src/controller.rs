@@ -131,6 +131,12 @@ pub enum WaterPose {
 pub const SUBSTEP: f32 = 1.0 / 120.0;
 /// The longest frame [`Walker::step`] simulates; longer frames are cut to this.
 pub const MAX_FRAME: f32 = 0.1;
+/// The radius of [`floor_beside`]'s sphere, as a share of the body's.
+const FLOOR_PROBE_SHARE: f32 = 0.7;
+/// How far under the feet [`floor_beside`] looks, metres: [`SKIN`]s and a 45 degree slope's share.
+const FLOOR_PROBE_REACH: f32 = 0.08;
+/// A steep contact this low over the feet is an edge the body's round end rides over, metres.
+const LOW_EDGE: f32 = 0.25;
 /// How far the body keeps from surfaces, metres.
 const SKIN: f32 = 0.01;
 /// An overlap shallower than this (metres) is rounding at a resting contact, not penetration.
@@ -655,7 +661,7 @@ impl Walker {
         let start = self.position;
         let wished = self.velocity;
         let delta = self.velocity * h;
-        let blocked = self.slide(world, cfg, delta, height);
+        let blocked = self.slide(world, cfg, delta, height, was_grounded && !jumped);
 
         // A wall met while walking may be a step: try again from higher up.
         if was_grounded && !jumped && blocked.is_some_and(|n| n.y.abs() < cfg.max_slope_cos) {
@@ -677,8 +683,14 @@ impl Walker {
                 self.position + Vec3::Y * cfg.radius,
                 cfg.radius,
                 Vec3::NEG_Y * probe,
-            ) && walkable(world, cfg, &hit)
-            {
+            )
+            .filter(|hit| walkable(world, cfg, hit))
+            // Not while the move lifted the body: riding up an edge, it would be pulled back.
+            .or_else(|| {
+                (self.position.y <= start.y + TOUCH)
+                    .then(|| floor_beside(world, cfg, self.position))
+                    .flatten()
+            }) {
                 if !hit.started_overlapping {
                     self.position.y -= (hit.distance - SKIN).max(0.0);
                 }
@@ -845,7 +857,7 @@ impl Walker {
         let start = self.position;
         let wished = self.velocity;
         let delta = self.velocity * h;
-        let blocked = self.slide(world, cfg, delta, height);
+        let blocked = self.slide(world, cfg, delta, height, false);
         if !jumped && wish != Vec2::ZERO && blocked.is_some_and(|n| n.y.abs() < cfg.max_slope_cos) {
             self.try_step_up(world, cfg, start, wished, h, height);
         }
@@ -873,20 +885,25 @@ impl Walker {
     }
 
     /// Move by `delta`, sliding along surfaces; `height` is this substep's effective body height
-    /// (standing or crouched, T09-007). Returns the normal of the last surface that blocked the
-    /// move, if any.
+    /// (standing or crouched, T09-007). Returns the normal of the last wall that blocked the
+    /// move (else of the last surface), if any.
+    ///
+    /// `walking`: the body moves along the ground. A face too steep to stand on, met higher than
+    /// [`LOW_EDGE`], is then an upright wall, so that pushing into a rock or the side of a step
+    /// never throws the body into the air (where it could neither step up nor jump); a step is
+    /// [`Self::try_step_up`]'s. A lower edge (a root, a pebble, a kerb) the round end rides over.
     fn slide(
         &mut self,
         world: &dyn SpatialQuery,
         cfg: &WalkConfig,
         delta: Vec3,
         height: f32,
+        walking: bool,
     ) -> Option<Vec3> {
         let mut delta = delta;
         let mut planes = [Vec3::ZERO; MAX_SLIDES];
-        let mut count = 0;
-        let mut last = None;
-        for _ in 0..MAX_SLIDES {
+        let mut last: Option<Vec3> = None;
+        for count in 0..MAX_SLIDES {
             let len = delta.length();
             if len < 1e-6 {
                 break;
@@ -905,18 +922,28 @@ impl Walker {
                 self.position += dir * travel;
                 travel
             };
-            let n = hit.normal;
-            last = Some(n);
-            planes[count] = n;
-            count += 1;
+            let mut n = hit.normal;
+            if walking
+                && n.y > 0.0
+                && n.y < cfg.max_slope_cos
+                && hit.point.y - self.position.y > LOW_EDGE
+            {
+                n = Vec3::new(n.x, 0.0, n.z).normalize_or(n);
+            }
+            if last.is_none_or(|l| l.y.abs() >= cfg.max_slope_cos || n.y.abs() < cfg.max_slope_cos)
+            {
+                last = Some(n);
+            }
             let mut rest = clip(delta - dir * moved, n);
             self.velocity = clip(self.velocity, n);
-            if count >= 2 {
-                // In a crease between two surfaces: only along their shared line.
-                let crease = planes[count - 2].cross(n).normalize_or_zero();
+            // In a crease: a slide along this surface that goes back into an earlier one goes
+            // along their shared line only. Two triangles of one rough face are no crease.
+            if let Some(&earlier) = planes[..count].iter().find(|p| rest.dot(**p) < -1e-6) {
+                let crease = earlier.cross(n).normalize_or_zero();
                 rest = crease * rest.dot(crease);
                 self.velocity = crease * self.velocity.dot(crease);
             }
+            planes[count] = n;
             delta = rest;
         }
         last
@@ -949,7 +976,7 @@ impl Walker {
             None => cfg.step_height,
         };
         trial.position.y += rise;
-        trial.slide(world, cfg, flat, height);
+        trial.slide(world, cfg, flat, height, true);
         let feet = trial.position + Vec3::Y * cfg.radius;
         match cast_sphere(world, feet, cfg.radius, Vec3::NEG_Y * (rise + SKIN * 2.0)) {
             Some(hit) if !hit.started_overlapping && walkable(world, cfg, &hit) => {
@@ -1044,6 +1071,26 @@ fn cast_sphere(world: &dyn SpatialQuery, center: Vec3, radius: f32, delta: Vec3)
         .ok()
         .flatten()
         .filter(|hit| !(hit.started_overlapping && hit.normal.dot(delta) >= -1e-6))
+}
+
+/// The floor right under the feet when the body's own round end cannot find it: it touches a
+/// steep face or a wall first, and one cast reports only the nearest contact, so that face would
+/// hide the floor and leave the body "in the air" while it stands. A thinner sphere, clear of what
+/// the body leans on, looks again. The distance returned is the body's own (on a slope the two
+/// spheres touch at different depths).
+fn floor_beside(world: &dyn SpatialQuery, cfg: &WalkConfig, feet: Vec3) -> Option<Hit> {
+    let radius = cfg.radius * FLOOR_PROBE_SHARE;
+    let mut hit = cast_sphere(
+        world,
+        feet + Vec3::Y * radius,
+        radius,
+        Vec3::NEG_Y * FLOOR_PROBE_REACH,
+    )?;
+    if hit.started_overlapping || hit.normal.y < cfg.max_slope_cos {
+        return None;
+    }
+    hit.distance = (hit.distance - (cfg.radius - radius) * (1.0 / hit.normal.y - 1.0)).max(0.0);
+    Some(hit)
 }
 
 /// Whether a hit below the body is ground. A sphere resting on the rim of a ledge touches the

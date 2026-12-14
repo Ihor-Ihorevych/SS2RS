@@ -359,8 +359,10 @@ fn the_lower_band_meets_a_kerb_the_upper_one_passes_and_lets_a_ramp_and_a_low_ri
         true,
     );
     assert!(low.blocked, "{low:?}");
-    // The lower band is at most half its height round (0.45 m here).
-    assert!((low.delta.x - (5.0 - 0.45)).abs() < 0.02, "{low:?}");
+    // The lower band is at most half its height round (0.4 m here), from 0.25 m up: the kerb's
+    // top meets its round bottom, 0.15 m under that end's centre.
+    let short = (0.4_f32 * 0.4 - 0.15 * 0.15).sqrt();
+    assert!((low.delta.x - (5.0 - short)).abs() < 0.02, "{low:?}");
     assert!(low.contact_static);
     let contact = low.contact.unwrap();
     assert!((contact.x - 5.0).abs() < 0.02, "{contact:?}");
