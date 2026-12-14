@@ -1931,7 +1931,7 @@ impl Loader<'_> {
         let materials = self.surface_materials(name, model, 0, lod, embedded);
         let (mut parts, mut left_out, mut dropped) =
             skin::skinned_parts(&lod.surfaces, &skeleton, idents, lightmap_stream, |i| {
-                self.material(materials[i].as_ref())
+                self.skinned_material(materials[i].as_ref())
             });
         // Further mesh instances are drawn with the first, on the same skeleton: the hand of a
         // weapon's view model.
@@ -2019,7 +2019,7 @@ impl Loader<'_> {
             skeleton,
             idents,
             None,
-            |i| self.material(materials[i].as_ref()),
+            |i| self.skinned_material(materials[i].as_ref()),
         ))
     }
 
@@ -2256,20 +2256,7 @@ impl Loader<'_> {
                 add(&mut parts, material, surface, uv_map, mask_map);
             }
             if let Some(m) = material.as_ref().filter(|_| glass) {
-                // T04-078: drawn by its refraction config, its bump map on that config's UV map and its shade
-                // mask on its own.
-                let (material, uv_map) = self.glass(m);
-                let mask_map = m
-                    .configs
-                    .iter()
-                    .find(|c| c.platform_mask & 0x1 != 0 && c.args_class == "CRefractionShaderArgs")
-                    .and_then(|c| c.uv_map_of(20))
-                    .filter(|_| {
-                        self.materials[material as usize]
-                            .refraction
-                            .as_ref()
-                            .is_some_and(|r| r.mask.is_some())
-                    });
+                let (material, uv_map, mask_map) = self.glass_surface(m);
                 add(&mut parts, material, surface, uv_map, mask_map);
             }
         }
@@ -2387,6 +2374,33 @@ impl Loader<'_> {
                 .or_insert_with(|| (m.clone(), false));
         }
         (id, uv_map, second)
+    }
+
+    /// [`Loader::material`] for a surface of an animated model (T04-080): glass without a colour of its own is drawn
+    /// as a static one is. A glass surface with a colour texture keeps only that: a surface of a skinned part is in
+    /// one material.
+    fn skinned_material(&mut self, material: Option<&Material>) -> (u32, Option<u32>, Option<u32>) {
+        match material.filter(|m| is_glass(m) && m.base_color_texture().is_none()) {
+            Some(m) => self.glass_surface(m),
+            None => self.material(material),
+        }
+    }
+
+    /// [`Loader::glass`], with the UV map its shade mask is read on (its bump map is on its refraction config's).
+    fn glass_surface(&mut self, material: &Material) -> (u32, Option<u32>, Option<u32>) {
+        let (id, uv_map) = self.glass(material);
+        let mask_map = material
+            .configs
+            .iter()
+            .find(|c| c.platform_mask & 0x1 != 0 && c.args_class == "CRefractionShaderArgs")
+            .and_then(|c| c.uv_map_of(20))
+            .filter(|_| {
+                self.materials[id as usize]
+                    .refraction
+                    .as_ref()
+                    .is_some_and(|r| r.mask.is_some())
+            });
+        (id, uv_map, mask_map)
     }
 
     /// The scene material a glass part is drawn with (T04-078): the preset's refraction config as a

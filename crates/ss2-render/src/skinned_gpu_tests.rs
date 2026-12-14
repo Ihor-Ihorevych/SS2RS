@@ -111,6 +111,7 @@ fn draw(mesh: SkinnedMeshHandle, palette: Vec<Mat4>) -> SkinnedDraw {
         lightmap: None,
         shade: None,
         passes: Vec::new(),
+        refraction: None,
     }
 }
 

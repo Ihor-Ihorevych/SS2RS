@@ -9,11 +9,13 @@ use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::controller::WalkConfig;
 use ss2_render::{
     CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile, LayerTexture,
-    LayeredBatch, MeshHandle, PassLook, PassLookProgram, RefractionBatch, Renderer, ShadeLook,
-    SkinnedDraw, SkinnedMeshHandle, SkyBatch, TextureHandle, WaterBatch, WorldBatch,
+    LayeredBatch, MeshHandle, PassLook, PassLookProgram, RefractionBatch, RefractionLook, Renderer,
+    ShadeLook, SkinnedDraw, SkinnedMeshHandle, SkyBatch, TextureHandle, WaterBatch, WorldBatch,
 };
 use ss2_render_api::particles::ParticleBlend;
-use ss2_render_api::scene_data::{AlphaMode, MaterialData, TextureData};
+use ss2_render_api::scene_data::{
+    AlphaMode, MaterialData, MaterialLayer, RefractionMaterial, TextureData,
+};
 use ss2_render_api::skinning::attachment_transform;
 use ss2_render_api::{Aabb, Camera};
 use ss2_ui::Color;
@@ -402,6 +404,40 @@ pub(crate) fn create_skinned_part_mesh(
     }
 }
 
+/// A refraction material's look for the renderer (RFC 0013 amendment 25, T04-078). Its shade mask is left out on a
+/// mesh made without the mask coordinates (`mask_uvs`), where it would be read at one texel.
+pub(crate) fn refraction_look(
+    look: &RefractionMaterial,
+    mask_uvs: bool,
+    textures: &[TextureHandle],
+) -> RefractionLook {
+    let layer = |l: MaterialLayer| (textures[l.texture as usize], l.uv);
+    RefractionLook {
+        bump: look.bump.map(layer),
+        mask: look.mask.filter(|_| mask_uvs).map(layer),
+        colour: look.colour,
+        distortion: look.distortion,
+        ripple: look.ripple,
+        two_sided: look.two_sided,
+        animation: look.animation.clone(),
+    }
+}
+
+/// The look a skinned draw of `material` refracts with (T04-080: what a mover carries, what is animated), on a mesh
+/// made with the mask coordinates or not; `None` draws it as any other material. A water material's refraction is
+/// only what is under its surface, so it is not taken here.
+pub(crate) fn skinned_refraction(
+    material: &MaterialData,
+    mask_uvs: bool,
+    textures: &[TextureHandle],
+) -> Option<RefractionLook> {
+    let look = material
+        .refraction
+        .as_ref()
+        .filter(|_| material.water.is_none())?;
+    Some(refraction_look(look, mask_uvs, textures))
+}
+
 /// A material's later configs for the renderer (RFC 0013 amendment 26, T04-071), its textures looked up by `texture`:
 /// each drawn over the one before with its own blend type, as the original draws a preset. A texture that is missing
 /// is drawn as the program's stand-in (a shade pass without its base texture is left out). A shade pass's textures on
@@ -774,14 +810,7 @@ pub(crate) fn upload_with(
                             .mesh
                             .bounds()
                             .unwrap_or_else(|| Aabb::new(Default::default(), Default::default())),
-                        bump: look.bump.map(layer),
-                        // A mask without its own coordinates would be read at one texel.
-                        mask: look.mask.filter(|_| part.mask_uvs.is_some()).map(layer),
-                        colour: look.colour,
-                        distortion: look.distortion,
-                        ripple: look.ripple,
-                        two_sided: look.two_sided,
-                        animation: look.animation.clone(),
+                        look: refraction_look(look, part.mask_uvs.is_some(), &textures),
                         instances: all.iter().map(|s| s.0).collect(),
                     });
                 }
@@ -1164,6 +1193,7 @@ fn upload_skinned(
                 passes: pass_looks(material, part.mask_uvs.is_some(), |t| {
                     textures.get(t as usize).copied()
                 }),
+                refraction: skinned_refraction(material, part.mask_uvs.is_some(), textures),
             });
         }
     }

@@ -839,7 +839,13 @@ The original draws a refracting surface over a copy of the picture drawn so far 
   Window surfaces ask for `COPY_SRC` when the adapter allows it; the bloom and scaled targets have it.
 - The app sends every static placement's refracting parts (lightmapped or not) as refraction batches; breakable
   glass switches with its phase like the rest.
-- Refraction on carried, animated and held placements is tracked as T04-080.
+- Skinned draws refract too (T04-080): `SkinnedDraw` gains `refraction: Option<RefractionLook>` (the look part of
+  `RefractionBatch`, which now holds it as `look`). The refraction pass draws such a draw with its bone palette at
+  its live transform, and its plain draws are not made, so a part a mover carries, a script shows or an animation
+  poses is bent where it stands with no work per frame. The loader gives animated models' glass surfaces without a
+  colour texture the same material as static ones. The view model is drawn without refraction.
+- Held models (attachments) and the other parts drawn as `WorldBatch`es outside the level's placements (doors with a
+  static body, items) still show the faint pane: T04-087.
 
 #### Per-placement refraction copy (T04-081)
 

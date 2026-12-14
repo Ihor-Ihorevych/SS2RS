@@ -4,6 +4,10 @@
 //! (`docs/re/mtr.md`, "Refraction"). Like the original, a placement that covers little of the screen refracts less, and
 //! one covering less than 1024 pixels is not drawn. The material's modifiers (a scrolling bump map, a pulsing colour)
 //! run every frame at the animation clock.
+//!
+//! A surface is either a [`RefractionBatch`] (a mesh that stays where it is placed) or a skinned draw with a
+//! [`crate::SkinnedDraw::refraction`] (what a mover carries, what is animated; T04-080), which is bent at the draw's
+//! live transform and pose.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -13,7 +17,10 @@ use ss2_render_api::scene_data::ShadeMaterial;
 use ss2_render_api::{Aabb, Camera};
 use wgpu::util::DeviceExt;
 
-use super::{DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu};
+use super::{
+    DEPTH_FORMAT, GpuMesh, GpuSkinnedDraw, GpuSkinnedMesh, MeshHandle, SkinnedVertex,
+    TextureHandle, WorldGpu,
+};
 use crate::context::RenderError;
 
 /// A refracting surface drawn at many places ([`crate::Renderer::set_refraction`]).
@@ -24,6 +31,15 @@ pub struct RefractionBatch {
     pub mesh: MeshHandle,
     /// The box around the mesh in its own space: how much of the screen a placement covers.
     pub bounds: Aabb,
+    /// How it looks.
+    pub look: RefractionLook,
+    /// Model-to-world matrices.
+    pub instances: Vec<Mat4>,
+}
+
+/// How a refracting surface looks, whatever mesh it is drawn on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RefractionLook {
     /// The bump map that ripples the picture and its `[stretch u, stretch v, offset u, offset v]`; `None`: no ripple.
     pub bump: Option<(TextureHandle, [f32; 4])>,
     /// The shade mask and its tiling over the mask coordinates; `None`: mid grey.
@@ -39,11 +55,9 @@ pub struct RefractionBatch {
     /// What the material's modifiers change every frame (the colour, the bump map's stretch and offset), at the
     /// clock of [`crate::Renderer::set_animation_time`]; `None` for a still surface.
     pub animation: Option<Arc<WaterAnimation>>,
-    /// Model-to-world matrices.
-    pub instances: Vec<Mat4>,
 }
 
-impl RefractionBatch {
+impl RefractionLook {
     /// The numbers its modifiers change, as given (only the colour and the bump map's tiling are used).
     fn frame(&self) -> WaterFrame {
         WaterFrame {
@@ -53,15 +67,52 @@ impl RefractionBatch {
             bump_rotation: 0.0,
         }
     }
+
+    /// Whether every number of it can be drawn with.
+    fn is_valid(&self) -> bool {
+        self.colour
+            .iter()
+            .chain(self.bump.iter().flat_map(|(_, t)| t))
+            .chain(self.mask.iter().flat_map(|(_, t)| t))
+            .chain([&self.distortion, &self.ripple])
+            .all(|c| c.is_finite())
+            && self.animation.as_ref().is_none_or(|a| a.is_valid())
+    }
+}
+
+/// The GPU objects of one look.
+struct GpuLook {
+    material: wgpu::BindGroup,
+    params: wgpu::Buffer,
+    /// The look as given, when its modifiers rewrite the uniform every frame.
+    animated: Option<(RefractionLook, Arc<WaterAnimation>)>,
+}
+
+impl GpuLook {
+    fn animate(&self, queue: &wgpu::Queue, time: f64, srgb: bool) {
+        if let Some((look, animation)) = &self.animated {
+            let mut frame = look.frame();
+            animation.apply(time, &mut frame);
+            queue.write_buffer(
+                &self.params,
+                0,
+                bytemuck::cast_slice(&uniform_of(look, &frame, srgb)),
+            );
+        }
+    }
+}
+
+/// What a refracting skinned draw keeps.
+pub(super) struct GpuSkinnedRefraction {
+    look: GpuLook,
+    /// Its matrix and its screen numbers, rewritten every frame.
+    instance: wgpu::Buffer,
 }
 
 struct GpuRefraction {
     mesh: u32,
     bounds: Aabb,
-    material: wgpu::BindGroup,
-    params: wgpu::Buffer,
-    /// The batch as given, without its instances, when its modifiers rewrite the uniform every frame.
-    animated: Option<(RefractionBatch, Arc<WaterAnimation>)>,
+    look: GpuLook,
     matrices: Vec<Mat4>,
     /// Each placement's matrix and its screen numbers, rewritten every frame.
     instances: wgpu::Buffer,
@@ -78,15 +129,31 @@ struct Scratch {
     group: wgpu::BindGroup,
 }
 
+#[derive(Clone, Copy)]
+enum Surface {
+    /// One placement of a batch.
+    Batch { batch: usize, instance: u32 },
+    /// The skinned draw at this index.
+    Skinned(usize),
+}
+
 struct Draw {
-    batch: usize,
-    instance: u32,
+    surface: Surface,
     source: SourceRect,
+}
+
+/// The meshes and draws the refraction pass reads.
+#[derive(Clone, Copy)]
+pub(super) struct Geometry<'a> {
+    pub(super) meshes: &'a [GpuMesh],
+    pub(super) skinned_meshes: &'a [GpuSkinnedMesh],
+    pub(super) skinned: &'a [GpuSkinnedDraw],
 }
 
 /// The refraction pipeline, its batches and the copy of the picture behind them.
 pub(super) struct RefractionGpu {
     pipeline: wgpu::RenderPipeline,
+    skinned_pipeline: wgpu::RenderPipeline,
     stretch: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     behind_layout: wgpu::BindGroupLayout,
@@ -118,6 +185,7 @@ impl RefractionGpu {
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         camera_layout: &wgpu::BindGroupLayout,
+        palette_layout: &wgpu::BindGroupLayout,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("refraction"),
@@ -185,38 +253,68 @@ impl RefractionGpu {
                 attributes: &mask_attributes,
             }),
         ];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("refraction"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_refraction"),
-                compilation_options: Default::default(),
-                buffers: &buffers,
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_refraction"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            // Tested against what is drawn, not written: what is behind another pane still shows through it.
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
+        let skinned_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("skinned refraction layout"),
+            bind_group_layouts: &[
+                Some(camera_layout),
+                Some(&layout),
+                Some(&behind_layout),
+                Some(palette_layout),
+            ],
+            immediate_size: 0,
         });
+        let skinned_attributes = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 10 => Uint16x4, 11 => Float32x4
+        ];
+        let [_, placed, mask] = buffers.clone();
+        let skinned_buffers = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<SkinnedVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &skinned_attributes,
+            }),
+            placed,
+            mask,
+        ];
+        let draw_pipeline =
+            |layout: &wgpu::PipelineLayout,
+             entry: &str,
+             buffers: &[Option<wgpu::VertexBufferLayout<'_>>]| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("refraction"),
+                    layout: Some(layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some(entry),
+                        compilation_options: Default::default(),
+                        buffers,
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some("fs_refraction"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState::default(),
+                    // Tested against what is drawn, not written: what is behind another pane still shows through it.
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH_FORMAT,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::Greater),
+                        stencil: wgpu::StencilState::default(),
+                        bias: wgpu::DepthBiasState::default(),
+                    }),
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+        let pipeline = draw_pipeline(&pipeline_layout, "vs_refraction", &buffers);
+        let skinned_pipeline = draw_pipeline(&skinned_layout, "vs_skinned", &skinned_buffers);
         let view = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("refraction view"),
             size: 32,
@@ -276,6 +374,7 @@ impl RefractionGpu {
         });
         Self {
             pipeline,
+            skinned_pipeline,
             stretch,
             layout,
             behind_layout,
@@ -301,8 +400,8 @@ impl RefractionGpu {
         self.draws.is_empty()
     }
 
-    /// Rewrite every batch's placements for `camera` on a `size` target (their screen numbers) and the uniforms whose
-    /// modifiers run, at `time` seconds of the animation clock.
+    /// Rewrite every batch's and refracting skinned draw's placements for `camera` on a `size` target (their screen
+    /// numbers) and the uniforms whose modifiers run, at `time` seconds of the animation clock.
     pub(super) fn update(
         &mut self,
         queue: &wgpu::Queue,
@@ -310,47 +409,46 @@ impl RefractionGpu {
         size: (u32, u32),
         time: f64,
         srgb: bool,
+        skinned: &[GpuSkinnedDraw],
     ) {
         self.draws.clear();
-        if self.batches.is_empty() {
-            return;
-        }
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         let view_projection = camera.view_projection(aspect);
         for (batch, b) in self.batches.iter().enumerate() {
-            if let Some((look, animation)) = &b.animated {
-                let mut frame = look.frame();
-                animation.apply(time, &mut frame);
-                queue.write_buffer(
-                    &b.params,
-                    0,
-                    bytemuck::cast_slice(&uniform_of(look, &frame, srgb)),
-                );
-            }
+            b.look.animate(queue, time, srgb);
             let data: Vec<f32> = b
                 .matrices
                 .iter()
                 .enumerate()
                 .flat_map(|(instance, m)| {
-                    let mut out = [0f32; INSTANCE_FLOATS];
-                    out[..16].copy_from_slice(&m.to_cols_array());
-                    let Some(source) = source_rect(view_projection * *m, b.bounds, size) else {
-                        return out;
-                    };
-                    let strength = source.strength();
-                    if strength > 0.0 {
+                    let (out, source) = placement(view_projection, *m, b.bounds, size);
+                    if let Some(source) = source {
                         self.draws.push(Draw {
-                            batch,
-                            instance: instance as u32,
+                            surface: Surface::Batch {
+                                batch,
+                                instance: instance as u32,
+                            },
                             source,
                         });
-                        out[16] = strength;
-                        out[20..24].copy_from_slice(&source.normalized(size));
                     }
                     out
                 })
                 .collect();
             queue.write_buffer(&b.instances, 0, bytemuck::cast_slice(&data));
+        }
+        for (index, d) in skinned.iter().enumerate() {
+            let Some(r) = &d.refraction else {
+                continue;
+            };
+            r.look.animate(queue, time, srgb);
+            let (data, source) = placement(view_projection, d.transform, d.bounds, size);
+            if let Some(source) = source {
+                self.draws.push(Draw {
+                    surface: Surface::Skinned(index),
+                    source,
+                });
+            }
+            queue.write_buffer(&r.instance, 0, bytemuck::cast_slice(&data));
         }
     }
 
@@ -425,7 +523,7 @@ impl RefractionGpu {
         target: &wgpu::Texture,
         pass_desc: &wgpu::RenderPassDescriptor<'_>,
         camera: &wgpu::BindGroup,
-        meshes: &[GpuMesh],
+        geometry: Geometry<'_>,
     ) {
         let Some(source) = self
             .source
@@ -434,11 +532,10 @@ impl RefractionGpu {
         else {
             if let Some(picture) = &self.none {
                 let mut pass = encoder.begin_render_pass(pass_desc);
-                pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, camera, &[]);
                 pass.set_bind_group(2, picture, &[]);
                 for draw in &self.draws {
-                    draw.encode(&mut pass, &self.batches, meshes);
+                    self.encode_draw(&mut pass, draw, geometry);
                 }
             }
             return;
@@ -498,37 +595,78 @@ impl RefractionGpu {
                 });
                 pass.set_pipeline(&self.stretch);
                 pass.set_bind_group(0, &source.group, &[]);
-                pass.set_vertex_buffer(0, self.batches[draw.batch].instances.slice(..));
-                pass.draw(0..3, draw.instance..draw.instance + 1);
+                let (instances, instance) = match draw.surface {
+                    Surface::Batch { batch, instance } => {
+                        (Some(&self.batches[batch].instances), instance)
+                    }
+                    Surface::Skinned(i) => {
+                        let r = geometry.skinned[i].refraction.as_ref();
+                        (r.map(|r| &r.instance), 0)
+                    }
+                };
+                if let Some(instances) = instances {
+                    pass.set_vertex_buffer(0, instances.slice(..));
+                    pass.draw(0..3, instance..instance + 1);
+                }
             }
             let mut pass = encoder.begin_render_pass(pass_desc);
-            pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, camera, &[]);
             pass.set_bind_group(2, &scratch.group, &[]);
-            draw.encode(&mut pass, &self.batches, meshes);
+            self.encode_draw(&mut pass, draw, geometry);
+        }
+    }
+
+    /// Draw one surface; the camera and the picture behind are bound.
+    fn encode_draw(&self, pass: &mut wgpu::RenderPass<'_>, draw: &Draw, geometry: Geometry<'_>) {
+        match draw.surface {
+            Surface::Batch { batch, instance } => {
+                let batch = &self.batches[batch];
+                let mesh = &geometry.meshes[batch.mesh as usize];
+                let Some(mask_uvs) = &mesh.mask_uvs else {
+                    return;
+                };
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(1, &batch.look.material, &[]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_vertex_buffer(1, batch.instances.slice(..));
+                pass.set_vertex_buffer(2, mask_uvs.slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.index_count, 0, instance..instance + 1);
+            }
+            Surface::Skinned(i) => {
+                let d = &geometry.skinned[i];
+                let Some(r) = &d.refraction else {
+                    return;
+                };
+                let mesh = &geometry.skinned_meshes[d.mesh as usize];
+                pass.set_pipeline(&self.skinned_pipeline);
+                pass.set_bind_group(1, &r.look.material, &[]);
+                pass.set_bind_group(3, &d.palette_group, &[]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_vertex_buffer(1, r.instance.slice(..));
+                pass.set_vertex_buffer(2, mesh.second_uvs().slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+            }
         }
     }
 }
 
-impl Draw {
-    fn encode(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        batches: &[GpuRefraction],
-        meshes: &[GpuMesh],
-    ) {
-        let batch = &batches[self.batch];
-        let mesh = &meshes[batch.mesh as usize];
-        let Some(mask_uvs) = &mesh.mask_uvs else {
-            return;
-        };
-        pass.set_bind_group(1, &batch.material, &[]);
-        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-        pass.set_vertex_buffer(1, batch.instances.slice(..));
-        pass.set_vertex_buffer(2, mask_uvs.slice(..));
-        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..mesh.index_count, 0, self.instance..self.instance + 1);
+/// One placement's instance numbers, and the rectangle it is drawn with when it covers enough of the screen.
+fn placement(
+    view_projection: Mat4,
+    model: Mat4,
+    bounds: Aabb,
+    size: (u32, u32),
+) -> ([f32; INSTANCE_FLOATS], Option<SourceRect>) {
+    let mut out = [0f32; INSTANCE_FLOATS];
+    out[..16].copy_from_slice(&model.to_cols_array());
+    let source = source_rect(view_projection * model, bounds, size).filter(|s| s.strength() > 0.0);
+    if let Some(source) = source {
+        out[16] = source.strength();
+        out[20..24].copy_from_slice(&source.normalized(size));
     }
+    (out, source)
 }
 
 fn picture_group(
@@ -643,7 +781,7 @@ fn source_rect(clip: Mat4, bounds: Aabb, (width, height): (u32, u32)) -> Option<
 }
 
 /// The material uniform of `b` drawn with `frame`'s colour and bump tiling, on a target that is sRGB or not.
-fn uniform_of(b: &RefractionBatch, frame: &WaterFrame, srgb: bool) -> [f32; UNIFORM_FLOATS] {
+fn uniform_of(b: &RefractionLook, frame: &WaterFrame, srgb: bool) -> [f32; UNIFORM_FLOATS] {
     let mut u = [0f32; UNIFORM_FLOATS];
     u[0..4].copy_from_slice(&frame.colour);
     let [su, sv, ou, ov] = frame.bump;
@@ -667,19 +805,8 @@ fn uniform_of(b: &RefractionBatch, frame: &WaterFrame, srgb: bool) -> [f32; UNIF
 
 /// What is wrong with batch `i`, if anything.
 fn batch_problem(i: usize, b: &RefractionBatch) -> Option<String> {
-    let numbers = b
-        .colour
-        .iter()
-        .chain(b.bump.iter().flat_map(|(_, t)| t))
-        .chain(b.mask.iter().flat_map(|(_, t)| t))
-        .chain([&b.distortion, &b.ripple])
-        .all(|c| c.is_finite());
     let bounds = b.bounds.min.is_finite() && b.bounds.max.is_finite();
-    if !numbers
-        || !bounds
-        || !b.instances.iter().all(Mat4::is_finite)
-        || b.animation.as_ref().is_some_and(|a| !a.is_valid())
-    {
+    if !b.look.is_valid() || !bounds || !b.instances.iter().all(Mat4::is_finite) {
         return Some(format!("refraction batch {i} has a non-finite number"));
     }
     None
@@ -711,78 +838,110 @@ impl WorldGpu {
                     "refraction batch {i}: the mesh has no mask coordinates"
                 )));
             }
-            let view = |t: Option<TextureHandle>| -> Result<&wgpu::TextureView, RenderError> {
-                Ok(match t {
-                    Some(t) => &self.texture(t)?.view,
-                    None => &self.white,
-                })
-            };
-            let bump = view(b.bump.map(|(t, _)| t))?;
-            let mask = view(b.mask.map(|(t, _)| t))?;
+            let look = self.refraction_look(device, &b.look)?;
             if b.instances.is_empty() {
                 continue;
             }
-            let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("refraction material"),
-                contents: bytemuck::cast_slice(&uniform_of(b, &b.frame(), self.srgb)),
-                usage: if b.animation.is_some() {
-                    wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST
-                } else {
-                    wgpu::BufferUsages::UNIFORM
-                },
-            });
-            let material = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("refraction material"),
-                layout: &self.refraction.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::Sampler(&self.samplers[3]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(bump),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(mask),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: params.as_entire_binding(),
-                    },
-                ],
-            });
             let instances = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("refraction instances"),
                 size: (b.instances.len() * INSTANCE_FLOATS * 4) as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            let animated = b.animation.clone().map(|animation| {
-                (
-                    RefractionBatch {
-                        instances: Vec::new(),
-                        animation: None,
-                        ..b.clone()
-                    },
-                    animation,
-                )
-            });
             u32::try_from(b.instances.len())
                 .map_err(|_| RenderError::World("too many instances".into()))?;
             built.push(GpuRefraction {
                 mesh,
                 bounds: b.bounds,
-                material,
-                params,
-                animated,
+                look,
                 matrices: b.instances.clone(),
                 instances,
             });
         }
         self.refraction.batches = built;
         Ok(())
+    }
+
+    /// The GPU objects of one look, or why it cannot be drawn.
+    fn refraction_look(
+        &self,
+        device: &wgpu::Device,
+        look: &RefractionLook,
+    ) -> Result<GpuLook, RenderError> {
+        let view = |t: Option<TextureHandle>| -> Result<&wgpu::TextureView, RenderError> {
+            Ok(match t {
+                Some(t) => &self.texture(t)?.view,
+                None => &self.white,
+            })
+        };
+        let bump = view(look.bump.map(|(t, _)| t))?;
+        let mask = view(look.mask.map(|(t, _)| t))?;
+        let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("refraction material"),
+            contents: bytemuck::cast_slice(&uniform_of(look, &look.frame(), self.srgb)),
+            usage: if look.animation.is_some() {
+                wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST
+            } else {
+                wgpu::BufferUsages::UNIFORM
+            },
+        });
+        let material = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("refraction material"),
+            layout: &self.refraction.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Sampler(&self.samplers[3]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(bump),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(mask),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: params.as_entire_binding(),
+                },
+            ],
+        });
+        Ok(GpuLook {
+            material,
+            params,
+            animated: look.animation.clone().map(|animation| {
+                (
+                    RefractionLook {
+                        animation: None,
+                        ..look.clone()
+                    },
+                    animation,
+                )
+            }),
+        })
+    }
+
+    /// What a skinned draw with a refraction look keeps.
+    pub(super) fn skinned_refraction(
+        &self,
+        device: &wgpu::Device,
+        look: &RefractionLook,
+    ) -> Result<GpuSkinnedRefraction, RenderError> {
+        if !look.is_valid() {
+            return Err(RenderError::World(
+                "a refraction look with a non-finite number".into(),
+            ));
+        }
+        Ok(GpuSkinnedRefraction {
+            look: self.refraction_look(device, look)?,
+            instance: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("skinned refraction instance"),
+                size: (INSTANCE_FLOATS * 4) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        })
     }
 }
 
@@ -804,31 +963,33 @@ mod tests {
                 generation: 0,
             },
             bounds: Aabb::new(Vec3::splat(-0.5), Vec3::splat(0.5)),
-            bump: Some((t, [2.0, 2.0, 0.0, 0.0])),
-            mask: None,
-            // `glass_01`'s.
-            colour: [
-                0x4B as f32 / 255.0,
-                0x66 as f32 / 255.0,
-                0x90 as f32 / 255.0,
-                1.0,
-            ],
-            distortion: -1.0,
-            ripple: 1.0,
-            two_sided: false,
-            animation: None,
+            look: RefractionLook {
+                bump: Some((t, [2.0, 2.0, 0.0, 0.0])),
+                mask: None,
+                // `glass_01`'s.
+                colour: [
+                    0x4B as f32 / 255.0,
+                    0x66 as f32 / 255.0,
+                    0x90 as f32 / 255.0,
+                    1.0,
+                ],
+                distortion: -1.0,
+                ripple: 1.0,
+                two_sided: false,
+                animation: None,
+            },
             instances: vec![Mat4::IDENTITY],
         }
     }
 
     #[test]
     fn the_uniform_holds_the_look() {
-        let b = batch();
+        let b = batch().look;
         let u = uniform_of(&b, &b.frame(), true);
         assert_eq!(&u[0..4], &b.colour);
         assert_eq!(&u[4..12], &[2.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
         assert_eq!(&u[16..21], &[-1.0, 0.1, 0.0, 1.0, 0.0]);
-        let mut flat = batch();
+        let mut flat = batch().look;
         flat.bump = None;
         flat.two_sided = true;
         let u = uniform_of(&flat, &flat.frame(), false);
@@ -837,7 +998,7 @@ mod tests {
 
     #[test]
     fn a_modifier_scrolls_the_bump_map() {
-        let mut b = batch();
+        let mut b = batch().look;
         b.animation = Some(Arc::new(WaterAnimation {
             tracks: vec![MaterialTrack {
                 target: WaterTarget::BumpOffset { axis: 1 },
@@ -853,7 +1014,7 @@ mod tests {
         b.animation.as_ref().unwrap().apply(1.0, &mut frame);
         let u = uniform_of(&b, &frame, true);
         assert_eq!(u[10], 0.25, "a quarter of the way on");
-        assert_eq!(batch_problem(0, &b), None);
+        assert!(b.is_valid());
     }
 
     #[test]
@@ -942,7 +1103,7 @@ mod tests {
     fn a_batch_needs_finite_numbers() {
         assert_eq!(batch_problem(0, &batch()), None);
         let mut b = batch();
-        b.distortion = f32::NAN;
+        b.look.distortion = f32::NAN;
         assert!(batch_problem(0, &b).is_some());
     }
 }

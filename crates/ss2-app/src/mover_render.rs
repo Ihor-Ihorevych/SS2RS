@@ -31,7 +31,8 @@ use ss2_render_api::skinning::{SkinnedMeshData, SkinnedVertex};
 use ss2_world::scene::{AnimationPlayer, LevelScene, ModelPart};
 
 use crate::level_session::{
-    alpha_cutoff, create_skinned_part_mesh, part_lightmap, pass_looks, reads_second_uvs, shade_look,
+    alpha_cutoff, create_skinned_part_mesh, part_lightmap, pass_looks, reads_second_uvs,
+    shade_look, skinned_refraction,
 };
 
 /// A static mesh as a skinned one with a single bone every vertex follows fully (module docs).
@@ -62,6 +63,17 @@ fn second_uvs_of(scene: &LevelScene, part: &ModelPart) -> bool {
         .materials
         .get(part.material as usize)
         .is_some_and(|m| reads_second_uvs(m, part.mask_uvs.is_some()))
+}
+
+/// Whether a carried static part's mesh is uploaded with its second coordinates because its refraction reads its
+/// shade mask there (T04-080).
+fn mask_uvs_of(scene: &LevelScene, part: &ModelPart) -> bool {
+    part.mask_uvs.is_some()
+        && scene
+            .materials
+            .get(part.material as usize)
+            .and_then(|m| m.refraction.as_ref())
+            .is_some_and(|r| r.mask.is_some())
 }
 
 /// One detached placement's draws.
@@ -129,7 +141,7 @@ pub(crate) fn build(
                 .iter()
                 .map(|p| match &p.mask_uvs {
                     // T04-084: with its second coordinates when its shade textures read them.
-                    Some(uvs) if second_uvs_of(scene, p) => {
+                    Some(uvs) if second_uvs_of(scene, p) || mask_uvs_of(scene, p) => {
                         renderer.create_skinned_mesh_with_second_uvs(&one_bone(&p.mesh), uvs)
                     }
                     _ => renderer.create_skinned_mesh(&one_bone(&p.mesh)),
@@ -167,6 +179,7 @@ pub(crate) fn build(
                 passes: pass_looks(material, second_uvs_of(scene, part), |t| {
                     textures.get(t as usize).copied()
                 }),
+                refraction: skinned_refraction(material, mask_uvs_of(scene, part), textures),
             });
         }
         out.parts.push(PartDraws {
@@ -217,6 +230,7 @@ pub(crate) fn build(
                 passes: pass_looks(material, part.mask_uvs.is_some(), |t| {
                     textures.get(t as usize).copied()
                 }),
+                refraction: skinned_refraction(material, part.mask_uvs.is_some(), textures),
             });
         }
         out.parts.push(PartDraws {

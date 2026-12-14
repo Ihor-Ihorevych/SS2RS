@@ -651,6 +651,7 @@ pub(crate) fn pose(upload: &WeaponViewModel, time: f32, view: &PlayerView) -> Vi
                 shade: shade_look(material, part.mask_uvs.is_some(), |t| {
                     upload.textures.get(t as usize).copied()
                 }),
+                refraction: None,
                 passes: pass_looks(material, part.mask_uvs.is_some(), |t| {
                     upload.textures.get(t as usize).copied()
                 }),

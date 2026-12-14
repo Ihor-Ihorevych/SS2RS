@@ -2366,6 +2366,46 @@ fn terrain_material() -> Material {
     }
 }
 
+/// T04-080: an animated model's glass surface refracts as a static one does, its mask on its own UV map.
+#[test]
+fn an_animated_glass_surface_gets_the_refraction_material() {
+    let vfs = MemoryVfs::new();
+    let mut loader = Loader {
+        vfs: &vfs,
+        skipped: Vec::new(),
+        materials: Vec::new(),
+        material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
+        texture_paths: Vec::new(),
+        texture_ids: BTreeMap::new(),
+        mtr_cache: BTreeMap::new(),
+        skeleton_cache: BTreeMap::new(),
+        anim_cache: BTreeMap::new(),
+        report: LightmapReport::default(),
+    };
+    let tex = |path: &str| Param::Texture(TextureRef::External(path.into()));
+    let material = ss2_format_mtr::Material {
+        id: 1,
+        configs: vec![ss2_format_mtr::ShaderConfig {
+            shader: ss2_format_mtr::ShaderClass::Refraction,
+            platform_mask: 3,
+            args_class: "CRefractionShaderArgs".to_owned(),
+            common: Vec::new(),
+            params: vec![
+                (11, tex("Bump.tex")),
+                (12, Param::UvMap(2)),
+                (20, tex("Mask.tex")),
+                (21, Param::UvMap(3)),
+            ],
+            modifiers: Vec::new(),
+        }],
+        physical: ss2_format_mtr::PhysicalMaterial::None,
+    };
+    let (id, uv_map, mask_map) = loader.skinned_material(Some(&material));
+    assert_eq!((uv_map, mask_map), (Some(2), Some(3)));
+    assert!(loader.materials[id as usize].refraction.is_some());
+}
+
 #[test]
 fn a_terrain_material_becomes_layered() {
     let vfs = MemoryVfs::new();
