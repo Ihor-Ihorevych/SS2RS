@@ -29,7 +29,7 @@ use ss2_world::scene::{LevelScene, SkeletalAnimation};
 
 use super::mover_parts::serial_of;
 use super::{GameplayWorld, MacroAnimMode, SpawnReport, TRIGGER_TICK_HZ};
-use crate::prop_hulls::{DEFAULT_MECHANISM, PropMechanism, TemplateHull};
+use crate::prop_hulls::{DEFAULT_MECHANISM, PlacedHull, PropMechanism, TemplateHull};
 
 /// What a skinned placement is animated with.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -39,7 +39,7 @@ pub(super) struct Rig {
 }
 
 /// The template hulls of a model, each with the bone that moves it.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct BoneHulls {
     rig: Arc<Rig>,
     hulls: Vec<(Option<usize>, TemplateHull)>,
@@ -51,8 +51,13 @@ impl BoneHulls {
     pub(super) fn read(vfs: &dyn Vfs, path: &str, rig: &Arc<Rig>) -> Option<Self> {
         let read = |p: &str| VfsPath::new(p).ok().and_then(|p| vfs.read(&p).ok());
         let mechanism = PropMechanism::read(&read(path)?, DEFAULT_MECHANISM, &read).ok()?;
-        let hulls: Vec<(Option<usize>, TemplateHull)> = mechanism
-            .hulls
+        Self::of(mechanism.hulls, rig)
+    }
+
+    /// [`Self::read`] for template hulls already read; `None` when no clip of `rig` moves a bone
+    /// that carries one.
+    pub(super) fn of(hulls: Vec<TemplateHull>, rig: &Arc<Rig>) -> Option<Self> {
+        let hulls: Vec<(Option<usize>, TemplateHull)> = hulls
             .into_iter()
             .map(|h| (rig.skeleton.index_of_name(&h.part), h))
             .collect();
@@ -85,6 +90,24 @@ impl BoneHulls {
         clip: Option<(&str, f32, MacroAnimMode)>,
         first_id: u64,
     ) -> Vec<DynamicCollider> {
+        self.placed(matrix, clip)
+            .enumerate()
+            .map(|(i, placed)| DynamicCollider {
+                id: ColliderId(first_id + i as u64),
+                layers: Layers::PLATFORM,
+                shape: placed.shape(),
+                position: placed.position,
+                material: PhysMaterialId(0),
+            })
+            .collect()
+    }
+
+    /// The hulls of [`Self::colliders`], placed.
+    pub(super) fn placed(
+        &self,
+        matrix: Mat4,
+        clip: Option<(&str, f32, MacroAnimMode)>,
+    ) -> impl Iterator<Item = PlacedHull> + '_ {
         let skeleton = &self.rig.skeleton;
         let rest = skeleton.model_transforms(&skeleton.rest_pose()).ok();
         let posed = clip.and_then(|(name, time, mode)| {
@@ -103,26 +126,15 @@ impl BoneHulls {
                 .ok()
         });
         let (stretch, turn, at) = matrix.to_scale_rotation_translation();
-        self.hulls
-            .iter()
-            .enumerate()
-            .map(|(i, (bone, hull))| {
-                let delta = bone
-                    .and_then(|b| Some((posed.as_ref()?.get(b)?, rest.as_ref()?.get(b)?)))
-                    .map_or(Mat4::IDENTITY, |(now, was)| *now * was.inverse());
-                let mut hull = hull.clone();
-                hull.position = delta.transform_point3(hull.position);
-                hull.rotation = (Quat::from_mat4(&delta).normalize() * hull.rotation).normalize();
-                let placed = hull.place_stretched(at, turn, stretch);
-                DynamicCollider {
-                    id: ColliderId(first_id + i as u64),
-                    layers: Layers::PLATFORM,
-                    shape: placed.shape(),
-                    position: placed.position,
-                    material: PhysMaterialId(0),
-                }
-            })
-            .collect()
+        self.hulls.iter().map(move |(bone, hull)| {
+            let delta = bone
+                .and_then(|b| Some((posed.as_ref()?.get(b)?, rest.as_ref()?.get(b)?)))
+                .map_or(Mat4::IDENTITY, |(now, was)| *now * was.inverse());
+            let mut hull = hull.clone();
+            hull.position = delta.transform_point3(hull.position);
+            hull.rotation = (Quat::from_mat4(&delta).normalize() * hull.rotation).normalize();
+            hull.place_stretched(at, turn, stretch)
+        })
     }
 }
 
