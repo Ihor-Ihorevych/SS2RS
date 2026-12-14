@@ -31,8 +31,10 @@
 //! ([`crate::entities::PuppetRuntime::world_from_model`], T09-147).
 
 use ss2_core::math::{Mat4, Quat, Vec3};
-use ss2_format_ans::Animation;
-use ss2_format_mdl::{AttachedModel, AttachmentChild, Model, SkeletonSource, SlotParent};
+use ss2_format_ans::{AnimSet, Animation, LoopMode, Pose};
+use ss2_format_mdl::{
+    AnimSetSource, AttachedModel, AttachmentChild, Model, SkeletonSource, SlotParent,
+};
 use ss2_format_skl::Skeleton;
 use ss2_render_api::skinning::{BoneTransform, SkeletonBone, SkeletonData};
 use ss2_vfs::{Vfs, VfsPath};
@@ -157,6 +159,79 @@ pub fn slot_at_rest(vfs: &dyn Vfs, model: &Model, child: &AttachmentChild) -> Op
     let skeleton = skeleton?;
     let rest = skeleton.model_transforms(&skeleton.rest_pose()).ok()?;
     Some(*rest.get(bone)? * child.local_matrix())
+}
+
+/// The model-space matrices of `skeleton`'s bones in `pose` of `animation`.
+fn posed_palette(skeleton: &SkeletonData, animation: &Animation, pose: &Pose) -> Option<Vec<Mat4>> {
+    // T09-228: a translation is scaled to this skeleton's bone, as the drawn pose is.
+    let local = skeleton.pose_from_named_tracks(
+        animation
+            .translations
+            .iter()
+            .zip(pose.translations.iter().copied())
+            .map(|(t, value)| {
+                let scale = skeleton.index_of_name(&t.target).map_or(1.0, |bone| {
+                    ss2_world::load::retarget_scale(t.inverse_bone_length, skeleton, bone)
+                });
+                (t.target.as_str(), value.map(|c| c * scale))
+            }),
+        animation
+            .rotations
+            .iter()
+            .map(|t| t.target.as_str())
+            .zip(pose.rotations.iter().copied()),
+    );
+    skeleton.model_transforms(&local).ok()
+}
+
+/// A slot carried round by a looping clip of its model's own skeleton (T09-273: an item's prop on the
+/// wrapper's `ItemHolder` bone, which the clip turns and bobs).
+#[derive(Clone, Debug)]
+pub struct SlotMotion {
+    skeleton: SkeletonData,
+    bone: usize,
+    local: Mat4,
+    animation: Animation,
+}
+
+impl SlotMotion {
+    /// The clip `clip` of `model` carrying its slot `child`; `None` when the slot sits on no bone or the model
+    /// has no such clip, so nothing moves it.
+    #[must_use]
+    pub fn load(vfs: &dyn Vfs, model: &Model, child: &AttachmentChild, clip: &str) -> Option<Self> {
+        let skeleton = model_skeleton(vfs, model)?;
+        let bone = slot_bone(child, Some(&skeleton))??;
+        let find = |set: &AnimSet| set.animation(clip).cloned();
+        let animation = model.anim_sets.iter().find_map(|source| match source {
+            AnimSetSource::Embedded(set) => find(set),
+            AnimSetSource::External(path) => {
+                let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
+                find(&AnimSet::from_bytes(&bytes).ok()?)
+            }
+            AnimSetSource::Unreadable(_) | AnimSetSource::None => None,
+        })?;
+        Some(Self::new(skeleton, bone, child.local_matrix(), animation))
+    }
+
+    /// From its parts: `local` is the slot on `bone`.
+    #[must_use]
+    pub fn new(skeleton: SkeletonData, bone: usize, local: Mat4, animation: Animation) -> Self {
+        Self {
+            skeleton,
+            bone,
+            local,
+            animation,
+        }
+    }
+
+    /// Where the slot is in the model's own space `seconds` after the clip started, looping.
+    #[must_use]
+    pub fn at(&self, seconds: f64) -> Mat4 {
+        let pose = self.animation.sample(seconds, LoopMode::Loop);
+        posed_palette(&self.skeleton, &self.animation, &pose)
+            .and_then(|palette| palette.get(self.bone).copied())
+            .map_or(self.local, |bone| bone * self.local)
+    }
 }
 
 impl AttachmentRig {
@@ -331,26 +406,7 @@ impl AttachmentRig {
         let Some(skeleton) = &self.skeleton else {
             return self.place_at_rest(name);
         };
-        let pose = animation.sample_frame(frame);
-        // T09-228: a translation is scaled to this skeleton's bone, as the drawn pose is.
-        let local = skeleton.pose_from_named_tracks(
-            animation
-                .translations
-                .iter()
-                .zip(pose.translations.iter().copied())
-                .map(|(t, value)| {
-                    let scale = skeleton.index_of_name(&t.target).map_or(1.0, |bone| {
-                        ss2_world::load::retarget_scale(t.inverse_bone_length, skeleton, bone)
-                    });
-                    (t.target.as_str(), value.map(|c| c * scale))
-                }),
-            animation
-                .rotations
-                .iter()
-                .map(|t| t.target.as_str())
-                .zip(pose.rotations.iter().copied()),
-        );
-        let palette = skeleton.model_transforms(&local).ok()?;
+        let palette = posed_palette(skeleton, animation, &animation.sample_frame(frame))?;
         self.find(name, &palette).map(Placement::from_matrix)
     }
 

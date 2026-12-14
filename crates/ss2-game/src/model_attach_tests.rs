@@ -168,3 +168,19 @@ fn a_model_s_slot_sits_on_the_bone_it_names_or_does_not_exist() {
     assert_eq!(slot_bone(&child(2, "Tail"), Some(&skeleton)), None);
     assert_eq!(slot_bone(&child(2, "Arm"), None), None);
 }
+
+#[test]
+fn a_slot_in_motion_follows_its_bone_and_loops() {
+    let local = Mat4::from_translation(Vec3::X);
+    // The arm's bone, a metre up, turns a quarter about Z in half a second (T09-273).
+    let motion = SlotMotion::new(skeleton(), 1, local, raise_arm());
+    let at = |t: f64| motion.at(t).transform_point3(Vec3::ZERO);
+    assert!((at(0.0) - Vec3::new(1.0, 1.0, 0.0)).length() < 1e-4);
+    let turned = at(0.25);
+    assert!(turned.y > 1.3 && turned.y < 1.8, "{turned:?}");
+    let period = 0.5;
+    assert!(
+        (at(0.25 + 4.0 * period) - turned).length() < 1e-4,
+        "it repeats"
+    );
+}

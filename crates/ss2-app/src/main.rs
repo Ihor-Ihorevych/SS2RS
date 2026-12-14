@@ -26,6 +26,7 @@ mod hud_assets;
 mod hud_shot_tests;
 mod hud_view;
 mod input;
+mod item_particles;
 mod item_render;
 mod level_session;
 mod minigun_sound;

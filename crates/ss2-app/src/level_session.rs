@@ -1530,15 +1530,19 @@ pub(crate) fn take_level_screenshot(
                     physics.set_dynamic(gameplay.colliders());
                     gameplay.settle_items(&physics, 20.0);
                 }
-                let (item_batches, _item_draws, item_report) = crate::item_render::rebuild(
+                let mut item_cache = crate::item_render::ItemModelCache::new();
+                let (item_batches, item_draws, item_report) = crate::item_render::rebuild(
                     &mut renderer,
                     game.vfs(),
                     &gameplay,
-                    &mut crate::item_render::ItemModelCache::new(),
+                    &mut item_cache,
                 );
                 let mut world_batches = uploaded.static_batches.clone();
                 world_batches.extend(door_batches);
                 world_batches.extend(item_batches);
+                // T09-273: the turning items as they are `--at` seconds after they were made.
+                item_cache.turning(&item_draws, 0.0);
+                world_batches.extend(item_cache.turning(&item_draws, f64::from(view.at)));
                 renderer
                     .set_world(world_batches)
                     .map_err(|e| e.to_string())?;
@@ -2209,6 +2213,18 @@ mod tests {
             report.resolved > 0,
             "at least one of Branchester's items should draw with a real model"
         );
+        // T09-273: the items that turn are in their own batches, which move with time.
+        let placed = |batches: &[ss2_render::WorldBatch]| -> Vec<_> {
+            batches.iter().flat_map(|b| b.instances.clone()).collect()
+        };
+        let turning = cache.turning(&item_draws, 0.0);
+        assert_ne!(
+            placed(&turning),
+            placed(&cache.turning(&item_draws, 0.6)),
+            "the items turn"
+        );
+        let mut batches = batches;
+        batches.extend(turning);
         assert!(!batches.is_empty(), "at least one item batch was built");
         let mut world_batches = uploaded.static_batches.clone();
         world_batches.extend(batches.clone());
@@ -2241,6 +2257,8 @@ mod tests {
             "the picked-up item's draw is removed"
         );
         assert_eq!(report2.total, report.total - 1);
+        let mut batches2 = batches2;
+        batches2.extend(cache.turning(&item_draws2, 0.0));
         let total_instances: usize = batches.iter().map(|b| b.instances.len()).sum();
         let total_instances2: usize = batches2.iter().map(|b| b.instances.len()).sum();
         assert!(

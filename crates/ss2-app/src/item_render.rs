@@ -25,15 +25,16 @@
 //! attachment-child search — so a model that does not use this indirection still resolves.
 //!
 //! **Static, not skinned**: every attachment child this module has loaded from the real data
-//! (`2_3_branchester`'s own 21 recognised items) is itself a plain static prop — no skeleton, no
-//! animation — so this module draws `StandaloneModel::model`'s plain triangles instead of
-//! [`crate::puppet_render`]'s skinned path (the brief's own "items are probably static models"
-//! reading holds once the wrapper is seen through). **No bobbing/spinning**:
-//! `docs/re/item-classes.md` section 3's own "MediumOscilation" idle animation names a
-//! *skeletal* animation (`GetOscilatingAnimation`) that the actual prop models do not carry
-//! (checked above, not guessed) — the task's own "spinning/bobbing only if the spec says so" is
-//! read here as "only if the model data this crate can actually load carries it", which it does
-//! not, so an item is drawn static at its own (offset) placement.
+//! (`2_3_branchester`'s own 21 recognised items) is itself a plain static prop — no skeleton — so
+//! this module draws `StandaloneModel::model`'s plain triangles instead of
+//! [`crate::puppet_render`]'s skinned path.
+//!
+//! **Turning and bobbing** (T09-273): the original plays `MediumOscilation` (`docs/re/item-classes.md`
+//! section 3) looped on the *wrapper*, from the item's creation: a clip of the wrapper's `ItemHolder`
+//! bone, which turns the prop once round and lets it sink and rise. A wrapper whose animation sets
+//! have no such clip (several story items: keys, coins) stands still. The prop of a turning item is
+//! posed anew every frame ([`ItemModelCache::turning`]); only the picture moves — the item's place,
+//! body and pickup hull do not.
 //!
 //! **One GPU upload per distinct wrapper model path** ([`ItemModelCache`]): many items share one
 //! kind (every health-M pickup draws the same wrapper); a path this module could not resolve or
@@ -59,7 +60,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ss2_core::math::Mat4;
 use ss2_format_mdl::{AttachedModel, Model};
 use ss2_game::entities::GameplayWorld;
-use ss2_game::model_attach::slot_at_rest;
+use ss2_game::model_attach::{SlotMotion, slot_at_rest};
 use ss2_render::{MeshHandle, Renderer, TextureHandle, WorldBatch};
 use ss2_render_api::scene_data::{MaterialData, TextureData};
 use ss2_sim::EntityId;
@@ -83,13 +84,20 @@ struct ItemModel {
     textures: Vec<TextureHandle>,
     materials: Vec<MaterialData>,
     local_offset: Mat4,
+    /// The clip that carries the prop round, in place of `local_offset`, for an item that turns.
+    motion: Option<SlotMotion>,
 }
+
+/// The clip of an item wrapper played on every item lying in the world.
+const OSCILLATION: &str = "MediumOscilation";
 
 /// What [`resolve_prop_model`] found to load (module docs): the real prop model's own path, and
 /// the wrapper-to-prop offset to apply on top of an item's own world placement.
 pub(crate) struct PropModel {
     pub(crate) path: String,
     pub(crate) local_offset: Mat4,
+    /// How an item lying in the world moves the prop ([`OSCILLATION`]), when the wrapper does.
+    pub(crate) motion: Option<SlotMotion>,
 }
 
 /// Read the wrapper `.mdl` at `model_path` and find its real visible prop model (module docs):
@@ -124,6 +132,7 @@ pub(crate) fn resolve_prop_model(vfs: &dyn Vfs, model_path: &str) -> Option<Prop
         return Some(PropModel {
             path: model_path.to_string(),
             local_offset: Mat4::IDENTITY,
+            motion: None,
         });
     }
     for child in &model.children {
@@ -136,6 +145,7 @@ pub(crate) fn resolve_prop_model(vfs: &dyn Vfs, model_path: &str) -> Option<Prop
             return Some(PropModel {
                 path: child_path.clone(),
                 local_offset,
+                motion: SlotMotion::load(vfs, &model, child, OSCILLATION),
             });
         }
     }
@@ -167,7 +177,9 @@ fn load_and_upload(renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) -> 
             return None;
         }
     };
-    upload(renderer, model_path, built, prop.local_offset)
+    let mut model = upload(renderer, model_path, built, prop.local_offset)?;
+    model.motion = prop.motion;
+    Some(model)
 }
 
 /// Upload a loaded model's textures and meshes; `None` (with a logged reason) when it has no parts
@@ -228,6 +240,7 @@ fn upload(
         textures,
         materials: built.materials,
         local_offset,
+        motion: None,
     })
 }
 
@@ -258,6 +271,11 @@ fn load_parted(
 /// One batch per part of `model`, each instanced at `instances`.
 fn push_batches(batches: &mut Vec<WorldBatch>, model: &ItemModel, instances: &[Mat4]) {
     let placed: Vec<Mat4> = instances.iter().map(|t| *t * model.local_offset).collect();
+    push_placed(batches, model, &placed);
+}
+
+/// One batch per part of `model`, its mesh drawn at each of `placed`.
+fn push_placed(batches: &mut Vec<WorldBatch>, model: &ItemModel, placed: &[Mat4]) {
     for (part, mesh) in model.model.parts.iter().zip(&model.meshes) {
         let material = &model.materials[part.material as usize];
         batches.push(WorldBatch {
@@ -265,7 +283,7 @@ fn push_batches(batches: &mut Vec<WorldBatch>, model: &ItemModel, instances: &[M
             texture: material.base_texture.map(|t| model.textures[t as usize]),
             tint: material.base_color,
             alpha_cutoff: alpha_cutoff(material),
-            instances: placed.clone(),
+            instances: placed.to_vec(),
             lightmap: None,
             // T04-084: the mesh carries its second coordinates exactly when the material reads them.
             shade: shade_look(
@@ -290,6 +308,8 @@ pub(crate) struct ItemModelCache {
     models: BTreeMap<String, Option<ItemModel>>,
     /// The swung platforms' models in their two parts, by (model, bone).
     parted: BTreeMap<(String, String), Option<[ItemModel; 2]>>,
+    /// When each turning item was first drawn: its clip runs from then.
+    born: BTreeMap<EntityId, f64>,
 }
 
 impl ItemModelCache {
@@ -312,6 +332,29 @@ impl ItemModelCache {
         if let Some(model) = self.get_or_load(renderer, vfs, model_path) {
             push_batches(batches, model, instances);
         }
+    }
+
+    /// The batches of the items of `draws` that turn, as they stand `time` seconds into the level
+    /// ([`rebuild`] leaves them out of its own). Made anew every frame.
+    pub(crate) fn turning(&mut self, draws: &ItemDraws, time: f64) -> Vec<WorldBatch> {
+        let mut batches = Vec::new();
+        for (model_path, items) in &draws.turning {
+            let Some(model) = self.models.get(model_path).and_then(Option::as_ref) else {
+                continue;
+            };
+            let Some(motion) = &model.motion else {
+                continue;
+            };
+            let placed: Vec<Mat4> = items
+                .iter()
+                .map(|(entity, transform)| {
+                    let born = *self.born.entry(*entity).or_insert(time);
+                    *transform * motion.at(time - born)
+                })
+                .collect();
+            push_placed(&mut batches, model, &placed);
+        }
+        batches
     }
 
     /// The model `model_path` names, loading and uploading it the first time this path is seen
@@ -351,6 +394,8 @@ impl ItemModelCache {
 #[derive(Default)]
 pub(crate) struct ItemDraws {
     resolved: BTreeSet<EntityId>,
+    /// The items that turn, by model path, each with its placement ([`ItemModelCache::turning`]).
+    turning: Vec<(String, Vec<(EntityId, Mat4)>)>,
 }
 
 impl ItemDraws {
@@ -427,13 +472,27 @@ pub(crate) fn rebuild(
         entities.entry(model_path).or_default().push(entity);
     }
 
+    let items: BTreeSet<EntityId> = world.alive_items().map(|i| i.entity).collect();
     let mut batches = Vec::new();
     let mut resolved = BTreeSet::new();
+    let mut turning = Vec::new();
     for model_path in &order {
         let Some(model) = cache.get_or_load(renderer, vfs, model_path) else {
             continue;
         };
-        push_batches(&mut batches, model, &instances[model_path]);
+        // T09-273: an item on a turning wrapper is drawn each frame; a prop of the same model is not.
+        let (turns, still): (Vec<_>, Vec<_>) = entities[model_path]
+            .iter()
+            .copied()
+            .zip(instances[model_path].iter().copied())
+            .partition(|(entity, _)| model.motion.is_some() && items.contains(entity));
+        if !still.is_empty() {
+            let still: Vec<Mat4> = still.into_iter().map(|(_, t)| t).collect();
+            push_batches(&mut batches, model, &still);
+        }
+        if !turns.is_empty() {
+            turning.push((model_path.clone(), turns));
+        }
         resolved.extend(entities[model_path].iter().copied());
         report.resolved += entities[model_path].len();
     }
@@ -453,7 +512,7 @@ pub(crate) fn rebuild(
         resolved.insert(prop.entity);
         report.resolved += 1;
     }
-    (batches, ItemDraws { resolved }, report)
+    (batches, ItemDraws { resolved, turning }, report)
 }
 
 #[cfg(test)]

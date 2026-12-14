@@ -2009,13 +2009,19 @@ impl App {
                 playing.bodies_sent = !bodies.batches.is_empty();
                 // T07-055: a door with no animated build draws as a static batch too (same
                 // `extra` list the items and held weapons already ride on).
+                // T09-273: the items that turn, posed at this frame's time.
+                let turning = playing
+                    .item_cache
+                    .turning(&playing.item_draws, playing.animation_time);
                 let extra = if held.is_empty()
+                    && turning.is_empty()
                     && playing.door_batches.is_empty()
                     && bodies.batches.is_empty()
                 {
                     std::borrow::Cow::Borrowed(playing.item_batches.as_slice())
                 } else {
                     let mut all = playing.item_batches.clone();
+                    all.extend(turning);
                     all.extend(playing.door_batches.iter().cloned());
                     all.extend(held);
                     all.extend(bodies.batches);
