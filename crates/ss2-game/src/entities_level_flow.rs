@@ -326,6 +326,8 @@ pub(super) struct LevelFlow {
     effects: BTreeMap<EntityId, EffectState>,
     /// The emitting flag of each effect.
     emitting: BTreeMap<EntityId, bool>,
+    /// The effects with a sound of their own, and whether it loops.
+    effect_sounds: BTreeMap<EntityId, bool>,
     /// Each particle effect entity that names a `.pfx` file, in record order.
     effect_setups: Vec<ParticleEffectSetup>,
     /// The length in seconds of each static sound entity's sound, once known.
@@ -351,6 +353,44 @@ pub(super) struct LevelFlow {
     /// Script actions no handler took, by `"Name on Class"` (a diagnostic for the data-gated
     /// campaign count: the runtime's own table counts by name only).
     unsupported_by_class: BTreeMap<String, usize>,
+}
+
+/// The sound an effect entity carries (`ep_pesSound`, a `CParticleEffectSound`,
+/// `docs/re/worldcontent-effects.md` sections 1 and 2), as the sound entity it is played like (T09-292): `position`
+/// is the effect's, `autoplay` its auto start. `None` when it names no sound.
+fn effect_sound(
+    record: &Record,
+    entity: EntityId,
+    autoplay: bool,
+    position: Vec3,
+) -> Option<StaticSoundSetup> {
+    let Some(RecordValue::Struct(members)) =
+        record.find(&MemberKey::named("CEffectProperties", "10"))
+    else {
+        return None;
+    };
+    let member = |name: &str| members.iter().find(|m| m.name == name).map(|m| &m.value);
+    let number = |name: &str, or: f32| match member(name) {
+        Some(RecordValue::Float(v)) => *v as f32,
+        Some(RecordValue::Int(v)) => *v as f32,
+        _ => or,
+    };
+    let Some(RecordValue::File(sound)) = member("pes_pbsSound") else {
+        return None;
+    };
+    Some(StaticSoundSetup {
+        entity,
+        sound: sound.clone(),
+        flags: number("pes_ulFlags", 2.0) as u32,
+        autoplay,
+        delay: 0.0,
+        volume: number("pes_fVolume", 1.0).clamp(0.0, 1.0),
+        pitch: number("pes_fPitch", 1.0),
+        pitch_random: number("pes_fRndPitch", 0.0).clamp(0.0, 1.0),
+        hot_spot: number("pes_fHotSpot", 5.0).max(0.0),
+        fall_off: number("pes_fFallOff", 10.0).max(0.0),
+        position,
+    })
 }
 
 impl GameplayWorld {
@@ -434,6 +474,14 @@ impl GameplayWorld {
                             stretch,
                             auto_start: auto,
                         });
+                    }
+                    // T09-292: its own sound, played as a sound entity's while the effect runs.
+                    if let Ok(transform) = self.model.world_transform(id)
+                        && let Some(setup) =
+                            effect_sound(record, id, auto, Vec3::from(transform.translation))
+                    {
+                        flow.effect_sounds.insert(id, setup.loops());
+                        flow.sound_setups.push(setup);
                     }
                 }
                 Kind::StaticSound => {
@@ -794,6 +842,16 @@ impl GameplayWorld {
                 self.flow.effects.insert(t, state);
             }
             self.flow.emitting.insert(t, emitting);
+            // The effect's own sound goes with it (T09-292).
+            if let Some(&loops) = self.flow.effect_sounds.get(&t) {
+                let (mode, command) = match (emitting, loops) {
+                    (true, true) => (StaticSoundMode::Looping, StaticSoundCommand::PlayLooping(t)),
+                    (true, false) => (StaticSoundMode::Once, StaticSoundCommand::PlayOnce(t)),
+                    (false, _) => (StaticSoundMode::Stopped, StaticSoundCommand::Stop(t)),
+                };
+                self.flow.sounds.insert(t, mode);
+                self.flow.sound_commands.push(command);
+            }
         }
         Some(ActionOutcome::Done)
     }

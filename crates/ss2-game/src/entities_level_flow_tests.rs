@@ -277,6 +277,48 @@ fn way_markers_are_the_current_beacon_and_open_scanner_objectives() {
     assert_eq!(world.way_markers().len(), 1);
 }
 
+/// T09-292: an effect's own sound plays by itself when the effect auto starts, else it goes with `Start` and
+/// `Terminate`.
+#[test]
+fn an_effects_sound_goes_with_the_effect() {
+    let effect = |id: u32, auto: i64, flags: i64| {
+        let part = |name: &str, value| RecordMember {
+            owner: "CParticleEffectSound".to_string(),
+            name: name.to_string(),
+            value,
+        };
+        plain(id, "CEffectEntity")
+            .member("CEffectEntity", "en_bAutoStart", RecordValue::Int(auto))
+            .member(
+                "CEffectProperties",
+                "10",
+                RecordValue::Struct(vec![
+                    part("pes_pbsSound", RecordValue::File("fire.wav".into())),
+                    part("pes_fFallOff", RecordValue::Float(8.0)),
+                    part("pes_ulFlags", RecordValue::Int(flags)),
+                ]),
+            )
+    };
+    let (mut world, ids) = spawn(&[effect(1, 1, 3), effect(2, 0, 3), effect(3, 0, 2)]);
+    let sounds = world.static_sounds();
+    assert_eq!(sounds.len(), 3);
+    assert!(sounds[0].autoplay && sounds[0].loops() && !sounds[1].autoplay);
+    assert_eq!(sounds[0].fall_off, 8.0);
+    act(&mut world, ids[0], "Start", &[]);
+    assert!(world.take_static_sound_commands().is_empty());
+    act(&mut world, ids[1], "Start", &[]);
+    act(&mut world, ids[2], "Start", &[]);
+    act(&mut world, ids[1], "Terminate", &[]);
+    assert_eq!(
+        world.take_static_sound_commands(),
+        vec![
+            StaticSoundCommand::PlayLooping(ids[1]),
+            StaticSoundCommand::PlayOnce(ids[2]),
+            StaticSoundCommand::Stop(ids[1]),
+        ]
+    );
+}
+
 #[test]
 fn a_secret_counts_once() {
     let (mut world, ids) = spawn(&[plain(1, "CSecretEntity"), plain(2, "CSecretEntity")]);
