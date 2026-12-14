@@ -149,7 +149,7 @@ struct Carried {
 
 /// One detached placement (module docs).
 #[derive(Clone, Debug)]
-struct MoverPart {
+pub(super) struct MoverPart {
     /// The static model entity this placement is, when the level has one with its serial: a script
     /// can hide it (`Disappear`, `crate::entities::macro_hidden_serials`).
     entity: Option<EntityId>,
@@ -160,9 +160,13 @@ struct MoverPart {
     baked: Mat4,
     /// The boxes that stand for its collision mesh in the model's own space; empty when it does not
     /// collide (shared by every placement of a model).
-    boxes: Arc<[Aabb]>,
+    pub(super) boxes: Arc<[Aabb]>,
     /// Its model's file.
-    model: String,
+    pub(super) model: String,
+    /// The skeleton and clips of a skinned placement, and the hulls a clip moves (module
+    /// `anim_hulls`), which it then collides with instead of [`Self::boxes`].
+    pub(super) rig: Option<Arc<super::anim_hulls::Rig>>,
+    pub(super) hulls: Option<Arc<super::anim_hulls::BoneHulls>>,
     /// Which destruction phase of its entity it is (T09-163): there only while the entity is at
     /// that one. 0 is the model the level places.
     phase: usize,
@@ -175,7 +179,7 @@ pub(super) struct MoverParts {
     carried: std::collections::BTreeMap<u32, Carried>,
     /// The detached placements, in the order [`GameplayWorld::register_mover_parts`] got them: the
     /// scene's static ones, then its animated ones.
-    parts: Vec<MoverPart>,
+    pub(super) parts: Vec<MoverPart>,
 }
 
 impl MoverParts {
@@ -245,7 +249,8 @@ impl GameplayWorld {
                 })
                 .clone()
         };
-        let mut part = |entity: Option<u32>, baked: Mat4, boxes: Arc<[Aabb]>, model: String| {
+        let mut rigs: BTreeMap<u32, Arc<super::anim_hulls::Rig>> = BTreeMap::new();
+        let mut part = |entity: Option<u32>, baked: Mat4, boxes: Arc<[Aabb]>, model: String, rig| {
             let carried = entity
                 .and_then(|s| self.mover_parts.carried.get(&s))
                 .copied();
@@ -258,6 +263,8 @@ impl GameplayWorld {
                 boxes,
                 model,
                 phase: 0,
+                rig,
+                hulls: None,
             });
         };
         for inst in &scene.movable.instances {
@@ -269,7 +276,7 @@ impl GameplayWorld {
             let boxes = boxes_of(false, inst.model, collision);
             let model = scene.models.get(inst.model as usize);
             let name = model.map(|m| m.name.clone()).unwrap_or_default();
-            part(inst.entity, inst.transform.matrix(), boxes, name);
+            part(inst.entity, inst.transform.matrix(), boxes, name, None);
         }
         for inst in &scene.movable.skinned_instances {
             let collision = scene
@@ -280,7 +287,15 @@ impl GameplayWorld {
             let boxes = boxes_of(true, inst.model, collision);
             let model = scene.skinned_models.get(inst.model as usize);
             let name = model.map(|m| m.name.clone()).unwrap_or_default();
-            part(inst.entity, inst.transform.matrix(), boxes, name);
+            let rig = model.map(|m| {
+                Arc::clone(rigs.entry(inst.model).or_insert_with(|| {
+                    Arc::new(super::anim_hulls::Rig {
+                        skeleton: m.skeleton.clone(),
+                        animations: m.animations.clone(),
+                    })
+                }))
+            });
+            part(inst.entity, inst.transform.matrix(), boxes, name, rig);
         }
         self.mover_parts.parts = parts;
     }
@@ -462,27 +477,42 @@ impl GameplayWorld {
                     .entity
                     .and_then(|e| self.static_breakable(e))
                     .map(super::StaticBreakable::collider);
-                part.boxes.iter().enumerate().map(move |(b, local)| {
-                    let mut world = local.transformed(matrix);
-                    // A floor is a plane: it gets its thickness below it, so what is stood on stays where
-                    // the mesh puts it.
-                    world.min.y = world.min.y.min(world.max.y - 2.0 * MIN_HALF_EXTENT);
-                    DynamicCollider {
-                        id: breakable.unwrap_or(ColliderId(
-                            PART_COLLIDER_BASE + index as u64 * BOXES_PER_PART + b as u64,
-                        )),
-                        layers: Layers::PLATFORM,
-                        shape: Shape::Box {
-                            half_extents: world.half_extents().max(Vec3::new(
-                                MIN_HALF_EXTENT,
-                                0.0,
-                                MIN_HALF_EXTENT,
-                            )),
-                        },
-                        position: world.center(),
-                        material: PhysMaterialId::default(),
+                let first = PART_COLLIDER_BASE + index as u64 * BOXES_PER_PART;
+                // T09-277: a door's hulls, where the clip a script plays on it has them.
+                let mut colliders = match &part.hulls {
+                    Some(hulls) => {
+                        let clip = part.entity.and_then(|e| self.part_clip(e));
+                        hulls.colliders(matrix, clip, first)
                     }
-                })
+                    None => part
+                        .boxes
+                        .iter()
+                        .enumerate()
+                        .map(|(b, local)| {
+                            let mut world = local.transformed(matrix);
+                            // A floor is a plane: it gets its thickness below it, so what is
+                            // stood on stays where the mesh puts it.
+                            world.min.y = world.min.y.min(world.max.y - 2.0 * MIN_HALF_EXTENT);
+                            DynamicCollider {
+                                id: ColliderId(first + b as u64),
+                                layers: Layers::PLATFORM,
+                                shape: Shape::Box {
+                                    half_extents: world.half_extents().max(Vec3::new(
+                                        MIN_HALF_EXTENT,
+                                        0.0,
+                                        MIN_HALF_EXTENT,
+                                    )),
+                                },
+                                position: world.center(),
+                                material: PhysMaterialId::default(),
+                            }
+                        })
+                        .collect(),
+                };
+                if let Some(id) = breakable {
+                    colliders.iter_mut().for_each(|c| c.id = id);
+                }
+                colliders
             })
     }
 }

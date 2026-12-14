@@ -707,6 +707,8 @@ impl GameplayWorld {
         // T09-080: with every program in, the static models they play animations on get their
         // models' clip lengths.
         self.resolve_animation_lengths(vfs);
+        // T09-277: and the doors among the detached placements get the hulls their clips move.
+        self.resolve_part_hulls(vfs);
         // T09-075: the external spawn effect configurations the spawners name.
         self.resolve_spawn_effects(vfs);
     }
