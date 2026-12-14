@@ -980,3 +980,74 @@ fn crouching_in_waist_deep_water_stays_a_steady_crouch() {
         assert!(p.crouched() && p.grounded);
     }
 }
+
+/// The floor and, over it, the given quads.
+fn floor_and(quads: &[[Vec3; 4]]) -> QueryWorld {
+    let y = 0.0;
+    let ground = [
+        Vec3::new(-50.0, y, -50.0),
+        Vec3::new(-50.0, y, 50.0),
+        Vec3::new(50.0, y, 50.0),
+        Vec3::new(50.0, y, -50.0),
+    ];
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for quad in std::iter::once(&ground).chain(quads) {
+        let base = u32::try_from(vertices.len()).unwrap();
+        vertices.extend_from_slice(quad);
+        indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
+    }
+    let mesh = TriMesh::new(&vertices, &indices).unwrap();
+    let mut w = QueryWorld::new();
+    let n = mesh.triangle_count();
+    w.set_static(mesh, vec![crate::query::PhysMaterialId(0); n])
+        .unwrap();
+    w
+}
+
+#[test]
+fn a_walker_pushing_into_a_steep_face_stays_on_its_feet() {
+    // A face 70 degrees from the floor, rising from z = -3 (the walker goes towards -z).
+    let top = Vec3::new(0.0, 4.0, -3.0 - 4.0 / 70.0_f32.to_radians().tan());
+    let w = floor_and(&[[
+        Vec3::new(-10.0, 0.0, -3.0),
+        Vec3::new(10.0, 0.0, -3.0),
+        Vec3::new(10.0, top.y, top.z),
+        Vec3::new(-10.0, top.y, top.z),
+    ]]);
+    let cfg = WalkConfig::PROVISIONAL;
+    let mut p = Walker::new(Vec3::ZERO);
+    for tick in 0..120 {
+        p.step(&w, &cfg, GRAVITY, &forward(), DT);
+        assert!(p.grounded, "tick {tick}: in the air at {}", p.position);
+        assert!(p.position.y < 0.05, "tick {tick}: {}", p.position);
+    }
+}
+
+#[test]
+fn a_walker_slides_on_over_the_joint_of_two_faces_of_a_wall() {
+    // A wall along x at z = -2 that bends a few degrees towards the walker at x = 3.
+    let h = Vec3::new(0.0, 4.0, 0.0);
+    let a = Vec3::new(-10.0, 0.0, -2.0);
+    let b = Vec3::new(3.0, 0.0, -2.0);
+    let c = Vec3::new(13.0, 0.0, -1.0);
+    let w = floor_and(&[[a, b, b + h, a + h], [b, c, c + h, b + h]]);
+    let mut p = Walker::new(Vec3::ZERO);
+    let input = WalkInput {
+        yaw: -0.8,
+        ..forward()
+    };
+    let cfg = WalkConfig::PROVISIONAL;
+    run(&w, &mut p, &input, 0.5);
+    for _ in 0..90 {
+        p.step(&w, &cfg, GRAVITY, &input, DT);
+        // Along the wall it keeps the wished speed's share of it, about 5 m/s.
+        assert!(
+            p.velocity.x > 3.0,
+            "stopped at {}: {}",
+            p.position,
+            p.velocity
+        );
+    }
+    assert!(p.position.x > 6.0, "{}", p.position);
+}

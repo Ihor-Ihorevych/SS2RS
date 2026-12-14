@@ -79,11 +79,14 @@ const MIN_MOVE: f32 = 1e-5;
 /// A hit whose normal is more vertical than this does not stop a move (a floor or a ceiling).
 const VERTICAL_NORMAL: f32 = 0.9;
 
-/// What the hull walks over without a jump, metres above the feet (**stand-in**: the smallest
-/// step the original's characters were seen to hop onto in the shipped demos is 0.14 m; what is
-/// lower the rigid body's round bottom rides over). Above it the lower band ([`slide_low`]) meets
-/// a face, and the puppet climbs it only by the original's auto-jump ([`crate::ground`]).
-pub const RIDE: f32 = 0.1;
+/// Where the lower band starts above the feet, metres (**stand-in**). With the capsule's round
+/// bottom, which also rides over what it meets no steeper than the walkable slope, a puppet of the
+/// common size walks a stair's riser of up to about 0.38 m, the like of what it walks down
+/// ([`crate::ground::SNAP_DROP`]). The original's rigid body rides up a low edge on its round
+/// bottom and its momentum; with 0.1 m here the kinematic hull stopped at every step of a stair to
+/// wait for its next auto-jump (at most one a second). Above it the lower band ([`slide_low`])
+/// meets a face, and the puppet climbs it only by the original's auto-jump ([`crate::ground`]).
+pub const RIDE: f32 = 0.2;
 
 /// A puppet's hull: an upright capsule round the vertical axis through its feet.
 #[derive(Clone, Copy, Debug, PartialEq)]
