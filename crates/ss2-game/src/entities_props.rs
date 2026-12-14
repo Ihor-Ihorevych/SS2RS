@@ -12,7 +12,7 @@ use ss2_vfs::{Vfs, VfsPath};
 
 use super::GameplayWorld;
 use crate::free_body::FreeBody;
-use crate::hanging::{Brace, Swing};
+use crate::hanging::{Brace, Pendulum, Swing};
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::play::PLAYER_TARGET;
 use crate::projectile::{DamageHit, DamageTarget, DamageType, TargetId};
@@ -122,6 +122,9 @@ pub struct PropRuntime {
     hanging: Option<Hanging>,
     /// The platform it is the stick of, and how it is tied to it.
     brace: Option<(EntityId, Brace)>,
+    /// It hangs from a fixed point by a joint, and a boss walking into it shoves it aside
+    /// ([`crate::hanging::Pendulum`], T09-267); with where the level put it.
+    pendulum: Option<(Pendulum, Vec3, Quat)>,
     /// A hit that bears on a platform has met it since the last [`GameplayWorld::sync_deaths`].
     struck: bool,
     /// What the model it shows now says about taking damage; `None` for a model that does not
@@ -301,6 +304,7 @@ impl GameplayWorld {
             rest_hulls: Vec::new(),
             hanging: None,
             brace: None,
+            pendulum: None,
             struck: false,
             custom: None,
             mass: 0.0,
@@ -501,6 +505,96 @@ impl GameplayWorld {
         }
     }
 
+    /// T09-267: hang every prop that one joint of the level ties to the world or to a model that
+    /// is not a prop, below the joint, and that no hinge, slider, brace or motor holds otherwise
+    /// ([`Pendulum`]: the weights on the cranes of `6_5_bossarena`).
+    fn hang_weights(&mut self) {
+        let hung: Vec<(EntityId, Pendulum)> = self
+            .props
+            .iter()
+            .filter(|(_, p)| {
+                p.hanging.is_none()
+                    && p.brace.is_none()
+                    && p.slider.is_none()
+                    && p.mass > 0.0
+                    && !p.rest_hulls.is_empty()
+                    && p.rest_hulls.iter().all(|h| h.body)
+            })
+            .filter_map(|(&id, prop)| {
+                let mut joints = self.prop_joints.iter().filter(|j| j.ties(id));
+                let joint = joints.next()?;
+                let other = if joint.a == Some(id) {
+                    joint.b
+                } else {
+                    joint.a
+                };
+                let fixed = other.is_none_or(|o| !self.props.contains_key(&o));
+                if joints.next().is_some() || joint.motor || !fixed {
+                    return None;
+                }
+                let centre = prop_hulls::bounds_of(&prop.rest_hulls)?.center();
+                Some((id, Pendulum::new(joint.anchor, centre)?))
+            })
+            .collect();
+        for (id, pendulum) in hung {
+            if let Some(prop) = self.props.get_mut(&id) {
+                prop.pendulum = Some((pendulum, prop.position, prop.rotation));
+            }
+        }
+    }
+
+    /// T09-267: the hung props a boss's body walks into are shoved aside, and those that swing
+    /// swing on ([`Pendulum`]). A prop whose joint is gone hangs no more.
+    fn swing_weights(&mut self, dt: f32) {
+        if !self.props.values().any(|p| p.pendulum.is_some()) {
+            return;
+        }
+        let bodies: Vec<(Vec3, crate::hull::Hull)> = self
+            .puppets
+            .values()
+            .filter(|p| p.alive && p.present() && p.script.boss)
+            .map(|p| (p.position, p.hull))
+            .collect();
+        let gravity = self.gravity;
+        let joints = &self.prop_joints;
+        let mut moved = false;
+        for (&id, prop) in &mut self.props {
+            let Some((mut pendulum, rest_position, rest_rotation)) = prop.pendulum else {
+                continue;
+            };
+            if prop.destroyed || prop.carried || prop.loose.is_some() {
+                continue;
+            }
+            if !joints.iter().any(|j| j.ties(id)) {
+                prop.pendulum = None;
+                continue;
+            }
+            let mut changed = pendulum.tick(dt, gravity);
+            if let Some(bounds) = prop_hulls::bounds_of(&prop.hulls) {
+                for (feet, hull) in &bodies {
+                    let by = crate::hanging::shove_out(*feet, hull, &bounds);
+                    if by != Vec3::ZERO {
+                        pendulum.shove(by, dt);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                continue;
+            }
+            let turn = pendulum.turn();
+            prop.hulls = prop.rest_hulls.iter().map(|r| pendulum.carry(r)).collect();
+            prop.model_transform = pendulum.motion() * prop.rest_transform;
+            prop.position = pendulum.anchor + turn * (rest_position - pendulum.anchor);
+            prop.rotation = (turn * rest_rotation).normalize();
+            prop.pendulum = Some((pendulum, rest_position, rest_rotation));
+            moved = true;
+        }
+        if moved {
+            self.props_revision += 1;
+        }
+    }
+
     /// Let go of every platform whose slab or stick a hit has met, or whose stick is gone.
     fn release_hanging(&mut self) {
         let mut release = Vec::new();
@@ -612,6 +706,7 @@ impl GameplayWorld {
             }
         }
         self.hang_props();
+        self.hang_weights();
         // T07-068: what the level put in water floats up or sinks.
         self.wake_props_in_water();
         self.props_revision += 1;
@@ -687,6 +782,7 @@ impl GameplayWorld {
             prop.accumulator.tick(dt);
         }
         self.swing_hanging(dt);
+        self.swing_weights(dt);
         self.step_plates(dt);
     }
 

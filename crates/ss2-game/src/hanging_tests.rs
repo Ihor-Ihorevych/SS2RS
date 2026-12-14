@@ -118,3 +118,48 @@ fn the_stick_stays_tied_to_the_slab_s_end_and_comes_to_hang_from_it() {
     assert!((down - Vec3::NEG_Y).length() < 1e-3, "{down}");
     assert!(((now_middle - now_anchor).length() - (middle - anchor).length()).abs() < 1e-4);
 }
+
+/// T09-267: a weight 10 m under its joint, shoved aside, swings back through the bottom and
+/// comes to rest there; it stays on its sphere and never swings past its limit.
+#[test]
+fn a_shoved_pendulum_swings_back_and_comes_to_rest_under_its_joint() {
+    let anchor = Vec3::new(0.0, 30.0, 0.0);
+    let mut p = Pendulum::new(anchor, Vec3::new(0.0, 20.0, 0.0)).unwrap();
+    assert!(!p.tick(1.0, 30.0), "nobody touched it: it hangs still");
+    p.shove(Vec3::new(2.0, 0.0, 0.0), 1.0 / 60.0);
+    assert!(p.awake());
+    assert!(
+        p.centre().x > 1.9 && p.centre().y > 20.0,
+        "{:?}",
+        p.centre()
+    );
+    let mut crossed = false;
+    for _ in 0..(60 * 60) {
+        p.tick(1.0 / 60.0, 30.0);
+        crossed |= p.centre().x < 0.0;
+        assert!(((p.centre() - anchor).length() - 10.0).abs() < 1e-3);
+    }
+    assert!(crossed, "it swings through the bottom");
+    assert!(!p.awake(), "it comes to rest");
+    assert!(p.centre().distance(Vec3::new(0.0, 20.0, 0.0)) < 0.05);
+
+    // A shove far past its limit leaves it at the limit.
+    p.shove(Vec3::new(100.0, 0.0, 0.0), 1.0 / 60.0);
+    let down = (p.centre() - anchor).normalize().dot(Vec3::NEG_Y);
+    assert!((down - PENDULUM_MAX_SWING.cos()).abs() < 1e-3, "{down}");
+    // The hull and the model turn with it about the joint.
+    assert!(
+        p.motion()
+            .transform_point3(Vec3::new(0.0, 20.0, 0.0))
+            .distance(p.centre())
+            < 1e-3
+    );
+}
+
+#[test]
+fn only_a_prop_below_its_joint_hangs() {
+    assert!(Pendulum::new(Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0)).is_none());
+    assert!(Pendulum::new(Vec3::ZERO, Vec3::new(0.0, -1.0, 0.0)).is_some());
+    // A door hinged at its side, a little above its middle.
+    assert!(Pendulum::new(Vec3::ZERO, Vec3::new(2.0, -0.5, 0.0)).is_none());
+}

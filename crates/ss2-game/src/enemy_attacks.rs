@@ -211,6 +211,10 @@ pub struct MeleeBlast {
     pub launch_heading: f32,
     /// `mb_fLaunchPitch`, degrees: lifts the kick.
     pub launch_pitch: f32,
+    /// `mb_slEnvironmentDamageOverride` when above -1: what a victim that is not a character
+    /// takes instead of [`Self::damage`] (500 in the one blast that has it, the Transformer's
+    /// `RightHandSmash`, which breaks the houses of `6_5_bossarena`).
+    pub environment_damage: Option<f32>,
 }
 
 impl MeleeBlast {
@@ -226,6 +230,7 @@ impl MeleeBlast {
             kick_impulse: 0.0,
             launch_heading: 0.0,
             launch_pitch: 0.0,
+            environment_damage: None,
         }
     }
 
@@ -239,6 +244,7 @@ impl MeleeBlast {
             kick_impulse: self.kick_impulse,
             launch_heading: self.launch_heading,
             launch_pitch: self.launch_pitch,
+            environment_damage: self.environment_damage,
         }
     }
 }
@@ -260,6 +266,8 @@ pub struct Blow {
     pub launch_heading: f32,
     /// `mb_fLaunchPitch`, degrees.
     pub launch_pitch: f32,
+    /// `mb_slEnvironmentDamageOverride` when above -1 ([`MeleeBlast::environment_damage`]).
+    pub environment_damage: Option<f32>,
 }
 
 impl Blow {
@@ -271,6 +279,7 @@ impl Blow {
         kick_impulse: 0.0,
         launch_heading: 0.0,
         launch_pitch: 0.0,
+        environment_damage: None,
     };
 
     /// The direction of the kick in the puppet's own frame (`puppet-attacks.md` section 7 step
@@ -680,6 +689,8 @@ fn swing_of(ma: &ParamObject, animation: &str, blasts: &str) -> MeleeSwing {
                 kick_impulse: as_f32(b, "mb_fFoeKickImpulse").unwrap_or(0.0),
                 launch_heading: as_f32(b, "mb_fLaunchHeading").unwrap_or(0.0),
                 launch_pitch: as_f32(b, "mb_fLaunchPitch").unwrap_or(0.0),
+                environment_damage: as_f32(b, "mb_slEnvironmentDamageOverride")
+                    .filter(|&d| d > -1.0),
             })
             .collect(),
     }
