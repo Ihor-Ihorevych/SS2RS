@@ -125,6 +125,7 @@ fn walk<'a>(
     scope: &mut Scope<'a>,
     hidden: &mut BTreeSet<u32>,
     serials: &BTreeMap<u32, u32>,
+    actions: &[&str],
 ) {
     for statement in &block.statements {
         match statement {
@@ -132,11 +133,7 @@ fn walk<'a>(
                 object: ObjExpr::Var(name),
                 name: action,
                 ..
-            } if matches!(
-                action.as_str(),
-                "Disappear" | "Appear" | "macDestroyOnePhase" | "DestroyOnePhase"
-            ) =>
-            {
+            } if actions.contains(&action.as_str()) => {
                 for id in scope.entities_of(name) {
                     if let Some(&serial) = serials.get(&id) {
                         hidden.insert(serial);
@@ -145,10 +142,10 @@ fn walk<'a>(
             }
             MacroStatement::If { clauses, otherwise } => {
                 for (_, body) in clauses {
-                    walk(body, scope, hidden, serials);
+                    walk(body, scope, hidden, serials, actions);
                 }
                 if let Some(body) = otherwise {
-                    walk(body, scope, hidden, serials);
+                    walk(body, scope, hidden, serials, actions);
                 }
             }
             MacroStatement::Foreach {
@@ -157,11 +154,11 @@ fn walk<'a>(
                 body,
             } => {
                 scope.loops.push((var, collection));
-                walk(body, scope, hidden, serials);
+                walk(body, scope, hidden, serials, actions);
                 scope.loops.pop();
             }
             MacroStatement::For { body, .. } | MacroStatement::Block(body) => {
-                walk(body, scope, hidden, serials);
+                walk(body, scope, hidden, serials, actions);
             }
             _ => {}
         }
@@ -180,6 +177,40 @@ pub fn macro_hidden_serials(
     wld_bytes: &[u8],
     records: &[Record],
     vfs: Option<&dyn Vfs>,
+) -> BTreeSet<u32> {
+    let actions = [
+        "Disappear",
+        "Appear",
+        "macDestroyOnePhase",
+        "DestroyOnePhase",
+    ];
+    macro_target_serials(wld_bytes, records, vfs, &actions)
+}
+
+/// The serials of the static model entities the level's scripts play clips on (`PlayAnim` and its
+/// variants): the candidates for [`crate::entities::animated_hull_serials`] (T09-277), found as
+/// [`macro_hidden_serials`] finds its targets.
+#[must_use]
+pub fn macro_animated_serials(
+    wld_bytes: &[u8],
+    records: &[Record],
+    vfs: Option<&dyn Vfs>,
+) -> BTreeSet<u32> {
+    let actions = [
+        "PlayAnim",
+        "PlayAnimStay",
+        "PlayAnimLoop",
+        "PlayAnimNLoops",
+        "PlayAnimWait",
+    ];
+    macro_target_serials(wld_bytes, records, vfs, &actions)
+}
+
+fn macro_target_serials(
+    wld_bytes: &[u8],
+    records: &[Record],
+    vfs: Option<&dyn Vfs>,
+    actions: &[&str],
 ) -> BTreeSet<u32> {
     let mut hidden = BTreeSet::new();
     let Ok(world) = macro_world(wld_bytes) else {
@@ -214,9 +245,9 @@ pub fn macro_hidden_serials(
             loops: Vec::new(),
         };
         for function in &program.functions {
-            walk(&function.body, &mut scope, &mut hidden, &serials);
+            walk(&function.body, &mut scope, &mut hidden, &serials, actions);
             for handler in &function.handlers {
-                walk(&handler.body, &mut scope, &mut hidden, &serials);
+                walk(&handler.body, &mut scope, &mut hidden, &serials, actions);
             }
         }
     }

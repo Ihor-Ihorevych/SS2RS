@@ -154,7 +154,7 @@ fn one_that_comes_into_him_pushes_him_out_but_never_through_a_wall() {
     let boss = stand(&mut s, 1, at, 5000.0);
     run(&mut s, &PlayInput::default(), 1.0);
     let apart = flat(s.feet() - position(&s, boss));
-    assert!(apart > 0.65, "still in it: {apart}");
+    assert!(apart > 0.6, "still in it: {apart}");
 
     // With his back to the north wall (z = -10) he stays on this side of it, and gets away
     // along it.

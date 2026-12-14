@@ -139,6 +139,7 @@ impl GameData {
         // batches and the static collision. A world that cannot be read for its records keeps everything baked.
         // T09-081: so are the static models a level script makes `Disappear`/`Appear`, which must be
         // drawn and collided only while they are there.
+        // T09-277: so are the doors a script opens by a clip, whose hulls then move with it.
         let wld_bytes = self.vfs.read(&level.wld).unwrap_or_default();
         let carried = Some(wld_bytes.as_slice())
             .filter(|b| !b.is_empty())
@@ -149,6 +150,16 @@ impl GameData {
                     bytes,
                     &records,
                     Some(self.vfs.as_ref()),
+                ));
+                let animated = ss2_game::entities::macro_animated_serials(
+                    bytes,
+                    &records,
+                    Some(self.vfs.as_ref()),
+                );
+                serials.extend(ss2_game::entities::animated_hull_serials(
+                    self.vfs.as_ref(),
+                    &scene,
+                    &animated,
                 ));
                 Some(serials)
             })

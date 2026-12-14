@@ -82,7 +82,7 @@ fn crate_at(x: f32) -> Obstacle {
 #[test]
 fn walking_into_the_side_of_a_crate_pushes_it_and_stops_him_there() {
     let dt = 1.0 / 60.0;
-    let props = [crate_at(1.0)];
+    let props = [crate_at(0.5 + crate::player_hull::PLAYER_HULL_RADIUS)];
     // His side touches the crate's.
     let feet = Vec3::ZERO;
     let pushes = pushes(Vec3::X * 7.5, feet, 2.2, &props);

@@ -200,15 +200,14 @@ impl WalkConfig {
     /// The single-player player's stored constants (T01-410, `docs/re/player-movement-constants.md`; confidence as
     /// that page gives it) with guesses where it has none; **not** measurements of the running game (T01-024).
     pub const PROVISIONAL: Self = Self {
-        // The player's own hull, from its mechanism file (data, high: a capsule 1 m across on the
-        // feet; `ss2_game::player_hull`).
-        radius: 0.5,
-        // **Not** that hull's 2.2 m: this controller keeps its distance from a ceiling, and a
-        // long passage of `7_2_City_Part_II` has 2.19 m of room over its floor in the level's
-        // collision, which a 2.2 m body cannot enter (T09-142).
-        height: 2.1,
-        // Stored standing view height (high); whether the model stretch of 0.9 applies on top is open.
-        eye_height: 1.95,
+        // The player's own hull: the capsule of its mechanism file (data, high: 1 m across and
+        // 2.2 m tall on the feet) times its stretch of 0.9, which the original applies to every
+        // primitive hull of a puppet's mechanism (code, high; `ss2_game::player_hull`).
+        radius: 0.45,
+        height: 1.98,
+        // The stored standing view height 1.95 (data, high) times the same stretch: the original
+        // multiplies the pose's view origin by it (code, high).
+        eye_height: 1.755,
         // Stored step-up height (high for the value; it is shared with most enemies, so its exact use is open).
         step_height: 2.0,
         // Guess: no general walkable-slope limit was found (the stored 60 degrees is only for starting a jump).
@@ -225,10 +224,11 @@ impl WalkConfig {
         air_accel: 47.0,
         // Stored jump speed (high).
         jump_speed: 10.0,
-        // The `Crouch` template of the same file (data, high).
-        crouch_height: 1.5,
-        // Stored crouch view height (high; `pbp_fViewHeightCrouch`, `docs/re/player-movement-constants.md`).
-        crouch_eye_height: 0.7,
+        // The `Crouch` template of the same file (1.5, data, high), stretched.
+        crouch_height: 1.35,
+        // Stored crouch view height 0.7 (high; `pbp_fViewHeightCrouch`,
+        // `docs/re/player-movement-constants.md`), stretched.
+        crouch_eye_height: 0.63,
         // `GetSpeedMultiplier`'s sprint factor (code, medium; `docs/re/player-movement-constants.md`),
         // the same value `ss2_game::player_view::SPRINT_MULTIPLIER` uses for the cosmetic bob.
         sprint_multiplier: 1.5,
@@ -239,11 +239,13 @@ impl WalkConfig {
         footstep_stride: 0.9,
         // `MA_SWIM` is set in the player's moving abilities (data, high: 45 = walk, swim, ...).
         can_swim: true,
-        // The player's hull, `Player.mch`'s `Default` and `Swimming` capsules (data, high).
-        fluid_height: 2.2,
-        // Stored swim and dive view heights (high; `pbp_fViewHeightSwim`/`Dive`).
-        swim_eye_height: 1.5,
-        dive_eye_height: 1.1,
+        // The player's hull, `Player.mch`'s `Default` and `Swimming` capsules (data, high),
+        // stretched.
+        fluid_height: 1.98,
+        // Stored swim and dive view heights 1.5 and 1.1 (high; `pbp_fViewHeightSwim`/`Dive`),
+        // stretched.
+        swim_eye_height: 1.35,
+        dive_eye_height: 0.99,
         // The water environment record (data, high): nominal speed 6, acceleration 50,
         // deceleration 10; the last two drive a joint force in the original and are rates here
         // (module docs "Water").
@@ -651,12 +653,13 @@ impl Walker {
 
         // Move, sliding along what is hit.
         let start = self.position;
+        let wished = self.velocity;
         let delta = self.velocity * h;
         let blocked = self.slide(world, cfg, delta, height);
 
         // A wall met while walking may be a step: try again from higher up.
         if was_grounded && !jumped && blocked.is_some_and(|n| n.y.abs() < cfg.max_slope_cos) {
-            self.try_step_up(world, cfg, start, delta, height);
+            self.try_step_up(world, cfg, start, wished, h, height);
         }
 
         // Find the ground under the feet; stick to it when walking down. Skipped while rising
@@ -840,10 +843,11 @@ impl Walker {
 
         // Move, sliding along what is hit; a wall met may be a bank to climb onto.
         let start = self.position;
+        let wished = self.velocity;
         let delta = self.velocity * h;
         let blocked = self.slide(world, cfg, delta, height);
         if !jumped && wish != Vec2::ZERO && blocked.is_some_and(|n| n.y.abs() < cfg.max_slope_cos) {
-            self.try_step_up(world, cfg, start, delta, height);
+            self.try_step_up(world, cfg, start, wished, h, height);
         }
 
         // On the bottom, or on a bank, unless rising.
@@ -918,19 +922,23 @@ impl Walker {
         last
     }
 
-    /// From `start`, rise by the step height, redo the horizontal part of `delta` and come back
-    /// down; keep the result only if it stands on walkable ground and got further. `height` is
-    /// this substep's effective body height (T09-007).
+    /// From `start`, rise by the step height, redo the horizontal part of the substep's move
+    /// (`wished`, the velocity before it was blocked, over `h` seconds) and come back down; keep
+    /// the result only if it stands on walkable ground and got further, and then keep the speed
+    /// too: a step is not a wall. `height` is this substep's effective body height (T09-007).
     fn try_step_up(
         &mut self,
         world: &dyn SpatialQuery,
         cfg: &WalkConfig,
         start: Vec3,
-        delta: Vec3,
+        wished: Vec3,
+        h: f32,
         height: f32,
     ) {
-        let flat = Vec3::new(delta.x, 0.0, delta.z);
-        let progress = |p: Vec3| (p - start).dot(flat);
+        let flat = Vec3::new(wished.x, 0.0, wished.z) * h;
+        // Metres along the move, so that a slow body's steps count too.
+        let along = flat.normalize_or_zero();
+        let progress = |p: Vec3| (p - start).dot(along);
         let blocked_at_position = self.position;
         let mut trial = self.clone();
         trial.position = start;
@@ -950,7 +958,7 @@ impl Walker {
             _ => return,
         }
         if progress(trial.position) > progress(blocked_at_position) + 1e-4 {
-            trial.velocity.y = 0.0;
+            trial.velocity = Vec3::new(wished.x, 0.0, wished.z);
             *self = trial;
         }
     }
