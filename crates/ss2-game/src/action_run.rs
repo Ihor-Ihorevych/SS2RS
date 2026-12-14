@@ -345,6 +345,27 @@ enum Started {
     Latent(Latent),
 }
 
+/// How the clip of [`ActionRunner::animation`] is played (T09-276).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClipPlay {
+    /// Changes each time the clip starts again (the next shot of a series, the same action once
+    /// more).
+    pub serial: u64,
+    /// Times its own speed; below 0 it plays backwards.
+    pub speed: f32,
+    pub looping: bool,
+}
+
+impl Default for ClipPlay {
+    fn default() -> Self {
+        Self {
+            serial: 0,
+            speed: 1.0,
+            looping: false,
+        }
+    }
+}
+
 /// One puppet's action execution state (module docs). Lives in
 /// [`crate::entities::PuppetRuntime::actions`].
 #[derive(Clone, Debug, PartialEq)]
@@ -354,6 +375,8 @@ pub struct ActionRunner {
     /// The foe manager's switches.
     pub foe: FoePolicy,
     latent: Option<Latent>,
+    /// Behaviours started so far.
+    starts: u32,
     /// A level script's `AttackShoot` waiting for the next tick: the attack and the shots.
     ordered: Option<(String, i32)>,
     rng: ActionRng,
@@ -385,6 +408,7 @@ impl ActionRunner {
             status: PuppetStatus::default(),
             foe: FoePolicy::default(),
             latent: None,
+            starts: 0,
             ordered: None,
             rng: ActionRng::for_key(key ^ 0x7F4A_7C15_B5AD_4ECE),
             clips: None,
@@ -435,6 +459,23 @@ impl ActionRunner {
         self.latent.as_ref().and_then(find)
     }
 
+    /// How that animation is played.
+    #[must_use]
+    pub fn animation_play(&self) -> ClipPlay {
+        fn find(l: &Latent) -> Option<ClipPlay> {
+            match l {
+                Latent::Shoot(s) => Some(s.clip_play()),
+                Latent::List { child, .. } => child.as_deref().and_then(find),
+                _ => None,
+            }
+        }
+        let play = self.latent.as_ref().and_then(find).unwrap_or_default();
+        ClipPlay {
+            serial: (u64::from(self.starts) << 32) | play.serial,
+            ..play
+        }
+    }
+
     /// A level script orders `shots` shots of the shooting process `attack` (empty: the puppet's
     /// first one). The series takes the place of whatever is running at the next tick
     /// (`docs/re/puppet-attacks.md` section 3).
@@ -483,6 +524,7 @@ impl ActionRunner {
             Started::Instant => Some(Executed::Handled),
             Started::Latent(l) => {
                 self.latent = Some(l);
+                self.starts = self.starts.wrapping_add(1);
                 Some(Executed::Handled)
             }
         }
@@ -512,6 +554,7 @@ impl ActionRunner {
         {
             self.interrupt();
             self.latent = Some(Latent::Shoot(Box::new(run)));
+            self.starts = self.starts.wrapping_add(1);
         }
         let mut movement = if std::mem::take(&mut self.halt_now) {
             Movement::Halt
