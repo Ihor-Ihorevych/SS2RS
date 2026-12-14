@@ -1782,7 +1782,7 @@ impl WorldGpu {
             planned.push(match kept {
                 Some(j) => {
                     finite_draw(d).map_err(in_draw)?;
-                    let mesh = self.skinned_mesh_index(d.mesh)?;
+                    let mesh = self.skinned_mesh_index(d.mesh).map_err(in_draw)?;
                     let skin = Self::skin_bytes(&self.skinned_meshes[mesh as usize], &d.palette)
                         .map_err(in_draw)?;
                     Planned::Held(j, skin, d.transform, d.bounds)
