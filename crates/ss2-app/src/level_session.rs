@@ -1765,10 +1765,7 @@ mod tests {
         vfs.insert(OPTIONS_FILE, ini.as_bytes().to_vec()).unwrap();
         assert_eq!(bloom_bias(&vfs), 1.2);
         assert_eq!(ini_number("a = 1;\nb=x;\n", "b"), None);
-        assert_eq!(
-            ini_number("efx_fBloomBias=0;", "efx_fBloomBias"),
-            Some(0.0)
-        );
+        assert_eq!(ini_number("efx_fBloomBias=0;", "efx_fBloomBias"), Some(0.0));
     }
 
     /// The options file lies loose in the install, not in an archive: an opened install serves it.
@@ -1781,7 +1778,11 @@ mod tests {
             .unwrap();
         std::fs::write(dir.path().join("All_PC_01.gro"), gro).unwrap();
         let without = GameData::open(dir.path()).unwrap();
-        assert!(!without.vfs().exists(&ss2_vfs::VfsPath::new(OPTIONS_FILE).unwrap()));
+        assert!(
+            !without
+                .vfs()
+                .exists(&ss2_vfs::VfsPath::new(OPTIONS_FILE).unwrap())
+        );
         let ini = dir.path().join(OPTIONS_FILE);
         std::fs::create_dir_all(ini.parent().unwrap()).unwrap();
         std::fs::write(ini, "efx_fBloomBias = 1.2;\n").unwrap();

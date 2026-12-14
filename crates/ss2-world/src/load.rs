@@ -1034,11 +1034,9 @@ fn scene_of_world(
         .collect();
     let mut crumbs = Vec::with_capacity(world.crumbs.len());
     let settings = crumbs::CrumbSettings::read(vfs);
-    let shown = crumb_models.iter().take(if settings.rendering {
-        usize::MAX
-    } else {
-        0
-    });
+    let shown = crumb_models
+        .iter()
+        .take(if settings.rendering { usize::MAX } else { 0 });
     for (field, models) in world.crumbs.iter().zip(shown) {
         match crumbs::scatter(field, &settings, models, &radius) {
             Ok(f) => crumbs.push(f),

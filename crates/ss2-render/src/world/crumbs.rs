@@ -5,7 +5,7 @@
 //! field's draw distance, and the shader drops each crumb past that distance and thins the last
 //! [`CrumbField::fade_length`] metres out by raising the alpha cutoff (the original passes the same fade start and
 //! end to its crumb shader). As the original does, both lengths are multiplied by the view's
-//! `1 / tan(horizontal fov / 2)` ([`view_scale`]): a narrower view, such as a zoom, draws farther. The light is the
+//! `1 / tan(horizontal fov / 2)`: a narrower view, such as a zoom, draws farther. The light is the
 //! field's own directional light with its ambient term, not the world pass's headlight.
 
 use std::ops::Range;
@@ -74,7 +74,7 @@ pub struct CrumbLighting {
 /// One field of crumbs ([`crate::Renderer::set_crumbs`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CrumbField {
-    /// The draw distance from the eye, metres, in a view 90 degrees wide ([`view_scale`] scales it).
+    /// The draw distance from the eye, metres, in a view 90 degrees wide (the renderer scales it by the view).
     pub max_distance: f32,
     /// How many metres before `max_distance` the crumbs start to thin out (0: they stop at once).
     pub fade_length: f32,

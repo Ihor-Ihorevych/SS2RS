@@ -381,13 +381,18 @@ mod tests {
         }
     }
 
-    fn plain(c: &Crumbs, models: &[Vec<Option<u32>>], radius: &[f32]) -> Result<CrumbField, String> {
+    fn plain(
+        c: &Crumbs,
+        models: &[Vec<Option<u32>>],
+        radius: &[f32],
+    ) -> Result<CrumbField, String> {
         scatter(c, &CrumbSettings::default(), models, radius)
     }
 
     #[test]
     fn the_settings_come_from_the_options_file() {
-        let ini = "crm_fDistanceBias = 3;\r\ncrm_fDensityBias = 1.25;\r\ncrm_bAllowRendering = 1;\r\n";
+        let ini =
+            "crm_fDistanceBias = 3;\r\ncrm_fDensityBias = 1.25;\r\ncrm_bAllowRendering = 1;\r\n";
         assert_eq!(
             CrumbSettings::from_ini(ini),
             CrumbSettings {
