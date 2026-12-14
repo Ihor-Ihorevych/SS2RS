@@ -1,4 +1,5 @@
 use ss2_core::math::{Quat, Vec3};
+use ss2_format_ep::{EntityParams, ParamMember, ParamObject, ParamValue};
 use ss2_physics::query::{PhysMaterialId, QueryWorld};
 use ss2_physics::spatial::TriMesh;
 use ss2_sim::{Record, RecordValue, Transform};
@@ -177,34 +178,86 @@ fn enemy_ball_kick() -> Kick {
     }
 }
 
+/// `RollingBall.ep` as it is: a rolling ball's record with its top speed and acceleration, and
+/// no seat, so it is no ride.
+fn enemy_ball_params() -> EntityParams {
+    let member = |owner: &str, name: &str, value: ParamValue| ParamMember {
+        owner: owner.into(),
+        name: name.into(),
+        value,
+    };
+    let class = "SRollingBallPuppetParams";
+    let no_seats = ParamValue::Object(Box::new(ParamObject {
+        class: "CScriptObjectContainer".into(),
+        members: vec![member(
+            "CScriptObjectContainer",
+            "1",
+            ParamValue::List(Vec::new()),
+        )],
+    }));
+    EntityParams {
+        class_chain: vec![class.into(), "SPuppetParams".into(), "CEntityParams".into()],
+        root: ParamObject {
+            class: class.into(),
+            members: vec![
+                member("SPuppetParams", "4", no_seats),
+                member(class, "rbpp_fMaxLinearVelocity", ParamValue::Float(15.0)),
+                member(class, "rbpp_fLinearAccel", ParamValue::Float(7.0)),
+            ],
+        },
+    }
+}
+
 #[test]
 fn a_ball_nobody_drives_rolling_into_the_player_kicks_him() {
-    use crate::rides::{Mobility, RideCamera, RideKind, RideProfile};
     const EP: &str = "Content/Test/RollingBall.ep";
     let mut world = GameplayWorld::new();
-    world.set_ride_profile(
-        EP,
-        RideProfile {
-            seats: Vec::new(),
-            kind: RideKind::Ground(Mobility {
-                forward: TOP,
-                backward: TOP,
-                side: TOP,
-                accel: 7.0,
-                decel: 7.0,
-                jump: 0.0,
-                turn: 1.0,
-                lean: None,
-            }),
-            camera: RideCamera::named(""),
-            camera_origin: 0.0,
-            gun: None,
-            secondary: None,
-            icon: None,
-            ammo_icon: None,
-            gun_pivot: None,
-        },
-    );
+    world.note_ball_params(EP, &enemy_ball_params());
+    let ball = world
+        .spawn_records(&[
+            record(1, "SRollingBallCharacterEntity", Vec3::Y * 1.44, 325).member(
+                "SPuppetEntity",
+                "en_pppPuppetParams",
+                RecordValue::File(EP.into()),
+            ),
+        ])
+        .entities[0]
+        .1
+        .unwrap();
+    assert!(world.ride_profile(ball).is_none(), "nobody can sit in it");
+    let puppet = world.puppets.get_mut(&ball).unwrap();
+    puppet.hull = BALL;
+    puppet.alignment = Alignment::Evil;
+    puppet.body = Some(PuppetBody {
+        stretch: 1.0,
+        view_origin: Vec3::ZERO,
+        shoot_target: Vec3::ZERO,
+        max_health: None,
+        healing: None,
+        kick: Some(enemy_ball_kick()),
+    });
+    world.sync_player(0, Vec3::new(0.0, 0.0, -1.84), true, 100.0);
+    let physics = QueryWorld::default();
+    let dt = 1.0 / 60.0;
+    world.think_rides(&physics, dt);
+    world.step_vigour(dt);
+    assert!(world.take_script_player_damage().is_empty(), "standing");
+    // Half its top speed towards him.
+    let at = world.puppets[&ball].position;
+    world.place_upright(ball, at - Vec3::Z * (15.0 * 0.5 * dt), None);
+    world.think_rides(&physics, dt);
+    world.step_vigour(dt);
+    assert_eq!(world.take_script_player_damage(), vec![15.0]);
+    assert!(world.take_player_push().z < 0.0, "thrown off, away from it");
+}
+
+/// The AI moves a ball without keeping it out of anyone: it is stopped against the player, goes
+/// on kicking him while it presses on, and never gets into him.
+#[test]
+fn a_ball_stops_against_the_player_and_goes_on_kicking_him() {
+    const EP: &str = "Content/Test/RollingBall.ep";
+    let mut world = GameplayWorld::new();
+    world.note_ball_params(EP, &enemy_ball_params());
     let ball = world
         .spawn_records(&[
             record(1, "SRollingBallCharacterEntity", Vec3::Y * 1.44, 325).member(
@@ -227,18 +280,25 @@ fn a_ball_nobody_drives_rolling_into_the_player_kicks_him() {
         healing: None,
         kick: Some(enemy_ball_kick()),
     });
-    world.sync_player(0, Vec3::new(0.0, 0.0, -1.84), true, 100.0);
+    let feet = Vec3::new(0.0, 0.0, -8.0);
+    let player = world.sync_player(0, feet, true, 100.0);
     let physics = QueryWorld::default();
     let dt = 1.0 / 60.0;
-    world.think_rides(&physics, dt);
-    world.step_vigour(dt);
-    assert!(world.take_script_player_damage().is_empty(), "standing");
-    // Half its top speed towards him.
-    let at = world.puppets[&ball].position;
-    world.place_upright(ball, at - Vec3::Z * (TOP * 0.5 * dt), None);
-    world.think_rides(&physics, dt);
-    world.step_vigour(dt);
-    assert_eq!(world.take_script_player_damage(), vec![15.0]);
+    let mut hits = 0;
+    // Two seconds of being driven at him, as the chasing AI does.
+    for _ in 0..120 {
+        let at = world.puppets[&ball].position;
+        world.place_upright(ball, at - Vec3::Z * (8.5 * dt), None);
+        world.think_rides(&physics, dt);
+        world.step_vigour(dt);
+        hits += world.take_script_player_damage().len();
+    }
+    let hull = world.player_hull(player).unwrap();
+    let solid = crate::entities::solid_glue::solid_of(&world.puppets[&ball]).unwrap();
+    let gap = solid.contact(hull.feet, hull.height).unwrap().gap;
+    assert!(gap.abs() < 1e-3, "against him: {gap}");
+    // It reaches him after about 0.7 s and kicks every half second from then on.
+    assert_eq!(hits, 3);
 }
 
 /// A level of one flat floor at `y`.
@@ -281,4 +341,61 @@ fn a_ball_nobody_sits_in_drops_to_the_floor_and_lies_on_it() {
         "no floor: {}",
         at(&world)
     );
+}
+
+/// The player's ball (`RollingBall_Player.ep` has a seat) is put above its floor too: in
+/// `1_4_approachingcity` it is placed a metre over it.
+#[test]
+fn a_ball_that_can_be_sat_in_lies_on_the_floor_until_the_player_drives_it() {
+    use crate::rides::{RideCamera, RideKind, RideProfile, Seat};
+    const EP: &str = "Content/Test/RollingBall_Player.ep";
+    let mut world = GameplayWorld::new();
+    world.set_ride_profile(
+        EP,
+        RideProfile {
+            seats: vec![Seat {
+                name: "Seat".into(),
+                attachment: "Seat".into(),
+                flags: 0,
+                at: Vec3::ZERO,
+                enter: None,
+                sitting: String::new(),
+                moving: String::new(),
+                entering: Vec::new(),
+                exiting: Vec::new(),
+            }],
+            kind: RideKind::Other,
+            camera: RideCamera::named(""),
+            camera_origin: 0.0,
+            gun: None,
+            secondary: None,
+            icon: None,
+            ammo_icon: None,
+            gun_pivot: None,
+        },
+    );
+    let ball = world
+        .spawn_records(&[
+            record(1, "SRollingBallCharacterEntity", Vec3::Y * 2.44, 500).member(
+                "SPuppetEntity",
+                "en_pppPuppetParams",
+                RecordValue::File(EP.into()),
+            ),
+        ])
+        .entities[0]
+        .1
+        .unwrap();
+    world.puppets.get_mut(&ball).unwrap().hull = BALL;
+    let physics = floor_at(0.0);
+    let at = |world: &GameplayWorld| world.puppet(ball).unwrap().position;
+    for _ in 0..40 {
+        world.think_rides(&physics, 0.05);
+    }
+    assert!((at(&world).y - 1.44).abs() < 1e-4, "lying: {}", at(&world));
+    // With the player in it, its driving places it.
+    let rider = world.sync_player(0, Vec3::ZERO, true, 100.0);
+    assert!(world.board(rider, ball, 0));
+    world.place_upright(ball, Vec3::new(0.0, 6.0, 0.0), None);
+    world.think_rides(&physics, 0.05);
+    assert!((at(&world).y - 6.0).abs() < 1e-4, "driven: {}", at(&world));
 }

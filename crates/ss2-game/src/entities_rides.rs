@@ -13,13 +13,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_format_ep::EntityParams;
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{QueryFilter, SpatialQuery};
 use ss2_sim::EntityId;
 use ss2_sim::model::Transform;
 use ss2_sim::record::{MemberKey, Record, RecordMember, RecordValue};
-use ss2_vfs::Vfs;
+use ss2_vfs::{Vfs, VfsPath};
 
+use super::solid_glue::solid_of;
 use super::{Alignment, GameplayWorld};
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::rides::{self, RideProfile, SEAT_NO_PLAYER, SEAT_WAY_POINT};
@@ -63,6 +65,9 @@ pub(super) struct RideState {
     /// How each rolling ball has turned by rolling, and where it was when last looked at
     /// (T09-238).
     rolls: BTreeMap<EntityId, Roll>,
+    /// The top speed each rolling ball's parameter file declares, by path: a ball nobody can sit
+    /// in has no profile, and runs into the player all the same (T09-284).
+    ball_speeds: BTreeMap<String, f32>,
 }
 
 /// The turn of a rolling ball's shell (T09-238): in the original the ball is a free sphere the
@@ -188,6 +193,13 @@ impl GameplayWorld {
             .chain(templates.iter().map(|(p, _)| p.clone()))
             .collect();
         for path in paths {
+            if let Some(params) = VfsPath::new(&path)
+                .ok()
+                .and_then(|p| vfs.read(&p).ok())
+                .and_then(|bytes| EntityParams::from_bytes(&bytes).ok())
+            {
+                self.note_ball_params(&path, &params);
+            }
             if let Some(profile) = rides::read_ride(vfs, &path) {
                 self.rides.profiles.insert(path, Arc::new(profile));
             }
@@ -196,6 +208,13 @@ impl GameplayWorld {
             if let Some(health) = rides::nominal_health(vfs, &params) {
                 self.rides.rider_health.insert(params, health);
             }
+        }
+    }
+
+    /// Keep what the parameter file at `params_path` declares for a rolling ball, if it is one's.
+    pub(crate) fn note_ball_params(&mut self, params_path: &str, params: &EntityParams) {
+        if let Some(top) = rides::rolling_top_speed(params) {
+            self.rides.ball_speeds.insert(params_path.to_string(), top);
         }
     }
 
@@ -603,7 +622,6 @@ impl GameplayWorld {
     /// `AllRidersSittingInRide`, carry the riders along, and drive the vehicles on patrol.
     pub fn think_rides<S: SpatialQuery>(&mut self, physics: &S, dt: f32) {
         self.mount_waiting();
-        self.rest_balls(physics);
         let lost: Vec<EntityId> = self
             .rides
             .riders
@@ -662,7 +680,7 @@ impl GameplayWorld {
         self.rides.rolls.get(&ride).map(|r| r.turn)
     }
 
-    /// A rolling ball nobody can sit in lies on the level's floor, its middle its radius above
+    /// A rolling ball no player drives lies on the level's floor, its middle its radius above
     /// it, and falls to it from higher up: in the original it is a free sphere of the physics,
     /// and many are placed above their floor.
     ///
@@ -674,7 +692,7 @@ impl GameplayWorld {
             .values()
             .filter(|p| p.present() && p.hull.bottom < -0.5)
             .filter(|p| self.has_class(p.entity, ROLLING_BALL_CLASS))
-            .filter(|p| self.ride_profile(p.entity).is_none())
+            .filter(|p| !self.ridden_by_player(p.entity))
             .map(|p| {
                 let (_, rotation, _) = p.model_transform.to_scale_rotation_translation();
                 (p.entity, p.position, -p.hull.bottom, rotation)
@@ -708,7 +726,8 @@ impl GameplayWorld {
 
     /// Roll every rolling ball's shell by how far it went since the last look, `dt` seconds ago.
     /// A ball nobody drives runs into the player with that speed (its kick,
-    /// `crate::entities::air`'s contact kick; its nominal speed is its top speed).
+    /// `crate::entities::air`'s contact kick; its nominal speed is its top speed). The speed is
+    /// the one it tried to roll at, as a walker's is: pressing against him, it goes on kicking.
     fn roll_balls(&mut self, dt: f32) {
         let ridden = self.player_ridden();
         let balls: Vec<(EntityId, Vec3, f32, Quat)> = self
@@ -728,46 +747,65 @@ impl GameplayWorld {
             })
             .collect();
         for (id, at, radius, placed) in balls {
+            let last = self.rides.rolls.get(&id).map_or(at, |r| r.last);
+            let wanted = at - last;
+            let driven = ridden.contains(&id);
+            let mut to = at;
+            if !driven && wanted.length() <= ROLL_JUMP {
+                to = self.stopped_at_players(id, wanted, at);
+                if to != at {
+                    self.place_upright(id, to, None);
+                }
+            }
             let roll = self.rides.rolls.entry(id).or_insert(Roll {
                 last: at,
                 turn: placed,
                 fall: 0.0,
             });
-            let moved = at - roll.last;
-            roll.turn = rolled(roll.turn, moved, radius);
-            roll.last = at;
-            let top = match self.ride_profile(id).map(|p| p.kind) {
-                Some(rides::RideKind::Ground(mobility)) => mobility.forward,
-                _ => 0.0,
-            };
+            roll.turn = rolled(roll.turn, to - last, radius);
+            roll.last = to;
+            let top = self
+                .puppets
+                .get(&id)
+                .and_then(|p| p.params_path.as_ref())
+                .and_then(|path| self.rides.ball_speeds.get(path))
+                .copied()
+                .unwrap_or(0.0);
             if dt > 0.0
                 && top > 0.0
-                && moved.length() <= ROLL_JUMP
-                && !ridden.contains(&id)
+                && wanted.length() <= ROLL_JUMP
+                && !driven
                 && let Some(puppet) = self.puppets.get_mut(&id)
             {
-                puppet.vigour.note_charge(moved, dt, top);
+                puppet.vigour.note_charge(wanted, dt, top);
             }
         }
     }
 
-    /// A ride whose origin is its middle (the rolling ball) is not stood on its origin as a
-    /// walking character is: once, it is set to rest with its underside on the floor.
-    fn rest_balls<S: SpatialQuery>(&mut self, physics: &S) {
-        let new: Vec<(EntityId, Vec3, f32)> = self
-            .puppets
-            .values()
-            .filter(|p| p.legged && p.hull.bottom < -0.5 && self.ride_profile(p.entity).is_some())
-            .map(|p| (p.entity, p.position, -p.hull.bottom))
-            .collect();
-        for (id, at, lift) in new {
-            if let Some(puppet) = self.puppets.get_mut(&id) {
-                puppet.legged = false;
-            }
-            if let Some(floor) = floor_under(physics, at + Vec3::Y * lift, 20.0) {
-                self.place_upright(id, Vec3::new(at.x, floor + lift, at.z), None);
+    /// Where the ball `id`, moved by `moved` to `at`, ends: it stops against a player, as the
+    /// sphere of the original's physics does, at the distance its kick and his own walk measure
+    /// him from it. The AI that moves it does not keep a ball out of anyone.
+    fn stopped_at_players(&self, id: EntityId, moved: Vec3, at: Vec3) -> Vec3 {
+        let Some(mut solid) = self.puppets.get(&id).and_then(solid_of) else {
+            return at;
+        };
+        let mut step = Vec3::new(moved.x, 0.0, moved.z);
+        // As it was before the move.
+        solid.shift(-step);
+        for (&player, record) in &self.players {
+            let Some(hull) = self.player_hull(player).filter(|_| record.alive) else {
+                continue;
+            };
+            let Some(touch) = solid.contact(hull.feet, hull.height) else {
+                continue;
+            };
+            // `out` points from the ball to him.
+            let over = step.dot(touch.out) - touch.gap.max(0.0);
+            if !touch.above && over > 0.0 {
+                step -= touch.out * over;
             }
         }
+        Vec3::new(at.x - moved.x + step.x, at.y, at.z - moved.z + step.z)
     }
 
     fn mount_waiting(&mut self) {

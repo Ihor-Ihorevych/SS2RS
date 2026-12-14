@@ -507,6 +507,13 @@ fn flags_of(of: &ParamObject, name: &str) -> u32 {
     }
 }
 
+/// The top speed a rolling ball's parameter file declares (`rbpp_fMaxLinearVelocity`), metres a
+/// second, whether or not it has a seat; `None` for a file of anything else.
+#[must_use]
+pub fn rolling_top_speed(params: &EntityParams) -> Option<f32> {
+    number(&params.root, "rbpp_fMaxLinearVelocity").filter(|top| *top > 0.0)
+}
+
 fn mobility(params: &EntityParams) -> Option<Mobility> {
     let root = &params.root;
     if let Some(forward) = number(root, "hpp_fMaxVelForward") {
