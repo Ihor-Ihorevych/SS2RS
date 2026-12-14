@@ -238,7 +238,7 @@ mod spawners;
 
 #[path = "entities_patrol.rs"]
 mod patrol_glue;
-pub use anim_hulls::animated_hull_serials;
+pub use anim_hulls::{animated_hull_serials, posed_hull_candidates};
 pub use appear::{macro_animated_serials, macro_hidden_serials};
 pub use barriers::{BarrierCollision, BarrierSet, Body as BarrierBody, Mover as BarrierMover};
 pub use level_flow::{
@@ -3265,6 +3265,7 @@ impl GameplayWorld {
         self.collect_level_flow(records, &report);
         self.collect_scenery(records, &report);
         self.collect_macro_anims(records, &report);
+        self.collect_posed_hulls(records, &report);
         self.collect_barriers(records, &report);
         // T07-059: which static placements a mover carries, with their rest placement.
         self.collect_mover_children(records, &report);
