@@ -8,6 +8,7 @@
 - [Playing a level](PLAYING.md)
 - [Sky and lightmaps design](superpowers/specs/2026-11-27-sky-and-lightmaps-design.md)
 - [Lightmaps design](superpowers/specs/2026-11-27-lightmaps-design.md)
+- [Multithreading design](superpowers/specs/2026-12-14-multithreading-design.md)
 
 # User guide
 
