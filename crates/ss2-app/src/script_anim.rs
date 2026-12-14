@@ -231,9 +231,10 @@ impl ScriptQueue {
     pub(crate) fn palette(
         &mut self,
         model: &SkinnedModelData,
-        base: &AnimationPlayer,
+        base: impl Into<Layers>,
         now: f32,
     ) -> Option<Vec<Mat4>> {
+        let base = base.into();
         let newest = self.states.len().checked_sub(1)?;
         // States under the newest fully faded-in one can never show again.
         let oldest = (0..=newest)
@@ -305,14 +306,49 @@ pub(crate) fn base_pose(
     }
 }
 
+/// What a character plays of its own: a clip, and over its arms and chest the upper-body
+/// override of its moving-animation scheme, if it plays one.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Layers {
+    pub player: AnimationPlayer,
+    pub body: Option<AnimationPlayer>,
+}
+
+impl From<&AnimationPlayer> for Layers {
+    fn from(player: &AnimationPlayer) -> Self {
+        Self {
+            player: *player,
+            body: None,
+        }
+    }
+}
+
+impl Layers {
+    /// The parent-relative pose they give `model` at `time`.
+    pub(crate) fn pose(&self, model: &SkinnedModelData, time: f32) -> Vec<BoneTransform> {
+        let mut pose = base_pose(model, &self.player, time);
+        if let Some(body) = &self.body {
+            lay_over(
+                &mut pose,
+                model,
+                body.animation as usize,
+                time - body.start,
+                body.mode == PlayMode::Loop,
+                1.0,
+            );
+        }
+        pose
+    }
+}
+
 /// A state's pose: the base with its clips laid over it.
 fn state_pose(
     model: &SkinnedModelData,
-    base: &AnimationPlayer,
+    base: Layers,
     state: &State,
     now: f32,
 ) -> Vec<BoneTransform> {
-    let mut pose = base_pose(model, base, now);
+    let mut pose = base.pose(model, now);
     for clip in &state.clips {
         let elapsed = clip.elapsed(now);
         let weight = clip_weight(clip.end, elapsed, clip.last_key, state.fade);
@@ -397,7 +433,7 @@ impl ScriptAnims {
         world: &GameplayWorld,
         id: EntityId,
         model: &SkinnedModelData,
-        base: &AnimationPlayer,
+        base: impl Into<Layers>,
         fade: f32,
         now: f32,
     ) -> Option<Vec<Mat4>> {

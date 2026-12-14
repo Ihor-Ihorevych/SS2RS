@@ -6067,7 +6067,13 @@ fn moving_selector(puppet: &PuppetRuntime, direction: i32, speed: i32) -> moving
         readiness: i32::from(puppet.blackboard.foe.is_some()),
         shield: status.shield as i32,
         emotion: status.emotion as i32,
-        tools: Vec::new(),
+        // The tools attached to it, in the order taken (the chooser looks at four).
+        tools: puppet
+            .tools
+            .tools
+            .iter()
+            .map(|t| t.spec.id.clone())
+            .collect(),
     }
 }
 
