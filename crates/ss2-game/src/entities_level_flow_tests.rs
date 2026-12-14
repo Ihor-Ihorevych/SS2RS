@@ -8,7 +8,7 @@ use ss2_core::math::Vec3;
 use ss2_sim::wld_macro::{
     BoolExpr, MacroBlock, MacroFunction, MacroProgram, MacroStatement, ObjExpr,
 };
-use ss2_sim::{EntityId, Record, RecordValue, Transform};
+use ss2_sim::{EntityId, Record, RecordMember, RecordValue, Transform};
 
 use super::*;
 use crate::entities::player_entity_id;
@@ -260,6 +260,38 @@ fn a_secret_counts_once() {
     assert_eq!(world.secrets_found(), 1);
     act(&mut world, ids[1], "MarkFulfilled", &[]);
     assert_eq!(world.secrets_found(), 2);
+}
+
+#[test]
+fn a_found_secret_tells_its_finder_once() {
+    let text = RecordValue::Struct(vec![
+        RecordMember::new("CTransString", "1", RecordValue::Text("KEY".into())),
+        RecordMember::new("CTransString", "2", RecordValue::Text("A secret!".into())),
+    ]);
+    let secret = plain(1, "CSecretEntity")
+        .member("CSecretEntity", "en_strMessage", text)
+        .member("CSecretEntity", "en_fMessageStay", RecordValue::Float(3.0))
+        .member("CSecretEntity", "en_bPlayHappyMusic", RecordValue::Int(1))
+        .member(
+            "CSecretEntity",
+            "en_pbsSpeechSound",
+            RecordValue::File("Sounds/netricsa.ogg".into()),
+        )
+        .member(
+            "CSecretEntity",
+            "en_pbsHappyMusic",
+            RecordValue::File("Sounds/found.wav".into()),
+        );
+    let (mut world, ids) = spawn(&[secret]);
+    act(&mut world, ids[0], "MarkFulfilled", &[]);
+    act(&mut world, ids[0], "MarkFulfilled", &[]);
+    let said = world.take_script_messages();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].speaker, Speaker::Netricsa);
+    assert_eq!(said[0].text, "A secret!");
+    assert_eq!(said[0].stay, 3.0);
+    assert_eq!(said[0].sound.as_deref(), Some("Sounds/netricsa.ogg"));
+    assert_eq!(said[0].jingle.as_deref(), Some("Sounds/found.wav"));
 }
 
 #[test]

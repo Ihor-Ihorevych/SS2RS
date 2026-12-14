@@ -1000,6 +1000,13 @@ impl AppAudio {
         }
     }
 
+    /// A sound played once beside a line (a found secret's jingle).
+    pub(crate) fn jingle(&mut self, sounds: &mut LevelAudio, sound: &str) {
+        if let Some(audio) = &mut self.audio {
+            sounds.speech.jingle(audio, sound);
+        }
+    }
+
     /// Once a frame while playing, with what the particles are drawn from: the fight's events and
     /// the projectiles in flight.
     pub(crate) fn fight(

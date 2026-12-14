@@ -18,6 +18,8 @@ const PATIENCE: f32 = 5.0;
 const CUT: Duration = Duration::from_millis(30);
 /// Netricsa, the player and a puppet.
 const SPEAKERS: usize = 3;
+/// The line a jingle takes, after the speakers'.
+const JINGLE: usize = SPEAKERS;
 
 /// One speaker's line.
 #[derive(Clone, Copy, Default)]
@@ -30,7 +32,7 @@ struct Line {
 /// The script speech of the level being played.
 #[derive(Default)]
 pub(crate) struct SpeechAudio {
-    lines: [Line; SPEAKERS],
+    lines: [Line; SPEAKERS + 1],
 }
 
 fn slot(speaker: Speaker) -> usize {
@@ -49,18 +51,26 @@ impl SpeechAudio {
             audio.stop(old, CUT);
         }
         line.waiting = Some((audio.resources().sound(path), 0.0));
-        start(audio, line);
+        start(audio, line, Bus::Voice);
+    }
+
+    /// The sound file `path` played once beside what is said (a found secret's jingle).
+    pub(crate) fn jingle(&mut self, audio: &mut dyn Audio, path: &str) {
+        let line = &mut self.lines[JINGLE];
+        line.waiting = Some((audio.resources().sound(path), 0.0));
+        start(audio, line, Bus::Sfx);
     }
 
     /// Time passes: start the lines whose files have arrived.
     pub(crate) fn frame(&mut self, audio: &mut dyn Audio, dt: f32) {
-        for line in &mut self.lines {
+        for (slot, line) in self.lines.iter_mut().enumerate() {
+            let bus = if slot == JINGLE { Bus::Sfx } else { Bus::Voice };
             if let Some((_, waited)) = &mut line.waiting {
                 *waited += dt;
                 if *waited > PATIENCE {
                     line.waiting = None;
                 } else {
-                    start(audio, line);
+                    start(audio, line, bus);
                 }
             }
         }
@@ -77,12 +87,12 @@ impl SpeechAudio {
     }
 }
 
-fn start(audio: &mut dyn Audio, line: &mut Line) {
+fn start(audio: &mut dyn Audio, line: &mut Line, bus: Bus) {
     let Some((sound, _)) = line.waiting else {
         return;
     };
     let params = PlayParams {
-        bus: Bus::Voice,
+        bus,
         priority: Priority::CRITICAL,
         ..PlayParams::sfx()
     };

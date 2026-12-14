@@ -1404,6 +1404,10 @@ impl App {
                     if let Some(sound) = &line.sound {
                         self.sound.say(&mut playing.sounds, line.speaker, sound);
                     }
+                    // T09-286: a found secret's jingle.
+                    if let Some(jingle) = &line.jingle {
+                        self.sound.jingle(&mut playing.sounds, jingle);
+                    }
                 }
                 // T10-003: the hits the player took, as the edge of the screen they came from.
                 drop_what_was_restored(playing);

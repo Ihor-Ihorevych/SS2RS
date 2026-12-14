@@ -245,6 +245,52 @@ pub struct ScriptMessage {
     pub text: String,
     /// Seconds it stays (`0` when the script gave none).
     pub stay: f32,
+    /// A sound played once beside the line, not by its speaker (a found secret's jingle).
+    pub jingle: Option<String>,
+}
+
+/// What a `CSecretEntity` tells the player who found it (T09-286).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct SecretNotice {
+    text: String,
+    stay: f32,
+    speech: Option<String>,
+    jingle: Option<String>,
+}
+
+/// The notice the record of a secret carries: its translated message and stay, the line Netricsa
+/// speaks and, where the record says so, the happy jingle.
+fn secret_notice(record: &Record) -> SecretNotice {
+    let member = |name: &str| record.find(&MemberKey::named("CSecretEntity", name));
+    let file = |name: &str| match member(name) {
+        Some(RecordValue::File(path) | RecordValue::Text(path)) if !path.is_empty() => {
+            Some(path.clone())
+        }
+        _ => None,
+    };
+    let text = match member("en_strMessage") {
+        Some(RecordValue::Text(text)) => text.clone(),
+        // A translated string: the lookup key, then the text.
+        Some(RecordValue::Struct(parts)) => parts
+            .iter()
+            .find_map(|p| match &p.value {
+                RecordValue::Text(text) if p.name == "2" => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    let stay = match member("en_fMessageStay") {
+        Some(RecordValue::Float(v)) => *v as f32,
+        _ => 0.0,
+    };
+    let happy = !matches!(member("en_bPlayHappyMusic"), Some(RecordValue::Int(0)));
+    SecretNotice {
+        text,
+        stay,
+        speech: file("en_pbsSpeechSound"),
+        jingle: happy.then(|| file("en_pbsHappyMusic")).flatten(),
+    }
 }
 
 /// The mission objectives' and navigation beacons' states as a chapter began: the two lists of
@@ -272,6 +318,8 @@ pub(super) struct LevelFlow {
     beacons: BTreeMap<EntityId, bool>,
     secrets: BTreeMap<EntityId, bool>,
     secrets_found: u32,
+    /// What each secret tells its finder.
+    secret_notices: BTreeMap<EntityId, SecretNotice>,
     /// `en_bAutoStart` of each effect; an effect with it set refuses `Start`/`Stop`.
     effect_auto: BTreeMap<EntityId, bool>,
     effects: BTreeMap<EntityId, EffectState>,
@@ -342,6 +390,7 @@ impl GameplayWorld {
                 }
                 Kind::Secret => {
                     flow.secrets.insert(id, false);
+                    flow.secret_notices.insert(id, secret_notice(record));
                 }
                 Kind::Effect => {
                     let auto = matches!(
@@ -551,7 +600,7 @@ impl GameplayWorld {
         match kind {
             Kind::Objective => self.flow_objective_action(targets, name),
             Kind::Beacon => self.flow_beacon_action(targets, name),
-            Kind::Secret => self.flow_secret_action(targets, name),
+            Kind::Secret => self.flow_secret_action(targets, name, args),
             // `CPortalEntity::Activate`/`Deactivate` test `samIsSinglePlayer` first and do
             // nothing when it is true (`door-mover-rules.md` section 10); this engine is single
             // player until co-op lands.
@@ -666,12 +715,21 @@ impl GameplayWorld {
     }
 
     /// `MarkFulfilled(finder)` of `CSecretEntity` (section 2.1): a second call does nothing; else
-    /// the found counter goes up. The announcement to the finder (message text, jingle) is the
-    /// presentation layer's and is not modelled.
-    fn flow_secret_action(&mut self, targets: &[EntityId], name: &str) -> Option<ActionOutcome> {
+    /// the found counter goes up and the finder is told: the jingle, and Netricsa saying the
+    /// secret's message as for `SayNetricsa` (T09-286). Without a finder it is the local player.
+    fn flow_secret_action(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+        args: &[MacroValue],
+    ) -> Option<ActionOutcome> {
         if name != "MarkFulfilled" {
             return None;
         }
+        let finder = match args.first() {
+            Some(&MacroValue::Entity(e)) if self.players.contains_key(&e) => e,
+            _ => super::player_entity_id(0),
+        };
         for &t in targets {
             let Some(found) = self.flow.secrets.get_mut(&t) else {
                 continue;
@@ -681,6 +739,23 @@ impl GameplayWorld {
             }
             *found = true;
             self.flow.secrets_found += 1;
+            let notice = self
+                .flow
+                .secret_notices
+                .get(&t)
+                .cloned()
+                .unwrap_or_default();
+            if self.flow.messages.len() >= MAX_PENDING_MESSAGES {
+                self.flow.messages.remove(0);
+            }
+            self.flow.messages.push(ScriptMessage {
+                player: finder,
+                speaker: Speaker::Netricsa,
+                sound: notice.speech,
+                text: notice.text,
+                stay: notice.stay,
+                jingle: notice.jingle,
+            });
         }
         Some(ActionOutcome::Done)
     }
@@ -839,6 +914,7 @@ impl GameplayWorld {
                     sound,
                     text,
                     stay,
+                    jingle: None,
                 });
             } else if name == "ShowNetricsaIcon" {
                 self.flow.icon_shown.insert(t);
