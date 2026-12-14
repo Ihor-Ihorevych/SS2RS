@@ -106,6 +106,26 @@ pub(super) struct RideDrive {
     seated_for: f32,
 }
 
+/// The walker a driven ground ride of `radius` moves as, from the player's `walk`. Only a
+/// `legged` mount jumps by itself (T09-290): the auto-jump is the legged puppets' rule, and the
+/// rolling ball of `1_4` threw itself off small faces with its 20 m/s jump.
+fn ground_config(walk: &WalkConfig, mobility: Mobility, radius: f32, legged: bool) -> WalkConfig {
+    WalkConfig {
+        radius,
+        height: (2.0 * radius).max(2.2),
+        speed: mobility.forward,
+        accel: mobility.accel,
+        friction: mobility.decel,
+        air_accel: mobility.accel,
+        jump_speed: mobility.jump,
+        // A big mount's round bottom rides over more.
+        step_height: radius.max(walk.step_height),
+        step_down: radius.max(walk.step_down),
+        auto_jump: legged && walk.auto_jump,
+        ..*walk
+    }
+}
+
 /// A seat's entering or exiting sequence being played (module docs).
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Sequence {
@@ -662,21 +682,10 @@ impl PlaySession {
         input: &PlayInput,
         dt: f32,
     ) {
-        let hull = self.gameplay.puppet(drive.ride).map(|p| p.hull);
-        let radius = hull.map_or(1.0, |h| h.radius).clamp(0.5, 2.0);
-        let config = WalkConfig {
-            radius,
-            height: (2.0 * radius).max(2.2),
-            speed: mobility.forward,
-            accel: mobility.accel,
-            friction: mobility.decel,
-            air_accel: mobility.accel,
-            jump_speed: mobility.jump,
-            // A big mount's round bottom rides over more.
-            step_height: radius.max(self.walk.step_height),
-            step_down: radius.max(self.walk.step_down),
-            ..self.walk
-        };
+        let puppet = self.gameplay.puppet(drive.ride);
+        let radius = puppet.map_or(1.0, |p| p.hull.radius).clamp(0.5, 2.0);
+        let legged = puppet.is_some_and(|p| p.legged);
+        let config = ground_config(&self.walk, mobility, radius, legged);
         let top = mobility.forward.max(1e-3);
         let along = input.movement.z;
         // A walker that turns to its way goes where the key points at its full speed.
