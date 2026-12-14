@@ -61,7 +61,7 @@ impl World {
     fn tick(&mut self, run: &mut TacticRun) -> (MoverOut, Vec<&'static str>) {
         let mut events = Vec::new();
         let line: &dyn Fn(Vec3, Vec3) -> bool = &clear;
-        if run.take_arrival(self.position) {
+        if run.take_arrival(self.position, false) {
             let env = self.env(line);
             let mut puppet = self.puppet;
             let mut rng = self.rng;
@@ -170,6 +170,30 @@ fn a_patrol_walks_the_markers_in_order_sends_its_events_and_ends_at_the_last() {
         "an event at every marker, the last one's is the last-marker event"
     );
     assert_eq!(world.puppet.last_reached, Some(e(3)));
+}
+
+/// T09-268: the original's movement step measures a walker's way to its goal without the height,
+/// a flier's with it.
+#[test]
+fn a_flier_is_at_its_goal_only_at_the_goal_s_height() {
+    let mut world = World::new(chain(&[1, 2, 3]), Some(e(1)));
+    let mut run = run_of(
+        ordered(
+            OnLastMarker::StayForever,
+            InitialDirection::Forward,
+            (0.0, 0.0),
+            -1.0,
+        ),
+        &world,
+    );
+    world.tick(&mut run);
+    let Order::Goto { point, .. } = run.order() else {
+        panic!("no goal: {:?}", run.order());
+    };
+    let below = point - Vec3::Y * 100.0;
+    assert!(!run.clone().take_arrival(below, true));
+    assert!(run.clone().take_arrival(below, false));
+    assert!(run.take_arrival(point, true));
 }
 
 #[test]
