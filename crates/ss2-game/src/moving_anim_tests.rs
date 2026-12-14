@@ -277,3 +277,51 @@ fn an_exact_or_forbidding_all_record_takes_no_override() {
     run.no_body = true;
     assert_eq!(choose_body(&chain, &holding(&["Gun"], 0), &run), None);
 }
+
+/// A walk that asks for the tools held beats the plain one and forbids the override; the idle,
+/// which names no tool, plays with the override of the tools over it.
+#[test]
+fn a_held_tool_picks_its_walk_and_lays_its_override_over_the_idle() {
+    let mut chain = biped();
+    let mut armed = record("Walk_Club", 1.41, ANY, speed::SLOW);
+    armed.tools = vec!["Club".into()];
+    armed.no_body = true;
+    chain[0].animations.push(armed);
+    chain[0].bodies = vec![arms("Body_Club", &["Club"], ANY, ANY)];
+    let clips = ModelClips::with_clips(
+        ["Idle", "Walk", "Walk_Club", "Body_Club"].map(|n| (n.to_string(), 1.0)),
+    )
+    .with_moving_schemes(chain);
+    let playing = |state: &Locomotion| state.playing().map(|p| p.clip.clone());
+    let body = |state: &Locomotion| state.body().map(|(clip, at)| (clip.to_string(), at));
+
+    // Empty hands: the plain walk, nothing over it.
+    let mut state = Locomotion::default();
+    let empty = holding(&[], 0);
+    let mut walking = empty.clone();
+    walking.direction = direction::FORWARD;
+    state.update(&clips, walking, step(1.0, 0.1), 0);
+    assert_eq!(playing(&state).as_deref(), Some("Walk"));
+    assert_eq!(body(&state), None);
+
+    // With the club: its own walk.
+    let mut armed = holding(&["Club"], 0);
+    armed.direction = direction::FORWARD;
+    state.update(&clips, armed, step(1.0, 0.1), 0);
+    assert_eq!(playing(&state).as_deref(), Some("Walk_Club"));
+    assert_eq!(body(&state), None);
+
+    // Standing: the idle with the club's override, running at its own speed.
+    let standing = holding(&["Club"], 0);
+    state.update(&clips, standing.clone(), step(0.0, 0.1), 0);
+    assert_eq!(playing(&state).as_deref(), Some("Idle"));
+    assert_eq!(body(&state), Some(("Body_Club".into(), 0.0)));
+    state.update(&clips, standing, step(0.0, 0.25), 0);
+    assert_eq!(body(&state), Some(("Body_Club".into(), 0.25)));
+
+    // The club gone: the override goes and the idle starts over.
+    let changes = state.changes();
+    state.update(&clips, empty, step(0.0, 0.1), 0);
+    assert_eq!(body(&state), None);
+    assert_eq!(state.changes(), changes + 1);
+}

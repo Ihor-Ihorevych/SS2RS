@@ -11,11 +11,9 @@
 //!
 //! The **upper-body override** ([`choose_body`], the scheme's second list) is laid over the arms
 //! and the chest of whatever the legs play when the "all" record allows it and does not already
-//! fit the held tools and the character's state exactly (the player's body in the third person,
-//! T09-223, draws it).
-//!
-//! **Not done:** the puppets' own draw leaves the override out, and their callers name no tool to
-//! the chooser (only two walks of the neanderthal ask for one).
+//! fit the held tools and the character's state exactly ([`Locomotion::body`]). The puppets and
+//! the player's body in the third person draw it; their callers name the tools held to the
+//! chooser (the neanderthal has walks of its own for its club and shield).
 
 use ss2_core::math::Vec3;
 use ss2_format_mat::{
@@ -337,6 +335,8 @@ pub struct Playing {
     /// Clip seconds per second.
     pub rate: f32,
     phase: f32,
+    /// The identifier of the upper-body override chosen with it.
+    body: Option<String>,
 }
 
 impl Playing {
@@ -349,6 +349,14 @@ impl Playing {
             self.phase
         }
     }
+}
+
+/// The upper-body override playing over the legs, looped at its own speed.
+#[derive(Clone, Debug, PartialEq)]
+struct Overlay {
+    clip: String,
+    seconds: f32,
+    phase: f32,
 }
 
 /// One step's movement.
@@ -371,6 +379,7 @@ pub struct Locomotion {
     /// The speed the class and the rate were last set at.
     speed: f32,
     playing: Option<Playing>,
+    body: Option<Overlay>,
     changes: u32,
 }
 
@@ -379,6 +388,12 @@ impl Locomotion {
     #[must_use]
     pub fn playing(&self) -> Option<&Playing> {
         self.playing.as_ref()
+    }
+
+    /// The upper-body override clip over [`Self::playing`] and how far into it, seconds.
+    #[must_use]
+    pub fn body(&self) -> Option<(&str, f32)> {
+        self.body.as_ref().map(|b| (b.clip.as_str(), b.phase))
     }
 
     /// The speed class of the last step ([`speed`]).
@@ -406,19 +421,22 @@ impl Locomotion {
             class = old;
         }
         wanted.speed = class;
-        let Some(record) = choose(clips.moving_schemes(), &wanted) else {
+        let chain = clips.moving_schemes();
+        let Some(record) = choose(chain, &wanted) else {
             self.playing = None;
+            self.body = None;
             return;
         };
+        let body = choose_body(chain, &wanted, record).map(|b| b.animation.as_str());
         let rate = if record.nominal > 0.0 && step.speed > 0.0 && step.stretch > 0.0 {
             step.speed / record.nominal / step.stretch
         } else {
             1.0
         };
-        let same = self
-            .playing
-            .as_ref()
-            .is_some_and(|p| p.id == record.animation && p.reverse == record.reverse);
+        // Another of either layer starts both again (`PlayMoveAnim`).
+        let same = self.playing.as_ref().is_some_and(|p| {
+            p.id == record.animation && p.reverse == record.reverse && p.body.as_deref() == body
+        });
         if same {
             if let Some(p) = &mut self.playing {
                 if p.nominal != record.nominal || moved >= SPEED_HYSTERESIS {
@@ -427,6 +445,9 @@ impl Locomotion {
                     self.speed = step.speed;
                 }
                 p.phase = (p.phase + step.dt * p.rate).rem_euclid(p.seconds);
+            }
+            if let Some(b) = &mut self.body {
+                b.phase = (b.phase + step.dt).rem_euclid(b.seconds);
             }
         } else {
             let roll = seed.wrapping_add(u64::from(self.changes));
@@ -438,6 +459,15 @@ impl Locomotion {
             };
             self.changes = self.changes.wrapping_add(1);
             self.speed = step.speed;
+            self.body = body.and_then(|id| {
+                let clip = clips.resolve_plain(id);
+                let seconds = clip.seconds.filter(|s| *s > 0.0)?;
+                Some(Overlay {
+                    clip: clip.clip,
+                    seconds,
+                    phase: 0.0,
+                })
+            });
             self.playing = alternative.and_then(|a| {
                 let seconds = a.seconds.filter(|s| *s > 0.0)?;
                 Some(Playing {
@@ -448,6 +478,7 @@ impl Locomotion {
                     nominal: record.nominal,
                     rate,
                     phase: 0.0,
+                    body: body.map(str::to_string),
                 })
             });
         }
