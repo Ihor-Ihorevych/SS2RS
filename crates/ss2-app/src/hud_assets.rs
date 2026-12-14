@@ -25,6 +25,7 @@ const WEAPONS: &str = "content/serioussam2/textures/interface/weaponicons";
 const NUMBER_FONT: &str = "content/serioussam2/fonts/seriouszurich_hd.fnt";
 const MESSAGE_FONT: &str = "content/serioussam2/fonts/seriousverdana_hd.fnt";
 const AUTO_AIM_TARGET: &str = "content/serioussam2/textures/interface/crosshairs/autoaimtarget.tex";
+const WAY_POINT: &str = "content/serioussam2/textures/menu/sniper.tex";
 const CROSSHAIRS: &str = "content/serioussam2/databases/playercrosshairs.rsc";
 
 /// The texture file of an ammunition icon (`AmmoIndex` caption, blanks as underscores).
@@ -208,6 +209,7 @@ impl HudAssets {
             (HudImage::Oxygen, hud("oxygen")),
             (HudImage::Lives, hud("sam_life")),
             (HudImage::Grenade, hud("grenade")),
+            (HudImage::NetricsaIcon, hud("netricsa")),
             (HudImage::BarFillTile, hud("barfilltile")),
             (HudImage::BarFillCorner, hud("barfillcorner")),
             (HudImage::BarTile, hud("bartile")),
@@ -234,6 +236,7 @@ impl HudAssets {
             assets.add_texture(renderer, vfs, role, &path);
         }
         assets.add_texture(renderer, vfs, HudImage::AutoAimTarget, AUTO_AIM_TARGET);
+        assets.add_texture(renderer, vfs, HudImage::WayPoint, WAY_POINT);
         for icon in AmmoIcon::ALL {
             let path = format!("{AMMO}/{}.tex", ammo_file(icon));
             assets.add_texture(renderer, vfs, HudImage::Ammo(icon), &path);

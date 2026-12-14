@@ -12,6 +12,7 @@ use ss2_sim::{EntityId, Record, RecordMember, RecordValue, Transform};
 
 use super::*;
 use crate::entities::player_entity_id;
+use crate::way_markers::WayMarkerKind;
 
 fn plain(id: u32, class: &str) -> Record {
     Record {
@@ -249,6 +250,31 @@ fn beacons_add_and_set_current() {
     assert_eq!(world.active_beacons().count(), 2);
     act(&mut world, ids[2], "SetCurrentBeacon", &[]);
     assert_eq!(world.active_beacons().collect::<Vec<_>>(), vec![ids[2]]);
+}
+
+/// T09-092: the current beacon and only it is marked, and an objective only when the level shows it on the scanner
+/// and while it is open.
+#[test]
+fn way_markers_are_the_current_beacon_and_open_scanner_objectives() {
+    let mut shown = plain(2, "SMissionObjectiveEntity");
+    shown.members.push(RecordMember {
+        owner: "SMissionObjectiveEntity".to_string(),
+        name: "en_bVisibleOnScanner".to_string(),
+        value: RecordValue::Int(1),
+    });
+    let (mut world, ids) = spawn(&[
+        plain(1, "SNavigationalBeaconEntity"),
+        shown,
+        plain(3, "SMissionObjectiveEntity"),
+    ]);
+    assert!(world.way_markers().is_empty());
+    act(&mut world, ids[0], "SetCurrentBeacon", &[]);
+    act(&mut world, ids[1], "Activate", &[]);
+    act(&mut world, ids[2], "Activate", &[]);
+    let kinds: Vec<_> = world.way_markers().iter().map(|m| m.kind).collect();
+    assert_eq!(kinds, vec![WayMarkerKind::Beacon, WayMarkerKind::Objective]);
+    act(&mut world, ids[1], "MarkDone", &[]);
+    assert_eq!(world.way_markers().len(), 1);
 }
 
 #[test]
