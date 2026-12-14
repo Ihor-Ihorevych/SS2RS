@@ -2863,7 +2863,7 @@ impl GameplayWorld {
             position,
             model_transform,
             model_path,
-            body: crate::free_body::FreeBody::new(position, no_gravity),
+            body: crate::free_body::FreeBody::new(position, no_gravity).settling(),
             no_gravity,
             hull,
             effect,
