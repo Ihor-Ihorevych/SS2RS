@@ -1,5 +1,6 @@
 use ss2_core::math::{Quat, Vec3};
-use ss2_physics::query::QueryWorld;
+use ss2_physics::query::{PhysMaterialId, QueryWorld};
+use ss2_physics::spatial::TriMesh;
 use ss2_sim::{Record, RecordValue, Transform};
 
 use super::*;
@@ -238,4 +239,46 @@ fn a_ball_nobody_drives_rolling_into_the_player_kicks_him() {
     world.think_rides(&physics, dt);
     world.step_vigour(dt);
     assert_eq!(world.take_script_player_damage(), vec![15.0]);
+}
+
+/// A level of one flat floor at `y`.
+fn floor_at(y: f32) -> QueryWorld {
+    let vertices = [
+        Vec3::new(-50.0, y, -50.0),
+        Vec3::new(-50.0, y, 50.0),
+        Vec3::new(50.0, y, 50.0),
+        Vec3::new(50.0, y, -50.0),
+    ];
+    let mesh = TriMesh::new(&vertices, &[0, 1, 2, 0, 2, 3]).unwrap();
+    let mut world = QueryWorld::new();
+    world.set_static(mesh, vec![PhysMaterialId(0); 2]).unwrap();
+    world
+}
+
+#[test]
+fn a_ball_nobody_sits_in_drops_to_the_floor_and_lies_on_it() {
+    let (mut world, ball, _) = ball_and_foe(100);
+    let physics = floor_at(0.0);
+    let at = |world: &GameplayWorld| world.puppet(ball).unwrap().position;
+    world.place_upright(ball, Vec3::new(0.0, 6.0, 0.0), None);
+    world.think_rides(&physics, 0.05);
+    assert!(
+        at(&world).y < 6.0 && at(&world).y > 1.44,
+        "falling: {}",
+        at(&world)
+    );
+    for _ in 0..40 {
+        world.think_rides(&physics, 0.05);
+    }
+    assert!((at(&world).y - 1.44).abs() < 1e-4, "lying: {}", at(&world));
+    // Rolled up a rise: it is lifted onto it.
+    world.think_rides(&floor_at(0.5), 0.05);
+    assert!((at(&world).y - 1.94).abs() < 1e-4, "lifted: {}", at(&world));
+    // With no floor under it, it stays.
+    world.think_rides(&QueryWorld::new(), 0.05);
+    assert!(
+        (at(&world).y - 1.94).abs() < 1e-4,
+        "no floor: {}",
+        at(&world)
+    );
 }

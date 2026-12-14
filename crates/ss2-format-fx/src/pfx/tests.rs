@@ -597,3 +597,15 @@ fn every_particle_effect_of_the_real_install_loads() {
     assert_eq!(blends[&blend::ADDITIVE_C], 19);
     assert_eq!(blends[&blend::OPAQUE], 4);
 }
+
+#[test]
+fn an_effect_stored_in_another_file_is_read_by_its_object() {
+    let bytes = pfx_file("CSphereEmitterShape");
+    assert_eq!(
+        Effect::from_object(&bytes, 1).unwrap(),
+        Effect::from_bytes(&bytes).unwrap()
+    );
+    // Object 0 is the file itself, 99 is nothing.
+    assert!(Effect::from_object(&bytes, 0).is_err());
+    assert!(Effect::from_object(&bytes, 99).is_err());
+}

@@ -224,6 +224,14 @@ impl SlotMotion {
         }
     }
 
+    /// The same motion carrying a slot `then` of the model that fills this one: what hangs on a
+    /// turning prop turns with it.
+    #[must_use]
+    pub fn carrying(mut self, then: Mat4) -> Self {
+        self.local *= then;
+        self
+    }
+
     /// Where the slot is in the model's own space `seconds` after the clip started, looping.
     #[must_use]
     pub fn at(&self, seconds: f64) -> Mat4 {

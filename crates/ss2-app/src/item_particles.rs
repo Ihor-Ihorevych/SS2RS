@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_format_fx::pfx::Effect;
+use ss2_format_mat::inline_effect;
 use ss2_game::combat_fx_data::model_effects;
 use ss2_game::entities::GameplayWorld;
 use ss2_particles::{EffectHandle, Owner, ParticleSystem, Placement};
@@ -41,7 +42,17 @@ fn alive_effect(files: &mut EffectFiles, vfs: &dyn Vfs, model_path: &str) -> Opt
     };
     // Every retail item scheme has one alternative.
     let first = alternatives.first()?;
-    load_file(files, vfs, &first.effect)
+    // One model keeps its glow inside itself instead of naming a `.pfx`.
+    let Some(id) = inline_effect(&first.effect) else {
+        return load_file(files, vfs, &first.effect);
+    };
+    match Effect::from_object(&bytes, id) {
+        Ok(effect) => Some(Arc::new(effect)),
+        Err(e) => {
+            tracing::warn!(model = model_path, "item effect: {e}");
+            None
+        }
+    }
 }
 
 /// The effect's place: the item's own.
@@ -112,6 +123,20 @@ mod tests {
     use super::*;
     use crate::combat_particles::tests::effect;
     use ss2_particles::SystemConfig;
+
+    /// Data-gated: the helicopter's rockets keep their glow inside their own model file.
+    #[test]
+    fn a_glow_stored_in_the_item_s_own_model_is_loaded() {
+        let dir = ss2_testkit::require_game_data!();
+        let vfs = ss2_vfs::mount_install(&dir).unwrap();
+        let effect = alive_effect(
+            &mut EffectFiles::default(),
+            &vfs,
+            "Content/SeriousSam2/Models/Items/Ammo/HelicopterRockets.mdl",
+        )
+        .expect("an Alive effect");
+        assert_eq!(effect.particle_effects.len(), 5);
+    }
 
     #[test]
     fn an_item_keeps_one_effect_until_it_is_gone() {
