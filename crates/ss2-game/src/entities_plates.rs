@@ -6,11 +6,13 @@
 //! **Stand-ins, labelled.** A taken prop turns as [`super::carry_glue`] says, follows the
 //! view without a joint (a wall stops it short) and falls as a [`FreeBody`] of the ball that fits
 //! its smallest side. A prop that is hit or pushed by the walking player moves the same way
-//! (T07-068, [`crate::prop_push`]), and so does one that lay on it. A heavy prop, one on a joint
-//! and one with no mechanism cannot be taken. Puppets weigh nothing on a plate.
+//! (T07-068, [`crate::prop_push`]), and so does one that lay on it. A prop on a joint and
+//! one with no mechanism cannot be taken. A prop too heavy for the grip to lift (T09-298) is
+//! dragged along the floor, not turned, and when let go it is struck where it was held and spins.
+//! A puppet weighs what its mechanism does (the player's weight when the model is not read yet).
 
 use ss2_core::math::{Mat4, Quat, Vec3};
-use ss2_physics::geometry::Ray;
+use ss2_physics::geometry::{Aabb, Ray};
 use ss2_physics::query::{ColliderId, SpatialQuery};
 use ss2_sim::EntityId;
 
@@ -21,7 +23,9 @@ use crate::hull::Hull;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::player_hull::PLAYER_HULL_RADIUS;
 use crate::prop_hulls::bounds_of;
-use crate::weights::{MotorAxis, PLAYER_MASS, SLIDER_STEP, Slider, carry_speed};
+use crate::weights::{
+    MotorAxis, ObjectManipulation, PLAYER_MASS, SLIDER_STEP, Slider, carry_speed,
+};
 
 /// How far under the top of a hull a thing's foot may be to stand on it, metres.
 const STAND_UNDER: f32 = 0.15;
@@ -31,6 +35,52 @@ const STAND_OVER: f32 = 0.3;
 const MOVED: f32 = 1.0e-4;
 /// The most steps one call moves a plate.
 const MAX_STEPS: u32 = 30;
+
+/// The most force the player's grip holds up, newtons (`max carrying mass × 60`,
+/// `docs/re/puppet-carry-rides.md` 1.4): a prop heavier than this over the level's gravity cannot
+/// be lifted.
+fn lift_force() -> f32 {
+    ObjectManipulation::PLAYER.max_carrying_mass * 60.0
+}
+
+/// The vertical move that keeps a dragged prop, whose hulls are `bounds` and which is moved `by`,
+/// on the floor under it: up a step or down the least of `fall` and the drop.
+fn floor_follow<S: SpatialQuery + ?Sized>(
+    physics: &S,
+    id: EntityId,
+    bounds: &Aabb,
+    by: Vec3,
+    fall: f32,
+) -> f32 {
+    let half = bounds.half_extents().y;
+    let from = bounds.center() + Vec3::new(by.x, 0.0, by.z);
+    let Some(ray) = Ray::new(from, Vec3::NEG_Y) else {
+        return -fall;
+    };
+    let own = ColliderId(id.to_u64());
+    physics
+        .raycast(&ray, half + 0.5, &solid_filter())
+        .filter(|h| h.collider != Some(own))
+        .map_or(-fall, |hit| (half - hit.distance).clamp(-fall, 0.3))
+}
+
+/// The spin a heavy prop gets when it is thrown at `velocity` from where it was held: the
+/// impulse of a thing the grip cannot carry is applied at the grip, off its middle
+/// (`docs/re/puppet-carry-rides.md` 1.7). A lighter prop is struck at its middle and does not turn.
+fn off_centre_spin(prop: &super::props_glue::PropRuntime, velocity: Vec3) -> Vec3 {
+    let Some(half) = bounds_of(prop.hulls()).map(|b| b.half_extents()) else {
+        return Vec3::ZERO;
+    };
+    if prop.mass < ObjectManipulation::PLAYER.max_carrying_mass || velocity.length() < 1.0e-3 {
+        return Vec3::ZERO;
+    }
+    // The impulse over the moment of inertia of a box, per unit mass: about a third of the sum
+    // of the squares of its half sides.
+    let inertia = (half.length_squared() / 3.0).max(0.01);
+    let spin = prop.grab.cross(velocity) / inertia;
+    // The world's axes are the view's: the prop turns the way the throw turns it.
+    spin.clamp_length_max(super::carry_glue::TURN_SPEED)
+}
 
 /// A generic motor of the level and what its scripts have set.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
@@ -229,6 +279,15 @@ impl GameplayWorld {
                     mass += PLAYER_MASS + self.carried_mass();
                 }
             }
+            // T09-298: and the puppets standing on it (a corpse is not counted).
+            mass += self
+                .puppets
+                .values()
+                .filter(|p| {
+                    p.present() && on_top(bounds.min, bounds.max, p.position, p.hull.radius * 0.5)
+                })
+                .map(|p| p.mass.unwrap_or(PLAYER_MASS).clamp(1.0, 20_000.0))
+                .sum::<f32>();
             let drives: Vec<MotorAxis> = self
                 .motors
                 .values()
@@ -345,6 +404,30 @@ impl GameplayWorld {
         true
     }
 
+    /// Take the prop `id` as [`Self::take_prop`] does, taking hold of it where the view from `eye`
+    /// along `forward` meets it (T09-298: a heavy prop let go is struck there).
+    pub fn take_prop_from(&mut self, id: EntityId, eye: Vec3, forward: Vec3) -> bool {
+        let at = self
+            .props
+            .get(&id)
+            .and_then(|p| bounds_of(p.hulls()))
+            .and_then(|b| {
+                let inverse = forward.recip();
+                let (a, c) = ((b.min - eye) * inverse, (b.max - eye) * inverse);
+                let near = a.min(c).max_element().max(0.0);
+                let far = a.max(c).min_element();
+                (near <= far).then(|| {
+                    let point = eye + forward * near;
+                    (point - b.center()).clamp(-b.half_extents(), b.half_extents())
+                })
+            });
+        let taken = self.take_prop(id);
+        if let (true, Some(at), Some(prop)) = (taken, at, self.props.get_mut(&id)) {
+            prop.grab = at;
+        }
+        taken
+    }
+
     /// Let the prop `id`, released in the air by a spawn source, fall with `velocity`.
     pub(super) fn drop_prop(&mut self, id: EntityId, velocity: Vec3) {
         if let Some(prop) = self.props.get_mut(&id) {
@@ -370,6 +453,7 @@ impl GameplayWorld {
             // A body at rest in mid-air would be left there: give it a push downwards.
             body.launch(velocity + Vec3::NEG_Y * 0.1, false);
             prop.loose = Some(body);
+            prop.spin = off_centre_spin(prop, velocity);
             self.items_revision += 1;
         }
         self.raise_spawner_event("BeenThrown", id);
@@ -387,6 +471,7 @@ impl GameplayWorld {
         dt: f32,
     ) {
         let Some(id) = self.carried else { return };
+        let gravity = self.gravity;
         let Some((prop, bounds)) = self
             .props
             .get_mut(&id)
@@ -404,11 +489,27 @@ impl GameplayWorld {
             return;
         };
         let room = bounds.half_extents().min_element();
+        let dragged = prop.mass * gravity > lift_force();
+        let forward = if dragged {
+            Vec3::new(forward.x, 0.0, forward.z).normalize_or(forward)
+        } else {
+            forward
+        };
         let distance = Ray::new(eye, forward)
             .and_then(|ray| physics.raycast(&ray, distance + room, &solid_filter()))
             .map_or(distance, |hit| (hit.distance - room).clamp(0.0, distance));
-        let to = eye + forward * distance - bounds.center();
-        let by = to.clamp_length_max(carry_speed(prop.mass) * dt.max(0.0));
+        let mut to = eye + forward * distance - bounds.center();
+        let mut speed = carry_speed(prop.mass);
+        if dragged {
+            // Too heavy to lift: it goes along the floor, the slower the heavier, and stays on
+            // it (a stand-in for the joint's force limit against the weight and the friction).
+            speed *= (lift_force() / (prop.mass * gravity)).clamp(0.25, 1.0);
+            to.y = 0.0;
+        }
+        let mut by = to.clamp_length_max(speed * dt.max(0.0));
+        if dragged {
+            by.y = floor_follow(physics, id, &bounds, by, speed * dt.max(0.0));
+        }
         if by.length() > MOVED {
             prop.shift(by);
             self.items_revision += 1;

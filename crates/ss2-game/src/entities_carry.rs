@@ -24,7 +24,7 @@ use crate::prop_hulls::bounds_of;
 use crate::weights::ObjectManipulation;
 
 /// The fastest a prop turns, radians per second.
-const TURN_SPEED: f32 = 4.0 * PI;
+pub(super) const TURN_SPEED: f32 = 4.0 * PI;
 /// Below this speed a tumbling prop that touches something lays itself flat, m/s.
 const SETTLE_SPEED: f32 = 3.0;
 /// A change of velocity, over what gravity gave it in a tick, that says the body met something,
@@ -150,7 +150,8 @@ impl GameplayWorld {
 const FX_SPEEDS: (f32, f32) = (3.0, 8.0);
 /// The least seconds between two dusts of one prop.
 const FX_GAP: f32 = 0.1;
-/// A man-sized puppet's mass, kilograms (**stand-in**: a puppet's body mass is not read).
+/// A man-sized puppet's mass, kilograms (**stand-in**, for a puppet whose model is not read yet:
+/// otherwise its mechanism's mass).
 const PUPPET_MASS: f32 = 100.0;
 /// The bounce of a prop off a puppet: the product of two default surfaces'.
 const FOE_BOUNCE: f32 = 0.3;
@@ -217,7 +218,10 @@ impl GameplayWorld {
                             .values()
                             .find(|p| hit.collider == Some(p.collider_id))?;
                         let size = puppet.hull.top / crate::hull::Hull::STAND_IN.top;
-                        let other = (PUPPET_MASS * size.powi(3)).clamp(20.0, 5000.0);
+                        let other = puppet
+                            .mass
+                            .unwrap_or(PUPPET_MASS * size.powi(3))
+                            .clamp(20.0, 5000.0);
                         collide(body.velocity(), hit.normal, prop.mass, other)?
                     };
                     Some((hit, own, their))
