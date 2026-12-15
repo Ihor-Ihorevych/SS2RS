@@ -142,6 +142,10 @@ pub struct PropRuntime {
     pub(super) carried: bool,
     /// How it is turned to the view of the player carrying it (T09-176).
     pub(super) grip: Option<Quat>,
+    /// Where the player took hold of it, from the middle of its hulls (T09-298): a heavy prop
+    /// let go is struck there and turns.
+    #[serde(skip)]
+    pub(super) grab: Vec3,
     /// How it turns, radians per second about this axis, once let go.
     pub(super) spin: Vec3,
     /// The player has had it: it turns as it falls, until it lies still.
@@ -338,6 +342,7 @@ impl GameplayWorld {
             touch_wait: 0.0,
             carried: false,
             grip: None,
+            grab: Vec3::ZERO,
             spin: Vec3::ZERO,
             tumbling: false,
             push: Vec3::ZERO,

@@ -2064,7 +2064,10 @@ impl PlaySession {
         }
         match self.used_in_view() {
             Some(InView::Take(prop)) => {
-                let taken = self.gameplay.take_prop(prop);
+                let camera = self.camera();
+                let taken = self
+                    .gameplay
+                    .take_prop_from(prop, camera.position, camera.forward());
                 if taken {
                     self.player_sound("ObjectGrab");
                 }

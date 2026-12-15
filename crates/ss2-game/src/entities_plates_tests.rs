@@ -504,3 +504,97 @@ fn a_thrown_stone_stops_at_a_puppet_shoves_it_and_raises_dust() {
     assert_eq!(puppet.health, health, "no damage");
     assert!(landings.iter().all(|l| l.strength > 0.0));
 }
+
+// --- T09-298: heavy props and puppets on plates -----------------------------------------------------
+
+/// A level floor at `y`.
+fn floor_at(y: f32) -> QueryWorld {
+    let floor = TriMesh::new(
+        &[
+            Vec3::new(-100.0, y, -100.0),
+            Vec3::new(100.0, y, -100.0),
+            Vec3::new(100.0, y, 100.0),
+            Vec3::new(-100.0, y, 100.0),
+        ],
+        &[0, 2, 1, 0, 3, 2],
+    )
+    .unwrap();
+    let mut physics = QueryWorld::new();
+    physics
+        .set_static(floor, vec![Default::default(); 2])
+        .unwrap();
+    physics
+}
+
+#[test]
+fn a_puppet_s_weight_pushes_a_plate_down_a_corpse_s_does_not() {
+    let (mut world, ids) = world();
+    let foe = Record::new(9, "SPuppetEntity")
+        .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+        .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100));
+    let mut foe = foe;
+    foe.placement = Some(Transform::from_translation([40.0, 0.0, 0.0]));
+    let report = world.spawn_records(&[foe]);
+    let foe = report.entities[0].1.unwrap();
+    world.sync_player(0, Vec3::new(50.0, 0.15, 0.0), true, 100.0);
+    world.puppets.get_mut(&foe).unwrap().mass = Some(400.0);
+    for alive in [false, true] {
+        world.puppets.get_mut(&foe).unwrap().alive = alive;
+        for _ in 0..90 {
+            let at = Vec3::new(1.0, 0.15 + offset(&world, ids[0]), 0.0);
+            world.puppets.get_mut(&foe).unwrap().position = at;
+            world.step_plates(1.0 / 60.0);
+        }
+        if alive {
+            assert!(offset(&world, ids[0]) < -0.29, "{}", offset(&world, ids[0]));
+        } else {
+            assert!(offset(&world, ids[0]) > -0.01, "{}", offset(&world, ids[0]));
+        }
+    }
+}
+
+#[test]
+fn a_prop_too_heavy_to_lift_is_dragged_along_the_floor_and_a_light_one_is_lifted() {
+    let (mut world, ids) = world();
+    let stone = ids[2];
+    let physics = floor_at(-0.15);
+    let eye = Vec3::new(20.0, 3.0, 0.0);
+    let forward = Vec3::new(1.0, -0.4, 0.0).normalize();
+    let mut ends = Vec::new();
+    for mass in [33.3_f32, 2_000.0] {
+        world.props.get_mut(&stone).unwrap().mass = mass;
+        assert!(world.take_prop(stone));
+        let start = world.prop(stone).unwrap().position;
+        for _ in 0..120 {
+            world.carry_prop(&physics, eye, forward, 2.0, 1.0 / 60.0);
+        }
+        let end = world.prop(stone).unwrap().position;
+        ends.push((start, end));
+        assert!(world.release_prop(Vec3::ZERO));
+        world.props.get_mut(&stone).unwrap().shift(start - end);
+        world.props.get_mut(&stone).unwrap().tumbling = false;
+        world.props.get_mut(&stone).unwrap().loose = None;
+    }
+    let (light, heavy) = (ends[0], ends[1]);
+    assert!(light.1.y - light.0.y > 1.0, "lifted: {light:?}");
+    assert!(
+        (heavy.1.y - heavy.0.y).abs() < 0.05,
+        "stays on the floor: {heavy:?}"
+    );
+    assert!(heavy.1.x - heavy.0.x > 0.5, "dragged: {heavy:?}");
+}
+
+#[test]
+fn a_heavy_prop_thrown_from_where_it_was_held_spins_a_light_one_does_not() {
+    for (mass, spins) in [(33.3_f32, false), (300.0, true)] {
+        let (mut world, ids) = world();
+        let stone = ids[2];
+        world.props.get_mut(&stone).unwrap().mass = mass;
+        // Take hold near one end of it.
+        let eye = Vec3::new(20.4, 2.0, 0.0);
+        assert!(world.take_prop_from(stone, eye, Vec3::NEG_Y));
+        assert!(world.release_prop(Vec3::new(0.0, 0.0, -20.0)));
+        let spin = world.props.get(&stone).unwrap().spin;
+        assert_eq!(spin.length() > 0.5, spins, "{mass} kg: {spin}");
+    }
+}
