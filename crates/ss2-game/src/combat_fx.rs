@@ -167,6 +167,10 @@ pub struct DeathBurst {
     pub transform: Mat4,
     /// Its stretch.
     pub stretch: f32,
+    /// `pdp_fExplosionForceImpulse`: the push the blast gives the pieces it throws (T09-303).
+    pub impulse: f32,
+    /// `pdp_fExplosionForceImpulseUpRatio`.
+    pub up_ratio: f32,
 }
 
 /// A corpse that starts to sink into the floor (`StartCorpseSinkingEffect`).

@@ -18,6 +18,9 @@ use ss2_vfs::Vfs;
 
 use crate::item_render::ItemModelCache;
 
+/// Where an exploding body's blast acts above its feet, metres (T09-303).
+const BLAST_LIFT: f32 = 0.2;
+
 /// The pieces of the level being played and what they are drawn with.
 #[derive(Default)]
 pub(crate) struct DebrisView {
@@ -120,6 +123,7 @@ impl DebrisView {
                     if let Some(model) = self.model_of(vfs, &death.params_path) {
                         let (_, rotation, position) =
                             death.transform.to_scale_rotation_translation();
+                        let mark = self.debris.thrown();
                         self.throw(
                             &ModelBreak {
                                 model,
@@ -128,6 +132,13 @@ impl DebrisView {
                                 stretch: death.stretch,
                             },
                             vfs,
+                        );
+                        // T09-303: the blast's force impulse pushes what it threw.
+                        self.debris.blast(
+                            mark,
+                            position + Vec3::Y * BLAST_LIFT,
+                            death.impulse,
+                            death.up_ratio,
                         );
                     }
                 }

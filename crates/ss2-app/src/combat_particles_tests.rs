@@ -418,6 +418,8 @@ fn impacts_death_bursts_and_unknown_things() {
         params_path: "kleer.ep".into(),
         transform: Mat4::from_translation(Vec3::new(3.0, 0.0, -9.0)),
         stretch: 1.0,
+        impulse: 0.0,
+        up_ratio: 0.0,
     });
     b.frame(vec![death], Vec::new(), Vec::new());
     b.run(0.1);

@@ -61,6 +61,8 @@ pub struct PieceBody {
     pub density: f32,
     /// The height of the box round its hulls, metres; 0 when unknown.
     pub size: f32,
+    /// Its mass in kilograms (T09-303: what a blast's impulse is shared by); 0 when unknown.
+    pub mass: f32,
 }
 
 /// What the model at `path` weighs, from its mechanism template (`None` for a model with none).
@@ -82,11 +84,15 @@ pub fn piece_body(vfs: &dyn Vfs, path: &str) -> Option<PieceBody> {
             0.0
         },
         size: bounds.half_extents().y * 2.0,
+        mass: mechanism.mass.max(0.0),
     })
 }
 
 /// The most pieces at once; the oldest goes first.
 pub const MAX_PIECES: usize = 256;
+/// The most speed a blast's impulse adds to a piece, metres a second (T09-303, a stand-in: the
+/// masses of the pieces' files are small beside the impulses of 1,000 to 2,000).
+pub const MAX_BLAST_SPEED: f32 = 12.0;
 /// The share of its speed a piece keeps when it meets something.
 const BOUNCE: f32 = 0.35;
 /// A piece slower than this on a floor lies still, metres a second.
@@ -283,8 +289,36 @@ impl Debris {
                 body: PieceBody {
                     density: own.density / (stretch * stretch),
                     size: own.size * stretch,
+                    mass: own.mass * stretch,
                 },
             });
+        }
+    }
+
+    /// How many pieces were ever thrown: the mark for [`Self::blast`] to push the ones thrown after it.
+    #[must_use]
+    pub fn thrown(&self) -> u64 {
+        self.made
+    }
+
+    /// An explosion at `centre` pushes the pieces thrown since `since` ([`Self::thrown`], T09-303): each gets
+    /// `normalize(away from the centre + up x up_ratio) x impulse` over its mass added to its
+    /// speed, as a body hit by the blast would. **Stand-ins:** the push acts at the piece's middle
+    /// and without a fall-off (the pieces are thrown from the blast itself), a piece whose
+    /// model has no mass is not pushed, and the speed it gains is at most [`MAX_BLAST_SPEED`].
+    pub fn blast(&mut self, since: u64, centre: Vec3, impulse: f32, up_ratio: f32) {
+        if !(impulse > 0.0 && impulse.is_finite()) {
+            return;
+        }
+        for p in self.pieces.iter_mut().filter(|p| p.id > since) {
+            if p.body.mass <= 0.0 || p.body.mass.is_nan() {
+                continue;
+            }
+            let away = (p.position - centre).normalize_or(Vec3::Y);
+            let way = (away + Vec3::Y * up_ratio).normalize_or(Vec3::Y);
+            let speed = (impulse / p.body.mass).min(MAX_BLAST_SPEED);
+            p.velocity += way * speed;
+            p.resting = false;
         }
     }
 

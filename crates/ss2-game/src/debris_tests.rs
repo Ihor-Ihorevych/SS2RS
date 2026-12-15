@@ -137,7 +137,11 @@ fn dropped_into_the_pool(density: f32) -> (Debris, QueryWorld) {
     effect.alternatives[0].speed = [0.0, 0.0];
     effect.translation = Vec3::new(0.0, 6.0, 0.0);
     effect.alternatives[0].life = [20.0, 20.0];
-    debris.spawn_weighing(&effect, &broke(), &|_| PieceBody { density, size: 0.2 });
+    debris.spawn_weighing(&effect, &broke(), &|_| PieceBody {
+        density,
+        size: 0.2,
+        mass: 0.0,
+    });
     (debris, world)
 }
 
@@ -167,6 +171,42 @@ fn a_piece_of_no_known_weight_falls_through_water_as_it_always_did() {
         debris.step_in_water(&world, Vec3::new(0.0, -30.0, 0.0), 1.0 / 60.0, &pool);
     }
     assert!(debris.pieces()[0].position.y < 0.3);
+}
+
+#[test]
+fn a_blast_pushes_the_pieces_thrown_after_the_mark_away_from_its_centre() {
+    let mut debris = Debris::default();
+    let mut effect = plank(Spread::Point);
+    effect.alternatives[0].speed = [0.0, 0.0];
+    debris.fling(
+        "old.mdl",
+        Vec3::new(5.0, 0.0, 0.0),
+        Quat::IDENTITY,
+        1.0,
+        Vec3::ZERO,
+        Vec3::ZERO,
+        5.0,
+    );
+    let mark = debris.thrown();
+    debris.spawn_weighing(&effect, &broke(), &|_| PieceBody {
+        density: 0.0,
+        size: 0.0,
+        mass: 100.0,
+    });
+    let centre = Vec3::new(0.0, 4.0, 1.0);
+    debris.blast(mark, centre, 2000.0, 0.0);
+    let old = debris.pieces()[0].flying().unwrap();
+    assert_eq!(
+        old,
+        Vec3::ZERO,
+        "a piece thrown before the blast is not pushed"
+    );
+    let new = debris.pieces()[1].flying().unwrap();
+    // Mass 100 x stretch 2 = 200 kg: 2000 / 200 = 10 m/s, away from the centre (+x here).
+    assert!((new - Vec3::new(10.0, 0.0, 0.0)).length() < 1e-3, "{new}");
+    // A piece with no known mass, or a blast with no impulse, changes nothing.
+    debris.blast(0, centre, 0.0, 0.5);
+    assert!((debris.pieces()[1].flying().unwrap() - new).length() < 1e-6);
 }
 
 #[test]
