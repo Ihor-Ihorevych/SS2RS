@@ -59,9 +59,13 @@
 //!
 //! A shot is a threat sound as well: a weapon fired (the player's, a puppet's) is heard
 //! within [`WEAPON_FIRE_THREAT_DISTANCE`] about its shooter, and a hearer that cannot see the
-//! shooter walks to the shot. The alarm entity and a dying puppet are not emitters here
-//! (the first is not in the engine yet, the second matters only to puppets that are not enemies
-//! of the dead one).
+//! shooter walks to the shot. A puppet that dies is an emitter too (`OnShouldDie`, radius
+//! [`PUPPET_THREAT_DISTANCE`], about the dying puppet, kept as it was when it died: it matters to
+//! hearers that may fight it, never to one of its own id or side), and so is the alarm entity
+//! (`GameplayWorld::emit_alarm`: the entity's own radius, about nobody: sensitivity 7 walks to it
+//! at once, the others after the ray test; no retail world places an alarm, so only a script
+//! action would call it). The player counts as a brain for a shot (the original has a player brain
+//! class, and the shot's brain argument is the shooter's), so a hearer takes it as the foe.
 //!
 //! # Numbers
 //!
