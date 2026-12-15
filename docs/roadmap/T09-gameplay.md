@@ -259,7 +259,7 @@ codebase does not have at all yet.
   lands first) and (b) the puppet's own movement/collision step to report a wall hit up to its AI
   for the first time — currently nothing calls back into `crate::ai`/`crate::movers` on collision
   at all, so this is new wiring, not just a formula · `S` · `P2` · Deps: T09-043
-- [ ] **T09-065** · Gibs (split off T09-004): a corpse whose `SPuppetDeathParams.
+- [~] **T09-065** [INPRG @Ihor-Ihorevych/agent · branch `T09-065-gibs-split-off-t09` · 2026-12-15] · Gibs (split off T09-004): a corpse whose `SPuppetDeathParams.
   pdp_slExplodingDamage` is non-zero (20 of 59 enemies/bosses/animals, `docs/re/enemies.md`)
   explodes into pieces once the killing hit (or a later hit on the corpse) reaches that amount —
   `pdp_fExplosionForceImpulse`/its own up-ratio applied to the pieces, the actual debris and blood
