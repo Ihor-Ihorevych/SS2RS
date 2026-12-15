@@ -137,7 +137,7 @@ impl GameplayWorld {
     }
 
     /// A model's destruction shaker went off at `place` (T09-201, `CDFXShaker`): the view shakes by `params` from now
-    /// until it dies down. At most [`MAX_BURST_SHAKES`] at once, the oldest dropped.
+    /// until it dies down. At most 16 at once, the oldest dropped.
     pub fn shake_from(&mut self, place: Vec3, params: ShakingParams) {
         if !place.is_finite() {
             return;
