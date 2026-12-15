@@ -513,6 +513,21 @@ pub(crate) struct Imported {
     pub(crate) sensitivity: Option<f32>,
     /// `inp_bInvertMouseY` of `Sam2.ini`.
     pub(crate) invert: Option<bool>,
+    /// `hud_bShowCrosshair` of `Sam2.ini` (T10-040).
+    pub(crate) show_crosshair: Option<bool>,
+    /// The crosshair of the active profile's options (T10-040).
+    pub(crate) crosshair: Option<ProfileCrosshair>,
+}
+
+/// The crosshair the player chose on the options screen, as the profile stores it (T10-040).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ProfileCrosshair {
+    /// Which of the 20 pictures of `PlayerCrosshairs.rsc`.
+    pub(crate) texture: u8,
+    /// Which of the 8 colours (white, red, green, blue, yellow, cyan, magenta, black).
+    pub(crate) color: u8,
+    /// The size slider as a fraction (the slider's percent over 100).
+    pub(crate) size: f32,
 }
 
 fn ini_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
@@ -536,6 +551,11 @@ pub(crate) fn import_profile(vfs: &dyn Vfs) -> Imported {
         .and_then(|v| v.parse::<f32>().ok())
         .filter(|v| v.is_finite() && *v > 0.0);
     out.invert = ini_value(&ini_text, "inp_bInvertMouseY").and_then(|v| match v {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    });
+    out.show_crosshair = ini_value(&ini_text, "hud_bShowCrosshair").and_then(|v| match v {
         "0" => Some(false),
         "1" => Some(true),
         _ => None,
@@ -569,6 +589,7 @@ pub(crate) fn import_profile(vfs: &dyn Vfs) -> Imported {
         }
         if let Some(bytes) = file("Profile.dat").and_then(|p| vfs.read(&p).ok()) {
             out.keys = profile_keys(&bytes);
+            out.crosshair = profile_crosshair(&bytes);
         }
         break;
     }
@@ -590,6 +611,29 @@ fn unsign(file: &[u8]) -> Vec<u8> {
         out.truncate(end + 8);
     }
     out
+}
+
+/// The crosshair of the options in the profile file `bytes`: the picture, colour and size of the options
+/// screen's crosshair rows. The options are the fourth member of the profile object and keep the crosshair in
+/// their 15th, 16th and 17th values (the files carry no member names, only their order). `None` for a profile of
+/// an older version that stops before them, or one that cannot be read.
+pub(crate) fn profile_crosshair(bytes: &[u8]) -> Option<ProfileCrosshair> {
+    let data = unsign(bytes);
+    let container = Container::parse(&data).ok()?;
+    let decoded = container.decode_objects().ok()?;
+    let profile = decoded
+        .objects
+        .iter()
+        .find(|o| decoded.types.type_name(o.type_id) == Some("CPlayerProfile"))?;
+    let options = profile.value.as_struct()?.values.get(3)?.as_struct()?;
+    let texture = options.values.get(14)?.as_i64()?;
+    let color = options.values.get(15)?.as_i64()?;
+    let size = options.values.get(16)?.as_f64()? as f32;
+    Some(ProfileCrosshair {
+        texture: u8::try_from(texture).ok()?,
+        color: u8::try_from(color).ok()?,
+        size: size.is_finite().then_some(size)?,
+    })
 }
 
 /// The keyboard and mouse keys of every command of the profile file `bytes`; empty if it cannot be read.

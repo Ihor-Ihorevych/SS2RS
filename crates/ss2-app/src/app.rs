@@ -44,8 +44,7 @@ use ss2_render_api::scene_data::TextureData;
 use ss2_render_api::{DebugCategory, DebugColor, DebugDraw, Projection};
 use ss2_ui::data_wizard::WizardInput;
 use ss2_ui::hud::{
-    AmmoShown, CounterShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState, TimerShown,
-    VehicleAmmoShown, VehicleShown,
+    AmmoShown, CounterShown, CrosshairShown, HudState, TimerShown, VehicleAmmoShown, VehicleShown,
 };
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
 use ss2_ui::scale::ScreenMetrics;
@@ -55,6 +54,7 @@ use ss2_ui::{Canvas, Color, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
 use ss2_world::scene::LevelScene;
 
 use crate::controls::{self, KeyMap};
+use crate::crosshair::CrosshairChoice;
 use crate::cutscene_view::CutsceneView;
 use crate::door_render::{self, DoorDraws, DoorModelCache};
 use crate::frame_stats::{self, FrameStats, Stage};
@@ -260,15 +260,16 @@ fn start_at_chapter(session: &mut PlaySession, name: &str) {
 
 /// What the HUD shows of `playing` right now (T10-003): the player's health and armour, the ammunition of the
 /// weapon in hand (`WeaponData::ammo_kind`; a weapon with none, like the Colt, shows no ammunition), lives and
-/// score, and the crosshair. Nothing is shown while a cutscene camera is the view. The crosshair is hidden while
-/// the player is dead or the sniper is zoomed (`CPlayerPuppetEntity::ShouldShowCrosshair` and the sniper's own
-/// override); the player's own choice of picture, size and colour is not stored anywhere yet, so the first
-/// picture at the default size and white is used.
+/// score, and the crosshair. Nothing is shown while a cutscene camera is the view. The crosshair is the player's
+/// own choice of picture, size and colour (`crosshair`, T10-040), hidden while the player is dead or riding, while the
+/// sniper is zoomed (`CPlayerPuppetEntity::ShouldShowCrosshair` and the sniper's own override) or when
+/// `hud_bShowCrosshair` is off.
 fn hud_state_of(
     playing: &mut Playing,
     vfs: Option<&dyn ss2_vfs::Vfs>,
     aimed: Option<&ss2_game::entities::AimedPuppet>,
     vertical_weapons_list: bool,
+    crosshair: &CrosshairChoice,
 ) -> HudState {
     let cutscene = playing.session.gameplay().current_camera().is_some();
     let zoomed = playing
@@ -371,14 +372,13 @@ fn hud_state_of(
             .map(|w| w.ammo().count(AmmoKind::HandGrenades)),
         lives: playing.session.game_mode().lives_left(),
         score: Some(playing.session.game_mode().score()),
-        crosshair: (alive && !zoomed).then_some(CrosshairShown {
-            index: 0,
-            size: DEFAULT_CROSSHAIR_SIZE,
-            // T09-191: an enemy under the crosshair gives it its health colour.
-            color: aimed.map_or(ss2_ui::Color([1.0; 4]), |a| {
-                hud_view::health_color(a.health_ratio)
+        crosshair: (crosshair.show && alive && !zoomed && playing.session.riding().is_none())
+            .then_some(CrosshairShown {
+                index: crosshair.index,
+                size: crosshair.size_share(),
+                // T09-191: an enemy under the crosshair gives it its health colour.
+                color: aimed.map_or(crosshair.color, |a| hud_view::health_color(a.health_ratio)),
             }),
-        }),
         weapons: weapon_list,
         vehicle,
         vehicle_ammo,
@@ -467,6 +467,8 @@ struct App {
     key_defaults: KeyMap,
     /// Where the player's rebound keys are saved (`bindings.toml`).
     bindings_path: Option<PathBuf>,
+    /// The crosshair the player's own options ask for (T10-040).
+    crosshair: CrosshairChoice,
     /// `--level NAME`: load this level at the first frame (after the wizard, when it shows).
     start_level: Option<String>,
     /// `--chapter NAME` (T09-020g): the first level loaded starts at its chapter of this name
@@ -689,6 +691,7 @@ impl App {
             controls: PlayControls::with_keys(keys),
             key_defaults,
             bindings_path,
+            crosshair: CrosshairChoice::from_imported(&imported),
             start_level: None,
             start_chapter: None,
             wizard: None,
@@ -1594,6 +1597,7 @@ impl App {
                     .vfs()
                     .map(controls::import_profile)
                     .unwrap_or_default();
+                self.crosshair = CrosshairChoice::from_imported(&imported);
                 self.key_defaults = KeyMap::standard().with_profile(&imported.keys);
                 let keys = self
                     .key_defaults
@@ -1958,7 +1962,13 @@ impl App {
                 let netricsa = playing.session.gameplay().netricsa_icon_shown(player);
                 self.hud.set_netricsa(netricsa);
                 let vertical = self.state.settings.vertical_weapons_list;
-                let state = hud_state_of(playing, self.levels.vfs(), aimed.as_ref(), vertical);
+                let state = hud_state_of(
+                    playing,
+                    self.levels.vfs(),
+                    aimed.as_ref(),
+                    vertical,
+                    &self.crosshair,
+                );
                 self.hud.update(dt, &state);
                 let gameplay = playing.session.gameplay();
                 self.hud.set_boss(
