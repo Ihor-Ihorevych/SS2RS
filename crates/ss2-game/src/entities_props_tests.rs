@@ -415,12 +415,23 @@ fn a_killer_breaks_the_prop_that_stands_in_it() {
     }
     .member("CEntity", "1", RecordValue::Int(9));
     let (mut world, ids) = world_with(&[prop(1, [0.0; 3]), carrier], &models);
-    world.insert_killer(
-        ids[1],
-        crate::hazards::Killer::new(0, [40.0, 0.0, 0.0], ss2_core::math::Mat4::IDENTITY),
-    );
+    let mut killer =
+        crate::hazards::Killer::new(0, [40.0, 0.0, 0.0], ss2_core::math::Mat4::IDENTITY);
+    killer.instant = true;
+    world.insert_killer(ids[1], killer.clone());
     assert_eq!(world.prop_count(), 1);
+    // A killer that kills works on puppets only (`trigger-area-rules.md` section 3 B).
     world.step_killers(None, 0.02);
+    world.sync_deaths();
+    assert_eq!(world.prop_count(), 1);
+    // A periodic one deals its amount to any entity, a prop too.
+    killer.instant = false;
+    killer.period = 0.1;
+    killer.amount = 100_000.0;
+    world.insert_killer(ids[1], killer);
+    for _ in 0..8 {
+        world.step_killers(None, 0.02);
+    }
     world.sync_deaths();
     assert_eq!(world.prop_count(), 0);
 }

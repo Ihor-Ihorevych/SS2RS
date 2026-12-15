@@ -73,3 +73,20 @@ fn a_periodic_killer_takes_its_amount_once_a_period() {
     }
     assert_eq!(hits, vec![(5.0, DamageType::Killer); 3]);
 }
+
+#[test]
+fn a_periodic_killer_keeps_its_victims_across_a_save() {
+    // T09-316: the list of last-damaged entities is part of the saved killer (and of the chapter
+    // save a respawn goes back to), so a load does not give everyone a fresh period.
+    let mut killer = ball();
+    killer.instant = false;
+    killer.period = 1.0;
+    killer.amount = 5.0;
+    let victim = player_entity_id(0);
+    assert_eq!(killer.periodic_damage(victim, 10.0), None);
+    let bytes = rmp_serde::to_vec_named(&killer).unwrap();
+    let mut loaded: Killer = rmp_serde::from_slice(&bytes).unwrap();
+    assert_eq!(loaded, killer);
+    assert_eq!(loaded.periodic_damage(victim, 10.5), None, "same period");
+    assert_eq!(loaded.periodic_damage(victim, 11.0), Some(5.0));
+}
