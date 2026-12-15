@@ -296,3 +296,52 @@ fn the_placed_alignments_of_the_puppets_with_a_behaviour_agree_with_their_behavi
     eprintln!("T09-109: (behaviour alignment, placed alignment) -> puppets: {table:?}");
     assert!(!table.is_empty());
 }
+
+/// An alarm entity is a sound about nobody: a puppet within its radius that looks for a foe walks
+/// to it when a ray is clear (sensitivity 7 without the ray test); one out of reach, tied to a
+/// place or deaf does not.
+#[test]
+fn a_puppet_that_hears_an_alarm_walks_to_it() {
+    let physics = wall_world();
+    let player = Vec3::new(0.0, 0.0, -40.0);
+    let origin = Vec3::new(10.0, 0.0, 5.0);
+    let (mut world, ids) = world_of(&[
+        puppet(1, Vec3::ZERO, &[("1300", 5)]),
+        // The alarm's own radius is 30: this one is 50 away.
+        puppet(2, Vec3::new(60.0, 0.0, 5.0), &[("1300", 5)]),
+        puppet(
+            3,
+            Vec3::new(0.0, 0.0, 2.0),
+            &[("1300", 5), ("en_bDisableThreatSoundCheck", 1)],
+        ),
+    ]);
+    run_in(&mut world, &physics, player, 0.3);
+    world.emit_alarm(origin, 30.0);
+    run_in(&mut world, &physics, player, 0.1);
+    assert_eq!(
+        world.puppet(ids[0]).unwrap().examine.map(|e| e.point),
+        Some(origin)
+    );
+    assert!(
+        world.puppet(ids[1]).unwrap().examine.is_none(),
+        "out of reach"
+    );
+    assert!(world.puppet(ids[2]).unwrap().examine.is_none(), "deaf");
+    assert_eq!(foe_of(&world, ids[0]), None, "an alarm names no foe");
+}
+
+/// A puppet that dies makes a sound of radius 100 about itself, once, kept as it was.
+#[test]
+fn a_dying_puppet_makes_one_threat_sound_about_itself() {
+    let (mut world, ids) = world_of(&[puppet(1, Vec3::new(5.0, 0.0, 0.0), &[("1300", 5)])]);
+    world.puppet_mut(ids[0]).unwrap().alive = false;
+    world.sync_deaths();
+    world.sync_deaths();
+    assert_eq!(world.threat_sounds.len(), 1);
+    let sound = &world.threat_sounds[0];
+    assert_eq!(sound.radius, crate::senses::PUPPET_THREAT_DISTANCE);
+    match &sound.about {
+        super::Subject::Dying(c) => assert_eq!(c.foe, crate::foe::Foe::Puppet(ids[0])),
+        other => panic!("{other:?}"),
+    }
+}

@@ -3806,11 +3806,20 @@ impl GameplayWorld {
     fn note_deaths(&mut self) {
         // T09-303: the corpses a hit burst.
         self.burst_corpses();
+        let mut dying = Vec::new();
         for puppet in self.puppets.values_mut() {
             if puppet.alive || puppet.death_noted {
                 continue;
             }
             puppet.death_noted = true;
+            // T09-320: `OnShouldDie` of the brain is a threat sound about the dying puppet.
+            dying.push(crate::foe::Candidate {
+                foe: crate::foe::Foe::Puppet(puppet.entity),
+                eye: puppet.eye_point(crate::ai::AiProfile::default().eye_height),
+                position: puppet.position,
+                alignment: puppet.alignment,
+                kind: puppet.kind.clone(),
+            });
             if let Some(explosion) = puppet.death
                 && puppet.explodes()
             {
@@ -3823,6 +3832,9 @@ impl GameplayWorld {
                     explosion,
                 });
             }
+        }
+        for candidate in dying {
+            self.emit_death(candidate);
         }
     }
 

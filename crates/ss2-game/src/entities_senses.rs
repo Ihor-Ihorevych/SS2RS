@@ -9,7 +9,7 @@ use ss2_sim::EntityId;
 
 use super::{GameplayWorld, puppet_forward};
 use crate::enemy_attacks;
-use crate::foe::{self, Foe, Roster};
+use crate::foe::{self, Candidate, Foe, Roster};
 use crate::senses::{self, Heard, Looker, Ranges};
 
 /// Where a puppet that hears a sound it cannot place a foe from walks to
@@ -22,13 +22,25 @@ pub struct Examine {
     pub until: f32,
 }
 
+/// Whom a threat sound is about (the emitter's brain, `brain-senses.md` 5.2 steps 5 and 6).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Subject {
+    /// A character that is still there: the screamer's foe, or the shooter.
+    Foe(Foe),
+    /// A puppet that died making the sound (`OnShouldDie`): gone from the roster by the time
+    /// it is heard, so its state at the moment of death is kept.
+    Dying(Candidate),
+    /// An emitter without a brain (the alarm entity).
+    Nobody,
+}
+
 /// One threat sound emitted this tick (`samEmanateThreatSound`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct ThreatSound {
     /// The emitter's threat-sound position (a puppet's eye point).
     pub origin: Vec3,
-    /// Whom the sound is about: the screamer's foe, or the shooter.
-    pub about: Foe,
+    /// Whom the sound is about.
+    pub about: Subject,
     /// How far it is heard.
     pub radius: f32,
 }
@@ -41,8 +53,36 @@ impl GameplayWorld {
         if self.threat_sounds.len() < 64 {
             self.threat_sounds.push(ThreatSound {
                 origin,
-                about: shooter,
+                about: Subject::Foe(shooter),
                 radius: senses::WEAPON_FIRE_THREAT_DISTANCE,
+            });
+        }
+    }
+
+    /// An alarm entity sounds (`CAlarmEntity::EmanateThreatSound`): the puppets within `radius`
+    /// (the alarm's own `ep_fHeardDistance`) of `origin` that look for a foe walk to it. The
+    /// sound is about nobody: sensitivity 7 walks at once, the others after the ray test. No
+    /// world of the retail game places an alarm and no script calls it, so nothing in the
+    /// running game reaches this yet; a level script action can.
+    pub fn emit_alarm(&mut self, origin: Vec3, radius: f32) {
+        if self.threat_sounds.len() < 64 {
+            self.threat_sounds.push(ThreatSound {
+                origin,
+                about: Subject::Nobody,
+                radius,
+            });
+        }
+    }
+
+    /// A puppet died (`OnShouldDie` of its brain): a sound of [`senses::PUPPET_THREAT_DISTANCE`]
+    /// about it at its eye point, kept as it was at the moment of death. Called once per death
+    /// from [`GameplayWorld::note_deaths`](super::GameplayWorld).
+    pub(super) fn emit_death(&mut self, dying: Candidate) {
+        if self.threat_sounds.len() < 64 {
+            self.threat_sounds.push(ThreatSound {
+                origin: dying.eye,
+                about: Subject::Dying(dying),
+                radius: senses::PUPPET_THREAT_DISTANCE,
             });
         }
     }
@@ -90,7 +130,7 @@ impl GameplayWorld {
             b.screamed = true;
             sounds.push(ThreatSound {
                 origin: puppet.eye_point(eye_height),
-                about: foe,
+                about: Subject::Foe(foe),
                 radius: senses::PUPPET_THREAT_DISTANCE,
             });
         }
@@ -108,13 +148,20 @@ impl GameplayWorld {
             }
             let eye = puppet.eye_point(eye_height);
             for sound in &sounds {
-                let Some(about) = roster.get(sound.about) else {
-                    continue;
+                let about = match &sound.about {
+                    Subject::Foe(f) => match roster.get(*f) {
+                        Some(c) => Some(c),
+                        None => continue,
+                    },
+                    Subject::Dying(c) => Some(c),
+                    Subject::Nobody => None,
                 };
                 let me = Foe::Puppet(puppet.entity);
-                if me == sound.about
-                    || !senses::within(sound.origin, puppet.position, sound.radius)
-                    || !foe::may_be_enemies(me, puppet.alignment, &puppet.kind, about, false)
+                if !senses::within(sound.origin, puppet.position, sound.radius)
+                    || about.is_some_and(|a| {
+                        me == a.foe
+                            || !foe::may_be_enemies(me, puppet.alignment, &puppet.kind, a, false)
+                    })
                 {
                     continue;
                 }
@@ -123,11 +170,7 @@ impl GameplayWorld {
                 if heard == Heard::Ignored {
                     continue;
                 }
-                if heard == Heard::Joins {
-                    puppet.blackboard.heard_foe = Some(sound.about);
-                    break;
-                }
-                let seen = {
+                let sees = |puppet: &super::PuppetRuntime, target: Vec3| {
                     let looker = Looker {
                         senses: &puppet.senses,
                         ranges: Ranges::UNLIMITED,
@@ -136,18 +179,24 @@ impl GameplayWorld {
                         forward: puppet_forward(puppet),
                         own_collider: puppet.collider_id,
                     };
-                    (
-                        senses::can_see(&looker, perception, physics, about.eye),
-                        senses::can_see(&looker, perception, physics, sound.origin),
-                    )
+                    senses::can_see(&looker, perception, physics, target)
                 };
-                if seen.0 {
-                    puppet.blackboard.heard_foe = Some(sound.about);
-                    break;
-                }
+                let walks = match about {
+                    // A sound about a brain: the foe is taken at once (sensitivity 7) or when
+                    // seen; otherwise the hearer walks to the sound if a ray to it is clear.
+                    Some(a) => {
+                        if heard == Heard::Joins || sees(puppet, a.eye) {
+                            puppet.blackboard.heard_foe = Some(a.foe);
+                            break;
+                        }
+                        sees(puppet, sound.origin)
+                    }
+                    // An alarm: no foe to take; sensitivity 7 walks at once.
+                    None => heard == Heard::Joins || sees(puppet, sound.origin),
+                };
                 // `ExamineSoundSource`: a puppet that is tied to a place, that follows markers
                 // or a navigation path, or is a fixed mount does not walk to a sound.
-                if seen.1
+                if walks
                     && puppet.senses.allowed_moving_range < 0.0
                     && !puppet.fixed_mount
                     && !puppet.patrol.is_patrolling()
