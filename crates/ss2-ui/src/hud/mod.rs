@@ -236,6 +236,24 @@ const TIME: SimpleCfg = SimpleCfg {
     }),
 };
 
+/// `SCounterSimpleHudElementParams`: the script counter, its picture, one bar of count over target and the count as
+/// its text, right-aligned and not shaking. It stacks under the frozen element (the same position). The fill's colour
+/// is **chosen**.
+const COUNTER: SimpleCfg = SimpleCfg {
+    pos: (195.0, 45.0),
+    text: (40.0, 10.0, 0.0),
+    icon: (0.0, 0.0, 1.0),
+    bar: Some(BarCfg {
+        rel: (30.0, 20.0),
+        length: 200.0,
+        tile: 30.0,
+        holder: argb(0xFFDF_DFDF),
+        phase1: argb(0xEFFF_FFFF),
+        phase2: argb(0xFFFF_FFFF),
+        flip: false,
+    }),
+};
+
 /// `SLivesSimpleHudElementParams`.
 const LIVES: SimpleCfg = SimpleCfg {
     pos: (12.0, 27.0),
@@ -320,6 +338,15 @@ pub struct TimerShown {
     pub total: f32,
 }
 
+/// The script counter the counter element shows (`CCounterSimpleHudElement`, T10-055).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CounterShown {
+    /// The count now.
+    pub count: i32,
+    /// The number it counts to (the bar is full there).
+    pub target: i32,
+}
+
 /// The crosshair as the player chose it (`en_ptxCrosshairTexture`, `en_fCrosshairSize`, `en_colCrosshairColor`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CrosshairShown {
@@ -353,6 +380,8 @@ pub struct HudState {
     pub freezing: f32,
     /// The world info's countdown while a script timer runs (T10-039); `None` draws no time bar.
     pub timer: Option<TimerShown>,
+    /// The world info's script counter while one runs (T10-055); `None` draws no counter element.
+    pub counter: Option<CounterShown>,
     /// The weapon in hand's ammunition, when it has any.
     pub ammo: Option<AmmoShown>,
     /// The left hand's ammunition, when it holds a weapon with another kind than the right's.
@@ -384,6 +413,7 @@ impl Default for HudState {
             air: None,
             freezing: 0.0,
             timer: None,
+            counter: None,
             ammo: None,
             left_ammo: None,
             grenades: None,
@@ -611,9 +641,35 @@ impl Hud {
                 Some(value),
             );
         }
+        // The frozen and counter elements share a position (`hud-classes.md` 8): the counter sits under the frost.
+        let mut under_frost = 0.0;
         if state.freezing > 0.0 {
             let fill = state.freezing.clamp(0.0, 1.0);
-            self.bar_element(&m, res, out, &FROZEN, Some(HudImage::Frost), fill, None);
+            let frost = Some(HudImage::Frost);
+            under_frost += self.bar_element(&m, res, out, &FROZEN, frost, fill, None, HAlign::Left);
+        }
+        if let Some(c) = state.counter {
+            let fill = if c.target > 0 {
+                c.count as f32 / c.target as f32
+            } else {
+                0.0
+            };
+            let at = SimpleCfg {
+                pos: (COUNTER.pos.0, COUNTER.pos.1 + under_frost),
+                ..COUNTER
+            };
+            let icon = Some(HudImage::Counter);
+            let count = Some(i64::from(c.count));
+            self.bar_element(
+                &m,
+                res,
+                out,
+                &at,
+                icon,
+                fill.clamp(0.0, 1.0),
+                count,
+                HAlign::Right,
+            );
         }
         // The air and time elements share a position, so the second sits under the first (`hud-classes.md` 8).
         let mut stacked = 0.0;
@@ -628,7 +684,16 @@ impl Hud {
                 ..TIME
             };
             let clock = Some(HudImage::Clock);
-            self.bar_element(&m, res, out, &at, clock, fill.clamp(0.0, 1.0), seconds);
+            self.bar_element(
+                &m,
+                res,
+                out,
+                &at,
+                clock,
+                fill.clamp(0.0, 1.0),
+                seconds,
+                HAlign::Left,
+            );
         }
         if let Some(score) = state.score {
             self.points(&m, res, out, score);
@@ -699,8 +764,8 @@ impl Hud {
         }
     }
 
-    /// An element of an icon, one bar of `fill` (0 to 1) and optionally a number at the text's place (the frozen, time and
-    /// air elements); returns the height it takes in its stack, canvas units.
+    /// An element of an icon, one bar of `fill` (0 to 1) and optionally a number at the text's place (the frozen, time,
+    /// counter and air elements); returns the height it takes in its stack, canvas units.
     #[allow(clippy::too_many_arguments)]
     fn bar_element(
         &self,
@@ -711,6 +776,7 @@ impl Hud {
         icon: Option<HudImage>,
         fill: f32,
         number: Option<i64>,
+        align: HAlign,
     ) -> f32 {
         // The icon is a simple element's; its bar is not one of halves, so drawn here. The original draws the bar,
         // the icon and then the text over both.
@@ -722,7 +788,7 @@ impl Hud {
         if let Some(n) = number {
             let (sx, sy) = self.shake(S_TIME, cfg.text.2);
             let at = m.point(cfg.pos.0 + cfg.text.0 + sx, cfg.pos.1 + cfg.text.1 + sy);
-            number_text(m, res, out, n, at, HAlign::Left, NUMBER_SCALE, WHITE);
+            number_text(m, res, out, n, at, align, NUMBER_SCALE, WHITE);
         }
         let icon_bottom = icon
             .and_then(|image| (res.image_size)(image))
@@ -736,7 +802,16 @@ impl Hud {
         if let Some(bar) = &mut cfg.bar {
             bar.phase1 = gradient(&AIR_GRADIENT, left);
         }
-        self.bar_element(m, res, out, &cfg, Some(HudImage::Oxygen), left, None)
+        self.bar_element(
+            m,
+            res,
+            out,
+            &cfg,
+            Some(HudImage::Oxygen),
+            left,
+            None,
+            HAlign::Left,
+        )
     }
 
     fn points(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, score: i64) {

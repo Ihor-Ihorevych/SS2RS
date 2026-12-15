@@ -1309,8 +1309,8 @@ fn shot_hud(
     level_id: &str,
 ) -> ss2_render::UiFrame {
     use ss2_ui::hud::{
-        AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState, TimerShown, VehicleAmmoShown,
-        VehicleShown,
+        AmmoShown, CounterShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState, TimerShown,
+        VehicleAmmoShown, VehicleShown,
     };
     let weapon = shot.weapon.unwrap_or(crate::viewmodel::DEFAULT_WEAPON);
     let kind = ss2_game::weapon_data::WeaponDataCache::new(false)
@@ -1329,6 +1329,9 @@ fn shot_hud(
         freezing: shot.freezing.unwrap_or(0.0),
         air: shot.air,
         timer: shot.timer.map(|(left, total)| TimerShown { left, total }),
+        counter: shot
+            .counter
+            .map(|(count, target)| CounterShown { count, target }),
         score: Some(shot.score.unwrap_or(0)),
         crosshair: Some(CrosshairShown {
             index: 0,

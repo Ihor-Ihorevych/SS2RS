@@ -44,8 +44,8 @@ use ss2_render_api::scene_data::TextureData;
 use ss2_render_api::{DebugCategory, DebugColor, DebugDraw, Projection};
 use ss2_ui::data_wizard::WizardInput;
 use ss2_ui::hud::{
-    AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState, TimerShown, VehicleAmmoShown,
-    VehicleShown,
+    AmmoShown, CounterShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState, TimerShown,
+    VehicleAmmoShown, VehicleShown,
 };
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
 use ss2_ui::slot_screen::{SlotMode, SlotScreen};
@@ -355,6 +355,12 @@ fn hud_state_of(
             .gameplay()
             .timer_bar()
             .map(|(left, total)| TimerShown { left, total }),
+        // T10-055: and its script counter.
+        counter: playing
+            .session
+            .gameplay()
+            .counter_bar()
+            .map(|(count, target)| CounterShown { count, target }),
         ammo,
         left_ammo,
         grenades: playing

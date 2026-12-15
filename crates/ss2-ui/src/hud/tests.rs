@@ -1104,6 +1104,38 @@ fn the_frozen_and_time_bars_are_drawn_and_the_time_stacks_under_the_air() {
     assert!(clock.y > alone.y);
 }
 
+/// T10-055: the counter element is its picture, a bar of count over target and the count as text, and it sits under
+/// the frozen element when both show.
+#[test]
+fn the_counter_is_drawn_and_stacks_under_the_frost() {
+    let hud = Hud::new();
+    let with = |freezing: f32, counter: Option<CounterShown>| {
+        let state = HudState {
+            freezing,
+            counter,
+            ..HudState::default()
+        };
+        draw(&hud, (1280, 720), &state)
+    };
+    let counter = Some(CounterShown {
+        count: 3,
+        target: 12,
+    });
+    let base = with(0.0, None);
+    assert_eq!(count_of(&base, HudImage::Counter), 0);
+    let shown = with(0.0, counter);
+    assert_eq!(count_of(&shown, HudImage::Counter), 1);
+    let widths = fill_widths(&shown);
+    assert!(
+        (widths[widths.len() - 1] - 200.0 * 0.25 * 1.5).abs() < 0.5,
+        "{widths:?}"
+    );
+    assert!(count_of(&shown, HudImage::NumberFont) > count_of(&base, HudImage::NumberFont));
+    let both = with(0.5, counter);
+    assert!(images(&both, HudImage::Counter)[0].y > images(&both, HudImage::Frost)[0].y);
+    assert!(images(&both, HudImage::Counter)[0].y > images(&shown, HudImage::Counter)[0].y);
+}
+
 // ---- the vehicle element (T09-230) -----------------------------------------------------------------------
 
 /// While the player rides, the vehicle element shows the ride's picture in the right bottom corner and one bar of
