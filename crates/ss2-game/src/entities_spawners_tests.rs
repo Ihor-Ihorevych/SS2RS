@@ -464,9 +464,16 @@ fn a_multi_spawner_makes_its_templates_by_weight() {
         spawner(100, 300, &spec),
         multi,
         template(210, 100),
-        template(211, 200),
+        template(211, 200).member(
+            "SPuppetEntity",
+            "en_pppPuppetParams",
+            RecordValue::Text("second.ep".into()),
+        ),
     ]);
     let id = report.entities[0].1.unwrap();
+    // A listed template is a kind of the level too, so that its file is read and its copies are
+    // equipped from it.
+    assert_eq!(world.puppet_kinds(), [("second.ep".to_owned(), None)]);
     assert_eq!(world.puppet_count(), 0, "the templates are dormant");
     assert_eq!(world.spawn_feature_counts().multi_spawners, 1);
     assert!(world.trigger_spawner_simple(id, &effective()));
