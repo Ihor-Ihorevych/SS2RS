@@ -40,6 +40,9 @@ struct Driver {
     events: Vec<(f32, String)>,
     firing: bool,
     walking: bool,
+    /// Trigger areas, by name, that [`Self::kill`] does not shoot from: ones that move the level
+    /// on although what is being fought is not dead yet.
+    keep_out: &'static [&'static str],
     /// How often a game over was answered with "Continue".
     continues: u32,
     /// The health and armour given back before every frame ([`Self::frame`]).
@@ -74,6 +77,7 @@ impl Driver {
             events: Vec::new(),
             firing: false,
             walking: false,
+            keep_out: &[],
             continues: 0,
             refill: (100.0, 100.0),
             pictures: std::env::var_os("SS2_FRAMES_OUT").map(|d| (d.into(), None)),
@@ -376,9 +380,23 @@ impl Driver {
     }
 
     /// Whether a player put at `spot` to shoot at a puppet at `at` is in the open, with ground
-    /// somewhere under him: from inside a hill, or over nothing, he drops out of the world, which
-    /// puts the level back to its chapter's start.
+    /// somewhere under him (from inside a hill, or over nothing, he drops out of the world, which
+    /// puts the level back to its chapter's start), and outside [`Self::keep_out`].
     fn can_shoot_from(&self, spot: Vec3, at: Vec3) -> bool {
+        let gameplay = self.session().gameplay();
+        // The player's box there, and what he drops through on the way to the ground.
+        let (low, high) = (
+            spot - Vec3::new(0.5, 6.0, 0.5),
+            spot + Vec3::new(0.5, 2.0, 0.5),
+        );
+        if gameplay.trigger_areas().any(|(id, area)| {
+            gameplay
+                .entity_name(id)
+                .is_some_and(|name| self.keep_out.contains(&name))
+                && area.touches_box(low, high)
+        }) {
+            return false;
+        }
         let world = self.session().collision_world();
         // The level itself, as the walker collides with it: not the puppet's own body.
         let level = QueryFilter {
@@ -788,7 +806,11 @@ fn the_village_approach_is_played_from_its_start_into_the_village() {
     d.expect("Activated@Bridge_destroy", 3.0);
     d.wait(10.0);
     d.picture("1_2_c_bridge_fight", Vec3::new(80.0, 8.0, -20.0));
+    // The detector at the village's end starts chapter 4 by itself, whatever still lives: a
+    // shooting place inside it would leave the four spawners half emptied.
+    d.keep_out = &["DetectorArea018"];
     fight(&mut d, 400.0, |d| d.seen("Started@ChapterInfo004"));
+    d.keep_out = &[];
     for spawner in [
         "SP_Barbarian_04",
         "SP_Lizard_02",
