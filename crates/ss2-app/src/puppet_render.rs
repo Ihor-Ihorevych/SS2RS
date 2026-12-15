@@ -672,6 +672,26 @@ impl PuppetDraws {
             .is_some_and(|s| s.living_intent.is_some())
             || self.statics.contains_key(&id)
     }
+
+    /// T09-324: a puppet killed since `before` was built has a corpse slot here that starts its death clip: fade
+    /// it in from what the living puppet was playing, over the puppet's lerp time, as any other clip change is
+    /// (T09-226). `time` is the animation time now.
+    pub(crate) fn carry_deaths(&mut self, before: &PuppetDraws, world: &GameplayWorld, time: f32) {
+        for corpse in world.corpses() {
+            let (Some(new), Some(old)) = (
+                self.slots.get_mut(&corpse.entity),
+                before.slots.get(&corpse.entity),
+            ) else {
+                continue;
+            };
+            if new.living_intent.is_none()
+                && old.living_intent.is_some()
+                && new.ep_path == old.ep_path
+            {
+                new.fade = Some((old.layers(), time - corpse.age()));
+            }
+        }
+    }
 }
 
 /// How many of a level's puppets [`rebuild`] drew with a real model, for the caller to log.
