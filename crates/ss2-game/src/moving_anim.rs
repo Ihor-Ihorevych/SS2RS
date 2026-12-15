@@ -27,6 +27,8 @@ use crate::model_clips::{ModelClips, pick};
 pub mod pose {
     /// Standing.
     pub const STAND: i32 = 0;
+    /// Crouching (`CBACrouch`: a downward desired velocity).
+    pub const CROUCH: i32 = 1;
     /// Swimming.
     pub const SWIM: i32 = 3;
     /// Flying.

@@ -492,6 +492,23 @@ fn the_chooser_is_told_the_held_tools() {
     assert_eq!(wanted.tools, ["NeanderthalShield", "NeanderthalClub"]);
 }
 
+/// T09-091: a crouching puppet asks the chooser for the crouch pose; one that walks again stands.
+#[test]
+fn a_crouching_puppet_asks_for_the_crouch_pose() {
+    let (mut world, id, _) = world();
+    let ask = |world: &GameplayWorld| {
+        super::super::moving_selector(
+            world.puppet(id).unwrap(),
+            crate::moving_anim::direction::NOT_MOVING,
+            crate::moving_anim::speed::IDLE,
+        )
+        .pose
+    };
+    assert_eq!(ask(&world), crate::moving_anim::pose::STAND);
+    world.puppet_mut(id).unwrap().actions.status.desired_tempo = Some([0.0, -1.0, 0.0]);
+    assert_eq!(ask(&world), crate::moving_anim::pose::CROUCH);
+}
+
 /// T09-282: what is loaded ahead includes the tools that fly off as pieces or drop as items.
 #[test]
 fn the_tools_that_fly_off_are_named_for_loading_ahead() {
