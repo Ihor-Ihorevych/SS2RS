@@ -165,3 +165,19 @@ fn the_search_goes_round_the_list() {
     assert_eq!(pick(Some(Foe::Puppet(id(2)))), Some(Foe::Puppet(id(4))));
     assert_eq!(pick(Some(Foe::Puppet(id(4)))), Some(Foe::Puppet(id(2))));
 }
+
+#[test]
+fn the_foe_manager_sleeps_by_how_near_the_nearest_foe_is() {
+    use crate::foe::sleep_time;
+    // The common behaviour: active range 250, threat range 10.
+    assert_eq!(sleep_time(None, 250.0, 10.0), 1.0);
+    assert_eq!(sleep_time(Some(300.0), 250.0, 10.0), 5.0);
+    assert_eq!(sleep_time(Some(5.0), 250.0, 10.0), 0.1);
+    assert!((sleep_time(Some(130.0), 250.0, 10.0) - 0.3).abs() < 1e-6);
+    assert!((sleep_time(Some(250.0), 250.0, 10.0) - 0.5).abs() < 1e-6);
+    // No behaviour: both ranges are 0.
+    assert_eq!(sleep_time(Some(3.0), 0.0, 0.0), 5.0);
+    // A threat range past the active one: 0.1 up to the active range, 5 beyond.
+    assert_eq!(sleep_time(Some(100.0), 50.0, 100.0), 5.0);
+    assert_eq!(sleep_time(Some(40.0), 50.0, 100.0), 0.1);
+}

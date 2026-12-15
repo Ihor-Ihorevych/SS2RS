@@ -285,8 +285,11 @@ fn foe_assigned_is_raised_for_each_new_foe_and_the_first_one_thinks_at_once() {
     let (mut world, id) = world_running(&cb);
     tick(&mut world, &[], 0.1);
     assert!(sounds(&mut world).is_empty(), "no foe, no moment");
-    // Seen, the player is no foe yet: the reaction delay (0.5 s, the behaviour gives none) comes
-    // first, and the sight reaction with the foe.
+    // The foe manager sleeps a second when nobody was there to fight; then the player is seen,
+    // and is no foe yet: the reaction delay (0.5 s, the behaviour gives none) comes first, and
+    // the sight reaction with the foe.
+    tick(&mut world, &[FOE], 0.8);
+    assert!(sounds(&mut world).is_empty(), "still asleep");
     tick(&mut world, &[FOE], 0.3);
     assert!(sounds(&mut world).is_empty(), "still reacting");
     tick(&mut world, &[FOE], 0.4);
@@ -494,30 +497,35 @@ fn a_picked_tool_raises_tool_picked_and_has_tool_holds_while_it_is_held() {
 }
 
 #[test]
-fn only_a_puppet_holding_a_picked_tool_and_without_a_foe_raises_idle() {
-    // T09-175, the stand-in for T09-078: the civilians' `ThrowItem` state forces the player as
-    // the foe from its `Idle` list.
+fn a_puppet_without_a_foe_raises_idle_every_one_to_two_seconds() {
+    // T09-078: the brain with no foe thinks every 1 to 2 s and raises `Idle`.
     let cb = behavior_with(vec![list(CbMoment::Idle, vec![action(say("Idle"), 1.0)])]);
-    let (mut world, id) = world_running(&cb);
-    tick(&mut world, &[FOE], 0.1);
-    let _ = sounds(&mut world);
-    tick(&mut world, &[], 5.0);
-    assert!(sounds(&mut world).is_empty(), "nothing is held: no Idle");
-    world.puppet_mut(id).unwrap().moments.note_tool_picked();
+    let (mut world, _id) = world_running(&cb);
     tick(&mut world, &[], 5.0);
     let heard = sounds(&mut world);
     assert!(
-        (2..=5).contains(&heard.len()),
+        (3..=6).contains(&heard.len()),
         "every 1 to 2 s: {}",
         heard.len()
     );
-    world
-        .puppet_mut(id)
-        .unwrap()
-        .moments
-        .note_picked_tool_gone();
-    tick(&mut world, &[], 3.0);
-    assert!(sounds(&mut world).is_empty(), "let go: no more Idle");
+}
+
+#[test]
+fn a_puppet_with_a_foe_raises_no_idle() {
+    let cb = behavior_with(vec![list(CbMoment::Idle, vec![action(say("Idle"), 1.0)])]);
+    let (mut world, id) = world_running(&cb);
+    tick_until_foe(&mut world, id, &[FOE]);
+    let _ = sounds(&mut world);
+    tick(&mut world, &[FOE], 5.0);
+    assert!(sounds(&mut world).is_empty(), "a foe: no Idle");
+}
+
+#[test]
+fn the_idle_period_is_one_to_two_seconds_shortened_by_the_difficulty() {
+    assert_eq!(super::idle_period(0.0, 1.0), 1.0);
+    assert_eq!(super::idle_period(1.0, 1.0), 2.0);
+    assert_eq!(super::idle_period(0.5, 1.5), 1.0);
+    assert_eq!(super::idle_period(0.5, 0.0), 1.5);
 }
 
 #[test]

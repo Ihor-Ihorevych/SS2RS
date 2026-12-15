@@ -143,7 +143,71 @@ fn auto_change_chance(puppet: &PuppetRuntime) -> f32 {
 /// held is kept, changed or lost, and without one the next candidate is looked at. Answers the
 /// foe **seen** now: who, where, and whether a clear line reaches it. `reaction_scale` is the
 /// difficulty's `dif_fInitialDelayMultiplier`.
+///
+/// The manager sleeps between looks ([`foe::sleep_time`]): in between, a held foe is answered from
+/// the last look. Damage, a scream, a first spawn step and a waiting reaction delay wake it.
 pub(super) fn choose_foe<S: SpatialQuery>(
+    puppet: &mut PuppetRuntime,
+    roster: &Roster,
+    perception: &Perception,
+    physics: &S,
+    eye: Vec3,
+    now: f32,
+    reaction_scale: f32,
+) -> Option<(Foe, Vec3, bool)> {
+    let awake = puppet.blackboard.heard_foe.is_some()
+        || puppet.damaged_by.is_some()
+        || puppet.just_spawned
+        || puppet.foes.pending().is_some()
+        || puppet.examine.is_some();
+    if !awake && puppet.foes.look_at.is_some_and(|at| now < at) {
+        // Nobody to look for yet: nothing to answer.
+        let foe = puppet.blackboard.foe?;
+        // Still asleep: the foe is where it is now, seen as it was at the last look.
+        if let Some(held) = roster.get(foe) {
+            return puppet
+                .foes
+                .last_look
+                .map(|line_of_sight| (held.foe, held.eye, line_of_sight));
+        }
+    }
+    let before = puppet.blackboard.foe;
+    let born = puppet.just_spawned;
+    let answer = look(
+        puppet,
+        roster,
+        perception,
+        physics,
+        eye,
+        now,
+        reaction_scale,
+    );
+    puppet.foes.last_look = answer.map(|(_, _, line)| line);
+    // A puppet with no behaviour file does not sleep (a stand-in: the original's brainless puppets
+    // look every 5 s, but every one the game places is passive and never looks at all).
+    puppet.foes.look_at = Some(
+        if puppet.blackboard.foe != before || born || puppet.brain.is_none() {
+            // A new foe enters the tracking state, which looks again at once; the step after the
+            // birth is no look.
+            now
+        } else {
+            let me = Foe::Puppet(puppet.entity);
+            let nearest = roster
+                .enemies(me, puppet.alignment, &puppet.kind)
+                .map(|c| c.position.distance(puppet.position))
+                .min_by(f32::total_cmp);
+            let (active, threat) = puppet
+                .brain
+                .as_ref()
+                .map_or((0.0, 0.0), |b| (b.def.active_range, b.def.threat_range));
+            now + foe::sleep_time(nearest, active, threat)
+        },
+    );
+    answer
+}
+
+/// One look of the foe manager, awake.
+fn look<S: SpatialQuery>(
     puppet: &mut PuppetRuntime,
     roster: &Roster,
     perception: &Perception,
@@ -482,8 +546,14 @@ impl GameplayWorld {
             };
             any = true;
             match (name, &hunted) {
-                ("macDisablePlayerFoes", _) => puppet.actions.foe.allow_player = !disable,
-                ("macDisableNonPlayerFoes", _) => puppet.actions.foe.allow_non_player = !disable,
+                ("macDisablePlayerFoes", _) => {
+                    puppet.actions.foe.allow_player = !disable;
+                    puppet.foes.look_at = None;
+                }
+                ("macDisableNonPlayerFoes", _) => {
+                    puppet.actions.foe.allow_non_player = !disable;
+                    puppet.foes.look_at = None;
+                }
                 // T09-194: a forced foe need not be an enemy (the fighter of 1_2 is told
                 // to shoot the villagers' plane).
                 ("ForceFoe", Some(prey)) => {

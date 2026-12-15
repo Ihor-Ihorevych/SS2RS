@@ -18,7 +18,9 @@
 //!   initial reaction period times the difficulty's initial-delay multiplier
 //!   ([`FoeMemory::take_due`]); the first candidate keeps the slot.
 //!
-//! The sleep between looks (`CalculateSleepTime`) is not here: a puppet looks on every think tick.
+//! * **Sleep between looks** ([`sleep_time`], T09-047): the foe manager looks, tracks its foe and
+//!   searches again only when its sleep is over; damage, a scream and a waiting reaction delay
+//!   wake it at once.
 
 use std::sync::Arc;
 
@@ -223,6 +225,14 @@ pub struct FoeMemory {
     near_at: Option<f32>,
     /// `en_henToBeFoe`: the character that becomes the foe at the given AI time, and its rank.
     pending: Option<(Foe, Rank, f32)>,
+    /// The AI time of the foe manager's next look (it sleeps between looks, [`sleep_time`]);
+    /// not saved: a loaded game looks at once.
+    #[serde(skip)]
+    pub look_at: Option<f32>,
+    /// What the last look answered while a foe is held: `Some(line of sight)` when the foe was
+    /// in view, `None` when it was not. The ticks between two looks repeat it.
+    #[serde(skip)]
+    pub last_look: Option<bool>,
 }
 
 /// A request to fight somebody.
@@ -253,6 +263,25 @@ pub fn reaction_delay(period: Option<f32>, scale: f32) -> f32 {
         .filter(|p| *p >= 0.0)
         .unwrap_or(DEFAULT_REACTION_PERIOD)
         * scale
+}
+
+/// `CalculateSleepTime`: how long the foe manager sleeps between two looks. `nearest` is the 3-D
+/// distance to the nearest character the puppet may fight (`None`: nobody); `active` and `threat`
+/// are the behaviour's active and threat ranges (both 0 for a puppet with no behaviour).
+/// A puppet looks every 0.1 s with a foe within its threat range, slows down to 0.5 s at the end
+/// of its active range, sleeps 5 s beyond it and 1 s when nobody is left.
+#[must_use]
+pub fn sleep_time(nearest: Option<f32>, active: f32, threat: f32) -> f32 {
+    let Some(d) = nearest else {
+        return 1.0;
+    };
+    if d > active {
+        5.0
+    } else if d < threat || active <= threat {
+        0.1
+    } else {
+        0.1 + 0.4 * ((d - threat) / (active - threat)).clamp(0.0, 1.0)
+    }
 }
 
 impl FoeMemory {

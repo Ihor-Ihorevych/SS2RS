@@ -22,10 +22,9 @@
 //! ([`MomentLog::note_tool_picked`], T09-175), and the validity term `HasTool("GenericEntity")` is
 //! true while it holds one: the civilians' brains throw the gift at the player from there.
 //!
-//! `Idle` is raised only for a puppet that holds a picked tool and has no foe (the stand-in for
-//! T09-078's general rule).
+//! `Idle` is raised by every puppet with a behaviour and no foe, each 1 to 2 seconds (T09-078).
 //!
-//! Left out: `Idle` of the other puppets is T09-078; `StartRiding`/`StopRiding` need rides; the three band lists with an empty moment id
+//! Left out: a puppet with a foe but no band raises no `Idle` yet; `StartRiding`/`StopRiding` need rides; the three band lists with an empty moment id
 //! are never reached by any stored file.
 //!
 //! ## Rules read from the original
@@ -64,7 +63,8 @@
 use ss2_core::math::Vec3;
 
 use crate::action_select::{
-    ActionRng, Handlers, HealthRecord, Moment, Situation, WarRing, foe_angle, handle_moment,
+    ActionRng, Handlers, HealthRecord, Moment, Situation, UnitRng as _, WarRing, foe_angle,
+    handle_moment,
 };
 use crate::ai::{BandId, BandMatch, closest_index};
 use crate::brain::{self, ExecContext, Executed};
@@ -118,8 +118,19 @@ pub struct MomentLog {
     holds_picked: bool,
     /// It picked one up and the brain has yet to hear (`ToolPicked`).
     tool_picked: bool,
-    /// Seconds until the next `Idle` of a puppet that holds a picked tool and has no foe.
+    /// Seconds until the next `Idle` of a puppet that has no foe.
     idle_in: f32,
+}
+
+/// Seconds between two `Idle` moments: the think period of a brain with no foe, `1 + u` for a
+/// fresh draw `u` in `[0, 1)`, divided by the difficulty's think frequency.
+fn idle_period(draw: f32, think_multiplier: f32) -> f32 {
+    let multiplier = if think_multiplier > 0.0 {
+        think_multiplier
+    } else {
+        1.0
+    };
+    (1.0 + draw.clamp(0.0, 1.0)) / multiplier
 }
 
 impl MomentLog {
@@ -472,13 +483,19 @@ pub fn raise_events(puppet: &mut PuppetRuntime, env: &MomentEnv<'_>) {
             }
         }
     }
-    // T09-175, **stand-in for T09-078** (the `Idle` moment of any puppet without a foe, every 1 to
-    // 2 seconds): only a puppet that holds a picked tool raises it, which is how the civilians'
-    // `ThrowItem` state makes the player its foe and walks up to hand the gift over.
-    if puppet.moments.holds_picked && puppet.blackboard.foe.is_none() && !puppet.actions.is_busy() {
+    // T09-078: a brain with no foe thinks every 1 to 2 seconds (a period of `1 + u`, shortened by
+    // the difficulty's think frequency) and raises `Idle` each time, as long as it is free to
+    // act: this is what makes the civilians' `ThrowItem` state walk up to the player, and what
+    // starts the wandering and looking about of a puppet nobody has seen.
+    if puppet.blackboard.foe.is_none() && !puppet.script.ai_disabled && !puppet.actions.is_busy() {
         puppet.moments.idle_in -= env.dt;
         if puppet.moments.idle_in <= 0.0 {
-            puppet.moments.idle_in = 1.0 + env.puppet_rnd.clamp(0.0, 1.0);
+            let draw = puppet
+                .blackboard
+                .action_rng
+                .get_or_insert_with(|| ActionRng::for_key(puppet.entity.to_u64()))
+                .next_unit();
+            puppet.moments.idle_in = idle_period(draw, env.think_multiplier);
             raise(puppet, Moment::Idle, None, env);
         }
     }

@@ -73,9 +73,8 @@
 //! Whom a puppet may fight, and which foe it takes and keeps, is [`crate::foe`] (T09-171): the
 //! candidates are players and puppets alike.
 //!
-//! **Not here**: the foe manager's pace (its sleep between looks). Every puppet still looks on every
-//! think tick of [`crate::entities::GameplayWorld::think_ai`]. The initial reaction delay of a first
-//! foe is there (T09-096, [`crate::foe`]).
+//! The foe manager's pace (its sleep between looks) and the initial reaction delay of a first foe
+//! are in [`crate::foe`] (T09-047, T09-096).
 
 use ss2_core::math::Vec3;
 use ss2_physics::query::{ColliderId, SpatialQuery};
