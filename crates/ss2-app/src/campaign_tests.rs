@@ -386,8 +386,7 @@ impl Driver {
             ..QueryFilter::default()
         };
         let met = |from: Vec3, to: Vec3| {
-            Ray::new(from, to - from)
-                .and_then(|ray| world.raycast(&ray, from.distance(to), &level))
+            Ray::new(from, to - from).and_then(|ray| world.raycast(&ray, from.distance(to), &level))
         };
         let chest = Vec3::Y;
         met(at + chest, spot + chest).is_none()
