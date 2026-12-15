@@ -521,6 +521,12 @@ impl BodyAnimation {
         self.actions.retain(|a| a.elapsed <= a.seconds + lerp);
     }
 
+    /// The seconds one clip of the body is cross-faded into the next over (`pbp_fDefaultAnimationLerpTime`).
+    #[must_use]
+    pub fn lerp(&self) -> f32 {
+        self.lerp
+    }
+
     /// The clip to show and how far into it, seconds; `None` when the scheme gives nothing.
     #[must_use]
     pub fn clip(&self) -> Option<(&str, f32)> {

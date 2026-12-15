@@ -990,7 +990,9 @@ pub(crate) fn pose(
                     let under = if acting { AnimIntent::Idle } else { intent };
                     slot.player = start_player(&model.skinned, under, time);
                 }
-                if acted {
+                // T09-226: a clip that replaces another (a wound over a walk, a stand after a blow) is
+                // cross-faded from it over the puppet's lerp time; a seat's clip is not.
+                if acted || (restart && !slot.seated) {
                     slot.fade = Some((before, time));
                 } else if restart {
                     slot.fade = None;
