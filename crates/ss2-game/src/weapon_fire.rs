@@ -54,7 +54,7 @@
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_physics::ballistics::ray_hit;
-use ss2_physics::query::{ColliderId, QueryFilter, SpatialQuery};
+use ss2_physics::query::{ColliderId, QueryFilter, QueryWorld, SpatialQuery};
 use ss2_vfs::Vfs;
 
 use crate::beam_gun::{self, BEAM_GUN, BeamTick};
@@ -312,6 +312,7 @@ pub fn fire_weapon_from(
         rng,
         vfs,
         world,
+        &QueryWorld::new(),
         projectiles,
         targets,
     )
@@ -320,7 +321,8 @@ pub fn fire_weapon_from(
 /// [`fire_weapon_from`] with the point the shot is auto-aimed at (T09-236, [`crate::auto_aim`]): when
 /// `aim_at` is given, every shot keeps the place it starts from (the muzzle) and points from there at
 /// the point, with heading and pitch only (`GetShootingPlacement`). The wall test of a muzzle behind a
-/// wall is not bent: it casts nothing else.
+/// wall is not bent: it casts nothing else. `bodies` holds the colliders of the `targets` alone, for
+/// the thick part of a hitscan pellet's ray ([`fire_hitscan`]); [`fire_weapon_from`] gives none.
 ///
 /// # Errors
 /// As [`fire_weapon`].
@@ -339,6 +341,7 @@ pub fn fire_weapon_aimed(
     rng: &mut dyn ScatterRng,
     vfs: &dyn Vfs,
     world: &dyn SpatialQuery,
+    bodies: &dyn SpatialQuery,
     projectiles: &mut ProjectileWorld,
     targets: &mut [&mut dyn DamageTarget],
 ) -> Result<FireOutcome, String> {
@@ -385,6 +388,7 @@ pub fn fire_weapon_aimed(
                     damage_multiplier,
                     rng,
                     world,
+                    bodies,
                     targets,
                 ));
             }

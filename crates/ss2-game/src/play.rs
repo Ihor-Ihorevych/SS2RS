@@ -2717,6 +2717,8 @@ impl PlaySession {
             .then(|| self.auto_aimed())
             .flatten()
             .map(|a| a.shoot_point);
+        // T09-295: the colliders a pellet's thick ray may meet, those of the targets alone.
+        let colliders = self.gameplay.colliders();
         // T09-001: the session's own puppets are always in the fight, on top of whatever
         // `targets` the caller tracks itself (disjoint fields of `self`, borrowed separately so
         // this does not conflict with `&self.physics`/`&mut self.projectiles` below).
@@ -2724,6 +2726,15 @@ impl PlaySession {
         for t in targets.iter_mut() {
             all_targets.push(&mut **t);
         }
+        let ids: std::collections::BTreeSet<_> =
+            all_targets.iter().map(|t| t.collider_id()).collect();
+        let mut bodies = QueryWorld::new();
+        bodies.set_dynamic(
+            colliders
+                .into_iter()
+                .filter(|c| ids.contains(&c.id))
+                .collect(),
+        );
         let outcome = weapon_fire::fire_weapon_aimed(
             weapon_index,
             fire_power,
@@ -2738,6 +2749,7 @@ impl PlaySession {
             &mut self.scatter_rng,
             vfs,
             &self.physics,
+            &bodies,
             &mut self.projectiles,
             &mut all_targets,
         )?;

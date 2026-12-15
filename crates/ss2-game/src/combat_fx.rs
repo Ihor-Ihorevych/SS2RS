@@ -304,13 +304,15 @@ pub fn hitscan_impacts(
     queue: &mut FxQueue,
 ) {
     for hit in hits {
-        let Some(met) = ray_hit(
-            world,
-            hit.origin,
-            hit.direction,
-            hit.distance + SLACK,
-            &ignore_collider(None),
-        ) else {
+        let Some(met) = hit.thick.or_else(|| {
+            ray_hit(
+                world,
+                hit.origin,
+                hit.direction,
+                hit.distance + SLACK,
+                &ignore_collider(None),
+            )
+        }) else {
             continue;
         };
         let surface = match met.collider {
