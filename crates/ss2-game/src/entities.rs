@@ -1444,6 +1444,22 @@ impl PuppetRuntime {
     }
 }
 
+impl PuppetRuntime {
+    /// Whether `dealer`'s ordinary damage counts on this puppet (`ReceivesDamageFrom`, the side
+    /// rule of `receives_damage_from`), for the things that ask before they act, such as
+    /// the flamer's fire (T09-015l).
+    #[must_use]
+    pub fn takes_damage_from(&self, dealer: TargetId) -> bool {
+        self.receives_damage_from(&DamageHit {
+            amount: 1.0,
+            damage_type: crate::projectile::DamageType::Heat,
+            dealer,
+            direction: Vec3::ZERO,
+            point: self.position,
+        })
+    }
+}
+
 impl DamageTarget for PuppetRuntime {
     fn target_id(&self) -> TargetId {
         self.target_id

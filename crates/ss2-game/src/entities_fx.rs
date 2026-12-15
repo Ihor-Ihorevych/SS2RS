@@ -9,6 +9,7 @@ use crate::enemy_attacks::DeathExplosion;
 use crate::projectile::{DamageTarget, TargetId};
 use crate::props::RangeDamage;
 use crate::puppet_tools::ToolCreator;
+use ss2_core::math::Vec3;
 use ss2_physics::query::ColliderId;
 use ss2_sim::EntityId;
 use std::collections::BTreeSet;
@@ -171,6 +172,28 @@ impl GameplayWorld {
             .values()
             .find(|p| DamageTarget::target_id(*p) == target)
             .map(|p| p.entity)
+    }
+
+    /// Where the living puppet `target` stands and whether it can be set on fire by `dealer`
+    /// (T09-015l: the flamer's `OnHullTouched` asks the puppet `ReceivesDamageFrom` first, so a
+    /// character on the shooter's side, such as a Simba, does not burn). `None` for no such
+    /// living puppet.
+    #[must_use]
+    pub fn burn_facts(&self, target: TargetId, dealer: TargetId) -> Option<(Vec3, bool)> {
+        let puppet = self
+            .puppets
+            .values()
+            .find(|p| p.present() && DamageTarget::target_id(*p) == target)?;
+        Some((puppet.position, puppet.takes_damage_from(dealer)))
+    }
+
+    /// How far into water the living puppet `target` stands, 0 to 1 (T09-015l, the flame entity
+    /// puts itself out above 0.3): `0` when dry or when there is no such puppet.
+    #[must_use]
+    pub fn target_wading(&self, target: TargetId) -> f32 {
+        self.puppet_of_target(target)
+            .and_then(|entity| self.puppet_wading(entity))
+            .map_or(0.0, |w| w.ratio)
     }
 
     /// The living puppets among `burning` (each with its number of flames).

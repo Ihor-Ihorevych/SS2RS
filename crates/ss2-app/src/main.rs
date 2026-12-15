@@ -3,6 +3,7 @@
 mod anim_sound;
 mod app;
 mod audio_out;
+mod burning_sound;
 mod cli;
 mod combat_particles;
 mod controls;

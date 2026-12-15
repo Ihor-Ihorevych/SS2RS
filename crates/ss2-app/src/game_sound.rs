@@ -46,6 +46,7 @@ use ss2_sim::EntityId;
 use ss2_vfs::Vfs;
 
 use crate::anim_sound::AnimAudio;
+use crate::burning_sound::BurningAudio;
 use crate::door_sound::DoorAudio;
 use crate::enemy_sound::EnemyAudio;
 use crate::minigun_sound::MinigunAudio;
@@ -708,6 +709,8 @@ pub(crate) struct LevelAudio {
     speech: SpeechAudio,
     /// The doors (T06-030, `crate::door_sound`).
     doors: DoorAudio,
+    /// The fire entities' loops on the burning puppets (T09-015l, `crate::burning_sound`).
+    burning: BurningAudio,
     /// What the puppets' animations sound like (T06-030, `crate::anim_sound`).
     anims: AnimAudio,
     /// The engines and other loops of the puppets (T06-034, `crate::puppet_loops`).
@@ -907,6 +910,7 @@ impl AppAudio {
             ContactAudio::new(ss2_world::collision::physical_materials(session.scene()));
         let mut enemies = EnemyAudio::new();
         let mut doors = DoorAudio::new();
+        let mut burning = BurningAudio::default();
         let mut anims = AnimAudio::new(ss2_world::collision::physical_materials(session.scene()));
         let mut puppets = PuppetLoops::new();
         let mut fight = FightAudio::new(ss2_world::collision::physical_materials(session.scene()));
@@ -956,6 +960,7 @@ impl AppAudio {
                         .filter_map(|i| i.model_path.clone());
                     player.prepare(audio, vfs, items);
                     doors.prepare(audio, vfs, session.gameplay());
+                    burning.prepare(audio, vfs);
                     anims.prepare(audio, vfs, session.gameplay());
                     anims.sync(audio, vfs, session.gameplay());
                     // T03-047: and what the spawners' kinds say and move with, not read when the first appears.
@@ -992,6 +997,7 @@ impl AppAudio {
             player,
             speech: SpeechAudio::default(),
             doors,
+            burning,
             anims,
             puppets,
         };
@@ -1095,6 +1101,7 @@ impl AppAudio {
             sounds.player.world(audio, vfs, &broke);
             sounds.speech.frame(audio, dt);
             sounds.doors.sync(audio, vfs, session.gameplay());
+            sounds.burning.sync(audio, vfs, &session.burning_puppets());
             sounds.anims.sync(audio, vfs, session.gameplay());
             sounds.anims.statics(audio, vfs, session.gameplay());
             sounds.puppets.world(

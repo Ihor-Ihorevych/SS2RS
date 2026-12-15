@@ -39,23 +39,33 @@ impl DamageTarget for Puppet {
 const PLAYER: TargetId = TargetId(0);
 
 fn run(flames: &mut Flames, puppet: &mut Puppet, seconds: f32) -> Vec<TargetId> {
+    run_in(flames, puppet, seconds, 0.0)
+}
+
+/// As [`run`], with the puppet standing `wet` deep in water.
+fn run_in(flames: &mut Flames, puppet: &mut Puppet, seconds: f32, wet: f32) -> Vec<TargetId> {
     let mut killed = Vec::new();
     let steps = (seconds * 100.0).round() as u32;
     for _ in 0..steps {
         let mut targets: [&mut dyn DamageTarget; 1] = [&mut *puppet];
-        killed.extend(flames.step(0.01, PLAYER, &mut targets));
+        killed.extend(flames.step(0.01, PLAYER, &mut targets, &|_| wet));
     }
     killed
 }
 
+/// A spot `x` metres to the side of the feet.
+fn at(x: f32) -> Vec3 {
+    Vec3::new(x, 1.0, 0.0)
+}
+
 /// One hit, left alone: the flame lasts 4 s, so the puppet takes 5 heat damage at 1, 2, 3 and 4 s
-/// and then stops burning (hand-computed from `ffp_fApplyDamageIncrement` 1.0 and
-/// `ffp_fFlameLifetime` 4.0).
+/// and then stops hurting (hand-computed from `ffp_fApplyDamageIncrement` 1.0 and
+/// `ffp_fFlameLifetime` 4.0). The entity itself stays, burning nothing.
 #[test]
 fn one_flame_burns_four_seconds_and_hurts_once_a_second() {
     let mut flames = Flames::new();
     let mut puppet = Puppet::new(7, 1000.0);
-    flames.ignite(puppet.id);
+    flames.ignite(puppet.id, at(0.0));
     assert!(flames.is_burning(puppet.id));
     run(&mut flames, &mut puppet, 0.9);
     assert!(puppet.hits.is_empty(), "nothing before the first increment");
@@ -67,49 +77,89 @@ fn one_flame_burns_four_seconds_and_hurts_once_a_second() {
         "the flame goes out after 4 s: {} hits",
         puppet.hits.len()
     );
-    assert!(!flames.is_burning(puppet.id), "the entity is gone");
+    assert_eq!(flames.flame_count(puppet.id), 0, "no flame is left");
 }
 
-/// Hitting a burning puppet again adds flames up to five and then renews, never more than five;
-/// a renewed flame keeps the fire (and the damage) going past the first flame's own 4 s.
+/// Hits in different places add flames up to five; with five burning another does nothing.
 #[test]
-fn more_hits_add_flames_up_to_five_and_renew_after_that() {
+fn hits_in_other_places_add_flames_up_to_five_and_no_more() {
+    let mut flames = Flames::new();
+    let id = TargetId(7);
+    for i in 0..8 {
+        flames.ignite(id, at(i as f32));
+    }
+    assert_eq!(flames.flame_count(id), MAX_FLAMES);
+}
+
+/// A hit within half a metre of a burning flame renews that flame instead of adding one.
+#[test]
+fn a_hit_beside_a_flame_renews_it() {
     let mut flames = Flames::new();
     let mut puppet = Puppet::new(7, 10_000.0);
-    for _ in 0..8 {
-        flames.ignite(puppet.id);
-    }
-    assert_eq!(flames.flame_count(puppet.id), MAX_FLAMES);
+    flames.ignite(puppet.id, at(0.0));
     run(&mut flames, &mut puppet, 3.0);
-    flames.ignite(puppet.id);
+    flames.ignite(puppet.id, at(0.3));
+    assert_eq!(flames.flame_count(puppet.id), 1);
     run(&mut flames, &mut puppet, 3.0);
-    assert!(
-        flames.is_burning(puppet.id),
-        "renewed at 3 s, still alive at 6 s"
+    assert_eq!(
+        flames.flame_count(puppet.id),
+        1,
+        "renewed at 3 s, alive at 6 s"
     );
+    assert!(puppet.hits.len() >= 5, "{}", puppet.hits.len());
 }
 
-/// The flame entity itself lives 7.5 s whatever the flames do.
+/// The entity lives twice the parameter (15 s); whatever the flames do it is gone then.
 #[test]
-fn the_entity_goes_out_after_seven_and_a_half_seconds_even_if_renewed() {
+fn the_entity_goes_out_after_fifteen_seconds_even_if_renewed() {
     let mut flames = Flames::new();
     let mut puppet = Puppet::new(7, 100_000.0);
-    flames.ignite(puppet.id);
-    for second in 0..8 {
+    flames.ignite(puppet.id, at(0.0));
+    for second in 0..16 {
         run(&mut flames, &mut puppet, 1.0);
-        if second < 7 {
-            flames.ignite(puppet.id);
+        if second < 14 {
+            flames.ignite(puppet.id, at(0.0));
         }
     }
     assert!(!flames.is_burning(puppet.id));
-    assert!(puppet.hits.len() <= 8, "{}", puppet.hits.len());
+    assert!(puppet.hits.len() <= 16, "{}", puppet.hits.len());
+    assert!(puppet.hits.len() >= 14, "{}", puppet.hits.len());
+}
+
+/// The damage timer waits while no flame burns: a puppet lit again later in the entity's life is
+/// hurt at once, once per step, until the timer has caught up (read in the original).
+#[test]
+fn a_puppet_lit_again_is_hurt_at_once_until_the_timer_catches_up() {
+    let mut flames = Flames::new();
+    let mut puppet = Puppet::new(7, 100_000.0);
+    flames.ignite(puppet.id, at(0.0));
+    run(&mut flames, &mut puppet, 8.0);
+    let before = puppet.hits.len();
+    flames.ignite(puppet.id, at(0.0));
+    run(&mut flames, &mut puppet, 0.05);
+    assert!(puppet.hits.len() >= before + 3, "{}", puppet.hits.len());
+}
+
+/// Standing in water above 30 per cent puts the fire out without another blow; wading
+/// shallower does not.
+#[test]
+fn deep_water_puts_the_fire_out_and_shallow_water_does_not() {
+    let mut flames = Flames::new();
+    let mut puppet = Puppet::new(7, 10_000.0);
+    flames.ignite(puppet.id, at(0.0));
+    run_in(&mut flames, &mut puppet, 1.5, 0.25);
+    assert!(flames.is_burning(puppet.id));
+    assert_eq!(puppet.hits.len(), 1);
+    run_in(&mut flames, &mut puppet, 0.5, 0.31);
+    assert!(!flames.is_burning(puppet.id), "out in the water");
+    assert_eq!(puppet.hits.len(), 1, "no blow on the way out");
 }
 
 #[test]
 fn a_fatal_application_reports_the_kill_and_ends_the_fire() {
     let mut flames = Flames::new();
     let mut puppet = Puppet::new(7, 5.0);
-    flames.ignite(puppet.id);
+    flames.ignite(puppet.id, at(0.0));
     let killed = run(&mut flames, &mut puppet, 1.5);
     assert_eq!(killed, vec![puppet.id]);
     assert!(!flames.is_burning(puppet.id));
@@ -118,20 +168,20 @@ fn a_fatal_application_reports_the_kill_and_ends_the_fire() {
 #[test]
 fn a_puppet_that_left_the_roster_stops_burning() {
     let mut flames = Flames::new();
-    flames.ignite(TargetId(9));
+    flames.ignite(TargetId(9), at(0.0));
     let mut none: [&mut dyn DamageTarget; 0] = [];
-    assert!(flames.step(0.1, PLAYER, &mut none).is_empty());
+    assert!(flames.step(0.1, PLAYER, &mut none, &|_| 0.0).is_empty());
     assert!(flames.is_empty());
 }
 
 #[test]
 fn a_bad_dt_changes_nothing() {
     let mut flames = Flames::new();
-    flames.ignite(TargetId(9));
+    flames.ignite(TargetId(9), at(0.0));
     let before = flames.clone();
     let mut none: [&mut dyn DamageTarget; 0] = [];
     for dt in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-        flames.step(dt, PLAYER, &mut none);
+        flames.step(dt, PLAYER, &mut none, &|_| 0.0);
     }
     assert_eq!(flames, before);
 }

@@ -2283,13 +2283,15 @@ fn a_flame_that_touches_a_puppet_leaves_it_burning_for_five_a_second() {
     }
     let lost = start - health(&s);
     assert!((lost - 16.0).abs() < 0.1, "6 + 2 x 5, got {lost}");
-    // After the flame's 4 s and the entity's 7.5 s it is out, and the total stops growing.
+    // After the flame's 4 s it is out, and the total stops growing (the entity itself lives on
+    // until 15 s, T09-015l).
     for _ in 0..(8.0 / DT) as usize {
         s.update(&PlayInput::default(), DT);
     }
-    assert!(
-        !s.flames
-            .is_burning(s.gameplay.puppet(id).unwrap().target_id())
+    assert_eq!(
+        s.flames
+            .flame_count(s.gameplay.puppet(id).unwrap().target_id()),
+        0
     );
     let total = start - health(&s);
     assert!(
@@ -2760,7 +2762,11 @@ fn a_flame_taking_hold_is_queued_and_the_puppet_burns_until_the_flame_is_out() {
     assert_eq!(burning.len(), 1);
     assert_eq!((burning[0].entity, burning[0].flames), (id, 1));
     run(&mut s, &PlayInput::default(), 8.0);
-    assert!(s.burning_puppets().is_empty(), "the flame went out");
+    let burning = s.burning_puppets();
+    assert_eq!(burning.len(), 1, "the entity outlives its flame");
+    assert_eq!(burning[0].flames, 0, "the flame went out");
+    run(&mut s, &PlayInput::default(), 8.0);
+    assert!(s.burning_puppets().is_empty(), "the entity is over");
 }
 
 #[test]

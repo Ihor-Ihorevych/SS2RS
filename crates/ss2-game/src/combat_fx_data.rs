@@ -682,6 +682,20 @@ pub fn flame_look(vfs: &dyn Vfs) -> Result<FlameLook, String> {
     })
 }
 
+/// The burning sound of a flame entity, `ffp_pbsFlameBurning` of the global parameters (T09-015l): started with
+/// the entity on its puppet and stopped when it is deleted. `None` when the file cannot be read or names none.
+#[must_use]
+pub fn flame_sound(vfs: &dyn Vfs) -> Option<String> {
+    let db = ResourceDatabase::from_bytes(&read(vfs, GLOBAL_PARAMS).ok()?).ok()?;
+    let flame = db
+        .root
+        .find("ggp_ffpFlamerFlameParams")
+        .and_then(ParamValue::as_object)?;
+    nth_member(flame, "CFlamerFlameParams", 2)
+        .and_then(ParamValue::as_file)
+        .map(str::to_string)
+}
+
 #[cfg(test)]
 #[path = "combat_fx_data_tests.rs"]
 mod tests;

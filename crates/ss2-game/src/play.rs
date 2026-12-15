@@ -782,7 +782,15 @@ impl PlaySession {
                 if explosion.damage_type == projectile::DamageType::Heat
                     && let Some(hit) = explosion.direct_hit
                 {
-                    self.flames.ignite(hit.target);
+                    // T09-015l: only a puppet that takes damage from the shooter burns.
+                    let Some((feet, burns)) = self.gameplay.burn_facts(hit.target, PLAYER_TARGET)
+                    else {
+                        continue;
+                    };
+                    if !burns {
+                        continue;
+                    }
+                    self.flames.ignite(hit.target, explosion.position - feet);
                     if let Some(entity) = self.gameplay.puppet_of_target(hit.target) {
                         let point = explosion.position;
                         self.fx.push(CombatFx::Ignite { entity, point });
@@ -791,8 +799,16 @@ impl PlaySession {
             }
         }
         if !self.flames.is_empty() && dt > 0.0 {
+            // T09-015l: a puppet in water (above 30 per cent under) puts its fire out.
+            let wet: std::collections::BTreeMap<TargetId, f32> = self
+                .flames
+                .burning()
+                .map(|(id, _)| (id, self.gameplay.target_wading(id)))
+                .collect();
             let mut targets = self.gameplay.damage_targets_mut();
-            let burned = self.flames.step(dt, PLAYER_TARGET, &mut targets);
+            let burned = self.flames.step(dt, PLAYER_TARGET, &mut targets, &|id| {
+                wet.get(&id).copied().unwrap_or(0.0)
+            });
             drop(targets);
             for victim in &burned {
                 let score = self.gameplay.kill_score_of(*victim);
