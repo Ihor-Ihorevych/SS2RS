@@ -46,6 +46,20 @@ fn a_flame_s_size_grows_with_the_puppet_between_the_graph_s_points() {
     assert!((flat.size(4.0, 0.5) - 1.0).abs() < 1e-6);
 }
 
+/// T09-015l: the flame entity's burning sound is named by the global parameters.
+#[test]
+fn the_burning_sound_of_the_real_install() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let sound = flame_sound(&vfs);
+    assert!(
+        sound
+            .as_deref()
+            .is_some_and(|f| f.to_lowercase().contains("burning")),
+        "{sound:?}"
+    );
+}
+
 /// Data-gated census (roadmap T04-054, `--nocapture` prints it): every projectile file's trail and explosion, every
 /// material's `BulletHit`, every puppet file's surface and exploding death, and the flames; every effect named reads.
 #[test]

@@ -784,6 +784,28 @@ fn a_character_that_is_not_evil_takes_hits_only_from_an_evil_dealer() {
     assert!(world.script_health(semi).unwrap() <= 0);
 }
 
+/// T09-015l: the flamer only sets on fire what takes damage from the shooter.
+#[test]
+fn a_simba_does_not_burn_but_an_enemy_does() {
+    let mut world = GameplayWorld::new();
+    let ids = spawn(
+        &mut world,
+        &[
+            aligned_puppet_at(1, [0.0; 3], 100, 0),
+            aligned_puppet_at(2, [10.0, 0.0, 0.0], 100, 1),
+        ],
+    );
+    let player = crate::play::PLAYER_TARGET;
+    let [simba, enemy] = [
+        world.puppets[&ids[0]].target_id,
+        world.puppets[&ids[1]].target_id,
+    ];
+    assert_eq!(world.burn_facts(simba, player).map(|f| f.1), Some(false));
+    assert_eq!(world.burn_facts(enemy, player).map(|f| f.1), Some(true));
+    assert_eq!(world.burn_facts(TargetId(999_999), player), None);
+    assert_eq!(world.target_wading(enemy), 0.0);
+}
+
 #[test]
 fn a_scripts_damage_hurts_a_simba() {
     let mut world = GameplayWorld::new();
