@@ -1035,6 +1035,13 @@ per level, and they are dropped with the world. The renderer draws them after th
 the screen glare after the bloom; nothing per frame is asked of the app. A flare within the sky viewer's reach is
 marked `background`: its position is an offset from the camera and any world geometry hides it.
 
+### Amendment 33: crumb parts that are full bright (T04-092)
+
+`ss2_render::CrumbPart` gains `full_bright: bool`, the shade material's full-bright flag. A full-bright part is
+drawn as `texture * colour * 2` whatever light its field has (the game's shade program for a material that is not
+lit); a lit part is drawn as before. The grass tufts of `1_1_jungle` are full bright, the pebbles are lit. The app
+fills the flag from the part's `ShadeMaterial::full_bright`; a part without a shade material is lit.
+
 ## Open questions
 
 - The UV v-direction and front-face winding of meshes are not yet verified (`docs/re/bmf.md`). The first

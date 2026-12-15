@@ -28,6 +28,9 @@ pub struct CrumbPart {
     pub tint: [f32; 4],
     /// Texels whose alpha is below this are not drawn; `None` draws all (until the fade).
     pub alpha_cutoff: Option<f32>,
+    /// Not lit: the part shows `texture * colour * 2` whatever the field's light (the game's "full bright" shade
+    /// material, which the grass tufts are; the pebbles are lit).
+    pub full_bright: bool,
 }
 
 /// One crumb.
@@ -328,7 +331,7 @@ impl WorldGpu {
                         None => (&self.white, &self.samplers[3]),
                     };
                     let material =
-                        self.material(device, view, sampler, p.tint, cutoff, false, None);
+                        self.material(device, view, sampler, p.tint, cutoff, p.full_bright, None);
                     gpu_parts.push((mesh, material));
                 }
                 models.push(gpu_parts);
