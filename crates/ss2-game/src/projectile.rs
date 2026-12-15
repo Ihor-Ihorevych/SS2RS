@@ -458,10 +458,8 @@ pub trait DamageTarget {
     fn stops_beam(&self) -> bool {
         false
     }
-    /// Apply `hit`. A simplification of the original, which calls `InflictDamage` twice for a hit
-    /// that is both the direct hit and within area-damage range — [`apply_explosion`] instead sums
-    /// the two into one call. Returns whether this hit was fatal, for a caller that wants kill
-    /// credit (e.g. [`apply_explosion`]'s own [`KillCredit`]s).
+    /// Apply `hit`. Returns whether this hit was fatal, for a caller that wants kill credit
+    /// (e.g. [`apply_explosion`]'s own [`KillCredit`]s).
     fn receive_damage(&mut self, hit: DamageHit) -> bool;
 }
 
@@ -493,12 +491,13 @@ pub fn area_damage_at(distance: f32, hotspot: f32, falloff: f32, area_damage: f3
     area_damage * (falloff - distance) / (falloff - hotspot)
 }
 
-/// Apply one [`Explosion`] to `targets`: the direct hit (if any, to the touched target only) plus
-/// area damage by distance ([`area_damage_at`]) to every target in range, each scaled by the owner
-/// multiplier when that target *is* the explosion's own owner
+/// Apply one [`Explosion`] to `targets`: the direct damage to what the projectile touched (if
+/// anything), and area damage by distance ([`area_damage_at`]) to every **other** target in range,
+/// each scaled by the owner multiplier when that target *is* the explosion's own owner
 /// (`docs/re/projectile-classes.md` section 5.1: "when that entity is the owner the amount ... is
-/// scaled by `bp_fDirectDamageOwnerMultiplier`" / `bp_fRangeDamageOwnerMultiplier`). A target that
-/// ends up owed nothing (no direct hit, out of area range) is not called at all. The knockback
+/// scaled by `bp_fDirectDamageOwnerMultiplier`" / `bp_fRangeDamageOwnerMultiplier`). The original
+/// passes the touched entity to its range damage as the one to skip, so a rocket in the face does
+/// its direct damage alone. A target that ends up owed nothing is not called at all. The knockback
 /// direction (`crate::damage` module docs) is outward from the blast centre, falling back to no
 /// knockback at all for a target standing exactly at the centre (a zero direction).
 ///
@@ -511,33 +510,26 @@ pub fn apply_explosion(
     let mut kills = Vec::new();
     for t in targets.iter_mut() {
         let is_owner = t.target_id() == explosion.owner;
-        let mut amount = 0.0f32;
-        if explosion.direct_hit
+        let touched = explosion.direct_hit
             == Some(DirectHit {
                 target: t.target_id(),
-            })
-        {
-            let mult = if is_owner {
-                explosion.direct_damage_owner_multiplier
-            } else {
-                1.0
-            };
-            amount += explosion.direct_damage * mult;
-        }
-        let area = area_damage_at(
-            t.blast_distance(explosion.position),
-            explosion.damage_hotspot,
-            explosion.damage_falloff,
-            explosion.area_damage,
-        );
-        if area != 0.0 {
-            let mult = if is_owner {
-                explosion.range_damage_owner_multiplier
-            } else {
-                1.0
-            };
-            amount += area * mult;
-        }
+            });
+        // What the projectile touched takes the direct damage and is left out of the area damage.
+        let (base, owner_multiplier) = if touched {
+            (
+                explosion.direct_damage,
+                explosion.direct_damage_owner_multiplier,
+            )
+        } else {
+            let area = area_damage_at(
+                t.blast_distance(explosion.position),
+                explosion.damage_hotspot,
+                explosion.damage_falloff,
+                explosion.area_damage,
+            );
+            (area, explosion.range_damage_owner_multiplier)
+        };
+        let amount = base * if is_owner { owner_multiplier } else { 1.0 };
         if amount != 0.0 {
             let direction = (t.position() - explosion.position)
                 .try_normalize()
