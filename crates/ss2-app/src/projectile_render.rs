@@ -19,7 +19,7 @@
 //! their projectiles are their particle trails alone.
 //!
 //! **Chosen here** (not the original's): the random numbers of the spin (a function of the projectile's number, so
-//! nothing in the game is drawn from); a bouncing grenade does not tumble from its bounces (no rigid body).
+//! nothing in the game is drawn from); the spin a bouncing grenade or cannon ball takes from its touches is the game's `ProjectileView::turned` (a solid ball of a provisional radius).
 //!
 //! Every file's model is read and uploaded with the level (T09-282): reading one in the frame its first
 //! projectile appears held that frame up by about 10 ms.
@@ -102,7 +102,9 @@ pub(crate) fn rotation_of(visual: &ProjectileVisual, view: &ProjectileView) -> Q
     let spin = spin_of(visual.spin, view.id.0);
     // Heading turns about the model's up, pitch about its right, bank about its length.
     let rate = Vec3::new(spin.y, spin.x, spin.z) * (std::f32::consts::PI / 180.0);
-    launch * Quat::from_scaled_axis(rate * view.age)
+    // Its own spin in the air stops at its first touch: from then on the touches turn it.
+    let flown = view.touched_at.map_or(view.age, |at| at.min(view.age));
+    view.turned * launch * Quat::from_scaled_axis(rate * flown)
 }
 
 /// A solid part of a pose.

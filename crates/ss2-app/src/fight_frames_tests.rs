@@ -938,6 +938,8 @@ fn projectiles_fly_with_their_bodies() {
             facing: side,
             age: 0.21,
             homing: false,
+            turned: ss2_core::math::Quat::IDENTITY,
+            touched_at: None,
         };
         let cam = looking(at - aim * 2.6 + Vec3::Y * 0.3, at);
         let empty = stage.picture(&cam, &format!("shot_{name}_gone"), true);

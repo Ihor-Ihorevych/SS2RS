@@ -32,6 +32,8 @@ fn view(facing: Vec3, velocity: Vec3) -> ProjectileView {
         facing: facing.normalize(),
         age: 0.5,
         homing: false,
+        turned: ss2_core::math::Quat::IDENTITY,
+        touched_at: None,
     }
 }
 
@@ -74,6 +76,8 @@ fn a_homing_projectile_turns_as_its_upward_flag_says() {
         let visual = ProjectileVisual { upward, ..visual() };
         let view = ProjectileView {
             homing: true,
+            turned: ss2_core::math::Quat::IDENTITY,
+            touched_at: None,
             ..view(launch, Vec3::new(30.0, 0.0, 0.0))
         };
         (forward(&visual, &view), up(&visual, &view))
