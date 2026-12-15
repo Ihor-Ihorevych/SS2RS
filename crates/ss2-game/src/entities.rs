@@ -2507,6 +2507,8 @@ pub struct GameplayWorld {
     shakers: BTreeMap<EntityId, crate::shaker::Shaker>,
     /// The simulation seconds the shakers' clock has run (it moves with every trigger think).
     shake_clock: f64,
+    /// The shakes that breaking models started (T09-201): where, and the shaker. Not saved: a shake lasts seconds.
+    burst_shakes: Vec<(Vec3, crate::shaker::Shaker)>,
     /// When each item a player touches without needing it last said so (module `item_hulls`).
     refused_items: BTreeMap<EntityId, f64>,
     /// The puppets in the air on their launch (module `flight`).
@@ -2770,6 +2772,7 @@ impl GameplayWorld {
             diamonds: diamonds_glue::DiamondWorld::default(),
             shakers: BTreeMap::new(),
             shake_clock: 0.0,
+            burst_shakes: Vec::new(),
             refused_items: BTreeMap::new(),
             flights: BTreeMap::new(),
             launch_velocities: BTreeMap::new(),
@@ -3947,6 +3950,8 @@ impl GameplayWorld {
         let booted = self.macros.booted();
         self.boot_macros();
         self.shake_clock += f64::from(dt);
+        let now = self.shake_clock;
+        self.burst_shakes.retain(|(_, s)| !s.is_over(now));
         self.flush_damage_reports();
         self.step_timer(dt);
         // T09-020g: a player born since the last tick is told once the scripts run.

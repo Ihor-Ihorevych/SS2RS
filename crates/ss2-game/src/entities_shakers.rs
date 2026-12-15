@@ -19,6 +19,9 @@ use crate::shaker::{Shaker, ShakingParams, ViewShake};
 /// The shaker properties' own member that holds the ten numbers.
 const OWNER: &str = "SShakerEffectProperties";
 
+/// The most destruction shakes that run at once.
+const MAX_BURST_SHAKES: usize = 16;
+
 /// The numbers of a shaker record (`ep_spShakingParams`).
 fn params_of(record: &Record) -> Option<ShakingParams> {
     let RecordValue::Struct(members) =
@@ -127,7 +130,30 @@ impl GameplayWorld {
             };
             total += shaker.view_shake(self.shake_clock, place.distance(eye));
         }
+        for (place, shaker) in &self.burst_shakes {
+            total += shaker.view_shake(self.shake_clock, place.distance(eye));
+        }
         total
+    }
+
+    /// A model's destruction shaker went off at `place` (T09-201, `CDFXShaker`): the view shakes by `params` from now
+    /// until it dies down. At most 16 at once, the oldest dropped.
+    pub fn shake_from(&mut self, place: Vec3, params: ShakingParams) {
+        if !place.is_finite() {
+            return;
+        }
+        let mut shaker = Shaker::new(params);
+        shaker.start(self.shake_clock);
+        if self.burst_shakes.len() >= MAX_BURST_SHAKES {
+            self.burst_shakes.remove(0);
+        }
+        self.burst_shakes.push((place, shaker));
+    }
+
+    /// How many destruction shakes are still running.
+    #[must_use]
+    pub fn burst_shake_count(&self) -> usize {
+        self.burst_shakes.len()
     }
 
     /// The level's shakers.

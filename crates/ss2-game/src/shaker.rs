@@ -18,8 +18,9 @@
 //! silent. Several shakers add up (the original applies them to the view one after the other,
 //! which for shakes this small comes to the same).
 //!
-//! **Not modelled:** the destruction shakers (`CDFXShaker` of a model's destruction
-//! configuration, T09-065): the same numbers, started by a break instead of by a script.
+//! **Destruction shakers** (`CDFXShaker` of a model's destruction configuration, T09-201): the same
+//! numbers, started by a break instead of by a script, at the place the model broke; they are
+//! one-shot and dropped once they have died down ([`Shaker::is_over`]).
 
 use std::ops::{Add, AddAssign};
 
@@ -62,6 +63,23 @@ impl Default for ShakingParams {
             z_freq: 8.0,
             b_freq: 10.0,
             const_period: 0.0,
+        }
+    }
+}
+
+impl From<&ss2_format_mdl::DestructionShaker> for ShakingParams {
+    fn from(s: &ss2_format_mdl::DestructionShaker) -> Self {
+        Self {
+            hot_spot: s.hot_spot,
+            fall_off: s.fall_off,
+            damping: s.damping,
+            y_intensity: s.y_intensity,
+            z_intensity: s.z_intensity,
+            b_intensity: s.b_intensity,
+            y_freq: s.y_freq,
+            z_freq: s.z_freq,
+            b_freq: s.b_freq,
+            const_period: s.const_period,
         }
     }
 }
@@ -169,6 +187,17 @@ impl Shaker {
         } else {
             0.0
         }
+    }
+
+    /// Whether a started shaker has died down for good at `now` (its strength under a thousandth of its start, or
+    /// never started): the break shakers are dropped then.
+    #[must_use]
+    pub fn is_over(&self, now: f64) -> bool {
+        let Some(started) = self.started else {
+            return true;
+        };
+        let t = now - started - f64::from(self.params.const_period);
+        t > 0.0 && (t * f64::from(self.params.damping)) > 7.0
     }
 
     /// What the shaker does to a view `distance` metres from it at `now`.

@@ -2801,6 +2801,10 @@ impl App {
                     let live: Vec<_> = playing.session.projectiles().views().collect();
                     self.sound.fight(&mut playing.sounds, vfs, &events, &live);
                     playing.debris.take(&events, vfs);
+                    // T09-201: a breaking model's camera shake.
+                    for (place, params) in playing.debris.shakes(&events, vfs) {
+                        playing.session.gameplay_mut().shake_from(place, params);
+                    }
                     playing.tracers.take(&events, playing.animation_time as f32);
                 }
                 if let Some(particles) = playing.particles.as_mut() {
